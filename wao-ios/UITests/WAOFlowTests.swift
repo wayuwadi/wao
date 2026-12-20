@@ -845,7 +845,10 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["预览待发送图片 1"])
         XCTAssertTrue(app.buttons["editPhoto"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["originalToggle"].exists)
-        XCTAssertTrue(app.buttons["sendPreviewPhotos"].exists)
+        let confirmButton = app.buttons["confirmPreviewPhotos"]
+        XCTAssertTrue(confirmButton.exists)
+        XCTAssertTrue(confirmButton.label.contains("完成"))
+        XCTAssertFalse(confirmButton.label.contains("发送"))
 
         // Toggle original quality on and verify size badge appears in accessibility label
         tap(app.buttons["originalToggle"])
@@ -870,15 +873,26 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["editorUndo"])
         tap(app.buttons["editorDone"])
 
-        // Back to preview sheet, collapse to draft strip, then reopen and send
+        // Back to preview sheet, collapse to draft strip, verify original toggle badge in composer
         XCTAssertTrue(app.buttons["collapsePreview"].waitForExistence(timeout: 6))
         tap(app.buttons["collapsePreview"])
         XCTAssertTrue(app.buttons["移除图片 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["composerOriginalToggle"].waitForExistence(timeout: 5))
 
+        // Reopen preview and tap confirm: photos stay staged instead of sending immediately
         tap(app.buttons["预览待发送图片 1"])
-        tap(app.buttons["sendPreviewPhotos"])
-        XCTAssertTrue(app.buttons["sendPreviewPhotos"].waitForNonExistence(timeout: 6))
+        tap(app.buttons["confirmPreviewPhotos"])
+        XCTAssertTrue(app.buttons["confirmPreviewPhotos"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["移除图片 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["移除图片 2"].exists)
+
+        // Add text and explicitly tap send to merge text + staged images into one message
+        let composer = app.textViews["message"]
+        tap(composer)
+        composer.typeText(" 配文一起发")
+        tap(app.buttons["send"])
         XCTAssertTrue(app.buttons["移除图片 1"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["移除图片 2"].waitForNonExistence(timeout: 6))
     }
 }
 #endif

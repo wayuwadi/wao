@@ -1,65 +1,5 @@
 import SwiftUI
 
-// MARK: - Preview Session Models
-
-enum ChatImagePreviewSource: Equatable {
-    case picker(pendingVideos: [DraftMedia])
-    case camera
-    case draft
-}
-
-struct ChatPhotoQueueItem: Identifiable, Equatable {
-    let id: UUID
-    let rawBytes: Data
-    var draftMediaID: UUID?
-    var editState: ChatImageEditState
-    var isSelected: Bool
-    var revision: Int
-    var estimatedOriginalBytes: Int?
-
-    init(
-        id: UUID = UUID(),
-        rawBytes: Data,
-        draftMediaID: UUID? = nil,
-        editState: ChatImageEditState = .identity,
-        isSelected: Bool = true,
-        revision: Int = 0,
-        estimatedOriginalBytes: Int? = nil
-    ) {
-        self.id = id
-        self.rawBytes = rawBytes
-        self.draftMediaID = draftMediaID
-        self.editState = editState
-        self.isSelected = isSelected
-        self.revision = revision
-        self.estimatedOriginalBytes = estimatedOriginalBytes
-    }
-
-    var isEdited: Bool { !editState.isIdentity }
-
-    var cacheKey: String { "\(id.uuidString)-\(revision)" }
-
-    var displayOriginalBytes: Int {
-        if let estimatedOriginalBytes { return estimatedOriginalBytes }
-        if !isEdited { return rawBytes.count }
-        let area = Double(editState.cropRect.width * editState.cropRect.height)
-        return max(1024, Int(Double(rawBytes.count) * max(area, 0.1)))
-    }
-}
-
-struct ChatImagePreviewSession: Identifiable {
-    let id = UUID()
-    let source: ChatImagePreviewSource
-    let items: [ChatPhotoQueueItem]
-    let initialIndex: Int
-    let initialUseOriginal: Bool
-}
-
-enum ChatImagePreviewOutcome {
-    case send(items: [ChatPhotoQueueItem], useOriginal: Bool)
-    case dismiss(items: [ChatPhotoQueueItem], useOriginal: Bool, hasChanges: Bool)
-}
-
 // MARK: - Full-Dark Immersive Preview Sheet
 
 struct ChatImagePreviewSheet: View {
@@ -313,6 +253,9 @@ struct ChatImagePreviewSheet: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         useOriginal.toggle()
+                        for idx in items.indices {
+                            items[idx].useOriginal = useOriginal
+                        }
                         hasChanges = true
                     }
                 } label: {
@@ -351,26 +294,27 @@ struct ChatImagePreviewSheet: View {
 
                 Spacer(minLength: 4)
 
-                // Right: Send (N) button
+                // Right: Confirm staging button (添加 / 完成)
                 let count = selectedItems.count
+                let canConfirm = ChatMediaStaging.canConfirm(for: session.source, selectedCount: count)
                 Button {
-                    guard count > 0 else { return }
-                    onFinish(.send(items: selectedItems, useOriginal: useOriginal))
+                    guard canConfirm else { return }
+                    onFinish(.confirm(items: selectedItems, useOriginal: useOriginal, hasChanges: hasChanges))
                 } label: {
-                    Text(count > 0 ? "发送 (\(count))" : "发送")
+                    Text(ChatMediaStaging.confirmButtonTitle(for: session.source, selectedCount: count))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(count > 0 ? .white : .white.opacity(0.45))
+                        .foregroundStyle(canConfirm ? .white : .white.opacity(0.45))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
                         .background(
-                            count > 0 ? Color.wao : Color.white.opacity(0.16),
+                            canConfirm ? Color.wao : Color.white.opacity(0.16),
                             in: Capsule()
                         )
                 }
-                .disabled(count == 0)
-                .accessibilityLabel(count > 0 ? "发送 \(count) 张图片" : "发送")
-                .accessibilityIdentifier("sendPreviewPhotos")
+                .disabled(!canConfirm)
+                .accessibilityLabel(ChatMediaStaging.confirmButtonAccessibilityLabel(for: session.source, selectedCount: count))
+                .accessibilityIdentifier("confirmPreviewPhotos")
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 10)

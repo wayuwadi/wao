@@ -125,7 +125,7 @@ import Testing
     }
 
     @Test func materializeChatImagesUsesPrimaryEndpointAndFallsBackOn404() async throws {
-        final class MockProtocol: URLProtocol, @unchecked Sendable {
+        final class MockProtocol: URLProtocol {
             static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

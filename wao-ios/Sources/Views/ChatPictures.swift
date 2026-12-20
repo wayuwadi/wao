@@ -95,6 +95,10 @@ struct DraftPhoto: View {
         }
         .frame(width: 72, height: 72)
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color(.separator).opacity(0.35), lineWidth: 0.5)
+        )
         .overlay(alignment: .bottomLeading) {
             if isEdited || isOriginal {
                 HStack(spacing: 3) {
@@ -108,7 +112,7 @@ struct DraftPhoto: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(.black.opacity(0.68), in: Capsule())
+                .background(isOriginal ? Color.wao.opacity(0.92) : Color.black.opacity(0.68), in: Capsule())
                 .padding(4)
             }
         }

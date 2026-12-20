@@ -1,5 +1,8 @@
 #if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
 import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import Testing
 #if os(iOS)
 import AVFoundation
@@ -44,6 +47,558 @@ extension WorkspaceTests {
         try store.acknowledge(draft.nonce, in: "room")
         #expect(try store.chat("room").isEmpty)
         #expect(Attachment(seq: 1, idx: 0, fileName: "video-1.mp4", mediaType: "application/octet-stream").isVideo)
+    }
+
+    private func makeTestJPEG(width: Int, height: Int, quality: CGFloat = 0.94) throws -> Data {
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let step = max(8, min(width, height) / 16)
+        for y in stride(from: 0, to: height, by: step) {
+            for x in stride(from: 0, to: width, by: step) {
+                let r = CGFloat((x * 13 + y * 7) % 251) / 250.0
+                let g = CGFloat((x * 29 + y * 19) % 251) / 250.0
+                let b = CGFloat((x * 43 + y * 31) % 251) / 250.0
+                ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+                ctx.fill(CGRect(x: x, y: y, width: step, height: step))
+            }
+        }
+        let cg = try #require(ctx.makeImage())
+        return try ChatImageProcessor.encodeJPEG(cg, quality: quality)
+    }
+
+    private func makeTestTransparentPNG(width: Int, height: Int) throws -> Data {
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(red: 0.15, green: 0.65, blue: 0.95, alpha: 1)
+        ctx.fill(CGRect(x: width / 4, y: height / 4, width: width / 2, height: height / 2))
+        let cg = try #require(ctx.makeImage())
+        return try #require(ChatImageProcessor.encodePNG(cg))
+    }
+
+    private final class StagingMockProtocol: URLProtocol {
+        struct RecordedRequest {
+            let method: String
+            let path: String
+            let body: Data
+        }
+        private static let lock = NSLock()
+        private static var handlerStorage: ((URLRequest, Data) throws -> (HTTPURLResponse, Data))?
+        private static var recordedStorage: [RecordedRequest] = []
+
+        static func configure(_ handler: @escaping (URLRequest, Data) throws -> (HTTPURLResponse, Data)) {
+            lock.lock()
+            defer { lock.unlock() }
+            recordedStorage = []
+            handlerStorage = handler
+        }
+
+        static func reset() {
+            lock.lock()
+            defer { lock.unlock() }
+            recordedStorage = []
+            handlerStorage = nil
+        }
+
+        static var recorded: [RecordedRequest] {
+            lock.lock()
+            defer { lock.unlock() }
+            return recordedStorage
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            var body = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    body.append(buffer, count: count)
+                }
+            }
+            let handler: ((URLRequest, Data) throws -> (HTTPURLResponse, Data))?
+            Self.lock.lock()
+            Self.recordedStorage.append(RecordedRequest(
+                method: request.httpMethod ?? "GET",
+                path: request.url?.path ?? "",
+                body: body
+            ))
+            handler = Self.handlerStorage
+            Self.lock.unlock()
+
+            guard let handler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            do {
+                let (response, data) = try handler(request, body)
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    @Test func albumAndCameraPhotosStageIntoDraftWithoutAutoSending() throws {
+        let root = URL.temporaryDirectory.appending(path: String.requestID)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profile = AuthSession(
+            accountId: "stage-test",
+            member: Member(id: "demo", name: "阿林", initial: "林", color: "#4358d6", role: "成员")
+        )
+        let store = DraftStore(profile: profile, root: root)
+
+        // Button titles and enablement must guide staging instead of immediate send.
+        #expect(ChatMediaStaging.confirmButtonTitle(for: .picker(pendingVideos: []), selectedCount: 2) == "添加 (2)")
+        #expect(ChatMediaStaging.confirmButtonTitle(for: .camera, selectedCount: 1) == "添加 (1)")
+        #expect(ChatMediaStaging.confirmButtonTitle(for: .draft, selectedCount: 2) == "完成 (2)")
+        #expect(ChatMediaStaging.confirmButtonTitle(for: .draft, selectedCount: 0) == "完成")
+        #expect(!ChatMediaStaging.confirmButtonTitle(for: .picker(pendingVideos: []), selectedCount: 1).contains("发送"))
+        #expect(!ChatMediaStaging.confirmButtonTitle(for: .camera, selectedCount: 1).contains("发送"))
+        #expect(!ChatMediaStaging.confirmButtonTitle(for: .draft, selectedCount: 1).contains("发送"))
+        #expect(!ChatMediaStaging.canConfirm(for: .picker(pendingVideos: []), selectedCount: 0))
+        #expect(!ChatMediaStaging.canConfirm(for: .camera, selectedCount: 0))
+        #expect(ChatMediaStaging.canConfirm(for: .draft, selectedCount: 0))
+        #expect(ChatMediaStaging.confirmButtonAccessibilityLabel(for: .draft, selectedCount: 0) == "完成，移除全部图片")
+
+        let rawA = try makeTestJPEG(width: 240, height: 180)
+        let rawB = try makeTestJPEG(width: 200, height: 200)
+        let rawCam = try makeTestJPEG(width: 160, height: 120)
+        let video = DraftMedia(Data("clip-mp4".utf8), video: .init(seconds: 4, poster: Data([0xFF, 0xD8])))
+
+        var draft = ChatDraft()
+        var origins: [UUID: DraftPhotoOrigin] = [:]
+
+        // Dismissing incoming picker or camera preview leaves draft untouched.
+        let pickerSession = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: [video]),
+            rawPhotos: [rawA],
+            existingDraft: draft
+        )
+        let dismissedPicker = try ChatMediaStaging.applyPreviewOutcome(
+            .dismiss(items: pickerSession.items, useOriginal: false, hasChanges: true),
+            session: pickerSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(!dismissedPicker && draft.media.isEmpty && origins.isEmpty)
+
+        let cameraSession = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .camera,
+            rawPhotos: [rawCam],
+            existingDraft: draft
+        )
+        let dismissedCamera = try ChatMediaStaging.applyPreviewOutcome(
+            .dismiss(items: cameraSession.items, useOriginal: false, hasChanges: true),
+            session: cameraSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(!dismissedCamera && draft.media.isEmpty)
+
+        // Confirm picker with an edited original photo plus a pending video -> stages without sending.
+        var editedItem = pickerSession.items[0]
+        editedItem.editState = ChatImageEditState(quarterTurns: 1, cropRect: NormalizedRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8))
+        editedItem.useOriginal = true
+        let appliedPicker = try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: [editedItem], useOriginal: true, hasChanges: true),
+            session: pickerSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(appliedPicker)
+        #expect(draft.media.count == 2)
+        #expect(draft.media[0].isEdited == true && draft.media[0].isOriginal == true)
+        #expect(draft.media[1].video == video.video)
+        try store.store(draft, in: "chat")
+        #expect(try store.chat("chat") == draft)
+        #expect(try store.outbox("chat").pending().isEmpty)
+
+        // Confirm camera photo -> appends after existing staged items.
+        let appliedCamera = try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: cameraSession.items, useOriginal: false, hasChanges: false),
+            session: cameraSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(appliedCamera)
+        #expect(draft.media.count == 3)
+        #expect(draft.media[1].video == video.video)
+
+        // Reopen draft preview and edit photo 1 -> video stays in slot index 1.
+        let draftSession = try #require(ChatMediaStaging.makeDraftPreviewSession(draft: draft, opening: draft.media[0], origins: origins))
+        var reeditedItems = draftSession.items
+        reeditedItems[0].editState = ChatImageEditState(quarterTurns: 2)
+        let appliedDraft = try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: reeditedItems, useOriginal: false, hasChanges: true),
+            session: draftSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(appliedDraft)
+        #expect(draft.media.count == 3)
+        #expect(draft.media[1].video == video.video)
+        #expect(draft.media[0].isEdited == true)
+
+        // Adding another photo preserves draft order and stores cleanly.
+        let moreSession = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: [rawB],
+            existingDraft: draft
+        )
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: moreSession.items, useOriginal: false, hasChanges: false),
+            session: moreSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(draft.media.count == 4)
+        #expect(draft.media[1].video == video.video)
+    }
+
+    @Test func appendRemoveReeditAndToggleOriginalRespectLimits() throws {
+        let root = URL.temporaryDirectory.appending(path: String.requestID)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profile = AuthSession(
+            accountId: "limit-test",
+            member: Member(id: "demo", name: "阿林", initial: "林", color: "#4358d6", role: "成员")
+        )
+        let store = DraftStore(profile: profile, root: root)
+
+        let bigRaw = try makeTestJPEG(width: 2400, height: 1800, quality: 0.94)
+        let smallRaw = try makeTestJPEG(width: 120, height: 90)
+
+        // Draft with voice rejects incoming photos.
+        let voiceDraft = ChatDraft(voice: Data([1, 2, 3]), voiceSeconds: 3)
+        #expect(throws: APIError.server("请先移除语音")) {
+            _ = try ChatMediaStaging.makeIncomingPreviewSession(source: .camera, rawPhotos: [smallRaw], existingDraft: voiceDraft)
+        }
+
+        // Fill up to 9 photos; 10th throws.
+        var draft = ChatDraft()
+        var origins: [UUID: DraftPhotoOrigin] = [:]
+        let nineSession = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: Array(repeating: smallRaw, count: 9),
+            existingDraft: draft
+        )
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: nineSession.items, useOriginal: false, hasChanges: false),
+            session: nineSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(draft.media.count == 9)
+        #expect(ChatMediaStaging.remainingCapacity(for: draft) == 0)
+        #expect(throws: APIError.server("每条消息最多添加 9 个图片或视频")) {
+            _ = try ChatMediaStaging.makeIncomingPreviewSession(source: .camera, rawPhotos: [smallRaw], existingDraft: draft)
+        }
+
+        // Remove single photo clears origin and frees capacity.
+        let removedID = draft.media[0].id
+        ChatMediaStaging.removeMedia(id: removedID, from: &draft, origins: &origins)
+        #expect(draft.media.count == 8)
+        #expect(origins[removedID] == nil)
+        #expect(ChatMediaStaging.remainingCapacity(for: draft) == 1)
+
+        // Start clean with 1 large photo to verify edit/reset + original toggle persistence with new UUIDs.
+        draft = ChatDraft()
+        origins = [:]
+        let bigSession = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: [bigRaw],
+            existingDraft: draft
+        )
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: bigSession.items, useOriginal: false, hasChanges: false),
+            session: bigSession,
+            to: &draft,
+            origins: &origins
+        )
+        let standardID = draft.media[0].id
+        let standardInfo = try #require(ChatImageProcessor.inspect(draft.media[0].bytes))
+        #expect(standardInfo.pixelWidth == 1920)
+        try store.store(draft, in: "room")
+
+        // Toggle all to original -> creates new DraftMedia.id and restores full 2400x1800 bytes in DraftStore.
+        #expect(try ChatMediaStaging.toggleAllOriginal(true, in: &draft, origins: &origins))
+        let originalID = draft.media[0].id
+        #expect(originalID != standardID)
+        #expect(draft.media[0].isOriginal == true)
+        let origInfo = try #require(ChatImageProcessor.inspect(draft.media[0].bytes))
+        #expect(origInfo.pixelWidth == 2400 && origInfo.pixelHeight == 1800)
+        try store.store(draft, in: "room")
+        let restoredOriginal = try store.chat("room")
+        #expect(restoredOriginal.media[0].id == originalID)
+        #expect(restoredOriginal.media[0].bytes == bigRaw)
+
+        // Toggle back to standard -> new UUID and compressed again.
+        #expect(try ChatMediaStaging.toggleAllOriginal(false, in: &draft, origins: &origins))
+        let recompressedID = draft.media[0].id
+        #expect(recompressedID != originalID)
+        #expect(draft.media[0].isOriginal == nil)
+        let recompressedInfo = try #require(ChatImageProcessor.inspect(draft.media[0].bytes))
+        #expect(recompressedInfo.pixelWidth == 1920)
+
+        // Edit photo -> isEdited becomes true; then reset editState to identity -> isEdited clears.
+        let editSession = try #require(ChatMediaStaging.makeDraftPreviewSession(draft: draft, opening: draft.media[0], origins: origins))
+        var edited = editSession.items
+        edited[0].editState = ChatImageEditState(quarterTurns: 1)
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: edited, useOriginal: false, hasChanges: true),
+            session: editSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(draft.media[0].isEdited == true)
+
+        let resetSession = try #require(ChatMediaStaging.makeDraftPreviewSession(draft: draft, opening: draft.media[0], origins: origins))
+        var resetItems = resetSession.items
+        resetItems[0].editState = .identity
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: resetItems, useOriginal: false, hasChanges: true),
+            session: resetSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(draft.media[0].isEdited == nil)
+
+        // Add a second photo, then uncheck first in draft preview -> only second remains.
+        let secondSession = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: [smallRaw],
+            existingDraft: draft
+        )
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: secondSession.items, useOriginal: false, hasChanges: false),
+            session: secondSession,
+            to: &draft,
+            origins: &origins
+        )
+        let survivingID = draft.media[1].id
+        let uncheckSession = try #require(ChatMediaStaging.makeDraftPreviewSession(draft: draft, opening: draft.media[0], origins: origins))
+        var unchecked = uncheckSession.items
+        unchecked[0].isSelected = false
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: unchecked, useOriginal: false, hasChanges: true),
+            session: uncheckSession,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(draft.media.count == 1 && draft.media[0].id == survivingID)
+        #expect(origins.count == 1 && origins[survivingID] != nil)
+    }
+
+    @Test func sendPureImagesOnlyAsSingleMessage() async throws {
+        defer { StagingMockProtocol.reset() }
+        StagingMockProtocol.configure { req, _ in
+            let url = req.url!
+            if req.httpMethod == "POST", url.path == "/api/conversations/chat/files" {
+                let body = Data(#"{"code":0,"data":77}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            throw URLError(.badServerResponse)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StagingMockProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
+
+        let raw1 = try makeTestJPEG(width: 120, height: 90)
+        let raw2 = try makeTestJPEG(width: 100, height: 100)
+        var draft = ChatDraft()
+        var origins: [UUID: DraftPhotoOrigin] = [:]
+        let session = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: [raw1, raw2],
+            existingDraft: draft
+        )
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: session.items, useOriginal: false, hasChanges: false),
+            session: session,
+            to: &draft,
+            origins: &origins
+        )
+        #expect(draft.text.isEmpty && draft.canSend)
+        #expect(StagingMockProtocol.recorded.isEmpty)
+
+        let seq = try await api.post(draft, to: "chat")
+        #expect(seq == 77)
+        #expect(StagingMockProtocol.recorded.count == 1)
+        let upload = StagingMockProtocol.recorded[0]
+        #expect(upload.method == "POST" && upload.path == "/api/conversations/chat/files")
+        let text = String(decoding: upload.body, as: UTF8.self)
+        #expect(text.contains("name=\"nonce\"\r\n\r\n\(draft.nonce)"))
+        #expect(text.contains("name=\"body\"\r\n\r\n\r\n"))
+        #expect(text.contains("filename=\"photo.jpg\""))
+        #expect(text.contains("filename=\"photo-2.jpg\""))
+    }
+
+    @Test func sendStagedImagesAndTextMergedIntoSingleMessageWithReply() async throws {
+        defer { StagingMockProtocol.reset() }
+        StagingMockProtocol.configure { req, _ in
+            let url = req.url!
+            if req.httpMethod == "POST", url.path == "/api/conversations/chat/files" {
+                let body = Data(#"{"code":0,"data":78}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            throw URLError(.badServerResponse)
+        }
+        let root = URL.temporaryDirectory.appending(path: String.requestID)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profile = AuthSession(
+            accountId: "merged-test",
+            member: Member(id: "demo", name: "阿林", initial: "林", color: "#4358d6", role: "成员")
+        )
+        let store = DraftStore(profile: profile, root: root)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StagingMockProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
+
+        let jpeg = try makeTestJPEG(width: 140, height: 100)
+        let png = try makeTestTransparentPNG(width: 120, height: 120)
+        var draft = ChatDraft()
+        var origins: [UUID: DraftPhotoOrigin] = [:]
+        let session = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: [jpeg, png],
+            existingDraft: draft
+        )
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: session.items, useOriginal: false, hasChanges: false),
+            session: session,
+            to: &draft,
+            origins: &origins
+        )
+        // User types text and sets reply AFTER staging photos.
+        draft.text = "一起看图 [OK]"
+        draft.reply = 3
+        draft.quote = "上一条"
+        draft.revise()
+        try store.store(draft, in: "chat")
+        let restored = try store.chat("chat")
+        #expect(restored == draft)
+        #expect(StagingMockProtocol.recorded.isEmpty)
+
+        let seq = try await api.post(restored, to: "chat")
+        #expect(seq == 78)
+        #expect(StagingMockProtocol.recorded.count == 1)
+        let upload = StagingMockProtocol.recorded[0]
+        #expect(upload.method == "POST" && upload.path == "/api/conversations/chat/files")
+        let payload = String(decoding: upload.body, as: UTF8.self)
+        #expect(payload.contains("name=\"nonce\"\r\n\r\n\(restored.nonce)"))
+        #expect(payload.contains("name=\"body\"\r\n\r\n一起看图 [OK]"))
+        #expect(payload.contains("name=\"reply\"\r\n\r\n3"))
+        #expect(payload.contains("filename=\"photo.jpg\"") && payload.contains("image/jpeg"))
+        #expect(payload.contains("filename=\"photo-2.png\"") && payload.contains("image/png"))
+    }
+
+    @MainActor @Test func stagedImageMessagePreservesAllPhotosAndTextAcrossFailureAndRetry() async throws {
+        defer { StagingMockProtocol.reset() }
+        var attempt = 0
+        StagingMockProtocol.configure { req, _ in
+            let url = req.url!
+            if req.httpMethod == "POST", url.path == "/api/conversations/chat/files" {
+                attempt += 1
+                if attempt == 1 {
+                    let body = Data(#"{"code":503,"message":"临时网络故障"}"#.utf8)
+                    return (HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!, body)
+                }
+                let body = Data(#"{"code":0,"data":88}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            throw URLError(.badServerResponse)
+        }
+        let root = URL.temporaryDirectory.appending(path: String.requestID)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profile = AuthSession(
+            accountId: "retry-stage-test",
+            member: Member(id: "demo", name: "阿林", initial: "林", color: "#4358d6", role: "成员")
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StagingMockProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
+        let workspace = Workspace(profile: profile, api: api, root: root)
+        workspace.activeChat = "chat"
+        let store = DraftStore(profile: profile, root: root)
+
+        let raw1 = try makeTestJPEG(width: 160, height: 120)
+        let raw2 = try makeTestJPEG(width: 180, height: 120)
+        var draft = ChatDraft()
+        var origins: [UUID: DraftPhotoOrigin] = [:]
+        let session = try ChatMediaStaging.makeIncomingPreviewSession(
+            source: .picker(pendingVideos: []),
+            rawPhotos: [raw1, raw2],
+            existingDraft: draft
+        )
+        var items = session.items
+        items[0].useOriginal = true
+        items[1].editState = ChatImageEditState(quarterTurns: 1)
+        try ChatMediaStaging.applyPreviewOutcome(
+            .confirm(items: items, useOriginal: false, hasChanges: true),
+            session: session,
+            to: &draft,
+            origins: &origins
+        )
+        draft.text = "图文失败重试"
+        draft.revise()
+        let expectedNonce = draft.nonce
+        try store.store(draft, in: "chat")
+
+        try workspace.enqueue(draft, in: "chat")
+        for _ in 0..<80 {
+            if workspace.outgoing["chat"]?.first?.failure != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let failedEntry = try #require(workspace.outgoing["chat"]?.first)
+        #expect(failedEntry.failure != nil)
+        #expect(failedEntry.draft.nonce == expectedNonce)
+        #expect(failedEntry.draft.text == "图文失败重试")
+        #expect(failedEntry.draft.media.count == 2)
+        #expect(failedEntry.draft.media[0].isOriginal == true)
+        #expect(failedEntry.draft.media[1].isEdited == true)
+
+        let pendingDisk = try store.outbox("chat").pending()
+        #expect(pendingDisk.count == 1 && pendingDisk[0] == draft)
+
+        workspace.retry(expectedNonce, in: "chat")
+        for _ in 0..<80 {
+            if case .accepted(88) = workspace.outgoing["chat"]?.first?.state { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(workspace.outgoing["chat"]?.first?.state == .accepted(88))
+        #expect(try store.outbox("chat").pending().isEmpty)
+        #expect(StagingMockProtocol.recorded.count == 2)
+        for req in StagingMockProtocol.recorded {
+            let text = String(decoding: req.body, as: UTF8.self)
+            #expect(text.contains("name=\"nonce\"\r\n\r\n\(expectedNonce)"))
+            #expect(text.contains("name=\"body\"\r\n\r\n图文失败重试"))
+            #expect(text.contains("filename=\"photo.jpg\""))
+            #expect(text.contains("filename=\"photo-2.jpg\""))
+        }
     }
 
     #if os(iOS)
