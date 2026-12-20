@@ -26,6 +26,7 @@ import {
   type NotModified,
   type Page,
   type Room,
+  type TopicMetaDto,
 } from '@/api/conversations'
 import { connectConversationEvents } from '@/api/conversationEvents'
 import { recordOrcaConversion, type OrcaConversionStatus } from '@/utils/chatOrcaHandoff'
@@ -1336,13 +1337,27 @@ export const useConversations = defineStore('conversations', () => {
             },
             () => {
               if (scope !== currentScope()) return
+              clearInboxEtag(scope)
               clearRoomMessageEtags(scope)
               conversionRefreshHint.value = { roomId: '', seqs: [], tick: ++conversionHintTick }
+              void refresh()
             },
-            ({ roomId, seqs }) => {
-              if (scope !== currentScope()) return
-              clearRoomMessageEtags(scope, roomId)
-              messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
+            {
+              onMessageUpdated: ({ roomId, seqs }) => {
+                if (scope !== currentScope()) return
+                clearRoomMessageEtags(scope, roomId)
+                messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
+              },
+              onTopicChanged: ({ roomId, parentRoomId }) => {
+                if (scope !== currentScope()) return
+                clearInboxEtag(scope)
+                clearRoomMessageEtags(scope, roomId)
+                if (parentRoomId) {
+                  clearRoomMessageEtags(scope, parentRoomId)
+                  conversionRefreshHint.value = { roomId: parentRoomId, seqs: [], tick: ++conversionHintTick }
+                }
+                void refresh()
+              },
             },
           )
         }
@@ -1552,12 +1567,30 @@ export const useConversations = defineStore('conversations', () => {
     receiptConfirmed()
   }
 
+  function applyTopicMeta(roomId: string, topic: TopicMetaDto, title?: string) {
+    const scope = currentScope()
+    const nextRooms = state.value.rooms.map((item) => {
+      if (item.id !== roomId) return item
+      return {
+        ...item,
+        ...(title ? { title } : {}),
+        roomKind: 'topic' as const,
+        topic,
+        completed: topic.status === 'resolved',
+      }
+    })
+    state.value = { ...state.value, rooms: nextRooms }
+    lastAppliedInboxSignature = inboxFullSignature(state.value)
+    if (scope) clearInboxEtag(scope)
+  }
+
   return {
     state,
     presenceFor,
     ready,
     error,
     refresh,
+    applyTopicMeta,
     confirmUrgent,
     confirmRecall,
     applyRecalls,

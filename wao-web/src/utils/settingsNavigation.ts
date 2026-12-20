@@ -42,6 +42,7 @@ export const SETTINGS_ENTRIES: Partial<Record<Category, Entry[]>> = {
     ['mac-backup', '加密备份与恢复', '备份位置、恢复密钥与数据恢复', 'ri-hard-drive-3-line'],
   ],
   management: [
+    ['orca-connector', 'Orca 连接器', '连接器令牌、接入命令与 Webhook 兜底', 'ri-plug-line'],
     ['capabilities', '能力中心', '能力、授权与外部连接', 'ri-box-3-line'],
     ['webhook', 'Webhook 配置', '前往能力中心管理机器人', 'ri-links-line'],
     ['jenkins', 'Jenkins 部署中心', '构建、部署记录与失败日志 · 新窗口打开', 'ri-hammer-line'],
@@ -106,6 +107,7 @@ const aliases: Record<string, string> = {
   'mac-startup': '开机启动 自启动 开机自启', 'mac-capture': '截屏 权限 OCR 贴图',
   'mac-update': '升级 版本更新 检查更新', 'mac-keys': '聊天快捷键 消息快捷键 画图快捷键 草图快捷键 便捷小记快捷键 快速小记快捷键 截图快捷键 贴图快捷键 热键 Orca 待决定快捷键',
   'mac-orca': 'Orca 待决定 待我决定 Needs you 角标 通知 快捷键',
+  'orca-connector': 'Orca 连接器 Connector Token 令牌 MCP Webhook 话题 双向',
   capabilities: 'MCP CLI', about: '品牌 故事',
 }
 

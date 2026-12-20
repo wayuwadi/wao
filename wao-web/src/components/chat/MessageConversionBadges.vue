@@ -5,14 +5,21 @@ import { cancelOrcaDispatch, listOrcaDispatches, type OrcaDispatch } from '@/api
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
-type SupportedKind = 'todo' | 'task' | 'note' | 'orca'
-const ORDER: SupportedKind[] = ['todo', 'task', 'note', 'orca']
+type SupportedKind = 'topic' | 'todo' | 'task' | 'note' | 'orca'
+const ORDER: SupportedKind[] = ['topic', 'todo', 'task', 'note', 'orca']
 
 const META: Record<SupportedKind, { short: string; full: string; icon: string }> = {
+  topic: { short: '话题', full: '聊天话题', icon: 'ri-hashtag' },
   todo: { short: '待办', full: '个人待办', icon: 'ri-checkbox-circle-line' },
   task: { short: '任务', full: '项目任务', icon: 'ri-task-line' },
   note: { short: '小记', full: '小记', icon: 'ri-sticky-note-line' },
   orca: { short: 'Orca', full: 'Orca 执行', icon: 'ri-flashlight-line' },
+}
+
+const TOPIC_STATUS_LABELS: Record<string, string> = {
+  open: '进行中',
+  needs_user: '待确认',
+  resolved: '已完成',
 }
 
 const ORCA_STATUS_LABELS: Record<string, string> = {
@@ -36,6 +43,7 @@ interface BadgeGroup {
   kind: SupportedKind
   items: MessageConversion[]
   failed: boolean
+  topicStatus?: string
   icon: string
   shortLabel: string
   title: string
@@ -62,12 +70,29 @@ const groups = computed<BadgeGroup[]>(() => {
     const latest = list[list.length - 1]!
     const failed = kind === 'orca' && latest.status === 'failed'
     const base = META[kind]
+    let shortLabel = failed ? '失败' : base.short
+    let topicStatus: string | undefined
+    if (kind === 'topic') {
+      topicStatus = latest.targetStatus || 'open'
+      const botLabel = latest.meta?.label?.trim()
+      const titleSnippet = latest.targetTitle?.trim()
+        ? Array.from(latest.targetTitle.trim()).slice(0, 10).join('')
+        : ''
+      if (list.length === 1) {
+        shortLabel = botLabel
+          ? `话题 · ${botLabel}`
+          : titleSnippet
+            ? `话题 · ${titleSnippet}`
+            : base.short
+      }
+    }
     out.push({
       kind,
       items: list,
       failed,
+      topicStatus,
       icon: failed ? 'ri-error-warning-line' : base.icon,
-      shortLabel: failed ? '失败' : base.short,
+      shortLabel,
       title: buildGroupTitle(kind, list, failed),
     })
   }
@@ -146,6 +171,13 @@ async function handleCancelDispatch(dispatch: OrcaDispatch) {
 
 function itemSummary(item: MessageConversion): string {
   const kind = item.kind as SupportedKind
+  if (kind === 'topic') {
+    const title = item.targetTitle ? `「${item.targetTitle}」` : ''
+    const bot = item.meta?.label ? ` · ${item.meta.label}` : ''
+    const stateKey = item.targetStatus || 'open'
+    const state = TOPIC_STATUS_LABELS[stateKey] ? `（${TOPIC_STATUS_LABELS[stateKey]}）` : ''
+    return `${item.creatorName} 开启了话题${title}${bot}${state}`
+  }
   if (kind === 'orca') {
     const stateText = ORCA_STATUS_LABELS[item.status] || item.status
     const label = item.meta?.label ? ` · ${item.meta.label}` : ''
@@ -237,7 +269,11 @@ function openFromPopover(item: MessageConversion) {
       :ref="(el) => setAnchor(group.kind, el)"
       type="button"
       class="im-conv-chip"
-      :class="[`is-${group.kind}`, { 'is-failed': group.failed }]"
+      :class="[
+        `is-${group.kind}`,
+        { 'is-failed': group.failed },
+        group.topicStatus ? `is-topic-${group.topicStatus}` : '',
+      ]"
       :title="group.title"
       :aria-label="group.title"
       :aria-expanded="openKind === group.kind"
@@ -365,6 +401,30 @@ function openFromPopover(item: MessageConversion) {
   white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-topic {
+  color: var(--wao-primary-text);
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-topic:hover {
+  border-color: var(--wao-primary);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-topic.is-topic-needs_user {
+  color: var(--wao-warning-strong);
+  background: var(--wao-warning-bg);
+  border-color: var(--wao-warning-line);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-topic.is-topic-needs_user:hover {
+  border-color: var(--wao-warning);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-topic.is-topic-resolved {
+  color: var(--wao-success-strong);
+  background: var(--wao-success-bg);
+  border-color: var(--wao-success-line);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-topic.is-topic-resolved:hover {
+  border-color: var(--wao-success);
 }
 .im-conv-rail > button.im-conv-chip[type='button'].is-todo {
   color: var(--wao-success-strong);

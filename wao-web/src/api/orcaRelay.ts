@@ -45,6 +45,9 @@ export interface OrcaDispatch {
   botId: string
   botName: string
   mode: OrcaSendMode
+  dispatchKind?: 'handoff' | 'topic_turn' | string
+  targetChatId?: string | null
+  resultChatId?: string | null
   roomId: string
   seqs: number[]
   includeQuotes: boolean

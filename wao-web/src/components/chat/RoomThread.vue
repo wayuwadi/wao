@@ -72,6 +72,8 @@ import { buildChatNotePayload, buildChatTodoPayload } from '@/utils/chatNotePayl
 import { materializeChatAttachments } from '@/utils/chatImageMaterialize'
 import { toast } from '@/composables/toast'
 import OrcaHandoffDialog from './OrcaHandoffDialog.vue'
+import TopicContextBar from './TopicContextBar.vue'
+import TopicCreateDialog from './TopicCreateDialog.vue'
 import {
   extractChatOrcaPayload,
   loadOrcaLocalRecords,
@@ -123,6 +125,8 @@ const account = session.account?.accountId,
   id = props.room.id
 const archivePair = computed(() => props.room.direct && props.people.length === 2 &&
   ['wg', 'wd'].includes(me) && ['wg', 'wd'].every(id => props.people.some(p => p.memberId === id)))
+const isTopic = computed(() => props.room.roomKind === 'topic')
+const isGroupRoom = computed(() => !props.room.direct && !isTopic.value)
 const isOwner = computed(() => me === props.room.ownerId)
 const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
 const outbox = useConversationOutbox()
@@ -1102,6 +1106,15 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     disabled: !canAskAi(m, pending) || busy.value,
     run: () => askMessageAi(m, pending),
   })
+  if (!isTopic.value) {
+    items.push({
+      id: 'topic',
+      label: '开启话题',
+      icon: 'ri-hashtag',
+      disabled: !(seq > 0) || m.recalled || busy.value,
+      run: () => openTopicCreate([{ ...m, seq }]),
+    })
+  }
   items.push({
     id: 'orca',
     label: '转到 Orca 去实现',
@@ -1147,6 +1160,47 @@ function normalizeActionMessages(messages: im.Message[]): im.Message[] {
 const orcaPayload = ref<ChatOrcaHandoffPayload>()
 const orcaExistingRecord = ref<OrcaLocalRecord | null>(null)
 const orcaSharedConversions = ref<im.MessageConversion[]>([])
+const topicSourceMessages = ref<im.Message[] | null>(null)
+function openTopicCreate(messages: im.Message[]) {
+  const normalized = normalizeActionMessages(messages)
+  if (!normalized.length) return
+  topicSourceMessages.value = normalized
+}
+function communicationRouteName(): 'communication' | 'communication-window' {
+  return router.currentRoute.value.name === 'communication-window'
+    ? 'communication-window'
+    : 'communication'
+}
+async function navigateToRoom(roomId: string, messageSeq?: number) {
+  await router.push({
+    name: communicationRouteName(),
+    query: {
+      room: roomId,
+      ...(messageSeq && messageSeq > 0 ? { message: String(messageSeq) } : {}),
+    },
+  })
+}
+function openParentRoom(parentRoomId: string, sourceSeq?: number) {
+  void navigateToRoom(parentRoomId, sourceSeq)
+}
+function onTopicMetaUpdated(updated: im.TopicMetaDto) {
+  store.applyTopicMeta(id, updated)
+  void store.refresh()
+}
+async function onTopicCreated(detail: im.TopicDetailDto) {
+  topicSourceMessages.value = null
+  orcaPayload.value = undefined
+  orcaExistingRecord.value = null
+  orcaSharedConversions.value = []
+  exitMultiSelect()
+  const sourceSeqs = detail.topic?.sourceSeqs ?? []
+  if (detail.conversions?.length && sourceSeqs.length) {
+    store.applyRoomConversions(id, sourceSeqs, detail.conversions)
+  }
+  await store.refresh()
+  toast(`已开启话题「${detail.title}」`, 'ri-hashtag')
+  await navigateToRoom(detail.roomId)
+}
 function enterMultiSelect(initialSeq?: number) {
   messageMenu.value?.close()
   closeReactions()
@@ -2732,6 +2786,18 @@ function openConversionTarget(item: im.MessageConversion) {
     void openOrcaConversionTarget(item)
     return
   }
+  if (item.kind === 'topic') {
+    if (!item.accessible) return
+    const targetRoomId = item.targetId?.trim()
+    if (targetRoomId) {
+      void navigateToRoom(targetRoomId)
+      return
+    }
+    if (item.targetRoute) {
+      void router.push(item.targetRoute)
+    }
+    return
+  }
   if (!item.accessible || !item.targetRoute) return
   const icon = item.kind === 'note' ? 'ri-sticky-note-line' : 'ri-checkbox-circle-line'
   messageLinks.openSidebar({
@@ -3257,9 +3323,10 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         >{{ otherUnreadBadge }}</span>
       </button>
-      <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ title.slice(0, 1) }}</ChatAvatarImage></span>
+      <span v-if="isTopic" class="im-avatar im-topic-avatar" aria-hidden="true"><i class="ri-hashtag" /></span>
+      <GroupAvatar v-else-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ title.slice(0, 1) }}</ChatAvatarImage></span>
       <div class="im-grow im-title-wrap">
-        <template v-if="!room.direct && canManage">
+        <template v-if="isGroupRoom && canManage">
           <input
             v-if="editingTitle"
             ref="titleInput"
@@ -3286,7 +3353,7 @@ onBeforeUnmount(() => {
           {{ title }}
         </button>
         <button
-          v-if="!room.direct"
+          v-if="isGroupRoom"
           type="button"
           class="im-member-count"
           aria-label="查看群成员"
@@ -3294,7 +3361,7 @@ onBeforeUnmount(() => {
         >
           {{ people.length }} 人
         </button>
-        <button v-else ref="deviceAnchor" type="button" class="im-icon im-device"
+        <button v-else-if="room.direct && !isTopic" ref="deviceAnchor" type="button" class="im-icon im-device"
           :class="{ outdated: peer?.clientOutdated }" aria-label="在线状态与双方版本" :aria-expanded="deviceOpen"
           aria-haspopup="dialog" :title="[peerVersionTooltip, ownVersion?.label].filter(Boolean).join(' · ') || '在线状态与双方版本'"
           @click="deviceOpen = !deviceOpen">
@@ -3318,7 +3385,7 @@ onBeforeUnmount(() => {
           </button>
         </WaoPopover>
       </div>
-      <div v-if="peer" class="im-direct-statuses">
+      <div v-if="peer && !isTopic" class="im-direct-statuses">
         <DirectWaterStatus :key="'water:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
         <span class="im-direct-status-sep" aria-hidden="true" />
         <DirectReadyStatus :key="'ready:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
@@ -3328,7 +3395,15 @@ onBeforeUnmount(() => {
         <WaoActionIcon icon="ri-more-fill" />
       </button>
     </header>
-    <GroupConversationTabs v-if="!room.direct" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
+    <TopicContextBar
+      v-if="isTopic && room.topic"
+      :room="room"
+      :topic="room.topic"
+      :member-id="me"
+      @open-parent="openParentRoom"
+      @updated="onTopicMetaUpdated"
+    />
+    <GroupConversationTabs v-if="isGroupRoom" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
     <div
       ref="stream"
       class="im-scroll im-grow im-stream"
@@ -3366,6 +3441,7 @@ onBeforeUnmount(() => {
           :class="{
             own: mine(m),
             continued,
+            'is-bot-message': m.senderId.startsWith('bot:') && !isAiAnswerMessage(m),
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
             'im-message-located': !pending && highlight === m.seq,
@@ -3394,11 +3470,11 @@ onBeforeUnmount(() => {
           </div>
           <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m) }">
             <i v-if="isAiAnswerMessage(m)" class="ri-sparkling-2-line" aria-hidden="true" />
-            <ChatAvatarImage v-else :src="avatarFor(m.senderId)">{{ m.author.slice(0, 1) }}</ChatAvatarImage>
+            <ChatAvatarImage v-else :src="avatarFor(m.senderId)"><i v-if="m.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" /><template v-else>{{ m.author.slice(0, 1) }}</template></ChatAvatarImage>
           </span>
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
-              >{{ m.author }}　{{ time(m.createdAt) }}
+              >{{ m.author }}<span v-if="m.senderId.startsWith('bot:') && !isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
               {{ m.revision && !isAiAnswerMessage(m) ? ' · 已编辑' : '' }}</small
             >
             <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m)">已编辑</small>
@@ -3507,6 +3583,7 @@ onBeforeUnmount(() => {
                     <i class="ri-reply-line" aria-hidden="true" /> <span>引用回复</span>
                   </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
+                  <button v-if="!isTopic && m.seq > 0" aria-label="开启话题" title="开启话题" :disabled="busy" @click="openTopicCreate([m])"><i class="ri-hashtag" /></button>
                   <button v-if="m.seq > 0" aria-label="转任务" title="转任务到我的收集箱" :disabled="busy" @click="toInbox([m])"><i class="ri-task-line" /></button>
                   <button v-if="m.seq > 0 && canSaveToNote(m)" aria-label="转小记" title="转小记" :disabled="busy" @click="toNote([m])"><i class="ri-sticky-note-line" /></button>
                   <button v-if="canAskAi(m, pending)" type="button" aria-label="问 AI" title="问 AI（联网查找）" :disabled="!!askingSeqs[pending?.seq || m.seq]" @click="askMessageAi(m, pending)"><i class="ri-sparkling-2-line" aria-hidden="true" /></button>
@@ -3565,6 +3642,15 @@ onBeforeUnmount(() => {
         >
           <i v-if="!(busy && multiAction === 'todo')" class="ri-task-line" aria-hidden="true" />
           转任务 ({{ chosenForAction.length }})
+        </WaoButton>
+        <WaoButton
+          v-if="!isTopic"
+          variant="secondary"
+          :disabled="!chosenForAction.length || busy"
+          @click="openTopicCreate(chosenForAction)"
+        >
+          <i class="ri-hashtag" aria-hidden="true" />
+          开启话题 ({{ chosenForAction.length }})
         </WaoButton>
         <WaoButton
           variant="secondary"
@@ -3826,13 +3912,18 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="hasOlder" @click="history">加载更早消息</button>
     </template>
-    <GroupBots :key="String(canManage)" v-else-if="drawer==='bots'" :room-id="id" :can-manage="canManage"/>
-    <GroupProfile v-else-if="drawer==='profile'" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
+    <GroupBots :key="String(canManage)" v-else-if="drawer==='bots' && isGroupRoom" :room-id="id" :can-manage="canManage"/>
+    <GroupProfile v-else-if="drawer==='profile' && isGroupRoom" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
     <template v-else-if="drawer === 'info'">
-      <template v-if="!room.direct">
+      <template v-if="isGroupRoom">
         <button class="im-profile-link" @click="drawer='profile'"><GroupAvatar :room="room"/><span class="im-grow"><b>{{title}}</b><small>{{canManage?'编辑群信息':'查看群信息'}}</small></span><i class="ri-arrow-right-s-line"/></button>
         <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
         <button aria-label="群机器人" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">群机器人</b><i class="ri-arrow-right-s-line"/></button>
+      </template>
+      <template v-else-if="isTopic">
+        <b>{{ title }}</b>
+        <small class="im-caption">{{ room.topic?.visibility === 'private' ? '私密话题 · 仅自己可见' : '共享话题 · 参与成员可见' }}</small>
+        <div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{p.name.slice(0,1)}}</ChatAvatarImage></span>{{p.name}}</div>
       </template>
       <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{p.name.slice(0,1)}}</ChatAvatarImage></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
       <div class="im-setting-options">
@@ -3840,8 +3931,8 @@ onBeforeUnmount(() => {
         <button role="switch" :aria-checked="room.muted" :disabled="busy" @click="settings({ muted: !room.muted })">消息免打扰<span /></button>
       </div>
       <ConversationDailyArchiveSettings v-if="archivePair" />
-      <WaoButton v-if="!room.direct && me === room.ownerId" variant="danger" @click="dissolve">解散群组</WaoButton>
-      <WaoButton v-else-if="!room.direct" variant="danger" @click="removeMember(me)">退出群聊</WaoButton>
+      <WaoButton v-if="(isGroupRoom || isTopic) && me === room.ownerId" variant="danger" @click="dissolve">{{ isTopic ? '解散话题' : '解散群组' }}</WaoButton>
+      <WaoButton v-else-if="isGroupRoom" variant="danger" @click="removeMember(me)">退出群聊</WaoButton>
     </template>
     <template v-else>
       <div class="im-ai-body im-scroll">
@@ -3897,6 +3988,15 @@ onBeforeUnmount(() => {
     @close="orcaPayload = undefined; orcaExistingRecord = null; orcaSharedConversions = []"
     @sent="onOrcaSent"
     @dispatched="onOrcaDispatched"
+    @topic-created="onTopicCreated"
     @cancelled="onOrcaCancelled"
+  />
+  <TopicCreateDialog
+    v-if="topicSourceMessages"
+    :parent-room="room"
+    :parent-room-title="title"
+    :source-messages="topicSourceMessages"
+    @close="topicSourceMessages = null"
+    @created="onTopicCreated"
   />
 </template>
