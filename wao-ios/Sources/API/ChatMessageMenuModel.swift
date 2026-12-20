@@ -25,6 +25,7 @@ enum ChatMessageCopyKind: Equatable {
 enum ChatMessageActionKind: String, Equatable, Identifiable {
     case copy
     case reply
+    case topic
     case orca
     case select
     case collect
@@ -101,6 +102,11 @@ enum ChatMessageMenuModel {
             kind: .reply,
             title: "回复",
             systemImage: "arrowshape.turn.up.left"
+        ))
+        result.append(ChatMessageMenuItem(
+            kind: .topic,
+            title: "开启话题",
+            systemImage: "number.circle"
         ))
         result.append(ChatMessageMenuItem(
             kind: .orca,

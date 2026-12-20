@@ -200,6 +200,9 @@ final class Workspace: ObservableObject {
     @Published private(set) var lastConversionUpdate: ConversionUpdate?
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
+    @Published private(set) var topics: [TopicListItem] = []
+    @Published private(set) var topicEventTick = 0
+    @Published private(set) var lastTopicChangedRoomId: String?
 
     private var inboxRequest = 0
     private var inboxEtag: String?
@@ -311,8 +314,15 @@ final class Workspace: ObservableObject {
     }
 
     func roomTitle(for room: Room) -> String {
+        if room.isTopic {
+            return room.title.trimmed.isEmpty ? "未命名话题" : room.title
+        }
         if room.direct, let peer = peerByRoom[room.id] { return peer.name }
         return room.title.trimmed.isEmpty ? (room.direct ? "私聊" : "群聊") : room.title
+    }
+
+    func room(id: String) -> Room? {
+        inbox.rooms.first { $0.id == id }
     }
 
     func roomReadSeq(for room: String) -> Int {
@@ -687,6 +697,89 @@ final class Workspace: ObservableObject {
         return cancelled
     }
 
+    // MARK: - Conversation Topics
+
+    @discardableResult
+    func refreshTopics(status: String = "all", parentRoomId: String? = nil, limit: Int = 50) async throws -> [TopicListItem] {
+        guard network.isOnline else { return topics }
+        let items = try await api.listTopics(status: status, parentRoomId: parentRoomId, limit: limit)
+        topics = items
+        return items
+    }
+
+    @discardableResult
+    func createTopic(_ request: CreateTopicRequest) async throws -> TopicDetailResponse {
+        guard network.isOnline else {
+            throw APIError.server("开启话题需要联网")
+        }
+        let detail = try await api.createTopic(request)
+        if let parentRoomId = request.parentRoomId, !parentRoomId.isEmpty {
+            let seqs = request.sourceSeqs ?? []
+            if let convs = detail.conversions, !convs.isEmpty {
+                let targetSeqs = seqs.isEmpty ? Array(Set(convs.map(\.seq))).sorted() : seqs
+                applyServerConversions(convs, in: parentRoomId, for: targetSeqs)
+            } else if !seqs.isEmpty, let refreshed = try? await api.conversions(in: parentRoomId, seqs: seqs) {
+                applyServerConversions(refreshed, in: parentRoomId, for: seqs)
+            }
+        }
+        inboxEtag = nil
+        await refreshInbox()
+        lastTopicChangedRoomId = detail.roomId
+        topicEventTick += 1
+        return detail
+    }
+
+    @discardableResult
+    func updateTopic(roomId: String, _ request: UpdateTopicRequest) async throws -> TopicMeta {
+        guard network.isOnline else {
+            throw APIError.server("更新话题需要联网")
+        }
+        let updated = try await api.updateTopic(roomId: roomId, request)
+        applyTopicMetaLocally(updated, roomId: roomId, title: request.title)
+        inboxEtag = nil
+        await refreshInbox()
+        lastTopicChangedRoomId = roomId
+        topicEventTick += 1
+        return updated
+    }
+
+    @discardableResult
+    func syncTopicToOrca(roomId: String, instruction: String? = nil, targetNodeId: String? = nil) async throws -> OrcaDispatch {
+        guard network.isOnline else {
+            throw APIError.server("同步给 Orca 需要联网")
+        }
+        let dispatch = try await api.syncTopicToOrca(roomId: roomId, instruction: instruction, targetNodeId: targetNodeId)
+        inboxEtag = nil
+        if let meta = try? await api.getTopic(roomId: roomId) {
+            applyTopicMetaLocally(meta, roomId: roomId)
+        }
+        await refreshInbox()
+        lastTopicChangedRoomId = roomId
+        topicEventTick += 1
+        return dispatch
+    }
+
+    func loadTopicMeta(roomId: String) async throws -> TopicMeta {
+        let meta = try await api.getTopic(roomId: roomId)
+        applyTopicMetaLocally(meta, roomId: roomId)
+        return meta
+    }
+
+    private func applyTopicMetaLocally(_ meta: TopicMeta, roomId: String, title: String? = nil) {
+        guard let index = inbox.rooms.firstIndex(where: { $0.id == roomId }) else { return }
+        var updatedRooms = inbox.rooms
+        updatedRooms[index] = updatedRooms[index].withTopic(meta, title: title?.trimmed.isEmpty == false ? title?.trimmed : nil)
+        inbox = Inbox(
+            rooms: updatedRooms,
+            people: inbox.people,
+            onlineByMember: inbox.onlineByMember,
+            activityByMember: inbox.activityByMember
+        )
+        persistedInboxRooms = updatedRooms
+        try? drafts.storeCachedInbox(inbox)
+        inboxRevision += 1
+    }
+
     func pushConversion(room: String, seq: Int, kind: ConversionKind, targetId: String) async {
         await pushConversions(room: room, seqs: [seq], kind: kind, targetId: targetId)
     }
@@ -717,12 +810,20 @@ final class Workspace: ObservableObject {
 
     func handleConversationEvent(_ event: APIClient.ConversationEvent) async {
         guard network.isOnline else { return }
-        if let fetched = try? await api.conversions(in: event.roomId, seqs: event.seqs) {
-            applyServerConversions(fetched, in: event.roomId, for: event.seqs)
-        } else {
-            lastConversionUpdate = ConversionUpdate(roomId: event.roomId, seqs: event.seqs, items: nil)
-            lastConversionEvent = event
-            conversionEventTick += 1
+        switch event.kind {
+        case .conversionChanged:
+            if let fetched = try? await api.conversions(in: event.roomId, seqs: event.seqs) {
+                applyServerConversions(fetched, in: event.roomId, for: event.seqs)
+            } else {
+                lastConversionUpdate = ConversionUpdate(roomId: event.roomId, seqs: event.seqs, items: nil)
+                lastConversionEvent = event
+                conversionEventTick += 1
+            }
+        case .topicChanged:
+            inboxEtag = nil
+            await refreshInbox()
+            lastTopicChangedRoomId = event.roomId
+            topicEventTick += 1
         }
     }
 

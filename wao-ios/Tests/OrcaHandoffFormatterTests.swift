@@ -230,26 +230,26 @@ struct OrcaHandoffFormatterTests {
     }
 
     @Test func menuOrderAndAdaptiveCopyRules() {
-        // Own editable text: 8 items, copy text first, destructive recall last
+        // Own editable text: 9 items, copy text first, destructive recall last
         let ownText = makeMessage(seq: 1, body: "今天进度")
         let ownItems = ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(ownItems.map(\.kind) == [.copy, .reply, .orca, .select, .collect, .note, .edit, .recall])
+        #expect(ownItems.map(\.kind) == [.copy, .reply, .topic, .orca, .select, .collect, .note, .edit, .recall])
         #expect(ownItems.first?.title == "复制文字")
         #expect(ownItems.last?.title == "撤回消息")
         #expect(ownItems.last?.isDestructive == true)
 
-        // Own non-editable (task mention / snapshot card): 7 items, no edit
+        // Own non-editable (task mention / snapshot card): 8 items, no edit
         let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
         let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
-        #expect(mentionItems.map(\.kind) == [.copy, .reply, .orca, .select, .collect, .note, .recall])
+        #expect(mentionItems.map(\.kind) == [.copy, .reply, .topic, .orca, .select, .collect, .note, .recall])
         #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
         #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
         #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
 
-        // Peer text: 6 items, no edit, no recall
+        // Peer text: 7 items, no edit, no recall
         let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")
         let peerItems = ChatMessageMenuModel.items(for: peerText, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(peerItems.map(\.kind) == [.copy, .reply, .orca, .select, .collect, .note])
+        #expect(peerItems.map(\.kind) == [.copy, .reply, .topic, .orca, .select, .collect, .note])
 
         // Image only: copy image first
         let imageAtt = [Attachment(seq: 4, idx: 0, fileName: "pic.png", mediaType: "image/png")]
@@ -275,7 +275,7 @@ struct OrcaHandoffFormatterTests {
         let voiceAtt = [Attachment(seq: 7, idx: 0, fileName: "voice-4s.m4a", mediaType: "audio/mp4")]
         let voiceOnly = makeMessage(seq: 7, body: "", fileName: "voice-4s.m4a", mediaType: "audio/mp4")
         let voiceItems = ChatMessageMenuModel.items(for: voiceOnly, mine: true, files: voiceAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(voiceItems.map(\.kind) == [.reply, .orca, .select, .collect, .note, .recall])
+        #expect(voiceItems.map(\.kind) == [.reply, .topic, .orca, .select, .collect, .note, .recall])
 
         // Recalled, seq<=0, selecting mode -> empty
         #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 8, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)

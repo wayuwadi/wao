@@ -13,7 +13,7 @@ struct MessageBubble: View {
     let toggle: (String) -> Void
     let botVersion: Int?
     let action: (Action) -> Void
-    enum Action { case edit, recall, collect, note, restore, orca, select }
+    enum Action { case edit, recall, collect, note, restore, topic, orca, select }
     let canRestore: Bool
     let conversions: [MessageConversionItem]
     let hasOwnTodo: Bool
@@ -42,11 +42,36 @@ struct MessageBubble: View {
         return group.count > 2 ? first + "等 \(group.count) 人" : first
     }
 
+    private var isBot: Bool {
+        message.senderId.hasPrefix("bot:")
+    }
+
+    private var botAccentColor: Color {
+        let palette: [Color] = [.teal, .indigo, .wao, .blue, .purple]
+        return palette[message.author.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
+    }
+
+    @ViewBuilder
     private var avatar: some View {
-        let bot = message.senderId.hasPrefix("bot:")
-        let person = space.person(in: room, member: message.senderId)
-        return Avatar(name: message.author, size: 34, source: bot ? String(message.senderId.dropFirst(4)) : message.senderId,
-                      version: bot ? botVersion : person?.avatarVersion, botRoom: bot ? room : nil)
+        if isBot && (botVersion == nil || botVersion == 0) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 34 * 0.36, style: .continuous)
+                    .fill(botAccentColor.opacity(0.16))
+                Image(systemName: "sparkles")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(botAccentColor)
+            }
+            .frame(width: 34, height: 34)
+            .overlay {
+                RoundedRectangle(cornerRadius: 34 * 0.36, style: .continuous)
+                    .stroke(botAccentColor.opacity(0.28), lineWidth: 1)
+            }
+            .accessibilityHidden(true)
+        } else {
+            let person = space.person(in: room, member: message.senderId)
+            Avatar(name: message.author, size: 34, source: isBot ? String(message.senderId.dropFirst(4)) : message.senderId,
+                   version: isBot ? botVersion : person?.avatarVersion, botRoom: isBot ? room : nil)
+        }
     }
 
     var body: some View {
@@ -68,7 +93,17 @@ struct MessageBubble: View {
                 if mine { Spacer(minLength: 12) } else { avatar }
                 VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        if !mine { Text(message.author).fontWeight(.medium) }
+                        if !mine {
+                            Text(message.author).fontWeight(.medium)
+                            if isBot {
+                                Text("Bot")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(botAccentColor)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(botAccentColor.opacity(0.14), in: Capsule())
+                            }
+                        }
                         if let receipt {
                             Text(receipt.label)
                                 .fontWeight(receipt.unread > 0 ? .medium : .regular)
@@ -122,12 +157,19 @@ struct MessageBubble: View {
                         }
                     }
                     .padding(.horizontal, 13).padding(.vertical, 10)
-                    .background(mine ? Color.wao.opacity(0.14) : Color(.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(
+                        mine
+                            ? Color.wao.opacity(0.14)
+                            : (isBot ? botAccentColor.opacity(0.08) : Color(.secondarySystemGroupedBackground)),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
                     .overlay {
                         if isActionHighlighted || (selecting && isSelected) {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .stroke(Color.wao, lineWidth: 1.5)
+                        } else if isBot && !mine {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(botAccentColor.opacity(0.22), lineWidth: 1)
                         }
                     }
                     .allowsHitTesting(!selecting)

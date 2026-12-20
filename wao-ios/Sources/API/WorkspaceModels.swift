@@ -86,6 +86,9 @@ struct Inbox: Codable, Equatable {
         }
     }
     func title(for room: Room, me: String) -> String {
+        if room.isTopic {
+            return room.title.trimmed.isEmpty ? "未命名话题" : room.title
+        }
         if room.direct, let peer = people.first(where: { $0.roomId == room.id && $0.memberId != me }) {
             return peer.name
         }
@@ -134,6 +137,74 @@ struct Room: Identifiable, Codable, Equatable {
     let preview: String?
     let manualUnread: Bool?
     let avatarVersion: Int?
+    let completed: Bool?
+    let roomKind: String?
+    let topic: TopicMeta?
+
+    init(
+        id: String,
+        title: String,
+        updatedAt: String,
+        direct: Bool,
+        pinned: Bool,
+        muted: Bool,
+        unread: Int,
+        lastSeq: Int,
+        readSeq: Int,
+        joinedSeq: Int?,
+        latestUnreadSeq: Int?,
+        preview: String?,
+        manualUnread: Bool?,
+        avatarVersion: Int?,
+        completed: Bool? = nil,
+        roomKind: String? = nil,
+        topic: TopicMeta? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.updatedAt = updatedAt
+        self.direct = direct
+        self.pinned = pinned
+        self.muted = muted
+        self.unread = unread
+        self.lastSeq = lastSeq
+        self.readSeq = readSeq
+        self.joinedSeq = joinedSeq
+        self.latestUnreadSeq = latestUnreadSeq
+        self.preview = preview
+        self.manualUnread = manualUnread
+        self.avatarVersion = avatarVersion
+        self.completed = completed
+        self.roomKind = roomKind
+        self.topic = topic
+    }
+
+    var isTopic: Bool { roomKind == "topic" || topic != nil }
+    var isCompleted: Bool { completed == true || topic?.isResolved == true }
+    var isGroup: Bool { !direct && !isTopic }
+
+    func withTopic(_ updatedTopic: TopicMeta, title updatedTitle: String? = nil, completed updatedCompleted: Bool? = nil) -> Room {
+        Room(
+            id: id,
+            title: updatedTitle ?? title,
+            updatedAt: updatedTopic.updatedAt ?? updatedAt,
+            direct: direct,
+            pinned: pinned,
+            muted: muted,
+            unread: unread,
+            lastSeq: lastSeq,
+            readSeq: readSeq,
+            joinedSeq: joinedSeq,
+            latestUnreadSeq: latestUnreadSeq,
+            preview: preview,
+            manualUnread: manualUnread,
+            avatarVersion: avatarVersion,
+            completed: updatedCompleted ?? (updatedTopic.isResolved ? true : false),
+            roomKind: roomKind ?? "topic",
+            topic: updatedTopic
+        )
+    }
+
     var previewText: String {
         guard let value = preview?.trimmed, !value.isEmpty else { return "暂无消息" }
         if value.hasPrefix("video-") && value.hasSuffix(".mp4") { return "[视频]" }
@@ -146,6 +217,14 @@ struct Room: Identifiable, Codable, Equatable {
 struct Conversation: Hashable, Identifiable {
     let id, name: String
     let direct: Bool
+    let isTopic: Bool
+
+    init(id: String, name: String, direct: Bool, isTopic: Bool = false) {
+        self.id = id
+        self.name = name
+        self.direct = direct
+        self.isTopic = isTopic
+    }
 }
 
 struct Message: Identifiable, Codable, Equatable {
@@ -206,7 +285,7 @@ struct Reaction: Codable, Hashable {
 }
 
 enum ConversionKind: Codable, Equatable, Hashable {
-    case note, todo, task, orca
+    case note, todo, task, topic, orca
     case unknown(String)
 
     init(from decoder: Decoder) throws {
@@ -215,6 +294,7 @@ enum ConversionKind: Codable, Equatable, Hashable {
         case "note": self = .note
         case "todo": self = .todo
         case "task": self = .task
+        case "topic": self = .topic
         case "orca": self = .orca
         default: self = .unknown(value)
         }
@@ -230,6 +310,7 @@ enum ConversionKind: Codable, Equatable, Hashable {
         case .note: return "note"
         case .todo: return "todo"
         case .task: return "task"
+        case .topic: return "topic"
         case .orca: return "orca"
         case .unknown(let value): return value
         }
@@ -240,7 +321,8 @@ enum ConversionKind: Codable, Equatable, Hashable {
         case .todo: return 0
         case .task: return 1
         case .note: return 2
-        case .orca: return 3
+        case .topic: return 3
+        case .orca: return 4
         case .unknown: return 99
         }
     }
@@ -759,6 +841,9 @@ struct OrcaDispatch: Codable, Equatable, Identifiable {
     let updatedAt: String
     let expiresAt: String
     let finishedAt: String?
+    let dispatchKind: String?
+    let targetChatId: String?
+    let resultChatId: String?
 }
 
 struct CreateOrcaDispatchResponse: Codable, Equatable {
@@ -769,4 +854,333 @@ struct CreateOrcaDispatchResponse: Codable, Equatable {
 struct OrcaPrefs: Codable, Equatable {
     var botId: String
     var mode: OrcaSendMode
+}
+
+// MARK: - Conversation Topics
+
+enum TopicStatus: String, Codable, CaseIterable, Equatable {
+    case open
+    case needsUser = "needs_user"
+    case resolved
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = TopicStatus(rawValue: raw) ?? .open
+    }
+
+    var label: String {
+        switch self {
+        case .open: return "进行中"
+        case .needsUser: return "待确认"
+        case .resolved: return "已完成"
+        }
+    }
+}
+
+enum TopicVisibility: String, Codable, CaseIterable, Equatable {
+    case shared
+    case `private`
+
+    var label: String {
+        switch self {
+        case .shared: return "会话成员共享"
+        case .private: return "仅自己可见"
+        }
+    }
+
+    static func defaultVisibility(parentRoomId: String?) -> TopicVisibility {
+        guard let parent = parentRoomId?.trimmed, !parent.isEmpty else { return .private }
+        return .shared
+    }
+}
+
+enum TopicOrcaTriggerPolicy: String, Codable, CaseIterable, Equatable {
+    case ownerOnly = "owner_only"
+    case mentionOnly = "mention_only"
+    case allParticipants = "all_participants"
+
+    var label: String {
+        switch self {
+        case .ownerOnly: return "仅属主触发"
+        case .mentionOnly: return "仅 @Bot 触发"
+        case .allParticipants: return "所有成员触发"
+        }
+    }
+}
+
+struct TopicMeta: Codable, Equatable {
+    let roomId: String?
+    let parentRoomId: String?
+    let parentRoomTitle: String?
+    let sourceSeqs: [Int]?
+    let status: String?
+    let visibility: String?
+    let createdBy: String?
+    let orcaOwnerMemberId: String?
+    let orcaBotId: String?
+    let orcaBotName: String?
+    let orcaNodeId: String?
+    let orcaChatId: String?
+    let orcaAutoDispatch: Bool?
+    let orcaTriggerPolicy: String?
+    let lastDispatchedSeq: Int?
+    let createdAt: String?
+    let updatedAt: String?
+    let resolvedAt: String?
+
+    init(
+        roomId: String? = nil,
+        parentRoomId: String? = nil,
+        parentRoomTitle: String? = nil,
+        sourceSeqs: [Int]? = nil,
+        status: String? = TopicStatus.open.rawValue,
+        visibility: String? = TopicVisibility.private.rawValue,
+        createdBy: String? = nil,
+        orcaOwnerMemberId: String? = nil,
+        orcaBotId: String? = nil,
+        orcaBotName: String? = nil,
+        orcaNodeId: String? = nil,
+        orcaChatId: String? = nil,
+        orcaAutoDispatch: Bool? = nil,
+        orcaTriggerPolicy: String? = TopicOrcaTriggerPolicy.ownerOnly.rawValue,
+        lastDispatchedSeq: Int? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil,
+        resolvedAt: String? = nil
+    ) {
+        self.roomId = roomId
+        self.parentRoomId = parentRoomId
+        self.parentRoomTitle = parentRoomTitle
+        self.sourceSeqs = sourceSeqs
+        self.status = status
+        self.visibility = visibility
+        self.createdBy = createdBy
+        self.orcaOwnerMemberId = orcaOwnerMemberId
+        self.orcaBotId = orcaBotId
+        self.orcaBotName = orcaBotName
+        self.orcaNodeId = orcaNodeId
+        self.orcaChatId = orcaChatId
+        self.orcaAutoDispatch = orcaAutoDispatch
+        self.orcaTriggerPolicy = orcaTriggerPolicy
+        self.lastDispatchedSeq = lastDispatchedSeq
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.resolvedAt = resolvedAt
+    }
+
+    var topicStatus: TopicStatus {
+        TopicStatus(rawValue: status ?? "") ?? .open
+    }
+
+    var isResolved: Bool {
+        topicStatus == .resolved
+    }
+
+    var topicVisibility: TopicVisibility {
+        TopicVisibility(rawValue: visibility ?? "") ?? .private
+    }
+
+    var triggerPolicy: TopicOrcaTriggerPolicy {
+        TopicOrcaTriggerPolicy(rawValue: orcaTriggerPolicy ?? "") ?? .ownerOnly
+    }
+
+    var hasOrcaBinding: Bool {
+        !(orcaBotId?.trimmed.isEmpty ?? true) || !(orcaBotName?.trimmed.isEmpty ?? true)
+    }
+
+    var autoDispatchEnabled: Bool {
+        orcaAutoDispatch ?? true
+    }
+
+    func canSyncToOrca(memberId: String, roomLastSeq: Int) -> Bool {
+        guard hasOrcaBinding, orcaOwnerMemberId == memberId else { return false }
+        return roomLastSeq > (lastDispatchedSeq ?? 0)
+    }
+
+    func isOrcaOwner(_ memberId: String) -> Bool {
+        guard let owner = orcaOwnerMemberId?.trimmed, !owner.isEmpty else { return false }
+        return owner == memberId
+    }
+}
+
+struct CreateTopicRequest: Encodable, Equatable {
+    let nonce: String
+    let title: String?
+    let parentRoomId: String?
+    let sourceSeqs: [Int]?
+    let visibility: String?
+    let initialMessage: String?
+    let orcaBotId: String?
+    let orcaBotName: String?
+    let orcaNodeId: String?
+    let orcaAutoDispatch: Bool?
+    let orcaTriggerPolicy: String?
+    let includeQuotes: Bool?
+    let selectedAttachments: [String]?
+}
+
+struct UpdateTopicRequest: Encodable, Equatable {
+    let title: String?
+    let status: String?
+    let orcaBotId: String?
+    let orcaBotName: String?
+    let orcaNodeId: String?
+    let orcaAutoDispatch: Bool?
+    let orcaTriggerPolicy: String?
+    let unbindOrca: Bool?
+
+    init(
+        title: String? = nil,
+        status: String? = nil,
+        orcaBotId: String? = nil,
+        orcaBotName: String? = nil,
+        orcaNodeId: String? = nil,
+        orcaAutoDispatch: Bool? = nil,
+        orcaTriggerPolicy: String? = nil,
+        unbindOrca: Bool? = nil
+    ) {
+        self.title = title
+        self.status = status
+        self.orcaBotId = orcaBotId
+        self.orcaBotName = orcaBotName
+        self.orcaNodeId = orcaNodeId
+        self.orcaAutoDispatch = orcaAutoDispatch
+        self.orcaTriggerPolicy = orcaTriggerPolicy
+        self.unbindOrca = unbindOrca
+    }
+}
+
+struct SyncTopicOrcaRequest: Encodable, Equatable {
+    let instruction: String?
+    let targetNodeId: String?
+}
+
+struct TopicDetailResponse: Codable, Equatable {
+    let roomId: String
+    let title: String
+    let topic: TopicMeta
+    let anchorSeq: Int?
+    let dispatch: OrcaDispatch?
+    let conversions: [MessageConversionItem]?
+}
+
+struct TopicListItem: Codable, Equatable, Identifiable {
+    let roomId: String
+    let title: String
+    let lastSeq: Int
+    let unread: Int
+    let preview: String?
+    let updatedAt: String
+    let completed: Bool
+    let topic: TopicMeta
+    var id: String { roomId }
+}
+
+enum TopicRequestBuilder {
+    static func makeCreateRequest(
+        nonce: String = "ios_topic_" + String.requestID,
+        title: String? = nil,
+        parentRoomId: String? = nil,
+        sourceSeqs: [Int]? = nil,
+        visibility: TopicVisibility? = nil,
+        initialMessage: String? = nil,
+        orcaBotId: String? = nil,
+        orcaBotName: String? = nil,
+        orcaNodeId: String? = nil,
+        orcaAutoDispatch: Bool? = nil,
+        orcaTriggerPolicy: TopicOrcaTriggerPolicy? = nil,
+        includeQuotes: Bool? = nil,
+        selectedAttachments: [String]? = nil
+    ) -> CreateTopicRequest {
+        let cleanParent = parentRoomId?.trimmed
+        let resolvedParent = (cleanParent?.isEmpty == false) ? cleanParent : nil
+        let resolvedVisibility = visibility ?? TopicVisibility.defaultVisibility(parentRoomId: resolvedParent)
+        let cleanTitle = title?.trimmed
+        let cleanInitial = initialMessage?.trimmed
+        let cleanBotId = orcaBotId?.trimmed
+        let cleanBotName = orcaBotName?.trimmed
+        let hasBot = (cleanBotId?.isEmpty == false) || (cleanBotName?.isEmpty == false)
+        let resolvedPolicy = orcaTriggerPolicy ?? .ownerOnly
+        let validSeqs = sourceSeqs.map { Array(Set($0.filter { $0 > 0 })).sorted() }
+        return CreateTopicRequest(
+            nonce: nonce,
+            title: cleanTitle?.isEmpty == false ? cleanTitle : nil,
+            parentRoomId: resolvedParent,
+            sourceSeqs: validSeqs?.isEmpty == false ? validSeqs : nil,
+            visibility: resolvedVisibility.rawValue,
+            initialMessage: cleanInitial?.isEmpty == false ? cleanInitial : nil,
+            orcaBotId: cleanBotId?.isEmpty == false ? cleanBotId : nil,
+            orcaBotName: cleanBotName?.isEmpty == false ? cleanBotName : nil,
+            orcaNodeId: orcaNodeId?.trimmed.isEmpty == false ? orcaNodeId?.trimmed : nil,
+            orcaAutoDispatch: hasBot ? (orcaAutoDispatch ?? true) : nil,
+            orcaTriggerPolicy: hasBot ? resolvedPolicy.rawValue : nil,
+            includeQuotes: includeQuotes,
+            selectedAttachments: selectedAttachments
+        )
+    }
+
+    static func makeFusedOrcaTopicRequest(
+        nonce: String = "ios_topic_" + String.requestID,
+        title: String? = nil,
+        roomId: String,
+        seqs: [Int],
+        visibility: TopicVisibility? = nil,
+        instruction: String? = nil,
+        botId: String,
+        botName: String,
+        targetNodeId: String? = nil,
+        triggerPolicy: TopicOrcaTriggerPolicy = .ownerOnly,
+        includeQuotes: Bool = true,
+        selectedAttachments: [String]? = nil
+    ) -> CreateTopicRequest {
+        makeCreateRequest(
+            nonce: nonce,
+            title: title,
+            parentRoomId: roomId,
+            sourceSeqs: seqs,
+            visibility: visibility ?? TopicVisibility.defaultVisibility(parentRoomId: roomId),
+            initialMessage: instruction,
+            orcaBotId: botId,
+            orcaBotName: botName,
+            orcaNodeId: targetNodeId,
+            orcaAutoDispatch: true,
+            orcaTriggerPolicy: triggerPolicy,
+            includeQuotes: includeQuotes,
+            selectedAttachments: selectedAttachments
+        )
+    }
+}
+
+enum InboxFilter: String, CaseIterable, Equatable {
+    case all = "全部"
+    case unread = "未读"
+    case direct = "私聊"
+    case groups = "群聊"
+    case topics = "话题"
+
+    func includes(_ room: Room) -> Bool {
+        switch self {
+        case .all: return true
+        case .unread: return room.unread > 0 || room.manualUnread == true
+        case .direct: return room.direct
+        case .groups: return room.isGroup
+        case .topics: return room.isTopic
+        }
+    }
+
+    static func partition(rooms: [Room], filter: InboxFilter, query: String, titleProvider: (Room) -> String) -> (active: [Room], completed: [Room]) {
+        let term = query.trimmed
+        let matched = rooms.filter { room in
+            guard filter.includes(room) else { return false }
+            guard !term.isEmpty else { return true }
+            if titleProvider(room).localizedCaseInsensitiveContains(term) { return true }
+            if room.preview?.localizedCaseInsensitiveContains(term) == true { return true }
+            if room.topic?.orcaBotName?.localizedCaseInsensitiveContains(term) == true { return true }
+            if room.topic?.parentRoomTitle?.localizedCaseInsensitiveContains(term) == true { return true }
+            return false
+        }
+        let active = matched.filter { !$0.isCompleted }
+        let completed = matched.filter(\.isCompleted)
+        return (active, completed)
+    }
 }

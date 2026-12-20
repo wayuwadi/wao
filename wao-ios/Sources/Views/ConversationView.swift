@@ -5,6 +5,7 @@ import AVFoundation
 
 struct ConversationView: View {
     let chat: Conversation
+    let onNavigate: ((Conversation) -> Void)?
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
     @State private var searching = false
@@ -17,6 +18,10 @@ struct ConversationView: View {
     @State private var selecting = false
     @State private var selectedSeqs: Set<Int> = []
     @State private var orcaPayload: OrcaDispatchPayload?
+    @State private var topicPayload: TopicCreatePayload?
+    @State private var topicMeta: TopicMeta?
+    @State private var updatingTopic = false
+    @State private var syncingOrca = false
     private enum BatchAction { case note, todo }
     @State private var batchBusy = false
     @State private var batchAction: BatchAction? = nil
@@ -24,6 +29,10 @@ struct ConversationView: View {
     @State private var recovered: [Int: String] = [:]
 
     private struct OrcaDispatchPayload: Identifiable {
+        let id = UUID()
+        let messages: [Message]
+    }
+    private struct TopicCreatePayload: Identifiable {
         let id = UUID()
         let messages: [Message]
     }
@@ -70,16 +79,272 @@ struct ConversationView: View {
     @State private var focused = false
     @State private var composing = false
 
-    init(chat: Conversation, initial: Timeline? = nil, initialBots: [ChatBotProfile] = [], initialReadSeq: Int = 0) {
+    init(
+        chat: Conversation,
+        initial: Timeline? = nil,
+        initialBots: [ChatBotProfile] = [],
+        initialReadSeq: Int = 0,
+        onNavigate: ((Conversation) -> Void)? = nil
+    ) {
         self.chat = chat
+        self.onNavigate = onNavigate
         _timeline = State(initialValue: initial ?? Timeline())
         _ready = State(initialValue: initial != nil)
         _bots = State(initialValue: initialBots)
         _lastRead = State(initialValue: initialReadSeq)
     }
 
+    private var currentRoom: Room? {
+        space.room(id: chat.id)
+    }
+
+    private var isTopicRoom: Bool {
+        currentRoom?.isTopic == true || chat.isTopic
+    }
+
+    private var effectiveTopic: TopicMeta? {
+        currentRoom?.topic ?? topicMeta
+    }
+
+    private var effectiveRoomLastSeq: Int {
+        max(currentRoom?.lastSeq ?? 0, timeline.messages.last?.seq ?? 0)
+    }
+
     private var status: ChatStatus {
         ChatStatus(chat, inbox: space.inbox, me: space.me)
+    }
+
+    private func topicStatusTint(_ status: TopicStatus) -> Color {
+        switch status {
+        case .open: return Color.wao
+        case .needsUser: return .orange
+        case .resolved: return .green
+        }
+    }
+
+    @ViewBuilder
+    private var topicContextBar: some View {
+        if isTopicRoom, let topic = effectiveTopic {
+            let status = topic.topicStatus
+            let statusTint = topicStatusTint(status)
+            let isOwner = topic.isOrcaOwner(space.me)
+            let canSync = topic.canSyncToOrca(memberId: space.me, roomLastSeq: effectiveRoomLastSeq)
+
+            VStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let parentId = topic.parentRoomId?.trimmed, !parentId.isEmpty {
+                            let parentTitle = topic.parentRoomTitle?.trimmed.isEmpty == false
+                                ? topic.parentRoomTitle!.trimmed
+                                : (space.room(id: parentId).map { space.roomTitle(for: $0) } ?? "原会话")
+                            Button {
+                                navigateToRoom(id: parentId, fallbackTitle: parentTitle, isTopic: false)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.caption2.weight(.semibold))
+                                    Text("源自 \(parentTitle)")
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(Color.wao)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.wao.opacity(0.11), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("topicParentRoomButton")
+                        }
+
+                        if let botName = topic.orcaBotName?.trimmed, !botName.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption2.weight(.semibold))
+                                Text(botName)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.teal.opacity(0.12), in: Capsule())
+                            .accessibilityIdentifier("topicOrcaBotBadge")
+                        }
+
+                        Menu {
+                            ForEach(TopicStatus.allCases, id: \.self) { option in
+                                Button {
+                                    Task { await updateTopicStatus(option) }
+                                } label: {
+                                    if option == status {
+                                        Label(option.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(option.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(statusTint)
+                                    .frame(width: 6, height: 6)
+                                Text(status.label)
+                                    .font(.caption.weight(.semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundStyle(statusTint)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(statusTint.opacity(0.12), in: Capsule())
+                        }
+                        .disabled(updatingTopic || !space.network.isOnline)
+                        .accessibilityIdentifier("topicStatusMenu")
+
+                        if canSync {
+                            Button {
+                                Task { await syncCurrentTopicToOrca() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if syncingOrca {
+                                        ProgressView().controlSize(.mini).tint(.white)
+                                    } else {
+                                        Image(systemName: "bolt.fill")
+                                            .font(.caption2)
+                                    }
+                                    Text(syncingOrca ? "同步中…" : "同步给 Orca")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.wao, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(syncingOrca || !space.network.isOnline)
+                            .accessibilityIdentifier("topicSyncOrcaButton")
+                        }
+
+                        if isOwner && topic.hasOrcaBinding {
+                            Menu {
+                                Button {
+                                    Task { await updateTopicAutoDispatch(!topic.autoDispatchEnabled) }
+                                } label: {
+                                    Label(
+                                        topic.autoDispatchEnabled ? "暂停自动转发给 Orca" : "开启自动转发给 Orca",
+                                        systemImage: topic.autoDispatchEnabled ? "pause.circle" : "play.circle"
+                                    )
+                                }
+                                Section("唤醒策略") {
+                                    ForEach(TopicOrcaTriggerPolicy.allCases, id: \.self) { policy in
+                                        Button {
+                                            Task { await updateTopicTriggerPolicy(policy) }
+                                        } label: {
+                                            if policy == topic.triggerPolicy {
+                                                Label(policy.label, systemImage: "checkmark")
+                                            } else {
+                                                Text(policy.label)
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.caption2.weight(.semibold))
+                                    Text(topic.autoDispatchEnabled ? topic.triggerPolicy.label : "已暂停转发")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                            .disabled(updatingTopic || !space.network.isOnline)
+                            .accessibilityIdentifier("topicOrcaPolicyMenu")
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                .background(Color(.secondarySystemBackground))
+                Divider()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("topicContextBar")
+        }
+    }
+
+    private func navigateToRoom(id: String, fallbackTitle: String?, isTopic: Bool) {
+        guard !id.isEmpty, id != chat.id else { return }
+        if let room = space.room(id: id) {
+            let dest = Conversation(
+                id: room.id,
+                name: space.roomTitle(for: room),
+                direct: room.direct,
+                isTopic: room.isTopic
+            )
+            onNavigate?(dest)
+        } else {
+            let title = (fallbackTitle?.trimmed.isEmpty == false) ? fallbackTitle!.trimmed : (isTopic ? "话题" : "会话")
+            let dest = Conversation(id: id, name: title, direct: false, isTopic: isTopic)
+            onNavigate?(dest)
+            Task { await space.refreshInbox() }
+        }
+    }
+
+    private func updateTopicStatus(_ status: TopicStatus) async {
+        guard !updatingTopic else { return }
+        updatingTopic = true
+        defer { updatingTopic = false }
+        do {
+            let updated = try await space.updateTopic(roomId: chat.id, UpdateTopicRequest(status: status.rawValue))
+            topicMeta = updated
+            showToast("话题状态已更新为「\(status.label)」")
+        } catch {
+            notice = "更新话题状态失败：" + error.localizedDescription
+        }
+    }
+
+    private func updateTopicAutoDispatch(_ enabled: Bool) async {
+        guard !updatingTopic else { return }
+        updatingTopic = true
+        defer { updatingTopic = false }
+        do {
+            let updated = try await space.updateTopic(roomId: chat.id, UpdateTopicRequest(orcaAutoDispatch: enabled))
+            topicMeta = updated
+            showToast(enabled ? "已开启自动转发给 Orca" : "已暂停自动转发给 Orca")
+        } catch {
+            notice = "更新自动转发设置失败：" + error.localizedDescription
+        }
+    }
+
+    private func updateTopicTriggerPolicy(_ policy: TopicOrcaTriggerPolicy) async {
+        guard !updatingTopic else { return }
+        updatingTopic = true
+        defer { updatingTopic = false }
+        do {
+            let updated = try await space.updateTopic(roomId: chat.id, UpdateTopicRequest(orcaTriggerPolicy: policy.rawValue))
+            topicMeta = updated
+            showToast("唤醒策略已切换为「\(policy.label)」")
+        } catch {
+            notice = "更新唤醒策略失败：" + error.localizedDescription
+        }
+    }
+
+    private func syncCurrentTopicToOrca() async {
+        guard !syncingOrca else { return }
+        syncingOrca = true
+        defer { syncingOrca = false }
+        do {
+            let dispatch = try await space.syncTopicToOrca(roomId: chat.id)
+            if let meta = space.room(id: chat.id)?.topic {
+                topicMeta = meta
+            }
+            showToast("已同步给「\(dispatch.botName)」")
+        } catch {
+            notice = "同步给 Orca 失败：" + error.localizedDescription
+        }
     }
 
     private var conversation: some View {
@@ -99,6 +364,7 @@ struct ConversationView: View {
             } else if let error {
                 LoadProblem(message: error) { await refresh() }.padding(.horizontal)
             }
+            topicContextBar
             history
             if let sendError { ErrorBanner(message: sendError) }
             if let storageError { ErrorBanner(message: storageError) }
@@ -201,10 +467,35 @@ struct ConversationView: View {
                 openingNoteID = id
             }, onOpenTask: { id in
                 Task { await openTaskTarget(id) }
+            }, onOpenTopic: { targetId, targetTitle in
+                navigateToRoom(id: targetId, fallbackTitle: targetTitle, isTopic: true)
             }, roomId: chat.id, onCancelled: {
                 notice = "已取消排队"
                 Task { await refresh() }
             })
+        }
+        .sheet(item: $topicPayload) { payload in
+            let quotedBySeq = Dictionary(timeline.messages.map { ($0.seq, $0) }, uniquingKeysWith: { first, last in last })
+            let allAttachments = OrcaHandoffFormatter.collectAttachments(
+                for: payload.messages,
+                attachments: timeline.files.values.flatMap { $0 },
+                quotedMessages: quotedBySeq,
+                includeQuotes: true
+            )
+            TopicCreateSheet(
+                parentRoomId: chat.id,
+                parentRoomTitle: chat.name,
+                sourceMessages: payload.messages,
+                attachments: allAttachments
+            ) { detail in
+                exitSelection()
+                if let convs = detail.conversions, !convs.isEmpty {
+                    let seqs = payload.messages.map(\.seq)
+                    timeline.applyConversions(convs, for: seqs)
+                    latestPageEtag = nil
+                }
+                navigateToRoom(id: detail.roomId, fallbackTitle: detail.title, isTopic: true)
+            }
         }
         .sheet(item: $orcaPayload) { payload in
             let quotedBySeq = Dictionary(timeline.messages.map { ($0.seq, $0) }, uniquingKeysWith: { first, last in last })
@@ -224,17 +515,27 @@ struct ConversationView: View {
                 messages: payload.messages,
                 attachments: allAttachments,
                 quotedMessages: quotedBySeq,
-                existingConversions: existing
-            ) { response in
-                exitSelection()
-                let seqs = response.dispatch.seqs.isEmpty ? payload.messages.map(\.seq) : response.dispatch.seqs
-                if !response.conversions.isEmpty {
-                    timeline.applyConversions(response.conversions, for: seqs)
-                    latestPageEtag = nil
+                existingConversions: existing,
+                onDispatched: { response in
+                    exitSelection()
+                    let seqs = response.dispatch.seqs.isEmpty ? payload.messages.map(\.seq) : response.dispatch.seqs
+                    if !response.conversions.isEmpty {
+                        timeline.applyConversions(response.conversions, for: seqs)
+                        latestPageEtag = nil
+                    }
+                    notice = "已发往「\(response.dispatch.botName)」（排队中，在线时数秒内启动）"
+                    Task { await refresh() }
+                },
+                onTopicCreated: { detail in
+                    exitSelection()
+                    if let convs = detail.conversions, !convs.isEmpty {
+                        let seqs = payload.messages.map(\.seq)
+                        timeline.applyConversions(convs, for: seqs)
+                        latestPageEtag = nil
+                    }
+                    navigateToRoom(id: detail.roomId, fallbackTitle: detail.title, isTopic: true)
                 }
-                notice = "已发往「\(response.dispatch.botName)」（排队中，在线时数秒内启动）"
-                Task { await refresh() }
-            }
+            )
         }
         .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
             if let noteID = openingNoteID {
@@ -270,6 +571,15 @@ struct ConversationView: View {
             Button("好", role: .cancel) {}
         }
         .task(id: chat.id) {
+            if isTopicRoom {
+                if let cachedMeta = currentRoom?.topic {
+                    topicMeta = cachedMeta
+                }
+                if space.network.isOnline, let fetchedMeta = try? await space.loadTopicMeta(roomId: chat.id) {
+                    topicMeta = fetchedMeta
+                }
+                return
+            }
             guard !chat.direct else { return }
             let path = "/api/conversations/\(chat.id)/bots"
             if let fetched = try? await space.api.get(path, as: [ChatBotProfile].self) {
@@ -365,6 +675,15 @@ struct ConversationView: View {
             } else {
                 Task { await refresh() }
             }
+        }
+        .onChange(of: space.topicEventTick) {
+            guard visible, phase == .active, isTopicRoom, space.lastTopicChangedRoomId == chat.id else { return }
+            if let updated = currentRoom?.topic {
+                topicMeta = updated
+            }
+            latestPageEtag = nil
+            if loading { refreshRequested = true }
+            else { Task { await refresh() } }
         }
         .onAppear { visible = true; space.activeChat = chat.id }
         .onChange(of: accepted) {
@@ -541,6 +860,9 @@ struct ConversationView: View {
             persist()
             recovered[message.seq] = nil
             focused = true
+        case .topic:
+            guard !message.recalled, message.seq > 0 else { return }
+            topicPayload = TopicCreatePayload(messages: [message])
         case .orca:
             guard !message.recalled, message.seq > 0 else { return }
             orcaPayload = OrcaDispatchPayload(messages: [message])
@@ -629,6 +951,8 @@ struct ConversationView: View {
             draft.quote = String(message.summary.prefix(120))
             draft.revise()
             focused = true
+        case .topic:
+            handle(.topic, message: message)
         case .orca:
             handle(.orca, message: message)
         case .select:
@@ -764,8 +1088,14 @@ struct ConversationView: View {
     private func handleConversionTap(_ items: [MessageConversionItem]) {
         guard !items.isEmpty else { return }
         if items.count == 1, let only = items.first, only.kind != .orca, only.accessible, let targetId = only.targetId {
-            if only.kind == .note { openingNoteID = targetId }
-            else { Task { await openTaskTarget(targetId) } }
+            switch only.kind {
+            case .note:
+                openingNoteID = targetId
+            case .topic:
+                navigateToRoom(id: targetId, fallbackTitle: only.targetTitle, isTopic: true)
+            default:
+                Task { await openTaskTarget(targetId) }
+            }
             return
         }
         conversionDetail = items

@@ -83,6 +83,7 @@ struct MessageConversionBadges: View {
             case .todo: return "checkmark.circle.fill"
             case .task: return "checklist"
             case .note: return "note.text"
+            case .topic: return "number.circle.fill"
             case .orca: return "sparkles"
             case .unknown: return "circle"
             }
@@ -93,6 +94,16 @@ struct MessageConversionBadges: View {
             case .todo: base = "已转待办"
             case .task: base = "已转任务"
             case .note: base = "已转小记"
+            case .topic:
+                if items.count == 1, let only = items.first {
+                    let detail = (only.targetTitle?.trimmed).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? (only.meta?["label"]?.trimmed).flatMap { $0.isEmpty ? nil : $0 }
+                    if let detail {
+                        let clipped = detail.count > 12 ? String(detail.prefix(12)) + "…" : detail
+                        return "话题 · \(clipped)"
+                    }
+                }
+                base = "话题"
             case .orca: base = failed ? "Orca 失败" : "Orca"
             case .unknown: base = ""
             }
@@ -104,6 +115,12 @@ struct MessageConversionBadges: View {
             case .todo: return .green
             case .task: return .wao
             case .note: return .orange
+            case .topic:
+                switch items.last?.targetStatus {
+                case TopicStatus.resolved.rawValue: return .green
+                case TopicStatus.needsUser.rawValue: return .orange
+                default: return .wao
+                }
             case .orca: return .teal
             case .unknown: return .secondary
             }
@@ -112,7 +129,7 @@ struct MessageConversionBadges: View {
 
     private var groups: [Group] {
         let visible = items.filter(\.isVisible)
-        let order: [ConversionKind] = [.todo, .task, .note, .orca]
+        let order: [ConversionKind] = [.todo, .task, .note, .topic, .orca]
         return order.compactMap { kind in
             let list = visible.filter { $0.kind == kind }
             return list.isEmpty ? nil : Group(kind: kind, items: list)
@@ -154,6 +171,7 @@ struct ConversionDetailSheet: View {
     let items: [MessageConversionItem]
     let onOpenNote: (String) -> Void
     let onOpenTask: (String) -> Void
+    var onOpenTopic: ((String, String?) -> Void)? = nil
     var roomId: String? = nil
     var onCancelled: (() -> Void)? = nil
     @EnvironmentObject private var space: Workspace
@@ -213,6 +231,12 @@ struct ConversionDetailSheet: View {
         case .task:
             if !item.accessible { return "由 \(item.creatorName) 转为项目任务 · 仅本人可见" }
             return "\(item.creatorName) 已转为项目任务\(item.targetTitle.map { "「\($0)」" } ?? "")\(item.targetStatus.map { " · \($0)" } ?? "")"
+        case .topic:
+            if !item.accessible { return "由 \(item.creatorName) 开启私密话题 · 仅参与者可见" }
+            let title = item.targetTitle.map { "「\($0)」" } ?? ""
+            let bot = item.meta?["label"].map { " · \($0)" } ?? ""
+            let statusText = item.targetStatus.flatMap { TopicStatus(rawValue: $0)?.label }.map { "（\($0)）" } ?? ""
+            return "\(item.creatorName) 开启了话题\(title)\(bot)\(statusText)"
         case .unknown:
             return "转存记录"
         }
@@ -230,8 +254,11 @@ struct ConversionDetailSheet: View {
                     if item.kind != .orca, item.accessible, let targetId = item.targetId {
                         Button {
                             dismiss()
-                            if item.kind == .note { onOpenNote(targetId) }
-                            else { onOpenTask(targetId) }
+                            switch item.kind {
+                            case .note: onOpenNote(targetId)
+                            case .topic: onOpenTopic?(targetId, item.targetTitle)
+                            default: onOpenTask(targetId)
+                            }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {

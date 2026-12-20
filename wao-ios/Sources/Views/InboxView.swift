@@ -5,47 +5,162 @@ struct InboxView: View {
     @Binding var path: [Conversation]
     @AppStorage("showInboxPreview") private var showPreview = true
     @State private var creating = false
+    @State private var creatingTopic = false
+    @State private var showCompleted = false
     @State private var search = ""
     private struct HistoryRequest: Identifiable {
         let id: String
         let rooms: [Room]
     }
     @State private var history: HistoryRequest?
-    private enum Filter: String, CaseIterable {
-        case all = "全部", unread = "未读", direct = "私聊", groups = "群聊"
-        func includes(_ room: Room) -> Bool {
-            switch self {
-            case .all: return true
-            case .unread: return room.unread > 0 || room.manualUnread == true
-            case .direct: return room.direct
-            case .groups: return !room.direct
-            }
-        }
-    }
-    @State private var filter = Filter.all
+    @State private var filter = InboxFilter.all
     private var filters: some View {
-        HStack(spacing: 4) {
-            ForEach(Filter.allCases, id: \.self) { option in
+        HStack(spacing: 3) {
+            ForEach(InboxFilter.allCases, id: \.self) { option in
                 Button { withAnimation(.snappy(duration: 0.2)) { filter = option } } label: {
-                    Text(option.rawValue).font(.subheadline.weight(filter == option ? .semibold : .regular))
+                    Text(option.rawValue)
+                        .font(.subheadline.weight(filter == option ? .semibold : .regular))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .foregroundStyle(filter == option ? Color.wao : Color.secondary)
                         .background(filter == option ? Color.wao.opacity(0.11) : Color.clear, in: Capsule())
                 }
+                .accessibilityIdentifier("inboxFilter-\(option.rawValue)")
             }
-        }.padding(.horizontal, 15).padding(.vertical, 5).background(.background)
+        }.padding(.horizontal, 12).padding(.vertical, 5).background(.background)
     }
 
-    private var rooms: [Room] {
-        let term = search.trimmed
-        return space.inbox.rooms.filter { room in
-            filter.includes(room) &&
-            (term.isEmpty || space.roomTitle(for: room).localizedCaseInsensitiveContains(term)
-                || room.preview?.localizedCaseInsensitiveContains(term) == true)
+    private var partitionedRooms: (active: [Room], completed: [Room]) {
+        InboxFilter.partition(
+            rooms: space.inbox.rooms,
+            filter: filter,
+            query: search,
+            titleProvider: { space.roomTitle(for: $0) }
+        )
+    }
+
+    private func topicStatusTint(_ status: TopicStatus) -> Color {
+        switch status {
+        case .open: return Color.wao
+        case .needsUser: return .orange
+        case .resolved: return .green
         }
     }
 
+    private func topicSubtitleMeta(for topic: TopicMeta) -> String? {
+        var parts: [String] = []
+        if let parent = topic.parentRoomTitle?.trimmed, !parent.isEmpty {
+            parts.append("源自 \(parent)")
+        }
+        if let bot = topic.orcaBotName?.trimmed, !bot.isEmpty {
+            parts.append(bot)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func roomAvatar(for room: Room, name: String, peer: Inbox.Person?) -> some View {
+        if room.isTopic {
+            let status = room.topic?.topicStatus ?? .open
+            let tint = topicStatusTint(status)
+            ZStack {
+                RoundedRectangle(cornerRadius: 46 * 0.36, style: .continuous)
+                    .fill(tint.opacity(0.14))
+                Image(systemName: "number")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 46, height: 46)
+            .overlay(alignment: .bottomTrailing) {
+                if room.topic?.hasOrcaBinding == true {
+                    ZStack {
+                        Circle()
+                            .fill(Color(.systemBackground))
+                            .frame(width: 18, height: 18)
+                        Circle()
+                            .fill(Color.teal.opacity(0.18))
+                            .frame(width: 16, height: 16)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.teal)
+                    }
+                    .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityHidden(true)
+        } else {
+            Avatar(name: name, group: !room.direct,
+                   source: room.direct ? peer?.memberId : room.id,
+                   version: room.direct ? peer?.avatarVersion : room.avatarVersion)
+                .overlay(alignment: .bottomTrailing) {
+                    if room.direct, let peer, space.inboxError == nil,
+                       let online = space.inbox.online(peer.memberId) {
+                        Circle().fill(online ? Color.green : Color.gray)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                            .accessibilityLabel(online ? "在线" : "离线")
+                    }
+                }
+        }
+    }
+
+    private func roomRow(_ room: Room) -> some View {
+        let name = space.roomTitle(for: room)
+        let peer = space.peer(in: room.id)
+        return Button {
+            path.append(Conversation(id: room.id, name: name, direct: room.direct, isTopic: room.isTopic))
+        } label: {
+            HStack(spacing: 14) {
+                roomAvatar(for: room, name: name, peer: peer)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Text(name).font(.headline).lineLimit(1)
+                        if let topic = room.topic {
+                            let status = topic.topicStatus
+                            let tint = topicStatusTint(status)
+                            Text(status.label)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.12), in: Capsule())
+                        }
+                        if room.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
+                        if room.muted { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(.secondary) }
+                        Spacer()
+                        Text(room.updatedAt.shortTime).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let topic = room.topic, let metaLine = topicSubtitleMeta(for: topic) {
+                        Text(metaLine)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    HStack {
+                        if space.outgoing[room.id]?.contains(where: { $0.failure != nil }) == true {
+                            Label("发送失败", systemImage: "exclamationmark.circle.fill")
+                                .font(.caption).foregroundStyle(.red)
+                        }
+                        Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
+                            .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
+                        Spacer()
+                        if room.unread > 0 {
+                            Text(room.unread > 99 ? "99+" : "\(room.unread)")
+                                .font(.caption2.bold()).foregroundStyle(.white).padding(.horizontal, 6)
+                                .frame(minWidth: 20, minHeight: 20)
+                                .background(room.muted ? Color.gray : Color.wao, in: Capsule())
+                        } else if room.manualUnread == true { Circle().fill(Color.wao).frame(width: 9) }
+                    }
+                }
+            }.padding(.vertical, 5).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("room-" + room.id)
+         .listRowBackground(room.pinned ? Color.wao.opacity(0.045) : Color(.systemBackground))
+    }
+
     var body: some View {
+        let grouped = partitionedRooms
+        let hasAnyVisible = !grouped.active.isEmpty || !grouped.completed.isEmpty
         NavigationStack(path: $path) {
             List {
                 if let error = space.inboxError, (space.network.isOnline || space.inbox.rooms.isEmpty) {
@@ -59,55 +174,44 @@ struct InboxView: View {
                             .frame(minHeight: 36)
                     }.accessibilityIdentifier("searchHistory")
                 }
-                ForEach(rooms) { room in
-                    let name = space.roomTitle(for: room)
-                    let peer = space.peer(in: room.id)
-                    Button { path.append(Conversation(id: room.id, name: name, direct: room.direct)) } label: {
-                        HStack(spacing: 14) {
-                            Avatar(name: name, group: !room.direct,
-                                   source: room.direct ? peer?.memberId : room.id,
-                                   version: room.direct ? peer?.avatarVersion : room.avatarVersion)
-                                .overlay(alignment: .bottomTrailing) {
-                                    if room.direct, let peer, space.inboxError == nil,
-                                       let online = space.inbox.online(peer.memberId) {
-                                        Circle().fill(online ? Color.green : Color.gray)
-                                            .frame(width: 12, height: 12)
-                                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
-                                            .accessibilityLabel(online ? "在线" : "离线")
-                                    }
-                                }
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 5) {
-                                    Text(name).font(.headline).lineLimit(1)
-                                    if room.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
-                                    if room.muted { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(.secondary) }
-                                    Spacer()
-                                    Text(room.updatedAt.shortTime).font(.caption).foregroundStyle(.secondary)
-                                }
-                                HStack {
-                                    if space.outgoing[room.id]?.contains(where: { $0.failure != nil }) == true {
-                                        Label("发送失败", systemImage: "exclamationmark.circle.fill")
-                                            .font(.caption).foregroundStyle(.red)
-                                    }
-                                    Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
-                                        .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
-                                    Spacer()
-                                    if room.unread > 0 {
-                                        Text(room.unread > 99 ? "99+" : "\(room.unread)")
-                                            .font(.caption2.bold()).foregroundStyle(.white).padding(.horizontal, 6)
-                                            .frame(minWidth: 20, minHeight: 20)
-                                            .background(room.muted ? Color.gray : Color.wao, in: Capsule())
-                                    } else if room.manualUnread == true { Circle().fill(Color.wao).frame(width: 9) }
-                                }
+                ForEach(grouped.active) { room in
+                    roomRow(room)
+                }
+                if !grouped.completed.isEmpty {
+                    Section {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showCompleted.toggle()
                             }
-                        }.padding(.vertical, 5).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("room-" + room.id)
-                     .listRowBackground(room.pinned ? Color.wao.opacity(0.045) : Color(.systemBackground))
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: showCompleted ? "chevron.down" : "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                                Text("已完成（\(grouped.completed.count)）")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("completedRoomsToggle")
+
+                        if showCompleted {
+                            ForEach(grouped.completed) { room in
+                                roomRow(room)
+                            }
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
             .overlay {
-                if rooms.isEmpty && space.inboxError == nil {
+                if !hasAnyVisible && space.inboxError == nil {
                     if !space.loadedInbox && space.network.isOnline { ProgressView() }
                     else if !space.network.isOnline && search.trimmed.isEmpty {
                         ContentUnavailableView("当前离线",
@@ -115,9 +219,13 @@ struct InboxView: View {
                                                description: Text("联网后将自动加载会话列表。"))
                     }
                     else if search.trimmed.isEmpty {
-                        ContentUnavailableView(filter == .unread ? "已读完所有消息" : "还没有对话",
-                                               systemImage: "bubble.left.and.bubble.right",
-                                               description: Text(filter != .all ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。"))
+                        ContentUnavailableView(
+                            filter == .unread ? "已读完所有消息" : (filter == .topics ? "还没有话题" : "还没有对话"),
+                            systemImage: filter == .topics ? "number.circle" : "bubble.left.and.bubble.right",
+                            description: Text(filter == .topics
+                                ? "点右上角「+ → 新建话题」，或在消息菜单中选择「开启话题」。"
+                                : (filter != .all ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。"))
+                        )
                     }
                 }
             }
@@ -132,8 +240,24 @@ struct InboxView: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或聊天记录")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { creating = true } label: { Label("发起聊天", systemImage: "square.and.pencil") }
-                        .accessibilityIdentifier("startChat")
+                    Menu {
+                        Button {
+                            creating = true
+                        } label: {
+                            Label("发起聊天", systemImage: "square.and.pencil")
+                        }
+                        .accessibilityIdentifier("menuStartChat")
+
+                        Button {
+                            creatingTopic = true
+                        } label: {
+                            Label("新建话题", systemImage: "number.circle")
+                        }
+                        .accessibilityIdentifier("menuCreateTopic")
+                    } label: {
+                        Label("新建", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("startChat")
                 }
             }
             .refreshable { await space.refreshInbox() }
@@ -142,7 +266,12 @@ struct InboxView: View {
                     chat: chat,
                     initial: space.cachedTimeline(chat.id),
                     initialBots: space.cachedBots(chat.id),
-                    initialReadSeq: space.roomReadSeq(for: chat.id)
+                    initialReadSeq: space.roomReadSeq(for: chat.id),
+                    onNavigate: { target in
+                        if path.last?.id != target.id {
+                            path.append(target)
+                        }
+                    }
                 ).id(chat.id).toolbar(.hidden, for: .tabBar)
             }
             .sheet(item: $history) { item in
@@ -153,6 +282,12 @@ struct InboxView: View {
                     creating = false
                     path.append(chat)
                     Task { await space.refreshInbox() }
+                }
+            }
+            .sheet(isPresented: $creatingTopic) {
+                TopicCreateSheet { detail in
+                    creatingTopic = false
+                    path.append(Conversation(id: detail.roomId, name: detail.title, direct: false, isTopic: true))
                 }
             }
         }

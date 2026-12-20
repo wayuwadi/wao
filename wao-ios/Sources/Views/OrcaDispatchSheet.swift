@@ -10,6 +10,7 @@ struct OrcaDispatchSheet: View {
     var quotedMessages: [Int: Message] = [:]
     let existingConversions: [MessageConversionItem]
     let onDispatched: (CreateOrcaDispatchResponse) -> Void
+    var onTopicCreated: ((TopicDetailResponse) -> Void)? = nil
 
     @EnvironmentObject private var space: Workspace
     @Environment(\.dismiss) private var dismiss
@@ -22,6 +23,10 @@ struct OrcaDispatchSheet: View {
     @State private var nodes: [OrcaNode] = []
     @State private var selectedNodeId = ""
     @State private var selectedBotId = ""
+    @State private var createTrackingTopic = true
+    @State private var topicTitle = ""
+    @State private var topicVisibility: TopicVisibility = .shared
+    @State private var triggerPolicy: TopicOrcaTriggerPolicy = .ownerOnly
     @State private var mode: OrcaSendMode = .home
     @State private var instruction = ""
     @State private var includeQuotes = true
@@ -349,12 +354,43 @@ struct OrcaDispatchSheet: View {
                             }
                         }
 
-                        Picker("投递落点", selection: $mode) {
-                            ForEach(OrcaSendMode.allCases, id: \.self) { option in
-                                Text(option.label).tag(option)
+                        Toggle(isOn: $createTrackingTopic) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("同时建立跟踪话题")
+                                    .font(.subheadline.weight(.medium))
+                                Text("支持 Bot 自动回写与持续追问")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("orcaCreateTrackingTopicToggle")
+
+                        if createTrackingTopic {
+                            TextField("话题标题（可选，留空自动提取）", text: $topicTitle)
+                                .accessibilityIdentifier("orcaTopicTitleField")
+                            if !roomId.trimmed.isEmpty {
+                                Picker("可见范围", selection: $topicVisibility) {
+                                    ForEach(TopicVisibility.allCases, id: \.self) { option in
+                                        Text(option.label).tag(option)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .accessibilityIdentifier("orcaTopicVisibilityPicker")
+                            }
+                            Picker("唤醒策略", selection: $triggerPolicy) {
+                                ForEach(TopicOrcaTriggerPolicy.allCases, id: \.self) { option in
+                                    Text(option.label).tag(option)
+                                }
+                            }
+                            .accessibilityIdentifier("orcaTopicTriggerPolicyPicker")
+                        } else {
+                            Picker("投递落点", selection: $mode) {
+                                ForEach(OrcaSendMode.allCases, id: \.self) { option in
+                                    Text(option.label).tag(option)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
                     }
                 }
 
@@ -504,6 +540,10 @@ struct OrcaDispatchSheet: View {
                 resetRequestId()
             }
             .onChange(of: selectedBotId) { resetRequestId() }
+            .onChange(of: createTrackingTopic) { resetRequestId() }
+            .onChange(of: topicTitle) { resetRequestId() }
+            .onChange(of: topicVisibility) { resetRequestId() }
+            .onChange(of: triggerPolicy) { resetRequestId() }
             .onChange(of: mode) { resetRequestId() }
             .onChange(of: instruction) { resetRequestId() }
             .onChange(of: includeQuotes) { resetRequestId() }
@@ -517,6 +557,8 @@ struct OrcaDispatchSheet: View {
                     initialized = true
                     let prefs = space.orcaPrefs()
                     mode = prefs.mode
+                    topicVisibility = TopicVisibility.defaultVisibility(parentRoomId: roomId)
+                    triggerPolicy = .ownerOnly
                     includeQuotes = hasQuotes
                     orcaAppInstalled = ChatMessageClipboard.isOrcaAppInstalled
                     selectedAttachmentKeys = Set(activeAttachments.filter(\.orcaSelectable).map(\.orcaKey))
@@ -669,22 +711,48 @@ struct OrcaDispatchSheet: View {
         let selectedKeys = activeAttachments
             .filter { $0.orcaSelectable && selectedAttachmentKeys.contains($0.orcaKey) }
             .map(\.orcaKey)
-        let req = CreateOrcaDispatchRequest(
-            clientRequestId: clientRequestId,
-            targetNodeId: selectedNodeId.isEmpty ? nil : selectedNodeId,
-            botId: bot.id,
-            botName: bot.name,
-            mode: mode.rawValue,
-            roomId: roomId,
-            seqs: sortedMessages.map(\.seq),
-            includeQuotes: includeQuotes,
-            selectedAttachments: selectedKeys,
-            instruction: instruction.trimmed.isEmpty ? nil : instruction.trimmed
-        )
         do {
             space.saveOrcaPrefs(botId: bot.id, mode: mode)
-            let response = try await space.dispatchToOrca(req)
-            onDispatched(response)
+            if createTrackingTopic {
+                let topicRequest = TopicRequestBuilder.makeFusedOrcaTopicRequest(
+                    nonce: clientRequestId,
+                    title: topicTitle,
+                    roomId: roomId,
+                    seqs: sortedMessages.map(\.seq),
+                    visibility: roomId.trimmed.isEmpty ? .private : topicVisibility,
+                    instruction: instruction,
+                    botId: bot.id,
+                    botName: bot.name,
+                    targetNodeId: selectedNodeId.isEmpty ? nil : selectedNodeId,
+                    triggerPolicy: triggerPolicy,
+                    includeQuotes: includeQuotes,
+                    selectedAttachments: selectedKeys
+                )
+                let detail = try await space.createTopic(topicRequest)
+                if let onTopicCreated {
+                    onTopicCreated(detail)
+                } else if let dispatch = detail.dispatch {
+                    onDispatched(CreateOrcaDispatchResponse(
+                        dispatch: dispatch,
+                        conversions: detail.conversions ?? []
+                    ))
+                }
+            } else {
+                let req = CreateOrcaDispatchRequest(
+                    clientRequestId: clientRequestId,
+                    targetNodeId: selectedNodeId.isEmpty ? nil : selectedNodeId,
+                    botId: bot.id,
+                    botName: bot.name,
+                    mode: mode.rawValue,
+                    roomId: roomId,
+                    seqs: sortedMessages.map(\.seq),
+                    includeQuotes: includeQuotes,
+                    selectedAttachments: selectedKeys,
+                    instruction: instruction.trimmed.isEmpty ? nil : instruction.trimmed
+                )
+                let response = try await space.dispatchToOrca(req)
+                onDispatched(response)
+            }
             dismiss()
         } catch {
             submitError = error.localizedDescription

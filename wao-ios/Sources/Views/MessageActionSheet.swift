@@ -35,7 +35,10 @@ struct MessageActionSheet: View {
         )
     }
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+    private var columns: [GridItem] {
+        let count = menuItems.count > 8 ? 3 : 4
+        return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
