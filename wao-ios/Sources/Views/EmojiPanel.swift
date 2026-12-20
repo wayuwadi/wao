@@ -71,10 +71,50 @@ extension ChatEmoji {
         return result
     }
 
-    static func message(_ body: String, rich: String?) -> Text {
-        parts(body, rich: rich).reduce(Text("")) { line, part in
-            guard let image = part.1?.image else { return line + Text(verbatim: part.0) }
-            return line + Text(Image(uiImage: image)).baselineOffset(-4)
+    static func message(
+        _ body: String,
+        rich: String?,
+        linksEnabled: Bool = true,
+        tone: LinkTextTone = .standard
+    ) -> Text {
+        let anchors = TextLinkParser.extractRichAnchors(from: rich)
+        let spans = parts(body, rich: rich)
+        var anchorIndex = 0
+        if spans.count == 1, spans[0].1 == nil {
+            let segments = TextLinkParser.segments(
+                from: spans[0].0,
+                richAnchors: anchors,
+                anchorIndex: &anchorIndex
+            )
+            return Text(TextLinkParser.styledAttributedString(
+                from: segments,
+                linksEnabled: linksEnabled,
+                tone: tone
+            ))
         }
+        var combined: Text?
+        for part in spans {
+            let piece: Text
+            if let image = part.1?.image {
+                piece = Text(Image(uiImage: image)).baselineOffset(-4)
+            } else {
+                let segments = TextLinkParser.segments(
+                    from: part.0,
+                    richAnchors: anchors,
+                    anchorIndex: &anchorIndex
+                )
+                piece = Text(TextLinkParser.styledAttributedString(
+                    from: segments,
+                    linksEnabled: linksEnabled,
+                    tone: tone
+                ))
+            }
+            if let existing = combined {
+                combined = existing + piece
+            } else {
+                combined = piece
+            }
+        }
+        return combined ?? Text("")
     }
 }

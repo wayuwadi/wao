@@ -143,8 +143,19 @@ private struct VaultDetail: View {
                     LabeledContent("账号", value: user)
                     Button("复制账号") { copy(user) }
                 }
-                if let site = item.site, !site.isEmpty { LabeledContent("网址", value: site) }
-                if let note = item.note, !note.isEmpty { Text(note) }
+                if let site = item.site, !site.isEmpty {
+                    if TextLinkParser.containsLink(in: site, parseMarkdown: false) {
+                        LabeledContent("网址") {
+                            LinkableText(site, parseMarkdown: false, allowMailto: false)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    } else {
+                        LabeledContent("网址", value: site)
+                    }
+                }
+                if let note = item.note, !note.isEmpty {
+                    LinkableText(note).textSelection(.enabled)
+                }
                 Section {
                     if let secret {
                         Text(verbatim: secret).font(.body.monospaced())

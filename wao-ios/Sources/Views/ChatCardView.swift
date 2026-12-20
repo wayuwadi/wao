@@ -65,7 +65,7 @@ struct ChatCardView: View {
                         Text(title).font(.title2.bold())
                         if details?.status != nil || details?.due != nil { fields }
                         if let details {
-                            Text(details.text).lineSpacing(5).textSelection(.enabled)
+                            LinkableText(details.text).lineSpacing(5).textSelection(.enabled)
                         } else if failed {
                             LoadProblem(message: "无法读取内容，请检查网络或访问权限") { await fetch() }
                         } else { ProgressView("正在读取内容") }

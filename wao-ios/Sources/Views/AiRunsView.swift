@@ -80,9 +80,9 @@ struct AiRunsView: View {
                         }
                         Text(run.projectName).font(.subheadline).foregroundStyle(.secondary)
                         if let progress = run.latestProgress, !progress.isEmpty {
-                            Text(progress).font(.caption).lineLimit(3)
+                            LinkableText(progress).font(.caption).lineLimit(3)
                         } else if let result = run.resultSummary, !result.isEmpty {
-                            Text(result).font(.caption).lineLimit(3)
+                            LinkableText(result).font(.caption).lineLimit(3)
                         }
                         HStack {
                             if let runner = run.runnerName { Text(runner) }

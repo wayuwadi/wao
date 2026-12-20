@@ -151,12 +151,12 @@ struct TodoDetailSheet: View {
             Label("其他设备已保存新版本", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.orange)
-            Text(latest.title)
+            LinkableText(latest.title)
                 .font(.subheadline)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
             if let desc = latest.desc, !desc.isEmpty {
-                Text(desc)
+                LinkableText(desc)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -292,6 +292,8 @@ struct TodoDetailSheet: View {
                 .lineLimit(3...12)
                 .multilineTextAlignment(.leading)
                 .onChange(of: draft.desc) { _, _ in bumpOperation() }
+
+            DetectedLinksStrip(texts: [draft.title, draft.desc])
         }
         .padding(14)
         .background(TodoTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -430,7 +432,7 @@ struct TodoDetailSheet: View {
                             }
                             .frame(width: 28, height: 28)
 
-                            Text(sub.text)
+                            LinkableText(sub.text)
                                 .font(.subheadline)
                                 .foregroundStyle(sub.done ? .secondary : .primary)
                                 .strikethrough(sub.done)
@@ -506,7 +508,7 @@ struct TodoDetailSheet: View {
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                             }
-                            Text(comment.text)
+                            LinkableText(comment.text)
                                 .font(.subheadline)
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)

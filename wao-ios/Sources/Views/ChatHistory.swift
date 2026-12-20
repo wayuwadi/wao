@@ -239,7 +239,13 @@ struct HistoryContext: View {
                             if !message.recalled, let quote = message.quotePreview {
                                 Text(quote).lineLimit(3).font(.footnote).foregroundStyle(.secondary)
                             }
-                            Text(message.summary).textSelection(.enabled)
+                            if !message.recalled && !message.body.isEmpty {
+                                LinkableMessageText(body: message.body, richBody: message.richBody)
+                                    .lineSpacing(3)
+                                    .textSelection(.enabled)
+                            } else {
+                                Text(message.summary).textSelection(.enabled)
+                            }
                             ForEach(timeline.files[message.seq] ?? []) { file in
                                 FileView(file: file, room: room, nonce: message.nonce) {
                                     gallery = ChatGallery(timeline: timeline, opening: $0)

@@ -92,7 +92,9 @@ struct MessageBubble: View {
                                 Divider()
                                 ForEach(notice.parts.indices, id: \.self) { index in
                                     switch notice.parts[index] {
-                                    case .paragraph(let text): Text(text).lineSpacing(3)
+                                    case .paragraph(let text):
+                                        LinkableText(text, linksEnabled: !selecting, tone: mine ? .outgoingBubble : .standard)
+                                            .lineSpacing(3)
                                     case .link(let label, let url):
                                         Link(destination: url) { Label(label, systemImage: "arrow.up.right") }
                                             .buttonStyle(.bordered).tint(Color.wao)
@@ -102,7 +104,15 @@ struct MessageBubble: View {
                         } else if let card = ChatCard(body: message.body, rich: message.richBody, files: files) {
                             ChatCardView(card: card, room: room).id(message.revision)
                         } else {
-                            if !message.body.isEmpty { ChatEmoji.message(message.body, rich: message.richBody).lineSpacing(3).accessibilityLabel(message.body) }
+                            if !message.body.isEmpty {
+                                LinkableMessageText(
+                                    body: message.body,
+                                    richBody: message.richBody,
+                                    linksEnabled: !selecting,
+                                    tone: mine ? .outgoingBubble : .standard
+                                )
+                                .lineSpacing(3)
+                            }
                             ForEach(files) { file in
                                 FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
                                     .id("\(file.idx)-\(message.revision)")
@@ -119,6 +129,10 @@ struct MessageBubble: View {
                         }
                     }
                     .allowsHitTesting(!selecting)
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard !selecting, TextLinkParser.isSafeOpenableURL(url) else { return .discarded }
+                        return .systemAction
+                    })
                     .contextMenu {
                         if !selecting {
                             Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
@@ -188,9 +202,10 @@ struct MessageBubble: View {
                 if mine { avatar } else { Spacer(minLength: 12) }
             }
             .contentShape(Rectangle())
-            .onTapGesture {
-                if selecting { onToggleSelect?() }
-            }
+            .highPriorityGesture(
+                TapGesture().onEnded { onToggleSelect?() },
+                including: selecting ? .gesture : .subviews
+            )
         }
     }
 }
@@ -377,7 +392,10 @@ struct PendingBubble: View {
                 }.font(.caption).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 6) {
                     if let quote = draft.quote { Text(quote).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                    if !draft.text.isEmpty { ChatEmoji.message(draft.text, rich: nil).lineSpacing(3) }
+                    if !draft.text.isEmpty {
+                        LinkableMessageText(body: draft.text, richBody: nil, linksEnabled: true, tone: .outgoingBubble)
+                            .lineSpacing(3)
+                    }
                     if draft.voice != nil { Label("语音 \(draft.voiceSeconds ?? 0)″", systemImage: "waveform") }
                     if !draft.media.isEmpty {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: min(3, draft.media.count))) {

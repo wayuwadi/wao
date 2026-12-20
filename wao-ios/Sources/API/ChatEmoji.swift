@@ -63,6 +63,7 @@ struct ChatEmoji: Decodable, Identifiable {
         var result: [(String, ChatEmoji?)] = []
         for match in pattern.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
             guard let range = Range(match.range, in: body) else { continue }
+            if TextLinkParser.markdownLink(in: body, startingAt: range.lowerBound) != nil { continue }
             let token = String(body[range])
             guard var item = byToken[token] else { continue }
             if position < keys.count && keys[position].token == token {

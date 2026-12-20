@@ -46,6 +46,13 @@ final class FixtureProtocol: URLProtocol {
     static var lastRequest: URLRequest?
     private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
+    private static var lastBodiesByPath: [String: Data] = [:]
+
+    static func lastBody(for path: String) -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastBodiesByPath[path] ?? Data()
+    }
     private static var failNextSend = ProcessInfo.processInfo.arguments.contains("-failSend")
     private static var failNextSave = ProcessInfo.processInfo.arguments.contains("-failFirstSave")
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -115,7 +122,12 @@ final class FixtureProtocol: URLProtocol {
                 body.append(buffer, count: count)
             }
         }
-        Self.lastBody = body
+        if !body.isEmpty {
+            Self.lastBody = body
+            if let path = request.url?.path {
+                Self.lastBodiesByPath[path] = body
+            }
+        }
         let json = (try? JSONSerialization.jsonObject(with: body)) as? Object ?? [:]
         let (status, data) = Self.route(request.url!.path, request.httpMethod!, json)
         let envelope: Object = ["code":status == 200 ? 0 : status, "data":data, "message":status == 200 ? "success" : "操作失败"]

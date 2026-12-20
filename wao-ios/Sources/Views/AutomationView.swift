@@ -66,7 +66,7 @@ struct AutomationView: View {
                             StatusText(value: job.status)
                         }
                         if !job.desc.isEmpty {
-                            Text(job.desc).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            LinkableText(job.desc).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
                         HStack {
                             Text(job.schedule)

@@ -413,15 +413,18 @@ struct ConversationView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
-            .onTapGesture {
-                // Start dismissal in the tap event, before SwiftUI updates the text view.
-                if focused {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                                    to: nil, from: nil, for: nil)
-                    focused = false
-                }
-                emojis = false
-            }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    // Start dismissal in the tap event, before SwiftUI updates the text view.
+                    if focused {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                        to: nil, from: nil, for: nil)
+                        focused = false
+                    }
+                    emojis = false
+                },
+                including: (focused || emojis) ? .all : .subviews
+            )
             .defaultScrollAnchor(.bottom)
             .overlay {
                 if timeline.messages.isEmpty && pending.isEmpty && error == nil {

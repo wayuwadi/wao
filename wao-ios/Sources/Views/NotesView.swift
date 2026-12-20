@@ -207,7 +207,7 @@ struct NoteReader: View {
                     ForEach(content.parts.indices, id: \.self) { index in
                         switch content.parts[index] {
                         case .text(let text):
-                            Text(verbatim: text).font(.body).lineSpacing(6).textSelection(.enabled)
+                            LinkableText(text).font(.body).lineSpacing(6).textSelection(.enabled)
                         case .image(let position):
                             NoteImageButton(images: content.images, index: position)
                         }

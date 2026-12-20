@@ -210,6 +210,7 @@ struct AgendaFormFields: View {
             TextField("地点", text: $draft.location)
             TextField("备注", text: $draft.notes, axis: .vertical)
                 .lineLimit(2...8)
+            DetectedLinksFormRows(texts: [draft.title, draft.location, draft.notes])
         }
         Section("北京时间") {
             Toggle("全天", isOn: $draft.allDay)
@@ -414,7 +415,7 @@ struct ExternalEventDetailSheet: View {
                             .fill(CalendarPalette.color(hex: payload.colorHex))
                             .frame(width: 4, height: 42)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(payload.title)
+                            LinkableText(payload.title)
                                 .font(.title3.weight(.semibold))
                             HStack(spacing: 6) {
                                 Text(payload.sourceLabel)
@@ -439,10 +440,12 @@ struct ExternalEventDetailSheet: View {
                     LabeledContent("日期", value: payload.dateLabel)
                     LabeledContent("时间", value: payload.timeLabel)
                     if let location = payload.location, !location.isEmpty {
-                        LabeledContent("地点", value: location)
+                        LabeledContent("地点") {
+                            LinkableText(location)
+                                .multilineTextAlignment(.trailing)
+                        }
                     }
-                    if let rawURL = payload.url, let url = URL(string: rawURL),
-                       ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+                    if let rawURL = payload.url, let url = TextLinkParser.sanitizeURL(rawURL, allowMailto: false) {
                         Link(destination: url) {
                             Label("打开会议链接", systemImage: "link")
                         }
@@ -477,8 +480,8 @@ struct AgendaTodoFields: View {
     var body: some View {
         if let latest, let rebased = draft.rebased(on: latest) {
             Section("其他设备已保存的版本") {
-                Text(latest.title).textSelection(.enabled)
-                if let desc = latest.desc, !desc.isEmpty { Text(desc).textSelection(.enabled) }
+                LinkableText(latest.title).textSelection(.enabled)
+                if let desc = latest.desc, !desc.isEmpty { LinkableText(desc).textSelection(.enabled) }
                 LabeledContent("截止日期", value: latest.deadline.isEmpty ? "无" : latest.deadline)
                 LabeledContent("状态", value: latest.status)
                 Button("保留草稿，基于新版编辑") { draft = rebased }
@@ -487,6 +490,7 @@ struct AgendaTodoFields: View {
         Section {
             TextField("待办标题", text: $draft.title, axis: .vertical)
             TextField("备注", text: $draft.desc, axis: .vertical).lineLimit(3...10)
+            DetectedLinksFormRows(texts: [draft.title, draft.desc])
             Toggle("已完成", isOn: Binding(
                 get: { draft.status == "已完成" },
                 set: { draft.status = $0 ? "已完成" : "待办" }

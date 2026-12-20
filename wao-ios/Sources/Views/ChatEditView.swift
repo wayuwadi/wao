@@ -22,7 +22,7 @@ struct ChatEditView: View {
                         Text("原消息已撤回，不能再保存。可复制下方草稿。").foregroundStyle(.orange)
                     } else if revision != message.revision {
                         Text("原消息已更新，请对照后再保存。").foregroundStyle(.orange)
-                        Text(message.body).lineLimit(5).textSelection(.enabled)
+                        LinkableText(message.body).lineLimit(5).textSelection(.enabled)
                         Button("保留草稿，基于新版编辑") {
                             self.revision = message.revision
                             problem = nil

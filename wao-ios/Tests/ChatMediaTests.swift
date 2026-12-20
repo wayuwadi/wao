@@ -25,7 +25,7 @@ extension WorkspaceTests {
         let restored = try store.chat("room")
         #expect(restored == draft)
         _ = try await api.post(restored, to: "chat")
-        let upload = String(decoding: FixtureProtocol.lastBody, as: UTF8.self)
+        let upload = String(decoding: FixtureProtocol.lastBody(for: "/api/conversations/chat/files"), as: UTF8.self)
         #expect(upload.contains("video-1.mp4") && upload.contains("video/mp4"))
         #expect(upload.contains("photo-2.jpg") && upload.contains("image/jpeg"))
         #expect(upload.contains(restored.nonce) && upload.contains("旅行"))

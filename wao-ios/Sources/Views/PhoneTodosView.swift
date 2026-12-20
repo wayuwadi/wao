@@ -868,8 +868,8 @@ struct TodoFields: View {
     var body: some View {
         if let latest, let rebased = draft.rebased(on: latest) {
             Section("其他设备已保存的版本") {
-                Text(latest.title).textSelection(.enabled)
-                if let desc = latest.desc, !desc.isEmpty { Text(desc).textSelection(.enabled) }
+                LinkableText(latest.title).textSelection(.enabled)
+                if let desc = latest.desc, !desc.isEmpty { LinkableText(desc).textSelection(.enabled) }
                 LabeledContent("截止日期", value: latest.deadline.isEmpty ? "无" : latest.deadline)
                 LabeledContent("状态", value: latest.status)
                 Text("请对照下方草稿。继续编辑会保留新版状态，保存时才替换标题、备注和截止日期。")
@@ -880,6 +880,7 @@ struct TodoFields: View {
         Section {
             TextField("待办标题", text: $draft.title, axis: .vertical).accessibilityIdentifier("todoTitle")
             TextField("备注", text: $draft.desc, axis: .vertical).lineLimit(3...10)
+            DetectedLinksFormRows(texts: [draft.title, draft.desc])
             if draft.version == nil { LabeledContent("清单", value: "个人收集箱") }
         }
         Section {

@@ -251,7 +251,7 @@ struct ConversionDetailSheet: View {
                             if let matched,
                                matched.status == "failed" || matched.status == "expired",
                                let detail = matched.errorMessage, !detail.isEmpty {
-                                Text(detail).font(.caption).foregroundStyle(.red)
+                                LinkableText(detail).font(.caption).foregroundStyle(.red)
                             }
                             HStack {
                                 if let time = (item.kind == .orca ? item.updatedAt : item.createdAt)?.shortTime {

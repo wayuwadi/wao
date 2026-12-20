@@ -40,8 +40,7 @@ struct HistoryFilter: Hashable {
             case .files: guard files.contains(where: { !$0.historyMedia && $0.mediaType?.hasPrefix("audio/") != true }) else { return nil }
             case .media: guard files.contains(where: \.historyMedia) else { return nil }
             case .links:
-                guard message.body.contains(#/https?:\/\//#.ignoresCase()) ||
-                      message.richBody?.contains(#/href\s*=\s*["']https?:\/\//#.ignoresCase()) == true else { return nil }
+                guard TextLinkParser.containsLink(in: message.body, richBody: message.richBody) else { return nil }
             }
             return HistoryHit(message: message, files: files)
         }

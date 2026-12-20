@@ -229,9 +229,15 @@ struct OrcaDispatchSheet: View {
                                 Text("[#\(msg.seq)] \(msg.author) · \(msg.createdAt.shortTime)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                Text(msg.body.trimmed.isEmpty ? (msg.fileName ?? "（仅附件消息）") : msg.body)
-                                    .font(.subheadline)
-                                    .lineLimit(3)
+                                if !msg.body.trimmed.isEmpty {
+                                    LinkableText(msg.body)
+                                        .font(.subheadline)
+                                        .lineLimit(3)
+                                } else {
+                                    Text(msg.fileName ?? "（仅附件消息）")
+                                        .font(.subheadline)
+                                        .lineLimit(3)
+                                }
                             }
                         }
                     }
