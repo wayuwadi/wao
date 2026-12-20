@@ -65,11 +65,25 @@ class MemberOrcaRelayIntegrationTest {
         jdbc.execute("CREATE TABLE task (id VARCHAR(32) PRIMARY KEY, title VARCHAR(256), project_id VARCHAR(32), status VARCHAR(16), pr CHAR(2), owner_id VARCHAR(32), start_date VARCHAR(16), due_date VARCHAR(16), waiting VARCHAR(64), description TEXT, detail_json TEXT, created_by VARCHAR(32), created_at TIMESTAMP, updated_at TIMESTAMP, completed_at TIMESTAMP, parent_task_id VARCHAR(32))");
         jdbc.execute("""
                 CREATE TABLE im_room (
-                    id VARCHAR(32) PRIMARY KEY, direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
+                    id VARCHAR(32) PRIMARY KEY, room_kind VARCHAR(16) NOT NULL DEFAULT 'group',
+                    direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
                     owner_id VARCHAR(32) NOT NULL, last_seq BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL,
                     dissolved BOOLEAN NOT NULL DEFAULT FALSE, description VARCHAR(256) DEFAULT '',
                     avatar_text VARCHAR(12) DEFAULT '', avatar_color VARCHAR(7) DEFAULT '#4358d6',
                     avatar_outline BOOLEAN NOT NULL DEFAULT FALSE, avatar_version BIGINT NOT NULL DEFAULT 0
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_topic_meta (
+                    room_id VARCHAR(32) PRIMARY KEY, parent_room_id VARCHAR(32) NULL,
+                    parent_room_title VARCHAR(80) DEFAULT '', source_seqs_json TEXT NULL,
+                    status VARCHAR(16) DEFAULT 'open', visibility VARCHAR(16) DEFAULT 'private',
+                    created_by VARCHAR(32) DEFAULT '', orca_owner_member_id VARCHAR(32) NULL,
+                    orca_bot_id VARCHAR(128) NULL, orca_bot_name VARCHAR(80) NULL,
+                    orca_node_id VARCHAR(64) NULL, orca_chat_id VARCHAR(128) NULL,
+                    orca_auto_dispatch BOOLEAN DEFAULT TRUE, orca_trigger_policy VARCHAR(24) DEFAULT 'owner_only',
+                    last_dispatched_seq BIGINT DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, resolved_at TIMESTAMP NULL
                 )
                 """);
         jdbc.execute("""
@@ -153,6 +167,9 @@ class MemberOrcaRelayIntegrationTest {
                     error_code VARCHAR(32) NULL, error_message VARCHAR(240) NULL,
                     expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TIMESTAMP NULL,
+                    dispatch_kind VARCHAR(24) NOT NULL DEFAULT 'handoff',
+                    target_chat_id VARCHAR(128) NULL,
+                    result_chat_id VARCHAR(128) NULL,
                     UNIQUE (member_id, client_request_id)
                 )
                 """);

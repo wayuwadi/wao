@@ -28,7 +28,7 @@ class ConversationWaterIntegrationTest {
     @Autowired ConversationMapper mapper;
 
     @Test void recordOnlyForCurrentParticipantAndReadAsPeer() throws Exception {
-        sql.execute("CREATE TABLE im_room(id VARCHAR PRIMARY KEY,last_seq BIGINT,owner_id VARCHAR,direct_key VARCHAR,dissolved BOOLEAN DEFAULT FALSE)");
+        sql.execute("CREATE TABLE im_room(id VARCHAR PRIMARY KEY,room_kind VARCHAR(16) NOT NULL DEFAULT 'group',last_seq BIGINT,owner_id VARCHAR,direct_key VARCHAR,dissolved BOOLEAN DEFAULT FALSE)");
         sql.execute("CREATE TABLE im_participant(room_id VARCHAR,member_id VARCHAR,joined_seq BIGINT,read_seq BIGINT,group_admin BOOLEAN)");
         sql.execute("CREATE TABLE member(id VARCHAR,name VARCHAR)");
         sql.execute("CREATE TABLE im_avatar(member_id VARCHAR,version BIGINT)");

@@ -28,7 +28,7 @@ class ConversationImageEditIntegrationTest {
 
     @Test void appendAcrossRevisionsAndReadBackBothImagesAsRecipient() throws Exception {
         sql.execute("DROP ALL OBJECTS");
-        sql.execute("CREATE TABLE im_room(id VARCHAR PRIMARY KEY,last_seq BIGINT,owner_id VARCHAR,direct_key VARCHAR,title VARCHAR,updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,dissolved BOOLEAN DEFAULT FALSE,description VARCHAR,avatar_text VARCHAR,avatar_color VARCHAR,avatar_outline BOOLEAN DEFAULT FALSE,avatar_version BIGINT DEFAULT 0)");
+        sql.execute("CREATE TABLE im_room(id VARCHAR PRIMARY KEY,room_kind VARCHAR(16) NOT NULL DEFAULT 'group',last_seq BIGINT,owner_id VARCHAR,direct_key VARCHAR,title VARCHAR,updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,dissolved BOOLEAN DEFAULT FALSE,description VARCHAR,avatar_text VARCHAR,avatar_color VARCHAR,avatar_outline BOOLEAN DEFAULT FALSE,avatar_version BIGINT DEFAULT 0)");
         sql.execute("CREATE TABLE im_participant(room_id VARCHAR,member_id VARCHAR,joined_seq BIGINT,read_seq BIGINT DEFAULT 0,pinned BOOLEAN DEFAULT FALSE,muted BOOLEAN DEFAULT FALSE,flagged BOOLEAN DEFAULT FALSE,label VARCHAR,manual_unread BOOLEAN DEFAULT FALSE,completed_seq BIGINT,group_admin BOOLEAN DEFAULT FALSE)");
         sql.execute("""
             CREATE TABLE im_message(room_id VARCHAR,seq BIGINT,sender_id VARCHAR,revision INT,recalled BOOLEAN,body VARCHAR,

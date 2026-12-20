@@ -101,6 +101,30 @@ public class ConversationEventStream {
         }
     }
 
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onTopicChanged(ConversationTopicChangedEvent event) {
+        if (event == null || event.roomId() == null || event.recipients() == null || event.recipients().isEmpty()) return;
+        if (clients.isEmpty()) return;
+        String payload = encodeTopicPayload(event);
+        for (String member : event.recipients()) {
+            Set<SseEmitter> group = clients.get(member);
+            if (group == null || group.isEmpty()) continue;
+            for (SseEmitter emitter : group) {
+                send(group, emitter, "topic_changed", payload);
+            }
+        }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onOrcaDispatchQueued(OrcaDispatchQueuedEvent event) {
+        if (event == null || event.memberId() == null || event.dispatchId() == null) return;
+        Set<SseEmitter> group = clients.get(event.memberId());
+        if (group == null || group.isEmpty()) return;
+        String payload = encodeOrcaDispatchPayload(event);
+        for (SseEmitter emitter : group) {
+            send(group, emitter, "orca_dispatch_queued", payload);
+        }
+    }
     public void heartbeat() {
         clients.values().forEach(group -> group.forEach(emitter -> send(group, emitter, "heartbeat", "ok")));
     }
@@ -137,6 +161,32 @@ public class ConversationEventStream {
             return json.writeValueAsString(body);
         } catch (Exception ex) {
             return "{\"roomId\":\"" + event.roomId() + "\",\"action\":\"refresh\"}";
+        }
+    }
+
+    private String encodeTopicPayload(ConversationTopicChangedEvent event) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("roomId", event.roomId());
+        if (event.parentRoomId() != null) body.put("parentRoomId", event.parentRoomId());
+        body.put("action", event.action() == null ? "updated" : event.action());
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"roomId\":\"" + event.roomId() + "\",\"action\":\"updated\"}";
+        }
+    }
+
+    private String encodeOrcaDispatchPayload(OrcaDispatchQueuedEvent event) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("dispatchId", event.dispatchId());
+        if (event.targetNodeId() != null) body.put("targetNodeId", event.targetNodeId());
+        body.put("dispatchKind", event.dispatchKind() == null ? "handoff" : event.dispatchKind());
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"dispatchId\":\"" + event.dispatchId() + "\"}";
         }
     }
 

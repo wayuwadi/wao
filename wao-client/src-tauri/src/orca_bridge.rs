@@ -73,6 +73,8 @@ pub(super) struct DeliverRequest {
     pub(super) bot_id: String,
     pub(super) bot_name: String,
     pub(super) mode: String,
+    pub(super) dispatch_kind: String,
+    pub(super) target_chat_id: Option<String>,
     pub(super) subject: String,
     pub(super) prompt: String,
     pub(super) retry_request_id: Option<String>,
@@ -752,44 +754,158 @@ fn extract_error_response(out: &CommandOutput) -> Value {
     })
 }
 
-fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
-    let body_with_note = if req.prompt.contains(ONE_WAY_NOTE) {
-        req.prompt.clone()
-    } else {
-        format!("{}\n\n{ONE_WAY_NOTE}", req.prompt.trim_end())
-    };
-    let mut body_file = tempfile::NamedTempFile::new()?;
-    body_file.write_all(body_with_note.as_bytes())?;
-    body_file.flush()?;
-    let body_path = body_file.path().to_string_lossy().into_owned();
+fn find_latest_non_home_chat_id(
+    exe: &Path,
+    home: &Path,
+    bot_name: &str,
+    subject: &str,
+) -> Option<String> {
+    let args = vec![
+        "bot".to_owned(),
+        "chats".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--bot".to_owned(),
+        bot_name.to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = run_orca_command(exe, home, &args, DISCOVERY_TIMEOUT).ok()?;
+    let parsed = serde_json::from_str::<Value>(&out.stdout).ok()?;
+    if parsed["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let chats = parsed["result"]["chats"].as_array()?;
+    let trimmed_subject = subject.trim();
+    let mut best_match: Option<(i64, String)> = None;
+    let mut latest_any: Option<(i64, String)> = None;
+    for chat in chats {
+        if chat["home"].as_bool() == Some(true) || chat["closed"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(cid) = chat["id"].as_str().and_then(normalize_chat_id) else {
+            continue;
+        };
+        let ts = chat["lastActivityAt"].as_i64().unwrap_or(0);
+        if !trimmed_subject.is_empty()
+            && chat["title"].as_str().map(str::trim) == Some(trimmed_subject)
+            && best_match.as_ref().is_none_or(|(prev, _)| ts >= *prev)
+        {
+            best_match = Some((ts, cid.clone()));
+        }
+        if latest_any.as_ref().is_none_or(|(prev, _)| ts >= *prev) {
+            latest_any = Some((ts, cid));
+        }
+    }
+    best_match.or(latest_any).map(|(_, id)| id)
+}
 
+pub(crate) fn extract_orchestration_chat_id(parsed: &Value) -> Option<String> {
+    let result = &parsed["result"];
+    for candidate in [
+        result["chatId"].as_str(),
+        result["chat"]["id"].as_str(),
+        result["sessionId"].as_str(),
+        result["conversationId"].as_str(),
+        result["targetChatId"].as_str(),
+    ] {
+        if let Some(cid) = candidate.and_then(normalize_chat_id) {
+            return Some(cid);
+        }
+    }
+    None
+}
+
+pub(crate) fn is_missing_or_closed_chat_error(out: &CommandOutput) -> bool {
+    let combined = format!("{} {}", out.stdout, out.stderr).to_ascii_lowercase();
+    if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
+        let code = parsed["error"]["code"].as_str().unwrap_or("").to_ascii_lowercase();
+        if matches!(
+            code.as_str(),
+            "not_found" | "chat_not_found" | "chat_closed" | "session_not_found"
+        ) {
+            return true;
+        }
+    }
+    combined.contains("chat_not_found")
+        || combined.contains("chat not found")
+        || combined.contains("chat is closed")
+        || combined.contains("closed chat")
+        || combined.contains("session_not_found")
+}
+
+pub(crate) fn build_orchestration_send_args(
+    bot_id: &str,
+    subject: &str,
+    body_path: &str,
+    mode: &str,
+    dispatch_kind: &str,
+    target_chat_id: Option<&str>,
+    retry_request_id: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "orchestration".to_owned(),
         "send".to_owned(),
         "--environment".to_owned(),
         "local".to_owned(),
         "--to".to_owned(),
-        format!("bot:{}", req.bot_id),
+        format!("bot:{bot_id}"),
         "--type".to_owned(),
         "handoff".to_owned(),
         "--from".to_owned(),
         "wao".to_owned(),
         "--subject".to_owned(),
-        req.subject.clone(),
+        subject.to_owned(),
         "--body-file".to_owned(),
-        body_path,
+        body_path.to_owned(),
         "--json".to_owned(),
     ];
-    if req.mode == "new_chat" {
+    if dispatch_kind == "topic_turn" {
+        args.push("--chat".to_owned());
+        if let Some(cid) = target_chat_id.and_then(normalize_chat_id) {
+            args.push(cid);
+        } else {
+            args.push("new".to_owned());
+        }
+    } else if mode == "new_chat" {
         args.push("--chat".to_owned());
         args.push("new".to_owned());
     }
-    if let Some(rid) = req.retry_request_id.as_deref() {
+    if let Some(rid) = retry_request_id {
         args.push("--retry-request".to_owned());
         args.push(rid.to_owned());
     }
+    args
+}
 
-    let out = match run_orca_command(exe, home, &args, SEND_TIMEOUT) {
+fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
+    let is_topic_turn = req.dispatch_kind == "topic_turn";
+    let body_text = if is_topic_turn || req.prompt.contains(ONE_WAY_NOTE) {
+        req.prompt.clone()
+    } else {
+        format!("{}\n\n{ONE_WAY_NOTE}", req.prompt.trim_end())
+    };
+    let mut body_file = tempfile::NamedTempFile::new()?;
+    body_file.write_all(body_text.as_bytes())?;
+    body_file.flush()?;
+    let body_path = body_file.path().to_string_lossy().into_owned();
+
+    let requested_chat_id = if is_topic_turn {
+        req.target_chat_id.as_deref().and_then(normalize_chat_id)
+    } else {
+        None
+    };
+
+    let args = build_orchestration_send_args(
+        &req.bot_id,
+        &req.subject,
+        &body_path,
+        &req.mode,
+        &req.dispatch_kind,
+        requested_chat_id.as_deref(),
+        req.retry_request_id.as_deref(),
+    );
+
+    let mut out = match run_orca_command(exe, home, &args, SEND_TIMEOUT) {
         Ok(out) => out,
         Err(RunError::Timeout) => {
             return Ok(json!({
@@ -801,15 +917,56 @@ fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Resu
         }
         Err(RunError::Spawn(msg)) => return Err(msg.into()),
     };
+
+    let mut fell_back_to_new_chat = false;
+    if is_topic_turn
+        && requested_chat_id.is_some()
+        && (!out.success || is_missing_or_closed_chat_error(&out))
+        && is_missing_or_closed_chat_error(&out)
+    {
+        let fallback_args = build_orchestration_send_args(
+            &req.bot_id,
+            &req.subject,
+            &body_path,
+            "new_chat",
+            "topic_turn",
+            None,
+            None,
+        );
+        fell_back_to_new_chat = true;
+        out = match run_orca_command(exe, home, &fallback_args, SEND_TIMEOUT) {
+            Ok(retry_out) => retry_out,
+            Err(RunError::Timeout) => {
+                return Ok(json!({
+                    "ok": false,
+                    "retryable": false,
+                    "error": "原话题会话已关闭，重建新会话超时，请先在 Orca 核对。"
+                }));
+            }
+            Err(RunError::Spawn(msg)) => return Err(msg.into()),
+        };
+    }
+
     if out.success {
         if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
             if parsed["ok"].as_bool() == Some(true) {
+                let mut resolved_chat_id = extract_orchestration_chat_id(&parsed);
+                if resolved_chat_id.is_none() && is_topic_turn {
+                    if !fell_back_to_new_chat && requested_chat_id.is_some() {
+                        resolved_chat_id = requested_chat_id.clone();
+                    } else {
+                        resolved_chat_id =
+                            find_latest_non_home_chat_id(exe, home, &req.bot_name, &req.subject);
+                    }
+                }
                 return Ok(json!({
                     "ok": true,
                     "channel": "orchestration_send",
                     "mode": req.mode,
+                    "dispatchKind": req.dispatch_kind,
                     "botId": req.bot_id,
                     "botName": req.bot_name,
+                    "chatId": resolved_chat_id,
                     "messageId": parsed["result"]["messageId"].as_str(),
                 }));
             }
@@ -834,7 +991,7 @@ pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> 
         }
     }
 
-    if req.mode == "home" {
+    if req.dispatch_kind != "topic_turn" && req.mode == "home" {
         if let Some(chat_id) = find_home_chat_id(exe, home, &req.bot_name)? {
             let mut args = vec![
                 "agent".to_owned(),
@@ -1000,6 +1157,8 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
             bot_id: bot_id.to_owned(),
             bot_name: bot_name.to_owned(),
             mode: mode.to_owned(),
+            dispatch_kind: "handoff".to_owned(),
+            target_chat_id: None,
             subject: subject.to_owned(),
             prompt,
             retry_request_id,
@@ -1634,6 +1793,52 @@ mod tests {
     }
 
     #[test]
+    fn builds_orchestration_args_for_topic_turn_and_extracts_chat_id() {
+        let first_turn = build_orchestration_send_args(
+            "bot_1",
+            "话题标题",
+            "/tmp/body.txt",
+            "new_chat",
+            "topic_turn",
+            None,
+            None,
+        );
+        let chat_pos = first_turn.iter().position(|a| a == "--chat").unwrap();
+        assert_eq!(first_turn[chat_pos + 1], "new");
+
+        let follow_up = build_orchestration_send_args(
+            "bot_1",
+            "话题标题",
+            "/tmp/body.txt",
+            "new_chat",
+            "topic_turn",
+            Some("chat:orca_session_id:640f5d34-70da-42ad-9ddb-f0c4e1d61911"),
+            None,
+        );
+        let chat_pos2 = follow_up.iter().position(|a| a == "--chat").unwrap();
+        assert_eq!(
+            follow_up[chat_pos2 + 1],
+            "640f5d34-70da-42ad-9ddb-f0c4e1d61911"
+        );
+
+        let parsed = json!({
+            "ok": true,
+            "result": { "chatId": "orca_session_id:640f5d34-70da-42ad-9ddb-f0c4e1d61911" }
+        });
+        assert_eq!(
+            extract_orchestration_chat_id(&parsed).as_deref(),
+            Some("640f5d34-70da-42ad-9ddb-f0c4e1d61911")
+        );
+
+        let closed_err = CommandOutput {
+            success: false,
+            stdout: json!({"ok": false, "error": {"code": "chat_not_found"}}).to_string(),
+            stderr: String::new(),
+        };
+        assert!(is_missing_or_closed_chat_error(&closed_err));
+    }
+
+    #[test]
     fn build_final_prompt_formats_attachments_and_one_way_note() {
         let staged = vec![StagedAttachment {
             marker: "[图1]".to_owned(),
@@ -1917,6 +2122,8 @@ mod tests {
                 bot_id,
                 bot_name: bot_name.clone(),
                 mode,
+                dispatch_kind: "handoff".to_owned(),
+                target_chat_id: None,
                 subject: "WAO 聊天需求端到端验收".to_owned(),
                 prompt,
                 retry_request_id: None,

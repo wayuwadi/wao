@@ -652,4 +652,28 @@ class FlywayMigrationsTest {
                 .contains("FOREIGN KEY (room_id, answer_seq) REFERENCES im_message(room_id, seq) ON DELETE CASCADE")
                 .contains("FOREIGN KEY (requester_id) REFERENCES member(id)");
     }
+
+    @Test
+    void topicAndOrcaConnectorMigrationExtendsRoomsKeepsDirectIsolationAndStoresEncryptedWebhooks() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V252__conversation_topics_and_orca_connector.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE im_room")
+                .contains("ADD COLUMN room_kind VARCHAR(16)")
+                .contains("UPDATE im_room SET room_kind = 'direct' WHERE direct_key IS NOT NULL")
+                .contains("CREATE TABLE im_topic_meta")
+                .contains("orca_trigger_policy")
+                .contains("ALTER TABLE member_orca_dispatch")
+                .contains("dispatch_kind")
+                .contains("target_chat_id")
+                .contains("result_chat_id")
+                .contains("CREATE TABLE orca_connector_token")
+                .contains("CREATE TABLE orca_connector_webhook")
+                .contains("url_cipher")
+                .doesNotContain("DROP TABLE", "DELETE FROM im_room");
+    }
 }

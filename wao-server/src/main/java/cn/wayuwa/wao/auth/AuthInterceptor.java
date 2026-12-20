@@ -35,6 +35,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             Pattern.compile("/api/files/[^/]+/(?:download|meta|public-preview)");
     private static final Pattern PUBLIC_PAGE_READ_PATH =
             Pattern.compile("/api/pages/[^/]+(?:/icon)?");
+    private static final Pattern ORCA_CONNECTOR_FILE_PATH =
+            Pattern.compile("^/api/orca-connector/topics/[A-Za-z0-9_-]{1,64}/files/\\d+(?:/\\d+)?$");
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
@@ -126,6 +128,8 @@ public class AuthInterceptor implements HandlerInterceptor {
                 || path.equals("/api/codex-archive/status") || path.equals("/api/codex-archive/batches")
                 || path.startsWith("/api/public/") || path.equals("/api/mcp")
                 || path.equals("/api/mcp/workspace")
+                || path.equals("/api/mcp/orca-connector")
+                || ("GET".equals(method) && ORCA_CONNECTOR_FILE_PATH.matcher(path).matches())
                 || path.startsWith("/api/ai/runner/") || path.equals("/api/feishu/events")) return true;
         // 下载确认页要在未登录状态下拿到文件名、出题并兑换票据；下载接口自身再校验票据或会话。
         if ("POST".equals(method)

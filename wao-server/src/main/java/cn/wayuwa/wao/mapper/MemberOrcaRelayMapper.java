@@ -50,7 +50,10 @@ public interface MemberOrcaRelayMapper {
             LocalDateTime expiresAt,
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
-            LocalDateTime finishedAt) {}
+            LocalDateTime finishedAt,
+            String dispatchKind,
+            String targetChatId,
+            String resultChatId) {}
 
     record RoomHeader(String id, boolean direct, String title) {}
 
@@ -142,11 +145,13 @@ public interface MemberOrcaRelayMapper {
             INSERT INTO member_orca_dispatch (
                 id, member_id, client_request_id, target_node_id, bot_id, bot_name,
                 mode, room_id, seqs_json, include_quotes, selected_attachments_json,
-                instruction, status, attempts, max_attempts, expires_at, created_at, updated_at
+                instruction, status, attempts, max_attempts, expires_at, created_at, updated_at,
+                dispatch_kind, target_chat_id
             ) VALUES (
                 #{id}, #{memberId}, #{clientRequestId}, #{targetNodeId}, #{botId}, #{botName},
                 #{mode}, #{roomId}, #{seqsJson}, #{includeQuotes}, #{selectedAttachmentsJson},
-                #{instruction}, 'queued', 0, 1, #{expiresAt}, #{now}, #{now}
+                #{instruction}, 'queued', 0, 1, #{expiresAt}, #{now}, #{now},
+                #{dispatchKind}, #{targetChatId}
             )
             """)
     int insertDispatch(
@@ -163,14 +168,17 @@ public interface MemberOrcaRelayMapper {
             @Param("selectedAttachmentsJson") String selectedAttachmentsJson,
             @Param("instruction") String instruction,
             @Param("expiresAt") LocalDateTime expiresAt,
-            @Param("now") LocalDateTime now);
+            @Param("now") LocalDateTime now,
+            @Param("dispatchKind") String dispatchKind,
+            @Param("targetChatId") String targetChatId);
 
     @Select("""
             SELECT id, member_id, client_request_id, target_node_id, claimed_node_id,
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
-                   expires_at, created_at, updated_at, finished_at
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE id = #{id} AND member_id = #{memberId}
             """)
@@ -181,7 +189,8 @@ public interface MemberOrcaRelayMapper {
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
-                   expires_at, created_at, updated_at, finished_at
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND client_request_id = #{clientRequestId}
             """)
@@ -194,7 +203,8 @@ public interface MemberOrcaRelayMapper {
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
-                   expires_at, created_at, updated_at, finished_at
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
             <if test="roomId != null and roomId != ''">AND room_id = #{roomId}</if>
@@ -212,7 +222,8 @@ public interface MemberOrcaRelayMapper {
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
-                   expires_at, created_at, updated_at, finished_at
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND status = 'queued' AND expires_at <= #{now}
             """)
@@ -233,7 +244,8 @@ public interface MemberOrcaRelayMapper {
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
-                   expires_at, created_at, updated_at, finished_at
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND status = 'running' AND lease_until <= #{now}
             """)
@@ -255,7 +267,8 @@ public interface MemberOrcaRelayMapper {
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
-                   expires_at, created_at, updated_at, finished_at
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
               AND status = 'queued'
@@ -301,6 +314,7 @@ public interface MemberOrcaRelayMapper {
     @Update("""
             UPDATE member_orca_dispatch
             SET status = #{status}, error_code = #{errorCode}, error_message = #{errorMessage},
+                result_chat_id = COALESCE(#{resultChatId}, result_chat_id),
                 lease_token = NULL, lease_until = NULL,
                 updated_at = #{now}, finished_at = #{now}
             WHERE id = #{id}
@@ -315,6 +329,7 @@ public interface MemberOrcaRelayMapper {
             @Param("status") String status,
             @Param("errorCode") String errorCode,
             @Param("errorMessage") String errorMessage,
+            @Param("resultChatId") String resultChatId,
             @Param("now") LocalDateTime now);
 
     @Select("""

@@ -61,7 +61,8 @@ class ChatAskAiServiceTest {
         jdbc.execute("CREATE TABLE member (id VARCHAR(32) PRIMARY KEY, name VARCHAR(64), initial VARCHAR(4), color VARCHAR(7), role VARCHAR(32), directory_visible INT DEFAULT 1)");
         jdbc.execute("""
                 CREATE TABLE im_room (
-                    id VARCHAR(32) PRIMARY KEY, direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
+                    id VARCHAR(32) PRIMARY KEY, room_kind VARCHAR(16) NOT NULL DEFAULT 'group',
+                    direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
                     owner_id VARCHAR(32) NOT NULL, last_seq BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL,
                     dissolved BOOLEAN NOT NULL DEFAULT FALSE, description VARCHAR(256) DEFAULT '',
                     avatar_text VARCHAR(12) DEFAULT '', avatar_color VARCHAR(7) DEFAULT '#4358d6',

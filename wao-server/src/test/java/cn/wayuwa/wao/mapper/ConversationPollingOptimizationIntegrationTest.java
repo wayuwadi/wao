@@ -43,6 +43,7 @@ class ConversationPollingOptimizationIntegrationTest {
         jdbc.execute("DROP TABLE IF EXISTS im_message");
         jdbc.execute("DROP TABLE IF EXISTS im_member_client");
         jdbc.execute("DROP TABLE IF EXISTS im_avatar");
+        jdbc.execute("DROP TABLE IF EXISTS im_topic_meta");
         jdbc.execute("DROP TABLE IF EXISTS im_participant");
         jdbc.execute("DROP TABLE IF EXISTS im_room");
         jdbc.execute("DROP TABLE IF EXISTS member");
@@ -50,11 +51,25 @@ class ConversationPollingOptimizationIntegrationTest {
         jdbc.execute("CREATE TABLE member (id VARCHAR(32) PRIMARY KEY, name VARCHAR(64), initial VARCHAR(4), color VARCHAR(7), role VARCHAR(32), directory_visible INT DEFAULT 1)");
         jdbc.execute("""
                 CREATE TABLE im_room (
-                    id VARCHAR(32) PRIMARY KEY, direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
+                    id VARCHAR(32) PRIMARY KEY, room_kind VARCHAR(16) NOT NULL DEFAULT 'group',
+                    direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
                     owner_id VARCHAR(32) NOT NULL, last_seq BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL,
                     dissolved BOOLEAN NOT NULL DEFAULT FALSE, description VARCHAR(256) DEFAULT '',
                     avatar_text VARCHAR(12) DEFAULT '', avatar_color VARCHAR(7) DEFAULT '#4358d6',
                     avatar_outline BOOLEAN NOT NULL DEFAULT FALSE, avatar_version BIGINT NOT NULL DEFAULT 0
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_topic_meta (
+                    room_id VARCHAR(32) PRIMARY KEY, parent_room_id VARCHAR(32) NULL,
+                    parent_room_title VARCHAR(80) DEFAULT '', source_seqs_json TEXT NULL,
+                    status VARCHAR(16) DEFAULT 'open', visibility VARCHAR(16) DEFAULT 'private',
+                    created_by VARCHAR(32) DEFAULT '', orca_owner_member_id VARCHAR(32) NULL,
+                    orca_bot_id VARCHAR(128) NULL, orca_bot_name VARCHAR(80) NULL,
+                    orca_node_id VARCHAR(64) NULL, orca_chat_id VARCHAR(128) NULL,
+                    orca_auto_dispatch BOOLEAN DEFAULT TRUE, orca_trigger_policy VARCHAR(24) DEFAULT 'owner_only',
+                    last_dispatched_seq BIGINT DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, resolved_at TIMESTAMP NULL
                 )
                 """);
         jdbc.execute("""

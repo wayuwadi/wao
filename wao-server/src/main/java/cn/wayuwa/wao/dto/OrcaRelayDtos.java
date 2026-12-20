@@ -70,7 +70,33 @@ public final class OrcaRelayDtos {
             LocalDateTime createdAt,
             LocalDateTime updatedAt,
             LocalDateTime expiresAt,
-            LocalDateTime finishedAt) {}
+            LocalDateTime finishedAt,
+            String dispatchKind,
+            String targetChatId,
+            String resultChatId) {
+        public OrcaDispatchDto(
+                String id,
+                String targetNodeId,
+                String claimedNodeId,
+                String botId,
+                String botName,
+                String mode,
+                String roomId,
+                List<Long> seqs,
+                boolean includeQuotes,
+                List<String> selectedAttachments,
+                String status,
+                String errorCode,
+                String errorMessage,
+                LocalDateTime createdAt,
+                LocalDateTime updatedAt,
+                LocalDateTime expiresAt,
+                LocalDateTime finishedAt) {
+            this(id, targetNodeId, claimedNodeId, botId, botName, mode, roomId, seqs, includeQuotes,
+                    selectedAttachments, status, errorCode, errorMessage, createdAt, updatedAt, expiresAt, finishedAt,
+                    "handoff", null, null);
+        }
+    }
 
     public record CreateDispatchResponse(OrcaDispatchDto dispatch, List<MessageConversionDto> conversions) {}
 
@@ -94,6 +120,15 @@ public final class OrcaRelayDtos {
 
     public record ClaimedAttachmentDto(long seq, int idx, String fileName, String mediaType) {}
 
+    public record ClaimedTopicContextDto(
+            String topicId,
+            String title,
+            String parentRoomId,
+            String parentRoomTitle,
+            String status,
+            String triggerPolicy,
+            String orcaChatId) {}
+
     public record ClaimedDispatchDto(
             OrcaDispatchDto dispatch,
             String leaseToken,
@@ -102,12 +137,35 @@ public final class OrcaRelayDtos {
             boolean direct,
             List<ClaimedMessageDto> messages,
             List<ClaimedAttachmentDto> attachments,
-            List<ClaimedMessageDto> quotedMessages) {}
+            List<ClaimedMessageDto> quotedMessages,
+            ClaimedTopicContextDto topic) {
+        public ClaimedDispatchDto(
+                OrcaDispatchDto dispatch,
+                String leaseToken,
+                String instruction,
+                String roomTitle,
+                boolean direct,
+                List<ClaimedMessageDto> messages,
+                List<ClaimedAttachmentDto> attachments,
+                List<ClaimedMessageDto> quotedMessages) {
+            this(dispatch, leaseToken, instruction, roomTitle, direct, messages, attachments, quotedMessages, null);
+        }
+    }
 
     public record CompleteRequest(
             String deviceId,
             String leaseToken,
             boolean succeeded,
             String errorCode,
-            String errorMessage) {}
+            String errorMessage,
+            String resultChatId) {
+        public CompleteRequest(
+                String deviceId,
+                String leaseToken,
+                boolean succeeded,
+                String errorCode,
+                String errorMessage) {
+            this(deviceId, leaseToken, succeeded, errorCode, errorMessage, null);
+        }
+    }
 }

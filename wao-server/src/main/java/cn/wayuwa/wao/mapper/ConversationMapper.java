@@ -18,7 +18,36 @@ public interface ConversationMapper {
     record Room(String id, boolean direct, String title, String ownerId, long lastSeq,
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
                 String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
-                String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion) {}
+                String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
+                String roomKind, cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto topic) {
+        @AutomapConstructor
+        public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
+                    LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
+                    String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
+                    String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
+                    String roomKind) {
+            this(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
+                    preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
+                    description, avatarText, avatarColor, avatarOutline, avatarVersion,
+                    roomKind == null || roomKind.isBlank() ? (direct ? "direct" : "group") : roomKind, null);
+        }
+
+        public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
+                    LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
+                    String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
+                    String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion) {
+            this(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
+                    preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
+                    description, avatarText, avatarColor, avatarOutline, avatarVersion,
+                    direct ? "direct" : "group", null);
+        }
+
+        public Room withTopic(cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto topicMeta) {
+            return new Room(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
+                    preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
+                    description, avatarText, avatarColor, avatarOutline, avatarVersion, roomKind, topicMeta);
+        }
+    }
     @Select("""
         SELECT p.room_id FROM im_participant p JOIN member u ON u.id=p.member_id
         WHERE p.member_id=#{me} AND EXISTS (SELECT 1 FROM im_message m WHERE m.room_id=p.room_id
@@ -33,8 +62,9 @@ public interface ConversationMapper {
     List<String> documentRooms(String me);
 
     @Select("""
-        SELECT p.room_id FROM im_participant p WHERE p.member_id=#{me} AND EXISTS (
-          SELECT 1 FROM im_message m WHERE m.room_id=p.room_id AND m.reply_seq>p.joined_seq AND NOT m.recalled)
+        SELECT p.room_id FROM im_participant p
+        JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved
+        WHERE p.member_id=#{me} AND r.room_kind='topic'
         """)
     List<String> discussionRooms(String me);
 
@@ -104,7 +134,8 @@ public interface ConversationMapper {
     record InboxRoomStamp(long roomCount, long sumLastSeq, long sumReadSeq, long sumJoinedSeq,
                           LocalDateTime maxUpdatedAt, long sumAvatarVersion, long flagsSum,
                           long sumCompletedSeq, long sumLastMsgRev, long lastMsgRecalledCount,
-                          long metaLen, long unreadCount, long unreadSeqSum) {}
+                          long metaLen, long unreadCount, long unreadSeqSum,
+                          long topicCount, LocalDateTime maxTopicUpdatedAt, long topicMetaLen) {}
     record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
                           long groupAdminCount, long sumWaterAt, long sumReadyAt, LocalDateTime maxClientUpdatedAt,
                           long clientMetaLen) {}
@@ -135,9 +166,18 @@ public interface ConversationMapper {
                  + CHAR_LENGTH(COALESCE(p.label, '')) + CHAR_LENGTH(COALESCE(r.avatar_text, ''))
                  + CHAR_LENGTH(COALESCE(r.avatar_color, ''))), 0) AS meta_len,
                COALESCE(SUM(COALESCE(u.unread, 0)), 0) AS unread_count,
-               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum
+               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum,
+               COALESCE(SUM(CASE WHEN r.room_kind='topic' THEN 1 ELSE 0 END), 0) AS topic_count,
+               MAX(t.updated_at) AS max_topic_updated_at,
+               COALESCE(SUM(CASE WHEN t.room_id IS NULL THEN 0 ELSE
+                 CHAR_LENGTH(COALESCE(t.status, '')) + CHAR_LENGTH(COALESCE(t.orca_bot_name, ''))
+                 + CHAR_LENGTH(COALESCE(t.orca_chat_id, '')) + CHAR_LENGTH(COALESCE(t.orca_trigger_policy, ''))
+                 + (CASE WHEN t.orca_auto_dispatch THEN 1 ELSE 0 END)
+                 + t.last_dispatched_seq
+               END), 0) AS topic_meta_len
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
+        LEFT JOIN im_topic_meta t ON t.room_id=r.id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
         LEFT JOIN (
             SELECT up.room_id, COUNT(*) AS unread, COALESCE(SUM(um.seq), 0) AS seq_sum
@@ -264,7 +304,7 @@ public interface ConversationMapper {
                u.first_unread_seq,
                u.latest_unread_seq,
                p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
-               r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version
+               r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version,r.room_kind
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
@@ -319,17 +359,35 @@ public interface ConversationMapper {
     @Select("SELECT id FROM im_room WHERE id=#{room} FOR UPDATE")
     String lock(String room);
 
-    record Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin) {}
+    record Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind) {
+        @AutomapConstructor
+        public Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind) {
+            this.joinedSeq = joinedSeq;
+            this.lastSeq = lastSeq;
+            this.ownerId = ownerId;
+            this.direct = direct;
+            this.groupAdmin = groupAdmin;
+            this.roomKind = roomKind == null || roomKind.isBlank() ? (direct ? "direct" : "group") : roomKind;
+        }
+
+        public Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin) {
+            this(joinedSeq, lastSeq, ownerId, direct, groupAdmin, direct ? "direct" : "group");
+        }
+
+        public boolean topic() {
+            return "topic".equals(roomKind);
+        }
+    }
     @Select("""
-        SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct,p.group_admin
+        SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct,p.group_admin,r.room_kind
         FROM im_room r JOIN im_participant p ON r.id=p.room_id
         WHERE r.id=#{room} AND p.member_id=#{me}
         """)
     Access access(String room, String me);
 
     @Insert("""
-        INSERT INTO im_room(id,direct_key,title,owner_id,updated_at)
-        VALUES(#{id},#{key},#{title},#{me},NOW(6))
+        INSERT INTO im_room(id,room_kind,direct_key,title,owner_id,updated_at)
+        VALUES(#{id},CASE WHEN #{key} IS NOT NULL THEN 'direct' ELSE 'group' END,#{key},#{title},#{me},NOW(6))
         ON DUPLICATE KEY UPDATE id=im_room.id
         """)
     void create(String id, String key, String title, String me);
