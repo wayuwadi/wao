@@ -399,4 +399,70 @@ describe('聊天中的只读文字副本', () => {
     expect(apiGetTask).not.toHaveBeenCalled()
     expect(button('定位原小记')).toBeUndefined()
   })
+
+  it('小记分享卡片与历史带 title 小记卡片不显示标题头且全文弹窗去重，文档卡片保持标题头', async () => {
+    const legacyTitle = '今天出太阳，做一顿午饭，阳光很好'
+    const fullNote = legacyTitle + '，心情很好。\n\n中午做什么呢'
+    const noteItem = { idx: 0, fileName: 'wao-note-v1-legacy-1.txt', source: im.fileUrl('d', 11), mediaType: 'text/plain' }
+    const [noteSeg] = buildMessageSegments({
+      body: `[小记] ${legacyTitle}\n${legacyTitle}，心情很好。 中午做什么呢`,
+      attachments: [noteItem],
+    })
+    if (noteSeg?.kind !== 'snapshot') throw new Error('未生成历史小记卡片')
+    const noteBytes = new TextEncoder().encode(`${legacyTitle}\n\n${fullNote}`)
+    vi.mocked(im.readConversationFile).mockResolvedValueOnce({
+      size: noteBytes.length, slice: () => ({ arrayBuffer: async () => noteBytes.buffer }),
+    } as Blob)
+
+    const noteCard = mount(ChatSnapshotCard, { props: { ...noteSeg, mine: false }, global })
+    expect(noteCard.find('.card-heading').exists()).toBe(false)
+    expect(noteCard.get('.card-excerpt').text()).toBe(`${legacyTitle}，心情很好。 中午做什么呢`)
+    expect(noteCard.get('.card-footer').text()).toContain('小记 · 发送时的副本')
+    expect(noteCard.find('.card-footer .footer-icon.ri-sticky-note-line').exists()).toBe(true)
+
+    await noteCard.get('button.card-action').trigger('click')
+    await vi.waitFor(() => expect(body().text()).toContain('中午做什么呢'))
+    expect(body().get('header').text()).toContain('小记 · 发送时的副本')
+    expect(body().get('header').text()).not.toContain('.txt')
+    // 全文内容已去除历史附件中重复的伪标题前缀，正文第一句只出现一次
+    const readerText = body().text()
+    expect(readerText.split(legacyTitle).length - 1).toBe(1)
+    noteCard.unmount()
+
+    const docItem = { idx: 0, fileName: 'wao-document-v1-doc-1.txt', source: im.fileUrl('d', 12), mediaType: 'text/plain' }
+    const [docSeg] = buildMessageSegments({
+      body: '[文档] 项目方案\n方案核心摘要内容',
+      attachments: [docItem],
+    })
+    if (docSeg?.kind !== 'snapshot') throw new Error('未生成文档卡片')
+    const docCard = mount(ChatSnapshotCard, { props: { ...docSeg, mine: false }, global })
+    expect(docCard.find('.card-heading').exists()).toBe(true)
+    expect(docCard.get('.card-heading').text()).toContain('项目方案')
+    expect(docCard.get('.card-excerpt').text()).toBe('方案核心摘要内容')
+  })
+
+  it('分享到聊天弹窗：小记预览条不重复伪标题，知识库文档仍显示文档标题', async () => {
+    const noteDialog = await open()
+    const noteTitle = body().get('.share-preview-title').text()
+    expect(noteTitle).toBe('小记')
+    expect(noteTitle).not.toContain(saved.title)
+    noteDialog.unmount()
+
+    const confirmNoteDialog = mount(ChatShareDialog, {
+      props: { source: { kind: 'note', id: saved.id }, roomTitle: '讨论群' },
+      global,
+    })
+    await flushPromises()
+    const confirmSummary = body().get('summary').text()
+    expect(confirmSummary).toContain('小记 · 预览正文')
+    expect(confirmSummary).not.toContain(saved.title)
+    confirmNoteDialog.unmount()
+
+    const kbDoc: Doc = { ...saved, id: 'doc-9', kbId: 'kb-team', title: '季度复盘文档' }
+    vi.mocked(fetchDoc).mockResolvedValueOnce(kbDoc)
+    const docDialog = mount(ChatShareDialog, { props: { source: { kind: 'document', id: kbDoc.id } }, global })
+    await flushPromises()
+    expect(body().get('.share-preview-title').text()).toBe('季度复盘文档')
+    docDialog.unmount()
+  })
 })

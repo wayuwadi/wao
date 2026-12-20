@@ -148,7 +148,7 @@ const sampleError = ref('')
 const feedback = ref('')
 const cardExample = ref('')
 const messageCards = [
-  { kind: 'note', title: '沿着河岸找颜色', context: '发送时的副本', action: '查看全文',
+  { kind: 'note', hideHeading: true, context: '发送时的副本', action: '查看全文',
     excerpt: '从桥下出发，沿途记下三种颜色。回到工作室，把它们拼成一张明信片。' },
   { kind: 'task', title: '确认二层展厅的布展时间', action: '打开待办',
     fields: [{ label: '当前状态', value: '进行中' }, { label: '截止日期', value: '2026-12-18' }] },
@@ -497,7 +497,7 @@ function toggleDemoTag(tag: string) {
           <section class="reference-section">
             <h2>聊天卡片 · 示例</h2>
             <div class="message-card-examples">
-              <ChatMessageCard v-for="card in messageCards" :key="card.kind" v-bind="card" @preview="cardExample = card.title" />
+              <ChatMessageCard v-for="card in messageCards" :key="card.kind" v-bind="card" @preview="cardExample = card.title || card.excerpt || '小记'" />
             </div>
             <SettingsDialogShell v-if="cardExample" :title="cardExample" :theme="theme" width="420px"
               height="auto" appearance="compact" @close="cardExample = ''">

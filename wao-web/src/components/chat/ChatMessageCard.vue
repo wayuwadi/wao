@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { toast } from '@/composables/toast'
 import WaoCard from '@/components/ui/WaoCard.vue'
@@ -17,7 +17,8 @@ const types = {
 
 const props = defineProps<{
   kind: keyof typeof types
-  title: string
+  title?: string
+  hideHeading?: boolean
   icon?: string
   previewLabel?: string
   previewBusy?: boolean
@@ -29,6 +30,9 @@ const props = defineProps<{
   link?: { href: string; label: string }
 }>()
 defineEmits<{ preview: [] }>()
+
+const showHeading = computed(() => !props.hideHeading && !!props.title?.trim())
+const accessibleTitle = computed(() => props.title?.trim() || types[props.kind].label)
 
 const manualCopy = ref(false)
 const original = ref<HTMLInputElement>()
@@ -47,8 +51,8 @@ async function copyLink() {
 </script>
 
 <template>
-  <WaoCard class="chat-message-card" :data-kind="kind">
-    <div class="card-heading">
+  <WaoCard class="chat-message-card" :class="{ 'no-heading': !showHeading }" :data-kind="kind">
+    <div v-if="showHeading" class="card-heading">
       <i :class="icon || types[kind].icon" aria-hidden="true" />
       <strong>{{ title }}</strong>
     </div>
@@ -64,13 +68,16 @@ async function copyLink() {
     </div>
     <div v-if="action" class="card-footer">
       <span v-if="kind === 'web'" dir="ltr">{{ context }}</span>
-      <span v-else>{{ types[kind].label }}<template v-if="context"> · {{ context }}</template></span>
+      <span v-else class="card-meta">
+        <i v-if="!showHeading" class="footer-icon" :class="icon || types[kind].icon" aria-hidden="true" />
+        {{ types[kind].label }}<template v-if="context"> · {{ context }}</template>
+      </span>
       <div v-if="link" class="card-links">
         <button type="button" class="link-tool" @click.stop="copyLink">复制链接</button>
         <button v-if="previewLabel" type="button" class="link-tool" :disabled="previewBusy"
           :title="'预览 ' + context" @click.stop="$emit('preview')">{{ previewLabel }}</button>
         <a class="card-action im-card-link" :href="link.href" :data-link-label="link.label"
-          :title="title" :aria-label="actionLabel || action + ' ' + title" target="_blank" rel="noopener noreferrer">
+          :title="accessibleTitle" :aria-label="actionLabel || action + ' ' + accessibleTitle" target="_blank" rel="noopener noreferrer">
           {{ action }}
         </a>
         <button type="button" class="im-link-options" aria-label="链接打开方式" title="链接打开方式" aria-haspopup="menu">
@@ -78,7 +85,7 @@ async function copyLink() {
         </button>
       </div>
       <button v-else class="card-action" type="button" aria-haspopup="dialog"
-        :title="title" :aria-label="actionLabel || action + ' ' + title" @click.stop="$emit('preview')">
+        :title="accessibleTitle" :aria-label="actionLabel || action + ' ' + accessibleTitle" @click.stop="$emit('preview')">
         {{ action }} <i class="ri-arrow-right-s-line" aria-hidden="true" />
       </button>
     </div>
@@ -133,6 +140,23 @@ async function copyLink() {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--wao-space-1);
   padding: 12px var(--pad);
+}
+.chat-message-card.no-heading .card-content {
+  padding: var(--wao-space-2) var(--pad);
+}
+.chat-message-card.no-heading .card-excerpt {
+  color: var(--wao-text);
+  line-height: 1.65;
+  -webkit-line-clamp: 4;
+}
+.card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.card-footer .footer-icon {
+  color: var(--accent);
+  font-size: var(--wao-font-body);
 }
 dl {
   display: grid;

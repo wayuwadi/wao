@@ -34,23 +34,40 @@ struct ChatCardView: View {
     }
 
     var body: some View {
+        let excerpt = card.excerpt.isEmpty ? (details?.text ?? "") : card.excerpt
+        let hideNoteHeading = kind == .note && (!excerpt.trimmed.isEmpty || card.url == nil)
         Button { expanded = true } label: {
             VStack(alignment: .leading, spacing: 9) {
-                Label(kind.rawValue + (card.url == nil ? " · 分享副本" : " · WAO"), systemImage: style.symbol)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(style.tint)
-                Text(title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
-                if details?.status != nil || details?.due != nil { fields }
-                let excerpt = card.excerpt.isEmpty ? details?.text ?? "" : card.excerpt
-                if !excerpt.isEmpty {
-                    Text(String(excerpt.prefix(120))).font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(3).multilineTextAlignment(.leading)
+                if hideNoteHeading {
+                    Text(String((excerpt.trimmed.isEmpty ? title : excerpt).prefix(140)))
+                        .font(.subheadline).foregroundStyle(.primary).lineSpacing(3)
+                        .lineLimit(4).multilineTextAlignment(.leading)
+                    Divider()
+                    HStack(spacing: 6) {
+                        Label(kind.rawValue + (card.url == nil ? " · 发送时的副本" : " · WAO"), systemImage: style.symbol)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(failed ? "预览失败，点按重试" : "查看全文")
+                            .font(.footnote.weight(.medium)).foregroundStyle(Color.wao)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.medium)).foregroundStyle(Color.wao)
+                    }
+                } else {
+                    Label(kind.rawValue + (card.url == nil ? " · 分享副本" : " · WAO"), systemImage: style.symbol)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(style.tint)
+                    Text(title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
+                    if details?.status != nil || details?.due != nil { fields }
+                    if !excerpt.isEmpty {
+                        Text(String(excerpt.prefix(120))).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(3).multilineTextAlignment(.leading)
+                    }
+                    Divider()
+                    HStack {
+                        Text(failed ? "预览失败，点按重试" : "查看详情")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }.font(.footnote.weight(.medium)).foregroundStyle(Color.wao)
                 }
-                Divider()
-                HStack {
-                    Text(failed ? "预览失败，点按重试" : "查看详情")
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                }.font(.footnote.weight(.medium)).foregroundStyle(Color.wao)
             }.frame(maxWidth: 300, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("card-" + kind.rawValue)
         .task(id: card.url) {
@@ -62,7 +79,9 @@ struct ChatCardView: View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(title).font(.title2.bold())
+                        if kind != .note {
+                            Text(title).font(.title2.bold())
+                        }
                         if details?.status != nil || details?.due != nil { fields }
                         if let details {
                             LinkableText(details.text).lineSpacing(5).textSelection(.enabled)
@@ -76,7 +95,7 @@ struct ChatCardView: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding()
                 }
-                .navigationTitle(kind.rawValue + (card.url == nil ? "副本" : "详情"))
+                .navigationTitle(kind == .note ? (card.url == nil ? "小记 · 发送时的副本" : "小记") : kind.rawValue + (card.url == nil ? "副本" : "详情"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { expanded = false } }
                 .task { await fetch() }

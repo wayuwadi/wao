@@ -364,7 +364,8 @@ function onNoteKeydown(event: KeyboardEvent) {
           <details open class="confirm-details">
             <summary>
               <i :class="snapshotIcon" aria-hidden="true" />
-              {{ snapshot.title }} · 预览正文
+              <template v-if="snapshot.kind === 'note'"> 小记 · 预览正文</template>
+              <template v-else> {{ snapshot.title }} · 预览正文</template>
             </summary>
             <p class="confirm-snapshot">{{ snapshot.text }}</p>
           </details>
@@ -570,7 +571,9 @@ function onNoteKeydown(event: KeyboardEvent) {
               <template v-else>
                 <div class="share-preview-head">
                   <i :class="snapshotIcon" class="share-preview-icon" aria-hidden="true" />
-                  <strong class="share-preview-title" :title="snapshot.title">{{ snapshot.title }}</strong>
+                  <strong class="share-preview-title" :title="snapshot.kind === 'note' ? '小记' : snapshot.title">
+                    {{ snapshot.kind === 'note' ? '小记' : snapshot.title }}
+                  </strong>
                   <button
                     type="button"
                     class="share-preview-toggle"

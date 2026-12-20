@@ -11,8 +11,25 @@ import ChatHtmlPreview from './ChatHtmlPreview.vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 
 const ChatPdfPreview = defineAsyncComponent(() => import('./ChatPdfPreview.vue'))
-const props = defineProps<{ name: string; kind: ReturnType<typeof chatFileKind>; source: File | string; mediaType?: string }>()
+const props = defineProps<{
+  name: string
+  dialogTitle?: string
+  stripPrefix?: string
+  kind: ReturnType<typeof chatFileKind>
+  source: File | string
+  mediaType?: string
+}>()
 defineEmits<{ close: [] }>()
+
+function stripSnapshotPrefix(text: string, prefix?: string): string {
+  const trimmed = prefix?.trim()
+  if (!trimmed) return text
+  for (const sep of ['\n\n', '\r\n\r\n']) {
+    const head = trimmed + sep
+    if (text.startsWith(head)) return text.slice(head.length)
+  }
+  return text
+}
 const content = ref<ChatDocumentPreview>()
 const loading = ref(false)
 const expanded = ref(false)
@@ -39,7 +56,11 @@ async function load() {
     controller.signal.throwIfAborted()
     size.value = file.size
     const rendered = await loadChatDocumentPreview(file, props.kind)
-    if (!controller.signal.aborted) content.value = rendered
+    if (!controller.signal.aborted) {
+      content.value = rendered.kind === 'text' && props.stripPrefix
+        ? { ...rendered, text: stripSnapshotPrefix(rendered.text, props.stripPrefix) }
+        : rendered
+    }
   } catch (cause) {
     if (!controller.signal.aborted) {
       error.value = cause instanceof Error ? cause.message : '文件预览失败，请重试。'
@@ -53,7 +74,7 @@ onBeforeUnmount(() => request?.abort())
 </script>
 
 <template>
-  <SettingsDialogShell :title="name" :title-max-lines="2" :width="expanded ? '100%' : '980px'" :height="expanded ? '100%' : undefined" appearance="compact" @close="$emit('close')">
+  <SettingsDialogShell :title="dialogTitle || name" :title-max-lines="2" :width="expanded ? '100%' : '980px'" :height="expanded ? '100%' : undefined" appearance="compact" @close="$emit('close')">
     <div class="attachment-preview" :aria-busy="loading">
       <div v-if="loading" class="preview-state" role="status">正在读取文件…</div>
       <div v-else-if="error" class="preview-state" role="alert">

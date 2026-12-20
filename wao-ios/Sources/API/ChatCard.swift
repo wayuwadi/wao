@@ -113,8 +113,16 @@ struct ChatCard {
         case .snapshot(let file):
             let data = try await api.file(room, attachment: file)
             guard let content = String(data: data, encoding: .utf8) else { throw APIError.invalidResponse }
-            let prefix = title + "\n\n"
-            return Details(title: title, text: content.hasPrefix(prefix) ? String(content.dropFirst(prefix.count)) : content)
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bodyText: String
+            if !trimmedTitle.isEmpty, content.hasPrefix(trimmedTitle + "\n\n") {
+                bodyText = String(content.dropFirst(trimmedTitle.count + 2))
+            } else if !trimmedTitle.isEmpty, content.hasPrefix(trimmedTitle + "\r\n\r\n") {
+                bodyText = String(content.dropFirst(trimmedTitle.count + 4))
+            } else {
+                bodyText = content
+            }
+            return Details(title: title, text: bodyText)
         case .document(let id):
             let note: Note = try await api.get("/api/docs/" + id)
             return Details(title: note.heading, text: note.renderedBody.summary)
