@@ -1,6 +1,6 @@
 export type SystemAiType = 'AI' | 'Python' | 'AI + 工具'
 export type SystemAiSettingsGroup =
-  'notes' | 'tianren' | 'companion' | 'discovery' | 'polish'
+  'notes' | 'tianren' | 'companion' | 'discovery' | 'polish' | 'assistant'
 export interface SystemAiFeature {
   id: string
   name: string
@@ -112,6 +112,18 @@ export const systemAiFeatures: SystemAiFeature[] = [
     steps: ['保留输入原文', '按润色方法生成', '确认后采用结果'],
     scope: '本人工作台；选区结果确认后才替换',
   },
+  {
+    id: 'assistant',
+    name: '页面问答',
+    summary: '基于页面与可见来源回答',
+    icon: 'ri-question-answer-line',
+    type: 'AI',
+    source: '页面 AI 助手',
+    path: '/',
+    group: 'assistant',
+    steps: ['选择本次执行能力', '读取允许的页面与来源', '保存本人问答会话'],
+    scope: '当前成员可见来源；执行能力按对话选择',
+  },
 ]
 
 export function filterSystemAiFeatures(query: string, type: '全部' | SystemAiType) {
@@ -126,5 +138,5 @@ export function filterSystemAiFeatures(query: string, type: '全部' | SystemAiT
 }
 
 export const localAiFeatureIds = systemAiFeatures.map((item) => item.id)
-/** 原页面问答弹窗已下线；模型 API 目录仍保留账号配置入口，不据此推断各功能的自动授权。 */
-export const apiAiFeatureIds: string[] = []
+/** 当前目录只证明 API 可供页面问答选择，不据此推断其他目的的授权。 */
+export const apiAiFeatureIds = ['assistant']

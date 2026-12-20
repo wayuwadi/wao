@@ -36,6 +36,7 @@ const NewProjectModal = defineAsyncComponent(() => import('@/components/overlays
 const GlobalSearch = defineAsyncComponent(() => import('@/components/overlays/GlobalSearch.vue'))
 const Celebration = defineAsyncComponent(() => import('@/components/overlays/CelebrationOverlay.vue'))
 const ShortcutsHelp = defineAsyncComponent(() => import('@/components/overlays/ShortcutsHelp.vue'))
+const AiAssistantPanel = defineAsyncComponent(() => import('@/components/assistant/AiAssistantPanel.vue'))
 const FloatingChat = defineAsyncComponent(() => import('@/components/chat/FloatingChat.vue'))
 import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, tabFromRoute } from '@/config/nav'
 import { personalNavigationIcon } from '@/config/navigationIcons'
@@ -185,8 +186,8 @@ const nav = useNavStore()
 const tabs = useTabsStore()
 const floatingTabs = useFloatingTabsStore()
 const ui = useUiStore()
-watch(() => [ui.modal, ui.searchOpen, ui.helpOpen, ui.openTaskId], () => {
-  if (ui.modal || ui.searchOpen || ui.helpOpen || ui.openTaskId) mobileMenuOpen.value = false
+watch(() => [ui.modal, ui.searchOpen, ui.helpOpen, ui.openTaskId, ui.assistantOpen], () => {
+  if (ui.modal || ui.searchOpen || ui.helpOpen || ui.openTaskId || ui.assistantOpen) mobileMenuOpen.value = false
 })
 const data = useDataStore()
 const preferences = usePreferenceStore()
@@ -378,9 +379,12 @@ watch(
 
 /** 首次打开后再挂载可保活的浮层，兼顾首屏轻量与收起后保留输入草稿。 */
 const chatEverOpened = ref(false)
+const assistantEverOpened = ref(false)
 const quickNoteEverOpened = ref(false)
+const assistantMounted = ref(false)
 const quickNoteMounted = ref(false)
 const newTaskMounted = ref(false)
+let pendingAssistantScreenshot: File | null = null
 let pendingTaskScreenshot: unknown = null
 const pendingQuickNoteImages: File[] = []
 
@@ -394,8 +398,10 @@ watch(
   { immediate: true },
 )
 watch(() => ui.chatOpen, (open) => { if (open) chatEverOpened.value = true }, { immediate: true })
+watch(() => ui.assistantOpen, (open) => { if (open) assistantEverOpened.value = true }, { immediate: true })
 watch(() => ui.modal === 'note', (open) => { if (open) quickNoteEverOpened.value = true }, { immediate: true })
 watch(() => session.currentUser.id, () => {
+  pendingAssistantScreenshot = null
   pendingTaskScreenshot = null
   pendingQuickNoteImages.length = 0
   if (ui.modal !== 'note') {
@@ -404,6 +410,12 @@ watch(() => session.currentUser.id, () => {
   }
 })
 
+function onAssistantMounted() {
+  assistantMounted.value = true
+  const file = pendingAssistantScreenshot
+  pendingAssistantScreenshot = null
+  if (file) window.dispatchEvent(new CustomEvent('wao-assistant-screenshot', { detail: file, cancelable: true }))
+}
 function onQuickNoteMounted() {
   quickNoteMounted.value = true
   const files = pendingQuickNoteImages.splice(0)
@@ -414,6 +426,15 @@ function onNewTaskMounted() {
   const detail = pendingTaskScreenshot
   pendingTaskScreenshot = null
   if (detail != null) window.dispatchEvent(new CustomEvent('wao-task-screenshot', { detail, cancelable: true }))
+}
+function onPreMountAssistantScreenshot(event: Event) {
+  if (assistantMounted.value || event.defaultPrevented || ui.assistantDraft) return
+  const file = (event as CustomEvent<unknown>).detail
+  if (!(file instanceof File) || file.type !== 'image/png') return
+  event.preventDefault()
+  pendingAssistantScreenshot = file
+  assistantEverOpened.value = true
+  ui.openAssistant()
 }
 function onPreMountTaskScreenshot(event: Event) {
   if (newTaskMounted.value || event.defaultPrevented || ui.modal !== 'task') return
@@ -513,11 +534,12 @@ function onKeydown(e: KeyboardEvent) {
     e.preventDefault()
     if (!e.repeat) ui.toggleSearch()
   } else if (e.key === 'Escape' && ui.modal !== 'note' && ui.modal !== 'task') {
-    // 逐层关闭：聊天 → 庆祝 → 帮助 → 搜索 → 弹窗
+    // 逐层关闭：聊天 → 助手 → 庆祝 → 帮助 → 搜索 → 弹窗
     if (ui.chatOpen) {
       e.preventDefault()
       ui.closeChat()
-    } else if (ui.celebrating) ui.stopCelebrate()
+    } else if (ui.assistantOpen) ui.closeAssistant()
+    else if (ui.celebrating) ui.stopCelebrate()
     else if (ui.helpOpen) ui.closeHelp()
     else if (ui.searchOpen) ui.closeSearch()
     else if (ui.modal) ui.closeModal()
@@ -592,6 +614,7 @@ watch([() => session.account?.accountId, () => session.userId, () => session.rec
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('wao-assistant-screenshot', onPreMountAssistantScreenshot)
   window.addEventListener('wao-task-screenshot', onPreMountTaskScreenshot)
   window.addEventListener('wao-quick-note-image', onPreMountQuickNoteImage)
   void session.refreshDirectory()
@@ -605,6 +628,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('wao-assistant-screenshot', onPreMountAssistantScreenshot)
   window.removeEventListener('wao-task-screenshot', onPreMountTaskScreenshot)
   window.removeEventListener('wao-quick-note-image', onPreMountQuickNoteImage)
 })
@@ -640,6 +664,12 @@ onBeforeUnmount(() => {
           <PageSectionNav v-if="route.path !== '/'" :root="pageBodyRef" :scroll-container="contentRef" />
           <div ref="pageBodyRef" class="page-body">
             <TabWorkspace />
+            <AiAssistantPanel
+              v-if="assistantEverOpened"
+              v-model="ui.assistantOpen"
+              @vue:mounted="onAssistantMounted"
+              @vue:unmounted="assistantMounted = false"
+            />
           </div>
         </div>
         <SiteFooter v-if="route.name !== 'communication'" reserve-mobile-actions show-brand :compact-mobile="compactWorkspaceFooter" />

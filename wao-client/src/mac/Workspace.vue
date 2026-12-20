@@ -1772,7 +1772,7 @@ onMounted(() => {
   }
   void listen<{ resultId: string; action: string; brief?: string }>("screenshot-result", async (e) => {
     const action = e.payload?.action;
-    if (action !== "reference" && action !== "note" && action !== "task" && action !== "devtask") return;
+    if (action !== "reference" && action !== "note" && action !== "task" && action !== "ai" && action !== "devtask") return;
     try {
       const buf = await invoke<ArrayBuffer>("screenshot_take_result", {
         resultId: e.payload.resultId,

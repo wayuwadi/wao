@@ -164,6 +164,17 @@ const commands = computed<Command[]>(() => {
         close()
       },
     },
+    {
+      id: 'action-assistant',
+      title: '打开 AI 助手',
+      subtitle: '智能对话与快捷创建',
+      icon: 'ri-robot-2-line',
+      keywords: ['assistant', 'zhushou', 'duihua', 'chat'],
+      action: () => {
+        ui.openAssistant?.()
+        close()
+      },
+    },
 
     // 主题
     {

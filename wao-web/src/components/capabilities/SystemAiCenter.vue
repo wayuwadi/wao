@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
               icon: 'ri-cpu-line',
               text: 'WAO 服务主机的本地执行',
             },
-            { id: 'api', name: '模型 API', icon: 'ri-cloud-line', text: '获准的模型 API 与账号配置' },
+            { id: 'api', name: '模型 API', icon: 'ri-cloud-line', text: '可用于页面问答的服务' },
             {
               id: 'python',
               name: 'Python 工具',
@@ -305,7 +305,11 @@ onBeforeUnmount(() => {
               <div>
                 <strong>执行依赖</strong>
                 <p>
-                  WAO 服务主机的本地 AI 执行器。查看配置不会发起生成。
+                  {{
+                    feature.group === 'assistant'
+                      ? '可选择系统执行器或获准的模型 API。'
+                      : 'WAO 服务主机的本地 AI 执行器。'
+                  }}查看配置不会发起生成。
                 </p>
                 <button class="light" @click="openResource('local')">查看模型与执行</button>
               </div>
@@ -337,6 +341,11 @@ onBeforeUnmount(() => {
             /></KeepAlive>
             <div v-if="feature.group === 'polish'" class="detail-content">
               <TextPolishSettings :key="owner" settings-only />
+            </div>
+            <div v-if="feature.group === 'assistant'" class="detail-content">
+              <h3>每次对话单独选择执行能力</h3>
+              <p>在页面 AI 助手选择本次模型能力与来源。这里查看实际可选资源和管理 AI 账号。</p>
+              <button class="primary" @click="openResource('api')">管理模型 API</button>
             </div>
           </div>
           <div v-if="pane === 'records'" class="detail-content">
@@ -436,10 +445,10 @@ onBeforeUnmount(() => {
                 v-if="!resourcesLoading && !resources?.capabilities.error && !apis.length"
                 class="empty"
               >
-                暂无已启用的模型 API。
+                暂无可供页面问答选择的模型 API。
               </p>
               <p class="scope-note">
-                不同功能的用途授权独立，账号配置不会自动将小记或卦象切换到 API。
+                不同功能的用途授权独立。页面问答可选，不表示小记或卦象会自动切换到 API。
               </p>
               <button
                 class="primary"

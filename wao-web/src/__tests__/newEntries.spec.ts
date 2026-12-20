@@ -148,7 +148,7 @@ describe('右上角新建入口', () => {
     wrapper.unmount()
   })
 
-  it('Cmd/Ctrl+Shift+J 和 Cmd/Ctrl+J 不再拦截按键或打开 WAO AI 对话面板', async () => {
+  it('Cmd/Ctrl+Shift+J 和 Cmd/Ctrl+J 不再拦截按键或打开 WAO AI 对话面板，界面入口仍可打开', async () => {
     const wrapper = await mountLayout()
     const ui = useUiStore()
     for (const init of [
@@ -160,8 +160,11 @@ describe('右上角新建入口', () => {
       const event = new KeyboardEvent('keydown', init)
       window.dispatchEvent(event)
       expect(event.defaultPrevented).toBe(false)
+      expect(ui.assistantOpen).toBe(false)
     }
-    expect(document.body.textContent).not.toContain('我的问答知识库')
+    ui.openAssistant()
+    expect(ui.assistantOpen).toBe(true)
+    ui.closeAssistant()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, cancelable: true }))
     expect(ui.searchOpen).toBe(true)
     wrapper.unmount()

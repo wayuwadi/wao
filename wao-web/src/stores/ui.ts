@@ -102,6 +102,11 @@ export const useUiStore = defineStore('ui', () => {
   /** 快捷键帮助浮层。 */
   const helpOpen = ref(false)
 
+  /** AI 助手侧边栏。 */
+  const assistantOpen = ref(false)
+  /** 由页面动作带入助手的新会话草稿；助手读取后立即清空，避免重复覆盖用户输入。 */
+  const assistantDraft = ref('')
+
   /** 共享聊天悬浮框；最小化只改变可见性，组件和未发送草稿都继续保留。 */
   const chatOpen = ref(false)
   const chatDraft = ref('')
@@ -226,6 +231,20 @@ export const useUiStore = defineStore('ui', () => {
     helpOpen.value = false
   }
 
+  function openAssistant(draft = '') {
+    if (draft.trim()) assistantDraft.value = draft
+    assistantOpen.value = true
+  }
+  function consumeAssistantDraft() {
+    assistantDraft.value = ''
+  }
+  function closeAssistant() {
+    assistantOpen.value = false
+  }
+  function toggleAssistant() {
+    assistantOpen.value = !assistantOpen.value
+  }
+
   function openChat(reviewId?: string) {
     chatOpen.value = true
     if (reviewId !== undefined) {
@@ -253,10 +272,11 @@ export const useUiStore = defineStore('ui', () => {
 
   return {
     subtaskDoneVisibility, openTaskId, openTaskSubId, modalOpenTaskAfterCreate, taskComposerLocked, modal, modalProject, modalPriority, modalTaskSeed, modalDue, modalScheduleDate, modalStartAt, modalEndAt,
-    searchOpen, celebrating, helpOpen,
+    searchOpen, celebrating, helpOpen, assistantOpen, assistantDraft,
     chatOpen, chatDraft, chatDraftRequestVersion, chatUnreadCount, chatLatestUnread, chatRefreshVersion, shareToChat, consumeChatDraft, chatReviewId, chatReviewRequestVersion, taskViews,
     openTask, closeTask, openNewTask, openModal, closeModal, openSearch, closeSearch, toggleSearch, celebrate, stopCelebrate,
     taskViewOf, setTaskView, creatorFilters, creatorFilterOf, setCreatorFilter, ownerFilters, ownerFilterOf, setOwnerFilter, toggleHelp, closeHelp,
+    openAssistant, closeAssistant, toggleAssistant, consumeAssistantDraft,
     openChat, closeChat, toggleChat,
   }
 })

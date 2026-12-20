@@ -17,6 +17,7 @@ import {
 import { fetchFeishuChats, fetchWebhookEndpoints } from '@/api/system'
 import { fetchDailyGuidance, generateDailyGuidance } from '@/api/dailyGuidance'
 import { apiAddFavorite, apiRemoveFavorite, fetchFavorites } from '@/api/favorites'
+import { useUiStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
 import {
   DEFAULT_WORKDAY_RHYTHM,
@@ -242,7 +243,7 @@ describe('WorkdayRhythmView', () => {
     wrapper.unmount()
   })
 
-  it('成长教练支持换角度且不再显示 WAO AI 对话跳转入口', async () => {
+  it('成长教练支持换角度并把可编辑问题带入 WAO AI', async () => {
     const wrapper = await mountView()
     await flushPromises()
     await wrapper.get('.growth-coach-trigger').trigger('click')
@@ -252,7 +253,13 @@ describe('WorkdayRhythmView', () => {
     await flushPromises()
     expect(generateDailyGuidance).toHaveBeenCalledWith(true)
     expect(wrapper.get('.growth-coach-content').text()).toContain('融合今日重点的真实视角')
-    expect(wrapper.find('.growth-coach-discuss').exists()).toBe(false)
+
+    await wrapper.get('.growth-coach-discuss').trigger('click')
+    const ui = useUiStore()
+    expect(wrapper.find('.growth-coach-dialog').exists()).toBe(false)
+    expect(ui.assistantOpen).toBe(true)
+    expect(ui.assistantDraft).toContain('真实今日重点')
+    expect(ui.assistantDraft).toContain('融合今日重点的真实视角')
     wrapper.unmount()
   })
 

@@ -1,4 +1,4 @@
-import { fetchAiCapabilities, type AiCapability } from './assistant'
+import { fetchAiCapabilities, fetchAssistantConversations, type AiCapability } from './assistant'
 import { fetchCodexModels, type CodexModelCatalog } from './codexModels'
 import { fetchCompanion } from './noteAiCompanion'
 import { fetchDiscoveryCurrent } from './noteDiscoveries'
@@ -138,6 +138,14 @@ export async function fetchSystemAiActivity(feature: SystemAiFeature): Promise<S
           at: item.createdAt,
         })),
         note: '这里不展示原文内容；文档选区任务的结果保留在原编辑器。',
+      }
+    }
+    case 'assistant': {
+      const value = await fetchAssistantConversations()
+      return {
+        summary: `已读取 ${value.length} 条本人问答会话`,
+        items: value.map((item) => ({ title: item.title, detail: '最近更新', at: item.updatedAt })),
+        note: '会话记录不代表每次调用成功；完整消息与选择的来源在页面 AI 助手查看。',
       }
     }
   }

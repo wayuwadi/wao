@@ -1937,7 +1937,7 @@ pub async fn screenshot_finish(
         .ok_or("缺少截图会话标识")?
         .to_owned();
     let action = args["action"].as_str().ok_or("缺少完成动作")?.to_owned();
-    if matches!(action.as_str(), "task" | "devtask" | "reference" | "note") {
+    if matches!(action.as_str(), "ai" | "task" | "devtask" | "reference" | "note") {
         workspace_profile(&app)?;
     }
     let mut png = decode_png_base64(args["pngBase64"].as_str().ok_or("缺少图像数据")?)?;
@@ -1956,7 +1956,7 @@ pub async fn screenshot_finish(
 
     if !matches!(
         action.as_str(),
-        "copy" | "save" | "pin" | "return" | "reference" | "note" | "task" | "devtask"
+        "copy" | "save" | "pin" | "return" | "reference" | "note" | "task" | "ai" | "devtask"
     ) {
         return Err("不支持的截图完成动作".into());
     }
@@ -2157,7 +2157,7 @@ pub async fn screenshot_finish(
 
     match action.as_str() {
         "copy" | "save" | "pin" => Ok(json!({"ok":true})),
-        "return" | "reference" | "note" | "task" | "devtask" => {
+        "return" | "reference" | "note" | "task" | "ai" | "devtask" => {
             let result_id = random().map_err(|e| e.to_string())?[..16].to_owned();
             let target_label = if action == "return" {
                 caller_label
@@ -2426,7 +2426,7 @@ pub async fn screenshot_pin_action(
                 .await
                 .map_err(|_| "OCR 中断".to_owned())?
         }
-        "send-reference" | "send-note" | "send-task" => {
+        "send-reference" | "send-note" | "send-task" | "send-ai" => {
             workspace_profile(&app)?;
             let (png, width, height) = {
                 let state = app.state::<ScreenshotState>();

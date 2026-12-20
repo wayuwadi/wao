@@ -154,7 +154,7 @@ export interface ScreenshotSessionInfo {
   permissions: ScreenshotPermissions
 }
 
-export type ScreenshotFinishAction = 'copy' | 'save' | 'pin' | 'return' | 'reference' | 'note' | 'task' | 'devtask'
+export type ScreenshotFinishAction = 'copy' | 'save' | 'pin' | 'return' | 'reference' | 'note' | 'task' | 'devtask' | 'ai'
 
 export interface PinInfo {
   border?: boolean

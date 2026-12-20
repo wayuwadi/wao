@@ -61,7 +61,6 @@ it('恢复分组和透明度，滚轮按光标缩放，缩略后能恢复', asyn
     await flushPromises()
     expect(bridge.setWindowSize).toHaveBeenLastCalledWith(440, 264, { x: 0.5, y: 0.5 })
     await view.trigger('contextmenu')
-    expect(wrapper.text()).not.toContain('AI 识图分析')
     expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('原型')
     await wrapper.findAll('.pin-menu button').find(b => b.text().includes('保存为 PNG'))!.trigger('click')
     await flushPromises()

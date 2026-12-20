@@ -97,9 +97,23 @@ describe('全局快捷键', () => {
     wrapper.unmount()
   })
 
-  it('快捷键帮助列表移除 ⌘/Ctrl J 与 AI 助手项，保留 ⌘/Ctrl K 搜索', () => {
+  it('快捷键帮助列表移除 ⌘/Ctrl J 与 AI 助手项，且 J 快捷键不再打开 AI 助手', async () => {
+    const wrapper = await mountHost()
+    const ui = useUiStore()
+    for (const init of [
+      { key: 'J', metaKey: true, shiftKey: true, cancelable: true },
+      { key: 'j', metaKey: true, cancelable: true },
+      { key: 'J', ctrlKey: true, shiftKey: true, cancelable: true },
+      { key: 'j', ctrlKey: true, cancelable: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', init)
+      window.dispatchEvent(event)
+      expect(ui.assistantOpen).toBe(false)
+      expect(event.defaultPrevented).toBe(false)
+    }
     const fixedItems = SHORTCUT_GROUPS[0]!.items
     expect(fixedItems.some(([keys, desc]) => keys.includes('J') || desc.includes('AI 助手'))).toBe(false)
     expect(fixedItems.some(([keys]) => keys === '⌘/Ctrl K')).toBe(true)
+    wrapper.unmount()
   })
 })
