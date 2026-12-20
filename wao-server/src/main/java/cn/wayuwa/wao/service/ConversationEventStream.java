@@ -83,8 +83,42 @@ public class ConversationEventStream {
         }
     }
 
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onMessageUpdated(ConversationMessageUpdatedEvent event) {
+        if (event == null || event.roomId() == null || event.seqs() == null || event.seqs().isEmpty()) return;
+        if (clients.isEmpty()) return;
+        long maxSeq = event.seqs().stream().mapToLong(Long::longValue).max().orElse(0);
+        if (maxSeq <= 0) return;
+        List<String> recipients = conversions.eligibleRecipients(event.roomId(), maxSeq);
+        if (recipients == null || recipients.isEmpty()) return;
+        String payload = encodeMessageUpdatedPayload(event);
+        for (String member : recipients) {
+            Set<SseEmitter> group = clients.get(member);
+            if (group == null || group.isEmpty()) continue;
+            for (SseEmitter emitter : group) {
+                send(group, emitter, "message_updated", payload);
+            }
+        }
+    }
+
     public void heartbeat() {
         clients.values().forEach(group -> group.forEach(emitter -> send(group, emitter, "heartbeat", "ok")));
+    }
+
+    private String encodeMessageUpdatedPayload(ConversationMessageUpdatedEvent event) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("roomId", event.roomId());
+        body.put("seqs", event.seqs());
+        if (event.seqs().size() == 1) {
+            body.put("seq", event.seqs().get(0));
+        }
+        body.put("action", event.action() == null ? "updated" : event.action());
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"roomId\":\"" + event.roomId() + "\",\"action\":\"updated\"}";
+        }
     }
 
     private String encodePayload(ConversationConversionChangedEvent event) {

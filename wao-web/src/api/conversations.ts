@@ -119,6 +119,30 @@ export interface Page {
   reactions: Reaction[]
   attachments?: MessageAttachment[]
   conversions?: MessageConversion[]
+  aiAsks?: AiAsk[]
+}
+export type AiAskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+export interface AiAsk {
+  id: string
+  targetSeq: number
+  answerSeq: number
+  requesterId: string
+  requesterName: string
+  status: AiAskStatus
+  webSearch: boolean
+  modelLabel?: string | null
+  errorMessage?: string | null
+  attemptCount: number
+  canRetry: boolean
+  canCancel: boolean
+  updatedAt?: string | null
+}
+export interface AskAiResponse {
+  askId: string
+  answerSeq: number
+  status: AiAskStatus
+  alreadyExists: boolean
+  ask: AiAsk
 }
 export interface Settings {
   pinned?: boolean
@@ -363,6 +387,15 @@ export const updateConversion = (
 ) => data<MessageConversion>(http.patch(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId, input))
 export const deleteConversion = (id: string, seq: number, conversionId: string) =>
   data<void>(http.delete(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId))
+export const askAi = (
+  id: string,
+  seq: number,
+  input: { clientRequestId: string; instruction?: string; webSearch?: boolean; forceNew?: boolean },
+) => data<AskAiResponse>(http.post(path + '/' + id + '/messages/' + seq + '/ask-ai', input))
+export const retryAiAsk = (id: string, askId: string) =>
+  data<AskAiResponse>(http.post(path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/retry'))
+export const cancelAiAsk = (id: string, askId: string) =>
+  data<AiAsk>(http.post(path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/cancel'))
 export function change(
   id: string,
   m: Message,

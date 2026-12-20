@@ -55,6 +55,8 @@ public class ConversationController {
     private cn.wayuwa.wao.service.ConversationConversionService conversions;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.wayuwa.wao.service.ConversationImageMaterializeService imageMaterializer;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.service.ChatAskAiService chatAskAi;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls, ConversationPresence presence) {
@@ -765,6 +767,30 @@ public class ConversationController {
         String me = actor(request);
         requireConversions().revoke(me, id, seq, conversionId);
         return ApiResponse.ok(null);
+    }
+
+    private cn.wayuwa.wao.service.ChatAskAiService requireChatAskAi() {
+        if (chatAskAi == null) throw new IllegalStateException("聊天 AI 问答服务未初始化");
+        return chatAskAi;
+    }
+
+    @PostMapping("/{id}/messages/{seq}/ask-ai")
+    public ApiResponse<cn.wayuwa.wao.dto.ChatAskAiDtos.AskAiResponse> askAi(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @RequestBody cn.wayuwa.wao.dto.ChatAskAiDtos.AskAiRequest input) {
+        return ApiResponse.ok(requireChatAskAi().ask(actor(request), id, seq, input));
+    }
+
+    @PostMapping("/{id}/ai-asks/{askId}/retry")
+    public ApiResponse<cn.wayuwa.wao.dto.ChatAskAiDtos.AskAiResponse> retryAiAsk(
+            HttpServletRequest request, @PathVariable String id, @PathVariable String askId) {
+        return ApiResponse.ok(requireChatAskAi().retry(actor(request), id, askId));
+    }
+
+    @PostMapping("/{id}/ai-asks/{askId}/cancel")
+    public ApiResponse<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> cancelAiAsk(
+            HttpServletRequest request, @PathVariable String id, @PathVariable String askId) {
+        return ApiResponse.ok(requireChatAskAi().cancel(actor(request), id, askId));
     }
 
     @PutMapping("/{id}/messages/{seq}/reaction")

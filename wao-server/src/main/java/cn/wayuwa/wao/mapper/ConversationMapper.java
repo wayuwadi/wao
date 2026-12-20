@@ -111,7 +111,8 @@ public interface ConversationMapper {
     record UrgentStamp(long pendingCount, long seqSum) {}
     record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
                      long sumQuoteRevision, long reactionCount, LocalDateTime maxReactionAt,
-                     long attachmentCount, long urgentCount, long conversionCount, LocalDateTime maxConversionAt) {}
+                     long attachmentCount, long urgentCount, long conversionCount, LocalDateTime maxConversionAt,
+                     long aiAskCount, LocalDateTime maxAiAskAt) {}
 
     @Select("""
         SELECT COUNT(*) AS room_count,
@@ -217,7 +218,15 @@ public interface ConversationMapper {
                CASE WHEN w.msg_count = 0 THEN NULL ELSE (
                    SELECT MAX(c.updated_at) FROM im_message_conversion c
                    WHERE c.room_id=#{room} AND c.seq>=w.min_seq AND c.seq<=w.max_seq
-               ) END AS max_conversion_at
+               ) END AS max_conversion_at,
+               CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
+                   SELECT COUNT(*) FROM im_ai_ask a
+                   WHERE a.room_id=#{room} AND a.answer_seq>=w.min_seq AND a.answer_seq<=w.max_seq
+               ), 0) END AS ai_ask_count,
+               CASE WHEN w.msg_count = 0 THEN NULL ELSE (
+                   SELECT MAX(a.updated_at) FROM im_ai_ask a
+                   WHERE a.room_id=#{room} AND a.answer_seq>=w.min_seq AND a.answer_seq<=w.max_seq
+               ) END AS max_ai_ask_at
         FROM (
             SELECT COUNT(*) AS msg_count,
                    COALESCE(MAX(t.seq), 0) AS max_seq,
@@ -656,6 +665,19 @@ public interface ConversationMapper {
         VALUES(#{room},#{seq},#{bot},#{name},#{nonce},#{body},#{richBody},NOW(6))
         """)
     void insertNotification(String room, long seq, String bot, String name, String nonce, String body, String richBody);
+
+    @Insert("""
+        INSERT INTO im_message(room_id,seq,bot_id,bot_name,nonce,body,reply_seq,rich_body,created_at)
+        VALUES(#{room},#{seq},#{bot},#{name},#{nonce},#{body},#{replySeq},NULL,NOW(6))
+        """)
+    void insertBotReply(String room, long seq, String bot, String name, String nonce, String body, Long replySeq);
+
+    @Update("""
+        UPDATE im_message
+        SET body=#{body}, rich_body=NULL, revision=revision+1
+        WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled
+        """)
+    int updateBotMessageBody(String room, long seq, String bot, String body);
     @Insert("""
         INSERT INTO im_avatar(member_id,version,png) VALUES(#{me},1,#{png})
         ON DUPLICATE KEY UPDATE version=version+1,png=#{png}

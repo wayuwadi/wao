@@ -98,6 +98,9 @@ public class AiAssistantService {
     @Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<TaskNlService> taskNl;
 
+    @Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<ChatAskAiService> chatAskAi;
+
     @Autowired
     private LocalCodexModelService localModels;
 
@@ -675,7 +678,35 @@ public class AiAssistantService {
                 resolved.id(), DeepSeekPurpose.ASSISTANT, null, true).getId();
     }
 
-    private LocalCodexSelection selectFastLocalModel() {
+    /** 聊天一键「问 AI」入队：本机 Codex 启用时强制走 --search 快模型且不静默回退付费 API；未启用时才回退已配置服务端 API 并标注未联网。 */
+    public ChatAskDispatch enqueueChatAskJob(String operationKey, String prompt, boolean webSearch) {
+        if (!StringUtils.hasText(prompt)) throw new BadRequestException("提问内容不能为空");
+        if (localNotes != null && localNotes.enabled()) {
+            localNotes.requireCapacity();
+            LocalCodexSelection selection = selectFastLocalModel();
+            String runId = localNotes.enqueueChatAsk(
+                    internalMemberId(operationKey), prompt, selection.model(), selection.effort(), webSearch);
+            return new ChatAskDispatch(runId, LOCAL_CODEX_CAPABILITY, selection.model(), webSearch);
+        }
+        String fallback = defaultCapabilityId(DeepSeekPurpose.ASSISTANT);
+        if (LOCAL_CODEX_CAPABILITY.equals(fallback)) {
+            throw new BadRequestException("本机 Codex AI 尚未启用，请在服务主机启用已登录的 Codex");
+        }
+        AiRunAccountDto account = selectedAccount(fallback);
+        if (!isProviderApi(account)) {
+            throw new BadRequestException("本机 Codex AI 尚未启用，且无可用服务端 AI API");
+        }
+        deepSeekApi.requireAllowed(account.provider(), DeepSeekPurpose.ASSISTANT);
+        AiAssistantRunEntity run = enqueueReadOnlyJob(internalMemberId(operationKey), prompt,
+                "已有一项 AI 提问正在执行，请稍后重试", true,
+                fallback, DeepSeekPurpose.ASSISTANT, null, true);
+        return new ChatAskDispatch(run.getId(), fallback, account.label() + "（未联网）", false);
+    }
+
+    public LocalCodexSelection selectFastLocalModel() {
+        if (localModels == null) {
+            return new LocalCodexSelection(DEFAULT_NOTE_MODEL, "low");
+        }
         LocalCodexModelService.Catalog catalog = localModels.catalog();
         List<LocalCodexModelService.Model> models = catalog == null || catalog.models() == null
                 ? List.of() : catalog.models();
@@ -698,7 +729,9 @@ public class AiAssistantService {
     /** 已解析并通过可用性校验的 AI 能力标识与展示名称。 */
     public record ResolvedCapability(String id, String label) { }
 
-    private record LocalCodexSelection(String model, String effort) { }
+    public record ChatAskDispatch(String runId, String capabilityId, String modelLabel, boolean webSearch) { }
+
+    public record LocalCodexSelection(String model, String effort) { }
 
     private static String textPolishSystemPrompt() {
         return """
@@ -891,16 +924,32 @@ public class AiAssistantService {
                     claimed.setResponseText(response);
                     claimed.setClaimToken(null);
                     conversationService.appendAssistantReply(claimed, response);
-                    if (claimed.getConversationId() == null) notifyTaskNl(claimed.getId());
+                    if (claimed.getConversationId() == null) {
+                        notifyTaskNl(claimed.getId());
+                        notifyChatAskAi(claimed.getId());
+                    }
                 }
             } catch (RuntimeException exception) {
                 mapper.completeProviderFailed(claimed.getId(), claimToken,
                         limit(text(exception.getMessage(), "AI Provider 执行失败"), 2_000));
-                if (claimed.getConversationId() == null) notifyTaskNl(claimed.getId());
+                if (claimed.getConversationId() == null) {
+                    notifyTaskNl(claimed.getId());
+                    notifyChatAskAi(claimed.getId());
+                }
             }
             return true;
         }
         return false;
+    }
+
+    private void notifyChatAskAi(String runId) {
+        if (chatAskAi == null) return;
+        try {
+            ChatAskAiService service = chatAskAi.getIfAvailable();
+            if (service != null) service.onAiRunFinished(runId);
+        } catch (RuntimeException ignored) {
+            // 异步回调失败由 15 秒对账补偿收口，不打断 Provider 队列线程。
+        }
     }
 
     private void notifyTaskNl(String runId) {

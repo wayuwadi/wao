@@ -109,6 +109,20 @@ class ConversationConversionIntegrationTest {
                     UNIQUE (room_id, seq, kind, target_id)
                 )
                 """);
+        jdbc.execute("""
+                CREATE TABLE im_ai_ask (
+                    id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, target_seq BIGINT NOT NULL,
+                    answer_seq BIGINT NOT NULL, requester_id VARCHAR(32) NOT NULL, client_request_id VARCHAR(64) NOT NULL,
+                    ai_run_id VARCHAR(32) NULL, capability_id VARCHAR(64) NULL, model_label VARCHAR(80) NULL,
+                    web_search BOOLEAN NOT NULL DEFAULT TRUE, instruction TEXT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'queued', error_message VARCHAR(500) NULL,
+                    attempt_count INT NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    finished_at TIMESTAMP NULL,
+                    UNIQUE (room_id, requester_id, client_request_id), UNIQUE (room_id, answer_seq)
+                )
+                """);
 
         jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('a','娃哥','哥','#4358d6','管理员'),('b','娃弟','弟','#2c8a5b','管理员'),('c','新人','新','#d9a13b','成员')");
         jdbc.update("INSERT INTO kb(id,name,notes,perm,owner_id) VALUES ('kb-notes','小记',TRUE,'仅自己','a'),('kb-shared','团队库',FALSE,'成员可编辑','a')");

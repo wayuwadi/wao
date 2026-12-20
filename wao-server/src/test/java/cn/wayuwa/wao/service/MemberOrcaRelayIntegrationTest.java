@@ -115,6 +115,20 @@ class MemberOrcaRelayIntegrationTest {
                 )
                 """);
         jdbc.execute("""
+                CREATE TABLE im_ai_ask (
+                    id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, target_seq BIGINT NOT NULL,
+                    answer_seq BIGINT NOT NULL, requester_id VARCHAR(32) NOT NULL, client_request_id VARCHAR(64) NOT NULL,
+                    ai_run_id VARCHAR(32) NULL, capability_id VARCHAR(64) NULL, model_label VARCHAR(80) NULL,
+                    web_search BOOLEAN NOT NULL DEFAULT TRUE, instruction TEXT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'queued', error_message VARCHAR(500) NULL,
+                    attempt_count INT NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    finished_at TIMESTAMP NULL,
+                    UNIQUE (room_id, requester_id, client_request_id), UNIQUE (room_id, answer_seq)
+                )
+                """);
+        jdbc.execute("""
                 CREATE TABLE member_orca_agent_node (
                     member_id VARCHAR(32) NOT NULL, device_id VARCHAR(64) NOT NULL,
                     device_label VARCHAR(80) NOT NULL, platform VARCHAR(24) NOT NULL DEFAULT 'macos',

@@ -1453,6 +1453,7 @@ describe('聊天发送与阅读', () => {
       '复制文字',
       '引用回复',
       '多选',
+      '问 AI',
       '转到 Orca 去实现',
       '转任务',
       '转小记',
@@ -1461,7 +1462,8 @@ describe('聊天发送与阅读', () => {
     ])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '多选')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
+    expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
+    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(false)
     expect(hasSeparatorBefore(menu, '转任务')).toBe(false)
     expect(hasSeparatorBefore(menu, '编辑消息')).toBe(true)
     for (const removed of ['翻译消息', '表情回复', '转发文字', '查看讨论', 'Pin 消息', '加急通知']) {
@@ -1475,12 +1477,13 @@ describe('聊天发送与阅读', () => {
       '复制文字',
       '引用回复',
       '多选',
+      '问 AI',
       '转到 Orca 去实现',
       '转任务',
       '转小记',
     ])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
+    expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
   })
 
   it('不同消息类型右键菜单均在复制之后、转任务之前展示引用回复并复用图标', async () => {
@@ -1505,30 +1508,30 @@ describe('聊天发送与阅读', () => {
     }
 
     let menu = await openMenu('article[data-seq="1"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
     expect(menu.querySelector('[role="menuitem"][aria-label="引用回复"] i')?.className).toBe('ri-reply-line')
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
+    expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
 
     menu = await openMenu('article[data-seq="2"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记', '编辑消息', '撤回消息'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记', '编辑消息', '撤回消息'])
 
     menu = await openMenu('article[data-seq="3"]')
-    expect(labels(menu)).toEqual(['复制图文', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图文', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
+    expect(hasSeparatorBefore(menu, '问 AI')).toBe(true)
 
     menu = await openMenu('article[data-seq="4"] [aria-label="查看原图 b.png"] img')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="4"] .im-bubble')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="5"]')
-    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="6"]')
-    expect(labels(menu)).toEqual(['复制文字', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文字', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
   })
 
   it('右键引用回复关闭菜单、保留草稿并聚焦输入框，纯图引用展示缩略图', async () => {
@@ -1623,7 +1626,7 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制文字', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制文字', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转到 Orca 去实现"]')!.click()
       await flushPromises()
       expect(listBots).toHaveBeenCalledTimes(1)
@@ -1655,7 +1658,7 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制图文', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制图文', '引用回复', '多选', '问 AI', '转到 Orca 去实现', '转任务', '转小记'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图文"]')!.click()
       await flushPromises()
       expect(bridgeCopy).toHaveBeenCalledTimes(1)

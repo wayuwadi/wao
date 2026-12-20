@@ -23,17 +23,26 @@ final class LocalNoteCodexProcess {
     }
 
     static List<String> command(String executable, String model, Path directory, boolean image) {
-        return command(executable, model, null, directory, image);
+        return command(executable, model, null, directory, image, false);
     }
 
     static List<String> command(String executable, String model, String effort, Path directory, boolean image) {
+        return command(executable, model, effort, directory, image, false);
+    }
+
+    static List<String> command(String executable, String model, String effort, Path directory,
+            boolean image, boolean webSearch) {
         if (effort != null && !Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max").contains(effort))
             throw new IllegalArgumentException("思考深度无效");
-        var args = new ArrayList<>(List.of(executable, "exec", "--ignore-user-config", "--ignore-rules",
+        var args = new ArrayList<String>();
+        args.add(executable);
+        if (webSearch) args.add("--search");
+        args.addAll(List.of("exec", "--ignore-user-config", "--ignore-rules",
                 "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--model", model,
                 "--disable", "shell_tool", "--disable", "multi_agent", "--disable", "view_image",
-                "-c", "forced_login_method=\"chatgpt\"", "-c", "web_search=\"disabled\"",
-                "--cd", directory.toString(), "--json", "--color", "never",
+                "-c", "forced_login_method=\"chatgpt\""));
+        if (!webSearch) args.addAll(List.of("-c", "web_search=\"disabled\""));
+        args.addAll(List.of("--cd", directory.toString(), "--json", "--color", "never",
                 "--output-last-message", directory.resolve("result.txt").toString()));
         if (effort != null) args.addAll(List.of("-c", "model_reasoning_effort=\"" + effort + "\""));
         args.addAll(List.of(image ? "--enable" : "--disable", "image_generation", "-"));
@@ -56,6 +65,11 @@ final class LocalNoteCodexProcess {
     }
     static Result execute(String executable,String model,String effort,String prompt,Path root,Duration timeout,
             boolean image,List<ReferenceImageService.Content> references,java.util.function.BooleanSupplier cancelled) throws Exception {
+        return execute(executable, model, effort, prompt, root, timeout, image, false, references, cancelled);
+    }
+
+    static Result execute(String executable,String model,String effort,String prompt,Path root,Duration timeout,
+            boolean image,boolean webSearch,List<ReferenceImageService.Content> references,java.util.function.BooleanSupplier cancelled) throws Exception {
         if (references.size() > 4)
             throw new IllegalStateException("当前任务参考图片数量或用途无效");
         Path directory = Files.createTempDirectory(root, "job-");
@@ -64,7 +78,7 @@ final class LocalNoteCodexProcess {
         try {
             String resolved=LocalCodexExecutable.resolve(executable);
             String version=version(resolved);
-            var args = commandWithReferences(resolved, model, effort, directory, image, references);
+            var args = commandWithReferences(resolved, model, effort, directory, image, webSearch, references);
             var builder = new ProcessBuilder(args);
             builder.environment().keySet().removeIf(key -> !ENVIRONMENT.contains(key.toUpperCase(java.util.Locale.ROOT)));
             builder.redirectErrorStream(true).redirectOutput(events.toFile());
@@ -105,14 +119,19 @@ final class LocalNoteCodexProcess {
 
     static List<String> commandWithReferences(String executable, String model, Path directory, boolean image,
             List<ReferenceImageService.Content> references) throws Exception {
-        return commandWithReferences(executable, model, null, directory, image, references);
+        return commandWithReferences(executable, model, null, directory, image, false, references);
     }
 
     static List<String> commandWithReferences(String executable, String model, String effort, Path directory, boolean image,
             List<ReferenceImageService.Content> references) throws Exception {
+        return commandWithReferences(executable, model, effort, directory, image, false, references);
+    }
+
+    static List<String> commandWithReferences(String executable, String model, String effort, Path directory,
+            boolean image, boolean webSearch, List<ReferenceImageService.Content> references) throws Exception {
         if (references.size() > 4)
             throw new IllegalStateException("当前任务参考图片数量或用途无效");
-        var args = new ArrayList<>(command(executable, model, effort, directory, image));
+        var args = new ArrayList<>(command(executable, model, effort, directory, image, webSearch));
         args.remove(args.size() - 1); // stdin 提示词标识最后添加，参考图片只来自已鉴权的数据库字节。
         for (int i = 0; i < references.size(); i++) {
             var reference = references.get(i);

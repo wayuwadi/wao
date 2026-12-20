@@ -167,7 +167,7 @@ function inboxFullSignature(value: Inbox): string {
 }
 
 function pageSignature(page: Page): string {
-  return JSON.stringify([page.messages, page.reactions, page.attachments ?? [], page.conversions ?? []])
+  return JSON.stringify([page.messages, page.reactions, page.attachments ?? [], page.conversions ?? [], page.aiAsks ?? []])
 }
 
 function usesNativeChatScheme(): boolean {
@@ -202,8 +202,10 @@ export const useConversations = defineStore('conversations', () => {
   const optimisticConversions = ref<OptimisticConversionRecord[]>([])
   const conversionSignal = ref<{ roomId: string; seqs: number[]; items: MessageConversion[]; tick: number } | null>(null)
   const conversionRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
+  const messageRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   let conversionTick = 0
   let conversionHintTick = 0
+  let messageHintTick = 0
   let optimisticVersion = 0
   let optimisticBridgeQueue: Promise<void> = Promise.resolve()
   let closeConversionEvents: (() => void) | undefined
@@ -1078,6 +1080,7 @@ export const useConversations = defineStore('conversations', () => {
     stopCrossWindowConversions = undefined
     conversionSignal.value = null
     conversionRefreshHint.value = null
+    messageRefreshHint.value = null
     ++optimisticVersion
     recent.clear()
     latestPageRequests.clear()
@@ -1336,6 +1339,11 @@ export const useConversations = defineStore('conversations', () => {
               clearRoomMessageEtags(scope)
               conversionRefreshHint.value = { roomId: '', seqs: [], tick: ++conversionHintTick }
             },
+            ({ roomId, seqs }) => {
+              if (scope !== currentScope()) return
+              clearRoomMessageEtags(scope, roomId)
+              messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
+            },
           )
         }
       }
@@ -1556,6 +1564,7 @@ export const useConversations = defineStore('conversations', () => {
     recalledText,
     conversionSignal,
     conversionRefreshHint,
+    messageRefreshHint,
     optimisticConversions,
     syncOptimisticConversionsFromBridge,
     notifyPeerConversionsChanged,

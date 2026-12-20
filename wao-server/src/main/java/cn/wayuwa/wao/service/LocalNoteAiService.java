@@ -32,6 +32,8 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 小记、算卦和业务助手共用的本机执行出口，不依赖 Runner。默认关闭，按主机显式启用。 */
 @Service
@@ -50,6 +52,9 @@ public class LocalNoteAiService {
     private ObjectProvider<NoteVisualRecapService> visualRecaps;
     @Autowired(required=false)
     private ObjectProvider<TaskNlService> taskNl;
+    @Autowired(required=false)
+    private ObjectProvider<ChatAskAiService> chatAskAi;
+    public static final String CHAT_ASK_PURPOSE = "CHAT_ASK_AI";
     private static final Logger log = LoggerFactory.getLogger(LocalNoteAiService.class);
     private final AiAssistantRunMapper runs;
     private final ImageService images;
@@ -155,9 +160,44 @@ public class LocalNoteAiService {
         return enqueueRun(memberId, prompt, purpose, selected, depth);
     }
 
+    /** 聊天一键「问 AI」专用入队：显式控制联网开关，提交后再唤醒调度线程减少等待。 */
+    public String enqueueChatAsk(String memberId, String prompt, String model, String effort, boolean webSearch) {
+        requireCapacity();
+        String selected = localModels == null ? model : localModels.validate(model);
+        String depth = effort == null ? "low" : effort;
+        if (localModels != null) depth = localModels.validateEffort(selected, depth);
+        String id = "ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        enqueueRun(id, memberId, prompt, CHAT_ASK_PURPOSE, selected, depth, null, webSearch);
+        wakeAfterCommit();
+        return id;
+    }
+
+    /** 主动唤醒调度线程（用于高优先级交互问答，避免固定 2 秒轮询延迟）。 */
+    public void wake() {
+        if (!ready) return;
+        try {
+            worker.execute(this::tick);
+        } catch (RejectedExecutionException ignored) {
+            // 停止中忽略唤醒；未领取任务仍保留在持久队列。
+        }
+    }
+
+    private void wakeAfterCommit() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    wake();
+                }
+            });
+        } else {
+            wake();
+        }
+    }
+
     private String enqueueRun(String memberId, String prompt, String purpose, String model, String effort) {
         return enqueueRun("ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24),
-                memberId, prompt, purpose, model, effort, null);
+                memberId, prompt, purpose, model, effort, null, false);
     }
 
     String enqueueDrawingJob(String runId, String memberId, String prompt, String purpose, String referenceId) {
@@ -165,16 +205,16 @@ public class LocalNoteAiService {
         String model = localModels == null ? "gpt-6-astra" : localModels.validate("gpt-6-astra");
         String effort = localModels == null ? "medium" : localModels.validateEffort(model, "medium");
         if (referenceId != null) referenceImages.requireOwned(memberId, List.of(referenceId));
-        return enqueueRun(runId, memberId, prompt, purpose, model, effort, referenceId);
+        return enqueueRun(runId, memberId, prompt, purpose, model, effort, referenceId, false);
     }
 
     private String enqueueRun(String id, String memberId, String prompt, String purpose, String model,
-            String effort, String referenceId) {
+            String effort, String referenceId, boolean webSearch) {
         AiAssistantRunEntity run = new AiAssistantRunEntity();
         run.setId(id);
         run.setMemberId(memberId); run.setAiCapabilityId(capability); run.setUsagePurpose(purpose);
         run.setRequestedModel(model); run.setReasoningEffort(effort);
-        run.setPromptText(prompt); run.setWebSearchEnabled(false); run.setStatus("secure_queued");
+        run.setPromptText(prompt); run.setWebSearchEnabled(webSearch); run.setStatus("secure_queued");
         run.setReferenceImageIds(referenceId);
         runs.insertReadOnlyQueued(run);
         return run.getId();
@@ -248,19 +288,24 @@ public class LocalNoteAiService {
         long started = System.nanoTime();
         LocalNoteCodexProcess.Result result = null;
         String discoveryError = null;
+        boolean isChatAsk = CHAT_ASK_PURPOSE.equals(run.getUsagePurpose());
         try {
-            if (discoveries != null && !discoveries.getObject().beforeExecution(run)) {
+            if (isChatAsk && !notifyChatAskStarted(run.getId())) {
+                runs.completeProviderFailed(run.getId(), claim, "提问已取消或已结束");
+                return true;
+            }
+            if (!isChatAsk && discoveries != null && !discoveries.getObject().beforeExecution(run)) {
                 runs.completeProviderFailed(run.getId(), claim, "发现已暂停、材料更新或预算延后");
                 return true;
             }
-        if(managedNotes != null && !managedNotes.getObject().mayStart(run.getId())) {
+        if(!isChatAsk && managedNotes != null && !managedNotes.getObject().mayStart(run.getId())) {
             runs.completeProviderFailed(run.getId(),claim,"自动阶段已关闭或来源更新；未执行模型，原内容保留");
             return true;
         }
             String model = run.getRequestedModel() == null ? "gpt-6-astra" : run.getRequestedModel();
             long seconds = environment.getProperty("wao.ai.local-notes.timeout-seconds", Long.class, 300L);
             if (seconds < 1 || seconds > 900) throw new IllegalStateException("本机 AI 超时配置必须为 1–900 秒");
-            if(companion!=null)companion.getObject().validateChatRun(run,null);
+            if(!isChatAsk && companion!=null)companion.getObject().validateChatRun(run,null);
             result = execute(run, model, Duration.ofSeconds(seconds));
             if (DigitalMemberService.IMAGE_PURPOSE.equals(run.getUsagePurpose())) {
                 if (digitalMembers == null || result.png() == null) throw new IllegalStateException("本机未返回真实候选形象");
@@ -272,7 +317,7 @@ public class LocalNoteAiService {
                 tianrenVisuals.getObject().completeImage(run, claim, result.png());
                 return true;
             }
-            String response = companion==null?result.text():companion.getObject().validateChatRun(run,result.text());
+            String response = (isChatAsk || companion==null)?result.text():companion.getObject().validateChatRun(run,result.text());
             if ("NOTE_VISUAL_RECAP".equals(run.getUsagePurpose())) response = NoteVisualRecapService.validateHtml(response);
             String storedImageId = null;
             if (result.png() != null) {
@@ -285,10 +330,13 @@ public class LocalNoteAiService {
             int completed = run.getConversationId() == null
                     ? runs.completeProviderSucceeded(run.getId(), claim, response)
                     : conversationCompletion.complete(run, claim, response);
-            if (completed == 1 && companion != null) companion.getObject().captureRun(run, response);
+            if (!isChatAsk && completed == 1 && companion != null) companion.getObject().captureRun(run, response);
             if (completed == 1 && visualRecaps != null && "NOTE_VISUAL_RECAP".equals(run.getUsagePurpose()))
                 visualRecaps.getObject().capture(run.getMemberId(), run.getId(), response);
-            if (completed == 1 && run.getConversationId() == null) notifyTaskNl(run.getId());
+            if (completed == 1 && run.getConversationId() == null) {
+                if (isChatAsk) notifyChatAskFinished(run.getId());
+                else notifyTaskNl(run.getId());
+            }
             if (completed == 0) orphanImageId = storedImageId;
         } catch (Exception exception) {
             discoveryError = "CALL_FAILED";
@@ -296,10 +344,13 @@ public class LocalNoteAiService {
             String error = exception instanceof IllegalStateException || exception instanceof BadRequestException || exception instanceof cn.wayuwa.wao.common.ConflictException || exception instanceof cn.wayuwa.wao.common.NotFoundException ? exception.getMessage()
                     : "本机 AI 执行中断或结果无效；原文已保留，请检查本机 Codex 后点击重试";
             runs.completeProviderFailed(run.getId(), claim, error);
-            if (run.getConversationId() == null) notifyTaskNl(run.getId());
+            if (run.getConversationId() == null) {
+                if (isChatAsk) notifyChatAskFinished(run.getId());
+                else notifyTaskNl(run.getId());
+            }
             if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
         } finally {
-            if (discoveries != null) {
+            if (!isChatAsk && discoveries != null) {
                 try { discoveries.getObject().executionFinished(run, result,
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), discoveryError); }
                 catch (RuntimeException error) { log.warn("发现调用状态保存失败：{}", error.getClass().getSimpleName()); }
@@ -330,6 +381,10 @@ public class LocalNoteAiService {
         if (useIdentity && digitalMembers != null && (AiAssistantService.ARTICLE_IMAGE_PURPOSE.equals(run.getUsagePurpose())
                 || DigitalMemberService.IMAGE_PURPOSE.equals(run.getUsagePurpose())))
             references = digitalMembers.getObject().references(run.getMemberId(), run.getId());
+        if (CHAT_ASK_PURPOSE.equals(purpose) && chatAskAi != null) {
+            ChatAskAiService askService = chatAskAi.getIfAvailable();
+            if (askService != null) references = askService.loadImagesForRun(run.getId());
+        }
         if (run.getReferenceImageIds() != null && !run.getReferenceImageIds().isBlank()) {
             var ids = List.of(run.getReferenceImageIds().split(","));
             if (ids.size() > 4 || ids.size() != ids.stream().distinct().count())
@@ -339,10 +394,13 @@ public class LocalNoteAiService {
         }
         Duration remaining = timeout.minusNanos(System.nanoTime() - started);
         if (remaining.isNegative() || remaining.isZero()) throw new IllegalStateException("本机 AI 执行超时；原文已保留，请稍后重试");
-        var result = callCodex(model, effort, prompt, remaining,
-                AiAssistantService.ARTICLE_IMAGE_PURPOSE.equals(purpose)
-                        || TianrenVisualService.IMAGE_PURPOSE.equals(purpose)
-                        || DigitalMemberService.IMAGE_PURPOSE.equals(purpose), references, run);
+        boolean image = AiAssistantService.ARTICLE_IMAGE_PURPOSE.equals(purpose)
+                || TianrenVisualService.IMAGE_PURPOSE.equals(purpose)
+                || DigitalMemberService.IMAGE_PURPOSE.equals(purpose);
+        boolean webSearch = CHAT_ASK_PURPOSE.equals(purpose) && Boolean.TRUE.equals(run.getWebSearchEnabled());
+        var result = webSearch
+                ? callCodex(model, effort, prompt, remaining, image, true, references, run)
+                : callCodex(model, effort, prompt, remaining, image, references, run);
         return plan == null ? result : new LocalNoteCodexProcess.Result(result.text(),result.png(),
                 sumTokens(plan.inputTokens(),result.inputTokens()),sumTokens(plan.cachedInputTokens(),result.cachedInputTokens()),
                 sumTokens(plan.outputTokens(),result.outputTokens()),result.cliVersion());
@@ -354,9 +412,46 @@ public class LocalNoteAiService {
 
     LocalNoteCodexProcess.Result callCodex(String model,String effort,String prompt,Duration timeout,
             boolean image,List<ReferenceImageService.Content> references,AiAssistantRunEntity run) throws Exception {
+        return callCodex(model, effort, prompt, timeout, image, false, references, run);
+    }
+
+    LocalNoteCodexProcess.Result callCodex(String model,String effort,String prompt,Duration timeout,
+            boolean image,boolean webSearch,List<ReferenceImageService.Content> references,AiAssistantRunEntity run) throws Exception {
         return LocalNoteCodexProcess.execute(environment.getProperty("wao.ai.local-notes.executable", "codex"),
-                model, effort, prompt, directory, timeout, image, references,
-                () -> managedNotes!=null&&managedNotes.getObject().cancellationRequested(run.getId()));
+                model, effort, prompt, directory, timeout, image, webSearch, references,
+                () -> (managedNotes!=null&&managedNotes.getObject().cancellationRequested(run.getId()))
+                        || (CHAT_ASK_PURPOSE.equals(run.getUsagePurpose()) && isChatAskCancelled(run.getId())));
+    }
+
+    private boolean notifyChatAskStarted(String runId) {
+        if (chatAskAi == null) return false;
+        try {
+            ChatAskAiService service = chatAskAi.getIfAvailable();
+            return service != null && service.onAiRunStarted(runId);
+        } catch (RuntimeException error) {
+            log.warn("通知聊天 AI 提问启动失败：{}", error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private boolean isChatAskCancelled(String runId) {
+        if (chatAskAi == null) return false;
+        try {
+            ChatAskAiService service = chatAskAi.getIfAvailable();
+            return service != null && service.isCancelledForRun(runId);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private void notifyChatAskFinished(String runId) {
+        if (chatAskAi == null) return;
+        try {
+            ChatAskAiService service = chatAskAi.getIfAvailable();
+            if (service != null) service.onAiRunFinished(runId);
+        } catch (RuntimeException error) {
+            log.warn("通知聊天 AI 提问结果失败：{}", error.getClass().getSimpleName());
+        }
     }
 
     private void notifyTaskNl(String runId) {

@@ -40,9 +40,21 @@ class LocalNoteCodexProcessTest {
                 .contains("model_reasoning_effort=\"high\"");
         assertThat(command).containsSubsequence("--sandbox", "read-only")
                 .containsSubsequence("--disable", "shell_tool").containsSubsequence("--disable", "multi_agent")
-                .containsSubsequence("--disable", "image_generation").contains("--ignore-user-config", "--ignore-rules", "--ephemeral", "forced_login_method=\"chatgpt\"");
+                .containsSubsequence("--disable", "view_image")
+                .containsSubsequence("--disable", "image_generation")
+                .contains("--ignore-user-config", "--ignore-rules", "--ephemeral", "forced_login_method=\"chatgpt\"", "web_search=\"disabled\"")
+                .doesNotContain("--search");
         assertThat(LocalNoteCodexProcess.command("codex", "gpt-6-astra", directory, true))
                 .containsSubsequence("--enable", "image_generation");
+        var searchCommand = LocalNoteCodexProcess.command("codex", "gpt-6-luna", "low", directory, false, true);
+        assertThat(searchCommand).startsWith("codex", "--search", "exec")
+                .containsSubsequence("--sandbox", "read-only")
+                .containsSubsequence("--disable", "shell_tool")
+                .containsSubsequence("--disable", "multi_agent")
+                .containsSubsequence("--disable", "view_image")
+                .containsSubsequence("--disable", "image_generation")
+                .contains("forced_login_method=\"chatgpt\"", "model_reasoning_effort=\"low\"")
+                .doesNotContain("web_search=\"disabled\"");
     }
 
     @Test void acceptsOnlyTrustedThreadEventNotModelOutputPath() throws Exception {

@@ -633,4 +633,23 @@ class FlywayMigrationsTest {
                 .contains("CREATE UNIQUE INDEX uk_agenda_feed_member_ext")
                 .doesNotContain("DROP TABLE", "DELETE FROM agenda_feed");
     }
+
+    @Test
+    void conversationAskAiMigrationAlignsCharsetsAndGuardsIdempotency() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V250__conversation_ask_ai.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE im_ai_ask")
+                .contains("CHARACTER SET ascii COLLATE ascii_bin")
+                .contains("UNIQUE KEY uk_im_ai_ask_req (room_id, requester_id, client_request_id)")
+                .contains("UNIQUE KEY uk_im_ai_ask_answer (room_id, answer_seq)")
+                .contains("idx_im_ai_ask_status_created")
+                .contains("FOREIGN KEY (room_id, target_seq) REFERENCES im_message(room_id, seq) ON DELETE CASCADE")
+                .contains("FOREIGN KEY (room_id, answer_seq) REFERENCES im_message(room_id, seq) ON DELETE CASCADE")
+                .contains("FOREIGN KEY (requester_id) REFERENCES member(id)");
+    }
 }

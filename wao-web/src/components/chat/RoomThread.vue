@@ -20,6 +20,7 @@ import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import MessageConversionBadges from './MessageConversionBadges.vue'
+import ChatAiAnswerView from './ChatAiAnswerView.vue'
 import { copyText } from '@/utils/clipboard'
 import { copyChatMessageWithToast, extractChatMessageCopyPlan } from '@/utils/chatMessageClipboard'
 import type { ContextAction } from '@/types/contextAction'
@@ -136,9 +137,115 @@ const rows = ref<im.Message[]>([...(cached?.page.messages ?? [])]),
   reactions = ref<im.Reaction[]>([...(cached?.page.reactions ?? [])]),
   pageAttachments = ref<im.MessageAttachment[]>([...(cached?.page.attachments ?? [])]),
   pageConversions = ref<im.MessageConversion[]>([...(cached?.page.conversions ?? [])]),
+  pageAiAsks = ref<im.AiAsk[]>([...(cached?.page.aiAsks ?? [])]),
+  askingSeqs = ref<Record<number, boolean>>({}),
+  aiActionBusy = ref(false),
   ready = ref(!!cached),
   issue = ref(''),
   failure = ref('')
+const aiAskByAnswerSeq = computed(() => {
+  const map = new Map<number, im.AiAsk>()
+  for (const item of pageAiAsks.value) map.set(item.answerSeq, item)
+  return map
+})
+const hasActiveAiAsk = computed(() =>
+  pageAiAsks.value.some((item) => item.status === 'queued' || item.status === 'running'),
+)
+function isAiAnswerMessage(m: im.Message): boolean {
+  return m.senderId === 'bot:wao-ai'
+}
+function canAskAi(m: im.Message, pending?: Outgoing): boolean {
+  const seq = pending?.seq || m.seq
+  if (!(seq > 0) || m.recalled || askingSeqs.value[seq]) return false
+  const ask = aiAskByAnswerSeq.value.get(seq)
+  if (ask && (ask.status === 'queued' || ask.status === 'running')) return false
+  return Boolean(m.body?.trim() || m.richBody?.trim() || imageAttachmentsFor(m).length > 0)
+}
+function newAiRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return ('ai_' + crypto.randomUUID().replace(/-/g, '')).slice(0, 36)
+  }
+  return ('ai_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 12)).slice(0, 36)
+}
+function upsertLocalAiAsk(item: im.AiAsk) {
+  pageAiAsks.value = [
+    ...pageAiAsks.value.filter((existing) => existing.answerSeq !== item.answerSeq),
+    item,
+  ]
+}
+function clearCurrentRoomEtags() {
+  const etagScope = session.account?.accountId && session.userId && !session.recoveryRequired
+    ? JSON.stringify([session.account.accountId, session.userId])
+    : ''
+  if (etagScope) im.clearRoomMessageEtags(etagScope, id)
+}
+async function askMessageAi(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  if (!active() || !canAskAi(m, pending)) return
+  askingSeqs.value = { ...askingSeqs.value, [seq]: true }
+  try {
+    const res = await im.askAi(id, seq, {
+      clientRequestId: newAiRequestId(),
+      webSearch: true,
+      forceNew: false,
+    })
+    if (!active()) return
+    if (res.ask) upsertLocalAiAsk(res.ask)
+    clearCurrentRoomEtags()
+    await poll.trigger(true)
+    await nextTick()
+    if (res.answerSeq) jump(res.answerSeq)
+    if (res.alreadyExists) {
+      toast(res.status === 'succeeded' ? '已定位到已有 AI 回答' : 'AI 正在回答这条消息', 'ri-sparkling-2-line')
+    } else {
+      toast('已提交 AI 联网查找', 'ri-sparkling-2-line')
+    }
+  } catch (e) {
+    if (active()) {
+      toast('提问失败：' + reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
+  } finally {
+    const next = { ...askingSeqs.value }
+    delete next[seq]
+    askingSeqs.value = next
+  }
+}
+async function retryAiAskAction(ask: im.AiAsk) {
+  if (!active() || aiActionBusy.value) return
+  aiActionBusy.value = true
+  try {
+    const res = await im.retryAiAsk(id, ask.id)
+    if (!active()) return
+    if (res.ask) upsertLocalAiAsk(res.ask)
+    clearCurrentRoomEtags()
+    await poll.trigger(true)
+    toast('已重新提交 AI 回答', 'ri-sparkling-2-line')
+  } catch (e) {
+    if (active()) {
+      toast('重试失败：' + reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
+  } finally {
+    aiActionBusy.value = false
+  }
+}
+async function cancelAiAskAction(ask: im.AiAsk) {
+  if (!active() || aiActionBusy.value) return
+  aiActionBusy.value = true
+  try {
+    const updated = await im.cancelAiAsk(id, ask.id)
+    if (!active()) return
+    upsertLocalAiAsk(updated)
+    clearCurrentRoomEtags()
+    await poll.trigger(true)
+    toast('已取消此次提问', 'ri-stop-circle-line')
+  } catch (e) {
+    if (active()) {
+      toast('取消失败：' + reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
+  } finally {
+    aiActionBusy.value = false
+  }
+}
 const messageSegments = computed(() => {
   const map = new Map<number, MessageSegment[]>()
   for (const m of rows.value) {
@@ -987,10 +1094,17 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     run: () => enterMultiSelect(seq),
   })
   items.push({
+    id: 'ask-ai',
+    label: '问 AI',
+    icon: 'ri-sparkling-2-line',
+    separatorBefore: true,
+    disabled: !canAskAi(m, pending) || busy.value,
+    run: () => askMessageAi(m, pending),
+  })
+  items.push({
     id: 'orca',
     label: '转到 Orca 去实现',
     icon: 'ri-terminal-box-line',
-    separatorBefore: true,
     disabled: !(seq > 0) || m.recalled || busy.value,
     run: () => openOrcaHandoff([{ ...m, seq }]),
   })
@@ -1665,8 +1779,9 @@ function pageContentSignature(
   reacts: im.Reaction[],
   atts: im.MessageAttachment[],
   convs: im.MessageConversion[] = [],
+  asks: im.AiAsk[] = [],
 ): string {
-  return JSON.stringify([msgs, reacts, atts, convs])
+  return JSON.stringify([msgs, reacts, atts, convs, asks])
 }
 let lastRenderedPageSignature = ''
 
@@ -1754,7 +1869,16 @@ async function reload() {
       maxSeq: page.messages[page.messages.length - 1]?.seq,
       isLatest: before === undefined,
     })
-    const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments, nextConversions)
+    const mergedPageAsksMap = new Map<number, im.AiAsk>()
+    for (const item of pageAiAsks.value) {
+      if (!gap && item.answerSeq < first) mergedPageAsksMap.set(item.answerSeq, item)
+    }
+    for (const item of page.aiAsks ?? []) mergedPageAsksMap.set(item.answerSeq, item)
+    const nextAiAsks = [...mergedPageAsksMap.values()].sort((a, b) => a.answerSeq - b.answerSeq)
+    const rememberedAiAsks = before === undefined && first > 0
+      ? nextAiAsks.filter((a) => a.answerSeq >= first)
+      : (page.aiAsks ?? [])
+    const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments, nextConversions, nextAiAsks)
     if (ready.value && nextSignature === lastRenderedPageSignature && !advanceTo) {
       if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
       outbox.reconcile(id, page.messages)
@@ -1765,11 +1889,12 @@ async function reload() {
     }
     void store.warmRoomImages(id, page)
     if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
-    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions, conversions: rememberedConversions })
+    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions, conversions: rememberedConversions, aiAsks: rememberedAiAsks })
     rows.value = nextRows
     reactions.value = nextReactions
     pageAttachments.value = nextAttachments
     pageConversions.value = nextConversions
+    pageAiAsks.value = nextAiAsks
     lastRenderedPageSignature = nextSignature
     if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
     outbox.reconcile(id, page.messages)
@@ -1802,6 +1927,7 @@ async function reload() {
         reactions.value = []
         pageAttachments.value = []
         pageConversions.value = []
+        pageAiAsks.value = []
         rows.value = []
         lastRenderedPageSignature = ''
         summary.value = ''
@@ -1827,7 +1953,13 @@ async function history() {
     reactions.value.unshift(...page.reactions)
     if (page.attachments?.length) pageAttachments.value.unshift(...page.attachments)
     if (page.conversions?.length) pageConversions.value.unshift(...page.conversions)
-    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value)
+    if (page.aiAsks?.length) {
+      const merged = new Map<number, im.AiAsk>()
+      for (const item of page.aiAsks) merged.set(item.answerSeq, item)
+      for (const item of pageAiAsks.value) merged.set(item.answerSeq, item)
+      pageAiAsks.value = [...merged.values()].sort((a, b) => a.answerSeq - b.answerSeq)
+    }
+    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value, pageAiAsks.value)
     hasOlder.value = page.messages.length === 60 && page.messages[0]!.seq > props.room.joinedSeq + 1
     await nextTick()
     if (el) {
@@ -2280,17 +2412,19 @@ async function recallMessage(message: im.Message, pending?: Outgoing) {
     if (!active()) return
     messageMenu.value?.close()
     const updated = store.applyRecalls(props.room, {
-      messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value, conversions: pageConversions.value,
+      messages: rows.value, reactions: reactions.value, attachments: pageAttachments.value, conversions: pageConversions.value, aiAsks: pageAiAsks.value,
     })
     rows.value = updated.messages
     reactions.value = updated.reactions
     pageAttachments.value = updated.attachments ?? []
     pageConversions.value = updated.conversions ?? []
+    pageAiAsks.value = updated.aiAsks ?? pageAiAsks.value
     lastRenderedPageSignature = pageContentSignature(
       rows.value,
       reactions.value,
       pageAttachments.value,
       pageConversions.value,
+      pageAiAsks.value,
     )
     selected.value = selected.value.filter(s => s !== seq)
   } catch (e) {
@@ -2587,6 +2721,7 @@ watch(
       reactions.value,
       pageAttachments.value,
       pageConversions.value,
+      pageAiAsks.value,
     )
   },
 )
@@ -2600,6 +2735,15 @@ watch(
       void poll.trigger()
       refreshStaleLoadedConversions(true)
     }
+  },
+)
+
+watch(
+  () => store.messageRefreshHint,
+  (hint) => {
+    if (!hint || !active() || !props.visible) return
+    if (hint.roomId && hint.roomId !== id) return
+    void poll.trigger(true)
   },
 )
 
@@ -2864,11 +3008,16 @@ async function save() {
   }
 }
 const pageRefreshMs = 4500
+const aiAskRefreshMs = 1500
 const hiddenTabRefreshMs = 30_000
 const poll = createVisibilityPoller(reload, () => {
   if (!props.visible) return hiddenTabRefreshMs
   if (issue.value) return 5000
+  if (hasActiveAiAsk.value) return aiAskRefreshMs
   return hasNewer.value && pageEnd.value === undefined ? 500 : pageRefreshMs
+})
+watch(hasActiveAiAsk, () => {
+  if (props.visible) poll.reschedule()
 })
 watch(
   () => props.room.lastSeq,
@@ -2907,12 +3056,13 @@ watch(
     reactions.value = [...entry.page.reactions]
     pageAttachments.value = [...(entry.page.attachments ?? [])]
     pageConversions.value = [...(entry.page.conversions ?? [])]
+    pageAiAsks.value = [...(entry.page.aiAsks ?? [])]
     if (Array.isArray(entry.page.conversions)) serverSupportsConversions = true
     if (entry.page.messages.length) {
       lastFetchedMinSeq = entry.page.messages[0]!.seq
       lastFetchedMaxSeq = entry.page.messages[entry.page.messages.length - 1]!.seq
     }
-    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value)
+    lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value, pageAiAsks.value)
     hasOlder.value = (entry.page.messages[0]?.seq ?? 0) > props.room.joinedSeq + 1
     outbox.reconcile(id, entry.page.messages)
     ready.value = true
@@ -3198,13 +3348,16 @@ onBeforeUnmount(() => {
                 class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
             </span>
           </div>
-          <span v-if="!m.recalled && !continued" class="im-avatar"><ChatAvatarImage :src="avatarFor(m.senderId)">{{ m.author.slice(0, 1) }}</ChatAvatarImage></span>
+          <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m) }">
+            <i v-if="isAiAnswerMessage(m)" class="ri-sparkling-2-line" aria-hidden="true" />
+            <ChatAvatarImage v-else :src="avatarFor(m.senderId)">{{ m.author.slice(0, 1) }}</ChatAvatarImage>
+          </span>
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
               >{{ m.author }}　{{ time(m.createdAt) }}
-              {{ m.revision ? ' · 已编辑' : '' }}</small
+              {{ m.revision && !isAiAnswerMessage(m) ? ' · 已编辑' : '' }}</small
             >
-            <small v-else-if="m.revision && !m.recalled">已编辑</small>
+            <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m)">已编辑</small>
             <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
               :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
               :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
@@ -3233,7 +3386,16 @@ onBeforeUnmount(() => {
                     </span>
                   </button>
                   <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
-                  <template v-for="(seg, segIdx) in m.taskCommentMention ? [] : segments ?? []" :key="segIdx">
+                  <ChatAiAnswerView
+                    v-else-if="isAiAnswerMessage(m)"
+                    :body="m.body"
+                    :ask="aiAskByAnswerSeq.get(m.seq)"
+                    :busy="aiActionBusy"
+                    @retry="retryAiAskAction"
+                    @cancel="cancelAiAskAction"
+                    @followup="quote(m, pending)"
+                  />
+                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m)) ? [] : segments ?? []" :key="segIdx">
                     <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
                     <ChatMessageCard v-else-if="seg.kind === 'bot'" class="im-bot-card" kind="bot" :title="seg.title">
                       <ChatMessageText :segment="{ kind: 'html', html: seg.html }" />
@@ -3303,6 +3465,7 @@ onBeforeUnmount(() => {
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
                   <button v-if="m.seq > 0" aria-label="转任务" title="转任务到我的收集箱" :disabled="busy" @click="toInbox([m])"><i class="ri-task-line" /></button>
                   <button v-if="m.seq > 0 && canSaveToNote(m)" aria-label="转小记" title="转小记" :disabled="busy" @click="toNote([m])"><i class="ri-sticky-note-line" /></button>
+                  <button v-if="canAskAi(m, pending)" type="button" aria-label="问 AI" title="问 AI（联网查找）" :disabled="!!askingSeqs[pending?.seq || m.seq]" @click="askMessageAi(m, pending)"><i class="ri-sparkling-2-line" aria-hidden="true" /></button>
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" /></button>
                 </div>
               </div>

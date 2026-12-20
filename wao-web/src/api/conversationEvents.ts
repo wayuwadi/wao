@@ -37,12 +37,15 @@ function parseConversionEvent(event?: Event): ConversationConversionBatchEvent |
 export function connectConversationEvents(
   onBatch: (event: ConversationConversionBatchEvent) => void,
   onReconnect?: () => void,
+  onMessageUpdated?: (event: ConversationConversionBatchEvent) => void,
 ): () => void {
   if (typeof EventSource === 'undefined' || isNativeChatProtocol()) return () => undefined
   const stream = new EventSource('/api/conversations/events', { withCredentials: true })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let messageTimer: ReturnType<typeof setTimeout> | undefined
   let readyCount = 0
   const pending = new Map<string, Set<number>>()
+  const pendingMessages = new Map<string, Set<number>>()
 
   const flush = () => {
     timer = undefined
@@ -51,6 +54,20 @@ export function connectConversationEvents(
     for (const [roomId, seqSet] of batches) {
       const seqs = [...seqSet].sort((a, b) => a - b)
       if (seqs.length) onBatch({ roomId, seqs })
+    }
+  }
+
+  const flushMessages = () => {
+    messageTimer = undefined
+    if (!onMessageUpdated) {
+      pendingMessages.clear()
+      return
+    }
+    const batches = [...pendingMessages.entries()]
+    pendingMessages.clear()
+    for (const [roomId, seqSet] of batches) {
+      const seqs = [...seqSet].sort((a, b) => a - b)
+      if (seqs.length) onMessageUpdated({ roomId, seqs })
     }
   }
 
@@ -68,14 +85,29 @@ export function connectConversationEvents(
     if (!timer) timer = setTimeout(flush, 150)
   }
 
+  const onMsgUpdated = (event?: Event) => {
+    if (!onMessageUpdated) return
+    const item = parseConversionEvent(event)
+    if (!item) return
+    const set = pendingMessages.get(item.roomId) ?? new Set<number>()
+    for (const seq of item.seqs) set.add(seq)
+    pendingMessages.set(item.roomId, set)
+    if (!messageTimer) messageTimer = setTimeout(flushMessages, 150)
+  }
+
   stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
+  stream.addEventListener('message_updated', onMsgUpdated)
   return () => {
     stream.removeEventListener?.('ready', onReady)
     stream.removeEventListener?.('conversion_changed', onChanged)
+    stream.removeEventListener?.('message_updated', onMsgUpdated)
     stream.close()
     clearTimeout(timer)
+    clearTimeout(messageTimer)
     timer = undefined
+    messageTimer = undefined
     pending.clear()
+    pendingMessages.clear()
   }
 }

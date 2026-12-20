@@ -38,6 +38,17 @@ const CHAT_REVIEW_TAGS = [
   'p', 'br', 'hr', 'strong', 'em', 'del', 's', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li',
 ]
 
+/** 聊天「问 AI」回答：允许排版与 http/https 可点击来源链接，严禁图片/媒体/脚本/SVG/自定义协议。 */
+const CHAT_AI_TAGS = [
+  'p', 'br', 'hr', 'strong', 'em', 'del', 's', 'h1', 'h2', 'h3', 'h4',
+  'ul', 'ol', 'li', 'blockquote', 'code', 'pre', 'a',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+]
+const CHAT_AI_FORBID_TAGS = [
+  'img', 'video', 'audio', 'source', 'iframe', 'object', 'embed', 'form', 'input', 'script', 'style', 'svg',
+]
+const CHAT_AI_URI_REGEXP = /^https?:\/\//i
+
 const IMAGE_SIZE_PREFIX = 'wao-image-size:'
 
 function imagePixelDimension(value: string): number | null {
@@ -143,5 +154,22 @@ export function renderChatReviewMarkdown(text: string): string {
     ALLOWED_TAGS: CHAT_REVIEW_TAGS,
     ALLOWED_ATTR: [],
     FORBID_TAGS: ['a', 'img', 'video', 'audio', 'source', 'iframe', 'object', 'embed'],
+  })
+}
+
+/**
+ * 渲染聊天右键一键「问 AI」的 Markdown 回答。
+ *
+ * <p>严格禁止图片、音视频、iframe、脚本、样式与 SVG；链接仅允许 http/https 协议并强制新窗口打开。
+ */
+export function renderChatAiMarkdown(text: string): string {
+  if (!text?.trim()) return ''
+  const html = marked.parse(text, { async: false })
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: CHAT_AI_TAGS,
+    ALLOWED_ATTR: ['href'],
+    FORBID_TAGS: CHAT_AI_FORBID_TAGS,
+    ALLOWED_URI_REGEXP: CHAT_AI_URI_REGEXP,
+    ALLOW_UNKNOWN_PROTOCOLS: false,
   })
 }

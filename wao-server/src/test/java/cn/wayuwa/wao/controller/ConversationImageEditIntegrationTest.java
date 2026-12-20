@@ -56,6 +56,18 @@ class ConversationImageEditIntegrationTest {
               created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
               UNIQUE(room_id, seq, kind, target_id))
             """);
+        sql.execute("""
+            CREATE TABLE im_ai_ask(
+              id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, target_seq BIGINT NOT NULL,
+              answer_seq BIGINT NOT NULL, requester_id VARCHAR(32) NOT NULL, client_request_id VARCHAR(64) NOT NULL,
+              ai_run_id VARCHAR(32) NULL, capability_id VARCHAR(64) NULL, model_label VARCHAR(80) NULL,
+              web_search BOOLEAN NOT NULL DEFAULT TRUE, instruction TEXT NULL,
+              status VARCHAR(16) NOT NULL DEFAULT 'queued', error_message VARCHAR(500) NULL,
+              attempt_count INT NOT NULL DEFAULT 1,
+              created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              finished_at TIMESTAMP NULL,
+              UNIQUE(room_id, requester_id, client_request_id), UNIQUE(room_id, answer_seq))
+            """);
         sql.execute("INSERT INTO im_room(id,last_seq,owner_id,direct_key,title) VALUES('r',1,'a','direct','私聊')");
         sql.execute("INSERT INTO im_participant(room_id,member_id,joined_seq,group_admin) VALUES('r','a',0,false),('r','b',0,false)");
         sql.execute("INSERT INTO im_message(room_id,seq,sender_id,revision,recalled,body) VALUES('r',1,'a',0,false,'文字')");
