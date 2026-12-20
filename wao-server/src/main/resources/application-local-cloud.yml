@@ -36,6 +36,8 @@ wao:
   system-report:
     scheduler-enabled: false
   ai:
+    chat-ask:
+      reconcile-enabled: false
     daily-guidance-warmup-enabled: false
     life-review-scheduler-enabled: false
     evolution:

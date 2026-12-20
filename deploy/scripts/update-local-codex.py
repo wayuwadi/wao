@@ -21,6 +21,8 @@ REGISTRY = 'https://registry.npmjs.org/'
 MODEL = 'gpt-6-astra'
 ENV = {'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'USERPROFILE', 'HOME', 'APPDATA',
        'LOCALAPPDATA', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'CODEX_HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
+TOP_LEVEL_FLAGS = ('--search',)
+EXEC_FLAGS = ('--ignore-user-config', '--ignore-rules', '--ephemeral', '--json', '--output-last-message')
 
 
 def now():
@@ -43,8 +45,11 @@ def read(path, default=None):
 
 
 def digest(path):
+    hasher = hashlib.sha256()
     with path.open('rb') as handle:
-        return hashlib.file_digest(handle, 'sha256').hexdigest()
+        for chunk in iter(lambda: handle.read(65536), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def stop(process):
@@ -138,12 +143,20 @@ def available_models(executable):
         stop(child)
 
 
+def verify_cli_flags(executable):
+    """离线校验顶层 --search 与 exec 必需参数，不依赖公网实时搜索避免网络抖动误拦。"""
+    top_help = command([executable, '--help'])
+    if not all(re.search(r'(?:^|\s)' + re.escape(flag) + r'(?:\s|,|=|$)', top_help) for flag in TOP_LEVEL_FLAGS):
+        raise RuntimeError('search_flag_missing')
+    exec_help = command([executable, 'exec', '--help'])
+    if not all(flag in exec_help for flag in EXEC_FLAGS):
+        raise RuntimeError('required_flags_missing')
+
+
 def probe(executable, root):
     """只使用合成材料；每个新候选版本一次文字、一次图片，验证实际产品参数和结果格式。"""
     version = command([executable, '--version']).strip()
-    help_text = command([executable, 'exec', '--help'])
-    if not all(flag in help_text for flag in ['--ignore-user-config', '--ignore-rules', '--ephemeral', '--json', '--output-last-message']):
-        raise RuntimeError('required_flags_missing')
+    verify_cli_flags(executable)
     models = available_models(executable)
     evidence = root / 'probes' / str(time.time_ns())
     evidence.mkdir(parents=True)
@@ -171,7 +184,7 @@ def probe(executable, root):
     if images[0].read_bytes()[:8] != b'\x89PNG\r\n\x1a\n':
         raise RuntimeError('image_png_invalid')
     # 留在原生成目录，按本次 thread 精确登记；不自动删除任何未知目录。
-    report = dict(version=version, models=models, text='passed', image='passed', imagePath=str(images[0]), checkedAt=now())
+    report = dict(version=version, models=models, searchFlag='supported', text='passed', image='passed', imagePath=str(images[0]), checkedAt=now())
     save(evidence / 'report.json', report)
     return report
 

@@ -15,3 +15,8 @@ management:
   health:
     redis:
       enabled: false
+
+wao:
+  ai:
+    chat-ask:
+      reconcile-enabled: false

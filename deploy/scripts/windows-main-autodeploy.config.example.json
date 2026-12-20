@@ -1,0 +1,29 @@
+{
+  "sourceRoot": "C:/WAO-private/source-main",
+  "runtimeRoot": "C:/WAO-private/runtime",
+  "gitExe": "",
+  "gitRemote": "origin",
+  "gitBranch": "main",
+  "gitProxy": "",
+  "runtimeServiceName": "WAO-Runtime",
+  "debounceSeconds": 120,
+  "failureBackoffMinutes": 30,
+  "deployTimeoutMinutes": 10,
+  "minFreeDiskGb": 10,
+  "operationsInbox": "C:/WAO-private/operations/inbox",
+  "backupDir": "C:/WAO-private/backups/pre-migrate",
+  "mysqlBinDir": "C:/WAO-private/tools/mysql/bin",
+  "mysqlSecretsPath": "C:/WAO-private/operations/mysql-backup.private.json",
+  "backupRetentionCount": 3,
+  "localReadyUrl": "http://127.0.0.1:19090/api/edge/ready",
+  "publicReadyUrl": "https://wao.example.com/api/edge/ready",
+  "publicVersionUrl": "https://wao.example.com/pluginWebUpdateNotice/web_version_by_plugin.json",
+  "deployablePaths": [
+    "wao-server/",
+    "wao-gateway/",
+    "wao-web/",
+    "wao-game/",
+    "pom.xml",
+    "deploy/ai-runner/"
+  ]
+}

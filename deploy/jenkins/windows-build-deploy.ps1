@@ -1,4 +1,4 @@
-param([string]$SourceRoot=$env:WORKSPACE,[Parameter(Mandatory)][string]$RuntimeRoot,[switch]$StageOnly)
+param([string]$SourceRoot=$env:WORKSPACE,[Parameter(Mandatory)][string]$RuntimeRoot,[switch]$StageOnly,[ValidateRange(1,60)][int]$DeployTimeoutMinutes=6)
 $ErrorActionPreference='Stop'
 $env:PSModulePath="$PSHOME/Modules;$env:ProgramFiles/WindowsPowerShell/Modules"
 $runtimeRoot=[IO.Path]::GetFullPath($RuntimeRoot)
@@ -28,7 +28,7 @@ try {
   $env:WAO_CHANGE_BASE=$changeBase
   $legacyArgument=Get-WaoLegacyMigrationArguments (Join-Path $base 'production-build.private.json') $SourceRoot
   $backendChanged=$true
-  $backendChanges=@(& $git diff --name-only $changeBase $sha -- wao-server wao-gateway pom.xml)
+  $backendChanges=@(& $git diff --name-only $changeBase $sha -- wao-server wao-gateway pom.xml deploy/ai-runner/wao-ai-runner.py)
   if($LASTEXITCODE -ne 0){throw 'Backend change planning failed'}
   $backendChanged=$backendChanges.Count -gt 0
   $backendSha=if($backendChanged){$sha}elseif($previous.backendSha){$previous.backendSha}else{$previous.sha}
@@ -91,7 +91,7 @@ try {
   if($StageOnly){Atomic "$base/staged.json" $manifest;Write-Host "Staged $id";exit 0}
   Atomic "$base/queue/request.json" $manifest
   Write-Host "Waiting for verified deployment: $id"
-  $deadline=(Get-Date).AddMinutes(6)
+  $deadline=(Get-Date).AddMinutes($DeployTimeoutMinutes)
   do {
     Start-Sleep -Seconds 2
     if(Test-Path "$base/queue/result.json"){

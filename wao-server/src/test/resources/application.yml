@@ -51,6 +51,9 @@ wao:
     # 大多数测试不创建 chat_review_run 表，禁止真实定时线程在后台吞掉缺表异常。
     processing-enabled: false
   ai:
+    chat-ask:
+      # 大多数集成测试未建 im_ai_ask 表，避免独立对账线程在局部 H2 库上循环报错。
+      reconcile-enabled: false
     read-only:
       cleanup-enabled: false
   auth:

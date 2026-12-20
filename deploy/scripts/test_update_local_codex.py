@@ -69,6 +69,47 @@ class UpdateLocalCodexTest(unittest.TestCase):
             updater.activate(self.root, outside, '1.0.0', {})
         self.assertFalse((self.root / 'current.json').exists())
 
+    def test_verify_cli_flags_accepts_top_level_search_and_exec_flags(self):
+        top_help = 'Usage: codex [OPTIONS] [COMMAND]\n  --search  Enable web search\n'
+        exec_help = '--ignore-user-config --ignore-rules --ephemeral --json --output-last-message'
+        with patch.object(updater, 'command', side_effect=[top_help, exec_help]) as cmd:
+            updater.verify_cli_flags(Path('codex.exe'))
+        self.assertEqual(
+            [[Path('codex.exe'), '--help'], [Path('codex.exe'), 'exec', '--help']],
+            [call.args[0] for call in cmd.call_args_list],
+        )
+
+    def test_verify_cli_flags_rejects_missing_top_level_search_flag(self):
+        top_help = 'Usage: codex [OPTIONS]\n  --search-engine  Not the flag\n  web_search config\n'
+        with patch.object(updater, 'command', return_value=top_help):
+            with self.assertRaisesRegex(RuntimeError, 'search_flag_missing'):
+                updater.verify_cli_flags(Path('codex.exe'))
+
+    def test_update_blocks_candidate_missing_search_flag_and_preserves_current(self):
+        first = self.binary('1.0.0')
+        updater.activate(self.root, first, '1.0.0', {})
+        old = (self.root / 'current.json').read_bytes()
+        candidate = self.root / 'versions/1.1.0/node_modules/@openai/codex-win32-x64/vendor/x64/bin/codex.exe'
+        candidate.parent.mkdir(parents=True)
+        candidate.write_text('candidate')
+
+        def fake_command(args, timeout=30, input_text=None):
+            tail = [str(a) for a in args[1:]]
+            if tail == ['--version']:
+                return 'codex-cli 1.1.0'
+            if tail == ['--help']:
+                return 'Usage: codex [OPTIONS]\n  --model MODEL\n'
+            if 'install' in tail:
+                return ''
+            raise AssertionError(f'Unexpected command: {tail}')
+
+        with patch.object(updater.urllib.request, 'urlopen') as remote, \
+             patch.object(updater, 'command', side_effect=fake_command):
+            remote.return_value.__enter__.return_value.read.return_value = json.dumps({'version': '1.1.0'})
+            with self.assertRaisesRegex(RuntimeError, 'search_flag_missing'):
+                updater.update(self.root, Path('npm-cli.js'), True)
+        self.assertEqual(old, (self.root / 'current.json').read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()
