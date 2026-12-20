@@ -96,6 +96,24 @@ const loading = ref(false),
   root = ref<HTMLElement>()
 const target = ref('')
 const current = computed(() => target.value ? undefined : store.state.rooms.find((r) => r.id === active.value))
+const canFoldInbox = computed(() => !detached.value && !!current.value && !creating.value)
+const inboxFolded = computed(() => folded.value && canFoldInbox.value && !list.value)
+const otherUnreadCount = computed(() =>
+  store.visibleRooms.reduce((sum, r) => {
+    if (r.id === current.value?.id || r.completed || r.muted) return sum
+    return sum + (r.unread > 0 ? r.unread : r.manualUnread ? 1 : 0)
+  }, 0),
+)
+const otherMutedUnread = computed(() =>
+  otherUnreadCount.value === 0 &&
+  store.visibleRooms.some(
+    (r) =>
+      r.id !== current.value?.id &&
+      !r.completed &&
+      r.muted &&
+      (r.unread > 0 || !!r.manualUnread),
+  ),
+)
 function targetMessage(roomId: string) {
   const { room, message } = router.currentRoute.value.query
   if (room !== roomId || typeof message !== 'string' || !/^[1-9]\d*$/.test(message)) return undefined
@@ -150,7 +168,7 @@ function openGroupOptions(event: MouseEvent) {
   if (browserNotifications && webPermission.value === 'default') {
     items.push({ id: 'notifications', label: '开启桌面通知', icon: 'ri-notification-line', run: enableNotifications })
   }
-  if (current.value) items.push({ id: 'fold', label: '收起会话列表', icon: 'ri-side-bar-line', run: () => fold(true) })
+  if (canFoldInbox.value) items.push({ id: 'fold', label: '收起会话列表', icon: 'ri-side-bar-line', run: () => fold(true) })
   void menu.value?.openAt(event, '分组设置', items, event.currentTarget as HTMLElement)
 }
 function toggleGroups() {
@@ -182,6 +200,7 @@ async function saveTag() {
   catch (e) { problem.value=String(e) }
 }
 function preference(key: string, value?: string) {
+  if (!me.value) return null
   try {
     const k = 'wao.im.' + me.value + '.' + key
     if (value !== undefined) localStorage.setItem(k, value)
@@ -378,13 +397,10 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="bounded-workspace im"
-    :class="{ 'im-list': list || !current || creating, 'im-folded': folded && !!current && !creating, 'im-detached': detached }"
+    :class="{ 'im-list': list || !current || creating, 'im-folded': inboxFolded, 'im-detached': detached }"
     @keydown.esc="creating = false"
   >
-    <div v-if="folded && current && !creating" class="im-list-rail">
-      <button class="im-icon" title="展开会话列表" aria-label="展开会话列表" @click="fold(false)"><WaoActionIcon icon="ri-sidebar-unfold-line" /></button>
-    </div>
-    <nav v-if="groupsOpen && !creating && !(folded && current)" id="im-groups" class="im-groups im-scroll" aria-label="消息分组">
+    <nav v-if="groupsOpen && !creating && !inboxFolded" id="im-groups" class="im-groups im-scroll" aria-label="消息分组">
       <header class="im-row">
         <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-bind="groupsArtwork ?? {}" />分组</button>
         <button class="im-icon" aria-label="分组设置" aria-haspopup="menu" @click="openGroupOptions"><WaoActionIcon v-bind="settingsArtwork ?? {}" /></button>
@@ -396,18 +412,32 @@ onBeforeUnmount(() => {
         <button v-for="[id,label,artwork] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon v-bind="artwork ?? {}" :selected="filter===id" />{{label}}</button>
       </template>
     </nav>
-    <aside class="im-inbox">
-      <header class="im-row">
-        <button v-if="!creating" class="im-row im-inbox-title" :aria-label="groupsOpen?'收起消息分组':'展开消息分组'" :aria-expanded="groupsOpen" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-if="!groupsOpen" icon="ri-menu-unfold-2-line" />{{filterTitle}}</button>
+    <aside id="im-inbox" class="im-inbox" aria-label="会话列表">
+      <header class="im-row im-inbox-header">
+        <button v-if="!creating" type="button" class="im-row im-inbox-title" :aria-label="groupsOpen?'收起消息分组':'展开消息分组'" :aria-expanded="groupsOpen" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-if="!groupsOpen" icon="ri-menu-unfold-2-line" /><span class="im-clip">{{ filterTitle }}</span></button>
         <b v-else>发起会话</b>
         <span class="im-grow" />
-        <button v-if="!creating" class="im-icon" title="搜索会话" aria-label="切换搜索" @click="searchingList = !searchingList; query = ''"><WaoActionIcon icon="ri-search-2-line" /></button>
+        <button v-if="!creating" type="button" class="im-icon" title="搜索会话" aria-label="切换搜索" @click="searchingList = !searchingList; query = ''"><WaoActionIcon icon="ri-search-2-line" /></button>
         <button
+          type="button"
           class="im-icon"
+          :title="creating ? '取消' : '发起会话'"
           :aria-label="creating ? '取消' : '发起会话'"
           @click="creating ? (creating = false) : start()"
         >
           <WaoActionIcon :icon="creating ? 'ri-close-line' : 'ri-add-circle-line'" :tone="creating ? 'neutral' : 'accent'" />
+        </button>
+        <button
+          v-if="canFoldInbox"
+          type="button"
+          class="im-icon im-fold"
+          title="收起会话列表"
+          aria-label="收起会话列表"
+          aria-controls="im-inbox"
+          :aria-expanded="true"
+          @click="fold(true)"
+        >
+          <WaoActionIcon icon="ri-side-bar-line" />
         </button>
       </header>
       <template v-if="creating">
@@ -496,8 +526,12 @@ onBeforeUnmount(() => {
       :contacts="contacts"
       :visible="!list && !creating && pageVisible"
       :focus-message="focusMessage"
+      :sidebar-collapsed="inboxFolded"
+      :other-unread-count="otherUnreadCount"
+      :other-muted-unread="otherMutedUnread"
       @contacts="loadContacts"
       @back="list = true"
+      @expand-sidebar="fold(false)"
       @group="
         () => {
           start(

@@ -902,7 +902,8 @@
 .im-send-group.ready .im-send-divider {
   background: var(--wao-primary-line);
 }
-.im .im-inbox-title { font-size: var(--wao-font-section); padding: 4px; }
+.im-inbox-header { gap: 4px; }
+.im .im-inbox-title { font-size: var(--wao-font-section); padding: 4px; min-width: 0; }
 .im .im-contact:hover { background: var(--wao-bg-hover); }
 .im .im-contact[aria-pressed='true'] { background: var(--wao-im-selected); color: var(--wao-text); border-color: transparent; }
 .im .im-contact[aria-pressed='true'] small { color: var(--wao-text-3); }
@@ -1229,11 +1230,53 @@
 }
 
 .im.im-detached { height: 100dvh; }
-.im-list-rail, .im .im-fold { display: none; }
-@container (min-width: 681px) {
-  .im-folded .im-inbox { display: none; }
-  .im-list-rail { display: flex; align-items: flex-start; padding: 8px 4px; background: var(--glass); border-right: 1px solid var(--rim); }
-  .im .im-fold { display: inline-grid; }
+.im .im-fold,
+.im .im-unfold {
+  display: none;
+}
+.im button.im-unfold {
+  position: relative;
+}
+.im-unfold-badge {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: var(--wao-radius-pill);
+  border: 1.5px solid var(--wao-bg-card);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.im-unfold-badge.is-dot {
+  top: 4px;
+  right: 4px;
+  min-width: 9px;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  background: var(--wao-text-3);
+}
+@container im-workspace (min-width: 681px) {
+  .im-folded .im-inbox {
+    display: none;
+  }
+  .im .im-fold,
+  .im .im-unfold {
+    display: inline-grid;
+  }
+  .im-folded .im-group-tabs {
+    padding-inline-start: 105px;
+  }
 }
 .im-setting-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .im .im-setting-actions button { display: grid; justify-items: center; gap: 6px; padding: 10px 2px; border: 1px solid var(--rim); border-radius: var(--wao-radius-control); background: var(--glass); }

@@ -91,8 +91,25 @@ const props = defineProps<{
   contacts: Member[]
   visible: boolean
   focusMessage?: number
+  sidebarCollapsed?: boolean
+  otherUnreadCount?: number
+  otherMutedUnread?: boolean
 }>()
-const emit = defineEmits(['back', 'group', 'contacts'])
+const emit = defineEmits(['back', 'group', 'contacts', 'expand-sidebar'])
+const otherUnreadBadge = computed(() => {
+  const count = props.otherUnreadCount ?? 0
+  if (count > 0) return count > 99 ? '99+' : String(count)
+  return ''
+})
+const showOtherUnreadIndicator = computed(
+  () => (props.otherUnreadCount ?? 0) > 0 || !!props.otherMutedUnread,
+)
+const expandSidebarLabel = computed(() => {
+  const count = props.otherUnreadCount ?? 0
+  if (count > 0) return `展开会话列表（${count} 条未读消息）`
+  if (props.otherMutedUnread) return '展开会话列表（免打扰会话有未读消息）'
+  return '展开会话列表'
+})
 const store = useConversations(),
   session = useSessionStore(),
   data = useDataStore(),
@@ -2949,6 +2966,24 @@ onBeforeUnmount(() => {
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
+      </button>
+      <button
+        v-if="sidebarCollapsed"
+        type="button"
+        class="im-icon im-unfold"
+        :title="expandSidebarLabel"
+        :aria-label="expandSidebarLabel"
+        aria-controls="im-inbox"
+        :aria-expanded="false"
+        @click="emit('expand-sidebar')"
+      >
+        <WaoActionIcon icon="ri-side-bar-line" />
+        <span
+          v-if="showOtherUnreadIndicator"
+          class="im-unfold-badge"
+          :class="{ 'is-dot': !otherUnreadBadge }"
+          aria-hidden="true"
+        >{{ otherUnreadBadge }}</span>
       </button>
       <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ title.slice(0, 1) }}</ChatAvatarImage></span>
       <div class="im-grow im-title-wrap">
