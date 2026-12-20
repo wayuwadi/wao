@@ -186,6 +186,11 @@ public class ConversationController {
         return ApiResponse.ok(service.recordWater(authenticatedMember(request), id, input));
     }
 
+    @PostMapping("/{id}/ready")
+    public ApiResponse<Long> recordReady(HttpServletRequest request, @PathVariable String id, @RequestBody ReadyRecord input) {
+        return ApiResponse.ok(service.recordReady(authenticatedMember(request), id, input));
+    }
+
     @GetMapping("/filters/{group}")
     public ApiResponse<List<String>> filteredRooms(HttpServletRequest request, @PathVariable String group) {
         return ApiResponse.ok(service.filteredRooms(actor(request), group));

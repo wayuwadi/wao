@@ -267,6 +267,21 @@ import UIKit
         #expect(ChatStatus(direct, inbox: Inbox(rooms: [], people: [members[2]]), me: "me").receipt(for: 2) == nil)
     }
 
+    @Test func personDecodesOptionalLastReadyAt() throws {
+        let raw = """
+        [
+          {"roomId":"r","memberId":"a","name":"甲"},
+          {"roomId":"r","memberId":"b","name":"乙","lastReadyAt":null},
+          {"roomId":"r","memberId":"c","name":"丙","lastReadyAt":1766232000123}
+        ]
+        """
+        let people = try JSONDecoder().decode([Inbox.Person].self, from: Data(raw.utf8))
+        #expect(people.count == 3)
+        #expect(people[0].lastReadyAt == nil)
+        #expect(people[1].lastReadyAt == nil)
+        #expect(people[2].lastReadyAt == 1766232000123)
+    }
+
     @Test func quotePreviewRequiresContent() async throws {
         let page = try await makeClient().messages("chat")
         #expect(page.messages[0].quotePreview == nil)

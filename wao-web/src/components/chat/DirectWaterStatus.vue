@@ -80,8 +80,7 @@ async function drink() {
 .im-water {
   display: grid;
   grid-template-columns: repeat(3, max-content);
-  column-gap: var(--wao-space-2);
-  margin-inline-end: auto;
+  column-gap: var(--wao-space-1);
   white-space: nowrap;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
@@ -93,7 +92,7 @@ async function drink() {
   grid-template-columns: subgrid;
   align-items: center;
 }
-.water-who { display: flex; align-items: center; gap: var(--wao-space-1); }
+.water-who { display: flex; align-items: center; gap: 4px; }
 .water-person i { font-size: var(--wao-font-body); color: var(--wao-primary-text); }
 .im-water button.water-action {
   min-height: 26px;
@@ -114,9 +113,6 @@ async function drink() {
 }
 .water-countdown svg { width: 1.15em; height: 1.15em; }
 .im-water .water-drink:has(.water-countdown) { opacity: 1; background: var(--wao-primary-soft); }
-@container water-heading (width < 510px) {
-  .im-water { flex-basis: 100%; order: 1; justify-content: center; }
-}
 @media (pointer: coarse) {
   .im-water button.water-action { min-height: 40px; }
 }

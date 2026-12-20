@@ -64,6 +64,7 @@ class ConversationPollingOptimizationIntegrationTest {
                     flagged BOOLEAN NOT NULL DEFAULT FALSE, label VARCHAR(40) DEFAULT '',
                     manual_unread BOOLEAN NOT NULL DEFAULT FALSE, completed_seq BIGINT NULL,
                     group_admin BOOLEAN NOT NULL DEFAULT FALSE, last_water_at BIGINT NOT NULL DEFAULT 0,
+                    last_ready_at BIGINT NULL DEFAULT NULL,
                     PRIMARY KEY (room_id, member_id)
                 )
                 """);
@@ -184,5 +185,14 @@ class ConversationPollingOptimizationIntegrationTest {
                 .andExpect(jsonPath("$.data.reactions.length()").value(1))
                 .andReturn();
         assertThat(page2.getResponse().getHeader(HttpHeaders.ETAG)).isNotEqualTo(pageEtag);
+
+        // 5. 记录就位打卡后 Inbox ETag 刷新并返回 updated lastReadyAt
+        String inboxEtag2 = inbox2.getResponse().getHeader(HttpHeaders.ETAG);
+        long readyAt = service.recordReady("me", "r-read", new ConversationService.ReadyRecord("me"));
+        var inbox3 = mvc.perform(get("/api/conversations").header(HttpHeaders.IF_NONE_MATCH, inboxEtag2))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.people[?(@.roomId=='r-read' && @.memberId=='me')].lastReadyAt").value(org.hamcrest.Matchers.contains(readyAt)))
+                .andReturn();
+        assertThat(inbox3.getResponse().getHeader(HttpHeaders.ETAG)).isNotEqualTo(inboxEtag2);
     }
 }

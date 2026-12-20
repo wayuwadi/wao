@@ -39,7 +39,15 @@ public interface ConversationMapper {
     List<String> discussionRooms(String me);
 
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
-                  boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated, long lastWaterAt) {}
+                  boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
+                  long lastWaterAt, Long lastReadyAt) {
+        public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
+                      boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
+                      long lastWaterAt) {
+            this(roomId, memberId, name, joinedSeq, readSeq, avatarVersion, groupAdmin, clientVersion, clientPlatform,
+                    clientOutdated, lastWaterAt, null);
+        }
+    }
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                    String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
@@ -98,7 +106,7 @@ public interface ConversationMapper {
                           long sumCompletedSeq, long sumLastMsgRev, long lastMsgRecalledCount,
                           long metaLen, long unreadCount, long unreadSeqSum) {}
     record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
-                          long groupAdminCount, long sumWaterAt, LocalDateTime maxClientUpdatedAt,
+                          long groupAdminCount, long sumWaterAt, long sumReadyAt, LocalDateTime maxClientUpdatedAt,
                           long clientMetaLen) {}
     record UrgentStamp(long pendingCount, long seqSum) {}
     record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
@@ -150,6 +158,7 @@ public interface ConversationMapper {
                COALESCE(SUM(COALESCE(v.version, 0)), 0) AS sum_avatar_version,
                COALESCE(SUM(CASE WHEN p.group_admin THEN 1 ELSE 0 END), 0) AS group_admin_count,
                COALESCE(SUM(p.last_water_at), 0) AS sum_water_at,
+               COALESCE(SUM(COALESCE(p.last_ready_at, 0)), 0) AS sum_ready_at,
                MAX(c.updated_at) AS max_client_updated_at,
                COALESCE(SUM(CHAR_LENGTH(m.name) + CHAR_LENGTH(COALESCE(c.client_version, ''))
                  + CHAR_LENGTH(COALESCE(c.client_platform, ''))), 0) AS client_meta_len
@@ -270,7 +279,7 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
-               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at
+               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at,p.last_ready_at
         FROM im_participant a
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
@@ -284,6 +293,12 @@ public interface ConversationMapper {
         WHERE room_id=#{room} AND member_id=#{me} AND last_water_at <= #{cutoff}
         """)
     int recordWater(String room, String me, long at, long cutoff);
+
+    @Update("""
+        UPDATE im_participant SET last_ready_at=#{at}
+        WHERE room_id=#{room} AND member_id=#{me} AND (last_ready_at IS NULL OR last_ready_at <= #{cutoff})
+        """)
+    int recordReady(String room, String me, long at, long cutoff);
 
     @Insert("""
         INSERT INTO im_member_client(member_id,client_version,client_platform,updated_at)

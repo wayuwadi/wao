@@ -70,6 +70,18 @@ struct Inbox: Codable, Equatable {
         let roomId, memberId, name: String
         let avatarVersion: Int?
         let joinedSeq, readSeq: Int?
+        let lastReadyAt: Int64?
+
+        init(roomId: String, memberId: String, name: String, avatarVersion: Int?,
+             joinedSeq: Int?, readSeq: Int?, lastReadyAt: Int64? = nil) {
+            self.roomId = roomId
+            self.memberId = memberId
+            self.name = name
+            self.avatarVersion = avatarVersion
+            self.joinedSeq = joinedSeq
+            self.readSeq = readSeq
+            self.lastReadyAt = lastReadyAt
+        }
     }
     func title(for room: Room, me: String) -> String {
         if room.direct, let peer = people.first(where: { $0.roomId == room.id && $0.memberId != me }) {

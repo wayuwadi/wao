@@ -17,7 +17,7 @@ const pad2 = (n: number) => String(n).padStart(2, '0')
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 
-function formatElapsedWaterDuration(totalMinutes: number): string {
+export function formatElapsedMinutes(totalMinutes: number): string {
   if (totalMinutes < 60) return `${totalMinutes} 分钟`
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
@@ -25,13 +25,16 @@ function formatElapsedWaterDuration(totalMinutes: number): string {
   return `${hours} 小时 ${minutes} 分钟`
 }
 
-export function formatWaterReminderText(lastWaterAt?: number | null, now: Date = new Date()): string {
-  if (lastWaterAt == null || !Number.isFinite(lastWaterAt) || lastWaterAt <= 0) {
-    return `${waterReminderPrefix}还没记录过喝水呢`
+export function formatRelativeTimestamp(
+  at?: number | null,
+  now: Date = new Date(),
+): { when: string; totalMinutes: number } | null {
+  if (at == null || !Number.isFinite(at) || at <= 0) {
+    return null
   }
-  const last = new Date(lastWaterAt)
+  const last = new Date(at)
   if (!Number.isFinite(last.getTime())) {
-    return `${waterReminderPrefix}还没记录过喝水呢`
+    return null
   }
   const time = clockTime(last)
   const diffMs = now.getTime() - last.getTime()
@@ -47,10 +50,18 @@ export function formatWaterReminderText(lastWaterAt?: number | null, now: Date =
   } else {
     when = ` ${last.getFullYear()}-${pad2(last.getMonth() + 1)}-${pad2(last.getDate())} ${time}`
   }
-  if (totalMinutes < 1) {
-    return `${waterReminderPrefix}上次喝水是${when}`
+  return { when, totalMinutes }
+}
+
+export function formatWaterReminderText(lastWaterAt?: number | null, now: Date = new Date()): string {
+  const rel = formatRelativeTimestamp(lastWaterAt, now)
+  if (!rel) {
+    return `${waterReminderPrefix}还没记录过喝水呢`
   }
-  return `${waterReminderPrefix}上次喝水还是${when}（已经 ${formatElapsedWaterDuration(totalMinutes)}没喝啦）`
+  if (rel.totalMinutes < 1) {
+    return `${waterReminderPrefix}上次喝水是${rel.when}`
+  }
+  return `${waterReminderPrefix}上次喝水还是${rel.when}（已经 ${formatElapsedMinutes(rel.totalMinutes)}没喝啦）`
 }
 
 export function buildWaterReminderMessage(lastWaterAt?: number | null, now: Date = new Date()) {

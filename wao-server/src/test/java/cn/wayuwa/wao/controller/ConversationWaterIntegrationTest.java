@@ -39,7 +39,9 @@ class ConversationWaterIntegrationTest {
             INSERT INTO im_participant VALUES ('r','a',0,0,false),('r','b',0,0,false),
               ('g','a',0,0,false),('g','b',0,0,false),('s','a',0,0,false),('s','c',0,0,false)
             """);
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V238__direct_chat_water.sql"))
+        new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V238__direct_chat_water.sql"),
+                new ClassPathResource("db/migration/V249__direct_chat_ready.sql"))
                 .execute(sql.getDataSource());
 
         var current = mock(CurrentMember.class);

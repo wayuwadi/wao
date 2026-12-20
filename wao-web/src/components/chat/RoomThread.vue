@@ -12,6 +12,7 @@ import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
 import DirectWaterStatus from './DirectWaterStatus.vue'
+import DirectReadyStatus from './DirectReadyStatus.vue'
 import WaoTimeStatusPill from '@/components/waoTime/WaoTimeStatusPill.vue'
 import { roomReadTarget, useConversations } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
@@ -3123,7 +3124,11 @@ onBeforeUnmount(() => {
           </button>
         </WaoPopover>
       </div>
-      <DirectWaterStatus v-if="peer" :key="room.id" :room="room" :peer="peer" :mine="selfParticipant" />
+      <div v-if="peer" class="im-direct-statuses">
+        <DirectWaterStatus :key="'water:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
+        <span class="im-direct-status-sep" aria-hidden="true" />
+        <DirectReadyStatus :key="'ready:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
+      </div>
       <WaoTimeStatusPill placement="chat-header" />
       <button class="im-icon" aria-label="会话设置" @click="panel('info')">
         <WaoActionIcon icon="ri-more-fill" />

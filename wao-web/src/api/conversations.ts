@@ -37,6 +37,7 @@ export interface Participant {
   clientPlatform?: string | null
   clientOutdated?: boolean
   lastWaterAt?: number
+  lastReadyAt?: number | null
 }
 export interface Inbox {
   onlineByMember?: Record<string, boolean>
@@ -224,6 +225,8 @@ export async function inbox(): Promise<Inbox> {
 }
 export const recordWater = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/water', { member }))
+export const recordReady = (id: string, member: string) =>
+  data<number>(http.post(path + '/' + id + '/ready', { member }))
 export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
   data<string>(http.post(path, { members, title, nonce, group }))
 export const configure = (id: string, input: Settings) =>

@@ -75,6 +75,7 @@ class ConversationConversionIntegrationTest {
                     flagged BOOLEAN NOT NULL DEFAULT FALSE, label VARCHAR(40) DEFAULT '',
                     manual_unread BOOLEAN NOT NULL DEFAULT FALSE, completed_seq BIGINT NULL,
                     group_admin BOOLEAN NOT NULL DEFAULT FALSE, last_water_at BIGINT NOT NULL DEFAULT 0,
+                    last_ready_at BIGINT NULL DEFAULT NULL,
                     PRIMARY KEY (room_id, member_id)
                 )
                 """);

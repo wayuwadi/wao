@@ -12,6 +12,7 @@ import TaskCommentMentionCard from '@/components/chat/TaskCommentMentionCard.vue
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { useWaterReminder } from '@/stores/waterReminder'
+import { useReadyStatus } from '@/stores/readyStatus'
 import { clearToasts, useToastHost } from '@/composables/toast'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/conversations'
@@ -1892,6 +1893,132 @@ describe('聊天发送与阅读', () => {
       vi.useRealTimers()
       localStorage.removeItem('wao.im.water.seen.' + scope)
     }
+  })
+
+  const readyPeople = [
+    { roomId: 'r', memberId: 'b', name: '我', joinedSeq: 0, readSeq: 0, lastWaterAt: 0, lastReadyAt: null },
+    {
+      roomId: 'r',
+      memberId: 'other',
+      name: '对方',
+      joinedSeq: 0,
+      readSeq: 0,
+      lastWaterAt: 0,
+      lastReadyAt: new Date(2020, 5, 8, 8, 5).getTime(),
+    },
+  ]
+
+  it('私聊顶栏并列渲染喝水与就位，确认就位后进入五分钟倒计时并发送仪式感消息', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    const result = defer<number>()
+    const record = vi.spyOn(api, 'recordReady').mockReturnValueOnce(result.promise).mockRejectedValueOnce(new Error('offline'))
+    await start()
+    await w.setProps({ people: readyPeople })
+    expect(w.find('.im-direct-statuses .im-water').exists()).toBe(true)
+    expect(w.find('.im-direct-statuses .im-ready').exists()).toBe(true)
+    const button = w.get('[aria-label="我就位了"]')
+    expect(w.findAll('.im-ready .ready-person button').map(b => b.text())).toEqual(['提醒就位', '我就位了'])
+    const status = () => w.get('.im-ready').text()
+    expect(status()).toContain('6/8 08:05')
+    expect(status()).toContain('—')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(record).toHaveBeenCalledWith('r', 'b')
+    expect(send).not.toHaveBeenCalled()
+    await w.get('textarea').setValue('还没写完')
+    const confirmed = Date.now()
+    result.resolve(confirmed)
+    await flushPromises()
+    expect(status()).not.toContain('—')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(w.find('.ready-countdown').exists()).toBe(true)
+    await useReadyStatus().checkIn(room, null)
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toBe('r')
+    expect(send.mock.calls[0]![1]).toMatchObject({ body: '[就位] 我就位了，进入 AI Building 状态！' })
+    expect(w.get('textarea').element.value).toBe('还没写完')
+  })
+
+  it('按服务端 lastReadyAt 恢复就位冷却，满五分钟恢复可点，失败不占冷却，409 刷新不发消息', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    const send = vi.spyOn(api, 'send').mockResolvedValue(1)
+    const record = vi
+      .spyOn(api, 'recordReady')
+      .mockRejectedValueOnce(Error('offline'))
+      .mockRejectedValueOnce(Object.assign(Error('cooldown'), { status: 409 }))
+    const at = new Date(2026, 11, 16, 20, 36).getTime()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(at + 298_000)
+      await start()
+      await w.setProps({ people: readyPeople.map(p => p.memberId === 'b' ? { ...p, lastReadyAt: at } : p) })
+      const button = w.get('[aria-label="我就位了"]')
+      expect(w.get('.ready-countdown').text()).toBe('0:02')
+      expect(w.get('.im-ready').text()).toContain('20:36')
+      expect(w.get('[aria-label="提醒对方就位"]').attributes('disabled')).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(button.attributes('disabled')).toBeDefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(w.find('.ready-countdown').exists()).toBe(false)
+      await button.trigger('click')
+      await flushPromises()
+      expect(button.attributes('disabled')).toBeUndefined()
+      await button.trigger('click')
+      await flushPromises()
+      expect(useConversations().refresh).toHaveBeenCalled()
+      expect(record).toHaveBeenCalledTimes(2)
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('提醒就位独立发送上次就位时间与间隔，防止连点，不改草稿或本人记录', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 19, 23, 7, 0))
+      vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+      const ack = defer<number>()
+      const send = vi.spyOn(api, 'send').mockReturnValue(ack.promise)
+      const record = vi.spyOn(api, 'recordReady')
+      await start()
+      const peerLastReadyAt = new Date(2026, 11, 19, 14, 49, 0).getTime()
+      await w.setProps({
+        people: readyPeople.map(p => p.memberId === 'other' ? { ...p, lastReadyAt: peerLastReadyAt } : p),
+      })
+      await w.get('textarea').setValue('还没写完')
+      const button = w.get('[aria-label="提醒对方就位"]')
+      await button.trigger('click')
+      await button.trigger('click')
+      expect(button.text()).toBe('发送中…')
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0]![0]).toBe('r')
+      expect(send.mock.calls[0]![1]).toMatchObject({
+        body: '[就位] 快就位呀～上次就位还是 14:49（已经 8 小时 18 分钟没就位啦）',
+      })
+      ack.resolve(1)
+      await flushPromises()
+      expect(button.text()).toBe('已提醒')
+      expect(w.get('textarea').element.value).toBe('还没写完')
+      expect(record).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('旧服务端缺省 lastReadyAt 时仅展示提醒就位，群聊不出现私聊状态区', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
+    await start()
+    await w.setProps({ people: readyPeople.map(p => ({ ...p, lastReadyAt: undefined })) })
+    expect(w.find('[aria-label="提醒对方就位"]').exists()).toBe(true)
+    expect(w.find('[aria-label="我就位了"]').exists()).toBe(false)
+    await w.setProps({ room: { ...room, direct: false } })
+    expect(w.find('.im-direct-statuses').exists()).toBe(false)
+    expect(w.find('.im-ready').exists()).toBe(false)
   })
 
   it('聊天记录从输入栏打开，点远期结果直接取上下文并保留搜索和草稿', async () => {
