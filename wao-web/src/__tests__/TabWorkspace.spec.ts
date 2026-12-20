@@ -343,3 +343,132 @@ describe('悬浮页面工作区', () => {
     expect(document.querySelector('.floating article')).toBe(current.element)
   })
 })
+
+describe('TabPage 页面渲染错误边界', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    wrapper?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('路由视图 render 期抛出异常时显示可重试错误态，重试和切路由均可恢复', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shouldCrash = ref(true)
+    const CrashPage = defineComponent({
+      render() {
+        if (shouldCrash.value) throw new TypeError("Cannot read properties of null (reading 'trim')")
+        return '已恢复渲染'
+      },
+    })
+    const pinia = createPinia()
+    const tabs = useTabsStore(pinia)
+    const Shell = defineComponent({
+      components: { TabWorkspace },
+      setup() {
+        const route = useRoute()
+        watch(
+          () => route.fullPath,
+          () => {
+            const tab = tabFromRoute(route)
+            if (tab) tabs.open(tab)
+          },
+          { immediate: true },
+        )
+      },
+      template: '<main><TabWorkspace /></main>',
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/',
+          component: Shell,
+          children: [
+            { path: '', component: Page, meta: { module: 'home', tabKind: 'module' } },
+            { path: 'vault', component: CrashPage, meta: { module: 'vault', tabKind: 'module' } },
+          ],
+        },
+      ],
+    })
+    await router.push('/vault')
+    wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('页面加载异常')
+    expect(wrapper.get('[role="alert"]').text()).toContain('重试加载')
+    expect(consoleError).toHaveBeenCalled()
+
+    // 修复后点击「重试加载」恢复渲染
+    shouldCrash.value = false
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('已恢复渲染')
+
+    // 再次崩溃后切到其他路由自动恢复正常页
+    shouldCrash.value = true
+    await router.push('/')
+    await flushPromises()
+    await router.push('/vault')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('页面加载异常')
+    await router.push('/')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('home')
+  })
+
+  it('普通点击事件处理器抛错不会卸载健康页面或丢失用户草稿', async () => {
+    const errorHandler = vi.fn<(...args: unknown[]) => void>()
+    const EventErrorPage = defineComponent({
+      setup() {
+        const draft = ref('未保存草稿')
+        const boom = () => {
+          throw new Error('click failure')
+        }
+        return { draft, boom }
+      },
+      template: '<div><input v-model="draft" /><button class="boom" @click="boom">触发</button></div>',
+    })
+    const pinia = createPinia()
+    const tabs = useTabsStore(pinia)
+    const Shell = defineComponent({
+      components: { TabWorkspace },
+      setup() {
+        const route = useRoute()
+        watch(
+          () => route.fullPath,
+          () => {
+            const tab = tabFromRoute(route)
+            if (tab) tabs.open(tab)
+          },
+          { immediate: true },
+        )
+      },
+      template: '<main><TabWorkspace /></main>',
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/',
+          component: Shell,
+          children: [{ path: '', component: EventErrorPage, meta: { module: 'home', tabKind: 'module' } }],
+        },
+      ],
+    })
+    await router.push('/')
+    wrapper = mount(RouterView, {
+      attachTo: document.body,
+      global: { plugins: [pinia, router], config: { errorHandler } },
+    })
+    await flushPromises()
+
+    await wrapper.get('button.boom').trigger('click')
+    await flushPromises()
+
+    expect(errorHandler).toHaveBeenCalledOnce()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect((wrapper.get('input').element as HTMLInputElement).value).toBe('未保存草稿')
+  })
+})

@@ -96,6 +96,69 @@ describe('密码库读取失败', () => {
     expect(data.vaultError).toBe(false)
     expect(data.vault).toHaveLength(1)
   })
+
+  it('后端返回含 null 字段及缺失 items 时，hydrate 与 reloadVault 规范化为空字符串与空数组', async () => {
+    const rawGroups = [
+      {
+        id: 'vg-raw',
+        group: null,
+        isDefault: true,
+        items: [
+          {
+            id: 'vi-device',
+            name: 'MySQL MCP · 设备授权',
+            icon: null,
+            user: null,
+            site: null,
+            note: null,
+            updated: null,
+            hasSecret: true,
+          },
+        ],
+      },
+      {
+        id: 'vg-no-items',
+        group: '空分组',
+        isDefault: false,
+      },
+    ] as unknown as VaultGroup[]
+
+    fetchVault.mockResolvedValueOnce(rawGroups).mockResolvedValueOnce(rawGroups)
+    const data = useDataStore()
+
+    await data.hydrate(['vault'])
+    expect(data.vault).toEqual([
+      {
+        id: 'vg-raw',
+        group: '',
+        isDefault: true,
+        items: [
+          {
+            id: 'vi-device',
+            name: 'MySQL MCP · 设备授权',
+            icon: '',
+            user: '',
+            site: '',
+            note: '',
+            updated: '',
+            hasSecret: true,
+          },
+        ],
+      },
+      {
+        id: 'vg-no-items',
+        group: '空分组',
+        isDefault: false,
+        items: [],
+      },
+    ])
+
+    await expect(data.reloadVault()).resolves.toBe(true)
+    expect(data.vault[0]!.items[0]!.user).toBe('')
+    expect(data.vault[0]!.items[0]!.site).toBe('')
+    expect(data.vault[0]!.items[0]!.note).toBe('')
+    expect(data.vault[1]!.items).toEqual([])
+  })
 })
 
 describe('默认分组', () => {
@@ -415,6 +478,72 @@ describe('密码条目拖拽换组', () => {
     await view.get('button[aria-label="列表视图"]').trigger('click')
     expect(view.find('.item-list-wrap.card-grid').exists()).toBe(false)
     expect(view.find('.vault-card.is-list').exists()).toBe(true)
+    view.unmount()
+  })
+})
+
+describe('可空字段防白屏回归', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    fetchVault.mockReset()
+    vi.mocked(apiPatchVaultItem).mockReset()
+  })
+
+  it('预加载缓存含设备授权/CLI 的 null 字段条目时正常渲染，不触发白屏或误保存', async () => {
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [
+      group({
+        items: [
+          {
+            id: 'vc-device',
+            name: '星狮 DevOps · 设备授权',
+            icon: null,
+            user: null,
+            site: null,
+            note: null,
+            updated: null,
+            hasSecret: true,
+          } as unknown as VaultItem,
+        ],
+      }),
+    ]
+    vi.mocked(apiPatchVaultItem).mockResolvedValue(
+      item({ id: 'vc-device', name: '星狮 DevOps · 设备授权', user: 'alice', site: '', note: '' }),
+    )
+
+    const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
+    const cards = view.findAll('.vault-card')
+    expect(cards).toHaveLength(1)
+    const card = cards[0]!
+
+    expect((card.get('textarea[aria-label="条目名称"]').element as HTMLTextAreaElement).value).toBe('星狮 DevOps · 设备授权')
+    expect((card.get('textarea[aria-label="用户名"]').element as HTMLTextAreaElement).value).toBe('')
+    expect((card.get('textarea[aria-label="网址"]').element as HTMLTextAreaElement).value).toBe('')
+    expect((card.get('textarea[aria-label="备注"]').element as HTMLTextAreaElement).value).toBe('')
+    expect(card.get('button[aria-label="复制用户名"]').attributes('disabled')).toBeDefined()
+    expect(card.find('button[aria-label="在浏览器打开网址"]').exists()).toBe(false)
+
+    // 悬停移出不会因 null vs '' 误判 dirty 发起 PATCH
+    await card.trigger('mouseleave')
+    await flushPromises()
+    expect(apiPatchVaultItem).not.toHaveBeenCalled()
+
+    // 搜索 "null" 不会误命中该条目
+    await view.get('.vault-search').setValue('null')
+    expect(view.findAll('.vault-card')).toHaveLength(0)
+    await view.get('.vault-search').setValue('')
+    expect(view.findAll('.vault-card')).toHaveLength(1)
+
+    // 就地补充账号并失焦可正常保存
+    const userInput = view.get('.vault-card textarea[aria-label="用户名"]')
+    await userInput.setValue('alice')
+    await userInput.trigger('blur')
+    await flushPromises()
+    expect(apiPatchVaultItem).toHaveBeenCalledWith(
+      'vc-device',
+      expect.objectContaining({ name: '星狮 DevOps · 设备授权', user: 'alice', site: '', note: '' }),
+    )
     view.unmount()
   })
 })

@@ -500,7 +500,7 @@ export const useDataStore = defineStore('data', () => {
       settle('areas', fetchAreas, value => { areas.value = value }),
       settle('projects', fetchProjects, value => { projects.value = value }), taskRequest,
       knowledgeRequest, fileRequest,
-      settle('vault', fetchVault, value => { vault.value = value }),
+      settle('vault', fetchVault, value => { vault.value = normalizeVaultGroups(value) }),
       settle('schedule', fetchSchedule, value => { schedule.value = value }),
       settle('suggestions', fetchSuggestions, value => { suggestions.value = value }),
       settle('goals', fetchGoals, value => { goals.value = value }),
@@ -3349,7 +3349,33 @@ export const useDataStore = defineStore('data', () => {
   }
 
   // ---- 密钥库 ----
-  const vaultItemById = (id: string) => vault.value.flatMap((g) => g.items).find((i) => i.id === id)
+  function normalizeVaultText(value: unknown): string {
+    return typeof value === 'string' ? value : ''
+  }
+  function normalizeVaultItem(item: VaultItem): VaultItem {
+    return {
+      ...item,
+      name: normalizeVaultText(item.name),
+      icon: normalizeVaultText(item.icon),
+      user: normalizeVaultText(item.user),
+      site: normalizeVaultText(item.site),
+      note: normalizeVaultText(item.note),
+      updated: normalizeVaultText(item.updated),
+      hasSecret: Boolean(item.hasSecret),
+    }
+  }
+  function normalizeVaultGroup(group: VaultGroup): VaultGroup {
+    return {
+      ...group,
+      group: normalizeVaultText(group.group),
+      items: Array.isArray(group.items) ? group.items.map(normalizeVaultItem) : [],
+    }
+  }
+  function normalizeVaultGroups(groups: VaultGroup[] | null | undefined): VaultGroup[] {
+    return Array.isArray(groups) ? groups.map(normalizeVaultGroup) : []
+  }
+
+  const vaultItemById = (id: string) => vault.value.flatMap((g) => g.items ?? []).find((i) => i.id === id)
 
   /**
    * 重新拉取密码库（失败横幅的「重试」）。
@@ -3364,7 +3390,7 @@ export const useDataStore = defineStore('data', () => {
     try {
       const loaded = await fetchVault()
       if (generation !== dataLoadGeneration || member !== useSessionStore().userId) return false
-      vault.value = loaded
+      vault.value = normalizeVaultGroups(loaded)
       vaultError.value = false
       loadStates.vault = 'loaded'
       apiLive.value = true
@@ -3383,7 +3409,7 @@ export const useDataStore = defineStore('data', () => {
   async function addVaultGroup(name: string): Promise<VaultGroup> {
     if (apiLive.value) {
       try {
-        const g = await apiCreateVaultGroup(name)
+        const g = normalizeVaultGroup(await apiCreateVaultGroup(name))
         vault.value.push(g)
         return g
       } catch (error) {
@@ -3427,7 +3453,7 @@ export const useDataStore = defineStore('data', () => {
     if (!g) return null
     if (apiLive.value) {
       try {
-        const item = await apiCreateVaultItem(payload)
+        const item = normalizeVaultItem(await apiCreateVaultItem(payload))
         g.items.push(item)
         return item
       } catch {
@@ -3449,17 +3475,18 @@ export const useDataStore = defineStore('data', () => {
   }) {
     const item = vaultItemById(id)
     if (!item) return false
-    const source = vault.value.find((group) => group.items.some((entry) => entry.id === id))
+    const source = vault.value.find((group) => (group.items ?? []).some((entry) => entry.id === id))
     const target = payload.groupId ? vault.value.find((group) => group.id === payload.groupId) : source
     if (!source || !target) return false
     try {
       const { secret, groupId: _groupId, ...fields } = payload
-      const updated = apiLive.value ? await apiPatchVaultItem(id, payload) : {
+      const updated = apiLive.value ? normalizeVaultItem(await apiPatchVaultItem(id, payload)) : {
         ...item, ...fields, updated: '刚刚', hasSecret: secret ? true : item.hasSecret,
       }
       Object.assign(item, updated)
       if (source !== target) {
-        source.items = source.items.filter((entry) => entry.id !== id)
+        source.items = (source.items ?? []).filter((entry) => entry.id !== id)
+        if (!Array.isArray(target.items)) target.items = []
         target.items.push(item)
       }
       return true
@@ -3472,7 +3499,7 @@ export const useDataStore = defineStore('data', () => {
     const member = useSessionStore().userId
     await apiDeleteVaultItem(id)
     if (member !== useSessionStore().userId) return
-    for (const g of vault.value) g.items = g.items.filter((i) => i.id !== id)
+    for (const g of vault.value) g.items = (g.items ?? []).filter((i) => i.id !== id)
   }
 
   /** 解密并返回一次密码明文（仅 apiLive 时可用；离线演示态没有真实密码可查看）。 */

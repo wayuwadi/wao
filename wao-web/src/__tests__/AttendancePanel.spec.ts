@@ -149,3 +149,41 @@ describe('19:30 前下班的月度额度', () => {
     expect(wrapper.findAll('.attendance-goal')[2]!.classes()).not.toContain('danger')
   })
 })
+
+describe('密码本条目空账号兼容性', () => {
+  it('选中 user 为 null 且 hasSecret 为 true 的条目时不抛错，邮箱保持为空并提示补充账号', async () => {
+    vi.mocked(fetchAttendance).mockResolvedValue(view('UNCONFIGURED'))
+    const wrapper = await panel()
+    const data = useDataStore()
+    data.vault = [
+      {
+        id: 'vg1',
+        group: '默认',
+        isDefault: true,
+        items: [
+          {
+            id: 'vc-null-user',
+            name: '设备授权条目',
+            icon: '',
+            user: null,
+            site: null,
+            note: null,
+            updated: '',
+            hasSecret: true,
+          } as unknown as (typeof data.vault)[number]['items'][number],
+        ],
+      },
+    ]
+
+    await wrapper.get('.attendance-actions button').trigger('click')
+    await flushPromises()
+
+    const select = wrapper.get('.attendance-modal select')
+    await select.setValue('vc-null-user')
+    await flushPromises()
+
+    const emailInput = wrapper.get('.attendance-modal input[type="email"]')
+    expect((emailInput.element as HTMLInputElement).value).toBe('')
+    expect(wrapper.get('.attendance-modal').text()).toContain('所选密码本条目没有账号')
+  })
+})

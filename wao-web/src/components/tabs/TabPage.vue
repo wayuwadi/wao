@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, provide } from 'vue'
+import { computed, onErrorCaptured, provide, ref, watch } from 'vue'
 import {
   RouterView,
   routeLocationKey,
@@ -11,6 +11,8 @@ import {
   type RouteLocationRaw,
 } from 'vue-router'
 import { tabFromRoute } from '@/config/nav'
+import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 
 const props = defineProps<{
   pageKey: string
@@ -18,6 +20,32 @@ const props = defineProps<{
   floating: boolean
 }>()
 const emit = defineEmits<{ navigate: [location: RouteLocationNormalizedLoaded] }>()
+const renderError = ref<string | null>(null)
+const retryKey = ref(0)
+
+function isFatalRenderError(info: string): boolean {
+  return (
+    info === 'setup function' ||
+    info === 'render function' ||
+    /#runtime-(?:0|1)$/.test(info)
+  )
+}
+
+onErrorCaptured((err, _instance, info) => {
+  if (!isFatalRenderError(info)) return
+  console.error('[TabPage]', info, err)
+  renderError.value = err instanceof Error && err.message ? err.message : '页面渲染时发生异常'
+  return false
+})
+
+watch(() => props.location.fullPath, () => {
+  renderError.value = null
+})
+
+function retryRender() {
+  renderError.value = null
+  retryKey.value += 1
+}
 const router = useRouter()
 const guards = new Set<NavigationGuard>()
 function runGuard(
@@ -93,4 +121,28 @@ provide(
 )
 </script>
 
-<template><RouterView :route="location" /></template>
+<template>
+  <div v-if="renderError" class="tab-page-error" role="alert">
+    <WaoEmptyState
+      icon="ri-error-warning-line"
+      title="页面加载异常"
+      description="当前页面渲染失败，请重试加载；如持续出现请刷新或反馈排查。"
+    >
+      <template #actions>
+        <WaoButton variant="primary" @click="retryRender">重试加载</WaoButton>
+      </template>
+    </WaoEmptyState>
+  </div>
+  <RouterView v-else :key="retryKey" :route="location" />
+</template>
+
+<style scoped>
+.tab-page-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: var(--wao-space-4);
+  box-sizing: border-box;
+}
+</style>

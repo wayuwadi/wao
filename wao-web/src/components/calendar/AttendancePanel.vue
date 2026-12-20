@@ -26,7 +26,7 @@ const showConfig=ref(false);const savingConfig=ref(false);const configError=ref(
 const configDraft=reactive({enabled:true,username:'',vaultItemId:''})
 const editing=ref<AttendanceDay|null>(null);const savingDay=ref(false);const dayError=ref('')
 const dayDraft=reactive<{clockInTime:string;clockOutTime:string;clockOutNextDay:boolean;dayType:AttendanceDayType}>({clockInTime:'',clockOutTime:'',clockOutNextDay:false,dayType:'WORKDAY'})
-const vaultItems=computed(()=>data.vault.flatMap(group=>group.items).filter(item=>item.hasSecret))
+const vaultItems=computed(()=>data.vault.flatMap(group=>group.items??[]).filter(item=>item.hasSecret))
 watch(showConfig, open => { if (open) void data.ensureDomainsLoaded?.(['vault']) })
 const canSync=computed(()=>props.active&&Boolean(view.value?.config.enabled)&&view.value?.config.status!=='SYNCING'&&!syncing.value)
 const selectedVaultItem=computed(()=>vaultItems.value.find(item=>item.id===configDraft.vaultItemId)??null)
@@ -131,7 +131,7 @@ async function sync() {
 defineExpose({ sync, syncing, loading, canSync })
 function openConfig(){void data.reloadVault();configError.value='';const stored=localStorage.getItem(configDraftKey.value);if(stored){try{Object.assign(configDraft,JSON.parse(stored))}catch{copyConfig()}}else copyConfig();if(view.value?.config.status==='UNCONFIGURED')configDraft.enabled=true;showConfig.value=true}
 function copyConfig(){configDraft.enabled=view.value?.config.status==='UNCONFIGURED'||(view.value?.config.enabled??true);configDraft.username=view.value?.config.username||'';configDraft.vaultItemId=view.value?.config.vaultItemId||''}
-function fillUsernameFromVault(){configDraft.username=selectedVaultItem.value?.user.trim()||''}
+function fillUsernameFromVault(){configDraft.username=selectedVaultItem.value?.user?.trim()||''}
 async function submitConfig(){const owner=sources.owner;const draftKey=configDraftKey.value;savingConfig.value=true;configError.value='';try{await saveAttendanceConfig({...configDraft,vaultItemId:configDraft.vaultItemId||null});if(owner!==sources.owner)return;localStorage.removeItem(draftKey);showConfig.value=false;await refreshAfterWrite(owner);if(owner!==sources.owner)return;toast(configDraft.enabled?'Moka 考勤连接已保存':'Moka 自动同步已关闭','ri-shield-keyhole-line')}catch(e){configError.value=e instanceof Error?e.message:'保存失败'}finally{savingConfig.value=false}}
 function openDay(day:AttendanceDay){editing.value=day;dayError.value='';const key=`wao-attendance-day-draft:${session.currentUser.id}:${day.date}`;const stored=localStorage.getItem(key);if(stored){try{Object.assign(dayDraft,JSON.parse(stored));return}catch{}}dayDraft.clockInTime=day.clockInAt?.slice(11,16)||'';dayDraft.clockOutTime=day.clockOutAt?.slice(11,16)||'';dayDraft.clockOutNextDay=Boolean(day.clockInAt&&day.clockOutAt&&day.clockOutAt.slice(0,10)!==day.clockInAt.slice(0,10));dayDraft.dayType=day.dayType}
 async function submitDay(){if(!editing.value)return;const owner=sources.owner;const draftKey=dayDraftKey.value;savingDay.value=true;dayError.value='';try{const saved=await saveAttendanceDay(editing.value.date,{...dayDraft});if(owner!==sources.owner)return;void refreshAfterWrite(owner,saved);localStorage.removeItem(draftKey);editing.value=null;emit('close-day');toast('模拟考勤已保存，工时与每日节奏已重算','ri-calculator-line')}catch(e){dayError.value=e instanceof Error?e.message:'保存失败'}finally{savingDay.value=false}}

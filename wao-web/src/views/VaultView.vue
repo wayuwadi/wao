@@ -21,6 +21,10 @@ import type { VaultItem } from '@/types'
 
 const VAULT_PAGE_SIZE = 9
 
+function textField(value: string | null | undefined): string {
+  return typeof value === 'string' ? value : ''
+}
+
 const data = useDataStore()
 const session = useSessionStore()
 const workspace = ref<HTMLElement | null>(null)
@@ -65,31 +69,48 @@ interface CardDraft {
 const cardDrafts = reactive<Record<string, CardDraft>>({})
 
 const items = computed<FlatItem[]>(() =>
-  data.vault.flatMap((g) => g.items.map((it) => ({ ...it, groupId: g.id, groupName: g.group }))),
+  (data.vault ?? []).flatMap((g) =>
+    (g.items ?? []).map((it) => ({
+      ...it,
+      name: textField(it.name),
+      icon: textField(it.icon) || 'ri-key-2-line',
+      user: textField(it.user),
+      site: textField(it.site),
+      note: textField(it.note),
+      updated: textField(it.updated),
+      groupId: g.id,
+      groupName: textField(g.group),
+    })),
+  ),
 )
 const query = ref('')
 const filtered = computed(() => items.value.filter((item) =>
   (groupId.value === 'all' || item.groupId === groupId.value) &&
-  `${item.name} ${item.user} ${item.site} ${item.note ?? ''}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()),
+  `${item.name} ${item.user} ${item.site} ${item.note}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()),
 ))
 const activeGroupLabel = computed(() => groups.value.find((g) => g.id === groupId.value)?.label ?? '全部')
-const groupOptions = computed(() => data.vault.map((g) => ({ value: g.id, label: g.group })))
+const groupOptions = computed(() => (data.vault ?? []).map((g) => ({ value: g.id, label: textField(g.group) })))
 
 function itemVisual(item: Pick<VaultItem, 'name' | 'user' | 'site' | 'icon'>): { icon: string; tone: string } {
-  const text = `${item.name} ${item.user} ${item.site}`.toLowerCase()
+  const name = textField(item.name)
+  const user = textField(item.user)
+  const site = textField(item.site)
+  const icon = textField(item.icon)
+  const text = `${name} ${user} ${site}`.toLowerCase()
   if (/wi-?fi|宽带|路由/.test(text)) return { icon: 'ri-wifi-line', tone: 'tone-teal' }
   if (/邮箱|mail|@/.test(text)) return { icon: 'ri-mail-line', tone: 'tone-blue' }
   if (/服务器|server|ssh|root|跳板|linux|db|sql|mysql|redis|内网|\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(text)) {
     return { icon: 'ri-server-line', tone: 'tone-amber' }
   }
   if (/银行|卡|支付|财务|报销/.test(text)) return { icon: 'ri-bank-card-line', tone: 'tone-rose' }
-  if (/https?:\/\//i.test(item.site || '')) return { icon: 'ri-global-line', tone: 'tone-indigo' }
-  return { icon: item.icon || 'ri-key-2-line', tone: 'tone-default' }
+  if (/https?:\/\//i.test(site)) return { icon: 'ri-global-line', tone: 'tone-indigo' }
+  return { icon: icon || 'ri-key-2-line', tone: 'tone-default' }
 }
 
-function openSite(raw?: string) {
-  if (!raw?.trim()) return
-  const normalized = /^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`
+function openSite(raw?: string | null) {
+  const trimmed = textField(raw).trim()
+  if (!trimmed) return
+  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
   try {
     const url = new URL(normalized)
     if (!/^https?:$/.test(url.protocol)) return
@@ -127,11 +148,11 @@ function ensureDraft(entry: FlatItem): CardDraft {
   let draft = cardDrafts[entry.id]
   if (!draft) {
     draft = {
-      name: entry.name,
+      name: textField(entry.name),
       groupId: entry.groupId,
-      user: entry.user,
-      site: entry.site,
-      note: entry.note,
+      user: textField(entry.user),
+      site: textField(entry.site),
+      note: textField(entry.note),
       secret: '',
       secretModified: false,
       revealed: null,
@@ -149,12 +170,12 @@ function isCardDirty(entry: FlatItem): boolean {
   const draft = cardDrafts[entry.id]
   if (!draft) return false
   return (
-    draft.name.trim() !== entry.name ||
+    textField(draft.name).trim() !== textField(entry.name) ||
     draft.groupId !== entry.groupId ||
-    draft.user.trim() !== entry.user ||
-    draft.site.trim() !== entry.site ||
-    draft.note.trim() !== entry.note ||
-    (draft.secretModified && draft.secret.length > 0)
+    textField(draft.user).trim() !== textField(entry.user) ||
+    textField(draft.site).trim() !== textField(entry.site) ||
+    textField(draft.note).trim() !== textField(entry.note) ||
+    (draft.secretModified && textField(draft.secret).length > 0)
   )
 }
 
@@ -165,11 +186,11 @@ function syncDraftFromItem(entry: FlatItem) {
     return
   }
   if (draft.saving || isCardDirty(entry)) return
-  draft.name = entry.name
+  draft.name = textField(entry.name)
   draft.groupId = entry.groupId
-  draft.user = entry.user
-  draft.site = entry.site
-  draft.note = entry.note
+  draft.user = textField(entry.user)
+  draft.site = textField(entry.site)
+  draft.note = textField(entry.note)
   if (!draft.secretModified && draft.revealed == null) {
     draft.secret = ''
   }
@@ -249,7 +270,7 @@ watch(
 const groups = computed(() =>
   [
     { id: 'all', label: '全部', isDefault: false },
-    ...data.vault.map((g) => ({ id: g.id, label: g.group, isDefault: !!g.isDefault })),
+    ...(data.vault ?? []).map((g) => ({ id: g.id, label: textField(g.group), isDefault: !!g.isDefault })),
   ].map((g) => ({
     ...g,
     count: g.id === 'all' ? items.value.length : items.value.filter((i) => i.groupId === g.id).length,
@@ -259,11 +280,11 @@ const groups = computed(() =>
 )
 /** 新建条目时的默认落点：自己的默认分组，没有就用第一个分组。 */
 const defaultGroupId = computed(
-  () => data.vault.find((g) => g.isDefault)?.id ?? data.vault[0]?.id ?? '',
+  () => (data.vault ?? []).find((g) => g.isDefault)?.id ?? data.vault?.[0]?.id ?? '',
 )
 /** 默认落点的现名，用于新建条目弹窗的提示文案——默认分组改过名时提示也要跟着改。 */
 const defaultGroupName = computed(
-  () => data.vault.find((g) => g.id === defaultGroupId.value)?.group ?? '未分组',
+  () => textField((data.vault ?? []).find((g) => g.id === defaultGroupId.value)?.group) || '未分组',
 )
 
 const retrying = ref(false)
@@ -284,9 +305,9 @@ function commitGroupName(id: string, event: Event) {
   renamingGroupId.value = null
 }
 async function removeGroup(id: string) {
-  const group = data.vault.find((g) => g.id === id)
+  const group = (data.vault ?? []).find((g) => g.id === id)
   if (!group || group.isDefault) return
-  confirmAction({ title: '删除密码库分组', description: `确认删除「${group.group}」及其中 ${group.items.length} 个条目？此操作不可恢复。`, run: async () => {
+  confirmAction({ title: '删除密码库分组', description: `确认删除「${textField(group.group)}」及其中 ${(group.items ?? []).length} 个条目？此操作不可恢复。`, run: async () => {
     await data.deleteVaultGroup(id)
     if (groupId.value === id) groupId.value = 'all'
   } })
@@ -374,15 +395,19 @@ function onSingleLineEnter(event: KeyboardEvent) {
   blurTarget(event)
 }
 
-function mirrorText(value: string): string {
-  if (!value) return '\u00a0'
-  return value.endsWith('\n') ? `${value}\u00a0` : value
+function mirrorText(value: string | null | undefined): string {
+  const text = textField(value)
+  if (!text) return '\u00a0'
+  return text.endsWith('\n') ? `${text}\u00a0` : text
 }
 
 function sanitizeSingleLineField(entry: FlatItem, field: 'name' | 'user' | 'site') {
   const draft = ensureDraft(entry)
-  const raw = draft[field]
-  if (!/[\r\n]/.test(raw)) return
+  const raw = textField(draft[field])
+  if (!/[\r\n]/.test(raw)) {
+    if (draft[field] !== raw) draft[field] = raw
+    return
+  }
   draft[field] = raw.replace(/[\r\n]+/g, field === 'name' ? ' ' : '')
 }
 
@@ -432,7 +457,7 @@ function toggleCardReveal(entry: FlatItem) {
 }
 
 function copyCardUser(entry: FlatItem) {
-  const value = ensureDraft(entry).user.trim() || entry.user
+  const value = textField(ensureDraft(entry).user).trim() || textField(entry.user)
   if (!value) {
     toast('该条目未填写用户名', 'ri-information-line')
     return
@@ -442,7 +467,7 @@ function copyCardUser(entry: FlatItem) {
 }
 
 function copyCardSite(entry: FlatItem) {
-  const value = ensureDraft(entry).site.trim() || entry.site
+  const value = textField(ensureDraft(entry).site).trim() || textField(entry.site)
   if (!value) return
   void copyText(value, '已复制网址')
   flashCopied(`s:${entry.id}`)
@@ -472,18 +497,18 @@ async function commitCardEdit(targetId: string) {
   const draft = cardDrafts[targetId]
   const target = items.value.find((entry) => entry.id === targetId)
   if (!draft || !target || draft.saving) return
-  const nextName = draft.name.trim()
-  const nextUser = draft.user.trim()
-  const nextSite = draft.site.trim()
-  const nextNote = draft.note.trim()
+  const nextName = textField(draft.name).trim()
+  const nextUser = textField(draft.user).trim()
+  const nextSite = textField(draft.site).trim()
+  const nextNote = textField(draft.note).trim()
   const nextGroup = draft.groupId || target.groupId
   const nextSecret = draft.secretModified && draft.secret ? draft.secret : undefined
   const changed =
-    nextName !== target.name ||
+    nextName !== textField(target.name) ||
     nextGroup !== target.groupId ||
-    nextUser !== target.user ||
-    nextSite !== target.site ||
-    nextNote !== target.note ||
+    nextUser !== textField(target.user) ||
+    nextSite !== textField(target.site) ||
+    nextNote !== textField(target.note) ||
     nextSecret !== undefined
   if (!changed) {
     draft.error = ''
@@ -770,7 +795,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     type="button"
                     class="vc-act"
                     :class="{ copied: copiedBadge === `u:${it.id}` }"
-                    :disabled="!ensureDraft(it).user.trim()"
+                    :disabled="!textField(ensureDraft(it).user).trim()"
                     title="复制用户名"
                     aria-label="复制用户名"
                     @click="copyCardUser(it)"
@@ -852,7 +877,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     @keydown.enter="onSingleLineEnter($event)"
                   />
                 </div>
-                <div v-if="ensureDraft(it).site.trim()" class="vc-acts">
+                <div v-if="textField(ensureDraft(it).site).trim()" class="vc-acts">
                   <button
                     type="button"
                     class="vc-act"
