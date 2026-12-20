@@ -315,6 +315,125 @@ describe('connectConversationEvents', () => {
     expect(eventSource).not.toHaveBeenCalled()
     stop()
   })
+
+  it('仅在 SSE 重连后的 ready 事件触发 onReconnect（首次 ready 不触发）', () => {
+    const listeners = new Map<string, (e: Event) => void>()
+    const removeEventListener = vi.fn((name: string) => listeners.delete(name))
+    const close = vi.fn()
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        addEventListener(name: string, handler: (e: Event) => void) {
+          listeners.set(name, handler)
+        }
+        removeEventListener = removeEventListener
+        close = close
+      },
+    )
+    const onReconnect = vi.fn()
+    const stop = connectConversationEvents(vi.fn(), onReconnect)
+    const onReady = listeners.get('ready')!
+    onReady(new Event('ready'))
+    expect(onReconnect).not.toHaveBeenCalled()
+    onReady(new Event('ready'))
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    stop()
+    expect(removeEventListener).toHaveBeenCalledWith('ready', onReady)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('成员 B 查看成员 A 创建的 orca / 私有 todo / 私有与共享 task / 私有 note 均正常渲染并保持隐私裁剪', async () => {
+    const peerItems: MessageConversion[] = [
+      makeItem({
+        id: 'peer-todo',
+        kind: 'todo',
+        creatorId: 'wd',
+        creatorName: '娃弟',
+        mine: false,
+        accessible: false,
+        targetId: null,
+        targetTitle: null,
+        targetStatus: null,
+        targetRoute: null,
+      }),
+      makeItem({
+        id: 'peer-task-priv',
+        kind: 'task',
+        creatorId: 'wd',
+        creatorName: '娃弟',
+        mine: false,
+        accessible: false,
+        targetId: null,
+        targetTitle: null,
+        targetStatus: null,
+        targetRoute: null,
+      }),
+      makeItem({
+        id: 'peer-task-shared',
+        kind: 'task',
+        creatorId: 'wd',
+        creatorName: '娃弟',
+        mine: false,
+        accessible: true,
+        targetId: 't-shared',
+        targetTitle: '共享项目任务',
+        targetStatus: '进行中',
+        targetRoute: '/projects/p1?task=t-shared',
+      }),
+      makeItem({
+        id: 'peer-note',
+        kind: 'note',
+        creatorId: 'wd',
+        creatorName: '娃弟',
+        mine: false,
+        accessible: false,
+        targetId: null,
+        targetTitle: null,
+        targetStatus: null,
+        targetRoute: null,
+      }),
+      makeItem({
+        id: 'peer-orca',
+        kind: 'orca',
+        status: 'succeeded',
+        creatorId: 'wd',
+        creatorName: '娃弟',
+        mine: false,
+        accessible: false,
+        targetId: null,
+        targetTitle: null,
+        targetStatus: null,
+        targetRoute: null,
+        meta: { label: 'task-helper' },
+      }),
+    ]
+    const w = mount(MessageConversionBadges, { attachTo: document.body, props: { items: peerItems } })
+    const chips = w.findAll('.im-conv-chip')
+    expect(chips.map((c) => c.text())).toEqual(['待办', '任务×2', '小记', 'Orca'])
+    expect(chips[0]!.attributes('title')).toBe('由 娃弟 转为个人待办 · 仅本人可见')
+    expect(chips[2]!.attributes('title')).toBe('由 娃弟 转为私密小记 · 仅本人可见')
+    expect(chips[3]!.attributes('title')).toContain('娃弟 已转给 Orca：已完成 · task-helper')
+
+    // 点击私有 todo 和 orca 不触发 open，且展开明细无私有正文或取消按钮
+    await chips[0]!.trigger('click')
+    expect(w.emitted('open')).toBeUndefined()
+    expect(document.body.textContent).toContain('由 娃弟 转为个人待办 · 仅本人可见')
+    await chips[3]!.trigger('click')
+    expect(w.emitted('open')).toBeUndefined()
+    expect(document.body.textContent).toContain('task-helper')
+    expect(document.body.textContent).not.toContain('取消排队')
+
+    // 点击 task 分组明细，只有共享项目任务可点开 emit open，私有项目任务保持脱敏不可点开
+    await chips[1]!.trigger('click')
+    const links = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.im-conv-pop-item.is-link'))
+    expect(links).toHaveLength(1)
+    expect(links[0]!.textContent).toContain('共享项目任务')
+    links[0]!.click()
+    await flushPromises()
+    expect(w.emitted('open')).toEqual([[peerItems[2]]])
+    w.unmount()
+    document.body.replaceChildren()
+  })
 })
 
 describe('跨窗口转存标识双向同步与分片刷新', () => {

@@ -228,10 +228,16 @@ actor APIClient {
     }
 
     func conversions(in room: String, seqs: [Int]) async throws -> [MessageConversionItem] {
-        let valid = seqs.filter { $0 > 0 }
+        let valid = Array(Set(seqs.filter { $0 > 0 })).sorted()
         guard !valid.isEmpty else { return [] }
-        let query = valid.map(String.init).joined(separator: ",")
-        return try await get("/api/conversations/\(room)/conversions?seqs=\(query)")
+        var combined: [MessageConversionItem] = []
+        for start in stride(from: 0, to: valid.count, by: 60) {
+            let chunk = valid[start..<min(start + 60, valid.count)]
+            let query = chunk.map(String.init).joined(separator: ",")
+            let page: [MessageConversionItem] = try await get("/api/conversations/\(room)/conversions?seqs=\(query)")
+            combined.append(contentsOf: page)
+        }
+        return combined
     }
 
     @discardableResult

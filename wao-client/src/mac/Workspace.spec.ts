@@ -935,6 +935,54 @@ it("独立消息窗口转存变化时仅在登录后转发事件，不激活、�
   }
 });
 
+it("同步进行中调用 sync('conversion') 会排队补跑一轮并在补跑完成后才 resolve", async () => {
+  native.mockReturnValue(true);
+  let releaseFirstStatus!: (value: { protocol: number; partner: string }) => void;
+  let statusCalls = 0;
+  let secondStarted = false;
+  let releaseSecondStatus!: (value: { protocol: number; partner: string }) => void;
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open" || action === "info") return { profile: "p1", online: true, account: "a", member: "m" };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "sync/status") {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return new Promise((resolve) => {
+          releaseFirstStatus = resolve;
+        });
+      }
+      secondStarted = true;
+      return new Promise((resolve) => {
+        releaseSecondStatus = resolve;
+      });
+    }
+    if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
+  });
+  const view = mount(Workspace);
+  try {
+    await view.vm.open({ email: "demo@example.invalid" });
+    await flushPromises();
+    expect(statusCalls).toBe(1);
+
+    let conversionResolved = false;
+    const convPromise = view.vm.sync("conversion").then(() => {
+      conversionResolved = true;
+    });
+
+    releaseFirstStatus({ protocol: 1, partner: "other" });
+    await flushPromises();
+    expect(secondStarted).toBe(true);
+    expect(conversionResolved).toBe(false);
+
+    releaseSecondStatus({ protocol: 1, partner: "other" });
+    await convPromise;
+    expect(conversionResolved).toBe(true);
+    expect(statusCalls).toBe(2);
+  } finally {
+    view.unmount();
+  }
+});
+
 it("聊天快捷键两次均交给独立消息窗切换，不激活工作台或改变会话", async () => {
   native.mockReturnValue(true);
   const { listen } = await import("@tauri-apps/api/event");

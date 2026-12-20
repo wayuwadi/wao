@@ -362,12 +362,16 @@ public class KnowledgeService {
         if (req.group() != null) {
             e.setGroupId(req.group().isBlank() ? null : req.group());
         }
-        if (req.perm() != null && !req.perm().isBlank()) {
-            if (!req.perm().equals(e.getPerm())) requireMutablePermission(e.getId());
-            if (!req.perm().equals(e.getPerm()) && !Set.of("仅自己", "成员可编辑").contains(req.perm())) throw new BadRequestException("不支持的知识库权限");
+        boolean permChanged = req.perm() != null && !req.perm().isBlank() && !req.perm().equals(e.getPerm());
+        if (permChanged) {
+            requireMutablePermission(e.getId());
+            if (!Set.of("仅自己", "成员可编辑").contains(req.perm())) throw new BadRequestException("不支持的知识库权限");
             e.setPerm(req.perm());
         }
         kbMapper.updateById(e);
+        if (permChanged && conversationConversions != null) {
+            conversationConversions.notifyNotesChanged(conversationConversions.docIdsByKb(id));
+        }
         return getKb(id);
     }
 

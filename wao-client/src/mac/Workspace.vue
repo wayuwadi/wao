@@ -777,6 +777,7 @@ async function open(args: object) {
     lastSyncAt = 0;
     syncedFingerprints = {};
     pendingWriteSync = false;
+    flushFollowUpSyncWaiters();
     assetFailures.value = {};
     nowTick.value = seconds();
     if (s.profile !== "local") {
@@ -872,6 +873,7 @@ async function lock() {
   lastSyncAt = 0;
   syncedFingerprints = {};
   pendingWriteSync = false;
+  flushFollowUpSyncWaiters();
   assetFailures.value = {};
   nowTick.value = seconds();
 }
@@ -912,7 +914,7 @@ async function pushTask(row: Row, check: () => void) {
     throw Error("任务未确认，将按原操作重试");
   await persist([taskSaved(live, result.data)]);
 }
-type SyncTrigger = "open" | "manual" | "online" | "write" | "focus" | "idle" | "backup" | "shutdown";
+type SyncTrigger = "open" | "manual" | "online" | "write" | "conversion" | "focus" | "idle" | "backup" | "shutdown";
 const AUTO_SYNC_DEBOUNCE_MS = 2500;
 const AUTO_SYNC_CHECK_INTERVAL = 30_000;
 const FOCUS_SYNC_COOLDOWN = 60;
@@ -920,7 +922,15 @@ const AUTO_SYNC_PULL_SECONDS = 180;
 let lastSyncAt = 0;
 let syncedFingerprints: Partial<Record<Kind, string>> = {};
 let pendingWriteSync = false;
+let followUpSyncWaiters: Array<() => void> = [];
 let autoSyncTimer: ReturnType<typeof setTimeout> | undefined;
+
+function flushFollowUpSyncWaiters() {
+  if (!followUpSyncWaiters.length) return;
+  const waiters = followUpSyncWaiters;
+  followUpSyncWaiters = [];
+  waiters.forEach((resolve) => resolve());
+}
 
 function clearAutoSyncTimer() {
   if (autoSyncTimer !== undefined) {
@@ -1052,7 +1062,12 @@ async function sync(trigger: SyncTrigger = "write") {
     }
   }
   if (syncing.value) {
-    if (trigger === "write") pendingWriteSync = true;
+    if (trigger === "write" || trigger === "conversion") pendingWriteSync = true;
+    if (trigger === "conversion") {
+      return new Promise<void>((resolve) => {
+        followUpSyncWaiters.push(resolve);
+      });
+    }
     return;
   }
   if (trigger === "manual") {
@@ -1347,7 +1362,15 @@ async function sync(trigger: SyncTrigger = "write") {
       syncing.value = false;
       if (pendingWriteSync) {
         pendingWriteSync = false;
-        if (!offline.value && !failure.value) void sync("write");
+        const waiters = followUpSyncWaiters;
+        followUpSyncWaiters = [];
+        if (!offline.value && !failure.value && !updating.value && session.value && session.value.profile !== "local") {
+          void sync("write").finally(() => waiters.forEach((resolve) => resolve()));
+        } else {
+          waiters.forEach((resolve) => resolve());
+        }
+      } else {
+        flushFollowUpSyncWaiters();
       }
     }
   }

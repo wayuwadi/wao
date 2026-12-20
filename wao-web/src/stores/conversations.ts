@@ -16,6 +16,7 @@ import {
   NOT_MODIFIED,
   organizeRoom,
   read,
+  recordConversionsBatch,
   messages as fetchMessages,
   profileAvatar,
   withConversationEtag,
@@ -27,6 +28,7 @@ import {
   type Room,
 } from '@/api/conversations'
 import { connectConversationEvents } from '@/api/conversationEvents'
+import { recordOrcaConversion, type OrcaConversionStatus } from '@/utils/chatOrcaHandoff'
 import { chatImageType, detectImageMime, parseChatFileUrl } from '@/utils/chatImage'
 import {
   clearConversationCache,
@@ -971,6 +973,103 @@ export const useConversations = defineStore('conversations', () => {
     return true
   }
 
+  async function syncOrcaConversion(
+    room: Pick<Room, 'id' | 'joinedSeq'>,
+    seqs: number[],
+    targetId: string,
+    botName: string,
+    status: OrcaConversionStatus = 'succeeded',
+  ): Promise<{ synced: boolean; degraded: boolean; invalid?: boolean }> {
+    const scope = currentScope()
+    const cleanSeqs = [...new Set(seqs.filter((seq) => Number.isInteger(seq) && seq > 0))].sort((a, b) => a - b)
+    if (!scope || !cleanSeqs.length) return { synced: false, degraded: true }
+    const res = await recordOrcaConversion({
+      roomId: room.id,
+      seqs: cleanSeqs,
+      targetId,
+      botName,
+      status,
+    })
+    if (scope !== currentScope()) return { synced: res.synced, degraded: res.degraded, invalid: res.invalid }
+    if (res.invalid) {
+      resolveOptimisticConversions(room.id, room.joinedSeq, cleanSeqs, 'orca', targetId)
+      return { synced: false, degraded: false, invalid: true }
+    }
+    if (res.degraded) return { synced: false, degraded: true }
+    if (!res.synced) return { synced: false, degraded: false }
+    if (res.conversions?.length) {
+      applyRoomConversions(room.id, cleanSeqs, res.conversions)
+    } else {
+      await refreshRoomConversions(room.id, cleanSeqs)
+    }
+    if (scope === currentScope()) {
+      resolveOptimisticConversions(room.id, room.joinedSeq, cleanSeqs, 'orca', targetId)
+      notifyPeerConversionsChanged(room.id, cleanSeqs)
+    }
+    return { synced: true, degraded: false }
+  }
+
+  async function syncTodoConversion(
+    room: Pick<Room, 'id' | 'joinedSeq'>,
+    seqs: number[],
+    taskId: string,
+    waitForDesktopSync: boolean,
+  ): Promise<boolean> {
+    const scope = currentScope()
+    const cleanSeqs = [...new Set(seqs.filter((seq) => Number.isInteger(seq) && seq > 0))].sort((a, b) => a - b)
+    if (!scope || !cleanSeqs.length) return false
+    if (waitForDesktopSync && typeof window !== 'undefined' && typeof window.waoDesktop?.sync === 'function') {
+      await window.waoDesktop.sync('conversion').catch(() => {})
+      if (scope !== currentScope()) return false
+    }
+    try {
+      const updated = await recordConversionsBatch(room.id, { seqs: cleanSeqs, kind: 'todo', targetId: taskId })
+      if (scope !== currentScope()) return false
+      resolveOptimisticConversions(room.id, room.joinedSeq, cleanSeqs, 'todo', taskId)
+      applyRoomConversions(room.id, cleanSeqs, updated)
+      notifyPeerConversionsChanged(room.id, cleanSeqs)
+      return true
+    } catch (err) {
+      console.debug('[chat-conversions] todo conversion deferred:', err)
+      return false
+    }
+  }
+
+  async function syncNoteConversion(
+    room: Pick<Room, 'id' | 'joinedSeq'>,
+    seqs: number[],
+    docId: string,
+    waitForDesktopSync: boolean,
+  ): Promise<boolean> {
+    const scope = currentScope()
+    const cleanSeqs = [...new Set(seqs.filter((seq) => Number.isInteger(seq) && seq > 0))].sort((a, b) => a - b)
+    if (!scope || !cleanSeqs.length) return false
+    if (waitForDesktopSync && typeof window !== 'undefined' && typeof window.waoDesktop?.sync === 'function') {
+      await window.waoDesktop.sync('conversion').catch(() => {})
+      if (scope !== currentScope()) return false
+    }
+    await refreshRoomConversions(room.id, cleanSeqs)
+    if (scope !== currentScope()) return false
+    const stillPending = pendingOptimisticForRoom(room.id, room.joinedSeq).some(
+      (rec) => rec.kind === 'note' && rec.targetId === docId && cleanSeqs.includes(rec.seq),
+    )
+    if (!stillPending) {
+      notifyPeerConversionsChanged(room.id, cleanSeqs)
+      return true
+    }
+    try {
+      const updated = await recordConversionsBatch(room.id, { seqs: cleanSeqs, kind: 'note', targetId: docId })
+      if (scope !== currentScope()) return false
+      resolveOptimisticConversions(room.id, room.joinedSeq, cleanSeqs, 'note', docId)
+      applyRoomConversions(room.id, cleanSeqs, updated)
+      notifyPeerConversionsChanged(room.id, cleanSeqs)
+      return true
+    } catch (err) {
+      console.debug('[chat-conversions] note conversion deferred:', err)
+      return false
+    }
+  }
+
   function clearRooms() {
     expirePresence()
     closeConversionEvents?.()
@@ -1228,9 +1327,16 @@ export const useConversations = defineStore('conversations', () => {
         }
         void hydrate(scope, request)
         if (!usesNativeChatScheme()) {
-          closeConversionEvents = connectConversationEvents(({ roomId, seqs }) => {
-            if (scope === currentScope()) void refreshRoomConversions(roomId, seqs)
-          })
+          closeConversionEvents = connectConversationEvents(
+            ({ roomId, seqs }) => {
+              if (scope === currentScope()) void refreshRoomConversions(roomId, seqs)
+            },
+            () => {
+              if (scope !== currentScope()) return
+              clearRoomMessageEtags(scope)
+              conversionRefreshHint.value = { roomId: '', seqs: [], tick: ++conversionHintTick }
+            },
+          )
         }
       }
     },
@@ -1461,6 +1567,9 @@ export const useConversations = defineStore('conversations', () => {
     pendingOptimisticForRoom,
     applyRoomConversions,
     refreshRoomConversions,
+    syncOrcaConversion,
+    syncTodoConversion,
+    syncNoteConversion,
     unread,
     unreadTarget,
     visibleRooms,

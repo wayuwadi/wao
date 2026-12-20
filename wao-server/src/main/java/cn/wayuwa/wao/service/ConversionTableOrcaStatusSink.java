@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
 public class ConversionTableOrcaStatusSink implements OrcaMessageStatusSink {
     private static final int MAX_LABEL_CHARS = 24;
     private static final Pattern FORBIDDEN_META = Pattern.compile(
-            "(?i)((?:https?|orca)://\\S+|\\b(?:orcawh_|wao_workspace_)\\S*|\\bbearer\\s+\\S+|\\borca_session_id[:_-]?\\S*|/users/|/home/|/var/|/tmp/|[a-z]:\\\\|sk-)");
+            "(?i)((?:https?|orca)://\\S+|\\b(?:orcawh_|wao_workspace_)\\S*|\\bbearer\\s+\\S+|\\borca_session_id[:_-]?\\S*|/users/|/home/|/var/|/tmp/|[a-z]:\\\\|(?<![A-Za-z0-9])sk-\\S*)");
     private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
 
     private final ConversationConversionService conversions;

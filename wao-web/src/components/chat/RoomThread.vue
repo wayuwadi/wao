@@ -73,7 +73,6 @@ import {
   extractChatOrcaPayload,
   loadOrcaLocalRecords,
   MAX_ORCA_SELECT_MESSAGES,
-  recordOrcaConversion,
   sanitizeOrcaDisplayLabel,
   sanitizeOrcaTargetId,
   saveOrcaLocalRecord,
@@ -1104,29 +1103,12 @@ function onOrcaSent(result: OrcaSendResult) {
     targetRoute: null,
     meta: { label },
   })
-  void recordOrcaConversion({
-    roomId: id,
-    seqs: payload.seqs,
-    targetId,
-    botName,
-    status: 'succeeded',
-  }).then(async (res) => {
-    if (!active()) return
+  void store.syncOrcaConversion(props.room, payload.seqs, targetId, botName, 'succeeded').then((res) => {
     if (res.degraded) {
       serverSupportsConversions = false
       return
     }
-    if (!res.synced) return
-    serverSupportsConversions = true
-    if (res.conversions?.length) {
-      store.applyRoomConversions(id, payload.seqs, res.conversions)
-    } else {
-      await store.refreshRoomConversions(id, payload.seqs)
-    }
-    if (active()) {
-      store.resolveOptimisticConversions(id, props.room.joinedSeq, payload.seqs, 'orca', targetId)
-      void store.notifyPeerConversionsChanged(id, payload.seqs)
-    }
+    if (res.synced) serverSupportsConversions = true
   })
   toast(`已转交 ${botName}`, 'ri-checkbox-circle-line', {
     duration: 6000,
@@ -1679,6 +1661,7 @@ let lastRenderedPageSignature = ''
 async function reload() {
   if (!active() || !stream.value?.getClientRects().length || older.value) return
   const key = ++request
+  const startConvEpoch = conversionMutationEpoch
   try {
     const priorEnd = lastLoaded.value
     // Preserve the current history window when a reader has scrolled away from live messages.
@@ -1708,13 +1691,13 @@ async function reload() {
       return
     }
     const page = store.applyRecalls(props.room, incoming as im.Page)
+    // An older snapshot must not replace messages already displayed at the live edge.
+    const last = page.messages[page.messages.length - 1]?.seq ?? 0
+    if (before === undefined && last < lastLoaded.value) return
     if (page.messages.length) {
       lastFetchedMinSeq = page.messages[0]!.seq
       lastFetchedMaxSeq = page.messages[page.messages.length - 1]!.seq
     }
-    // An older snapshot must not replace messages already displayed at the live edge.
-    const last = page.messages[page.messages.length - 1]?.seq ?? 0
-    if (before === undefined && last < lastLoaded.value) return
     const first = page.messages[0]?.seq ?? 0,
       prior = rows.value[rows.value.length - 1]?.seq || 0
     const gap = !!prior && first > prior + 1
@@ -1725,10 +1708,27 @@ async function reload() {
       ...pageAttachments.value.filter((a) => !gap && a.seq < first),
       ...(page.attachments ?? []),
     ]
-    const nextConversions = [
+    const recalledInPage = new Set(page.messages.filter((m) => m.recalled).map((m) => m.seq))
+    let nextConversions = [
       ...pageConversions.value.filter((c) => !gap && c.seq < first),
       ...(page.conversions ?? []),
     ]
+    if (conversionMutationEpoch !== startConvEpoch) {
+      const fresherSeqs = new Set<number>()
+      for (const [seq, epoch] of conversionSeqEpochs) {
+        if (epoch > startConvEpoch && !recalledInPage.has(seq)) fresherSeqs.add(seq)
+      }
+      if (fresherSeqs.size) {
+        nextConversions = [
+          ...nextConversions.filter((c) => !fresherSeqs.has(c.seq)),
+          ...pageConversions.value.filter((c) => fresherSeqs.has(c.seq) && !recalledInPage.has(c.seq)),
+        ]
+        if (etagScope) im.clearRoomMessageEtags(etagScope, id)
+      }
+    }
+    const rememberedConversions = before === undefined && first > 0
+      ? nextConversions.filter((c) => c.seq >= first)
+      : (page.conversions ?? [])
     for (const msg of page.messages) {
       if (msg.recalled) store.clearOptimisticForSeq(id, props.room.joinedSeq, msg.seq)
     }
@@ -1736,7 +1736,6 @@ async function reload() {
     if (Array.isArray(page.conversions)) {
       serverSupportsConversions = true
       retryPendingOptimisticConversions()
-      refreshStaleLoadedConversions(false)
     }
     const mergedPageReactions = outbox.reconcileReactions(id, snapshotMark, page.reactions, {
       minSeq: keep.length ? first : 0,
@@ -1745,6 +1744,7 @@ async function reload() {
     })
     const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments, nextConversions)
     if (ready.value && nextSignature === lastRenderedPageSignature && !advanceTo) {
+      if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
       outbox.reconcile(id, page.messages)
       if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
       issue.value = ''
@@ -1753,12 +1753,13 @@ async function reload() {
     }
     void store.warmRoomImages(id, page)
     if (!keep.length) hasOlder.value = first > props.room.joinedSeq + 1
-    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions, conversions: page.conversions ?? [] })
+    if (before === undefined) store.rememberPage(props.room, { ...page, reactions: mergedPageReactions, conversions: rememberedConversions })
     rows.value = nextRows
     reactions.value = nextReactions
     pageAttachments.value = nextAttachments
     pageConversions.value = nextConversions
     lastRenderedPageSignature = nextSignature
+    if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
     outbox.reconcile(id, page.messages)
     if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
     issue.value = ''
@@ -2430,75 +2431,78 @@ const conversionsBySeq = computed(() => {
 
 const OPTIMISTIC_RETRY_INTERVAL_MS = 30_000
 const OLDER_CONVERSIONS_REFRESH_MS = 15_000
+const BROWSER_OLDER_CONVERSIONS_REFRESH_MS = 30_000
 const OLDER_CONVERSIONS_FORCE_REFRESH_MS = 1_500
 const MAX_STALE_CONVERSION_SEQS = 180
+const MAX_CONVERSION_EPOCH_ENTRIES = 240
 const optimisticRetryAt = new Map<string, number>()
+const conversionSeqEpochs = new Map<number, number>()
+let conversionMutationEpoch = 0
 let serverSupportsConversions = Array.isArray(cached?.page.conversions)
 let lastFetchedMinSeq = cached?.page.messages[0]?.seq ?? 0
 let lastFetchedMaxSeq = cached?.page.messages[cached.page.messages.length - 1]?.seq ?? 0
 let lastOlderConversionsRefreshAt = 0
 
+function recordConversionMutationEpoch(seqs: number[]) {
+  ++conversionMutationEpoch
+  for (const seq of seqs) {
+    if (seq > 0) {
+      conversionSeqEpochs.delete(seq)
+      conversionSeqEpochs.set(seq, conversionMutationEpoch)
+    }
+  }
+  while (conversionSeqEpochs.size > MAX_CONVERSION_EPOCH_ENTRIES) {
+    const oldest = conversionSeqEpochs.keys().next().value
+    if (oldest === undefined) break
+    conversionSeqEpochs.delete(oldest)
+  }
+}
+
 function refreshStaleLoadedConversions(force = false) {
-  if (!isNativeChatProtocol() || !serverSupportsConversions || !active() || !props.visible || older.value) return
+  if (!serverSupportsConversions || !active() || !props.visible || older.value) return
   const now = Date.now()
-  const minGap = force ? OLDER_CONVERSIONS_FORCE_REFRESH_MS : OLDER_CONVERSIONS_REFRESH_MS
+  const native = isNativeChatProtocol()
+  const minGap = force
+    ? OLDER_CONVERSIONS_FORCE_REFRESH_MS
+    : native
+      ? OLDER_CONVERSIONS_REFRESH_MS
+      : BROWSER_OLDER_CONVERSIONS_REFRESH_MS
   if (now - lastOlderConversionsRefreshAt < minGap) return
-  const outsideSeqs = rows.value
-    .filter(
-      (m) =>
-        !m.recalled &&
-        m.seq > props.room.joinedSeq &&
-        (lastFetchedMinSeq <= 0 || m.seq < lastFetchedMinSeq || m.seq > lastFetchedMaxSeq),
-    )
-    .map((m) => m.seq)
-    .slice(-MAX_STALE_CONVERSION_SEQS)
-  if (!outsideSeqs.length) return
+  const outsideSet = new Set(
+    rows.value
+      .filter(
+        (m) =>
+          !m.recalled &&
+          m.seq > props.room.joinedSeq &&
+          (lastFetchedMinSeq <= 0 || m.seq < lastFetchedMinSeq || m.seq > lastFetchedMaxSeq),
+      )
+      .map((m) => m.seq),
+  )
+  if (!outsideSet.size) return
+  const prioritized: number[] = []
+  const added = new Set<number>()
+  const el = stream.value
+  if (el && outsideSet.size > MAX_STALE_CONVERSION_SEQS) {
+    const bounds = el.getBoundingClientRect()
+    for (const article of el.querySelectorAll<HTMLElement>('article[data-seq]')) {
+      const seq = Number(article.dataset.seq)
+      if (!outsideSet.has(seq) || added.has(seq)) continue
+      const box = article.getBoundingClientRect()
+      if (box.height > 0 && box.bottom > bounds.top && box.top < bounds.bottom) {
+        prioritized.push(seq)
+        added.add(seq)
+        if (prioritized.length >= MAX_STALE_CONVERSION_SEQS) break
+      }
+    }
+  }
+  if (prioritized.length < MAX_STALE_CONVERSION_SEQS) {
+    const remaining = [...outsideSet].filter((seq) => !added.has(seq)).sort((a, b) => a - b)
+    const roomLeft = MAX_STALE_CONVERSION_SEQS - prioritized.length
+    prioritized.push(...remaining.slice(-roomLeft))
+  }
+  const outsideSeqs = prioritized.sort((a, b) => a - b)
   lastOlderConversionsRefreshAt = now
   void store.refreshRoomConversions(id, outsideSeqs)
-}
-
-async function syncTodoConversion(targetSeqs: number[], taskId: string, waitForDesktopSync: boolean) {
-  if (waitForDesktopSync && typeof window.waoDesktop?.sync === 'function') {
-    await window.waoDesktop.sync('conversion').catch(() => {})
-    if (!active()) return
-  }
-  try {
-    const updated = await im.recordConversionsBatch(id, { seqs: targetSeqs, kind: 'todo', targetId: taskId })
-    if (!active()) return
-    serverSupportsConversions = true
-    store.resolveOptimisticConversions(id, props.room.joinedSeq, targetSeqs, 'todo', taskId)
-    mergeLocalConversions(targetSeqs, updated)
-    void store.notifyPeerConversionsChanged(id, targetSeqs)
-  } catch (error) {
-    console.debug('[chat-conversions] todo conversion deferred:', error)
-  }
-}
-
-async function syncNoteConversion(targetSeqs: number[], docId: string, waitForDesktopSync: boolean) {
-  if (waitForDesktopSync && typeof window.waoDesktop?.sync === 'function') {
-    await window.waoDesktop.sync('conversion').catch(() => {})
-    if (!active()) return
-  }
-  await store.refreshRoomConversions(id, targetSeqs)
-  if (!active()) return
-  const stillPending = store
-    .pendingOptimisticForRoom(id, props.room.joinedSeq)
-    .some((rec) => rec.kind === 'note' && rec.targetId === docId && targetSeqs.includes(rec.seq))
-  if (!stillPending) {
-    serverSupportsConversions = true
-    void store.notifyPeerConversionsChanged(id, targetSeqs)
-    return
-  }
-  try {
-    const updated = await im.recordConversionsBatch(id, { seqs: targetSeqs, kind: 'note', targetId: docId })
-    if (!active()) return
-    serverSupportsConversions = true
-    store.resolveOptimisticConversions(id, props.room.joinedSeq, targetSeqs, 'note', docId)
-    mergeLocalConversions(targetSeqs, updated)
-    void store.notifyPeerConversionsChanged(id, targetSeqs)
-  } catch (error) {
-    console.debug('[chat-conversions] note conversion deferred:', error)
-  }
 }
 
 function retryPendingOptimisticConversions() {
@@ -2520,56 +2524,29 @@ function retryPendingOptimisticConversions() {
       })
     }
   }
+  const waitForDesktopSync = Boolean(window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function')
   for (const [key, entry] of grouped) {
     const lastTry = optimisticRetryAt.get(key) ?? 0
     if (now - lastTry < OPTIMISTIC_RETRY_INTERVAL_MS) continue
     optimisticRetryAt.set(key, now)
     if (entry.kind === 'orca') {
-      void recordOrcaConversion({
-        roomId: id,
-        seqs: entry.seqs,
-        targetId: entry.targetId,
-        botName: entry.label,
-        status: entry.status,
-      }).then(async (res) => {
-        if (!active()) return
+      void store.syncOrcaConversion(props.room, entry.seqs, entry.targetId, entry.label, entry.status).then((res) => {
         if (res.degraded) {
           serverSupportsConversions = false
           return
         }
-        if (!res.synced) return
-        serverSupportsConversions = true
-        if (res.conversions?.length) {
-          store.applyRoomConversions(id, entry.seqs, res.conversions)
-        } else {
-          await store.refreshRoomConversions(id, entry.seqs)
-        }
-        if (active()) {
-          store.resolveOptimisticConversions(id, props.room.joinedSeq, entry.seqs, 'orca', entry.targetId)
-          void store.notifyPeerConversionsChanged(id, entry.seqs)
-        }
+        if (res.synced) serverSupportsConversions = true
       })
     } else if (entry.kind === 'todo') {
-      void syncTodoConversion(entry.seqs, entry.targetId, false)
+      void store.syncTodoConversion(props.room, entry.seqs, entry.targetId, waitForDesktopSync).then((ok) => {
+        if (ok) serverSupportsConversions = true
+      })
     } else {
-      void syncNoteConversion(entry.seqs, entry.targetId, false)
+      void store.syncNoteConversion(props.room, entry.seqs, entry.targetId, waitForDesktopSync).then((ok) => {
+        if (ok) serverSupportsConversions = true
+      })
     }
   }
-}
-
-function mergeLocalConversions(seqs: number[], items: im.MessageConversion[]) {
-  const seqSet = new Set(seqs)
-  pageConversions.value = [
-    ...pageConversions.value.filter((item) => !seqSet.has(item.seq)),
-    ...items.filter((item) => seqSet.has(item.seq)),
-  ]
-  lastRenderedPageSignature = pageContentSignature(
-    rows.value,
-    reactions.value,
-    pageAttachments.value,
-    pageConversions.value,
-  )
-  store.applyRoomConversions(id, seqs, items)
 }
 
 function openConversionTarget(item: im.MessageConversion) {
@@ -2587,6 +2564,7 @@ watch(
   () => store.conversionSignal,
   (signal) => {
     if (!signal || signal.roomId !== id) return
+    recordConversionMutationEpoch(signal.seqs)
     const seqSet = new Set(signal.seqs)
     pageConversions.value = [
       ...pageConversions.value.filter((item) => !seqSet.has(item.seq)),
@@ -2675,9 +2653,12 @@ async function toInbox(messages: im.Message[]) {
         targetRoute: '/todo?task=' + taskId,
       })
       if (window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function') {
-        void syncTodoConversion(seqs, taskId, true)
+        void store.syncTodoConversion(props.room, seqs, taskId, true).then((ok) => {
+          if (ok) serverSupportsConversions = true
+        })
       } else {
-        await syncTodoConversion(seqs, taskId, false)
+        const ok = await store.syncTodoConversion(props.room, seqs, taskId, false)
+        if (ok) serverSupportsConversions = true
       }
     }
     choosing.value = false
@@ -2760,11 +2741,14 @@ async function toNote(messages: im.Message[]) {
       targetStatus: null,
       targetRoute: '/notes?note=' + savedId,
     })
-    void syncNoteConversion(
+    void store.syncNoteConversion(
+      props.room,
       seqs,
       savedId,
       Boolean(window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function'),
-    )
+    ).then((ok) => {
+      if (ok) serverSupportsConversions = true
+    })
     choosing.value = false
     selected.value = []
     toast('已存为小记', 'ri-sticky-note-line')
@@ -2819,11 +2803,14 @@ async function save() {
         targetStatus: null,
         targetRoute: '/notes?note=' + key,
       })
-      void syncNoteConversion(
+      void store.syncNoteConversion(
+        props.room,
         seqs,
         key,
         Boolean(window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function'),
-      )
+      ).then((ok) => {
+        if (ok) serverSupportsConversions = true
+      })
     }
     toast('已存为小记', 'ri-sticky-note-line')
   } catch (e) {
@@ -2880,6 +2867,11 @@ watch(
     reactions.value = [...entry.page.reactions]
     pageAttachments.value = [...(entry.page.attachments ?? [])]
     pageConversions.value = [...(entry.page.conversions ?? [])]
+    if (Array.isArray(entry.page.conversions)) serverSupportsConversions = true
+    if (entry.page.messages.length) {
+      lastFetchedMinSeq = entry.page.messages[0]!.seq
+      lastFetchedMaxSeq = entry.page.messages[entry.page.messages.length - 1]!.seq
+    }
     lastRenderedPageSignature = pageContentSignature(rows.value, reactions.value, pageAttachments.value, pageConversions.value)
     hasOlder.value = (entry.page.messages[0]?.seq ?? 0) > props.room.joinedSeq + 1
     outbox.reconcile(id, entry.page.messages)
@@ -2926,9 +2918,11 @@ function focusWindow() {
   const shouldOpenLatest = props.room.unread && props.room.lastSeq > blurredAtSeq && canRead
   if (shouldOpenLatest) openLatest()
   else autoReadVisible()
-  if (canRead && native) {
-    void store.syncOptimisticConversionsFromBridge(false)
-    if (!shouldOpenLatest) void poll.trigger()
+  if (canRead) {
+    if (native) {
+      void store.syncOptimisticConversionsFromBridge(false)
+      if (!shouldOpenLatest) void poll.trigger()
+    }
     refreshStaleLoadedConversions(true)
   }
   updateReadingLock()
@@ -2940,8 +2934,8 @@ function visibilityChanged() {
     else autoReadVisible()
     if (isNativeChatProtocol()) {
       void store.syncOptimisticConversionsFromBridge(false)
-      refreshStaleLoadedConversions(true)
     }
+    refreshStaleLoadedConversions(true)
   }
   updateReadingLock()
 }

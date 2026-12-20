@@ -190,8 +190,14 @@ final class Workspace: ObservableObject {
     @Published private(set) var syncingLocal = false
     @Published private(set) var lastSyncedAt: Date?
     @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
+    struct ConversionUpdate: Equatable {
+        let roomId: String
+        let seqs: [Int]
+        let items: [MessageConversionItem]?
+    }
     @Published private(set) var conversionEventTick = 0
     @Published private(set) var lastConversionEvent: APIClient.ConversationEvent?
+    @Published private(set) var lastConversionUpdate: ConversionUpdate?
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
 
@@ -615,9 +621,11 @@ final class Workspace: ObservableObject {
     }
 
     func applyServerConversions(_ items: [MessageConversionItem], in room: String, for seqs: [Int]) {
-        guard var timeline = cachedTimeline(room) else { return }
-        timeline.applyConversions(items, for: seqs)
-        storeTimeline(timeline, in: room)
+        if var timeline = cachedTimeline(room) {
+            timeline.applyConversions(items, for: seqs)
+            storeTimeline(timeline, in: room)
+        }
+        lastConversionUpdate = ConversionUpdate(roomId: room, seqs: seqs, items: items)
         lastConversionEvent = APIClient.ConversationEvent(roomId: room, seqs: seqs)
         conversionEventTick += 1
     }
@@ -627,6 +635,7 @@ final class Workspace: ObservableObject {
         if let fetched = try? await api.conversions(in: event.roomId, seqs: event.seqs) {
             applyServerConversions(fetched, in: event.roomId, for: event.seqs)
         } else {
+            lastConversionUpdate = ConversionUpdate(roomId: event.roomId, seqs: event.seqs, items: nil)
             lastConversionEvent = event
             conversionEventTick += 1
         }

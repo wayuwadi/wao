@@ -574,4 +574,25 @@ describe("transport localFirst", () => {
     expect(references(taskRow)).toEqual(["/api/images/imgabc123/raw"]);
     expect(references(noteRow)).toEqual(["/api/images/imgabc123/raw"]);
   });
+
+  it("localFirst 下 /api/orca/nodes 与 /api/orca/dispatches 直连远端不走本地读写", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn(async (cfg) => ({
+      data: { code: 0, message: "success", data: cfg.url === "/api/orca/nodes" ? { nodes: [] } : { dispatch: { id: "d1" }, conversions: [] } },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: cfg,
+    }));
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    const nodes = await http.get("/api/orca/nodes");
+    expect(nodes.data.data).toEqual({ nodes: [] });
+    const dispatch = await http.post("/api/orca/dispatches", { roomId: "r1", seqs: [1] });
+    expect(dispatch.data.data).toEqual({ dispatch: { id: "d1" }, conversions: [] });
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(network).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: "/api/orca/nodes", method: "get" }));
+    expect(network).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: "/api/orca/dispatches", method: "post" }));
+  });
 });

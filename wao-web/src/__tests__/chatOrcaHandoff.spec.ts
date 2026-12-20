@@ -208,9 +208,10 @@ describe('chatOrcaHandoff 纯函数提取与脱敏', () => {
 
     expect(sanitizeOrcaTargetId('wao_abc123')).toBe('wao_abc123')
     expect(sanitizeOrcaDisplayLabel('https://only-url.test orcawh_123')).toBe('Orca')
+    expect(sanitizeOrcaDisplayLabel('task-helper desk-bot sk-secret123')).toBe('task-helper desk-bot')
   })
 
-  it('recordOrcaConversion 在 404 或未启用时优雅降级不抛错', async () => {
+  it('recordOrcaConversion 在 404 或未启用时优雅降级不抛错，且业务 404 标记为 invalid 而非 degraded', async () => {
     vi.spyOn(http, 'post').mockRejectedValueOnce({ response: { status: 404 } })
     const res404 = await recordOrcaConversion({
       roomId: room.id,
@@ -219,6 +220,17 @@ describe('chatOrcaHandoff 纯函数提取与脱敏', () => {
       botName: 'Demo Bot',
     })
     expect(res404).toEqual({ synced: false, degraded: true })
+
+    vi.spyOn(http, 'post').mockRejectedValueOnce({
+      response: { status: 404, data: { message: '消息已撤回或不存在' } },
+    })
+    const resRecalled = await recordOrcaConversion({
+      roomId: room.id,
+      seqs: [1],
+      targetId: 'wao_test_recalled',
+      botName: 'Demo Bot',
+    })
+    expect(resRecalled).toEqual({ synced: false, degraded: false, invalid: true })
 
     vi.spyOn(http, 'post').mockRejectedValueOnce({
       response: { status: 400, data: { message: '共享转存功能未启用' } },

@@ -493,5 +493,60 @@ private final class StubURLProtocol: URLProtocol {
         let remaining = space.cachedTimeline("chat")?.conversions[1] ?? []
         #expect(remaining.isEmpty)
     }
+
+    @MainActor @Test func peerConversionsDisplayAllKindsChunkBy60AndPublishUpdatesWithoutCache() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: true)
+        var requestedSeqCounts: [Int] = []
+        var failConversions = false
+        let peerBatchJSON = #"""
+        [
+          {"id":"p-todo","seq":10,"kind":"todo","status":"active","creatorId":"peer","creatorName":"娃弟","mine":false,"accessible":false},
+          {"id":"p-task","seq":10,"kind":"task","status":"active","creatorId":"peer","creatorName":"娃弟","mine":false,"accessible":true,"targetId":"t-shared","targetTitle":"共享任务","targetStatus":"进行中","targetRoute":"/projects/p1?task=t-shared"},
+          {"id":"p-note","seq":10,"kind":"note","status":"active","creatorId":"peer","creatorName":"娃弟","mine":false,"accessible":false},
+          {"id":"p-orca","seq":10,"kind":"orca","status":"succeeded","creatorId":"peer","creatorName":"娃弟","mine":false,"accessible":false,"meta":{"label":"task-helper"}}
+        ]
+        """#
+        let api = makeClient { req in
+            if req.httpMethod == "GET", let url = req.url, url.path.hasSuffix("/conversions") {
+                if failConversions {
+                    return (500, self.envelope("null"))
+                }
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let seqsParam = components?.queryItems?.first(where: { $0.name == "seqs" })?.value ?? ""
+                let seqs = seqsParam.split(separator: ",").filter { !$0.isEmpty }
+                requestedSeqCounts.append(seqs.count)
+                return (200, self.envelope(seqs.contains("10") ? peerBatchJSON : "[]"))
+            }
+            return (200, self.envelope("null"))
+        }
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: net)
+
+        // 1. 超过 60 条 seq 必须自动分片，每片 <= 60。
+        let manySeqs = Array(1...125) + [10]
+        let chunked = try await space.api.conversions(in: "r-new", seqs: manySeqs)
+        #expect(requestedSeqCounts == [60, 60, 5])
+        #expect(chunked.map(\.kind) == [.todo, .task, .note, .orca])
+
+        // 2. 成员 B 无须过滤 mine，即可展示他人创建的全部 4 类标识。
+        let merged = space.effectiveConversions(in: "r-new", seq: 10, server: chunked)
+        #expect(merged.map(\.id) == ["p-todo", "p-task", "p-note", "p-orca"])
+
+        // 3. 即使尚无 cachedTimeline，handleConversationEvent 仍发布 lastConversionUpdate（items 非 nil）。
+        let initialTick = space.conversionEventTick
+        await space.handleConversationEvent(APIClient.ConversationEvent(roomId: "r-new", seqs: [10]))
+        #expect(space.conversionEventTick == initialTick + 1)
+        #expect(space.lastConversionUpdate?.roomId == "r-new")
+        #expect(space.lastConversionUpdate?.seqs == [10])
+        #expect(space.lastConversionUpdate?.items?.count == 4)
+
+        // 4. 事件回读失败时发出 items == nil 的更新信号，通知视图清理 ETag 并重试刷新。
+        failConversions = true
+        await space.handleConversationEvent(APIClient.ConversationEvent(roomId: "r-new", seqs: [10]))
+        #expect(space.conversionEventTick == initialTick + 2)
+        #expect(space.lastConversionUpdate?.roomId == "r-new")
+        #expect(space.lastConversionUpdate?.items == nil)
+    }
 }
 #endif

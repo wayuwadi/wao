@@ -3321,4 +3321,187 @@ describe('聊天发送与阅读', () => {
       localStorage.clear()
     }
   })
+
+  it('双成员场景：成员 B 停留在非 SSE（wao:）会话中收到新消息 3666..3730 后仍能刷新并渲染成员 A 对 seq 3664 的 orca/todo/note 标识', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    const origLocation = window.location
+    vi.stubGlobal('location', { ...origLocation, protocol: 'wao:', origin: 'wao://localhost' })
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    try {
+      const peerConvs: api.MessageConversion[] = [
+        {
+          id: 'srv-peer-orca-3664',
+          seq: 3664,
+          kind: 'orca',
+          status: 'succeeded',
+          creatorId: 'a',
+          creatorName: '娃弟',
+          mine: false,
+          accessible: false,
+          targetId: null,
+          targetTitle: null,
+          targetStatus: null,
+          targetRoute: null,
+          meta: { label: 'task-helper' },
+        },
+        {
+          id: 'srv-peer-todo-3664',
+          seq: 3664,
+          kind: 'todo',
+          status: 'active',
+          creatorId: 'a',
+          creatorName: '娃弟',
+          mine: false,
+          accessible: false,
+          targetId: null,
+          targetTitle: null,
+          targetStatus: null,
+          targetRoute: null,
+        },
+        {
+          id: 'srv-peer-note-3664',
+          seq: 3664,
+          kind: 'note',
+          status: 'active',
+          creatorId: 'a',
+          creatorName: '娃弟',
+          mine: false,
+          accessible: false,
+          targetId: null,
+          targetTitle: null,
+          targetStatus: null,
+          targetRoute: null,
+        },
+      ]
+      const initialPage: api.Page = { ...page(3650, 3665), conversions: [] }
+      const withNewNear: api.Page = { ...page(3650, 3678), conversions: peerConvs }
+      const slidOutside: api.Page = { ...page(3671, 3730), conversions: [] }
+      const messagesSpy = vi
+        .spyOn(api, 'messages')
+        .mockResolvedValueOnce(initialPage)
+        .mockResolvedValueOnce(withNewNear)
+        .mockResolvedValueOnce(slidOutside)
+        .mockResolvedValue(api.NOT_MODIFIED as unknown as api.Page)
+      const fetchConversionsSpy = vi.spyOn(api, 'fetchConversions').mockResolvedValueOnce(peerConvs)
+
+      await start({ ...room, lastSeq: 3665, readSeq: 3665 }, document.body)
+      expect(w.find('[data-seq="3664"] .im-conv-chip').exists()).toBe(false)
+
+      // 阶段 1：成员 A 对 seq 3664 转存，同时新消息 3666..3678 到达（seq 3664 仍在最新 60 条分页内）
+      await w.setProps({ room: { ...room, lastSeq: 3678, readSeq: 3665 } })
+      await flushPromises()
+      expect(w.findAll('[data-seq="3664"] .im-conv-chip').map((c) => c.text())).toEqual(['待办', '小记', 'Orca'])
+
+      // 阶段 2：更多新消息 3679..3730 到达使 seq 3664 滑出最新 60 条分页，聚焦后通过 fetchConversions 刷新仍保留全部 3 个标识
+      await w.setProps({ room: { ...room, lastSeq: 3730, readSeq: 3665 } })
+      await flushPromises()
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(messagesSpy.mock.calls.length).toBeGreaterThanOrEqual(3)
+      expect(fetchConversionsSpy).toHaveBeenCalled()
+      expect(fetchConversionsSpy.mock.calls[0]?.[1]).toContain(3664)
+      expect(w.findAll('[data-seq="3664"] .im-conv-chip').map((c) => c.text())).toEqual(['待办', '小记', 'Orca'])
+    } finally {
+      vi.unstubAllGlobals()
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
+
+  it('在途 reload() 返回旧快照时不会覆盖已通过 conversionSignal 到达的新转存标识', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    try {
+      const initialPage: api.Page = { ...page(1, 5), conversions: [] }
+      const staleReload = defer<api.Page>()
+      vi.spyOn(api, 'messages')
+        .mockResolvedValueOnce(initialPage)
+        .mockReturnValueOnce(staleReload.promise)
+
+      await start({ ...room, lastSeq: 5, readSeq: 5 }, document.body)
+      expect(w.find('[data-seq="3"] .im-conv-chip').exists()).toBe(false)
+
+      // 发起 reload()，此时响应尚未返回
+      await w.setProps({ room: { ...room, lastSeq: 6, readSeq: 5 } })
+      await flushPromises()
+
+      // 在途期间 SSE 推来成员 A 对 seq 3 的 Orca 转存记录
+      const convStore = useConversations()
+      convStore.applyRoomConversions(room.id, [3], [
+        {
+          id: 'srv-fresh-3',
+          seq: 3,
+          kind: 'orca',
+          status: 'succeeded',
+          creatorId: 'a',
+          creatorName: '娃弟',
+          mine: false,
+          accessible: false,
+          targetId: null,
+          targetTitle: null,
+          targetStatus: null,
+          targetRoute: null,
+          meta: { label: 'Orca' },
+        },
+      ])
+      await flushPromises()
+      expect(w.find('[data-seq="3"] .im-conv-chip.is-orca').exists()).toBe(true)
+
+      // 随后旧快照到达（conversions 为空），不得把已收到的标识覆盖回空
+      staleReload.resolve({ ...page(1, 6), conversions: [] })
+      await flushPromises()
+      expect(w.find('[data-seq="3"] .im-conv-chip.is-orca').exists()).toBe(true)
+    } finally {
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
+
+  it('Mac localFirst 下发起转任务或转小记后立即卸载 RoomThread，后台仍完成 sync 与补报', async () => {
+    localStorage.clear()
+    try {
+      const syncDeferred = defer<void>()
+      const desktopSync = vi.fn().mockReturnValue(syncDeferred.promise)
+      window.waoDesktop = { localFirst: true, sync: desktopSync } as never
+      vi.spyOn(api, 'messages').mockResolvedValue({ ...page(1, 1), conversions: [] })
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      const recordSpy = vi.spyOn(api, 'recordConversionsBatch').mockResolvedValue([
+        {
+          id: 'srv-unmount-todo',
+          seq: 1,
+          kind: 'todo',
+          status: 'active',
+          creatorId: 'b',
+          creatorName: '我',
+          mine: true,
+          accessible: true,
+          targetId: 'todo-unmount-1',
+          targetTitle: '消息1',
+          targetStatus: '待办',
+          targetRoute: '/todo?task=todo-unmount-1',
+        },
+      ])
+      addTask.mockReset().mockResolvedValueOnce({ task: { id: 'todo-unmount-1' }, persisted: true })
+
+      await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      await w.get('[data-seq="1"] [aria-label="转任务"]').trigger('click')
+      await flushPromises()
+      expect(desktopSync).toHaveBeenCalledWith('conversion')
+      expect(recordSpy).not.toHaveBeenCalled()
+
+      // 用户立即切换会话/页面导致 RoomThread 卸载
+      w.unmount()
+      w = undefined!
+
+      // 桌面同步随后完成，store 级任务仍必须继续上报 POST /conversions/batch 并清理乐观项
+      syncDeferred.resolve()
+      await flushPromises()
+      expect(recordSpy).toHaveBeenCalledWith('r', { seqs: [1], kind: 'todo', targetId: 'todo-unmount-1' })
+      expect(useConversations().pendingOptimisticForRoom('r', room.joinedSeq)).toHaveLength(0)
+    } finally {
+      delete window.waoDesktop
+      localStorage.clear()
+    }
+  })
 })

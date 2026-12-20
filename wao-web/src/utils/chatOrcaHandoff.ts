@@ -444,6 +444,7 @@ export function sanitizeOrcaDisplayLabel(raw?: string | null): string {
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/(?:https?|orca):\/\/\S+/gi, '')
     .replace(/\b(?:orcawh_|wao_workspace_)\S*/gi, '')
+    .replace(/(?<![A-Za-z0-9])sk-\S*/gi, '')
     .replace(/\bBearer\s+\S+/gi, '')
     .replace(/\borca_session_id[:_-]?\S*/gi, '')
     .replace(/\bmsg_[A-Za-z0-9_-]+/gi, '')
@@ -461,7 +462,7 @@ export async function recordOrcaConversion(input: {
   targetId?: string
   botName: string
   status?: OrcaConversionStatus
-}): Promise<{ synced: boolean; degraded: boolean; conversions?: MessageConversion[] }> {
+}): Promise<{ synced: boolean; degraded: boolean; invalid?: boolean; conversions?: MessageConversion[] }> {
   const seqs = Array.from(new Set(input.seqs.filter((seq) => Number.isInteger(seq) && seq > 0))).sort(
     (a, b) => a - b,
   )
@@ -486,6 +487,11 @@ export async function recordOrcaConversion(input: {
     const failure = error as { status?: number; response?: { status?: number; data?: { message?: string } }; message?: string }
     const status = failure?.response?.status ?? failure?.status
     const message = String(failure?.response?.data?.message ?? failure?.message ?? '')
+    const isBusinessNotFound = status === 404 && /消息已撤回|消息不可见|会话不存在|不存在或已退出/.test(message)
+    if (isBusinessNotFound) {
+      console.debug('[chat-conversions] orca conversion target invalid:', message)
+      return { synced: false, degraded: false, invalid: true }
+    }
     if (status === 404 || status === 405 || status === 501 || /未启用|不支持/.test(message)) {
       console.debug('[chat-conversions] orca conversion degraded:', status ?? message)
       return { synced: false, degraded: true }

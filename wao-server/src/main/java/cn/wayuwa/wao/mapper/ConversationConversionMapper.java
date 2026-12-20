@@ -76,7 +76,7 @@ public interface ConversationConversionMapper {
     @Insert("""
             INSERT INTO im_message_conversion (id, room_id, seq, kind, creator_id, target_id, status, meta_json, created_at, updated_at)
             VALUES (#{id}, #{roomId}, #{seq}, #{kind}, #{creatorId}, #{targetId}, #{status}, #{metaJson}, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))
-            ON DUPLICATE KEY UPDATE status = #{status}, meta_json = #{metaJson}, updated_at = CURRENT_TIMESTAMP(6)
+            ON DUPLICATE KEY UPDATE kind = #{kind}, creator_id = #{creatorId}, status = #{status}, meta_json = #{metaJson}, updated_at = CURRENT_TIMESTAMP(6)
             """)
     void upsert(
             @Param("id") String id,

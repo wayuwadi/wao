@@ -447,6 +447,16 @@ public class ConversationConversionService {
         publishByRoomSeqs(affected, "upsert", "note");
     }
 
+    /** 批量小记权限或容器变更（如知识库权限切换）时通知受影响会话失效并重算可见性。 */
+    public void notifyNotesChanged(Collection<String> docIds) {
+        if (docIds == null || docIds.isEmpty()) return;
+        List<String> valid = docIds.stream().filter(StringUtils::hasText).distinct().toList();
+        if (valid.isEmpty()) return;
+        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTargets(NOTE_KINDS, valid);
+        if (affected == null || affected.isEmpty()) return;
+        publishByRoomSeqs(affected, "upsert", "note");
+    }
+
     private Row findExistingForUpsert(String roomId, long seq, String canonicalKind, String targetId) {
         Row exact = conversions.findByUnique(roomId, seq, canonicalKind, targetId);
         if (exact != null) return exact;

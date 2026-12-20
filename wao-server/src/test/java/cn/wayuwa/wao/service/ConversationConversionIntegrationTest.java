@@ -305,4 +305,133 @@ class ConversationConversionIntegrationTest {
         assertThat(sseResp.getHeader("Cache-Control")).isEqualTo("no-store");
         assertThat(sseResp.getHeader("X-Accel-Buffering")).isEqualTo("no");
     }
+
+    @Test
+    void dualMemberSharedVisibilityCoversAllFourKindsAndRejectsOutsider() throws Exception {
+        // 准备：共享项目任务、会话外成员 d（不在 im_participant）
+        jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('d','外人','外','#8a8a8a','成员')");
+        jdbc.update("INSERT INTO task(id,title,project_id,status,pr,owner_id) VALUES ('task-shared','共享项目任务','proj-shared','进行中','P1','a')");
+
+        AtomicReference<String> actor = new AtomicReference<>("b");
+        CurrentMember current = mock(CurrentMember.class);
+        when(current.id(any())).thenAnswer(inv -> actor.get());
+        ConversationController controller = new ConversationController(conversationService, current, null, null, null);
+        ReflectionTestUtils.setField(controller, "conversions", conversionService);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new cn.wayuwa.wao.common.GlobalExceptionHandler())
+                .build();
+
+        // 成员 B 先拉取消息页并缓存 ETag
+        var initialB = mvc.perform(get("/api/conversations/r1/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.conversions").isEmpty())
+                .andReturn();
+        String etagB1 = initialB.getResponse().getHeader(HttpHeaders.ETAG);
+        assertThat(etagB1).isNotBlank();
+
+        // 确认 ConversionTableOrcaStatusSink 不会误杀含 task-/ask- 的合法 Bot 名称
+        assertThat(ConversionTableOrcaStatusSink.sanitizeLabel("task-helper")).isEqualTo("task-helper");
+        assertThat(ConversionTableOrcaStatusSink.sanitizeLabel("ask-ai")).isEqualTo("ask-ai");
+        assertThat(ConversionTableOrcaStatusSink.sanitizeLabel("sk-secret123")).isEqualTo("Orca");
+
+        // 成员 A 对 seq=2 登记全部 4 类（共 5 条）：orca / 私有 todo / 私有 task / 共享 task / 私有 note
+        actor.set("a");
+        String orcaBody = json.writeValueAsString(Map.of(
+                "seqs", List.of(2),
+                "kind", "orca",
+                "targetId", "handoff-dual-1",
+                "status", "succeeded",
+                "meta", Map.of("label", "task-helper")));
+        mvc.perform(post("/api/conversations/r1/conversions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(orcaBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].kind").value("orca"))
+                .andExpect(jsonPath("$.data[0].meta.label").value("task-helper"));
+
+        conversionService.record("a", "r1", 2, "todo", "todo-a", "active", null);
+        conversionService.record("a", "r1", 2, "task", "task-priv", "active", null);
+        conversionService.record("a", "r1", 2, "task", "task-shared", "active", null);
+        conversionService.record("a", "r1", 2, "note", "note-a", "active", null);
+
+        // 成员 B 携带旧 ETag 刷新 GET /messages 必须返回 200（新 ETag）并看到全部 5 条标识，私有项严格脱敏
+        actor.set("b");
+        var refreshedB = mvc.perform(get("/api/conversations/r1/messages").header(HttpHeaders.IF_NONE_MATCH, etagB1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.conversions.length()").value(5))
+                .andReturn();
+        assertThat(refreshedB.getResponse().getHeader(HttpHeaders.ETAG)).isNotEqualTo(etagB1);
+
+        var pageItems = json.readTree(refreshedB.getResponse().getContentAsString()).path("data").path("conversions");
+        var byKindAndAccess = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+        pageItems.forEach(byKindAndAccess::add);
+
+        var orcaNode = byKindAndAccess.stream().filter(n -> "orca".equals(n.path("kind").asText())).findFirst().orElseThrow();
+        assertThat(orcaNode.path("mine").asBoolean()).isFalse();
+        assertThat(orcaNode.path("accessible").asBoolean()).isFalse();
+        assertThat(orcaNode.path("targetId").isNull()).isTrue();
+        assertThat(orcaNode.path("creatorId").asText()).isEqualTo("a");
+        assertThat(orcaNode.path("meta").path("label").asText()).isEqualTo("task-helper");
+
+        var todoNode = byKindAndAccess.stream().filter(n -> "todo".equals(n.path("kind").asText())).findFirst().orElseThrow();
+        assertThat(todoNode.path("mine").asBoolean()).isFalse();
+        assertThat(todoNode.path("accessible").asBoolean()).isFalse();
+        assertThat(todoNode.path("targetId").isNull()).isTrue();
+        assertThat(todoNode.path("targetTitle").isNull()).isTrue();
+        assertThat(todoNode.path("targetStatus").isNull()).isTrue();
+        assertThat(todoNode.path("targetRoute").isNull()).isTrue();
+
+        var privTaskNode = byKindAndAccess.stream()
+                .filter(n -> "task".equals(n.path("kind").asText()) && !n.path("accessible").asBoolean())
+                .findFirst()
+                .orElseThrow();
+        assertThat(privTaskNode.path("mine").asBoolean()).isFalse();
+        assertThat(privTaskNode.path("targetId").isNull()).isTrue();
+        assertThat(privTaskNode.path("targetTitle").isNull()).isTrue();
+        assertThat(privTaskNode.path("targetStatus").isNull()).isTrue();
+        assertThat(privTaskNode.path("targetRoute").isNull()).isTrue();
+
+        var sharedTaskNode = byKindAndAccess.stream()
+                .filter(n -> "task".equals(n.path("kind").asText()) && n.path("accessible").asBoolean())
+                .findFirst()
+                .orElseThrow();
+        assertThat(sharedTaskNode.path("mine").asBoolean()).isFalse();
+        assertThat(sharedTaskNode.path("targetId").asText()).isEqualTo("task-shared");
+        assertThat(sharedTaskNode.path("targetRoute").asText()).isEqualTo("/projects/proj-shared?task=task-shared");
+
+        var noteNode = byKindAndAccess.stream().filter(n -> "note".equals(n.path("kind").asText())).findFirst().orElseThrow();
+        assertThat(noteNode.path("mine").asBoolean()).isFalse();
+        assertThat(noteNode.path("accessible").asBoolean()).isFalse();
+        assertThat(noteNode.path("targetId").isNull()).isTrue();
+        assertThat(noteNode.path("targetTitle").isNull()).isTrue();
+        assertThat(noteNode.path("targetRoute").isNull()).isTrue();
+
+        // 成员 B 通过 GET /conversions?seqs=2 同样拿到全部 5 条一致脱敏结果
+        mvc.perform(get("/api/conversations/r1/conversions").param("seqs", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(5));
+
+        // 撤销后由另一成员重新登记同一 (room, seq, kind, targetId)，creatorId 应更新为新操作人 b
+        String orcaId = orcaNode.path("id").asText();
+        conversionService.revoke("a", "r1", 2, orcaId);
+        var recreated = conversionService.record("b", "r1", 2, "orca", "handoff-dual-1", "running", Map.of("label", "task-helper"));
+        assertThat(recreated).hasSize(5);
+        var recreatedOrca = recreated.stream().filter(i -> "orca".equals(i.kind())).findFirst().orElseThrow();
+        assertThat(recreatedOrca.id()).isEqualTo(orcaId);
+        assertThat(recreatedOrca.creatorId()).isEqualTo("b");
+        assertThat(recreatedOrca.creatorName()).isEqualTo("娃弟");
+        assertThat(recreatedOrca.mine()).isTrue();
+        assertThat(recreatedOrca.status()).isEqualTo("running");
+
+        // 会话外成员 d 访问 messages / conversions / batch 全部拒绝（404）
+        actor.set("d");
+        mvc.perform(get("/api/conversations/r1/messages"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/conversations/r1/conversions").param("seqs", "2"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/conversations/r1/conversions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(orcaBody))
+                .andExpect(status().isNotFound());
+    }
 }

@@ -36,10 +36,12 @@ function parseConversionEvent(event?: Event): ConversationConversionBatchEvent |
  */
 export function connectConversationEvents(
   onBatch: (event: ConversationConversionBatchEvent) => void,
+  onReconnect?: () => void,
 ): () => void {
   if (typeof EventSource === 'undefined' || isNativeChatProtocol()) return () => undefined
   const stream = new EventSource('/api/conversations/events', { withCredentials: true })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let readyCount = 0
   const pending = new Map<string, Set<number>>()
 
   const flush = () => {
@@ -52,6 +54,11 @@ export function connectConversationEvents(
     }
   }
 
+  const onReady = () => {
+    readyCount += 1
+    if (readyCount > 1) onReconnect?.()
+  }
+
   const onChanged = (event?: Event) => {
     const item = parseConversionEvent(event)
     if (!item) return
@@ -61,8 +68,11 @@ export function connectConversationEvents(
     if (!timer) timer = setTimeout(flush, 150)
   }
 
+  stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
   return () => {
+    stream.removeEventListener?.('ready', onReady)
+    stream.removeEventListener?.('conversion_changed', onChanged)
     stream.close()
     clearTimeout(timer)
     timer = undefined

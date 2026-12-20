@@ -292,10 +292,14 @@ struct ConversationView: View {
             else { Task { await refresh() } }
         }
         .onChange(of: space.conversionEventTick) {
-            guard visible, phase == .active, let event = space.lastConversionEvent, event.roomId == chat.id else { return }
-            if let cached = space.cachedTimeline(chat.id) {
-                timeline.applyConversions(event.seqs.flatMap { cached.conversions[$0] ?? [] }, for: event.seqs)
-                latestPageEtag = nil
+            guard visible, phase == .active, let update = space.lastConversionUpdate, update.roomId == chat.id else { return }
+            latestPageEtag = nil
+            if let items = update.items {
+                timeline.applyConversions(items, for: update.seqs)
+            } else if loading {
+                refreshRequested = true
+            } else {
+                Task { await refresh() }
             }
         }
         .onAppear { visible = true; space.activeChat = chat.id }

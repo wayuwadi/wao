@@ -971,7 +971,7 @@ export async function prepareDesktopUpload(config: InternalAxiosRequestConfig) {
 }
 
 const ALWAYS_ONLINE_RE =
-  /^\/api\/(?:conversations|ai|lookup|assistant|tianren|share|client|updates|agy-quota|presence)\b|^\/api\/materials\/shares\b|^\/api\/docs\/[^/]+\/public-shares\b|^\/api\/docs\/notes\/(?:ai-|polish-|visual-recap|originals)|^\/api\/drawings\/(?:photo-jobs|layout-jobs)|^\/api\/tasks\/[^/]+\/nl|^\/api\/calendar\/important-dates\/date-conversion$/;
+  /^\/api\/(?:conversations|orca|ai|lookup|assistant|tianren|share|client|updates|agy-quota|presence)\b|^\/api\/materials\/shares\b|^\/api\/docs\/[^/]+\/public-shares\b|^\/api\/docs\/notes\/(?:ai-|polish-|visual-recap|originals)|^\/api\/drawings\/(?:photo-jobs|layout-jobs)|^\/api\/tasks\/[^/]+\/nl|^\/api\/calendar\/important-dates\/date-conversion$/;
 
 export function installTransport(
   http: AxiosInstance,
