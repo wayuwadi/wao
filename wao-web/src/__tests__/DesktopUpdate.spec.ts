@@ -140,6 +140,8 @@ it('后台准备好后展示可直接重启，不会主动安装', async () => {
   view.getComponent({ name: 'Popover' }).vm.$emit('open-change', true)
   await view.vm.$nextTick()
   expect(view.text()).toContain('更新已就绪')
+  expect(view.text()).toContain('点击后直接关闭并升级重启，无需等待构建。')
+  expect(view.text()).not.toContain('点击后保存当前工作并重启')
   expect(view.get('button').attributes('aria-label')).toContain('重启并升级')
   expect(restartUpdate).not.toHaveBeenCalled()
   await view.get('button').trigger('click')

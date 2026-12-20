@@ -35,7 +35,7 @@ export function autoUpdate(options: {
   prepare: () => Promise<Release | null>;
   beforeSave?: () => Promise<boolean>;
   save: () => Promise<boolean>;
-  confirmSkipSave?: () => Promise<boolean>;
+  saveTimeoutMs?: number;
   withSavedWindows?: (install: () => Promise<void>) => Promise<void>;
   install: (version: string) => Promise<void>;
   wait?: () => Promise<boolean>;
@@ -163,7 +163,7 @@ export function autoUpdate(options: {
       const report = (stage: BuildStage) => {
         if (run !== epoch || state.phase !== "building" || !Object.hasOwn(buildStages, stage)) return;
         state.buildStage = stage;
-        state.message = buildStages[stage].title + "，可继续使用 WAO。完成后将自动保存并重启。";
+        state.message = buildStages[stage].title + "，可继续使用 WAO。完成后将自动关闭并升级重启。";
       };
       report("prepare");
       try {
@@ -211,20 +211,21 @@ export function autoUpdate(options: {
           return;
         }
       }
-      reason = "同步或备份仍在进行，请稍后重试。";
-      if (options.wait && !(await options.wait())) throw Error();
+      if (options.wait) {
+        await Promise.resolve(options.wait()).catch(() => false);
+      }
       if (run !== epoch) return;
       enter("save");
-      reason = "当前内容尚未保存，请处理保存提示后重试。";
-      if (!(await options.save())) {
-        if (!options.confirmSkipSave) throw Error();
-        const proceed = await options.confirmSkipSave();
-        if (run !== epoch) return;
-        if (!proceed) {
-          state.message = "更新包已就绪，请处理未保存内容后再次升级。";
-          state.phase = "ready";
-          return;
-        }
+      let saveTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve(options.save()).catch(() => false),
+          new Promise<void>((resolve) => {
+            saveTimer = setTimeout(resolve, options.saveTimeoutMs ?? 1500);
+          }),
+        ]);
+      } finally {
+        clearTimeout(saveTimer);
       }
       if (run !== epoch) return;
       if (!installed) {

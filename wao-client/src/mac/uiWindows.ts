@@ -96,3 +96,25 @@ export async function withSavedWindows(
     channel.close()
   }
 }
+
+export async function savePeerWindowsBestEffort(labels: string[], timeoutMs = 1500) {
+  if (!labels.length) return
+  const channel = new BroadcastChannel(channelName)
+  const token = crypto.randomUUID()
+  const pending = new Set(labels)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs)
+      channel.onmessage = ({ data }: MessageEvent<Request>) => {
+        if (data.type !== 'answer' || data.token !== token || !data.label || !pending.delete(data.label)) return
+        if (!pending.size) resolve()
+      }
+      channel.postMessage({ type: 'prepare', token, labels, upgrade: true })
+    })
+  } finally {
+    clearTimeout(timer)
+    channel.postMessage({ type: 'cancel', token })
+    channel.close()
+  }
+}

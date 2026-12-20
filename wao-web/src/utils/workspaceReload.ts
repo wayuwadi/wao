@@ -3,16 +3,50 @@ import { retryPendingCommentDrafts } from './taskCommentDraftWrites'
 import { toast } from '@/composables/toast'
 import { clearReleaseReload, rememberReleaseReload, reportWorkspaceReloadState, type WorkspaceReloadDetail } from './versionUpdate'
 
-/** 所有更新入口共用保存屏障；保存失败、会话切换或离开拦截时保留页面。 */
+/** 所有更新入口共用保存屏障；桌面端升级支持静默尽力保存且永不阻断。 */
 export function createWorkspaceReloader(options: {
   flush: () => Promise<boolean>
   member: () => string
   reload?: () => void
   saveOnly?: boolean
+  bestEffort?: boolean
+  timeoutMs?: number
 }) {
   let refreshing = false
   const reload = options.reload ?? (() => window.location.reload())
   return async (event?: Event) => {
+    if (options.bestEffort) {
+      if (refreshing) return true
+      refreshing = true
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const timeoutMs = options.timeoutMs ?? 1500
+        const flushOnce = async () => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+          await nextTick()
+          await Promise.resolve(options.flush()).catch(() => false)
+          const requests: Promise<unknown>[] = []
+          window.dispatchEvent(new CustomEvent('wao-save-before-refresh', {
+            detail: { waitUntil: (request: Promise<unknown>) => requests.push(request) },
+          }))
+          if (requests.length) await Promise.allSettled(requests)
+          try { retryPendingCommentDrafts() } catch { /* ignore */ }
+          await Promise.resolve(options.flush()).catch(() => false)
+        }
+        await Promise.race([
+          flushOnce().catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, timeoutMs)
+          }),
+        ])
+      } catch {
+        /* 桌面端点击升级时静默尽力保存，不阻断升级，也不丢弃本机草稿。 */
+      } finally {
+        clearTimeout(timer)
+        refreshing = false
+      }
+      return true
+    }
     if (refreshing) return false
     refreshing = true
     const detail = (event as CustomEvent<WorkspaceReloadDetail> | undefined)?.detail

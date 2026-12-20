@@ -23,8 +23,8 @@ it("每步只标记一个当前阶段，不预报未完成的步骤或百分比"
   view.unmount();
 });
 
-it("等待和保存未通过时不显示安装，重试从同步开始，重复点击不会重复安装", async () => {
-  const install = vi.fn(async () => {});
+it("等待或保存返回未完成时仍直接进入安装和重启，安装失败重试从同步开始且不重复安装", async () => {
+  const install = vi.fn().mockRejectedValueOnce(Error("install failed")).mockResolvedValue(undefined);
   const u = autoUpdate({
     online: () => true, prepare: async () => ({ version: "2.0.1" }),
     wait: vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
@@ -36,14 +36,13 @@ it("等待和保存未通过时不显示安装，重试从同步开始，重复�
   }, { flush: "sync" });
   await u.check();
   await u.restart();
-  expect(steps.splice(0)).toEqual(["wait"]);
-  await u.restart();
-  expect(steps.splice(0)).toEqual(["wait", "save"]);
+  expect(steps.splice(0)).toEqual(["wait", "save", "install"]);
   expect(u.state.phase).toBe("ready");
-  expect(install).not.toHaveBeenCalled();
+  expect(install).toHaveBeenCalledOnce();
+  expect(relaunch).not.toHaveBeenCalled();
   await Promise.all([u.restart(), u.restart()]);
   expect(steps).toEqual(["wait", "save", "install", "restart"]);
-  expect(install).toHaveBeenCalledOnce();
+  expect(install).toHaveBeenCalledTimes(2);
   expect(relaunch).toHaveBeenCalledOnce();
   stop();
 });

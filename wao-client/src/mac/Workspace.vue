@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
-import { upgradePrompt, windowNames, withSavedWindows } from "./uiWindows";
+import { savePeerWindowsBestEffort, withSavedWindows } from "./uiWindows";
 import { localPreview, upsertRemoteDocRow } from "./transport";
 import { drawingCache } from "./drawingCache";
 import { formatUpdateChangeAuthor, formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
@@ -309,20 +309,31 @@ type UnsavedUpgradeSummary = {
   tasks: Array<{ id: string; title: string }>;
 };
 let saveWorkspace: (() => Promise<boolean>) | undefined;
-let inspectUnsavedWorkspace: (() => UnsavedUpgradeSummary) | undefined;
 function bindUpdateGuard(
   save?: () => Promise<boolean>,
-  inspectUnsaved?: () => UnsavedUpgradeSummary,
+  _inspectUnsaved?: () => UnsavedUpgradeSummary,
 ) {
   saveWorkspace = save;
-  inspectUnsavedWorkspace = inspectUnsaved;
 }
 const installedVersion = ref("");
-async function saveForUpdate() {
-  await syncBeforeLeave(8000);
-  if (!saveWorkspace || busy.value || failure.value || !(await saveWorkspace())) return false;
-  await writes;
-  return !saving.value && !failure.value && !busy.value && !syncing.value;
+async function saveForUpdate(timeoutMs = 1500) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flushAll = async () => {
+    await Promise.resolve(saveWorkspace?.()).catch(() => false);
+    await syncBeforeLeave(timeoutMs).catch(() => {});
+    await Promise.allSettled([draftQueue, writes]);
+  };
+  try {
+    await Promise.race([
+      flushAll(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return true;
 }
 type UiStatus = { version: number; pending?: number; sequence?: number; recovery: boolean }
 const ui = ref<UiStatus>()
@@ -346,33 +357,15 @@ async function applyUi() {
   document.body.inert = true
   const sequence = ui.value.sequence
   try {
-    if (!(await waitForIdle(() => syncing.value || busy.value || saving.value > 0)) || !(await saveForUpdate())) {
-      uiMessage.value = "请等待草稿保存、同步和备份完成后重试"
-      return
-    }
-    const windows = await call<string[]>("ui_windows")
-    await withSavedWindows(windows, () => call("ui_apply", { sequence, windows }))
+    await waitForIdle(() => syncing.value || busy.value || saving.value > 0, 1500)
+    await saveForUpdate(1500)
+    const windows = await call<string[]>("ui_windows").catch(() => [] as string[])
+    await savePeerWindowsBestEffort(windows, 1500)
+    await call("ui_apply", { sequence, windows })
   } catch (error) { uiMessage.value = String(error) }
   finally { document.body.inert = wasInert; applyingUi.value = false }
 }
 let approvedWindows: string[] = []
-async function askUpgrade(
-  detail: string,
-  title: string,
-  force = false,
-  labels?: { cancelLabel?: string; confirmLabel?: string },
-) {
-  const owner = generation
-  await call("update_prompt", { show: true })
-  try {
-    if (owner !== generation || !updating.value) return false
-    blocking.value?.close()
-    const confirmed = await ask(detail, title, force, labels)
-    return confirmed && owner === generation
-  } finally {
-    await call("update_prompt", { show: false })
-  }
-}
 const updater = autoUpdate({
   buildMain: !windows && import.meta.env.PROD
     ? async (report) => {
@@ -396,56 +389,21 @@ const updater = autoUpdate({
   prepare: () => call("prepare_update"),
   wait: () => {
     blocking.value?.showModal()
-    return waitForIdle(() => syncing.value || busy.value || saving.value > 0)
+    return waitForIdle(() => syncing.value || busy.value || saving.value > 0, 1500)
   },
-  beforeSave: async () => {
-    const labels = windows ? [] : await call<string[]>("update_windows")
-    const prompt = upgradePrompt(labels)
-    if (prompt && !(await askUpgrade(prompt.detail, prompt.title))) return false
-    approvedWindows = labels
-    return true
-  },
-  save: saveForUpdate,
-  confirmSkipSave: async () => {
-    const summary = inspectUnsavedWorkspace?.();
-    const docItems = (summary?.docs ?? []).map((item) => {
-      const status = item.conflict
-        ? "版本冲突"
-        : item.error
-          ? `保存失败：${item.error}`
-          : "尚未同步";
-      return `文档「${item.title}」（${status}）`;
-    });
-    const taskItems = (summary?.tasks ?? []).map((item) => `任务「${item.title}」`);
-    const items = [...docItems, ...taskItems];
-    const detail = failure.value
-      ? `本机加密库写入尚未完成（${failure.value}）。您可以先返回重试，或忽略此提示直接继续升级。`
-      : items.length
-        ? `以下内容尚未保存到服务器：${items.join("、")}。本机草稿已保留，升级重启后可继续处理。是否保留本机草稿并继续升级？`
-        : "当前仍有未确认保存的内容，本机草稿已尽量保留。您可以先返回处理，或保留本机草稿并继续升级。";
-    return askUpgrade(
-      detail,
-      "部分内容尚未保存，是否继续升级？",
-      true,
-      { cancelLabel: "返回处理", confirmLabel: "保留本机草稿并继续升级" },
-    );
-  },
+  save: () => saveForUpdate(1500),
   withSavedWindows: async (install) => {
     const owner = generation
-    const current = windows ? [] : await call<string[]>("update_windows")
+    const current = windows ? [] : await call<string[]>("update_windows").catch(() => [] as string[])
     if (owner !== generation) return
-    approvedWindows = current.filter(label => approvedWindows.includes(label))
-    await withSavedWindows(approvedWindows, install, async (unconfirmed) => {
-      if (owner !== generation) return false
-      const open = await call<string[]>("update_windows")
-      if (owner !== generation) return false
-      const remaining = unconfirmed.filter(label => open.includes(label))
-      if (!remaining.length) return true
-      return askUpgrade(
-        `${windowNames(remaining)}未确认保存。强制升级会立即重启 WAO，这些窗口中未保存的内容可能丢失。`,
-        "是否强制升级？", true,
-      )
-    })
+    approvedWindows = current
+    if (current.length) {
+      await savePeerWindowsBestEffort(current, 1500)
+      if (owner !== generation) return
+      approvedWindows = windows ? [] : await call<string[]>("update_windows").catch(() => current)
+      if (owner !== generation) return
+    }
+    await install()
   },
   install: async (version) => {
     try {
@@ -2204,7 +2162,7 @@ defineExpose({
     <WaoButton @click="updateProblem?.close()">知道了</WaoButton>
   </dialog>
   <dialog ref="blocking" class="storage upgrade" aria-label="正在升级" @cancel.prevent>
-    <p v-if="applyingUi" role="status">正在保存工作区并刷新界面…</p>
+    <p v-if="applyingUi" role="status">正在更新并刷新界面…</p>
     <UpgradeProgress v-else-if="updating" :version="updater.state.version" :step="updater.state.step" />
   </dialog>
   <dialog

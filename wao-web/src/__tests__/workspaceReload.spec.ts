@@ -79,3 +79,48 @@ it('桌面升级只执行保存屏障，失败时不重启，成功时不刷新�
   expect(flush).toHaveBeenCalledTimes(3)
   expect(reload).not.toHaveBeenCalled()
 })
+
+it('桌面升级静默尽力保存：保存失败、抛错、超时或 beforeunload 拦截均直接放行且不弹报错 Toast', async () => {
+  vi.useFakeTimers()
+  const { toast } = await import('@/composables/toast')
+  vi.mocked(toast).mockClear()
+  const reload = vi.fn()
+  listen('beforeunload', e => e.preventDefault())
+  listen('wao-save-before-refresh', e => (e as CustomEvent).detail.waitUntil(Promise.reject(new Error('草稿失败'))))
+  try {
+    const failSave = createWorkspaceReloader({
+      flush: vi.fn().mockResolvedValue(false),
+      reload,
+      member: () => 'member-a',
+      saveOnly: true,
+      bestEffort: true,
+    })
+    expect(await failSave()).toBe(true)
+
+    const throwSave = createWorkspaceReloader({
+      flush: vi.fn().mockRejectedValue(new Error('network error')),
+      reload,
+      member: () => 'member-a',
+      saveOnly: true,
+      bestEffort: true,
+    })
+    expect(await throwSave()).toBe(true)
+
+    const hangSave = createWorkspaceReloader({
+      flush: vi.fn(() => new Promise<boolean>(() => {})),
+      reload,
+      member: () => 'member-a',
+      saveOnly: true,
+      bestEffort: true,
+      timeoutMs: 1500,
+    })
+    const pending = hangSave()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(await pending).toBe(true)
+
+    expect(toast).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})

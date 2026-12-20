@@ -641,7 +641,7 @@ it("前台功能键遵循用户偏好，忽略长按、组合键、输入法和�
   } finally { view.unmount(); }
 });
 
-it("小记无响应时在保存步骤询问，取消不报错，明确强制后直接安装并重启一次", async () => {
+it("小记无响应时短暂等待后直接安装并重启，不弹确认框也不弹升级未完成", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const install = vi.fn();
   const labels = ["quick-note-secret"];
@@ -658,27 +658,13 @@ it("小记无响应时在保存步骤询问，取消不报错，明确强制后�
     const host = view.vm;
     host.bindUpdateGuard(async () => true);
     Object.assign(host.update, { phase: "ready", version: "2.0.1" });
-    for (const force of [false, true]) {
-      const pending = host.restartUpdate();
-      await vi.advanceTimersByTimeAsync(9999);
-      expect(view.get('.upgrade [aria-current="step"]').text()).toBe("保存");
-      expect(view.find(".decision[open]").exists()).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      const decision = view.get(".decision[open]");
-      expect(decision.text()).toContain("快速小记未确认保存");
-      expect(decision.text()).toContain("可能丢失");
-      expect(decision.text()).not.toContain("secret");
-      expect(view.find(".upgrade[open]").exists()).toBe(false);
-      await host.restartUpdate();
-      await vi.advanceTimersByTimeAsync(60000);
-      expect(install).not.toHaveBeenCalled();
-      expect(relaunch).not.toHaveBeenCalled();
-      if (force) await decision.get(".wao-button--danger").trigger("click");
-      else await decision.trigger("cancel");
-      await pending;
-      expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
-      if (!force) expect(host.update).toMatchObject({ phase: "ready", problem: "" });
-    }
+    const pending = host.restartUpdate();
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(view.find(".decision[open]").exists()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(view.find(".decision[open]").exists()).toBe(false);
+    expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
     expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.1", windows: labels });
     expect(relaunch).toHaveBeenCalledOnce();
   } finally {
@@ -687,7 +673,7 @@ it("小记无响应时在保存步骤询问，取消不报错，明确强制后�
   }
 });
 
-it("升级确认列出实际工具，取消保留现场，确认后等工具保存再安装", async () => {
+it("存在工具窗口时点击升级不弹二次确认框，静默通知后直接安装并重启", async () => {
   const labels = ["screenshot-pin-1", "lookup-test", "screenshot-overlay-id-0"];
   const install = vi.fn();
   const save = vi.fn(async () => true);
@@ -711,26 +697,13 @@ it("升级确认列出实际工具，取消保留现场，确认后等工具保�
     const host = view.vm;
     host.bindUpdateGuard(save);
     Object.assign(host.update, { phase: "ready", version: "2.0.1" });
-    const pending = host.restartUpdate();
-    await flushPromises();
-    const prompt = view.get(".decision");
-    expect(prompt.text()).toContain("关闭工具并重启升级");
-    for (const tool of ["截图", "录屏", "贴图", "查词"]) expect(prompt.text()).toContain(tool);
-    expect(view.find("dialog.upgrade[open]").exists()).toBe(false);
-    expect(prompt.text()).toContain("保存并继续升级");
-    await prompt.trigger("cancel");
-    await pending;
-    expect(install).not.toHaveBeenCalled();
-    expect(prepared).not.toHaveBeenCalled();
-    expect(save).not.toHaveBeenCalled();
+    await host.restartUpdate();
+    expect(view.find(".decision[open]").exists()).toBe(false);
     expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
-    const second = host.restartUpdate();
-    await flushPromises();
-    await prompt.get(".wao-button--primary").trigger("click");
-    await second;
     expect(prepared).toHaveBeenCalledWith(expect.objectContaining({ labels, upgrade: true }));
     expect(save).toHaveBeenCalledBefore(prepared);
     expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.1", windows: labels });
+    expect(relaunch).toHaveBeenCalledOnce();
   } finally {
     view.unmount();
     peer.close();
@@ -1009,12 +982,14 @@ it("聊天快捷键两次均交给独立消息窗切换，不激活工作台或�
   }
 });
 
-it("重启升级遇到保存失败文档时列出文档名并提供返回处理与保留本机草稿继续升级逃生出口", async () => {
+it("存在保存失败、flush 抛错或超时时，点击升级仍直接关闭并安装重启，不弹确认框也不报错", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const install = vi.fn();
   remote.mockImplementation(async (_cmd, { action, args } = {}) => {
     if (action === "update_windows") return [];
     if (action === "install_update") install(args);
   });
+  localStorage.setItem("wao-doc-draft-test", "local-draft-preserved");
   const view = mount(Workspace);
   try {
     for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
@@ -1032,6 +1007,8 @@ it("重启升级遇到保存失败文档时列出文档名并提供返回处理�
       update: { phase: string; version: string; problem?: string };
       restartUpdate: () => Promise<void>;
     };
+
+    // 1. 保存返回 false 且存在未保存文档
     host.bindUpdateGuard(
       async () => false,
       () => ({
@@ -1040,33 +1017,52 @@ it("重启升级遇到保存失败文档时列出文档名并提供返回处理�
       }),
     );
     Object.assign(host.update, { phase: "ready", version: "2.0.2" });
-
-    // 1. 首次点击升级：弹出包含文档名和两个明确选项的确认窗，不卡死在「升级未完成：知道了」
-    const first = host.restartUpdate();
-    await flushPromises();
-    const decision = view.get(".decision[open]");
-    expect(decision.text()).toContain("部分内容尚未保存，是否继续升级？");
-    expect(decision.text()).toContain("测试表格");
-    expect(decision.text()).toContain("请先联网下载此内容");
-    expect(decision.text()).toContain("返回处理");
-    expect(decision.text()).toContain("保留本机草稿并继续升级");
+    await host.restartUpdate();
+    expect(view.find(".decision[open]").exists()).toBe(false);
     expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
-
-    // 点击「返回处理」：回到就绪态，不安装
-    await decision.findAll("button").find((b) => b.text() === "返回处理")!.trigger("click");
-    await first;
-    expect(install).not.toHaveBeenCalled();
-    expect(relaunch).not.toHaveBeenCalled();
-    expect(host.update.phase).toBe("ready");
-
-    // 2. 再次点击升级并选择「保留本机草稿并继续升级」：顺利完成安装与重启
-    const second = host.restartUpdate();
-    await flushPromises();
-    await view.get(".decision[open]").findAll("button").find((b) => b.text() === "保留本机草稿并继续升级")!.trigger("click");
-    await second;
+    expect(host.update.problem).toBe("");
+    expect(useToastHost().items.some(t => t.text.includes("保存失败"))).toBe(false);
+    expect(localStorage.getItem("wao-doc-draft-test")).toBe("local-draft-preserved");
     expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.2", windows: [] });
     expect(relaunch).toHaveBeenCalledOnce();
   } finally {
+    localStorage.removeItem("wao-doc-draft-test");
+    clearToasts();
     view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("flush 抛错或超时时点击升级仍直接触发安装与重启", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const install = vi.fn();
+  remote.mockImplementation(async (_cmd, { action, args } = {}) => {
+    if (action === "update_windows") return [];
+    if (action === "install_update") install(args);
+  });
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    const host = view.vm as unknown as {
+      bindUpdateGuard: (save?: () => Promise<boolean>) => void;
+      update: { phase: string; version: string; problem?: string };
+      restartUpdate: () => Promise<void>;
+    };
+    host.bindUpdateGuard(() => new Promise<boolean>(() => {}));
+    Object.assign(host.update, { phase: "ready", version: "2.0.3" });
+    const pending = host.restartUpdate();
+    await vi.advanceTimersByTimeAsync(1500);
+    await pending;
+    expect(view.find(".decision[open]").exists()).toBe(false);
+    expect(view.find('dialog[aria-label="升级未完成"][open]').exists()).toBe(false);
+    expect(host.update.problem).toBe("");
+    expect(install).toHaveBeenCalledExactlyOnceWith({ version: "2.0.3", windows: [] });
+    expect(relaunch).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
   }
 });

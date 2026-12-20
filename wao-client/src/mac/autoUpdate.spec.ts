@@ -42,7 +42,7 @@ it("升级等待已经开始的保存，完成后直接安装重启一次", asyn
   expect(u.install).toHaveBeenCalledOnce();
   expect(relaunch).toHaveBeenCalledOnce();
 });
-it("验签失败不升级，手动重试后保存保护仍生效", async () => {
+it("验签失败不升级，手动重试后保存失败也不阻断升级，安装失败才不重启", async () => {
   const u = setup();
   u.prepare.mockRejectedValueOnce(Error("signature"));
   await u.check();
@@ -51,13 +51,15 @@ it("验签失败不升级，手动重试后保存保护仍生效", async () => {
   expect(u.prepare).toHaveBeenCalledTimes(1);
   expect(u.state.phase).toBe("error");
   await u.check(true);
-  u.save.mockResolvedValueOnce(false);
+  u.install.mockRejectedValueOnce(Error("install failed"));
   await u.restart();
   expect(u.state.phase).toBe("ready");
-  expect(u.install).not.toHaveBeenCalled();
-  u.install.mockRejectedValueOnce(Error());
-  await u.restart();
   expect(relaunch).not.toHaveBeenCalled();
+  u.save.mockResolvedValueOnce(false);
+  await u.restart();
+  expect(u.state.problem).toBe("");
+  expect(u.install).toHaveBeenCalledTimes(2);
+  expect(relaunch).toHaveBeenCalledOnce();
 });
 it("换账号时丢弃前一个会话的下载结果和安装请求", async () => {
   const u = setup();
@@ -123,21 +125,33 @@ it("点击后等待同步完成再保存，期间只处理一次", async () => {
   expect(relaunch).toHaveBeenCalledOnce();
 });
 
-it("等待超时后保留原因和升级入口，不绕过保存保护", async () => {
+it("等待同步超时或保存抛错超时时，仍直接安装并重启，不阻断升级", async () => {
   vi.useFakeTimers();
   try {
     const { waitForIdle } = await import("./autoUpdate");
     const opts = setup();
-    const u = autoUpdate({ ...opts, wait: () => waitForIdle(() => true) });
+    opts.save.mockReturnValueOnce(new Promise<boolean>(() => {}));
+    const u = autoUpdate({ ...opts, wait: () => waitForIdle(() => true, 1500), saveTimeoutMs: 1500 });
     await u.check();
     const pending = u.restart();
-    await vi.advanceTimersByTimeAsync(30000);
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(1500);
     await pending;
-    expect(u.state.phase).toBe("ready");
-    expect(u.state.message).toContain("同步或备份");
-    expect(opts.install).not.toHaveBeenCalled();
-    expect(relaunch).not.toHaveBeenCalled();
+    expect(u.state.problem).toBe("");
+    expect(opts.install).toHaveBeenCalledExactlyOnceWith("2.0.1");
+    expect(relaunch).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
+});
+
+it("保存返回失败或抛错时直接安装重启，不写入未保存报错", async () => {
+  const opts = setup();
+  opts.save.mockRejectedValueOnce(Error("flush failed"));
+  const u = autoUpdate(opts);
+  await u.check();
+  await u.restart();
+  expect(u.state.problem).toBe("");
+  expect(opts.install).toHaveBeenCalledExactlyOnceWith("2.0.1");
+  expect(relaunch).toHaveBeenCalledOnce();
 });
 
 it("已就绪仍检查本机新包，检查期间点击不能静默换版", async () => {
@@ -227,7 +241,7 @@ it("更新包仍在准备时，点击加入构建，验签成功才等待保存�
   expect(opts.install).toHaveBeenCalledExactlyOnceWith("2.0.0-alpha.26");
   expect(relaunch).toHaveBeenCalledOnce();
 });
-it("构建失败可重试，保存被拦截后复用已验签的包", async () => {
+it("构建失败可重试，重试构建成功后即使保存返回失败也直接安装重启", async () => {
   const opts = setup();
   const buildMain = vi.fn().mockRejectedValueOnce(Error()).mockResolvedValue({version:mainTip.version});
   const u = autoUpdate({ ...opts, prepareLocal: async () => mainTip, buildMain });
@@ -237,11 +251,10 @@ it("构建失败可重试，保存被拦截后复用已验签的包", async () =
   expect(u.state.problem).toContain("重试");
   opts.save.mockResolvedValueOnce(false);
   await u.restart();
-  expect(u.state.phase).toBe("ready");
-  expect(opts.install).not.toHaveBeenCalled();
-  await u.restart();
   expect(buildMain).toHaveBeenCalledTimes(2);
+  expect(u.state.problem).toBe("");
   expect(opts.install).toHaveBeenCalledOnce();
+  expect(relaunch).toHaveBeenCalledOnce();
 });
 it("构建期间退出账号不会在下一会话自动重启", async () => {
   const opts = setup();

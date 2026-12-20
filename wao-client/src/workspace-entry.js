@@ -30,7 +30,13 @@ function protectPeer() {
     member: () => useSessionStore().userId,
     saveOnly: true,
   })
-  protectUiWindow(label, async () => label.startsWith('reader-') || await save())
+  const saveForUpgrade = createWorkspaceReloader({
+    flush: () => useDataStore().flushWorkspace(),
+    member: () => useSessionStore().userId,
+    saveOnly: true,
+    bestEffort: true,
+  })
+  protectUiWindow(label, async (upgrade) => label.startsWith('reader-') || await (upgrade ? saveForUpgrade() : save()))
 }
 const isBridgeChat = location.protocol === 'waochat:'
 window.waoSaveChatFile = async (path, name) => {

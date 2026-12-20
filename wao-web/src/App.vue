@@ -49,7 +49,7 @@ const ISOLATED_ROUTE_NAMES = new Set([
   'connection-recovery',
 ])
 watch(
-  () => [session.authed, route.name, route.meta.public] as const,
+  () => [session.authed, route?.name, route?.meta?.public] as const,
   ([authed, name, isPublic]) => {
     setWaoTimeIsolated(!authed || isPublic === true || (typeof name === 'string' && ISOLATED_ROUTE_NAMES.has(name)))
   },
@@ -109,7 +109,7 @@ function recoverSession() {
 onMounted(() => {
   stopPresence = presence.start()
   window.waoDesktop?.bindUpdateGuard?.(
-    createWorkspaceReloader({ ...saveOptions, saveOnly: true }),
+    createWorkspaceReloader({ ...saveOptions, saveOnly: true, bestEffort: true }),
     () => useDataStore().inspectUnsavedForUpgrade?.() ?? { docs: [], tasks: [] },
   )
   window.addEventListener(SESSION_EXPIRED_EVENT, recoverSession)

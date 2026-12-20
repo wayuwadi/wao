@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { withSavedWindows } from './uiWindows'
+import { savePeerWindowsBestEffort, withSavedWindows } from './uiWindows'
 
 it('升级只提示保存失败的窗口，取消后释放其他已保存窗口', async () => {
   const peer = new BroadcastChannel('wao-ui-activation-v1')
@@ -47,4 +47,22 @@ it('refreshes after acknowledgements from the current windows', async () => {
     await withSavedWindows(['chat-1'], apply)
     expect(apply).toHaveBeenCalledOnce()
   } finally { peer.close() }
+})
+
+it('升级静默保存其他窗口时，保存失败或超时都不阻断', async () => {
+  vi.useFakeTimers()
+  const peer = new BroadcastChannel('wao-ui-activation-v1')
+  peer.onmessage = ({ data }) => {
+    if (data.type === 'prepare') {
+      peer.postMessage({ type: 'answer', token: data.token, label: 'chat-1', saved: false })
+    }
+  }
+  try {
+    const pending = savePeerWindowsBestEffort(['chat-1', 'quick-note-1'], 1500)
+    await vi.advanceTimersByTimeAsync(1500)
+    await expect(pending).resolves.toBeUndefined()
+  } finally {
+    peer.close()
+    vi.useRealTimers()
+  }
 })
