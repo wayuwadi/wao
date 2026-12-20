@@ -531,6 +531,25 @@ fn create_chat_note(method: &str, path: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+pub(super) fn allowed_chat_orca_path(method: &str, path: &str) -> bool {
+    if path.contains('%') || path.contains("..") {
+        return false;
+    }
+    if method == "GET" && (path == "/api/orca/nodes" || path == "/api/orca/dispatches") {
+        return true;
+    }
+    if method == "POST" && path == "/api/orca/dispatches" {
+        return true;
+    }
+    let parts: Vec<_> = path.split('/').collect();
+    if method == "POST" {
+        if let ["", "api", "orca", "dispatches", id, "cancel"] = parts.as_slice() {
+            return id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        }
+    }
+    false
+}
+
 pub(super) fn fetch_chat_file_bytes(
     app: &tauri::AppHandle,
     label: &str,
@@ -756,6 +775,7 @@ fn forward_request(
             && ((method_is_get && dest.path() == "/api/auth/session")
                 || collect_chat_attachment(req.method().as_str(), dest.path())
                 || create_chat_note(req.method().as_str(), dest.path())
+                || allowed_chat_orca_path(req.method().as_str(), dest.path())
                 || dest.path() == "/api/conversations"
                 || dest.path().starts_with("/api/conversations/")))
     {
@@ -1638,5 +1658,35 @@ mod chat_file_tests {
             "application/octet-stream"
         );
         Ok(())
+    }
+
+    #[test]
+    fn chat_orca_path_whitelist_allows_and_blocks_strictly() {
+        let valid_id = "0123456789abcdef0123456789abcdef";
+        assert!(super::allowed_chat_orca_path("GET", "/api/orca/nodes"));
+        assert!(super::allowed_chat_orca_path("GET", "/api/orca/dispatches"));
+        assert!(super::allowed_chat_orca_path("POST", "/api/orca/dispatches"));
+        assert!(super::allowed_chat_orca_path(
+            "POST",
+            &format!("/api/orca/dispatches/{valid_id}/cancel")
+        ));
+
+        for (method, path) in [
+            ("PUT", "/api/orca/nodes/heartbeat"),
+            ("POST", "/api/orca/nodes/heartbeat"),
+            ("POST", "/api/orca/dispatches/claim"),
+            ("POST", &format!("/api/orca/dispatches/{valid_id}/complete")),
+            ("GET", &format!("/api/orca/dispatches/{valid_id}/cancel")),
+            ("POST", "/api/orca/dispatches/short/cancel"),
+            ("DELETE", "/api/orca/dispatches"),
+            ("PUT", "/api/orca/nodes"),
+            ("POST", "/api/orca/dispatches/../claim"),
+            ("GET", "/api/orca/nodes%2fheartbeat"),
+        ] {
+            assert!(
+                !super::allowed_chat_orca_path(method, path),
+                "expected blocked: {method} {path}"
+            );
+        }
     }
 }

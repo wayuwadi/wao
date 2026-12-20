@@ -165,34 +165,37 @@ describe('chatOrcaHandoff 纯函数提取与脱敏', () => {
     expect(doc.subject).toBe('WAO 聊天截图需求（研发群）')
   })
 
-  it('recordOrcaConversion 严格对齐 POST 契约并拦截敏感字段泄漏', async () => {
-    const post = vi.spyOn(http, 'post').mockResolvedValue({ data: { code: 0 } })
+  it('recordOrcaConversion 严格对齐 POST /conversions/batch 契约并拦截敏感字段泄漏', async () => {
+    const post = vi.spyOn(http, 'post').mockResolvedValue({ data: { code: 0, data: [] } })
     const longBotName =
       '超长机器人名称测试超过二十四个字符截断保护机制ABCDEFGHIJKLMNOPQRSTUVWXYZ'
     const result = await recordOrcaConversion({
       roomId: room.id,
-      seqs: [12, 12],
+      seqs: [15, 12, 12],
       targetId: 'orca_session_id:secret-session-uuid',
       botName: `https://example.test/hook orcawh_secretkey /Users/alice/shot.png orca_session_id:abc msg_999 ${longBotName}`,
     })
-    expect(result).toEqual({ synced: true, degraded: false })
+    expect(result).toEqual({ synced: true, degraded: false, conversions: [] })
     expect(post).toHaveBeenCalledTimes(1)
     const [url, body] = post.mock.calls[0]!
-    expect(url).toBe(`/api/conversations/${room.id}/messages/12/conversions`)
+    expect(url).toBe(`/api/conversations/${room.id}/conversions/batch`)
     expect(Object.keys(body as Record<string, unknown>).sort()).toEqual([
       'kind',
       'meta',
+      'seqs',
       'status',
       'targetId',
     ])
     const typed = body as {
+      seqs: number[]
       kind: string
       targetId: string
       status: string
       meta: { label: string }
     }
+    expect(typed.seqs).toEqual([12, 15])
     expect(typed.kind).toBe('orca')
-    expect(typed.status).toBe('queued')
+    expect(typed.status).toBe('succeeded')
     expect(typed.targetId).toMatch(ORCA_CONVERSION_TARGET_ID_PATTERN)
     expect(typed.targetId.startsWith('orca_session_id')).toBe(false)
     expect(Object.keys(typed.meta)).toEqual(['label'])
@@ -377,5 +380,60 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     await flushPromises()
     expect(document.body.textContent).toContain('未能读取附件「kb.png」：附件已撤回')
     expect(wrapper.emitted('sent')).toBeUndefined()
+  })
+
+  it('多选预览展示条数与发件人摘要，并优先展示共享去重提示', async () => {
+    const multiPayload = extractChatOrcaPayload({
+      room: { id: '0123456789abcdef0123456789abcdef', direct: true },
+      roomTitle: 'Bob',
+      messages: [
+        msg({ seq: 21, author: 'Alice', body: '第一条需求' }),
+        msg({ seq: 22, author: 'Bob', body: '补充截图', fileName: 'extra.png', mediaType: 'image/png' }),
+      ],
+      pageAttachments: [],
+      allRows: [],
+    })
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [{ id: 'bot-1', name: 'Demo Dev', agent: 'antigravity', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 }],
+      }),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+    })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: {
+        payload: multiPayload,
+        memberId: 'member-1',
+        sharedConversions: [
+          {
+            id: 'conv-1',
+            seq: 21,
+            kind: 'orca',
+            status: 'running',
+            creatorId: 'bob',
+            creatorName: 'Bob',
+            mine: false,
+            accessible: false,
+            targetId: null,
+            targetTitle: null,
+            targetStatus: null,
+            targetRoute: null,
+            meta: { label: 'Demo Dev' },
+            createdAt: '2026-12-19T22:00:00',
+            updatedAt: '2026-12-19T22:01:00',
+          },
+        ],
+      },
+    })
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('Bob 已将此内容转给 「Demo Dev」（执行中），仍可再次发送。')
+    expect(document.body.textContent).toContain('已选 2 条消息 · 1 个附件')
+    expect(document.body.textContent).toContain('[#21] Alice')
+    expect(document.body.textContent).toContain('[#22] Bob')
   })
 })

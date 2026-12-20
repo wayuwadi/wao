@@ -1,0 +1,374 @@
+package cn.wayuwa.wao.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import cn.wayuwa.wao.auth.CurrentMember;
+import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.ConflictException;
+import cn.wayuwa.wao.common.GlobalExceptionHandler;
+import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.controller.MemberOrcaRelayController;
+import cn.wayuwa.wao.dto.MessageConversionDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimRequest;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedDispatchDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.CompleteRequest;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchRequest;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeBotDto;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+/** 验证属主个人 Orca 接力队列：跨成员隔离、幂等、并发原子抢占、租约过期不重放、取消与 409、撤回拦截及共享气泡零泄漏。 */
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:orcarelay;DB_CLOSE_DELAY=-1;MODE=MySQL")
+class MemberOrcaRelayIntegrationTest {
+
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private MemberOrcaRelayService relayService;
+    @Autowired private ConversationService conversationService;
+    @Autowired private ObjectMapper json;
+
+    private AtomicReference<String> actor;
+    private MockMvc mvc;
+
+    @BeforeEach
+    void setupSchema() {
+        jdbc.execute("DROP ALL OBJECTS");
+        jdbc.execute("CREATE TABLE member (id VARCHAR(32) PRIMARY KEY, name VARCHAR(64), initial VARCHAR(4), color VARCHAR(7), role VARCHAR(32), directory_visible INT DEFAULT 1)");
+        jdbc.execute("CREATE TABLE kb (id VARCHAR(32) PRIMARY KEY, name VARCHAR(128), icon VARCHAR(64), color VARCHAR(16), project_id VARCHAR(32), auto BOOLEAN DEFAULT FALSE, notes BOOLEAN DEFAULT FALSE, description VARCHAR(256), group_id VARCHAR(32), perm VARCHAR(64), ord INT DEFAULT 0, directory_json TEXT, owner_id VARCHAR(32), deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32))");
+        jdbc.execute("CREATE TABLE doc (id VARCHAR(32) PRIMARY KEY, kb_id VARCHAR(32), folder_id VARCHAR(32), title VARCHAR(256), author_id VARCHAR(32), auto BOOLEAN DEFAULT FALSE, system_generated BOOLEAN DEFAULT FALSE, auto_polish_disabled BOOLEAN DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32), cascade_del BOOLEAN DEFAULT FALSE, archived_at TIMESTAMP NULL, archived_by VARCHAR(32), created_at TIMESTAMP, updated_at TIMESTAMP, rev INT DEFAULT 1, ord INT DEFAULT 0)");
+        jdbc.execute("CREATE TABLE project (id VARCHAR(32) PRIMARY KEY, name VARCHAR(128), area VARCHAR(32), status VARCHAR(16), health VARCHAR(16), progress INT DEFAULT 0, owner_id VARCHAR(32), start_date VARCHAR(16), due_date VARCHAR(16), visibility VARCHAR(64), updated_label VARCHAR(32), goal VARCHAR(512), detail_json TEXT)");
+        jdbc.execute("CREATE TABLE task (id VARCHAR(32) PRIMARY KEY, title VARCHAR(256), project_id VARCHAR(32), status VARCHAR(16), pr CHAR(2), owner_id VARCHAR(32), start_date VARCHAR(16), due_date VARCHAR(16), waiting VARCHAR(64), description TEXT, detail_json TEXT, created_by VARCHAR(32), created_at TIMESTAMP, updated_at TIMESTAMP, completed_at TIMESTAMP, parent_task_id VARCHAR(32))");
+        jdbc.execute("""
+                CREATE TABLE im_room (
+                    id VARCHAR(32) PRIMARY KEY, direct_key VARCHAR(64) UNIQUE, title VARCHAR(80) NOT NULL,
+                    owner_id VARCHAR(32) NOT NULL, last_seq BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL,
+                    dissolved BOOLEAN NOT NULL DEFAULT FALSE, description VARCHAR(256) DEFAULT '',
+                    avatar_text VARCHAR(12) DEFAULT '', avatar_color VARCHAR(7) DEFAULT '#4358d6',
+                    avatar_outline BOOLEAN NOT NULL DEFAULT FALSE, avatar_version BIGINT NOT NULL DEFAULT 0
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_participant (
+                    room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL,
+                    joined_seq BIGINT NOT NULL, read_seq BIGINT NOT NULL,
+                    pinned BOOLEAN NOT NULL DEFAULT FALSE, muted BOOLEAN NOT NULL DEFAULT FALSE,
+                    flagged BOOLEAN NOT NULL DEFAULT FALSE, label VARCHAR(40) DEFAULT '',
+                    manual_unread BOOLEAN NOT NULL DEFAULT FALSE, completed_seq BIGINT NULL,
+                    group_admin BOOLEAN NOT NULL DEFAULT FALSE, last_water_at BIGINT NOT NULL DEFAULT 0,
+                    PRIMARY KEY (room_id, member_id)
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_message (
+                    room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, sender_id VARCHAR(32) NULL,
+                    bot_id VARCHAR(32) NULL, bot_name VARCHAR(64) NULL, nonce VARCHAR(64) NOT NULL,
+                    body TEXT NOT NULL, reply_seq BIGINT NULL, file_name VARCHAR(255) NULL,
+                    media_type VARCHAR(64) NULL, created_at TIMESTAMP NOT NULL,
+                    revision INT NOT NULL DEFAULT 0, recalled BOOLEAN NOT NULL DEFAULT FALSE,
+                    rich_body CLOB NULL, task_comment_task_id VARCHAR(32) NULL,
+                    task_comment_sub_id VARCHAR(64) NULL, task_comment_id VARCHAR(64) NULL,
+                    next_attachment_idx INT NOT NULL DEFAULT 0,
+                    PRIMARY KEY (room_id, seq)
+                )
+                """);
+        jdbc.execute("CREATE TABLE im_attachment (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (room_id, seq))");
+        jdbc.execute("CREATE TABLE im_message_attachment (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, idx INT NOT NULL, file_name VARCHAR(255), media_type VARCHAR(64), payload BLOB, PRIMARY KEY (room_id, seq, idx))");
+        jdbc.execute("CREATE TABLE im_reaction (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, member_id VARCHAR(32) NOT NULL, emoji VARCHAR(128) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (room_id, seq, member_id, emoji))");
+        jdbc.execute("CREATE TABLE im_urgent_recipient (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, member_id VARCHAR(32) NOT NULL, acknowledged_at TIMESTAMP NULL, PRIMARY KEY (room_id, seq, member_id))");
+        jdbc.execute("CREATE TABLE im_avatar (member_id VARCHAR(32) PRIMARY KEY, version BIGINT NOT NULL DEFAULT 1, png BLOB)");
+        jdbc.execute("CREATE TABLE im_member_client (member_id VARCHAR(32) PRIMARY KEY, client_version VARCHAR(64), client_platform VARCHAR(16), updated_at TIMESTAMP)");
+        jdbc.execute("CREATE TABLE im_call_peer (room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL, endpoint VARCHAR(64) NOT NULL, video BOOLEAN NOT NULL DEFAULT FALSE, expires_at TIMESTAMP NOT NULL)");
+        jdbc.execute("""
+                CREATE TABLE im_message_conversion (
+                    id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL,
+                    kind VARCHAR(16) NOT NULL, creator_id VARCHAR(32) NOT NULL, target_id VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'active', meta_json TEXT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (room_id, seq, kind, target_id)
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE member_orca_agent_node (
+                    member_id VARCHAR(32) NOT NULL, device_id VARCHAR(64) NOT NULL,
+                    device_label VARCHAR(80) NOT NULL, platform VARCHAR(24) NOT NULL DEFAULT 'macos',
+                    app_version VARCHAR(40) NOT NULL DEFAULT '', orca_installed BOOLEAN NOT NULL DEFAULT FALSE,
+                    orca_running BOOLEAN NOT NULL DEFAULT FALSE, bots_json TEXT NOT NULL,
+                    needs_you_snapshot_json CLOB NULL, snapshot_hash VARCHAR(64) NULL,
+                    last_seen_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (member_id, device_id)
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE member_orca_dispatch (
+                    id VARCHAR(32) PRIMARY KEY, member_id VARCHAR(32) NOT NULL,
+                    client_request_id VARCHAR(64) NOT NULL, target_node_id VARCHAR(64) NULL,
+                    claimed_node_id VARCHAR(64) NULL, bot_id VARCHAR(128) NOT NULL,
+                    bot_name VARCHAR(120) NOT NULL, mode VARCHAR(16) NOT NULL DEFAULT 'home',
+                    room_id VARCHAR(32) NOT NULL, seqs_json TEXT NOT NULL,
+                    include_quotes BOOLEAN NOT NULL DEFAULT TRUE, selected_attachments_json TEXT NULL,
+                    instruction TEXT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued',
+                    lease_token VARCHAR(32) NULL, lease_until TIMESTAMP NULL,
+                    attempts INT NOT NULL DEFAULT 0, max_attempts INT NOT NULL DEFAULT 1,
+                    error_code VARCHAR(32) NULL, error_message VARCHAR(240) NULL,
+                    expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TIMESTAMP NULL,
+                    UNIQUE (member_id, client_request_id)
+                )
+                """);
+
+        jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('a','娃哥','哥','#4358d6','管理员'),('b','娃弟','弟','#2c8a5b','管理员')");
+        jdbc.update("INSERT INTO im_room(id,direct_key,title,owner_id,last_seq,updated_at) VALUES ('r1','a:b','私聊','a',3,CURRENT_TIMESTAMP)");
+        jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('r1','a',0,3),('r1','b',0,3)");
+        jdbc.update("""
+                INSERT INTO im_message(room_id,seq,sender_id,nonce,body,reply_seq,file_name,media_type,created_at,revision,recalled) VALUES
+                ('r1',1,'b','n1','原始引用需求',NULL,'ref.png','image/png',CURRENT_TIMESTAMP,0,FALSE),
+                ('r1',2,'a','n2','实现多选打包',1,'shot1.png','image/png',CURRENT_TIMESTAMP,0,FALSE),
+                ('r1',3,'b','n3','补充截图二',NULL,NULL,NULL,CURRENT_TIMESTAMP,0,FALSE)
+                """);
+        jdbc.update("INSERT INTO im_message_attachment(room_id,seq,idx,file_name,media_type,payload) VALUES ('r1',2,0,'shot1.png','image/png',X'8950'),('r1',3,1,'shot2.png','image/png',X'8951')");
+
+        actor = new AtomicReference<>("a");
+        CurrentMember current = mock(CurrentMember.class);
+        when(current.id(any())).thenAnswer(inv -> actor.get());
+        mvc = MockMvcBuilders.standaloneSetup(new MemberOrcaRelayController(relayService, current))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+    }
+
+    private HeartbeatRequest sampleHeartbeat(String deviceId, boolean running) {
+        return new HeartbeatRequest(
+                deviceId,
+                "MacBook Pro",
+                "macos",
+                "1.1.10",
+                true,
+                running,
+                List.of(new OrcaNodeBotDto("bot_dev_1", "研发负责人", "antigravity", false, "负责开发", true)),
+                null,
+                null);
+    }
+
+    @Test
+    void enforcesMemberIsolationAndIdempotencyAndZeroLeak() throws Exception {
+        relayService.heartbeat("a", sampleHeartbeat("mac_home_1111", true));
+        var req = new CreateDispatchRequest(
+                "req_00000001", "mac_home_1111", "bot_dev_1",
+                "https://hook.test /Users/a/code 研发负责人", "home", "r1",
+                List.of(3L, 2L, 2L), true, List.of("2:0", "3:1"),
+                "先查 /Users/a/secret/config.yml 不要泄露");
+        var first = relayService.createDispatch("a", req);
+        var replay = relayService.createDispatch("a", req);
+        assertThat(replay.dispatch().id()).isEqualTo(first.dispatch().id());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM member_orca_dispatch", Integer.class)).isEqualTo(1);
+        assertThat(first.dispatch().seqs()).containsExactly(2L, 3L);
+        assertThat(first.conversions()).hasSize(2);
+
+        // 跨成员严格隔离；本机所有 Bot 均暂停（availableBotIds=[]）时不得认领
+        assertThat(relayService.listNodes("b").nodes()).isEmpty();
+        assertThat(relayService.listDispatches("b", "r1", 20)).isEmpty();
+        assertThat(relayService.claim("b", new ClaimRequest("mac_other_9999", true, List.of("bot_dev_1")))).isNull();
+        assertThat(relayService.claim("a", new ClaimRequest("mac_home_1111", true, List.of()))).isNull();
+        assertThatThrownBy(() -> relayService.createDispatch("b",
+                new CreateDispatchRequest("req_00000002", "mac_home_1111", "bot_dev_1", "Bot", "home", "r1", List.of(2L), true, null, null)))
+                .isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> relayService.cancel("b", first.dispatch().id()))
+                .isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> relayService.complete("b", first.dispatch().id(),
+                new CompleteRequest("mac_other_9999", "a".repeat(32), true, null, null)))
+                .isInstanceOf(NotFoundException.class);
+
+        // 认领后失败携带私有 errorMessage，但共享气泡严禁泄漏指令/路径/URL/errorMessage
+        var claimed = relayService.claim("a", new ClaimRequest("mac_home_1111", true, List.of("bot_dev_1")));
+        assertThat(claimed).isNotNull();
+        assertThat(claimed.messages()).extracting(m -> m.seq()).containsExactly(2L, 3L);
+        assertThat(claimed.messages().get(0).senderId()).isEqualTo("a");
+        assertThat(claimed.quotedMessages()).extracting(m -> m.seq()).containsExactly(1L);
+        assertThat(claimed.attachments()).hasSize(2);
+        relayService.complete("a", first.dispatch().id(),
+                new CompleteRequest("mac_home_1111", claimed.leaseToken(), false, "CLI_TIMEOUT", "失败详情 /Users/a/private"));
+
+        List<MessageConversionDto> peerView = conversationService.page("b", "r1", Long.MAX_VALUE, "").conversions();
+        assertThat(peerView).hasSize(2).allSatisfy(item -> {
+            assertThat(item.mine()).isFalse();
+            assertThat(item.targetId()).isNull();
+            assertThat(item.status()).isEqualTo("failed");
+            assertThat(item.meta()).containsEntry("errorCode", "CLI_TIMEOUT");
+            String metaStr = String.valueOf(item.meta());
+            assertThat(metaStr).doesNotContain("secret", "/Users/", "https://", "orcawh_", "private");
+        });
+
+        // 未登录访问必须 401；b 取消 a 的任务返回 404
+        actor.set(null);
+        mvc.perform(get("/api/orca/nodes")).andExpect(status().isUnauthorized());
+        actor.set("b");
+        mvc.perform(post("/api/orca/dispatches/" + first.dispatch().id() + "/cancel"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void concurrentClaimAllowsOnlyOneWinnerAndExpiredLeaseDoesNotReplay() throws Exception {
+        relayService.heartbeat("a", sampleHeartbeat("mac_home_1111", true));
+        relayService.heartbeat("a", sampleHeartbeat("mac_office_2222", true));
+        var created = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_conc_0001", null, "bot_dev_1", "研发负责人", "new_chat", "r1",
+                List.of(2L), true, null, "并发测试"));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            Future<ClaimedDispatchDto> f1 = pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return relayService.claim("a", new ClaimRequest("mac_home_1111", true, List.of("bot_dev_1")));
+            });
+            Future<ClaimedDispatchDto> f2 = pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return relayService.claim("a", new ClaimRequest("mac_office_2222", true, List.of("bot_dev_1")));
+            });
+            ready.await();
+            go.countDown();
+            List<ClaimedDispatchDto> winners = java.util.stream.Stream.of(f1.get(), f2.get())
+                    .filter(Objects::nonNull)
+                    .toList();
+            assertThat(winners).hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // 伪造租约凭证必须 409
+        assertThatThrownBy(() -> relayService.complete("a", created.dispatch().id(),
+                new CompleteRequest("mac_home_1111", "0".repeat(32), true, null, null)))
+                .isInstanceOf(ConflictException.class);
+
+        // running 状态取消必须 409
+        actor.set("a");
+        mvc.perform(post("/api/orca/dispatches/" + created.dispatch().id() + "/cancel"))
+                .andExpect(status().isConflict());
+
+        // 回拨 lease_until 模拟崩溃，再次 claim 必须转 LEASE_EXPIRED 且不重放
+        jdbc.update("UPDATE member_orca_dispatch SET lease_until = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), created.dispatch().id());
+        assertThat(relayService.claim("a", new ClaimRequest("mac_home_1111", true, List.of("bot_dev_1")))).isNull();
+        var after = relayService.listDispatches("a", "r1", 10).get(0);
+        assertThat(after.status()).isEqualTo("failed");
+        assertThat(after.errorCode()).isEqualTo("LEASE_EXPIRED");
+        assertThat(jdbc.queryForObject("SELECT attempts FROM member_orca_dispatch WHERE id = ?",
+                Integer.class, created.dispatch().id())).isEqualTo(1);
+        assertThat(conversationService.page("b", "r1", Long.MAX_VALUE, "").conversions().get(0).meta())
+                .containsEntry("errorCode", "LEASE_EXPIRED");
+    }
+
+    @Test
+    void handlesCancelRecallExpiryNodeStatesAndRestEndpoints() throws Exception {
+        // 节点在线态：online / sleeping_or_stale / offline（含 orcaRunning=false）
+        relayService.heartbeat("a", sampleHeartbeat("mac_online_11", true));
+        relayService.heartbeat("a", sampleHeartbeat("mac_sleep_222", true));
+        relayService.heartbeat("a", sampleHeartbeat("mac_stopped_3", false));
+        jdbc.update("UPDATE member_orca_agent_node SET last_seen_at = ? WHERE device_id = 'mac_sleep_222'",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(2)));
+        var nodes = relayService.listNodes("a").nodes();
+        assertThat(nodes).filteredOn(n -> "mac_online_11".equals(n.deviceId())).first().extracting("onlineState").isEqualTo("online");
+        assertThat(nodes).filteredOn(n -> "mac_sleep_222".equals(n.deviceId())).first().extracting("onlineState").isEqualTo("sleeping_or_stale");
+        assertThat(nodes).filteredOn(n -> "mac_stopped_3".equals(n.deviceId())).first().extracting("onlineState").isEqualTo("offline");
+
+        // 排队取消与幂等重复取消
+        var toCancel = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_cancel_01", null, "bot_dev_1", "研发负责人", "home", "r1", List.of(2L), false, null, null));
+        var cancelled = relayService.cancel("a", toCancel.dispatch().id());
+        assertThat(cancelled.status()).isEqualTo("cancelled");
+        assertThat(relayService.cancel("a", toCancel.dispatch().id()).status()).isEqualTo("cancelled");
+        assertThat(conversationService.page("a", "r1", Long.MAX_VALUE, "").conversions()).isEmpty();
+
+        // 排队期间原消息被撤回 → claim 自动置 MSG_RECALLED
+        var recalledJob = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_recall_01", null, "bot_dev_1", "研发负责人", "home", "r1", List.of(3L), false, null, null));
+        jdbc.update("UPDATE im_message SET recalled = TRUE WHERE room_id = 'r1' AND seq = 3");
+        assertThat(relayService.claim("a", new ClaimRequest("mac_online_11", true, List.of("bot_dev_1")))).isNull();
+        assertThat(relayService.listDispatches("a", "r1", 10))
+                .filteredOn(d -> recalledJob.dispatch().id().equals(d.id()))
+                .first()
+                .satisfies(d -> {
+                    assertThat(d.status()).isEqualTo("failed");
+                    assertThat(d.errorCode()).isEqualTo("MSG_RECALLED");
+                });
+
+        // TTL 过期转 expired
+        var expiredJob = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_expire_01", null, "bot_dev_1", "研发负责人", "home", "r1", List.of(2L), false, null, null));
+        jdbc.update("UPDATE member_orca_dispatch SET expires_at = ? WHERE id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(1)), expiredJob.dispatch().id());
+        assertThat(relayService.listDispatches("a", "r1", 10))
+                .filteredOn(d -> expiredJob.dispatch().id().equals(d.id()))
+                .first()
+                .extracting("status")
+                .isEqualTo("expired");
+
+        // 快照含路径/密钥被拒
+        assertThatThrownBy(() -> relayService.heartbeat("a", new HeartbeatRequest(
+                "mac_online_11", "Mac", "macos", "1.1.10", true, true, List.of(),
+                "{\"path\":\"/Users/a/secret\"}", null)))
+                .isInstanceOf(BadRequestException.class);
+
+        // REST 全 7 个端点冒烟
+        actor.set("a");
+        mvc.perform(put("/api/orca/nodes/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(sampleHeartbeat("mac_rest_1111", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pendingDispatchCount").value(0));
+        mvc.perform(get("/api/orca/nodes"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nodes").isArray());
+        var posted = mvc.perform(post("/api/orca/dispatches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CreateDispatchRequest(
+                                "req_rest_0001", "mac_rest_1111", "bot_dev_1", "研发负责人", "home", "r1", List.of(2L), true, null, "rest"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dispatch.status").value("queued"))
+                .andReturn();
+        String dispatchId = json.readTree(posted.getResponse().getContentAsString()).path("data").path("dispatch").path("id").asText();
+        mvc.perform(get("/api/orca/dispatches").param("roomId", "r1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(dispatchId));
+        var claimedMvc = mvc.perform(post("/api/orca/dispatches/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ClaimRequest("mac_rest_1111", true, List.of("bot_dev_1")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dispatch.status").value("running"))
+                .andReturn();
+        String lease = json.readTree(claimedMvc.getResponse().getContentAsString()).path("data").path("leaseToken").asText();
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/complete")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CompleteRequest("mac_rest_1111", lease, true, null, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("succeeded"));
+    }
+}

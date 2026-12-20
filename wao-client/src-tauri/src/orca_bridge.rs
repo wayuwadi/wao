@@ -353,7 +353,7 @@ fn is_valid_handoff_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn generate_handoff_id() -> Result<String> {
+pub(super) fn generate_handoff_id() -> Result<String> {
     let token = random()?;
     let short = &token[..token.len().min(32)];
     Ok(format!("wao_{short}"))
@@ -468,7 +468,7 @@ pub(super) fn stage_bytes_into_handoff(
     Ok(staged)
 }
 
-fn stage_chat_files_for_orca(
+pub(super) fn stage_chat_files_for_orca(
     app: &tauri::AppHandle,
     label: &str,
     home: &Path,

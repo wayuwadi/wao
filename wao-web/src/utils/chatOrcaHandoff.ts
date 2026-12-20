@@ -1,10 +1,11 @@
-import { fileUrl, type Message, type MessageAttachment, type Room } from '@/api/conversations'
+import { fileUrl, type Message, type MessageAttachment, type MessageConversion, type Room } from '@/api/conversations'
 import { http } from '@/api/http'
 import { chatImageType } from '@/utils/chatImage'
 import { buildMessageSegments, type NormalizedAttachment } from '@/utils/chatMessageSegments'
 import type { OrcaSendMode, OrcaStageAttachment } from '@/utils/desktopHost'
 
 export const MAX_ORCA_ATTACHMENT_BYTES = 20 * 1024 * 1024
+export const MAX_ORCA_SELECT_MESSAGES = 60
 export const ORCA_CONVERSION_LABEL_MAX_CHARS = 24
 export const ORCA_CONVERSION_TARGET_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -460,40 +461,38 @@ export async function recordOrcaConversion(input: {
   targetId?: string
   botName: string
   status?: OrcaConversionStatus
-}): Promise<{ synced: boolean; degraded: boolean }> {
-  const seqs = Array.from(new Set(input.seqs.filter((seq) => Number.isInteger(seq) && seq > 0)))
+}): Promise<{ synced: boolean; degraded: boolean; conversions?: MessageConversion[] }> {
+  const seqs = Array.from(new Set(input.seqs.filter((seq) => Number.isInteger(seq) && seq > 0))).sort(
+    (a, b) => a - b,
+  )
   if (!seqs.length) return { synced: false, degraded: true }
 
   const body = {
+    seqs,
     kind: 'orca' as const,
     targetId: sanitizeOrcaTargetId(input.targetId),
-    status: (input.status ?? 'queued') as OrcaConversionStatus,
+    status: (input.status ?? 'succeeded') as OrcaConversionStatus,
     meta: {
       label: sanitizeOrcaDisplayLabel(input.botName),
     },
   }
 
-  let anySynced = false
-  let anyDegraded = false
-  for (const seq of seqs) {
-    const url = `/api/conversations/${encodeURIComponent(input.roomId)}/messages/${seq}/conversions`
-    try {
-      await http.post(url, body)
-      anySynced = true
-    } catch (error) {
-      const failure = error as { status?: number; response?: { status?: number; data?: { message?: string } }; message?: string }
-      const status = failure?.response?.status ?? failure?.status
-      const message = String(failure?.response?.data?.message ?? failure?.message ?? '')
-      if (status === 404 || status === 405 || status === 501 || /未启用|不支持/.test(message)) {
-        anyDegraded = true
-        console.debug('[chat-conversions] orca conversion degraded:', status ?? message)
-        return { synced: anySynced, degraded: true }
-      }
-      console.debug('[chat-conversions] orca conversion deferred:', error)
-      return { synced: false, degraded: anyDegraded }
+  const url = `/api/conversations/${encodeURIComponent(input.roomId)}/conversions/batch`
+  try {
+    const response = await http.post<{ data?: MessageConversion[] }>(url, body)
+    const conversions = Array.isArray(response?.data?.data) ? response.data.data : undefined
+    return { synced: true, degraded: false, conversions }
+  } catch (error) {
+    const failure = error as { status?: number; response?: { status?: number; data?: { message?: string } }; message?: string }
+    const status = failure?.response?.status ?? failure?.status
+    const message = String(failure?.response?.data?.message ?? failure?.message ?? '')
+    if (status === 404 || status === 405 || status === 501 || /未启用|不支持/.test(message)) {
+      console.debug('[chat-conversions] orca conversion degraded:', status ?? message)
+      return { synced: false, degraded: true }
     }
+    console.debug('[chat-conversions] orca conversion deferred:', error)
+    return { synced: false, degraded: false }
   }
-  return { synced: anySynced, degraded: anyDegraded }
 }
 
 const PREFS_KEY_PREFIX = 'wao.orca.prefs.v1.'

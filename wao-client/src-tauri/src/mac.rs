@@ -81,6 +81,10 @@ mod orca_bridge;
 mod orca_monitor;
 
 #[cfg(target_os = "macos")]
+#[path = "orca_relay.rs"]
+mod orca_relay;
+
+#[cfg(target_os = "macos")]
 #[path = "orca_picker.rs"]
 mod orca_picker;
 
@@ -2320,7 +2324,8 @@ pub fn run() {
                         eprintln!("本机 CLI 授权入口不可用，其他功能不受影响");
                     }
                     agy_quota::start(app.handle().clone(), home.clone(), app.state::<State>().inner().clone());
-                    orca_monitor::start(app.handle().clone(), home);
+                    orca_monitor::start(app.handle().clone(), home.clone());
+                    orca_relay::start(app.handle().clone(), home, app.state::<State>().inner().clone());
                 }
                 unsafe { wao_alarm_setup() };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);

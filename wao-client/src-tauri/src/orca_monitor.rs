@@ -141,6 +141,26 @@ struct CachedBot {
     agent: String,
     paused: bool,
     specialty: String,
+    has_home_chat: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RelayCachedBot {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) agent: String,
+    pub(super) paused: bool,
+    pub(super) specialty: String,
+    pub(super) has_home_chat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RelayMonitorSnapshot {
+    pub(super) installed: bool,
+    pub(super) running: bool,
+    pub(super) bots: Vec<RelayCachedBot>,
+    pub(super) updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -418,6 +438,7 @@ fn parse_bots(stdout: &str) -> Option<Vec<CachedBot>> {
             agent: entry["agent"].as_str().unwrap_or("").trim().to_owned(),
             paused: entry["paused"].as_bool() == Some(true),
             specialty: entry["specialty"].as_str().unwrap_or("").trim().to_owned(),
+            has_home_chat: entry["chats"]["home"].as_bool().unwrap_or(false),
         });
     }
     Some(bots)
@@ -706,7 +727,7 @@ fn send_native_notification(item: &OrcaNeedsYouItem) {
     }
 }
 
-fn desktop_idle_seconds() -> i32 {
+pub(super) fn desktop_idle_seconds() -> i32 {
     extern "C" {
         fn wao_desktop_idle_seconds() -> i32;
     }
@@ -1195,6 +1216,44 @@ pub(super) fn cached_snapshot(app: &tauri::AppHandle) -> OrcaNeedsYouSnapshot {
     app.try_state::<OrcaMonitorState>()
         .and_then(|s| s.snapshot.read().ok().map(|v| v.clone()))
         .unwrap_or_default()
+}
+
+pub(super) fn cached_relay_snapshot(app: &tauri::AppHandle) -> Option<RelayMonitorSnapshot> {
+    let state = app.try_state::<OrcaMonitorState>()?;
+    let snap = state.snapshot.read().ok()?;
+    if snap.updated_at == 0 {
+        return None;
+    }
+    let home_by_id: HashMap<String, bool> = state
+        .cache
+        .lock()
+        .ok()
+        .map(|cache| {
+            cache
+                .bots
+                .iter()
+                .map(|bot| (bot.id.clone(), bot.has_home_chat))
+                .collect()
+        })
+        .unwrap_or_default();
+    let bots = snap
+        .bots
+        .iter()
+        .map(|bot| RelayCachedBot {
+            id: bot.id.clone(),
+            name: bot.name.clone(),
+            agent: bot.agent.clone(),
+            paused: bot.paused,
+            specialty: bot.specialty.clone(),
+            has_home_chat: home_by_id.get(&bot.id).copied().unwrap_or(false),
+        })
+        .collect();
+    Some(RelayMonitorSnapshot {
+        installed: snap.installed,
+        running: snap.running,
+        bots,
+        updated_at: snap.updated_at,
+    })
 }
 
 pub(super) fn snapshot(app: &tauri::AppHandle, home: &Path, args: &Value) -> Result<Value> {

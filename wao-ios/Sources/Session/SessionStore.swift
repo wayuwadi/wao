@@ -191,6 +191,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
     @Published private(set) var conversionEventTick = 0
     @Published private(set) var lastConversionEvent: APIClient.ConversationEvent?
+    static let maxOrcaSelectMessages = 60
+    @Published private(set) var orcaNodes: [OrcaNode] = []
 
     private var inboxRequest = 0
     private var inboxEtag: String?
@@ -442,6 +444,85 @@ final class Workspace: ObservableObject {
             await pushConversion(room: room, seq: message.seq, kind: .todo, targetId: draft.id)
         }
         return synced ? "任务已添加到我的收集箱" : "已转待办并保存本机，联网后自动同步"
+    }
+
+    func collectMessagesToTodo(_ messages: [Message], in room: String) async throws -> String {
+        let valid = messages.filter { !$0.recalled && $0.seq > 0 }.sorted { $0.seq < $1.seq }
+        guard !valid.isEmpty else { return "请选择有效消息" }
+        if valid.count == 1, let single = valid.first {
+            return try await collectMessageToTodo(single, in: room)
+        }
+        var draft = TodoDraft(due: "")
+        let first = valid[0]
+        draft.title = String((first.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "聊天待办").prefix(80))
+        draft.desc = valid.map { m in
+            let text = m.body.trimmed.isEmpty ? (m.fileName ?? "附件") : m.body.trimmed
+            return "[\(m.seq)] \(m.author) · \(m.createdAt.shortTime)\n\(text)"
+        }.joined(separator: "\n\n")
+        draft.sourceRoom = room
+        draft.sourceSeq = first.seq
+        let synced = try await saveTodoLocalFirst(draft)
+        let seqs = valid.map(\.seq)
+        for seq in seqs {
+            markConvertedToTodo(room: room, seq: seq, todoId: draft.id)
+        }
+        if synced && network.isOnline {
+            if let updated = try? await api.recordConversionsBatch(room: room, seqs: seqs, kind: .todo, targetId: draft.id) {
+                applyServerConversions(updated, in: room, for: seqs)
+            }
+        }
+        return synced ? "已打包 \(seqs.count) 条消息到收集箱" : "已保存本机待办，联网后自动同步"
+    }
+
+    // MARK: - Remote Orca Relay
+
+    private var orcaPrefsKey: String { "wao.orca.prefs.\(account).\(me)" }
+
+    func orcaPrefs() -> OrcaPrefs {
+        guard let data = UserDefaults.standard.data(forKey: orcaPrefsKey),
+              let saved = try? JSONDecoder().decode(OrcaPrefs.self, from: data) else {
+            return OrcaPrefs(botId: "", mode: .home)
+        }
+        return saved
+    }
+
+    func saveOrcaPrefs(botId: String, mode: OrcaSendMode) {
+        if let data = try? JSONEncoder().encode(OrcaPrefs(botId: botId, mode: mode)) {
+            UserDefaults.standard.set(data, forKey: orcaPrefsKey)
+        }
+    }
+
+    func loadOrcaNodes() async throws -> OrcaNodesResponse {
+        let response = try await api.orcaNodes()
+        orcaNodes = response.nodes
+        return response
+    }
+
+    @discardableResult
+    func dispatchToOrca(_ request: CreateOrcaDispatchRequest) async throws -> CreateOrcaDispatchResponse {
+        guard network.isOnline else {
+            throw APIError.server("远程派发需要联网，避免重复提交")
+        }
+        let response = try await api.createOrcaDispatch(request)
+        let seqs = response.dispatch.seqs.isEmpty ? request.seqs : response.dispatch.seqs
+        if !response.conversions.isEmpty {
+            applyServerConversions(response.conversions, in: request.roomId, for: seqs)
+        } else if !seqs.isEmpty, let refreshed = try? await api.conversions(in: request.roomId, seqs: seqs) {
+            applyServerConversions(refreshed, in: request.roomId, for: seqs)
+        }
+        return response
+    }
+
+    @discardableResult
+    func cancelOrcaDispatch(id: String, in roomId: String) async throws -> OrcaDispatch {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，无法取消排队")
+        }
+        let cancelled = try await api.cancelOrcaDispatch(id: id)
+        if !cancelled.seqs.isEmpty, let refreshed = try? await api.conversions(in: roomId, seqs: cancelled.seqs) {
+            applyServerConversions(refreshed, in: roomId, for: cancelled.seqs)
+        }
+        return cancelled
     }
 
     func pushConversion(room: String, seq: Int, kind: ConversionKind, targetId: String) async {

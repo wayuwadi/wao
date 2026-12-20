@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { MessageConversion } from '@/api/conversations'
+import { cancelOrcaDispatch, listOrcaDispatches, type OrcaDispatch } from '@/api/orcaRelay'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
 
 type SupportedKind = 'todo' | 'task' | 'note' | 'orca'
 const ORDER: SupportedKind[] = ['todo', 'task', 'note', 'orca']
@@ -22,10 +24,12 @@ const ORCA_STATUS_LABELS: Record<string, string> = {
 
 const props = defineProps<{
   items: MessageConversion[]
+  roomId?: string
 }>()
 
 const emit = defineEmits<{
   open: [item: MessageConversion]
+  cancelled: [seqs: number[]]
 }>()
 
 interface BadgeGroup {
@@ -76,6 +80,9 @@ const activeAnchor = computed(() => (openKind.value ? anchorMap.get(openKind.val
 const activeGroup = computed(() =>
   openKind.value ? groups.value.find((group) => group.kind === openKind.value) ?? null : null,
 )
+const remoteDispatches = ref<OrcaDispatch[]>([])
+const cancelBusyId = ref('')
+const cancelError = ref('')
 
 function setAnchor(kind: SupportedKind, el: unknown) {
   if (el instanceof HTMLElement) anchorMap.set(kind, el)
@@ -85,6 +92,56 @@ function setAnchor(kind: SupportedKind, el: unknown) {
 function formatTime(value?: string | null) {
   if (!value) return ''
   return value.replace('T', ' ').slice(5, 16)
+}
+
+function matchingDispatch(entry: MessageConversion): OrcaDispatch | undefined {
+  if (!props.roomId || entry.kind !== 'orca' || !entry.mine) return undefined
+  const label = entry.meta?.label || ''
+  return remoteDispatches.value.find(
+    (d) =>
+      d.seqs.includes(entry.seq) &&
+      (entry.status === 'queued'
+        ? d.status === 'queued'
+        : entry.status === 'failed'
+          ? d.status === 'failed' || d.status === 'expired'
+          : d.status === entry.status) &&
+      (!label || d.botName.includes(label) || label.includes(d.botName.slice(0, 8))),
+  )
+}
+
+async function loadRoomDispatchesIfNeeded(group: BadgeGroup) {
+  if (!props.roomId || group.kind !== 'orca') return
+  const needsDetail = group.items.some(
+    (item) => item.mine && (item.status === 'queued' || item.status === 'failed'),
+  )
+  if (!needsDetail) return
+  cancelError.value = ''
+  try {
+    remoteDispatches.value = await listOrcaDispatches(props.roomId, 20)
+  } catch {
+    remoteDispatches.value = []
+  }
+}
+
+async function handleCancelDispatch(dispatch: OrcaDispatch) {
+  if (cancelBusyId.value) return
+  cancelBusyId.value = dispatch.id
+  cancelError.value = ''
+  try {
+    await cancelOrcaDispatch(dispatch.id)
+    remoteDispatches.value = remoteDispatches.value.map((d) =>
+      d.id === dispatch.id ? { ...d, status: 'cancelled' } : d,
+    )
+    openKind.value = null
+    emit('cancelled', dispatch.seqs)
+  } catch (error) {
+    const failure = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
+    cancelError.value =
+      failure?.response?.data?.message ||
+      (failure?.response?.status === 409 ? '家中 Mac 已开始投递，无法撤回' : failure?.message || '取消排队失败，请重试')
+  } finally {
+    cancelBusyId.value = ''
+  }
 }
 
 function itemSummary(item: MessageConversion): string {
@@ -124,7 +181,9 @@ function handleClick(group: BadgeGroup) {
       return
     }
   }
-  openKind.value = openKind.value === group.kind ? null : group.kind
+  const next = openKind.value === group.kind ? null : group.kind
+  openKind.value = next
+  if (next) void loadRoomDispatchesIfNeeded(group)
 }
 
 function openFromPopover(item: MessageConversion) {
@@ -187,11 +246,32 @@ function openFromPopover(item: MessageConversion) {
           </button>
           <div v-else class="im-conv-pop-item">
             <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
-            <time v-if="entry.updatedAt || entry.createdAt" class="im-conv-pop-meta">
-              {{ formatTime(entry.kind === 'orca' ? entry.updatedAt || entry.createdAt : entry.createdAt) }}
-            </time>
+            <p
+              v-if="
+                (matchingDispatch(entry)?.status === 'failed' ||
+                  matchingDispatch(entry)?.status === 'expired') &&
+                matchingDispatch(entry)?.errorMessage
+              "
+              class="im-conv-pop-error"
+            >
+              {{ matchingDispatch(entry)?.errorMessage }}
+            </p>
+            <div class="im-conv-pop-meta">
+              <time v-if="entry.updatedAt || entry.createdAt">
+                {{ formatTime(entry.kind === 'orca' ? entry.updatedAt || entry.createdAt : entry.createdAt) }}
+              </time>
+              <WaoButton
+                v-if="matchingDispatch(entry)?.status === 'queued'"
+                size="small"
+                :loading="cancelBusyId === matchingDispatch(entry)?.id"
+                @click.stop="handleCancelDispatch(matchingDispatch(entry)!)"
+              >
+                取消排队
+              </WaoButton>
+            </div>
           </div>
         </template>
+        <p v-if="cancelError" class="im-conv-pop-error" role="alert">{{ cancelError }}</p>
       </div>
     </WaoPopover>
   </div>
@@ -328,5 +408,11 @@ function openFromPopover(item: MessageConversion) {
 .im-conv-pop-action {
   color: var(--wao-primary-text);
   font-weight: 600;
+}
+.im-conv-pop-error {
+  margin: 0;
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-caption);
+  overflow-wrap: anywhere;
 }
 </style>

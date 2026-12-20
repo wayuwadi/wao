@@ -1451,15 +1451,19 @@ describe('聊天发送与阅读', () => {
     expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
       '复制文字',
       '引用回复',
+      '多选',
+      '转到 Orca 去实现',
       '转任务',
       '转小记',
       '编辑消息',
       '撤回消息',
     ])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+    expect(hasSeparatorBefore(menu, '多选')).toBe(false)
+    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
+    expect(hasSeparatorBefore(menu, '转任务')).toBe(false)
     expect(hasSeparatorBefore(menu, '编辑消息')).toBe(true)
-    for (const removed of ['翻译消息', '表情回复', '转发文字', '查看讨论', '多选', 'Pin 消息', '加急通知']) {
+    for (const removed of ['翻译消息', '表情回复', '转发文字', '查看讨论', 'Pin 消息', '加急通知']) {
       expect(menu.textContent).not.toContain(removed)
     }
 
@@ -1469,11 +1473,13 @@ describe('聊天发送与阅读', () => {
     expect(Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())).toEqual([
       '复制文字',
       '引用回复',
+      '多选',
+      '转到 Orca 去实现',
       '转任务',
       '转小记',
     ])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
   })
 
   it('不同消息类型右键菜单均在复制之后、转任务之前展示引用回复并复用图标', async () => {
@@ -1498,30 +1504,30 @@ describe('聊天发送与阅读', () => {
     }
 
     let menu = await openMenu('article[data-seq="1"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
     expect(menu.querySelector('[role="menuitem"][aria-label="引用回复"] i')?.className).toBe('ri-reply-line')
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
 
     menu = await openMenu('article[data-seq="2"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记', '编辑消息', '撤回消息'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记', '编辑消息', '撤回消息'])
 
     menu = await openMenu('article[data-seq="3"]')
-    expect(labels(menu)).toEqual(['复制图文', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图文', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
-    expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
+    expect(hasSeparatorBefore(menu, '转到 Orca 去实现')).toBe(true)
 
     menu = await openMenu('article[data-seq="4"] [aria-label="查看原图 b.png"] img')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="4"] .im-bubble')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="5"]')
-    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="6"]')
-    expect(labels(menu)).toEqual(['复制文字', '引用回复', '转任务', '转小记'])
+    expect(labels(menu)).toEqual(['复制文字', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
   })
 
   it('右键引用回复关闭菜单、保留草稿并聚焦输入框，纯图引用展示缩略图', async () => {
@@ -1616,7 +1622,7 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制文字', '引用回复', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制文字', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转到 Orca 去实现"]')!.click()
       await flushPromises()
       expect(listBots).toHaveBeenCalledTimes(1)
@@ -1648,7 +1654,7 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
       const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(b => b.textContent?.trim())
-      expect(items).toEqual(['复制图文', '引用回复', '转到 Orca 去实现', '转任务', '转小记'])
+      expect(items).toEqual(['复制图文', '引用回复', '多选', '转到 Orca 去实现', '转任务', '转小记'])
       menu.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图文"]')!.click()
       await flushPromises()
       expect(bridgeCopy).toHaveBeenCalledTimes(1)
@@ -2673,10 +2679,10 @@ describe('聊天发送与阅读', () => {
       expect(w.find('[data-seq="1"] .im-conv-chip.is-orca').exists()).toBe(true)
       expect(w.get('[data-seq="1"] .im-conv-chip.is-orca').text()).toBe('Orca')
 
-      // 点击 Orca 标识仅展开只读明细，不误删
+      // 点击 Orca 标识仅展开只读明细，不误删（本机直连成功状态为已完成）
       await w.get('[data-seq="1"] .im-conv-chip.is-orca').trigger('click')
       await flushPromises()
-      expect(document.body.textContent).toContain('已排队 · Demo Bot')
+      expect(document.body.textContent).toContain('已完成 · Demo Bot')
       expect(w.findAll('[data-seq="1"] .im-conv-chip.is-orca')).toHaveLength(1)
 
       // 验证多选纯图消息时底部「转任务」按钮可用
@@ -2885,6 +2891,151 @@ describe('聊天发送与阅读', () => {
       expect(addNote).toHaveBeenCalledTimes(1)
       expect(addNote.mock.calls[0]?.[5]).toMatchObject({ requirePersisted: true })
       expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(true)
+    } finally {
+      localStorage.clear()
+    }
+  })
+
+  it('右键多选支持整行勾选、计数按钮、60 条上限提示、Esc 退出与浏览器远程派发', async () => {
+    localStorage.clear()
+    delete window.waoOrcaBridge
+    try {
+      const history = page(1, 61)
+      vi.spyOn(api, 'messages').mockResolvedValue({ ...history, conversions: [] })
+      const getSpy = vi.spyOn(http, 'get').mockImplementation(async (url) => {
+        if (url === '/api/orca/nodes') {
+          return {
+            data: {
+              code: 0,
+              data: {
+                serverNow: '2026-12-19T22:00:00',
+                nodes: [
+                  {
+                    deviceId: 'mac_home_1111',
+                    deviceLabel: '家中 Mac',
+                    platform: 'macos',
+                    appVersion: '1.1.10',
+                    orcaInstalled: true,
+                    orcaRunning: true,
+                    onlineState: 'online',
+                    lastSeenAt: '2026-12-19T22:00:00',
+                    bots: [{ id: 'bot_1', name: 'Remote Bot', agent: 'agy', paused: false, specialty: '', hasHomeChat: true }],
+                  },
+                ],
+              },
+            },
+          }
+        }
+        return { data: { code: 0, data: [] } }
+      })
+      const postSpy = vi.spyOn(http, 'post').mockResolvedValue({
+        data: {
+          code: 0,
+          data: {
+            dispatch: {
+              id: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+              targetNodeId: 'mac_home_1111',
+              claimedNodeId: null,
+              botId: 'bot_1',
+              botName: 'Remote Bot',
+              mode: 'home',
+              roomId: room.id,
+              seqs: [1, 2],
+              includeQuotes: true,
+              selectedAttachments: [],
+              status: 'queued',
+              createdAt: '2026-12-19T22:00:00',
+              updatedAt: '2026-12-19T22:00:00',
+              expiresAt: '2026-12-20T10:00:00',
+            },
+            conversions: [
+              {
+                id: 'c-o-1',
+                seq: 1,
+                kind: 'orca',
+                status: 'queued',
+                creatorId: 'b',
+                creatorName: '我',
+                mine: true,
+                accessible: false,
+                targetId: null,
+                targetTitle: null,
+                targetStatus: null,
+                targetRoute: null,
+                meta: { label: 'Remote Bot' },
+                createdAt: '2026-12-19T22:00:00',
+                updatedAt: '2026-12-19T22:00:00',
+              },
+              {
+                id: 'c-o-2',
+                seq: 2,
+                kind: 'orca',
+                status: 'queued',
+                creatorId: 'b',
+                creatorName: '我',
+                mine: true,
+                accessible: false,
+                targetId: null,
+                targetTitle: null,
+                targetStatus: null,
+                targetRoute: null,
+                meta: { label: 'Remote Bot' },
+                createdAt: '2026-12-19T22:00:00',
+                updatedAt: '2026-12-19T22:00:00',
+              },
+            ],
+          },
+        },
+      })
+
+      await start({ ...room, lastSeq: 61, readSeq: 61 }, document.body)
+      await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="多选"]')!.click()
+      await flushPromises()
+
+      expect(w.find('footer.im-choose-bar').exists()).toBe(true)
+      expect(w.get('article[data-seq="1"] .im-select-check').attributes('aria-checked')).toBe('true')
+      await w.get('article[data-seq="2"]').trigger('click')
+      await flushPromises()
+      expect(w.get('article[data-seq="2"] .im-select-check').attributes('aria-checked')).toBe('true')
+      expect(w.text()).toContain('转到 Orca (2)')
+
+      // 超过 60 条上限拦截
+      for (let seq = 3; seq <= 61; seq += 1) {
+        await w.get(`article[data-seq="${seq}"]`).trigger('click')
+      }
+      await flushPromises()
+      expect((w.vm as unknown as { selected: number[] }).selected).toHaveLength(60)
+      expect(w.get('article[data-seq="61"] .im-select-check').attributes('aria-checked')).toBe('false')
+
+      // Esc 退出多选
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await flushPromises()
+      expect(w.find('footer.im-choose-bar').exists()).toBe(false)
+
+      // 浏览器无桥接模式重新多选 2 条并远程派发
+      await w.get('article[data-seq="1"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="多选"]')!.click()
+      await flushPromises()
+      await w.get('article[data-seq="2"]').trigger('click')
+      await flushPromises()
+      const orcaBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转到 Orca (2)'))!
+      await orcaBtn.trigger('click')
+      await flushPromises()
+
+      expect(getSpy).toHaveBeenCalledWith('/api/orca/nodes')
+      const remoteSendBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) =>
+        b.textContent?.includes('远程发送到 Orca'),
+      )!
+      remoteSendBtn.click()
+      await flushPromises()
+
+      expect(postSpy).toHaveBeenCalledWith('/api/orca/dispatches', expect.objectContaining({ seqs: [1, 2], botId: 'bot_1' }))
+      expect(w.find('footer.im-choose-bar').exists()).toBe(false)
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-orca').exists()).toBe(true)
+      expect(w.find('[data-seq="2"] .im-conv-chip.is-orca').exists()).toBe(true)
     } finally {
       localStorage.clear()
     }

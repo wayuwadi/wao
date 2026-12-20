@@ -415,5 +415,83 @@ private final class StubURLProtocol: URLProtocol {
         #expect(PollingBackoff.conversationSeconds(unchangedRounds: 0) == 4)
         #expect(PollingBackoff.conversationSeconds(unchangedRounds: 2) == 10)
     }
+
+    @MainActor @Test func orcaRelayNodesDispatchBatchConversionAndCancelFlow() async throws {
+        // Attachment audio/video selectability filter.
+        let imageAtt = Attachment(seq: 1, idx: 0, fileName: "shot.png", mediaType: "image/png")
+        let videoAtt = Attachment(seq: 1, idx: 1, fileName: "clip.mp4", mediaType: "video/mp4")
+        let audioAtt = Attachment(seq: 1, idx: 2, fileName: "voice.m4a", mediaType: "audio/mp4")
+        #expect(imageAtt.orcaSelectable)
+        #expect(!videoAtt.orcaSelectable)
+        #expect(!audioAtt.orcaSelectable)
+        #expect(imageAtt.orcaKey == "1:0")
+
+        // Unknown node onlineState decodes safely as offline.
+        let unknownState = try JSONDecoder().decode(OrcaNodeOnlineState.self, from: Data(#""future_state""#.utf8))
+        #expect(unknownState == .offline)
+
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: false)
+        let space = Workspace(profile: demoProfile, api: makeClient(), root: root, network: net)
+
+        // Seed cached timeline so optimistic dispatch conversions update in place.
+        var timeline = Timeline()
+        timeline.merge(MessagePage(
+            reactions: [],
+            messages: [
+                Message(seq: 1, senderId: "peer", author: "小雨", body: "需求一", createdAt: "2026-12-19T09:00:00", recalled: false, revision: 0),
+                Message(seq: 2, senderId: "demo", author: "阿林", body: "需求二", createdAt: "2026-12-19T09:01:00", recalled: false, revision: 0),
+            ],
+            attachments: [],
+            conversions: []
+        ))
+        space.storeTimeline(timeline, in: "chat")
+
+        let req = CreateOrcaDispatchRequest(
+            clientRequestId: "ios_req_00000001",
+            targetNodeId: "mac_home_1111",
+            botId: "bot_dev_1",
+            botName: "研发负责人",
+            mode: "home",
+            roomId: "chat",
+            seqs: [1, 2],
+            includeQuotes: true,
+            selectedAttachments: [],
+            instruction: "先出方案"
+        )
+
+        // Offline dispatch must fail safely without sending.
+        do {
+            _ = try await space.dispatchToOrca(req)
+            Issue.record("Expected offline dispatch to throw")
+        } catch {
+            #expect(error.localizedDescription.contains("联网"))
+        }
+
+        // Online: load nodes, batch record conversions, dispatch, replay idempotently, and cancel.
+        net.setOnline(true)
+        let nodes = try await space.loadOrcaNodes()
+        #expect(nodes.nodes.count == 1)
+        #expect(space.orcaNodes.first?.onlineState == .online)
+
+        let batched = try await space.api.recordConversionsBatch(room: "chat", seqs: [2, 1, 1], kind: .todo, targetId: "todo-batch")
+        #expect(batched.map(\.seq) == [1, 2])
+
+        let dispatched = try await space.dispatchToOrca(req)
+        #expect(dispatched.dispatch.status == "queued")
+        #expect(space.cachedTimeline("chat")?.conversions[1]?.contains(where: { $0.kind == .orca && $0.status == "queued" }) == true)
+
+        // Idempotent replay returns empty conversions array; existing badges must stay intact.
+        let replay = try await space.dispatchToOrca(req)
+        #expect(replay.dispatch.id == dispatched.dispatch.id)
+        #expect(replay.conversions.isEmpty)
+        #expect(space.cachedTimeline("chat")?.conversions[1]?.contains(where: { $0.kind == .orca && $0.status == "queued" }) == true)
+
+        let cancelled = try await space.cancelOrcaDispatch(id: dispatched.dispatch.id, in: "chat")
+        #expect(cancelled.status == "cancelled")
+        let remaining = space.cachedTimeline("chat")?.conversions[1] ?? []
+        #expect(remaining.isEmpty)
+    }
 }
 #endif

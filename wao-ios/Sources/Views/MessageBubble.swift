@@ -13,11 +13,14 @@ struct MessageBubble: View {
     let toggle: (String) -> Void
     let botVersion: Int?
     let action: (Action) -> Void
-    enum Action { case edit, recall, collect, note, restore }
+    enum Action { case edit, recall, collect, note, restore, orca, select }
     let canRestore: Bool
     let conversions: [MessageConversionItem]
     let hasOwnTodo: Bool
     var onSelectConversions: (([MessageConversionItem]) -> Void)? = nil
+    var selecting: Bool = false
+    var isSelected: Bool = false
+    var onToggleSelect: (() -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -52,6 +55,14 @@ struct MessageBubble: View {
             }.font(.footnote)
         } else {
             HStack(alignment: .top, spacing: 8) {
+                if selecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? Color.wao : Color.secondary)
+                        .padding(.top, 8)
+                        .accessibilityLabel(isSelected ? "已选" : "未选")
+                        .accessibilityIdentifier("select-\(message.seq)")
+                }
                 if mine { Spacer(minLength: 12) } else { avatar }
                 VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
                     HStack(spacing: 6) {
@@ -101,34 +112,52 @@ struct MessageBubble: View {
                     .padding(.horizontal, 13).padding(.vertical, 10)
                     .background(mine ? Color.wao.opacity(0.14) : Color(.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        if selecting && isSelected {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color.wao, lineWidth: 1.5)
+                        }
+                    }
+                    .allowsHitTesting(!selecting)
                     .contextMenu {
-                        Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
-                        Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
-                        Button { action(.collect) } label: {
-                            Label(hasOwnTodo ? "已转待办" : "转任务",
-                                  systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square")
-                        }.disabled(hasOwnTodo)
-                        if !message.body.trimmed.isEmpty {
-                            Button { action(.note) } label: {
-                                Label(conversions.contains(where: { $0.mine && $0.kind == .note }) ? "再次转小记" : "转小记", systemImage: "note.text")
+                        if !selecting {
+                            Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
+                            Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
+                            Divider()
+                            Button { action(.orca) } label: {
+                                Label("转到 Orca 去实现", systemImage: "terminal")
                             }
-                        }
-                        if mine && message.canEdit {
-                            Button { action(.edit) } label: { Label("编辑消息", systemImage: "pencil") }
-                        }
-                        if mine {
-                            Button(role: .destructive) { action(.recall) } label: { Label("撤回消息", systemImage: "arrow.uturn.backward") }
-                        }
-                        if !message.body.isEmpty {
-                            Button {
-                                UIPasteboard.general.string = message.body
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            } label: {
-                                Label("复制文字", systemImage: "doc.on.doc")
+                            Button { action(.select) } label: {
+                                Label("多选", systemImage: "checkmark.circle")
+                            }
+                            Divider()
+                            Button { action(.collect) } label: {
+                                Label(hasOwnTodo ? "已转待办" : "转任务",
+                                      systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square")
+                            }.disabled(hasOwnTodo)
+                            if !message.body.trimmed.isEmpty {
+                                Button { action(.note) } label: {
+                                    Label(conversions.contains(where: { $0.mine && $0.kind == .note }) ? "再次转小记" : "转小记", systemImage: "note.text")
+                                }
+                            }
+                            if mine && message.canEdit {
+                                Button { action(.edit) } label: { Label("编辑消息", systemImage: "pencil") }
+                            }
+                            if mine {
+                                Button(role: .destructive) { action(.recall) } label: { Label("撤回消息", systemImage: "arrow.uturn.backward") }
+                            }
+                            if !message.body.isEmpty {
+                                Button {
+                                    UIPasteboard.general.string = message.body
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } label: {
+                                    Label("复制文字", systemImage: "doc.on.doc")
+                                }
                             }
                         }
                     }
-                    MessageConversionBadges(items: conversions, seq: message.seq, onSelect: onSelectConversions)
+                    MessageConversionBadges(items: conversions, seq: message.seq, onSelect: selecting ? nil : onSelectConversions)
+                        .allowsHitTesting(!selecting)
                     if !groups.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -153,9 +182,14 @@ struct MessageBubble: View {
                             }
                         }.defaultScrollAnchor(mine ? .trailing : .leading)
                          .frame(maxWidth: 248)
+                         .allowsHitTesting(!selecting)
                     }
                 }
                 if mine { avatar } else { Spacer(minLength: 12) }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting { onToggleSelect?() }
             }
         }
     }

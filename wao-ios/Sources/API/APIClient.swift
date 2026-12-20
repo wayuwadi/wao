@@ -221,6 +221,47 @@ actor APIClient {
                               body: Payload(kind: kind.rawValue, targetId: targetId))
     }
 
+    @discardableResult
+    func recordConversionsBatch(room: String, seqs: [Int], kind: ConversionKind, targetId: String,
+                                status: String? = nil, meta: [String: String]? = nil) async throws -> [MessageConversionItem] {
+        let valid = Array(Set(seqs.filter { $0 > 0 })).sorted()
+        guard !valid.isEmpty else { return [] }
+        struct Payload: Encodable {
+            let seqs: [Int]
+            let kind, targetId: String
+            let status: String?
+            let meta: [String: String]?
+        }
+        return try await send("/api/conversations/\(room)/conversions/batch",
+                              method: .post,
+                              body: Payload(seqs: valid, kind: kind.rawValue, targetId: targetId, status: status, meta: meta))
+    }
+
+    func orcaNodes() async throws -> OrcaNodesResponse {
+        try await get("/api/orca/nodes")
+    }
+
+    func createOrcaDispatch(_ request: CreateOrcaDispatchRequest) async throws -> CreateOrcaDispatchResponse {
+        try await send("/api/orca/dispatches", method: .post, body: request)
+    }
+
+    func orcaDispatches(roomId: String? = nil, limit: Int = 20) async throws -> [OrcaDispatch] {
+        var params = ["limit=\(max(1, min(limit, 50)))"]
+        if let roomId, !roomId.trimmed.isEmpty,
+           let encoded = roomId.trimmed.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+            params.append("roomId=\(encoded)")
+        }
+        return try await get("/api/orca/dispatches?\(params.joined(separator: "&"))")
+    }
+
+    func cancelOrcaDispatch(id: String) async throws -> OrcaDispatch {
+        let trimmed = id.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send("/api/orca/dispatches/\(trimmed)/cancel", method: .post)
+    }
+
     struct ConversationEvent: Equatable {
         let roomId: String
         let seqs: [Int]

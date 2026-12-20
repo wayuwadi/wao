@@ -39,6 +39,8 @@ final class FixtureProtocol: URLProtocol {
     ]
     private static var operations: [String: Object] = [:]
     private static var agenda: [Object] = []
+    private static var orcaDispatches: [Object] = []
+    private static var orcaConversions: [Object] = []
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
@@ -188,7 +190,84 @@ final class FixtureProtocol: URLProtocol {
             guard json["project"] as? String == "", json["owner"] == nil, json["title"] is String else { return (400, NSNull()) }
             return (200, ["id":"new", "project":""])
         case ("GET", "/api/conversations/chat/conversions"), ("GET", "/api/conversations/group/conversions"):
-            return (200, [])
+            return (200, orcaConversions)
+        case ("POST", "/api/conversations/chat/conversions/batch"):
+            let seqs = json["seqs"] as? [Int] ?? []
+            let kind = json["kind"] as? String ?? "todo"
+            let targetId = json["targetId"] as? String ?? "t1"
+            let status = json["status"] as? String ?? "active"
+            let created: [Object] = seqs.map { seq in
+                var item: Object = [
+                    "id": "batch-\(seq)-\(kind)", "seq": seq, "kind": kind, "status": status,
+                    "creatorId": "demo", "creatorName": "阿林", "mine": true,
+                    "accessible": kind != "orca",
+                    "targetId": kind == "orca" ? NSNull() : targetId,
+                    "targetTitle": kind == "orca" ? NSNull() : (kind == "note" ? "小记" : "待办"),
+                    "targetRoute": kind == "orca" ? NSNull() : (kind == "note" ? "/notes?note=\(targetId)" : "/todo?task=\(targetId)")
+                ]
+                if let meta = json["meta"] { item["meta"] = meta }
+                return item
+            }
+            return (200, created)
+        case ("GET", "/api/orca/nodes"):
+            let offline = ProcessInfo.processInfo.arguments.contains("-orcaOffline")
+            let node: Object = [
+                "deviceId": "mac_home_1111",
+                "deviceLabel": "家中 Mac",
+                "platform": "macos",
+                "appVersion": "1.1.10",
+                "orcaInstalled": true,
+                "orcaRunning": !offline,
+                "onlineState": offline ? "offline" : "online",
+                "lastSeenAt": "2026-12-19T09:38:00",
+                "bots": [[
+                    "id": "bot_dev_1", "name": "研发负责人", "agent": "antigravity",
+                    "paused": false, "specialty": "负责开发", "hasHomeChat": true
+                ] as Object]
+            ]
+            return (200, ["serverNow": "2026-12-19T09:38:00", "nodes": [node]])
+        case ("GET", "/api/orca/dispatches"):
+            return (200, orcaDispatches)
+        case ("POST", "/api/orca/dispatches"):
+            let reqId = json["clientRequestId"] as? String ?? ""
+            if let existing = orcaDispatches.first(where: { ($0["clientRequestId"] as? String) == reqId && !reqId.isEmpty }) {
+                return (200, ["dispatch": existing, "conversions": [] as [Object]])
+            }
+            let id = "0123456789abcdef0123456789abcde\(orcaDispatches.count)"
+            let seqs = json["seqs"] as? [Int] ?? []
+            let botName = json["botName"] as? String ?? "研发负责人"
+            let dispatch: Object = [
+                "id": id,
+                "clientRequestId": reqId,
+                "targetNodeId": json["targetNodeId"] ?? "mac_home_1111",
+                "claimedNodeId": NSNull(),
+                "botId": json["botId"] ?? "bot_dev_1",
+                "botName": botName,
+                "mode": json["mode"] ?? "home",
+                "roomId": json["roomId"] ?? "chat",
+                "seqs": seqs,
+                "includeQuotes": json["includeQuotes"] as? Bool ?? true,
+                "selectedAttachments": json["selectedAttachments"] ?? [],
+                "status": "queued",
+                "errorCode": NSNull(),
+                "errorMessage": NSNull(),
+                "createdAt": "2026-12-19T09:39:00",
+                "updatedAt": "2026-12-19T09:39:00",
+                "expiresAt": "2026-12-19T21:39:00",
+                "finishedAt": NSNull()
+            ]
+            orcaDispatches.insert(dispatch, at: 0)
+            let createdConvs: [Object] = seqs.map { seq in
+                [
+                    "id": "conv-orca-\(id)-\(seq)", "seq": seq, "kind": "orca", "status": "queued",
+                    "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                    "targetId": NSNull(), "targetTitle": NSNull(), "targetRoute": NSNull(),
+                    "meta": ["label": botName],
+                    "createdAt": "2026-12-19T09:39:00", "updatedAt": "2026-12-19T09:39:00"
+                ]
+            }
+            orcaConversions.append(contentsOf: createdConvs)
+            return (200, ["dispatch": dispatch, "conversions": createdConvs])
         case ("POST", "/api/conversations/chat/messages/1/conversions"),
              ("POST", "/api/conversations/chat/messages/2/conversions"),
              ("POST", "/api/conversations/chat/messages/3/conversions"):
@@ -247,7 +326,7 @@ final class FixtureProtocol: URLProtocol {
                 return (200, ["messages":messages, "attachments":pictures, "reactions":reactions])
             }
             let attachments: [Object] = chatPhotos ? [["seq":3, "idx":1, "fileName":"sample.png", "mediaType":"image/png"]] : []
-            return (200, ["messages":messages,"attachments":attachments, "reactions":reactions])
+            return (200, ["messages":messages,"attachments":attachments, "reactions":reactions, "conversions":orcaConversions])
         case ("POST", "/api/conversations/chat/messages"):
             if let old = messages.first(where: { $0["nonce"] as? String == json["nonce"] as? String }) {
                 return (200, old["seq"]!)
@@ -275,6 +354,23 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if method == "POST", path.hasPrefix("/api/orca/dispatches/"), path.hasSuffix("/cancel") {
+            let parts = path.split(separator: "/").map(String.init)
+            guard parts.count == 5 else { return (404, NSNull()) }
+            let id = parts[3]
+            guard let idx = orcaDispatches.firstIndex(where: { ($0["id"] as? String) == id }) else {
+                return (404, NSNull())
+            }
+            var job = orcaDispatches[idx]
+            job["status"] = "cancelled"
+            orcaDispatches[idx] = job
+            let seqs = job["seqs"] as? [Int] ?? []
+            orcaConversions.removeAll { conv in
+                guard let cid = conv["id"] as? String, let cseq = conv["seq"] as? Int else { return false }
+                return cid.hasPrefix("conv-orca-\(id)-") && seqs.contains(cseq)
+            }
+            return (200, job)
         }
         if path.hasPrefix("/api/tasks/") {
             if method == "GET", path.contains("/operations/") {

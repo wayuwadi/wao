@@ -813,5 +813,29 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(offline.staticTexts["OfflineNote"].exists)
         XCTAssertTrue(offline.staticTexts["OfflineEvent"].exists)
     }
+
+    func testMultiSelectAndRemoteOrcaDispatchAndCancel() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let first = app.staticTexts["上次说的那家书店，这周末去吗？"]
+        let second = app.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        first.press(forDuration: 1)
+        tap(app.buttons["多选"])
+        XCTAssertTrue(app.buttons["batchSendToOrca"].waitForExistence(timeout: 4))
+        second.tap()
+        tap(app.buttons["batchSendToOrca"])
+        tap(app.buttons["submitOrcaDispatch"])
+        tap(app.alerts.buttons["好"])
+        let badge = app.buttons["converted-orca-1"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["converted-orca-2"].waitForExistence(timeout: 6))
+        badge.tap()
+        let cancelBtn = app.buttons["cancelOrcaDispatch-0123456789abcdef0123456789abcde0"]
+        XCTAssertTrue(cancelBtn.waitForExistence(timeout: 6))
+        cancelBtn.tap()
+        tap(app.alerts.buttons["好"])
+        XCTAssertTrue(badge.waitForNonExistence(timeout: 6))
+    }
 }
 #endif

@@ -154,7 +154,41 @@ struct ConversionDetailSheet: View {
     let items: [MessageConversionItem]
     let onOpenNote: (String) -> Void
     let onOpenTask: (String) -> Void
+    var roomId: String? = nil
+    var onCancelled: (() -> Void)? = nil
+    @EnvironmentObject private var space: Workspace
     @Environment(\.dismiss) private var dismiss
+    @State private var dispatches: [OrcaDispatch] = []
+    @State private var cancellingId: String?
+    @State private var actionError: String?
+
+    private func matchingDispatch(for item: MessageConversionItem) -> OrcaDispatch? {
+        guard item.kind == .orca, item.mine else { return nil }
+        let label = item.meta?["label"] ?? ""
+        return dispatches.first { d in
+            d.seqs.contains(item.seq) &&
+                (item.status == "queued"
+                    ? d.status == "queued"
+                    : item.status == "failed"
+                        ? (d.status == "failed" || d.status == "expired")
+                        : d.status == item.status) &&
+                (label.isEmpty || d.botName.contains(label) || label.contains(String(d.botName.prefix(8))))
+        }
+    }
+
+    private func cancel(_ dispatch: OrcaDispatch) async {
+        guard let roomId, cancellingId == nil else { return }
+        cancellingId = dispatch.id
+        actionError = nil
+        defer { cancellingId = nil }
+        do {
+            _ = try await space.cancelOrcaDispatch(id: dispatch.id, in: roomId)
+            onCancelled?()
+            dismiss()
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
 
     private func summary(_ item: MessageConversionItem) -> String {
         switch item.kind {
@@ -186,31 +220,71 @@ struct ConversionDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(items) { item in
-                if item.kind != .orca, item.accessible, let targetId = item.targetId {
-                    Button {
-                        dismiss()
-                        if item.kind == .note { onOpenNote(targetId) }
-                        else { onOpenTask(targetId) }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(summary(item)).foregroundStyle(.primary)
-                                if let time = item.createdAt?.shortTime {
+            List {
+                if let actionError {
+                    Text(actionError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                ForEach(items) { item in
+                    if item.kind != .orca, item.accessible, let targetId = item.targetId {
+                        Button {
+                            dismiss()
+                            if item.kind == .note { onOpenNote(targetId) }
+                            else { onOpenTask(targetId) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(summary(item)).foregroundStyle(.primary)
+                                    if let time = item.createdAt?.shortTime {
+                                        Text(time).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    } else {
+                        let matched = matchingDispatch(for: item)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(summary(item)).foregroundStyle(.primary)
+                            if let matched,
+                               matched.status == "failed" || matched.status == "expired",
+                               let detail = matched.errorMessage, !detail.isEmpty {
+                                Text(detail).font(.caption).foregroundStyle(.red)
+                            }
+                            HStack {
+                                if let time = (item.kind == .orca ? item.updatedAt : item.createdAt)?.shortTime {
                                     Text(time).font(.caption).foregroundStyle(.secondary)
                                 }
+                                Spacer()
+                                if let matched, matched.status == "queued", roomId != nil {
+                                    Button(role: .destructive) {
+                                        Task { await cancel(matched) }
+                                    } label: {
+                                        if cancellingId == matched.id {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Text("取消排队").font(.caption.weight(.semibold))
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(cancellingId != nil || !space.network.isOnline)
+                                    .accessibilityIdentifier("cancelOrcaDispatch-\(matched.id)")
+                                }
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(summary(item)).foregroundStyle(.primary)
-                        if let time = (item.kind == .orca ? item.updatedAt : item.createdAt)?.shortTime {
-                            Text(time).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                }
+            }
+            .task {
+                guard let roomId, space.network.isOnline,
+                      items.contains(where: { $0.kind == .orca && $0.mine && ($0.status == "queued" || $0.status == "failed") }) else {
+                    return
+                }
+                if let list = try? await space.api.orcaDispatches(roomId: roomId, limit: 20) {
+                    dispatches = list
                 }
             }
             .navigationTitle("转存记录")

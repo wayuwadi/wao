@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import MessageConversionBadges from '@/components/chat/MessageConversionBadges.vue'
 import { connectConversationEvents } from '@/api/conversationEvents'
+import { http } from '@/api/http'
 import {
   mergeConversionsWithOptimistic,
   reconcileOptimisticRecords,
@@ -128,6 +129,98 @@ describe('MessageConversionBadges', () => {
     expect(w3.emitted('open')).toBeUndefined()
     expect(w3.text()).toContain('已排队 · Demo Bot')
     expect(w3.findAll('.im-conv-chip')).toHaveLength(1)
+  })
+
+  it('传入 roomId 时展示 failed/expired 私有错误详情，并支持取消排队及处理 409 冲突', async () => {
+    const queuedDispatch = {
+      id: 'd-queued',
+      targetNodeId: 'mac_1',
+      claimedNodeId: null,
+      botId: 'b1',
+      botName: 'Demo Bot',
+      mode: 'home',
+      roomId: 'r1',
+      seqs: [10],
+      includeQuotes: true,
+      status: 'queued',
+      createdAt: '2026-12-19T22:00:00',
+      updatedAt: '2026-12-19T22:00:00',
+      expiresAt: '2026-12-20T10:00:00',
+    }
+    const expiredDispatch = {
+      ...queuedDispatch,
+      id: 'd-expired',
+      seqs: [11],
+      status: 'expired',
+      errorCode: 'EXPIRED',
+      errorMessage: '超过 12 小时未认领，已自动过期',
+    }
+    const getSpy = vi.spyOn(http, 'get').mockResolvedValue({ data: { code: 0, data: [queuedDispatch, expiredDispatch] } })
+    const postSpy = vi
+      .spyOn(http, 'post')
+      .mockRejectedValueOnce({ response: { status: 409, data: { message: '家中 Mac 已开始投递，无法撤回' } } })
+      .mockResolvedValueOnce({ data: { code: 0, data: { ...queuedDispatch, status: 'cancelled' } } })
+
+    const wQueued = mount(MessageConversionBadges, {
+      attachTo: document.body,
+      props: {
+        roomId: 'r1',
+        items: [
+          makeItem({
+            id: 'o-q',
+            seq: 10,
+            kind: 'orca',
+            status: 'queued',
+            accessible: false,
+            targetId: null,
+            targetTitle: null,
+            targetRoute: null,
+            meta: { label: 'Demo Bot' },
+          }),
+        ],
+      },
+    })
+    await wQueued.get('.im-conv-chip').trigger('click')
+    await flushPromises()
+    expect(getSpy).toHaveBeenCalledWith('/api/orca/dispatches', { params: { roomId: 'r1', limit: 20 } })
+    const cancelBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('取消排队'),
+    )!
+    expect(cancelBtn).toBeTruthy()
+    cancelBtn.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('家中 Mac 已开始投递，无法撤回')
+
+    cancelBtn.click()
+    await flushPromises()
+    expect(postSpy).toHaveBeenNthCalledWith(2, '/api/orca/dispatches/d-queued/cancel')
+    expect(wQueued.emitted('cancelled')).toEqual([[[10]]])
+    wQueued.unmount()
+
+    const wExpired = mount(MessageConversionBadges, {
+      attachTo: document.body,
+      props: {
+        roomId: 'r1',
+        items: [
+          makeItem({
+            id: 'o-e',
+            seq: 11,
+            kind: 'orca',
+            status: 'failed',
+            accessible: false,
+            targetId: null,
+            targetTitle: null,
+            targetRoute: null,
+            meta: { label: 'Demo Bot', errorCode: 'EXPIRED' },
+          }),
+        ],
+      },
+    })
+    await wExpired.get('.im-conv-chip').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('超过 12 小时未认领，已自动过期')
+    wExpired.unmount()
+    document.body.replaceChildren()
   })
 })
 

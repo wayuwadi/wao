@@ -14,7 +14,16 @@ struct ConversationView: View {
     @State private var conversionDetail: [MessageConversionItem]?
     @State private var openingNoteID: String?
     @State private var openingTodoDraft: TodoDraft?
+    @State private var selecting = false
+    @State private var selectedSeqs: Set<Int> = []
+    @State private var orcaPayload: OrcaDispatchPayload?
+    @State private var batchBusy = false
     @State private var recovered: [Int: String] = [:]
+
+    private struct OrcaDispatchPayload: Identifiable {
+        let id = UUID()
+        let messages: [Message]
+    }
     @State private var processing = Set<Int>()
     @State private var notice: String?
     @State private var bots: [ChatBotProfile]
@@ -95,7 +104,9 @@ struct ConversationView: View {
             }
             if let error = space.outboxError[chat.id] { ErrorBanner(message: error) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if selecting { selectionBar } else { composer }
+        }
         .environmentObject(audio)
         .fullScreenCover(item: $gallery) { group in
             ImageGallery(count: group.photos.count, selection: group.start) { index, selected in
@@ -123,7 +134,39 @@ struct ConversationView: View {
                 openingNoteID = id
             }, onOpenTask: { id in
                 Task { await openTaskTarget(id) }
+            }, roomId: chat.id, onCancelled: {
+                notice = "已取消排队"
+                Task { await refresh() }
             })
+        }
+        .sheet(item: $orcaPayload) { payload in
+            let allAttachments = payload.messages.flatMap { m -> [Attachment] in
+                var list = timeline.files[m.seq] ?? []
+                if let reply = m.replySeq, reply > 0, let qFiles = timeline.files[reply] {
+                    for file in qFiles where !list.contains(where: { $0.seq == file.seq && $0.idx == file.idx }) {
+                        list.append(file)
+                    }
+                }
+                return list
+            }
+            let existing = payload.messages.flatMap { m in
+                (timeline.conversions[m.seq] ?? []).filter { $0.kind == .orca && $0.status != "revoked" }
+            }
+            OrcaDispatchSheet(
+                roomId: chat.id,
+                messages: payload.messages,
+                attachments: allAttachments,
+                existingConversions: existing
+            ) { response in
+                exitSelection()
+                let seqs = response.dispatch.seqs.isEmpty ? payload.messages.map(\.seq) : response.dispatch.seqs
+                if !response.conversions.isEmpty {
+                    timeline.applyConversions(response.conversions, for: seqs)
+                    latestPageEtag = nil
+                }
+                notice = "已发往「\(response.dispatch.botName)」（排队中，在线时数秒内启动）"
+                Task { await refresh() }
+            }
         }
         .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
             if let noteID = openingNoteID {
@@ -180,24 +223,32 @@ struct ConversationView: View {
 
     private var titledConversation: some View {
         conversationSheets
-        .navigationTitle(chat.name).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(selecting ? "已选 \(selectedSeqs.count) 条" : chat.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(selecting)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
-                    .accessibilityLabel("查找聊天记录").disabled(pressed || requesting || audio.recording)
-            }
-            if chat.direct {
-                ToolbarItem(placement: .principal) {
-                    let online = space.inboxError == nil ? status.online : nil
-                    VStack(spacing: 1) {
-                        Text(chat.name).font(.headline).lineLimit(1)
-                        HStack(spacing: 4) {
-                            if let online {
-                                Circle().fill(online ? Color.green : Color.secondary).frame(width: 7, height: 7)
+            if selecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { exitSelection() }
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
+                        .accessibilityLabel("查找聊天记录").disabled(pressed || requesting || audio.recording)
+                }
+                if chat.direct {
+                    ToolbarItem(placement: .principal) {
+                        let online = space.inboxError == nil ? status.online : nil
+                        VStack(spacing: 1) {
+                            Text(chat.name).font(.headline).lineLimit(1)
+                            HStack(spacing: 4) {
+                                if let online {
+                                    Circle().fill(online ? Color.green : Color.secondary).frame(width: 7, height: 7)
+                                }
+                                Text(online.map { $0 ? "在线" : "离线" } ?? "状态未知")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("peerPresence")
                             }
-                            Text(online.map { $0 ? "在线" : "离线" } ?? "状态未知")
-                                .font(.caption2).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("peerPresence")
                         }
                     }
                 }
@@ -334,7 +385,10 @@ struct ConversationView: View {
                                       canRestore: recovered[message.seq] != nil,
                                       conversions: effectiveConvs,
                                       hasOwnTodo: ownTodo,
-                                      onSelectConversions: { handleConversionTap($0) }) {
+                                      onSelectConversions: { handleConversionTap($0) },
+                                      selecting: selecting,
+                                      isSelected: selectedSeqs.contains(message.seq),
+                                      onToggleSelect: { toggleSelection(message.seq) }) {
                             guard !audio.recording else { return }
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
@@ -408,7 +462,77 @@ struct ConversationView: View {
             recovered[message.seq] = nil
             voiceMode = false
             focused = true
+        case .orca:
+            guard !message.recalled, message.seq > 0 else { return }
+            orcaPayload = OrcaDispatchPayload(messages: [message])
+        case .select:
+            guard !message.recalled, message.seq > 0 else { return }
+            selecting = true
+            selectedSeqs = [message.seq]
         }
+    }
+
+    private var selectedMessages: [Message] {
+        timeline.messages.filter { selectedSeqs.contains($0.seq) && !$0.recalled && $0.seq > 0 }
+    }
+
+    private func toggleSelection(_ seq: Int) {
+        guard seq > 0 else { return }
+        if selectedSeqs.contains(seq) {
+            selectedSeqs.remove(seq)
+            return
+        }
+        if selectedSeqs.count >= Workspace.maxOrcaSelectMessages {
+            notice = "单次最多选择 \(Workspace.maxOrcaSelectMessages) 条消息"
+            return
+        }
+        selectedSeqs.insert(seq)
+    }
+
+    private func exitSelection() {
+        selecting = false
+        selectedSeqs = []
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                let batch = selectedMessages
+                guard !batch.isEmpty, !batchBusy else { return }
+                batchBusy = true
+                Task {
+                    defer { batchBusy = false }
+                    do {
+                        notice = try await space.collectMessagesToTodo(batch, in: chat.id)
+                        exitSelection()
+                    } catch {
+                        notice = error.localizedDescription
+                    }
+                }
+            } label: {
+                Label("转任务", systemImage: "checkmark.square")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(selectedMessages.isEmpty || batchBusy)
+
+            Button {
+                let batch = selectedMessages
+                guard !batch.isEmpty else { return }
+                orcaPayload = OrcaDispatchPayload(messages: batch)
+            } label: {
+                Label("打包转 Orca (\(selectedMessages.count))", systemImage: "terminal")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.wao)
+            .disabled(selectedMessages.isEmpty || batchBusy)
+            .accessibilityIdentifier("batchSendToOrca")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.background)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func handleConversionTap(_ items: [MessageConversionItem]) {

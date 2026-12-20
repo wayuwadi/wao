@@ -161,10 +161,18 @@ struct Attachment: Identifiable, Codable, Equatable {
     let fileName: String
     let mediaType: String?
     var id: Int { idx }
+    var orcaKey: String { "\(seq):\(idx)" }
     var isVideo: Bool {
         mediaType?.hasPrefix("video/") == true ||
             ["mp4", "mov", "m4v"].contains((fileName as NSString).pathExtension.lowercased())
     }
+    var isAudioOrVideo: Bool {
+        let mime = mediaType?.lowercased() ?? ""
+        if mime.hasPrefix("audio/") || mime.hasPrefix("video/") { return true }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        return ["mp3", "m4a", "wav", "ogg", "oga", "opus", "aac", "flac", "mp4", "mov", "m4v", "webm", "ogv"].contains(ext)
+    }
+    var orcaSelectable: Bool { !isAudioOrVideo }
 }
 struct Reaction: Codable, Hashable {
     let seq: Int
@@ -543,4 +551,105 @@ struct NoteWrite: Encodable {
         blocks = [Note.Block(p: draft.text)]
         content = Content(markdown: draft.text)
     }
+}
+
+enum OrcaSendMode: String, Codable, CaseIterable, Equatable {
+    case home
+    case newChat = "new_chat"
+
+    var label: String {
+        switch self {
+        case .home: return "主对话"
+        case .newChat: return "新建对话"
+        }
+    }
+}
+
+enum OrcaNodeOnlineState: String, Codable, Equatable {
+    case online
+    case sleepingOrStale = "sleeping_or_stale"
+    case offline
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = OrcaNodeOnlineState(rawValue: raw) ?? .offline
+    }
+
+    var label: String {
+        switch self {
+        case .online: return "在线"
+        case .sleepingOrStale: return "可能休眠"
+        case .offline: return "离线"
+        }
+    }
+}
+
+struct OrcaNodeBot: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let agent: String
+    let paused: Bool
+    let specialty: String
+    let hasHomeChat: Bool
+}
+
+struct OrcaNode: Codable, Equatable, Identifiable {
+    let deviceId: String
+    let deviceLabel: String
+    let platform: String
+    let appVersion: String
+    let orcaInstalled: Bool
+    let orcaRunning: Bool
+    let onlineState: OrcaNodeOnlineState
+    let lastSeenAt: String
+    let bots: [OrcaNodeBot]
+    var id: String { deviceId }
+}
+
+struct OrcaNodesResponse: Codable, Equatable {
+    let serverNow: String
+    let nodes: [OrcaNode]
+}
+
+struct CreateOrcaDispatchRequest: Encodable, Equatable {
+    let clientRequestId: String
+    let targetNodeId: String?
+    let botId: String
+    let botName: String
+    let mode: String
+    let roomId: String
+    let seqs: [Int]
+    let includeQuotes: Bool
+    let selectedAttachments: [String]?
+    let instruction: String?
+}
+
+struct OrcaDispatch: Codable, Equatable, Identifiable {
+    let id: String
+    let targetNodeId: String?
+    let claimedNodeId: String?
+    let botId: String
+    let botName: String
+    let mode: String
+    let roomId: String
+    let seqs: [Int]
+    let includeQuotes: Bool
+    let selectedAttachments: [String]?
+    let status: String
+    let errorCode: String?
+    let errorMessage: String?
+    let createdAt: String
+    let updatedAt: String
+    let expiresAt: String
+    let finishedAt: String?
+}
+
+struct CreateOrcaDispatchResponse: Codable, Equatable {
+    let dispatch: OrcaDispatch
+    let conversions: [MessageConversionItem]
+}
+
+struct OrcaPrefs: Codable, Equatable {
+    var botId: String
+    var mode: OrcaSendMode
 }

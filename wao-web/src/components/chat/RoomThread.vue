@@ -70,13 +70,16 @@ import OrcaHandoffDialog from './OrcaHandoffDialog.vue'
 import {
   extractChatOrcaPayload,
   loadOrcaLocalRecords,
+  MAX_ORCA_SELECT_MESSAGES,
   recordOrcaConversion,
   sanitizeOrcaDisplayLabel,
   sanitizeOrcaTargetId,
   saveOrcaLocalRecord,
   type ChatOrcaHandoffPayload,
+  type OrcaConversionStatus,
   type OrcaLocalRecord,
 } from '@/utils/chatOrcaHandoff'
+import type { CreateOrcaDispatchResponse } from '@/api/orcaRelay'
 import type { OrcaSendResult } from '@/utils/desktopHost'
 const ChatFilePreview = defineAsyncComponent(() => import('./ChatFilePreview.vue'))
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
@@ -933,7 +936,7 @@ async function reactTo(m: im.Message, emoji: string, pending?: Outgoing) {
   syncCachedReactions()
 }
 function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pending?: Outgoing) {
-  if (isFailedPending(pending) || m.recalled || (m.seq > 0 && editing.value?.seq === m.seq)) return
+  if (choosing.value || isFailedPending(pending) || m.recalled || (m.seq > 0 && editing.value?.seq === m.seq)) return
   if (showMessageLinkMenu(event)) return
   event.preventDefault()
   const seq = pending?.seq || m.seq
@@ -956,18 +959,22 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     items.push({ id: 'copy', label: '复制文件名', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
   }
   items.push({ id: 'reply', label: '引用回复', icon: 'ri-reply-line', disabled: !canQuote(m, pending), run: () => quote(m, pending) })
-  const bridge = window.waoOrcaBridge
-  if (bridge) {
-    items.push({
-      id: 'orca',
-      label: '转到 Orca 去实现',
-      icon: 'ri-terminal-box-line',
-      separatorBefore: true,
-      disabled: !(seq > 0) || m.recalled || busy.value,
-      run: () => openOrcaHandoff([{ ...m, seq }]),
-    })
-  }
-  items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', separatorBefore: !bridge, disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
+  items.push({
+    id: 'select',
+    label: '多选',
+    icon: 'ri-checkbox-multiple-line',
+    disabled: !(seq > 0) || m.recalled || busy.value,
+    run: () => enterMultiSelect(seq),
+  })
+  items.push({
+    id: 'orca',
+    label: '转到 Orca 去实现',
+    icon: 'ri-terminal-box-line',
+    separatorBefore: true,
+    disabled: !(seq > 0) || m.recalled || busy.value,
+    run: () => openOrcaHandoff([{ ...m, seq }]),
+  })
+  items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
   if (canSaveToNote(m, pending)) {
     items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !(seq > 0) || busy.value, run: () => toNote([{ ...m, seq }]) })
   }
@@ -992,11 +999,41 @@ const chosenForAction = computed(() =>
       (m.body || messageAttachmentsFor(m).length > 0),
   ),
 )
-const orcaBridgeReady = computed(() => Boolean(window.waoOrcaBridge))
 const orcaPayload = ref<ChatOrcaHandoffPayload>()
 const orcaExistingRecord = ref<OrcaLocalRecord | null>(null)
+const orcaSharedConversions = ref<im.MessageConversion[]>([])
+function enterMultiSelect(initialSeq?: number) {
+  messageMenu.value?.close()
+  closeReactions()
+  choosing.value = true
+  selected.value = initialSeq && initialSeq > 0 ? [initialSeq] : []
+}
+function exitMultiSelect() {
+  choosing.value = false
+  selected.value = []
+}
+function onMessageRowClick(_event: MouseEvent, m: im.Message, pending?: Outgoing) {
+  if (!choosing.value || pending || m.recalled || !(m.seq > 0)) return
+  toggle(m.seq)
+}
+function onWindowKeydown(event: KeyboardEvent) {
+  if (
+    event.key === 'Escape' &&
+    choosing.value &&
+    !orcaPayload.value &&
+    !confirmation.value &&
+    !previewSource.value &&
+    !editing.value
+  ) {
+    event.preventDefault()
+    exitMultiSelect()
+  }
+}
 function openOrcaHandoff(messages: im.Message[]) {
-  if (!window.waoOrcaBridge) return
+  if (messages.length > MAX_ORCA_SELECT_MESSAGES) {
+    toast(`单次最多选择 ${MAX_ORCA_SELECT_MESSAGES} 条消息`, 'ri-information-line')
+    return
+  }
   const payload = extractChatOrcaPayload({
     room: props.room,
     roomTitle: props.title,
@@ -1011,15 +1048,20 @@ function openOrcaHandoff(messages: im.Message[]) {
     .filter((entry): entry is OrcaLocalRecord => Boolean(entry))
     .sort((a, b) => b.sentAt - a.sentAt)[0]
   orcaExistingRecord.value = latest ?? null
+  orcaSharedConversions.value = payload.seqs.flatMap((seq) =>
+    (conversionsBySeq.value.get(seq) ?? []).filter(
+      (item) => item.kind === 'orca' && item.status !== 'revoked',
+    ),
+  )
   orcaPayload.value = payload
 }
 function onOrcaSent(result: OrcaSendResult) {
   const payload = orcaPayload.value
   orcaPayload.value = undefined
   orcaExistingRecord.value = null
+  orcaSharedConversions.value = []
   if (!payload) return
-  choosing.value = false
-  selected.value = []
+  exitMultiSelect()
   const botId = result.botId || ''
   const botName = result.botName || 'Orca'
   const targetId = sanitizeOrcaTargetId(result.handoffId)
@@ -1037,7 +1079,7 @@ function onOrcaSent(result: OrcaSendResult) {
     targetId,
     creatorId: me,
     creatorName: session.account?.member.name || '我',
-    status: 'queued',
+    status: 'succeeded',
     targetTitle: null,
     targetStatus: null,
     targetRoute: null,
@@ -1048,10 +1090,14 @@ function onOrcaSent(result: OrcaSendResult) {
     seqs: payload.seqs,
     targetId,
     botName,
-    status: 'queued',
+    status: 'succeeded',
   }).then(async (res) => {
     if (!res.synced || !active()) return
-    await store.refreshRoomConversions(id, payload.seqs)
+    if (res.conversions?.length) {
+      store.applyRoomConversions(id, payload.seqs, res.conversions)
+    } else {
+      await store.refreshRoomConversions(id, payload.seqs)
+    }
     if (active()) {
       store.resolveOptimisticConversions(id, props.room.joinedSeq, payload.seqs, 'orca', targetId)
     }
@@ -1071,6 +1117,34 @@ function onOrcaSent(result: OrcaSendResult) {
         }
       : undefined,
   })
+}
+function onOrcaDispatched(result: CreateOrcaDispatchResponse) {
+  const payload = orcaPayload.value
+  orcaPayload.value = undefined
+  orcaExistingRecord.value = null
+  orcaSharedConversions.value = []
+  exitMultiSelect()
+  const seqs = result.dispatch.seqs?.length ? result.dispatch.seqs : payload?.seqs ?? []
+  const botName = result.dispatch.botName || 'Orca'
+  saveOrcaLocalRecord(me, id, seqs, {
+    botId: result.dispatch.botId,
+    botName,
+    handoffId: sanitizeOrcaTargetId(result.dispatch.id),
+    mode: result.dispatch.mode,
+    sentAt: Date.now(),
+  })
+  if (result.conversions?.length) {
+    store.applyRoomConversions(id, seqs, result.conversions)
+  } else if (seqs.length) {
+    void store.refreshRoomConversions(id, seqs)
+  }
+  toast(`已排队发往「${botName}」`, 'ri-checkbox-circle-line', { duration: 5000 })
+}
+function onOrcaCancelled(seqs: number[]) {
+  if (seqs.length) {
+    void store.refreshRoomConversions(id, seqs)
+  }
+  toast('已取消排队', 'ri-checkbox-circle-line')
 }
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
 async function beginMessageEdit(message: im.Message) {
@@ -2123,9 +2197,15 @@ function prefillUpgradeReminder() {
   }
 }
 function toggle(seq: number) {
-  selected.value = selected.value.includes(seq)
-    ? selected.value.filter((k) => k !== seq)
-    : [...selected.value, seq]
+  if (selected.value.includes(seq)) {
+    selected.value = selected.value.filter((k) => k !== seq)
+    return
+  }
+  if (selected.value.length >= MAX_ORCA_SELECT_MESSAGES) {
+    toast(`单次最多选择 ${MAX_ORCA_SELECT_MESSAGES} 条消息`, 'ri-information-line')
+    return
+  }
+  selected.value = [...selected.value, seq]
 }
 async function recallMessage(message: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || message.seq
@@ -2352,7 +2432,7 @@ function retryPendingOptimisticConversions() {
   const pending = store.pendingOptimisticForRoom(id, props.room.joinedSeq)
   if (!pending.length) return
   const now = Date.now()
-  const grouped = new Map<string, { kind: 'todo' | 'note' | 'orca'; targetId: string; label: string; seqs: number[] }>()
+  const grouped = new Map<string, { kind: 'todo' | 'note' | 'orca'; targetId: string; label: string; status: OrcaConversionStatus; seqs: number[] }>()
   for (const rec of pending) {
     const key = `${rec.kind}:${rec.targetId}`
     const existing = grouped.get(key)
@@ -2362,6 +2442,7 @@ function retryPendingOptimisticConversions() {
         kind: rec.kind,
         targetId: rec.targetId,
         label: rec.meta?.label || 'Orca',
+        status: (rec.status || 'succeeded') as OrcaConversionStatus,
         seqs: [rec.seq],
       })
     }
@@ -2376,10 +2457,14 @@ function retryPendingOptimisticConversions() {
         seqs: entry.seqs,
         targetId: entry.targetId,
         botName: entry.label,
-        status: 'queued',
+        status: entry.status,
       }).then(async (res) => {
         if (!res.synced || !active()) return
-        await store.refreshRoomConversions(id, entry.seqs)
+        if (res.conversions?.length) {
+          store.applyRoomConversions(id, entry.seqs, res.conversions)
+        } else {
+          await store.refreshRoomConversions(id, entry.seqs)
+        }
         if (active()) {
           store.resolveOptimisticConversions(id, props.room.joinedSeq, entry.seqs, 'orca', entry.targetId)
         }
@@ -2408,7 +2493,7 @@ function mergeLocalConversions(seqs: number[], items: im.MessageConversion[]) {
 }
 
 function openConversionTarget(item: im.MessageConversion) {
-  if (!item.accessible || !item.targetRoute) return
+  if (choosing.value || !item.accessible || !item.targetRoute) return
   const icon = item.kind === 'note' ? 'ri-sticky-note-line' : 'ri-checkbox-circle-line'
   messageLinks.openSidebar({
     kind: 'workspace',
@@ -2747,6 +2832,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('blur', leaveWindow)
   window.addEventListener('resize', syncEditorSize)
+  window.addEventListener('keydown', onWindowKeydown)
   if (cached) {
     bottom()
     void nextTick(autoReadVisible)
@@ -2766,6 +2852,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibilityChanged)
   window.removeEventListener('blur', leaveWindow)
   window.removeEventListener('resize', syncEditorSize)
+  window.removeEventListener('keydown', onWindowKeydown)
   stopComposeResize()
   leaveMedia()
   poll.stop()
@@ -2874,7 +2961,8 @@ onBeforeUnmount(() => {
           :data-seq="pending ? undefined : m.seq"
           :data-outgoing="pending?.status"
           :aria-label="m.author + ' · ' + time(m.createdAt)"
-          @contextmenu="!isFailedPending(pending) && showMessageMenu($event, m, pending)"
+          @contextmenu="!choosing && !isFailedPending(pending) && showMessageMenu($event, m, pending)"
+          @click="onMessageRowClick($event, m, pending)"
           class="im-message"
           @pointerenter="placeTools" @focusin="placeTools"
           :class="{
@@ -2883,9 +2971,21 @@ onBeforeUnmount(() => {
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
             'im-message-located': !pending && highlight === m.seq,
+            'im-message-choosing': !pending && !m.recalled && choosing && m.seq > 0,
             'im-message-selected': !pending && choosing && selected.includes(m.seq),
           }"
         >
+          <button
+            v-if="!pending && !m.recalled && choosing && m.seq > 0"
+            type="button"
+            class="im-select-check"
+            role="checkbox"
+            :aria-checked="selected.includes(m.seq)"
+            :aria-label="selected.includes(m.seq) ? '取消选择该消息' : '选择该消息'"
+            @click.stop="toggle(m.seq)"
+          >
+            <i v-if="selected.includes(m.seq)" class="ri-check-line" aria-hidden="true" />
+          </button>
           <div v-if="m.recalled" class="im-recall-note">
             <time :datetime="m.createdAt">{{ time(m.createdAt) }}</time>
             <span>
@@ -2975,7 +3075,9 @@ onBeforeUnmount(() => {
                     <MessageConversionBadges
                       v-if="!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length"
                       :items="conversionsBySeq.get(m.seq)!"
+                      :room-id="id"
                       @open="openConversionTarget"
+                      @cancelled="onOrcaCancelled"
                     />
                     <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                   </div>
@@ -2987,7 +3089,7 @@ onBeforeUnmount(() => {
                   :title="pending.status === 'queued' ? '等待发送' : '发送中'">
                   <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
                 </span>
-                <div v-if="!isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
+                <div v-if="!choosing && !isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
                   <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
                     @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"
                     @click="($event.detail === 0 || matchTouch()) ? openReactions($event, m, pending) : (closeReactions(), reactTo(m, '👍', pending))"><i class="ri-thumb-up-fill" /></button>
@@ -3001,16 +3103,13 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </template>
-            <div v-if="!pending && choosing" class="im-row im-meta">
-              <button v-if="choosing" @click="toggle(m.seq)">{{ selected.includes(m.seq) ? '已选' : '选择' }}</button>
-            </div>
             <template v-if="pending?.status === 'failed'">
               <small role="status">发送失败 · {{ pending.error }}</small>
               <button @click="outbox.retry(pending)">重试发送</button>
               <button @click="outbox.discard(pending)">移除</button>
             </template>
           </div>
-          <button v-if="!m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
+          <button v-if="!choosing && !m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
             type="button" class="im-touch-menu" aria-haspopup="menu" aria-label="更多消息操作"
             @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" aria-hidden="true" /></button>
         </article>
@@ -3035,20 +3134,14 @@ onBeforeUnmount(() => {
     <div v-if="failure && !expanded" role="alert" class="im-failure">
       {{ failure }} <button @click="failure = ''">关闭</button>
     </div>
-    <footer v-if="choosing" class="im-compose im-row">
-      <WaoButton
-        @click="
-          () => {
-            choosing = false
-            selected = []
-          }
-        "
-        >取消</WaoButton
-      ><WaoButton v-if="orcaBridgeReady" :disabled="!chosenForAction.length || busy" @click="openOrcaHandoff(chosenForAction)">转到 Orca</WaoButton
-      ><WaoButton :disabled="!chosenForAction.length || busy" @click="toInbox(chosenForAction)">转任务</WaoButton
-      ><WaoButton :disabled="!chosen.length" @click="prepare()"
-        >整理 {{ chosen.length }} 条文字</WaoButton
-      >
+    <footer v-if="choosing" class="im-compose im-row im-choose-bar">
+      <span class="im-choose-count">已选 {{ selected.length }}/{{ MAX_ORCA_SELECT_MESSAGES }} 条</span>
+      <WaoButton @click="exitMultiSelect">取消</WaoButton>
+      <WaoButton :disabled="!chosenForAction.length || busy" @click="openOrcaHandoff(chosenForAction)">
+        转到 Orca ({{ chosenForAction.length }})
+      </WaoButton>
+      <WaoButton :disabled="!chosenForAction.length || busy" @click="toInbox(chosenForAction)">转任务</WaoButton>
+      <WaoButton :disabled="!chosen.length" @click="prepare()">整理 {{ chosen.length }} 条文字</WaoButton>
     </footer>
     <div
       v-else
@@ -3353,8 +3446,11 @@ onBeforeUnmount(() => {
     :payload="orcaPayload"
     :member-id="me"
     :existing-record="orcaExistingRecord"
+    :shared-conversions="orcaSharedConversions"
     :resolve-image-src="rawUrl => store.resolveChatImage(rawUrl) || rawUrl"
-    @close="orcaPayload = undefined; orcaExistingRecord = null"
+    @close="orcaPayload = undefined; orcaExistingRecord = null; orcaSharedConversions = []"
     @sent="onOrcaSent"
+    @dispatched="onOrcaDispatched"
+    @cancelled="onOrcaCancelled"
   />
 </template>
