@@ -249,6 +249,23 @@
   --wao-urgent-ripple-border: rgba(214, 84, 84, 0.24);
   --wao-urgent-ripple-shadow: 0 0 30px rgba(214, 84, 84, 0.14);
 
+  /* 娃与娃Time 全局夜幕赛博默认安全回退 Token */
+  --wao-cyber-cyan: var(--wao-primary);
+  --wao-cyber-violet: var(--wao-area-finance);
+  --wao-cyber-pill-bg: var(--wao-bg-card);
+  --wao-cyber-pill-hover: var(--wao-bg-hover);
+  --wao-cyber-pill-border: var(--wao-line-control);
+  --wao-cyber-pill-glow: none;
+  --wao-cyber-dot: var(--wao-text-weak);
+  --wao-cyber-dot-glow: none;
+  --wao-cyber-bubble-border: transparent;
+  --wao-cyber-incoming-border: transparent;
+  --wao-cyber-focus-shadow: none;
+  --wao-cyber-selected-shadow: none;
+  --wao-cyber-top-accent: transparent;
+  --wao-cyber-side-edge: var(--wao-line);
+  --wao-cyber-entry-aura: none;
+
   /* 娃与娃Time 深空光学仪器仪式感 Token */
   --wao-time-bg: #101930;
   --wao-time-bg-radial: radial-gradient(
@@ -786,4 +803,134 @@
   --wao-line: rgba(26, 28, 35, 0.08);
   --wao-nav-badge-ring: 0 0 0 1.5px #f1f1e7;
   --wao-nav-icon-cutout: #f1f1e7;
+}
+
+/* 娃与娃Time 全局「夜幕赛博」模式（克制护眼单一档位，覆盖主窗与独立聊天窗） */
+:root[data-theme='dark'][data-wao-time='cyber'],
+:root[data-surface][data-theme='dark'][data-wao-time='cyber'] {
+  /* 画布与表面层级（直承首页星空午夜蓝黑基因） */
+  --wao-bg-page: #090e1d;
+  --wao-bg-side: #070b18;
+  --wao-bg-sub: #15203d;
+  --wao-bg-tab: #0e162b;
+  --wao-bg-card: #101830;
+  --wao-bg-sub-2: #192545;
+  --wao-bg-hover: rgba(60, 230, 255, 0.08);
+  --wao-bg-hover-2: rgba(96, 174, 255, 0.14);
+
+  /* 护眼冷白文字层级（text-3 在 #101830 上对比度 > 5.8:1） */
+  --wao-text: #edf4ff;
+  --wao-text-2: #b8cae6;
+  --wao-text-3: #839bc0;
+  --wao-text-weak: #6c84ab;
+  --wao-text-faint: #556c91;
+  --wao-text-faint-2: #44597c;
+
+  /* 光学发丝线边框 */
+  --wao-line: rgba(96, 174, 255, 0.15);
+  --wao-line-control: rgba(112, 198, 255, 0.24);
+  --wao-line-strong: rgba(60, 230, 255, 0.4);
+  --wao-divider: rgba(96, 174, 255, 0.11);
+  --wao-divider-2: rgba(96, 174, 255, 0.08);
+
+  /* 品牌电靛主色 + 冰青高光文字 */
+  --wao-primary: #5b6ef8;
+  --wao-primary-hover: #6e80ff;
+  --wao-primary-text: #7cecff;
+  --wao-link: #5ce1ff;
+  --wao-link-hover-bg: rgba(60, 230, 255, 0.14);
+  --wao-primary-soft: rgba(60, 230, 255, 0.13);
+  --wao-primary-soft-2: rgba(91, 110, 248, 0.22);
+  --wao-primary-tint: #121d38;
+  --wao-primary-line: rgba(60, 230, 255, 0.34);
+  --wao-on-primary: #f5f8ff;
+
+  /* 语义与转存徽章色 */
+  --wao-success: #3be3a8;
+  --wao-success-strong: #67f0c0;
+  --wao-success-bg: #0d2d28;
+  --wao-success-line: #1d5c50;
+  --wao-warning: #f6c453;
+  --wao-warning-strong: #ffd67a;
+  --wao-warning-bg: #2d2410;
+  --wao-warning-line: #5f4b20;
+  --wao-danger: #ff6e84;
+  --wao-danger-strong: #ff94a5;
+  --wao-danger-bg: #331320;
+  --wao-danger-line: #65253d;
+  --wao-conv-orca-fg: #56e4ff;
+  --wao-conv-orca-bg: #0e2b38;
+  --wao-conv-orca-line: #1f5c73;
+  --wao-p0: #ff6e84;
+  --wao-p0-bg: #331320;
+  --wao-p1: #f6c453;
+  --wao-p1-bg: #2d2410;
+  --wao-p2: #7cecff;
+  --wao-p2-bg: #122347;
+  --wao-p3: #9cb2d4;
+  --wao-p3-bg: #192545;
+
+  /* 日历与 Toast */
+  --wao-cal-text: #edf4ff;
+  --wao-cal-text-muted: #839bc0;
+  --wao-cal-time-text: #6c84ab;
+  --wao-cal-toast-bg: #101d3a;
+  --wao-cal-toast-border: rgba(60, 230, 255, 0.42);
+  --wao-cal-toast-text: #edf4ff;
+  --wao-cal-toast-icon: #3ce6ff;
+  --wao-cal-toast-shadow: 0 10px 30px rgba(3, 8, 22, 0.56), 0 0 20px rgba(60, 230, 255, 0.16);
+  --wao-cal-sidebar-hover: rgba(60, 230, 255, 0.08);
+  --wao-cal-checkbox-border: #496088;
+
+  /* 聊天核心色 */
+  --wao-im-selected: rgba(60, 230, 255, 0.13);
+  --wao-im-outgoing: #1c3362;
+  --wao-im-violet: #a78bfa;
+  --wao-im-ice: #5ce1ff;
+
+  /* 阴影 */
+  --wao-shadow-card-hover: 0 2px 10px rgba(3, 8, 22, 0.36);
+  --wao-shadow-card-hover-2: 0 4px 16px rgba(3, 8, 22, 0.42);
+  --wao-shadow-pop: 0 12px 34px rgba(3, 8, 22, 0.56);
+  --wao-shadow-pop-2: 0 14px 38px rgba(3, 8, 22, 0.62);
+  --wao-shadow-modal: 0 24px 68px rgba(2, 6, 18, 0.72);
+  --wao-mask-bg: rgba(4, 9, 24, 0.72);
+
+  /* 侧栏与导航图标 */
+  --wao-nav-hover-bg: rgba(60, 230, 255, 0.08);
+  --wao-nav-hover-border: rgba(60, 230, 255, 0.16);
+  --wao-nav-hover-shadow: 0 2px 10px rgba(3, 8, 22, 0.34);
+  --wao-nav-active-bg: rgba(24, 38, 76, 0.86);
+  --wao-nav-active-border: rgba(60, 230, 255, 0.28);
+  --wao-nav-active-shadow: 0 3px 12px rgba(3, 8, 22, 0.38), inset 0 1px 0 rgba(124, 236, 255, 0.12);
+  --wao-nav-press-bg: rgba(60, 230, 255, 0.14);
+  --wao-nav-search-pill-bg: rgba(16, 26, 54, 0.8);
+  --wao-nav-search-pill-border: rgba(96, 174, 255, 0.2);
+  --wao-nav-badge-ring: 0 0 0 1.5px #070b18;
+  --wao-nav-badge-ring-active: 0 0 0 1.5px #18264c;
+  --wao-nav-avatar-ring: 0 0 0 1.5px rgba(60, 230, 255, 0.32), 0 1px 6px rgba(3, 8, 22, 0.5);
+  --wao-nav-icon-base: #8fa9cf;
+  --wao-nav-icon-base-end: #6984ad;
+  --wao-nav-icon-soft: #263960;
+  --wao-nav-icon-cutout: #070b18;
+
+  /* 夜幕赛博微光专属 Token */
+  --wao-cyber-cyan: #3ce6ff;
+  --wao-cyber-violet: #a78bfa;
+  --wao-cyber-pill-bg: rgba(16, 26, 54, 0.84);
+  --wao-cyber-pill-hover: rgba(24, 39, 76, 0.94);
+  --wao-cyber-pill-border: rgba(60, 230, 255, 0.36);
+  --wao-cyber-pill-glow: 0 0 0 1px rgba(60, 230, 255, 0.16), 0 0 16px rgba(60, 230, 255, 0.18);
+  --wao-cyber-dot: #3ce6ff;
+  --wao-cyber-dot-glow: 0 0 10px rgba(60, 230, 255, 0.78);
+  --wao-cyber-bubble-border: rgba(60, 230, 255, 0.24);
+  --wao-cyber-incoming-border: rgba(112, 198, 255, 0.12);
+  --wao-cyber-focus-shadow: 0 0 0 1px rgba(60, 230, 255, 0.42), 0 0 18px rgba(60, 230, 255, 0.14);
+  --wao-cyber-selected-shadow: inset 2px 0 0 #3ce6ff;
+  --wao-cyber-top-accent: linear-gradient(90deg, rgba(60, 230, 255, 0.52), rgba(167, 139, 250, 0.38) 55%, transparent);
+  --wao-cyber-side-edge: rgba(60, 230, 255, 0.2);
+  --wao-cyber-entry-aura: inset 0 0 0 1.5px rgba(60, 230, 255, 0.44), inset 0 0 42px rgba(60, 230, 255, 0.16), inset 0 0 88px rgba(167, 139, 250, 0.14);
+}
+:root[data-wao-time='cyber'] .shell > .side {
+  border-right-color: var(--wao-cyber-side-edge);
 }

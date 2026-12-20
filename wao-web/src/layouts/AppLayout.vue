@@ -815,7 +815,7 @@ onBeforeUnmount(() => {
   min-height: 40px;
   margin: 12px 24px 0;
   padding: 9px 12px;
-  border: 1px solid #dce2f5;
+  border: 1px solid var(--wao-primary-line);
   border-radius: 9px;
   background: var(--wao-primary-tint);
   color: var(--wao-primary-text);
@@ -944,8 +944,8 @@ onBeforeUnmount(() => {
     border: none;
     border-radius: 50%;
     background: var(--wao-primary);
-    color: #fff;
-    box-shadow: 0 6px 18px rgba(43, 59, 141, 0.34);
+    color: var(--wao-on-primary);
+    box-shadow: var(--wao-shadow-pop);
     display: inline-flex;
     align-items: center;
     justify-content: center;

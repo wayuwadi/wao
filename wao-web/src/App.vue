@@ -2,12 +2,14 @@
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ConfigProvider, theme as antTheme } from 'ant-design-vue'
 import { useTheme } from '@/composables/theme'
+import { setWaoTimeIsolated, useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { useDataStore } from '@/stores/data'
+import { usePreferenceStore } from '@/stores/preferences'
 import { usePresence } from '@/stores/presence'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { clearToasts } from '@/composables/toast'
-import { RouterView, useRouter } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import LookupHost from '@/components/lookup/LookupHost.vue'
@@ -25,9 +27,54 @@ const FileReferences = defineAsyncComponent(() => import('@/components/reader/Fi
 const RestEntryTransition = defineAsyncComponent(() => import('@/components/relax/RestEntryTransition.vue'))
 const WritingEntryTransition = defineAsyncComponent(() => import('@/components/home/WritingEntryTransition.vue'))
 const { effective } = useTheme()
+const session = useSessionStore()
+const preferences = usePreferenceStore()
+const route = useRoute()
+const ISOLATED_ROUTE_NAMES = new Set([
+  'login',
+  'design-reference',
+  'feishu-callback',
+  'auth-claim',
+  'client-download',
+  'historical-client-download',
+  'desktop-download',
+  'file-download',
+  'material-share',
+  'share-task',
+  'share-note',
+  'share-drawing',
+  'share-doc',
+  'share-tianren',
+  'desktop-pet',
+  'connection-recovery',
+])
+watch(
+  () => [session.authed, route.name, route.meta.public] as const,
+  ([authed, name, isPublic]) => {
+    setWaoTimeIsolated(!authed || isPublic === true || (typeof name === 'string' && ISOLATED_ROUTE_NAMES.has(name)))
+  },
+  { immediate: true },
+)
+// 保证 /communication/window 等不挂载 AppLayout 的独立路由也能读取成员偏好。
+watch(
+  () => [session.authed, session.currentUser.id] as const,
+  ([authed, memberId]) => {
+    if (!authed || !memberId) return
+    preferences.prepareForMember(memberId)
+    void preferences.load()
+  },
+  { immediate: true },
+)
+const waoTime = useWaoTimeGlobal({ rootHost: true })
 const componentTheme = computed(() => ({
   algorithm: effective.value === 'dark' ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
-  token: { colorPrimary: effective.value === 'dark' ? '#5365d8' : '#4358d6' },
+  token: {
+    colorPrimary: waoTime.globalCyberActive.value
+      ? '#5b6ef8'
+      : effective.value === 'dark'
+        ? '#5365d8'
+        : '#4358d6',
+  },
 }))
 watch(() => useSessionStore().userId, clearToasts, { flush: 'sync' })
 const saveOptions = {
@@ -96,5 +143,33 @@ onBeforeUnmount(() => {
     <ConversationUrgentAlert />
     <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />
+    <div v-if="waoTime.entryAuraActive.value" class="wao-time-entry-aura" aria-hidden="true" />
   </ConfigProvider>
 </template>
+
+<style scoped>
+.wao-time-entry-aura {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  pointer-events: none;
+  box-shadow: var(--wao-cyber-entry-aura);
+  animation: waoTimeEntryAura 1.2s ease-out forwards;
+}
+@keyframes waoTimeEntryAura {
+  0% {
+    opacity: 0;
+  }
+  28% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wao-time-entry-aura {
+    display: none;
+  }
+}
+</style>

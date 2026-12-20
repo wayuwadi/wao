@@ -1339,12 +1339,12 @@ pre,
   line-height: 1.8;
 }
 .diff-paragraph.added {
-  background: #eaf7ee;
-  color: #276944;
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
 }
 .diff-paragraph.removed {
-  background: #fff0ee;
-  color: #963e32;
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
 }
 .diff-paragraph.same {
   color: var(--wao-text-faint);

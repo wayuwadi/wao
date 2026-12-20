@@ -245,9 +245,25 @@ export interface ChatConversionsBridgeRequest {
   targetId?: string
 }
 
+export interface WaoTimeManualOverride {
+  mode: 'force-on' | 'force-off'
+  windowKey?: string
+}
+
+export interface DesktopAppearancePayload {
+  theme: 'light' | 'dark'
+  waoTimeCyber: boolean
+  themeMode?: 'light' | 'dark' | 'system'
+  surface?: 'mist' | 'neutral'
+  manualOverride?: WaoTimeManualOverride | null
+  bgHex?: string
+  titlebarHex?: string
+}
+
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
+    __WAO_INITIAL_APPEARANCE__?: DesktopAppearancePayload
     waoOrcaBridge?: WaoOrcaBridge
     waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
@@ -255,6 +271,7 @@ declare global {
     waoChatEmojiHistory?: (request: import('@/composables/chatEmojiHistory').EmojiHistoryRequest) => Promise<[string, number][]>
     waoChatConversions?: (request: ChatConversionsBridgeRequest) => Promise<unknown>
     waoChatSetBadge?: (count: number) => void
+    waoChatSyncAppearance?: (payload: DesktopAppearancePayload & { propagate?: boolean }) => Promise<void>
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoCopyChatMedia?: (request: ChatCopyMediaRequest) => Promise<ChatCopyMediaResult>
     waoOpenCaptureSettings?: () => Promise<void>
@@ -292,6 +309,7 @@ declare global {
       notifyCommunication?(room: string, title: string): Promise<void>
       playNotificationSound?(sound: string, volume: number): Promise<void>
       syncNotificationSoundPreference?(sound: string, volume: number): Promise<void>
+      syncAppearance?(payload: DesktopAppearancePayload): Promise<void>
       open(args: { profile: string } | {
         email: string
         password?: string

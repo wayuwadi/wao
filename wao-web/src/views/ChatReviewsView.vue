@@ -926,7 +926,7 @@ onBeforeUnmount(() => {
   gap: 18px;
 }
 .eyebrow {
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   font-weight: 750;
   letter-spacing: 1.5px;
@@ -956,7 +956,7 @@ button {
   padding: 0 15px;
   border: 0;
   border-radius: 9px;
-  background: #345f85;
+  background: var(--wao-primary);
   color: #fff;
   cursor: pointer;
   display: inline-flex;
@@ -971,7 +971,7 @@ button {
 }
 .primary-button:hover:not(:disabled),
 .copy-button:hover {
-  background: #294f70;
+  background: var(--wao-primary-hover);
 }
 .primary-button:disabled,
 .secondary-button:disabled {
@@ -984,14 +984,14 @@ button {
 .guardrail {
   margin-top: 17px;
   padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, #436b91 23%, var(--wao-line));
+  border: 1px solid var(--wao-primary-line);
   border-radius: 11px;
-  background: color-mix(in srgb, #436b91 5%, var(--wao-bg-card));
+  background: var(--wao-primary-tint);
   display: flex;
   gap: 10px;
 }
 .guardrail > i {
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: 19px;
 }
 .guardrail b,
@@ -1035,7 +1035,7 @@ button {
 .section-head span,
 .report-head > div > span,
 .sources-card header span {
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   font-weight: 750;
   letter-spacing: 1px;
@@ -1081,7 +1081,7 @@ button {
   gap: 9px;
 }
 .chat-chip > i {
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: 20px;
 }
 .chat-chip b,
@@ -1144,7 +1144,7 @@ button {
 .date-grid input:focus,
 .focus-field textarea:focus {
   border-color: #5e86aa;
-  box-shadow: 0 0 0 3px color-mix(in srgb, #436b91 12%, transparent);
+  box-shadow: var(--wao-cyber-focus-shadow);
 }
 .config-actions {
   display: flex;
@@ -1160,8 +1160,8 @@ button {
 .selected-speakers span {
   padding: 7px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, #436b91 9%, var(--wao-bg-sub));
-  color: #436b91;
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-body);
   font-weight: 650;
 }
@@ -1175,7 +1175,7 @@ button {
 }
 .automation-link {
   margin-top: 10px;
-  color: #436b91;
+  color: var(--wao-primary-text);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1306,7 +1306,7 @@ button {
 }
 .run-focus i {
   margin-right: 6px;
-  color: #436b91;
+  color: var(--wao-primary-text);
 }
 .stage-list {
   margin: 17px 0 0;
@@ -1454,7 +1454,7 @@ button {
   flex-direction: column;
 }
 .detail-state.empty > i {
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: 28px;
 }
 .detail-state.empty b {
@@ -1498,7 +1498,7 @@ button {
 .report-focus b {
   display: block;
   margin-bottom: 3px;
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
 }
 .report-sections {
@@ -1520,7 +1520,7 @@ button {
 }
 .report-sections h3 i {
   margin-right: 6px;
-  color: #436b91;
+  color: var(--wao-primary-text);
 }
 .markdown {
   color: var(--wao-text-2);
@@ -1598,7 +1598,7 @@ button {
   background: var(--wao-bg-hover-2);
 }
 .source-list a > b {
-  color: #436b91;
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
 }
 .source-list a span {
@@ -1656,8 +1656,8 @@ button {
 }
 .history-list > button:hover,
 .history-list > button.active {
-  border-color: color-mix(in srgb, #436b91 45%, var(--wao-line));
-  background: color-mix(in srgb, #436b91 7%, var(--wao-bg-sub));
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
 }
 .history-list > button.failed {
   border-left: 3px solid var(--wao-danger);

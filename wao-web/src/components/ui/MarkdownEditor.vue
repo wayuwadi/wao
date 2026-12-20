@@ -4504,11 +4504,11 @@ onBeforeUnmount(() => {
   display: block;
   margin: 12px 0 0 auto;
   max-width: 100%;
-  border: 1px solid #c4b5fd;
+  border: 1px solid var(--wao-primary-line);
   border-radius: 10px;
   padding: 10px 14px;
-  background: #f5f3ff;
-  color: #5b21b6;
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
   cursor: pointer;
 }
 .table-context-menu { position:fixed; z-index:1000; width:210px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow-y:auto; padding:6px; border:1px solid var(--wao-line-control); border-radius:10px; background:var(--wao-bg-card,#fff); box-shadow:0 8px 28px #0002; }

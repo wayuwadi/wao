@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import HomeView from '@/views/HomeView.vue'
 import HeaderClock from '@/components/nav/HeaderClock.vue'
+import { resetWaoTimeGlobalForTest } from '@/composables/waoTimeGlobal'
 import {
   DEFAULT_HOME_WAO_TIME,
   isWaoTimeActive,
@@ -34,7 +35,9 @@ describe('娃与娃Time 仪式感模式与寄语配置', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     localStorage.clear()
+    sessionStorage.clear()
     setActivePinia(createPinia())
+    resetWaoTimeGlobalForTest()
     preferenceApi.fetchPreference.mockResolvedValue('')
     preferenceApi.savePreference.mockResolvedValue(undefined)
     window.matchMedia = vi.fn().mockReturnValue({
@@ -45,6 +48,7 @@ describe('娃与娃Time 仪式感模式与寄语配置', () => {
   })
 
   afterEach(() => {
+    resetWaoTimeGlobalForTest()
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.body.innerHTML = ''
@@ -93,11 +97,12 @@ describe('娃与娃Time 仪式感模式与寄语配置', () => {
     expect(
       parseHomeWaoTimeSettings(JSON.stringify({ enabled: true, startMinute: 600, endMinute: 600 })),
     ).toEqual(DEFAULT_HOME_WAO_TIME)
-    // 旧偏好无 copyMode / customCopy 时自动补全默认值
+    // 旧偏好无 globalCyber / copyMode / customCopy 时自动补全默认值
     expect(
       parseHomeWaoTimeSettings(JSON.stringify({ enabled: true, startMinute: 19 * 60, endMinute: 23 * 60 })),
     ).toEqual({
       enabled: true,
+      globalCyber: true,
       startMinute: 19 * 60,
       endMinute: 23 * 60,
       copyMode: 'random',
@@ -190,6 +195,7 @@ describe('娃与娃Time 仪式感模式与寄语配置', () => {
       'home-wao-time-v1',
       JSON.stringify({
         enabled: true,
+        globalCyber: true,
         startMinute: 19 * 60,
         endMinute: 23 * 60,
         copyMode: 'custom',

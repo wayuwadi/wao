@@ -41,4 +41,19 @@ describe('夜间模式表面', () => {
       "viewBackgroundColor: scene.appState?.viewBackgroundColor ?? '#ffffff'",
     )
   })
+
+  it('全局夜幕赛博令牌覆盖主表面与聊天微光边，且保留局部亮色隔离', () => {
+    const tokens = source('../styles/tokens.css')
+    const comm = source('../styles/communication.css')
+
+    expect(tokens).toContain(":root[data-surface][data-theme='dark'][data-wao-time='cyber']")
+    expect(tokens).toContain('--wao-bg-page: #090e1d;')
+    expect(tokens).toContain('--wao-bg-card: #101830;')
+    expect(tokens).toContain('--wao-im-outgoing: #1c3362;')
+    expect(tokens).toContain('--wao-cyber-top-accent:')
+    expect(tokens).toContain('--wao-cyber-entry-aura:')
+    expect(comm).toContain(":root[data-wao-time='cyber'] .im-top::after")
+    expect(comm).toContain('var(--wao-cyber-bubble-border)')
+    expect(comm).toContain('var(--wao-cyber-focus-shadow)')
+  })
 })

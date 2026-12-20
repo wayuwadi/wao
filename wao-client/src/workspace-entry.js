@@ -138,6 +138,33 @@ if (isBridgeChat) {
   window.waoChatSetBadge = (count) => {
     window.webkit?.messageHandlers?.waoChatBridge?.postMessage({ type: 'badge', count: Number(count) || 0 })
   }
+  window.waoChatSyncAppearance = async (payload) => {
+    if (!payload || typeof payload !== 'object') return
+    try {
+      window.webkit?.messageHandlers?.waoChatBridge?.postMessage({
+        type: 'appearance',
+        theme: payload.theme,
+        waoTimeCyber: Boolean(payload.waoTimeCyber),
+        themeMode: payload.themeMode,
+        surface: payload.surface,
+        manualOverride: payload.manualOverride ?? null,
+        bgHex: payload.bgHex,
+        titlebarHex: payload.titlebarHex,
+      })
+    } catch {
+      /* ignore native bridge errors outside macOS chat helper */
+    }
+    if (!payload.propagate) return
+    try {
+      await fetch('/_wao_bridge/sync_appearance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+    } catch {
+      /* ignore transient local bridge errors */
+    }
+  }
 }
 const network = axios.getAdapter(http.defaults.adapter)
 const params = new URLSearchParams(location.search)

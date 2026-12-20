@@ -383,7 +383,7 @@ onMounted(load)
 }
 .hero span,
 .table-card header span {
-  color: #56736b;
+  color: var(--wao-success-strong);
   font-size: var(--wao-font-body);
   font-weight: 800;
   letter-spacing: 1.4px;
@@ -415,9 +415,9 @@ onMounted(load)
   cursor: pointer;
 }
 .actions button {
-  background: #4f7167;
+  background: var(--wao-success);
   color: white;
-  border-color: #4f7167;
+  border-color: var(--wao-success);
 }
 .actions .inspection-button {
   background: var(--wao-bg-card);
@@ -561,7 +561,7 @@ td:first-child {
 td b {
   display: inline-block;
   min-width: 45px;
-  color: #4f7167;
+  color: var(--wao-success-strong);
   font-size: var(--wao-font-body);
 }
 td code {
@@ -583,7 +583,7 @@ td code {
 }
 .state-card > i {
   font-size: 28px;
-  color: #5d8177;
+  color: var(--wao-success-strong);
 }
 .state-card strong {
   color: var(--wao-text);

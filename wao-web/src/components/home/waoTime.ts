@@ -4,6 +4,7 @@ export const MAX_HOME_CUSTOM_COPY_LENGTH = 80
 
 export interface HomeWaoTimeSettings {
   enabled: boolean
+  globalCyber: boolean
   startMinute: number
   endMinute: number
   copyMode: HomeCopyMode
@@ -12,6 +13,7 @@ export interface HomeWaoTimeSettings {
 
 export const DEFAULT_HOME_WAO_TIME: HomeWaoTimeSettings = {
   enabled: true,
+  globalCyber: true,
   startMinute: 18 * 60,
   endMinute: 24 * 60,
   copyMode: 'random',
@@ -64,6 +66,7 @@ export function normalizeHomeWaoTimeSettings(
   input: Partial<HomeWaoTimeSettings> | null | undefined,
 ): HomeWaoTimeSettings {
   const enabled = typeof input?.enabled === 'boolean' ? input.enabled : DEFAULT_HOME_WAO_TIME.enabled
+  const globalCyber = typeof input?.globalCyber === 'boolean' ? input.globalCyber : DEFAULT_HOME_WAO_TIME.globalCyber
   const start = validMinute(input?.startMinute, 0, 24 * 60 - 1)
   const end = validMinute(input?.endMinute, 1, 24 * 60)
   const copyMode = normalizeHomeCopyMode(input?.copyMode)
@@ -71,13 +74,14 @@ export function normalizeHomeWaoTimeSettings(
   if (start === null || end === null || start === end) {
     return {
       enabled,
+      globalCyber,
       startMinute: DEFAULT_HOME_WAO_TIME.startMinute,
       endMinute: DEFAULT_HOME_WAO_TIME.endMinute,
       copyMode,
       customCopy,
     }
   }
-  return { enabled, startMinute: start, endMinute: end, copyMode, customCopy }
+  return { enabled, globalCyber, startMinute: start, endMinute: end, copyMode, customCopy }
 }
 
 export function parseHomeWaoTimeSettings(raw: string): HomeWaoTimeSettings {
@@ -102,4 +106,21 @@ export function isWaoTimeActive(
     return minute >= startMinute && minute < endMinute
   }
   return minute >= startMinute || minute < endMinute
+}
+
+/** 返回当前命中的时段唯一标识；跨午夜凌晨段锚定前一天，使同一次夜场拥有同一键。 */
+export function waoTimeWindowKey(
+  settings: Pick<HomeWaoTimeSettings, 'startMinute' | 'endMinute'>,
+  now = new Date(),
+): string {
+  const { startMinute, endMinute } = settings
+  const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const minute = now.getHours() * 60 + now.getMinutes()
+  if (startMinute > endMinute && minute < endMinute) {
+    anchor.setDate(anchor.getDate() - 1)
+  }
+  const yyyy = String(anchor.getFullYear())
+  const mm = String(anchor.getMonth() + 1).padStart(2, '0')
+  const dd = String(anchor.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}|${startMinute}-${endMinute}`
 }

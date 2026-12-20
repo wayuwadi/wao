@@ -12,6 +12,7 @@ import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import { usePresence } from '@/stores/presence'
 import type { PresenceMode } from '@/api/presence'
 import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSettings.vue'
+import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
 import NoteAiSettingsForm from '@/components/notes/NoteAiSettingsForm.vue'
@@ -41,12 +42,15 @@ import NotificationSettingsPanel from '@/components/settings/NotificationSetting
 import TianrenNotificationSettingsPanel from '@/components/settings/TianrenNotificationSettingsPanel.vue'
 import ProjectNotificationSettingsPanel from '@/components/settings/ProjectNotificationSettingsPanel.vue'
 import { useTheme, type ThemeMode } from '@/composables/theme'
+import { useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS, SETTINGS_ENTRIES, isSettingsSection, settingsDestination, normalizeSettingsTab, settingsCategory } from '@/utils/settingsNavigation'
 import { desktopHost } from '@/utils/desktopHost'
 
 const presence = usePresence()
 const session = useSessionStore()
 const theme = useTheme()
+const waoTime = useWaoTimeGlobal()
+const waoTimeSettingsOpen = ref(false)
 const preferences = usePreferenceStore()
 const ui = useUiStore()
 const router = useRouter()
@@ -633,6 +637,34 @@ async function bindFeishu() {
                 <div class="pref-main"><label class="pref-name" for="surface-theme">工作区底色</label><div class="pref-desc">主题与底色在当前设备上立即生效。</div></div>
                 <WaoSelect id="surface-theme" v-model="theme.surface.value" class="settings-select" size="compact" align="end" aria-label="工作区底色" :options="[{ value: 'mist', label: '雾蓝灰' }, { value: 'neutral', label: '中性灰' }]" />
               </div>
+              <div class="pref-row" data-field="wao-time">
+                <div class="pref-main">
+                  <div class="pref-name">娃与娃Time · 夜幕赛博</div>
+                  <div class="pref-desc">{{ waoTime.statusSummary.value }}。激活期间主动切换上方主题模式将自动暂停今晚覆盖。</div>
+                </div>
+                <div class="settings-wao-time-actions">
+                  <button
+                    type="button"
+                    class="value-btn"
+                    @click="waoTime.globalCyberActive.value && waoTime.manualOverride.value?.mode !== 'force-on' ? waoTime.pauseCurrentWindow() : waoTime.manualOverride.value?.mode === 'force-on' ? waoTime.clearOverride() : waoTime.previewCyber()"
+                  >
+                    {{
+                      waoTime.manualOverride.value?.mode === 'force-on'
+                        ? '退出预览'
+                        : waoTime.globalCyberActive.value
+                          ? '暂回日间'
+                          : '预览效果'
+                    }}
+                  </button>
+                  <button type="button" class="value-btn" @click="waoTimeSettingsOpen = true">时段设置</button>
+                </div>
+              </div>
+              <HomeWaoTimeSettings
+                :open="waoTimeSettingsOpen"
+                :previewing="waoTime.manualOverride.value?.mode === 'force-on'"
+                @close="waoTimeSettingsOpen = false"
+                @toggle-preview="() => { waoTime.togglePreview(); waoTimeSettingsOpen = false }"
+              />
               <PageLayoutPreference :key="session.userId" data-field="layout" />
               <div class="control-style-preferences" data-field="controls">
                 <div class="card-row wrap">
@@ -1552,6 +1584,12 @@ async function bindFeishu() {
 
 @media (prefers-reduced-motion: reduce) {
   .preference-loading i { animation: none; }
+}
+.settings-wao-time-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
 }
 
 </style>

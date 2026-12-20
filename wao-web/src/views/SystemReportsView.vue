@@ -541,7 +541,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 }
 .hero span,
 .activity-card header span {
-  color: #356c78;
+  color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   font-weight: 750;
   letter-spacing: 1.5px;
@@ -560,7 +560,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   border: 0;
   border-radius: 9px;
   padding: 10px 14px;
-  background: #356c78;
+  background: var(--wao-primary);
   color: #fff;
   font-weight: 700;
   cursor: pointer;
@@ -610,8 +610,8 @@ onMounted(() => Promise.all([load(), loadSettings()]))
 }
 .period-tabs > .active {
   border-color: #4f8792;
-  background: color-mix(in srgb, #356c78 8%, var(--wao-bg-card));
-  color: #356c78;
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
 }
 .settings-card {
   margin-top: 12px;
@@ -695,7 +695,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   padding: 8px 12px;
   border: 0;
   border-radius: 8px;
-  background: #356c78;
+  background: var(--wao-primary);
   color: #fff;
   cursor: pointer;
 }
@@ -803,7 +803,7 @@ onMounted(() => Promise.all([load(), loadSettings()]))
   gap: 8px;
 }
 .period-stats i {
-  color: #356c78;
+  color: var(--wao-primary-text);
   font-size: 19px;
 }
 .period-stats strong,

@@ -6,6 +6,7 @@ import NavCapturePopover from './NavCapturePopover.vue'
 import NavChatPreviewPopover from '@/components/nav/NavChatPreviewPopover.vue'
 import NavIcon from '@/components/nav/NavIcon.vue'
 import UserAccountMenu from '@/components/nav/UserAccountMenu.vue'
+import WaoTimeStatusPill from '@/components/waoTime/WaoTimeStatusPill.vue'
 import { desktopHost } from '@/utils/desktopHost'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
@@ -341,6 +342,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
         </div>
       </div>
     </nav>
+    <WaoTimeStatusPill placement="sidebar" :compact="isCollapsed" />
     <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
     <NavChatPreviewPopover
       :open="preview === 'communication'"
@@ -454,7 +456,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   pointer-events: none;
   border-radius: 9px;
   background: var(--wao-danger);
-  color: #fff;
+  color: var(--wao-on-primary);
   padding: 0 3px;
   font-size: 10px;
   font-weight: 600;

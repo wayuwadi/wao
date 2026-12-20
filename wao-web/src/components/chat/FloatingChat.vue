@@ -131,7 +131,7 @@ onBeforeUnmount(() => {
   position: relative;
   flex-shrink: 0;
   background: var(--wao-bg-card);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--wao-shadow-card-hover-2);
 }
 .chat-entry:hover,
 .chat-entry.active {
@@ -151,7 +151,7 @@ onBeforeUnmount(() => {
   border: 2px solid var(--wao-bg-card);
   border-radius: 999px;
   background: var(--wao-danger);
-  color: #fff;
+  color: var(--wao-on-primary);
   font-size: 8px;
   font-weight: 700;
   line-height: 12px;
@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--wao-line);
   border-radius: 18px;
   background: var(--wao-bg-card);
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24);
+  box-shadow: var(--wao-shadow-modal);
 }
 .floating-chat :deep(.chat-header) {
   cursor: grab;

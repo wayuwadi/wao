@@ -2036,7 +2036,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 @media (prefers-reduced-motion: reduce) { .note-card, .notes-back-top { transition: none; animation: none; } }
 .search button { flex: none; white-space: nowrap; border: 0; background: transparent; color: var(--wao-primary-text); cursor: pointer; padding: 4px; }
 .note-search-hit { width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; border: 0; border-radius: 6px; background: var(--wao-bg-sub); color: var(--wao-text-3); padding: 8px; margin: 6px 0; cursor: pointer; }
-.note-search-hit mark { background: #fff0ae; color: #604a08; }
+.note-search-hit mark { background: var(--wao-warning-bg); color: var(--wao-warning-strong); }
 
 .note-edit-action { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; color: var(--wao-primary-text); background: var(--wao-bg-hover); font-size: var(--wao-font-caption); white-space: nowrap; opacity: 0; visibility: hidden; }
 .note-card:hover .note-edit-action, .note-card:focus-within .note-edit-action { opacity: 1; visibility: visible; }

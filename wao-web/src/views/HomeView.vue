@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useWallClock } from '@/composables/now'
 import { useTheme } from '@/composables/theme'
+import { useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { clockTime } from '@/utils/time'
 import WaoLogo from '@/components/WaoLogo.vue'
 import WeatherPanel from '@/components/calendar/WeatherPanel.vue'
@@ -9,7 +9,6 @@ import HomeOverviewCard from '@/components/home/HomeOverviewCard.vue'
 import HomeWaoTimeStage from '@/components/home/HomeWaoTimeStage.vue'
 import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
 import HomeTwinStage from '@/components/home/HomeTwinStage.vue'
-import { formatWaoTimeRange, isWaoTimeActive } from '@/components/home/waoTime'
 import { dailyQuoteSeed, pickHomeQuote, randomHomeQuoteIndex } from '@/components/home/homeQuotes'
 import { useDataStore } from '@/stores/data'
 import { useWeatherStore } from '@/stores/weather'
@@ -34,16 +33,18 @@ const living = computed(() =>
 
 const waoTimeStage = ref<InstanceType<typeof HomeWaoTimeStage>>()
 const waoTimeDialogOpen = ref(false)
-const manualPreview = ref<'on' | 'off' | null>(null)
-const now = ref(new Date())
-
-const scheduledWaoTime = computed(() => isWaoTimeActive(preferences.homeWaoTime, now.value))
-const waoTimeActive = computed(() =>
-  manualPreview.value === 'on' ? true : manualPreview.value === 'off' ? false : scheduledWaoTime.value,
+const waoTime = useWaoTimeGlobal()
+const now = waoTime.now
+const manualPreview = computed(() =>
+  waoTime.manualOverride.value?.mode === 'force-on'
+    ? 'on'
+    : waoTime.manualOverride.value?.mode === 'force-off'
+      ? 'off'
+      : null,
 )
-const waoTimeRangeLabel = computed(() => formatWaoTimeRange(preferences.homeWaoTime))
+const waoTimeActive = waoTime.homeActive
+const waoTimeRangeLabel = waoTime.rangeLabel
 
-useWallClock(now)
 const hoursMinutes = computed(() => clockTime(now.value))
 
 const quoteIndex = ref(dailyQuoteSeed(data.today))
@@ -72,25 +73,13 @@ function shuffleQuoteIfRandom() {
 }
 
 function toggleWaoTimePreview() {
-  manualPreview.value = waoTimeActive.value ? 'off' : 'on'
+  waoTime.togglePreview()
   waoTimeDialogOpen.value = false
 }
 
 function clearManualPreview() {
-  manualPreview.value = null
+  waoTime.clearOverride()
 }
-
-watch(
-  () => [
-    preferences.homeWaoTime.enabled,
-    preferences.homeWaoTime.startMinute,
-    preferences.homeWaoTime.endMinute,
-  ],
-  () => {
-    manualPreview.value = null
-    now.value = new Date()
-  },
-)
 
 function tap(event: MouseEvent) {
   if (

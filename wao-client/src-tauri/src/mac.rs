@@ -128,6 +128,31 @@ extern "C" {
     fn wao_unlock() -> i32;
     fn wao_upgrade_prompt(window: *mut std::ffi::c_void, show: i32);
     fn wao_cloud_status(path: *const std::ffi::c_char) -> i32;
+    fn wao_set_window_appearance(
+        view: *mut std::ffi::c_void,
+        dark: i32,
+        r: f64,
+        g: f64,
+        b: f64,
+        has_bg: i32,
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn apply_main_window_appearance(
+    app: &tauri::AppHandle,
+    appearance: &chat_bridge::SanitizedAppearance,
+) {
+    if let Some(main) = app.get_webview_window("main") {
+        let dark = i32::from(appearance.dark);
+        let (has_bg, r, g, b) = match appearance.bg_rgb {
+            Some((r, g, b)) => (1, r, g, b),
+            None => (0, 0.0, 0.0, 0.0),
+        };
+        let _ = main.with_webview(move |view| unsafe {
+            wao_set_window_appearance(view.inner(), dark, r, g, b, has_bg);
+        });
+    }
 }
 
 fn show_main_for_quick_action(app: &tauri::AppHandle, action: &str) {
@@ -1458,7 +1483,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -1496,6 +1521,24 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "chat_conversions" {
             return chat_conversions::handle(&app, &label, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "sync_appearance" {
+            let Some((sanitized, json_str)) = chat_bridge::sanitize_appearance(&args) else {
+                return Err("外观参数无效".into());
+            };
+            apply_main_window_appearance(&app, &sanitized);
+            if label == "main" {
+                let target_label = communication_label(&profile);
+                chat_bridge::notify_appearance(&target_label, &json_str);
+            } else if label.starts_with("chat-") {
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.eval(&format!(
+                        "window.dispatchEvent(new CustomEvent('wao-appearance-sync', {{ detail: {json_str} }}));"
+                    ));
+                }
+            }
+            return Ok(Value::Null);
         }
         #[cfg(target_os = "macos")]
         if action == "chat_copy_media" {

@@ -76,6 +76,7 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['reactions', 'account', '飞书个人表情', '表情授权'],
   ['theme', 'common', '主题模式', '深色 浅色 明亮 明暗 夜间模式 黑暗模式 暗色 跟随系统 外观'],
   ['surface', 'common', '工作区底色', '背景色 雾蓝灰 中性灰 外观'],
+  ['wao-time', 'common', '娃与娃Time', '夜幕赛博 赛博朋克 晚间模式 下班 18点 夜间风格 定时深色'],
   ['layout', 'common', '页面布局', '外观 统一外框 铺满 居中 页面宽度 宽屏'],
   ['controls', 'common', '界面控件风格', '极简 详细 标签 样式'],
   ['notification-sound', 'common', '通知声音', '提示音 布洛普 bloop 音量 静音 桌面通知 警报 玻璃 啵 叮咚 叮当'],

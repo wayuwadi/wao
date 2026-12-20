@@ -249,6 +249,21 @@ static BOOL IsDigitsOnly(NSString *value) {
     return [value rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
 }
 
+static NSColor *ColorFromHexString(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]] || raw.length != 7 || [raw characterAtIndex:0] != '#') {
+        return nil;
+    }
+    unsigned int rgb = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:[raw substringFromIndex:1]];
+    if (![scanner scanHexInt:&rgb] || !scanner.atEnd) {
+        return nil;
+    }
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 0xff) / 255.0
+                               green:((rgb >> 8) & 0xff) / 255.0
+                                blue:(rgb & 0xff) / 255.0
+                               alpha:1.0];
+}
+
 - (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
     if (NSApp.isHidden) [NSApp unhide:nil];
     if (self.window) {
@@ -271,6 +286,33 @@ static BOOL IsDigitsOnly(NSString *value) {
 - (void)updateBadgeCount:(NSInteger)count {
     NSString *label = count > 0 ? [NSString stringWithFormat:@"%ld", (long)count] : nil;
     [[NSApp dockTile] setBadgeLabel:label];
+}
+
+- (void)applyAppearanceDict:(NSDictionary *)dict {
+    if (!self.window || ![dict isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+    BOOL isDark = [dict[@"theme"] isEqualToString:@"dark"];
+    BOOL isCyber = [dict[@"waoTimeCyber"] boolValue];
+    NSColor *titlebarColor = ColorFromHexString(dict[@"titlebarHex"]);
+    if (!titlebarColor) {
+        titlebarColor = ColorFromHexString(dict[@"bgHex"]);
+    }
+    if (isDark) {
+        self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        if (titlebarColor) {
+            self.window.titlebarAppearsTransparent = YES;
+            self.window.backgroundColor = titlebarColor;
+        } else {
+            self.window.titlebarAppearsTransparent = NO;
+            self.window.backgroundColor = [NSColor windowBackgroundColor];
+        }
+    } else {
+        self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        self.window.titlebarAppearsTransparent = NO;
+        self.window.backgroundColor = [NSColor windowBackgroundColor];
+    }
+    self.window.title = isCyber ? @"WAO · 消息 · 娃与娃Time" : @"WAO · 消息";
 }
 
 - (void)startStdinControlLoop {
@@ -311,6 +353,26 @@ static BOOL IsDigitsOnly(NSString *value) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self updateBadgeCount:count];
                 });
+            } else if ([line hasPrefix:@"APPEARANCE:"]) {
+                NSString *payload = [line substringFromIndex:11];
+                NSData *jsonData = [payload dataUsingEncoding:NSUTF8StringEncoding];
+                id parsed = jsonData ? [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil] : nil;
+                if ([parsed isKindOfClass:[NSDictionary class]]) {
+                    NSDictionary *dict = (NSDictionary *)parsed;
+                    NSData *cleanData = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+                    NSString *cleanJson = cleanData
+                        ? [[NSString alloc] initWithData:cleanData encoding:NSUTF8StringEncoding]
+                        : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self applyAppearanceDict:dict];
+                        if (self.webView && cleanJson.length > 0) {
+                            NSString *script = [NSString stringWithFormat:
+                                @"window.dispatchEvent(new CustomEvent('wao-appearance-sync', { detail: %@ }));",
+                                cleanJson];
+                            [self.webView evaluateJavaScript:script completionHandler:nil];
+                        }
+                    });
+                }
             } else if ([line hasPrefix:@"CONVERSIONS:"]) {
                 NSString *payload = [line substringFromIndex:12];
                 NSString *room = payload;
@@ -370,6 +432,24 @@ static BOOL IsDigitsOnly(NSString *value) {
         [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:source
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     }
+    NSDictionary *initialAppearance = nil;
+    NSString *initialAppearanceStr = [[NSProcessInfo processInfo] environment][@"WAO_INITIAL_APPEARANCE"];
+    if (initialAppearanceStr.length > 0) {
+        NSData *initData = [initialAppearanceStr dataUsingEncoding:NSUTF8StringEncoding];
+        id parsedInit = initData ? [NSJSONSerialization JSONObjectWithData:initData options:0 error:nil] : nil;
+        if ([parsedInit isKindOfClass:[NSDictionary class]]) {
+            initialAppearance = (NSDictionary *)parsedInit;
+            NSData *cleanData = [NSJSONSerialization dataWithJSONObject:initialAppearance options:0 error:nil];
+            NSString *cleanJson = cleanData
+                ? [[NSString alloc] initWithData:cleanData encoding:NSUTF8StringEncoding]
+                : nil;
+            if (cleanJson.length > 0) {
+                NSString *source = [NSString stringWithFormat:@"window.__WAO_INITIAL_APPEARANCE__ = %@;", cleanJson];
+                [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:source
+                    injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+            }
+        }
+    }
     [config.userContentController addScriptMessageHandler:self name:@"waoChatBridge"];
 
     NSRect frame = NSMakeRect(0, 0, 1040, 760);
@@ -378,6 +458,9 @@ static BOOL IsDigitsOnly(NSString *value) {
     self.window = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"WAO · 消息";
     self.window.minSize = NSMakeSize(480, 400);
+    if (initialAppearance) {
+        [self applyAppearanceDict:initialAppearance];
+    }
     [self.window center];
     [self.window setFrameAutosaveName:@"WAOChatWindow"];
 
@@ -426,6 +509,8 @@ static BOOL IsDigitsOnly(NSString *value) {
     if ([dict[@"type"] isEqualToString:@"badge"]) {
         NSNumber *count = [dict[@"count"] isKindOfClass:[NSNumber class]] ? dict[@"count"] : @0;
         [self updateBadgeCount:count.integerValue];
+    } else if ([dict[@"type"] isEqualToString:@"appearance"]) {
+        [self applyAppearanceDict:dict];
     }
 }
 

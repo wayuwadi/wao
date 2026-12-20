@@ -35,6 +35,7 @@ struct BridgeServer {
 struct BridgeManager {
     server: Option<BridgeServer>,
     session: Option<HelperSession>,
+    last_appearance: Option<String>,
 }
 
 static MANAGER: OnceLock<Mutex<BridgeManager>> = OnceLock::new();
@@ -453,6 +454,29 @@ fn handle_bridge_action(
         }
         return json_reply(200, json!({ "code": 0, "data": true }));
     }
+    if path == "/_wao_bridge/sync_appearance" {
+        if body.len() > 4096 {
+            return text_reply(413, "外观参数过大");
+        }
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        let Some((sanitized, json_str)) = sanitize_appearance(&args) else {
+            return text_reply(400, "外观参数不合法");
+        };
+        if let Ok(mut mgr) = manager().lock() {
+            mgr.last_appearance = Some(json_str.clone());
+        }
+        if args.get("propagate").and_then(Value::as_bool) == Some(true) {
+            super::apply_main_window_appearance(app, &sanitized);
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.eval(&format!(
+                    "window.dispatchEvent(new CustomEvent('wao-appearance-sync', {{ detail: {json_str} }}));"
+                ));
+            }
+        }
+        return json_reply(200, json!({ "code": 0, "data": true }));
+    }
     text_reply(404, "Not Found")
 }
 
@@ -623,7 +647,7 @@ pub(super) fn open_or_focus(
         Some(seq) => format!("FOCUS:{room}:{seq}"),
         None => format!("FOCUS:{room}"),
     };
-    let (port, token, exe_path) = {
+    let (port, token, exe_path, initial_appearance) = {
         let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
         if refresh_session_alive(&mut mgr) {
             if let Some(session) = mgr.session.as_mut() {
@@ -643,7 +667,7 @@ pub(super) fn open_or_focus(
         if let Ok(mut g) = active_label.lock() {
             *g = Some(label.to_owned());
         }
-        (port, token, bundle.join("Contents/MacOS/wao-chat-helper"))
+        (port, token, bundle.join("Contents/MacOS/wao-chat-helper"), mgr.last_appearance.clone())
     };
 
     let mut command = Command::new(&exe_path);
@@ -653,6 +677,9 @@ pub(super) fn open_or_focus(
         .env("WAO_INITIAL_ROOM", room);
     if let Some(seq) = message {
         command.env("WAO_INITIAL_MESSAGE", seq.to_string());
+    }
+    if let Some(appearance) = initial_appearance {
+        command.env("WAO_INITIAL_APPEARANCE", appearance);
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -700,6 +727,136 @@ pub(super) fn format_conversions_command(room_id: &str, seqs: &[u64]) -> String 
         format!("CONVERSIONS:{safe_room}")
     } else {
         full
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SanitizedAppearance {
+    pub(super) dark: bool,
+    pub(super) wao_time_cyber: bool,
+    pub(super) bg_rgb: Option<(f64, f64, f64)>,
+}
+
+fn valid_hex_color(raw: &str) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit()) {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<(f64, f64, f64)> {
+    let hex = valid_hex_color(raw)?;
+    let r = u8::from_str_radix(&hex[1..3], 16).ok()?;
+    let g = u8::from_str_radix(&hex[3..5], 16).ok()?;
+    let b = u8::from_str_radix(&hex[5..7], 16).ok()?;
+    Some((f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0))
+}
+
+fn valid_window_key(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'|' | b'_'))
+}
+
+pub(super) fn sanitize_appearance(input: &Value) -> Option<(SanitizedAppearance, String)> {
+    let theme = match input.get("theme").and_then(Value::as_str)? {
+        "dark" => "dark",
+        "light" => "light",
+        _ => return None,
+    };
+    let wao_time_cyber = input
+        .get("waoTimeCyber")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut map = serde_json::Map::new();
+    map.insert("theme".to_owned(), json!(theme));
+    map.insert("waoTimeCyber".to_owned(), json!(wao_time_cyber));
+
+    if let Some(theme_mode) = input.get("themeMode").and_then(Value::as_str) {
+        if matches!(theme_mode, "light" | "dark" | "system") {
+            map.insert("themeMode".to_owned(), json!(theme_mode));
+        }
+    }
+    if let Some(surface) = input.get("surface").and_then(Value::as_str) {
+        if matches!(surface, "mist" | "neutral") {
+            map.insert("surface".to_owned(), json!(surface));
+        }
+    }
+    if let Some(ov) = input.get("manualOverride") {
+        if ov.is_null() {
+            map.insert("manualOverride".to_owned(), Value::Null);
+        } else if let Some(mode) = ov.get("mode").and_then(Value::as_str) {
+            if matches!(mode, "force-on" | "force-off") {
+                let mut ov_map = serde_json::Map::new();
+                ov_map.insert("mode".to_owned(), json!(mode));
+                if let Some(key) = ov.get("windowKey").and_then(Value::as_str) {
+                    if valid_window_key(key) {
+                        ov_map.insert("windowKey".to_owned(), json!(key));
+                    }
+                }
+                map.insert("manualOverride".to_owned(), Value::Object(ov_map));
+            }
+        }
+    }
+    let bg_hex = input
+        .get("bgHex")
+        .and_then(Value::as_str)
+        .and_then(valid_hex_color);
+    if let Some(hex) = bg_hex {
+        map.insert("bgHex".to_owned(), json!(hex));
+    }
+    let titlebar_hex = input
+        .get("titlebarHex")
+        .and_then(Value::as_str)
+        .and_then(valid_hex_color);
+    if let Some(hex) = titlebar_hex {
+        map.insert("titlebarHex".to_owned(), json!(hex));
+    }
+
+    let json_str = serde_json::to_string(&Value::Object(map)).ok()?;
+    if json_str.len() > 2048 || json_str.contains('\n') || json_str.contains('\r') {
+        return None;
+    }
+    let bg_rgb = bg_hex.or(titlebar_hex).and_then(parse_hex_rgb);
+    Some((
+        SanitizedAppearance {
+            dark: theme == "dark",
+            wao_time_cyber,
+            bg_rgb,
+        },
+        json_str,
+    ))
+}
+
+pub(super) fn format_appearance_command(json_str: &str) -> Option<String> {
+    if json_str.is_empty()
+        || json_str.len() > 2048
+        || json_str.contains('\n')
+        || json_str.contains('\r')
+    {
+        return None;
+    }
+    Some(format!("APPEARANCE:{json_str}"))
+}
+
+pub(super) fn notify_appearance(label: &str, json_str: &str) {
+    let Some(cmd) = format_appearance_command(json_str) else {
+        return;
+    };
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    mgr.last_appearance = Some(json_str.to_owned());
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut().filter(|s| s.label == label) {
+        let _ = writeln!(session.stdin, "{cmd}");
+        let _ = session.stdin.flush();
     }
 }
 
@@ -790,6 +947,32 @@ mod tests {
         let mut chunked_cursor = Cursor::new(chunked.as_bytes());
         let (_, _, _, decoded) = parse_http_request(&mut chunked_cursor).unwrap();
         assert_eq!(decoded, b"hello world");
+    }
+
+    #[test]
+    fn sanitize_appearance_validates_fields_and_bounds_command() {
+        let input = json!({
+            "theme": "dark",
+            "waoTimeCyber": true,
+            "themeMode": "light",
+            "surface": "mist",
+            "manualOverride": { "mode": "force-on", "windowKey": "2026-12-20|1080-1440" },
+            "bgHex": "#090e1d",
+            "titlebarHex": "#0b1226",
+            "extraIgnored": "<script>alert(1)</script>"
+        });
+        let (sanitized, encoded) = sanitize_appearance(&input).expect("valid appearance");
+        assert!(sanitized.dark);
+        assert!(sanitized.wao_time_cyber);
+        assert!(sanitized.bg_rgb.is_some());
+        assert!(!encoded.contains("extraIgnored"));
+        assert!(!encoded.contains('\n'));
+        assert!(encoded.contains("\"titlebarHex\":\"#0b1226\""));
+        let cmd = format_appearance_command(&encoded).expect("valid command");
+        assert!(cmd.starts_with("APPEARANCE:{"));
+
+        assert!(sanitize_appearance(&json!({ "theme": "neon" })).is_none());
+        assert!(format_appearance_command("{\"theme\":\"dark\"}\nQUIT").is_none());
     }
 
     #[test]

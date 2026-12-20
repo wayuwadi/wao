@@ -2132,6 +2132,8 @@ defineExpose({
     invoke<void>("play_notification_sound", { sound, volume }),
   syncNotificationSoundPreference: (sound: string, volume: number) =>
     invoke<void>("set_notification_sound_preference", { sound, volume }),
+  syncAppearance: (payload: unknown) =>
+    windows ? Promise.resolve() : call("sync_appearance", payload),
   previewRows(owner: string, member: string, domain: "notes" | "workspace") {
     if (!owner || owner !== account.value?.accountId || member !== account.value.member.id) return;
     return localPreview(rows.value, member, domain, localFirst.value);

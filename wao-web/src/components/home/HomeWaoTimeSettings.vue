@@ -38,6 +38,7 @@ watch(
   (isOpen) => {
     if (!isOpen) return
     form.enabled = preferences.homeWaoTime.enabled
+    form.globalCyber = preferences.homeWaoTime.globalCyber
     form.startMinute = preferences.homeWaoTime.startMinute
     form.endMinute = preferences.homeWaoTime.endMinute
     form.copyMode = preferences.homeWaoTime.copyMode
@@ -55,6 +56,7 @@ const customCopyCount = computed(() => form.customCopy.length)
 function resetDefault() {
   if (saving.value) return
   form.enabled = DEFAULT_HOME_WAO_TIME.enabled
+  form.globalCyber = DEFAULT_HOME_WAO_TIME.globalCyber
   form.startMinute = DEFAULT_HOME_WAO_TIME.startMinute
   form.endMinute = DEFAULT_HOME_WAO_TIME.endMinute
   form.copyMode = DEFAULT_HOME_WAO_TIME.copyMode
@@ -69,6 +71,7 @@ async function submit() {
   try {
     await preferences.setHomeWaoTime({
       enabled: form.enabled,
+      globalCyber: form.globalCyber,
       startMinute: form.startMinute,
       endMinute: form.endMinute,
       copyMode: form.copyMode,
@@ -111,6 +114,25 @@ async function submit() {
           class="wao-time-checkbox"
           type="checkbox"
           :disabled="saving"
+        />
+      </label>
+
+      <label class="wao-time-switch-row" :class="{ disabled: !form.enabled }">
+        <span class="wao-time-switch-copy">
+          <strong>全站启用夜幕赛博风格</strong>
+          <small>
+            {{
+              form.globalCyber
+                ? '时段内同步覆盖主窗口、独立聊天窗与 Mac 原生标题栏'
+                : '关闭后仅首页展示深空舞台，聊天与其他页面保持常规主题'
+            }}
+          </small>
+        </span>
+        <input
+          v-model="form.globalCyber"
+          class="wao-time-checkbox"
+          type="checkbox"
+          :disabled="saving || !form.enabled"
         />
       </label>
 
@@ -274,6 +296,9 @@ async function submit() {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--wao-space-2);
+}
+.wao-time-switch-row.disabled {
+  opacity: 0.58;
 }
 .wao-time-range-grid.disabled {
   opacity: 0.58;

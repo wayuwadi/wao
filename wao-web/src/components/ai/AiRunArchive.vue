@@ -286,27 +286,27 @@ async function continueRun(runId: string) {
 .ai-final-result { margin-top: 10px; padding: 10px 12px; border-radius: 9px; background: var(--wao-bg-sub); }
 .ai-final-result b { font-size: 11px; }
 .ai-final-result p { max-height: 180px; margin: 5px 0 0; overflow: auto; color: var(--wao-text-3); font-size: 11px; line-height: 1.65; white-space: pre-wrap; }
-.ai-run-report { margin-top: 10px; padding: 10px 12px; border: 1px solid #cfe8dc; border-radius: 10px; background: linear-gradient(135deg, #f0faf5, #fff); color: inherit; text-decoration: none; display: flex; align-items: center; gap: 9px; }
-.ai-run-report:hover { border-color: #89c9aa; box-shadow: 0 5px 16px rgba(27, 126, 83, .08); }
-.ai-run-report-icon { width: 29px; height: 29px; flex: none; border-radius: 8px; background: #daf1e5; color: #16815c; display: grid; place-items: center; }
+.ai-run-report { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--wao-success-line); border-radius: 10px; background: linear-gradient(135deg, var(--wao-success-bg), var(--wao-bg-card)); color: inherit; text-decoration: none; display: flex; align-items: center; gap: 9px; }
+.ai-run-report:hover { border-color: var(--wao-success); box-shadow: var(--wao-shadow-card-hover); }
+.ai-run-report-icon { width: 29px; height: 29px; flex: none; border-radius: 8px; background: var(--wao-success-bg); color: var(--wao-success-strong); display: grid; place-items: center; }
 .ai-run-report > span:nth-child(2) { flex: 1; min-width: 0; }
 .ai-run-report b, .ai-run-report small { display: block; }
 .ai-run-report b { font-size: 11.5px; }
 .ai-run-report small { margin-top: 2px; color: var(--wao-text-weak); font-size: 10px; }
-.ai-run-report em { flex: none; color: #16815c; font-size: 10.5px; font-style: normal; font-weight: 600; }
+.ai-run-report em { flex: none; color: var(--wao-success-strong); font-size: 10.5px; font-style: normal; font-weight: 600; }
 .ai-run-report em i { margin-left: 3px; }
-.ai-continue { margin-top: 10px; padding: 11px; border: 1px solid #dce2fa; border-radius: 10px; background: linear-gradient(135deg, #f7f8ff, #fff); }
-.ai-continue.pending { border-color: #f0d89a; background: linear-gradient(135deg, #fffaf0, #fff); }
+.ai-continue { margin-top: 10px; padding: 11px; border: 1px solid var(--wao-primary-line); border-radius: 10px; background: linear-gradient(135deg, var(--wao-primary-tint), var(--wao-bg-card)); }
+.ai-continue.pending { border-color: var(--wao-warning-line); background: linear-gradient(135deg, var(--wao-warning-bg), var(--wao-bg-card)); }
 .ai-continue-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .ai-continue-icon { width: 25px; height: 25px; border-radius: 8px; background: var(--wao-primary-soft); color: var(--wao-primary-text); display: grid; place-items: center; }
 .ai-continue-head b, .ai-continue-head small { display: block; }
 .ai-continue-head b { color: var(--wao-text); font-size: 11.5px; }
 .ai-continue-head small { margin-top: 2px; color: var(--wao-text-weak); font-size: 10px; }
 .ai-continue-input { box-sizing: border-box; width: 100%; border: 1px solid var(--wao-line-control); border-radius: 8px; background: var(--wao-bg-card); }
-.ai-continue-input:focus-within { border-color: var(--wao-primary); box-shadow: 0 0 0 3px rgba(67, 88, 214, .1); }
+.ai-continue-input:focus-within { border-color: var(--wao-primary); box-shadow: var(--wao-cyber-focus-shadow); }
 .ai-continue-input :deep(.md .md-body), .ai-continue-input :deep(.md:not(.ro) .md-body:hover), .ai-continue-input :deep(.md:not(.ro) .md-body:focus-within) { border-color: transparent; }
 .ai-continue-input :deep(.md .tiptap) { padding: 8px 9px; font-size: 11.5px; line-height: 1.55; }
-.ai-continue > button { float: right; margin-top: 8px; padding: 6px 10px; border: 0; border-radius: 7px; background: var(--wao-primary); color: #fff; cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; }
+.ai-continue > button { float: right; margin-top: 8px; padding: 6px 10px; border: 0; border-radius: 7px; background: var(--wao-primary); color: var(--wao-on-primary); cursor: pointer; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; }
 .ai-continue > button:disabled { cursor: not-allowed; opacity: .55; }
 .ai-continue::after { content: ''; display: block; clear: both; }
 @keyframes aiLive { 50% { opacity: .35; transform: scale(.85); } }
