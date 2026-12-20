@@ -76,9 +76,14 @@ describe("release artifacts", () => {
       readFileSync(resolve("src-tauri/tauri.macos.conf.json"), "utf8"),
     );
     const main = config.app.windows.find((window: { label: string }) => window.label === "main");
+    const macDirectives = (config.app.security.csp as string).split(";").map(directive => directive.trim());
     expect(config.app.security.csp).not.toContain("https:");
+    expect(macDirectives).toContain("script-src 'self'");
+    expect(macDirectives).toContain("connect-src 'self' blob: ipc: http://ipc.localhost");
     expect(config.identifier).toBe("cn.wayuwa.wao.mac");
     const dev = JSON.parse(readFileSync(resolve("src-tauri/tauri.dev.conf.json"), "utf8"));
+    const devDirectives = (dev.app.security.devCsp as string).split(";").map(directive => directive.trim());
+    expect(devDirectives.find(directive => directive.startsWith("connect-src "))).toContain(" blob:");
     for (const window of [main, dev.app.windows[0]]) {
       expect(window).toMatchObject({
         label: "main", decorations: true, visible: true, titleBarStyle: "Overlay", hiddenTitle: true,

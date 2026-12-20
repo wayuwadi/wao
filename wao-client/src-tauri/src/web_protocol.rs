@@ -142,23 +142,55 @@ fn parse_byte_range(header: &str, total: usize) -> std::result::Result<(usize, u
     Ok((start, end))
 }
 
-fn infer_media_content_type_from_disposition(disposition: &str) -> Option<&'static str> {
-    let mut name = "";
+fn percent_decode_utf8(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub(super) fn extract_disposition_filename(disposition: &str) -> Option<String> {
+    let mut name = String::new();
     for part in disposition.split(';').skip(1) {
         let p = part.trim();
         let lower = p.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("filename*=") {
             let value = &p[p.len() - rest.len()..];
             let trimmed = value.trim().trim_matches('"');
-            name = trimmed.split_once("''").map(|(_, n)| n).unwrap_or(trimmed);
+            let encoded = trimmed.split_once("''").map(|(_, n)| n).unwrap_or(trimmed);
+            name = percent_decode_utf8(encoded);
             break;
         }
         if let Some(rest) = lower.strip_prefix("filename=") {
             let value = &p[p.len() - rest.len()..];
-            name = value.trim().trim_matches('"');
+            name = value.trim().trim_matches('"').to_owned();
         }
     }
-    let clean = name.trim_matches(|c: char| c.is_control() || c == '"');
+    let clean = name
+        .trim_matches(|c: char| c.is_control() || c == '"')
+        .trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_owned())
+    }
+}
+
+fn infer_media_content_type_from_disposition(disposition: &str) -> Option<&'static str> {
+    let clean = extract_disposition_filename(disposition)?;
     let (_, ext) = clean.rsplit_once('.')?;
     match ext.to_ascii_lowercase().as_str() {
         "mp4" | "m4v" => Some("video/mp4"),
@@ -287,6 +319,7 @@ fn media_cache_lookup(db: &Connection, path: &str) -> Result<Option<(String, Str
 #[derive(Default)]
 struct MediaWriteTracker {
     in_flight: Mutex<std::collections::HashSet<(String, String)>>,
+    changed: std::sync::Condvar,
 }
 
 struct MediaWriteClaim {
@@ -306,12 +339,34 @@ impl MediaWriteTracker {
             key,
         })
     }
+
+    fn wait_if_inflight(&self, profile: &str, cache_key: &str, timeout: Duration) {
+        let key = (profile.to_owned(), cache_key.to_owned());
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut set) = self.in_flight.lock() else {
+            return;
+        };
+        while set.contains(&key) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok((guard, wait_res)) = self.changed.wait_timeout(set, remaining) else {
+                break;
+            };
+            set = guard;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+    }
 }
 
 impl Drop for MediaWriteClaim {
     fn drop(&mut self) {
         if let Ok(mut set) = self.tracker.in_flight.lock() {
             set.remove(&self.key);
+            self.tracker.changed.notify_all();
         }
     }
 }
@@ -567,11 +622,17 @@ pub(super) fn allowed_chat_orca_path(method: &str, path: &str) -> bool {
     false
 }
 
-pub(super) fn fetch_chat_file_bytes(
+pub(super) struct FetchedChatFile {
+    pub(super) bytes: Vec<u8>,
+    pub(super) content_disposition: String,
+    pub(super) from_local_cache: bool,
+}
+
+pub(super) fn fetch_chat_file_entry(
     app: &tauri::AppHandle,
     label: &str,
     path: &str,
-) -> Result<Vec<u8>> {
+) -> Result<FetchedChatFile> {
     if !chat_file_path(path) {
         return Err("附件地址无效".into());
     }
@@ -587,9 +648,15 @@ pub(super) fn fetch_chat_file_bytes(
     if matches!(reply.status().as_u16(), 403 | 404) {
         return Err("附件已撤回或访问权限已变化".into());
     }
+    let from_local_cache = reply
+        .headers()
+        .get("x-wao-local-cache")
+        .and_then(|v| v.to_str().ok())
+        == Some("hit");
+    let has_content_disposition = reply.headers().contains_key("content-disposition");
     if reply.status().as_u16() != 200
         || reply.body().is_empty()
-        || !reply.headers().contains_key("content-disposition")
+        || (!from_local_cache && !has_content_disposition)
     {
         return Err("未取得附件原件，请检查登录和网络后重试".into());
     }
@@ -599,7 +666,25 @@ pub(super) fn fetch_chat_file_bytes(
     {
         return Err("账号已切换".into());
     }
-    Ok(reply.into_body())
+    let content_disposition = reply
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    Ok(FetchedChatFile {
+        bytes: reply.into_body(),
+        content_disposition,
+        from_local_cache,
+    })
+}
+
+pub(super) fn fetch_chat_file_bytes(
+    app: &tauri::AppHandle,
+    label: &str,
+    path: &str,
+) -> Result<Vec<u8>> {
+    fetch_chat_file_entry(app, label, path).map(|entry| entry.bytes)
 }
 
 pub(super) fn save_chat_file(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<bool> {
@@ -799,6 +884,13 @@ fn forward_request(
     {
         return Ok((error(403, "此窗口无权访问该资源"), None));
     }
+    if let (Some(ref key), Some(ref session)) = (&media_cache_key, &http_session) {
+        INFLIGHT_MEDIA_WRITES.wait_if_inflight(
+            &session.profile,
+            key,
+            Duration::from_millis(1500),
+        );
+    }
     let is_legacy_asset_get = method_is_get
         && (dest.path().starts_with("/api/images/") || dest.path().starts_with("/api/files/"));
     let media_hit = if media_cache_key.is_some() || is_legacy_asset_get {
@@ -996,7 +1088,10 @@ fn forward_request(
         && !bytes.is_empty()
         && bytes.len() <= MAX_CACHEABLE_MEDIA_BYTES
         && !lower_ct.starts_with("application/json")
-        && !(is_image_path && lower_ct.starts_with("text/html"));
+        && !(is_image_path && lower_ct.starts_with("text/html"))
+        && !(chat_file_path(&asset_path)
+            && resp_content_disposition.is_empty()
+            && lower_ct.starts_with("text/html"));
     let delete_evictions = if is_delete && resp_status.is_success() {
         eviction_paths_for_delete(&asset_path)
     } else {
@@ -1721,5 +1816,105 @@ mod chat_file_tests {
                 "expected blocked: {method} {path}"
             );
         }
+    }
+
+    #[test]
+    fn extract_disposition_filename_handles_ascii_utf8_and_invalid() {
+        assert_eq!(
+            super::extract_disposition_filename("attachment; filename=\"shot.png\"").as_deref(),
+            Some("shot.png")
+        );
+        assert_eq!(
+            super::extract_disposition_filename(
+                "attachment; filename=\"fallback.png\"; filename*=UTF-8''%E6%88%AA%E5%9B%BE%2020.png"
+            )
+            .as_deref(),
+            Some("截图 20.png")
+        );
+        assert_eq!(super::extract_disposition_filename(""), None);
+        assert_eq!(super::extract_disposition_filename("inline; filename=\"\""), None);
+        assert_eq!(super::extract_disposition_filename("attachment"), None);
+    }
+
+    #[test]
+    fn media_write_tracker_wait_if_inflight_wakes_on_drop_and_respects_timeout() {
+        let tracker = std::sync::Arc::new(super::MediaWriteTracker::default());
+        let claim = tracker.try_claim("p1", "/api/conversations/r/files/1").unwrap();
+        let waiter_tracker = std::sync::Arc::clone(&tracker);
+        let started = std::time::Instant::now();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(claim);
+        });
+        waiter_tracker.wait_if_inflight(
+            "p1",
+            "/api/conversations/r/files/1",
+            std::time::Duration::from_millis(1500),
+        );
+        releaser.join().unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed >= std::time::Duration::from_millis(40));
+        assert!(elapsed < std::time::Duration::from_millis(1000));
+
+        // Timeout returns cleanly without deadlocking if claim stays held.
+        let held = tracker.try_claim("p2", "/api/conversations/r/files/2").unwrap();
+        let timeout_start = std::time::Instant::now();
+        tracker.wait_if_inflight(
+            "p2",
+            "/api/conversations/r/files/2",
+            std::time::Duration::from_millis(40),
+        );
+        assert!(timeout_start.elapsed() < std::time::Duration::from_millis(500));
+        drop(held);
+    }
+
+    #[test]
+    fn offline_chat_media_cache_hit_serves_bytes_even_with_empty_disposition() -> super::super::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile = "d".repeat(64);
+        let cookies = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let db = super::super::connect(&root.join("d.db"), &super::super::random()?, false)?;
+        let state = super::super::State::default();
+        state.replace_vault(super::super::OpenedVault {
+            vault: super::super::Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies,
+                prepared: None,
+                profile: profile.clone(),
+                db,
+                screenshot_key: super::super::hash(b"offline-chat-test"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: None,
+        })?;
+
+        let chat_path = "/api/conversations/0123456789abcdef0123456789abcdef/files/20";
+        let bytes = b"\x89PNG\r\n\x1a\noffline-shot".to_vec();
+        let sha = super::write_media_blob(&root, &profile, &bytes)?;
+        {
+            let guard = state.lock_vault().unwrap();
+            let v = guard.as_ref().unwrap();
+            super::media_cache_upsert(&v.db, chat_path, "", "image/png", bytes.len(), &sha)?;
+            let hit = super::media_cache_lookup(&v.db, chat_path)?.expect("expected cache hit");
+            let file_bytes = std::fs::read(super::media_cache_dir(&v.root, &v.profile).join(&hit.0))?;
+            assert_eq!(super::super::hash(&file_bytes), sha);
+            let reply = super::build_media_response(
+                chat_path,
+                file_bytes,
+                &hit.1,
+                &hit.2,
+                None,
+                false,
+            )?;
+            assert_eq!(reply.status().as_u16(), 200);
+            assert_eq!(reply.headers().get("x-wao-local-cache").unwrap(), "hit");
+            assert!(reply.headers().get("content-disposition").is_none());
+            assert_eq!(reply.body(), &bytes);
+        }
+        assert!(state.client_for(&profile).is_none());
+        Ok(())
     }
 }

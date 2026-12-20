@@ -1,13 +1,21 @@
 import type { Message } from '@/api/conversations'
-import { readClipboardImage } from '@/api/imageClipboard'
+import { ClipboardImageFetchError, readClipboardImage } from '@/api/imageClipboard'
 import { toast } from '@/composables/toast'
 import { nativeEmoji } from '@/utils/chatEmoji'
 import { safeChatHtml } from '@/utils/chatFormatting'
-import { parseChatFileUrl } from '@/utils/chatImage'
+import { normalizeChatFilePath } from '@/utils/chatImage'
 import type { MessageSegment } from '@/utils/chatMessageSegments'
 import { copyText } from '@/utils/clipboard'
 import type { ChatCopyImageInput, ChatCopySegment } from '@/utils/desktopHost'
-import { blobToBase64, blobToDataUrl, blobToPng } from '@/utils/imageClipboard'
+import {
+  blobToBase64,
+  blobToDataUrl,
+  blobToPng,
+  isNonRetryableNativeMediaError,
+  normalizeCopyError,
+  tryReadLoadedImagePng,
+  tryReadLocalChatImageBlob,
+} from '@/utils/imageClipboard'
 
 export interface ChatCopyImageSource {
   idx: number
@@ -231,10 +239,30 @@ async function readSourceImageBlob(item: ChatCopyImageSource): Promise<Blob> {
     return item.source
   }
   const canonical = item.source
-  if (parseChatFileUrl(canonical)) {
-    return readClipboardImage(canonical)
+  const chatPath = normalizeChatFilePath(canonical)
+  if (chatPath) {
+    try {
+      return await readClipboardImage(chatPath)
+    } catch (cause) {
+      if (cause instanceof ClipboardImageFetchError && cause.retryable) {
+        const local = await tryReadLocalChatImageBlob(chatPath, item.resolvedSrc)
+        if (local) return local
+      }
+      throw normalizeCopyError(cause, '原图读取失败，请重试')
+    }
   }
-  return readClipboardImage(item.resolvedSrc || canonical)
+  const target = item.resolvedSrc || canonical
+  try {
+    return await readClipboardImage(target)
+  } catch (cause) {
+    if (cause instanceof ClipboardImageFetchError && cause.retryable) {
+      const fromDom = await tryReadLoadedImagePng(
+        item.resolvedSrc ? [canonical, item.resolvedSrc] : [canonical],
+      )
+      if (fromDom) return fromDom
+    }
+    throw normalizeCopyError(cause, '原图读取失败，请重试')
+  }
 }
 
 function isNotAllowedError(cause: unknown): boolean {
@@ -243,30 +271,73 @@ function isNotAllowedError(cause: unknown): boolean {
 
 async function writeViaNativeBridge(plan: ChatMessageCopyPlan): Promise<void> {
   const bridge = window.waoCopyChatMedia!
-  const images: ChatCopyImageInput[] = await Promise.all(
-    plan.images.map(async (item): Promise<ChatCopyImageInput> => {
-      if (typeof item.source === 'string' && parseChatFileUrl(item.source)) {
+  const prepared = await Promise.all(
+    plan.images.map(async (item): Promise<{ item: ChatCopyImageSource; input: ChatCopyImageInput; chatPath: string | null }> => {
+      const chatPath = typeof item.source === 'string' ? normalizeChatFilePath(item.source) : null
+      if (chatPath) {
         return {
-          path: item.source,
-          fileName: item.fileName,
-          mediaType: item.mediaType,
+          item,
+          chatPath,
+          input: {
+            path: chatPath,
+            fileName: item.fileName,
+            mediaType: item.mediaType,
+          },
         }
       }
       const blob = await readSourceImageBlob(item)
       const dataBase64 = await blobToBase64(blob)
       return {
-        dataBase64,
-        fileName: item.fileName,
-        mediaType: blob.type || item.mediaType || 'image/png',
+        item,
+        chatPath: null,
+        input: {
+          dataBase64,
+          fileName: item.fileName,
+          mediaType: blob.type || item.mediaType || 'image/png',
+        },
       }
     }),
   )
-  await bridge({
-    mode: plan.mode === 'rich' ? 'rich' : 'image',
-    text: plan.mode === 'rich' ? plan.plainText : '',
-    segments: plan.segments,
-    images,
-  })
+  const mode = plan.mode === 'rich' ? 'rich' : 'image'
+  const text = plan.mode === 'rich' ? plan.plainText : ''
+  try {
+    await bridge({
+      mode,
+      text,
+      segments: plan.segments,
+      images: prepared.map((entry) => entry.input),
+    })
+    return
+  } catch (cause) {
+    const err = normalizeCopyError(cause, mode === 'rich' ? '图文复制失败，请重试' : '图片复制失败，请重试')
+    if (isNonRetryableNativeMediaError(err.message) || !prepared.some((entry) => entry.chatPath)) {
+      throw err
+    }
+    const fallbackImages: ChatCopyImageInput[] = []
+    for (const entry of prepared) {
+      if (!entry.chatPath) {
+        fallbackImages.push(entry.input)
+        continue
+      }
+      const local = await tryReadLocalChatImageBlob(entry.chatPath, entry.item.resolvedSrc)
+      if (!local) throw err
+      fallbackImages.push({
+        dataBase64: await blobToBase64(local),
+        fileName: entry.item.fileName,
+        mediaType: local.type || entry.item.mediaType || 'image/png',
+      })
+    }
+    try {
+      await bridge({
+        mode,
+        text,
+        segments: plan.segments,
+        images: fallbackImages,
+      })
+    } catch (retryCause) {
+      throw normalizeCopyError(retryCause, mode === 'rich' ? '图文复制失败，请重试' : '图片复制失败，请重试')
+    }
+  }
 }
 
 async function loadBrowserAssets(plan: ChatMessageCopyPlan) {
@@ -381,7 +452,7 @@ export async function copyChatMessageWithToast(plan: ChatMessageCopyPlan): Promi
     toast(plan.mode === 'rich' ? '图文已复制' : '图片已复制', 'ri-file-copy-line')
   } catch (cause) {
     toast(
-      cause instanceof Error ? cause.message : (plan.mode === 'rich' ? '图文复制失败，请重试' : '图片复制失败，请重试'),
+      normalizeCopyError(cause, plan.mode === 'rich' ? '图文复制失败，请重试' : '图片复制失败，请重试').message,
       'ri-error-warning-line',
     )
   }

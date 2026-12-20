@@ -538,6 +538,15 @@ export const useConversations = defineStore('conversations', () => {
     return ''
   }
 
+  async function readCachedChatImageBlob(rawUrl: string): Promise<Blob | undefined> {
+    const scope = currentScope()
+    const parsed = parseChatFileUrl(rawUrl)
+    if (!scope || !parsed || !chatImageCacheEnabled()) return undefined
+    const blob = await loadChatImageCache(scope, rawUrl)
+    if (!blob || blob.size <= 0) return undefined
+    return normalizeImageBlob(blob)
+  }
+
   function seedChatImage(rawUrl: string, blob: Blob) {
     const scope = currentScope()
     const parsed = parseChatFileUrl(rawUrl)
@@ -1469,6 +1478,7 @@ export const useConversations = defineStore('conversations', () => {
     resolveAvatar,
     chatImageCacheEnabled,
     resolveChatImage,
+    readCachedChatImageBlob,
     seedChatImage,
     warmRoomImages,
     evictMessageImage,

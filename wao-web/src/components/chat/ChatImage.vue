@@ -62,6 +62,6 @@ watch(src, async (next) => {
     :aria-label="'查看原图 ' + label"
     @click="emit('preview', source)"
   >
-    <img ref="imgRef" :src="src" :alt="label" :class="{ 'im-sticker-image': sticker }" @load="onLoad" @error="failed = true" />
+    <img ref="imgRef" :src="src" :data-original-src="typeof props.source === 'string' ? props.source : undefined" :alt="label" :class="{ 'im-sticker-image': sticker }" @load="onLoad" @error="failed = true" />
   </button>
 </template>

@@ -27,6 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   delete window.waoCopyChatMedia
+  document.body.innerHTML = ''
   toastMock.mockReset()
   copyTextMock.mockReset().mockResolvedValue(undefined)
 })
@@ -258,5 +259,143 @@ describe('chatMessageClipboard', () => {
     expect(builtHtml).toContain('&lt;a&gt;&amp;&quot;')
     expect(builtHtml).toContain('alt="a&quot;b.png"')
     expect(builtHtml).not.toContain('[图片]')
+  })
+
+  it('Mac 桥接下同源聊天 URL 与 /0 路径均规范化直走本地缓存 path 且零 fetch', async () => {
+    const fetchSpy = vi.fn().mockRejectedValue(new TypeError('Load failed'))
+    vi.stubGlobal('fetch', fetchSpy)
+    const bridge = vi.fn().mockResolvedValue({ imageCount: 1, hasText: false })
+    window.waoCopyChatMedia = bridge
+
+    const sameOriginUrl = new URL(roomPath, window.location.href).href
+    await copyOriginalImage(sameOriginUrl)
+    await copyOriginalImage(`${roomPath}/0`)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(bridge).toHaveBeenCalledTimes(2)
+    expect(bridge.mock.calls[0]![0].images).toEqual([{ path: roomPath, fileName: 'image.png', mediaType: '' }])
+    expect(bridge.mock.calls[1]![0].images).toEqual([{ path: roomPath, fileName: 'image.png', mediaType: '' }])
+  })
+
+  it('Mac 桥接下本地 File 直接编码 dataBase64 且零 fetch', async () => {
+    const fetchSpy = vi.fn().mockRejectedValue(new TypeError('Load failed'))
+    vi.stubGlobal('fetch', fetchSpy)
+    const bridge = vi.fn().mockResolvedValue({ imageCount: 1, hasText: false })
+    window.waoCopyChatMedia = bridge
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'local.png', { type: 'image/png' })
+
+    await copyOriginalImage(file)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(bridge).toHaveBeenCalledExactlyOnceWith({
+      mode: 'image',
+      text: '',
+      segments: [{ kind: 'image', imageIndex: 0 }],
+      images: [{ dataBase64: 'iVBORw==', fileName: 'local.png', mediaType: 'image/png' }],
+    })
+  })
+
+  it('Mac 桥接下 blob: URL fetch 报 Load failed 时回退复用已加载 img 像素', async () => {
+    const blobUrl = 'blob:tauri://localhost/abc'
+    const img = document.createElement('img')
+    img.src = blobUrl
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 640 },
+      naturalHeight: { value: 480 },
+    })
+    document.body.append(img)
+
+    const canvas = document.createElement('canvas')
+    const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' })
+    vi.spyOn(canvas, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(canvas, 'toBlob').mockImplementation((cb) => cb(pngBlob))
+    const origCreate = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => (tag === 'canvas' ? canvas : origCreate(tag)))
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Load failed')))
+    const bridge = vi.fn().mockResolvedValue({ imageCount: 1, hasText: false })
+    window.waoCopyChatMedia = bridge
+
+    await copyOriginalImage(blobUrl)
+
+    expect(bridge).toHaveBeenCalledExactlyOnceWith({
+      mode: 'image',
+      text: '',
+      segments: [{ kind: 'image', imageIndex: 0 }],
+      images: [{ dataBase64: 'iVBORw==', fileName: 'image.png', mediaType: 'image/png' }],
+    })
+  })
+
+  it('Mac 桥接下磁盘未命中可回退已加载 data-original-src，但撤回或无权限绝不降级', async () => {
+    const img = document.createElement('img')
+    img.src = 'blob:tauri://localhost/offline-copy'
+    img.dataset.originalSrc = roomPath
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 320 },
+      naturalHeight: { value: 240 },
+    })
+    document.body.append(img)
+
+    const canvas = document.createElement('canvas')
+    const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' })
+    vi.spyOn(canvas, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(canvas, 'toBlob').mockImplementation((cb) => cb(pngBlob))
+    const origCreate = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => (tag === 'canvas' ? canvas : origCreate(tag)))
+
+    const bridge = vi.fn()
+      .mockRejectedValueOnce(new Error('未取得附件原件，请检查登录和网络后重试'))
+      .mockResolvedValueOnce({ imageCount: 1, hasText: false })
+    window.waoCopyChatMedia = bridge
+
+    await copyOriginalImage(roomPath)
+
+    expect(bridge).toHaveBeenCalledTimes(2)
+    expect(bridge.mock.calls[0]![0].images).toEqual([{ path: roomPath, fileName: 'image.png', mediaType: '' }])
+    expect(bridge.mock.calls[1]![0].images).toEqual([{ dataBase64: 'iVBORw==', fileName: 'image.png', mediaType: 'image/png' }])
+
+    bridge.mockClear()
+    bridge.mockRejectedValueOnce(new Error('附件已撤回或访问权限已变化'))
+    await expect(copyOriginalImage(roomPath)).rejects.toThrow('附件已撤回或访问权限已变化')
+    expect(bridge).toHaveBeenCalledTimes(1)
+  })
+
+  it('浏览器端 fetch 报 Load failed 时优先复用 data-original-src，无本地图则抛清晰中文错误', async () => {
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem)
+    const write = vi.fn(async (items: FakeClipboardItem[]) => {
+      await Promise.all(Object.values(items[0]!.values))
+    })
+    vi.stubGlobal('navigator', { clipboard: { write } })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Load failed')))
+
+    const img = document.createElement('img')
+    img.src = 'blob:http://localhost/rendered'
+    img.dataset.originalSrc = roomPath
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 400 },
+      naturalHeight: { value: 300 },
+    })
+    document.body.append(img)
+
+    const canvas = document.createElement('canvas')
+    const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' })
+    vi.spyOn(canvas, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(canvas, 'toBlob').mockImplementation((cb) => cb(pngBlob))
+    const origCreate = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => (tag === 'canvas' ? canvas : origCreate(tag)))
+
+    const plan = extractChatMessageCopyPlan({
+      message: { body: '', richBody: null, recalled: false },
+      segments: [{ kind: 'images', items: [{ idx: 0, fileName: 'shot.png', mediaType: 'image/png', source: roomPath }] }],
+    })
+    await copyChatMessagePlan(plan)
+    expect(write).toHaveBeenCalledOnce()
+
+    document.body.innerHTML = ''
+    await expect(copyChatMessagePlan(plan)).rejects.toThrow('原图读取失败')
+    await expect(copyChatMessagePlan(plan)).rejects.not.toThrow('Load failed')
   })
 })

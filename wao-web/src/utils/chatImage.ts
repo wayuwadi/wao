@@ -96,3 +96,28 @@ export function parseChatFileUrl(url: string): { roomId: string; seq: number; id
     idx: match[3] ? Number(match[3]) : 0,
   }
 }
+
+export function normalizeChatFilePath(src: string): string | null {
+  if (!src) return null
+  const format = (parsed: { roomId: string; seq: number; idx: number }) =>
+    parsed.idx > 0
+      ? `/api/conversations/${parsed.roomId}/files/${parsed.seq}/${parsed.idx}`
+      : `/api/conversations/${parsed.roomId}/files/${parsed.seq}`
+  const direct = parseChatFileUrl(src)
+  if (direct) return format(direct)
+  if (typeof window === 'undefined') return null
+  if (/^(blob|data):/i.test(src)) return null
+  try {
+    const resolved = new URL(src, window.location.href)
+    const current = new URL(window.location.href)
+    const sameOrigin =
+      resolved.origin !== 'null' && current.origin !== 'null'
+        ? resolved.origin === current.origin
+        : resolved.protocol === current.protocol && resolved.host === current.host
+    if (!sameOrigin || resolved.search) return null
+    const parsed = parseChatFileUrl(resolved.pathname)
+    return parsed ? format(parsed) : null
+  } catch {
+    return null
+  }
+}

@@ -354,6 +354,23 @@ fn parse_segments(args: &Value, image_count: usize, fallback_text: &str) -> Vec<
     out
 }
 
+pub(super) fn resolve_clipboard_filename(
+    requested: Option<&str>,
+    content_disposition: &str,
+    index: usize,
+) -> String {
+    let trimmed = requested.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(name) = trimmed.filter(|s| !s.eq_ignore_ascii_case("image.png")) {
+        return name.to_owned();
+    }
+    if let Some(from_header) = web_protocol::extract_disposition_filename(content_disposition) {
+        return from_header;
+    }
+    trimmed
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("image-{index}.png"))
+}
+
 pub(super) fn copy_chat_media(app: &tauri::AppHandle, label: &str, args: &Value) -> Result<Value> {
     let state = app.state::<State>();
     {
@@ -400,30 +417,40 @@ pub(super) fn copy_chat_media(app: &tauri::AppHandle, label: &str, args: &Value)
     let mut raw_bytes_list: Vec<Vec<u8>> = Vec::with_capacity(raw_images.len());
 
     for (idx, item) in raw_images.iter().enumerate() {
-        let file_name = item
+        let requested_name = item
             .get("fileName")
             .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let fallback_name = requested_name
             .map(str::to_owned)
             .unwrap_or_else(|| format!("image-{}.png", idx + 1));
 
-        let bytes = if let Some(path) = item.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            web_protocol::fetch_chat_file_bytes(app, label, path)
-                .map_err(|err| format!("未能读取图片「{file_name}」：{err}"))?
-        } else if let Some(b64) = item
-            .get("dataBase64")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            if b64.len() > ((MAX_CLIPBOARD_IMAGE_BYTES + 2) / 3) * 4 {
-                return Err(format!("图片「{file_name}」超过 20 MB 上限").into());
-            }
-            STANDARD
-                .decode(b64)
-                .map_err(|_| format!("图片「{file_name}」编码无效，请重试"))?
-        } else {
-            return Err(format!("缺少图片「{file_name}」的数据").into());
-        };
+        let (file_name, bytes) =
+            if let Some(path) = item.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let entry = web_protocol::fetch_chat_file_entry(app, label, path)
+                    .map_err(|err| format!("未能读取图片「{fallback_name}」：{err}"))?;
+                let resolved = resolve_clipboard_filename(
+                    requested_name,
+                    &entry.content_disposition,
+                    idx + 1,
+                );
+                (resolved, entry.bytes)
+            } else if let Some(b64) = item
+                .get("dataBase64")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if b64.len() > ((MAX_CLIPBOARD_IMAGE_BYTES + 2) / 3) * 4 {
+                    return Err(format!("图片「{fallback_name}」超过 20 MB 上限").into());
+                }
+                let decoded = STANDARD
+                    .decode(b64)
+                    .map_err(|_| format!("图片「{fallback_name}」编码无效，请重试"))?;
+                (fallback_name.clone(), decoded)
+            } else {
+                return Err(format!("缺少图片「{fallback_name}」的数据").into());
+            };
 
         if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
             return Err(format!("图片「{file_name}」为空或超过 20 MB 上限").into());
@@ -848,5 +875,90 @@ mod tests {
         );
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    }
+
+    fn sized_png(width: u32, height: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut out = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        out.extend(png_chunk(b"IHDR", &ihdr));
+        let row_bytes = 1 + (width as usize) * 3;
+        let mut raw = Vec::with_capacity((height as usize) * row_bytes);
+        for _ in 0..height {
+            raw.push(0);
+            for _ in 0..width {
+                raw.extend_from_slice(&[r, g, b]);
+            }
+        }
+        let mut zlib = vec![0x78, 0x01];
+        let chunks: Vec<&[u8]> = raw.chunks(65535).collect();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let is_last = idx + 1 == chunks.len();
+            zlib.push(if is_last { 0x01 } else { 0x00 });
+            let len = chunk.len() as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(chunk);
+        }
+        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+        out.extend(png_chunk(b"IDAT", &zlib));
+        out.extend(png_chunk(b"IEND", &[]));
+        out
+    }
+
+    #[test]
+    fn resolve_clipboard_filename_prefers_explicit_name_then_header() {
+        assert_eq!(
+            resolve_clipboard_filename(Some("设计稿.png"), "attachment; filename=\"other.png\"", 1),
+            "设计稿.png"
+        );
+        assert_eq!(
+            resolve_clipboard_filename(
+                Some("image.png"),
+                "attachment; filename=\"fallback.png\"; filename*=UTF-8''%E6%A1%8C%E9%9D%A2%E6%88%AA%E5%9B%BE.png",
+                1
+            ),
+            "桌面截图.png"
+        );
+        assert_eq!(resolve_clipboard_filename(Some("image.png"), "", 1), "image.png");
+        assert_eq!(resolve_clipboard_filename(None, "", 3), "image-3.png");
+    }
+
+    #[test]
+    fn private_pasteboard_high_res_screenshot_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = sized_png(512, 320, 36, 98, 180);
+        let (ext, mime) = detect_image_format(&bytes).unwrap();
+        let file_name = resolve_clipboard_filename(
+            Some("image.png"),
+            "attachment; filename*=UTF-8''%E9%AB%98%E5%88%86%E6%88%AA%E5%9B%BE.png",
+            1,
+        );
+        let (_, staged) = stage_clipboard_images(
+            dir.path(),
+            "high_res_shot",
+            &[(file_name, ext, mime, bytes)],
+        )
+        .unwrap();
+        let payload = json!({
+            "mode": "image",
+            "text": "",
+            "html": "",
+            "segments": [{ "kind": "image", "imageIndex": 0 }],
+            "images": [{
+                "filePath": staged[0].file_path,
+                "fileName": staged[0].file_name,
+                "mime": staged[0].mime,
+            }],
+        });
+        let report = inspect_private(&payload);
+        assert_eq!(report["itemCount"].as_u64(), Some(1));
+        assert_eq!(report["fileUrls"].as_array().unwrap().len(), 1);
+        assert!(Path::new(report["fileUrls"][0].as_str().unwrap()).is_file());
+        assert_eq!(report["pngValid"].as_bool(), Some(true));
+        assert!(report["tiffLen"].as_u64().unwrap() > 0);
+        assert!(report["plainText"].is_null());
     }
 }

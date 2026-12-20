@@ -66,18 +66,29 @@ async function chatLinkAction(action, url) {
 if (isBridgeChat || /Mac/.test(navigator.platform)) {
   window.waoCopyChatMedia = async request => {
     if (isBridgeChat) {
-      const response = await fetch('/_wao_bridge/chat_copy_media', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
-      })
+      let response
+      try {
+        response = await fetch('/_wao_bridge/chat_copy_media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request),
+        })
+      } catch {
+        throw new Error('本地剪贴板服务连接失败，请重试')
+      }
       const payload = await response.json().catch(() => null)
       if (!response.ok || payload?.code !== 0) {
         throw new Error(payload?.message || '复制失败，请重试')
       }
       return payload.data
     }
-    return invoke('workspace', { action: 'chat_copy_media', profile: '', args: request })
+    try {
+      return await invoke('workspace', { action: 'chat_copy_media', profile: '', args: request })
+    } catch (cause) {
+      if (cause instanceof Error) throw cause
+      const message = typeof cause === 'string' ? cause.trim() : ''
+      throw new Error(message || '复制失败，请重试')
+    }
   }
   window.waoChatEmojiHistory = async args => {
     if (!isBridgeChat) return invoke('workspace', { action: 'chat_emoji_history', profile: '', args })

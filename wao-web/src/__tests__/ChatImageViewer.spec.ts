@@ -10,6 +10,7 @@ import {
   normalizeRotation,
   stepRotation,
 } from '@/utils/imagePreviewTransform'
+import { useConversations } from '@/stores/conversations'
 import * as imageClipboard from '@/utils/imageClipboard'
 
 const wrappers: VueWrapper[] = []
@@ -453,5 +454,71 @@ describe('ChatImageViewer 旋转交互', () => {
     const reopened = mountViewer()
     await flushPromises()
     expect(reopened.dialog.querySelector('img')!.dataset.rotation).toBe('0')
+  })
+})
+
+describe('ChatImageViewer 复制防回归', () => {
+  it('缓存命中返回 blob: URL 时底部按钮、右键菜单与 Cmd+C 仍传递规范原图路径', async () => {
+    const canonical = '/api/conversations/0123456789abcdef0123456789abcdef/files/20'
+    const store = useConversations()
+    vi.spyOn(store, 'resolveChatImage').mockReturnValue('blob:tauri://localhost/cached-20')
+    const copy = vi.spyOn(imageClipboard, 'copyOriginalImage').mockResolvedValue()
+
+    const { dialog } = mountViewer({
+      images: [{ source: canonical, fileName: '高分截图.png', seq: 20, idx: 0 }],
+      initial: canonical,
+    })
+    await flushPromises()
+    const img = dialog.querySelector('img')!
+    expect(img.getAttribute('src')).toBe('blob:tauri://localhost/cached-20')
+    expect(img.dataset.originalSrc).toBe(canonical)
+
+    dialog.querySelector<HTMLButtonElement>('button.copy')!.click()
+    await flushPromises()
+    expect(copy).toHaveBeenLastCalledWith(canonical)
+
+    img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    dialog.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="复制图片"]')!.click()
+    await flushPromises()
+    expect(copy).toHaveBeenLastCalledWith(canonical)
+
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(copy).toHaveBeenCalledTimes(3)
+    expect(copy).toHaveBeenLastCalledWith(canonical)
+    expect(copy.mock.calls.every((call) => call[0] === canonical)).toBe(true)
+  })
+
+  it('预览本地待发送 File 时传递原始 File 对象而非 blob: URL', async () => {
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'draft.png', { type: 'image/png' })
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:tauri://localhost/draft-file')
+    URL.revokeObjectURL = vi.fn()
+    const copy = vi.spyOn(imageClipboard, 'copyOriginalImage').mockResolvedValue()
+    try {
+      const { dialog } = mountViewer({
+        images: [{ source: file, fileName: 'draft.png', idx: 0 }],
+        initial: file,
+      })
+      await flushPromises()
+      dialog.querySelector<HTMLButtonElement>('button.copy')!.click()
+      await flushPromises()
+      expect(copy).toHaveBeenCalledExactlyOnceWith(file)
+    } finally {
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+    }
+  })
+
+  it('底层抛出 TypeError: Load failed 时显示清晰中文提示而非英文 Load failed', async () => {
+    vi.spyOn(imageClipboard, 'copyOriginalImage').mockRejectedValueOnce(new TypeError('Load failed'))
+    const { dialog } = mountViewer()
+    await flushPromises()
+    dialog.querySelector<HTMLButtonElement>('button.copy')!.click()
+    await flushPromises()
+    expect(dialog.querySelector('.notice')?.textContent).toBe('原图读取失败，请检查网络后重试')
+    expect(dialog.textContent).not.toContain('Load failed')
   })
 })

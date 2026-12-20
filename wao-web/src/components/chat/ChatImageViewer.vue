@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import ChatMaterialButton from './ChatMaterialButton.vue'
 import ChatFileDownload from './ChatFileDownload.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
-import { copyOriginalImage } from '@/utils/imageClipboard'
+import { copyOriginalImage, normalizeCopyError } from '@/utils/imageClipboard'
 import { useConversations } from '@/stores/conversations'
 import { emojiLabel, isChatEmoji } from '@/utils/chatEmoji'
 import {
@@ -86,10 +86,10 @@ async function copyPhoto() {
   copying.value = true
   notice.value = '正在复制…'
   try {
-    await copyOriginalImage(src.value)
+    await copyOriginalImage(source)
     if (selected.value === source) notice.value = '图片已复制'
   } catch (cause) {
-    if (selected.value === source) notice.value = cause instanceof Error ? cause.message : '图片复制失败，请重试'
+    if (selected.value === source) notice.value = normalizeCopyError(cause, '图片复制失败，请重试').message
   } finally {
     copying.value = false
   }
@@ -288,7 +288,7 @@ onBeforeUnmount(() => {
       <button class="close" type="button" aria-label="关闭原图" title="关闭原图 (Esc)" autofocus @click="emit('close')">
         <i class="ri-close-line" />
       </button>
-      <img v-if="src && !failed" ref="photo" :key="src" :src="src" :alt="label" draggable="false" :data-rotation="rotation" :style="{ transform }"
+      <img v-if="src && !failed" ref="photo" :key="src" :src="src" :data-original-src="typeof selected === 'string' ? selected : undefined" :alt="label" draggable="false" :data-rotation="rotation" :style="{ transform }"
         :class="{ zoomed: scale > 1 }" @load="onPhotoLoad" @error="failed = true" @pointerdown="start" @pointermove="slide"
         @pointerup="end" @pointercancel="drag = undefined" @click="toggle">
       <p v-else-if="failed" role="alert">图片加载失败 <button type="button" @click="failed = false; reset()">重试</button></p>
