@@ -58,8 +58,9 @@ public class ImageController {
         String memberId = currentMember.id(request);
         if (projectId != null) projects.requireAccess(projectId, memberId);
         var uploaded = images.upload(file, source, projectId);
-        if (source != null && source.startsWith("小记")) noteAssets.personalUpload("images", uploaded.id(), memberId);
-        else if (source != null && (source.startsWith("文档") || ImageService.CHAT_TODO_SOURCE.equals(source))) {
+        if (source != null && (source.startsWith("小记") || ImageService.CHAT_TODO_SOURCE.equals(source))) {
+            noteAssets.personalUpload("images", uploaded.id(), memberId);
+        } else if (source != null && source.startsWith("文档")) {
             noteAssets.privateUpload("images", uploaded.id());
         }
         return ApiResponse.ok(uploaded);

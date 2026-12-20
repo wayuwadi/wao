@@ -292,5 +292,103 @@ import Testing
         #expect(ChunkMockProtocol.batchSizes == [50, 5])
         #expect(chunked.count == 55)
     }
+
+    @Test func chatTodoDraftIncludesSourceConversationAndSharedTodoAllowsPeerAccess() async throws {
+        // 1. 聊天转待办新建时携带 sourceConversation（单条与多选均透传 roomId 与去重排序后的 seqs）
+        var chatDraft = TodoDraft(due: "")
+        chatDraft.title = "群里讨论的待办"
+        chatDraft.desc = "正文"
+        chatDraft.sourceRoom = "grp1"
+        chatDraft.sourceSeqs = [9, 5, 9]
+        let createData = try chatDraft.payload(original: nil, account: "acc1", me: "wg")
+        let createBody = try JSONSerialization.jsonObject(with: createData) as! [String: Any]
+        let createTask = createBody["task"] as! [String: Any]
+        let source = createTask["sourceConversation"] as! [String: Any]
+        #expect(source["roomId"] as? String == "grp1")
+        #expect(source["seqs"] as? [Int] == [5, 9])
+
+        // 2. 普通个人待办不带 sourceConversation
+        var personalDraft = TodoDraft(due: "")
+        personalDraft.title = "个人待办"
+        let personalData = try personalDraft.payload(original: nil, account: "acc1", me: "wg")
+        let personalTask = (try JSONSerialization.jsonObject(with: personalData) as! [String: Any])["task"] as! [String: Any]
+        #expect(personalTask["sourceConversation"] == nil)
+
+        // 3. 会话另一方 wd 可以编辑/勾选由 wg 创建的共享聊天待办，非共享他人待办被拒
+        let sharedTodo = PhoneTodo(
+            id: "t-shared",
+            title: "群里讨论的待办",
+            status: "待办",
+            owner: "wg",
+            project: "",
+            due: "",
+            start: nil,
+            startAt: nil,
+            endAt: nil,
+            desc: "正文",
+            completedAt: nil,
+            workItemType: "task",
+            editVersion: "v1",
+            sharedMembers: ["wg", "wd"]
+        )
+        #expect(sharedTodo.isSharedWith("wd"))
+        #expect(!sharedTodo.isSharedWith("outsider"))
+
+        var peerEdit = TodoDraft(sharedTodo)
+        peerEdit.status = "已完成"
+        let sharedOriginal: [String: Any] = [
+            "id": "t-shared",
+            "owner": "wg",
+            "project": "",
+            "editVersion": "v1",
+            "sharedMembers": ["wg", "wd"],
+        ]
+        let peerPayload = try peerEdit.payload(original: sharedOriginal, account: "acc2", me: "wd")
+        let peerTask = (try JSONSerialization.jsonObject(with: peerPayload) as! [String: Any])["task"] as! [String: Any]
+        #expect(peerTask["status"] as? String == "已完成")
+        #expect(peerTask["owner"] as? String == "wg")
+
+        let unsharedOriginal: [String: Any] = [
+            "id": "t-shared",
+            "owner": "wg",
+            "project": "",
+            "editVersion": "v1",
+        ]
+        #expect(throws: Error.self) {
+            _ = try peerEdit.payload(original: unsharedOriginal, account: "acc2", me: "wd")
+        }
+
+        // 4. APIClient.myTodos 为另一方保留共享聊天待办，过滤他人私密待办
+        final class SharedTodoMockProtocol: URLProtocol, @unchecked Sendable {
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                let path = request.url?.path ?? ""
+                let payload: Any
+                if path == "/api/tasks" {
+                    payload = [
+                        ["id": "t-shared", "title": "群待办", "status": "待办", "owner": "wg", "project": "", "sharedMembers": ["wg", "wd"]],
+                        ["id": "t-private-wg", "title": "娃哥私密", "status": "待办", "owner": "wg", "project": ""],
+                        ["id": "t-mine-wd", "title": "娃弟自己", "status": "待办", "owner": "wd", "project": ""],
+                    ]
+                } else {
+                    payload = [String: String]()
+                }
+                let data = try! JSONSerialization.data(withJSONObject: ["code": 0, "data": payload])
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SharedTodoMockProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: cfg))
+        let wdTodos = try await api.myTodos("wd")
+        #expect(Set(wdTodos.map(\.id)) == Set(["t-shared", "t-mine-wd"]))
+        let outsiderTodos = try await api.myTodos("outsider")
+        #expect(outsiderTodos.isEmpty)
+    }
 }
 #endif

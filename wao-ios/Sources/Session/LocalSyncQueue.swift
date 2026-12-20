@@ -177,7 +177,8 @@ extension PhoneTodo {
             schedulePeriod: draft.scheduleModified ? nil : existing?.schedulePeriod,
             createdAt: existing?.createdAt,
             updatedAt: existing?.updatedAt,
-            parentTaskId: existing?.parentTaskId
+            parentTaskId: existing?.parentTaskId,
+            sharedMembers: existing?.sharedMembers
         )
     }
 }

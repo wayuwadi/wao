@@ -2832,7 +2832,15 @@ async function toInbox(messages: im.Message[]) {
       })
       if (!payload.title.trim() && !payload.desc.trim()) return
       title = payload.title
-      const result = await data.addTask({ title: payload.title, desc: payload.desc, owner: me, project: '', pr: 'P2', due: '' })
+      const result = await data.addTask({
+        title: payload.title,
+        desc: payload.desc,
+        owner: me,
+        project: '',
+        pr: 'P2',
+        due: '',
+        sourceConversation: { roomId: id, seqs },
+      })
       if (!active()) return
       taskId = result.task.id
       inboxTasks.set(key, taskId)

@@ -741,4 +741,25 @@ public interface ConversationMapper {
         ORDER BY m.seq DESC LIMIT 60
         """)
     List<Entry> entries(String room,String me,boolean pins,long before);
+
+    @Select("""
+        SELECT p.member_id
+        FROM im_participant p
+        JOIN im_room r ON r.id = p.room_id AND NOT r.dissolved
+        WHERE p.room_id = #{room}
+        ORDER BY p.member_id
+        """)
+    List<String> roomActiveParticipants(@Param("room") String room);
+
+    @Select("""
+        SELECT p.member_id
+        FROM im_participant p
+        JOIN im_room r ON r.id = p.room_id AND NOT r.dissolved
+        WHERE p.room_id = #{room} AND p.joined_seq < #{minSeq}
+        ORDER BY p.member_id
+        """)
+    List<String> roomActiveParticipantsForSeq(@Param("room") String room, @Param("minSeq") long minSeq);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{room} AND seq = #{seq} AND NOT recalled)")
+    boolean isActiveMessage(@Param("room") String room, @Param("seq") long seq);
 }

@@ -300,6 +300,11 @@ export interface Idea {
 
 export type WorkItemType = 'task' | 'requirement' | 'bug' | 'note'
 
+export interface SourceConversation {
+  roomId: string
+  seqs: number[]
+}
+
 export interface Task {
   workItemType?: WorkItemType
   /** 完整任务的父任务；仅通过专用关系接口调整。 */
@@ -348,6 +353,10 @@ export interface Task {
   activity: Activity[]
   /** 内嵌图片（粘贴 / 上传的截图或参考图）。 */
   images?: ImageRef[]
+  /** 聊天创建的共享待办可见成员列表（只读，由服务端填充）。 */
+  sharedMembers?: string[]
+  /** 仅创建时携带的来源聊天会话；服务端落库后不再回传。 */
+  sourceConversation?: SourceConversation
   /** 按时间顺序保存的 PDCA 轮次；空数组表示普通任务。 */
   pdcaCycles?: PdcaCycle[]
 }

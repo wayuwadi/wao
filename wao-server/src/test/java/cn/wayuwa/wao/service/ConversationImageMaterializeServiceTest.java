@@ -75,9 +75,11 @@ class ConversationImageMaterializeServiceTest {
     }
 
     @Test
-    void materializesForTodoWithPrivatePrivacyAndNoDeduplication() {
+    void materializesForTodoWithSharedRoomParticipantsPrivacyAndNoDeduplication() {
         when(conversations.file("me", "room1", 12L, 0))
                 .thenReturn(new Binary("image.png", "application/octet-stream", PNG_BYTES));
+        when(conversations.resolveShareableParticipants("me", "room1", List.of(12L)))
+                .thenReturn(List.of("me", "peer"));
         when(images.store(PNG_BYTES, "image/png", "image.png", ImageService.CHAT_TODO_SOURCE, false))
                 .thenReturn(imageDto("img-todo", "image.png", ImageService.CHAT_TODO_SOURCE));
 
@@ -85,7 +87,8 @@ class ConversationImageMaterializeServiceTest {
 
         assertThat(result).hasSize(1);
         assertThat(result.get(0).url()).isEqualTo("/api/images/img-todo/raw");
-        verify(privacy).privateUpload("images", "img-todo");
+        verify(privacy).grantMembersAccess("images", "img-todo", List.of("me", "peer"));
+        verify(privacy, never()).privateUpload(any(), any());
         verify(privacy, never()).personalUpload(any(), any(), any());
     }
 

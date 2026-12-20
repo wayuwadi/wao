@@ -56,10 +56,13 @@ public class MacSync {
         return allowed.stream().filter(id -> !id.equals(member) && id.matches("[a-zA-Z0-9_-]{1,13}")).findFirst().orElse("");
     }
 
-    private Item task(TaskDto t) {
+    private Item task(TaskDto t, String member) {
+        boolean shared = (t.project() != null && !t.project().isBlank())
+                || (member != null && !member.equals(t.owner()))
+                || (t.sharedMembers() != null && t.sharedMembers().size() > 1);
         return new Item("task", t.id(), t.title(), t.desc(), t.status(), t.project(), t.parentTaskId(), null,
-                digest(Arrays.asList(t.editVersion(), t.title(), t.desc(), t.status(), t.project(), t.parentTaskId(), t.due())),
-                t.project() != null && !t.project().isBlank(), t.due());
+                digest(Arrays.asList(t.editVersion(), t.title(), t.desc(), t.status(), t.project(), t.parentTaskId(), t.due(), t.sharedMembers())),
+                shared, t.due());
     }
 
     private Item project(ProjectDto p, String member) {
@@ -141,7 +144,7 @@ public class MacSync {
         if (tasks != null) {
             Map<String, String> taskVersions = new TreeMap<>();
             for (TaskDto t : tasks.list(member)) {
-                taskVersions.put(t.id(), task(t).version());
+                taskVersions.put(t.id(), task(t, member).version());
             }
             result.put("task", digest(taskVersions));
         }
@@ -197,7 +200,7 @@ public class MacSync {
             Map<String,Object> visible = new HashMap<>();
             List<Item> items = switch (kind) {
                 case "kb" -> knowledge.listKbs().stream().filter(k -> !Boolean.TRUE.equals(k.notes())).peek(k -> visible.put(k.id(), k)).map(k -> kb(k, member)).toList();
-                case "task" -> tasks.list(member).stream().peek(t -> visible.put(t.id(), t)).map(this::task).toList();
+                case "task" -> tasks.list(member).stream().peek(t -> visible.put(t.id(), t)).map(t -> task(t, member)).toList();
                 case "project" -> projects.list(member).stream().peek(p -> visible.put(p.id(), p)).map(p -> project(p, member)).toList();
                 default -> throw new BadRequestException("无法同步该类型");
             };
@@ -271,17 +274,17 @@ public class MacSync {
             case "task" -> {
                 TaskDto t = tasks.create(new CreateTaskRequest(title,v.parent(),null,member,v.due(),body,null), member);
                 if (v.folder() != null && !v.folder().isBlank()) t = hierarchy.move(t.id(), v.folder(), null, member);
-                yield task("已完成".equals(v.status()) ? tasks.patch(t.id(), new PatchTaskRequest(null,"已完成",null,null,null,null,null), member) : t);
+                yield task("已完成".equals(v.status()) ? tasks.patch(t.id(), new PatchTaskRequest(null,"已完成",null,null,null,null,null), member) : t, member);
             }
             default -> throw new BadRequestException("未知类型");
         };
         if ("task".equals(v.kind())) {
-            Item current = task(tasks.lockWorkspaceTask(id, member));
+            Item current = task(tasks.lockWorkspaceTask(id, member), member);
             if (!Objects.equals(current.folder(), base.folder()) || !Objects.equals(current.parent(), base.parent())) throw new ConflictException("任务归属已变化");
             String status = merge(base.status(), current.status(), v.status());
             if (status != null && !Set.of("已完成","待办").contains(status)) throw new BadRequestException("不支持的状态");
             return task(tasks.patch(id, new PatchTaskRequest(merge(base.title(),current.title(),title),status,null,null,
-                    merge(base.body(),current.body(),v.body()),null,merge(base.due(),current.due(),v.due())), member));
+                    merge(base.body(),current.body(),v.body()),null,merge(base.due(),current.due(),v.due())), member), member);
         }
         if ("kb".equals(v.kind())) {
             db.queryForList("SELECT id FROM kb WHERE id=? FOR UPDATE",id);

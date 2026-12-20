@@ -198,4 +198,18 @@ public interface ConversationConversionMapper {
 
     @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{roomId} AND seq = #{seq} AND NOT recalled)")
     boolean isMessageActive(@Param("roomId") String roomId, @Param("seq") long seq);
+
+    @Select("""
+            <script>
+            SELECT task_id
+            FROM task_member_access
+            WHERE member_id = #{memberId}
+              AND task_id IN
+              <foreach collection="taskIds" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </script>
+            """)
+    List<String> selectAccessibleTaskIds(@Param("memberId") String memberId, @Param("taskIds") Collection<String> taskIds);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM task_member_access WHERE task_id = #{taskId} AND member_id = #{memberId})")
+    boolean hasTaskAccess(@Param("taskId") String taskId, @Param("memberId") String memberId);
 }

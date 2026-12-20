@@ -116,6 +116,7 @@ describe('聊天发送与阅读', () => {
     expect(addTask).toHaveBeenCalledTimes(1)
     expect(addTask).toHaveBeenCalledWith(expect.objectContaining({
       title: '消息1', desc: expect.stringContaining('另一人'), owner: 'b', project: '', due: '',
+      sourceConversation: { roomId: 'r', seqs: [1] },
     }))
     submission.resolve({ task: { id: 'task1' }, persisted: true })
     await flushPromises()

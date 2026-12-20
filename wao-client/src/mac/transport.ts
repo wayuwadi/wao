@@ -174,6 +174,54 @@ export async function upsertRemoteDocRow(
   return nextRow;
 }
 
+export async function upsertRemoteTaskRow(
+  host: Host,
+  payload: Data,
+): Promise<Row | null> {
+  if (!payload || typeof payload !== "object" || typeof payload.id !== "string" || !payload.id) {
+    return null;
+  }
+  const existing =
+    host.rows.find(
+      (r) => !r.deleted && r.value.kind === "task" && r.value.id === payload.id,
+    ) ?? null;
+  const member = host.account?.member.id || "";
+  const project = typeof payload.project === "string" && payload.project.trim() ? payload.project.trim() : null;
+  const shared =
+    Boolean(project) ||
+    (!!payload.owner && !!member && payload.owner !== member) ||
+    (Array.isArray(payload.sharedMembers) && payload.sharedMembers.length > 1);
+  const remoteItem = {
+    id: payload.id,
+    kind: "task" as const,
+    title: payload.title ?? existing?.value.title ?? "",
+    body: payload.desc ?? existing?.value.body ?? "",
+    status: payload.status ?? existing?.value.status ?? "待办",
+    parent: project,
+    folder: payload.parentTaskId ?? existing?.value.folder ?? null,
+    rich: null,
+    version: payload.editVersion || existing?.value.version || "remote",
+    shared,
+    due: payload.due || null,
+  };
+  const nextRow: Row = {
+    key: existing?.key || uid(),
+    copies: existing?.copies,
+    files: existing?.files || [],
+    value: existing?.dirty ? { ...existing.value, shared } : remoteItem,
+    base: clone(remoteItem),
+    web: {
+      ...(existing?.web || {}),
+      ...payload,
+      id: payload.id,
+    },
+    deadline: shared ? seconds() + 604800 : 0,
+    dirty: !!existing?.dirty,
+  };
+  await host.persist([nextRow]);
+  return nextRow;
+}
+
 function buildQueryString(config: InternalAxiosRequestConfig): string {
   const rawUrl = config.url || "";
   const qIndex = rawUrl.indexOf("?");
@@ -719,6 +767,7 @@ export async function writeLocal(
   }
 
   if (note && old) return webRow(old, host.rows, user.id);
+  let rawTaskOpBody: Data | null = null;
   if (taskOp) {
     if (data.accountId !== host.account!.accountId || data.task?.id !== id)
       throw Error("任务账号或编号不匹配");
@@ -727,6 +776,15 @@ export async function writeLocal(
       if (host.hasUnsaved?.(old.key)) await host.persist([old]);
       return webRow(old, host.rows, user.id);
     }
+    rawTaskOpBody = {
+      accountId: data.accountId,
+      task: {
+        ...data.task,
+        ...(data.task?.sourceConversation === undefined && old?.web?.sourceConversation !== undefined
+          ? { sourceConversation: old.web.sourceConversation }
+          : {}),
+      },
+    };
     data = { ...data.task, localOperation: op };
   }
   if (!old && !(note || taskOp || (!id && m === "post")))
@@ -882,7 +940,11 @@ export async function writeLocal(
           data.members !== undefined ||
           data.notifyEnabled !== undefined)) ||
       hasExtendedDocFields ||
-      (kind === "doc" && old && !old.base && !old.dirty));
+      (kind === "doc" && old && !old.base && !old.dirty) ||
+      (kind === "task" &&
+        taskOp &&
+        ((!old && data.sourceConversation !== undefined) ||
+          (old && !old.base && !old.dirty && old.web?.sourceConversation !== undefined))));
 
   const formatResult = () => {
     const built = webRow(row, host.rows, user.id);
@@ -913,6 +975,14 @@ export async function writeLocal(
         path: outboxPath,
         body: normalizedData,
         coalesceKey: `note:${extra}`,
+      });
+    } else if (taskOp && rawTaskOpBody) {
+      await host.domainStore.enqueue({
+        domain: "tasks",
+        method: "put",
+        path: outboxPath,
+        body: rawTaskOpBody,
+        coalesceKey: `task:${v.id}`,
       });
     } else {
       const patchBody = { ...normalizedData };
@@ -1156,6 +1226,9 @@ export function installTransport(
                   envelope.data?.id
                 ) {
                   await upsertRemoteDocRow(host, envelope.data);
+                }
+                if (/^\/api\/tasks\/[^/]+$/.test(path) && envelope.data?.id) {
+                  await upsertRemoteTaskRow(host, envelope.data);
                 }
                 await host.domainStore?.syncCacheFromResponse(
                   method,

@@ -23,7 +23,9 @@ const todayTasks = computed(() =>
     .filter(
       (task) =>
         session.currentUser.id &&
-        (task.owner === session.currentUser.id || task.parts.includes(session.currentUser.id)) &&
+        (task.owner === session.currentUser.id ||
+          task.parts.includes(session.currentUser.id) ||
+          (!task.project && !!task.sharedMembers?.includes(session.currentUser.id))) &&
         task.status !== '已完成' &&
         task.due &&
         task.due <= today.value,

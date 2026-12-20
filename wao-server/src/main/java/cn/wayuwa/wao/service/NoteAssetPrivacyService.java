@@ -226,6 +226,49 @@ public class NoteAssetPrivacyService {
                 type, id, member == null ? "" : member);
     }
 
+    /** 为指定成员集合授予私有素材可读权限（如聊天转待办的图片/附件仅向来源会话参与成员开放）。 */
+    public void grantMembersAccess(String type, String id, java.util.Collection<String> memberIds) {
+        privateUpload(type, id);
+        if (memberIds == null || memberIds.isEmpty()) return;
+        for (String member : memberIds) {
+            if (member == null || member.isBlank()) continue;
+            jdbc.update("INSERT IGNORE INTO member_note_asset(asset_type,asset_id,member_id) VALUES (?,?,?)",
+                    type, id, member.trim());
+        }
+    }
+
+    /**
+     * 为共享待办中引用的私有图片/文件补齐成员可读权限。
+     *
+     * <p>严格遵守隐私边界：不改动任何已关联到文档/小记（{@code doc_asset_ref}）的素材 ACL，
+     * 且仅在当前操作人本人已拥有该私有素材访问权（或尚未绑定个人归属）时才扩展给共享待办成员。
+     */
+    public void grantTaskSharedAssets(String actor, java.util.Collection<String> memberIds, Object... contents) {
+        if (memberIds == null || memberIds.isEmpty() || contents == null || contents.length == 0) return;
+        Set<AssetRef> refs = new LinkedHashSet<>();
+        for (Object content : contents) {
+            if (content == null) continue;
+            String text = content instanceof String s ? s : json.valueToTree(content).toString();
+            refs.addAll(extractAssetRefs(text));
+        }
+        if (refs.isEmpty()) return;
+        for (AssetRef ref : refs) {
+            Integer priv = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM private_note_asset WHERE asset_type=? AND asset_id=?",
+                    Integer.class, ref.type(), ref.id());
+            if (priv == null || priv == 0) continue;
+            Integer docRefs = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM doc_asset_ref WHERE asset_type=? AND asset_id=?",
+                    Integer.class, ref.type(), ref.id());
+            if (docRefs != null && docRefs > 0) continue;
+            var owners = jdbc.queryForList(
+                    "SELECT member_id FROM member_note_asset WHERE asset_type=? AND asset_id=?",
+                    String.class, ref.type(), ref.id());
+            if (!owners.isEmpty() && (actor == null || actor.isBlank() || !owners.contains(actor))) continue;
+            grantMembersAccess(ref.type(), ref.id(), memberIds);
+        }
+    }
+
     /** 移入回收站时撤销所有分享；恢复小记不会恢复旧的公开权限。 */
     public void deleted(String docId) {
         jdbc.update("UPDATE note_public_share SET revoked_at=COALESCE(revoked_at,UTC_TIMESTAMP(6)) WHERE doc_id=?", docId);

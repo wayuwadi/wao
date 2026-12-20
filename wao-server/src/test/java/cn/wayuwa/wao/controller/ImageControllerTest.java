@@ -180,7 +180,7 @@ class ImageControllerTest {
 
         ctrl.upload(file, ImageService.CHAT_TODO_SOURCE, null, req);
 
-        verify(privacy).privateUpload("images", "img-1");
-        verify(privacy, never()).personalUpload(any(), any(), any());
+        verify(privacy).personalUpload("images", "img-1", "m1");
+        verify(privacy, never()).privateUpload(any(), any());
     }
 }

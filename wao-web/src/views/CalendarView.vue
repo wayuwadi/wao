@@ -28,6 +28,7 @@ import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
+import type { Task } from '@/types'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { fetchAlternateWorkWeek, saveAlternateWorkWeek } from '@/api/workSchedule'
@@ -343,7 +344,9 @@ const showCompletedTasks = ref(true)
 const planner = ref<InstanceType<typeof CalendarTaskPlanner>>()
 const plannerOpen = computed({get:()=>calendarMemory.value.plannerOpen,set:value=>{calendarMemory.value.plannerOpen=value}})
 const plannerIdentity = computed(() => [session.account?.accountId ?? '',session.userId,calendarMemberId.value].join(':'))
-const planningTasks = computed(() => data.tasks.filter(task => task.owner === calendarMemberId.value && task.status !== '已放弃' && task.workItemType !== 'note' && !isTaskFinished(task)))
+const belongsToCalendarMember = (task: Task) =>
+  task.owner === calendarMemberId.value || (!task.project && !!task.sharedMembers?.includes(calendarMemberId.value))
+const planningTasks = computed(() => data.tasks.filter(task => belongsToCalendarMember(task) && task.status !== '已放弃' && task.workItemType !== 'note' && !isTaskFinished(task)))
 async function editCalendarTask(id: string) { sidebarOpen.value=true; plannerOpen.value = true; await nextTick(); await planner.value?.editTask(id) }
 
 const agendaOwner = computed(() => calendarMemberId.value === session.userId ? session.readOwner || '' : '')
@@ -531,7 +534,7 @@ const allEvents = computed<CalEvt[]>(() => {
   })
   const horizon = visibleRange()
   data.tasks
-    .filter((t) => t.status!=='已放弃' && t.workItemType!=='note' && t.owner === calendarMemberId.value && (t.due || t.start || t.startAt)
+    .filter((t) => t.status!=='已放弃' && t.workItemType!=='note' && belongsToCalendarMember(t) && (t.due || t.start || t.startAt)
       && (showCompletedTasks.value || !isTaskFinished(t)))
     .forEach((t) => taskCalendarEntries(t, iso(horizon.from), iso(horizon.to)).forEach(entry => {
       const pendingSubs = t.status === '已完成' && !isTaskFinished(t)
@@ -650,7 +653,7 @@ const occupied = computed<BusySlot[]>(()=>{
   const slots:BusySlot[]=[]
   for(const i of personal.value) if(!i.entry.allDay) slots.push({...i.entry,id:i.id+':'+i.part+':'+i.occurrence})
   for(const e of meetings.value) if(e.busy==='BUSY') slots.push(e)
-  for(const t of data.tasks) if(t.owner===calendarMemberId.value && t.status!=='已放弃' && t.workItemType!=='note' && t.startAt && t.endAt)
+  for(const t of data.tasks) if(belongsToCalendarMember(t) && t.status!=='已放弃' && t.workItemType!=='note' && t.startAt && t.endAt)
     slots.push({start:t.startAt,end:t.endAt,title:t.title,id:t.id})
   return slots
 })

@@ -662,4 +662,92 @@ describe("transport localFirst", () => {
       }),
     );
   });
+
+  it("localFirst 下带 sourceConversation 的聊天待办进入 outbox 保留来源会话，且另一方回源拉取共享待办正常落库", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn(async (cfg: { url?: string }) => {
+      if (cfg.url === "/api/tasks/t-peer-chat") {
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              id: "t-peer-chat",
+              title: "群里对方转的待办",
+              project: "",
+              status: "待办",
+              pr: "P2",
+              owner: "wd",
+              sharedMembers: ["wd", "wg"],
+              editVersion: "v1",
+              subs: [],
+              desc: "讨论正文",
+              due: "",
+            },
+          },
+        };
+      }
+      throw new Error("unexpected network " + cfg.url);
+    });
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 新建带 sourceConversation 的聊天待办必须入 outbox 并保留 sourceConversation
+    await http.put("/api/tasks/t-chat-shared/operations/op-1", {
+      accountId: host.account!.accountId,
+      task: {
+        id: "t-chat-shared",
+        title: "群聊待办",
+        desc: "正文",
+        owner: "wg",
+        project: "",
+        status: "待办",
+        pr: "P2",
+        due: "",
+        sourceConversation: { roomId: "grp1", seqs: [5, 6] },
+      },
+    });
+    // 2. 尚未回放前紧接着编辑标题，不能丢失 sourceConversation
+    await http.put("/api/tasks/t-chat-shared/operations/op-2", {
+      accountId: host.account!.accountId,
+      task: {
+        id: "t-chat-shared",
+        title: "群聊待办（已补充）",
+        desc: "正文",
+        owner: "wg",
+        project: "",
+        status: "待办",
+        pr: "P2",
+        due: "",
+      },
+    });
+    const row = host.rows.find((r) => r.value.id === "t-chat-shared");
+    expect(row?.dirty).toBe(false);
+    const outbox = host.domainStore!
+      .getOutbox()
+      .find((item) => item.domain === "tasks" && item.path === "/api/tasks/t-chat-shared/operations/op-2");
+    expect(outbox).toBeDefined();
+    expect((outbox?.body as { task?: { sourceConversation?: unknown } })?.task?.sourceConversation).toEqual({
+      roomId: "grp1",
+      seqs: [5, 6],
+    });
+
+    // 3. 另一方点开共享待办触发单条回源，应自动落入本机 rows 且保留 owner 与 sharedMembers
+    const fetched = await http.get("/api/tasks/t-peer-chat");
+    expect(fetched.data.data.sharedMembers).toEqual(["wd", "wg"]);
+    const cachedPeer = host.rows.find((r) => r.value.id === "t-peer-chat");
+    expect(cachedPeer?.value.shared).toBe(true);
+    expect(cachedPeer?.web?.owner).toBe("wd");
+    expect(cachedPeer?.web?.sharedMembers).toEqual(["wd", "wg"]);
+    const listed = await http.get("/api/tasks");
+    expect((listed.data.data as Array<{ id: string; owner: string; sharedMembers?: string[] }>).find((t) => t.id === "t-peer-chat")).toMatchObject({
+      id: "t-peer-chat",
+      owner: "wd",
+      sharedMembers: ["wd", "wg"],
+    });
+  });
 });

@@ -2257,6 +2257,8 @@ export const useDataStore = defineStore('data', () => {
       task.subtaskVersion = saved.subtaskVersion
       task.number = saved.number
       task.updatedAt = saved.updatedAt
+      if (saved.sharedMembers !== undefined) task.sharedMembers = saved.sharedMembers
+      delete task.sourceConversation
       taskSubBases[id] = copyTaskData(saved.subs ?? snapshot.subs)
       taskConflictRetries[id] = 0
       taskRetries.delete(id)
@@ -2619,10 +2621,10 @@ export const useDataStore = defineStore('data', () => {
     persistTask(id)
   }
 
-  /** 新建任务负载：核心字段 + 可选描述 / 内嵌图片 / 落点分组 / 初始子任务与状态。 */
+  /** 新建任务负载：核心字段 + 可选描述 / 内嵌图片 / 落点分组 / 初始子任务与状态 / 来源会话。 */
   type NewTaskPayload = Pick<Task, 'title' | 'project' | 'pr' | 'owner' | 'due'> &
     Pick<Task, 'desc' | 'images' | 'groupId' | 'startAt' | 'endAt'> &
-    Partial<Pick<Task, 'start' | 'pdcaCycles' | 'docs' | 'workItemType' | 'status' | 'subs' | 'schedulePeriod' | 'waiting'>>
+    Partial<Pick<Task, 'start' | 'pdcaCycles' | 'docs' | 'workItemType' | 'status' | 'subs' | 'schedulePeriod' | 'waiting' | 'sourceConversation'>>
 
   /** 新建任务的即时本地记录与最终落库结果。 */
   interface NewTaskResult {
@@ -3502,6 +3504,28 @@ export const useDataStore = defineStore('data', () => {
     for (const g of vault.value) g.items = (g.items ?? []).filter((i) => i.id !== id)
   }
 
+  /** 按需拉取单条任务并合并进本地列表（用于点击聊天共享待办胶囊时即时打开尚未同步的新建待办）。 */
+  async function ensureTaskLoaded(id: string): Promise<Task | undefined> {
+    if (!id) return undefined
+    const cached = taskById(id)
+    if (cached) return cached
+    const session = useSessionStore()
+    if (!apiLive.value || !session.userId) return undefined
+    const requestIdentity = `${session.account?.accountId}:${session.userId}`
+    try {
+      const remote = await apiGetTask(id)
+      if (requestIdentity !== `${session.account?.accountId}:${session.userId}`) return undefined
+      if (taskDeletionBlocked(remote.id)) return undefined
+      const existing = tasks.value.find((item) => item.id === remote.id)
+      if (existing) assignChangedFields(existing, remote)
+      else tasks.value.push(remote)
+      rememberSubBases([remote], new Set())
+      return taskById(remote.id) ?? remote
+    } catch {
+      return undefined
+    }
+  }
+
   /** 解密并返回一次密码明文（仅 apiLive 时可用；离线演示态没有真实密码可查看）。 */
   async function revealVaultItem(id: string): Promise<string | null> {
     if (!apiLive.value) return null
@@ -3533,7 +3557,7 @@ export const useDataStore = defineStore('data', () => {
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,
     hostedPages, hostedPageLoadState, hostedPageLoadError, refreshHostedPages, saveHostedPage, replaceHostedPage, deleteHostedPage, setPublication,
-    updateProject, deleteProject, syncFromServer, syncTasksIncremental, applyAiRunStatuses,
+    updateProject, deleteProject, syncFromServer, syncTasksIncremental, ensureTaskLoaded, applyAiRunStatuses,
     taskGroupsOf, setTaskGroups, moveTaskToGroup,
     jobById, ensureAutomationLoaded, refreshAutomation,
     createJob, updateJob, deleteJob, runJob, pauseJob, resumeJob, reauthJob,

@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -128,6 +129,7 @@ public class ConversationConversionService {
 
         Map<String, TaskMeta> tasksById = new HashMap<>();
         Set<String> visibleProjects = Set.of();
+        Set<String> sharedTaskIds = Set.of();
         if (!taskIds.isEmpty()) {
             List<TaskMeta> tasks = conversions.selectTaskMeta(taskIds);
             if (tasks != null) {
@@ -140,6 +142,14 @@ public class ConversationConversionService {
             if (tasksById.values().stream().anyMatch(t -> StringUtils.hasText(t.projectId()))) {
                 Set<String> allowed = projects.visibleProjectIds(viewer);
                 visibleProjects = allowed == null ? Set.of() : allowed;
+            }
+            Set<String> inboxTaskIds = tasksById.values().stream()
+                    .filter(t -> !StringUtils.hasText(t.projectId()) && !Objects.equals(viewer, t.ownerId()))
+                    .map(TaskMeta::id)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            if (!inboxTaskIds.isEmpty()) {
+                List<String> accessibleShared = conversions.selectAccessibleTaskIds(viewer, inboxTaskIds);
+                sharedTaskIds = accessibleShared == null ? Set.of() : new HashSet<>(accessibleShared);
             }
         }
 
@@ -179,7 +189,7 @@ public class ConversationConversionService {
                 String effectiveKind = inProject ? "task" : "todo";
                 boolean accessible = inProject
                         ? visibleProjects.contains(task.projectId())
-                        : Objects.equals(viewer, task.ownerId());
+                        : (Objects.equals(viewer, task.ownerId()) || sharedTaskIds.contains(task.id()));
                 String route = accessible
                         ? (inProject
                                 ? "/projects/" + task.projectId() + "?task=" + task.id()
@@ -295,7 +305,7 @@ public class ConversationConversionService {
                 }
                 canonicalKind = "task";
             } else {
-                if (!Objects.equals(actor, task.ownerId())) {
+                if (!Objects.equals(actor, task.ownerId()) && !conversions.hasTaskAccess(task.id(), actor)) {
                     throw new NotFoundException("任务不存在或无权访问");
                 }
                 canonicalKind = "todo";

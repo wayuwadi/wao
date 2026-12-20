@@ -897,4 +897,40 @@ public class ConversationService {
         if (result == null) throw new NotFoundException("附件不可用");
         return result;
     }
+
+    /**
+     * 校验当前成员属于来源会话，并解析本次聊天转待办/素材应授予可见权限的会话参与成员。
+     *
+     * <p>若携带了来源消息序号，仅授予对所有来源消息均可见（{@code joined_seq < minSeq}）的在群成员，
+     * 防止后入群成员借转待办读取入群前的历史消息。
+     */
+    @Transactional(readOnly = true)
+    public List<String> resolveShareableParticipants(String actor, String roomId, List<Long> rawSeqs) {
+        if (actor == null || actor.isBlank()) throw new ForbiddenException("请先登录");
+        if (roomId == null || roomId.isBlank()) throw new BadRequestException("缺少来源会话标识");
+        String room = roomId.trim();
+        Access a = access(actor, room, false);
+        if (db.dissolved(room)) throw new NotFoundException("会话不存在或已退出");
+        List<Long> seqs = rawSeqs == null
+                ? List.of()
+                : rawSeqs.stream().filter(s -> s != null && s > 0).distinct().sorted().toList();
+        if (seqs.size() > 60) throw new BadRequestException("单次最多关联 60 条来源消息");
+        for (Long seq : seqs) {
+            visible(a, seq);
+            if (!db.isActiveMessage(room, seq)) {
+                throw new NotFoundException("消息已撤回或不存在");
+            }
+        }
+        List<String> loaded = seqs.isEmpty()
+                ? db.roomActiveParticipants(room)
+                : db.roomActiveParticipantsForSeq(room, seqs.get(0));
+        LinkedHashSet<String> members = new LinkedHashSet<>();
+        if (loaded != null) {
+            for (String member : loaded) {
+                if (member != null && !member.isBlank()) members.add(member.trim());
+            }
+        }
+        members.add(actor.trim());
+        return List.copyOf(members);
+    }
 }

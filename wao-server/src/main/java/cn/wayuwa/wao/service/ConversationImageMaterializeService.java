@@ -82,7 +82,11 @@ public class ConversationImageMaterializeService {
                 if ("note".equals(target)) {
                     noteAssets.personalUpload("images", stored.id(), memberId);
                 } else {
-                    noteAssets.privateUpload("images", stored.id());
+                    List<String> recipients = conversations.resolveShareableParticipants(memberId, roomId, List.of(ref.seq()));
+                    if (recipients == null || recipients.isEmpty()) {
+                        recipients = List.of(memberId);
+                    }
+                    noteAssets.grantMembersAccess("images", stored.id(), recipients);
                 }
             }
             result.add(new MaterializedImage(

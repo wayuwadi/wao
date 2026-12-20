@@ -573,6 +573,7 @@ async function openLocatedTask() {
   const sub = typeof route.query.sub === 'string' ? route.query.sub : undefined
   const comment = typeof route.query.comment === 'string' ? route.query.comment : undefined
   const path = route.fullPath, account = session.account?.accountId, member = session.userId
+  if (!data.taskById(id)) await data.ensureTaskLoaded(id)
   const comments = sub ? data.subById(id, sub)?.comments : data.taskById(id)?.comments
   if (comment && !comments?.some(item => item.id === comment)) await data.hydrate(['tasks'])
   if (path === route.fullPath && account === session.account?.accountId && member === session.userId && data.taskById(id)) {

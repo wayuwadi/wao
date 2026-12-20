@@ -216,6 +216,7 @@ struct PhoneTodo: Codable, Equatable, Identifiable {
     let createdAt: String?
     let updatedAt: String?
     let parentTaskId: String?
+    let sharedMembers: [String]?
 
     init(
         id: String,
@@ -237,7 +238,8 @@ struct PhoneTodo: Codable, Equatable, Identifiable {
         schedulePeriod: String? = nil,
         createdAt: String? = nil,
         updatedAt: String? = nil,
-        parentTaskId: String? = nil
+        parentTaskId: String? = nil,
+        sharedMembers: [String]? = nil
     ) {
         self.id = id
         self.title = title
@@ -259,6 +261,7 @@ struct PhoneTodo: Codable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.parentTaskId = parentTaskId
+        self.sharedMembers = sharedMembers
     }
 
     var done: Bool { status == "已完成" }
@@ -269,6 +272,10 @@ struct PhoneTodo: Codable, Equatable, Identifiable {
     var priority: TodoPriority { TodoPriority.from(pr) }
     var activeSubs: [TodoSubtask] { (subs ?? []).filter { $0.status != "已放弃" } }
     var commentCount: Int { comments?.count ?? 0 }
+
+    func isSharedWith(_ member: String) -> Bool {
+        inbox && (sharedMembers?.contains(member) ?? false)
+    }
 
     enum Scope: String, CaseIterable {
         case today = "今天", tomorrow = "明天", inbox = "收集箱", all = "全部"
@@ -437,7 +444,10 @@ struct TodoDraft: Codable, Identifiable, Equatable {
     func payload(original: [String: Any]?, account: String, me: String) throws -> Data {
         var task: [String: Any]
         if let version {
-            guard let original, original["id"] as? String == id, original["owner"] as? String == me,
+            let isOwner = original?["owner"] as? String == me
+            let isSharedInbox = ((original?["project"] as? String) ?? "").isEmpty
+                && ((original?["sharedMembers"] as? [String])?.contains(me) ?? false)
+            guard let original, original["id"] as? String == id, isOwner || isSharedInbox,
                   original["editVersion"] as? String == version, !version.isEmpty else {
                 throw APIError.server("待办已在其他设备更新，请保留草稿并核对最新内容")
             }
@@ -452,6 +462,12 @@ struct TodoDraft: Codable, Identifiable, Equatable {
             ]
             for key in ["parts","steps","subs","files","docs","linkTasks","comments","custom","activity","images","pdcaCycles","hostedPages"] {
                 task[key] = [Any]()
+            }
+            if let room = sourceRoom?.trimmed, !room.isEmpty {
+                task["sourceConversation"] = [
+                    "roomId": room,
+                    "seqs": resolvedSourceSeqs
+                ]
             }
         }
         task["title"] = title.trimmed
@@ -527,7 +543,7 @@ extension APIClient {
         async let visibility: [String: String] = get("/api/preferences/smart-list/items")
         let (tasks, prefs) = try await (rows, visibility)
         return tasks.filter {
-            $0.owner == me && $0.status != "已放弃" && $0.workItemType != "note" && prefs[$0.project ?? ""] != "0"
+            ($0.owner == me || $0.isSharedWith(me)) && $0.status != "已放弃" && $0.workItemType != "note" && prefs[$0.project ?? ""] != "0"
         }
     }
 

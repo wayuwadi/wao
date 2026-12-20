@@ -123,6 +123,13 @@ class ConversationConversionIntegrationTest {
                     UNIQUE (room_id, requester_id, client_request_id), UNIQUE (room_id, answer_seq)
                 )
                 """);
+        jdbc.execute("""
+                CREATE TABLE task_member_access (
+                    task_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL,
+                    granted_by VARCHAR(32) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (task_id, member_id)
+                )
+                """);
 
         jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('a','娃哥','哥','#4358d6','管理员'),('b','娃弟','弟','#2c8a5b','管理员'),('c','新人','新','#d9a13b','成员')");
         jdbc.update("INSERT INTO kb(id,name,notes,perm,owner_id) VALUES ('kb-notes','小记',TRUE,'仅自己','a'),('kb-shared','团队库',FALSE,'成员可编辑','a')");

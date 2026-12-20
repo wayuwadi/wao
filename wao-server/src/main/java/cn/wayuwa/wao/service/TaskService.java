@@ -15,9 +15,11 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.TaskEntity;
 import cn.wayuwa.wao.dto.Activity;
+import cn.wayuwa.wao.dto.CreateNoteRequest;
 import cn.wayuwa.wao.dto.CreateTaskRequest;
 import cn.wayuwa.wao.dto.CommentDto;
 import cn.wayuwa.wao.dto.CustomProp;
+import cn.wayuwa.wao.dto.FileRef;
 import cn.wayuwa.wao.dto.PatchTaskRequest;
 import cn.wayuwa.wao.dto.PdcaCycle;
 import cn.wayuwa.wao.dto.Step;
@@ -58,6 +60,12 @@ public class TaskService {
     private ConversationService conversations;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private TaskMentionService taskMentions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private NoteAssetPrivacyService noteAssets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskChangeStream taskChangeStream;
 
     public TaskService(TaskMapper taskMapper, ObjectMapper json, FeishuCommentNotifier commentNotifier,
             FeishuTaskNotifier taskNotifier, MemberService members, ProjectService projects, WorkItemNumberService numbers) {
@@ -78,13 +86,27 @@ public class TaskService {
      */
     public List<TaskDto> list(String memberId) {
         Set<String> visibleProjectIds = projects.visibleProjectIds(memberId);
+        Set<String> sharedIds = sharedTaskIds(memberId);
         var scope = new QueryWrapper<TaskEntity>();
         scope.and(q -> {
             if (!visibleProjectIds.isEmpty()) q.in("project_id", visibleProjectIds).or();
             q.nested(inbox -> inbox.eq("project_id", "").eq("owner_id", memberId));
+            if (!sharedIds.isEmpty()) {
+                q.or().nested(shared -> shared.eq("project_id", "").in("id", sharedIds));
+            }
         });
-        return numbers.attach(taskMapper.selectList(scope).stream()
-                .map(this::rawDto)
+        List<TaskEntity> entities = taskMapper.selectList(scope);
+        List<String> inboxIds = entities.stream()
+                .filter(e -> !StringUtils.hasText(e.getProjectId()))
+                .map(TaskEntity::getId)
+                .toList();
+        var sharedByTask = sharedMembersByTaskIds(inboxIds);
+        return numbers.attach(entities.stream()
+                .map(e -> {
+                    TaskDto dto = rawDto(e);
+                    List<String> shared = sharedByTask.get(e.getId());
+                    return shared == null || shared.isEmpty() ? dto : dto.withSharedMembers(shared);
+                })
                 .toList());
     }
 
@@ -163,9 +185,11 @@ public class TaskService {
                 startAt, endAt, pdcaCycles).withWorkItemType(workItemType(req.workItemType(), null));
         e.setDetailJson(write(detail));
         taskMapper.insert(e);
+        List<String> shared = applySourceConversation(e, req.sourceConversation(), createdBy, detail);
         syncMentions(e.getId(), detail);
         recordTodo(null, e, createdBy, "CREATED", null);
         announceCreated(e, createdBy);
+        notifySharedMembers(shared, createdBy, e.getId(), "upsert");
         return toDto(e);
     }
 
@@ -201,6 +225,7 @@ public class TaskService {
                 entity.setUpdatedAt(taskMapper.findUpdatedAt(id));
                 entity.setDetailJson(stored);
                 recordTodo(before, entity, memberId, "STEP_CHANGED", null);
+                notifySharedMembers(sharedMembersOf(id), memberId, id, "upsert");
                 return toDto(entity);
             }
             throw new NotFoundException("子任务不存在");
@@ -276,6 +301,7 @@ public class TaskService {
         }
         announceCollecting(e, previousStatus, memberId);
         announceStatusChanged(e, previousStatus, memberId);
+        notifySharedMembers(sharedMembersOf(e.getId()), memberId, e.getId(), "upsert");
         if (events != null && DONE.equals(e.getStatus()) && !DONE.equals(previousStatus)) events.publishEvent(new TaskCompletedEvent(e.getId()));
         return toDto(e);
     }
@@ -320,7 +346,9 @@ public class TaskService {
         e.setProjectId(dto.project() == null ? "" : dto.project());
         e.setStatus(dto.status());
         e.setPr(dto.pr());
-        e.setOwnerId(!StringUtils.hasText(dto.project()) && previous == null ? memberId : dto.owner());
+        e.setOwnerId(!StringUtils.hasText(dto.project()) && previous == null
+                ? memberId
+                : (StringUtils.hasText(dto.owner()) ? dto.owner() : (previous != null ? previous.getOwnerId() : memberId)));
         // 前端用本地生成的稳定 id 走 PUT upsert，首次写入的 DTO 还没有服务端创建人；
         // 必须从当前会话补齐，否则创建人筛选和后续协作通知都会丢失身份。
         e.setCreatedBy(previous == null ? blankOr(dto.createdBy(), memberId) : previous.getCreatedBy());
@@ -353,11 +381,17 @@ public class TaskService {
         e.setDetailJson(write(detail));
         if (previous == null) {
             taskMapper.insert(e);
+            List<String> shared = applySourceConversation(e, dto.sourceConversation(), memberId, detail);
             syncMentions(e.getId(), detail);
             recordTodo(null, e, memberId, "CREATED", null);
             announceCreated(e, memberId);
+            notifySharedMembers(shared, memberId, e.getId(), "upsert");
         } else {
             taskMapper.updateById(e);
+            List<String> shared = sharedMembersOf(e.getId());
+            if (!StringUtils.hasText(e.getProjectId()) && !shared.isEmpty()) {
+                grantSharedTaskAssets(memberId, shared, e.getDescription(), detail);
+            }
             syncMentions(e.getId(), detail);
             e.setUpdatedAt(taskMapper.findUpdatedAt(id));
             recordTodo(previous, e, memberId, "TASK_CHANGED", null);
@@ -368,10 +402,12 @@ public class TaskService {
                 conversationConversions.notifyTaskChanged(e.getId());
             }
             announceNewSubs(e, previous, dto.subs(), memberId);
+            notifySharedMembers(shared, memberId, e.getId(), "upsert");
         }
         deliverNewCommentMentions(e, previousDetail, detail, memberId);
         announceCollecting(e, previousStatus, memberId);
         announceStatusChanged(e, previousStatus, memberId);
+        notifySharedMembers(sharedMembersOf(e.getId()), memberId, e.getId(), "upsert");
         if (events != null && DONE.equals(e.getStatus()) && !DONE.equals(previousStatus)) events.publishEvent(new TaskCompletedEvent(e.getId()));
         return toDto(e);
     }
@@ -752,10 +788,13 @@ public class TaskService {
     @org.springframework.transaction.annotation.Transactional
     public void delete(String id, String memberId) {
         TaskEntity previous = requireVisible(id, memberId);
+        List<String> shared = sharedMembersOf(id);
         if (conversationConversions != null) conversationConversions.removeTaskTarget(id);
+        deleteTaskAccess(id);
         taskMapper.deleteById(id);
         deleteMentions(id);
         recordTodo(previous, null, memberId, "DELETED", null);
+        notifySharedMembers(shared, memberId, id, "delete");
     }
 
     /**
@@ -770,6 +809,7 @@ public class TaskService {
     public boolean deleteFromChat(String id) {
         if (!StringUtils.hasText(id)) return false;
         TaskEntity previous = taskMapper.selectById(id);
+        deleteTaskAccess(id);
         if (taskMapper.deleteById(id) == 0) return false;
         deleteMentions(id);
         if (previous != null) recordTodo(previous, null, previous.getOwnerId(), "DELETED", null);
@@ -811,6 +851,7 @@ public class TaskService {
         entity.setDetailJson(write(updated));
         taskMapper.updateDetail(entity.getId(), entity.getDetailJson());
         syncMentions(entity.getId(), updated);
+        notifySharedMembers(sharedMembersOf(entity.getId()), memberId, entity.getId(), "upsert");
     }
 
     private void syncMentions(String taskId, TaskDetail detail) {
@@ -884,13 +925,131 @@ public class TaskService {
         if (!StringUtils.hasText(memberId)) {
             return true;
         }
-        if (!StringUtils.hasText(entity.getProjectId())) return java.util.Objects.equals(entity.getOwnerId(), memberId);
+        if (!StringUtils.hasText(entity.getProjectId())) {
+            return java.util.Objects.equals(entity.getOwnerId(), memberId)
+                    || hasTaskAccess(entity.getId(), memberId);
+        }
         try {
             projects.get(entity.getProjectId(), memberId);
             return true;
         } catch (NotFoundException ex) {
             return false;
         }
+    }
+
+    private List<String> applySourceConversation(
+            TaskEntity entity,
+            CreateNoteRequest.SourceConversation source,
+            String actor,
+            TaskDetail detail) {
+        if (source == null || !StringUtils.hasText(source.roomId())) return List.of();
+        if (conversations == null) throw new IllegalStateException("会话服务未初始化");
+        String roomId = source.roomId().trim();
+        List<Long> seqs = source.seqs() == null
+                ? List.of()
+                : source.seqs().stream().filter(s -> s != null && s > 0).distinct().sorted().toList();
+        List<String> participants = conversations.resolveShareableParticipants(actor, roomId, seqs);
+        List<String> shared = List.of();
+        if (!StringUtils.hasText(entity.getProjectId())) {
+            java.util.LinkedHashSet<String> granted = new java.util.LinkedHashSet<>(participants);
+            if (StringUtils.hasText(entity.getOwnerId())) granted.add(entity.getOwnerId());
+            grantTaskAccess(entity.getId(), granted, actor);
+            grantSharedTaskAssets(actor, granted, entity.getDescription(), detail);
+            shared = List.copyOf(granted);
+        }
+        if (conversationConversions != null && !seqs.isEmpty()) {
+            String kind = StringUtils.hasText(entity.getProjectId()) ? "task" : "todo";
+            conversationConversions.recordBatch(actor, roomId, seqs, kind, entity.getId(), "active", null);
+        }
+        return shared;
+    }
+
+    private void grantSharedTaskAssets(String actor, java.util.Collection<String> members, String desc, TaskDetail detail) {
+        if (noteAssets == null || members == null || members.isEmpty()) return;
+        List<Object> contents = new ArrayList<>();
+        if (StringUtils.hasText(desc)) contents.add(desc);
+        if (detail != null) {
+            if (detail.images() != null && !detail.images().isEmpty()) contents.add(detail.images());
+            if (detail.files() != null && !detail.files().isEmpty()) {
+                contents.add(detail.files());
+                for (FileRef file : detail.files()) {
+                    if (file != null && StringUtils.hasText(file.id())) {
+                        contents.add("/api/files/" + file.id().trim() + "/download");
+                    }
+                }
+            }
+        }
+        if (!contents.isEmpty()) {
+            noteAssets.grantTaskSharedAssets(actor, members, contents.toArray());
+        }
+    }
+
+    private Set<String> sharedTaskIds(String memberId) {
+        if (jdbc == null || !StringUtils.hasText(memberId)) return Set.of();
+        return new HashSet<>(jdbc.queryForList(
+                "SELECT task_id FROM task_member_access WHERE member_id = ?", String.class, memberId));
+    }
+
+    private boolean hasTaskAccess(String taskId, String memberId) {
+        if (jdbc == null || !StringUtils.hasText(taskId) || !StringUtils.hasText(memberId)) return false;
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM task_member_access WHERE task_id = ? AND member_id = ?",
+                Integer.class, taskId, memberId);
+        return count != null && count > 0;
+    }
+
+    private List<String> sharedMembersOf(String taskId) {
+        if (jdbc == null || !StringUtils.hasText(taskId)) return List.of();
+        return jdbc.queryForList(
+                "SELECT member_id FROM task_member_access WHERE task_id = ? ORDER BY member_id",
+                String.class, taskId);
+    }
+
+    private java.util.Map<String, List<String>> sharedMembersByTaskIds(List<String> taskIds) {
+        if (jdbc == null || taskIds == null || taskIds.isEmpty()) return java.util.Map.of();
+        String placeholders = taskIds.stream().map(id -> "?").collect(Collectors.joining(","));
+        java.util.Map<String, List<String>> map = new java.util.HashMap<>();
+        jdbc.query(
+                "SELECT task_id, member_id FROM task_member_access WHERE task_id IN (" + placeholders + ") ORDER BY task_id, member_id",
+                rs -> {
+                    map.computeIfAbsent(rs.getString(1), unused -> new ArrayList<>()).add(rs.getString(2));
+                },
+                taskIds.toArray());
+        return map;
+    }
+
+    private void grantTaskAccess(String taskId, java.util.Collection<String> memberIds, String grantedBy) {
+        if (jdbc == null || !StringUtils.hasText(taskId) || memberIds == null || memberIds.isEmpty()) return;
+        String grantor = grantedBy == null ? "" : grantedBy;
+        for (String member : memberIds) {
+            if (!StringUtils.hasText(member)) continue;
+            jdbc.update("""
+                    INSERT INTO task_member_access (task_id, member_id, granted_by)
+                    VALUES (?, ?, ?)
+                    ON DUPLICATE KEY UPDATE granted_by = task_member_access.granted_by
+                    """, taskId, member.trim(), grantor);
+        }
+    }
+
+    private void deleteTaskAccess(String taskId) {
+        if (jdbc == null || !StringUtils.hasText(taskId)) return;
+        jdbc.update("DELETE FROM task_member_access WHERE task_id = ?", taskId);
+    }
+
+    private void notifySharedMembers(java.util.Collection<String> members, String actor, String taskId, String action) {
+        if (taskChangeStream == null || members == null || members.isEmpty() || !StringUtils.hasText(taskId)) return;
+        List<String> recipients = members.stream()
+                .filter(StringUtils::hasText)
+                .map(String::trim)
+                .filter(m -> !java.util.Objects.equals(m, actor))
+                .distinct()
+                .toList();
+        if (recipients.isEmpty()) return;
+        afterCommit(() -> {
+            for (String recipient : recipients) {
+                taskChangeStream.changed(recipient, taskId, action);
+            }
+        });
     }
 
     private void requireProjectVisible(String projectId, String memberId) {
@@ -910,7 +1069,12 @@ public class TaskService {
     }
 
     private TaskDto toDto(TaskEntity e) {
-        return numbers.attach(List.of(rawDto(e))).get(0);
+        TaskDto dto = rawDto(e);
+        if (!StringUtils.hasText(e.getProjectId())) {
+            List<String> shared = sharedMembersOf(e.getId());
+            if (!shared.isEmpty()) dto = dto.withSharedMembers(shared);
+        }
+        return numbers.attach(List.of(dto)).get(0);
     }
 
     private String workItemType(String requested, TaskEntity previous) {

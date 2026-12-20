@@ -43,9 +43,9 @@ watch([() => data.loadStates.projects, () => data.projects.map(project => projec
 const myList = computed(() => {
   const me = session.currentUser.id
   // TODO 只收纳我负责或参与的任务；项目协作可见不等于该任务属于我。
-  let list = data.tasks.filter((t) => t.owner === me || t.parts.includes(me))
+  let list = data.tasks.filter((t) => t.owner === me || t.parts.includes(me) || (!t.project && !!t.sharedMembers?.includes(me)))
   if (taskFilter.value === '我负责') list = list.filter((t) => t.owner === me)
-  if (taskFilter.value === '我参与') list = list.filter((t) => t.parts.includes(me))
+  if (taskFilter.value === '我参与') list = list.filter((t) => t.parts.includes(me) || (!t.project && !!t.sharedMembers?.includes(me)))
   if (taskFilter.value === '等待他人') list = list.filter((t) => t.waiting)
   if (projectFilter.value === 'unassigned') list = list.filter((t) => !t.project)
   else if (projectFilter.value !== 'all') list = list.filter((t) => t.project === projectFilter.value)
