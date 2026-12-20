@@ -292,6 +292,26 @@ pub(crate) fn is_valid_bot_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+pub(crate) fn is_valid_bot_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 128
+        && !trimmed.starts_with('-')
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch == '/' || ch == '\\')
+}
+
+pub(crate) fn is_valid_environment(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && !trimmed.starts_with('-')
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '\\')
+}
+
 pub(crate) fn is_valid_bot_item(num: u64) -> bool {
     (1..=9_999_999_999).contains(&num)
 }
@@ -1003,25 +1023,393 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
     Ok(response)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenBotTarget {
+    pub(crate) bot_id: Option<String>,
+    pub(crate) bot_name: Option<String>,
+    pub(crate) chat_id: Option<String>,
+    pub(crate) environment: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenBotOutcome {
+    OpenedChat { bot_name: String, chat_id: String },
+    FallbackDeepLink { bot_id: String },
+}
+
+pub(crate) fn select_preferred_chat_id(chats: &[Value]) -> Option<String> {
+    let mut best_open_home: Option<(u64, String)> = None;
+    let mut best_open: Option<(u64, String)> = None;
+    let mut best_closed_home: Option<(u64, String)> = None;
+    let mut best_closed: Option<(u64, String)> = None;
+
+    for chat in chats {
+        let Some(id) = chat["id"].as_str().and_then(normalize_chat_id) else {
+            continue;
+        };
+        let is_home = chat["home"].as_bool().unwrap_or(false);
+        let is_closed = chat["closed"].as_bool().unwrap_or(false);
+        let activity = chat["lastActivityAt"].as_u64().unwrap_or(0);
+        let slot = match (is_closed, is_home) {
+            (false, true) => &mut best_open_home,
+            (false, false) => &mut best_open,
+            (true, true) => &mut best_closed_home,
+            (true, false) => &mut best_closed,
+        };
+        if slot.as_ref().is_none_or(|(best_ts, _)| activity > *best_ts) {
+            *slot = Some((activity, id));
+        }
+    }
+
+    best_open_home
+        .or(best_open)
+        .or(best_closed_home)
+        .or(best_closed)
+        .map(|(_, id)| id)
+}
+
+pub(crate) fn match_bot_from_list(
+    bots: &[Value],
+    bot_id: Option<&str>,
+    bot_name: Option<&str>,
+) -> Option<(String, String)> {
+    let valid_bots: Vec<(&str, &str)> = bots
+        .iter()
+        .filter_map(|bot| {
+            let id = bot["id"].as_str()?.trim();
+            let name = bot["name"].as_str()?.trim();
+            (is_valid_bot_id(id) && is_valid_bot_name(name)).then_some((id, name))
+        })
+        .collect();
+
+    if let Some(target_id) = bot_id {
+        if let Some((id, name)) = valid_bots.iter().find(|(id, _)| *id == target_id) {
+            return Some(((*id).to_owned(), (*name).to_owned()));
+        }
+    }
+    if let Some(target_name) = bot_name {
+        if let Some((id, name)) = valid_bots.iter().find(|(_, name)| *name == target_name) {
+            return Some(((*id).to_owned(), (*name).to_owned()));
+        }
+        let target_lower = target_name.to_lowercase();
+        if let Some((id, name)) = valid_bots
+            .iter()
+            .find(|(_, name)| name.to_lowercase() == target_lower)
+        {
+            return Some(((*id).to_owned(), (*name).to_owned()));
+        }
+        if target_name.chars().count() >= 12 {
+            let prefix_matches: Vec<&(&str, &str)> = valid_bots
+                .iter()
+                .filter(|(_, name)| name.starts_with(target_name))
+                .collect();
+            if prefix_matches.len() == 1 {
+                let (id, name) = prefix_matches[0];
+                return Some(((*id).to_owned(), (*name).to_owned()));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_open_bot_target(args: &Value) -> Result<OpenBotTarget> {
+    let raw_bot_id = args["botId"].as_str().map(str::trim).unwrap_or("");
+    let bot_id = if raw_bot_id.is_empty() {
+        None
+    } else if is_valid_bot_id(raw_bot_id) {
+        Some(raw_bot_id.to_owned())
+    } else {
+        return Err("Orca Bot 标识无效".into());
+    };
+
+    let raw_bot_name = args["botName"].as_str().map(str::trim).unwrap_or("");
+    let bot_name = if raw_bot_name.is_empty() {
+        None
+    } else if is_valid_bot_name(raw_bot_name) {
+        Some(raw_bot_name.to_owned())
+    } else {
+        return Err("Orca Bot 名称无效".into());
+    };
+
+    let raw_chat_id = args["chatId"].as_str().map(str::trim).unwrap_or("");
+    let chat_id = if raw_chat_id.is_empty() {
+        None
+    } else if let Some(cid) = normalize_chat_id(raw_chat_id) {
+        Some(cid)
+    } else {
+        return Err("Orca 会话标识无效".into());
+    };
+
+    let raw_env = args["environment"].as_str().map(str::trim).unwrap_or("");
+    let environment = if raw_env.is_empty() {
+        "local".to_owned()
+    } else if is_valid_environment(raw_env) {
+        raw_env.to_owned()
+    } else {
+        return Err("Orca 环境标识无效".into());
+    };
+
+    if bot_id.is_none() && bot_name.is_none() {
+        return Err("缺少目标 Orca 机器人信息".into());
+    }
+
+    Ok(OpenBotTarget {
+        bot_id,
+        bot_name,
+        chat_id,
+        environment,
+    })
+}
+
+fn extract_cli_error_message(out: &CommandOutput, fallback: &str) -> String {
+    if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
+        if let Some(msg) = parsed["error"]["message"]
+            .as_str()
+            .or_else(|| parsed["result"]["message"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return msg.chars().take(240).collect();
+        }
+    }
+    let stderr = out.stderr.trim();
+    if !stderr.is_empty() {
+        return stderr.chars().take(240).collect();
+    }
+    fallback.to_owned()
+}
+
+fn cli_run_error_message(err: RunError, timeout_msg: &str) -> String {
+    match err {
+        RunError::Timeout => timeout_msg.to_owned(),
+        RunError::Spawn(msg) => msg,
+    }
+}
+
+fn try_open_bot_chat<F>(
+    run_cli: &mut F,
+    environment: &str,
+    bot_name: &str,
+    chat_id: &str,
+) -> std::result::Result<(), String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let args = vec![
+        "bot".to_owned(),
+        "chats".to_owned(),
+        "open".to_owned(),
+        chat_id.to_owned(),
+        "--environment".to_owned(),
+        environment.to_owned(),
+        "--bot".to_owned(),
+        bot_name.to_owned(),
+        "--focus".to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = run_cli(&args, OPEN_TIMEOUT)
+        .map_err(|err| cli_run_error_message(err, "打开 Orca 对话超时，请确认 Orca 正在运行。"))?;
+    if out.success {
+        let parsed = serde_json::from_str::<Value>(&out.stdout).ok();
+        if parsed.as_ref().and_then(|v| v["ok"].as_bool()) != Some(false) {
+            return Ok(());
+        }
+    }
+    Err(extract_cli_error_message(
+        &out,
+        "无法打开目标 Orca 对话，请确认 Orca 正在运行。",
+    ))
+}
+
+fn fetch_bot_chats_with_runner<F>(
+    run_cli: &mut F,
+    environment: &str,
+    bot_name: &str,
+) -> std::result::Result<Vec<Value>, String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let args = vec![
+        "bot".to_owned(),
+        "chats".to_owned(),
+        "--environment".to_owned(),
+        environment.to_owned(),
+        "--bot".to_owned(),
+        bot_name.to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = run_cli(&args, DISCOVERY_TIMEOUT)
+        .map_err(|err| cli_run_error_message(err, "查询 Orca 机器人对话超时，请确认 Orca 正在运行。"))?;
+    let parsed = serde_json::from_str::<Value>(&out.stdout).ok();
+    if out.success {
+        if let Some(json) = parsed.as_ref() {
+            if json["ok"].as_bool() == Some(true) {
+                return Ok(json["result"]["chats"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default());
+            }
+        }
+    }
+    Err(extract_cli_error_message(
+        &out,
+        "查询目标 Orca 机器人对话失败，请确认机器人存在且 Orca 正在运行。",
+    ))
+}
+
+fn list_bots_with_runner<F>(
+    run_cli: &mut F,
+    environment: &str,
+) -> std::result::Result<Vec<Value>, String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let args = vec![
+        "bot".to_owned(),
+        "list".to_owned(),
+        "--environment".to_owned(),
+        environment.to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = run_cli(&args, DISCOVERY_TIMEOUT)
+        .map_err(|err| cli_run_error_message(err, "读取 Orca 机器人列表超时，请确认 Orca 正在运行。"))?;
+    let parsed = serde_json::from_str::<Value>(&out.stdout).ok();
+    if out.success {
+        if let Some(json) = parsed.as_ref() {
+            if json["ok"].as_bool() == Some(true) {
+                return Ok(json["result"]["bots"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default());
+            }
+        }
+    }
+    Err(extract_cli_error_message(
+        &out,
+        "无法读取 Orca 机器人列表，请确认 Orca 正在运行。",
+    ))
+}
+
+pub(crate) fn open_bot_chat_with_runner<F>(
+    target: &OpenBotTarget,
+    mut run_cli: F,
+) -> Result<OpenBotOutcome>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let mut resolved_id = target.bot_id.clone();
+    let mut resolved_name = target.bot_name.clone();
+    let mut cached_bots: Option<Vec<Value>> = None;
+
+    if resolved_name.is_none() {
+        let bots = list_bots_with_runner(&mut run_cli, &target.environment)?;
+        let matched = match_bot_from_list(&bots, resolved_id.as_deref(), None);
+        cached_bots = Some(bots);
+        if let Some((id, name)) = matched {
+            resolved_id = Some(id);
+            resolved_name = Some(name);
+        } else {
+            return Err("未在 Orca 中找到对应机器人，可能已被删除或尚未启动。".into());
+        }
+    }
+
+    let mut current_name = resolved_name
+        .clone()
+        .ok_or("缺少目标 Orca 机器人名称")?;
+
+    if let Some(cid) = target.chat_id.as_deref() {
+        if try_open_bot_chat(&mut run_cli, &target.environment, &current_name, cid).is_ok() {
+            return Ok(OpenBotOutcome::OpenedChat {
+                bot_name: current_name,
+                chat_id: cid.to_owned(),
+            });
+        }
+    }
+
+    let chats = match fetch_bot_chats_with_runner(&mut run_cli, &target.environment, &current_name) {
+        Ok(chats) => chats,
+        Err(first_err) => {
+            let bots = match cached_bots.take() {
+                Some(bots) => bots,
+                None => match list_bots_with_runner(&mut run_cli, &target.environment) {
+                    Ok(bots) => bots,
+                    Err(_) => return Err(first_err.into()),
+                },
+            };
+            let Some((matched_id, matched_name)) =
+                match_bot_from_list(&bots, resolved_id.as_deref(), Some(&current_name))
+            else {
+                return Err(format!("未在 Orca 中找到机器人「{current_name}」，请确认该机器人存在。").into());
+            };
+            resolved_id = Some(matched_id);
+            if matched_name != current_name {
+                current_name = matched_name;
+                if let Some(cid) = target.chat_id.as_deref() {
+                    if try_open_bot_chat(&mut run_cli, &target.environment, &current_name, cid)
+                        .is_ok()
+                    {
+                        return Ok(OpenBotOutcome::OpenedChat {
+                            bot_name: current_name,
+                            chat_id: cid.to_owned(),
+                        });
+                    }
+                }
+                fetch_bot_chats_with_runner(&mut run_cli, &target.environment, &current_name)
+                    .map_err(|err| err)?
+            } else {
+                return Err(first_err.into());
+            }
+        }
+    };
+
+    if let Some(cid) = select_preferred_chat_id(&chats) {
+        try_open_bot_chat(&mut run_cli, &target.environment, &current_name, &cid)?;
+        return Ok(OpenBotOutcome::OpenedChat {
+            bot_name: current_name,
+            chat_id: cid,
+        });
+    }
+
+    if target.environment == "local" {
+        if resolved_id.is_none() {
+            let bots = match cached_bots.take() {
+                Some(bots) => bots,
+                None => list_bots_with_runner(&mut run_cli, &target.environment).unwrap_or_default(),
+            };
+            if let Some((matched_id, _)) =
+                match_bot_from_list(&bots, None, Some(&current_name))
+            {
+                resolved_id = Some(matched_id);
+            }
+        }
+        if let Some(id) = resolved_id {
+            return Ok(OpenBotOutcome::FallbackDeepLink { bot_id: id });
+        }
+    }
+
+    Err(format!("机器人「{current_name}」暂无可打开的对话。").into())
+}
+
+fn activate_orca_app() -> Result<()> {
+    let status = Command::new("/usr/bin/open")
+        .args(["-a", "Orca"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "无法启动 Orca 应用")?;
+    if !status.success() {
+        return Err("启动 Orca 失败，请确认已安装 Orca。".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
     if args["launchOnly"] == true {
-        let status = Command::new("/usr/bin/open")
-            .args(["-a", "Orca"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| "无法启动 Orca 应用")?;
-        if !status.success() {
-            return Err("启动 Orca 失败，请确认已安装 Orca。".into());
-        }
+        activate_orca_app()?;
         return Ok(json!(true));
     }
 
-    let bot_id = args["botId"].as_str().unwrap_or("").trim();
-    if !is_valid_bot_id(bot_id) {
-        return Err("Orca Bot 标识无效".into());
-    }
     let bot_item = match args.get("botItem") {
         None | Some(Value::Null) => None,
         Some(value) => {
@@ -1033,41 +1421,31 @@ pub(crate) fn open_bot(app: &tauri::AppHandle, args: &Value) -> Result<Value> {
         }
     };
     if bot_item.is_some() {
+        let bot_id = args["botId"].as_str().unwrap_or("").trim();
+        if !is_valid_bot_id(bot_id) {
+            return Err("Orca Bot 标识无效".into());
+        }
         open_bot_item(app, bot_id, bot_item)?;
         return Ok(json!(true));
     }
 
+    let target = parse_open_bot_target(args)?;
     let home = app.path().home_dir()?;
-    let chat_id = args["chatId"].as_str().and_then(normalize_chat_id);
-    let bot_name = args["botName"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let exe = resolve_orca_executable(&home)
+        .ok_or("未检测到本机 Orca，请先安装官方 Orca 桌面端。")?;
 
-    if let (Some(cid), Some(name), Some(exe)) =
-        (chat_id, bot_name, resolve_orca_executable(&home))
-    {
-        let cli_args = vec![
-            "bot".to_owned(),
-            "chats".to_owned(),
-            "open".to_owned(),
-            cid,
-            "--environment".to_owned(),
-            "local".to_owned(),
-            "--bot".to_owned(),
-            name.to_owned(),
-            "--focus".to_owned(),
-            "--json".to_owned(),
-        ];
-        if let Ok(out) = run_orca_command(&exe, &home, &cli_args, OPEN_TIMEOUT) {
-            if out.success {
-                return Ok(json!(true));
-            }
+    match open_bot_chat_with_runner(&target, |cli_args, timeout| {
+        run_orca_command(&exe, &home, cli_args, timeout)
+    })? {
+        OpenBotOutcome::OpenedChat { .. } => {
+            activate_orca_app()?;
+            Ok(json!(true))
+        }
+        OpenBotOutcome::FallbackDeepLink { bot_id } => {
+            open_bot_item(app, &bot_id, None)?;
+            Ok(json!(true))
         }
     }
-
-    open_bot_item(app, bot_id, None)?;
-    Ok(json!(true))
 }
 
 #[cfg(test)]
@@ -1268,6 +1646,218 @@ mod tests {
 
         let new_chat_prompt = build_final_prompt("需求正文", &staged, true);
         assert!(new_chat_prompt.contains(ONE_WAY_NOTE));
+    }
+
+    #[test]
+    fn parse_open_bot_target_validates_and_blocks_flag_or_path_injection() {
+        let valid = parse_open_bot_target(&json!({
+            "botId": "bot_alpha-1",
+            "botName": "WAO负责人",
+            "chatId": "chat:orca_session_id:640f5d34-70da-42ad-9ddb-f0c4e1d61911",
+            "environment": "relayed-wsl:home-mac"
+        }))
+        .unwrap();
+        assert_eq!(valid.bot_id.as_deref(), Some("bot_alpha-1"));
+        assert_eq!(valid.bot_name.as_deref(), Some("WAO负责人"));
+        assert_eq!(
+            valid.chat_id.as_deref(),
+            Some("640f5d34-70da-42ad-9ddb-f0c4e1d61911")
+        );
+        assert_eq!(valid.environment, "relayed-wsl:home-mac");
+
+        // botName-only is allowed and defaults environment to local.
+        let name_only = parse_open_bot_target(&json!({ "botName": "Demo Bot" })).unwrap();
+        assert_eq!(name_only.bot_id, None);
+        assert_eq!(name_only.bot_name.as_deref(), Some("Demo Bot"));
+        assert_eq!(name_only.environment, "local");
+
+        // Missing both botId and botName is rejected.
+        assert!(parse_open_bot_target(&json!({})).is_err());
+
+        // Injection attempts are rejected.
+        assert!(parse_open_bot_target(&json!({ "botName": "--evil-flag" })).is_err());
+        assert!(parse_open_bot_target(&json!({ "botName": "bot\nrm -rf" })).is_err());
+        assert!(parse_open_bot_target(&json!({ "botName": "../escape" })).is_err());
+        assert!(parse_open_bot_target(&json!({ "botId": "bad;cmd", "botName": "Demo" })).is_err());
+        assert!(parse_open_bot_target(&json!({ "botName": "Demo", "chatId": "../bad" })).is_err());
+        assert!(parse_open_bot_target(&json!({ "botName": "Demo", "environment": "--remote" })).is_err());
+        assert!(parse_open_bot_target(&json!({ "botName": "Demo", "environment": "bad env" })).is_err());
+    }
+
+    #[test]
+    fn select_preferred_chat_id_prefers_open_home_then_latest_active() {
+        let chats = vec![
+            json!({ "id": "chat-closed-home", "home": true, "closed": true, "lastActivityAt": 900 }),
+            json!({ "id": "chat-open-recent", "home": false, "closed": false, "lastActivityAt": 500 }),
+            json!({ "id": "chat:orca_session_id:chat-open-home", "home": true, "closed": false, "lastActivityAt": 300 }),
+        ];
+        assert_eq!(
+            select_preferred_chat_id(&chats).as_deref(),
+            Some("chat-open-home")
+        );
+
+        let no_home = vec![
+            json!({ "id": "chat-older", "home": false, "closed": false, "lastActivityAt": 100 }),
+            json!({ "id": "chat-newer", "home": false, "closed": false, "lastActivityAt": 800 }),
+            json!({ "id": "chat-closed", "home": false, "closed": true, "lastActivityAt": 999 }),
+        ];
+        assert_eq!(
+            select_preferred_chat_id(&no_home).as_deref(),
+            Some("chat-newer")
+        );
+    }
+
+    #[test]
+    fn open_bot_chat_direct_chat_id_invokes_open_with_focus_and_environment() {
+        let target = parse_open_bot_target(&json!({
+            "botName": "WAO负责人",
+            "chatId": "chat:orca_session_id:chat-123",
+            "environment": "mac-studio"
+        }))
+        .unwrap();
+
+        let mut seen_calls: Vec<Vec<String>> = Vec::new();
+        let outcome = open_bot_chat_with_runner(&target, |args, _| {
+            seen_calls.push(args.to_vec());
+            Ok(CommandOutput {
+                success: true,
+                stdout: json!({ "ok": true }).to_string(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            OpenBotOutcome::OpenedChat {
+                bot_name: "WAO负责人".to_owned(),
+                chat_id: "chat-123".to_owned(),
+            }
+        );
+        assert_eq!(seen_calls.len(), 1);
+        assert_eq!(
+            seen_calls[0],
+            vec![
+                "bot",
+                "chats",
+                "open",
+                "chat-123",
+                "--environment",
+                "mac-studio",
+                "--bot",
+                "WAO负责人",
+                "--focus",
+                "--json"
+            ]
+        );
+    }
+
+    #[test]
+    fn open_bot_chat_without_chat_id_looks_up_home_chat_and_opens_it() {
+        let target = parse_open_bot_target(&json!({
+            "botName": "WAO负责人"
+        }))
+        .unwrap();
+
+        let mut seen_calls: Vec<Vec<String>> = Vec::new();
+        let outcome = open_bot_chat_with_runner(&target, |args, _| {
+            seen_calls.push(args.to_vec());
+            if args.get(1).map(String::as_str) == Some("chats")
+                && args.get(2).map(String::as_str) != Some("open")
+            {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": {
+                            "chats": [
+                                { "id": "chat-task-1", "home": false, "closed": false, "lastActivityAt": 500 },
+                                { "id": "chat-home-1", "home": true, "closed": false, "lastActivityAt": 200 }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(CommandOutput {
+                success: true,
+                stdout: json!({ "ok": true }).to_string(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            OpenBotOutcome::OpenedChat {
+                bot_name: "WAO负责人".to_owned(),
+                chat_id: "chat-home-1".to_owned(),
+            }
+        );
+        assert_eq!(seen_calls.len(), 2);
+        assert_eq!(
+            seen_calls[0],
+            vec![
+                "bot",
+                "chats",
+                "--environment",
+                "local",
+                "--bot",
+                "WAO负责人",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            seen_calls[1],
+            vec![
+                "bot",
+                "chats",
+                "open",
+                "chat-home-1",
+                "--environment",
+                "local",
+                "--bot",
+                "WAO负责人",
+                "--focus",
+                "--json"
+            ]
+        );
+    }
+
+    #[test]
+    fn open_bot_chat_returns_friendly_error_when_bot_missing_or_cli_fails() {
+        let target = parse_open_bot_target(&json!({
+            "botName": "GhostBot"
+        }))
+        .unwrap();
+
+        let err = open_bot_chat_with_runner(&target, |args, _| {
+            if args.get(1).map(String::as_str) == Some("list") {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": {
+                            "bots": [{ "id": "b1", "name": "WAO负责人" }]
+                        }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(CommandOutput {
+                success: false,
+                stdout: json!({ "ok": false, "error": { "message": "bot not found" } }).to_string(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("GhostBot"));
+
+        let timeout_err = open_bot_chat_with_runner(&target, |_, _| Err(RunError::Timeout))
+            .unwrap_err();
+        assert!(timeout_err.to_string().contains("超时"));
     }
 
     #[test]

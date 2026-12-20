@@ -68,6 +68,50 @@ export interface OrcaLocalRecord {
   sentAt: number
 }
 
+export interface OrcaJumpTarget {
+  botId?: string
+  botName?: string
+  chatId?: string
+  environment?: string
+}
+
+export function resolveOrcaJumpTarget(
+  item: Pick<MessageConversion, 'kind' | 'mine' | 'targetId' | 'meta'>,
+  localRecord?: OrcaLocalRecord | null,
+): OrcaJumpTarget | null {
+  if (item.kind !== 'orca' || !item.mine) return null
+  const metaLabel = (item.meta?.label ?? '').trim()
+  const metaBotId = (item.meta?.botId ?? '').trim()
+  const metaBotName = (item.meta?.botName ?? '').trim()
+  const metaChatId = (item.meta?.chatId ?? '').trim()
+  const metaEnv = (item.meta?.environment ?? '').trim()
+
+  const localMatches = Boolean(
+    localRecord &&
+      ((item.targetId && localRecord.handoffId && localRecord.handoffId === item.targetId) ||
+        !metaLabel ||
+        localRecord.botName === metaLabel ||
+        sanitizeOrcaDisplayLabel(localRecord.botName) === metaLabel),
+  )
+
+  const botId = metaBotId || (localMatches ? localRecord?.botId?.trim() : '') || undefined
+  const botName =
+    metaBotName ||
+    (localMatches ? localRecord?.botName?.trim() : '') ||
+    (metaLabel && metaLabel !== 'Orca' ? metaLabel : '') ||
+    undefined
+  const chatId = metaChatId || (localMatches ? localRecord?.chatId?.trim() : '') || undefined
+  const environment = metaEnv || undefined
+
+  if (!botId && !botName) return null
+  return {
+    ...(botId ? { botId } : {}),
+    ...(botName ? { botName } : {}),
+    ...(chatId ? { chatId } : {}),
+    ...(environment ? { environment } : {}),
+  }
+}
+
 function isAudioOrVideo(fileName: string, mediaType: string): boolean {
   const mime = mediaType.toLowerCase()
   if (mime.startsWith('audio/') || mime.startsWith('video/')) return true

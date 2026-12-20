@@ -125,6 +125,7 @@ export interface OrcaOpenBotRequest {
   botId?: string
   botName?: string
   chatId?: string
+  environment?: string
   botItem?: number
 }
 

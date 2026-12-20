@@ -18,6 +18,7 @@ import {
   upsertOptimisticRecords,
   type OptimisticConversionRecord,
 } from '@/utils/chatOptimisticConversions'
+import { resolveOrcaJumpTarget } from '@/utils/chatOrcaHandoff'
 import type { ChatConversionsBridgeRequest } from '@/utils/desktopHost'
 import type { MessageConversion } from '@/api/conversations'
 import { readFileSync } from 'node:fs'
@@ -230,6 +231,138 @@ describe('MessageConversionBadges', () => {
     expect(document.body.textContent).toContain('超过 12 小时未认领，已自动过期')
     wExpired.unmount()
     document.body.replaceChildren()
+  })
+
+  it('Mac 桌面端单条本人 Orca 胶囊直接触发 open，多条展开 Popover 点击任意项跳转；非本人与浏览器端优雅降级', async () => {
+    const mineOrca1 = makeItem({
+      id: 'o-mine-1',
+      seq: 20,
+      kind: 'orca',
+      status: 'succeeded',
+      mine: true,
+      accessible: false,
+      targetId: null,
+      targetTitle: null,
+      targetRoute: null,
+      meta: { label: 'WAO负责人' },
+    })
+    const mineOrca2 = makeItem({
+      id: 'o-mine-2',
+      seq: 20,
+      kind: 'orca',
+      status: 'running',
+      mine: true,
+      accessible: false,
+      targetId: null,
+      targetTitle: null,
+      targetRoute: null,
+      meta: { label: '娃弟' },
+    })
+    const peerOrca = makeItem({
+      id: 'o-peer-1',
+      seq: 20,
+      kind: 'orca',
+      status: 'succeeded',
+      creatorId: 'wd',
+      creatorName: '娃弟',
+      mine: false,
+      accessible: false,
+      targetId: null,
+      targetTitle: null,
+      targetRoute: null,
+      meta: { label: 'task-helper' },
+    })
+
+    // 1. Web 浏览器端（无 waoOrcaBridge）：点击单条本人 Orca 展开 Popover 并提示在 Mac 客户端直达
+    delete window.waoOrcaBridge
+    const wWeb = mount(MessageConversionBadges, { attachTo: document.body, props: { items: [mineOrca1] } })
+    await wWeb.get('.im-conv-chip').trigger('click')
+    expect(wWeb.emitted('open')).toBeUndefined()
+    expect(document.body.textContent).toContain('WAO负责人')
+    expect(document.body.textContent).toContain('请在 Mac 客户端点击直达 Orca')
+    wWeb.unmount()
+    document.body.replaceChildren()
+
+    // 2. Mac 桌面端（存在 waoOrcaBridge）：单条本人已完成 Orca 胶囊直接触发 open
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+    })
+    const wSingle = mount(MessageConversionBadges, { attachTo: document.body, props: { items: [mineOrca1] } })
+    expect(wSingle.get('.im-conv-chip').attributes('title')).toContain('点击打开 Orca')
+    await wSingle.get('.im-conv-chip').trigger('click')
+    expect(wSingle.emitted('open')).toEqual([[mineOrca1]])
+    expect(document.body.querySelector('.im-conv-pop-list')).toBeNull()
+    wSingle.unmount()
+
+    // 3. Mac 桌面端多条 Orca（×2）：点击打开 Popover，点击任一项直接 emit open
+    const wMulti = mount(MessageConversionBadges, {
+      attachTo: document.body,
+      props: { items: [mineOrca1, mineOrca2] },
+    })
+    expect(wMulti.get('.im-conv-chip').text()).toBe('Orca×2')
+    await wMulti.get('.im-conv-chip').trigger('click')
+    expect(wMulti.emitted('open')).toBeUndefined()
+    const links = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.im-conv-pop-item.is-link'))
+    expect(links).toHaveLength(2)
+    expect(links[0]!.textContent).toContain('打开 Orca')
+    links[1]!.click()
+    await flushPromises()
+    expect(wMulti.emitted('open')).toEqual([[mineOrca2]])
+    wMulti.unmount()
+    document.body.replaceChildren()
+
+    // 4. Mac 桌面端非本人 Orca（V247 脱敏视角）：绝不直接跳转，也不显示打开按钮
+    const wPeer = mount(MessageConversionBadges, { attachTo: document.body, props: { items: [peerOrca] } })
+    await wPeer.get('.im-conv-chip').trigger('click')
+    expect(wPeer.emitted('open')).toBeUndefined()
+    expect(document.body.querySelector('.im-conv-pop-item.is-link')).toBeNull()
+    expect(document.body.textContent).not.toContain('打开 Orca')
+    expect(document.body.textContent).not.toContain('请在 Mac 客户端点击直达 Orca')
+    wPeer.unmount()
+    document.body.replaceChildren()
+  })
+
+  it('resolveOrcaJumpTarget 正确匹配本机记录与多 Bot 回退并严守 mine 权限', () => {
+    const base = makeItem({
+      kind: 'orca',
+      mine: true,
+      targetId: null,
+      meta: { label: 'WAO负责人' },
+    })
+    expect(
+      resolveOrcaJumpTarget(base, {
+        botId: 'bot-wao',
+        botName: 'WAO负责人',
+        chatId: 'chat-1',
+        mode: 'home',
+        sentAt: 1000,
+      }),
+    ).toEqual({
+      botId: 'bot-wao',
+      botName: 'WAO负责人',
+      chatId: 'chat-1',
+    })
+
+    // 同一消息发过两个不同 Bot，本机只留了后者：点前者时按 label 回退，不串用后者的 botId/chatId
+    expect(
+      resolveOrcaJumpTarget(base, {
+        botId: 'bot-other',
+        botName: '娃弟',
+        chatId: 'chat-other',
+        mode: 'home',
+        sentAt: 2000,
+      }),
+    ).toEqual({
+      botName: 'WAO负责人',
+    })
+
+    // 非本人记录一律返回 null
+    expect(resolveOrcaJumpTarget({ ...base, mine: false })).toBeNull()
+
+    // 无具体 Bot 信息且无本机记录返回 null
+    expect(resolveOrcaJumpTarget({ ...base, meta: { label: 'Orca' } })).toBeNull()
   })
 })
 

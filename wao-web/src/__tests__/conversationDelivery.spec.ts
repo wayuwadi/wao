@@ -2803,6 +2803,7 @@ describe('聊天发送与阅读', () => {
       vi.spyOn(http, 'post').mockRejectedValue({ response: { status: 404 } })
       addTask.mockReset().mockResolvedValueOnce({ task: { id: 'multi-img-todo' }, persisted: true })
 
+      const openBot = vi.fn().mockResolvedValue(true)
       vi.stubGlobal('waoOrcaBridge', {
         listBots: vi.fn().mockResolvedValue({
           installed: true,
@@ -2817,7 +2818,7 @@ describe('聊天发送与阅读', () => {
           botName: 'Demo Bot',
           handoffId: 'wao_img404',
         }),
-        openBot: vi.fn().mockResolvedValue(true),
+        openBot,
       })
 
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
@@ -2833,13 +2834,14 @@ describe('聊天发送与阅读', () => {
       sendBtn.click()
       await flushPromises()
 
-      expect(w.find('[data-seq="1"] .im-conv-chip.is-orca').exists()).toBe(true)
-      expect(w.get('[data-seq="1"] .im-conv-chip.is-orca').text()).toBe('Orca')
+      const orcaChip = w.get('[data-seq="1"] .im-conv-chip.is-orca')
+      expect(orcaChip.text()).toBe('Orca')
+      expect(orcaChip.attributes('title')).toContain('已完成 · Demo Bot')
 
-      // 点击 Orca 标识仅展开只读明细，不误删（本机直连成功状态为已完成）
-      await w.get('[data-seq="1"] .im-conv-chip.is-orca').trigger('click')
+      // Mac 桌面端点击单条本人 Orca 标识直接跳转到对应机器人，且不误删标识
+      await orcaChip.trigger('click')
       await flushPromises()
-      expect(document.body.textContent).toContain('已完成 · Demo Bot')
+      expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botName: 'Demo Bot' })
       expect(w.findAll('[data-seq="1"] .im-conv-chip.is-orca')).toHaveLength(1)
 
       // 验证多选纯图消息时底部「转任务 (1)」按钮可用

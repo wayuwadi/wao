@@ -162,9 +162,29 @@ function itemSummary(item: MessageConversion): string {
   return `${item.creatorName} 已转为${kindLabel}${title}${state}`
 }
 
+function hasOrcaBridge(): boolean {
+  return typeof window !== 'undefined' && typeof window.waoOrcaBridge?.openBot === 'function'
+}
+
+function canJumpOrca(item: MessageConversion): boolean {
+  return item.kind === 'orca' && item.mine && hasOrcaBridge()
+}
+
+function canDirectJumpOrca(item: MessageConversion): boolean {
+  return canJumpOrca(item) && item.status !== 'queued' && item.status !== 'failed'
+}
+
 function buildGroupTitle(kind: SupportedKind, list: MessageConversion[], failed: boolean): string {
   if (list.length === 1) {
     const one = list[0]!
+    if (kind === 'orca') {
+      const hint = canDirectJumpOrca(one)
+        ? '（点击打开 Orca）'
+        : one.mine && !hasOrcaBridge()
+          ? '（请在 Mac 客户端点击直达 Orca）'
+          : ''
+      return itemSummary(one) + hint
+    }
     const hint = one.accessible && one.targetRoute ? '（点击查看）' : ''
     return itemSummary(one) + hint
   }
@@ -180,6 +200,11 @@ function handleClick(group: BadgeGroup) {
       emit('open', only)
       return
     }
+    if (canDirectJumpOrca(only)) {
+      openKind.value = null
+      emit('open', only)
+      return
+    }
   }
   const next = openKind.value === group.kind ? null : group.kind
   openKind.value = next
@@ -187,6 +212,12 @@ function handleClick(group: BadgeGroup) {
 }
 
 function openFromPopover(item: MessageConversion) {
+  if (item.kind === 'orca') {
+    if (!canJumpOrca(item)) return
+    openKind.value = null
+    emit('open', item)
+    return
+  }
   if (!item.accessible || !item.targetRoute) return
   openKind.value = null
   emit('open', item)
@@ -244,6 +275,20 @@ function openFromPopover(item: MessageConversion) {
               <span class="im-conv-pop-action">查看</span>
             </span>
           </button>
+          <button
+            v-else-if="canDirectJumpOrca(entry)"
+            type="button"
+            class="im-conv-pop-item is-link"
+            @click="openFromPopover(entry)"
+          >
+            <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
+            <span class="im-conv-pop-meta">
+              <time v-if="entry.updatedAt || entry.createdAt">
+                {{ formatTime(entry.updatedAt || entry.createdAt) }}
+              </time>
+              <span class="im-conv-pop-action">打开 Orca</span>
+            </span>
+          </button>
           <div v-else class="im-conv-pop-item">
             <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
             <p
@@ -256,18 +301,36 @@ function openFromPopover(item: MessageConversion) {
             >
               {{ matchingDispatch(entry)?.errorMessage }}
             </p>
+            <p
+              v-if="entry.kind === 'orca' && entry.mine && !hasOrcaBridge()"
+              class="im-conv-pop-hint"
+            >
+              请在 Mac 客户端点击直达 Orca
+            </p>
             <div class="im-conv-pop-meta">
               <time v-if="entry.updatedAt || entry.createdAt">
                 {{ formatTime(entry.kind === 'orca' ? entry.updatedAt || entry.createdAt : entry.createdAt) }}
               </time>
-              <WaoButton
-                v-if="matchingDispatch(entry)?.status === 'queued'"
-                size="small"
-                :loading="cancelBusyId === matchingDispatch(entry)?.id"
-                @click.stop="handleCancelDispatch(matchingDispatch(entry)!)"
+              <div
+                v-if="canJumpOrca(entry) || matchingDispatch(entry)?.status === 'queued'"
+                class="im-conv-pop-actions"
               >
-                取消排队
-              </WaoButton>
+                <WaoButton
+                  v-if="canJumpOrca(entry)"
+                  size="small"
+                  @click.stop="openFromPopover(entry)"
+                >
+                  打开 Orca
+                </WaoButton>
+                <WaoButton
+                  v-if="matchingDispatch(entry)?.status === 'queued'"
+                  size="small"
+                  :loading="cancelBusyId === matchingDispatch(entry)?.id"
+                  @click.stop="handleCancelDispatch(matchingDispatch(entry)!)"
+                >
+                  取消排队
+                </WaoButton>
+              </div>
             </div>
           </div>
         </template>
@@ -414,5 +477,15 @@ function openFromPopover(item: MessageConversion) {
   color: var(--wao-danger-strong);
   font-size: var(--wao-font-caption);
   overflow-wrap: anywhere;
+}
+.im-conv-pop-hint {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.im-conv-pop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
 }
 </style>

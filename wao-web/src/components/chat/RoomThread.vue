@@ -76,6 +76,7 @@ import {
   extractChatOrcaPayload,
   loadOrcaLocalRecords,
   MAX_ORCA_SELECT_MESSAGES,
+  resolveOrcaJumpTarget,
   sanitizeOrcaDisplayLabel,
   sanitizeOrcaTargetId,
   saveOrcaLocalRecord,
@@ -2695,8 +2696,43 @@ function retryPendingOptimisticConversions() {
   }
 }
 
+let orcaOpening = false
+async function openOrcaConversionTarget(item: im.MessageConversion) {
+  if (choosing.value || !item.mine || orcaOpening) return
+  const bridge = window.waoOrcaBridge
+  if (!bridge?.openBot) {
+    toast('请在 Mac 客户端点击直达 Orca', 'ri-information-line')
+    return
+  }
+  const localRecords = loadOrcaLocalRecords(me, id)
+  const target = resolveOrcaJumpTarget(item, localRecords[String(item.seq)])
+  if (!target) {
+    toast('未找到对应的 Orca 机器人信息', 'ri-error-warning-line')
+    return
+  }
+  orcaOpening = true
+  try {
+    await bridge.openBot(target)
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'string' && error.trim()
+          ? error.trim()
+          : '打开 Orca 失败，请确认 Orca 正在运行'
+    toast(message || '打开 Orca 失败，请确认 Orca 正在运行', 'ri-error-warning-line')
+  } finally {
+    orcaOpening = false
+  }
+}
+
 function openConversionTarget(item: im.MessageConversion) {
-  if (choosing.value || !item.accessible || !item.targetRoute) return
+  if (choosing.value) return
+  if (item.kind === 'orca') {
+    void openOrcaConversionTarget(item)
+    return
+  }
+  if (!item.accessible || !item.targetRoute) return
   const icon = item.kind === 'note' ? 'ri-sticky-note-line' : 'ri-checkbox-circle-line'
   messageLinks.openSidebar({
     kind: 'workspace',
