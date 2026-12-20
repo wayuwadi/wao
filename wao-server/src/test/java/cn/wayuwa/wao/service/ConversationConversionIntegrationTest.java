@@ -204,10 +204,17 @@ class ConversationConversionIntegrationTest {
                 Map.of("prompt", "do something"),
                 Map.of("label", "https://example.com/a"),
                 Map.of("label", "/Users/wage/code"),
-                Map.of("label", "sk-1234567890"))) {
+                Map.of("label", "sk-1234567890"),
+                Map.of("label", "key sk-abc"))) {
             assertThatThrownBy(() -> conversionService.record("a", "r1", 2, "orca", "handoff-1", "queued", bad))
                     .isInstanceOf(BadRequestException.class);
         }
+
+        // 含 task-/desk-/ask- 等英文词的合法 Bot 名称不应被误判为密钥前缀
+        var taskHelper = conversionService.record("a", "r1", 2, "orca", "handoff-task-helper", "succeeded", Map.of("label", "task-helper"));
+        assertThat(taskHelper).hasSize(1);
+        assertThat(taskHelper.get(0).meta()).containsEntry("label", "task-helper");
+        conversionService.revoke("a", "r1", 2, taskHelper.get(0).id());
 
         // 幂等登记与状态流转
         var created = conversionService.record("a", "r1", 2, "orca", "handoff-1", "queued", Map.of("label", "实现共享转存标识"));

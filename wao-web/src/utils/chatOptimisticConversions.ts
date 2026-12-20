@@ -20,11 +20,47 @@ export interface OptimisticConversionRecord {
 }
 
 const STORAGE_KEY_PREFIX = 'wao.im.optimisticConversions.v1.'
+const MIGRATED_KEY_PREFIX = 'wao.im.optimisticConversions.migrated.v1.'
 const MAX_RECORDS = 200
 const VALID_KINDS = new Set<string>(['todo', 'note', 'orca'])
 
-function storageKey(scope: string): string {
+export function optimisticConversionsStorageKey(scope: string): string {
   return STORAGE_KEY_PREFIX + scope
+}
+
+function migratedKey(scope: string): string {
+  return MIGRATED_KEY_PREFIX + scope
+}
+
+export function hasMigratedOptimisticBridge(scope: string): boolean {
+  if (!scope || typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(migratedKey(scope)) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function markMigratedOptimisticBridge(scope: string): void {
+  if (!scope || typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(migratedKey(scope), '1')
+  } catch {
+    /* 忽略迁移标记写入失败。 */
+  }
+}
+
+export function clearMigratedOptimisticBridge(scope: string): void {
+  if (!scope || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(migratedKey(scope))
+  } catch {
+    /* 忽略迁移标记清理失败。 */
+  }
+}
+
+function storageKey(scope: string): string {
+  return optimisticConversionsStorageKey(scope)
 }
 
 function isValidRecord(value: unknown): value is OptimisticConversionRecord {
@@ -58,14 +94,17 @@ function trimRecords(records: OptimisticConversionRecord[]): OptimisticConversio
     .slice(records.length - MAX_RECORDS)
 }
 
+export function parseOptimisticConversionRecords(raw: unknown): OptimisticConversionRecord[] {
+  if (!Array.isArray(raw)) return []
+  return trimRecords(raw.filter(isValidRecord))
+}
+
 export function loadOptimisticConversions(scope: string): OptimisticConversionRecord[] {
   if (!scope || typeof localStorage === 'undefined') return []
   try {
     const raw = localStorage.getItem(storageKey(scope))
     if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return trimRecords(parsed.filter(isValidRecord))
+    return parseOptimisticConversionRecords(JSON.parse(raw))
   } catch {
     return []
   }
@@ -89,6 +128,7 @@ export function clearOptimisticConversions(scope: string): void {
   } catch {
     /* 忽略清理异常。 */
   }
+  clearMigratedOptimisticBridge(scope)
 }
 
 export function recordIdentity(

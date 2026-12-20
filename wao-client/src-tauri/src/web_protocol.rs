@@ -531,6 +531,23 @@ fn create_chat_note(method: &str, path: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn create_chat_task_operation(method: &str, path: &str) -> bool {
+    if method != "GET" && method != "PUT" {
+        return false;
+    }
+    let parts: Vec<_> = path.split('/').collect();
+    let ["", "api", "tasks", task_id, "operations", op_id] = parts.as_slice() else {
+        return false;
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    valid_part(task_id) && valid_part(op_id)
+}
+
 pub(super) fn allowed_chat_orca_path(method: &str, path: &str) -> bool {
     if path.contains('%') || path.contains("..") {
         return false;
@@ -775,6 +792,7 @@ fn forward_request(
             && ((method_is_get && dest.path() == "/api/auth/session")
                 || collect_chat_attachment(req.method().as_str(), dest.path())
                 || create_chat_note(req.method().as_str(), dest.path())
+                || create_chat_task_operation(req.method().as_str(), dest.path())
                 || allowed_chat_orca_path(req.method().as_str(), dest.path())
                 || dest.path() == "/api/conversations"
                 || dest.path().starts_with("/api/conversations/")))
@@ -1279,6 +1297,21 @@ mod chat_file_tests {
         assert!(!collect_chat_attachment("GET", &collect));
         assert!(!collect_chat_attachment("PUT", "/api/materials/chat"));
         assert!(!collect_chat_attachment("PUT", &format!("{collect}/../1")));
+    }
+
+    #[test]
+    fn chat_window_only_allows_valid_task_operations() {
+        let task_op = "/api/tasks/t_123-abc/operations/op-0123456789";
+        assert!(super::create_chat_task_operation("GET", task_op));
+        assert!(super::create_chat_task_operation("PUT", task_op));
+        assert!(!super::create_chat_task_operation("POST", task_op));
+        assert!(!super::create_chat_task_operation("DELETE", task_op));
+        assert!(!super::create_chat_task_operation("GET", "/api/tasks"));
+        assert!(!super::create_chat_task_operation("PUT", "/api/tasks/t_123"));
+        assert!(!super::create_chat_task_operation("PUT", "/api/tasks/../operations/op1"));
+        assert!(!super::create_chat_task_operation("PUT", "/api/tasks/t1/operations/"));
+        let too_long = format!("/api/tasks/{}/operations/op1", "a".repeat(65));
+        assert!(!super::create_chat_task_operation("PUT", &too_long));
     }
 
     #[test]

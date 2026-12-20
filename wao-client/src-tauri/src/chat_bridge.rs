@@ -411,6 +411,18 @@ fn handle_bridge_action(
             Err(_) => text_reply(400, "无法读取表情记录"),
         };
     }
+    if path == "/_wao_bridge/chat_conversions" {
+        if body.len() > 128 * 1024 {
+            return text_reply(413, "转存记录过大");
+        }
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return text_reply(400, "参数无效");
+        };
+        return match super::chat_conversions::handle(app, label, &args) {
+            Ok(entries) => json_reply(200, entries),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
     if path == "/_wao_bridge/orca_bots" {
         return match super::orca_bridge::list_bots(app) {
             Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
@@ -664,6 +676,47 @@ pub(super) fn open_or_focus(
     Ok(())
 }
 
+pub(super) fn format_conversions_command(room_id: &str, seqs: &[u64]) -> String {
+    let safe_room = if super::chat_conversions::valid_id(room_id) {
+        room_id
+    } else {
+        ""
+    };
+    if safe_room.is_empty() {
+        return "CONVERSIONS:".to_owned();
+    }
+    let clean: Vec<String> = seqs
+        .iter()
+        .copied()
+        .filter(|seq| *seq > 0)
+        .take(60)
+        .map(|seq| seq.to_string())
+        .collect();
+    if clean.is_empty() {
+        return format!("CONVERSIONS:{safe_room}");
+    }
+    let full = format!("CONVERSIONS:{safe_room}:{}", clean.join(","));
+    if full.len() > 512 {
+        format!("CONVERSIONS:{safe_room}")
+    } else {
+        full
+    }
+}
+
+pub(super) fn notify_conversions(label: &str, room_id: &str, seqs: &[u64]) {
+    let cmd = format_conversions_command(room_id, seqs);
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut().filter(|s| s.label == label) {
+        let _ = writeln!(session.stdin, "{cmd}");
+        let _ = session.stdin.flush();
+    }
+}
+
 pub(super) fn update_badge(unread: i64) {
     let Ok(mut mgr) = manager().lock() else {
         return;
@@ -737,6 +790,19 @@ mod tests {
         let mut chunked_cursor = Cursor::new(chunked.as_bytes());
         let (_, _, _, decoded) = parse_http_request(&mut chunked_cursor).unwrap();
         assert_eq!(decoded, b"hello world");
+    }
+
+    #[test]
+    fn format_conversions_command_bounds_line_length_and_validates_room() {
+        assert_eq!(format_conversions_command("room_1", &[3251, 3252]), "CONVERSIONS:room_1:3251,3252");
+        assert_eq!(format_conversions_command("room_1", &[]), "CONVERSIONS:room_1");
+        assert_eq!(format_conversions_command("", &[1]), "CONVERSIONS:");
+        assert_eq!(format_conversions_command("bad\nroom", &[1]), "CONVERSIONS:");
+        assert_eq!(format_conversions_command("room_1", &[0, 5]), "CONVERSIONS:room_1:5");
+        let huge_seqs: Vec<u64> = (1..=60).map(|i| 1_000_000_000_000u64 + i).collect();
+        let bounded = format_conversions_command("room_1", &huge_seqs);
+        assert_eq!(bounded, "CONVERSIONS:room_1");
+        assert!(bounded.len() <= 512);
     }
 
     #[test]

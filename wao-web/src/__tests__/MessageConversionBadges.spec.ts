@@ -1,15 +1,24 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import MessageConversionBadges from '@/components/chat/MessageConversionBadges.vue'
 import { connectConversationEvents } from '@/api/conversationEvents'
+import * as im from '@/api/conversations'
 import { http } from '@/api/http'
+import { useConversations } from '@/stores/conversations'
+import { useSessionStore } from '@/stores/session'
 import {
+  clearMigratedOptimisticBridge,
+  hasMigratedOptimisticBridge,
   mergeConversionsWithOptimistic,
+  optimisticConversionsStorageKey,
   reconcileOptimisticRecords,
   removeOptimisticRecords,
+  saveOptimisticConversions,
   upsertOptimisticRecords,
   type OptimisticConversionRecord,
 } from '@/utils/chatOptimisticConversions'
+import type { ChatConversionsBridgeRequest } from '@/utils/desktopHost'
 import type { MessageConversion } from '@/api/conversations'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -305,5 +314,204 @@ describe('connectConversationEvents', () => {
     const stop = connectConversationEvents(vi.fn())
     expect(eventSource).not.toHaveBeenCalled()
     stop()
+  })
+})
+
+describe('跨窗口转存标识双向同步与分片刷新', () => {
+  afterEach(() => {
+    delete window.waoChatConversions
+    localStorage.clear()
+    im.clearConversationEtags()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('桥接 vault 同步支持一次性 seed 迁移、跨窗 upsert/remove 且撤销后不复活', async () => {
+    setActivePinia(createPinia())
+    const scope = JSON.stringify(['acc-cw', 'wg'])
+    clearMigratedOptimisticBridge(scope)
+
+    // 预置旧版单源 localStorage 记录，模拟升级后首次迁移
+    const legacySeed: OptimisticConversionRecord = {
+      roomId: 'r1',
+      joinedSeq: 0,
+      seq: 3250,
+      kind: 'todo',
+      targetId: 'legacy_t1',
+      creatorId: 'wg',
+      creatorName: '娃哥',
+      status: 'active',
+      targetTitle: '旧待办',
+      targetStatus: '待办',
+      targetRoute: '/todo?task=legacy_t1',
+      createdAt: '2026-12-20T12:00:00.000Z',
+      pendingSync: true,
+    }
+    saveOptimisticConversions(scope, [legacySeed])
+
+    let vaultRecords: OptimisticConversionRecord[] = []
+    const calls: ChatConversionsBridgeRequest[] = []
+    window.waoChatConversions = vi.fn(async (req: ChatConversionsBridgeRequest) => {
+      calls.push(req)
+      if (req.op === 'sync') {
+        if (req.seed?.length) {
+          const existing = new Set(vaultRecords.map((r) => `${r.roomId}:${r.joinedSeq}:${r.seq}:${r.kind}:${r.targetId}`))
+          for (const rec of req.seed) {
+            const key = `${rec.roomId}:${rec.joinedSeq}:${rec.seq}:${rec.kind}:${rec.targetId}`
+            if (!existing.has(key)) {
+              existing.add(key)
+              vaultRecords.push(rec)
+            }
+          }
+        }
+        return [...vaultRecords]
+      }
+      if (req.op === 'upsert' && req.records?.length) {
+        vaultRecords = upsertOptimisticRecords(vaultRecords, req.records)
+        return [...vaultRecords]
+      }
+      if (req.op === 'remove') {
+        vaultRecords = removeOptimisticRecords(vaultRecords, {
+          roomId: req.roomId || '',
+          joinedSeq: req.joinedSeq,
+          seqs: req.seqs,
+          kind: req.kind,
+          targetId: req.targetId,
+        })
+        return [...vaultRecords]
+      }
+      if (req.op === 'clear') {
+        vaultRecords = []
+        return []
+      }
+      return true
+    })
+
+    const session = useSessionStore()
+    session.accept({
+      accountId: 'acc-cw',
+      member: { id: 'wg', name: '娃哥', initial: '哥', role: '管理员', color: '#4358d6' },
+      identities: [],
+      createdAt: '',
+    })
+    const store = useConversations()
+    await flushPromises()
+
+    expect(hasMigratedOptimisticBridge(scope)).toBe(true)
+    expect(calls[0]?.op).toBe('sync')
+    expect(calls[0]?.seed).toHaveLength(1)
+    expect(store.effectiveConversionsFor('r1', 0, []).map((c) => c.targetId)).toContain('legacy_t1')
+
+    // 模拟独立聊天窗写入 orca 乐观记录，主窗收到 wao-chat-conversions-changed 后同步
+    const orcaFromOtherWindow: OptimisticConversionRecord = {
+      roomId: 'r1',
+      joinedSeq: 0,
+      seq: 3251,
+      kind: 'orca',
+      targetId: 'wao_3251',
+      creatorId: 'wg',
+      creatorName: '娃哥',
+      status: 'succeeded',
+      meta: { label: 'Demo Bot' },
+      createdAt: '2026-12-20T13:25:00.000Z',
+      pendingSync: true,
+    }
+    vaultRecords = upsertOptimisticRecords(vaultRecords, [orcaFromOtherWindow])
+    window.dispatchEvent(new CustomEvent('wao-chat-conversions-changed', { detail: { roomId: 'r1', seqs: [] } }))
+    await flushPromises()
+
+    const merged = store.effectiveConversionsFor('r1', 0, [])
+    expect(merged.some((item) => item.seq === 3251 && item.kind === 'orca')).toBe(true)
+
+    // 后续 sync 不再携带 seed，避免已删除记录复活
+    vaultRecords = removeOptimisticRecords(vaultRecords, {
+      roomId: 'r1',
+      joinedSeq: 0,
+      seqs: [3250],
+      kind: 'todo',
+      targetId: 'legacy_t1',
+    })
+    saveOptimisticConversions(scope, [legacySeed])
+    await store.syncOptimisticConversionsFromBridge(true)
+    await flushPromises()
+    const afterSync = store.effectiveConversionsFor('r1', 0, [])
+    expect(afterSync.some((item) => item.seq === 3250)).toBe(false)
+    expect(afterSync.some((item) => item.seq === 3251 && item.kind === 'orca')).toBe(true)
+
+    // 服务端确认时 reconcileOptimisticWithServer 触发 notify: false 的静默 remove，避免跨窗乒乓
+    store.reconcileOptimisticWithServer('r1', 0, [
+      makeItem({
+        id: 'srv-orca-3251',
+        seq: 3251,
+        kind: 'orca',
+        status: 'succeeded',
+        creatorId: 'wg',
+        mine: true,
+        accessible: false,
+        targetId: null,
+        targetTitle: null,
+        targetRoute: null,
+        meta: { label: 'Demo Bot' },
+      }),
+    ])
+    await flushPromises()
+    expect(calls.some((req) => req.op === 'remove' && req.notify === false && req.seqs?.[0] === 3251)).toBe(true)
+  })
+
+  it('refreshRoomConversions 按 60 条分片请求，且支持同源 storage 广播同步', async () => {
+    setActivePinia(createPinia())
+    const scope = JSON.stringify(['acc-chunk', 'wg'])
+    const fetchSpy = vi.spyOn(im, 'fetchConversions').mockResolvedValue([])
+    const session = useSessionStore()
+    session.accept({
+      accountId: 'acc-chunk',
+      member: { id: 'wg', name: '娃哥', initial: '哥', role: '管理员', color: '#4358d6' },
+      identities: [],
+      createdAt: '',
+    })
+    const store = useConversations()
+    await flushPromises()
+
+    const seqs = Array.from({ length: 125 }, (_, i) => i + 1)
+    const ok = await store.refreshRoomConversions('r1', seqs)
+    expect(ok).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+    expect(fetchSpy.mock.calls[0]?.[1]).toHaveLength(60)
+    expect(fetchSpy.mock.calls[1]?.[1]).toHaveLength(60)
+    expect(fetchSpy.mock.calls[2]?.[1]).toHaveLength(5)
+
+    // 浏览器同源 storage 事件同步乐观层
+    const fromTab: OptimisticConversionRecord = {
+      roomId: 'r1',
+      joinedSeq: 0,
+      seq: 88,
+      kind: 'note',
+      targetId: 'note_88',
+      creatorId: 'wg',
+      creatorName: '娃哥',
+      status: 'active',
+      targetTitle: '同源同步小记',
+      targetRoute: '/notes?note=note_88',
+      createdAt: '2026-12-20T13:26:00.000Z',
+      pendingSync: true,
+    }
+    localStorage.setItem(optimisticConversionsStorageKey(scope), JSON.stringify([fromTab]))
+    window.dispatchEvent(new StorageEvent('storage', { key: optimisticConversionsStorageKey(scope) }))
+    await flushPromises()
+    expect(store.effectiveConversionsFor('r1', 0, []).some((item) => item.seq === 88 && item.kind === 'note')).toBe(true)
+
+    // 浏览器同源信号广播触发指定 seq 刷新并更新 conversionRefreshHint
+    fetchSpy.mockClear()
+    fetchSpy.mockResolvedValueOnce([
+      makeItem({ id: 'srv-note-88', seq: 88, kind: 'note', targetId: 'note_88', targetRoute: '/notes?note=note_88' }),
+    ])
+    const sigKey = 'wao.im.convSignal.v1.' + scope
+    const payload = JSON.stringify({ roomId: 'r1', seqs: [88], nonce: 'n1' })
+    localStorage.setItem(sigKey, payload)
+    window.dispatchEvent(new StorageEvent('storage', { key: sigKey, newValue: payload }))
+    await flushPromises()
+    expect(fetchSpy).toHaveBeenCalledWith('r1', [88])
+    expect(store.conversionRefreshHint?.roomId).toBe('r1')
+    expect(store.conversionRefreshHint?.seqs).toEqual([88])
   })
 })

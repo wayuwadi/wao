@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
+import { isNativeChatProtocol } from '@/api/conversationEvents'
 import type { Member } from '@/types'
 import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbox'
 import { useSessionStore } from '@/stores/session'
@@ -1092,7 +1093,13 @@ function onOrcaSent(result: OrcaSendResult) {
     botName,
     status: 'succeeded',
   }).then(async (res) => {
-    if (!res.synced || !active()) return
+    if (!active()) return
+    if (res.degraded) {
+      serverSupportsConversions = false
+      return
+    }
+    if (!res.synced) return
+    serverSupportsConversions = true
     if (res.conversions?.length) {
       store.applyRoomConversions(id, payload.seqs, res.conversions)
     } else {
@@ -1100,6 +1107,7 @@ function onOrcaSent(result: OrcaSendResult) {
     }
     if (active()) {
       store.resolveOptimisticConversions(id, props.room.joinedSeq, payload.seqs, 'orca', targetId)
+      void store.notifyPeerConversionsChanged(id, payload.seqs)
     }
   })
   toast(`已转交 ${botName}`, 'ri-checkbox-circle-line', {
@@ -1133,16 +1141,19 @@ function onOrcaDispatched(result: CreateOrcaDispatchResponse) {
     mode: result.dispatch.mode,
     sentAt: Date.now(),
   })
+  serverSupportsConversions = true
   if (result.conversions?.length) {
     store.applyRoomConversions(id, seqs, result.conversions)
   } else if (seqs.length) {
     void store.refreshRoomConversions(id, seqs)
   }
+  if (seqs.length) void store.notifyPeerConversionsChanged(id, seqs)
   toast(`已排队发往「${botName}」`, 'ri-checkbox-circle-line', { duration: 5000 })
 }
 function onOrcaCancelled(seqs: number[]) {
   if (seqs.length) {
     void store.refreshRoomConversions(id, seqs)
+    void store.notifyPeerConversionsChanged(id, seqs)
   }
   toast('已取消排队', 'ri-checkbox-circle-line')
 }
@@ -1671,10 +1682,18 @@ async function reload() {
     if (!active() || request !== key) return
     if ((incoming as unknown) === im.NOT_MODIFIED) {
       issue.value = ''
+      if (serverSupportsConversions) {
+        retryPendingOptimisticConversions()
+        refreshStaleLoadedConversions(false)
+      }
       if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
       return
     }
     const page = store.applyRecalls(props.room, incoming as im.Page)
+    if (page.messages.length) {
+      lastFetchedMinSeq = page.messages[0]!.seq
+      lastFetchedMaxSeq = page.messages[page.messages.length - 1]!.seq
+    }
     // An older snapshot must not replace messages already displayed at the live edge.
     const last = page.messages[page.messages.length - 1]?.seq ?? 0
     if (before === undefined && last < lastLoaded.value) return
@@ -1697,7 +1716,9 @@ async function reload() {
     }
     store.reconcileOptimisticWithServer(id, props.room.joinedSeq, page.conversions ?? [])
     if (Array.isArray(page.conversions)) {
+      serverSupportsConversions = true
       retryPendingOptimisticConversions()
+      refreshStaleLoadedConversions(false)
     }
     const mergedPageReactions = outbox.reconcileReactions(id, snapshotMark, page.reactions, {
       minSeq: keep.length ? first : 0,
@@ -2390,7 +2411,33 @@ const conversionsBySeq = computed(() => {
 })
 
 const OPTIMISTIC_RETRY_INTERVAL_MS = 30_000
+const OLDER_CONVERSIONS_REFRESH_MS = 15_000
+const OLDER_CONVERSIONS_FORCE_REFRESH_MS = 1_500
+const MAX_STALE_CONVERSION_SEQS = 180
 const optimisticRetryAt = new Map<string, number>()
+let serverSupportsConversions = Array.isArray(cached?.page.conversions)
+let lastFetchedMinSeq = cached?.page.messages[0]?.seq ?? 0
+let lastFetchedMaxSeq = cached?.page.messages[cached.page.messages.length - 1]?.seq ?? 0
+let lastOlderConversionsRefreshAt = 0
+
+function refreshStaleLoadedConversions(force = false) {
+  if (!isNativeChatProtocol() || !serverSupportsConversions || !active() || !props.visible || older.value) return
+  const now = Date.now()
+  const minGap = force ? OLDER_CONVERSIONS_FORCE_REFRESH_MS : OLDER_CONVERSIONS_REFRESH_MS
+  if (now - lastOlderConversionsRefreshAt < minGap) return
+  const outsideSeqs = rows.value
+    .filter(
+      (m) =>
+        !m.recalled &&
+        m.seq > props.room.joinedSeq &&
+        (lastFetchedMinSeq <= 0 || m.seq < lastFetchedMinSeq || m.seq > lastFetchedMaxSeq),
+    )
+    .map((m) => m.seq)
+    .slice(-MAX_STALE_CONVERSION_SEQS)
+  if (!outsideSeqs.length) return
+  lastOlderConversionsRefreshAt = now
+  void store.refreshRoomConversions(id, outsideSeqs)
+}
 
 async function syncTodoConversion(targetSeqs: number[], taskId: string, waitForDesktopSync: boolean) {
   if (waitForDesktopSync && typeof window.waoDesktop?.sync === 'function') {
@@ -2400,8 +2447,10 @@ async function syncTodoConversion(targetSeqs: number[], taskId: string, waitForD
   try {
     const updated = await im.recordConversionsBatch(id, { seqs: targetSeqs, kind: 'todo', targetId: taskId })
     if (!active()) return
+    serverSupportsConversions = true
     store.resolveOptimisticConversions(id, props.room.joinedSeq, targetSeqs, 'todo', taskId)
     mergeLocalConversions(targetSeqs, updated)
+    void store.notifyPeerConversionsChanged(id, targetSeqs)
   } catch (error) {
     console.debug('[chat-conversions] todo conversion deferred:', error)
   }
@@ -2417,12 +2466,18 @@ async function syncNoteConversion(targetSeqs: number[], docId: string, waitForDe
   const stillPending = store
     .pendingOptimisticForRoom(id, props.room.joinedSeq)
     .some((rec) => rec.kind === 'note' && rec.targetId === docId && targetSeqs.includes(rec.seq))
-  if (!stillPending) return
+  if (!stillPending) {
+    serverSupportsConversions = true
+    void store.notifyPeerConversionsChanged(id, targetSeqs)
+    return
+  }
   try {
     const updated = await im.recordConversionsBatch(id, { seqs: targetSeqs, kind: 'note', targetId: docId })
     if (!active()) return
+    serverSupportsConversions = true
     store.resolveOptimisticConversions(id, props.room.joinedSeq, targetSeqs, 'note', docId)
     mergeLocalConversions(targetSeqs, updated)
+    void store.notifyPeerConversionsChanged(id, targetSeqs)
   } catch (error) {
     console.debug('[chat-conversions] note conversion deferred:', error)
   }
@@ -2459,7 +2514,13 @@ function retryPendingOptimisticConversions() {
         botName: entry.label,
         status: entry.status,
       }).then(async (res) => {
-        if (!res.synced || !active()) return
+        if (!active()) return
+        if (res.degraded) {
+          serverSupportsConversions = false
+          return
+        }
+        if (!res.synced) return
+        serverSupportsConversions = true
         if (res.conversions?.length) {
           store.applyRoomConversions(id, entry.seqs, res.conversions)
         } else {
@@ -2467,6 +2528,7 @@ function retryPendingOptimisticConversions() {
         }
         if (active()) {
           store.resolveOptimisticConversions(id, props.room.joinedSeq, entry.seqs, 'orca', entry.targetId)
+          void store.notifyPeerConversionsChanged(id, entry.seqs)
         }
       })
     } else if (entry.kind === 'todo') {
@@ -2518,6 +2580,18 @@ watch(
       pageAttachments.value,
       pageConversions.value,
     )
+  },
+)
+
+watch(
+  () => store.conversionRefreshHint,
+  (hint) => {
+    if (!hint || !active() || !props.visible) return
+    if (hint.roomId && hint.roomId !== id) return
+    if (!hint.seqs.length) {
+      void poll.trigger()
+      refreshStaleLoadedConversions(true)
+    }
   },
 )
 
@@ -2786,8 +2860,16 @@ function leaveWindow() {
   resetIntent()
 }
 function focusWindow() {
-  if (props.room.unread && props.room.lastSeq > blurredAtSeq && readingSurface()) openLatest()
+  const native = isNativeChatProtocol()
+  const canRead = readingSurface()
+  const shouldOpenLatest = props.room.unread && props.room.lastSeq > blurredAtSeq && canRead
+  if (shouldOpenLatest) openLatest()
   else autoReadVisible()
+  if (canRead && native) {
+    void store.syncOptimisticConversionsFromBridge(false)
+    if (!shouldOpenLatest) void poll.trigger()
+    refreshStaleLoadedConversions(true)
+  }
   updateReadingLock()
 }
 function visibilityChanged() {
@@ -2795,6 +2877,10 @@ function visibilityChanged() {
   else if (readingSurface()) {
     if (props.room.unread && props.room.lastSeq > blurredAtSeq) openLatest()
     else autoReadVisible()
+    if (isNativeChatProtocol()) {
+      void store.syncOptimisticConversionsFromBridge(false)
+      refreshStaleLoadedConversions(true)
+    }
   }
   updateReadingLock()
 }

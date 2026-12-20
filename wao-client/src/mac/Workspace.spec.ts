@@ -907,6 +907,34 @@ it("独立消息窗口确认已读时只刷新未读数，不显示、恢复或�
   }
 });
 
+it("独立消息窗口转存变化时仅在登录后转发事件，不激活、恢复或聚焦主窗口", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p1", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const onChanged = vi.fn();
+  window.addEventListener("wao-chat-conversions-changed", onChanged);
+  const view = mount(Workspace);
+  try {
+    await view.vm.open({});
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "chat-conversions-changed")![1];
+    trigger({ event: "chat-conversions-changed", id: 1, payload: { roomId: "r1", seqs: [3251] } });
+    await flushPromises();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ detail: { roomId: "r1", seqs: [3251] } }));
+    await view.vm.lock();
+    trigger({ event: "chat-conversions-changed", id: 2, payload: { roomId: "r1", seqs: [3252] } });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+  } finally {
+    window.removeEventListener("wao-chat-conversions-changed", onChanged);
+    view.unmount();
+  }
+});
+
 it("聊天快捷键两次均交给独立消息窗切换，不激活工作台或改变会话", async () => {
   native.mockReturnValue(true);
   const { listen } = await import("@tauri-apps/api/event");

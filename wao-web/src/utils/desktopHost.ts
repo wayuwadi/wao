@@ -232,6 +232,19 @@ export interface WaoOrcaBridge {
   setMonitorPrefs?(prefs: Partial<OrcaMonitorPrefs>): Promise<OrcaMonitorPrefs>
 }
 
+export interface ChatConversionsBridgeRequest {
+  scope: string
+  op: 'sync' | 'upsert' | 'remove' | 'clear' | 'notify'
+  notify?: boolean
+  seed?: import('@/utils/chatOptimisticConversions').OptimisticConversionRecord[]
+  records?: import('@/utils/chatOptimisticConversions').OptimisticConversionRecord[]
+  roomId?: string
+  joinedSeq?: number
+  seqs?: number[]
+  kind?: import('@/utils/chatOptimisticConversions').OptimisticConversionKind
+  targetId?: string
+}
+
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
@@ -240,6 +253,7 @@ declare global {
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number
     waoChatEmojiHistory?: (request: import('@/composables/chatEmojiHistory').EmojiHistoryRequest) => Promise<[string, number][]>
+    waoChatConversions?: (request: ChatConversionsBridgeRequest) => Promise<unknown>
     waoChatSetBadge?: (count: number) => void
     waoSaveChatFile?: (path: string, name: string) => Promise<boolean>
     waoCopyChatMedia?: (request: ChatCopyMediaRequest) => Promise<ChatCopyMediaResult>

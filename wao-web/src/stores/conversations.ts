@@ -47,8 +47,13 @@ import {
 } from '@/utils/conversationCache'
 import {
   clearOptimisticConversions,
+  hasMigratedOptimisticBridge,
   loadOptimisticConversions,
+  markMigratedOptimisticBridge,
   mergeConversionsWithOptimistic,
+  optimisticConversionsStorageKey,
+  parseOptimisticConversionRecords,
+  recordIdentity,
   reconcileOptimisticRecords,
   removeOptimisticRecords,
   saveOptimisticConversions,
@@ -56,6 +61,10 @@ import {
   type OptimisticConversionKind,
   type OptimisticConversionRecord,
 } from '@/utils/chatOptimisticConversions'
+
+const CONVERSION_BATCH_LIMIT = 60
+const CONVERSION_SIGNAL_PREFIX = 'wao.im.convSignal.v1.'
+const conversionSignalKey = (scope: string) => CONVERSION_SIGNAL_PREFIX + scope
 
 const MAX_RECENT_PAGES = 20
 const MAX_RECENT_RECALLS = 50
@@ -190,8 +199,13 @@ export const useConversations = defineStore('conversations', () => {
   const confirmedRecalls = shallowReactive(new Map<string, { revision: number; body: string }>())
   const optimisticConversions = ref<OptimisticConversionRecord[]>([])
   const conversionSignal = ref<{ roomId: string; seqs: number[]; items: MessageConversion[]; tick: number } | null>(null)
+  const conversionRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   let conversionTick = 0
+  let conversionHintTick = 0
+  let optimisticVersion = 0
+  let optimisticBridgeQueue: Promise<void> = Promise.resolve()
   let closeConversionEvents: (() => void) | undefined
+  let stopCrossWindowConversions: (() => void) | undefined
   const lastSavedPageSignatures = new Map<string, string>()
   let lastSavedInboxSignature = ''
   let lastAppliedInboxSignature = ''
@@ -663,6 +677,98 @@ export const useConversations = defineStore('conversations', () => {
     if (scope) saveOptimisticConversions(scope, next)
   }
 
+  function enqueueOptimisticBridge(scope: string, task: () => Promise<unknown>): Promise<void> {
+    if (!scope || typeof window === 'undefined' || !window.waoChatConversions) {
+      return Promise.resolve()
+    }
+    const next = optimisticBridgeQueue
+      .catch(() => {})
+      .then(async () => {
+        if (scope !== currentScope() || !window.waoChatConversions) return
+        await task()
+      })
+      .catch(() => {})
+    optimisticBridgeQueue = next
+    return next
+  }
+
+  function syncOptimisticConversionsFromBridge(seedIfNeeded = false): Promise<void> {
+    const scope = currentScope()
+    if (!scope || typeof window === 'undefined' || !window.waoChatConversions) {
+      return Promise.resolve()
+    }
+    return enqueueOptimisticBridge(scope, async () => {
+      const bridge = window.waoChatConversions
+      if (!bridge || scope !== currentScope()) return
+      const startVersion = optimisticVersion
+      const shouldSeed = seedIfNeeded && !hasMigratedOptimisticBridge(scope)
+      const seed = shouldSeed ? loadOptimisticConversions(scope) : []
+      const raw = await bridge({
+        scope,
+        op: 'sync',
+        notify: true,
+        ...(seed.length ? { seed } : {}),
+      })
+      if (scope !== currentScope() || !Array.isArray(raw)) return
+      if (seedIfNeeded) markMigratedOptimisticBridge(scope)
+      if (optimisticVersion !== startVersion) return
+      const parsed = parseOptimisticConversionRecords(raw)
+      optimisticConversions.value = parsed
+      saveOptimisticConversions(scope, parsed)
+    })
+  }
+
+  function notifyPeerConversionsChanged(roomId: string, seqs: number[]) {
+    const scope = currentScope()
+    if (!scope || !roomId) return
+    const cleanSeqs = [...new Set(seqs.filter((seq) => Number.isInteger(seq) && seq > 0))]
+      .sort((a, b) => a - b)
+      .slice(0, CONVERSION_BATCH_LIMIT)
+    if (typeof window !== 'undefined' && window.waoChatConversions) {
+      void enqueueOptimisticBridge(scope, () =>
+        window.waoChatConversions!({
+          scope,
+          op: 'notify',
+          notify: true,
+          roomId,
+          seqs: cleanSeqs,
+        }),
+      )
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(
+          conversionSignalKey(scope),
+          JSON.stringify({ roomId, seqs: cleanSeqs, nonce: crypto.randomUUID() }),
+        )
+      } catch {
+        /* 同源多标签广播失败时仍交由轮询或 SSE 兜底。 */
+      }
+    }
+  }
+
+  function handlePeerConversionNotice(detail: { roomId?: unknown; seqs?: unknown } | null | undefined) {
+    const scope = currentScope()
+    if (!scope) return
+    const roomId = typeof detail?.roomId === 'string' ? detail.roomId.trim() : ''
+    const seqs = Array.isArray(detail?.seqs)
+      ? [...new Set(detail.seqs.filter((seq): seq is number => typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0))]
+      : []
+    void syncOptimisticConversionsFromBridge(false)
+    if (roomId) {
+      clearRoomMessageEtags(scope, roomId)
+      const cached = recent.get(roomId)
+      if (cached) recent.set(roomId, { ...cached, fetchedAt: 0 })
+      if (seqs.length) void refreshRoomConversions(roomId, seqs)
+    } else {
+      clearRoomMessageEtags(scope)
+      for (const [rid, cached] of recent) {
+        recent.set(rid, { ...cached, fetchedAt: 0 })
+      }
+    }
+    conversionRefreshHint.value = { roomId, seqs, tick: ++conversionHintTick }
+  }
+
   function stageOptimisticConversions(
     room: Pick<Room, 'id' | 'joinedSeq'>,
     seqs: number[],
@@ -681,7 +787,16 @@ export const useConversations = defineStore('conversations', () => {
       createdAt: now,
       pendingSync: true,
     }))
+    ++optimisticVersion
     updateOptimisticConversions(upsertOptimisticRecords(optimisticConversions.value, incoming))
+    void enqueueOptimisticBridge(scope, () =>
+      window.waoChatConversions!({
+        scope,
+        op: 'upsert',
+        notify: true,
+        records: incoming,
+      }),
+    )
   }
 
   function resolveOptimisticConversions(
@@ -691,15 +806,32 @@ export const useConversations = defineStore('conversations', () => {
     kind: OptimisticConversionKind,
     targetId: string,
   ) {
-    updateOptimisticConversions(
-      removeOptimisticRecords(optimisticConversions.value, {
-        roomId,
-        joinedSeq,
-        seqs,
-        kind,
-        targetId,
-      }),
-    )
+    const scope = currentScope()
+    const prev = optimisticConversions.value
+    const next = removeOptimisticRecords(prev, {
+      roomId,
+      joinedSeq,
+      seqs,
+      kind,
+      targetId,
+    })
+    if (next === prev) return
+    ++optimisticVersion
+    updateOptimisticConversions(next)
+    if (scope) {
+      void enqueueOptimisticBridge(scope, () =>
+        window.waoChatConversions!({
+          scope,
+          op: 'remove',
+          notify: true,
+          roomId,
+          joinedSeq,
+          seqs,
+          kind,
+          targetId,
+        }),
+      )
+    }
   }
 
   function reconcileOptimisticWithServer(
@@ -707,19 +839,62 @@ export const useConversations = defineStore('conversations', () => {
     joinedSeq: number,
     serverItems: MessageConversion[],
   ) {
-    updateOptimisticConversions(
-      reconcileOptimisticRecords(optimisticConversions.value, roomId, joinedSeq, serverItems),
-    )
+    const scope = currentScope()
+    const prev = optimisticConversions.value
+    const next = reconcileOptimisticRecords(prev, roomId, joinedSeq, serverItems)
+    if (next === prev) return
+    ++optimisticVersion
+    const remaining = new Set(next.map(recordIdentity))
+    const removed = prev.filter((item) => !remaining.has(recordIdentity(item)))
+    updateOptimisticConversions(next)
+    if (scope && removed.length) {
+      const grouped = new Map<string, { kind: OptimisticConversionKind; targetId: string; seqs: number[] }>()
+      for (const item of removed) {
+        const key = `${item.kind}:${item.targetId}`
+        const group = grouped.get(key)
+        if (group) group.seqs.push(item.seq)
+        else grouped.set(key, { kind: item.kind, targetId: item.targetId, seqs: [item.seq] })
+      }
+      for (const group of grouped.values()) {
+        void enqueueOptimisticBridge(scope, () =>
+          window.waoChatConversions!({
+            scope,
+            op: 'remove',
+            notify: false,
+            roomId,
+            joinedSeq,
+            seqs: group.seqs,
+            kind: group.kind,
+            targetId: group.targetId,
+          }),
+        )
+      }
+    }
   }
 
   function clearOptimisticForSeq(roomId: string, joinedSeq: number, seq: number) {
-    updateOptimisticConversions(
-      removeOptimisticRecords(optimisticConversions.value, {
-        roomId,
-        joinedSeq,
-        seqs: [seq],
-      }),
-    )
+    const scope = currentScope()
+    const prev = optimisticConversions.value
+    const next = removeOptimisticRecords(prev, {
+      roomId,
+      joinedSeq,
+      seqs: [seq],
+    })
+    if (next === prev) return
+    ++optimisticVersion
+    updateOptimisticConversions(next)
+    if (scope) {
+      void enqueueOptimisticBridge(scope, () =>
+        window.waoChatConversions!({
+          scope,
+          op: 'remove',
+          notify: true,
+          roomId,
+          joinedSeq,
+          seqs: [seq],
+        }),
+      )
+    }
   }
 
   function effectiveConversionsFor(
@@ -763,26 +938,39 @@ export const useConversations = defineStore('conversations', () => {
     conversionSignal.value = { roomId, seqs: [...seqSet], items, tick: ++conversionTick }
   }
 
-  async function refreshRoomConversions(roomId: string, seqs: number[]) {
+  async function refreshRoomConversions(roomId: string, seqs: number[]): Promise<boolean> {
     const scope = currentScope()
-    if (!scope || !seqs.length) return
+    if (!scope || !seqs.length) return false
     const room = state.value.rooms.find((r) => r.id === roomId)
-    const visibleSeqs = room ? seqs.filter((seq) => seq > room.joinedSeq) : seqs
-    if (!visibleSeqs.length) return
-    try {
-      const items = await fetchConversions(roomId, visibleSeqs)
-      if (scope !== currentScope()) return
-      applyRoomConversions(roomId, visibleSeqs, items)
-    } catch {
-      // 实时事件拉取失败时交由后续 ETag 轮询兜底。
+    const unique = [...new Set(seqs.filter((seq) => Number.isInteger(seq) && seq > 0))]
+    const visibleSeqs = room ? unique.filter((seq) => seq > room.joinedSeq) : unique
+    if (!visibleSeqs.length) return true
+    for (let i = 0; i < visibleSeqs.length; i += CONVERSION_BATCH_LIMIT) {
+      const chunk = visibleSeqs.slice(i, i + CONVERSION_BATCH_LIMIT)
+      try {
+        const items = await fetchConversions(roomId, chunk)
+        if (scope !== currentScope()) return false
+        applyRoomConversions(roomId, chunk, items)
+      } catch (err) {
+        const failure = err as { status?: number; response?: { status?: number } }
+        const status = failure?.response?.status ?? failure?.status
+        if (status === 404 || status === 405 || status === 501) return false
+        // 实时事件拉取失败时交由后续 ETag 轮询兜底。
+        return false
+      }
     }
+    return true
   }
 
   function clearRooms() {
     expirePresence()
     closeConversionEvents?.()
     closeConversionEvents = undefined
+    stopCrossWindowConversions?.()
+    stopCrossWindowConversions = undefined
     conversionSignal.value = null
+    conversionRefreshHint.value = null
+    ++optimisticVersion
     recent.clear()
     latestPageRequests.clear()
     confirmedRecalls.clear()
@@ -991,11 +1179,44 @@ export const useConversations = defineStore('conversations', () => {
       if (recovery && prevAccount && prevUser) {
         const prevScope = JSON.stringify([prevAccount, prevUser])
         clearOptimisticConversions(prevScope)
+        if (typeof window !== 'undefined' && window.waoChatConversions) {
+          void window.waoChatConversions({ scope: prevScope, op: 'clear', notify: true }).catch(() => {})
+        }
         void clearConversationCache(prevScope)
       }
       const scope = currentScope()
       if (scope) {
         optimisticConversions.value = loadOptimisticConversions(scope)
+        void syncOptimisticConversionsFromBridge(true)
+        if (typeof window !== 'undefined') {
+          const onBridgeNotice = (event: Event) => {
+            if (scope !== currentScope()) return
+            const detail = (event as CustomEvent<{ roomId?: unknown; seqs?: unknown } | null>).detail
+            handlePeerConversionNotice(detail)
+          }
+          const optKey = optimisticConversionsStorageKey(scope)
+          const sigKey = conversionSignalKey(scope)
+          const onStorageEvent = (event: StorageEvent) => {
+            if (scope !== currentScope()) return
+            if (event.key === optKey) {
+              ++optimisticVersion
+              optimisticConversions.value = loadOptimisticConversions(scope)
+            } else if (event.key === sigKey && event.newValue) {
+              try {
+                const parsed = JSON.parse(event.newValue) as { roomId?: unknown; seqs?: unknown }
+                handlePeerConversionNotice(parsed)
+              } catch {
+                /* 忽略损坏的同源广播。 */
+              }
+            }
+          }
+          window.addEventListener('wao-chat-conversions-changed', onBridgeNotice)
+          window.addEventListener('storage', onStorageEvent)
+          stopCrossWindowConversions = () => {
+            window.removeEventListener('wao-chat-conversions-changed', onBridgeNotice)
+            window.removeEventListener('storage', onStorageEvent)
+          }
+        }
         void hydrate(scope, request)
         if (!usesNativeChatScheme()) {
           closeConversionEvents = connectConversationEvents(({ roomId, seqs }) => {
@@ -1043,11 +1264,35 @@ export const useConversations = defineStore('conversations', () => {
           if (scope) clearRoomMessageEtags(scope, id)
         }
       }
-      const filteredOptimistic = optimisticConversions.value.filter(
+      const prevOptimistic = optimisticConversions.value
+      const filteredOptimistic = prevOptimistic.filter(
         (rec) => validJoinedSeqs.get(rec.roomId) === rec.joinedSeq,
       )
-      if (filteredOptimistic.length !== optimisticConversions.value.length) {
+      if (filteredOptimistic.length !== prevOptimistic.length) {
+        const stalePairs = new Map<string, { roomId: string; joinedSeq: number }>()
+        for (const rec of prevOptimistic) {
+          if (validJoinedSeqs.get(rec.roomId) !== rec.joinedSeq) {
+            stalePairs.set(`${rec.roomId}:${rec.joinedSeq}`, {
+              roomId: rec.roomId,
+              joinedSeq: rec.joinedSeq,
+            })
+          }
+        }
+        ++optimisticVersion
         updateOptimisticConversions(filteredOptimistic)
+        if (scope) {
+          for (const pair of stalePairs.values()) {
+            void enqueueOptimisticBridge(scope, () =>
+              window.waoChatConversions!({
+                scope,
+                op: 'remove',
+                notify: false,
+                roomId: pair.roomId,
+                joinedSeq: pair.joinedSeq,
+              }),
+            )
+          }
+        }
       }
       for (const url of imageUrls.keys()) {
         const parsed = parseChatFileUrl(url)
@@ -1195,7 +1440,10 @@ export const useConversations = defineStore('conversations', () => {
     applyRecalls,
     recalledText,
     conversionSignal,
+    conversionRefreshHint,
     optimisticConversions,
+    syncOptimisticConversionsFromBridge,
+    notifyPeerConversionsChanged,
     stageOptimisticConversions,
     resolveOptimisticConversions,
     reconcileOptimisticWithServer,

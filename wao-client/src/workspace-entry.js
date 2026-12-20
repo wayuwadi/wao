@@ -87,6 +87,14 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     if (!response.ok) throw Error('暂时无法读取表情记录')
     return response.json()
   }
+  window.waoChatConversions = async args => {
+    if (!isBridgeChat) return invoke('workspace', { action: 'chat_conversions', profile: '', args })
+    const response = await fetch('/_wao_bridge/chat_conversions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args),
+    })
+    if (!response.ok) throw Error('暂时无法同步转存状态')
+    return response.json()
+  }
   async function orcaBridgeCall(action, args = {}) {
     if (isBridgeChat) {
       const response = await fetch('/_wao_bridge/' + action, {

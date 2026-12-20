@@ -3040,4 +3040,125 @@ describe('聊天发送与阅读', () => {
       localStorage.clear()
     }
   })
+
+  it('非 SSE（wao:）模式下聚焦窗口会刷新更早历史消息的 conversions（含撤销移除）并在 304 时重试待同步乐观项', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    const origLocation = window.location
+    vi.stubGlobal('location', { ...origLocation, protocol: 'wao:', origin: 'wao://localhost' })
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    try {
+      const latestPage: api.Page = {
+        ...page(61, 120),
+        conversions: [],
+      }
+      const olderPage: api.Page = {
+        ...page(1, 60),
+        conversions: [
+          {
+            id: 'srv-old-10',
+            seq: 10,
+            kind: 'orca',
+            status: 'succeeded',
+            creatorId: 'b',
+            creatorName: '我',
+            mine: true,
+            accessible: false,
+            targetId: null,
+            targetTitle: null,
+            targetStatus: null,
+            targetRoute: null,
+            meta: { label: 'Old Bot' },
+          },
+        ],
+      }
+      const messagesSpy = vi
+        .spyOn(api, 'messages')
+        .mockResolvedValueOnce(latestPage)
+        .mockResolvedValueOnce(olderPage)
+        .mockResolvedValue(api.NOT_MODIFIED as unknown as api.Page)
+      const fetchConversionsSpy = vi
+        .spyOn(api, 'fetchConversions')
+        .mockResolvedValueOnce([
+          {
+            id: 'srv-new-12',
+            seq: 12,
+            kind: 'orca',
+            status: 'succeeded',
+            creatorId: 'b',
+            creatorName: '我',
+            mine: true,
+            accessible: false,
+            targetId: null,
+            targetTitle: null,
+            targetStatus: null,
+            targetRoute: null,
+            meta: { label: 'New Bot' },
+          },
+        ])
+      const postOrcaSpy = vi.spyOn(http, 'post').mockResolvedValueOnce({
+        data: {
+          code: 0,
+          data: [
+            {
+              id: 'srv-orca-100',
+              seq: 100,
+              kind: 'orca',
+              status: 'succeeded',
+              creatorId: 'b',
+              creatorName: '我',
+              mine: true,
+              accessible: false,
+              targetId: null,
+              targetTitle: null,
+              targetStatus: null,
+              targetRoute: null,
+              meta: { label: 'Retry Bot' },
+            },
+          ],
+        },
+      })
+
+      await start({ ...room, lastSeq: 120, readSeq: 120 }, document.body)
+      const convStore = useConversations()
+      convStore.stageOptimisticConversions(
+        { id: room.id, joinedSeq: room.joinedSeq },
+        [100],
+        {
+          kind: 'orca',
+          targetId: 'wao_retry_100',
+          creatorId: 'b',
+          creatorName: '我',
+          status: 'succeeded',
+          meta: { label: 'Retry Bot' },
+        },
+      )
+
+      // 加载更早一页历史消息（seq 1..60），seq 10 带旧 Orca 标识
+      await w.get('button.im-more').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-seq="10"] .im-conv-chip.is-orca').exists()).toBe(true)
+      expect(w.find('[data-seq="12"] .im-conv-chip.is-orca').exists()).toBe(false)
+
+      // 切回聚焦：主轮询命中 304 NOT_MODIFIED，仍刷新更早历史消息的 conversions 并重试待同步乐观项
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+
+      expect(messagesSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(fetchConversionsSpy).toHaveBeenCalledTimes(1)
+      expect(fetchConversionsSpy.mock.calls[0]?.[0]).toBe(room.id)
+      expect(fetchConversionsSpy.mock.calls[0]?.[1]).toHaveLength(60)
+      expect(w.find('[data-seq="10"] .im-conv-chip.is-orca').exists()).toBe(false)
+      expect(w.find('[data-seq="12"] .im-conv-chip.is-orca').exists()).toBe(true)
+      expect(postOrcaSpy).toHaveBeenCalledWith(
+        `/api/conversations/${room.id}/conversions/batch`,
+        expect.objectContaining({ seqs: [100], kind: 'orca', targetId: 'wao_retry_100' }),
+      )
+      expect(convStore.pendingOptimisticForRoom(room.id, room.joinedSeq)).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
 })

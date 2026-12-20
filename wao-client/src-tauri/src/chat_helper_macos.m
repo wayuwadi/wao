@@ -311,6 +311,42 @@ static BOOL IsDigitsOnly(NSString *value) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self updateBadgeCount:count];
                 });
+            } else if ([line hasPrefix:@"CONVERSIONS:"]) {
+                NSString *payload = [line substringFromIndex:12];
+                NSString *room = payload;
+                NSString *seqPart = @"";
+                NSRange sep = [payload rangeOfString:@":"];
+                if (sep.location != NSNotFound) {
+                    room = [payload substringToIndex:sep.location];
+                    seqPart = [payload substringFromIndex:sep.location + 1];
+                }
+                NSMutableArray<NSNumber *> *seqs = [NSMutableArray array];
+                if (seqPart.length > 0) {
+                    for (NSString *token in [seqPart componentsSeparatedByString:@","]) {
+                        if (seqs.count >= 60) {
+                            break;
+                        }
+                        if (IsDigitsOnly(token)) {
+                            long long value = [token longLongValue];
+                            if (value > 0) {
+                                [seqs addObject:@(value)];
+                            }
+                        }
+                    }
+                }
+                NSDictionary *detail = @{ @"roomId": room ?: @"", @"seqs": seqs };
+                NSData *jsonData = [NSJSONSerialization dataWithJSONObject:detail options:0 error:nil];
+                NSString *jsonStr = jsonData
+                    ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding]
+                    : @"{\"roomId\":\"\",\"seqs\":[]}";
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (self.webView) {
+                        NSString *script = [NSString stringWithFormat:
+                            @"window.dispatchEvent(new CustomEvent('wao-chat-conversions-changed', { detail: %@ }));",
+                            jsonStr];
+                        [self.webView evaluateJavaScript:script completionHandler:nil];
+                    }
+                });
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{

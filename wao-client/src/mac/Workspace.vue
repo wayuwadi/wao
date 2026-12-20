@@ -1854,6 +1854,11 @@ onMounted(() => {
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
   void listen<string>("lookup-error", (e) => fail(e.payload));
   void listen<string>("quick", (e) => void quick(e.payload));
+  void listen<{ roomId?: string; seqs?: number[] }>("chat-conversions-changed", (e) => {
+    if (session.value) {
+      window.dispatchEvent(new CustomEvent("wao-chat-conversions-changed", { detail: e.payload }));
+    }
+  });
   void listen("agy-quota-synced", () => window.dispatchEvent(new Event("wao-agy-quota-synced")));
   if (!windows) {
     void listen<{ needsYouCount?: number; running?: boolean }>("orca-needs-you-updated", (e) => {

@@ -57,7 +57,7 @@ public class ConversationConversionService {
     private static final Pattern SAFE_TARGET_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
     private static final Pattern FORBIDDEN_META_VALUE = Pattern.compile(
-            "(?i)(https?://|/users/|/home/|[a-z]:\\\\|bearer\\s+|sk-)");
+            "(?i)(https?://|/users/|/home/|[a-z]:\\\\|bearer\\s+|(?<![A-Za-z0-9])sk-)");
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final ConversationMapper conversations;
