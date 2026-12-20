@@ -1,11 +1,89 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <AppKit/AppKit.h>
+#include <libproc.h>
+#include <stdbool.h>
+#include <string.h>
+#include <strings.h>
 
 static id readAttribute(AXUIElementRef element, CFStringRef attribute) {
     CFTypeRef value = NULL;
     AXError result = AXUIElementCopyAttributeValue(element, attribute, &value);
     return result == kAXErrorSuccess ? CFBridgingRelease(value) : nil;
+}
+
+static bool hasBundlePrefix(const char *bundle_id, const char *prefix) {
+    if (!bundle_id || !prefix || !*prefix) return false;
+    size_t len = strlen(prefix);
+    if (strncasecmp(bundle_id, prefix, len) != 0) return false;
+    return bundle_id[len] == '\0' || bundle_id[len] == '.';
+}
+
+bool wao_lookup_is_own_app(const char *bundle_id, const char *own_bundle_id, const char *exec_name) {
+    if (hasBundlePrefix(bundle_id, "cn.wayuwa.wao")) return true;
+    if (hasBundlePrefix(bundle_id, own_bundle_id)) return true;
+    if ((!bundle_id || !*bundle_id) && exec_name &&
+        (strcmp(exec_name, "wao-chat-helper") == 0 || strcmp(exec_name, "wao-client") == 0)) {
+        return true;
+    }
+    return false;
+}
+
+#ifndef WAO_LOOKUP_APP_INFO_FOR_PID
+static void lookupAppInfoForPid(pid_t pid, NSString **bundleIdOut, NSString **execNameOut) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *bundleId = app.bundleIdentifier;
+    NSString *execName = app.executableURL.lastPathComponent;
+    if (!bundleId.length && !execName.length) {
+        char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+        int len = proc_pidpath(pid, pathbuf, sizeof(pathbuf));
+        if (len > 0) {
+            const char *slash = strrchr(pathbuf, '/');
+            const char *base = slash ? slash + 1 : pathbuf;
+            if (*base) execName = [NSString stringWithUTF8String:base];
+        }
+    }
+    if (bundleIdOut) *bundleIdOut = bundleId;
+    if (execNameOut) *execNameOut = execName;
+}
+#endif
+
+static BOOL isWaoProcess(pid_t pid) {
+    if (pid <= 0) return NO;
+    if (pid == getpid()) return YES;
+    NSString *bundleId = nil;
+    NSString *execName = nil;
+    lookupAppInfoForPid(pid, &bundleId, &execName);
+    NSString *ownBundleId = NSBundle.mainBundle.bundleIdentifier;
+    return wao_lookup_is_own_app(bundleId.UTF8String, ownBundleId.UTF8String, execName.UTF8String);
+}
+
+static BOOL shouldIgnoreSelectionTarget(pid_t frontPid, pid_t originWindowPid, pid_t endWindowPid) {
+    if (frontPid <= 0 || isWaoProcess(frontPid)) return YES;
+    if (originWindowPid > 0) return isWaoProcess(originWindowPid);
+    return endWindowPid > 0 && isWaoProcess(endWindowPid);
+}
+
+static pid_t windowOwnerPidAtPoint(NSPoint point) {
+    NSInteger winNum = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0];
+    if (winNum <= 0) return 0;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)winNum);
+    if (!list) return 0;
+    pid_t owner = 0;
+    if (CFArrayGetCount(list) > 0) {
+        CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(list, 0);
+        if (info && CFGetTypeID(info) == CFDictionaryGetTypeID()) {
+            CFNumberRef pidNum = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowOwnerPID);
+            if (pidNum && CFGetTypeID(pidNum) == CFNumberGetTypeID()) {
+                int32_t value = 0;
+                if (CFNumberGetValue(pidNum, kCFNumberSInt32Type, &value) && value > 0) {
+                    owner = (pid_t)value;
+                }
+            }
+        }
+    }
+    CFRelease(list);
+    return owner;
 }
 
 // Only selected text from the foreground process is eligible. Some editors
@@ -14,7 +92,7 @@ static BOOL readableElement(AXUIElementRef element, pid_t expected) {
     pid_t pid = 0;
     if (!element || CFGetTypeID(element) != AXUIElementGetTypeID() ||
         AXUIElementGetPid(element, &pid) != kAXErrorSuccess || pid <= 0 ||
-        pid == getpid() || (expected && pid != expected)) return NO;
+        isWaoProcess(pid) || (expected && pid != expected)) return NO;
     AXUIElementSetMessagingTimeout(element, 0.15);
     id role = readAttribute(element, kAXRoleAttribute);
     return [role isKindOfClass:NSString.class] && ![role isEqual:@"AXSecureTextField"] &&
@@ -43,6 +121,7 @@ static char *readSelection(BOOL prompt, pid_t expected, CGPoint point) {
         NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
         if (!(prompt ? AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options) : AXIsProcessTrusted())) return NULL;
         if (IsSecureEventInputEnabled()) return strdup("");
+        if (expected && isWaoProcess(expected)) return strdup("");
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.8;
         AXUIElementRef app = expected ? AXUIElementCreateApplication(expected) : AXUIElementCreateSystemWide();
         if (!app) return strdup("");
@@ -97,6 +176,7 @@ typedef void (*WaoAction)(uint64_t, const char *, const char *);
 @property(nonatomic, strong) id activation;
 @property(nonatomic, copy) NSString *selection;
 @property(nonatomic) NSPoint origin;
+@property(nonatomic) pid_t originWindowPid;
 @property(nonatomic) BOOL tracking;
 @property(nonatomic) NSUInteger revision;
 @property(nonatomic) uint64_t token;
@@ -107,6 +187,7 @@ typedef void (*WaoAction)(uint64_t, const char *, const char *);
 - (void)hide {
     self.revision++;
     self.tracking = NO;
+    self.originWindowPid = 0;
     self.selection = nil;
     [self.panel orderOut:nil];
 }
@@ -191,6 +272,7 @@ typedef void (*WaoAction)(uint64_t, const char *, const char *);
     if (event.type == NSEventTypeLeftMouseDragged) {
         if (!self.tracking) {
             self.origin = end;
+            self.originWindowPid = windowOwnerPidAtPoint(end);
             self.tracking = YES;
         }
         return;
@@ -199,15 +281,19 @@ typedef void (*WaoAction)(uint64_t, const char *, const char *);
         [self hide];
         if (event.type == NSEventTypeLeftMouseDown) {
             self.origin = end;
+            self.originWindowPid = windowOwnerPidAtPoint(end);
             self.tracking = YES;
         }
         return;
     }
     if (!self.tracking && event.clickCount < 2) return;
+    pid_t originPid = self.originWindowPid;
     self.tracking = NO;
+    self.originWindowPid = 0;
     if (event.clickCount < 2 && hypot(end.x - self.origin.x, end.y - self.origin.y) < 3) return;
     pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-    if (pid <= 0 || pid == getpid()) return;
+    pid_t endPid = originPid ? 0 : windowOwnerPidAtPoint(end);
+    if (shouldIgnoreSelectionTarget(pid, originPid, endPid)) return;
     CGPoint point = event.CGEvent ? CGEventGetLocation(event.CGEvent) :
         CGPointMake(end.x, CGDisplayBounds(CGMainDisplayID()).size.height - end.y);
     NSUInteger stamp = ++self.revision;
@@ -220,8 +306,9 @@ typedef void (*WaoAction)(uint64_t, const char *, const char *);
             free(raw);
             if (![text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) return;
             dispatch_async(dispatch_get_main_queue(), ^{
+                pid_t currentFront = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
                 if (self.revision != stamp || IsSecureEventInputEnabled() || !AXIsProcessTrusted() ||
-                    NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return;
+                    currentFront != pid || isWaoProcess(currentFront)) return;
                 self.selection = text;
                 [self showAt:end];
             });

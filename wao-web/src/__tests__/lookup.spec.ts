@@ -321,3 +321,28 @@ it('同面板聚合展示翻译、场景解释与 AI 音标，并支持点击重
   expect(card.get('.ipa').text()).toBe('/slæk/')
   card.unmount()
 })
+
+it('聊天输入框选中英文单词仅展示一个划词工具栏且不重复叠加', async () => {
+  const host = mount(LookupHost)
+  const compose = document.createElement('div')
+  compose.className = 'im-compose'
+  const textarea = document.createElement('textarea')
+  textarea.value = 'evaluation'
+  textarea.getBoundingClientRect = () => new DOMRect(10, 20, 120, 40)
+  compose.appendChild(textarea)
+  document.body.appendChild(compose)
+
+  textarea.focus()
+  textarea.setSelectionRange(0, 10)
+  textarea.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+  await flushPromises()
+  textarea.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+  await flushPromises()
+
+  const bars = document.querySelectorAll('.selection-bar')
+  expect(bars).toHaveLength(1)
+  const labels = Array.from(bars[0]!.querySelectorAll('button')).map((b) => b.textContent?.trim())
+  expect(labels).toEqual(['查词', '解释', '保存', '复制'])
+  expect(lookup).not.toHaveBeenCalled()
+  host.unmount()
+})

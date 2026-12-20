@@ -252,4 +252,62 @@ mod tests {
         assert!(!allowed("GET", "/api/lookup"));
         assert!(!allowed("POST", "/api/lookup/../vault/retry"));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn excludes_all_wao_desktop_apps_and_keeps_external_apps() {
+        use std::ffi::{c_char, CString};
+        use std::ptr;
+
+        extern "C" {
+            fn wao_lookup_is_own_app(
+                bundle_id: *const c_char,
+                own_bundle_id: *const c_char,
+                exec_name: *const c_char,
+            ) -> bool;
+        }
+
+        let check = |bundle: Option<&str>, own: Option<&str>, exec: Option<&str>| {
+            let bundle = bundle.map(|s| CString::new(s).unwrap());
+            let own = own.map(|s| CString::new(s).unwrap());
+            let exec = exec.map(|s| CString::new(s).unwrap());
+            unsafe {
+                wao_lookup_is_own_app(
+                    bundle.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                    own.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                    exec.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                )
+            }
+        };
+
+        for id in [
+            "cn.wayuwa.wao.mac",
+            "cn.wayuwa.wao.mac.chat",
+            "cn.wayuwa.wao.livedev",
+            "cn.wayuwa.wao.livedev.chat",
+            "cn.wayuwa.wao.client",
+            "cn.wayuwa.wao.client.chat",
+            "cn.wayuwa.wao",
+            "CN.WAYUWA.WAO.MAC.CHAT",
+        ] {
+            assert!(check(Some(id), Some("cn.wayuwa.wao.mac"), None), "expected own app for {id}");
+        }
+        assert!(check(Some("com.custom.wao"), Some("com.custom.wao"), None));
+        assert!(check(Some("com.custom.wao.chat"), Some("com.custom.wao"), None));
+        assert!(check(None, Some("cn.wayuwa.wao.mac"), Some("wao-chat-helper")));
+        assert!(check(Some(""), Some("cn.wayuwa.wao.mac"), Some("wao-client")));
+
+        for id in [
+            "com.google.Chrome",
+            "com.apple.Safari",
+            "com.apple.Preview",
+            "com.apple.Notes",
+            "cn.wayuwa.wao2",
+            "com.custom.wao2",
+        ] {
+            assert!(!check(Some(id), Some("com.custom.wao"), Some("other")), "unexpected own app for {id}");
+        }
+        assert!(!check(None, Some("cn.wayuwa.wao.mac"), Some("Google Chrome")));
+        assert!(!check(None, Some("cn.wayuwa.wao.mac"), None));
+    }
 }
