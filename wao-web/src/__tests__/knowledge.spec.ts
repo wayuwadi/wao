@@ -144,6 +144,37 @@ describe('data store · 知识库', () => {
     expect(apiCreateNote).toHaveBeenCalledWith('raw-note', expect.objectContaining({ title, content: expect.objectContaining({ markdown }) }))
   })
 
+  it('apiLive=false 时传 requirePersisted 仍走真实接口且透传 sourceConversation 并剥离内部标志', async () => {
+    useSessionStore().accept({
+      member: { id: 'wg', name: '娃哥', initial: '哥', color: '#4358D6', role: '管理员' },
+    } as never)
+    data.apiLive = false
+    vi.mocked(apiCreateNote).mockReset().mockResolvedValue({
+      id: 'chat-note',
+      title: '来自聊天',
+      author: 'wg',
+      kbId: 'kb-notes',
+      folderId: 'kb-notes-f',
+      blocks: [],
+      links: [],
+      backlinks: [],
+      content: { version: 1, document: null, markdown: '聊天正文' },
+      rev: 1,
+    } as never)
+    const id = await data.addNote('聊天正文', '来自聊天', 'chat-note', undefined, undefined, {
+      sourceConversation: { roomId: 'room1', seqs: [42] },
+      requirePersisted: true,
+    })
+    expect(id).toBe('chat-note')
+    expect(apiCreateNote).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(apiCreateNote).mock.calls[0]?.[1]
+    expect(payload).toMatchObject({
+      title: '来自聊天',
+      sourceConversation: { roomId: 'room1', seqs: [42] },
+    })
+    expect(payload).not.toHaveProperty('requirePersisted')
+  })
+
   it('小记和文档保留高级 JSON，同时继续提供 Markdown 与旧块投影', async () => {
     const content = {
       version: 1 as const,

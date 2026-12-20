@@ -520,6 +520,17 @@ fn collect_chat_attachment(method: &str, path: &str) -> bool {
         && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u32>().is_ok_and(|n| n <= 10000)
 }
 
+fn create_chat_note(method: &str, path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    let ["", "api", "docs", "notes", id] = parts.as_slice() else {
+        return false;
+    };
+    method == "PUT"
+        && !id.is_empty()
+        && id.len() <= 32
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 pub(super) fn fetch_chat_file_bytes(
     app: &tauri::AppHandle,
     label: &str,
@@ -744,6 +755,7 @@ fn forward_request(
             && !dest.path().contains('%')
             && ((method_is_get && dest.path() == "/api/auth/session")
                 || collect_chat_attachment(req.method().as_str(), dest.path())
+                || create_chat_note(req.method().as_str(), dest.path())
                 || dest.path() == "/api/conversations"
                 || dest.path().starts_with("/api/conversations/")))
     {
@@ -1229,7 +1241,7 @@ mod tests {
 
 #[cfg(test)]
 mod chat_file_tests {
-    use super::{chat_file_path, collect_chat_attachment, private_version_path};
+    use super::{chat_file_path, collect_chat_attachment, create_chat_note, private_version_path};
 
     #[test]
     fn material_paths_keep_private_versions_out_of_chat() {
@@ -1247,6 +1259,23 @@ mod chat_file_tests {
         assert!(!collect_chat_attachment("GET", &collect));
         assert!(!collect_chat_attachment("PUT", "/api/materials/chat"));
         assert!(!collect_chat_attachment("PUT", &format!("{collect}/../1")));
+    }
+
+    #[test]
+    fn chat_window_only_creates_valid_notes_with_put() {
+        let note_id = "0123456789abcdef0123456789abcdef";
+        let note_path = format!("/api/docs/notes/{note_id}");
+        assert!(create_chat_note("PUT", &note_path));
+        assert!(create_chat_note("PUT", "/api/docs/notes/note_1-a"));
+        assert!(!create_chat_note("GET", &note_path));
+        assert!(!create_chat_note("POST", &note_path));
+        assert!(!create_chat_note("DELETE", &note_path));
+        assert!(!create_chat_note("PUT", "/api/docs/notes/"));
+        assert!(!create_chat_note("PUT", "/api/docs/notes"));
+        assert!(!create_chat_note("PUT", "/api/docs/notes/.."));
+        assert!(!create_chat_note("PUT", &format!("/api/docs/notes/{note_id}x")));
+        assert!(!create_chat_note("PUT", &format!("{note_path}/extra")));
+        assert!(!create_chat_note("PUT", &format!("/api/docs/{note_id}")));
     }
 
     #[test]

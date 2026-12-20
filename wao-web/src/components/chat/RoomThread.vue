@@ -64,6 +64,7 @@ import {
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
+import { buildChatNotePayload } from '@/utils/chatNotePayload'
 import { toast } from '@/composables/toast'
 import OrcaHandoffDialog from './OrcaHandoffDialog.vue'
 import {
@@ -967,8 +968,8 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     })
   }
   items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', separatorBefore: !bridge, disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
-  if (m.body) {
-    items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !seq, run: () => prepare(seq) })
+  if (canSaveToNote(m, pending)) {
+    items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !(seq > 0) || busy.value, run: () => toNote([{ ...m, seq }]) })
   }
   if (mine(m)) {
     const canEdit = Boolean((m.body || m.richBody || imageAttachmentsFor(m).length > 0) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot')
@@ -2485,8 +2486,80 @@ async function toInbox(messages: im.Message[]) {
     busy.value = false
   }
 }
+function canSaveToNote(m: im.Message, pending?: Outgoing) {
+  if (m.recalled) return false
+  return Boolean(m.body?.trim() || messageAttachmentsFor(m).length > 0 || (pending?.files?.length ?? 0) > 0)
+}
+const pendingDirectNoteIds = new Map<string, string>()
+async function toNote(messages: im.Message[]) {
+  if (busy.value || !active() || !messages.length || messages.some((m) => m.recalled || m.seq <= 0)) return
+  const payload = buildChatNotePayload({
+    roomId: id,
+    roomTitle: props.title,
+    messages,
+    attachmentsFor: messageAttachmentsFor,
+    segmentsFor: (m) => messageSegments.value.get(m.seq),
+  })
+  if (!payload.markdown.trim()) return
+  const key = selectionKey(messages)
+  const seqs = messages.map((m) => m.seq)
+  let targetNoteId = pendingDirectNoteIds.get(key)
+  if (!targetNoteId) {
+    targetNoteId = crypto.randomUUID().replace(/-/g, '')
+    pendingDirectNoteIds.set(key, targetNoteId)
+  }
+  messageMenu.value?.close()
+  busy.value = true
+  failure.value = ''
+  try {
+    const savedId = await data.addNote(
+      payload.markdown,
+      payload.title,
+      targetNoteId,
+      undefined,
+      undefined,
+      {
+        autoTitle: false,
+        autoImage: false,
+        autoPolish: false,
+        autoPolishDisabled: true,
+        sourceConversation: { roomId: id, seqs },
+        requirePersisted: true,
+      },
+    )
+    if (!active()) return
+    if (!savedId) throw new Error('小记保存未确认，请稍后重试')
+    pendingDirectNoteIds.delete(key)
+    store.stageOptimisticConversions(props.room, seqs, {
+      kind: 'note',
+      targetId: savedId,
+      creatorId: me,
+      creatorName: session.account?.member.name || '我',
+      status: 'active',
+      targetTitle: payload.title,
+      targetStatus: null,
+      targetRoute: '/notes?note=' + savedId,
+    })
+    void syncNoteConversion(
+      seqs,
+      savedId,
+      Boolean(window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function'),
+    )
+    choosing.value = false
+    selected.value = []
+    toast('已存为小记', 'ri-sticky-note-line')
+  } catch (error) {
+    if (active()) {
+      const msg = reporting(error)
+      failure.value = msg
+      toast('转小记失败：' + msg, 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
+  } finally {
+    busy.value = false
+  }
+}
 async function save() {
-  if (!summary.value.trim() || busy.value || !data.apiLive) return
+  if (!summary.value.trim() || busy.value) return
   if (noteSelection !== selectionKey(chosen.value)) {
     failure.value = '选中的消息已变化，请重新核对原文再保存'
     return
@@ -2507,33 +2580,38 @@ async function save() {
         autoPolish: false,
         autoPolishDisabled: true,
         ...(seqs.length ? { sourceConversation: { roomId: id, seqs } } : {}),
+        requirePersisted: true,
       },
     )
-    if (key && active()) {
-      saved.value = true
-      noteDrafts.remove(noteSelection)
-      draftChanged.value = false
-      if (seqs.length) {
-        store.stageOptimisticConversions(props.room, seqs, {
-          kind: 'note',
-          targetId: key,
-          creatorId: me,
-          creatorName: session.account?.member.name || '我',
-          status: 'active',
-          targetTitle: props.title + ' · 讨论记录',
-          targetStatus: null,
-          targetRoute: '/notes?note=' + key,
-        })
-        if (window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function') {
-          void syncNoteConversion(seqs, key, true)
-        } else {
-          void store.refreshRoomConversions(id, seqs)
-        }
-      }
-      toast('已存为小记')
+    if (!active()) return
+    if (!key) throw new Error('小记保存未确认，请稍后重试')
+    saved.value = true
+    noteDrafts.remove(noteSelection)
+    draftChanged.value = false
+    if (seqs.length) {
+      store.stageOptimisticConversions(props.room, seqs, {
+        kind: 'note',
+        targetId: key,
+        creatorId: me,
+        creatorName: session.account?.member.name || '我',
+        status: 'active',
+        targetTitle: props.title + ' · 讨论记录',
+        targetStatus: null,
+        targetRoute: '/notes?note=' + key,
+      })
+      void syncNoteConversion(
+        seqs,
+        key,
+        Boolean(window.waoDesktop?.localFirst && typeof window.waoDesktop.sync === 'function'),
+      )
     }
+    toast('已存为小记', 'ri-sticky-note-line')
   } catch (e) {
-    failure.value = reporting(e)
+    if (active()) {
+      const msg = reporting(e)
+      failure.value = msg
+      toast('存为小记失败：' + msg, 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
   } finally {
     busy.value = false
   }
@@ -2918,7 +2996,7 @@ onBeforeUnmount(() => {
                   </button>
                   <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
                   <button v-if="m.seq > 0" aria-label="转任务" title="转任务到我的收集箱" :disabled="busy" @click="toInbox([m])"><i class="ri-task-line" /></button>
-                  <button v-if="m.body && m.seq > 0" aria-label="转小记" title="转小记" @click="prepare(m.seq)"><i class="ri-sticky-note-line" /></button>
+                  <button v-if="m.seq > 0 && canSaveToNote(m)" aria-label="转小记" title="转小记" :disabled="busy" @click="toNote([m])"><i class="ri-sticky-note-line" /></button>
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" /></button>
                 </div>
               </div>
@@ -3164,7 +3242,7 @@ onBeforeUnmount(() => {
   </section>
   <ChatHistoryPanel v-if="drawer === 'find'" :room="room" :people="people" :rows="rows" :member="me"
     @close="drawer = ''" @locate="locateHistory" />
-  <aside v-else-if="drawer" class="im-drawer im-scroll">
+  <aside v-else-if="drawer" class="im-drawer" :class="drawer === 'ai' ? 'im-drawer-ai' : 'im-scroll'">
     <header class="im-row">
       <button v-if="drawer==='profile'||drawer==='bots'" class="im-icon" aria-label="返回会话设置" @click="drawer='info'"><i class="ri-arrow-left-s-line"/></button>
       <b class="im-grow">{{
@@ -3189,11 +3267,11 @@ onBeforeUnmount(() => {
         class="im-result"
         @click="forward(target)"
       >
-        {{
+        <span class="im-result-text">{{
           target.direct
             ? store.state.people.find((p) => p.roomId === target.id && p.memberId !== me)?.name
             : target.title
-        }}
+        }}</span>
       </button>
       <p v-if="store.state.rooms.length < 2">暂无其他会话</p>
     </template>
@@ -3205,7 +3283,7 @@ onBeforeUnmount(() => {
         class="im-result"
         @click="jump(message.seq)"
       >
-        {{ message.author }} · {{ body(message) }}
+        <span class="im-result-text">{{ message.author }} · {{ body(message) }}</span>
       </button>
       <button v-if="hasOlder" @click="history">加载更早消息</button>
     </template>
@@ -3227,33 +3305,42 @@ onBeforeUnmount(() => {
       <WaoButton v-else-if="!room.direct" variant="danger" @click="removeMember(me)">退出群聊</WaoButton>
     </template>
     <template v-else>
-      <div class="im-orbit" :class="{ working: thinking }"><i class="ri-sparkling-fill" /></div>
-      <b>{{ title }} · {{ chosen.length }} 条文字</b>
-      <small>仅在点击生成后，将所选文字交给已配置的 AI 处理。附件不会发送。</small>
-      <div class="im-row">
-        <WaoButton :disabled="!chosen.length || busy" :loading="thinking" @click="organize">{{
-          thinking ? '整理中' : '生成摘要'
-        }}</WaoButton
-        ><WaoButton :disabled="thinking || busy" @click="excerpt">原文摘录</WaoButton>
+      <div class="im-ai-body im-scroll">
+        <div class="im-orbit" :class="{ working: thinking }"><i class="ri-sparkling-fill" /></div>
+        <b>{{ title }} · {{ chosen.length }} 条文字</b>
+        <small>仅在点击生成后，将所选文字交给已配置的 AI 处理。附件不会发送。</small>
+        <div class="im-row">
+          <WaoButton :disabled="!chosen.length || busy" :loading="thinking" @click="organize">{{
+            thinking ? '整理中' : '生成摘要'
+          }}</WaoButton
+          ><WaoButton :disabled="thinking || busy" @click="excerpt">原文摘录</WaoButton>
+        </div>
+        <textarea
+          v-model="summary"
+          aria-label="编辑小记"
+          class="im-field im-summary"
+          :disabled="busy || thinking"
+          @input="modifiedNote()"
+        />
+        <div v-if="chosen.length" class="im-ai-sources">
+          <small class="im-ai-sources-title">已选消息（{{ chosen.length }}）</small>
+          <div class="im-ai-source-list im-scroll">
+            <button v-for="m in chosen" :key="m.seq" type="button" class="im-result" @click="jump(m.seq)">
+              <span class="im-result-text">[{{ m.seq }}] {{ m.author }} · {{ m.body }}</span>
+            </button>
+          </div>
+        </div>
       </div>
-      <textarea
-        v-model="summary"
-        aria-label="编辑小记"
-        class="im-field im-summary"
-        :disabled="busy || thinking"
-        @input="modifiedNote()"
-      />
-      <small>保存后沿用个人小记的可见范围。</small>
-      <WaoButton
-        variant="primary"
-        :disabled="!summary.trim() || thinking || !data.apiLive || saved"
-        :loading="busy"
-        @click="save"
-        >{{ saved ? '已保存' : '存为小记' }}</WaoButton
-      >
-      <button v-for="m in chosen" :key="m.seq" class="im-result" @click="jump(m.seq)">
-        [{{ m.seq }}] {{ m.author }} · {{ m.body }}
-      </button>
+      <div class="im-ai-footer">
+        <small>保存后沿用个人小记的可见范围。</small>
+        <WaoButton
+          variant="primary"
+          :disabled="!summary.trim() || thinking || busy || saved"
+          :loading="busy"
+          @click="save"
+          >{{ saved ? '已保存' : '存为小记' }}</WaoButton
+        >
+      </div>
     </template>
   </aside>
   <ReactionPalette v-if="reactionAnchor && reactionMessage" :anchor="reactionAnchor" :member="me" :history-scope="emojiHistoryScope"

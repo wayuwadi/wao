@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
+import { useDataStore } from '@/stores/data'
 import { useConversations, initialRoom } from '@/stores/conversations'
 import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
@@ -27,6 +28,7 @@ const openTagArtwork = actionIconArtwork('caret-down', 'filter-tag-expanded')
 const closedTagArtwork = actionIconArtwork('caret-right', 'filter-tag-collapsed')
 
 const session = useSessionStore(),
+  data = useDataStore(),
   store = useConversations(),
   router = useRouter(),
   pageVisible = usePageVisibility()
@@ -38,6 +40,13 @@ async function enableNotifications() {
   try { webPermission.value = await Notification.requestPermission() } catch { webPermission.value = 'denied' }
 }
 const detached = computed(() => router.currentRoute.value.name === 'communication-window')
+watch(
+  () => [detached.value, session.authed] as const,
+  ([isDetached, authed]) => {
+    if (isDetached && authed) data.apiLive = true
+  },
+  { immediate: true },
+)
 watch(
   () => [detached.value, store.unread] as const,
   ([isDetached, count]) => {

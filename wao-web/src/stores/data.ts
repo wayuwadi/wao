@@ -1422,13 +1422,14 @@ export const useDataStore = defineStore('data', () => {
    * @return 新建的文档 id；正文与标题都为空时返回 null
    */
   async function addNote(text: string, title = '', noteId?: string, rich?: RichDocContent, tags?: string[],
-    ai?: { autoTitle?: boolean; autoImage?: boolean; autoPolish?: boolean; autoPolishDisabled?: boolean; sourceInputIds?: string[]; identitySelection?: IdentitySelection; sourceConversation?: { roomId: string; seqs: number[] } }): Promise<string | null> {
+    ai?: { autoTitle?: boolean; autoImage?: boolean; autoPolish?: boolean; autoPolishDisabled?: boolean; sourceInputIds?: string[]; identitySelection?: IdentitySelection; sourceConversation?: { roomId: string; seqs: number[] }; requirePersisted?: boolean }): Promise<string | null> {
     const content = rich ?? { version: 1 as const, document: null, markdown: text }
     const blocks = legacyProjection(content)
     if (!blocks.length && !content.document?.content?.length && !title.trim()) return null
-    if (apiLive.value) {
+    if (apiLive.value || ai?.requirePersisted) {
       const generation = docMemberGeneration
-      const d = await apiCreateNote(noteId ?? uid('d'), { title, blocks, content, ...(tags ? { tags } : {}), ...(ai ?? {}) })
+      const { requirePersisted: _requirePersisted, ...noteAi } = ai ?? {}
+      const d = await apiCreateNote(noteId ?? uid('d'), { title, blocks, content, ...(tags ? { tags } : {}), ...noteAi })
       if (generation !== docMemberGeneration || !canCacheDoc(d)) return null
       docs[d.id] = d
       const kb = kbs.value.find((k) => k.id === d.kbId) ?? notesKb()

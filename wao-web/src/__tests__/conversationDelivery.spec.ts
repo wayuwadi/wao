@@ -12,6 +12,7 @@ import TaskCommentMentionCard from '@/components/chat/TaskCommentMentionCard.vue
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import { useWaterReminder } from '@/stores/waterReminder'
+import { clearToasts, useToastHost } from '@/composables/toast'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/conversations'
 import * as board from '@/api/board'
@@ -26,8 +27,11 @@ const addTask = vi.hoisted(() => vi.fn())
 const addNote = vi.hoisted(() => vi.fn())
 const flushTask = vi.hoisted(() => vi.fn())
 const taskSaveState = vi.hoisted(() => vi.fn())
+const dataState = vi.hoisted(() => ({ apiLive: true }))
 vi.mock('@/stores/data', () => ({ useDataStore: () => ({
-  apiLive: true, addTask, addNote, flushTask, taskSaveState, taskById: (id: string) => ({ id }),
+  get apiLive() { return dataState.apiLive },
+  set apiLive(value: boolean) { dataState.apiLive = value },
+  addTask, addNote, flushTask, taskSaveState, taskById: (id: string) => ({ id }),
 }) }))
 const room: api.Room = {
   id: 'r',
@@ -75,6 +79,8 @@ function defer<T>() {
 describe('聊天发送与阅读', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    dataState.apiLive = true
+    clearToasts()
     useSessionStore().account = { accountId: 'b', member: { id: 'b' } } as AuthSession
     vi.spyOn(useConversations(), 'refresh').mockResolvedValue()
     vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
@@ -1492,13 +1498,13 @@ describe('聊天发送与阅读', () => {
     }
 
     let menu = await openMenu('article[data-seq="1"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记'])
     expect(menu.querySelector('[role="menuitem"][aria-label="引用回复"] i')?.className).toBe('ri-reply-line')
     expect(hasSeparatorBefore(menu, '引用回复')).toBe(false)
     expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
 
     menu = await openMenu('article[data-seq="2"]')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '编辑消息', '撤回消息'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记', '编辑消息', '撤回消息'])
 
     menu = await openMenu('article[data-seq="3"]')
     expect(labels(menu)).toEqual(['复制图文', '引用回复', '转任务', '转小记'])
@@ -1506,13 +1512,13 @@ describe('聊天发送与阅读', () => {
     expect(hasSeparatorBefore(menu, '转任务')).toBe(true)
 
     menu = await openMenu('article[data-seq="4"] [aria-label="查看原图 b.png"] img')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="4"] .im-bubble')
-    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务'])
+    expect(labels(menu)).toEqual(['复制图片', '引用回复', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="5"]')
-    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务'])
+    expect(labels(menu)).toEqual(['复制文件名', '引用回复', '转任务', '转小记'])
 
     menu = await openMenu('article[data-seq="6"]')
     expect(labels(menu)).toEqual(['复制文字', '引用回复', '转任务', '转小记'])
@@ -2689,23 +2695,196 @@ describe('聊天发送与阅读', () => {
     }
   })
 
-  it('转小记保存成功后立即在气泡底部显示小记标识', async () => {
+  it('悬浮按钮与右键点击转小记均直接保存（不弹右侧面板），保留图文附件与来源并立即贴标', async () => {
+    localStorage.clear()
+    try {
+      const mixedPage: api.Page = {
+        messages: [
+          {
+            seq: 1,
+            author: '另一人',
+            senderId: 'other',
+            createdAt: '2026-12-20T09:00:00',
+            revision: 0,
+            recalled: false,
+            body: '图文说明',
+            replySeq: null,
+            quote: null,
+            fileName: 'design.png',
+            mediaType: 'image/png',
+          },
+          {
+            seq: 2,
+            author: '另一人',
+            senderId: 'other',
+            createdAt: '2026-12-20T09:01:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'report.pdf',
+            mediaType: 'application/pdf',
+          },
+        ],
+        reactions: [],
+        conversions: [],
+      }
+      vi.spyOn(api, 'messages').mockResolvedValue(mixedPage)
+      vi.spyOn(api, 'fetchConversions').mockRejectedValue({ response: { status: 404 } })
+      addNote.mockReset().mockResolvedValueOnce('note-1').mockResolvedValueOnce('note-2')
+
+      await start({ ...room, lastSeq: 2, readSeq: 2 }, document.body)
+      await w.get('[data-seq="1"] [aria-label="转小记"]').trigger('click')
+      await flushPromises()
+
+      expect(w.find('aside.im-drawer').exists()).toBe(false)
+      expect(addNote).toHaveBeenCalledTimes(1)
+      expect(addNote.mock.calls[0]?.[0]).toBe('图文说明\n\n![design.png](/api/conversations/r/files/1)')
+      expect(addNote.mock.calls[0]?.[1]).toBe('图文说明')
+      expect(addNote.mock.calls[0]?.[5]).toMatchObject({
+        autoTitle: false,
+        autoImage: false,
+        autoPolish: false,
+        autoPolishDisabled: true,
+        sourceConversation: { roomId: 'r', seqs: [1] },
+        requirePersisted: true,
+      })
+      expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-note').exists()).toBe(true)
+      expect(w.get('[data-seq="1"] .im-conv-chip.is-note').text()).toBe('小记')
+      expect(useToastHost().items.map((item) => item.text)).toContain('已存为小记')
+
+      await w.get('[data-seq="2"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
+      await flushPromises()
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="转小记"]')!.click()
+      await flushPromises()
+
+      expect(w.find('aside.im-drawer').exists()).toBe(false)
+      expect(addNote).toHaveBeenCalledTimes(2)
+      expect(addNote.mock.calls[1]?.[0]).toBe('[附件 · report.pdf](/api/conversations/r/files/2)')
+      expect(addNote.mock.calls[1]?.[1]).toBe('report.pdf')
+      expect(w.find('[data-seq="2"] .im-conv-chip.is-note').exists()).toBe(true)
+    } finally {
+      localStorage.clear()
+    }
+  })
+
+  it('转小记保存中防连点，失败时展示错误提示且不贴假标，重试沿用原 noteId', async () => {
     localStorage.clear()
     try {
       vi.spyOn(api, 'messages').mockResolvedValue({ ...page(1, 1), conversions: [] })
-      vi.spyOn(api, 'fetchConversions').mockRejectedValue({ response: { status: 404 } })
-      addNote.mockReset().mockResolvedValueOnce('note-1')
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      const firstAttempt = defer<string | null>()
+      addNote.mockReset().mockReturnValueOnce(firstAttempt.promise).mockResolvedValueOnce('note-retry')
+
+      await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      const btn = w.get('[data-seq="1"] [aria-label="转小记"]')
+      await btn.trigger('click')
+      await btn.trigger('click')
+      expect(addNote).toHaveBeenCalledTimes(1)
+      const firstNoteId = addNote.mock.calls[0]?.[2]
+
+      // 模拟失败
+      addNote.mockReset().mockRejectedValueOnce(new Error('网络中断')).mockResolvedValueOnce('note-retry')
+      firstAttempt.resolve(null)
+      await flushPromises()
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(false)
+      expect(useToastHost().items.some((item) => item.text.includes('转小记失败'))).toBe(true)
+
+      // 第二次失败仍保留相同 noteId
+      await w.get('[data-seq="1"] [aria-label="转小记"]').trigger('click')
+      await flushPromises()
+      expect(addNote.mock.calls[0]?.[2]).toBe(firstNoteId)
+      expect(w.get('[role="alert"]').text()).toContain('网络中断')
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(false)
+
+      // 第三次成功复用相同 noteId 并贴标
+      await w.get('[data-seq="1"] [aria-label="转小记"]').trigger('click')
+      await flushPromises()
+      expect(addNote.mock.calls[1]?.[2]).toBe(firstNoteId)
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(true)
+    } finally {
+      localStorage.clear()
+    }
+  })
+
+  it('Mac localFirst 且 apiLive=false 时点击转小记仍直存并触发 sync 与补报', async () => {
+    localStorage.clear()
+    try {
+      dataState.apiLive = false
+      const desktopSync = vi.fn().mockResolvedValue(undefined)
+      window.waoDesktop = { localFirst: true, sync: desktopSync } as never
+      vi.spyOn(api, 'messages').mockResolvedValue({ ...page(1, 1), conversions: [] })
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      const recordSpy = vi.spyOn(api, 'recordConversionsBatch').mockResolvedValueOnce([
+        {
+          id: 'srv-note-1',
+          seq: 1,
+          kind: 'note',
+          status: 'active',
+          creatorId: 'b',
+          creatorName: '我',
+          mine: true,
+          accessible: true,
+          targetId: 'note-lf-1',
+          targetTitle: '消息1',
+          targetStatus: null,
+          targetRoute: '/notes?note=note-lf-1',
+        },
+      ])
+      addNote.mockReset().mockResolvedValueOnce('note-lf-1')
 
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
       await w.get('[data-seq="1"] [aria-label="转小记"]').trigger('click')
       await flushPromises()
-      const saveBtn = w.findAll('aside.im-drawer button').find((b) => b.text().trim() === '存为小记')!
+
+      expect(w.find('aside.im-drawer').exists()).toBe(false)
+      expect(addNote).toHaveBeenCalledTimes(1)
+      expect(addNote.mock.calls[0]?.[5]).toMatchObject({
+        requirePersisted: true,
+        sourceConversation: { roomId: 'r', seqs: [1] },
+      })
+      expect(desktopSync).toHaveBeenCalledWith('conversion')
+      expect(recordSpy).toHaveBeenCalledWith('r', { seqs: [1], kind: 'note', targetId: 'note-lf-1' })
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(true)
+    } finally {
+      delete window.waoDesktop
+      localStorage.clear()
+    }
+  })
+
+  it('多选 AI 整理面板在 apiLive=false 下可存为小记且来源列表置于操作区上方', async () => {
+    localStorage.clear()
+    try {
+      dataState.apiLive = false
+      vi.spyOn(api, 'messages').mockResolvedValue({ ...page(1, 1), conversions: [] })
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      addNote.mockReset().mockResolvedValueOnce('note-ai-1')
+
+      await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [1]
+      await flushPromises()
+
+      const openAiBtn = w.findAll('footer button').find((b) => b.text().trim() === '整理 1 条文字')!
+      await openAiBtn.trigger('click')
+      await flushPromises()
+
+      const drawer = w.get('aside.im-drawer.im-drawer-ai')
+      const bodyEl = drawer.get('.im-ai-body')
+      const footerEl = drawer.get('.im-ai-footer')
+      expect(bodyEl.find('.im-ai-sources .im-result .im-result-text').exists()).toBe(true)
+      expect(footerEl.find('.im-result').exists()).toBe(false)
+      expect(bodyEl.element.compareDocumentPosition(footerEl.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+      const saveBtn = footerEl.findAll('button').find((b) => b.text().trim() === '存为小记')!
+      expect(saveBtn.attributes('disabled')).toBeUndefined()
       await saveBtn.trigger('click')
       await flushPromises()
 
       expect(addNote).toHaveBeenCalledTimes(1)
-      expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-note').exists()).toBe(true)
-      expect(w.get('[data-seq="1"] .im-conv-chip.is-note').text()).toBe('小记')
+      expect(addNote.mock.calls[0]?.[5]).toMatchObject({ requirePersisted: true })
+      expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(true)
     } finally {
       localStorage.clear()
     }
