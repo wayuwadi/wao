@@ -15,7 +15,7 @@ const props = withDefaults(
     icon?: string
     closeDisabled?: boolean
     maskClosable?: boolean
-    appearance?: 'default' | 'compact' | 'palette'
+    appearance?: 'default' | 'compact' | 'palette' | 'frameless'
   }>(),
   { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', closeDisabled: false, maskClosable: true, appearance: 'default' },
 )
@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
       <section
         ref="dialog"
         class="settings-dialog-shell"
-        :class="{ compact: appearance === 'compact', palette: appearance === 'palette' }"
+        :class="{ compact: appearance === 'compact', palette: appearance === 'palette', frameless: appearance === 'frameless' }"
         :style="{ '--settings-dialog-width': width, '--settings-dialog-height': height }"
         :role="embedded ? 'region' : 'dialog'"
         :aria-modal="embedded ? undefined : true"
@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
         tabindex="-1"
         @keydown="trap"
       >
-        <header v-if="appearance !== 'palette'" class="dialog-heading">
+        <header v-if="appearance !== 'palette' && appearance !== 'frameless'" class="dialog-heading">
           <div v-if="appearance !== 'compact'" class="title-icon"><i :class="icon" aria-hidden="true"></i></div>
           <div class="dialog-title">
             <h2
@@ -231,6 +231,9 @@ p {
   max-height: min(620px, calc(100dvh - 96px));
 }
 .settings-dialog-shell.palette .dialog-content {
+  overflow: hidden;
+}
+.settings-dialog-shell.frameless .dialog-content {
   overflow: hidden;
 }
 @media (pointer: coarse) {
