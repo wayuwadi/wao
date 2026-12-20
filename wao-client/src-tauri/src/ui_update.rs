@@ -277,6 +277,12 @@ fn reloads_with_workspace(label: &str) -> bool {
     !label.starts_with("screenshot-") && !label.starts_with("lookup-")
 }
 
+fn reload_target_after_apply(label: &str) -> bool {
+    reloads_with_workspace(label)
+        && !label.starts_with("quick-note-")
+        && !label.starts_with("orca-picker-")
+}
+
 fn watch_trial(app: tauri::AppHandle, ui: &'static Mutex<Runtime>, sequence: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(READY_TIMEOUT);
@@ -398,13 +404,6 @@ pub(super) fn command(
         "ui_apply" => {
             let mut windows = app.webview_windows();
             windows.retain(|label, _| reloads_with_workspace(label));
-            let saved: HashSet<String> = serde_json::from_value(args["windows"].clone())?;
-            if windows
-                .keys()
-                .any(|label| label != "main" && !saved.contains(label))
-            {
-                return Err("窗口已变化，请重新保存并刷新".into());
-            }
             let mut state = lock()?;
             if args["sequence"].as_u64().is_none() || state.status()["sequence"] != args["sequence"]
             {
@@ -427,7 +426,14 @@ pub(super) fn command(
             super::quick_note::clear(app);
             super::orca_picker::clear(app);
             for (label, window) in &windows {
-                if !label.starts_with("quick-note-") && !label.starts_with("orca-picker-") { window.reload()?; }
+                if reload_target_after_apply(label) {
+                    if let Err(err) = window.reload() {
+                        if label == "main" {
+                            return Err(err.into());
+                        }
+                        eprintln!("wao ui_update: peer window {label} reload skipped: {err}");
+                    }
+                }
             }
             Ok(Value::Null)
         }
@@ -504,9 +510,15 @@ mod tests {
     fn ui_refresh_keeps_independent_tools_open() {
         for label in ["main", "reader-demo", "chat-demo"] {
             assert!(reloads_with_workspace(label));
+            assert!(reload_target_after_apply(label));
+        }
+        for label in ["quick-note-1", "orca-picker-1"] {
+            assert!(reloads_with_workspace(label));
+            assert!(!reload_target_after_apply(label));
         }
         for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "lookup-id"] {
             assert!(!reloads_with_workspace(label));
+            assert!(!reload_target_after_apply(label));
         }
     }
 

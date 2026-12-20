@@ -1857,14 +1857,6 @@ async fn workspace(
             return Ok(json!(screenshot::update_windows(&app)?));
         }
         if action == "install_update" {
-            #[cfg(target_os = "macos")]
-            let saved: Vec<String> = serde_json::from_value(args["windows"].clone())?;
-            #[cfg(target_os = "macos")]
-            {
-                if screenshot::update_windows(&app)?.iter().any(|label| !saved.contains(label)) {
-                    return Err("请先保存新打开的窗口，再重试升级".into());
-                }
-            }
             if v.prepared.as_ref().ok_or("请重新检查更新")?.version() != text(&args, "version")? {
                 return Err("版本已变化，请重新检查更新".into());
             }
@@ -1872,7 +1864,7 @@ async fn workspace(
             let home = app.path().home_dir()?;
             let cookies = v.cookies.clone();
             #[cfg(target_os = "macos")]
-            let temporary_pins = screenshot::save_for_restart(&app, &saved)?;
+            let temporary_pins = screenshot::save_for_restart(&app);
             let prepared = v.prepared.take().ok_or("请重新检查更新")?;
             drop(guard);
             let result: Result<()> = match &prepared {

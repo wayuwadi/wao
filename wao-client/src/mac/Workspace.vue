@@ -388,7 +388,7 @@ const updater = autoUpdate({
     import.meta.env.PROD && !!session.value?.online && navigator.onLine,
   prepare: () => call("prepare_update"),
   wait: () => {
-    blocking.value?.showModal()
+    if (!blocking.value?.open) blocking.value?.showModal()
     return waitForIdle(() => syncing.value || busy.value || saving.value > 0, 1500)
   },
   save: () => saveForUpdate(1500),

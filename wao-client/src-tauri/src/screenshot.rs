@@ -715,27 +715,30 @@ pub(super) fn update_windows(app: &tauri::AppHandle) -> super::Result<Vec<String
         .collect())
 }
 
-pub(super) fn save_for_restart(
-    app: &tauri::AppHandle,
-    saved: &[String],
-) -> super::Result<Option<rusqlite::Connection>> {
+fn checkpoint_for_restart_best_effort(state: &Inner) -> Option<rusqlite::Connection> {
+    archive::checkpoint_best_effort(state)
+}
+
+// 升级重启前限时尽力保存已有贴图；截图/贴图状态变化、锁繁忙或存档失败仅记日志，绝不阻断升级。
+pub(super) fn save_for_restart(app: &tauri::AppHandle) -> Option<rusqlite::Connection> {
     let state = app.state::<ScreenshotState>();
-    let guard = state.0.lock().map_err(|_| "无法读取截图状态")?;
-    if guard.saving.is_some()
-        || guard.active.as_ref().is_some_and(|s| {
-            s.region.is_some()
-                || !saved
-                    .iter()
-                    .any(|label| label.starts_with(&format!("screenshot-overlay-{}-", s.id)))
-        })
-        || guard
-            .pins
-            .keys()
-            .any(|id| !saved.contains(&format!("screenshot-pin-{id}")))
-    {
-        return Err("请等待新打开的截图或贴图保存后再升级".into());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    loop {
+        match state.0.try_lock() {
+            Ok(guard) => return checkpoint_for_restart_best_effort(&guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    eprintln!("wao screenshot: lock busy during save_for_restart (continuing upgrade)");
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                eprintln!("wao screenshot: lock poisoned during save_for_restart (continuing upgrade)");
+                return None;
+            }
+        }
     }
-    archive::checkpoint(&guard).map_err(|_| "无法保存贴图，已保留原窗口".into())
 }
 
 pub(super) fn cancel_restart(temporary: Option<rusqlite::Connection>) {
@@ -2652,6 +2655,48 @@ mod tests {
         for label in ["lookup-window", "screenshot-pin-123", "chat-a", "reader-a"] {
             assert!(needs_save(label, None));
         }
+    }
+
+    #[test]
+    fn restart_checkpoint_is_best_effort_with_active_capture_and_unwritable_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shots/pins.db");
+        let key = crate::mac::hash(b"restart-test");
+        let mut state = Inner {
+            archive_key: Some((path.clone(), key.clone())),
+            saving: Some("active-capture".into()),
+            ..Default::default()
+        };
+        state.pins.insert(
+            "pin-new".into(),
+            PinRecord {
+                id: "pin-new".into(),
+                text: Some("preserve me".into()),
+                ..Default::default()
+            },
+        );
+        // 即使存在进行中的截图保存与新贴图，仍尽力写入临时存档且绝不报错阻断升级。
+        let temp = checkpoint_for_restart_best_effort(&state);
+        assert!(temp.is_some());
+        drop(temp);
+        assert!(path.is_file());
+
+        // 存档路径不可写时仅记录告警并返回 None，不阻断升级。
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, "blocked").unwrap();
+        let mut broken = Inner {
+            archive_key: Some((blocker.join("pins.db"), key)),
+            ..Default::default()
+        };
+        broken.pins.insert(
+            "pin-err".into(),
+            PinRecord {
+                id: "pin-err".into(),
+                text: Some("cannot save".into()),
+                ..Default::default()
+            },
+        );
+        assert!(checkpoint_for_restart_best_effort(&broken).is_none());
     }
 
     #[test]

@@ -26,8 +26,64 @@ pub(super) fn disable(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn checkpoint_best_effort(state: &Inner) -> Option<Connection> {
+    if state.pins.is_empty() {
+        return None;
+    }
+    let temporary = if state.archive.is_none() {
+        let Some((path, key)) = state.archive_key.as_ref() else {
+            eprintln!("wao screenshot_archive: missing archive key during restart checkpoint");
+            return None;
+        };
+        if let Some(parent) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                eprintln!("wao screenshot_archive: create_dir_all failed during restart checkpoint: {err}");
+                return None;
+            }
+        }
+        match open(path, key) {
+            Ok(db) => Some(db),
+            Err(err) => {
+                eprintln!("wao screenshot_archive: open failed during restart checkpoint: {err}");
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    let db = state.archive.as_ref().or(temporary.as_ref())?;
+    let tx = match db.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(err) => {
+            eprintln!("wao screenshot_archive: begin tx failed during restart checkpoint: {err}");
+            return None;
+        }
+    };
+    if let Err(err) = tx.execute("DELETE FROM pins", []) {
+        eprintln!("wao screenshot_archive: clear pins failed during restart checkpoint: {err}");
+        return None;
+    }
+    for (id, pin) in &state.pins {
+        if let Err(err) = save_pin(&tx, pin, true) {
+            eprintln!("wao screenshot_archive: save pin {id} failed during restart checkpoint: {err}");
+        }
+    }
+    if temporary.is_some() {
+        if let Err(err) = set(&tx, "restore", "once") {
+            eprintln!("wao screenshot_archive: mark restore=once failed during restart checkpoint: {err}");
+            return None;
+        }
+    }
+    if let Err(err) = tx.commit() {
+        eprintln!("wao screenshot_archive: commit failed during restart checkpoint: {err}");
+        return None;
+    }
+    temporary
+}
+
 // A confirmed restart can carry open pins across once without enabling
 // history or persistent pin recovery for subsequent sessions.
+#[cfg(test)]
 pub(super) fn checkpoint(state: &Inner) -> Result<Option<Connection>> {
     if state.pins.is_empty() {
         return Ok(None);

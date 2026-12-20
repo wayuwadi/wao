@@ -136,19 +136,62 @@ impl Release {
             return Err("安装包身份或版本不符".into());
         }
         let backup = home.join("Library/Application Support/WAO-Local-Updater");
-        let tmp = tempfile::tempdir_in(&backup)?;
-        let archive = tmp.path().join("previous.zip");
-        if !Command::new("/usr/bin/ditto")
-            .args(["-c", "-k", "--keepParent"])
-            .arg(target)
-            .arg(&archive)
-            .status()?
-            .success()
-        {
-            return Err("无法备份旧版".into());
-        }
-        fs::rename(archive, backup.join("previous.zip"))?;
+        backup_previous_best_effort(target, &backup);
         swap_contents(target, &app)
+    }
+}
+
+fn cleanup_stale_backup_temps(backup_dir: &Path) {
+    let Ok(entries) = fs::read_dir(backup_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(".wao-prev-") || name.starts_with(".tmp") {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn backup_previous(target: &Path, backup_dir: &Path) -> Result<()> {
+    fs::create_dir_all(backup_dir)?;
+    cleanup_stale_backup_temps(backup_dir);
+    let tmp = tempfile::Builder::new()
+        .prefix(".wao-prev-")
+        .tempdir_in(backup_dir)?;
+    let archive = tmp.path().join("previous.zip");
+    if !Command::new("/usr/bin/ditto")
+        .args(["-c", "-k", "--keepParent"])
+        .arg(target)
+        .arg(&archive)
+        .status()?
+        .success()
+    {
+        return Err("无法备份旧版".into());
+    }
+    let dest = backup_dir.join("previous.zip");
+    if let Err(first_err) = fs::rename(&archive, &dest) {
+        // 旧版 previous.zip 可能是只读或历史遗留文件，先移除再原子覆盖。
+        let _ = fs::remove_file(&dest);
+        fs::rename(&archive, &dest).map_err(|_| first_err)?;
+    }
+    Ok(())
+}
+
+// 升级安装前尽力保留旧版 previous.zip；任何备份目录权限/磁盘/覆盖异常仅记日志，绝不阻断已验签新包替换。
+fn backup_previous_best_effort(target: &Path, backup_dir: &Path) {
+    if let Err(err) = backup_previous(target, backup_dir) {
+        eprintln!(
+            "wao local_update: previous.zip backup failed (continuing upgrade): {err}"
+        );
     }
 }
 
@@ -253,5 +296,35 @@ mod tests {
             find_staged_bundle(dir.path()),
             Some(dir.path().join("WAO.app"))
         );
+    }
+
+    #[test]
+    fn backup_previous_cleans_stale_temps_overwrites_existing_and_never_blocks_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("WAO.app");
+        fs::create_dir_all(target.join("Contents")).unwrap();
+        fs::write(target.join("Contents/Info.plist"), "demo").unwrap();
+
+        let backup_dir = dir.path().join("updater");
+        let stale = backup_dir.join(".wao-prev-stale");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("leftover"), "old").unwrap();
+
+        let existing = backup_dir.join("previous.zip");
+        fs::write(&existing, "old-zip").unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o444)).unwrap();
+
+        backup_previous(&target, &backup_dir).unwrap();
+        assert!(!stale.exists());
+        assert!(existing.is_file());
+        assert!(fs::metadata(&existing).unwrap().len() > 16);
+
+        // 备份目录不可创建时（被同名普通文件占用），尽力备份记录告警但不中断升级。
+        let blocked = dir.path().join("blocked-dir");
+        fs::write(&blocked, "not-a-dir").unwrap();
+        assert!(backup_previous(&target, &blocked).is_err());
+        backup_previous_best_effort(&target, &blocked);
     }
 }
