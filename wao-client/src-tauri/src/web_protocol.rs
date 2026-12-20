@@ -575,6 +575,10 @@ fn collect_chat_attachment(method: &str, path: &str) -> bool {
         && idx.bytes().all(|b| b.is_ascii_digit()) && idx.parse::<u32>().is_ok_and(|n| n <= 10000)
 }
 
+fn upload_chat_image(method: &str, path: &str) -> bool {
+    method == "POST" && path == "/api/images"
+}
+
 fn create_chat_note(method: &str, path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     let ["", "api", "docs", "notes", id] = parts.as_slice() else {
@@ -876,6 +880,7 @@ fn forward_request(
             && !dest.path().contains('%')
             && ((method_is_get && dest.path() == "/api/auth/session")
                 || collect_chat_attachment(req.method().as_str(), dest.path())
+                || upload_chat_image(req.method().as_str(), dest.path())
                 || create_chat_note(req.method().as_str(), dest.path())
                 || create_chat_task_operation(req.method().as_str(), dest.path())
                 || allowed_chat_orca_path(req.method().as_str(), dest.path())
@@ -1407,6 +1412,17 @@ mod chat_file_tests {
         assert!(!super::create_chat_task_operation("PUT", "/api/tasks/t1/operations/"));
         let too_long = format!("/api/tasks/{}/operations/op1", "a".repeat(65));
         assert!(!super::create_chat_task_operation("PUT", &too_long));
+    }
+
+    #[test]
+    fn chat_window_only_uploads_images_with_exact_post() {
+        assert!(super::upload_chat_image("POST", "/api/images"));
+        assert!(!super::upload_chat_image("GET", "/api/images"));
+        assert!(!super::upload_chat_image("PUT", "/api/images"));
+        assert!(!super::upload_chat_image("DELETE", "/api/images"));
+        assert!(!super::upload_chat_image("POST", "/api/images/"));
+        assert!(!super::upload_chat_image("POST", "/api/images/1/raw"));
+        assert!(!super::upload_chat_image("POST", "/api/images/../vault"));
     }
 
     #[test]

@@ -469,11 +469,33 @@ final class Workspace: ObservableObject {
         try? drafts.storeCachedMessageConversions(encoded)
     }
 
-    func collectMessageToTodo(_ message: Message, in room: String) async throws -> String {
+    func collectMessageToTodo(
+        _ message: Message,
+        in room: String,
+        roomTitle: String? = nil,
+        attachments: [Attachment] = []
+    ) async throws -> String {
         if hasOwnTodo(in: room, seq: message.seq, server: timelines[room]?.conversions[message.seq] ?? []) {
             return "已转待办"
         }
-        let draft = TodoDraft.fromMessage(message, room: room)
+        var filesBySeq = timelines[room]?.files ?? [:]
+        if !attachments.isEmpty { filesBySeq[message.seq] = attachments }
+        let resolvedAttachments = ChatConversionPayload.attachments(for: message, in: filesBySeq)
+        let imageAtts = ChatConversionPayload.imageAttachments(in: [message], filesBySeq: [message.seq: resolvedAttachments])
+        var imageUrls: [String: String] = [:]
+        if !imageAtts.isEmpty {
+            guard network.isOnline else {
+                throw APIError.server("转存包含图片的消息需要联网")
+            }
+            imageUrls = try await api.materializeChatImages(room: room, target: "todo", attachments: imageAtts)
+        }
+        let draft = TodoDraft.fromMessage(
+            message,
+            room: room,
+            roomTitle: roomTitle,
+            attachments: resolvedAttachments,
+            imageUrls: imageUrls
+        )
         let synced = try await saveTodoLocalFirst(draft)
         markConvertedToTodo(room: room, seq: message.seq, todoId: draft.id)
         if synced {
@@ -482,21 +504,46 @@ final class Workspace: ObservableObject {
         return synced ? "任务已添加到我的收集箱" : "已转待办并保存本机，联网后自动同步"
     }
 
-    func collectMessagesToTodo(_ messages: [Message], in room: String) async throws -> String {
+    func collectMessagesToTodo(
+        _ messages: [Message],
+        in room: String,
+        roomTitle: String? = nil,
+        attachmentsBySeq: [Int: [Attachment]] = [:]
+    ) async throws -> String {
         let valid = messages.filter { !$0.recalled && $0.seq > 0 }.sorted { $0.seq < $1.seq }
         guard !valid.isEmpty else { return "请选择有效消息" }
-        if valid.count == 1, let single = valid.first {
-            return try await collectMessageToTodo(single, in: room)
+        var mergedFiles = timelines[room]?.files ?? [:]
+        for (seq, list) in attachmentsBySeq where !list.isEmpty {
+            mergedFiles[seq] = list
         }
+        if valid.count == 1, let single = valid.first {
+            return try await collectMessageToTodo(
+                single,
+                in: room,
+                roomTitle: roomTitle,
+                attachments: ChatConversionPayload.attachments(for: single, in: mergedFiles)
+            )
+        }
+        let imageAtts = ChatConversionPayload.imageAttachments(in: valid, filesBySeq: mergedFiles)
+        var imageUrls: [String: String] = [:]
+        if !imageAtts.isEmpty {
+            guard network.isOnline else {
+                throw APIError.server("转存包含图片的消息需要联网")
+            }
+            imageUrls = try await api.materializeChatImages(room: room, target: "todo", attachments: imageAtts)
+        }
+        let built = ChatConversionPayload.buildTodo(
+            messages: valid,
+            room: room,
+            roomTitle: roomTitle,
+            filesBySeq: mergedFiles,
+            imageUrls: imageUrls
+        )
         var draft = TodoDraft(due: "")
-        let first = valid[0]
-        draft.title = String((first.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "聊天待办").prefix(80))
-        draft.desc = valid.map { m in
-            let text = m.body.trimmed.isEmpty ? (m.fileName ?? "附件") : m.body.trimmed
-            return "[\(m.seq)] \(m.author) · \(m.createdAt.shortTime)\n\(text)"
-        }.joined(separator: "\n\n")
+        draft.title = built.title
+        draft.desc = built.desc
         draft.sourceRoom = room
-        draft.sourceSeq = first.seq
+        draft.sourceSeq = valid[0].seq
         let synced = try await saveTodoLocalFirst(draft)
         let seqs = valid.map(\.seq)
         for seq in seqs {

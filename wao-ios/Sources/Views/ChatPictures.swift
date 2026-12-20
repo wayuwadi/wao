@@ -130,8 +130,6 @@ struct DraftPhoto: View {
 }
 
 extension Attachment {
-    var isImage: Bool { mediaType?.hasPrefix("image/") == true }
-
     func previewKey(room: String, nonce: String?) -> String {
         if let nonce { return "sent/\(nonce)/\(idx)" }
         return "received/\(room)/\(seq)/\(idx)"

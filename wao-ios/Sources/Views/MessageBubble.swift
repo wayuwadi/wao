@@ -149,7 +149,7 @@ struct MessageBubble: View {
                                 Label(hasOwnTodo ? "已转待办" : "转任务",
                                       systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square")
                             }.disabled(hasOwnTodo)
-                            if !message.body.trimmed.isEmpty {
+                            if !message.body.trimmed.isEmpty || !files.isEmpty {
                                 Button { action(.note) } label: {
                                     Label(conversions.contains(where: { $0.mine && $0.kind == .note }) ? "再次转小记" : "转小记", systemImage: "note.text")
                                 }

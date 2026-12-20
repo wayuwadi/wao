@@ -18,6 +18,7 @@ struct TodoDetailSheet: View {
     @State private var executionStart = Date.now
     @State private var executionEnd = Date.now.addingTimeInterval(3600)
     @State private var loadingDetail = false
+    @State private var editingRawDesc = false
 
     let projects: [TodoProject]
     let onSaved: () -> Void
@@ -156,7 +157,8 @@ struct TodoDetailSheet: View {
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
             if let desc = latest.desc, !desc.isEmpty {
-                LinkableText(desc)
+                let conflictSummary = NoteBody(desc).summary
+                LinkableText(conflictSummary.isEmpty ? desc : conflictSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -286,14 +288,49 @@ struct TodoDetailSheet: View {
 
             Divider().opacity(0.5)
 
-            TextField("添加备注或详细说明…", text: $draft.desc, axis: .vertical)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .lineLimit(3...12)
-                .multilineTextAlignment(.leading)
-                .onChange(of: draft.desc) { _, _ in bumpOperation() }
+            let descBody = NoteBody(draft.desc)
+            if !descBody.images.isEmpty && !editingRawDesc {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(descBody.parts.indices, id: \.self) { index in
+                        switch descBody.parts[index] {
+                        case .text(let text):
+                            LinkableText(text)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                        case .image(let position):
+                            NoteImageButton(images: descBody.images, index: position)
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("编辑备注") { editingRawDesc = true }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.wao)
+                            .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                TextField("添加备注或详细说明…", text: $draft.desc, axis: .vertical)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3...12)
+                    .multilineTextAlignment(.leading)
+                    .onChange(of: draft.desc) { _, _ in bumpOperation() }
 
-            DetectedLinksStrip(texts: [draft.title, draft.desc])
+                if !descBody.images.isEmpty {
+                    NoteImageStrip(images: descBody.images)
+                    HStack {
+                        Spacer()
+                        Button("完成预览") { editingRawDesc = false }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.wao)
+                            .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            DetectedLinksStrip(texts: [draft.title, descBody.images.isEmpty ? draft.desc : descBody.summary])
         }
         .padding(14)
         .background(TodoTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

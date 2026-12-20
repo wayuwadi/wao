@@ -323,6 +323,26 @@ export const fetchConversions = (id: string, seqs: number[]) =>
   data<MessageConversion[]>(
     http.get(path + '/' + id + '/conversions', { params: { seqs: seqs.join(',') } }),
   )
+export type ChatImageMaterializeTarget = 'todo' | 'note'
+export interface MaterializeChatImageRef {
+  seq: number
+  idx: number
+}
+export interface MaterializedChatImage {
+  seq: number
+  idx: number
+  id: string
+  url: string
+  previewUrl?: string | null
+  name: string
+}
+export const materializeChatImages = (
+  id: string,
+  input: { target: ChatImageMaterializeTarget; attachments: MaterializeChatImageRef[] },
+) =>
+  data<MaterializedChatImage[]>(
+    http.post(path + '/' + id + '/images/materialize', input, { timeout: 120_000 }),
+  )
 export const recordConversion = (
   id: string,
   seq: number,

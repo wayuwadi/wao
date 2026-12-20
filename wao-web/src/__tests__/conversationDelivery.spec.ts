@@ -2571,6 +2571,16 @@ describe('聊天发送与阅读', () => {
         conversions: [],
       }
       const messagesSpy = vi.spyOn(api, 'messages').mockResolvedValue(imagePage)
+      const materializeSpy = vi.spyOn(api, 'materializeChatImages').mockResolvedValue([
+        {
+          seq: 1,
+          idx: 0,
+          id: 'img-todo-1',
+          url: '/api/images/img-todo-1/raw',
+          previewUrl: '/api/images/img-todo-1/preview',
+          name: 'shot.png',
+        },
+      ])
       const desktopSync = vi.fn().mockResolvedValue(undefined)
       const recordDeferred = defer<api.MessageConversion[]>()
       const recordSpy = vi.spyOn(api, 'recordConversionsBatch').mockReturnValueOnce(recordDeferred.promise)
@@ -2580,6 +2590,13 @@ describe('聊天发送与阅读', () => {
       await start({ ...room, lastSeq: 1, readSeq: 1 }, document.body)
       await w.get('[data-seq="1"] [aria-label="转任务"]').trigger('click')
       await flushPromises()
+      expect(materializeSpy).toHaveBeenCalledWith('r', { target: 'todo', attachments: [{ seq: 1, idx: 0 }] })
+      expect(addTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'shot.png',
+          desc: expect.stringContaining('![shot.png](/api/images/img-todo-1/raw)'),
+        }),
+      )
 
       // 0ms 乐观显示在气泡底部 .im-bubble-meta-row 中
       expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-todo').exists()).toBe(true)
@@ -2642,6 +2659,16 @@ describe('聊天发送与阅读', () => {
         conversions: [],
       }
       vi.spyOn(api, 'messages').mockResolvedValue(imagePage)
+      vi.spyOn(api, 'materializeChatImages').mockResolvedValue([
+        {
+          seq: 1,
+          idx: 0,
+          id: 'img-multi-1',
+          url: '/api/images/img-multi-1/raw',
+          previewUrl: '/api/images/img-multi-1/preview',
+          name: 'shot.png',
+        },
+      ])
       vi.spyOn(api, 'recordConversionsBatch').mockRejectedValue({ response: { status: 404 } })
       vi.spyOn(http, 'post').mockRejectedValue({ response: { status: 404 } })
       addTask.mockReset().mockResolvedValueOnce({ task: { id: 'multi-img-todo' }, persisted: true })
@@ -2737,6 +2764,16 @@ describe('聊天发送与阅读', () => {
         conversions: [],
       }
       vi.spyOn(api, 'messages').mockResolvedValue(mixedPage)
+      const materializeSpy = vi.spyOn(api, 'materializeChatImages').mockResolvedValue([
+        {
+          seq: 1,
+          idx: 0,
+          id: 'img-note-1',
+          url: '/api/images/img-note-1/raw',
+          previewUrl: '/api/images/img-note-1/preview',
+          name: 'design.png',
+        },
+      ])
       vi.spyOn(api, 'fetchConversions').mockRejectedValue({ response: { status: 404 } })
       addNote.mockReset().mockResolvedValueOnce('note-1').mockResolvedValueOnce('note-2')
 
@@ -2744,9 +2781,10 @@ describe('聊天发送与阅读', () => {
       await w.get('[data-seq="1"] [aria-label="转小记"]').trigger('click')
       await flushPromises()
 
+      expect(materializeSpy).toHaveBeenCalledWith('r', { target: 'note', attachments: [{ seq: 1, idx: 0 }] })
       expect(w.find('aside.im-drawer').exists()).toBe(false)
       expect(addNote).toHaveBeenCalledTimes(1)
-      expect(addNote.mock.calls[0]?.[0]).toBe('图文说明\n\n![design.png](/api/conversations/r/files/1)')
+      expect(addNote.mock.calls[0]?.[0]).toBe('图文说明\n\n![design.png](/api/images/img-note-1/raw)')
       expect(addNote.mock.calls[0]?.[1]).toBe('图文说明')
       expect(addNote.mock.calls[0]?.[5]).toMatchObject({
         autoTitle: false,
@@ -2855,6 +2893,128 @@ describe('聊天发送与阅读', () => {
       expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(true)
     } finally {
       delete window.waoDesktop
+      localStorage.clear()
+    }
+  })
+
+  it('单条图文、纯通用图名与多选混排转待办/转小记均写入图片实体且物化失败不贴假标', async () => {
+    localStorage.clear()
+    try {
+      const mixedPage: api.Page = {
+        messages: [
+          {
+            seq: 3658,
+            author: '娃哥',
+            senderId: 'b',
+            createdAt: '2026-12-20T18:37:36',
+            revision: 0,
+            recalled: false,
+            body: '在聊天的时候，这一层我也是希望能够收起来的',
+            replySeq: null,
+            quote: null,
+            fileName: 'image.png',
+            mediaType: 'image/png',
+          },
+          {
+            seq: 3659,
+            author: '娃哥',
+            senderId: 'b',
+            createdAt: '2026-12-20T18:38:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'image.png',
+            mediaType: 'image/png',
+          },
+          {
+            seq: 3660,
+            author: '娃弟',
+            senderId: 'other',
+            createdAt: '2026-12-20T18:38:10',
+            revision: 0,
+            recalled: false,
+            body: '附上 PDF 说明',
+            replySeq: null,
+            quote: null,
+            fileName: 'spec.pdf',
+            mediaType: 'application/pdf',
+          },
+        ],
+        reactions: [],
+        conversions: [],
+      }
+      vi.spyOn(api, 'messages').mockResolvedValue(mixedPage)
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      vi.spyOn(api, 'recordConversionsBatch').mockResolvedValue([])
+      const materializeSpy = vi
+        .spyOn(api, 'materializeChatImages')
+        .mockRejectedValueOnce(new Error('图床暂不可用'))
+        .mockResolvedValueOnce([
+          { seq: 3658, idx: 0, id: 'img3658', url: '/api/images/img3658/raw', name: 'image.png' },
+        ])
+        .mockResolvedValueOnce([
+          { seq: 3659, idx: 0, id: 'img3659', url: '/api/images/img3659/raw', name: 'image.png' },
+        ])
+        .mockResolvedValueOnce([
+          { seq: 3658, idx: 0, id: 'img3658n', url: '/api/images/img3658n/raw', name: 'image.png' },
+          { seq: 3659, idx: 0, id: 'img3659n', url: '/api/images/img3659n/raw', name: 'image.png' },
+        ])
+      addTask.mockReset()
+        .mockResolvedValueOnce({ task: { id: 'todo-3658' }, persisted: true })
+        .mockResolvedValueOnce({ task: { id: 'todo-3659' }, persisted: true })
+      addNote.mockReset().mockResolvedValueOnce('note-multi')
+
+      await start({ ...room, lastSeq: 3660, readSeq: 3660 }, document.body)
+
+      // 物化失败时不调用 addTask、不贴假标，并显示错误提示
+      await w.get('[data-seq="3658"] [aria-label="转任务"]').trigger('click')
+      await flushPromises()
+      expect(addTask).not.toHaveBeenCalled()
+      expect(w.find('[data-seq="3658"] .im-conv-chip.is-todo').exists()).toBe(false)
+      expect(w.get('[role="alert"]').text()).toContain('图床暂不可用')
+
+      // 重试单条图文消息（seq 3658）：标题保留文字，正文包含真实图片实体
+      await w.get('[data-seq="3658"] [aria-label="转任务"]').trigger('click')
+      await flushPromises()
+      expect(addTask).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          title: '在聊天的时候，这一层我也是希望能够收起来的',
+          desc: expect.stringContaining('![image.png](/api/images/img3658/raw)'),
+        }),
+      )
+      expect(addTask.mock.calls[0]?.[0].desc).not.toMatch(/\nimage\.png$/)
+
+      // 纯通用图名（seq 3659）：待办标题优化为「测试 · 图片待办」，不再是裸 image.png
+      await w.get('[data-seq="3659"] [aria-label="转任务"]').trigger('click')
+      await flushPromises()
+      expect(addTask).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          title: '测试 · 图片待办',
+          desc: expect.stringContaining('![image.png](/api/images/img3659/raw)'),
+        }),
+      )
+
+      // 多选混排点击底栏「转小记」：物化全部图片并保留 PDF 附件链接
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [3658, 3659, 3660]
+      await flushPromises()
+      const multiNoteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().trim() === '转小记')!
+      await multiNoteBtn.trigger('click')
+      await flushPromises()
+      expect(materializeSpy).toHaveBeenLastCalledWith('r', {
+        target: 'note',
+        attachments: [
+          { seq: 3658, idx: 0 },
+          { seq: 3659, idx: 0 },
+        ],
+      })
+      expect(addNote).toHaveBeenCalledTimes(1)
+      expect(addNote.mock.calls[0]?.[0]).toContain('![image.png](/api/images/img3658n/raw)')
+      expect(addNote.mock.calls[0]?.[0]).toContain('![image.png](/api/images/img3659n/raw)')
+      expect(addNote.mock.calls[0]?.[0]).toContain('[附件 · spec.pdf](/api/conversations/r/files/3660)')
+    } finally {
       localStorage.clear()
     }
   })

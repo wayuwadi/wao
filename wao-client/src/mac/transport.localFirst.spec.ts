@@ -508,4 +508,70 @@ describe("transport localFirst", () => {
       "请先联网下载此内容",
     );
   });
+
+  it("localFirst 下聊天图片物化接口直连远端且已存待办与小记中的图片路径会被离线缓存引用扫描", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn(async (cfg) => ({
+      data: {
+        code: 0,
+        message: "success",
+        data: [
+          {
+            seq: 12,
+            idx: 0,
+            id: "imgabc123",
+            url: "/api/images/imgabc123/raw",
+            previewUrl: "/api/images/imgabc123/preview",
+            name: "image.png",
+          },
+        ],
+      },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: cfg,
+    }));
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    const res = await http.post("/api/conversations/room1/images/materialize", {
+      target: "todo",
+      attachments: [{ seq: 12, idx: 0 }],
+    });
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(res.data.data[0].url).toBe("/api/images/imgabc123/raw");
+    expect(host.domainStore!.getOutbox()).toHaveLength(0);
+
+    const { references } = await import("./attachments");
+    const taskRow = {
+      key: "k-task",
+      files: [],
+      dirty: false,
+      deleted: false,
+      deadline: 0,
+      value: {
+        id: "t1",
+        kind: "task" as const,
+        title: "检查界面",
+        body: "娃哥 · 2026-12-20\n\n![image.png](/api/images/imgabc123/raw)",
+        shared: false,
+        parent: null,
+        folder: null,
+        rich: null,
+        version: "1",
+      },
+    };
+    const noteRow = {
+      ...taskRow,
+      key: "k-note",
+      value: {
+        ...taskRow.value,
+        id: "n1",
+        kind: "note" as const,
+        rich: { version: 1, document: null, markdown: "![image.png](/api/images/imgabc123/raw)" },
+      },
+    };
+    expect(references(taskRow)).toEqual(["/api/images/imgabc123/raw"]);
+    expect(references(noteRow)).toEqual(["/api/images/imgabc123/raw"]);
+  });
 });

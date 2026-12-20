@@ -394,6 +394,22 @@ class ConversationControllerTest {
         assertThatThrownBy(() -> controller.profileImage(request, "g1", "bot1")).isInstanceOf(NotFoundException.class);
     }
 
+    @Test void materializeImagesDelegatesWithAuthenticatedMember() {
+        var materializer = mock(cn.wayuwa.wao.service.ConversationImageMaterializeService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "imageMaterializer", materializer);
+        when(current.id(request)).thenReturn("me");
+        var refs = List.of(new cn.wayuwa.wao.service.ConversationImageMaterializeService.AttachmentRef(42L, 0));
+        var expected = List.of(new cn.wayuwa.wao.service.ConversationImageMaterializeService.MaterializedImage(
+                42L, 0, "img-42", "/api/images/img-42/raw", "/api/images/img-42/preview", "image.png"));
+        when(materializer.materialize("me", "r1", "todo", refs)).thenReturn(expected);
+
+        var res = controller.materializeImages(
+                request, "r1", new ConversationController.MaterializeImagesRequest("todo", refs));
+
+        assertThat(res.data()).isEqualTo(expected);
+        verify(materializer).materialize("me", "r1", "todo", refs);
+    }
+
     private static byte[] largeJpeg() throws IOException {
         var image = new java.awt.image.BufferedImage(1800, 1200, java.awt.image.BufferedImage.TYPE_INT_RGB);
         var pixels = ((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData();

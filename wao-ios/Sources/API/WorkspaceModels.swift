@@ -162,6 +162,15 @@ struct Attachment: Identifiable, Codable, Equatable {
     let mediaType: String?
     var id: Int { idx }
     var orcaKey: String { "\(seq):\(idx)" }
+    var isImage: Bool {
+        let mime = mediaType?.lowercased() ?? ""
+        if mime.hasPrefix("image/") { return true }
+        if mime.isEmpty || mime == "application/octet-stream" {
+            let ext = (fileName as NSString).pathExtension.lowercased()
+            return ["png", "jpg", "jpeg", "gif", "webp"].contains(ext)
+        }
+        return false
+    }
     var isVideo: Bool {
         mediaType?.hasPrefix("video/") == true ||
             ["mp4", "mov", "m4v"].contains((fileName as NSString).pathExtension.lowercased())

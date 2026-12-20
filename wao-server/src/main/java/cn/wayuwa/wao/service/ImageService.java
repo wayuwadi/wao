@@ -41,10 +41,18 @@ public class ImageService {
     @org.springframework.context.annotation.Lazy
     private NoteOriginalService noteOriginals;
 
+    /** 聊天消息独立转存到待办/小记的图床来源标识。 */
+    public static final String CHAT_TODO_SOURCE = "任务 · 聊天转存";
+    public static final String CHAT_NOTE_SOURCE = "小记 · 聊天转存";
+
     private List<ImageBlobEntity> visibleMetadata(List<ImageBlobEntity> metadata) {
         if (metadata.isEmpty()) return List.of();
         var hidden = knowledgeAssets == null ? java.util.Set.<String>of() : knowledgeAssets.hiddenAssets("images");
-        return metadata.stream().filter(item -> !hidden.contains(item.getId()) && !"任务评论".equals(item.getSource())).toList();
+        return metadata.stream()
+                .filter(item -> !hidden.contains(item.getId())
+                        && !"任务评论".equals(item.getSource())
+                        && !CHAT_TODO_SOURCE.equals(item.getSource()))
+                .toList();
     }
 
     /** 单张图片基础设施硬上限 10MB；用户主动上传可在设置中进一步调低。 */
@@ -172,7 +180,7 @@ public class ImageService {
         }
 
         ImageBlobEntity e = new ImageBlobEntity();
-        e.setId("img" + System.currentTimeMillis() + (int) (Math.random() * 1000));
+        e.setId("img" + java.util.UUID.randomUUID().toString().replace("-", ""));
         e.setName(safeName(name));
         e.setContentType(type);
         e.setByteSize((long) content.length);

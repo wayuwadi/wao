@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/api/conversations'
 import { buildMessageSegments } from '@/utils/chatMessageSegments'
-import { buildChatNotePayload } from '@/utils/chatNotePayload'
+import {
+  buildChatNotePayload,
+  buildChatTodoPayload,
+  chatAttachmentKey,
+  collectChatImageRefs,
+  isGenericImageFileName,
+} from '@/utils/chatNotePayload'
 
 const makeMessage = (patch: Partial<Message> = {}): Message => ({
   seq: 1,
@@ -18,7 +24,62 @@ const makeMessage = (patch: Partial<Message> = {}): Message => ({
   ...patch,
 })
 
-describe('buildChatNotePayload', () => {
+describe('chatNotePayload', () => {
+  it('识别通用自动生成图片文件名并保留有业务意义的文件名', () => {
+    for (const generic of [
+      'image.png',
+      'IMAGE (2).PNG',
+      'photo.jpg',
+      'photo-1.jpeg',
+      'IMG_1234.JPG',
+      'Screenshot 2026-12-20 at 18.37.png',
+      'screen_shot_123.png',
+      '截屏2026-12-20.png',
+      '微信图片_20261220183700.jpg',
+      'WAO截图-20261220.png',
+      'clipboard.webp',
+      'pasted image.png',
+    ]) {
+      expect(isGenericImageFileName(generic), generic).toBe(true)
+    }
+
+    for (const meaningful of [
+      'design[v2].png',
+      '架构图.png',
+      '报销发票.jpg',
+      '首页改版.png',
+      'photo_release_plan.png',
+      'report.pdf',
+    ]) {
+      expect(isGenericImageFileName(meaningful), meaningful).toBe(false)
+    }
+  })
+
+  it('收集去重后的有效图片附件引用', () => {
+    const refs = collectChatImageRefs(
+      [
+        makeMessage({ seq: 1 }),
+        makeMessage({ seq: 2, recalled: true }),
+        makeMessage({ seq: 0 }),
+        makeMessage({ seq: 3 }),
+      ],
+      (m) =>
+        m.seq === 1
+          ? [
+              { idx: 0, fileName: 'image.png', mediaType: 'image/png' },
+              { idx: 0, fileName: 'image.png', mediaType: 'image/png' },
+              { idx: 1, fileName: 'spec.pdf', mediaType: 'application/pdf' },
+            ]
+          : m.seq === 3
+            ? [{ idx: 2, fileName: 'cover.webp', mediaType: 'application/octet-stream' }]
+            : [{ idx: 0, fileName: 'ignored.png', mediaType: 'image/png' }],
+    )
+    expect(refs).toEqual([
+      { seq: 1, idx: 0 },
+      { seq: 3, idx: 2 },
+    ])
+  })
+
   it('单条纯文字直接输出原文并截取首行作为标题', () => {
     const m = makeMessage({
       seq: 3055,
@@ -47,7 +108,7 @@ describe('buildChatNotePayload', () => {
     expect(payload.title).toBe(`${'🚀'.repeat(30)}…`)
   })
 
-  it('富文本图文消息按段落顺序保留文字、表情和内联图片', () => {
+  it('富文本图文消息按段落顺序保留文字、表情、物化图片与非图附件', () => {
     const m = makeMessage({
       seq: 12,
       body: '前文 后文',
@@ -70,28 +131,41 @@ describe('buildChatNotePayload', () => {
         source: `/api/conversations/room1/files/${m.seq}/${att.idx}`,
       })),
     })
+    const imageUrls = new Map([[chatAttachmentKey(12, 0), '/api/images/img12/raw']])
     const payload = buildChatNotePayload({
       roomId: 'room1',
       roomTitle: '娃弟',
       messages: [m],
       attachmentsFor: () => attachments,
       segmentsFor: () => segments,
+      imageUrls,
     })
     expect(payload.markdown).toBe(
-      '前文👍\n\n![shot.png](/api/conversations/room1/files/12)\n\n后文\n\n[附件 · extra.pdf](/api/conversations/room1/files/12/1)',
+      '前文👍\n\n![shot.png](/api/images/img12/raw)\n\n后文\n\n[附件 · extra.pdf](/api/conversations/room1/files/12/1)',
     )
     expect(payload.title).toBe('前文 后文')
   })
 
-  it('单条纯图和纯文件消息生成标准附件 Markdown 且转义方括号', () => {
+  it('单条纯图和纯文件消息生成标准附件 Markdown 且通用名不污染小记标题', () => {
+    const genericImg = buildChatNotePayload({
+      roomId: 'room1',
+      roomTitle: '娃弟',
+      messages: [makeMessage({ seq: 7, body: '' })],
+      attachmentsFor: () => [{ idx: 0, fileName: 'image.png', mediaType: 'image/png' }],
+      imageUrls: new Map([[chatAttachmentKey(7, 0), '/api/images/img7/raw']]),
+    })
+    expect(genericImg.title).toBe('娃弟 · 图片小记')
+    expect(genericImg.markdown).toBe('![image.png](/api/images/img7/raw)')
+
     const imgPayload = buildChatNotePayload({
       roomId: 'room1',
       roomTitle: '娃弟',
       messages: [makeMessage({ seq: 8, body: '' })],
       attachmentsFor: () => [{ idx: 0, fileName: 'design[v2].png', mediaType: 'image/png' }],
+      imageUrls: new Map([[chatAttachmentKey(8, 0), '/api/images/img8/raw']]),
     })
     expect(imgPayload.title).toBe('design[v2].png')
-    expect(imgPayload.markdown).toBe('![design\\[v2\\].png](/api/conversations/room1/files/8)')
+    expect(imgPayload.markdown).toBe('![design\\[v2\\].png](/api/images/img8/raw)')
 
     const filePayload = buildChatNotePayload({
       roomId: 'room1',
@@ -103,7 +177,7 @@ describe('buildChatNotePayload', () => {
     expect(filePayload.markdown).toBe('[附件 · 报价单\\[最终版\\].pdf](/api/conversations/room1/files/9/1)')
   })
 
-  it('多条消息过滤已撤回和无效 seq 并保留作者与序号前缀', () => {
+  it('多条消息过滤已撤回和无效 seq，纯图段落换行展示避免裸前缀拼接', () => {
     const m1 = makeMessage({ seq: 1, author: '娃哥', body: '讨论一' })
     const m2 = makeMessage({ seq: 2, author: '娃弟', body: '已撤回', recalled: true })
     const m3 = makeMessage({ seq: 0, author: '娃弟', body: '未落库' })
@@ -114,10 +188,72 @@ describe('buildChatNotePayload', () => {
       messages: [m1, m2, m3, m4],
       attachmentsFor: (m) =>
         m.seq === 3 ? [{ idx: 0, fileName: 'a.png', mediaType: 'image/png' }] : [],
+      imageUrls: new Map([[chatAttachmentKey(3, 0), '/api/images/img3/raw']]),
     })
     expect(payload.title).toBe('项目群 · 讨论记录')
-    expect(payload.markdown).toBe(
-      '[1] 娃哥 · 讨论一\n\n[3] 娃弟 · ![a.png](/api/conversations/room1/files/3)',
+    expect(payload.markdown).toBe('[1] 娃哥 · 讨论一\n\n[3] 娃弟\n\n![a.png](/api/images/img3/raw)')
+  })
+
+  it('buildChatTodoPayload 支持单条图文、纯单图、纯多图与多选混排并保留非图附件', () => {
+    const mixed = makeMessage({
+      seq: 3658,
+      body: '在聊天的时候，这一层我也是希望能够收起来的',
+      createdAt: '2026-12-20T18:37:36.578979',
+    })
+    const mixedTodo = buildChatTodoPayload({
+      roomId: 'room1',
+      roomTitle: '娃弟',
+      messages: [mixed],
+      attachmentsFor: () => [{ idx: 0, fileName: 'image.png', mediaType: 'image/png' }],
+      imageUrls: new Map([[chatAttachmentKey(3658, 0), '/api/images/img3658/raw']]),
+    })
+    expect(mixedTodo.title).toBe('在聊天的时候，这一层我也是希望能够收起来的')
+    expect(mixedTodo.desc).toBe(
+      '娃哥 · 2026-12-20T18:37:36.578979\n\n在聊天的时候，这一层我也是希望能够收起来的\n\n![image.png](/api/images/img3658/raw)',
     )
+
+    const pureSingle = buildChatTodoPayload({
+      roomId: 'room1',
+      roomTitle: '娃弟',
+      messages: [makeMessage({ seq: 10, body: '' })],
+      attachmentsFor: () => [{ idx: 0, fileName: 'image.png', mediaType: 'image/png' }],
+      imageUrls: new Map([[chatAttachmentKey(10, 0), '/api/images/img10/raw']]),
+    })
+    expect(pureSingle.title).toBe('娃弟 · 图片待办')
+    expect(pureSingle.desc).toContain('![image.png](/api/images/img10/raw)')
+
+    const pureMulti = buildChatTodoPayload({
+      roomId: 'room1',
+      roomTitle: '产品群',
+      messages: [makeMessage({ seq: 11, body: '' })],
+      attachmentsFor: () => [
+        { idx: 0, fileName: 'image.png', mediaType: 'image/png' },
+        { idx: 1, fileName: 'photo-2.jpg', mediaType: 'image/jpeg' },
+      ],
+      imageUrls: new Map([
+        [chatAttachmentKey(11, 0), '/api/images/img11a/raw'],
+        [chatAttachmentKey(11, 1), '/api/images/img11b/raw'],
+      ]),
+    })
+    expect(pureMulti.title).toBe('产品群 · 图片待办（2 张）')
+    expect(pureMulti.desc).toContain('![image.png](/api/images/img11a/raw)')
+    expect(pureMulti.desc).toContain('![photo-2.jpg](/api/images/img11b/raw)')
+
+    const multiMixed = buildChatTodoPayload({
+      roomId: 'room1',
+      roomTitle: '产品群',
+      messages: [
+        makeMessage({ seq: 20, body: '' }),
+        makeMessage({ seq: 21, author: '娃弟', body: '附上说明和合同' }),
+      ],
+      attachmentsFor: (m) =>
+        m.seq === 20
+          ? [{ idx: 0, fileName: 'image.png', mediaType: 'image/png' }]
+          : [{ idx: 0, fileName: '合同.pdf', mediaType: 'application/pdf' }],
+      imageUrls: new Map([[chatAttachmentKey(20, 0), '/api/images/img20/raw']]),
+    })
+    expect(multiMixed.title).toBe('附上说明和合同')
+    expect(multiMixed.desc).toContain('![image.png](/api/images/img20/raw)')
+    expect(multiMixed.desc).toContain('[附件 · 合同.pdf](/api/conversations/room1/files/21)')
   })
 })

@@ -47,6 +47,10 @@ struct NoteEditor: View {
                                 .padding(.leading, 5).allowsHitTesting(false)
                         }
                     }.padding(.horizontal, -4)
+                let previewImages = NoteBody(draft.text).images
+                if !previewImages.isEmpty {
+                    NoteImageStrip(images: previewImages)
+                }
                 if let problem {
                     ErrorBanner(message: problem)
                     if conflict {

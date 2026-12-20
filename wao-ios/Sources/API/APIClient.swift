@@ -371,6 +371,120 @@ actor APIClient {
         return try await load("/api/conversations/\(room)/files/\(attachment.seq)" + suffix + (preview ? "?preview=true" : ""), method: .get)
     }
 
+    struct MaterializeChatImageRef: Encodable {
+        let seq: Int
+        let idx: Int
+    }
+
+    struct MaterializedChatImage: Decodable {
+        let seq: Int
+        let idx: Int
+        let id: String
+        let url: String
+    }
+
+    private struct UploadedImageResponse: Decodable {
+        let id: String
+        let url: String
+    }
+
+    private static let materializedImageURLPattern = #/^\/api\/images\/[A-Za-z0-9_-]+\/raw$/#
+
+    func uploadImage(_ bytes: Data, fileName: String, contentType: String, source: String) async throws -> String {
+        let boundary = UUID().uuidString
+        var payload = Data()
+        payload.reserveCapacity(bytes.count + 512)
+        func append(_ string: String) { payload.append(contentsOf: string.utf8) }
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"source\"\r\n\r\n\(source)\r\n")
+        let safeName = fileName.replacingOccurrences(of: "\"", with: "_").trimmed
+        let resolvedName = safeName.isEmpty ? "image.png" : safeName
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(resolvedName)\"\r\nContent-Type: \(contentType)\r\n\r\n")
+        payload.append(bytes)
+        append("\r\n--\(boundary)--\r\n")
+        let raw = try await load("/api/images", method: .post, payload: payload,
+                                 contentType: "multipart/form-data; boundary=\(boundary)")
+        let uploaded = try decode(raw, as: UploadedImageResponse.self)
+        guard uploaded.url.wholeMatch(of: Self.materializedImageURLPattern) != nil else {
+            throw APIError.invalidResponse
+        }
+        return uploaded.url
+    }
+
+    private static func sniffImageMime(_ data: Data, fallbackName: String, declared: String?) -> String {
+        if let declared, declared.lowercased().hasPrefix("image/") {
+            return declared.components(separatedBy: ";")[0].trimmed.lowercased()
+        }
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
+            return "image/png"
+        }
+        if bytes.count >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return "image/jpeg"
+        }
+        if bytes.count >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38 {
+            return "image/gif"
+        }
+        if bytes.count >= 12 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+            return "image/webp"
+        }
+        switch (fallbackName as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        default: return "image/png"
+        }
+    }
+
+    func materializeChatImages(room: String, target: String, attachments: [Attachment]) async throws -> [String: String] {
+        var seen = Set<String>()
+        var unique: [Attachment] = []
+        for att in attachments where att.isImage && att.seq > 0 && att.idx >= 0 {
+            let key = ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)
+            if seen.insert(key).inserted { unique.append(att) }
+        }
+        guard !unique.isEmpty else { return [:] }
+
+        struct RequestBody: Encodable {
+            let target: String
+            let attachments: [MaterializeChatImageRef]
+        }
+        let body = RequestBody(target: target, attachments: unique.map { MaterializeChatImageRef(seq: $0.seq, idx: $0.idx) })
+        do {
+            let items: [MaterializedChatImage] = try await send(
+                "/api/conversations/\(room)/images/materialize",
+                method: .post,
+                body: body
+            )
+            var result: [String: String] = [:]
+            for item in items where item.url.wholeMatch(of: Self.materializedImageURLPattern) != nil {
+                result[ChatConversionPayload.attachmentKey(seq: item.seq, idx: item.idx)] = item.url
+            }
+            for att in unique where result[ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)] == nil {
+                throw APIError.server("部分聊天图片转存失败，请重试")
+            }
+            return result
+        } catch let error as APIError {
+            let isUnsupported: Bool
+            switch error {
+            case .notFound: isUnsupported = true
+            case .server(let msg): isUnsupported = msg.contains("HTTP 405")
+            default: isUnsupported = false
+            }
+            guard isUnsupported else { throw error }
+        }
+
+        let source = target == "note" ? "小记 · 聊天转存" : "任务 · 聊天转存"
+        var result: [String: String] = [:]
+        for att in unique {
+            let bytes = try await file(room, attachment: att, preview: false)
+            let mime = Self.sniffImageMime(bytes, fallbackName: att.fileName, declared: att.mediaType)
+            let url = try await uploadImage(bytes, fileName: att.fileName, contentType: mime, source: source)
+            result[ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)] = url
+        }
+        return result
+    }
+
     func post(_ draft: ChatDraft, to room: String, progress: (@Sendable (Int) -> Void)? = nil) async throws -> Int {
         struct Outgoing: Encodable { let nonce, body: String; let reply: Int?; let richBody: String? }
         let (text, markup) = ChatEmoji.outgoing(draft.text)

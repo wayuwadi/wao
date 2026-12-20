@@ -164,4 +164,23 @@ class ImageControllerTest {
                     .andExpect(header().string("X-Content-Type-Options", "nosniff"));
         }
     }
+
+    @Test
+    void uploadMarksChatTodoImagesAsPrivate() {
+        var privacy = mock(NoteAssetPrivacyService.class);
+        var currentMember = mock(CurrentMember.class);
+        var req = new MockHttpServletRequest("POST", "/api/images");
+        when(currentMember.id(req)).thenReturn("m1");
+        var ctrl = new ImageController(images, currentMember, mock(ProjectService.class));
+        ReflectionTestUtils.setField(ctrl, "noteAssets", privacy);
+        var file = new org.springframework.mock.web.MockMultipartFile("file", "image.png", "image/png", new byte[]{1, 2});
+        var dto = new cn.wayuwa.wao.dto.ImageItemDto("img-1", "image.png", "2 B", "刚刚",
+                ImageService.CHAT_TODO_SOURCE, "/api/images/img-1/raw", "#fff", "#eee", null);
+        when(images.upload(file, ImageService.CHAT_TODO_SOURCE, null)).thenReturn(dto);
+
+        ctrl.upload(file, ImageService.CHAT_TODO_SOURCE, null, req);
+
+        verify(privacy).privateUpload("images", "img-1");
+        verify(privacy, never()).personalUpload(any(), any(), any());
+    }
 }

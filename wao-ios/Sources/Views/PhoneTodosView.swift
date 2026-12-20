@@ -880,7 +880,11 @@ struct TodoFields: View {
         Section {
             TextField("待办标题", text: $draft.title, axis: .vertical).accessibilityIdentifier("todoTitle")
             TextField("备注", text: $draft.desc, axis: .vertical).lineLimit(3...10)
-            DetectedLinksFormRows(texts: [draft.title, draft.desc])
+            let descBody = NoteBody(draft.desc)
+            if !descBody.images.isEmpty {
+                NoteImageStrip(images: descBody.images)
+            }
+            DetectedLinksFormRows(texts: [draft.title, descBody.images.isEmpty ? draft.desc : descBody.summary])
             if draft.version == nil { LabeledContent("清单", value: "个人收集箱") }
         }
         Section {

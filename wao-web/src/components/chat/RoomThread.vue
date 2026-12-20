@@ -65,7 +65,8 @@ import {
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { conversationNoteDrafts, selectionKey } from '@/utils/conversationNoteDrafts'
-import { buildChatNotePayload } from '@/utils/chatNotePayload'
+import { buildChatNotePayload, buildChatTodoPayload } from '@/utils/chatNotePayload'
+import { materializeChatAttachments } from '@/utils/chatImageMaterialize'
 import { toast } from '@/composables/toast'
 import OrcaHandoffDialog from './OrcaHandoffDialog.vue'
 import {
@@ -2614,27 +2615,53 @@ watch(
 
 // 复用任务写入队列。未确认的写入只重试原任务，避免弱网重复添加。
 const inboxTasks = new Map<string, string>()
+const pendingInboxImages = new Map<string, Map<string, string>>()
 async function toInbox(messages: im.Message[]) {
   if (busy.value || !active() || !messages.length || messages.some(m => m.recalled || m.seq <= 0)) return
   const key = selectionKey(messages)
   const seqs = messages.map((m) => m.seq)
-  const firstFile = (m: im.Message) => messageAttachmentsFor(m)[0]?.fileName
-  const title = Array.from((messages[0]!.body.trim() || firstFile(messages[0]!) || '附件').split(/\r?\n/)[0]!).slice(0, 80).join('')
-  const desc = messages.map(m => [m.author + ' · ' + m.createdAt, m.body, firstFile(m)].filter(Boolean).join('\n')).join('\n\n')
+  let title = ''
   busy.value = true
   failure.value = ''
   try {
     let taskId = inboxTasks.get(key)
-    if (taskId && data.taskById(taskId)) {
+    const existingTask = taskId ? data.taskById(taskId) : undefined
+    if (taskId && existingTask) {
+      title = existingTask.title
       if (data.taskSaveState(taskId) !== 'saved') await data.flushTask(taskId)
       if (!active()) return
       if (data.taskSaveState(taskId) !== 'saved') throw new Error('任务尚未同步，请在收集箱重试')
+      pendingInboxImages.delete(key)
     } else {
-      const result = await data.addTask({ title, desc, owner: me, project: '', pr: 'P2', due: '' })
+      let imageCache = pendingInboxImages.get(key)
+      if (!imageCache) {
+        imageCache = new Map<string, string>()
+        pendingInboxImages.set(key, imageCache)
+      }
+      const imageUrls = await materializeChatAttachments({
+        roomId: id,
+        target: 'todo',
+        messages,
+        attachmentsFor: messageAttachmentsFor,
+        cache: imageCache,
+      })
+      if (!active()) return
+      const payload = buildChatTodoPayload({
+        roomId: id,
+        roomTitle: props.title,
+        messages,
+        attachmentsFor: messageAttachmentsFor,
+        segmentsFor: (m) => messageSegments.value.get(m.seq),
+        imageUrls,
+      })
+      if (!payload.title.trim() && !payload.desc.trim()) return
+      title = payload.title
+      const result = await data.addTask({ title: payload.title, desc: payload.desc, owner: me, project: '', pr: 'P2', due: '' })
       if (!active()) return
       taskId = result.task.id
       inboxTasks.set(key, taskId)
       if (!result.persisted) throw new Error('任务尚未同步，请在收集箱重试')
+      pendingInboxImages.delete(key)
     }
     if (taskId) {
       store.stageOptimisticConversions(props.room, seqs, {
@@ -2667,16 +2694,10 @@ function canSaveToNote(m: im.Message, pending?: Outgoing) {
   return Boolean(m.body?.trim() || messageAttachmentsFor(m).length > 0 || (pending?.files?.length ?? 0) > 0)
 }
 const pendingDirectNoteIds = new Map<string, string>()
+const pendingDirectNoteImages = new Map<string, Map<string, string>>()
 async function toNote(messages: im.Message[]) {
   if (busy.value || !active() || !messages.length || messages.some((m) => m.recalled || m.seq <= 0)) return
-  const payload = buildChatNotePayload({
-    roomId: id,
-    roomTitle: props.title,
-    messages,
-    attachmentsFor: messageAttachmentsFor,
-    segmentsFor: (m) => messageSegments.value.get(m.seq),
-  })
-  if (!payload.markdown.trim()) return
+  if (!messages.some((m) => canSaveToNote(m))) return
   const key = selectionKey(messages)
   const seqs = messages.map((m) => m.seq)
   let targetNoteId = pendingDirectNoteIds.get(key)
@@ -2684,10 +2705,32 @@ async function toNote(messages: im.Message[]) {
     targetNoteId = crypto.randomUUID().replace(/-/g, '')
     pendingDirectNoteIds.set(key, targetNoteId)
   }
+  let imageCache = pendingDirectNoteImages.get(key)
+  if (!imageCache) {
+    imageCache = new Map<string, string>()
+    pendingDirectNoteImages.set(key, imageCache)
+  }
   messageMenu.value?.close()
   busy.value = true
   failure.value = ''
   try {
+    const imageUrls = await materializeChatAttachments({
+      roomId: id,
+      target: 'note',
+      messages,
+      attachmentsFor: messageAttachmentsFor,
+      cache: imageCache,
+    })
+    if (!active()) return
+    const payload = buildChatNotePayload({
+      roomId: id,
+      roomTitle: props.title,
+      messages,
+      attachmentsFor: messageAttachmentsFor,
+      segmentsFor: (m) => messageSegments.value.get(m.seq),
+      imageUrls,
+    })
+    if (!payload.markdown.trim()) return
     const savedId = await data.addNote(
       payload.markdown,
       payload.title,
@@ -2706,6 +2749,7 @@ async function toNote(messages: im.Message[]) {
     if (!active()) return
     if (!savedId) throw new Error('小记保存未确认，请稍后重试')
     pendingDirectNoteIds.delete(key)
+    pendingDirectNoteImages.delete(key)
     store.stageOptimisticConversions(props.room, seqs, {
       kind: 'note',
       targetId: savedId,
@@ -3262,6 +3306,7 @@ onBeforeUnmount(() => {
         转到 Orca ({{ chosenForAction.length }})
       </WaoButton>
       <WaoButton :disabled="!chosenForAction.length || busy" @click="toInbox(chosenForAction)">转任务</WaoButton>
+      <WaoButton :disabled="!chosenForAction.length || busy" @click="toNote(chosenForAction)">转小记</WaoButton>
       <WaoButton :disabled="!chosen.length" @click="prepare()">整理 {{ chosen.length }} 条文字</WaoButton>
     </footer>
     <div

@@ -357,11 +357,38 @@ struct TodoDraft: Codable, Identifiable, Equatable {
         scheduleModified = try container.decodeIfPresent(Bool.self, forKey: .scheduleModified) ?? false
     }
 
-    static func fromMessage(_ message: Message, room: String? = nil) -> TodoDraft {
+    static func fromMessage(
+        _ message: Message,
+        room: String? = nil,
+        roomTitle: String? = nil,
+        attachments: [Attachment] = [],
+        imageUrls: [String: String] = [:]
+    ) -> TodoDraft {
         var draft = TodoDraft(due: "")
-        draft.title = String((message.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "附件").prefix(80))
-        draft.desc = [message.author + " · " + message.createdAt, message.body, message.fileName ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: "\n")
+        if let room, !room.isEmpty {
+            let built = ChatConversionPayload.buildTodo(
+                messages: [message],
+                room: room,
+                roomTitle: roomTitle,
+                filesBySeq: [message.seq: attachments],
+                imageUrls: imageUrls
+            )
+            draft.title = built.title
+            draft.desc = built.desc
+        } else {
+            let bodyLine = message.body.split(whereSeparator: \.isNewline)
+                .map { String($0).trimmed }.first { !$0.isEmpty } ?? ""
+            if !bodyLine.isEmpty {
+                draft.title = String(bodyLine.prefix(80))
+            } else if let name = message.fileName?.trimmed, !name.isEmpty,
+                      !ChatConversionPayload.isGenericImageFileName(name) {
+                draft.title = String(name.prefix(80))
+            } else {
+                draft.title = "图片待办"
+            }
+            draft.desc = [message.author + " · " + message.createdAt, message.body]
+                .filter { !$0.trimmed.isEmpty }.joined(separator: "\n\n")
+        }
         draft.sourceRoom = room
         draft.sourceSeq = room == nil ? nil : message.seq
         return draft

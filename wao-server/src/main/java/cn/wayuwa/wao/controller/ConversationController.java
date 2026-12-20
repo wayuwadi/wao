@@ -53,6 +53,8 @@ public class ConversationController {
     private TaskService tasks;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.wayuwa.wao.service.ConversationConversionService conversions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.service.ConversationImageMaterializeService imageMaterializer;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls, ConversationPresence presence) {
@@ -678,6 +680,20 @@ public class ConversationController {
                                     @RequestBody Change input) {
         service.change(actor(request), id, seq, input);
         return ApiResponse.ok(null);
+    }
+
+    public record MaterializeImagesRequest(
+            String target,
+            List<cn.wayuwa.wao.service.ConversationImageMaterializeService.AttachmentRef> attachments) {}
+
+    @PostMapping("/{id}/images/materialize")
+    public ApiResponse<List<cn.wayuwa.wao.service.ConversationImageMaterializeService.MaterializedImage>> materializeImages(
+            HttpServletRequest request, @PathVariable String id,
+            @RequestBody MaterializeImagesRequest input) {
+        if (imageMaterializer == null) throw new IllegalStateException("聊天图片转存服务未初始化");
+        String me = actor(request);
+        return ApiResponse.ok(imageMaterializer.materialize(
+                me, id, input == null ? null : input.target(), input == null ? null : input.attachments()));
     }
 
     public record RecordConversionRequest(String kind, String targetId, String status, Map<String, Object> meta) {}

@@ -456,9 +456,7 @@ struct ConversationView: View {
         case .recall: recalling = message
         case .collect: Task { await perform(.collect, on: message) }
         case .note:
-            guard let current = timeline.messages.first(where: { $0.seq == message.seq }),
-                  !current.recalled, !current.body.trimmed.isEmpty else { return }
-            noteDraft = NoteDraft(text: current.body, sourceRoom: chat.id, sourceSeq: message.seq)
+            Task { await prepareNote(for: message) }
         case .restore:
             guard let text = recovered[message.seq] else { return }
             guard draft.voice == nil else { notice = "请先处理输入框里的语音"; return }
@@ -508,7 +506,12 @@ struct ConversationView: View {
                 Task {
                     defer { batchBusy = false }
                     do {
-                        notice = try await space.collectMessagesToTodo(batch, in: chat.id)
+                        notice = try await space.collectMessagesToTodo(
+                            batch,
+                            in: chat.id,
+                            roomTitle: chat.name,
+                            attachmentsBySeq: timeline.files
+                        )
                         exitSelection()
                     } catch {
                         notice = error.localizedDescription
@@ -566,13 +569,50 @@ struct ConversationView: View {
         }
     }
 
+    private func prepareNote(for message: Message) async {
+        guard processing.insert(message.seq).inserted else { return }
+        defer { processing.remove(message.seq) }
+        guard let current = timeline.messages.first(where: { $0.seq == message.seq }),
+              !current.recalled else { return }
+        let files = ChatConversionPayload.attachments(for: current, in: timeline.files)
+        guard !current.body.trimmed.isEmpty || !files.isEmpty else { return }
+        let imageFiles = files.filter(\.isImage)
+        var imageUrls: [String: String] = [:]
+        if !imageFiles.isEmpty {
+            guard space.network.isOnline else {
+                notice = "转存包含图片的消息需要联网"
+                return
+            }
+            do {
+                imageUrls = try await space.api.materializeChatImages(room: chat.id, target: "note", attachments: imageFiles)
+            } catch {
+                notice = "转小记失败：" + error.localizedDescription
+                return
+            }
+        }
+        let built = ChatConversionPayload.buildNote(
+            messages: [current],
+            room: chat.id,
+            roomTitle: chat.name,
+            filesBySeq: [current.seq: files],
+            imageUrls: imageUrls
+        )
+        noteDraft = NoteDraft(title: built.title, text: built.markdown, sourceRoom: chat.id, sourceSeq: message.seq)
+    }
+
     private func perform(_ action: MessageBubble.Action, on message: Message) async {
         guard processing.insert(message.seq).inserted else { return }
         defer { processing.remove(message.seq) }
         do {
             if action == .collect {
                 guard !space.hasOwnTodo(in: chat.id, seq: message.seq, server: timeline.conversions[message.seq] ?? []) else { return }
-                notice = try await space.collectMessageToTodo(message, in: chat.id)
+                let files = ChatConversionPayload.attachments(for: message, in: timeline.files)
+                notice = try await space.collectMessageToTodo(
+                    message,
+                    in: chat.id,
+                    roomTitle: chat.name,
+                    attachments: files
+                )
             } else if action == .recall {
                 try await space.api.change(chat.id, message: message, edit: nil)
                 if !message.body.isEmpty { recovered[message.seq] = message.draftText }

@@ -389,4 +389,30 @@ class ImageServiceTest {
         verify(mapper).insert(saved.capture());
         assertThat(saved.getValue().getDedupeKey()).isNull();
     }
+
+    @Test
+    void storeGeneratesUniqueIdsAndHidesChatTodoImagesFromGlobalList() {
+        var first = service.store(new byte[]{1}, "image/png", "a.png", ImageService.CHAT_TODO_SOURCE, false);
+        var second = service.store(new byte[]{2}, "image/png", "b.png", ImageService.CHAT_TODO_SOURCE, false);
+        assertThat(first.id()).isNotEqualTo(second.id());
+        assertThat(first.id()).matches("img[0-9a-f]{32}");
+        assertThat(second.id()).matches("img[0-9a-f]{32}");
+
+        var chatTodo = new ImageBlobEntity();
+        chatTodo.setId("img-chat-todo");
+        chatTodo.setName("image.png");
+        chatTodo.setContentType("image/png");
+        chatTodo.setByteSize(1L);
+        chatTodo.setSource(ImageService.CHAT_TODO_SOURCE);
+        var normal = new ImageBlobEntity();
+        normal.setId("img-normal");
+        normal.setName("poster.png");
+        normal.setContentType("image/png");
+        normal.setByteSize(1L);
+        normal.setSource("文件库");
+        when(mapper.listMeta()).thenReturn(List.of(chatTodo, normal));
+        when(content.images()).thenReturn(List.of());
+
+        assertThat(service.list()).extracting(ImageItemDto::id).containsExactly("img-normal");
+    }
 }
