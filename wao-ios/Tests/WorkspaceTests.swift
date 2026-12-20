@@ -267,19 +267,28 @@ import UIKit
         #expect(ChatStatus(direct, inbox: Inbox(rooms: [], people: [members[2]]), me: "me").receipt(for: 2) == nil)
     }
 
-    @Test func personDecodesOptionalLastReadyAt() throws {
+    @Test func personDecodesOptionalLastReadyAtAndLastOfflineAt() throws {
         let raw = """
         [
           {"roomId":"r","memberId":"a","name":"甲"},
-          {"roomId":"r","memberId":"b","name":"乙","lastReadyAt":null},
-          {"roomId":"r","memberId":"c","name":"丙","lastReadyAt":1766232000123}
+          {"roomId":"r","memberId":"b","name":"乙","lastReadyAt":null,"lastOfflineAt":null},
+          {"roomId":"r","memberId":"c","name":"丙","lastReadyAt":1766232000123},
+          {"roomId":"r","memberId":"d","name":"丁","lastOfflineAt":1766235600456},
+          {"roomId":"r","memberId":"e","name":"戊","lastReadyAt":1766232000123,"lastOfflineAt":1766235600456}
         ]
         """
         let people = try JSONDecoder().decode([Inbox.Person].self, from: Data(raw.utf8))
-        #expect(people.count == 3)
+        #expect(people.count == 5)
         #expect(people[0].lastReadyAt == nil)
+        #expect(people[0].lastOfflineAt == nil)
         #expect(people[1].lastReadyAt == nil)
+        #expect(people[1].lastOfflineAt == nil)
         #expect(people[2].lastReadyAt == 1766232000123)
+        #expect(people[2].lastOfflineAt == nil)
+        #expect(people[3].lastReadyAt == nil)
+        #expect(people[3].lastOfflineAt == 1766235600456)
+        #expect(people[4].lastReadyAt == 1766232000123)
+        #expect(people[4].lastOfflineAt == 1766235600456)
     }
 
     @Test func quotePreviewRequiresContent() async throws {

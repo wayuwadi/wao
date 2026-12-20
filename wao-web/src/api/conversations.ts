@@ -38,6 +38,7 @@ export interface Participant {
   clientOutdated?: boolean
   lastWaterAt?: number
   lastReadyAt?: number | null
+  lastOfflineAt?: number | null
 }
 export interface Inbox {
   onlineByMember?: Record<string, boolean>
@@ -251,6 +252,8 @@ export const recordWater = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/water', { member }))
 export const recordReady = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/ready', { member }))
+export const recordOffline = (id: string, member: string) =>
+  data<number>(http.post(path + '/' + id + '/offline', { member }))
 export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
   data<string>(http.post(path, { members, title, nonce, group }))
 export const configure = (id: string, input: Settings) =>

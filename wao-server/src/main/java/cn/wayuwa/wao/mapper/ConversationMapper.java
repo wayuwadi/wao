@@ -70,12 +70,38 @@ public interface ConversationMapper {
 
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                   boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
-                  long lastWaterAt, Long lastReadyAt) {
+                  long lastWaterAt, Long lastReadyAt, Long lastOfflineAt) {
+        @AutomapConstructor
+        public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
+                      boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
+                      long lastWaterAt, Long lastReadyAt, Long lastOfflineAt) {
+            this.roomId = roomId;
+            this.memberId = memberId;
+            this.name = name;
+            this.joinedSeq = joinedSeq;
+            this.readSeq = readSeq;
+            this.avatarVersion = avatarVersion;
+            this.groupAdmin = groupAdmin;
+            this.clientVersion = clientVersion;
+            this.clientPlatform = clientPlatform;
+            this.clientOutdated = clientOutdated;
+            this.lastWaterAt = lastWaterAt;
+            this.lastReadyAt = lastReadyAt;
+            this.lastOfflineAt = lastOfflineAt;
+        }
+
         public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                       boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
                       long lastWaterAt) {
             this(roomId, memberId, name, joinedSeq, readSeq, avatarVersion, groupAdmin, clientVersion, clientPlatform,
-                    clientOutdated, lastWaterAt, null);
+                    clientOutdated, lastWaterAt, null, null);
+        }
+
+        public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
+                      boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
+                      long lastWaterAt, Long lastReadyAt) {
+            this(roomId, memberId, name, joinedSeq, readSeq, avatarVersion, groupAdmin, clientVersion, clientPlatform,
+                    clientOutdated, lastWaterAt, lastReadyAt, null);
         }
     }
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
@@ -137,8 +163,8 @@ public interface ConversationMapper {
                           long metaLen, long unreadCount, long unreadSeqSum,
                           long topicCount, LocalDateTime maxTopicUpdatedAt, long topicMetaLen) {}
     record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
-                          long groupAdminCount, long sumWaterAt, long sumReadyAt, LocalDateTime maxClientUpdatedAt,
-                          long clientMetaLen) {}
+                          long groupAdminCount, long sumWaterAt, long sumReadyAt, long sumOfflineAt,
+                          LocalDateTime maxClientUpdatedAt, long clientMetaLen) {}
     record UrgentStamp(long pendingCount, long seqSum) {}
     record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
                      long sumQuoteRevision, long reactionCount, LocalDateTime maxReactionAt,
@@ -200,6 +226,7 @@ public interface ConversationMapper {
                COALESCE(SUM(CASE WHEN p.group_admin THEN 1 ELSE 0 END), 0) AS group_admin_count,
                COALESCE(SUM(p.last_water_at), 0) AS sum_water_at,
                COALESCE(SUM(COALESCE(p.last_ready_at, 0)), 0) AS sum_ready_at,
+               COALESCE(SUM(COALESCE(p.last_offline_at, 0)), 0) AS sum_offline_at,
                MAX(c.updated_at) AS max_client_updated_at,
                COALESCE(SUM(CHAR_LENGTH(m.name) + CHAR_LENGTH(COALESCE(c.client_version, ''))
                  + CHAR_LENGTH(COALESCE(c.client_platform, ''))), 0) AS client_meta_len
@@ -328,7 +355,7 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
-               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at,p.last_ready_at
+               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at,p.last_ready_at,p.last_offline_at
         FROM im_participant a
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
@@ -348,6 +375,12 @@ public interface ConversationMapper {
         WHERE room_id=#{room} AND member_id=#{me} AND (last_ready_at IS NULL OR last_ready_at <= #{cutoff})
         """)
     int recordReady(String room, String me, long at, long cutoff);
+
+    @Update("""
+        UPDATE im_participant SET last_offline_at=#{at}
+        WHERE room_id=#{room} AND member_id=#{me} AND (last_offline_at IS NULL OR last_offline_at <= #{cutoff})
+        """)
+    int recordOffline(String room, String me, long at, long cutoff);
 
     @Insert("""
         INSERT INTO im_member_client(member_id,client_version,client_platform,updated_at)

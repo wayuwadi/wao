@@ -1,16 +1,61 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
-import { recordReady, type Room } from '@/api/conversations'
+import { recordOffline, recordReady, type Room } from '@/api/conversations'
+import { toast } from '@/composables/toast'
 import { useSessionStore } from './session'
 import { useConversations } from './conversations'
 import { useConversationOutbox } from './conversationOutbox'
 import { formatElapsedMinutes, formatRelativeTimestamp } from './waterReminder'
 
 export const readyCooldownMs = 5 * 60_000
+export const offlineCooldownMs = 5 * 60_000
 export const readyReminderCooldownMs = 10_000
 export const readyTag = '[就位]'
 export const readyCheckInBody = '[就位] 我就位了，进入 AI Building 状态！'
 export const readyReminderPrefix = '快就位呀～'
+export const offlineTag = '[下线]'
+export const offlineCheckInBody = '[下线] 我下线了，收工休息啦～'
+export const readyCooldownNotice = '本次私聊已记录就位状态，满 5 分钟后可再次记录'
+export const offlineCooldownNotice = '本次私聊已记录下线状态，满 5 分钟后可再次记录'
+
+export type DirectPresenceKind = 'ready' | 'offline' | 'none'
+
+export interface LatestPresenceState {
+  kind: DirectPresenceKind
+  at: number | null
+}
+
+function validTimestamp(at?: number | null): number | null {
+  if (at == null || !Number.isFinite(at) || at <= 0) return null
+  return Number.isFinite(new Date(at).getTime()) ? at : null
+}
+
+export function resolveLatestPresenceState(
+  lastReadyAt?: number | null,
+  lastOfflineAt?: number | null,
+): LatestPresenceState {
+  const readyAt = validTimestamp(lastReadyAt)
+  const offlineAt = validTimestamp(lastOfflineAt)
+  if (readyAt == null && offlineAt == null) return { kind: 'none', at: null }
+  if (offlineAt != null && (readyAt == null || offlineAt > readyAt)) {
+    return { kind: 'offline', at: offlineAt }
+  }
+  return { kind: 'ready', at: readyAt }
+}
+
+export function formatPresenceStatusLabel(kind: DirectPresenceKind): string {
+  if (kind === 'ready') return '就位'
+  if (kind === 'offline') return '下线'
+  return ''
+}
+
+function cooldownToastMessage(error: unknown, fallback: string): string {
+  const message = (error as { message?: unknown })?.message
+  if (typeof message === 'string' && /[\u4e00-\u9fff]/.test(message)) {
+    return message
+  }
+  return fallback
+}
 
 export function formatReadyReminderText(lastReadyAt?: number | null, now: Date = new Date()): string {
   const rel = formatRelativeTimestamp(lastReadyAt, now)
@@ -38,12 +83,20 @@ export const useReadyStatus = defineStore('ready-status', () => {
   const readyKey = (room: Room) => JSON.stringify([room.id, room.joinedSeq])
   const recording = ref(new Set<string>())
   const confirmed = ref(new Map<string, number>())
+  const recordingOffline = ref(new Set<string>())
+  const confirmedOffline = ref(new Map<string, number>())
   function lastReady(room: Room, reported?: number | null) {
     return Math.max(confirmed.value.get(readyKey(room)) ?? 0, reported ?? 0)
+  }
+  function lastOffline(room: Room, reported?: number | null) {
+    return Math.max(confirmedOffline.value.get(readyKey(room)) ?? 0, reported ?? 0)
   }
   let generation = 0
   function isRecording(room: Room) {
     return recording.value.has(readyKey(room))
+  }
+  function isRecordingOffline(room: Room) {
+    return recordingOffline.value.has(readyKey(room))
   }
   async function checkIn(room: Room, reported?: number | null) {
     const member = session.userId
@@ -64,11 +117,39 @@ export const useReadyStatus = defineStore('ready-status', () => {
     } catch (error) {
       if (generation === start && (error as { status?: number })?.status === 409) {
         void inbox.refresh()
+        toast(cooldownToastMessage(error, readyCooldownNotice), 'ri-time-line', { tone: 'status' })
         return
       }
       throw error
     } finally {
       if (generation === start) recording.value.delete(key)
+    }
+  }
+  async function checkOut(room: Room, reported?: number | null) {
+    const member = session.userId
+    const key = readyKey(room)
+    const start = generation
+    if (!room.direct || !member || session.recoveryRequired || isRecordingOffline(room)) return
+    if (lastOffline(room, reported) + offlineCooldownMs > Date.now()) return
+    recordingOffline.value.add(key)
+    try {
+      const at = await recordOffline(room.id, member)
+      if (generation !== start) return
+      if (!Number.isSafeInteger(at) || at <= 0) throw new Error('下线时间未确认')
+      if (inbox.ready && !inbox.visibleRooms.some(item => item.direct && readyKey(item) === key)) return
+      confirmedOffline.value.set(key, at)
+      outbox.enqueue(room, { nonce: crypto.randomUUID(), body: offlineCheckInBody }, undefined, 'send')
+      void inbox.refresh()
+      return at
+    } catch (error) {
+      if (generation === start && (error as { status?: number })?.status === 409) {
+        void inbox.refresh()
+        toast(cooldownToastMessage(error, offlineCooldownNotice), 'ri-time-line', { tone: 'status' })
+        return
+      }
+      throw error
+    } finally {
+      if (generation === start) recordingOffline.value.delete(key)
     }
   }
   function readyReminderStatus(room: Room) {
@@ -103,8 +184,19 @@ export const useReadyStatus = defineStore('ready-status', () => {
       readyReminders.value.clear()
       recording.value.clear()
       confirmed.value.clear()
+      recordingOffline.value.clear()
+      confirmedOffline.value.clear()
     },
     { flush: 'sync' },
   )
-  return { readyReminderStatus, remindReady, isRecording, lastReady, checkIn }
+  return {
+    readyReminderStatus,
+    remindReady,
+    isRecording,
+    lastReady,
+    checkIn,
+    isRecordingOffline,
+    lastOffline,
+    checkOut,
+  }
 })

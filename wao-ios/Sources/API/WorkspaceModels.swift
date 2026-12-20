@@ -71,9 +71,10 @@ struct Inbox: Codable, Equatable {
         let avatarVersion: Int?
         let joinedSeq, readSeq: Int?
         let lastReadyAt: Int64?
+        let lastOfflineAt: Int64?
 
         init(roomId: String, memberId: String, name: String, avatarVersion: Int?,
-             joinedSeq: Int?, readSeq: Int?, lastReadyAt: Int64? = nil) {
+             joinedSeq: Int?, readSeq: Int?, lastReadyAt: Int64? = nil, lastOfflineAt: Int64? = nil) {
             self.roomId = roomId
             self.memberId = memberId
             self.name = name
@@ -81,6 +82,7 @@ struct Inbox: Codable, Equatable {
             self.joinedSeq = joinedSeq
             self.readSeq = readSeq
             self.lastReadyAt = lastReadyAt
+            self.lastOfflineAt = lastOfflineAt
         }
     }
     func title(for room: Room, me: String) -> String {

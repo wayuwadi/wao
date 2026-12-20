@@ -87,7 +87,8 @@ class ConversationReadyIntegrationTest {
             """);
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V238__direct_chat_water.sql"),
-                new ClassPathResource("db/migration/V249__direct_chat_ready.sql"))
+                new ClassPathResource("db/migration/V249__direct_chat_ready.sql"),
+                new ClassPathResource("db/migration/V253__direct_chat_offline.sql"))
                 .execute(sql.getDataSource());
 
         var current = mock(CurrentMember.class);
@@ -100,6 +101,8 @@ class ConversationReadyIntegrationTest {
         mvc.perform(get("/api/conversations"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.people[?(@.roomId=='r' && @.memberId=='a')].lastReadyAt")
+                        .value(org.hamcrest.Matchers.contains((Object) null)))
+                .andExpect(jsonPath("$.data.people[?(@.roomId=='r' && @.memberId=='a')].lastOfflineAt")
                         .value(org.hamcrest.Matchers.contains((Object) null)));
 
         long before = System.currentTimeMillis();

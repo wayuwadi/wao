@@ -676,4 +676,17 @@ class FlywayMigrationsTest {
                 .contains("url_cipher")
                 .doesNotContain("DROP TABLE", "DELETE FROM im_room");
     }
+
+    @Test
+    void directChatOfflineMigrationAddsNullableLastOfflineAtColumn() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V253__direct_chat_offline.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE im_participant ADD COLUMN last_offline_at BIGINT NULL DEFAULT NULL;")
+                .doesNotContain("DROP TABLE", "DELETE FROM im_participant");
+    }
 }

@@ -207,6 +207,7 @@ public class ConversationService {
     }
     public record WaterRecord(String member) {}
     public record ReadyRecord(String member) {}
+    public record OfflineRecord(String member) {}
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
     public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
         public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null); }
@@ -280,7 +281,8 @@ public class ConversationService {
                     person.clientPlatform(),
                     outdated,
                     person.lastWaterAt(),
-                    person.lastReadyAt());
+                    person.lastReadyAt(),
+                    person.lastOfflineAt());
         }).toList();
         List<Room> rooms = hydrateTopics(db.rooms(me));
         return new Inbox(rooms, people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of(), Map.of());
@@ -328,6 +330,20 @@ public class ConversationService {
         long at = System.currentTimeMillis();
         if (db.recordReady(room, me, at, at - 5 * 60_000L) == 0) {
             throw new ConflictException("本次私聊已记录就位状态，满 5 分钟后可再次记录");
+        }
+        touchInbox();
+        return at;
+    }
+
+    @Transactional
+    public long recordOffline(String me, String room, OfflineRecord input) {
+        if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
+        Access a = access(me, room, true);
+        if (!a.direct()) throw new BadRequestException("仅私聊可记录下线状态");
+        if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        long at = System.currentTimeMillis();
+        if (db.recordOffline(room, me, at, at - 5 * 60_000L) == 0) {
+            throw new ConflictException("本次私聊已记录下线状态，满 5 分钟后可再次记录");
         }
         touchInbox();
         return at;

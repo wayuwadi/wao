@@ -41,7 +41,8 @@ class ConversationWaterIntegrationTest {
             """);
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V238__direct_chat_water.sql"),
-                new ClassPathResource("db/migration/V249__direct_chat_ready.sql"))
+                new ClassPathResource("db/migration/V249__direct_chat_ready.sql"),
+                new ClassPathResource("db/migration/V253__direct_chat_offline.sql"))
                 .execute(sql.getDataSource());
 
         var current = mock(CurrentMember.class);

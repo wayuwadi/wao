@@ -5,16 +5,23 @@ import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { AuthSession } from '@/api/auth'
 import * as im from '@/api/conversations'
+import { clearToasts, useToastHost } from '@/composables/toast'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
 import {
   buildReadyReminderMessage,
+  formatPresenceStatusLabel,
   formatReadyReminderText,
+  offlineCheckInBody,
+  offlineCooldownMs,
+  offlineCooldownNotice,
   readyCheckInBody,
   readyCooldownMs,
+  readyCooldownNotice,
   readyReminderCooldownMs,
   readyReminderPrefix,
   readyTag,
+  resolveLatestPresenceState,
   useReadyStatus,
 } from '@/stores/readyStatus'
 
@@ -40,11 +47,13 @@ function source(relativePath: string) {
 describe('readyStatus 文案格式化、打卡冷却、提醒与样式保护', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    clearToasts()
     setActivePinia(createPinia())
     useSessionStore().account = { accountId: 'acc-1', member: { id: 'me', name: '我' } } as AuthSession
   })
 
   afterEach(() => {
+    clearToasts()
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
@@ -227,13 +236,95 @@ describe('readyStatus 文案格式化、打卡冷却、提醒与样式保护', (
       await ready.checkIn(directRoom, null)
       expect(record).toHaveBeenCalledTimes(2)
 
-      // 满 5 分钟后再次提交，遇 409 刷新且不重发消息
+      // 满 5 分钟后再次提交，遇 409 刷新、弹出中文提示且不重发消息
       await vi.advanceTimersByTimeAsync(1000)
       await ready.checkIn(directRoom, null)
       await flushPromises()
       expect(record).toHaveBeenCalledTimes(3)
       expect(refresh.mock.calls.length).toBe(refreshAfterCheckIn + 1)
+      expect(useToastHost().items.some(item => item.text === readyCooldownNotice)).toBe(true)
       expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it('checkOut 成功后入队下线消息、独立 5 分钟冷却、失败不占冷却、409 弹中文提示且不重发', async () => {
+      const now = new Date(2026, 11, 19, 22, 12, 0).getTime()
+      vi.setSystemTime(now)
+      const send = vi.spyOn(im, 'send').mockResolvedValue(1)
+      const inbox = useConversations()
+      const refresh = vi.spyOn(inbox, 'refresh').mockResolvedValue()
+      const recordOff = vi
+        .spyOn(im, 'recordOffline')
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(now)
+        .mockRejectedValueOnce(Object.assign(new Error('cooldown'), { status: 409 }))
+
+      const ready = useReadyStatus()
+      await expect(ready.checkOut(directRoom, null)).rejects.toThrow('offline')
+      expect(ready.lastOffline(directRoom, null)).toBe(0)
+      expect(send).not.toHaveBeenCalled()
+
+      await ready.checkOut(directRoom, null)
+      await flushPromises()
+      expect(ready.lastOffline(directRoom, null)).toBe(now)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0]![1]).toMatchObject({ body: offlineCheckInBody })
+      const refreshAfterCheckOut = refresh.mock.calls.length
+      expect(refreshAfterCheckOut).toBeGreaterThanOrEqual(1)
+
+      await vi.advanceTimersByTimeAsync(offlineCooldownMs - 1000)
+      await ready.checkOut(directRoom, null)
+      expect(recordOff).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(1000)
+      await ready.checkOut(directRoom, null)
+      await flushPromises()
+      expect(recordOff).toHaveBeenCalledTimes(3)
+      expect(refresh.mock.calls.length).toBe(refreshAfterCheckOut + 1)
+      expect(useToastHost().items.some(item => item.text === offlineCooldownNotice)).toBe(true)
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it('就位与下线互切不受对方冷却阻塞，各自重复提交仍防抖 5 分钟', async () => {
+      const start = new Date(2026, 11, 19, 22, 0, 0).getTime()
+      vi.setSystemTime(start)
+      const send = vi.spyOn(im, 'send').mockResolvedValue(1)
+      vi.spyOn(useConversations(), 'refresh').mockResolvedValue()
+      const recordReady = vi.spyOn(im, 'recordReady').mockResolvedValue(start)
+      const recordOffline = vi.spyOn(im, 'recordOffline').mockResolvedValue(start + 1000)
+
+      const ready = useReadyStatus()
+      await ready.checkIn(directRoom, null)
+      vi.setSystemTime(start + 1000)
+      await ready.checkOut(directRoom, null)
+      await ready.checkIn(directRoom, null)
+      await ready.checkOut(directRoom, null)
+      await flushPromises()
+
+      expect(recordReady).toHaveBeenCalledTimes(1)
+      expect(recordOffline).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(send.mock.calls[0]![1]).toMatchObject({ body: readyCheckInBody })
+      expect(send.mock.calls[1]![1]).toMatchObject({ body: offlineCheckInBody })
+      expect(ready.lastReady(directRoom, null)).toBe(start)
+      expect(ready.lastOffline(directRoom, null)).toBe(start + 1000)
+    })
+
+    it('下线请求在途时切换账号不会写入或发送旧账号下线消息', async () => {
+      let resolveRecord!: (value: number) => void
+      vi.spyOn(im, 'recordOffline').mockReturnValue(
+        new Promise<number>((resolve) => {
+          resolveRecord = resolve
+        }),
+      )
+      const send = vi.spyOn(im, 'send').mockResolvedValue(1)
+      const ready = useReadyStatus()
+      const pending = ready.checkOut(directRoom, null)
+      useSessionStore().account = { accountId: 'acc-2', member: { id: 'other', name: '乙' } } as AuthSession
+      resolveRecord(Date.now())
+      await pending
+      await flushPromises()
+      expect(send).not.toHaveBeenCalled()
+      expect(ready.lastOffline(directRoom, null)).toBe(0)
     })
 
     it('打卡请求在途时切换账号不会写入或发送旧账号就位消息', async () => {
@@ -255,18 +346,40 @@ describe('readyStatus 文案格式化、打卡冷却、提醒与样式保护', (
     })
   })
 
+  describe('resolveLatestPresenceState 与文案标签', () => {
+    it('按最新有效时间戳选择就位或下线，忽略空值与非法数值', () => {
+      expect(resolveLatestPresenceState(null, null)).toEqual({ kind: 'none', at: null })
+      expect(resolveLatestPresenceState(undefined, 0)).toEqual({ kind: 'none', at: null })
+      expect(resolveLatestPresenceState(Number.NaN, -1)).toEqual({ kind: 'none', at: null })
+      expect(resolveLatestPresenceState(1000, null)).toEqual({ kind: 'ready', at: 1000 })
+      expect(resolveLatestPresenceState(null, 2000)).toEqual({ kind: 'offline', at: 2000 })
+      expect(resolveLatestPresenceState(3000, 2000)).toEqual({ kind: 'ready', at: 3000 })
+      expect(resolveLatestPresenceState(2000, 3000)).toEqual({ kind: 'offline', at: 3000 })
+      expect(resolveLatestPresenceState(2000, 2000)).toEqual({ kind: 'ready', at: 2000 })
+      expect(formatPresenceStatusLabel('ready')).toBe('就位')
+      expect(formatPresenceStatusLabel('offline')).toBe('下线')
+      expect(formatPresenceStatusLabel('none')).toBe('')
+    })
+  })
+
   describe('主题令牌与窄窗布局保护', () => {
-    it('明暗与夜幕赛博主题均定义 --wao-ready-accent 与 --wao-ready-soft，communication.css 保护窄窗折行', () => {
+    it('明暗与夜幕赛博主题均定义 --wao-ready-* 与 --wao-offline-*，组件与样式保护窄窗折行与短文案', () => {
       const tokens = source('../styles/tokens.css')
       const comm = source('../styles/communication.css')
+      const component = source('../components/chat/DirectReadyStatus.vue')
 
       expect(tokens.match(/--wao-ready-accent:/g)?.length).toBeGreaterThanOrEqual(3)
       expect(tokens.match(/--wao-ready-soft:/g)?.length).toBeGreaterThanOrEqual(3)
+      expect(tokens.match(/--wao-offline-accent:/g)?.length).toBeGreaterThanOrEqual(3)
+      expect(tokens.match(/--wao-offline-soft:/g)?.length).toBeGreaterThanOrEqual(3)
       expect(tokens).toContain('--wao-ready-accent: #67f0c0;')
+      expect(tokens).toContain('--wao-offline-accent: #ffd67a;')
       expect(comm).toContain('.im-direct-statuses')
-      expect(comm).toContain('@container water-heading (min-width: 780px)')
-      expect(comm).toContain('@container water-heading (width < 780px)')
-      expect(comm).toContain('@container water-heading (max-width: 440px)')
+      expect(comm).toContain('@container water-heading (min-width: 860px)')
+      expect(comm).toContain('@container water-heading (width < 860px)')
+      expect(comm).toContain('@container water-heading (max-width: 500px)')
+      expect(component).toContain('ready-label-affix')
+      expect(component).toContain('@container water-heading (max-width: 440px)')
     })
   })
 })

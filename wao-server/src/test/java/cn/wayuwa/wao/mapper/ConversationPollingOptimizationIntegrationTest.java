@@ -81,6 +81,7 @@ class ConversationPollingOptimizationIntegrationTest {
                     manual_unread BOOLEAN NOT NULL DEFAULT FALSE, completed_seq BIGINT NULL,
                     group_admin BOOLEAN NOT NULL DEFAULT FALSE, last_water_at BIGINT NOT NULL DEFAULT 0,
                     last_ready_at BIGINT NULL DEFAULT NULL,
+                    last_offline_at BIGINT NULL DEFAULT NULL,
                     PRIMARY KEY (room_id, member_id)
                 )
                 """);
@@ -224,5 +225,15 @@ class ConversationPollingOptimizationIntegrationTest {
                 .andExpect(jsonPath("$.data.people[?(@.roomId=='r-read' && @.memberId=='me')].lastReadyAt").value(org.hamcrest.Matchers.contains(readyAt)))
                 .andReturn();
         assertThat(inbox3.getResponse().getHeader(HttpHeaders.ETAG)).isNotEqualTo(inboxEtag2);
+
+        // 6. 记录下线打卡后 Inbox ETag 刷新并返回 updated lastOfflineAt，且保留原 lastReadyAt
+        String inboxEtag3 = inbox3.getResponse().getHeader(HttpHeaders.ETAG);
+        long offlineAt = service.recordOffline("me", "r-read", new ConversationService.OfflineRecord("me"));
+        var inbox4 = mvc.perform(get("/api/conversations").header(HttpHeaders.IF_NONE_MATCH, inboxEtag3))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.people[?(@.roomId=='r-read' && @.memberId=='me')].lastOfflineAt").value(org.hamcrest.Matchers.contains(offlineAt)))
+                .andExpect(jsonPath("$.data.people[?(@.roomId=='r-read' && @.memberId=='me')].lastReadyAt").value(org.hamcrest.Matchers.contains(readyAt)))
+                .andReturn();
+        assertThat(inbox4.getResponse().getHeader(HttpHeaders.ETAG)).isNotEqualTo(inboxEtag3);
     }
 }

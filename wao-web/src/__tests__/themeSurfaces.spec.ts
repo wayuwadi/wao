@@ -54,6 +54,8 @@ describe('夜间模式表面', () => {
     expect(tokens).toContain('--wao-cyber-entry-aura:')
     expect(tokens).toContain('--wao-ready-accent: #67f0c0;')
     expect(tokens).toContain('--wao-ready-soft: rgba(59, 227, 168, 0.14);')
+    expect(tokens).toContain('--wao-offline-accent: #ffd67a;')
+    expect(tokens).toContain('--wao-offline-soft: rgba(246, 196, 83, 0.14);')
     expect(comm).toContain(":root[data-wao-time='cyber'] .im-top::after")
     expect(comm).toContain('var(--wao-cyber-bubble-border)')
     expect(comm).toContain('var(--wao-cyber-focus-shadow)')

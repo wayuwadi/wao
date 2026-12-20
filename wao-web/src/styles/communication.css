@@ -337,15 +337,15 @@
 :root[data-wao-time='cyber'] .im-direct-status-sep {
   background: var(--wao-line);
 }
-@container water-heading (min-width: 780px) {
+@container water-heading (min-width: 860px) {
   .im-title-wrap:has(+ .im-direct-statuses),
   .im-title-wrap:has(+ .im-water) {
     container-type: normal;
     flex: 0 1 auto;
-    max-width: calc(100% - 580px);
+    max-width: calc(100% - 640px);
   }
 }
-@container water-heading (width < 780px) {
+@container water-heading (width < 860px) {
   .im-direct-statuses {
     flex-basis: 100%;
     order: 1;
@@ -356,7 +356,7 @@
     border-top: 1px solid var(--wao-divider);
   }
 }
-@container water-heading (max-width: 440px) {
+@container water-heading (max-width: 500px) {
   .im-direct-statuses {
     flex-wrap: wrap;
     row-gap: 6px;

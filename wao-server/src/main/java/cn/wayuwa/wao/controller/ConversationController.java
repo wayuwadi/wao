@@ -193,6 +193,11 @@ public class ConversationController {
         return ApiResponse.ok(service.recordReady(authenticatedMember(request), id, input));
     }
 
+    @PostMapping("/{id}/offline")
+    public ApiResponse<Long> recordOffline(HttpServletRequest request, @PathVariable String id, @RequestBody OfflineRecord input) {
+        return ApiResponse.ok(service.recordOffline(authenticatedMember(request), id, input));
+    }
+
     @GetMapping("/filters/{group}")
     public ApiResponse<List<String>> filteredRooms(HttpServletRequest request, @PathVariable String group) {
         return ApiResponse.ok(service.filteredRooms(actor(request), group));
