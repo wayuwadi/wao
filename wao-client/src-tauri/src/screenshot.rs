@@ -390,7 +390,7 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
             let name = if cfg!(debug_assertions) {
                 "WAO 开发版"
             } else {
-                "WAO Mac"
+                "WAO"
             };
             let _ = platform_request_permission("screen");
             return Err(format!("SCREEN_PERMISSION_REQUIRED:在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中打开「{name}」，然后返回重试。如系统要求重启，请先保存工作。"));

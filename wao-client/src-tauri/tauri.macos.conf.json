@@ -1,6 +1,6 @@
 {
   "identifier": "cn.wayuwa.wao.mac",
-  "productName": "WAO Mac",
+  "productName": "WAO",
   "version": "2.0.0-alpha.1561",
   "app": {
     "macOSPrivateApi": false,
@@ -28,7 +28,10 @@
     "targets": ["app", "dmg"],
     "icon": ["icons/icon-macos.png", "icons/icon-macos.icns"],
     "resources": {
-      "resources/sounds/bloop.aiff": "bloop.aiff"
+      "resources/sounds/bloop.aiff": "bloop.aiff",
+      "resources/l10n/Base.lproj/InfoPlist.strings": "Base.lproj/InfoPlist.strings",
+      "resources/l10n/en.lproj/InfoPlist.strings": "en.lproj/InfoPlist.strings",
+      "resources/l10n/zh-Hans.lproj/InfoPlist.strings": "zh-Hans.lproj/InfoPlist.strings"
     }
   }
 }

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { mainVersion, newerVersion } from './mac-main-version.mjs'
-import { cleanUpdateFiles, installedVersion, packageStamp } from './mac-update-files.mjs'
+import { cleanUpdateFiles, installedInfoPlist, installedVersion, packageStamp } from './mac-update-files.mjs'
 
 function read(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null }
@@ -140,7 +140,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (resolve('.') !== join(root, 'repo')) throw Error('只允许在本机跟进目录运行')
   const git = (...args) => execFileSync('/usr/bin/git', args, { encoding: 'utf8', timeout: 90_000 }).trim()
   const dir = join(root, '../WAO-Local-Updater')
-  const plist = '/Applications/WAO Mac.app/Contents/Info.plist'
+  const plist = installedInfoPlist()
   cleanUpdateFiles(dir, plist)
   monitor(root, git, (_, id) => {
     const log = openSync(join(root, 'build.log'), 'w')

@@ -22,6 +22,23 @@ test("macOS icon override keeps a PNG for Tauri compile-time metadata and the de
   assert.deepEqual(config.bundle.icon, ["icons/icon-macos.png", "icons/icon-macos.icns"]);
 });
 
+test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离", () => {
+  const macos = JSON.parse(
+    readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url)),
+  );
+  const dev = JSON.parse(
+    readFileSync(new URL("../src-tauri/tauri.dev.conf.json", import.meta.url)),
+  );
+  const plist = readFileSync(new URL("../src-tauri/Info.plist", import.meta.url), "utf8");
+  assert.equal(macos.productName, "WAO");
+  assert.equal(macos.identifier, "cn.wayuwa.wao.mac");
+  assert.equal(dev.productName, "WAO 开发版");
+  assert.equal(dev.identifier, "cn.wayuwa.wao.livedev");
+  assert.match(plist, /<key>LSHasLocalizedDisplayName<\/key><true\/>/);
+  assert.equal(macos.bundle.resources["resources/l10n/Base.lproj/InfoPlist.strings"], "Base.lproj/InfoPlist.strings");
+  assert.equal(macos.bundle.resources["resources/l10n/zh-Hans.lproj/InfoPlist.strings"], "zh-Hans.lproj/InfoPlist.strings");
+});
+
 test("JavaScript and Rust Tauri plugins keep matching major and minor versions", () => {
   const packageLock = JSON.parse(
     readFileSync(new URL("../package-lock.json", import.meta.url)),

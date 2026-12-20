@@ -66,8 +66,14 @@ case "$mode" in
     if [[ "$mode" == main-update && -n "${waiting:-}" ]]; then verify_main; fi
     config='{}'
     if [[ "$mode" == main-update ]]; then
-      installed='/Applications/WAO Mac.app/Contents/Info.plist'
-      if [[ -f "$installed" ]]; then
+      installed=''
+      for candidate in '/Applications/WAO.app/Contents/Info.plist' '/Applications/WAO Mac.app/Contents/Info.plist'; do
+        if [[ -f "$candidate" ]]; then
+          installed="$candidate"
+          break
+        fi
+      done
+      if [[ -n "$installed" ]]; then
         current_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed")
         if [[ "$current_version" == "$requested_version" ]]; then
           echo "本机已安装 Mac ${requested_version}"
@@ -115,7 +121,25 @@ report_stage package
 npm run tauri build -- --bundles app --config "$config"
 echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
-app="$out/macos/WAO Mac.app"
+app="$out/macos/WAO.app"
+stage_local_update() {
+  local target_app="$1" ver="$2" notes="${3:-}" rev="${4:-}"
+  local compat_dir='' staged_app="$target_app" status=0
+  # Legacy /Applications/WAO Mac.app binaries expect WAO Mac.app inside update.zip.
+  # Stage under that outer directory name while only the legacy bundle is installed.
+  if [[ ! -d '/Applications/WAO.app' && -d '/Applications/WAO Mac.app' ]]; then
+    compat_dir=$(mktemp -d)
+    staged_app="$compat_dir/WAO Mac.app"
+    ditto "$target_app" "$staged_app"
+  fi
+  if [[ -n "$rev" ]]; then
+    node scripts/local-mac-update.mjs stage "$staged_app" "$ver" "$notes" "$rev" || status=$?
+  else
+    node scripts/local-mac-update.mjs stage "$staged_app" "$ver" "$notes" || status=$?
+  fi
+  if [[ -n "$compat_dir" ]]; then rm -rf "$compat_dir"; fi
+  return "$status"
+}
 if [[ "$mode" == local-update || "$mode" == main-update ]]; then
   if [[ "$mode" == main-update ]]; then
     /usr/libexec/PlistBuddy -c "Add :WAOMainCommit string $commit" "$app/Contents/Info.plist"
@@ -129,7 +153,7 @@ version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/C
 if [[ "$mode" == main-update ]]; then
   [[ "$version" == "$requested_version" ]] || { echo 'Mac 应用包版本与 main 构建版本不符' >&2; exit 1; }
   verify_main
-  node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}" "$commit"
+  stage_local_update "$app" "$version" "${2:-$(git log -1 --format=%s "$commit")}" "$commit"
   node scripts/local-mac-update.mjs ready "$version" "$commit"
   echo "Mac 应用包：$PWD/$app"
   exit 0
@@ -138,10 +162,10 @@ arch=$(uname -m)
 mkdir -p "$out/dmg"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"; if [[ -n "${update_lock:-}" ]]; then rm -f "$update_lock"; fi' EXIT
-ditto "$app" "$stage/WAO Mac.app"
+ditto "$app" "$stage/WAO.app"
 ln -s /Applications "$stage/Applications"
-dmg="$out/dmg/WAO-Mac-$version-$arch-$mode.dmg"
-hdiutil create -ov -format UDZO -volname "WAO Mac" -srcfolder "$stage" "$dmg"
+dmg="$out/dmg/WAO-$version-$arch-$mode.dmg"
+hdiutil create -ov -format UDZO -volname "WAO" -srcfolder "$stage" "$dmg"
 if [[ "$mode" == release ]]; then
   spctl --assess --type execute "$app"
   test -s "$app.tar.gz.sig"
@@ -157,5 +181,5 @@ fi
 hdiutil verify "$dmg"
 shasum -a 256 "$dmg"
 if [[ "$mode" == local-update ]]; then
-  node scripts/local-mac-update.mjs stage "$app" "$version" "${2:-}"
+  stage_local_update "$app" "$version" "${2:-}"
 fi

@@ -3,6 +3,13 @@ import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'no
 import { join } from 'node:path'
 import { newerVersion } from './mac-main-version.mjs'
 
+export function installedInfoPlist(candidates = [
+  '/Applications/WAO.app/Contents/Info.plist',
+  '/Applications/WAO Mac.app/Contents/Info.plist',
+]) {
+  return candidates.find(path => existsSync(path)) ?? candidates[0]
+}
+
 export function installedVersion(plist) {
   if (!existsSync(plist)) return
   return execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', plist],

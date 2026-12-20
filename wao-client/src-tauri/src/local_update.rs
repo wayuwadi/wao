@@ -57,6 +57,22 @@ pub fn prepare(home: &Path, current: &Version) -> Result<Option<(Release, Vec<u8
     Ok(Some((release, bytes)))
 }
 
+const INSTALLED_TARGETS: [&str; 2] = ["/Applications/WAO.app", "/Applications/WAO Mac.app"];
+const BUNDLE_NAMES: [&str; 2] = ["WAO.app", "WAO Mac.app"];
+
+fn resolve_installed_target(current_exe: &Path) -> Option<&'static Path> {
+    INSTALLED_TARGETS.iter().map(Path::new).find(|target| {
+        current_exe == target.join("Contents/MacOS/wao-client") && !target.is_symlink()
+    })
+}
+
+fn find_staged_bundle(stage_dir: &Path) -> Option<std::path::PathBuf> {
+    BUNDLE_NAMES
+        .iter()
+        .map(|name| stage_dir.join(name))
+        .find(|candidate| candidate.exists())
+}
+
 impl Release {
     fn check_bytes(&self, bytes: &[u8]) -> Result<()> {
         if hex::encode(Sha256::digest(bytes)) != self.sha256 {
@@ -67,12 +83,9 @@ impl Release {
 
     pub fn install(&self, bytes: &[u8], home: &Path) -> Result<()> {
         self.check_bytes(bytes)?;
-        let target = Path::new("/Applications/WAO Mac.app");
-        if std::env::current_exe()? != target.join("Contents/MacOS/wao-client")
-            || target.is_symlink()
-        {
-            return Err("请从应用程序目录打开 WAO Mac".into());
-        }
+        let current_exe = std::env::current_exe()?;
+        let target = resolve_installed_target(&current_exe)
+            .ok_or("请从应用程序目录打开 WAO")?;
         // Extract the exact verified bytes on the target filesystem. A failed
         // validation or swap leaves the running bundle intact.
         let stage = tempfile::Builder::new()
@@ -80,14 +93,17 @@ impl Release {
             .tempdir_in("/Applications")?;
         let zip = stage.path().join("verified.zip");
         fs::write(&zip, bytes)?;
-        let app = stage.path().join("WAO Mac.app");
         if !Command::new("/usr/bin/ditto")
             .args(["-x", "-k"])
             .arg(zip)
             .arg(stage.path())
             .status()?
             .success()
-            || app.is_symlink()
+        {
+            return Err("无法验证应用包".into());
+        }
+        let app = find_staged_bundle(stage.path()).ok_or("无法验证应用包")?;
+        if app.is_symlink()
             || !Command::new("/usr/bin/codesign")
                 .args(["--verify", "--deep", "--strict"])
                 .arg(&app)
@@ -206,5 +222,36 @@ mod tests {
             &Version::parse("1.0.0").unwrap()
         )
         .is_err());
+    }
+
+    #[test]
+    fn resolves_both_wao_and_legacy_wao_mac_bundles() {
+        assert_eq!(
+            resolve_installed_target(Path::new("/Applications/WAO.app/Contents/MacOS/wao-client")),
+            Some(Path::new("/Applications/WAO.app"))
+        );
+        assert_eq!(
+            resolve_installed_target(Path::new(
+                "/Applications/WAO Mac.app/Contents/MacOS/wao-client"
+            )),
+            Some(Path::new("/Applications/WAO Mac.app"))
+        );
+        assert_eq!(
+            resolve_installed_target(Path::new("/tmp/WAO.app/Contents/MacOS/wao-client")),
+            None
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(find_staged_bundle(dir.path()), None);
+        fs::create_dir_all(dir.path().join("WAO Mac.app")).unwrap();
+        assert_eq!(
+            find_staged_bundle(dir.path()),
+            Some(dir.path().join("WAO Mac.app"))
+        );
+        fs::create_dir_all(dir.path().join("WAO.app")).unwrap();
+        assert_eq!(
+            find_staged_bundle(dir.path()),
+            Some(dir.path().join("WAO.app"))
+        );
     }
 }

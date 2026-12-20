@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'no
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { monitor } from './main-monitor.mjs'
-import { cleanUpdateFiles, packageStamp } from './mac-update-files.mjs'
+import { cleanUpdateFiles, installedInfoPlist, packageStamp } from './mac-update-files.mjs'
 
 function fixture({ onTestFinished }) {
   const root = mkdtempSync(join(tmpdir(), 'wao-monitor-'))
@@ -142,4 +142,15 @@ it.skipIf(process.platform !== 'darwin')('只回收已安装的更新与遗留�
   cleanUpdateFiles(root, plist)
   expect(exists('update.zip')).toBe(false)
   for (const name of keep) expect(exists(name)).toBe(true)
+})
+
+it('优先检测 WAO.app，不存在时兼容旧版 WAO Mac.app', ctx => {
+  const { root, write } = fixture(ctx)
+  const newer = join(root, 'WAO.plist')
+  const legacy = join(root, 'WAO-Mac.plist')
+  expect(installedInfoPlist([newer, legacy])).toBe(newer)
+  write('WAO-Mac.plist', 'legacy')
+  expect(installedInfoPlist([newer, legacy])).toBe(legacy)
+  write('WAO.plist', 'new')
+  expect(installedInfoPlist([newer, legacy])).toBe(newer)
 })

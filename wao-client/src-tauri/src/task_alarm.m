@@ -201,7 +201,7 @@ static NSDictionary *alarms(UNUserNotificationCenter *center, NSString *scope, N
     }];
     // The user may take time to answer the first system prompt.
     if (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC))) return timeout;
-    if (!allowed) return @{@"error": @"请在系统设置 → 通知 → WAO Mac 中允许通知，再重试"};
+    if (!allowed) return @{@"error": @"请在系统设置 → 通知 → WAO 中允许通知，再重试"};
     NSTimeInterval delay = at.doubleValue / 1000 - NSDate.date.timeIntervalSince1970;
     if (delay < 1) return @{@"error": @"请选择未来的时间"};
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
