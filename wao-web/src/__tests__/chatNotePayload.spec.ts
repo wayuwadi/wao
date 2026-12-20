@@ -256,4 +256,69 @@ describe('chatNotePayload', () => {
     expect(multiMixed.desc).toContain('![image.png](/api/images/img20/raw)')
     expect(multiMixed.desc).toContain('[附件 · 合同.pdf](/api/conversations/room1/files/21)')
   })
+
+  it('乱序且重复的消息按 seq 升序去重，多行长文在小记中独立换行，超长房间名安全截断', () => {
+    const longRoom = '项目讨论群'.repeat(25)
+    const m30 = makeMessage({ seq: 30, author: '娃弟', body: '# 小结\n第二段详情' })
+    const m10 = makeMessage({ seq: 10, author: '娃哥', body: '第一条记录' })
+    const m10Dup = makeMessage({ seq: 10, author: '娃哥', body: '重复记录' })
+    const m20 = makeMessage({ seq: 20, author: '娃哥', body: '中间长文第一行\n中间长文第二行' })
+
+    const refs = collectChatImageRefs([m30, m10, m10Dup, m20], (m) =>
+      m.seq === 30
+        ? [{ idx: 0, fileName: 'c.png', mediaType: 'image/png' }]
+        : m.seq === 10
+          ? [{ idx: 0, fileName: 'a.png', mediaType: 'image/png' }]
+          : [],
+    )
+    expect(refs).toEqual([
+      { seq: 10, idx: 0 },
+      { seq: 30, idx: 0 },
+    ])
+
+    const note = buildChatNotePayload({
+      roomId: 'room1',
+      roomTitle: longRoom,
+      messages: [m30, m10, m10Dup, m20],
+      attachmentsFor: () => [],
+    })
+    expect(Array.from(note.title).length).toBeLessThanOrEqual(80)
+    expect(note.markdown).toBe(
+      '[10] 娃哥 · 第一条记录\n\n[20] 娃哥\n\n中间长文第一行\n中间长文第二行\n\n[30] 娃弟\n\n# 小结\n第二段详情',
+    )
+
+    const pureMultiImgs = buildChatNotePayload({
+      roomId: 'room1',
+      roomTitle: '娃弟',
+      messages: [
+        makeMessage({ seq: 42, body: '' }),
+        makeMessage({ seq: 41, body: '' }),
+      ],
+      attachmentsFor: (m) => [{ idx: 0, fileName: m.seq === 41 ? 'image.png' : 'photo-2.jpg', mediaType: 'image/png' }],
+      imageUrls: new Map([
+        [chatAttachmentKey(41, 0), '/api/images/i41/raw'],
+        [chatAttachmentKey(42, 0), '/api/images/i42/raw'],
+      ]),
+    })
+    expect(pureMultiImgs.title).toBe('娃弟 · 图片小记（2 张）')
+    expect(pureMultiImgs.markdown).toBe(
+      '[41] 娃哥\n\n![image.png](/api/images/i41/raw)\n\n[42] 娃哥\n\n![photo-2.jpg](/api/images/i42/raw)',
+    )
+
+    const todo = buildChatTodoPayload({
+      roomId: 'room1',
+      roomTitle: longRoom,
+      messages: [
+        makeMessage({ seq: 52, body: '' }),
+        makeMessage({ seq: 51, body: '' }),
+      ],
+      attachmentsFor: () => [{ idx: 0, fileName: 'image.png', mediaType: 'image/png' }],
+      imageUrls: new Map([
+        [chatAttachmentKey(51, 0), '/api/images/i51/raw'],
+        [chatAttachmentKey(52, 0), '/api/images/i52/raw'],
+      ]),
+    })
+    expect(Array.from(todo.title).length).toBeLessThanOrEqual(80)
+    expect(todo.desc.indexOf('i51')).toBeLessThan(todo.desc.indexOf('i52'))
+  })
 })

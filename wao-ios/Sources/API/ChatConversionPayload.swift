@@ -11,6 +11,19 @@ enum ChatConversionPayload {
         options: [.caseInsensitive]
     )
 
+    private static let maxTitleLength = 80
+
+    private static func normalizedMessages(_ messages: [Message]) -> [Message] {
+        var seen = Set<Int>()
+        var valid: [Message] = []
+        for message in messages where !message.recalled && message.seq > 0 {
+            if seen.insert(message.seq).inserted {
+                valid.append(message)
+            }
+        }
+        return valid.sorted { $0.seq < $1.seq }
+    }
+
     static func attachmentKey(seq: Int, idx: Int) -> String {
         "\(seq):\(idx)"
     }
@@ -40,7 +53,7 @@ enum ChatConversionPayload {
     static func imageAttachments(in messages: [Message], filesBySeq: [Int: [Attachment]]) -> [Attachment] {
         var seen = Set<String>()
         var result: [Attachment] = []
-        for message in messages where !message.recalled && message.seq > 0 {
+        for message in normalizedMessages(messages) {
             for att in attachments(for: message, in: filesBySeq) where att.isImage {
                 let key = attachmentKey(seq: message.seq, idx: att.idx)
                 if seen.insert(key).inserted {
@@ -113,7 +126,8 @@ enum ChatConversionPayload {
     static func imageFallbackTitle(roomTitle: String?, imageCount: Int, kind: String) -> String {
         let room = (roomTitle ?? "").trimmed
         let suffix = imageCount > 1 ? "\(kind)（\(imageCount) 张）" : kind
-        return room.isEmpty ? suffix : "\(room) · \(suffix)"
+        let combined = room.isEmpty ? suffix : "\(room) · \(suffix)"
+        return String(combined.prefix(maxTitleLength))
     }
 
     static func buildTodo(
@@ -123,14 +137,14 @@ enum ChatConversionPayload {
         filesBySeq: [Int: [Attachment]] = [:],
         imageUrls: [String: String] = [:]
     ) -> (title: String, desc: String) {
-        let valid = messages.filter { !$0.recalled && $0.seq > 0 }
+        let valid = normalizedMessages(messages)
         guard !valid.isEmpty else { return ("", "") }
 
         var title = ""
         for message in valid {
             let line = firstNonEmptyLine(message.body)
             if !line.isEmpty {
-                title = String(line.prefix(80))
+                title = String(line.prefix(maxTitleLength))
                 break
             }
         }
@@ -139,7 +153,7 @@ enum ChatConversionPayload {
             let allAttachments = valid.flatMap { attachments(for: $0, in: filesBySeq) }
             let meaningful = pickAttachmentTitle(allAttachments)
             if !meaningful.isEmpty {
-                title = String(meaningful.prefix(80))
+                title = String(meaningful.prefix(maxTitleLength))
             } else {
                 let imageCount = allAttachments.filter(\.isImage).count
                 title = imageCount > 0
@@ -169,7 +183,7 @@ enum ChatConversionPayload {
         filesBySeq: [Int: [Attachment]] = [:],
         imageUrls: [String: String] = [:]
     ) -> (title: String, markdown: String) {
-        let valid = messages.filter { !$0.recalled && $0.seq > 0 }
+        let valid = normalizedMessages(messages)
         guard !valid.isEmpty else { return ("", "") }
 
         let roomName = (roomTitle ?? "").trimmed
@@ -177,7 +191,7 @@ enum ChatConversionPayload {
             let atts = attachments(for: only, in: filesBySeq)
             let markdown = buildMessageContent(room: room, message: only, attachments: atts, imageUrls: imageUrls)
             let imageCount = atts.filter(\.isImage).count
-            let fallback = roomName.isEmpty ? "未命名小记" : "\(roomName) · 讨论记录"
+            let fallback = String((roomName.isEmpty ? "未命名小记" : "\(roomName) · 讨论记录").prefix(maxTitleLength))
             let title: String
             let bodyLine = firstNonEmptyLine(only.body)
             let meaningfulAtt = pickAttachmentTitle(atts)
@@ -201,12 +215,21 @@ enum ChatConversionPayload {
                 imageUrls: imageUrls
             )
             guard !content.isEmpty else { return nil }
-            if content.hasPrefix("![") {
+            if content.hasPrefix("![") || content.contains("\n") {
                 return "[\(message.seq)] \(message.author)\n\n\(content)"
             }
             return "[\(message.seq)] \(message.author) · \(content)"
         }
-        let title = roomName.isEmpty ? "讨论记录" : "\(roomName) · 讨论记录"
+        let hasAnyText = valid.contains { !firstNonEmptyLine($0.body).isEmpty }
+        let allAttachments = valid.flatMap { attachments(for: $0, in: filesBySeq) }
+        let meaningfulAtt = pickAttachmentTitle(allAttachments)
+        let imageCount = allAttachments.filter(\.isImage).count
+        let title: String
+        if !hasAnyText && meaningfulAtt.isEmpty && imageCount > 0 {
+            title = imageFallbackTitle(roomTitle: roomName, imageCount: imageCount, kind: "图片小记")
+        } else {
+            title = String((roomName.isEmpty ? "讨论记录" : "\(roomName) · 讨论记录").prefix(maxTitleLength))
+        }
         return (title, sections.joined(separator: "\n\n"))
     }
 }

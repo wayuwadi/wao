@@ -17,7 +17,10 @@ struct ConversationView: View {
     @State private var selecting = false
     @State private var selectedSeqs: Set<Int> = []
     @State private var orcaPayload: OrcaDispatchPayload?
+    private enum BatchAction { case note, todo }
     @State private var batchBusy = false
+    @State private var batchAction: BatchAction? = nil
+    @State private var toast: String? = nil
     @State private var recovered: [Int: String] = [:]
 
     private struct OrcaDispatchPayload: Identifiable {
@@ -105,6 +108,27 @@ struct ConversationView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if selecting { selectionBar } else { composer }
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.78), in: Capsule())
+                    .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: toast) {
+            guard toast != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(2400)) } catch { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                toast = nil
+            }
         }
         .environmentObject(audio)
         .fullScreenCover(item: $gallery) { group in
@@ -235,6 +259,7 @@ struct ConversationView: View {
             if selecting {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { exitSelection() }
+                        .disabled(batchBusy)
                 }
             } else {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -479,8 +504,22 @@ struct ConversationView: View {
         }
     }
 
+    private func showToast(_ message: String) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            toast = message
+        }
+    }
+
     private var selectedMessages: [Message] {
-        timeline.messages.filter { selectedSeqs.contains($0.seq) && !$0.recalled && $0.seq > 0 }
+        timeline.messages
+            .filter { selectedSeqs.contains($0.seq) && !$0.recalled && $0.seq > 0 }
+            .sorted { $0.seq < $1.seq }
+    }
+
+    private var actionableSelectedMessages: [Message] {
+        selectedMessages.filter {
+            !$0.body.trimmed.isEmpty || !ChatConversionPayload.attachments(for: $0, in: timeline.files).isEmpty
+        }
     }
 
     private func toggleSelection(_ seq: Int) {
@@ -502,47 +541,112 @@ struct ConversationView: View {
     }
 
     private var selectionBar: some View {
-        HStack(spacing: 12) {
+        let actionable = actionableSelectedMessages
+        let orcaBatch = selectedMessages
+        return HStack(spacing: 8) {
             Button {
-                let batch = selectedMessages
+                let batch = actionable
                 guard !batch.isEmpty, !batchBusy else { return }
                 batchBusy = true
+                batchAction = .note
                 Task {
-                    defer { batchBusy = false }
+                    defer {
+                        batchBusy = false
+                        batchAction = nil
+                    }
                     do {
-                        notice = try await space.collectMessagesToTodo(
+                        let msg = try await space.collectMessagesToNote(
                             batch,
                             in: chat.id,
                             roomTitle: chat.name,
                             attachmentsBySeq: timeline.files
                         )
                         exitSelection()
+                        showToast(msg)
                     } catch {
-                        notice = error.localizedDescription
+                        notice = "转小记失败：" + error.localizedDescription
                     }
                 }
             } label: {
-                Label("转任务", systemImage: "checkmark.square")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(selectedMessages.isEmpty || batchBusy)
-
-            Button {
-                let batch = selectedMessages
-                guard !batch.isEmpty else { return }
-                orcaPayload = OrcaDispatchPayload(messages: batch)
-            } label: {
-                Label("打包转 Orca (\(selectedMessages.count))", systemImage: "terminal")
-                    .frame(maxWidth: .infinity)
+                VStack(spacing: 3) {
+                    if batchBusy && batchAction == .note {
+                        ProgressView().controlSize(.small).tint(.white)
+                    } else {
+                        Image(systemName: "note.text")
+                    }
+                    Text("转小记 (\(actionable.count))")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .tint(Color.wao)
-            .disabled(selectedMessages.isEmpty || batchBusy)
+            .disabled(actionable.isEmpty || batchBusy)
+            .accessibilityIdentifier("batchSaveToNote")
+
+            Button {
+                let batch = actionable
+                guard !batch.isEmpty, !batchBusy else { return }
+                batchBusy = true
+                batchAction = .todo
+                Task {
+                    defer {
+                        batchBusy = false
+                        batchAction = nil
+                    }
+                    do {
+                        let msg = try await space.collectMessagesToTodo(
+                            batch,
+                            in: chat.id,
+                            roomTitle: chat.name,
+                            attachmentsBySeq: timeline.files
+                        )
+                        exitSelection()
+                        showToast(msg)
+                    } catch {
+                        notice = "转任务失败：" + error.localizedDescription
+                    }
+                }
+            } label: {
+                VStack(spacing: 3) {
+                    if batchBusy && batchAction == .todo {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "checkmark.square")
+                    }
+                    Text("转任务 (\(actionable.count))")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(actionable.isEmpty || batchBusy)
+            .accessibilityIdentifier("batchSaveToTodo")
+
+            Button {
+                let batch = orcaBatch
+                guard !batch.isEmpty, !batchBusy else { return }
+                orcaPayload = OrcaDispatchPayload(messages: batch)
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "terminal")
+                    Text("转 Orca (\(orcaBatch.count))")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(orcaBatch.isEmpty || batchBusy)
             .accessibilityIdentifier("batchSendToOrca")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(.background)
         .overlay(alignment: .top) { Divider() }
     }

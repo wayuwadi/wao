@@ -548,5 +548,167 @@ private final class StubURLProtocol: URLProtocol {
         #expect(space.lastConversionUpdate?.roomId == "r-new")
         #expect(space.lastConversionUpdate?.items == nil)
     }
+
+    @MainActor @Test func collectMessagesToNoteAndTodoOnlineAndOfflineCoverAllSelectedSeqs() async throws {
+        func readBody(_ req: URLRequest) -> Data {
+            if let body = req.httpBody, !body.isEmpty { return body }
+            guard let stream = req.httpBodyStream else { return Data() }
+            stream.open()
+            defer { stream.close() }
+            var data = Data()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buf, maxLength: buf.count)
+                if count <= 0 { break }
+                data.append(buf, count: count)
+            }
+            return data
+        }
+
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: true)
+        var capturedNoteSourceSeqs: [Int]?
+        var capturedNoteMarkdown = ""
+        var capturedTodoDesc = ""
+        var materializeTargets: [String] = []
+        var batchCalls: [(kind: String, seqs: [Int], targetId: String)] = []
+
+        let api = makeClient { req in
+            let path = req.url?.path ?? ""
+            let body = readBody(req)
+            let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            if req.httpMethod == "POST", path == "/api/conversations/chat/images/materialize" {
+                let target = obj["target"] as? String ?? ""
+                materializeTargets.append(target)
+                let refs = (obj["attachments"] as? [[String: Any]]) ?? []
+                let items = refs.map { ref -> [String: Any] in
+                    let seq = ref["seq"] as! Int
+                    let idx = ref["idx"] as! Int
+                    return ["seq": seq, "idx": idx, "id": "\(target)_\(seq)", "url": "/api/images/\(target)_\(seq)/raw"]
+                }
+                let data = try! JSONSerialization.data(withJSONObject: ["code": 0, "data": items])
+                return (200, data)
+            }
+            if req.httpMethod == "PUT", path.hasPrefix("/api/docs/notes/") {
+                let id = String(path.dropFirst("/api/docs/notes/".count))
+                let content = obj["content"] as? [String: Any]
+                let markdown = content?["markdown"] as? String ?? ""
+                capturedNoteMarkdown = markdown
+                if let source = obj["sourceConversation"] as? [String: Any] {
+                    capturedNoteSourceSeqs = source["seqs"] as? [Int]
+                }
+                let resp: [String: Any] = [
+                    "code": 0,
+                    "data": [
+                        "id": id,
+                        "kbId": "kb-notes",
+                        "folderId": "kb-notes-f",
+                        "title": obj["title"] as? String ?? "",
+                        "author": "demo",
+                        "rev": 1,
+                        "content": ["version": 1, "markdown": markdown],
+                    ],
+                ]
+                return (200, try! JSONSerialization.data(withJSONObject: resp))
+            }
+            if req.httpMethod == "PUT", path.contains("/operations/") {
+                let parts = path.split(separator: "/")
+                let taskId = String(parts[2])
+                let task = obj["task"] as? [String: Any] ?? [:]
+                capturedTodoDesc = task["desc"] as? String ?? ""
+                let resp: [String: Any] = [
+                    "code": 0,
+                    "data": [
+                        "id": taskId,
+                        "title": task["title"] as? String ?? "",
+                        "desc": capturedTodoDesc,
+                        "status": "待办",
+                        "owner": "demo",
+                        "editVersion": "v1",
+                    ],
+                ]
+                return (200, try! JSONSerialization.data(withJSONObject: resp))
+            }
+            if req.httpMethod == "POST", path == "/api/conversations/chat/conversions/batch" {
+                let seqs = obj["seqs"] as? [Int] ?? []
+                let kind = obj["kind"] as? String ?? ""
+                let targetId = obj["targetId"] as? String ?? ""
+                batchCalls.append((kind: kind, seqs: seqs, targetId: targetId))
+                let items = seqs.map { seq -> [String: Any] in
+                    [
+                        "id": "\(kind)-\(seq)",
+                        "seq": seq,
+                        "kind": kind,
+                        "status": "active",
+                        "creatorId": "demo",
+                        "creatorName": "阿林",
+                        "mine": true,
+                        "accessible": true,
+                        "targetId": targetId,
+                        "targetTitle": "合并项",
+                    ]
+                }
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": items]))
+            }
+            return (200, self.envelope("null"))
+        }
+
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: net)
+        let messages = [
+            Message(seq: 12, senderId: "peer", author: "小雨", body: "第三条说明", createdAt: "2026-12-20T09:02:00", fileName: "spec.pdf", mediaType: "application/pdf", recalled: false, revision: 0),
+            Message(seq: 10, senderId: "peer", author: "小雨", body: "第一条长文\n第二行", createdAt: "2026-12-20T09:00:00", fileName: "shot.png", mediaType: "image/png", recalled: false, revision: 0),
+            Message(seq: 11, senderId: "demo", author: "阿林", body: "", createdAt: "2026-12-20T09:01:00", fileName: "image.png", mediaType: "image/png", recalled: false, revision: 0),
+        ]
+        var timeline = Timeline()
+        timeline.merge(MessagePage(reactions: [], messages: messages, attachments: [], conversions: []))
+        space.storeTimeline(timeline, in: "chat")
+
+        // 1) 在线多选合并转 1 条小记
+        let noteMsg = try await space.collectMessagesToNote(messages, in: "chat", roomTitle: "小雨")
+        #expect(noteMsg == "已合并 3 条消息并存为 1 条小记")
+        #expect(capturedNoteSourceSeqs == [10, 11, 12])
+        #expect(capturedNoteMarkdown.contains("![shot.png](/api/images/note_10/raw)"))
+        #expect(capturedNoteMarkdown.contains("![image.png](/api/images/note_11/raw)"))
+        #expect(capturedNoteMarkdown.contains("[附件 · spec.pdf](/api/conversations/chat/files/12)"))
+        for seq in [10, 11, 12] {
+            #expect(space.cachedTimeline("chat")?.conversions[seq]?.contains(where: { $0.kind == .note }) == true)
+        }
+
+        // 2) 在线多选合并转 1 条任务
+        let todoMsg = try await space.collectMessagesToTodo(messages, in: "chat", roomTitle: "小雨")
+        #expect(todoMsg == "已合并 3 条消息并创建 1 条任务")
+        #expect(capturedTodoDesc.contains("![shot.png](/api/images/todo_10/raw)"))
+        #expect(capturedTodoDesc.contains("![image.png](/api/images/todo_11/raw)"))
+        #expect(capturedTodoDesc.contains("[附件 · spec.pdf](/api/conversations/chat/files/12)"))
+        #expect(materializeTargets == ["note", "todo"])
+        #expect(batchCalls.count == 2)
+        #expect(batchCalls[0].kind == "note" && batchCalls[0].seqs == [10, 11, 12])
+        #expect(batchCalls[1].kind == "todo" && batchCalls[1].seqs == [10, 11, 12])
+        for seq in [10, 11, 12] {
+            #expect(space.cachedTimeline("chat")?.conversions[seq]?.contains(where: { $0.kind == .todo }) == true)
+        }
+
+        // 3) 离线纯文字多选转小记和任务：所有选中 seq 立即乐观展示标识，重连后批量补报
+        net.setOnline(false)
+        let offlineMsgs = [
+            Message(seq: 20, senderId: "peer", author: "小雨", body: "离线长文一", createdAt: "2026-12-20T10:00:00", recalled: false, revision: 0),
+            Message(seq: 21, senderId: "demo", author: "阿林", body: "离线长文二", createdAt: "2026-12-20T10:01:00", recalled: false, revision: 0),
+        ]
+        let offNoteMsg = try await space.collectMessagesToNote(offlineMsgs, in: "chat", roomTitle: "小雨")
+        let offTodoMsg = try await space.collectMessagesToTodo(offlineMsgs, in: "chat", roomTitle: "小雨")
+        #expect(offNoteMsg.contains("已保存本机小记（2 条消息）"))
+        #expect(offTodoMsg.contains("已保存本机待办（2 条消息）"))
+        for seq in [20, 21] {
+            let eff = space.effectiveConversions(in: "chat", seq: seq, server: [])
+            #expect(eff.contains(where: { $0.kind == .note }))
+            #expect(eff.contains(where: { $0.kind == .todo }))
+        }
+        batchCalls.removeAll()
+        net.setOnline(true)
+        await space.syncPendingOps()
+        #expect(batchCalls.contains(where: { $0.kind == "note" && $0.seqs == [20, 21] }))
+        #expect(batchCalls.contains(where: { $0.kind == "todo" && $0.seqs == [20, 21] }))
+    }
 }
 #endif

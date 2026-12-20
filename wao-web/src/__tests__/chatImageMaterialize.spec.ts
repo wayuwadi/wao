@@ -156,4 +156,98 @@ describe('materializeChatAttachments', () => {
       }),
     ).rejects.toThrow('部分聊天图片转存失败')
   })
+
+  it('超过 50 张图片时自动按 50 张分批物化，并缓存已成功批次供重试与 404 回退复用', async () => {
+    const messages = Array.from({ length: 55 }, (_, i) => makeMessage(i + 1))
+    const attachmentsFor = () => [{ idx: 0, fileName: 'image.png', mediaType: 'image/png' }]
+    const cache = new Map<string, string>()
+
+    const materializeSpy = vi
+      .spyOn(im, 'materializeChatImages')
+      .mockImplementationOnce(async (_room, req) =>
+        req.attachments.map((att) => ({
+          seq: att.seq,
+          idx: att.idx,
+          id: `img_${att.seq}`,
+          url: `/api/images/img_${att.seq}/raw`,
+          previewUrl: `/api/images/img_${att.seq}/preview`,
+          name: 'image.png',
+        })),
+      )
+      .mockRejectedValueOnce(new Error('第二批网络中断'))
+      .mockImplementationOnce(async (_room, req) =>
+        req.attachments.map((att) => ({
+          seq: att.seq,
+          idx: att.idx,
+          id: `img_${att.seq}`,
+          url: `/api/images/img_${att.seq}/raw`,
+          previewUrl: `/api/images/img_${att.seq}/preview`,
+          name: 'image.png',
+        })),
+      )
+
+    await expect(
+      materializeChatAttachments({
+        roomId: 'room1',
+        target: 'note',
+        messages,
+        attachmentsFor,
+        cache,
+      }),
+    ).rejects.toThrow('第二批网络中断')
+    expect(materializeSpy).toHaveBeenCalledTimes(2)
+    expect(materializeSpy.mock.calls[0]?.[1].attachments).toHaveLength(50)
+    expect(materializeSpy.mock.calls[1]?.[1].attachments).toHaveLength(5)
+    expect(cache.size).toBe(50)
+
+    const retried = await materializeChatAttachments({
+      roomId: 'room1',
+      target: 'note',
+      messages,
+      attachmentsFor,
+      cache,
+    })
+    expect(materializeSpy).toHaveBeenCalledTimes(3)
+    expect(materializeSpy.mock.calls[2]?.[1].attachments).toHaveLength(5)
+    expect(retried.size).toBe(55)
+
+    // 当第二批返回 404 时，回退上传只处理尚未物化的 5 张图片。
+    const cache404 = new Map<string, string>()
+    materializeSpy
+      .mockImplementationOnce(async (_room, req) =>
+        req.attachments.map((att) => ({
+          seq: att.seq,
+          idx: att.idx,
+          id: `ok_${att.seq}`,
+          url: `/api/images/ok_${att.seq}/raw`,
+          previewUrl: `/api/images/ok_${att.seq}/preview`,
+          name: 'image.png',
+        })),
+      )
+      .mockRejectedValueOnce({ response: { status: 404 } })
+    const readSpy = vi
+      .spyOn(im, 'readConversationFile')
+      .mockResolvedValue(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])]))
+    const uploadSpy = vi.spyOn(board, 'apiUploadImage').mockImplementation(async (_file, _source) => ({
+      id: 'fb',
+      name: 'image.png',
+      size: '8 B',
+      time: '刚刚',
+      from: '小记 · 聊天转存',
+      url: '/api/images/img_fb/raw',
+      c1: '#fff',
+      c2: '#eee',
+    }))
+
+    const mixed = await materializeChatAttachments({
+      roomId: 'room1',
+      target: 'note',
+      messages,
+      attachmentsFor,
+      cache: cache404,
+    })
+    expect(mixed.size).toBe(55)
+    expect(readSpy).toHaveBeenCalledTimes(5)
+    expect(uploadSpy).toHaveBeenCalledTimes(5)
+  })
 })

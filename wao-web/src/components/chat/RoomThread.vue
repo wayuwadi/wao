@@ -1008,16 +1008,26 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   void messageMenu.value?.openAt(event, '消息', items, anchor, { hideHeader: true })
 }
 const chosen = computed(() =>
-  rows.value.filter((m) => selected.value.includes(m.seq) && !m.recalled && m.body),
+  rows.value
+    .filter((m) => selected.value.includes(m.seq) && !m.recalled && m.seq > 0 && m.body)
+    .sort((a, b) => a.seq - b.seq),
 )
 const chosenForAction = computed(() =>
-  rows.value.filter(
-    (m) =>
-      selected.value.includes(m.seq) &&
-      !m.recalled &&
-      (m.body || messageAttachmentsFor(m).length > 0),
-  ),
+  rows.value
+    .filter((m) => selected.value.includes(m.seq) && !m.recalled && m.seq > 0 && canSaveToNote(m))
+    .sort((a, b) => a.seq - b.seq),
 )
+const multiAction = ref<'note' | 'todo' | null>(null)
+function normalizeActionMessages(messages: im.Message[]): im.Message[] {
+  const seen = new Set<number>()
+  const valid: im.Message[] = []
+  for (const m of messages) {
+    if (m.recalled || m.seq <= 0 || seen.has(m.seq)) continue
+    seen.add(m.seq)
+    valid.push(m)
+  }
+  return valid.sort((a, b) => a.seq - b.seq)
+}
 const orcaPayload = ref<ChatOrcaHandoffPayload>()
 const orcaExistingRecord = ref<OrcaLocalRecord | null>(null)
 const orcaSharedConversions = ref<im.MessageConversion[]>([])
@@ -2596,11 +2606,17 @@ watch(
 const inboxTasks = new Map<string, string>()
 const pendingInboxImages = new Map<string, Map<string, string>>()
 async function toInbox(messages: im.Message[]) {
-  if (busy.value || !active() || !messages.length || messages.some(m => m.recalled || m.seq <= 0)) return
-  const key = selectionKey(messages)
-  const seqs = messages.map((m) => m.seq)
+  const ordered = normalizeActionMessages(messages)
+  if (busy.value || !active() || !ordered.length) return
+  if (ordered.length > MAX_ORCA_SELECT_MESSAGES) {
+    toast(`单次最多选择 ${MAX_ORCA_SELECT_MESSAGES} 条消息`, 'ri-information-line')
+    return
+  }
+  const key = selectionKey(ordered)
+  const seqs = ordered.map((m) => m.seq)
   let title = ''
   busy.value = true
+  multiAction.value = 'todo'
   failure.value = ''
   try {
     let taskId = inboxTasks.get(key)
@@ -2620,7 +2636,7 @@ async function toInbox(messages: im.Message[]) {
       const imageUrls = await materializeChatAttachments({
         roomId: id,
         target: 'todo',
-        messages,
+        messages: ordered,
         attachmentsFor: messageAttachmentsFor,
         cache: imageCache,
       })
@@ -2628,7 +2644,7 @@ async function toInbox(messages: im.Message[]) {
       const payload = buildChatTodoPayload({
         roomId: id,
         roomTitle: props.title,
-        messages,
+        messages: ordered,
         attachmentsFor: messageAttachmentsFor,
         segmentsFor: (m) => messageSegments.value.get(m.seq),
         imageUrls,
@@ -2664,24 +2680,41 @@ async function toInbox(messages: im.Message[]) {
     }
     choosing.value = false
     selected.value = []
-    toast('任务已添加到我的收集箱')
+    toast(
+      seqs.length > 1 ? `已合并 ${seqs.length} 条消息并创建 1 条任务` : '任务已添加到我的收集箱',
+      'ri-checkbox-circle-line',
+    )
   } catch (error) {
-    if (active()) failure.value = reporting(error)
+    if (active()) {
+      const msg = reporting(error)
+      failure.value = msg
+      toast('转任务失败：' + msg, 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+    }
   } finally {
     busy.value = false
+    multiAction.value = null
   }
 }
 function canSaveToNote(m: im.Message, pending?: Outgoing) {
   if (m.recalled) return false
-  return Boolean(m.body?.trim() || messageAttachmentsFor(m).length > 0 || (pending?.files?.length ?? 0) > 0)
+  return Boolean(
+    m.body?.trim() ||
+      m.richBody?.trim() ||
+      messageAttachmentsFor(m).length > 0 ||
+      (pending?.files?.length ?? 0) > 0,
+  )
 }
 const pendingDirectNoteIds = new Map<string, string>()
 const pendingDirectNoteImages = new Map<string, Map<string, string>>()
 async function toNote(messages: im.Message[]) {
-  if (busy.value || !active() || !messages.length || messages.some((m) => m.recalled || m.seq <= 0)) return
-  if (!messages.some((m) => canSaveToNote(m))) return
-  const key = selectionKey(messages)
-  const seqs = messages.map((m) => m.seq)
+  const ordered = normalizeActionMessages(messages).filter((m) => canSaveToNote(m))
+  if (busy.value || !active() || !ordered.length) return
+  if (ordered.length > MAX_ORCA_SELECT_MESSAGES) {
+    toast(`单次最多选择 ${MAX_ORCA_SELECT_MESSAGES} 条消息`, 'ri-information-line')
+    return
+  }
+  const key = selectionKey(ordered)
+  const seqs = ordered.map((m) => m.seq)
   let targetNoteId = pendingDirectNoteIds.get(key)
   if (!targetNoteId) {
     targetNoteId = crypto.randomUUID().replace(/-/g, '')
@@ -2694,12 +2727,13 @@ async function toNote(messages: im.Message[]) {
   }
   messageMenu.value?.close()
   busy.value = true
+  multiAction.value = 'note'
   failure.value = ''
   try {
     const imageUrls = await materializeChatAttachments({
       roomId: id,
       target: 'note',
-      messages,
+      messages: ordered,
       attachmentsFor: messageAttachmentsFor,
       cache: imageCache,
     })
@@ -2707,7 +2741,7 @@ async function toNote(messages: im.Message[]) {
     const payload = buildChatNotePayload({
       roomId: id,
       roomTitle: props.title,
-      messages,
+      messages: ordered,
       attachmentsFor: messageAttachmentsFor,
       segmentsFor: (m) => messageSegments.value.get(m.seq),
       imageUrls,
@@ -2752,7 +2786,10 @@ async function toNote(messages: im.Message[]) {
     })
     choosing.value = false
     selected.value = []
-    toast('已存为小记', 'ri-sticky-note-line')
+    toast(
+      seqs.length > 1 ? `已合并 ${seqs.length} 条消息并存为 1 条小记` : '已存为小记',
+      'ri-sticky-note-line',
+    )
   } catch (error) {
     if (active()) {
       const msg = reporting(error)
@@ -2761,6 +2798,7 @@ async function toNote(messages: im.Message[]) {
     }
   } finally {
     busy.value = false
+    multiAction.value = null
   }
 }
 async function save() {
@@ -3295,15 +3333,49 @@ onBeforeUnmount(() => {
     <div v-if="failure && !expanded" role="alert" class="im-failure">
       {{ failure }} <button @click="failure = ''">关闭</button>
     </div>
-    <footer v-if="choosing" class="im-compose im-row im-choose-bar">
+    <footer v-if="choosing" class="im-compose im-choose-bar" role="region" aria-label="多选消息操作">
       <span class="im-choose-count">已选 {{ selected.length }}/{{ MAX_ORCA_SELECT_MESSAGES }} 条</span>
-      <WaoButton @click="exitMultiSelect">取消</WaoButton>
-      <WaoButton :disabled="!chosenForAction.length || busy" @click="openOrcaHandoff(chosenForAction)">
-        转到 Orca ({{ chosenForAction.length }})
-      </WaoButton>
-      <WaoButton :disabled="!chosenForAction.length || busy" @click="toInbox(chosenForAction)">转任务</WaoButton>
-      <WaoButton :disabled="!chosenForAction.length || busy" @click="toNote(chosenForAction)">转小记</WaoButton>
-      <WaoButton :disabled="!chosen.length" @click="prepare()">整理 {{ chosen.length }} 条文字</WaoButton>
+      <div class="im-choose-actions">
+        <WaoButton
+          variant="primary"
+          :loading="busy && multiAction === 'note'"
+          :disabled="!chosenForAction.length || busy"
+          @click="toNote(chosenForAction)"
+        >
+          <i v-if="!(busy && multiAction === 'note')" class="ri-sticky-note-line" aria-hidden="true" />
+          转小记 ({{ chosenForAction.length }})
+        </WaoButton>
+        <WaoButton
+          variant="secondary"
+          :loading="busy && multiAction === 'todo'"
+          :disabled="!chosenForAction.length || busy"
+          @click="toInbox(chosenForAction)"
+        >
+          <i v-if="!(busy && multiAction === 'todo')" class="ri-task-line" aria-hidden="true" />
+          转任务 ({{ chosenForAction.length }})
+        </WaoButton>
+        <WaoButton
+          variant="secondary"
+          :disabled="!chosenForAction.length || busy"
+          @click="openOrcaHandoff(chosenForAction)"
+        >
+          <i class="ri-terminal-box-line" aria-hidden="true" />
+          转到 Orca ({{ chosenForAction.length }})
+        </WaoButton>
+        <WaoButton
+          variant="ghost"
+          class="im-choose-ai"
+          :disabled="!chosen.length || busy"
+          title="打开右侧 AI 整理面板生成摘要后再保存"
+          @click="prepare()"
+        >
+          <i class="ri-sparkling-line" aria-hidden="true" />
+          AI 整理 ({{ chosen.length }})
+        </WaoButton>
+        <WaoButton variant="ghost" class="im-choose-cancel" :disabled="busy" @click="exitMultiSelect">
+          取消
+        </WaoButton>
+      </div>
     </footer>
     <div
       v-else

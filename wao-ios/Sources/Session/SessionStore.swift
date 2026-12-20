@@ -516,13 +516,27 @@ final class Workspace: ObservableObject {
         roomTitle: String? = nil,
         attachmentsBySeq: [Int: [Attachment]] = [:]
     ) async throws -> String {
-        let valid = messages.filter { !$0.recalled && $0.seq > 0 }.sorted { $0.seq < $1.seq }
+        var seen = Set<Int>()
+        var valid: [Message] = []
+        for message in messages where !message.recalled && message.seq > 0 {
+            if seen.insert(message.seq).inserted {
+                valid.append(message)
+            }
+        }
+        valid.sort { $0.seq < $1.seq }
         guard !valid.isEmpty else { return "请选择有效消息" }
+        guard valid.count <= Workspace.maxOrcaSelectMessages else {
+            throw APIError.server("单次最多选择 \(Workspace.maxOrcaSelectMessages) 条消息")
+        }
         var mergedFiles = timelines[room]?.files ?? [:]
         for (seq, list) in attachmentsBySeq where !list.isEmpty {
             mergedFiles[seq] = list
         }
-        if valid.count == 1, let single = valid.first {
+        let actionable = valid.filter {
+            !$0.body.trimmed.isEmpty || !ChatConversionPayload.attachments(for: $0, in: mergedFiles).isEmpty
+        }
+        guard !actionable.isEmpty else { return "请选择包含文字或附件的消息" }
+        if actionable.count == 1, let single = actionable.first {
             return try await collectMessageToTodo(
                 single,
                 in: room,
@@ -530,7 +544,7 @@ final class Workspace: ObservableObject {
                 attachments: ChatConversionPayload.attachments(for: single, in: mergedFiles)
             )
         }
-        let imageAtts = ChatConversionPayload.imageAttachments(in: valid, filesBySeq: mergedFiles)
+        let imageAtts = ChatConversionPayload.imageAttachments(in: actionable, filesBySeq: mergedFiles)
         var imageUrls: [String: String] = [:]
         if !imageAtts.isEmpty {
             guard network.isOnline else {
@@ -539,28 +553,87 @@ final class Workspace: ObservableObject {
             imageUrls = try await api.materializeChatImages(room: room, target: "todo", attachments: imageAtts)
         }
         let built = ChatConversionPayload.buildTodo(
-            messages: valid,
+            messages: actionable,
             room: room,
             roomTitle: roomTitle,
             filesBySeq: mergedFiles,
             imageUrls: imageUrls
         )
+        let seqs = actionable.map(\.seq)
         var draft = TodoDraft(due: "")
         draft.title = built.title
         draft.desc = built.desc
         draft.sourceRoom = room
-        draft.sourceSeq = valid[0].seq
+        draft.sourceSeq = seqs.first
+        draft.sourceSeqs = seqs
         let synced = try await saveTodoLocalFirst(draft)
-        let seqs = valid.map(\.seq)
         for seq in seqs {
             markConvertedToTodo(room: room, seq: seq, todoId: draft.id)
         }
         if synced && network.isOnline {
-            if let updated = try? await api.recordConversionsBatch(room: room, seqs: seqs, kind: .todo, targetId: draft.id) {
-                applyServerConversions(updated, in: room, for: seqs)
+            await pushConversions(room: room, seqs: seqs, kind: .todo, targetId: draft.id)
+        }
+        return synced ? "已合并 \(seqs.count) 条消息并创建 1 条任务" : "已保存本机待办（\(seqs.count) 条消息），联网后自动同步"
+    }
+
+    func collectMessagesToNote(
+        _ messages: [Message],
+        in room: String,
+        roomTitle: String? = nil,
+        attachmentsBySeq: [Int: [Attachment]] = [:]
+    ) async throws -> String {
+        var seen = Set<Int>()
+        var valid: [Message] = []
+        for message in messages where !message.recalled && message.seq > 0 {
+            if seen.insert(message.seq).inserted {
+                valid.append(message)
             }
         }
-        return synced ? "已打包 \(seqs.count) 条消息到收集箱" : "已保存本机待办，联网后自动同步"
+        valid.sort { $0.seq < $1.seq }
+        guard !valid.isEmpty else { return "请选择有效消息" }
+        guard valid.count <= Workspace.maxOrcaSelectMessages else {
+            throw APIError.server("单次最多选择 \(Workspace.maxOrcaSelectMessages) 条消息")
+        }
+        var mergedFiles = timelines[room]?.files ?? [:]
+        for (seq, list) in attachmentsBySeq where !list.isEmpty {
+            mergedFiles[seq] = list
+        }
+        let actionable = valid.filter {
+            !$0.body.trimmed.isEmpty || !ChatConversionPayload.attachments(for: $0, in: mergedFiles).isEmpty
+        }
+        guard !actionable.isEmpty else { return "请选择包含文字或附件的消息" }
+        let imageAtts = ChatConversionPayload.imageAttachments(in: actionable, filesBySeq: mergedFiles)
+        var imageUrls: [String: String] = [:]
+        if !imageAtts.isEmpty {
+            guard network.isOnline else {
+                throw APIError.server("转存包含图片的消息需要联网")
+            }
+            imageUrls = try await api.materializeChatImages(room: room, target: "note", attachments: imageAtts)
+        }
+        let built = ChatConversionPayload.buildNote(
+            messages: actionable,
+            room: room,
+            roomTitle: roomTitle,
+            filesBySeq: mergedFiles,
+            imageUrls: imageUrls
+        )
+        guard !built.markdown.trimmed.isEmpty else {
+            throw APIError.server("选中的消息没有可保存内容")
+        }
+        let seqs = actionable.map(\.seq)
+        let draft = NoteDraft(
+            title: built.title,
+            text: built.markdown,
+            sourceRoom: room,
+            sourceSeq: seqs.first,
+            sourceSeqs: seqs,
+            disableAutoAi: true
+        )
+        let (_, synced) = try await saveNoteLocalFirst(draft)
+        if seqs.count > 1 {
+            return synced ? "已合并 \(seqs.count) 条消息并存为 1 条小记" : "已保存本机小记（\(seqs.count) 条消息），联网后自动同步"
+        }
+        return synced ? "已存为小记" : "已保存本机小记，联网后自动同步"
     }
 
     // MARK: - Remote Orca Relay
@@ -615,9 +688,21 @@ final class Workspace: ObservableObject {
     }
 
     func pushConversion(room: String, seq: Int, kind: ConversionKind, targetId: String) async {
-        guard network.isOnline, !room.isEmpty, seq > 0, !targetId.isEmpty else { return }
-        guard let updated = try? await api.recordConversion(room: room, seq: seq, kind: kind, targetId: targetId) else { return }
-        applyServerConversions(updated, in: room, for: [seq])
+        await pushConversions(room: room, seqs: [seq], kind: kind, targetId: targetId)
+    }
+
+    func pushConversions(room: String, seqs: [Int], kind: ConversionKind, targetId: String) async {
+        let valid = Array(Set(seqs.filter { $0 > 0 })).sorted()
+        guard network.isOnline, !room.isEmpty, !valid.isEmpty, !targetId.isEmpty else { return }
+        do {
+            let updated = try await api.recordConversionsBatch(room: room, seqs: valid, kind: kind, targetId: targetId)
+            applyServerConversions(updated, in: room, for: valid)
+        } catch {
+            if valid.count == 1, error.isNotFoundError,
+               let updated = try? await api.recordConversion(room: room, seq: valid[0], kind: kind, targetId: targetId) {
+                applyServerConversions(updated, in: room, for: valid)
+            }
+        }
     }
 
     func applyServerConversions(_ items: [MessageConversionItem], in room: String, for seqs: [Int]) {
@@ -647,7 +732,7 @@ final class Workspace: ObservableObject {
         var seenOwnKinds = Set(merged.filter(\.mine).map(\.kind))
         for op in pendingSyncOps where op.isOverlayActive {
             switch op.kind {
-            case .saveTodo(let draft) where draft.sourceRoom == room && draft.sourceSeq == seq:
+            case .saveTodo(let draft) where draft.sourceRoom == room && draft.resolvedSourceSeqs.contains(seq):
                 guard !knownTargets.contains(draft.id) else { continue }
                 merged.append(MessageConversionItem(
                     id: "local-todo-" + draft.id,
@@ -664,7 +749,7 @@ final class Workspace: ObservableObject {
                     targetRoute: "/todo?task=" + draft.id
                 ))
                 seenOwnKinds.insert(.todo)
-            case .saveNote(let draft) where draft.sourceRoom == room && draft.sourceSeq == seq:
+            case .saveNote(let draft) where draft.sourceRoom == room && draft.resolvedSourceSeqs.contains(seq):
                 guard !knownTargets.contains(draft.id) else { continue }
                 merged.append(MessageConversionItem(
                     id: "local-note-" + draft.id,
@@ -729,7 +814,7 @@ final class Workspace: ObservableObject {
         }
         if pendingSyncOps.contains(where: { op in
             guard op.isOverlayActive, case .saveTodo(let draft) = op.kind else { return false }
-            return draft.sourceRoom == room && draft.sourceSeq == seq
+            return draft.sourceRoom == room && draft.resolvedSourceSeqs.contains(seq)
         }) {
             return true
         }
@@ -937,8 +1022,10 @@ final class Workspace: ObservableObject {
             notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
             loadedNotes = true
             refreshDrafts()
-            if let room = draft.sourceRoom, let seq = draft.sourceSeq {
-                markConvertedToNote(room: room, seq: seq, noteId: draft.id)
+            if let room = draft.sourceRoom, !draft.resolvedSourceSeqs.isEmpty {
+                for seq in draft.resolvedSourceSeqs {
+                    markConvertedToNote(room: room, seq: seq, noteId: draft.id)
+                }
             }
             return (optimistic, false)
         }
@@ -949,9 +1036,12 @@ final class Workspace: ObservableObject {
             try? drafts.discard(draft)
             accept(saved)
             lastSyncedAt = .now
-            if let room = draft.sourceRoom, let seq = draft.sourceSeq {
-                markConvertedToNote(room: room, seq: seq, noteId: saved.id)
-                await pushConversion(room: room, seq: seq, kind: .note, targetId: saved.id)
+            if let room = draft.sourceRoom, !draft.resolvedSourceSeqs.isEmpty {
+                let seqs = draft.resolvedSourceSeqs
+                for seq in seqs {
+                    markConvertedToNote(room: room, seq: seq, noteId: saved.id)
+                }
+                await pushConversions(room: room, seqs: seqs, kind: .note, targetId: saved.id)
             }
             return (saved, true)
         } catch {
@@ -963,8 +1053,10 @@ final class Workspace: ObservableObject {
                 notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
                 loadedNotes = true
                 refreshDrafts()
-                if let room = draft.sourceRoom, let seq = draft.sourceSeq {
-                    markConvertedToNote(room: room, seq: seq, noteId: draft.id)
+                if let room = draft.sourceRoom, !draft.resolvedSourceSeqs.isEmpty {
+                    for seq in draft.resolvedSourceSeqs {
+                        markConvertedToNote(room: room, seq: seq, noteId: draft.id)
+                    }
                 }
                 return (optimistic, false)
             }
@@ -1007,9 +1099,12 @@ final class Workspace: ObservableObject {
                     try? drafts.storeCachedTodos(serverTodos)
                     todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
                     loadedTodos = true
-                    if let room = draft.sourceRoom, let seq = draft.sourceSeq {
-                        markConvertedToTodo(room: room, seq: seq, todoId: saved.id)
-                        await pushConversion(room: room, seq: seq, kind: .todo, targetId: saved.id)
+                    if let room = draft.sourceRoom, !draft.resolvedSourceSeqs.isEmpty {
+                        let seqs = draft.resolvedSourceSeqs
+                        for seq in seqs {
+                            markConvertedToTodo(room: room, seq: seq, todoId: saved.id)
+                        }
+                        await pushConversions(room: room, seqs: seqs, kind: .todo, targetId: saved.id)
                     }
                     lastSyncedAt = .now
 
@@ -1025,9 +1120,12 @@ final class Workspace: ObservableObject {
                     guard saved.author == me else { throw APIError.invalidResponse }
                     removeSyncOp(id: opID)
                     accept(saved)
-                    if let room = draft.sourceRoom, let seq = draft.sourceSeq {
-                        markConvertedToNote(room: room, seq: seq, noteId: saved.id)
-                        await pushConversion(room: room, seq: seq, kind: .note, targetId: saved.id)
+                    if let room = draft.sourceRoom, !draft.resolvedSourceSeqs.isEmpty {
+                        let seqs = draft.resolvedSourceSeqs
+                        for seq in seqs {
+                            markConvertedToNote(room: room, seq: seq, noteId: saved.id)
+                        }
+                        await pushConversions(room: room, seqs: seqs, kind: .note, targetId: saved.id)
                     }
                     lastSyncedAt = .now
                 }

@@ -595,4 +595,71 @@ describe("transport localFirst", () => {
     expect(network).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: "/api/orca/nodes", method: "get" }));
     expect(network).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: "/api/orca/dispatches", method: "post" }));
   });
+
+  it("localFirst 下多选长文多图合并转小记、转任务及批量转存标识均完整保留包体与 seqs", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn(async (cfg) => ({
+      data: { code: 0, message: "success", data: [] },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: cfg,
+    }));
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    const longMarkdown = [
+      "[10] 娃哥",
+      "第一段长文".repeat(200),
+      "![shot1.png](/api/images/img1/raw)",
+      "[11] 娃弟",
+      "第二段长文".repeat(200),
+      "![shot2.png](/api/images/img2/raw)",
+    ].join("\n\n");
+
+    const noteRes = await http.put("/api/docs/notes/n-multi-chat", {
+      title: "项目群 · 讨论记录",
+      blocks: [{ p: longMarkdown }],
+      content: { version: 1, document: null, markdown: longMarkdown },
+      sourceConversation: { roomId: "r1", seqs: [10, 11, 12] },
+    });
+    expect(noteRes.data.data.id).toBe("n-multi-chat");
+    const noteOutbox = host.domainStore!
+      .getOutbox()
+      .find((item) => item.domain === "notes" && item.path === "/api/docs/notes/n-multi-chat");
+    expect((noteOutbox?.body as { sourceConversation?: unknown })?.sourceConversation).toEqual({
+      roomId: "r1",
+      seqs: [10, 11, 12],
+    });
+    expect((noteOutbox?.body as { content?: { markdown?: string } })?.content?.markdown).toBe(longMarkdown);
+
+    const taskRes = await http.put("/api/tasks/t-multi-chat/operations/op-1", {
+      accountId: host.account!.accountId,
+      task: {
+        id: "t-multi-chat",
+        title: "第一段长文",
+        desc: longMarkdown,
+        owner: "wg",
+        project: "",
+        status: "待办",
+        pr: "P2",
+        due: "",
+      },
+    });
+    expect(taskRes.data.data.id).toBe("t-multi-chat");
+    const taskRow = host.rows.find((r) => r.value.id === "t-multi-chat");
+    expect(taskRow?.value.body).toBe(longMarkdown);
+
+    await http.post("/api/conversations/r1/conversions/batch", {
+      seqs: [10, 11, 12],
+      kind: "todo",
+      targetId: "t-multi-chat",
+    });
+    expect(network).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "/api/conversations/r1/conversions/batch",
+        method: "post",
+      }),
+    );
+  });
 });

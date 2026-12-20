@@ -22,10 +22,23 @@ export interface ChatTodoPayload {
 
 export type MaterializedImageUrlMap = ReadonlyMap<string, string>
 
+const MAX_NOTE_TITLE_CHARS = 80
+const MAX_TODO_TITLE_CHARS = 80
 const GENERIC_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp)$/i
 const GENERIC_IMAGE_STEM_RE =
   /^(?:image|img|photo|picture|pic|clipboard|paste|pasted(?:[-_ ]?image)?|screenshot|screen[-_ ]?shot|capture|blob|untitled|wao截图|微信图片|图片|截图|截屏|照片|未命名)(?:[-_ .]*(?:\d+|\(\d+\)|copy|副本|at[-_ .\d]+|@\dx))*$/i
 const CAMERA_IMAGE_STEM_RE = /^(?:wx|img|pxl|dsc|dcim)[-_]?\d[\d_-]*(?:@\dx)?$/i
+
+function normalizeValidMessages(messages: Message[]): Message[] {
+  const seen = new Set<number>()
+  const valid: Message[] = []
+  for (const m of messages) {
+    if (m.recalled || m.seq <= 0 || seen.has(m.seq)) continue
+    seen.add(m.seq)
+    valid.push(m)
+  }
+  return valid.sort((a, b) => a.seq - b.seq)
+}
 
 export function chatAttachmentKey(seq: number, idx: number): string {
   return `${seq}:${idx}`
@@ -49,8 +62,7 @@ export function collectChatImageRefs(
 ): MaterializeChatImageRef[] {
   const seen = new Set<string>()
   const refs: MaterializeChatImageRef[] = []
-  for (const m of messages) {
-    if (m.recalled || m.seq <= 0) continue
+  for (const m of normalizeValidMessages(messages)) {
     for (const att of attachmentsFor(m)) {
       if (!isChatImageAttachment(att)) continue
       const key = chatAttachmentKey(m.seq, att.idx)
@@ -88,7 +100,7 @@ function truncateTitle(raw: string, maxLength = 30): string {
   return chars.length > maxLength ? `${chars.slice(0, maxLength).join('')}…` : normalized
 }
 
-function truncatePlain(raw: string, maxLength = 80): string {
+function truncatePlain(raw: string, maxLength = MAX_TODO_TITLE_CHARS): string {
   const normalized = raw.trim()
   if (!normalized) return ''
   return Array.from(normalized).slice(0, maxLength).join('')
@@ -205,6 +217,18 @@ function buildMessageContent(
   return parts.join('\n\n').trim()
 }
 
+function messageTextLine(m: Message): string {
+  const bodyLine = firstNonEmptyLine(m.body)
+  if (bodyLine) return bodyLine
+  if (m.richBody) return firstNonEmptyLine(extractHtmlSegmentText(m.richBody))
+  return ''
+}
+
+function formatImageFallbackTitle(roomTitle: string, imageCount: number, kind: string): string {
+  const suffix = imageCount > 1 ? `${kind}（${imageCount} 张）` : kind
+  return roomTitle ? `${roomTitle} · ${suffix}` : suffix
+}
+
 export function buildChatNotePayload(input: {
   roomId: string
   roomTitle: string
@@ -213,7 +237,7 @@ export function buildChatNotePayload(input: {
   segmentsFor?: (m: Message) => MessageSegment[] | undefined
   imageUrls?: MaterializedImageUrlMap
 }): ChatNotePayload {
-  const valid = input.messages.filter((m) => !m.recalled && m.seq > 0)
+  const valid = normalizeValidMessages(input.messages)
   if (!valid.length) return { title: '', markdown: '' }
 
   const roomTitle = input.roomTitle.trim()
@@ -229,17 +253,14 @@ export function buildChatNotePayload(input: {
     )
     const imageCount = attachments.filter(isChatImageAttachment).length
     const imageFallbackTitle = imageCount
-      ? imageCount > 1
-        ? roomTitle
-          ? `${roomTitle} · 图片小记（${imageCount} 张）`
-          : `图片小记（${imageCount} 张）`
-        : roomTitle
-          ? `${roomTitle} · 图片小记`
-          : '图片小记'
+      ? truncatePlain(formatImageFallbackTitle(roomTitle, imageCount, '图片小记'), MAX_NOTE_TITLE_CHARS)
       : ''
-    const fallbackTitle = roomTitle ? `${roomTitle} · 讨论记录` : '未命名小记'
+    const fallbackTitle = truncatePlain(
+      roomTitle ? `${roomTitle} · 讨论记录` : '未命名小记',
+      MAX_NOTE_TITLE_CHARS,
+    )
     const title =
-      truncateTitle(firstNonEmptyLine(only.body)) ||
+      truncateTitle(messageTextLine(only)) ||
       truncateTitle(pickAttachmentTitle(attachments)) ||
       imageFallbackTitle ||
       fallbackTitle
@@ -256,15 +277,24 @@ export function buildChatNotePayload(input: {
         input.imageUrls,
       )
       if (!content) return ''
-      if (content.startsWith('![')) {
+      if (content.startsWith('![') || content.includes('\n')) {
         return `[${m.seq}] ${m.author}\n\n${content}`
       }
       return `[${m.seq}] ${m.author} · ${content}`
     })
     .filter(Boolean)
 
+  const hasAnyText = valid.some((m) => Boolean(messageTextLine(m)))
+  const allAttachments = valid.flatMap((m) => input.attachmentsFor(m))
+  const meaningfulAtt = pickAttachmentTitle(allAttachments)
+  const imageCount = allAttachments.filter(isChatImageAttachment).length
+  const title =
+    !hasAnyText && !meaningfulAtt && imageCount > 0
+      ? truncatePlain(formatImageFallbackTitle(roomTitle, imageCount, '图片小记'), MAX_NOTE_TITLE_CHARS)
+      : truncatePlain(roomTitle ? `${roomTitle} · 讨论记录` : '讨论记录', MAX_NOTE_TITLE_CHARS)
+
   return {
-    title: roomTitle ? `${roomTitle} · 讨论记录` : '讨论记录',
+    title,
     markdown: sections.join('\n\n'),
   }
 }
@@ -277,22 +307,15 @@ export function buildChatTodoPayload(input: {
   segmentsFor?: (m: Message) => MessageSegment[] | undefined
   imageUrls?: MaterializedImageUrlMap
 }): ChatTodoPayload {
-  const valid = input.messages.filter((m) => !m.recalled && m.seq > 0)
+  const valid = normalizeValidMessages(input.messages)
   if (!valid.length) return { title: '', desc: '' }
 
   let title = ''
   for (const m of valid) {
-    const bodyLine = firstNonEmptyLine(m.body)
-    if (bodyLine) {
-      title = truncatePlain(bodyLine, 80)
+    const line = messageTextLine(m)
+    if (line) {
+      title = truncatePlain(line, MAX_TODO_TITLE_CHARS)
       break
-    }
-    if (m.richBody) {
-      const richLine = firstNonEmptyLine(extractHtmlSegmentText(m.richBody))
-      if (richLine) {
-        title = truncatePlain(richLine, 80)
-        break
-      }
     }
   }
 
@@ -300,19 +323,12 @@ export function buildChatTodoPayload(input: {
     const allAttachments = valid.flatMap((m) => input.attachmentsFor(m))
     const meaningfulName = pickAttachmentTitle(allAttachments)
     if (meaningfulName) {
-      title = truncatePlain(meaningfulName, 80)
+      title = truncatePlain(meaningfulName, MAX_TODO_TITLE_CHARS)
     } else {
       const imageCount = allAttachments.filter(isChatImageAttachment).length
       if (imageCount > 0) {
         const room = (input.roomTitle ?? '').trim()
-        title =
-          imageCount > 1
-            ? room
-              ? `${room} · 图片待办（${imageCount} 张）`
-              : `图片待办（${imageCount} 张）`
-            : room
-              ? `${room} · 图片待办`
-              : '图片待办'
+        title = truncatePlain(formatImageFallbackTitle(room, imageCount, '图片待办'), MAX_TODO_TITLE_CHARS)
       } else {
         title = '附件'
       }

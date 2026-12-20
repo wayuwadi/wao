@@ -2712,11 +2712,11 @@ describe('聊天发送与阅读', () => {
       expect(document.body.textContent).toContain('已完成 · Demo Bot')
       expect(w.findAll('[data-seq="1"] .im-conv-chip.is-orca')).toHaveLength(1)
 
-      // 验证多选纯图消息时底部「转任务」按钮可用
+      // 验证多选纯图消息时底部「转任务 (1)」按钮可用
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [1]
       await flushPromises()
-      const multiTaskBtn = w.findAll('footer button').find((b) => b.text().trim() === '转任务')!
+      const multiTaskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转任务 (1)'))!
       expect(multiTaskBtn.attributes('disabled')).toBeUndefined()
       await multiTaskBtn.trigger('click')
       await flushPromises()
@@ -2996,11 +2996,11 @@ describe('聊天发送与阅读', () => {
         }),
       )
 
-      // 多选混排点击底栏「转小记」：物化全部图片并保留 PDF 附件链接
+      // 多选混排点击底栏「转小记 (3)」：物化全部图片并保留 PDF 附件链接
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [3658, 3659, 3660]
       await flushPromises()
-      const multiNoteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().trim() === '转小记')!
+      const multiNoteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (3)'))!
       await multiNoteBtn.trigger('click')
       await flushPromises()
       expect(materializeSpy).toHaveBeenLastCalledWith('r', {
@@ -3019,6 +3019,256 @@ describe('聊天发送与阅读', () => {
     }
   })
 
+  it('多选多条长文与多图合并转 1 条小记和 1 条任务：一级直存、不弹 AI、全气泡乐观打标、防连点并支持独立聊天窗', async () => {
+    localStorage.clear()
+    try {
+      const longLine = '超长任务标题'.repeat(20)
+      const richPage: api.Page = {
+        messages: [
+          {
+            seq: 101,
+            author: '娃哥',
+            senderId: 'a',
+            createdAt: '2026-12-20T18:00:00',
+            revision: 0,
+            recalled: false,
+            body: `${longLine}\n第二段补充`,
+            replySeq: null,
+            quote: null,
+            fileName: 'shot-1.png',
+            mediaType: 'image/png',
+          },
+          {
+            seq: 102,
+            author: '娃弟',
+            senderId: 'b',
+            createdAt: '2026-12-20T18:01:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'image.png',
+            mediaType: 'image/png',
+          },
+          {
+            seq: 103,
+            author: '娃哥',
+            senderId: 'a',
+            createdAt: '2026-12-20T18:02:00',
+            revision: 0,
+            recalled: false,
+            body: '附件说明与结论',
+            replySeq: null,
+            quote: null,
+            fileName: 'spec.pdf',
+            mediaType: 'application/pdf',
+          },
+        ],
+        reactions: [],
+        attachments: [],
+        conversions: [],
+      }
+
+      vi.spyOn(api, 'messages').mockResolvedValue(richPage)
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      const materializeSpy = vi
+        .spyOn(api, 'materializeChatImages')
+        .mockResolvedValueOnce([
+          { seq: 101, idx: 0, id: 'n101', url: '/api/images/n101/raw', previewUrl: '/api/images/n101/preview', name: 'shot-1.png' },
+          { seq: 102, idx: 0, id: 'n102', url: '/api/images/n102/raw', previewUrl: '/api/images/n102/preview', name: 'image.png' },
+        ])
+        .mockResolvedValueOnce([
+          { seq: 101, idx: 0, id: 't101', url: '/api/images/t101/raw', previewUrl: '/api/images/t101/preview', name: 'shot-1.png' },
+          { seq: 102, idx: 0, id: 't102', url: '/api/images/t102/raw', previewUrl: '/api/images/t102/preview', name: 'image.png' },
+        ])
+      const batchConvSpy = vi.spyOn(api, 'recordConversionsBatch').mockImplementation(async (_room, req) =>
+        req.seqs.map((seq) => ({
+          id: `srv-${req.kind}-${seq}`,
+          seq,
+          kind: req.kind,
+          status: 'active',
+          creatorId: 'b',
+          creatorName: '我',
+          mine: true,
+          accessible: true,
+          targetId: req.targetId,
+          targetTitle: req.kind === 'note' ? '测试 · 讨论记录' : '合并任务',
+          targetStatus: req.kind === 'note' ? null : '待办',
+          targetRoute: req.kind === 'note' ? `/notes?note=${req.targetId}` : `/todo?task=${req.targetId}`,
+        })),
+      )
+
+      const noteDeferred = defer<string>()
+      addNote.mockReset().mockReturnValueOnce(noteDeferred.promise)
+      const taskDeferred = defer<unknown>()
+      addTask.mockReset().mockReturnValueOnce(taskDeferred.promise)
+
+      await start({ ...room, lastSeq: 103, readSeq: 103 }, document.body)
+
+      // 乱序选择 [103, 101, 102]，验证底栏一级入口顺序与实时条数
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [103, 101, 102]
+      await flushPromises()
+      const chooseButtons = w.findAll('footer.im-choose-bar button').map((b) => b.text().trim())
+      expect(chooseButtons).toEqual(['转小记 (3)', '转任务 (3)', '转到 Orca (3)', 'AI 整理 (2)', '取消'])
+
+      // 连点「转小记 (3)」仅提交一次，且不打开右侧 AI 整理面板
+      const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (3)'))!
+      await noteBtn.trigger('click')
+      await noteBtn.trigger('click')
+      await flushPromises()
+      expect(w.find('aside.im-drawer.im-drawer-ai').exists()).toBe(false)
+      expect(addNote).toHaveBeenCalledTimes(1)
+      expect(addNote.mock.calls[0]?.[0]).toBe(
+        `[101] 娃哥\n\n${longLine}\n第二段补充\n\n![shot-1.png](/api/images/n101/raw)\n\n` +
+          '[102] 娃弟\n\n![image.png](/api/images/n102/raw)\n\n' +
+          '[103] 娃哥\n\n附件说明与结论\n\n[附件 · spec.pdf](/api/conversations/r/files/103)',
+      )
+      expect(addNote.mock.calls[0]?.[5]).toMatchObject({
+        autoTitle: false,
+        autoImage: false,
+        autoPolish: false,
+        autoPolishDisabled: true,
+        sourceConversation: { roomId: 'r', seqs: [101, 102, 103] },
+        requirePersisted: true,
+      })
+      noteDeferred.resolve('note-merged-1')
+      await flushPromises()
+      expect(w.find('footer.im-choose-bar').exists()).toBe(false)
+      expect(useToastHost().items.some((item) => item.text === '已合并 3 条消息并存为 1 条小记')).toBe(true)
+      for (const seq of [101, 102, 103]) {
+        expect(w.find(`[data-seq="${seq}"] .im-conv-chip.is-note`).exists()).toBe(true)
+      }
+
+      // 模拟 waochat: 独立聊天窗（apiLive = false）再次多选合并转 1 条任务
+      vi.stubGlobal('location', {
+        ...window.location,
+        protocol: 'waochat:',
+        origin: 'waochat://localhost',
+      })
+      dataState.apiLive = false
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [103, 102, 101]
+      await flushPromises()
+      const taskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转任务 (3)'))!
+      await taskBtn.trigger('click')
+      await taskBtn.trigger('click')
+      await flushPromises()
+      expect(materializeSpy).toHaveBeenCalledTimes(2)
+      expect(addTask).toHaveBeenCalledTimes(1)
+      expect(Array.from(addTask.mock.calls[0]?.[0].title ?? '').length).toBeLessThanOrEqual(80)
+      expect(addTask.mock.calls[0]?.[0].desc).toContain('![shot-1.png](/api/images/t101/raw)')
+      expect(addTask.mock.calls[0]?.[0].desc).toContain('![image.png](/api/images/t102/raw)')
+      expect(addTask.mock.calls[0]?.[0].desc).toContain('[附件 · spec.pdf](/api/conversations/r/files/103)')
+      expect(addTask.mock.calls[0]?.[0].desc.indexOf('t101')).toBeLessThan(addTask.mock.calls[0]?.[0].desc.indexOf('t102'))
+      taskDeferred.resolve({ task: { id: 'todo-merged-1' }, persisted: true })
+      await flushPromises()
+      expect(batchConvSpy).toHaveBeenCalledWith('r', { seqs: [101, 102, 103], kind: 'todo', targetId: 'todo-merged-1' })
+      expect(w.find('footer.im-choose-bar').exists()).toBe(false)
+      expect(useToastHost().items.some((item) => item.text === '已合并 3 条消息并创建 1 条任务')).toBe(true)
+      for (const seq of [101, 102, 103]) {
+        expect(w.find(`[data-seq="${seq}"] .im-conv-chip.is-todo`).exists()).toBe(true)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      localStorage.clear()
+    }
+  })
+
+  it('多选转任务失败时弹出错误 toast 并保留多选态，多选纯图消息合并转小记给出图片标题', async () => {
+    localStorage.clear()
+    try {
+      const purePage: api.Page = {
+        messages: [
+          {
+            seq: 201,
+            author: '娃哥',
+            senderId: 'a',
+            createdAt: '2026-12-20T18:10:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'image.png',
+            mediaType: 'image/png',
+          },
+          {
+            seq: 202,
+            author: '娃弟',
+            senderId: 'b',
+            createdAt: '2026-12-20T18:11:00',
+            revision: 0,
+            recalled: false,
+            body: '',
+            replySeq: null,
+            quote: null,
+            fileName: 'photo-2.jpg',
+            mediaType: 'image/jpeg',
+          },
+        ],
+        reactions: [],
+        attachments: [],
+        conversions: [],
+      }
+      vi.spyOn(api, 'messages').mockResolvedValue(purePage)
+      vi.spyOn(api, 'fetchConversions').mockResolvedValue([])
+      vi.spyOn(api, 'materializeChatImages')
+        .mockRejectedValueOnce(new Error('图床超限'))
+        .mockResolvedValueOnce([
+          { seq: 201, idx: 0, id: 'p201', url: '/api/images/p201/raw', previewUrl: '/api/images/p201/preview', name: 'image.png' },
+          { seq: 202, idx: 0, id: 'p202', url: '/api/images/p202/raw', previewUrl: '/api/images/p202/preview', name: 'photo-2.jpg' },
+        ])
+      const batchDeferred = defer<api.MessageConversion[]>()
+      vi.spyOn(api, 'recordConversionsBatch').mockReturnValueOnce(batchDeferred.promise)
+      addNote.mockReset().mockResolvedValueOnce('note-pure-2')
+
+      await start({ ...room, lastSeq: 202, readSeq: 202 }, document.body)
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).choosing = true
+      ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [202, 201]
+      await flushPromises()
+
+      const taskBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转任务 (2)'))!
+      await taskBtn.trigger('click')
+      await flushPromises()
+      expect(w.find('footer.im-choose-bar').exists()).toBe(true)
+      expect(useToastHost().items.some((item) => item.text.includes('转任务失败：图床超限'))).toBe(true)
+
+      const noteBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('转小记 (2)'))!
+      await noteBtn.trigger('click')
+      await flushPromises()
+      expect(addNote).toHaveBeenCalledTimes(1)
+      expect(addNote.mock.calls[0]?.[1]).toBe('测试 · 图片小记（2 张）')
+      expect(addNote.mock.calls[0]?.[5]).toMatchObject({
+        sourceConversation: { roomId: 'r', seqs: [201, 202] },
+      })
+      expect(w.find('footer.im-choose-bar').exists()).toBe(false)
+      // 0ms 乐观回显：即使批量登记请求尚未返回，全部选中气泡均已展示小记标识
+      expect(w.find('[data-seq="201"] .im-conv-chip.is-note').exists()).toBe(true)
+      expect(w.find('[data-seq="202"] .im-conv-chip.is-note').exists()).toBe(true)
+      batchDeferred.resolve([201, 202].map((seq) => ({
+        id: `srv-note-${seq}`,
+        seq,
+        kind: 'note',
+        status: 'active',
+        creatorId: 'b',
+        creatorName: '我',
+        mine: true,
+        accessible: true,
+        targetId: 'note-pure-2',
+        targetTitle: '测试 · 图片小记（2 张）',
+        targetStatus: null,
+        targetRoute: '/notes?note=note-pure-2',
+      })))
+      await flushPromises()
+      expect(w.find('[data-seq="201"] .im-conv-chip.is-note').exists()).toBe(true)
+      expect(w.find('[data-seq="202"] .im-conv-chip.is-note').exists()).toBe(true)
+    } finally {
+      localStorage.clear()
+    }
+  })
+
   it('多选 AI 整理面板在 apiLive=false 下可存为小记且来源列表置于操作区上方', async () => {
     localStorage.clear()
     try {
@@ -3032,7 +3282,7 @@ describe('聊天发送与阅读', () => {
       ;(w.vm as unknown as { choosing: boolean; selected: number[] }).selected = [1]
       await flushPromises()
 
-      const openAiBtn = w.findAll('footer button').find((b) => b.text().trim() === '整理 1 条文字')!
+      const openAiBtn = w.findAll('footer.im-choose-bar button').find((b) => b.text().includes('AI 整理 (1)'))!
       await openAiBtn.trigger('click')
       await flushPromises()
 

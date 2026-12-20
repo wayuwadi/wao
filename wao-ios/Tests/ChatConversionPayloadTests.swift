@@ -182,5 +182,115 @@ import Testing
         let fallback = try await api.materializeChatImages(room: "room1", target: "note", attachments: [att])
         #expect(fallback == ["7:0": "/api/images/imgfb/raw"])
     }
+
+    @Test func payloadSortsDedupesFormatsMultilineClampsTitleAndChunksOver50Images() async throws {
+        let longRoom = String(repeating: "项目讨论群", count: 25)
+        let m30 = message(seq: 30, author: "娃弟", body: "# 结论\n第二行补充")
+        let m10 = message(seq: 10, author: "娃哥", body: "首条记录")
+        let m10Dup = message(seq: 10, author: "娃哥", body: "重复项")
+        let m20 = message(seq: 20, author: "娃哥", body: "中间第一行\n中间第二行")
+
+        let note = ChatConversionPayload.buildNote(
+            messages: [m30, m10, m10Dup, m20],
+            room: "room1",
+            roomTitle: longRoom
+        )
+        #expect(note.title.count <= 80)
+        #expect(note.markdown == "[10] 娃哥 · 首条记录\n\n[20] 娃哥\n\n中间第一行\n中间第二行\n\n[30] 娃弟\n\n# 结论\n第二行补充")
+
+        let pureNote = ChatConversionPayload.buildNote(
+            messages: [
+                message(seq: 42, body: "", fileName: "photo-2.jpg", mediaType: "image/jpeg"),
+                message(seq: 41, body: "", fileName: "image.png", mediaType: "image/png"),
+            ],
+            room: "room1",
+            roomTitle: "娃弟",
+            imageUrls: ["41:0": "/api/images/i41/raw", "42:0": "/api/images/i42/raw"]
+        )
+        #expect(pureNote.title == "娃弟 · 图片小记（2 张）")
+        #expect(pureNote.markdown.range(of: "i41")!.lowerBound < pureNote.markdown.range(of: "i42")!.lowerBound)
+
+        let todo = ChatConversionPayload.buildTodo(
+            messages: [
+                message(seq: 52, body: "", fileName: "image.png", mediaType: "image/png"),
+                message(seq: 51, body: "", fileName: "image.png", mediaType: "image/png"),
+            ],
+            room: "room1",
+            roomTitle: longRoom,
+            imageUrls: ["51:0": "/api/images/i51/raw", "52:0": "/api/images/i52/raw"]
+        )
+        #expect(todo.title.count <= 80)
+        #expect(todo.desc.range(of: "i51")!.lowerBound < todo.desc.range(of: "i52")!.lowerBound)
+
+        // NoteDraft / TodoDraft backward-compatible decode without sourceSeqs
+        let legacyNoteDraftJSON = Data(#"{"id":"n1","title":"旧草稿","text":"内容","labels":"","sourceRoom":"r1","sourceSeq":9}"#.utf8)
+        let decodedNoteDraft = try JSONDecoder().decode(NoteDraft.self, from: legacyNoteDraftJSON)
+        #expect(decodedNoteDraft.resolvedSourceSeqs == [9])
+        #expect(!decodedNoteDraft.disableAutoAi)
+
+        let legacyTodoDraftJSON = Data(#"{"id":"t1","title":"旧待办","sourceRoom":"r1","sourceSeq":7}"#.utf8)
+        let decodedTodoDraft = try JSONDecoder().decode(TodoDraft.self, from: legacyTodoDraftJSON)
+        #expect(decodedTodoDraft.resolvedSourceSeqs == [7])
+
+        // NoteWrite includes sourceConversation and autoPolishDisabled on chat creation
+        let multiDraft = NoteDraft(
+            id: "n-multi",
+            title: "讨论记录",
+            text: "合并正文",
+            sourceRoom: "room1",
+            sourceSeq: 10,
+            sourceSeqs: [30, 10, 20, 10],
+            disableAutoAi: true
+        )
+        let encodedWrite = try JSONEncoder().encode(NoteWrite(multiDraft))
+        let json = try JSONSerialization.jsonObject(with: encodedWrite) as! [String: Any]
+        let source = json["sourceConversation"] as! [String: Any]
+        #expect(source["roomId"] as? String == "room1")
+        #expect(source["seqs"] as? [Int] == [10, 20, 30])
+        #expect(json["autoPolishDisabled"] as? Bool == true)
+        #expect(json["autoTitle"] as? Bool == false)
+
+        // Over 50 images chunk into 50 + 5 requests
+        final class ChunkMockProtocol: URLProtocol, @unchecked Sendable {
+            static var batchSizes: [Int] = []
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                var body = request.httpBody ?? Data()
+                if body.isEmpty, let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let count = stream.read(&buf, maxLength: buf.count)
+                        if count <= 0 { break }
+                        body.append(buf, count: count)
+                    }
+                }
+                let reqObj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let refs = (reqObj["attachments"] as? [[String: Any]]) ?? []
+                Self.batchSizes.append(refs.count)
+                let items = refs.map { ref -> [String: Any] in
+                    let seq = ref["seq"] as! Int
+                    let idx = ref["idx"] as! Int
+                    return ["seq": seq, "idx": idx, "id": "img_\(seq)", "url": "/api/images/img_\(seq)/raw"]
+                }
+                let respData = try! JSONSerialization.data(withJSONObject: ["code": 0, "data": items])
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: respData)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        ChunkMockProtocol.batchSizes = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChunkMockProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://wao.example")!, session: URLSession(configuration: config))
+        let atts = (1...55).map { WAO.Attachment(seq: $0, idx: 0, fileName: "image.png", mediaType: "image/png") }
+        let chunked = try await api.materializeChatImages(room: "room1", target: "note", attachments: atts)
+        #expect(ChunkMockProtocol.batchSizes == [50, 5])
+        #expect(chunked.count == 55)
+    }
 }
 #endif

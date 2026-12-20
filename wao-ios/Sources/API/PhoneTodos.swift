@@ -316,6 +316,7 @@ struct TodoDraft: Codable, Identifiable, Equatable {
     var status = "待办"
     var sourceRoom: String? = nil
     var sourceSeq: Int? = nil
+    var sourceSeqs: [Int]? = nil
     var pr: String?
     var project: String?
     var start: String?
@@ -326,7 +327,7 @@ struct TodoDraft: Codable, Identifiable, Equatable {
     var scheduleModified = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, operation, version, title, desc, due, status, sourceRoom, sourceSeq
+        case id, operation, version, title, desc, due, status, sourceRoom, sourceSeq, sourceSeqs
         case pr, project, start, startAt, endAt, subs, subsModified, scheduleModified
     }
 
@@ -347,6 +348,7 @@ struct TodoDraft: Codable, Identifiable, Equatable {
         status = try container.decodeIfPresent(String.self, forKey: .status) ?? "待办"
         sourceRoom = try container.decodeIfPresent(String.self, forKey: .sourceRoom)
         sourceSeq = try container.decodeIfPresent(Int.self, forKey: .sourceSeq)
+        sourceSeqs = try container.decodeIfPresent([Int].self, forKey: .sourceSeqs)
         pr = try container.decodeIfPresent(String.self, forKey: .pr)
         project = try container.decodeIfPresent(String.self, forKey: .project)
         start = try container.decodeIfPresent(String.self, forKey: .start)
@@ -355,6 +357,15 @@ struct TodoDraft: Codable, Identifiable, Equatable {
         subs = try container.decodeIfPresent([TodoSubtask].self, forKey: .subs)
         subsModified = try container.decodeIfPresent(Bool.self, forKey: .subsModified) ?? false
         scheduleModified = try container.decodeIfPresent(Bool.self, forKey: .scheduleModified) ?? false
+    }
+
+    var resolvedSourceSeqs: [Int] {
+        if let list = sourceSeqs {
+            let valid = Array(Set(list.filter { $0 > 0 })).sorted()
+            if !valid.isEmpty { return valid }
+        }
+        if let single = sourceSeq, single > 0 { return [single] }
+        return []
     }
 
     static func fromMessage(

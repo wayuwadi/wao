@@ -529,6 +529,60 @@ struct NoteDraft: Codable, Equatable, Identifiable {
     var reviewDay: String?
     var sourceRoom: String? = nil
     var sourceSeq: Int? = nil
+    var sourceSeqs: [Int]? = nil
+    var disableAutoAi: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, text, labels, revision, reviewDay, sourceRoom, sourceSeq, sourceSeqs, disableAutoAi
+    }
+
+    init(
+        id: String = String.requestID,
+        title: String = "",
+        text: String = "",
+        labels: String = "",
+        revision: Int? = nil,
+        reviewDay: String? = nil,
+        sourceRoom: String? = nil,
+        sourceSeq: Int? = nil,
+        sourceSeqs: [Int]? = nil,
+        disableAutoAi: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.text = text
+        self.labels = labels
+        self.revision = revision
+        self.reviewDay = reviewDay
+        self.sourceRoom = sourceRoom
+        self.sourceSeq = sourceSeq
+        self.sourceSeqs = sourceSeqs
+        self.disableAutoAi = disableAutoAi
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? String.requestID
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        labels = try container.decodeIfPresent(String.self, forKey: .labels) ?? ""
+        revision = try container.decodeIfPresent(Int.self, forKey: .revision)
+        reviewDay = try container.decodeIfPresent(String.self, forKey: .reviewDay)
+        sourceRoom = try container.decodeIfPresent(String.self, forKey: .sourceRoom)
+        sourceSeq = try container.decodeIfPresent(Int.self, forKey: .sourceSeq)
+        sourceSeqs = try container.decodeIfPresent([Int].self, forKey: .sourceSeqs)
+        disableAutoAi = try container.decodeIfPresent(Bool.self, forKey: .disableAutoAi) ?? false
+    }
+
+    var resolvedSourceSeqs: [Int] {
+        if let list = sourceSeqs {
+            let valid = Array(Set(list.filter { $0 > 0 })).sorted()
+            if !valid.isEmpty { return valid }
+        }
+        if let single = sourceSeq, single > 0 { return [single] }
+        return []
+    }
+
     var tags: [String] {
         var seen = Set<String>()
         return labels.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
@@ -540,7 +594,17 @@ struct NoteDraft: Codable, Equatable, Identifiable {
         if !text.trimmed.isEmpty { return String(text.trimmed.prefix(60)) }
         return tags.first.map { "#" + $0 } ?? "未命名草稿"
     }
-    var copy: NoteDraft { NoteDraft(title: title, text: text, labels: labels, sourceRoom: sourceRoom, sourceSeq: sourceSeq) }
+    var copy: NoteDraft {
+        NoteDraft(
+            title: title,
+            text: text,
+            labels: labels,
+            sourceRoom: sourceRoom,
+            sourceSeq: sourceSeq,
+            sourceSeqs: sourceSeqs,
+            disableAutoAi: disableAutoAi
+        )
+    }
     static func editing(_ note: Note) -> NoteDraft {
         NoteDraft(id: note.id, title: note.title ?? "", text: note.text,
                   labels: (note.tags ?? []).joined(separator: "，"), revision: note.rev)
@@ -556,13 +620,39 @@ struct NoteWrite: Encodable {
         let version = 1
         let markdown: String
     }
+    struct SourceConversation: Encodable {
+        let roomId: String
+        let seqs: [Int]
+    }
     let content: Content
+    let autoTitle: Bool?
+    let autoImage: Bool?
+    let autoPolish: Bool?
+    let autoPolishDisabled: Bool?
+    let sourceConversation: SourceConversation?
     init(_ draft: NoteDraft) {
         title = draft.title.trimmed
         tags = draft.tags
         expectedRev = draft.revision
         blocks = [Note.Block(p: draft.text)]
         content = Content(markdown: draft.text)
+        let isCreate = draft.revision == nil
+        if isCreate && draft.disableAutoAi {
+            autoTitle = false
+            autoImage = false
+            autoPolish = false
+            autoPolishDisabled = true
+        } else {
+            autoTitle = nil
+            autoImage = nil
+            autoPolish = nil
+            autoPolishDisabled = nil
+        }
+        if isCreate, let room = draft.sourceRoom?.trimmed, !room.isEmpty, !draft.resolvedSourceSeqs.isEmpty {
+            sourceConversation = SourceConversation(roomId: room, seqs: draft.resolvedSourceSeqs)
+        } else {
+            sourceConversation = nil
+        }
     }
 }
 

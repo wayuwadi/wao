@@ -455,38 +455,46 @@ actor APIClient {
             let target: String
             let attachments: [MaterializeChatImageRef]
         }
-        let body = RequestBody(target: target, attachments: unique.map { MaterializeChatImageRef(seq: $0.seq, idx: $0.idx) })
-        do {
-            let items: [MaterializedChatImage] = try await send(
-                "/api/conversations/\(room)/images/materialize",
-                method: .post,
-                body: body
-            )
-            var result: [String: String] = [:]
-            for item in items where item.url.wholeMatch(of: Self.materializedImageURLPattern) != nil {
-                result[ChatConversionPayload.attachmentKey(seq: item.seq, idx: item.idx)] = item.url
+        let batchLimit = 50
+        var result: [String: String] = [:]
+        var fallbackNeeded = false
+        for start in stride(from: 0, to: unique.count, by: batchLimit) {
+            let chunk = Array(unique[start..<min(start + batchLimit, unique.count)])
+            let body = RequestBody(target: target, attachments: chunk.map { MaterializeChatImageRef(seq: $0.seq, idx: $0.idx) })
+            do {
+                let items: [MaterializedChatImage] = try await send(
+                    "/api/conversations/\(room)/images/materialize",
+                    method: .post,
+                    body: body
+                )
+                for item in items where item.url.wholeMatch(of: Self.materializedImageURLPattern) != nil {
+                    result[ChatConversionPayload.attachmentKey(seq: item.seq, idx: item.idx)] = item.url
+                }
+                for att in chunk where result[ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)] == nil {
+                    throw APIError.server("部分聊天图片转存失败，请重试")
+                }
+            } catch let error as APIError {
+                let isUnsupported: Bool
+                switch error {
+                case .notFound: isUnsupported = true
+                case .server(let msg): isUnsupported = msg.contains("HTTP 405")
+                default: isUnsupported = false
+                }
+                guard isUnsupported else { throw error }
+                fallbackNeeded = true
+                break
             }
-            for att in unique where result[ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)] == nil {
-                throw APIError.server("部分聊天图片转存失败，请重试")
-            }
-            return result
-        } catch let error as APIError {
-            let isUnsupported: Bool
-            switch error {
-            case .notFound: isUnsupported = true
-            case .server(let msg): isUnsupported = msg.contains("HTTP 405")
-            default: isUnsupported = false
-            }
-            guard isUnsupported else { throw error }
         }
+        if !fallbackNeeded { return result }
 
         let source = target == "note" ? "小记 · 聊天转存" : "任务 · 聊天转存"
-        var result: [String: String] = [:]
         for att in unique {
+            let key = ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)
+            if result[key] != nil { continue }
             let bytes = try await file(room, attachment: att, preview: false)
             let mime = Self.sniffImageMime(bytes, fallbackName: att.fileName, declared: att.mediaType)
             let url = try await uploadImage(bytes, fileName: att.fileName, contentType: mime, source: source)
-            result[ChatConversionPayload.attachmentKey(seq: att.seq, idx: att.idx)] = url
+            result[key] = url
         }
         return result
     }
