@@ -90,6 +90,7 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
 
     expect(wrapper.find('.wao-shot-toolbar').exists()).toBe(true)
     expect(wrapper.text()).toContain('完成插入')
+    expect(wrapper.text()).not.toContain('AI 识图分析')
 
     const cursor = () => (canvas.element as HTMLCanvasElement).style.cursor
     await firePointer('pointermove', 142, 220)

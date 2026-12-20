@@ -148,6 +148,25 @@ describe('右上角新建入口', () => {
     wrapper.unmount()
   })
 
+  it('Cmd/Ctrl+Shift+J 和 Cmd/Ctrl+J 不再拦截按键或打开 WAO AI 对话面板', async () => {
+    const wrapper = await mountLayout()
+    const ui = useUiStore()
+    for (const init of [
+      { key: 'J', metaKey: true, shiftKey: true, cancelable: true },
+      { key: 'J', ctrlKey: true, shiftKey: true, cancelable: true },
+      { key: 'j', metaKey: true, cancelable: true },
+      { key: 'j', ctrlKey: true, cancelable: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', init)
+      window.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    expect(document.body.textContent).not.toContain('我的问答知识库')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, cancelable: true }))
+    expect(ui.searchOpen).toBe(true)
+    wrapper.unmount()
+  })
+
   it('Mac 快速操作保留任务和小记入口，记录小记不影响当前任务和页面', async () => {
     vi.stubGlobal('waoDesktop', {})
     const ui = useUiStore()

@@ -86,10 +86,11 @@ describe('系统 AI 功能与依赖管理', () => {
       'tianren',
       'tianren-image',
     ])
+    expect(filterSystemAiFeatures('页面问答', 'AI')).toEqual([])
     expect(filterSystemAiFeatures('', 'Python')).toEqual([])
     expect(filterSystemAiFeatures('', 'AI + 工具')).toEqual([])
     const { wrapper } = await render()
-    expect(wrapper.findAll('.ai-card')).toHaveLength(9)
+    expect(wrapper.findAll('.ai-card')).toHaveLength(8)
     await button(wrapper, 'Python').trigger('click')
     expect(wrapper.text()).toContain('尚未登记在用能力')
     expect(wrapper.find('.shared-note').exists()).toBe(false)

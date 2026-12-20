@@ -22,9 +22,12 @@ export const commands = [
 ] as const;
 
 const previousDefaults: Record<string, string> = {
-  note: "CommandOrControl+Shift+J",
   drawing: "CommandOrControl+Alt+Shift+D",
 };
+
+function isRetiredShiftJ(value: string) {
+  return ["cmd+shift+j", "ctrl+shift+j"].includes(bindingId(value));
+}
 
 // Treat modifier aliases and different modifier orders as the same Mac binding.
 function normalizeKeyToken(code: string) {
@@ -90,11 +93,13 @@ export function shortcutFromKeyboardEvent(event: KeyboardEvent): string | null {
 
 export function readShortcuts() {
   const migrate = !localStorage.getItem("wao-quick-keys-v3");
+  const migrateShiftJ = !localStorage.getItem("wao-quick-keys-v4");
   const saved = commands.map(({ key, id }) => {
     const value = localStorage.getItem(key);
     if (!localStorage.getItem("wao-shot-keys-v2") &&
         ((id === "screenshot" && value === "CommandOrControl+Shift+X") ||
          (id === "pinClipboard" && value === "CommandOrControl+Shift+T"))) return null;
+    if (id === "note" && value && (migrate || migrateShiftJ) && isRetiredShiftJ(value)) return null;
     if (migrate && value === previousDefaults[id]) return null;
     return value;
   });
@@ -166,5 +171,6 @@ export async function applyShortcuts(keys: string[], quick: (id: string) => void
   }
   localStorage.setItem("wao-shot-keys-v2", "1");
   localStorage.setItem("wao-quick-keys-v3", "1");
+  localStorage.setItem("wao-quick-keys-v4", "1");
   return errors.join("。");
 }

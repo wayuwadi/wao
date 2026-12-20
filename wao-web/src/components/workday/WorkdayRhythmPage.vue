@@ -21,7 +21,6 @@ import { fetchDailyGuidance, generateDailyGuidance, type DailyGuidance } from '@
 import { toast } from '@/composables/toast'
 import { useFavoritesStore } from '@/stores/favorites'
 import { useSessionStore } from '@/stores/session'
-import { useUiStore } from '@/stores/ui'
 import { renderMarkdown } from '@/utils/markdown'
 import {
   DEFAULT_FOCUS_COUNT,
@@ -97,7 +96,6 @@ function clearSubmittedDraft(key: string, submitted: string) {
 function retryLocalDrafts() {
   for (const [key, value] of pendingDraftWrites) writeDraft(key, value)
 }
-const ui = useUiStore()
 const route = useRoute()
 const router = useRouter()
 const clock = ref(shanghaiClock())
@@ -278,14 +276,6 @@ async function refreshGrowthCoach(refresh = true) {
     growthCoachRefreshing.value = false
     growthCoachLoading.value = false
   }
-}
-
-function discussGrowthCoach() {
-  if (!growthCoach.value?.content) return
-  growthCoachOpen.value = false
-  ui.openAssistant(
-    `我想继续聊今天的成长启发。请不要急着给结论，先结合 WAO 里的真实今日重点、项目、Task 和个人记忆，用追问帮我把模糊困惑说清楚。\n\n今天的成长启发：\n${growthCoach.value.content}`,
-  )
 }
 
 function guidanceTime(value?: string | null) {
@@ -1550,9 +1540,6 @@ onBeforeUnmount(() => {
             <i :class="growthCoachRefreshing ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>
             {{ growthCoachRefreshing ? '正在换个角度…' : '换个角度' }}
           </button>
-          <button class="growth-coach-discuss" type="button" @click="discussGrowthCoach">
-            <i class="ri-chat-smile-3-line"></i>带着这个问题继续聊
-          </button>
         </footer>
       </section>
     </template>
@@ -2582,7 +2569,6 @@ textarea {
 }
 .growth-coach-state-actions button,
 .growth-coach-refresh,
-.growth-coach-discuss,
 .growth-coach-error button {
   min-height: 32px;
   padding: 0 11px;
@@ -2597,8 +2583,7 @@ textarea {
   justify-content: center;
   gap: 5px;
 }
-.growth-coach-state-actions .primary,
-.growth-coach-discuss {
+.growth-coach-state-actions .primary {
   border-color: #7558d8;
   background: #7558d8;
   color: #fff;
@@ -3371,8 +3356,7 @@ textarea {
     width: 100%;
     flex: auto;
   }
-  .growth-coach-refresh,
-  .growth-coach-discuss {
+  .growth-coach-refresh {
     flex: 1;
   }
   .history-dialog > header p {

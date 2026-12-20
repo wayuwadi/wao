@@ -1735,7 +1735,6 @@ onBeforeUnmount(() => {
         <template v-if="!editingPin">
           <button :disabled="busy" @click="commitAction('reference')">存入参考图库</button>
           <button :disabled="busy" @click="prepareTask">生成开发任务</button>
-          <button :disabled="busy" @click="commitAction('ai')">AI 识图分析</button>
           <button :disabled="busy" @click="commitAction('task')">添加到任务草稿</button>
           <button :disabled="busy" @click="commitAction('note')">插入小记</button>
         </template>

@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { useShortcuts } from '@/composables/shortcuts'
+import { SHORTCUT_GROUPS, useShortcuts } from '@/composables/shortcuts'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
 import { moduleTab } from '@/config/nav'
@@ -95,5 +95,11 @@ describe('全局快捷键', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', altKey: true, cancelable: true }))
     expect(ui.chatOpen).toBe(false)
     wrapper.unmount()
+  })
+
+  it('快捷键帮助列表移除 ⌘/Ctrl J 与 AI 助手项，保留 ⌘/Ctrl K 搜索', () => {
+    const fixedItems = SHORTCUT_GROUPS[0]!.items
+    expect(fixedItems.some(([keys, desc]) => keys.includes('J') || desc.includes('AI 助手'))).toBe(false)
+    expect(fixedItems.some(([keys]) => keys === '⌘/Ctrl K')).toBe(true)
   })
 })

@@ -19,13 +19,8 @@ const {
   cancelWebCapture,
 } = useScreenshotCapture()
 
-type FileTarget = 'reference' | 'note' | 'task' | 'devtask' | 'ai'
+type FileTarget = 'reference' | 'note' | 'task' | 'devtask'
 async function dispatchFileTarget(action: FileTarget, file: File, brief?: string) {
-  if (action === 'ai') {
-    const request = new CustomEvent('wao-assistant-screenshot', { detail: file, cancelable: true })
-    if (window.dispatchEvent(request)) toast('AI 助手暂时无法接收，请完成当前操作后从贴图或截图历史重试。', 'ri-information-line')
-    return
-  }
   if (action === 'reference') {
     try {
       await uploadReferenceImage(file)
@@ -94,7 +89,7 @@ async function onWebFinish(payload: {
     return
   }
 
-  if (payload.action === 'reference' || payload.action === 'note' || payload.action === 'task' || payload.action === 'devtask' || payload.action === 'ai') {
+  if (payload.action === 'reference' || payload.action === 'note' || payload.action === 'task' || payload.action === 'devtask') {
     await dispatchFileTarget(payload.action, file, payload.brief)
   }
 }
