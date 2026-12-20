@@ -43,6 +43,7 @@ class DocIndexMaintenanceIntegrationTest {
                 java.sql.Timestamp utcTimestamp(int precision) { return new java.sql.Timestamp(System.currentTimeMillis()); }
                 $$
                 """);
+        jdbc.execute("DROP TABLE IF EXISTS im_message_conversion");
         jdbc.execute("DROP TABLE IF EXISTS note_public_share");
         jdbc.execute("DROP TABLE IF EXISTS doc_link");
         jdbc.execute("DROP TABLE IF EXISTS doc_asset_ref");
@@ -114,6 +115,15 @@ class DocIndexMaintenanceIntegrationTest {
                 CREATE TABLE note_public_share (
                     id CHAR(32) PRIMARY KEY, doc_id VARCHAR(32) NOT NULL,
                     revoked_at TIMESTAMP NULL
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE im_message_conversion (
+                    id VARCHAR(32) PRIMARY KEY, room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL,
+                    kind VARCHAR(16) NOT NULL, creator_id VARCHAR(32) NOT NULL, target_id VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'active', meta_json TEXT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(room_id, seq, kind, target_id)
                 )
                 """);
 
