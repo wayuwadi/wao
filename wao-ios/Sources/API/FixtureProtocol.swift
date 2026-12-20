@@ -235,6 +235,12 @@ final class FixtureProtocol: URLProtocol {
             }
             return (200, created)
         case ("GET", "/api/orca/nodes"):
+            if ProcessInfo.processInfo.arguments.contains("-orcaNotFound") {
+                return (404, NSNull())
+            }
+            if ProcessInfo.processInfo.arguments.contains("-orcaEmptyNodes") {
+                return (200, ["serverNow": "2026-12-19T09:38:00", "nodes": [] as [Object]])
+            }
             let offline = ProcessInfo.processInfo.arguments.contains("-orcaOffline")
             let node: Object = [
                 "deviceId": "mac_home_1111",

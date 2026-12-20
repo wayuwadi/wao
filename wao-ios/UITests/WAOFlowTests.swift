@@ -894,5 +894,63 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["移除图片 1"].waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.buttons["移除图片 2"].waitForNonExistence(timeout: 6))
     }
+
+    func testMessageActionSheetCopyAndQuickReaction() {
+        let app = launch()
+        tap(app.buttons["room-chat"])
+        let own = app.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+        own.press(forDuration: 1)
+
+        let sheet = app.otherElements["messageActionSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 4))
+        let copyBtn = app.buttons["复制文字"]
+        let recallBtn = app.buttons["撤回消息"]
+        XCTAssertTrue(copyBtn.exists)
+        XCTAssertTrue(recallBtn.exists)
+        // Copy sits at top-left, destructive recall sits diagonally at bottom-right
+        XCTAssertLessThan(copyBtn.frame.minY, recallBtn.frame.minY)
+        XCTAssertLessThan(copyBtn.frame.minX, recallBtn.frame.minX)
+
+        snapshot("MessageActionSheet")
+        copyBtn.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["已复制文字"].waitForExistence(timeout: 4))
+
+        // Quick reaction bar adds reaction in 1 tap
+        own.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["messageAction-moreEmoji"].waitForExistence(timeout: 4))
+        let quickThumb = app.buttons["quickEmoji-THUMBSUP"]
+        XCTAssertTrue(quickThumb.exists)
+        quickThumb.tap()
+        XCTAssertTrue(app.buttons["reaction-2-fs|THUMBSUP|赞"].waitForExistence(timeout: 6))
+    }
+
+    func testOrcaNotFoundFallback() {
+        let app = launch("-orcaNotFound")
+        tap(app.buttons["room-chat"])
+        let msg = app.staticTexts["上次说的那家书店，这周末去吗？"]
+        XCTAssertTrue(msg.waitForExistence(timeout: 6))
+        msg.press(forDuration: 1)
+        tap(app.buttons["转到 Orca"])
+
+        XCTAssertTrue(app.staticTexts["远程接力暂未在服务端启用"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["retryOrcaNodes"].exists)
+        XCTAssertTrue(app.buttons["orcaLocalPrimaryAction"].exists)
+        XCTAssertTrue(app.buttons["orcaSystemShareAction"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "上次说的那家书店")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["submitOrcaDispatch"].exists)
+
+        let field = app.textFields["orcaInstructionField"].exists
+            ? app.textFields["orcaInstructionField"]
+            : app.textViews["orcaInstructionField"]
+        XCTAssertTrue(field.exists)
+        tap(field)
+        field.typeText("先排查原因")
+        snapshot("OrcaNotFoundFallback")
+
+        tap(app.buttons["orcaLocalPrimaryAction"])
+        XCTAssertTrue(app.staticTexts["orcaLocalFeedback"].waitForExistence(timeout: 4))
+    }
 }
 #endif

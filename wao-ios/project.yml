@@ -25,6 +25,7 @@ targets:
         CURRENT_PROJECT_VERSION: 23
         INFOPLIST_KEY_NSCameraUsageDescription: 拍摄聊天照片和视频。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制语音消息和视频声音。
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 保存聊天图片到本机相册，方便在 Orca 或其他应用中使用。
         INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: 只读同步本机 iPhone 日历到 WAO 日程视图（不读取会议正文和参会人）。
         INFOPLIST_KEY_NSCalendarsUsageDescription: 只读同步本机 iPhone 日历到 WAO 日程视图（不读取会议正文和参会人）。
         INFOPLIST_KEY_CFBundleDisplayName: WAO

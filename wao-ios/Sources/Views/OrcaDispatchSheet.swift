@@ -1,9 +1,13 @@
 import SwiftUI
+import UIKit
 
 struct OrcaDispatchSheet: View {
     let roomId: String
+    let roomTitle: String
+    let isDirect: Bool
     let messages: [Message]
     let attachments: [Attachment]
+    var quotedMessages: [Int: Message] = [:]
     let existingConversions: [MessageConversionItem]
     let onDispatched: (CreateOrcaDispatchResponse) -> Void
 
@@ -12,6 +16,7 @@ struct OrcaDispatchSheet: View {
 
     @State private var loading = true
     @State private var loadError: String?
+    @State private var loadErrorIsNotFound = false
     @State private var submitError: String?
     @State private var sending = false
     @State private var nodes: [OrcaNode] = []
@@ -23,9 +28,23 @@ struct OrcaDispatchSheet: View {
     @State private var selectedAttachmentKeys: Set<String> = []
     @State private var clientRequestId = "ios_" + String.requestID
     @State private var initialized = false
+    @State private var orcaAppInstalled = false
+    @State private var copiedRecently = false
+    @State private var localFeedback: String?
+    @State private var localBusy = false
+    @State private var shareSession: ShareSession?
+    @State private var thumbnailsByKey: [String: UIImage] = [:]
 
     private var sortedMessages: [Message] {
-        messages.filter { !$0.recalled && $0.seq > 0 }.sorted { $0.seq < $1.seq }
+        var bySeq: [Int: Message] = [:]
+        for msg in messages where !msg.recalled && msg.seq > 0 {
+            if let existing = bySeq[msg.seq] {
+                if msg.revision >= existing.revision { bySeq[msg.seq] = msg }
+            } else {
+                bySeq[msg.seq] = msg
+            }
+        }
+        return bySeq.values.sorted { $0.seq < $1.seq }
     }
 
     private var hasQuotes: Bool {
@@ -33,11 +52,16 @@ struct OrcaDispatchSheet: View {
     }
 
     private var activeAttachments: [Attachment] {
-        let activeSeqs = Set(sortedMessages.map(\.seq))
-        let quoteSeqs = Set(sortedMessages.compactMap(\.replySeq).filter { $0 > 0 })
-        return attachments
-            .filter { activeSeqs.contains($0.seq) || (includeQuotes && quoteSeqs.contains($0.seq)) }
-            .sorted { ($0.seq, $0.idx) < ($1.seq, $1.idx) }
+        OrcaHandoffFormatter.collectAttachments(
+            for: sortedMessages,
+            attachments: attachments,
+            quotedMessages: quotedMessages,
+            includeQuotes: includeQuotes
+        )
+    }
+
+    private var selectedImageAttachments: [Attachment] {
+        activeAttachments.filter { $0.isImage && $0.orcaSelectable && selectedAttachmentKeys.contains($0.orcaKey) }
     }
 
     private var selectedNode: OrcaNode? {
@@ -52,14 +76,46 @@ struct OrcaDispatchSheet: View {
         bots.first { $0.id == selectedBotId }
     }
 
+    private var relayState: OrcaRelayState {
+        OrcaRelayState.evaluate(
+            isOnline: space.network.isOnline,
+            loading: loading,
+            nodes: nodes,
+            selectedNode: selectedNode,
+            selectedBot: selectedBot,
+            loadError: loadError,
+            isNotFoundError: loadErrorIsNotFound
+        )
+    }
+
     private var sharedOrcaItems: [MessageConversionItem] {
         existingConversions.filter { $0.kind == .orca && $0.status != "revoked" }
     }
 
     private var canSubmit: Bool {
-        guard space.network.isOnline, !loading, !sending, !sortedMessages.isEmpty else { return false }
-        guard selectedNode != nil, let bot = selectedBot, !bot.paused else { return false }
+        guard relayState.canSubmitRemote, !sending, !sortedMessages.isEmpty else { return false }
         return instruction.trimmed.count <= 2000
+    }
+
+    private var localMarkdown: String {
+        OrcaHandoffFormatter.buildMarkdown(
+            roomId: roomId,
+            roomTitle: roomTitle,
+            isDirect: isDirect,
+            messages: sortedMessages,
+            attachments: activeAttachments,
+            quotedMessages: quotedMessages,
+            includeQuotes: includeQuotes,
+            selectedAttachmentKeys: selectedAttachmentKeys,
+            instruction: instruction
+        )
+    }
+
+    private var localPrimaryLabel: String {
+        if copiedRecently && !orcaAppInstalled {
+            return "已复制打包内容"
+        }
+        return OrcaRelayState.localPrimaryActionTitle(orcaAppInstalled: orcaAppInstalled)
     }
 
     private func resetRequestId() {
@@ -86,22 +142,14 @@ struct OrcaDispatchSheet: View {
         }
     }
 
-    private func statusTint(_ state: OrcaNodeOnlineState) -> Color {
+    private func statusTint(_ state: OrcaRelayState) -> Color {
         switch state {
-        case .online: return .green
-        case .sleepingOrStale: return .orange
-        case .offline: return .secondary
-        }
-    }
-
-    private func statusBannerText(_ node: OrcaNode) -> String {
-        switch node.onlineState {
-        case .online:
-            return "\(node.deviceLabel) · 在线（预计数秒内启动）"
-        case .sleepingOrStale:
-            return "\(node.deviceLabel) · 可能休眠（排队等待认领，12h 内有效）"
-        case .offline:
-            return "\(node.deviceLabel) · 离线（提交后排队等待上线，12h 内有效）"
+        case .remoteReady: return .green
+        case .remoteQueued: return .orange
+        case .offline: return .orange
+        case .serverUnsupported, .noNodes, .noAvailableBots: return .secondary
+        case .loadFailed: return .red
+        case .loading: return .secondary
         }
     }
 
@@ -122,6 +170,135 @@ struct OrcaDispatchSheet: View {
         return "所选消息已有 \(sharedOrcaItems.count) 条 Orca 记录（最新：\(state)），仍可再次发送。"
     }
 
+    private var remoteStatusSection: some View {
+        Section {
+            switch relayState {
+            case .loading:
+                HStack(spacing: 10) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(relayState.bannerTitle)
+                            .font(.subheadline.weight(.medium))
+                        Text(relayState.bannerDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("orcaRelayStatusBanner")
+            case .remoteReady, .remoteQueued:
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(statusTint(relayState))
+                            .frame(width: 8, height: 8)
+                        Text(relayState.bannerTitle)
+                            .font(.subheadline.weight(.medium))
+                    }
+                    Text(relayState.bannerDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if nodes.count > 1 {
+                        Picker("执行节点", selection: $selectedNodeId) {
+                            ForEach(nodes) { item in
+                                Text("\(item.deviceLabel)（\(item.onlineState.label)）").tag(item.deviceId)
+                            }
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("orcaRelayStatusBanner")
+            default:
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: relayState == .offline ? "wifi.slash" : "info.circle.fill")
+                            .foregroundStyle(statusTint(relayState))
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(relayState.bannerTitle)
+                                .font(.subheadline.weight(.medium))
+                            Text(relayState.bannerDetail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        if relayState.canRetryDetect {
+                            Button("重新检测") {
+                                Task { await load() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderless)
+                            .disabled(!space.network.isOnline)
+                            .accessibilityIdentifier("retryOrcaNodes")
+                        }
+                    }
+                    if nodes.count > 1 {
+                        Picker("执行节点", selection: $selectedNodeId) {
+                            ForEach(nodes) { item in
+                                Text("\(item.deviceLabel)（\(item.onlineState.label)）").tag(item.deviceId)
+                            }
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("orcaRelayStatusBanner")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localFallbackButtons: some View {
+        Button {
+            Task { await copyAndMaybeOpenOrca() }
+        } label: {
+            Label(localPrimaryLabel, systemImage: orcaAppInstalled ? "arrow.up.forward.app" : "doc.on.doc")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.wao)
+        .disabled(sortedMessages.isEmpty || localBusy)
+        .accessibilityIdentifier("orcaLocalPrimaryAction")
+
+        HStack(spacing: 10) {
+            if orcaAppInstalled {
+                Button {
+                    copyPackagedTextOnly()
+                } label: {
+                    Label(copiedRecently ? "已复制" : "仅复制内容", systemImage: copiedRecently ? "checkmark" : "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(sortedMessages.isEmpty || localBusy)
+                .accessibilityIdentifier("orcaCopyOnlyAction")
+            }
+
+            Button {
+                Task { await openSystemShare() }
+            } label: {
+                Label(localBusy ? "准备中…" : "系统分享", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(sortedMessages.isEmpty || localBusy)
+            .accessibilityIdentifier("orcaSystemShareAction")
+        }
+
+        if !selectedImageAttachments.isEmpty {
+            Button {
+                Task { await saveSelectedImagesToPhotos() }
+            } label: {
+                Label(
+                    "保存图片到相册（\(selectedImageAttachments.count) 张）",
+                    systemImage: "square.and.arrow.down"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(localBusy)
+            .accessibilityIdentifier("orcaSaveImagesAction")
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -133,54 +310,24 @@ struct OrcaDispatchSheet: View {
                     }
                 }
 
-                if !space.network.isOnline {
-                    Section {
-                        Label("当前离线 · 远程派发需要联网，避免重复提交", systemImage: "wifi.slash")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                remoteStatusSection
+
+                if relayState.isLocalFallbackPrimary {
+                    Section("手机端快捷联动") {
+                        VStack(spacing: 10) {
+                            localFallbackButtons
+                        }
+                        .padding(.vertical, 2)
+                        if let localFeedback {
+                            Text(localFeedback)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("orcaLocalFeedback")
+                        }
                     }
                 }
 
-                if loading {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("正在查询家中 Mac 节点…").foregroundStyle(.secondary)
-                        }
-                    }
-                } else if nodes.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(loadError ?? "尚未检测到已登录的家中 Mac 节点，请先在家中 Mac 打开 WAO 并运行 Orca。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Button("重新检测") {
-                                Task { await load() }
-                            }
-                            .disabled(!space.network.isOnline)
-                        }
-                    }
-                } else {
-                    if let node = selectedNode {
-                        Section {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(statusTint(node.onlineState))
-                                    .frame(width: 8, height: 8)
-                                Text(statusBannerText(node))
-                                    .font(.footnote)
-                                    .foregroundStyle(.primary)
-                            }
-                            if nodes.count > 1 {
-                                Picker("执行节点", selection: $selectedNodeId) {
-                                    ForEach(nodes) { item in
-                                        Text("\(item.deviceLabel)（\(item.onlineState.label)）").tag(item.deviceId)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
+                if !nodes.isEmpty {
                     Section("投递设置") {
                         if bots.isEmpty {
                             Text("该节点暂无可用 Bot").foregroundStyle(.secondary)
@@ -209,54 +356,77 @@ struct OrcaDispatchSheet: View {
                         }
                         .pickerStyle(.segmented)
                     }
+                }
 
-                    Section("补充指令（可选）") {
-                        TextField("例如：先排查原因出方案，暂不改代码", text: $instruction, axis: .vertical)
-                            .lineLimit(2...5)
-                        if instruction.trimmed.count > 2000 {
-                            Text("补充指令最多 2000 字")
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
+                Section("补充指令（可选）") {
+                    TextField("例如：先排查原因出方案，暂不改代码", text: $instruction, axis: .vertical)
+                        .lineLimit(2...5)
+                        .accessibilityIdentifier("orcaInstructionField")
+                    if instruction.trimmed.count > 2000 {
+                        Text("补充指令最多 2000 字")
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
+                }
 
-                    Section("打包内容（\(sortedMessages.count) 条消息 · 按时间正序）") {
-                        if hasQuotes {
-                            Toggle("包含引用上下文", isOn: $includeQuotes)
-                        }
-                        ForEach(sortedMessages) { msg in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("[#\(msg.seq)] \(msg.author) · \(msg.createdAt.shortTime)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                if !msg.body.trimmed.isEmpty {
-                                    LinkableText(msg.body)
-                                        .font(.subheadline)
-                                        .lineLimit(3)
-                                } else {
-                                    Text(msg.fileName ?? "（仅附件消息）")
-                                        .font(.subheadline)
-                                        .lineLimit(3)
-                                }
+                Section("打包内容（\(sortedMessages.count) 条消息 · 按时间正序）") {
+                    if hasQuotes {
+                        Toggle("包含引用上下文", isOn: $includeQuotes)
+                    }
+                    ForEach(sortedMessages) { msg in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("[#\(msg.seq)] \(msg.author) · \(msg.createdAt.shortTime)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if !msg.body.trimmed.isEmpty {
+                                LinkableText(msg.body)
+                                    .font(.subheadline)
+                                    .lineLimit(4)
+                            } else {
+                                Text(msg.fileName ?? "（仅附件消息）")
+                                    .font(.subheadline)
+                                    .lineLimit(3)
                             }
                         }
                     }
+                }
 
-                    if !activeAttachments.isEmpty {
-                        Section("附件（轻点勾选/排除，音视频禁用）") {
-                            ForEach(activeAttachments) { att in
-                                let checked = selectedAttachmentKeys.contains(att.orcaKey)
+                if !activeAttachments.isEmpty {
+                    Section("附件（轻点勾选/排除，音视频禁用）") {
+                        ForEach(activeAttachments) { att in
+                            let checked = selectedAttachmentKeys.contains(att.orcaKey)
+                            HStack(spacing: 10) {
                                 Button {
                                     guard att.orcaSelectable else { return }
                                     if checked { selectedAttachmentKeys.remove(att.orcaKey) }
                                     else { selectedAttachmentKeys.insert(att.orcaKey) }
                                     resetRequestId()
                                 } label: {
-                                    HStack {
+                                    HStack(spacing: 10) {
                                         Image(systemName: att.orcaSelectable ? (checked ? "checkmark.circle.fill" : "circle") : "nosign")
                                             .foregroundStyle(att.orcaSelectable ? (checked ? Color.wao : Color.secondary) : Color.secondary)
+                                        if att.isImage {
+                                            if let thumb = thumbnailsByKey[att.orcaKey] {
+                                                Image(uiImage: thumb)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 36, height: 36)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(Color.secondary.opacity(0.12))
+                                                    .frame(width: 36, height: 36)
+                                                    .overlay {
+                                                        Image(systemName: "photo")
+                                                            .font(.caption)
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                            }
+                                        }
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(att.fileName).foregroundStyle(att.orcaSelectable ? .primary : .secondary)
+                                            Text(att.fileName)
+                                                .lineLimit(1)
+                                                .foregroundStyle(att.orcaSelectable ? .primary : .secondary)
                                             if !att.orcaSelectable {
                                                 Text("暂不支持直接附带音视频文件")
                                                     .font(.caption2)
@@ -265,8 +435,37 @@ struct OrcaDispatchSheet: View {
                                         }
                                     }
                                 }
+                                .buttonStyle(.plain)
                                 .disabled(!att.orcaSelectable)
+
+                                Spacer(minLength: 4)
+
+                                if att.isImage {
+                                    Button("拷贝") {
+                                        Task { await copySingleImage(att) }
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(localBusy)
+                                    .accessibilityLabel("拷贝 \(att.fileName)")
+                                }
                             }
+                        }
+                    }
+                }
+
+                if relayState.canSubmitRemote {
+                    Section("或改用手机本地 Orca") {
+                        VStack(spacing: 10) {
+                            localFallbackButtons
+                        }
+                        .padding(.vertical, 2)
+                        if let localFeedback {
+                            Text(localFeedback)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("orcaLocalFeedback")
                         }
                     }
                 }
@@ -286,13 +485,19 @@ struct OrcaDispatchSheet: View {
                     Button("取消") { dismiss() }
                         .disabled(sending)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(sending ? "提交中…" : "发送") {
-                        Task { await submit() }
+                if relayState.canSubmitRemote {
+                    ToolbarItem(placement: .confirmationAction) {
+                        let sendTitle = sending ? "提交中…" : (selectedNode?.onlineState == .online ? "发送" : "排队发送")
+                        Button(sendTitle) {
+                            Task { await submit() }
+                        }
+                        .disabled(!canSubmit)
+                        .accessibilityIdentifier("submitOrcaDispatch")
                     }
-                    .disabled(!canSubmit)
-                    .accessibilityIdentifier("submitOrcaDispatch")
                 }
+            }
+            .sheet(item: $shareSession) { session in
+                ActivityShareSheet(items: session.items)
             }
             .onChange(of: selectedNodeId) {
                 syncDefaultBot(for: selectedNode)
@@ -302,28 +507,146 @@ struct OrcaDispatchSheet: View {
             .onChange(of: mode) { resetRequestId() }
             .onChange(of: instruction) { resetRequestId() }
             .onChange(of: includeQuotes) { resetRequestId() }
+            .task(id: copiedRecently) {
+                guard copiedRecently else { return }
+                do { try await Task.sleep(for: .milliseconds(2200)) } catch { return }
+                copiedRecently = false
+            }
             .task {
                 if !initialized {
                     initialized = true
                     let prefs = space.orcaPrefs()
                     mode = prefs.mode
                     includeQuotes = hasQuotes
+                    orcaAppInstalled = ChatMessageClipboard.isOrcaAppInstalled
                     selectedAttachmentKeys = Set(activeAttachments.filter(\.orcaSelectable).map(\.orcaKey))
                 }
-                await load()
+                async let loadNodesTask: Void = load()
+                async let loadThumbsTask: Void = loadThumbnails()
+                _ = await (loadNodesTask, loadThumbsTask)
             }
         }
         .presentationDetents([.large])
+    }
+
+    private func loadThumbnails() async {
+        let images = activeAttachments.filter(\.isImage)
+        for att in images {
+            guard !Task.isCancelled else { return }
+            let previewKey = "received/\(roomId)/\(att.seq)/\(att.idx)"
+            if let cached = space.thumbnails.cached(previewKey) {
+                thumbnailsByKey[att.orcaKey] = cached
+                continue
+            }
+            if let loaded = try? await space.thumbnails.load(previewKey, edge: 160, fetch: { [api = space.api, roomId] in
+                try await api.file(roomId, attachment: att, preview: true)
+            }) {
+                thumbnailsByKey[att.orcaKey] = loaded
+            }
+        }
+    }
+
+    private func copyPackagedTextOnly() {
+        let text = localMarkdown
+        guard !text.isEmpty else { return }
+        ChatMessageClipboard.copyText(text)
+        copiedRecently = true
+        let imgCount = selectedImageAttachments.count
+        localFeedback = imgCount > 0
+            ? "已复制打包文本。含 \(imgCount) 张图片，可先保存到相册再到 Orca 选图。"
+            : "已复制打包内容，可直接粘贴到 Orca 对话框发送。"
+    }
+
+    private func copyAndMaybeOpenOrca() async {
+        let text = localMarkdown
+        guard !text.isEmpty else { return }
+        ChatMessageClipboard.copyText(text)
+        copiedRecently = true
+        let imgCount = selectedImageAttachments.count
+        if orcaAppInstalled {
+            let opened = await ChatMessageClipboard.openOrcaApp()
+            if opened {
+                localFeedback = imgCount > 0
+                    ? "文字已复制，含 \(imgCount) 张图片可先存相册再到 Orca 选图。"
+                    : "已复制打包内容并打开 Orca，请直接粘贴发送。"
+            } else {
+                localFeedback = "已复制打包内容，但未能唤起 Orca，请手动切到 Orca 粘贴。"
+            }
+        } else {
+            localFeedback = imgCount > 0
+                ? "已复制打包文本。含 \(imgCount) 张图片，可先保存到相册或通过系统分享传给 Orca。"
+                : "已复制打包内容，可直接粘贴到 Orca 对话框发送。"
+        }
+    }
+
+    private func copySingleImage(_ att: Attachment) async {
+        guard !localBusy else { return }
+        localBusy = true
+        defer { localBusy = false }
+        do {
+            let image = try await ChatMessageClipboard.loadOriginalImage(room: roomId, attachment: att, space: space)
+            ChatMessageClipboard.copyImage(image)
+            localFeedback = "已复制图片「\(att.fileName)」。"
+        } catch {
+            localFeedback = "复制图片失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func saveSelectedImagesToPhotos() async {
+        let targets = selectedImageAttachments
+        guard !targets.isEmpty, !localBusy else { return }
+        localBusy = true
+        defer { localBusy = false }
+        do {
+            var dataList: [Data] = []
+            for att in targets {
+                let data = try await ChatMessageClipboard.loadOriginalImageData(room: roomId, attachment: att, space: space)
+                dataList.append(data)
+            }
+            try await ChatMessageClipboard.saveImageDataToPhotos(dataList)
+            localFeedback = "已保存 \(dataList.count) 张图片到相册，可在 Orca 中通过相册选取。"
+        } catch {
+            localFeedback = "保存图片失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func openSystemShare() async {
+        guard !localBusy else { return }
+        localBusy = true
+        defer { localBusy = false }
+        var items: [Any] = []
+        let text = localMarkdown
+        if !text.isEmpty {
+            items.append(text)
+        }
+        var failedCount = 0
+        for att in selectedImageAttachments {
+            if let image = try? await ChatMessageClipboard.loadOriginalImage(room: roomId, attachment: att, space: space) {
+                items.append(image)
+            } else {
+                failedCount += 1
+            }
+        }
+        guard !items.isEmpty else {
+            localFeedback = "暂无可分享的内容。"
+            return
+        }
+        if failedCount > 0 {
+            localFeedback = "有 \(failedCount) 张图片暂未能读取，已准备其余内容供分享。"
+        }
+        shareSession = ShareSession(items: items)
     }
 
     private func load() async {
         guard space.network.isOnline else {
             loading = false
             loadError = "当前离线，联网后可读取家中 Mac 节点。"
+            loadErrorIsNotFound = false
             return
         }
         loading = true
         loadError = nil
+        loadErrorIsNotFound = false
         defer { loading = false }
         do {
             let response = try await space.loadOrcaNodes()
@@ -333,6 +656,7 @@ struct OrcaDispatchSheet: View {
             syncDefaultBot(for: target)
         } catch {
             nodes = []
+            loadErrorIsNotFound = error.isNotFoundError
             loadError = error.localizedDescription
         }
     }

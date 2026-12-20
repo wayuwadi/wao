@@ -183,6 +183,8 @@ struct ChatPhotoPage: View {
     @State private var original: UIImage?
     @State private var failed = false
     @State private var attempt = 0
+    @State private var savingPhoto = false
+    @State private var feedback: String?
 
     private var thumbnail: UIImage? {
         if case .remote(let file, let nonce) = photo { return pictures.cached(file.previewKey(room: room, nonce: nonce)) }
@@ -204,9 +206,59 @@ struct ChatPhotoPage: View {
                         .foregroundStyle(.white).padding(12).background(.black.opacity(0.65), in: Capsule())
                 } else if let original {
                     VStack {
+                        if let feedback {
+                            Text(feedback)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Color.black.opacity(0.75), in: Capsule())
+                                .padding(.top, 56)
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
+                        }
                         Spacer()
-                        HStack {
+                        HStack(spacing: 10) {
                             Spacer()
+                            Button {
+                                ChatMessageClipboard.copyImage(original)
+                                showFeedback("已复制图片")
+                            } label: {
+                                Image(systemName: "doc.on.doc").frame(width: 44, height: 44)
+                                    .background(.black.opacity(0.45), in: Circle())
+                            }
+                            .accessibilityLabel("复制图片")
+                            .accessibilityIdentifier("copyGalleryPhoto")
+                            .foregroundStyle(.white)
+
+                            Button {
+                                guard !savingPhoto else { return }
+                                savingPhoto = true
+                                Task {
+                                    defer { savingPhoto = false }
+                                    do {
+                                        try await ChatMessageClipboard.saveImageToPhotos(original)
+                                        showFeedback("已保存到相册")
+                                    } catch {
+                                        showFeedback(error.localizedDescription)
+                                    }
+                                }
+                            } label: {
+                                Group {
+                                    if savingPhoto {
+                                        ProgressView().tint(.white)
+                                    } else {
+                                        Image(systemName: "square.and.arrow.down")
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.45), in: Circle())
+                            }
+                            .disabled(savingPhoto)
+                            .accessibilityLabel("保存图片")
+                            .accessibilityIdentifier("saveGalleryPhoto")
+                            .foregroundStyle(.white)
+
                             let image = Image(uiImage: original)
                             ShareLink(item: image, preview: SharePreview("聊天图片", image: image)) {
                                 Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
@@ -216,6 +268,11 @@ struct ChatPhotoPage: View {
                     }.padding(16)
                 } else { ProgressView().tint(.white) }
             }
+        }
+        .task(id: feedback) {
+            guard feedback != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(2200)) } catch { return }
+            withAnimation(.easeOut(duration: 0.2)) { feedback = nil }
         }
         .task {
             if case .local(let item) = photo {
@@ -246,6 +303,12 @@ struct ChatPhotoPage: View {
                 try Task.checkCancellation()
                 original = image
             } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+
+    private func showFeedback(_ message: String) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            feedback = message
         }
     }
 }

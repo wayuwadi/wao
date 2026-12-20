@@ -58,6 +58,7 @@ struct ConversationView: View {
     @State private var emojis = false
     @State private var requesting = false
     @State private var reactionTarget: Message?
+    @State private var actionTarget: Message?
     @State private var reacting = false
     @State private var reactionRevision = 0
     @State private var preparing = false
@@ -108,6 +109,43 @@ struct ConversationView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if selecting { selectionBar } else { composer }
+        }
+        .overlay {
+            if let target = actionTarget, !selecting, !target.recalled {
+                let serverConversions = timeline.conversions[target.seq] ?? []
+                let effectiveConvs = space.effectiveConversions(in: chat.id, seq: target.seq, server: serverConversions)
+                let ownTodo = space.hasOwnTodo(in: chat.id, seq: target.seq, server: serverConversions)
+                let ownNote = effectiveConvs.contains(where: { $0.mine && $0.kind == .note && $0.status != "revoked" })
+                let files = ChatConversionPayload.attachments(for: target, in: timeline.files)
+                MessageActionSheet(
+                    message: target,
+                    mine: target.senderId == space.me,
+                    files: files,
+                    reactions: timeline.reactions[target.seq] ?? [],
+                    me: space.me,
+                    recentEmoji: space.recentEmoji,
+                    hasOwnTodo: ownTodo,
+                    hasOwnNote: ownNote,
+                    onQuickReact: { emoji in
+                        space.rememberEmoji(emoji)
+                        withAnimation(.easeOut(duration: 0.18)) { actionTarget = nil }
+                        Task { await react(to: target, emoji: emoji.reaction) }
+                    },
+                    onMoreEmoji: {
+                        withAnimation(.easeOut(duration: 0.18)) { actionTarget = nil }
+                        focused = false
+                        emojis = false
+                        reactionTarget = target
+                    },
+                    onSelectAction: { item in
+                        withAnimation(.easeOut(duration: 0.18)) { actionTarget = nil }
+                        handleMenuItem(item, message: target, files: files)
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.18)) { actionTarget = nil }
+                    }
+                )
+            }
         }
         .overlay(alignment: .top) {
             if let toast {
@@ -169,22 +207,23 @@ struct ConversationView: View {
             })
         }
         .sheet(item: $orcaPayload) { payload in
-            let allAttachments = payload.messages.flatMap { m -> [Attachment] in
-                var list = timeline.files[m.seq] ?? []
-                if let reply = m.replySeq, reply > 0, let qFiles = timeline.files[reply] {
-                    for file in qFiles where !list.contains(where: { $0.seq == file.seq && $0.idx == file.idx }) {
-                        list.append(file)
-                    }
-                }
-                return list
-            }
+            let quotedBySeq = Dictionary(timeline.messages.map { ($0.seq, $0) }, uniquingKeysWith: { first, last in last })
+            let allAttachments = OrcaHandoffFormatter.collectAttachments(
+                for: payload.messages,
+                attachments: timeline.files.values.flatMap { $0 },
+                quotedMessages: quotedBySeq,
+                includeQuotes: true
+            )
             let existing = payload.messages.flatMap { m in
                 (timeline.conversions[m.seq] ?? []).filter { $0.kind == .orca && $0.status != "revoked" }
             }
             OrcaDispatchSheet(
                 roomId: chat.id,
+                roomTitle: chat.name,
+                isDirect: chat.direct,
                 messages: payload.messages,
                 attachments: allAttachments,
+                quotedMessages: quotedBySeq,
                 existingConversions: existing
             ) { response in
                 exitSelection()
@@ -356,8 +395,14 @@ struct ConversationView: View {
         .onChange(of: phase) {
             if phase != .active {
                 focused = false
+                actionTarget = nil
                 audio.stop()
                 persist()
+            }
+        }
+        .onChange(of: selecting) {
+            if selecting {
+                actionTarget = nil
             }
         }
         .onChange(of: atEnd) { if atEnd { Task { await markRead() } } }
@@ -421,7 +466,9 @@ struct ConversationView: View {
                                       onSelectConversions: { handleConversionTap($0) },
                                       selecting: selecting,
                                       isSelected: selectedSeqs.contains(message.seq),
-                                      onToggleSelect: { toggleSelection(message.seq) }) {
+                                      onToggleSelect: { toggleSelection(message.seq) },
+                                      isActionHighlighted: actionTarget?.seq == message.seq,
+                                      onOpenMenu: { openActionMenu(for: message) }) {
                             draft.reply = message.seq
                             draft.quote = String(message.summary.prefix(120))
                             draft.revise()
@@ -535,9 +582,72 @@ struct ConversationView: View {
         selectedSeqs.insert(seq)
     }
 
+    private func openActionMenu(for message: Message) {
+        guard !selecting, !message.recalled, message.seq > 0, !restoring else { return }
+        if focused {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                            to: nil, from: nil, for: nil)
+            focused = false
+        }
+        emojis = false
+        withAnimation(.spring(duration: 0.24, bounce: 0.12)) {
+            actionTarget = message
+        }
+    }
+
+    private func handleMenuItem(_ item: ChatMessageMenuItem, message: Message, files: [Attachment]) {
+        guard !restoring else { return }
+        switch item.kind {
+        case .copy:
+            guard let copyKind = item.copyKind else { return }
+            switch copyKind {
+            case .text:
+                ChatMessageClipboard.copyText(message.body)
+                showToast("已复制文字")
+            case .image:
+                guard let imageAtt = files.first(where: \.isImage) else { return }
+                Task {
+                    do {
+                        let image = try await ChatMessageClipboard.loadOriginalImage(
+                            room: chat.id,
+                            attachment: imageAtt,
+                            space: space
+                        )
+                        ChatMessageClipboard.copyImage(image)
+                        showToast("已复制图片")
+                    } catch {
+                        notice = "复制图片失败：" + error.localizedDescription
+                    }
+                }
+            case .fileName:
+                guard let name = files.first(where: { !$0.isAudioOrVideo && !$0.fileName.trimmed.isEmpty })?.fileName else { return }
+                ChatMessageClipboard.copyText(name)
+                showToast("已复制文件名")
+            }
+        case .reply:
+            draft.reply = message.seq
+            draft.quote = String(message.summary.prefix(120))
+            draft.revise()
+            focused = true
+        case .orca:
+            handle(.orca, message: message)
+        case .select:
+            handle(.select, message: message)
+        case .collect:
+            handle(.collect, message: message)
+        case .note:
+            handle(.note, message: message)
+        case .edit:
+            handle(.edit, message: message)
+        case .recall:
+            handle(.recall, message: message)
+        }
+    }
+
     private func exitSelection() {
         selecting = false
         selectedSeqs = []
+        actionTarget = nil
     }
 
     private var selectionBar: some View {

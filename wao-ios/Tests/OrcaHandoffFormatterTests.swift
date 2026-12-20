@@ -1,0 +1,286 @@
+#if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
+import Foundation
+import Testing
+@testable import WAO
+
+struct OrcaHandoffFormatterTests {
+    private func makeMessage(
+        seq: Int,
+        senderId: String = "demo",
+        author: String = "阿林",
+        body: String = "",
+        createdAt: String = "2026-12-20T19:52:10",
+        fileName: String? = nil,
+        mediaType: String? = nil,
+        recalled: Bool = false,
+        revision: Int = 1,
+        replySeq: Int? = nil,
+        quoteAuthor: String? = nil,
+        quote: String? = nil,
+        quoteFileName: String? = nil,
+        taskCommentMention: Bool? = nil
+    ) -> Message {
+        Message(
+            seq: seq,
+            senderId: senderId,
+            author: author,
+            body: body,
+            createdAt: createdAt,
+            richBody: nil,
+            quote: quote,
+            quoteAuthor: quoteAuthor,
+            quoteFileName: quoteFileName,
+            fileName: fileName,
+            mediaType: mediaType,
+            nonce: nil,
+            recalled: recalled,
+            revision: revision,
+            taskCommentMention: taskCommentMention,
+            replySeq: replySeq
+        )
+    }
+
+    private func makeNode(
+        id: String = "mac_1",
+        label: String = "家中 Mac",
+        onlineState: OrcaNodeOnlineState = .online,
+        bots: [OrcaNodeBot] = [
+            OrcaNodeBot(id: "b1", name: "研发", agent: "antigravity", paused: false, specialty: "", hasHomeChat: true)
+        ]
+    ) -> OrcaNode {
+        OrcaNode(
+            deviceId: id,
+            deviceLabel: label,
+            platform: "macos",
+            appVersion: "1.2.0",
+            orcaInstalled: true,
+            orcaRunning: onlineState == .online,
+            onlineState: onlineState,
+            lastSeenAt: "2026-12-20T19:52:00",
+            bots: bots
+        )
+    }
+
+    @Test func singleTextMessageMatchesWebFormat() {
+        let msg = makeMessage(seq: 12, author: "娃弟", body: "优化一下手机长按菜单", createdAt: "2026-12-20T19:53:44")
+        let md = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "room_abc",
+            roomTitle: "娃弟",
+            isDirect: true,
+            messages: [msg],
+            attachments: [],
+            instruction: "先出方案"
+        )
+        let expected = """
+        【来自 WAO 聊天需求转交】
+        - 会话：娃弟（私聊，roomId: room_abc，seq: 12）
+        - 发送人：娃弟 · 2026-12-20 19:53
+        - 补充指令：先出方案
+
+        ### 聊天原文
+        优化一下手机长按菜单
+        """
+        #expect(md == expected)
+    }
+
+    @Test func blankInstructionAndBlankRoomTitleFallback() {
+        let msg = makeMessage(seq: 5, body: "排查线上接口", createdAt: "2026-12-20T10:00:00")
+        let md = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "r1",
+            roomTitle: "   ",
+            isDirect: false,
+            messages: [msg],
+            attachments: [],
+            instruction: "   \n  "
+        )
+        #expect(md.contains("- 会话：群聊（群聊，roomId: r1，seq: 5）"))
+        #expect(!md.contains("补充指令"))
+    }
+
+    @Test func multiMessageDeduplicatesSortsFiltersRecalledAndFormatsMarkers() {
+        let m2 = makeMessage(seq: 20, author: "阿林", body: "补充第二条", createdAt: "2026-12-20T11:05:00", fileName: "spec.pdf", mediaType: "application/pdf")
+        let m1Old = makeMessage(seq: 10, author: "小雨", body: "旧版", revision: 1)
+        let m1New = makeMessage(seq: 10, author: "小雨", body: "请看截图", createdAt: "2026-12-20T11:00:00", revision: 2)
+        let recalled = makeMessage(seq: 15, body: "已撤回", recalled: true)
+        let atts = [
+            Attachment(seq: 10, idx: 0, fileName: "shot1.png", mediaType: "image/png"),
+            Attachment(seq: 10, idx: 1, fileName: "shot2.jpg", mediaType: "image/jpeg"),
+            Attachment(seq: 20, idx: 1, fileName: "voice-5s.m4a", mediaType: "audio/mp4"),
+            Attachment(seq: 20, idx: 0, fileName: "spec.pdf", mediaType: "application/pdf")
+        ]
+        let md = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "g1",
+            roomTitle: "研发群",
+            isDirect: false,
+            messages: [m2, m1Old, recalled, m1New],
+            attachments: atts,
+            includeQuotes: false
+        )
+        #expect(md.contains("- 会话：研发群（群聊，roomId: g1，seq: 10, 20）"))
+        #expect(!md.contains("- 发送人："))
+        #expect(md.contains("[10] 小雨 · 2026-12-20 11:00\n请看截图\n[图1] [图2]"))
+        #expect(md.contains("[20] 阿林 · 2026-12-20 11:05\n补充第二条\n[文件1] spec.pdf"))
+        #expect(!md.contains("voice-5s.m4a"))
+        #expect(!md.contains("旧版"))
+        #expect(!md.contains("已撤回"))
+    }
+
+    @Test func quoteContextAndImageFallbackSubject() {
+        let quoted = makeMessage(seq: 1, senderId: "peer", author: "小雨", body: "原图说明", fileName: "ref.png", mediaType: "image/png")
+        let replyMsg = makeMessage(
+            seq: 2,
+            author: "阿林",
+            body: "",
+            fileName: "new.png",
+            mediaType: "image/png",
+            replySeq: 1,
+            quoteAuthor: "回退作者",
+            quote: "回退文本"
+        )
+        let imgOnly = [Attachment(seq: 2, idx: 0, fileName: "new.png", mediaType: "image/png")]
+        let withQuotes = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "chat",
+            roomTitle: "小雨",
+            isDirect: true,
+            messages: [replyMsg],
+            attachments: imgOnly,
+            quotedMessages: [1: quoted],
+            includeQuotes: true
+        )
+        #expect(withQuotes.contains("[图1]"))
+        #expect(withQuotes.contains("### 引用上下文\n> 小雨：原图说明 [引用图]"))
+
+        let withoutQuotes = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "chat",
+            roomTitle: "小雨",
+            isDirect: true,
+            messages: [replyMsg],
+            attachments: imgOnly,
+            quotedMessages: [1: quoted],
+            includeQuotes: false
+        )
+        #expect(!withoutQuotes.contains("### 引用上下文"))
+
+        let fallbackMd = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "chat",
+            roomTitle: "小雨",
+            isDirect: true,
+            messages: [makeMessage(seq: 3, body: "", fileName: "voice-3s.m4a", mediaType: "audio/mp4")],
+            attachments: []
+        )
+        #expect(fallbackMd.contains("（仅附件消息，请结合下方截图查看）"))
+
+        let imgSubject = OrcaHandoffFormatter.buildSubject(roomTitle: "小雨", isDirect: true, messages: [replyMsg], attachments: imgOnly)
+        #expect(imgSubject == "WAO 聊天截图需求（小雨）")
+
+        let textSubject = OrcaHandoffFormatter.buildSubject(
+            roomTitle: "小雨",
+            isDirect: true,
+            messages: [makeMessage(seq: 4, body: String(repeating: "长", count: 60) + "\n第二行")],
+            attachments: []
+        )
+        #expect(textSubject.count == 48)
+    }
+
+    @Test func relayStateEvaluationCoversAllBoundaries() {
+        let onlineNode = makeNode(onlineState: .online)
+        let bot = onlineNode.bots[0]
+        let pausedBot = OrcaNodeBot(id: "b2", name: "暂停中", agent: "codex", paused: true, specialty: "", hasHomeChat: false)
+        let offlineNode = makeNode(onlineState: .offline)
+        let staleNode = makeNode(onlineState: .sleepingOrStale)
+
+        let loading = OrcaRelayState.evaluate(isOnline: true, loading: true, nodes: [], selectedNode: nil, selectedBot: nil, loadError: nil, isNotFoundError: false)
+        #expect(loading == .loading)
+        #expect(!loading.canSubmitRemote && loading.isLocalFallbackPrimary && !loading.canRetryDetect)
+
+        let offline = OrcaRelayState.evaluate(isOnline: false, loading: false, nodes: [onlineNode], selectedNode: onlineNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
+        #expect(offline == .offline)
+        #expect(!offline.canSubmitRemote && offline.isLocalFallbackPrimary && !offline.canRetryDetect)
+
+        let unsupported = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [], selectedNode: nil, selectedBot: nil, loadError: "当前服务端暂不支持此功能", isNotFoundError: true)
+        #expect(unsupported == .serverUnsupported)
+        #expect(!unsupported.canSubmitRemote && unsupported.isLocalFallbackPrimary && unsupported.canRetryDetect)
+
+        let noNodes = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [], selectedNode: nil, selectedBot: nil, loadError: nil, isNotFoundError: false)
+        #expect(noNodes == .noNodes)
+        #expect(noNodes.isLocalFallbackPrimary && noNodes.canRetryDetect)
+
+        let failed = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [], selectedNode: nil, selectedBot: nil, loadError: "HTTP 502", isNotFoundError: false)
+        #expect(failed == .loadFailed("HTTP 502"))
+        #expect(failed.isLocalFallbackPrimary && failed.canRetryDetect)
+
+        let noBots = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [onlineNode], selectedNode: onlineNode, selectedBot: pausedBot, loadError: nil, isNotFoundError: false)
+        #expect(noBots == .noAvailableBots(nodeLabel: "家中 Mac"))
+        #expect(noBots.isLocalFallbackPrimary && noBots.canRetryDetect)
+
+        let queuedOffline = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [offlineNode], selectedNode: offlineNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
+        #expect(queuedOffline == .remoteQueued(node: offlineNode))
+        #expect(queuedOffline.canSubmitRemote && !queuedOffline.isLocalFallbackPrimary)
+
+        let queuedStale = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [staleNode], selectedNode: staleNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
+        #expect(queuedStale == .remoteQueued(node: staleNode))
+        #expect(queuedStale.canSubmitRemote)
+
+        let ready = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [onlineNode], selectedNode: onlineNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
+        #expect(ready == .remoteReady(node: onlineNode))
+        #expect(ready.canSubmitRemote && !ready.isLocalFallbackPrimary)
+
+        #expect(OrcaRelayState.localPrimaryActionTitle(orcaAppInstalled: true) == "复制并打开 Orca")
+        #expect(OrcaRelayState.localPrimaryActionTitle(orcaAppInstalled: false) == "一键复制打包内容")
+    }
+
+    @Test func menuOrderAndAdaptiveCopyRules() {
+        // Own editable text: 8 items, copy text first, destructive recall last
+        let ownText = makeMessage(seq: 1, body: "今天进度")
+        let ownItems = ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(ownItems.map(\.kind) == [.copy, .reply, .orca, .select, .collect, .note, .edit, .recall])
+        #expect(ownItems.first?.title == "复制文字")
+        #expect(ownItems.last?.title == "撤回消息")
+        #expect(ownItems.last?.isDestructive == true)
+
+        // Own non-editable (task mention / snapshot card): 7 items, no edit
+        let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
+        let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
+        #expect(mentionItems.map(\.kind) == [.copy, .reply, .orca, .select, .collect, .note, .recall])
+        #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
+        #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
+        #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
+
+        // Peer text: 6 items, no edit, no recall
+        let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")
+        let peerItems = ChatMessageMenuModel.items(for: peerText, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(peerItems.map(\.kind) == [.copy, .reply, .orca, .select, .collect, .note])
+
+        // Image only: copy image first
+        let imageAtt = [Attachment(seq: 4, idx: 0, fileName: "pic.png", mediaType: "image/png")]
+        let imageOnly = makeMessage(seq: 4, senderId: "peer", body: "", fileName: "pic.png", mediaType: "image/png")
+        let imageItems = ChatMessageMenuModel.items(for: imageOnly, mine: false, files: imageAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(imageItems.first?.copyKind == .image)
+        #expect(imageItems.first?.title == "复制图片")
+
+        // Text + image: defaults to copy text
+        let mixed = makeMessage(seq: 5, senderId: "peer", body: "图文消息", fileName: "pic.png", mediaType: "image/png")
+        let mixedItems = ChatMessageMenuModel.items(for: mixed, mine: false, files: imageAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(mixedItems.first?.copyKind == .text)
+        #expect(mixedItems.first?.title == "复制文字")
+
+        // Non-media file only: copy filename first
+        let fileAtt = [Attachment(seq: 6, idx: 0, fileName: "report.pdf", mediaType: "application/pdf")]
+        let fileOnly = makeMessage(seq: 6, senderId: "peer", body: "", fileName: "report.pdf", mediaType: "application/pdf")
+        let fileItems = ChatMessageMenuModel.items(for: fileOnly, mine: false, files: fileAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(fileItems.first?.copyKind == .fileName)
+        #expect(fileItems.first?.title == "复制文件名")
+
+        // Audio / video only: no copy item, reply first
+        let voiceAtt = [Attachment(seq: 7, idx: 0, fileName: "voice-4s.m4a", mediaType: "audio/mp4")]
+        let voiceOnly = makeMessage(seq: 7, body: "", fileName: "voice-4s.m4a", mediaType: "audio/mp4")
+        let voiceItems = ChatMessageMenuModel.items(for: voiceOnly, mine: true, files: voiceAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(voiceItems.map(\.kind) == [.reply, .orca, .select, .collect, .note, .recall])
+
+        // Recalled, seq<=0, selecting mode -> empty
+        #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 8, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
+        #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 0, body: "草稿"), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
+        #expect(ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: true).isEmpty)
+    }
+}
+#endif

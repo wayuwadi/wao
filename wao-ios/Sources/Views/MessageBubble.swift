@@ -21,6 +21,8 @@ struct MessageBubble: View {
     var selecting: Bool = false
     var isSelected: Bool = false
     var onToggleSelect: (() -> Void)? = nil
+    var isActionHighlighted: Bool = false
+    var onOpenMenu: (() -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -123,7 +125,7 @@ struct MessageBubble: View {
                     .background(mine ? Color.wao.opacity(0.14) : Color(.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay {
-                        if selecting && isSelected {
+                        if isActionHighlighted || (selecting && isSelected) {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .stroke(Color.wao, lineWidth: 1.5)
                         }
@@ -133,43 +135,13 @@ struct MessageBubble: View {
                         guard !selecting, TextLinkParser.isSafeOpenableURL(url) else { return .discarded }
                         return .systemAction
                     })
-                    .contextMenu {
-                        if !selecting {
-                            Button(action: showReactions) { Label("表情回应", systemImage: "face.smiling") }
-                            Button(action: reply) { Label("回复", systemImage: "arrowshape.turn.up.left") }
-                            Divider()
-                            Button { action(.orca) } label: {
-                                Label("转到 Orca 去实现", systemImage: "terminal")
-                            }
-                            Button { action(.select) } label: {
-                                Label("多选", systemImage: "checkmark.circle")
-                            }
-                            Divider()
-                            Button { action(.collect) } label: {
-                                Label(hasOwnTodo ? "已转待办" : "转任务",
-                                      systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square")
-                            }.disabled(hasOwnTodo)
-                            if !message.body.trimmed.isEmpty || !files.isEmpty {
-                                Button { action(.note) } label: {
-                                    Label(conversions.contains(where: { $0.mine && $0.kind == .note }) ? "再次转小记" : "转小记", systemImage: "note.text")
-                                }
-                            }
-                            if mine && message.canEdit {
-                                Button { action(.edit) } label: { Label("编辑消息", systemImage: "pencil") }
-                            }
-                            if mine {
-                                Button(role: .destructive) { action(.recall) } label: { Label("撤回消息", systemImage: "arrow.uturn.backward") }
-                            }
-                            if !message.body.isEmpty {
-                                Button {
-                                    UIPasteboard.general.string = message.body
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                } label: {
-                                    Label("复制文字", systemImage: "doc.on.doc")
-                                }
-                            }
+                    .background(
+                        BubbleLongPressTrigger(
+                            enabled: !selecting && !message.recalled && message.seq > 0
+                        ) {
+                            onOpenMenu?()
                         }
-                    }
+                    )
                     MessageConversionBadges(items: conversions, seq: message.seq, onSelect: selecting ? nil : onSelectConversions)
                         .allowsHitTesting(!selecting)
                     if !groups.isEmpty {
