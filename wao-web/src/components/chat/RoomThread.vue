@@ -27,7 +27,12 @@ import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
-import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
+import {
+  buildTopicMentionCandidates,
+  chatMentionAt,
+  type ChatMention,
+  type TopicMentionCandidate,
+} from '@/utils/chatMentions'
 import ChatRichEditor from './ChatRichEditor.vue'
 import InlineMessageEditor from './InlineMessageEditor.vue'
 import TaskCommentMentionCard from './TaskCommentMentionCard.vue'
@@ -86,8 +91,8 @@ import {
   type OrcaConversionStatus,
   type OrcaLocalRecord,
 } from '@/utils/chatOrcaHandoff'
-import type { CreateOrcaDispatchResponse } from '@/api/orcaRelay'
-import type { OrcaSendResult } from '@/utils/desktopHost'
+import { fetchOrcaNodes, type CreateOrcaDispatchResponse, type OrcaNode } from '@/api/orcaRelay'
+import type { OrcaBotInfo, OrcaSendResult } from '@/utils/desktopHost'
 const ChatFilePreview = defineAsyncComponent(() => import('./ChatFilePreview.vue'))
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const props = defineProps<{
@@ -125,7 +130,7 @@ const account = session.account?.accountId,
   id = props.room.id
 const archivePair = computed(() => props.room.direct && props.people.length === 2 &&
   ['wg', 'wd'].includes(me) && ['wg', 'wd'].every(id => props.people.some(p => p.memberId === id)))
-const isTopic = computed(() => props.room.roomKind === 'topic')
+const isTopic = computed(() => im.isTopicRoom(props.room))
 const isGroupRoom = computed(() => !props.room.direct && !isTopic.value)
 const isOwner = computed(() => me === props.room.ownerId)
 const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
@@ -550,12 +555,67 @@ function toolActions(event: MouseEvent, label: string, items: ContextAction[]) {
 const mention = ref<ChatMention>()
 const mentionIndex = ref(0)
 const mentionMenuId = useId()
+const topicLocalBots = ref<OrcaBotInfo[]>([])
+const topicRemoteNodes = ref<OrcaNode[]>([])
+const pendingMentionOrcaBot = ref<{ botId?: string; botName: string } | null>(null)
+let topicOrcaBotsLoaded = false
+let topicOrcaBotsLoading = false
+let hydratingTopicMeta = false
 const recipients = computed(() => props.people.filter(person => person.memberId !== me))
-const mentionMembers = computed(() => {
-  const query = mention.value?.query.toLowerCase()
-  return query === undefined ? [] : recipients.value.filter(person => person.name.toLowerCase().includes(query))
-})
-const mentionOption = computed(() => mentionMembers.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value)
+async function loadTopicOrcaBots(force = false) {
+  if (!isTopic.value || topicOrcaBotsLoading || (topicOrcaBotsLoaded && !force)) return
+  topicOrcaBotsLoading = true
+  try {
+    const [localRes, remoteRes] = await Promise.allSettled([
+      window.waoOrcaBridge?.listBots ? window.waoOrcaBridge.listBots() : Promise.resolve(null),
+      fetchOrcaNodes(),
+    ])
+    if (!active()) return
+    if (localRes.status === 'fulfilled' && localRes.value?.bots) {
+      topicLocalBots.value = localRes.value.bots.filter((bot) => !bot.paused)
+    }
+    if (remoteRes.status === 'fulfilled' && remoteRes.value?.nodes) {
+      topicRemoteNodes.value = remoteRes.value.nodes
+    }
+    topicOrcaBotsLoaded = true
+  } finally {
+    topicOrcaBotsLoading = false
+  }
+}
+watch(
+  [isTopic, () => props.room.topic],
+  ([topicFlag, meta]) => {
+    if (!topicFlag) return
+    groupTabActive.value = false
+    if (drawer.value === 'bots' || drawer.value === 'profile') drawer.value = ''
+    void loadTopicOrcaBots()
+    if (!meta && !hydratingTopicMeta) {
+      hydratingTopicMeta = true
+      void im.getTopic(id)
+        .then((fetched) => {
+          if (active() && fetched) store.applyTopicMeta(id, fetched)
+        })
+        .catch(() => {})
+        .finally(() => {
+          hydratingTopicMeta = false
+        })
+    }
+  },
+  { immediate: true },
+)
+const mentionCandidates = computed<TopicMentionCandidate[]>(() =>
+  buildTopicMentionCandidates({
+    isTopic: isTopic.value,
+    query: mention.value?.query,
+    recipients: recipients.value,
+    localBots: topicLocalBots.value,
+    remoteNodes: topicRemoteNodes.value,
+    boundTopic: props.room.topic,
+  }),
+)
+const mentionOption = computed(
+  () => mentionCandidates.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value,
+)
 watch([mention, mentionOption, rich], () => {
   rich.value?.mentionAccessibility(mention.value ? mentionMenuId : undefined, mentionOption.value)
 }, { flush: 'post' })
@@ -568,7 +628,12 @@ function syncMentions(event?: Event) {
       ? chatMentionAt(el.value.slice(0, el.selectionStart), el.selectionStart)
       : undefined
   if (next?.from !== mention.value?.from || next?.to !== mention.value?.to || next?.query !== mention.value?.query) {
-    if (next) emoji.value = false
+    if (next) {
+      emoji.value = false
+      if (isTopic.value && (!topicOrcaBotsLoaded || (!topicLocalBots.value.length && !topicRemoteNodes.value.length))) {
+        void loadTopicOrcaBots(true)
+      }
+    }
     mention.value = next
     mentionIndex.value = 0
   }
@@ -577,14 +642,17 @@ function leaveMention(event: FocusEvent) {
   if (!(event.currentTarget instanceof HTMLElement) || !(event.relatedTarget instanceof Node)
     || !event.currentTarget.contains(event.relatedTarget)) mention.value = undefined
 }
-function mentionMember(person: im.Participant) {
+function mentionCandidate(item: TopicMentionCandidate) {
   const range = mention.value
   if (!range) return
-  if (formatted.value) rich.value?.replaceMention(range, person.name)
+  if (formatted.value) rich.value?.replaceMention(range, item.name)
   else {
     const el = editor.value
     el?.setSelectionRange(range.from, range.to)
-    insertText('@' + person.name + ' ')
+    insertText('@' + item.name + ' ')
+  }
+  if (isTopic.value && item.kind === 'orca_bot') {
+    pendingMentionOrcaBot.value = { botId: item.botId, botName: item.name }
   }
   mention.value = undefined
 }
@@ -599,16 +667,16 @@ function mentions() {
 }
 function selectMention(event: KeyboardEvent) {
   if (!mention.value) return false
-  const people = mentionMembers.value
+  const items = mentionCandidates.value
   if (event.key === 'Escape') mention.value = undefined
-  else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && people.length) {
+  else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && items.length) {
     const step = event.key === 'ArrowDown' ? 1 : -1
-    mentionIndex.value = (mentionIndex.value + step + people.length) % people.length
+    mentionIndex.value = (mentionIndex.value + step + items.length) % items.length
     void nextTick(() => {
       if (mentionOption.value) document.getElementById(mentionOption.value)?.scrollIntoView({ block: 'nearest' })
     })
-  } else if ((event.key === 'Enter' || event.key === 'Tab') && people.length && !event.shiftKey) {
-    mentionMember(people[mentionIndex.value] ?? people[0]!)
+  } else if ((event.key === 'Enter' || event.key === 'Tab') && items.length && !event.shiftKey) {
+    mentionCandidate(items[mentionIndex.value] ?? items[0]!)
   } else return false
   event.preventDefault()
   event.stopPropagation()
@@ -2215,17 +2283,27 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   }
   const copy = confirmed && confirmed !== 'link' ? confirmed : undefined
   if (copy) files = [copy.file]
+  const finalBody = copy?.body ?? text
+  const pendingBot = isTopic.value ? pendingMentionOrcaBot.value : null
+  const matchedPendingBot =
+    pendingBot &&
+    (finalBody.includes('@' + pendingBot.botName) || finalBody.includes('＠' + pendingBot.botName))
+      ? pendingBot
+      : null
   outbox.enqueue(
     props.room,
     {
-      body: copy?.body ?? text,
+      body: finalBody,
       richBody: copy ? undefined : html || undefined,
       nonce: token.value,
       reply: reply.value,
       ...(urgent?.length && { urgentRecipients: urgent }),
+      ...(matchedPendingBot?.botId ? { mentionOrcaBotId: matchedPendingBot.botId } : {}),
+      ...(matchedPendingBot?.botName ? { mentionOrcaBotName: matchedPendingBot.botName } : {}),
     },
     files.length ? files : undefined,
   )
+  pendingMentionOrcaBot.value = null
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
   draft.value = ''
@@ -2402,7 +2480,7 @@ function quote(m: im.Message, pending?: Outgoing) {
   else editor.value?.focus()
 }
 function startEditTitle() {
-  if (props.room.direct || !canManage.value) return
+  if (!isGroupRoom.value || !canManage.value) return
   titleDraft.value = props.title
   editingTitle.value = true
   void nextTick(() => {
@@ -3326,7 +3404,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':!room.direct, 'im-writing-expanded':expanded }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
+  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':isGroupRoom, 'im-writing-expanded':expanded }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
@@ -3960,14 +4038,31 @@ onBeforeUnmount(() => {
         {{ failure }} <button type="button" @click="failure = ''">关闭</button>
       </div>
       <div v-if="mention" class="im-mention-picker">
-        <div :id="mentionMenuId" role="listbox" aria-label="提及成员">
-          <button v-for="(person, index) in mentionMembers" :id="mentionMenuId + '-' + index"
-            :key="person.memberId" type="button" role="option" :tabindex="-1" :aria-selected="index === mentionIndex"
-            @mousedown.prevent @click="mentionMember(person)">
-            {{ person.name }}
+        <div :id="mentionMenuId" role="listbox" :aria-label="isTopic ? '提及成员或 Orca 机器人' : '提及成员'">
+          <button
+            v-for="(item, index) in mentionCandidates"
+            :id="mentionMenuId + '-' + index"
+            :key="item.key"
+            type="button"
+            role="option"
+            :tabindex="-1"
+            :aria-selected="index === mentionIndex"
+            @mousedown.prevent
+            @click="mentionCandidate(item)"
+          >
+            <span class="im-mention-main">
+              <span class="im-mention-name">{{ item.name }}</span>
+              <span v-if="item.subtitle" class="im-mention-sub">{{ item.subtitle }}</span>
+            </span>
+            <span v-if="item.kind === 'orca_bot'" class="im-mention-orca-badge">
+              <i class="ri-flashlight-fill" aria-hidden="true" />
+              Orca
+            </span>
           </button>
         </div>
-        <p v-if="!mentionMembers.length" class="im-caption">没有匹配的会话成员</p>
+        <p v-if="!mentionCandidates.length" class="im-caption">
+          {{ isTopic ? '没有匹配的成员或 Orca 机器人' : '没有匹配的会话成员' }}
+        </p>
       </div>
       <ChatEmojiPicker v-if="emoji" :id="emojiId" :history-scope="emojiHistoryScope" @select="selectEmoji" @close="dismissEmoji" />
       <div class="im-row im-compose-tools">

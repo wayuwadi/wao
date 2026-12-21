@@ -11,6 +11,7 @@ import {
   avatarUrl,
   filteredRooms,
   configure,
+  isTopicRoom,
   organizeRoom,
   createRoom,
   type Room,
@@ -150,7 +151,6 @@ const directAvatar = (r: Room) => {
   const p = r.direct && directPeer(r)
   return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId,p.avatarVersion)) : undefined
 }
-const isTopicRoom = (r: Room) => r.roomKind === 'topic'
 const topicStatusOf = (r: Room): TopicStatus => r.topic?.status ?? (r.completed ? 'resolved' : 'open')
 const topicRowSummary = (r: Room): string => {
   const preview = store.roomPreview(r)?.trim() || ''
@@ -255,6 +255,7 @@ function openCreateMenu(event: MouseEvent) {
 }
 async function onTopicCreated(detail: TopicDetailDto) {
   topicDialogOpen.value = false
+  if (detail.topic) store.applyTopicMeta(detail.roomId, detail.topic, detail.title)
   await store.refresh()
   if (filter.value !== '话题') filter.value = '全部'
   else topicStatusFilter.value = 'all'

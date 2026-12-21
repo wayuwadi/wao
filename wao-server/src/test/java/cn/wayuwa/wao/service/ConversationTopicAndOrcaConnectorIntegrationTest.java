@@ -20,6 +20,7 @@ import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.GlobalExceptionHandler;
 import cn.wayuwa.wao.controller.ConversationController;
 import cn.wayuwa.wao.controller.ConversationTopicController;
+import cn.wayuwa.wao.controller.MemberOrcaRelayController;
 import cn.wayuwa.wao.controller.OrcaConnectorController;
 import cn.wayuwa.wao.controller.OrcaConnectorMcpController;
 import cn.wayuwa.wao.dto.ConversationTopicDtos.CreateTopicRequest;
@@ -238,6 +239,7 @@ class ConversationTopicAndOrcaConnectorIntegrationTest {
         mvc = MockMvcBuilders.standaloneSetup(
                         new ConversationController(conversationService, current, null, null, presence),
                         new ConversationTopicController(topicService, current),
+                        new MemberOrcaRelayController(relayService, null, conversationService, current),
                         new OrcaConnectorController(connectorTokenService, topicService, conversationService, current),
                         new OrcaConnectorMcpController(connectorTokenService, connectorTools, json))
                 .setControllerAdvice(new GlobalExceptionHandler())
@@ -554,5 +556,166 @@ class ConversationTopicAndOrcaConnectorIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + secret)
                         .content("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/list\"}"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void topicMentionAutoBindsSwitchesEnforcesPoliciesAndPreservesRoomKindAndIsolation() throws Exception {
+        // 注册 wd 的两个 Bot 与 wg 的独立 Bot（含多节点聚合去重）
+        relayService.heartbeat("wd", new HeartbeatRequest(
+                "mac_wd_0001", "娃弟 Mac", "macos", "1.1.10", true, true,
+                List.of(
+                        new OrcaNodeBotDto("bot_wao", "WAO负责人", "antigravity", false, "WAO 全栈", true),
+                        new OrcaNodeBotDto("bot_wd", "娃弟", "codex", false, "个人助理", true),
+                        new OrcaNodeBotDto("bot_paused", "暂停Bot", "codex", true, "已暂停", false)),
+                null, null));
+        relayService.heartbeat("wg", new HeartbeatRequest(
+                "win_wg_0001", "娃哥 Win", "windows", "1.1.10", true, true,
+                List.of(new OrcaNodeBotDto("bot_wg", "娃哥Bot", "claude", false, "设计", true)),
+                null, null));
+
+        // 1. GET /api/orca/bots 严格按登录成员隔离返回可用 Bot 目录
+        actor.set("wd");
+        mvc.perform(get("/api/orca/bots"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.data[0].botId").value("bot_wao"))
+                .andExpect(jsonPath("$.data[0].botName").value("WAO负责人"))
+                .andExpect(jsonPath("$.data[0].nodeId").value("mac_wd_0001"))
+                .andExpect(jsonPath("$.data[0].onlineState").value("online"));
+        actor.set("wg");
+        mvc.perform(get("/api/orca/bots"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].botId").value("bot_wg"));
+        actor.set("wd");
+
+        // 2. 创建未绑定 Orca 的共享话题，并验证 GET /api/conversations 完整保留 roomKind='topic' 与 topic
+        TopicDetailDto unbound = topicService.createTopic("wd", new CreateTopicRequest(
+                "nonce_unbound_1", "我的Orca邮件：wadi@wayuwa.cn", "r1", List.of(1L), "shared",
+                null, null, null, null, false, null, true, null));
+        String topicId = unbound.roomId();
+        assertThat(unbound.topic().orcaBotId()).isNull();
+        assertThat(unbound.topic().orcaBotName()).isNull();
+        assertThat(unbound.dispatch()).isNull();
+
+        mvc.perform(get("/api/conversations"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rooms[?(@.id=='" + topicId + "')].roomKind").value(org.hamcrest.Matchers.contains("topic")))
+                .andExpect(jsonPath("$.data.rooms[?(@.id=='" + topicId + "')].topic.roomId").value(org.hamcrest.Matchers.contains(topicId)));
+
+        // 未绑定前：MCP wao_list_topics 查不到该话题
+        String wdSecret = connectorTokenService.createToken("wd", "Mac Orca").secret();
+        String listOpenReq = json.writeValueAsString(Map.of(
+                "jsonrpc", "2.0", "id", 101, "method", "tools/call",
+                "params", Map.of("name", "wao_list_topics", "arguments", Map.of("status", "open"))));
+        mvc.perform(post("/api/mcp/orca-connector")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + wdSecret)
+                        .content(listOpenReq))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.structuredContent.data.topics.length()").value(0));
+
+        // 非属主 wg 在未绑定话题中 @WAO负责人（仅 wd 拥有）：严禁绑定 wd 的节点！
+        conversationService.send("wg", topicId,
+                new Send("wg_try_bind_1", "@WAO负责人 帮我看一下", null), (ConversationService.Upload) null);
+        assertThat(topicService.getTopic("wd", topicId).orcaBotId()).isNull();
+        assertThat(relayService.claim("wd", new ClaimRequest("mac_wd_0001", true, List.of("bot_wao", "bot_wd")))).isNull();
+
+        // 邮箱字符串中的 @ 不应误触发
+        assertThat(ConversationTopicService.findMentionPosition("我的邮件是 wadi@wayuwa.cn", "wayuwa")).isEqualTo(-1);
+
+        // 记录自动绑定前的 inbox ETag
+        String etagBeforeBind = mvc.perform(get("/api/conversations"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getHeader(HttpHeaders.ETAG);
+
+        // 3. wd 在未绑定话题中发送 @WAO负责人：自动绑定 + 覆盖话题已有上下文 [1, 2, 3] 入队 + MCP 立即可见 + ETag 失效
+        long bindSeq = conversationService.send("wd", topicId,
+                new Send("wd_auto_bind_1", "@WAO负责人 请排查下这个问题", null), (ConversationService.Upload) null);
+        assertThat(bindSeq).isEqualTo(3L);
+        var boundMeta = topicService.getTopic("wd", topicId);
+        assertThat(boundMeta.orcaOwnerMemberId()).isEqualTo("wd");
+        assertThat(boundMeta.orcaBotId()).isEqualTo("bot_wao");
+        assertThat(boundMeta.orcaBotName()).isEqualTo("WAO负责人");
+        assertThat(boundMeta.orcaNodeId()).isEqualTo("mac_wd_0001");
+        assertThat(boundMeta.orcaAutoDispatch()).isTrue();
+        assertThat(boundMeta.orcaTriggerPolicy()).isEqualTo("owner_only");
+        assertThat(boundMeta.lastDispatchedSeq()).isEqualTo(3L);
+
+        // ETag 立即失效且 GET /api/conversations 返回更新后的 topic 绑定
+        mvc.perform(get("/api/conversations").header(HttpHeaders.IF_NONE_MATCH, etagBeforeBind))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rooms[?(@.id=='" + topicId + "')].topic.orcaBotName")
+                        .value(org.hamcrest.Matchers.contains("WAO负责人")));
+
+        // MCP wao_list_topics 立即可见
+        mvc.perform(post("/api/mcp/orca-connector")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + wdSecret)
+                        .content(listOpenReq))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.structuredContent.data.topics[0].topicId").value(topicId))
+                .andExpect(jsonPath("$.result.structuredContent.data.topics[0].botName").value("WAO负责人"));
+
+        // 派发队列覆盖全量上下文 [1, 2, 3]，并模拟完成绑定 orca_chat_id
+        ClaimedDispatchDto firstTurn = relayService.claim("wd",
+                new ClaimRequest("mac_wd_0001", true, List.of("bot_wao", "bot_wd")));
+        assertThat(firstTurn).isNotNull();
+        assertThat(firstTurn.dispatch().botId()).isEqualTo("bot_wao");
+        assertThat(firstTurn.dispatch().seqs()).containsExactly(1L, 2L, 3L);
+        relayService.complete("wd", firstTurn.dispatch().id(),
+                new CompleteRequest("mac_wd_0001", firstTurn.leaseToken(), true, null, null, "chat_old_wao_001"));
+        assertThat(topicService.getTopic("wd", topicId).orcaChatId()).isEqualTo("chat_old_wao_001");
+
+        // 4. 已绑定话题（owner_only）：非属主 wg 即使 @WAO负责人 或 @娃哥Bot，都不得触发或劫持绑定
+        conversationService.send("wg", topicId,
+                new Send("wg_owner_only_1", "@WAO负责人 @娃哥Bot 我也催一下", null), (ConversationService.Upload) null);
+        assertThat(relayService.claim("wd", new ClaimRequest("mac_wd_0001", true, List.of("bot_wao", "bot_wd")))).isNull();
+        assertThat(relayService.claim("wg", new ClaimRequest("win_wg_0001", true, List.of("bot_wg")))).isNull();
+        assertThat(topicService.getTopic("wd", topicId).orcaBotId()).isEqualTo("bot_wao");
+
+        // 5. 属主 wd 明确 @娃弟（本人名下另一个已注册 Bot）：切换绑定、清空旧 orca_chat_id 并入队全量上下文
+        long switchSeq = conversationService.send("wd", topicId,
+                new Send("wd_switch_bot_1", "@娃弟 改由你接手跟进", null), (ConversationService.Upload) null);
+        assertThat(switchSeq).isEqualTo(5L);
+        var switchedMeta = topicService.getTopic("wd", topicId);
+        assertThat(switchedMeta.orcaBotId()).isEqualTo("bot_wd");
+        assertThat(switchedMeta.orcaBotName()).isEqualTo("娃弟");
+        assertThat(switchedMeta.orcaChatId()).isNull();
+
+        ClaimedDispatchDto switchedTurn = relayService.claim("wd",
+                new ClaimRequest("mac_wd_0001", true, List.of("bot_wao", "bot_wd")));
+        assertThat(switchedTurn).isNotNull();
+        assertThat(switchedTurn.dispatch().botId()).isEqualTo("bot_wd");
+        assertThat(switchedTurn.dispatch().targetChatId()).isNull();
+        assertThat(switchedTurn.dispatch().seqs()).containsExactly(1L, 2L, 3L, 4L, 5L);
+        relayService.complete("wd", switchedTurn.dispatch().id(),
+                new CompleteRequest("mac_wd_0001", switchedTurn.leaseToken(), true, null, null, "chat_new_wd_002"));
+
+        // 6. 防循环硬边界：bot: 发送者严禁触发或切换任何 Bot
+        topicService.onHumanMessageSent("bot:orca_fake", topicId, 99L, "@WAO负责人 自触发测试", "bot_wao", "WAO负责人");
+        assertThat(topicService.getTopic("wd", topicId).orcaBotId()).isEqualTo("bot_wd");
+        assertThat(relayService.claim("wd", new ClaimRequest("mac_wd_0001", true, List.of("bot_wao", "bot_wd")))).isNull();
+
+        // 7. 普通私聊 r1 与普通群聊 g1 发 @WAO负责人 100% 隔离，绝不自动绑定且绝不入队
+        conversationService.send("wd", "r1",
+                new Send("dm_iso_0001", "@WAO负责人 私聊里不该唤醒", null), (ConversationService.Upload) null);
+        conversationService.send("wd", "g1",
+                new Send("grp_iso_0001", "@WAO负责人 群聊里不该唤醒", null), (ConversationService.Upload) null);
+        assertThat(relayService.claim("wd", new ClaimRequest("mac_wd_0001", true, List.of("bot_wao", "bot_wd")))).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_topic_meta WHERE room_id=?", Integer.class, "r1")).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM im_topic_meta WHERE room_id=?", Integer.class, "g1")).isZero();
+
+        // 8. 非属主 wg 在自己的未绑定话题里 @娃哥Bot，只绑定 wg 自己的节点
+        TopicDetailDto wgUnbound = topicService.createTopic("wg", new CreateTopicRequest(
+                "nonce_wg_unbound", "娃哥讨论", "r1", List.of(1L), "shared",
+                null, null, null, null, false, null, true, null));
+        conversationService.send("wg", wgUnbound.roomId(),
+                new Send("wg_bind_own_1", "@娃哥Bot 帮我出个草图", null), (ConversationService.Upload) null);
+        assertThat(topicService.getTopic("wg", wgUnbound.roomId()).orcaOwnerMemberId()).isEqualTo("wg");
+        assertThat(topicService.getTopic("wg", wgUnbound.roomId()).orcaBotId()).isEqualTo("bot_wg");
+        ClaimedDispatchDto wgTurn = relayService.claim("wg", new ClaimRequest("win_wg_0001", true, List.of("bot_wg")));
+        assertThat(wgTurn).isNotNull();
+        assertThat(wgTurn.dispatch().roomId()).isEqualTo(wgUnbound.roomId());
     }
 }

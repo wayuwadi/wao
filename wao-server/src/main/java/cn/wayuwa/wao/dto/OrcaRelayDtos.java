@@ -41,6 +41,17 @@ public final class OrcaRelayDtos {
 
     public record NodesResponse(LocalDateTime serverNow, List<OrcaNodeDto> nodes) {}
 
+    public record OrcaBotDirectoryItemDto(
+            String botId,
+            String botName,
+            String nodeId,
+            String nodeLabel,
+            String platform,
+            String onlineState,
+            boolean paused,
+            String specialty,
+            boolean hasHomeChat) {}
+
     public record CreateDispatchRequest(
             String clientRequestId,
             String targetNodeId,

@@ -5,7 +5,9 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import type { AuthSession } from '@/api/auth'
 import { http } from '@/api/http'
 import * as im from '@/api/conversations'
+import * as orcaRelay from '@/api/orcaRelay'
 import { connectConversationEvents } from '@/api/conversationEvents'
+import { buildTopicMentionCandidates } from '@/utils/chatMentions'
 import CommunicationView from '@/views/CommunicationView.vue'
 import RoomThread from '@/components/chat/RoomThread.vue'
 import TopicContextBar from '@/components/chat/TopicContextBar.vue'
@@ -883,5 +885,254 @@ describe('CommunicationView 主列表话题渲染与状态子筛选', () => {
     expect(doneRows).toHaveLength(1)
     expect(doneRows[0]).toContain('已完成迁移')
     expect(doneRows[0]).toContain('已完成')
+  })
+})
+
+describe('话题渲染防退化与 @ Orca 机器人补全', () => {
+  let wrapper: VueWrapper | undefined
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    delete (window as { waoOrcaBridge?: unknown }).waoOrcaBridge
+    vi.restoreAllMocks()
+  })
+
+  it('buildTopicMentionCandidates 在话题中合并去重本机与多节点 Orca Bot，普通群聊严格隔离', () => {
+    const recipients: im.Participant[] = [
+      { roomId: TOPIC_ID, memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 2 },
+    ]
+    const localBots = [
+      { id: 'bot-wao', name: 'WAO负责人', agent: 'antigravity', paused: false, specialty: 'WAO 全栈', hasHomeChat: true, chatCount: 1 },
+      { id: 'bot-paused', name: '已暂停Bot', agent: 'codex', paused: true, specialty: '', hasHomeChat: false, chatCount: 0 },
+    ]
+    const remoteNodes: orcaRelay.OrcaNode[] = [
+      {
+        deviceId: 'mac-home',
+        deviceLabel: '娃弟 Mac',
+        platform: 'macos',
+        appVersion: '1.1.10',
+        orcaInstalled: true,
+        orcaRunning: true,
+        onlineState: 'online',
+        lastSeenAt: '2026-12-21T12:00:00',
+        bots: [
+          { id: 'bot-wao', name: 'WAO负责人', agent: 'antigravity', paused: false, specialty: 'WAO 全栈', hasHomeChat: true },
+          { id: 'bot-wd', name: '娃弟', agent: 'codex', paused: false, specialty: '个人助理', hasHomeChat: true },
+        ],
+      },
+    ]
+
+    const allInTopic = buildTopicMentionCandidates({
+      isTopic: true,
+      query: '',
+      recipients,
+      localBots,
+      remoteNodes,
+      boundTopic: null,
+    })
+    expect(allInTopic.map((item) => item.name)).toEqual(['娃哥', 'WAO负责人', '娃弟'])
+    expect(allInTopic.filter((item) => item.kind === 'orca_bot').map((item) => item.botId)).toEqual([
+      'bot-wao',
+      'bot-wd',
+    ])
+
+    const filteredWao = buildTopicMentionCandidates({
+      isTopic: true,
+      query: 'wao',
+      recipients,
+      localBots,
+      remoteNodes,
+      boundTopic: null,
+    })
+    expect(filteredWao).toHaveLength(1)
+    expect(filteredWao[0]?.name).toBe('WAO负责人')
+
+    // 非话题房间绝不出现 Orca Bot
+    const inGroup = buildTopicMentionCandidates({
+      isTopic: false,
+      query: '',
+      recipients,
+      localBots,
+      remoteNodes,
+      boundTopic: null,
+    })
+    expect(inGroup.map((item) => item.name)).toEqual(['娃哥'])
+    expect(inGroup.every((item) => item.kind === 'member')).toBe(true)
+  })
+
+  it('RoomThread 在 topic 存在但 roomKind 缺失或 topic 延迟补全时仍按话题渲染，且 @ 弹出 Orca Bot 并附带结构化信息发送', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/communication')
+    await router.isReady()
+
+    const session = useSessionStore()
+    session.account = {
+      accountId: 'acc-1',
+      member: { id: 'wd', name: '娃弟' },
+    } as AuthSession
+
+    const unboundMeta = makeTopicMeta({
+      roomId: TOPIC_ID,
+      orcaOwnerMemberId: null,
+      orcaBotId: null,
+      orcaBotName: null,
+      orcaNodeId: null,
+      orcaChatId: null,
+      orcaAutoDispatch: false,
+      lastDispatchedSeq: 0,
+    })
+
+    // 即使缓存里 roomKind 缺失但携带 topic，也必须走话题分支而非普通群聊
+    const room = makeRoom({
+      id: TOPIC_ID,
+      title: '我的Orca邮件：wadi@wayuwa.cn',
+      roomKind: undefined,
+      lastSeq: 2,
+      topic: unboundMeta,
+    })
+    const store = useConversations()
+    store.ready = true
+    store.state = {
+      rooms: [room],
+      people: [
+        { roomId: TOPIC_ID, memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 2 },
+        { roomId: TOPIC_ID, memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 2 },
+      ],
+      calls: [],
+    }
+
+    const topicPage: im.Page = {
+      messages: [
+        {
+          seq: 1,
+          senderId: 'wd',
+          author: '娃弟',
+          body: '【源自会话：娃哥】\n> 娃弟：我的Orca邮件：wadi@wayuwa.cn',
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-21T09:45:00',
+          revision: 0,
+          recalled: false,
+        },
+        {
+          seq: 2,
+          senderId: 'wd',
+          author: '娃弟',
+          body: '测试一下话题',
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-21T09:46:00',
+          revision: 0,
+          recalled: false,
+        },
+      ],
+      reactions: [],
+      attachments: [],
+      conversions: [],
+      aiAsks: [],
+    }
+    store.rememberPage(room, topicPage)
+    vi.spyOn(im, 'messages').mockResolvedValue(topicPage)
+    vi.spyOn(im, 'inbox').mockResolvedValue(store.state)
+    const sendSpy = vi.spyOn(im, 'send').mockResolvedValue(3)
+    vi.spyOn(orcaRelay, 'fetchOrcaNodes').mockResolvedValue({
+      serverNow: '2026-12-21T12:00:00',
+      nodes: [
+        {
+          deviceId: 'mac-home',
+          deviceLabel: '娃弟 Mac',
+          platform: 'macos',
+          appVersion: '1.1.10',
+          orcaInstalled: true,
+          orcaRunning: true,
+          onlineState: 'online',
+          lastSeenAt: '2026-12-21T12:00:00',
+          bots: [
+            { id: 'bot-wao', name: 'WAO负责人', agent: 'antigravity', paused: false, specialty: 'WAO', hasHomeChat: true },
+            { id: 'bot-wd', name: '娃弟', agent: 'codex', paused: false, specialty: '助理', hasHomeChat: true },
+          ],
+        },
+      ],
+    })
+
+    wrapper = mount(RoomThread, {
+      props: {
+        room,
+        people: store.state.people,
+        title: room.title,
+        contacts: [],
+        visible: true,
+      },
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    // 确认严格按话题渲染，绝不退化为群聊
+    expect(wrapper.find('.im-topic-avatar').exists()).toBe(true)
+    expect(wrapper.find('.im-member-count').exists()).toBe(false)
+    expect(wrapper.find('.im-group-thread').exists()).toBe(false)
+    expect(wrapper.findComponent(TopicContextBar).exists()).toBe(true)
+    expect(wrapper.find('.im-topic-starter-card').exists()).toBe(true)
+    expect(wrapper.find('.im-topic-replies-divider').text()).toContain('1 条回复')
+
+    // 输入 @ 弹出真人成员「娃哥」+ Orca Bot「WAO负责人」「娃弟」
+    const textarea = wrapper.find('textarea[aria-label="发送消息"]')
+    const el = textarea.element as HTMLTextAreaElement
+    await textarea.setValue('@')
+    el.setSelectionRange(1, 1)
+    await textarea.trigger('input')
+    await flushPromises()
+
+    const options = wrapper.findAll('.im-mention-picker [role="option"]')
+    expect(options.map((n) => n.find('.im-mention-name').text())).toEqual(['娃哥', 'WAO负责人', '娃弟'])
+    expect(options[1]!.find('.im-mention-orca-badge').text()).toContain('Orca')
+
+    // 点选 WAO负责人 并补充文本发送
+    await options[1]!.trigger('click')
+    await flushPromises()
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('@WAO负责人 ')
+
+    await textarea.setValue('@WAO负责人 请排查一下')
+    await wrapper.find('button.im-send').trigger('click')
+    await flushPromises()
+
+    expect(sendSpy).toHaveBeenCalledWith(
+      TOPIC_ID,
+      expect.objectContaining({
+        body: '@WAO负责人 请排查一下',
+        mentionOrcaBotId: 'bot-wao',
+        mentionOrcaBotName: 'WAO负责人',
+      }),
+      undefined,
+    )
   })
 })

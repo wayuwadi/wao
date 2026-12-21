@@ -16,6 +16,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.NodesResponse;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaBotDirectoryItemDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeBotDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeDto;
@@ -37,8 +38,11 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -124,6 +128,62 @@ public class MemberOrcaRelayService {
                 .map(row -> toNodeDto(row, now))
                 .toList();
         return new NodesResponse(now, nodes);
+    }
+
+    /** 聚合当前成员名下多节点注册的可用 Orca Bot 目录（按未暂停、在线状态、最新心跳去重择优）。 */
+    @Transactional(readOnly = true)
+    public List<OrcaBotDirectoryItemDto> listBots(String actor) {
+        requireActor(actor);
+        LocalDateTime now = LocalDateTime.now();
+        List<OrcaNodeDto> nodes = mapper.findNodesByMember(actor).stream()
+                .map(row -> toNodeDto(row, now))
+                .toList();
+        record BotHostCandidate(OrcaNodeDto node, OrcaNodeBotDto bot, int order) {}
+        Comparator<BotHostCandidate> rank = (a, b) -> {
+            if (a.bot().paused() != b.bot().paused()) {
+                return a.bot().paused() ? 1 : -1;
+            }
+            int stateDiff = onlineStateRank(b.node().onlineState()) - onlineStateRank(a.node().onlineState());
+            if (stateDiff != 0) return stateDiff;
+            LocalDateTime aSeen = a.node().lastSeenAt();
+            LocalDateTime bSeen = b.node().lastSeenAt();
+            if (aSeen != null && bSeen != null && !aSeen.equals(bSeen)) {
+                return bSeen.compareTo(aSeen);
+            }
+            return Integer.compare(a.order(), b.order());
+        };
+        Map<String, BotHostCandidate> bestByBotId = new LinkedHashMap<>();
+        int seq = 0;
+        for (OrcaNodeDto node : nodes) {
+            if (node.bots() == null) continue;
+            for (OrcaNodeBotDto bot : node.bots()) {
+                if (bot == null || !StringUtils.hasText(bot.id()) || !StringUtils.hasText(bot.name())) continue;
+                BotHostCandidate candidate = new BotHostCandidate(node, bot, seq++);
+                BotHostCandidate existing = bestByBotId.get(bot.id());
+                if (existing == null || rank.compare(candidate, existing) < 0) {
+                    bestByBotId.put(bot.id(), candidate);
+                }
+            }
+        }
+        return bestByBotId.values().stream()
+                .sorted(rank)
+                .map(item -> new OrcaBotDirectoryItemDto(
+                        item.bot().id(),
+                        item.bot().name(),
+                        item.node().deviceId(),
+                        item.node().deviceLabel(),
+                        item.node().platform(),
+                        item.node().onlineState(),
+                        item.bot().paused(),
+                        item.bot().specialty(),
+                        item.bot().hasHomeChat()))
+                .toList();
+    }
+
+    private static int onlineStateRank(String state) {
+        if ("online".equals(state)) return 3;
+        if ("sleeping_or_stale".equals(state)) return 2;
+        return 1;
     }
 
     @Transactional

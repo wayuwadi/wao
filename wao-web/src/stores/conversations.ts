@@ -13,6 +13,7 @@ import {
   fileUrl,
   hasMessageEtag,
   inbox,
+  isTopicRoom,
   NOT_MODIFIED,
   organizeRoom,
   read,
@@ -149,6 +150,23 @@ interface RecentPageEntry {
   lastSeq: number
   page: Page
   fetchedAt: number
+}
+
+function normalizeRoom(room: Room): Room {
+  if (room.topic && room.roomKind !== 'topic') {
+    return { ...room, roomKind: 'topic' }
+  }
+  return room
+}
+
+function normalizeInbox(value: Inbox): Inbox {
+  const needsUpdate = value.rooms.some((room) => room.topic && room.roomKind !== 'topic')
+  if (!needsUpdate) return value
+  return { ...value, rooms: value.rooms.map(normalizeRoom) }
+}
+
+function hasLegacyRoomsWithoutKind(value: Inbox): boolean {
+  return value.rooms.some((room) => !room.direct && !room.roomKind)
 }
 
 function inboxSignature(value: Inbox): string {
@@ -1171,7 +1189,7 @@ export const useConversations = defineStore('conversations', () => {
       }
     }
     for (const room of value.rooms) {
-      if (!room.direct && room.avatarVersion && room.avatarVersion > 0) {
+      if (!room.direct && !isTopicRoom(room) && room.avatarVersion && room.avatarVersion > 0) {
         urls.add(profileAvatar(room.id, room.avatarVersion))
       }
     }
@@ -1240,10 +1258,15 @@ export const useConversations = defineStore('conversations', () => {
     const cached = await loadConversationCache(scope)
     if (scope !== currentScope()) return
     if (cached.inbox && request === key && !ready.value) {
-      state.value = { ...cached.inbox, calls: [], urgent: [] }
+      const normalized = normalizeInbox({ ...cached.inbox, calls: [], urgent: [] })
+      state.value = normalized
       ready.value = true
       lastSavedInboxSignature = inboxSignature(state.value)
       lastAppliedInboxSignature = inboxFullSignature(state.value)
+      if (hasLegacyRoomsWithoutKind(normalized)) {
+        clearInboxEtag(scope)
+        void refresh()
+      }
     }
     const knownRooms = state.value.rooms.length ? state.value.rooms : (cached.inbox?.rooms ?? [])
     const validJoined = new Map(knownRooms.map((r) => [r.id, r.joinedSeq]))
@@ -1385,7 +1408,7 @@ export const useConversations = defineStore('conversations', () => {
         error.value = ''
         return
       }
-      const value = raw
+      const value = normalizeInbox(raw)
       const fullSignature = inboxFullSignature(value)
       if (ready.value && fullSignature === lastAppliedInboxSignature) {
         clearTimeout(expiry)
@@ -1581,7 +1604,11 @@ export const useConversations = defineStore('conversations', () => {
     })
     state.value = { ...state.value, rooms: nextRooms }
     lastAppliedInboxSignature = inboxFullSignature(state.value)
-    if (scope) clearInboxEtag(scope)
+    if (scope) {
+      clearInboxEtag(scope)
+      lastSavedInboxSignature = inboxSignature(state.value)
+      void saveInboxCache(scope, state.value)
+    }
   }
 
   return {

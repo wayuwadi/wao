@@ -137,3 +137,175 @@ enum TopicThreadPresentation {
         return clean
     }
 }
+
+struct ChatMentionToken: Equatable {
+    let range: Range<String.Index>
+    let query: String
+}
+
+struct TopicMentionCandidate: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case member
+        case orcaBot
+    }
+
+    let id: String
+    let kind: Kind
+    let name: String
+    let memberId: String?
+    let botId: String?
+    let nodeId: String?
+    let subtitle: String?
+    let isBound: Bool
+}
+
+enum TopicMentionBuilder {
+    private static let stopCharacters = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "@＠，。；！？、,:;!?…\u{FFFC}"))
+
+    private static func isEmailLocalChar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (v >= 0x30 && v <= 0x39)
+            || (v >= 0x41 && v <= 0x5A)
+            || (v >= 0x61 && v <= 0x7A)
+            || scalar == "." || scalar == "_" || scalar == "%" || scalar == "+" || scalar == "-"
+            || scalar == "@" || scalar == "＠"
+    }
+
+    static func tokenAtEnd(of text: String) -> ChatMentionToken? {
+        guard !text.isEmpty else { return nil }
+        var index = text.endIndex
+        while index > text.startIndex {
+            let prev = text.index(before: index)
+            let ch = text[prev]
+            if ch == "@" || ch == "＠" {
+                if prev > text.startIndex {
+                    let beforeAt = text.index(before: prev)
+                    if let scalar = text[beforeAt].unicodeScalars.last, isEmailLocalChar(scalar) {
+                        return nil
+                    }
+                }
+                let query = String(text[index..<text.endIndex])
+                return ChatMentionToken(range: prev..<text.endIndex, query: query)
+            }
+            if ch.unicodeScalars.contains(where: { stopCharacters.contains($0) }) {
+                return nil
+            }
+            index = prev
+        }
+        return nil
+    }
+
+    static func candidates(
+        isTopic: Bool,
+        query: String,
+        participants: [Inbox.Person],
+        me: String,
+        orcaNodes: [OrcaNode],
+        boundTopic: TopicMeta?
+    ) -> [TopicMentionCandidate] {
+        let q = query.trimmed.lowercased()
+        let members: [TopicMentionCandidate] = participants
+            .filter { $0.memberId != me && (q.isEmpty || $0.name.lowercased().contains(q)) }
+            .sorted { $0.memberId < $1.memberId }
+            .map {
+                TopicMentionCandidate(
+                    id: "member:\($0.memberId)",
+                    kind: .member,
+                    name: $0.name,
+                    memberId: $0.memberId,
+                    botId: nil,
+                    nodeId: nil,
+                    subtitle: nil,
+                    isBound: false
+                )
+            }
+
+        guard isTopic else { return members }
+
+        var bots: [TopicMentionCandidate] = []
+        var byBotId: [String: Int] = [:]
+        var byLowerName: [String: Int] = [:]
+
+        func upsertBot(
+            botId: String?,
+            name: String,
+            nodeId: String?,
+            subtitle: String?,
+            isBound: Bool
+        ) {
+            let cleanName = name.trimmed
+            guard !cleanName.isEmpty else { return }
+            let cleanId = botId?.trimmed
+            let lowerName = cleanName.lowercased()
+            let existingIndex = (cleanId.flatMap { !$0.isEmpty ? byBotId[$0] : nil }) ?? byLowerName[lowerName]
+            if let idx = existingIndex {
+                let cur = bots[idx]
+                let mergedId = (cur.botId?.isEmpty == false ? cur.botId : cleanId)
+                let merged = TopicMentionCandidate(
+                    id: cur.id,
+                    kind: .orcaBot,
+                    name: cur.name,
+                    memberId: nil,
+                    botId: mergedId,
+                    nodeId: cur.nodeId ?? nodeId,
+                    subtitle: cur.subtitle ?? subtitle,
+                    isBound: cur.isBound || isBound
+                )
+                bots[idx] = merged
+                if let mergedId, !mergedId.isEmpty { byBotId[mergedId] = idx }
+                return
+            }
+            let entry = TopicMentionCandidate(
+                id: "orca:\(cleanId?.isEmpty == false ? cleanId! : cleanName)",
+                kind: .orcaBot,
+                name: cleanName,
+                memberId: nil,
+                botId: cleanId?.isEmpty == false ? cleanId : nil,
+                nodeId: nodeId,
+                subtitle: subtitle,
+                isBound: isBound
+            )
+            let idx = bots.count
+            bots.append(entry)
+            if let cleanId, !cleanId.isEmpty { byBotId[cleanId] = idx }
+            byLowerName[lowerName] = idx
+        }
+
+        if let boundName = boundTopic?.orcaBotName?.trimmed, !boundName.isEmpty {
+            upsertBot(
+                botId: boundTopic?.orcaBotId,
+                name: boundName,
+                nodeId: boundTopic?.orcaNodeId,
+                subtitle: "当前话题已关联",
+                isBound: true
+            )
+        }
+
+        let boundId = boundTopic?.orcaBotId?.trimmed
+        for entry in OrcaHandoffFormatter.aggregateBots(from: orcaNodes) where !entry.bot.paused {
+            let host = entry.preferredNode
+            upsertBot(
+                botId: entry.bot.id,
+                name: entry.bot.name,
+                nodeId: host.deviceId,
+                subtitle: "\(host.deviceLabel) · \(host.onlineState.label)",
+                isBound: boundId == entry.bot.id
+            )
+        }
+
+        let matchedBots = bots.filter { bot in
+            guard !q.isEmpty else { return true }
+            if bot.name.lowercased().contains(q) { return true }
+            if let botId = bot.botId, botId.lowercased().contains(q) { return true }
+            return false
+        }
+        return members + matchedBots
+    }
+
+    static func applying(_ candidate: TopicMentionCandidate, to text: String, token: ChatMentionToken) -> String {
+        var next = text
+        next.replaceSubrange(token.range, with: "@\(candidate.name) ")
+        return next
+    }
+}

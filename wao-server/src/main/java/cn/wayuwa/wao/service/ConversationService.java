@@ -50,7 +50,17 @@ public class ConversationService {
 
     /** 解耦的话题人类消息钩子，避免 ConversationService 与 ConversationTopicService 循环依赖。 */
     public interface ConversationTopicMessageHook {
-        void onHumanMessageSent(String actor, String roomId, long seq, String body);
+        default void onHumanMessageSent(String actor, String roomId, long seq, String body) {
+            onHumanMessageSent(actor, roomId, seq, body, null, null);
+        }
+
+        void onHumanMessageSent(
+                String actor,
+                String roomId,
+                long seq,
+                String body,
+                String mentionOrcaBotId,
+                String mentionOrcaBotName);
     }
 
     @org.springframework.transaction.event.TransactionalEventListener(
@@ -209,10 +219,14 @@ public class ConversationService {
     public record ReadyRecord(String member) {}
     public record OfflineRecord(String member) {}
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
-    public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
-        public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null); }
+    public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients,
+                       String mentionOrcaBotId, String mentionOrcaBotName) {
+        public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null, null, null, null); }
         public Send(String nonce, String body, Long reply, String richBody) {
-            this(nonce, body, reply, richBody, null);
+            this(nonce, body, reply, richBody, null, null, null);
+        }
+        public Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
+            this(nonce, body, reply, richBody, urgentRecipients, null, null);
         }
     }
     public record Change(int revision, String body, boolean recall, String richBody, List<Integer> removeAttachments) {
@@ -290,13 +304,13 @@ public class ConversationService {
 
     private List<Room> hydrateTopics(List<Room> rawRooms) {
         if (topicMapper == null || rawRooms == null || rawRooms.isEmpty()) return rawRooms;
-        List<String> topicRoomIds = rawRooms.stream()
-                .filter(r -> "topic".equals(r.roomKind()))
+        List<String> candidateRoomIds = rawRooms.stream()
+                .filter(r -> "topic".equals(r.roomKind()) || !r.direct())
                 .map(Room::id)
                 .toList();
-        if (topicRoomIds.isEmpty()) return rawRooms;
+        if (candidateRoomIds.isEmpty()) return rawRooms;
         Map<String, cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto> byRoom = new HashMap<>();
-        List<cn.wayuwa.wao.mapper.ConversationTopicMapper.TopicMetaRow> rows = topicMapper.findByRoomIds(topicRoomIds);
+        List<cn.wayuwa.wao.mapper.ConversationTopicMapper.TopicMetaRow> rows = topicMapper.findByRoomIds(candidateRoomIds);
         if (rows != null) {
             for (var row : rows) {
                 byRoom.put(row.roomId(), ConversationTopicService.toMetaDto(row));
@@ -738,8 +752,9 @@ public class ConversationService {
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         advance(room, seq);
-        if (a.topic() && topicMessageHook != null) {
-            topicMessageHook.onHumanMessageSent(me, room, seq, body);
+        if (a.topic() && topicMessageHook != null && me != null && !me.startsWith("bot:")) {
+            topicMessageHook.onHumanMessageSent(
+                    me, room, seq, body, input.mentionOrcaBotId(), input.mentionOrcaBotName());
         }
         return seq;
     }

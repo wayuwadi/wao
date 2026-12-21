@@ -309,6 +309,10 @@ final class Workspace: ObservableObject {
         peopleByRoom[room]?[member]
     }
 
+    func participants(in room: String) -> [Inbox.Person] {
+        (peopleByRoom[room].map { Array($0.values) } ?? []).sorted { $0.memberId < $1.memberId }
+    }
+
     func peer(in room: String) -> Inbox.Person? {
         peerByRoom[room]
     }

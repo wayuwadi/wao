@@ -1744,14 +1744,52 @@
   cursor: default;
 }
 .im .im-mention-picker button {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
   width: 100%;
   min-height: 36px;
   padding: var(--wao-space-1) var(--wao-space-2);
   text-align: start;
   overflow-wrap: anywhere;
+  border-radius: var(--wao-radius-control);
 }
 .im .im-mention-picker button[aria-selected='true'] { background: var(--wao-bg-hover); }
+.im-mention-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.im-mention-name {
+  font-size: var(--wao-font-body);
+  color: var(--wao-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.im-mention-sub {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.im-mention-orca-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px var(--wao-space-1);
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-conv-orca-line);
+  background: var(--wao-conv-orca-bg);
+  color: var(--wao-conv-orca-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1.4;
+}
 .im-urgent-body {
   padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3);
   display: flex;

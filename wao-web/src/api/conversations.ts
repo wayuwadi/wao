@@ -105,6 +105,10 @@ export interface Room {
   latestUnreadSeq?: number | null
   firstUnreadSeq?: number | null
 }
+
+export function isTopicRoom(room?: Pick<Room, 'roomKind' | 'topic'> | null): boolean {
+  return room?.roomKind === 'topic' || Boolean(room?.topic)
+}
 export interface Participant {
   groupAdmin?: boolean
   roomId: string
@@ -238,6 +242,8 @@ export interface Draft {
   richBody?: string | null
   reply?: number
   urgentRecipients?: string[]
+  mentionOrcaBotId?: string
+  mentionOrcaBotName?: string
 }
 const path = '/api/conversations'
 export const NOT_MODIFIED = Symbol('not-modified')
@@ -558,6 +564,8 @@ export function send(
   form.append('body', draft.body)
   if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
+  if (draft.mentionOrcaBotId) form.append('mentionOrcaBotId', draft.mentionOrcaBotId)
+  if (draft.mentionOrcaBotName) form.append('mentionOrcaBotName', draft.mentionOrcaBotName)
   draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))

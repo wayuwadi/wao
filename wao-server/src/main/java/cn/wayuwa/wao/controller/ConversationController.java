@@ -397,15 +397,27 @@ public class ConversationController {
         return ApiResponse.ok(service.send(actor(request), id, input, (Upload) null));
     }
 
+    public ApiResponse<Long> upload(HttpServletRequest request, String id,
+            List<MultipartFile> files, String nonce, String body, Long reply,
+            String richBody, List<String> urgentRecipients) throws IOException {
+        return upload(request, id, files, nonce, body, reply, richBody, urgentRecipients, null, null);
+    }
+
     @PostMapping("/{id}/files")
     public ApiResponse<Long> upload(HttpServletRequest request, @PathVariable String id,
             @RequestParam("file") List<MultipartFile> files, @RequestParam String nonce,
             @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
             @RequestParam(required = false) String richBody,
-            @RequestParam(required = false) List<String> urgentRecipients) throws IOException {
+            @RequestParam(required = false) List<String> urgentRecipients,
+            @RequestParam(required = false) String mentionOrcaBotId,
+            @RequestParam(required = false) String mentionOrcaBotName) throws IOException {
         String me = actor(request);
         List<Upload> uploads = readUploads(files);
-        return ApiResponse.ok(service.send(me, id, new Send(nonce, body, reply, richBody, urgentRecipients), uploads));
+        return ApiResponse.ok(service.send(
+                me,
+                id,
+                new Send(nonce, body, reply, richBody, urgentRecipients, mentionOrcaBotId, mentionOrcaBotName),
+                uploads));
     }
 
     @PostMapping("/{id}/messages/{seq}/images")

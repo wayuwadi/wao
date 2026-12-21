@@ -10,6 +10,7 @@ import cn.wayuwa.wao.dto.ConversationTopicDtos.TopicListItemDto;
 import cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto;
 import cn.wayuwa.wao.dto.ConversationTopicDtos.UpdateTopicRequest;
 import cn.wayuwa.wao.dto.MessageConversionDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaBotDirectoryItemDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
@@ -467,23 +468,123 @@ public class ConversationTopicService implements ConversationService.Conversatio
                 instruction);
     }
 
-    /** 人类成员在话题发消息后的自动入队钩子（严格遵守 owner_only / mention_only / all_participants 边界）。 */
+    /** 人类成员在话题发消息后的自动绑定与入队钩子（严格遵守属主隔离与 owner_only / mention_only / all_participants 边界）。 */
     @Override
-    public void onHumanMessageSent(String actor, String roomId, long seq, String body) {
+    public void onHumanMessageSent(
+            String actor,
+            String roomId,
+            long seq,
+            String body,
+            String mentionOrcaBotId,
+            String mentionOrcaBotName) {
+        if (!StringUtils.hasText(actor) || actor.startsWith("bot:")) return;
         TopicMetaRow meta = topics.findByRoomId(roomId);
         if (meta == null) return;
         LocalDateTime now = LocalDateTime.now();
+        boolean reopened = false;
         if ("resolved".equals(meta.status())) {
             topics.updateStatus(roomId, "open", null, now);
             topics.setAllParticipantsCompleted(roomId, false, seq);
+            meta = topics.findByRoomId(roomId);
+            if (meta == null) return;
+            reopened = true;
+        }
+
+        OrcaBotDirectoryItemDto mentionedOwnedBot =
+                resolveMentionedOwnedBot(actor, body, mentionOrcaBotId, mentionOrcaBotName);
+        boolean hasBinding = StringUtils.hasText(meta.orcaBotId()) || StringUtils.hasText(meta.orcaBotName());
+
+        if (!hasBinding) {
+            if (mentionedOwnedBot == null) {
+                if (reopened) {
+                    conversationService.invalidateRoom(roomId);
+                    conversions.notifyTopicChanged(roomId);
+                    publishTopicChanged(roomId, meta.parentRoomId(), topics.participantIds(roomId), "reopened");
+                }
+                return;
+            }
+            topics.updateTopicMeta(
+                    roomId,
+                    meta.status(),
+                    actor,
+                    mentionedOwnedBot.botId(),
+                    mentionedOwnedBot.botName(),
+                    mentionedOwnedBot.nodeId(),
+                    null,
+                    true,
+                    "owner_only",
+                    meta.resolvedAt(),
+                    now);
+            List<Long> seqs = topics.selectActiveSeqRange(roomId, meta.lastDispatchedSeq(), seq);
+            if (seqs == null || seqs.isEmpty()) seqs = List.of(seq);
+            topics.advanceLastDispatchedSeq(roomId, seq, now);
+            conversationService.invalidateRoom(roomId);
+            conversions.notifyTopicChanged(roomId);
+            publishTopicChanged(roomId, meta.parentRoomId(), topics.participantIds(roomId), "orca_bound");
+            String clientReqId = "tpt_" + sha256Hex(roomId + ":" + seq).substring(0, 32);
+            relayService.enqueueTopicTurn(
+                    actor,
+                    clientReqId,
+                    mentionedOwnedBot.nodeId(),
+                    mentionedOwnedBot.botId(),
+                    mentionedOwnedBot.botName(),
+                    roomId,
+                    seqs,
+                    null,
+                    null);
+            return;
+        }
+
+        if (actor.equals(meta.orcaOwnerMemberId())
+                && mentionedOwnedBot != null
+                && !mentionedOwnedBot.botId().equals(meta.orcaBotId())) {
+            String policy = normalizeTriggerPolicy(meta.orcaTriggerPolicy());
+            topics.updateTopicMeta(
+                    roomId,
+                    meta.status(),
+                    actor,
+                    mentionedOwnedBot.botId(),
+                    mentionedOwnedBot.botName(),
+                    mentionedOwnedBot.nodeId(),
+                    null,
+                    true,
+                    policy,
+                    meta.resolvedAt(),
+                    now);
+            List<Long> seqs = topics.selectActiveSeqRange(roomId, 0L, seq);
+            if (seqs == null || seqs.isEmpty()) seqs = List.of(seq);
+            topics.advanceLastDispatchedSeq(roomId, seq, now);
+            conversationService.invalidateRoom(roomId);
+            conversions.notifyTopicChanged(roomId);
+            publishTopicChanged(roomId, meta.parentRoomId(), topics.participantIds(roomId), "orca_switched");
+            String clientReqId = "tpt_" + sha256Hex(roomId + ":" + seq).substring(0, 32);
+            relayService.enqueueTopicTurn(
+                    actor,
+                    clientReqId,
+                    mentionedOwnedBot.nodeId(),
+                    mentionedOwnedBot.botId(),
+                    mentionedOwnedBot.botName(),
+                    roomId,
+                    seqs,
+                    null,
+                    null);
+            return;
+        }
+
+        if (reopened) {
+            conversationService.invalidateRoom(roomId);
             conversions.notifyTopicChanged(roomId);
             publishTopicChanged(roomId, meta.parentRoomId(), topics.participantIds(roomId), "reopened");
         }
-        if (!StringUtils.hasText(meta.orcaBotId()) || !StringUtils.hasText(meta.orcaOwnerMemberId())
-                || !meta.orcaAutoDispatch()) {
+
+        if (!StringUtils.hasText(meta.orcaBotId()) || !StringUtils.hasText(meta.orcaOwnerMemberId())) {
             return;
         }
-        if (!shouldTriggerOrca(meta, actor, body)) {
+        boolean explicitBoundMention = isExplicitBoundBotMention(meta, body, mentionOrcaBotId, mentionOrcaBotName);
+        if (!meta.orcaAutoDispatch() && !explicitBoundMention) {
+            return;
+        }
+        if (!shouldTriggerOrca(meta, actor, body, explicitBoundMention)) {
             return;
         }
         List<Long> seqs = topics.selectActiveSeqRange(roomId, meta.lastDispatchedSeq(), seq);
@@ -624,17 +725,124 @@ public class ConversationTopicService implements ConversationService.Conversatio
     }
 
     static boolean shouldTriggerOrca(TopicMetaRow meta, String actor, String body) {
+        boolean explicitBoundMention = isExplicitBoundBotMention(meta, body, null, null);
+        return shouldTriggerOrca(meta, actor, body, explicitBoundMention);
+    }
+
+    static boolean shouldTriggerOrca(
+            TopicMetaRow meta, String actor, String body, boolean explicitBoundMention) {
         if (meta == null || !StringUtils.hasText(meta.orcaOwnerMemberId())) return false;
         String policy = meta.orcaTriggerPolicy() == null ? "owner_only" : meta.orcaTriggerPolicy();
         return switch (policy) {
             case "owner_only" -> actor.equals(meta.orcaOwnerMemberId());
-            case "mention_only" -> actor.equals(meta.orcaOwnerMemberId())
-                    || (StringUtils.hasText(meta.orcaBotName())
-                        && body != null
-                        && body.contains("@" + meta.orcaBotName().trim()));
+            case "mention_only" -> actor.equals(meta.orcaOwnerMemberId()) || explicitBoundMention;
             case "all_participants" -> true;
             default -> actor.equals(meta.orcaOwnerMemberId());
         };
+    }
+
+    private OrcaBotDirectoryItemDto resolveMentionedOwnedBot(
+            String actor, String body, String mentionOrcaBotId, String mentionOrcaBotName) {
+        if (relayService == null || !StringUtils.hasText(actor)) return null;
+        boolean hasStructured = StringUtils.hasText(mentionOrcaBotId) || StringUtils.hasText(mentionOrcaBotName);
+        boolean hasAt = body != null && (body.indexOf('@') >= 0 || body.indexOf('＠') >= 0);
+        if (!hasStructured && !hasAt) return null;
+
+        List<OrcaBotDirectoryItemDto> ownedBots = relayService.listBots(actor).stream()
+                .filter(b -> b != null && !b.paused() && StringUtils.hasText(b.botId()) && StringUtils.hasText(b.botName()))
+                .toList();
+        if (ownedBots.isEmpty()) return null;
+
+        if (StringUtils.hasText(mentionOrcaBotId)) {
+            String targetId = mentionOrcaBotId.trim();
+            for (OrcaBotDirectoryItemDto bot : ownedBots) {
+                if (targetId.equals(bot.botId())) return bot;
+            }
+        }
+        if (StringUtils.hasText(mentionOrcaBotName)) {
+            String targetName = mentionOrcaBotName.trim();
+            for (OrcaBotDirectoryItemDto bot : ownedBots) {
+                if (targetName.equalsIgnoreCase(bot.botName().trim())) return bot;
+            }
+        }
+        return findMentionedBotInBody(body, ownedBots);
+    }
+
+    static OrcaBotDirectoryItemDto findMentionedBotInBody(
+            String body, List<OrcaBotDirectoryItemDto> ownedBots) {
+        if (!StringUtils.hasText(body) || ownedBots == null || ownedBots.isEmpty()) return null;
+        OrcaBotDirectoryItemDto best = null;
+        int bestPos = Integer.MAX_VALUE;
+        int bestLen = -1;
+        for (OrcaBotDirectoryItemDto bot : ownedBots) {
+            if (bot == null || !StringUtils.hasText(bot.botName())) continue;
+            String name = bot.botName().trim();
+            int pos = findMentionPosition(body, name);
+            if (pos >= 0 && (pos < bestPos || (pos == bestPos && name.length() > bestLen))) {
+                best = bot;
+                bestPos = pos;
+                bestLen = name.length();
+            }
+        }
+        return best;
+    }
+
+    private static boolean isExplicitBoundBotMention(
+            TopicMetaRow meta, String body, String mentionOrcaBotId, String mentionOrcaBotName) {
+        if (meta == null) return false;
+        if (StringUtils.hasText(mentionOrcaBotId)
+                && StringUtils.hasText(meta.orcaBotId())
+                && mentionOrcaBotId.trim().equals(meta.orcaBotId().trim())) {
+            return true;
+        }
+        if (StringUtils.hasText(mentionOrcaBotName)
+                && StringUtils.hasText(meta.orcaBotName())
+                && mentionOrcaBotName.trim().equalsIgnoreCase(meta.orcaBotName().trim())) {
+            return true;
+        }
+        return StringUtils.hasText(meta.orcaBotName()) && findMentionPosition(body, meta.orcaBotName().trim()) >= 0;
+    }
+
+    static int findMentionPosition(String body, String targetName) {
+        if (!StringUtils.hasText(body) || !StringUtils.hasText(targetName)) return -1;
+        String lowerBody = body.toLowerCase(Locale.ROOT);
+        String lowerTarget = targetName.trim().toLowerCase(Locale.ROOT);
+        int nameLen = lowerTarget.length();
+        int len = lowerBody.length();
+        for (int i = 0; i < len; i++) {
+            char ch = lowerBody.charAt(i);
+            if (ch != '@' && ch != '＠') continue;
+            if (!isMentionPrefixBoundary(lowerBody, i)) continue;
+            int start = i + 1;
+            int end = start + nameLen;
+            if (end > len) continue;
+            if (!lowerBody.regionMatches(start, lowerTarget, 0, nameLen)) continue;
+            if (!isMentionSuffixBoundary(lowerBody, end)) continue;
+            return i;
+        }
+        return -1;
+    }
+
+    private static boolean isMentionPrefixBoundary(String text, int atIndex) {
+        if (atIndex <= 0) return true;
+        char prev = text.charAt(atIndex - 1);
+        return !((prev >= 'a' && prev <= 'z')
+                || (prev >= 'A' && prev <= 'Z')
+                || (prev >= '0' && prev <= '9')
+                || prev == '.'
+                || prev == '_'
+                || prev == '%'
+                || prev == '+'
+                || prev == '-'
+                || prev == '@'
+                || prev == '＠');
+    }
+
+    private static boolean isMentionSuffixBoundary(String text, int endIndex) {
+        if (endIndex >= text.length()) return true;
+        char next = text.charAt(endIndex);
+        return Character.isWhitespace(next)
+                || (!Character.isLetterOrDigit(next) && next != '_' && next != '-');
     }
 
     private Access requireTopicParticipant(String actor, String roomId, boolean lock) {

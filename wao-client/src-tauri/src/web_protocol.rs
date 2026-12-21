@@ -611,7 +611,9 @@ pub(super) fn allowed_chat_orca_path(method: &str, path: &str) -> bool {
     if path.contains('%') || path.contains("..") {
         return false;
     }
-    if method == "GET" && (path == "/api/orca/nodes" || path == "/api/orca/dispatches") {
+    if method == "GET"
+        && (path == "/api/orca/nodes" || path == "/api/orca/bots" || path == "/api/orca/dispatches")
+    {
         return true;
     }
     if method == "POST" && path == "/api/orca/dispatches" {
@@ -1808,6 +1810,7 @@ mod chat_file_tests {
     fn chat_orca_path_whitelist_allows_and_blocks_strictly() {
         let valid_id = "0123456789abcdef0123456789abcdef";
         assert!(super::allowed_chat_orca_path("GET", "/api/orca/nodes"));
+        assert!(super::allowed_chat_orca_path("GET", "/api/orca/bots"));
         assert!(super::allowed_chat_orca_path("GET", "/api/orca/dispatches"));
         assert!(super::allowed_chat_orca_path("POST", "/api/orca/dispatches"));
         assert!(super::allowed_chat_orca_path(

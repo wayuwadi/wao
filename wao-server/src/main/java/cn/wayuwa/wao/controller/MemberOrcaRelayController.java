@@ -13,6 +13,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.CreatedRelayTokenDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.NodesResponse;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaBotDirectoryItemDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayTokenDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayVerifyResponse;
@@ -148,6 +149,11 @@ public class MemberOrcaRelayController {
     @GetMapping("/nodes")
     public ApiResponse<NodesResponse> listNodes(HttpServletRequest request) {
         return ApiResponse.ok(service.listNodes(sessionActor(request)));
+    }
+
+    @GetMapping("/bots")
+    public ApiResponse<List<OrcaBotDirectoryItemDto>> listBots(HttpServletRequest request) {
+        return ApiResponse.ok(service.listBots(sessionActor(request)));
     }
 
     @DeleteMapping("/nodes/{deviceId}")

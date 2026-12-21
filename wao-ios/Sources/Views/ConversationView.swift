@@ -754,8 +754,13 @@ struct ConversationView: View {
                 if let cachedMeta = currentRoom?.topic {
                     topicMeta = cachedMeta
                 }
-                if space.network.isOnline, let fetchedMeta = try? await space.loadTopicMeta(roomId: chat.id) {
-                    topicMeta = fetchedMeta
+                if space.network.isOnline {
+                    if let fetchedMeta = try? await space.loadTopicMeta(roomId: chat.id) {
+                        topicMeta = fetchedMeta
+                    }
+                    if space.orcaNodes.isEmpty {
+                        _ = try? await space.loadOrcaNodes()
+                    }
                 }
                 return
             }
@@ -1623,8 +1628,85 @@ struct ConversationView: View {
         .disabled(preparing)
     }
 
+    private var activeMentionToken: ChatMentionToken? {
+        guard isTopicRoom, !composing, !restoring else { return nil }
+        return TopicMentionBuilder.tokenAtEnd(of: draft.text)
+    }
+
+    private var mentionCandidates: [TopicMentionCandidate] {
+        guard let token = activeMentionToken else { return [] }
+        return TopicMentionBuilder.candidates(
+            isTopic: isTopicRoom,
+            query: token.query,
+            participants: space.participants(in: chat.id),
+            me: space.me,
+            orcaNodes: space.orcaNodes,
+            boundTopic: effectiveTopic
+        )
+    }
+
+    @ViewBuilder
+    private var topicMentionBar: some View {
+        if let token = activeMentionToken, !mentionCandidates.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(mentionCandidates) { item in
+                        Button {
+                            draft.text = TopicMentionBuilder.applying(item, to: draft.text, token: token)
+                            draft.revise()
+                            sendError = nil
+                        } label: {
+                            HStack(spacing: 6) {
+                                if item.kind == .orcaBot {
+                                    HStack(spacing: 2) {
+                                        Image(systemName: "bolt.fill")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("Orca")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundStyle(.teal)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.teal.opacity(0.14), in: Capsule())
+                                } else {
+                                    Image(systemName: "person.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(FeishuSheetPalette.ink)
+                                        .lineLimit(1)
+                                    if let sub = item.subtitle, !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(item.kind == .orcaBot ? Color.teal.opacity(0.32) : Color(.separator).opacity(0.45), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("topicMentionOption-\(item.id)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier("topicMentionPicker")
+        }
+    }
+
     private var inputBar: some View {
         VStack(spacing: 3) {
+            topicMentionBar
             ChatTextInput(text: Binding(get: { draft.text }, set: {
                 if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
             }), focused: $focused, composing: $composing, locked: restoring)

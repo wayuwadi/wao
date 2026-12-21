@@ -45,7 +45,8 @@ public interface ConversationMapper {
         public Room withTopic(cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto topicMeta) {
             return new Room(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
                     preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
-                    description, avatarText, avatarColor, avatarOutline, avatarVersion, roomKind, topicMeta);
+                    description, avatarText, avatarColor, avatarOutline, avatarVersion,
+                    topicMeta != null ? "topic" : roomKind, topicMeta);
         }
     }
     @Select("""
@@ -196,7 +197,9 @@ public interface ConversationMapper {
                COALESCE(SUM(CASE WHEN r.room_kind='topic' THEN 1 ELSE 0 END), 0) AS topic_count,
                MAX(t.updated_at) AS max_topic_updated_at,
                COALESCE(SUM(CASE WHEN t.room_id IS NULL THEN 0 ELSE
-                 CHAR_LENGTH(COALESCE(t.status, '')) + CHAR_LENGTH(COALESCE(t.orca_bot_name, ''))
+                 CHAR_LENGTH(COALESCE(t.status, '')) + CHAR_LENGTH(COALESCE(t.orca_bot_id, ''))
+                 + CHAR_LENGTH(COALESCE(t.orca_bot_name, '')) + CHAR_LENGTH(COALESCE(t.orca_node_id, ''))
+                 + CHAR_LENGTH(COALESCE(t.orca_owner_member_id, ''))
                  + CHAR_LENGTH(COALESCE(t.orca_chat_id, '')) + CHAR_LENGTH(COALESCE(t.orca_trigger_policy, ''))
                  + (CASE WHEN t.orca_auto_dispatch THEN 1 ELSE 0 END)
                  + t.last_dispatched_seq
@@ -331,7 +334,8 @@ public interface ConversationMapper {
                u.first_unread_seq,
                u.latest_unread_seq,
                p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
-               r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version,r.room_kind
+               r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version,
+               COALESCE(NULLIF(r.room_kind,''), CASE WHEN r.direct_key IS NOT NULL THEN 'direct' ELSE 'group' END) AS room_kind
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq

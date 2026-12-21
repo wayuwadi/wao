@@ -258,5 +258,111 @@ import Testing
         #expect(synced.dispatchKind == "topic_turn")
         #expect(synced.botName == "研发负责人")
     }
+
+    @Test func topicMentionBuilderMergesHumansAndOrcaBotsAndIsolatesNonTopicRooms() {
+        #expect(TopicMentionBuilder.tokenAtEnd(of: "wadi@wayuwa.cn") == nil)
+        #expect(TopicMentionBuilder.tokenAtEnd(of: "@@") == nil)
+        let atToken = TopicMentionBuilder.tokenAtEnd(of: "@")
+        #expect(atToken?.query == "")
+        let filterToken = TopicMentionBuilder.tokenAtEnd(of: "帮我看下 @WAO")
+        #expect(filterToken?.query == "WAO")
+
+        let participants = [
+            Inbox.Person(roomId: "t1", memberId: "wd", name: "娃弟", avatarVersion: nil, joinedSeq: 0, readSeq: 2),
+            Inbox.Person(roomId: "t1", memberId: "wg", name: "娃哥", avatarVersion: nil, joinedSeq: 0, readSeq: 2),
+        ]
+        let nodes = [
+            OrcaNode(
+                deviceId: "mac_wd_1",
+                deviceLabel: "娃弟 Mac",
+                platform: "macos",
+                appVersion: "1.1.10",
+                orcaInstalled: true,
+                orcaRunning: true,
+                onlineState: .online,
+                lastSeenAt: "2026-12-21T12:00:00",
+                bots: [
+                    OrcaNodeBot(id: "bot_wao", name: "WAO负责人", agent: "antigravity", paused: false, specialty: "WAO", hasHomeChat: true),
+                    OrcaNodeBot(id: "bot_wd", name: "娃弟", agent: "codex", paused: false, specialty: "助理", hasHomeChat: true),
+                    OrcaNodeBot(id: "bot_paused", name: "暂停Bot", agent: "codex", paused: true, specialty: "", hasHomeChat: false),
+                ]
+            ),
+            OrcaNode(
+                deviceId: "win_wd_2",
+                deviceLabel: "家里 Win",
+                platform: "windows",
+                appVersion: "1.1.10",
+                orcaInstalled: true,
+                orcaRunning: false,
+                onlineState: .offline,
+                lastSeenAt: "2026-12-21T11:00:00",
+                bots: [
+                    OrcaNodeBot(id: "bot_wao", name: "WAO负责人", agent: "antigravity", paused: false, specialty: "WAO", hasHomeChat: true),
+                ]
+            ),
+        ]
+        let boundTopic = TopicMeta(
+            roomId: "t1",
+            parentRoomId: "r1",
+            parentRoomTitle: "娃哥",
+            sourceSeqs: [1],
+            status: "open",
+            visibility: "shared",
+            createdBy: "wd",
+            orcaOwnerMemberId: "wd",
+            orcaBotId: "bot_wao",
+            orcaBotName: "WAO负责人",
+            orcaNodeId: "mac_wd_1",
+            orcaChatId: nil,
+            orcaAutoDispatch: true,
+            orcaTriggerPolicy: "owner_only",
+            lastDispatchedSeq: 1,
+            createdAt: nil,
+            updatedAt: nil,
+            resolvedAt: nil
+        )
+
+        // Topic room: includes human peers (excluding me) + deduplicated Orca bots (excluding paused)
+        let allInTopic = TopicMentionBuilder.candidates(
+            isTopic: true,
+            query: "",
+            participants: participants,
+            me: "wd",
+            orcaNodes: nodes,
+            boundTopic: boundTopic
+        )
+        #expect(allInTopic.map(\.name) == ["娃哥", "WAO负责人", "娃弟"])
+        #expect(allInTopic.filter { $0.kind == .orcaBot }.map(\.name) == ["WAO负责人", "娃弟"])
+        #expect(allInTopic.first { $0.name == "WAO负责人" }?.isBound == true)
+
+        // Filtering by @WAO
+        let filtered = TopicMentionBuilder.candidates(
+            isTopic: true,
+            query: "WAO",
+            participants: participants,
+            me: "wd",
+            orcaNodes: nodes,
+            boundTopic: boundTopic
+        )
+        #expect(filtered.count == 1)
+        #expect(filtered[0].name == "WAO负责人")
+        #expect(filtered[0].kind == .orcaBot)
+
+        // Applying candidate replaces @WAO with @WAO负责人 
+        let applied = TopicMentionBuilder.applying(filtered[0], to: "帮我看下 @WAO", token: filterToken!)
+        #expect(applied == "帮我看下 @WAO负责人 ")
+
+        // Non-topic room: NEVER includes Orca bots
+        let inGroup = TopicMentionBuilder.candidates(
+            isTopic: false,
+            query: "",
+            participants: participants,
+            me: "wd",
+            orcaNodes: nodes,
+            boundTopic: nil
+        )
+        #expect(inGroup.map(\.name) == ["娃哥"])
+        #expect(inGroup.allSatisfy { $0.kind == .member })
+    }
 }
 #endif

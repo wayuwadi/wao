@@ -116,6 +116,18 @@ export interface OrcaNodesResponse {
   nodes: OrcaNode[]
 }
 
+export interface OrcaBotDirectoryItem {
+  botId: string
+  botName: string
+  nodeId: string
+  nodeLabel: string
+  platform: string
+  onlineState: OrcaNodeOnlineState
+  paused: boolean
+  specialty: string
+  hasHomeChat: boolean
+}
+
 export type OrcaDispatchStatus =
   | 'queued'
   | 'running'
@@ -186,6 +198,8 @@ async function unwrap<T>(request: Promise<{ data: ApiResponse<T> }>): Promise<T>
 }
 
 export const fetchOrcaNodes = () => unwrap<OrcaNodesResponse>(http.get(`${base}/nodes`))
+
+export const fetchOrcaBots = () => unwrap<OrcaBotDirectoryItem[]>(http.get(`${base}/bots`))
 
 export const deleteOrcaRelayNode = (deviceId: string) =>
   unwrap<null>(http.delete(`${base}/nodes/${encodeURIComponent(deviceId)}`))

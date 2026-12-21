@@ -575,10 +575,19 @@ describe("transport localFirst", () => {
     expect(references(noteRow)).toEqual(["/api/images/imgabc123/raw"]);
   });
 
-  it("localFirst 下 /api/orca/nodes 与 /api/orca/dispatches 直连远端不走本地读写", async () => {
+  it("localFirst 下 /api/orca/nodes、/api/orca/bots 与 /api/orca/dispatches 直连远端不走本地读写", async () => {
     const { host } = makeHost(true);
     const network = vi.fn(async (cfg) => ({
-      data: { code: 0, message: "success", data: cfg.url === "/api/orca/nodes" ? { nodes: [] } : { dispatch: { id: "d1" }, conversions: [] } },
+      data: {
+        code: 0,
+        message: "success",
+        data:
+          cfg.url === "/api/orca/nodes"
+            ? { nodes: [] }
+            : cfg.url === "/api/orca/bots"
+              ? [{ botId: "bot_wao", botName: "WAO负责人", nodeId: "mac_1", onlineState: "online" }]
+              : { dispatch: { id: "d1" }, conversions: [] },
+      },
       status: 200,
       statusText: "OK",
       headers: {},
@@ -589,11 +598,94 @@ describe("transport localFirst", () => {
 
     const nodes = await http.get("/api/orca/nodes");
     expect(nodes.data.data).toEqual({ nodes: [] });
+    const bots = await http.get("/api/orca/bots");
+    expect(bots.data.data).toEqual([
+      { botId: "bot_wao", botName: "WAO负责人", nodeId: "mac_1", onlineState: "online" },
+    ]);
     const dispatch = await http.post("/api/orca/dispatches", { roomId: "r1", seqs: [1] });
     expect(dispatch.data.data).toEqual({ dispatch: { id: "d1" }, conversions: [] });
-    expect(network).toHaveBeenCalledTimes(2);
+    expect(network).toHaveBeenCalledTimes(3);
     expect(network).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: "/api/orca/nodes", method: "get" }));
-    expect(network).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: "/api/orca/dispatches", method: "post" }));
+    expect(network).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: "/api/orca/bots", method: "get" }));
+    expect(network).toHaveBeenNthCalledWith(3, expect.objectContaining({ url: "/api/orca/dispatches", method: "post" }));
+  });
+
+  it("localFirst 下会话列表与话题创建完整保留 roomKind 与 topic 元信息", async () => {
+    const { host } = makeHost(true);
+    const topicMeta = {
+      roomId: "topic_001",
+      parentRoomId: "r1",
+      parentRoomTitle: "娃哥",
+      sourceSeqs: [1],
+      status: "open",
+      visibility: "shared",
+      createdBy: "wd",
+      orcaOwnerMemberId: "wd",
+      orcaBotId: "bot_wao",
+      orcaBotName: "WAO负责人",
+      orcaNodeId: "mac_wd_0001",
+      orcaAutoDispatch: true,
+      orcaTriggerPolicy: "owner_only",
+      lastDispatchedSeq: 1,
+    };
+    const network = vi.fn(async (cfg) => ({
+      data: {
+        code: 0,
+        message: "success",
+        data:
+          cfg.url === "/api/conversations"
+            ? {
+                rooms: [
+                  {
+                    id: "topic_001",
+                    direct: false,
+                    roomKind: "topic",
+                    title: "我的Orca邮件：wadi@wayuwa.cn",
+                    ownerId: "wd",
+                    lastSeq: 3,
+                    updatedAt: "2026-12-21T10:00:00",
+                    joinedSeq: 0,
+                    readSeq: 3,
+                    pinned: false,
+                    muted: false,
+                    preview: "测试",
+                    unread: 0,
+                    topic: topicMeta,
+                  },
+                ],
+                people: [],
+                calls: [],
+              }
+            : { roomId: "topic_001", title: "我的Orca邮件：wadi@wayuwa.cn", topic: topicMeta, anchorSeq: 1 },
+      },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config: cfg,
+    }));
+    const http = axios.create();
+    installTransport(http, host, network);
+
+    const inboxRes = await http.get("/api/conversations");
+    expect(inboxRes.data.data.rooms[0]).toMatchObject({
+      id: "topic_001",
+      roomKind: "topic",
+      topic: expect.objectContaining({
+        roomId: "topic_001",
+        parentRoomTitle: "娃哥",
+        orcaBotName: "WAO负责人",
+      }),
+    });
+
+    const createdRes = await http.post("/api/conversations/topics", {
+      nonce: "topic_nonce_001",
+      parentRoomId: "r1",
+      sourceSeqs: [1],
+    });
+    expect(createdRes.data.data).toMatchObject({
+      roomId: "topic_001",
+      topic: expect.objectContaining({ roomId: "topic_001", status: "open" }),
+    });
   });
 
   it("localFirst 下多选长文多图合并转小记、转任务及批量转存标识均完整保留包体与 seqs", async () => {
