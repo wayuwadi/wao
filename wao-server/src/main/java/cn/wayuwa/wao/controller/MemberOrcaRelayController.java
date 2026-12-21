@@ -150,6 +150,12 @@ public class MemberOrcaRelayController {
         return ApiResponse.ok(service.listNodes(sessionActor(request)));
     }
 
+    @DeleteMapping("/nodes/{deviceId}")
+    public ApiResponse<Void> deleteNode(HttpServletRequest request, @PathVariable String deviceId) {
+        service.deleteNode(sessionActor(request), deviceId);
+        return ApiResponse.ok(null);
+    }
+
     @PostMapping("/dispatches")
     public ApiResponse<CreateDispatchResponse> createDispatch(
             HttpServletRequest request, @RequestBody CreateDispatchRequest req) {

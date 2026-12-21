@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
     <section class="card orca-conn-card" aria-label="Webhook 兜底配置">
       <div class="card-title">Webhook 兜底配置（可选）</div>
       <p class="orca-conn-desc">
-        当家中 Mac 未打开 WAO 桌面端或使用远端 Bot 时，可配置 Orca Automation Webhook 作为兜底通道。Webhook 地址经 AES-GCM 加密存储，列表仅展示脱敏提示。
+        当执行节点未在线或使用远端 Bot 时，可配置 Orca Automation Webhook 作为兜底通道。Webhook 地址经 AES-GCM 加密存储，列表仅展示脱敏提示。
       </p>
 
       <form class="orca-webhook-form" @submit.prevent="handleSaveWebhook">

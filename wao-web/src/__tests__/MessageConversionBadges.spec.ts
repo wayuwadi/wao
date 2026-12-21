@@ -168,7 +168,7 @@ describe('MessageConversionBadges', () => {
     const getSpy = vi.spyOn(http, 'get').mockResolvedValue({ data: { code: 0, data: [queuedDispatch, expiredDispatch] } })
     const postSpy = vi
       .spyOn(http, 'post')
-      .mockRejectedValueOnce({ response: { status: 409, data: { message: '家中 Mac 已开始投递，无法撤回' } } })
+      .mockRejectedValueOnce({ response: { status: 409, data: { message: '执行节点已开始投递，无法撤回' } } })
       .mockResolvedValueOnce({ data: { code: 0, data: { ...queuedDispatch, status: 'cancelled' } } })
 
     const wQueued = mount(MessageConversionBadges, {
@@ -199,7 +199,7 @@ describe('MessageConversionBadges', () => {
     expect(cancelBtn).toBeTruthy()
     cancelBtn.click()
     await flushPromises()
-    expect(document.body.textContent).toContain('家中 Mac 已开始投递，无法撤回')
+    expect(document.body.textContent).toContain('执行节点已开始投递，无法撤回')
 
     cancelBtn.click()
     await flushPromises()

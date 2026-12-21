@@ -150,7 +150,7 @@ struct TopicCreateSheet: View {
                             if nodes.count > 1 {
                                 Picker("执行节点", selection: $selectedNodeId) {
                                     ForEach(nodes) { node in
-                                        Text("\(node.deviceLabel)（\(node.onlineState.label)）")
+                                        Text(OrcaHandoffFormatter.nodeOptionLabel(node))
                                             .tag(node.deviceId)
                                     }
                                 }
@@ -164,7 +164,7 @@ struct TopicCreateSheet: View {
                         } else {
                             TextField("输入 Bot 名称（例如：WAO负责人）", text: $manualBotName)
                                 .accessibilityIdentifier("topicManualBotNameField")
-                            Text("未检测到在线 Mac 节点，可先填写 Bot 名称占位绑定。")
+                            Text("未检测到在线执行节点，可先填写 Bot 名称占位绑定。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

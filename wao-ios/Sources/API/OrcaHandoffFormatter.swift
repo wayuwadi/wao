@@ -1,6 +1,117 @@
 import Foundation
 
+struct OrcaAggregatedBot: Equatable, Identifiable {
+    let bot: OrcaNodeBot
+    let preferredNode: OrcaNode
+    let hostNodes: [OrcaNode]
+    var id: String { bot.id }
+}
+
 enum OrcaHandoffFormatter {
+    static func platformLabel(_ platform: String) -> String {
+        switch platform.trimmed.lowercased() {
+        case "windows", "win32":
+            return "Windows"
+        case "macos", "darwin":
+            return "macOS"
+        case "linux":
+            return "Linux"
+        default:
+            let clean = platform.trimmed
+            return clean.isEmpty ? "未知平台" : clean
+        }
+    }
+
+    static func nodeOnlinePriority(_ state: OrcaNodeOnlineState) -> Int {
+        switch state {
+        case .online: return 3
+        case .sleepingOrStale: return 2
+        case .offline: return 1
+        }
+    }
+
+    static func aggregateBots(from nodes: [OrcaNode]) -> [OrcaAggregatedBot] {
+        struct Candidate {
+            let node: OrcaNode
+            let bot: OrcaNodeBot
+            let order: Int
+        }
+
+        func isBetter(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+            if lhs.bot.paused != rhs.bot.paused {
+                return !lhs.bot.paused
+            }
+            let lhsRank = nodeOnlinePriority(lhs.node.onlineState)
+            let rhsRank = nodeOnlinePriority(rhs.node.onlineState)
+            if lhsRank != rhsRank {
+                return lhsRank > rhsRank
+            }
+            if lhs.node.lastSeenAt != rhs.node.lastSeenAt {
+                return lhs.node.lastSeenAt > rhs.node.lastSeenAt
+            }
+            return lhs.order < rhs.order
+        }
+
+        var grouped: [String: (firstOrder: Int, candidates: [Candidate])] = [:]
+        var seq = 0
+        for node in nodes {
+            for bot in node.bots {
+                let cleanId = bot.id.trimmed
+                guard !cleanId.isEmpty else { continue }
+                let item = Candidate(node: node, bot: bot, order: seq)
+                seq += 1
+                if var existing = grouped[cleanId] {
+                    if !existing.candidates.contains(where: { $0.node.deviceId == node.deviceId }) {
+                        existing.candidates.append(item)
+                        grouped[cleanId] = existing
+                    }
+                } else {
+                    grouped[cleanId] = (firstOrder: item.order, candidates: [item])
+                }
+            }
+        }
+
+        var result: [(entry: OrcaAggregatedBot, order: Int)] = []
+        for group in grouped.values {
+            let sorted = group.candidates.sorted(by: isBetter)
+            guard let best = sorted.first else { continue }
+            result.append((
+                entry: OrcaAggregatedBot(
+                    bot: best.bot,
+                    preferredNode: best.node,
+                    hostNodes: sorted.map(\.node)
+                ),
+                order: group.firstOrder
+            ))
+        }
+
+        result.sort { lhs, rhs in
+            isBetter(
+                Candidate(node: lhs.entry.preferredNode, bot: lhs.entry.bot, order: lhs.order),
+                Candidate(node: rhs.entry.preferredNode, bot: rhs.entry.bot, order: rhs.order)
+            )
+        }
+        return result.map(\.entry)
+    }
+
+    static func botOptionLabel(_ entry: OrcaAggregatedBot) -> String {
+        let host = entry.preferredNode
+        if entry.bot.paused {
+            return "\(entry.bot.name)（已暂停 · \(host.deviceLabel)）"
+        }
+        return "\(entry.bot.name)（\(host.deviceLabel) · \(host.onlineState.label)）"
+    }
+
+    static func nodeOptionLabel(_ node: OrcaNode) -> String {
+        "\(node.deviceLabel) · \(node.platformLabel)（\(node.onlineState.label)）"
+    }
+
+    static func botHostSummary(node: OrcaNode, bot: OrcaNodeBot) -> String {
+        let base = "将由「\(node.deviceLabel)」（\(node.platformLabel) · \(node.onlineState.label)）执行"
+        let specialty = bot.specialty.trimmed
+        return specialty.isEmpty ? base : "\(base) · \(specialty)"
+    }
+
     static func formatTimestamp(_ iso: String) -> String {
         let trimmed = iso.trimmed
         guard !trimmed.isEmpty else { return "" }
@@ -258,7 +369,7 @@ enum OrcaRelayState: Equatable {
             return .noNodes
         }
         guard let node = selectedNode, let bot = selectedBot, !bot.paused else {
-            return .noAvailableBots(nodeLabel: selectedNode?.deviceLabel ?? "家中 Mac")
+            return .noAvailableBots(nodeLabel: selectedNode?.deviceLabel ?? "执行节点")
         }
         if node.onlineState == .online {
             return .remoteReady(node: node)
@@ -289,23 +400,23 @@ enum OrcaRelayState: Equatable {
     var bannerTitle: String {
         switch self {
         case .loading:
-            return "正在检测家中 Mac 节点…"
+            return "正在检测执行节点…"
         case .serverUnsupported:
             return "远程接力暂未在服务端启用"
         case .offline:
-            return "当前离线，无法连接家中 Mac"
+            return "当前离线，无法连接执行节点"
         case .noNodes:
-            return "未检测到已登录的家中 Mac 节点"
+            return "未检测到已注册的执行节点"
         case .loadFailed:
-            return "读取家中 Mac 节点失败"
+            return "读取执行节点失败"
         case .noAvailableBots(let nodeLabel):
             return "\(nodeLabel) 暂无可用 Bot"
         case .remoteQueued(let node):
             return node.onlineState == .sleepingOrStale
-                ? "\(node.deviceLabel) · 可能休眠"
-                : "\(node.deviceLabel) · 离线"
+                ? "\(node.deviceLabel)（\(node.platformLabel)）· 可能休眠"
+                : "\(node.deviceLabel)（\(node.platformLabel)）· 离线"
         case .remoteReady(let node):
-            return "\(node.deviceLabel) · 在线"
+            return "\(node.deviceLabel)（\(node.platformLabel)）· 在线"
         }
     }
 
@@ -316,13 +427,13 @@ enum OrcaRelayState: Equatable {
         case .serverUnsupported:
             return "可直接一键复制打包内容，切换到手机 Orca 粘贴发送（图片可先存相册再到 Orca 选图）。"
         case .offline:
-            return "联网后可远程派发到家中 Mac；现在也可直接复制打包内容或使用系统分享。"
+            return "联网后可远程派发到执行节点；现在也可直接复制打包内容或使用系统分享。"
         case .noNodes:
-            return "请先在家中 Mac 打开 WAO 桌面端并运行 Orca；现在也可直接复制到手机 Orca。"
+            return "请先在目标电脑打开 WAO 桌面端或运行 wao relay start；现在也可直接复制到手机 Orca。"
         case .loadFailed(let message):
             return "\(message)。可重试检测，或直接复制到手机 Orca。"
         case .noAvailableBots:
-            return "请先在 Mac 端 Orca 开启或恢复 Bot；现在也可直接复制到手机 Orca。"
+            return "请先在执行节点开启或恢复 Orca Bot；现在也可直接复制到手机 Orca。"
         case .remoteQueued(let node):
             return node.onlineState == .sleepingOrStale
                 ? "提交后排队等待认领（12h 内有效），也可直接复制到手机 Orca。"

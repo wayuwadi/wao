@@ -102,7 +102,7 @@ public class MemberOrcaRelayService {
     public HeartbeatResponse heartbeat(String actor, HeartbeatRequest req) {
         requireActor(actor);
         String deviceId = requireDeviceId(req.deviceId());
-        String label = truncate(req.deviceLabel(), 80, "Mac");
+        String label = truncate(req.deviceLabel(), 80, "执行节点");
         String platform = truncate(req.platform(), 24, "macos");
         String version = truncate(req.appVersion(), 40, "");
         String botsJson = encodeSanitizedBots(req.bots());
@@ -124,6 +124,18 @@ public class MemberOrcaRelayService {
                 .map(row -> toNodeDto(row, now))
                 .toList();
         return new NodesResponse(now, nodes);
+    }
+
+    @Transactional
+    public void deleteNode(String actor, String deviceId) {
+        requireActor(actor);
+        String cleanId = deviceId == null ? "" : deviceId.trim();
+        if (!DEVICE_ID_RE.matcher(cleanId).matches()) {
+            throw new NotFoundException("执行节点不存在");
+        }
+        if (mapper.deleteNode(actor, cleanId) != 1) {
+            throw new NotFoundException("执行节点不存在");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -286,10 +298,10 @@ public class MemberOrcaRelayService {
         if (row == null) throw new NotFoundException("派发记录不存在");
         if ("cancelled".equals(row.status())) return toDispatchDto(row);
         if (!"queued".equals(row.status())) {
-            throw new ConflictException("家中 Mac 已开始投递或任务已结束，无法撤回");
+            throw new ConflictException("执行节点已开始投递或任务已结束，无法撤回");
         }
         if (mapper.cancelQueued(dispatchId, actor, now) != 1) {
-            throw new ConflictException("家中 Mac 已开始投递或任务已结束，无法撤回");
+            throw new ConflictException("执行节点已开始投递或任务已结束，无法撤回");
         }
         if (!"topic_turn".equals(row.dispatchKind())) {
             statusSink.onCancelled(dispatchId);
@@ -312,8 +324,10 @@ public class MemberOrcaRelayService {
                     availableBots.add(botId.trim());
                 }
             }
+            if (availableBots.isEmpty()) return null;
         }
-        List<DispatchRow> candidates = mapper.findClaimCandidates(actor, deviceId, now);
+        List<DispatchRow> candidates = mapper.findClaimCandidates(
+                actor, deviceId, now, req.availableBotIds() == null ? null : availableBots);
         for (DispatchRow candidate : candidates) {
             if (req.availableBotIds() != null && !availableBots.contains(candidate.botId())) continue;
             String leaseToken = newId();

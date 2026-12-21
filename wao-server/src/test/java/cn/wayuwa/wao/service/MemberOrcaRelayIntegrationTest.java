@@ -329,18 +329,21 @@ class MemberOrcaRelayIntegrationTest {
                 new CompleteRequest("mac_home_1111", "0".repeat(32), true, null, null)))
                 .isInstanceOf(ConflictException.class);
 
-        // running 状态取消必须 409
+        // running 状态取消必须 409 且文案不含「家中 Mac」
         actor.set("a");
-        mvc.perform(post("/api/orca/dispatches/" + created.dispatch().id() + "/cancel"))
-                .andExpect(status().isConflict());
+        var cancelConflict = mvc.perform(post("/api/orca/dispatches/" + created.dispatch().id() + "/cancel"))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(cancelConflict.getResponse().getContentAsString()).doesNotContain("家中 Mac");
 
-        // 回拨 lease_until 模拟崩溃，再次 claim 必须转 LEASE_EXPIRED 且不重放
+        // 回拨 lease_until 模拟崩溃，再次 claim 必须转 LEASE_EXPIRED 且不重放，文案不含「家中 Mac」
         jdbc.update("UPDATE member_orca_dispatch SET lease_until = ? WHERE id = ?",
                 Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), created.dispatch().id());
         assertThat(relayService.claim("a", new ClaimRequest("mac_home_1111", true, List.of("bot_dev_1")))).isNull();
         var after = relayService.listDispatches("a", "r1", 10).get(0);
         assertThat(after.status()).isEqualTo("failed");
         assertThat(after.errorCode()).isEqualTo("LEASE_EXPIRED");
+        assertThat(after.errorMessage()).isNotBlank().doesNotContain("家中 Mac");
         assertThat(jdbc.queryForObject("SELECT attempts FROM member_orca_dispatch WHERE id = ?",
                 Integer.class, created.dispatch().id())).isEqualTo(1);
         assertThat(conversationService.page("b", "r1", Long.MAX_VALUE, "").conversions().get(0).meta())
@@ -594,5 +597,65 @@ class MemberOrcaRelayIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsString(winHeartbeat)))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void supportsOwnerOnlyNodeDeletionAndMultiNodeAutoRoutingByBotId() throws Exception {
+        // 注册两个跨平台在线节点：Windows 持有 bot_win_24h，macOS 持有 bot_mac_only
+        relayService.heartbeat("a", new HeartbeatRequest(
+                "win_home_24h1", "Home-Win32G", "windows", "wao-cli/0.10.0", true, true,
+                List.of(new OrcaNodeBotDto("bot_win_24h", "WAO-研发负责人（24h）", "antigravity", false, "Windows 24h", true)),
+                null, null));
+        relayService.heartbeat("a", new HeartbeatRequest(
+                "mac_pro_2222", "wagedeMacBook-Pro", "macos", "1.1.12", true, true,
+                List.of(new OrcaNodeBotDto("bot_mac_only", "Mac 本机助手", "codex", false, "macOS 本机", true)),
+                null, null));
+
+        // 1. 构造 22 条发给 bot_mac_only 的待认领排队任务，再建 1 条 targetNodeId=null 发给 bot_win_24h 的任务
+        for (int i = 0; i < 22; i++) {
+            relayService.createDispatch("a", new CreateDispatchRequest(
+                    "req_mac_pad_" + String.format("%02d", i), null, "bot_mac_only", "Mac 本机助手",
+                    "home", "r1", List.of(2L), false, null, null));
+        }
+        var winDispatch = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_auto_win_1", null, "bot_win_24h", "WAO-研发负责人（24h）",
+                "home", "r1", List.of(2L), true, null, "按 Bot 自动路由测试"));
+        assertThat(winDispatch.dispatch().targetNodeId()).isNull();
+
+        // Windows 节点按 availableBotIds=[bot_win_24h] 认领：越过前方 22 条其他 Bot 排队，精准认领 bot_win_24h
+        var claimedByWin = relayService.claim("a", new ClaimRequest("win_home_24h1", true, List.of("bot_win_24h")));
+        assertThat(claimedByWin).isNotNull();
+        assertThat(claimedByWin.dispatch().id()).isEqualTo(winDispatch.dispatch().id());
+        assertThat(claimedByWin.dispatch().claimedNodeId()).isEqualTo("win_home_24h1");
+
+        // Windows 节点再次认领：不得误领 bot_mac_only 的排队任务
+        assertThat(relayService.claim("a", new ClaimRequest("win_home_24h1", true, List.of("bot_win_24h")))).isNull();
+
+        // macOS 节点仅能认领属于自己的 bot_mac_only 任务
+        var claimedByMac = relayService.claim("a", new ClaimRequest("mac_pro_2222", true, List.of("bot_mac_only")));
+        assertThat(claimedByMac).isNotNull();
+        assertThat(claimedByMac.dispatch().botId()).isEqualTo("bot_mac_only");
+        assertThat(claimedByMac.dispatch().claimedNodeId()).isEqualTo("mac_pro_2222");
+
+        // 2. 节点删除鉴权与隔离校验
+        // 未登录 -> 401
+        actor.set(null);
+        mvc.perform(delete("/api/orca/nodes/mac_pro_2222")).andExpect(status().isUnauthorized());
+
+        // 跨成员 b 删除 a 的节点 -> 404 且不删除
+        actor.set("b");
+        mvc.perform(delete("/api/orca/nodes/mac_pro_2222")).andExpect(status().isNotFound());
+        assertThat(relayService.listNodes("a").nodes()).hasSize(2);
+
+        // 非法 deviceId -> 404
+        actor.set("a");
+        mvc.perform(delete("/api/orca/nodes/bad")).andExpect(status().isNotFound());
+
+        // 属主删除本人旧节点 -> 200，节点列表中移除，再次删除 -> 404
+        mvc.perform(delete("/api/orca/nodes/mac_pro_2222")).andExpect(status().isOk());
+        assertThat(relayService.listNodes("a").nodes())
+                .extracting(n -> n.deviceId())
+                .containsExactly("win_home_24h1");
+        mvc.perform(delete("/api/orca/nodes/mac_pro_2222")).andExpect(status().isNotFound());
     }
 }

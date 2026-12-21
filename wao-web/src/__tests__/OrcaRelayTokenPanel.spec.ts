@@ -68,6 +68,8 @@ describe('OrcaRelayTokenPanel', () => {
     })
     const revokeSpy = vi.spyOn(orcaRelayApi, 'revokeOrcaRelayToken').mockResolvedValue(null)
 
+    const deleteNodeSpy = vi.spyOn(orcaRelayApi, 'deleteOrcaRelayNode').mockResolvedValue(null)
+
     const wrapper = mount(OrcaRelayTokenPanel)
     await flushPromises()
 
@@ -93,6 +95,21 @@ describe('OrcaRelayTokenPanel', () => {
 
     expect(revokeSpy).toHaveBeenCalledWith('tok_old_1')
     expect(wrapper.text()).not.toContain('wao_orca_relay_old1')
+
+    // 移除已注册节点需要二次确认并展示平台标识
+    const nodesSection = wrapper.get('section[aria-labelledby="relay-nodes-heading"]')
+    const nodeItem = nodesSection
+      .findAll('.relay-item')
+      .find((item) => item.text().includes('Home-Win32G'))!
+    expect(nodeItem.text()).toContain('Windows')
+    expect(nodeItem.text()).toContain('在线')
+    await nodeItem.findAll('button').find((b) => b.text() === '移除节点')!.trigger('click')
+    expect(deleteNodeSpy).not.toHaveBeenCalled()
+    await nodeItem.findAll('button').find((b) => b.text() === '确认移除')!.trigger('click')
+    await flushPromises()
+
+    expect(deleteNodeSpy).toHaveBeenCalledWith('win_home_24h')
+    expect(wrapper.text()).toContain('尚未检测到已上报心跳的 Orca 节点')
     wrapper.unmount()
   })
 
