@@ -1147,6 +1147,7 @@ async function sync(trigger: SyncTrigger = "write") {
       }
       message.value = "同步" + labels[kind];
       let pushedKind = false;
+      const drawingLocalIds: Record<string, string[]> = {};
       for (const key of pendingKeys) {
         check();
         let r = rows.value.find((r) => r.key === key);
@@ -1233,6 +1234,8 @@ async function sync(trigger: SyncTrigger = "write") {
             domainStore.rememberAlias(live.value.id, result.id);
             if (live.value.kind === "doc" || live.value.kind === "note") {
               notifyIdAliases({ [live.value.id]: result.id });
+            } else if (live.value.kind === "drawing") {
+              (drawingLocalIds[result.id] ??= []).push(live.value.id);
             }
           }
         }
@@ -1290,12 +1293,16 @@ async function sync(trigger: SyncTrigger = "write") {
               Number.isSafeInteger(changedRow.web?.revision) &&
               changedRow.web!.revision > 0
             ) {
-              drawingRevisions[changedRow.value.id] = {
+              const revisionPayload = {
                 revision: changedRow.web!.revision,
                 ...(changedRow.syncedFromRevision !== undefined
                   ? { syncedFromRevision: changedRow.syncedFromRevision }
                   : {}),
               };
+              drawingRevisions[changedRow.value.id] = revisionPayload;
+              for (const localId of drawingLocalIds[changedRow.value.id] ?? []) {
+                drawingRevisions[localId] = revisionPayload;
+              }
             }
           }
           if (Object.keys(drawingRevisions).length) {
