@@ -79,6 +79,20 @@ export interface CreateOrcaDispatchResponse {
   conversions: MessageConversion[]
 }
 
+export interface OrcaRelayToken {
+  id: string
+  name: string
+  tokenPrefix: string
+  scopes: string[]
+  createdAt: string
+  lastUsedAt?: string | null
+}
+
+export interface CreatedOrcaRelayToken {
+  token: OrcaRelayToken
+  secret: string
+}
+
 const base = '/api/orca'
 
 async function unwrap<T>(request: Promise<{ data: ApiResponse<T> }>): Promise<T> {
@@ -86,6 +100,15 @@ async function unwrap<T>(request: Promise<{ data: ApiResponse<T> }>): Promise<T>
 }
 
 export const fetchOrcaNodes = () => unwrap<OrcaNodesResponse>(http.get(`${base}/nodes`))
+
+export const fetchOrcaRelayTokens = () =>
+  unwrap<OrcaRelayToken[]>(http.get(`${base}/relay-tokens`))
+
+export const createOrcaRelayToken = (name: string) =>
+  unwrap<CreatedOrcaRelayToken>(http.post(`${base}/relay-tokens`, { name }))
+
+export const revokeOrcaRelayToken = (id: string) =>
+  unwrap<null>(http.delete(`${base}/relay-tokens/${encodeURIComponent(id)}`))
 
 export const createOrcaDispatch = (input: CreateOrcaDispatchInput) =>
   unwrap<CreateOrcaDispatchResponse>(http.post(`${base}/dispatches`, input))

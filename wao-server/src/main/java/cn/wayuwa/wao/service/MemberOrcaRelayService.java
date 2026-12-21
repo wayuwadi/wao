@@ -32,6 +32,8 @@ import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.NodeRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.RoomHeader;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -412,6 +414,81 @@ public class MemberOrcaRelayService {
             statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
         }
         return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor));
+    }
+
+    /**
+     * 校验派发作用域附件下载权限：必须属于当前成员、处于未过期 running 租约、leaseToken 恒定时间匹配，
+     * 且请求的 (seq, idx) 严格落在该次派发关联的消息/引用及已选附件清单内。
+     *
+     * @return 校验通过后返回该派发对应的会话 roomId
+     */
+    @Transactional
+    public String authorizeDispatchAttachment(
+            String actor, String dispatchId, String leaseToken, long seq, int idx) {
+        requireActor(actor);
+        if (!StringUtils.hasText(dispatchId)) {
+            throw new NotFoundException("派发记录不存在");
+        }
+        String trimmedLease = leaseToken == null ? "" : leaseToken.trim();
+        if (trimmedLease.length() != 32) {
+            throw new ForbiddenException("派发租约凭证无效");
+        }
+        if (seq <= 0 || idx < 0) {
+            throw new BadRequestException("附件参数无效");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        reconcileExpired(actor, now);
+        DispatchRow row = mapper.findByIdAndMember(dispatchId.trim(), actor);
+        if (row == null) {
+            throw new NotFoundException("派发记录不存在");
+        }
+        if (!"running".equals(row.status())
+                || row.leaseToken() == null
+                || row.leaseUntil() == null
+                || !row.leaseUntil().isAfter(now)
+                || !MessageDigest.isEqual(
+                        row.leaseToken().getBytes(StandardCharsets.UTF_8),
+                        trimmedLease.getBytes(StandardCharsets.UTF_8))) {
+            throw new ForbiddenException("派发租约无效或已过期");
+        }
+        RoomHeader header = mapper.selectRoomHeader(row.roomId(), actor);
+        if (header == null) {
+            throw new NotFoundException("会话不存在或已无法访问");
+        }
+        List<Long> dispatchSeqs = readSeqs(row.seqsJson());
+        List<MessageRow> messages = dispatchSeqs.isEmpty()
+                ? List.of()
+                : mapper.selectActiveMessagesBySeqs(row.roomId(), actor, dispatchSeqs);
+        if (messages.isEmpty()) {
+            throw new NotFoundException("派发关联消息已撤回或不存在");
+        }
+        Set<Long> allowedSeqs = new LinkedHashSet<>();
+        for (MessageRow msg : messages) {
+            allowedSeqs.add(msg.seq());
+        }
+        if (row.includeQuotes()) {
+            Set<Long> quoteSeqs = new LinkedHashSet<>();
+            for (MessageRow msg : messages) {
+                if (msg.replySeq() != null && msg.replySeq() > 0 && !allowedSeqs.contains(msg.replySeq())) {
+                    quoteSeqs.add(msg.replySeq());
+                }
+            }
+            if (!quoteSeqs.isEmpty()) {
+                for (MessageRow quoted : mapper.selectActiveMessagesBySeqs(row.roomId(), actor, quoteSeqs)) {
+                    allowedSeqs.add(quoted.seq());
+                }
+            }
+        }
+        if (!allowedSeqs.contains(seq)) {
+            throw new NotFoundException("附件不在本次派发范围内");
+        }
+        if (row.selectedAttachmentsJson() != null) {
+            List<String> selected = readJson(row.selectedAttachmentsJson(), STRINGS_TYPE, List.of());
+            if (!selected.contains(seq + ":" + idx)) {
+                throw new NotFoundException("附件未包含在本次派发清单中");
+            }
+        }
+        return row.roomId();
     }
 
     private void reconcileExpired(String actor, LocalDateTime now) {
