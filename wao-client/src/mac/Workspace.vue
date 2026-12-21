@@ -1320,8 +1320,6 @@ async function sync(trigger: SyncTrigger = "write") {
         );
         check();
         const changes = reconcile(rows.value, kind, page);
-        const savedCopy = changes.some(row => row.copies?.length && !row.dirty && !row.purge &&
-          existing.some(old => old.key === row.key && old.dirty && old.copies !== row.copies));
         if (page.items.length || page.removed.length) updated.add(kind);
         for (const item of page.items) seen[item.id] = item.version!;
         if (!page.more) {
@@ -1365,9 +1363,6 @@ async function sync(trigger: SyncTrigger = "write") {
           if (Object.keys(drawingRevisions).length) {
             notifyDrawingRevisions(drawingRevisions);
           }
-        }
-        if (savedCopy) {
-          toast("已同步最新版本。本机修改可在「设置 → 本机同步」查看。", "ri-file-copy-line", { duration: 5500 });
         }
         if (page.removed.length) notifyWorkspace([kind]);
         message.value =

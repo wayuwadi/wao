@@ -118,7 +118,7 @@ describe('TaskDrawer', () => {
     useToastHost().items.splice(0)
   })
 
-  it('保存请求尚未完成时点击关闭，立即回到列表并保留后台写入', async () => {
+  it('保存请求尚未完成时点击关闭，立即回到列表并静默后台写入，不弹常规同步 toast', async () => {
     ui.openTask(taskId)
     const w = mountDrawer()
     const flush = vi.spyOn(data, 'flushTask').mockReturnValue(new Promise(() => {}))
@@ -126,6 +126,26 @@ describe('TaskDrawer', () => {
     await w.get('[title="关闭（Esc）"]').trigger('click')
     expect(ui.openTaskId).toBeFalsy()
     expect(flush).toHaveBeenCalledWith(taskId)
+    expect(useToastHost().items).toEqual([])
+    w.unmount()
+  })
+
+  it('草稿落盘失败或保存失败时点击关闭，仍弹出需处理的错误提示', async () => {
+    ui.openTask(taskId)
+    const w = mountDrawer()
+    vi.spyOn(data, 'flushTask').mockReturnValue(new Promise(() => {}))
+    data.patchTask(taskId, { desc: '草稿写入失败场景' })
+    data.taskDraftErrors[taskId] = true
+    await w.get('[title="关闭（Esc）"]').trigger('click')
+    expect(useToastHost().items.some(item => item.text === '后台继续保存，完成前请勿退出应用' && item.tone === 'error')).toBe(true)
+
+    useToastHost().items.splice(0)
+    delete data.taskDraftErrors[taskId]
+    vi.spyOn(data, 'taskSaveState').mockReturnValue('error')
+    ui.openTask(taskId)
+    await flushPromises()
+    await w.get('[title="关闭（Esc）"]').trigger('click')
+    expect(useToastHost().items.some(item => item.text === '任务尚未保存到服务器，后台将继续重试' && item.tone === 'error')).toBe(true)
     w.unmount()
   })
 

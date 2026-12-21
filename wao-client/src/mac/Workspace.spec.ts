@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
 }));
 afterEach(() => {
   native.mockReturnValue(false);
+  clearToasts();
   vi.clearAllMocks();
   localStorage.clear();
 });
@@ -544,8 +545,17 @@ it("本地优先模式下自动防抖静默同步、聚焦按冷却同步，且�
       await flushPromises();
       expect(calls).toContain("status");
       expect(fetchSpy).toHaveBeenCalled();
+      expect(useToastHost().items).toEqual([]);
 
-      // 手动点击「立即同步」仍可强制全量校验
+      // 在线恢复触发后台同步保持完全静默，不弹出同步状态 toast
+      calls.length = 0;
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await flushPromises();
+      expect(calls).toContain("status");
+      expect(useToastHost().items).toEqual([]);
+
+      // 手动点击「立即同步」仍可强制全量校验，并在设置页内更新状态且不弹出主界面 toast
       calls.length = 0;
       await host.details();
       const syncBtn = view.findAll("button").find((b) => b.text() === "立即同步")!;
@@ -553,7 +563,9 @@ it("本地优先模式下自动防抖静默同步、聚焦按冷却同步，且�
       await flushPromises();
       expect(calls.filter((c) => c === "status")).toHaveLength(1);
       expect(calls.filter((c) => c === "pull")).toHaveLength(6);
+      expect(view.text()).toContain("上次同步");
       expect(view.text()).toContain("本地媒体缓存");
+      expect(useToastHost().items).toEqual([]);
     } finally {
       fetchSpy.mockRestore();
     }
@@ -778,16 +790,20 @@ it.each([false, true])("升级后重新读取已卡住的任务，原子保留�
     if (failOnce) {
       expect(disk).toBe(old);
       expect(view.vm.status).toContain("保存失败");
+      expect(useToastHost().items.some((item) => item.text.includes("本机保存失败") && item.tone === "error")).toBe(true);
       await vi.advanceTimersByTimeAsync(5000);
       expect(view.vm.status).not.toContain("保存失败");
+      expect(useToastHost().items.some((item) => item.text.includes("本机保存失败"))).toBe(false);
     }
     expect(disk).toMatchObject({ value: latest, web: task, copies: [{ web: old.web }] });
     expect(disk.dirty).toBeFalsy();
     expect(disk.blocked).toBeUndefined();
+    expect(useToastHost().items).toEqual([]);
     expect(view.text()).not.toContain("版本冲突");
     await view.vm.sync();
     expect(known).toEqual(["", "v2"]);
     expect(disk.copies).toHaveLength(1);
+    expect(useToastHost().items).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
     expect(remote.mock.calls.some(([, p]) => p.action === "sync/push")).toBe(false);
     await view.vm.details("mac-sync");
