@@ -43,3 +43,44 @@ it('账号切换期间旧请求返回也不能混入另一账号',async()=>{
   resolve([old]);await syncing
   expect(data.tasks).toHaveLength(0)
 })
+it('EDIT_GUARD_MS 内无未提交草稿时允许回填纯服务端元字段，不覆盖文本；有草稿时不改动',async()=>{
+  const data=seedDataStore();data.apiLive=true
+  const task=data.tasks[0]!
+  task.title='我的本地文本'
+  task.desc='本地描述'
+  task.editVersion='ev1'
+  task.subtaskVersion='sv1'
+  vi.mocked(fetchProjects).mockResolvedValue([...data.projects])
+  // 1. 写透后进入 EDIT_GUARD_MS（无未提交草稿、未 persisting）
+  data.patchTask(task.id,{title:'我的本地文本'})
+  await data.flushTask(task.id)
+  expect(task.editVersion).toBe('saved-version')
+  // 2. 保护期内远端快照回来（带新 editVersion/subtaskVersion/updatedAt/number 和旧标题）
+  vi.mocked(fetchTasks).mockResolvedValueOnce([{
+    ...JSON.parse(JSON.stringify(task)),
+    title:'服务端旧标题',
+    desc:'服务端旧描述',
+    editVersion:'ev2',
+    subtaskVersion:'sv2',
+    updatedAt:'2026-10-29T12:00:05Z',
+    number:88,
+  }])
+  await data.hydrate(['tasks'])
+  expect(data.taskById(task.id)?.title).toBe('我的本地文本')
+  expect(data.taskById(task.id)?.desc).toBe('本地描述')
+  expect(data.taskById(task.id)?.editVersion).toBe('ev2')
+  expect(data.taskById(task.id)?.subtaskVersion).toBe('sv2')
+  expect(data.taskById(task.id)?.updatedAt).toBe('2026-10-29T12:00:05Z')
+  expect(data.taskById(task.id)?.number).toBe(88)
+  // 3. 若当前存在未提交草稿，则绝不覆写 editVersion 或文本
+  data.patchTask(task.id,{title:'正在输入中的草稿'})
+  vi.mocked(fetchTasks).mockResolvedValueOnce([{
+    ...JSON.parse(JSON.stringify(task)),
+    title:'远端另一版本',
+    editVersion:'ev3',
+    subtaskVersion:'sv3',
+  }])
+  await data.hydrate(['tasks'])
+  expect(data.taskById(task.id)?.title).toBe('正在输入中的草稿')
+  expect(data.taskById(task.id)?.editVersion).toBe('ev2')
+})

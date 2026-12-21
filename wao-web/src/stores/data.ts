@@ -433,7 +433,7 @@ export const useDataStore = defineStore('data', () => {
         if (!requestCurrent()) return loadedTasks
         loadedTasks = loadedTasks.filter(task => !taskDeletionBlocked(task.id))
         const protectedIds = taskProtectedIds()
-        mergeList(tasks.value, loadedTasks, protectedIds)
+        mergeList(tasks.value, loadedTasks, protectedIds, syncProtectedTaskMeta)
         rememberSubBases(loadedTasks, protectedIds)
         // 只叠加仍未收到服务端确认的本地草稿，避免刷新把刚输入的长文本吞掉。
         // 草稿里的 subtaskVersion 可能早于服务端已确认的版本，保存时由冲突合并兜底。
@@ -598,7 +598,12 @@ export const useDataStore = defineStore('data', () => {
       if (Array.isArray(p)) mergeList(projects.value, p)
       if (Array.isArray(t)) {
         const protectedIds = taskProtectedIds(requestedAt)
-        mergeList(tasks.value, t.filter(task => !taskDeletionBlocked(task.id)), protectedIds)
+        mergeList(
+          tasks.value,
+          t.filter(task => !taskDeletionBlocked(task.id)),
+          protectedIds,
+          syncProtectedTaskMeta,
+        )
         rememberSubBases(t, protectedIds)
       }
     } catch {
@@ -646,8 +651,12 @@ export const useDataStore = defineStore('data', () => {
         const remote = await apiGetTask(change.taskId)
         if (requestIdentity !== `${useSessionStore().account?.accountId}:${useSessionStore().userId}`) return
         const freshProtected = taskProtectedIds(requestedAt)
-        if (freshProtected.has(remote.id) || taskDeletionBlocked(remote.id)) continue
+        if (taskDeletionBlocked(remote.id)) continue
         const existing = tasks.value.find((item) => item.id === remote.id)
+        if (freshProtected.has(remote.id)) {
+          if (existing) syncProtectedTaskMeta(existing, remote)
+          continue
+        }
         if (existing) assignChangedFields(existing, remote)
         else tasks.value.push(remote)
         rememberSubBases([remote], freshProtected)
@@ -686,9 +695,31 @@ export const useDataStore = defineStore('data', () => {
     void syncTasksIncremental(hint.changes)
   }
 
+  /** 处于 EDIT_GUARD_MS 内但无未提交草稿且未 persisting 时，仅回填纯服务端元字段，不触碰用户文本。 */
+  function syncProtectedTaskMeta(existing: Task, incoming: Task) {
+    if (taskDrafts.value[existing.id] || taskPersisting[existing.id] || lockedSubtaskIds.has(existing.id)) return
+    if (incoming.editVersion !== undefined && incoming.editVersion !== existing.editVersion) {
+      existing.editVersion = incoming.editVersion
+    }
+    if (incoming.subtaskVersion !== undefined && incoming.subtaskVersion !== existing.subtaskVersion) {
+      existing.subtaskVersion = incoming.subtaskVersion
+    }
+    if (incoming.updatedAt !== undefined && incoming.updatedAt !== existing.updatedAt) {
+      existing.updatedAt = incoming.updatedAt
+    }
+    if (incoming.number !== undefined && incoming.number !== existing.number) {
+      existing.number = incoming.number
+    }
+  }
+
   /** 用服务端列表就地合并本地数组：更新已存在项、追加新项、移除已删除项，保持数组引用稳定。 */
-  function mergeList<T extends { id: string }>(local: T[], remote: T[], protectedIds = new Set<string>()) {
-    mergeServerList(local, remote, protectedIds, pendingTaskIds)
+  function mergeList<T extends { id: string }>(
+    local: T[],
+    remote: T[],
+    protectedIds = new Set<string>(),
+    onProtectedMatch?: (existing: T, incoming: T) => void,
+  ) {
+    mergeServerList(local, remote, protectedIds, pendingTaskIds, onProtectedMatch)
   }
 
   function startSync() {
@@ -1032,8 +1063,15 @@ export const useDataStore = defineStore('data', () => {
     }).catch(async (cause: unknown) => {
       if (!isCurrentRequest()) return false
       const message = cause instanceof Error ? cause.message : ''
+      const status = (cause as { status?: number; response?: { status?: number } })?.status
+        ?? (cause as { response?: { status?: number } })?.response?.status
       markSaved(`doc:${id}`, false, message)
-      if (message.includes('其他窗口') || message.includes('刷新后处理')) {
+      const isConflictError =
+        status === 409 ||
+        message.includes('其他窗口') ||
+        message.includes('刷新后处理') ||
+        message.includes('内容已修改')
+      if (isConflictError) {
         try {
           const remote = await fetchDoc(id)
           if (isCurrentRequest()) docConflicts[id] = remote
@@ -1194,6 +1232,68 @@ export const useDataStore = defineStore('data', () => {
     await removeDocumentDraft(useSessionStore().userId || 'anonymous', id).catch(() => undefined)
   }
 
+  /** 桌面端本地优先自收敛后安全下调文档 rev 与无冲突草稿的 baseRev，消除假 409 死循环。 */
+  function convergeDocRev(id: string, rev: number, syncedFromRev?: number): boolean {
+    if (!id || !Number.isSafeInteger(rev) || rev <= 0) return false
+    const current = docs[id]
+    const edit = docEdits.value[id]
+    const matchesSelfConvergence =
+      syncedFromRev != null &&
+      ((current?.rev ?? 0) === syncedFromRev || edit?.baseRev === syncedFromRev)
+    if (!matchesSelfConvergence) {
+      if (current && !docPending(id) && !docConflicts[id] && rev > (current.rev ?? 0)) {
+        docs[id] = { ...current, rev }
+        return true
+      }
+      return false
+    }
+    if (current && current.rev !== rev) {
+      docs[id] = { ...current, rev }
+    }
+    if (edit && !docConflicts[id] && edit.baseRev === syncedFromRev) {
+      edit.baseRev = rev
+      if (docs[id]) scheduleLocalDocDraft(id, edit, docs[id]!)
+    }
+    return true
+  }
+
+  /**
+   * 重试保存前检查是否为本地自收敛导致的 rev 落后：
+   * 若远端正文与标题与本地基线完全一致（无他人改动），则安全对齐最新 rev 并允许立即重试；
+   * 若远端正文或标题已变，则切入真正的冲突处理，绝不静默覆盖他人编辑。
+   */
+  async function refreshDocRevForRetry(id: string): Promise<boolean> {
+    const base = docs[id]
+    const edit = docEdits.value[id]
+    if (!base || !edit) return false
+    const generation = docMemberGeneration
+    const lifecycle = docLifecycleVersions[id] ?? 0
+    try {
+      const remote = await fetchDoc(id)
+      if (generation !== docMemberGeneration || lifecycle !== (docLifecycleVersions[id] ?? 0)) return false
+      const latestBase = docs[id]
+      const latestEdit = docEdits.value[id]
+      if (!latestBase || !latestEdit) return false
+      const sameContent =
+        remote.title === latestBase.title &&
+        sameJson(resolvedRichContent(remote), resolvedRichContent(latestBase))
+      if (!sameContent) {
+        docConflicts[id] = remote
+        return false
+      }
+      const nextRev = remote.rev ?? 1
+      if (latestBase.rev !== nextRev) {
+        docs[id] = { ...latestBase, rev: nextRev }
+      }
+      latestEdit.baseRev = nextRev
+      delete docConflicts[id]
+      scheduleLocalDocDraft(id, latestEdit, docs[id]!)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** 本机离线新建的 local-* 文档同步获得真实服务端 ID 后，平滑迁移内存草稿、目录与保存状态。 */
   function migrateLocalDocId(localId: string, remoteId: string): boolean {
     if (!localId || !remoteId || localId === remoteId) return false
@@ -1249,6 +1349,97 @@ export const useDataStore = defineStore('data', () => {
       docPersistTimers[remoteId] = setTimeout(() => void persistDocNow(remoteId), 100)
     }
     return true
+  }
+
+  /** 本机离线新建的 local-* 清单同步获得真实服务端 ID 后，级联更新内存项目、任务与任务草稿引用。 */
+  function migrateLocalProjectId(localId: string, remoteId: string): boolean {
+    if (!localId || !remoteId || localId === remoteId) return false
+    let migrated = false
+    const localIdx = projects.value.findIndex((p) => p.id === localId)
+    if (localIdx >= 0) {
+      const hasRemote = projects.value.some((p) => p.id === remoteId)
+      if (hasRemote) projects.value.splice(localIdx, 1)
+      else projects.value[localIdx]!.id = remoteId
+      migrated = true
+    }
+    for (const task of tasks.value) {
+      if (task.project === localId) {
+        task.project = remoteId
+        migrated = true
+      }
+    }
+    for (const draft of Object.values(taskDrafts.value)) {
+      if (draft.project === localId) {
+        draft.project = remoteId
+        storeTaskDraft(draft)
+        migrated = true
+      }
+    }
+    return migrated
+  }
+
+  /** 本机离线新建的 local-* 知识库获得真实服务端 ID 后，同步迁移内存目录与文档引用。 */
+  function migrateLocalKbId(localId: string, remoteId: string): boolean {
+    if (!localId || !remoteId || localId === remoteId) return false
+    let migrated = false
+    const localIdx = kbs.value.findIndex((k) => k.id === localId)
+    if (localIdx >= 0) {
+      const hasRemote = kbs.value.some((k) => k.id === remoteId)
+      if (hasRemote) kbs.value.splice(localIdx, 1)
+      else kbs.value[localIdx]!.id = remoteId
+      migrated = true
+    }
+    for (const doc of Object.values(docs)) {
+      if (doc.kbId === localId) {
+        doc.kbId = remoteId
+        migrated = true
+      }
+    }
+    if (archivedDocIds.value[localId]) {
+      const moved = archivedDocIds.value[localId]!
+      const { [localId]: _dropped, ...rest } = archivedDocIds.value
+      archivedDocIds.value = {
+        ...rest,
+        [remoteId]: [...new Set([...(rest[remoteId] ?? []), ...moved])],
+      }
+      migrated = true
+    }
+    return migrated
+  }
+
+  /** 本机离线新建的 local-* 知识库分组获得真实服务端 ID 后，同步迁移内存分组与文档引用。 */
+  function migrateLocalFolderId(localId: string, remoteId: string): boolean {
+    if (!localId || !remoteId || localId === remoteId) return false
+    let migrated = false
+    for (const kb of kbs.value) {
+      for (const folder of kb.folders) {
+        if (folder.id === localId) {
+          folder.id = remoteId
+          migrated = true
+        }
+      }
+      if (kb.directory) {
+        const nextDir: Record<string, string> = {}
+        let dirChanged = false
+        for (const [k, v] of Object.entries(kb.directory)) {
+          const nk = k === `f:${localId}` ? `f:${remoteId}` : k
+          const nv = v === `f:${localId}` ? `f:${remoteId}` : v
+          if (nk !== k || nv !== v) dirChanged = true
+          nextDir[nk] = nv
+        }
+        if (dirChanged) {
+          kb.directory = nextDir
+          migrated = true
+        }
+      }
+    }
+    for (const doc of Object.values(docs)) {
+      if (doc.folderId === localId) {
+        doc.folderId = remoteId
+        migrated = true
+      }
+    }
+    return migrated
   }
 
   /** 汇总当前尚未同步到服务器的文档与任务，供桌面端升级拦截弹窗展示。 */
@@ -3544,7 +3735,7 @@ export const useDataStore = defineStore('data', () => {
     areaById, projectById, taskById, tasksByProject, kbById, docById,
     isDocArchived, archivedDocsOf, areaColor,
     docEdits, docConflicts, docDraftErrors, setDocEdit, flushLocalDocDraft, persistDocNow, restoreDocumentDraft, docOf, docPending, saveState, markSaving, markSaved,
-    hasActualDocChanges, discardDocDraft, migrateLocalDocId, inspectUnsavedForUpgrade,
+    hasActualDocChanges, discardDocDraft, convergeDocRev, refreshDocRevForRetry, migrateLocalDocId, migrateLocalProjectId, migrateLocalKbId, migrateLocalFolderId, inspectUnsavedForUpgrade,
     useServerDoc, saveDocConflictCopy,
     applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveKnowledgeNode,
     addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc,

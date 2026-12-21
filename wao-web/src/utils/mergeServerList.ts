@@ -28,6 +28,7 @@ export function mergeServerList<T extends { id: string }>(
   remote: T[],
   protectedIds: ReadonlySet<string> = new Set(),
   pendingIds: ReadonlySet<string> = new Set(),
+  onProtectedMatch?: (existing: T, incoming: T) => void,
 ): void {
   const byId = new Map(local.map(item => [item.id, item]))
   const remoteIds = new Set<string>()
@@ -36,6 +37,7 @@ export function mergeServerList<T extends { id: string }>(
     const existing = byId.get(item.id)
     if (existing) {
       if (!protectedIds.has(item.id)) assignChangedFields(existing, item)
+      else onProtectedMatch?.(existing, item)
     } else {
       local.push(item)
       byId.set(item.id, item)

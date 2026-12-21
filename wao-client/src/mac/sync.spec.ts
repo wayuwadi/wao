@@ -313,3 +313,94 @@ it("删除、共享变化和归属变化不能自动覆盖，冻结中的请求�
   expect(waiting.flight).toEqual(flight);
   expect(waiting.copies).toBeUndefined();
 });
+
+it("任务 409 冲突拉取时互不冲突字段自动三方合并，同字段冲突保留副本供提醒", () => {
+  const base = {
+    ...create("task").value,
+    id: "t-merge",
+    title: "原标题",
+    body: "原正文",
+    status: "待办",
+    due: "2026-12-20",
+    version: "ev1",
+  };
+  const localRow: Row = {
+    ...create("task"),
+    base,
+    dirty: true,
+    blocked: "版本冲突",
+    value: { ...base, body: "我补充的正文", status: "已完成" },
+    web: {
+      id: "t-merge",
+      title: "原标题",
+      desc: "我补充的正文",
+      status: "已完成",
+      due: "2026-12-20",
+      pr: "P2",
+      owner: "m1",
+      subs: [],
+      editVersion: "ev1",
+      subtaskVersion: "sv1",
+      localOperation: "op-old",
+    },
+  };
+  // 远端仅修改了截止日期和新增评论（与本地修改的 body/status 互不冲突）
+  const remoteDisjoint = { ...base, due: "2026-12-25", version: "ev2" };
+  const [merged] = reconcile([localRow], "task", {
+    items: [remoteDisjoint],
+    web: {
+      "t-merge": {
+        id: "t-merge",
+        title: "原标题",
+        desc: "原正文",
+        status: "待办",
+        due: "2026-12-25",
+        pr: "P2",
+        owner: "m1",
+        subs: [],
+        comments: [{ id: "c1", text: "远端评论" }],
+        editVersion: "ev2",
+        subtaskVersion: "sv1",
+      },
+    },
+    removed: [],
+    more: false,
+    total: 1,
+  });
+  expect(merged.dirty).toBe(true);
+  expect(merged.blocked).toBeUndefined();
+  expect(merged.copies).toBeUndefined();
+  expect(merged.value.body).toBe("我补充的正文");
+  expect(merged.value.status).toBe("已完成");
+  expect(merged.value.due).toBe("2026-12-25");
+  expect(merged.web?.editVersion).toBe("ev2");
+  expect(merged.web?.comments).toEqual([{ id: "c1", text: "远端评论" }]);
+  expect(merged.web?.localOperation).not.toBe("op-old");
+
+  // 远端与本地同时修改了正文 body（真实同字段冲突）-> 保留本地副本 copies
+  const remoteConflict = { ...base, body: "别人改的正文", version: "ev3" };
+  const [conflicted] = reconcile([localRow], "task", {
+    items: [remoteConflict],
+    web: {
+      "t-merge": {
+        id: "t-merge",
+        title: "原标题",
+        desc: "别人改的正文",
+        status: "待办",
+        due: "2026-12-20",
+        pr: "P2",
+        owner: "m1",
+        subs: [],
+        editVersion: "ev3",
+        subtaskVersion: "sv1",
+      },
+    },
+    removed: [],
+    more: false,
+    total: 1,
+  });
+  expect(conflicted.dirty).toBeFalsy();
+  expect(conflicted.value.body).toBe("别人改的正文");
+  expect(conflicted.copies).toHaveLength(1);
+  expect(conflicted.copies?.[0].value.body).toBe("我补充的正文");
+});

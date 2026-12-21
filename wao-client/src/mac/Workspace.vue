@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import { savePeerWindowsBestEffort, withSavedWindows } from "./uiWindows";
-import { localPreview, upsertRemoteDocRow } from "./transport";
+import { localPreview, upsertRemoteDocRow, upsertRemoteTaskRow } from "./transport";
 import { drawingCache } from "./drawingCache";
 import { formatUpdateChangeAuthor, formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
@@ -55,6 +55,7 @@ import { requiresLoginPassword } from "../../../wao-web/src/utils/desktopLogin";
 import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
   acknowledge,
+  cascadeAliasesInRows,
   taskEnvelope,
   taskSaved,
   create,
@@ -892,7 +893,7 @@ async function lock() {
   assetFailures.value = {};
   nowTick.value = seconds();
 }
-async function pushTask(row: Row, check: () => void) {
+async function pushTask(row: Row, check: () => void, liveConflictKeys?: Set<string>) {
   const taskFlight = taskEnvelope(row);
   await persist([{ ...row, taskFlight }]);
   check();
@@ -915,14 +916,33 @@ async function pushTask(row: Row, check: () => void) {
   const live = rows.value.find((r) => r.key === row.key);
   if (!live) return;
   if ([400, 403, 404, 409, 422].includes(response.status)) {
+    const isConflict = response.status === 409;
+    if (isConflict) liveConflictKeys?.add(live.key);
     await persist([
       {
         ...live,
         taskFlight: undefined,
-        blocked: response.status === 409 ? "版本冲突" : "任务未获确认",
+        blocked: isConflict ? "版本冲突" : "任务未获确认",
         refresh: true,
       },
     ]);
+    if (!isConflict) {
+      const title = live.value.title || "未命名任务";
+      const reason = typeof result?.message === "string" && result.message ? `（${result.message}）` : "";
+      toast(
+        `任务「${title}」未能同步${reason}，本机修改已保留`,
+        "ri-error-warning-line",
+        {
+          key: `sync-blocked:${live.value.id}`,
+          action: {
+            label: "查看详情",
+            run: () => {
+              settings.value = true;
+            },
+          },
+        },
+      );
+    }
     return;
   }
   if (!response.ok || result.code !== 0)
@@ -1104,13 +1124,63 @@ async function sync(trigger: SyncTrigger = "write") {
     let replayedCount = 0;
     if (domainStore.outboxCount() > 0) {
       message.value = "提交本地更改";
-      const summary = await domainStore.replay(sendDirectToServer);
+      const replayedDocUpdates: Array<Record<string, unknown>> = [];
+      const replayedTaskUpdates: Array<Record<string, unknown>> = [];
+      const replayedKbDirMoves = new Set<string>();
+      const summary = await domainStore.replay(async (req) => {
+        const res = await sendDirectToServer(req);
+        if (res.status >= 200 && res.status < 300) {
+          const envelope = res.data as { code?: number; data?: Record<string, unknown> } | null;
+          if (envelope?.code === 0) {
+            const pathOnly = req.url.split("?")[0] || "";
+            const method = req.method.toLowerCase();
+            if (
+              ((method === "patch" && /^\/api\/docs\/[^/]+$/.test(pathOnly)) ||
+                (method === "put" && /^\/api\/docs\/notes\/[^/]+$/.test(pathOnly))) &&
+              envelope.data &&
+              typeof envelope.data === "object" &&
+              typeof envelope.data.id === "string"
+            ) {
+              replayedDocUpdates.push(envelope.data);
+            } else if (
+              method === "put" &&
+              /^\/api\/tasks\/[^/]+\/operations\/[^/]+$/.test(pathOnly) &&
+              envelope.data &&
+              typeof envelope.data === "object" &&
+              typeof envelope.data.id === "string"
+            ) {
+              replayedTaskUpdates.push(envelope.data);
+            } else if (method === "put") {
+              const kbDirMatch = /^\/api\/kbs\/([^/]+)\/directory-parent$/.exec(pathOnly);
+              if (kbDirMatch) {
+                replayedKbDirMoves.add(decodeURIComponent(kbDirMatch[1]));
+              }
+            }
+          }
+        }
+        return res;
+      });
       check();
       replayedCount = summary.synced;
+      const replayHost = {
+        account: account.value,
+        rows: rows.value,
+        persist,
+        online: online.value,
+        offline: offline.value,
+        domainStore,
+        open,
+        lock,
+        preference,
+        sync,
+      };
       const aliasedLocalIds = Object.keys(summary.aliases);
       if (aliasedLocalIds.length) {
         const replacedLocalIds = new Set<string>();
         const replayedDocAliases: Record<string, string> = {};
+        const replayedProjectAliases: Record<string, string> = {};
+        const replayedKbAliases: Record<string, string> = {};
+        const replayedFolderAliases: Record<string, string> = {};
         for (const [localId, remoteId] of Object.entries(summary.aliases)) {
           domainStore.rememberAlias(localId, remoteId);
           const created = summary.createdPayloads?.[localId];
@@ -1121,18 +1191,7 @@ async function sync(trigger: SyncTrigger = "write") {
             typeof created.data === "object"
           ) {
             await upsertRemoteDocRow(
-              {
-                account: account.value,
-                rows: rows.value,
-                persist,
-                online: online.value,
-                offline: offline.value,
-                domainStore,
-                open,
-                lock,
-                preference,
-                sync,
-              },
+              replayHost,
               created.data as Record<string, unknown>,
               localId,
             );
@@ -1143,8 +1202,27 @@ async function sync(trigger: SyncTrigger = "write") {
             (existingLocal.value.kind === "doc" || existingLocal.value.kind === "note")
           ) {
             replayedDocAliases[localId] = remoteId;
+          } else if (
+            created?.domain === "projects" ||
+            existingLocal?.value.kind === "project"
+          ) {
+            replayedProjectAliases[localId] = remoteId;
+          } else if (
+            created?.domain === "kbs" ||
+            existingLocal?.value.kind === "kb"
+          ) {
+            replayedKbAliases[localId] = remoteId;
+          } else if (created?.domain === "knowledge") {
+            replayedFolderAliases[localId] = remoteId;
           }
         }
+        // Cascade local-* aliases to all referencing task/doc/kb rows BEFORE purging local rows.
+        const cascadedRows = cascadeAliasesInRows(
+          rows.value,
+          summary.aliases,
+          account.value?.accountId !== "local",
+        );
+        if (cascadedRows.length) await store(cascadedRows);
         const toPurge = rows.value
           .filter(
             (r) =>
@@ -1154,10 +1232,60 @@ async function sync(trigger: SyncTrigger = "write") {
           )
           .map((r) => ({ ...r, purge: true }));
         if (toPurge.length) await store(toPurge);
-        if (Object.keys(replayedDocAliases).length) {
-          notifyIdAliases(replayedDocAliases);
-        }
+        notifyIdAliases({
+          docs: replayedDocAliases,
+          projects: replayedProjectAliases,
+          kbs: replayedKbAliases,
+          folders: replayedFolderAliases,
+        });
         syncedFingerprints = {};
+      }
+      if (replayedDocUpdates.length) {
+        const replayedDocRevisions: Record<string, { rev: number; syncedFromRev?: number }> = {};
+        for (const docPayload of replayedDocUpdates) {
+          replayHost.rows = rows.value;
+          const updatedRow = await upsertRemoteDocRow(
+            replayHost,
+            docPayload,
+            undefined,
+            { selfConverged: true },
+          );
+          if (updatedRow && !updatedRow.dirty) {
+            const nextRev = Number(
+              updatedRow.web?.rev || Number(updatedRow.value.version?.split(":")[0]) || 0,
+            );
+            if (Number.isSafeInteger(nextRev) && nextRev > 0) {
+              replayedDocRevisions[updatedRow.value.id] = {
+                rev: nextRev,
+                ...(updatedRow.syncedFromRev !== undefined
+                  ? { syncedFromRev: updatedRow.syncedFromRev }
+                  : {}),
+              };
+            }
+          }
+        }
+        if (Object.keys(replayedDocRevisions).length) {
+          notifyDocRevisions(replayedDocRevisions);
+        }
+      }
+      if (replayedTaskUpdates.length) {
+        for (const taskPayload of replayedTaskUpdates) {
+          replayHost.rows = rows.value;
+          await upsertRemoteTaskRow(replayHost, taskPayload);
+        }
+      }
+      if (replayedKbDirMoves.size) {
+        const affectedDocs = rows.value
+          .filter(
+            (r) =>
+              !r.dirty &&
+              !r.deleted &&
+              r.value.kind === "doc" &&
+              r.value.parent &&
+              replayedKbDirMoves.has(r.value.parent),
+          )
+          .map((r) => ({ ...r, refresh: true }));
+        if (affectedDocs.length) await store(affectedDocs);
       }
       if (summary.synced > 0) syncedFingerprints = {};
     }
@@ -1205,6 +1333,8 @@ async function sync(trigger: SyncTrigger = "write") {
       message.value = "同步" + labels[kind];
       let pushedKind = false;
       const drawingLocalIds: Record<string, string[]> = {};
+      const docLocalIds: Record<string, string[]> = {};
+      const liveConflictKeys = new Set<string>();
       for (const key of pendingKeys) {
         check();
         let r = rows.value.find((r) => r.key === key);
@@ -1265,7 +1395,7 @@ async function sync(trigger: SyncTrigger = "write") {
         }
         if (r.deadline && r.deadline <= seconds()) continue;
         if (kind === "task" && (r.taskFlight || r.web?.localOperation)) {
-          await pushTask(r, check);
+          await pushTask(r, check, liveConflictKeys);
           continue;
         }
         const flight = outgoing(r);
@@ -1284,13 +1414,19 @@ async function sync(trigger: SyncTrigger = "write") {
               : result.error === "missing"
                 ? "资源不可用"
                 : "请检查内容后重试";
+          if (result.error === "conflict") liveConflictKeys.add(live.key);
           await store([{ ...live, blocked, flight: undefined }]);
         } else {
           await store(acknowledge(rows.value, live, result));
           if (live.value.id.startsWith("local-") && result.id && result.id !== live.value.id) {
             domainStore.rememberAlias(live.value.id, result.id);
             if (live.value.kind === "doc" || live.value.kind === "note") {
-              notifyIdAliases({ [live.value.id]: result.id });
+              notifyIdAliases({ docs: { [live.value.id]: result.id } });
+              (docLocalIds[result.id] ??= []).push(live.value.id);
+            } else if (live.value.kind === "project") {
+              notifyIdAliases({ projects: { [live.value.id]: result.id } });
+            } else if (live.value.kind === "kb") {
+              notifyIdAliases({ kbs: { [live.value.id]: result.id } });
             } else if (live.value.kind === "drawing") {
               (drawingLocalIds[result.id] ??= []).push(live.value.id);
             }
@@ -1319,6 +1455,7 @@ async function sync(trigger: SyncTrigger = "write") {
           { kind, known: { ...known, ...seen } },
         );
         check();
+        const prevByKey = new Map(rows.value.map((r) => [r.key, r]));
         const changes = reconcile(rows.value, kind, page);
         if (page.items.length || page.removed.length) updated.add(kind);
         for (const item of page.items) seen[item.id] = item.version!;
@@ -1338,6 +1475,67 @@ async function sync(trigger: SyncTrigger = "write") {
         }
         await store(changes);
         check();
+        for (const changedRow of changes) {
+          const prevRow = prevByKey.get(changedRow.key);
+          if (
+            kind === "task" &&
+            prevRow &&
+            needsConflictPull(prevRow) &&
+            changedRow.dirty &&
+            !changedRow.blocked
+          ) {
+            pendingWriteSync = true;
+          }
+          if (
+            (changedRow.copies?.length ?? 0) > (prevRow?.copies?.length ?? 0) &&
+            (liveConflictKeys.has(changedRow.key) || !prevRow?.blocked)
+          ) {
+            const label = labels[changedRow.value.kind] || "内容";
+            const title = changedRow.value.title || `未命名${label}`;
+            toast(
+              `${label}「${title}」存在版本冲突，已保留本机修改副本，请点击核对`,
+              "ri-error-warning-line",
+              {
+                key: `sync-conflict:${changedRow.value.id}`,
+                action: {
+                  label: "查看副本",
+                  run: () => {
+                    settings.value = true;
+                  },
+                },
+              },
+            );
+          }
+        }
+        if (kind === "doc" || kind === "note") {
+          const docRevisions: Record<string, { rev: number; syncedFromRev?: number }> = {};
+          for (const changedRow of changes) {
+            const nextRev = Number(
+              changedRow.web?.rev || Number(changedRow.value.version?.split(":")[0]) || 0,
+            );
+            if (
+              (changedRow.value.kind === "doc" || changedRow.value.kind === "note") &&
+              !changedRow.dirty &&
+              !changedRow.purge &&
+              Number.isSafeInteger(nextRev) &&
+              nextRev > 0
+            ) {
+              const revPayload = {
+                rev: nextRev,
+                ...(changedRow.syncedFromRev !== undefined
+                  ? { syncedFromRev: changedRow.syncedFromRev }
+                  : {}),
+              };
+              docRevisions[changedRow.value.id] = revPayload;
+              for (const localId of docLocalIds[changedRow.value.id] ?? []) {
+                docRevisions[localId] = revPayload;
+              }
+            }
+          }
+          if (Object.keys(docRevisions).length) {
+            notifyDocRevisions(docRevisions);
+          }
+        }
         if (kind === "drawing") {
           const drawingRevisions: Record<string, { revision: number; syncedFromRevision?: number }> = {};
           for (const changedRow of changes) {
@@ -1417,9 +1615,25 @@ async function sync(trigger: SyncTrigger = "write") {
 function notifyWorkspace(kinds: Kind[]) {
   window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: kinds }));
 }
-function notifyIdAliases(docs: Record<string, string>) {
-  if (!Object.keys(docs).length) return;
-  window.dispatchEvent(new CustomEvent("wao-id-aliases", { detail: { docs } }));
+function notifyIdAliases(aliases: {
+  docs?: Record<string, string>;
+  projects?: Record<string, string>;
+  kbs?: Record<string, string>;
+  folders?: Record<string, string>;
+}) {
+  if (
+    !Object.keys(aliases.docs || {}).length &&
+    !Object.keys(aliases.projects || {}).length &&
+    !Object.keys(aliases.kbs || {}).length &&
+    !Object.keys(aliases.folders || {}).length
+  ) {
+    return;
+  }
+  window.dispatchEvent(new CustomEvent("wao-id-aliases", { detail: aliases }));
+}
+function notifyDocRevisions(revisions: Record<string, { rev: number; syncedFromRev?: number }>) {
+  if (!Object.keys(revisions).length) return;
+  window.dispatchEvent(new CustomEvent("wao-doc-revisions", { detail: revisions }));
 }
 function notifyDrawingRevisions(revisions: Record<string, { revision: number; syncedFromRevision?: number }>) {
   if (!Object.keys(revisions).length) return;

@@ -1373,3 +1373,247 @@ it("全局快捷键二次按下主窗模式完整状态机：后台/隐藏唤起
     view.unmount();
   }
 });
+
+it("localFirst 回放 PATCH 文档与新建清单 alias 时刷新 base 版本、派发 wao-doc-revisions 与 wao-id-aliases，且 pushTask 真 409 弹出冲突提醒", async () => {
+  localStorage.setItem("wao-local-first", "1");
+  const docRow: Row = {
+    key: "k-doc",
+    value: {
+      id: "doc1",
+      kind: "doc",
+      title: "架构文档",
+      body: "第2次正文",
+      shared: false,
+      parent: "kb1",
+      folder: "fld1",
+      version: "5:false:fld1",
+    },
+    base: {
+      id: "doc1",
+      kind: "doc",
+      title: "架构文档",
+      body: "旧正文",
+      shared: false,
+      parent: "kb1",
+      folder: "fld1",
+      version: "5:false:fld1",
+    },
+    deadline: 0,
+    files: [],
+    dirty: false,
+    web: { id: "doc1", kbId: "kb1", folderId: "fld1", title: "架构文档", rev: 7, pageType: "document" },
+  };
+  const projRow: Row = {
+    key: "k-proj",
+    value: {
+      id: "local-proj1",
+      kind: "project",
+      title: "Amer开发",
+      body: "",
+      shared: false,
+    },
+    deadline: 0,
+    files: [],
+    dirty: false,
+    web: { id: "local-proj1", name: "Amer开发" },
+  };
+  const childTaskRow: Row = {
+    key: "k-child-task",
+    value: {
+      id: "t-child",
+      kind: "task",
+      title: "新清单任务",
+      body: "我的修改",
+      status: "待办",
+      shared: false,
+      parent: "local-proj1",
+      version: "ev1",
+    },
+    base: {
+      id: "t-child",
+      kind: "task",
+      title: "新清单任务",
+      body: "初始正文",
+      status: "待办",
+      shared: false,
+      parent: "local-proj1",
+      version: "ev1",
+    },
+    deadline: 0,
+    files: [],
+    dirty: true,
+    web: {
+      id: "t-child",
+      title: "新清单任务",
+      desc: "我的修改",
+      status: "待办",
+      project: "local-proj1",
+      subs: [],
+      editVersion: "ev1",
+      subtaskVersion: "sv1",
+      localOperation: "op-child-1",
+    },
+  };
+  let diskRows: Row[] = [docRow, projRow, childTaskRow];
+  const outbox = [
+    {
+      id: "op:proj-create",
+      domain: "projects",
+      method: "post",
+      path: "/api/projects",
+      query: "",
+      body: { name: "Amer开发" },
+      createdAt: 1,
+      attempts: 0,
+      lastError: null,
+    },
+    {
+      id: "coalesce:doc:doc1",
+      domain: "docs",
+      method: "patch",
+      path: "/api/docs/doc1",
+      query: "",
+      body: { title: "架构文档", expectedRev: 5, tags: ["同步"] },
+      createdAt: 2,
+      attempts: 0,
+      lastError: null,
+    },
+  ];
+  const domainCache = {
+    "_meta:outbox": {
+      payload: {
+        localIds: { "op:proj-create": "local-proj1" },
+        aliases: {},
+        headers: {},
+      },
+      updatedAt: 1,
+    },
+  };
+
+  const docRevisionsEvents: Array<Record<string, { rev: number; syncedFromRev?: number }>> = [];
+  const aliasEvents: Array<{ docs?: Record<string, string>; projects?: Record<string, string> }> = [];
+  const onDocRev = (e: Event) => docRevisionsEvents.push((e as CustomEvent).detail);
+  const onAliases = (e: Event) => aliasEvents.push((e as CustomEvent).detail);
+  window.addEventListener("wao-doc-revisions", onDocRev);
+  window.addEventListener("wao-id-aliases", onAliases);
+
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || "GET").toUpperCase();
+    if (method === "POST" && url === "/api/projects") {
+      return new Response(
+        JSON.stringify({ code: 0, data: { id: "p_real_1", name: "Amer开发" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (method === "PATCH" && url === "/api/docs/doc1") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            id: "doc1",
+            kbId: "kb1",
+            folderId: "fld1",
+            title: "架构文档",
+            content: { version: 1, document: null, markdown: "第2次正文" },
+            rev: 6,
+            bodyLoaded: true,
+            detailLoaded: true,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (method === "PUT" && url.startsWith("/api/tasks/t-child/operations/")) {
+      const sent = JSON.parse(String(init?.body || "{}"));
+      expect(sent.task.project).toBe("p_real_1");
+      return new Response(
+        JSON.stringify({ code: 1, message: "版本冲突" }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ code: 0, data: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  remote.mockImplementation(async (cmd, { action, args } = {}) => {
+    if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode(JSON.stringify(diskRows)).buffer;
+    if (action === "domain_cache_all") return domainCache;
+    if (action === "outbox_list") return outbox;
+    if (action === "sync/status") return { protocol: 1 };
+    if (action === "sync/bootstrap" || action === "sync/pull") {
+      if (args.kind === "task") {
+        const remoteTaskItem = {
+          id: "t-child",
+          kind: "task",
+          title: "新清单任务",
+          body: "他人并发修改",
+          status: "待办",
+          shared: true,
+          parent: "p_real_1",
+          version: "ev2",
+        };
+        return {
+          items: [remoteTaskItem],
+          web: {
+            "t-child": {
+              id: "t-child",
+              title: "新清单任务",
+              desc: "他人并发修改",
+              status: "待办",
+              project: "p_real_1",
+              subs: [],
+              editVersion: "ev2",
+              subtaskVersion: "sv1",
+            },
+          },
+          removed: [],
+          more: false,
+          total: 1,
+        };
+      }
+      return { items: [], removed: [], more: false, total: 0 };
+    }
+    if (action === "commit") {
+      const batch = args.rows as Row[];
+      const byKey = new Map(batch.map((r) => [r.key, r]));
+      diskRows = [
+        ...batch.filter((r) => !r.purge && r.deadline >= 0),
+        ...diskRows.filter((r) => !byKey.has(r.key)),
+      ];
+    }
+  });
+
+  const view = mount(Workspace);
+  try {
+    for (const dialog of view.findAll("dialog")) Object.assign(dialog.element, { showModal: vi.fn() });
+    await view.vm.open({ profile: "p1" });
+    await flushPromises();
+
+    // 1. project alias 级联迁移并派发 wao-id-aliases({ projects })
+    expect(aliasEvents.some((ev) => ev.projects?.["local-proj1"] === "p_real_1")).toBe(true);
+    // 2. PATCH /api/docs/doc1 回放后收敛 rev 7->6，更新 base.version 并派发 wao-doc-revisions
+    expect(docRevisionsEvents.some((ev) => ev.doc1?.rev === 6 && ev.doc1?.syncedFromRev === 7)).toBe(true);
+    const savedDoc = diskRows.find((r) => r.value.id === "doc1");
+    expect(savedDoc?.base?.version).toBe("6:false:fld1");
+    expect(savedDoc?.syncedFromRev).toBe(7);
+    // 3. t-child 迁移到 p_real_1 后尝试推送遭遇真实同字段 409 -> 保留 copies 且弹出可见冲突提醒
+    const savedTask = diskRows.find((r) => r.value.id === "t-child");
+    expect(savedTask?.value.parent).toBe("p_real_1");
+    expect(savedTask?.copies).toHaveLength(1);
+    expect(savedTask?.copies?.[0]?.value.body).toBe("我的修改");
+    expect(
+      useToastHost().items.some(
+        (item) => item.key === "sync-conflict:t-child" && item.text.includes("存在版本冲突"),
+      ),
+    ).toBe(true);
+  } finally {
+    window.removeEventListener("wao-doc-revisions", onDocRev);
+    window.removeEventListener("wao-id-aliases", onAliases);
+    fetchSpy.mockRestore();
+    view.unmount();
+  }
+});

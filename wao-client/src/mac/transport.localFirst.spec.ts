@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import axios from "../../../wao-web/node_modules/axios/index.js";
 import { createLocalStore } from "./localStore";
-import { acknowledge, clone, create, outgoing, reconcile, type Row } from "./sync";
+import { acknowledge, cascadeAliasesInRows, clone, create, outgoing, reconcile, taskEnvelope, taskSaved, type Row } from "./sync";
 import { installTransport, upsertRemoteDocRow, type Host } from "./transport";
 
 function makeHost(localFirst = true) {
@@ -938,6 +938,397 @@ describe("transport localFirst", () => {
     });
     expect(saved.data.data.revision).toBe(5);
     expect(saved.data.data.title).toBe("ADF02 入湖 pipeline");
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("localFirst 下 doc 连续保存 3 次（rev 5->6->7->8）经单次 sync 收敛回 6 后，第 4 次编辑带 expectedRev=8 不报 409，真实远端并发仍报 409", async () => {
+    const { host } = makeHost(true);
+    const doc = host.rows.find((r) => r.value.id === "doc1")!;
+    doc.value.version = "5:false:fld1";
+    doc.base = clone(doc.value);
+    doc.web = { ...doc.web, rev: 5 };
+
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 连续本地保存 3 次：rev 5 -> 6 -> 7 -> 8
+    const r1 = await http.patch("/api/docs/doc1", {
+      title: "架构文档",
+      content: { version: 1, document: null, markdown: "第1次" },
+      expectedRev: 5,
+    });
+    expect(r1.data.data.rev).toBe(6);
+    const r2 = await http.patch("/api/docs/doc1", {
+      title: "架构文档",
+      content: { version: 1, document: null, markdown: "第2次" },
+      expectedRev: 6,
+    });
+    expect(r2.data.data.rev).toBe(7);
+    const r3 = await http.patch("/api/docs/doc1", {
+      title: "架构文档",
+      content: { version: 1, document: null, markdown: "第3次" },
+      expectedRev: 7,
+    });
+    expect(r3.data.data.rev).toBe(8);
+
+    // 2. 后台单次 sync/push（5 -> 6）+ sync/pull 回写 rev=6
+    const dirtyDoc = host.rows.find((r) => r.value.id === "doc1")!;
+    const flight = outgoing(dirtyDoc);
+    await host.persist([{ ...dirtyDoc, flight }]);
+    const acked = acknowledge(host.rows, host.rows.find((r) => r.value.id === "doc1")!, {
+      operation: flight.operation,
+      id: "doc1",
+      folder: "fld1",
+      version: "6:false:fld1",
+    });
+    await host.persist(acked);
+    const pulled = reconcile(host.rows, "doc", {
+      items: [{ ...dirtyDoc.value, version: "6:false:fld1" }],
+      web: {
+        doc1: {
+          id: "doc1",
+          kbId: "kb1",
+          folderId: "fld1",
+          title: "架构文档",
+          rev: 6,
+          pageType: "document",
+        },
+      },
+      removed: [],
+      more: false,
+      total: 1,
+    });
+    await host.persist(pulled);
+    const syncedDoc = host.rows.find((r) => r.value.id === "doc1")!;
+    expect(syncedDoc.web?.rev).toBe(6);
+    expect(syncedDoc.syncedFromRev).toBe(8);
+
+    // 3. 编辑器仍持有本地 rev=8 发起第 4 次编辑，不应误报 409，并清除 syncedFromRev
+    const r4 = await http.patch("/api/docs/doc1", {
+      title: "架构文档",
+      content: { version: 1, document: null, markdown: "第4次" },
+      expectedRev: 8,
+    });
+    expect(r4.data.data.rev).toBe(9);
+    expect(host.rows.find((r) => r.value.id === "doc1")?.syncedFromRev).toBeUndefined();
+
+    // 4. 模拟另一台设备远端修改（base.version 变化，非自收敛）后，旧版本保存仍正确报 409
+    const currentDoc = host.rows.find((r) => r.value.id === "doc1")!;
+    await host.persist([{ ...currentDoc, dirty: false }]);
+    const remotePulled = reconcile(host.rows, "doc", {
+      items: [{ ...currentDoc.value, body: "他人修改", version: "7:false:fld1" }],
+      web: {
+        doc1: {
+          id: "doc1",
+          kbId: "kb1",
+          folderId: "fld1",
+          title: "架构文档",
+          rev: 7,
+          pageType: "document",
+        },
+      },
+      removed: [],
+      more: false,
+      total: 1,
+    });
+    await host.persist(remotePulled);
+    expect(host.rows.find((r) => r.value.id === "doc1")?.syncedFromRev).toBeUndefined();
+    await expect(
+      http.patch("/api/docs/doc1", {
+        title: "架构文档",
+        content: { version: 1, document: null, markdown: "过期提交" },
+        expectedRev: 9,
+      }),
+    ).rejects.toMatchObject({ message: "内容已修改，请刷新后重试", status: 409 });
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("localFirst 下 doc 混用普通编辑与 extended fields（tags/sourceInputIds）统一收口 outbox，同轮同步不自我冲突", async () => {
+    const { host } = makeHost(true);
+    const doc = host.rows.find((r) => r.value.id === "doc1")!;
+    doc.value.version = "5:false:fld1";
+    doc.base = clone(doc.value);
+    doc.web = { ...doc.web, rev: 5 };
+
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 普通编辑 -> row.dirty = true
+    await http.patch("/api/docs/doc1", {
+      title: "架构文档",
+      content: { version: 1, document: null, markdown: "正文A" },
+      expectedRev: 5,
+    });
+    expect(host.rows.find((r) => r.value.id === "doc1")?.dirty).toBe(true);
+
+    // 2. 带 sourceInputIds + tags 的编辑 -> 切换为 outbox 收口，dirty = false，保留上一步正文
+    await http.patch("/api/docs/doc1", {
+      tags: ["同步"],
+      sourceInputIds: ["ai-1"],
+      expectedRev: 6,
+    });
+    expect(host.rows.find((r) => r.value.id === "doc1")?.dirty).toBe(false);
+
+    // 3. 同步前又进行普通正文编辑 -> 检测到已有 doc outbox，继续合并进同一 outbox，绝不重新置 dirty=true
+    await http.patch("/api/docs/doc1", {
+      title: "架构文档-更新",
+      content: { version: 1, document: null, markdown: "正文B" },
+      expectedRev: 7,
+    });
+    const rowBeforeSync = host.rows.find((r) => r.value.id === "doc1")!;
+    expect(rowBeforeSync.dirty).toBe(false);
+    expect(rowBeforeSync.web?.rev).toBe(8);
+    const queued = host.domainStore!.getOutbox().filter((o) => o.id === "coalesce:doc:doc1");
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.body).toMatchObject({
+      expectedRev: 5,
+      tags: ["同步"],
+      sourceInputIds: ["ai-1"],
+      title: "架构文档-更新",
+      content: { version: 1, document: null, markdown: "正文B" },
+    });
+
+    // 4. replay 成功后以 selfConverged 更新行：base.version 推进为 6，且记录 syncedFromRev = 8，不触发 sync/push 冲突
+    const replayedPayloads: Array<Record<string, unknown>> = [];
+    const summary = await host.domainStore!.replay(async (req) => {
+      const resp = {
+        id: "doc1",
+        kbId: "kb1",
+        folderId: "fld1",
+        title: "架构文档-更新",
+        content: { version: 1, document: null, markdown: "正文B" },
+        tags: ["同步"],
+        rev: 6,
+        bodyLoaded: true,
+        detailLoaded: true,
+      };
+      replayedPayloads.push(resp);
+      return { status: 200, data: { code: 0, data: resp } };
+    });
+    expect(summary.synced).toBe(1);
+    await upsertRemoteDocRow(host, replayedPayloads[0]!, undefined, { selfConverged: true });
+    const rowAfterReplay = host.rows.find((r) => r.value.id === "doc1")!;
+    expect(rowAfterReplay.dirty).toBe(false);
+    expect(rowAfterReplay.base?.version).toBe("6:false:fld1");
+    expect(rowAfterReplay.web?.rev).toBe(6);
+    expect(rowAfterReplay.syncedFromRev).toBe(8);
+
+    // 5. 编辑器仍携带 rev=8 继续保存不会误报 409
+    const nextSave = await http.patch("/api/docs/doc1", {
+      title: "架构文档-更新",
+      content: { version: 1, document: null, markdown: "正文C" },
+      expectedRev: 8,
+    });
+    expect(nextSave.data.data.rev).toBe(9);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("localFirst 下 task 版本推进 ev1->ev2 后带旧 ev1 编辑不倒退覆写，透传写与 SSE 强制回源均即时同步本地行", async () => {
+    const { host, syncSpy } = makeHost(true);
+    const task = create("task");
+    task.value.id = "t-sync-1";
+    task.value.title = "打字防丢测试";
+    task.value.body = "初稿";
+    task.value.status = "待办";
+    task.value.version = "ev1";
+    task.base = clone(task.value);
+    task.dirty = false;
+    task.web = {
+      id: "t-sync-1",
+      title: "打字防丢测试",
+      desc: "初稿",
+      status: "待办",
+      project: "",
+      owner: "m1",
+      pr: "P2",
+      due: "",
+      subs: [],
+      editVersion: "ev1",
+      subtaskVersion: "sv1",
+    };
+    host.rows.push(task);
+
+    const network = vi.fn(async (cfg: { method?: string; url?: string }) => {
+      if (cfg.method === "put" && cfg.url === "/api/tasks/t-sync-1/menu-operations/mop-1") {
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              selectedId: "t-sync-1",
+              tasks: [
+                {
+                  ...task.web,
+                  title: "打字防丢测试",
+                  desc: "第一段文字",
+                  status: "已完成",
+                  editVersion: "ev3",
+                  subtaskVersion: "sv2",
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (cfg.method === "post" && cfg.url === "/api/tasks/t-sync-1/comments") {
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+          data: {
+            code: 0,
+            message: "success",
+            data: { id: "c1", who: "m1", time: "2026-12-21T10:00:00Z", text: "补充说明" },
+          },
+        };
+      }
+      if (cfg.method === "get" && cfg.url === "/api/tasks/t-sync-1") {
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              ...task.web,
+              status: "已完成",
+              editVersion: "ev4",
+              subtaskVersion: "sv2",
+              comments: [{ id: "c1", who: "m1", time: "2026-12-21T10:00:00Z", text: "补充说明" }],
+            },
+          },
+        };
+      }
+      throw new Error("unexpected " + cfg.method + " " + cfg.url);
+    });
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 第一次本地编辑并模拟 pushTask 成功推进 editVersion: ev1 -> ev2
+    await http.put("/api/tasks/t-sync-1/operations/op1", {
+      accountId: "acc1",
+      task: { ...task.web, desc: "第一段文字", editVersion: "ev1" },
+    });
+    const dirtyRow = host.rows.find((r) => r.value.id === "t-sync-1")!;
+    const flight = taskEnvelope(dirtyRow);
+    const savedRow = taskSaved(
+      { ...dirtyRow, taskFlight: flight },
+      { ...dirtyRow.web, editVersion: "ev2", subtaskVersion: "sv2" },
+    );
+    await host.persist([savedRow]);
+    expect(host.rows.find((r) => r.value.id === "t-sync-1")?.web?.editVersion).toBe("ev2");
+
+    // 2. 前端仍在 20s 保护窗口内拿着旧 ev1 二次编辑与勾选完成 -> 绝不能倒退覆写 ev2 -> ev1
+    const res2 = await http.put("/api/tasks/t-sync-1/operations/op2", {
+      accountId: "acc1",
+      task: {
+        ...task.web,
+        desc: "第一段文字 + 第二段文字",
+        status: "已完成",
+        editVersion: "ev1",
+        subtaskVersion: "sv1",
+      },
+    });
+    expect(res2.data.data.editVersion).toBe("ev2");
+    expect(res2.data.data.subtaskVersion).toBe("sv2");
+    const rowAfterOp2 = host.rows.find((r) => r.value.id === "t-sync-1")!;
+    expect(rowAfterOp2.web?.editVersion).toBe("ev2");
+    expect(rowAfterOp2.web?.subtaskVersion).toBe("sv2");
+    expect(rowAfterOp2.web?.status).toBe("已完成");
+    expect(rowAfterOp2.web?.desc).toBe("第一段文字 + 第二段文字");
+
+    // 3. 置为干净态后测试透传写（返回 tasks 数组）立即 upsertRemoteTaskRow 到 ev3
+    await host.persist([{ ...rowAfterOp2, dirty: false }]);
+    await http.put("/api/tasks/t-sync-1/menu-operations/mop-1", { action: "complete" });
+    expect(host.rows.find((r) => r.value.id === "t-sync-1")?.web?.editVersion).toBe("ev3");
+
+    // 4. 透传评论接口不返回完整任务 -> 标记行 refresh=true 并触发 sync
+    await http.post("/api/tasks/t-sync-1/comments", { text: "补充说明" });
+    expect(host.rows.find((r) => r.value.id === "t-sync-1")?.refresh).toBe(true);
+    expect(syncSpy).toHaveBeenCalled();
+
+    // 5. SSE 收到远端变更后携带 X-WAO-Bypass-Local-Cache: 1 拉单任务 -> 绕过本地缓存并顺手更新本地行到 ev4
+    const bypassed = await http.get("/api/tasks/t-sync-1", {
+      headers: { "X-WAO-Bypass-Local-Cache": "1" },
+    });
+    expect(bypassed.data.data.editVersion).toBe("ev4");
+    expect(bypassed.data.data.status).toBe("已完成");
+    expect(host.rows.find((r) => r.value.id === "t-sync-1")?.web?.editVersion).toBe("ev4");
+    expect(host.rows.find((r) => r.value.id === "t-sync-1")?.refresh).toBe(false);
+  });
+
+  it("localFirst 新建清单 local-* 后立即建任务，domainStore.replay 级联迁移任务 parent/project 至真实 ID 不出现未知清单", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 离线/本地优先新建清单（生成 local-* 并入 outbox）
+    const projRes = await http.post("/api/projects", {
+      name: "Amer开发",
+      area: "a1",
+      goal: "同步修复",
+      visAll: true,
+    });
+    const localProjId = projRes.data.data.id as string;
+    expect(localProjId.startsWith("local-")).toBe(true);
+
+    // 2. 尚未同步前立即在该新清单下新建任务
+    await http.put("/api/tasks/t-under-local-proj/operations/op-create", {
+      accountId: "acc1",
+      task: {
+        id: "t-under-local-proj",
+        title: "测试",
+        desc: "在新建清单里创建的任务",
+        project: localProjId,
+        status: "待办",
+        pr: "P2",
+        owner: "m1",
+        due: "",
+        subs: [],
+      },
+    });
+    const beforeTask = host.rows.find((r) => r.value.id === "t-under-local-proj")!;
+    expect(beforeTask.value.parent).toBe(localProjId);
+    expect(beforeTask.web?.project).toBe(localProjId);
+
+    // 3. domainStore.replay 确认清单真实 ID 为 p_real_amer
+    const summary = await host.domainStore!.replay(async (req) => {
+      if (req.method === "post" && req.url === "/api/projects") {
+        return {
+          status: 200,
+          data: { code: 0, data: { id: "p_real_amer", name: "Amer开发", area: "a1" } },
+        };
+      }
+      return { status: 404, data: { message: "not found" } };
+    });
+    expect(summary.aliases[localProjId]).toBe("p_real_amer");
+
+    // 4. 在 purge 旧本地清单行之前级联迁移所有引用行
+    const cascaded = cascadeAliasesInRows(host.rows, summary.aliases, true);
+    expect(cascaded).toHaveLength(1);
+    await host.persist(cascaded);
+    const toPurge = host.rows
+      .filter((r) => !r.dirty && r.value.id === localProjId)
+      .map((r) => ({ ...r, purge: true }));
+    await host.persist(toPurge);
+
+    const migratedTask = host.rows.find((r) => r.value.id === "t-under-local-proj")!;
+    expect(migratedTask.value.parent).toBe("p_real_amer");
+    expect(migratedTask.web?.project).toBe("p_real_amer");
+    expect(migratedTask.value.shared).toBe(true);
+    expect(migratedTask.deadline).toBeGreaterThan(0);
+    // 任务不再以 local- 开头，可直接构造 taskEnvelope 正常推送
+    expect(taskEnvelope(migratedTask).task.project).toBe("p_real_amer");
     expect(network).not.toHaveBeenCalled();
   });
 });

@@ -190,8 +190,35 @@ async function refreshDesktop(event: Event) {
   if ((changed.has('doc') || changed.has('note') || changed.has('kb')) && data.loadStates.docs === 'loaded') await data.refreshDocs()
 }
 async function migrateDesktopAliases(event: Event) {
-  const detail = (event as CustomEvent<{ docs?: Record<string, string> }>).detail
-  const docAliases = detail?.docs
+  const detail = (event as CustomEvent<{
+    docs?: Record<string, string>
+    projects?: Record<string, string>
+    kbs?: Record<string, string>
+    folders?: Record<string, string>
+  }>).detail
+  if (!detail || typeof detail !== 'object') return
+  const projectAliases = detail.projects
+  if (projectAliases && typeof projectAliases === 'object') {
+    for (const [localId, remoteId] of Object.entries(projectAliases)) {
+      if (!localId || !remoteId || localId === remoteId) continue
+      data.migrateLocalProjectId(localId, remoteId)
+    }
+  }
+  const kbAliases = detail.kbs
+  if (kbAliases && typeof kbAliases === 'object') {
+    for (const [localId, remoteId] of Object.entries(kbAliases)) {
+      if (!localId || !remoteId || localId === remoteId) continue
+      data.migrateLocalKbId(localId, remoteId)
+    }
+  }
+  const folderAliases = detail.folders
+  if (folderAliases && typeof folderAliases === 'object') {
+    for (const [localId, remoteId] of Object.entries(folderAliases)) {
+      if (!localId || !remoteId || localId === remoteId) continue
+      data.migrateLocalFolderId(localId, remoteId)
+    }
+  }
+  const docAliases = detail.docs
   if (!docAliases || typeof docAliases !== 'object') return
   const docTabs = useDocumentTabs()
   for (const [localId, remoteId] of Object.entries(docAliases)) {
@@ -206,6 +233,14 @@ async function migrateDesktopAliases(event: Event) {
         if (docTabs.migratingDocFrom === localId) docTabs.migratingDocFrom = null
       }
     }
+  }
+}
+function convergeDesktopDocRevisions(event: Event) {
+  const detail = (event as CustomEvent<Record<string, { rev: number; syncedFromRev?: number }>>).detail
+  if (!detail || typeof detail !== 'object') return
+  for (const [id, info] of Object.entries(detail)) {
+    if (!info || !Number.isSafeInteger(info.rev) || info.rev <= 0) continue
+    data.convergeDocRev(id, info.rev, info.syncedFromRev)
   }
 }
 let chatLinkChannel: BroadcastChannel | undefined
@@ -262,6 +297,8 @@ if (localHost) {
   onBeforeUnmount(() => window.removeEventListener('wao-data-changed', refreshDesktop))
   onMounted(() => window.addEventListener('wao-id-aliases', migrateDesktopAliases))
   onBeforeUnmount(() => window.removeEventListener('wao-id-aliases', migrateDesktopAliases))
+  onMounted(() => window.addEventListener('wao-doc-revisions', convergeDesktopDocRevisions))
+  onBeforeUnmount(() => window.removeEventListener('wao-doc-revisions', convergeDesktopDocRevisions))
   onMounted(() => window.addEventListener('wao-local-quick', quickAction))
   onBeforeUnmount(() => window.removeEventListener('wao-local-quick', quickAction))
 }

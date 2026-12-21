@@ -110,6 +110,7 @@ export async function upsertRemoteDocRow(
   host: Host,
   payload: Data,
   replaceLocalId?: string,
+  options?: { selfConverged?: boolean },
 ): Promise<Row | null> {
   if (!payload || typeof payload !== "object" || typeof payload.id !== "string" || !payload.id) {
     return null;
@@ -129,6 +130,14 @@ export async function upsertRemoteDocRow(
   const owner = kind === "note" ? payload.author : kb?.web?.ownerId;
   const shared = !!owner && !!member && owner !== member;
   const rev = Number(payload.rev || 1);
+  const prevLocalRev =
+    options?.selfConverged && existing && !existing.dirty
+      ? Math.max(Number(existing.web?.rev || 0), Number(existing.syncedFromRev || 0))
+      : 0;
+  const syncedFromRev =
+    options?.selfConverged && existing && !existing.dirty && rev > 0 && prevLocalRev > rev
+      ? prevLocalRev
+      : undefined;
   const folder = payload.folderId ?? existing?.value.folder ?? null;
   const hasBody = payload.bodyLoaded !== false;
   const rich = hasBody
@@ -160,15 +169,21 @@ export async function upsertRemoteDocRow(
     files: existing?.files || [],
     value: existing?.dirty ? { ...existing.value, id: payload.id, shared } : remoteItem,
     base: clone(remoteItem),
-    web: {
-      ...(existing?.web || {}),
-      ...payload,
-      id: payload.id,
-      rev,
-      ...(hasBody ? {} : existing?.web?.content ? { content: existing.web.content } : {}),
-    },
+    web: existing?.dirty
+      ? {
+          ...(existing.web || {}),
+          id: payload.id,
+        }
+      : {
+          ...(existing?.web || {}),
+          ...payload,
+          id: payload.id,
+          rev,
+          ...(hasBody ? {} : existing?.web?.content ? { content: existing.web.content } : {}),
+        },
     deadline: shared ? seconds() + 604800 : 0,
     dirty: !!existing?.dirty,
+    ...(syncedFromRev !== undefined ? { syncedFromRev } : {}),
   };
   await host.persist([nextRow]);
   return nextRow;
@@ -210,13 +225,19 @@ export async function upsertRemoteTaskRow(
     files: existing?.files || [],
     value: existing?.dirty ? { ...existing.value, shared } : remoteItem,
     base: clone(remoteItem),
-    web: {
-      ...(existing?.web || {}),
-      ...payload,
-      id: payload.id,
-    },
+    web: existing?.dirty
+      ? {
+          ...(existing.web || {}),
+          id: payload.id,
+        }
+      : {
+          ...(existing?.web || {}),
+          ...payload,
+          id: payload.id,
+        },
     deadline: shared ? seconds() + 604800 : 0,
     dirty: !!existing?.dirty,
+    refresh: false,
   };
   await host.persist([nextRow]);
   return nextRow;
@@ -249,6 +270,24 @@ function normalizeHeaders(headers: unknown): Record<string, string> | undefined 
     }
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+function hasBypassLocalCacheHeader(headers: unknown): boolean {
+  if (!headers || typeof headers !== "object") return false;
+  const getter = (headers as { get?: (name: string) => unknown }).get;
+  if (typeof getter === "function") {
+    const val = getter.call(headers, "X-WAO-Bypass-Local-Cache");
+    if (val === "1" || val === 1 || val === true || val === "true") return true;
+  }
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (
+      k.toLowerCase() === "x-wao-bypass-local-cache" &&
+      (v === "1" || v === 1 || v === true || v === "true")
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function webRow(row: Row, rows: Row[], member: string): Data {
@@ -701,8 +740,51 @@ export async function writeLocal(
     if (data.node && data.parent !== undefined) {
       directory[data.node] = data.parent;
     }
-    row.web = { ...row.web, directory };
-    await host.persist([row]);
+    const folders: Data[] = clone(webRow(row, host.rows, user.id).folders);
+    const batch: Row[] = [row];
+    if (typeof data.node === "string" && data.node.startsWith("d:")) {
+      const movedDocId = resolveAliasId(host, data.node.slice(2));
+      const movedDoc = movedDocId
+        ? host.rows.find(
+            (r) => visible(r) && r.value.kind === "doc" && r.value.id === movedDocId,
+          )
+        : undefined;
+      let targetFolderId: string | undefined;
+      if (typeof data.parent === "string" && data.parent.startsWith("f:")) {
+        targetFolderId = resolveAliasId(host, data.parent.slice(2));
+      } else if (typeof data.parent === "string" && data.parent.startsWith("d:")) {
+        const parentDocId = resolveAliasId(host, data.parent.slice(2));
+        const parentDoc = parentDocId
+          ? host.rows.find(
+              (r) => visible(r) && r.value.kind === "doc" && r.value.id === parentDocId,
+            )
+          : undefined;
+        targetFolderId = parentDoc?.value.folder || parentDoc?.web?.folderId || undefined;
+      }
+      if (movedDoc && targetFolderId && movedDoc.value.folder !== targetFolderId) {
+        const docCopy = clone(movedDoc);
+        const docBefore = webRow(docCopy, host.rows, user.id);
+        docCopy.value.folder = targetFolderId;
+        docCopy.web = {
+          ...(docCopy.web || {}),
+          folderId: targetFolderId,
+          rev: docBefore.rev + 1,
+        };
+        delete docCopy.syncedFromRev;
+        batch.push(docCopy);
+        for (const folder of folders) {
+          if (Array.isArray(folder.docs)) {
+            folder.docs = folder.docs.filter((docId: string) => docId !== movedDoc.value.id);
+          }
+        }
+        const dest = folders.find((f) => f.id === targetFolderId);
+        if (dest) {
+          dest.docs = [...(Array.isArray(dest.docs) ? dest.docs : []), movedDoc.value.id];
+        }
+      }
+    }
+    row.web = { ...row.web, directory, folders };
+    await host.persist(batch);
     if (host.domainStore) {
       await host.domainStore.enqueue({ domain: "knowledge", method: "put", path, body: data });
     }
@@ -793,6 +875,8 @@ export async function writeLocal(
       accountId: data.accountId,
       task: {
         ...data.task,
+        ...(old?.web?.editVersion ? { editVersion: old.web.editVersion } : {}),
+        ...(old?.web?.subtaskVersion ? { subtaskVersion: old.web.subtaskVersion } : {}),
         ...(data.task?.sourceConversation === undefined && old?.web?.sourceConversation !== undefined
           ? { sourceConversation: old.web.sourceConversation }
           : {}),
@@ -878,13 +962,19 @@ export async function writeLocal(
 
   const row = old ? clone(old) : create(kind, parent);
   const before = webRow(row, host.rows, user.id);
+  const matchedSyncedDocRev =
+    (kind === "doc" || kind === "note") &&
+    old?.syncedFromRev != null &&
+    data.expectedRev === old.syncedFromRev;
   const matchedSyncedDrawingRev =
     kind === "drawing" &&
     old?.syncedFromRevision != null &&
     data.revision === old.syncedFromRevision;
   if (
     old &&
-    ((data.expectedRev != null && data.expectedRev !== before.rev) ||
+    ((data.expectedRev != null &&
+      data.expectedRev !== before.rev &&
+      !matchedSyncedDocRev) ||
       (kind === "drawing" &&
         data.revision != null &&
         data.revision !== before.revision &&
@@ -902,6 +992,12 @@ export async function writeLocal(
     effectiveContent !== data.content ? { ...data, content: effectiveContent } : data;
   const isDrawingRename =
     kind === "drawing" && m === "patch" && data.sceneJson === undefined;
+  const nextDocRev = !old
+    ? 1
+    : Math.max(
+        before.rev,
+        matchedSyncedDocRev ? old.syncedFromRev! : before.rev,
+      ) + 1;
   const nextDrawingRevision = !old
     ? 1
     : isDrawingRename
@@ -913,17 +1009,28 @@ export async function writeLocal(
   if (kind === "drawing" && !isDrawingRename) {
     delete row.syncedFromRevision;
   }
+  if (kind === "doc" || kind === "note") {
+    delete row.syncedFromRev;
+  }
+  const preservedTaskVersions =
+    taskOp && old?.web
+      ? {
+          ...(old.web.editVersion ? { editVersion: old.web.editVersion } : {}),
+          ...(old.web.subtaskVersion ? { subtaskVersion: old.web.subtaskVersion } : {}),
+        }
+      : undefined;
   const now = new Date().toISOString();
   row.web = {
     ...row.web,
     ...normalizedData,
+    ...(preservedTaskVersions || {}),
     ...(parentId && kind === "doc" ? { kbId: parentId } : {}),
     ...(resolvedFolderId && kind === "doc" ? { folderId: resolvedFolderId } : {}),
     updated: now,
     updatedAt: now,
     created: old?.web?.created || now,
     createdAt: old?.web?.createdAt || now,
-    rev: old ? before.rev + 1 : 1,
+    rev: kind === "doc" || kind === "note" ? nextDocRev : old ? before.rev + 1 : 1,
     revision: kind === "drawing" ? nextDrawingRevision : old ? before.revision + 1 : 1,
   };
   const v = row.value;
@@ -956,6 +1063,16 @@ export async function writeLocal(
   v.due = data.due ?? v.due;
   v.folder = resolvedFolderId ?? data.parentTaskId ?? v.folder;
 
+  const existingDocOutbox =
+    isLocalFirstReal && host.domainStore && (kind === "doc" || kind === "note")
+      ? host.domainStore.getOutbox().find(
+          (o) =>
+            o.id === `coalesce:doc:${v.id}` ||
+            o.id === `coalesce:note:${v.id}` ||
+            (o.domain === "docs" && o.path === `/api/docs/${v.id}`),
+        )
+      : undefined;
+
   const useOutbox =
     isLocalFirstReal &&
     host.domainStore &&
@@ -971,6 +1088,7 @@ export async function writeLocal(
           data.members !== undefined ||
           data.notifyEnabled !== undefined)) ||
       hasExtendedDocFields ||
+      Boolean(existingDocOutbox) ||
       (kind === "doc" && old && !old.base && !old.dirty) ||
       (kind === "task" &&
         taskOp &&
@@ -1016,22 +1134,41 @@ export async function writeLocal(
         coalesceKey: `task:${v.id}`,
       });
     } else {
-      const patchBody = { ...normalizedData };
+      const existingQueued =
+        domain === "docs"
+          ? host.domainStore
+              .getOutbox()
+              .find((o) => o.id === `coalesce:doc:${v.id}`)
+          : undefined;
+      const existingBody =
+        existingQueued?.body && typeof existingQueued.body === "object"
+          ? (existingQueued.body as Data)
+          : undefined;
+      const patchBody: Data = {
+        ...(existingBody || {}),
+        ...normalizedData,
+      };
       if (domain === "docs") {
+        if (
+          Array.isArray(existingBody?.sourceInputIds) &&
+          Array.isArray(normalizedData.sourceInputIds)
+        ) {
+          patchBody.sourceInputIds = [
+            ...new Set([...existingBody.sourceInputIds, ...normalizedData.sourceInputIds]),
+          ];
+        }
         if (old?.base?.version) {
           const baseRev = Number(old.base.version.split(":")[0]);
-          const existingQueued = host.domainStore
-            .getOutbox()
-            .find((o) => o.id === `coalesce:doc:${v.id}`);
-          patchBody.expectedRev = existingQueued
-            ? (existingQueued.body as Data | null)?.expectedRev
-            : baseRev || undefined;
+          patchBody.expectedRev = existingBody?.expectedRev ?? (baseRev || undefined);
         } else {
           delete patchBody.expectedRev;
         }
         if (old?.dirty && patchBody.content === undefined && v.rich) {
           patchBody.content = v.rich;
           patchBody.title = patchBody.title ?? v.title;
+        }
+        if (old?.dirty && patchBody.blocks === undefined && Array.isArray(row.web?.blocks)) {
+          patchBody.blocks = row.web.blocks;
         }
       }
       await host.domainStore.enqueue({
@@ -1221,9 +1358,10 @@ export function installTransport(
         return result;
       }
 
-      // 5. GET：本地优先命中，未命中且可连网时回源一次并写入本地缓存
+      // 5. GET：本地优先命中，未命中、外部日历或显式绕过缓存时回源一次并写入本地缓存
       if (method === "get") {
         const saved = readLocal(host, path, queryString);
+        const bypassLocalCache = hasBypassLocalCacheHeader(config.headers);
         const isExternalFeedRead =
           path === "/api/calendar/agenda/feeds" ||
           /^\/api\/calendar\/agenda\/feeds\/[^/]+$/.test(path);
@@ -1236,7 +1374,7 @@ export function installTransport(
           (host.online || host.canConnect) &&
           /^\/api\/(docs|kbs|tasks|projects|drawings)/.test(path);
 
-        if (saved !== undefined && !allowEmptyCollection && !isExternalFeedRead) {
+        if (saved !== undefined && !allowEmptyCollection && !isExternalFeedRead && !bypassLocalCache) {
           return ok(saved);
         }
 
@@ -1277,6 +1415,16 @@ export function installTransport(
               (e as { status?: number })?.status;
             // 真正的 404 表示服务端未部署该接口或资源不存在，不可伪装成离线空列表
             if (httpStatus === 404) {
+              const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(path);
+              if (taskMatch) {
+                const taskId = resolveAliasId(host, decodeURIComponent(taskMatch[1]));
+                const staleRow = host.rows.find(
+                  (r) => !r.dirty && !r.deleted && r.value.kind === "task" && r.value.id === taskId,
+                );
+                if (staleRow) {
+                  await host.persist([{ ...staleRow, purge: true }]);
+                }
+              }
               throw e;
             }
             if (saved !== undefined) return ok(saved);
@@ -1318,11 +1466,73 @@ export function installTransport(
           (host.online || host.canConnect)
         ) {
           const result = await sendOnline();
-          if (result.status >= 200 && result.status < 300 && /^\/api\/docs(?:\/[^/]+)?$/.test(path)) {
+          if (result.status >= 200 && result.status < 300) {
             const envelope =
-              typeof result.data === "string" ? JSON.parse(result.data) : result.data;
-            if (envelope?.code === 0 && envelope.data?.id) {
-              await upsertRemoteDocRow(host, envelope.data);
+              typeof result.data === "string"
+                ? (() => {
+                    try {
+                      return JSON.parse(result.data);
+                    } catch {
+                      return null;
+                    }
+                  })()
+                : result.data;
+            if (envelope?.code === 0) {
+              if (/^\/api\/docs(?:\/[^/]+)?$/.test(path) && envelope.data?.id) {
+                await upsertRemoteDocRow(host, envelope.data);
+              } else if (/^\/api\/(?:tasks|todo)\b/.test(path)) {
+                let upsertedTask = false;
+                const payloadData = envelope.data;
+                if (payloadData && typeof payloadData === "object") {
+                  if (payloadData.task && typeof payloadData.task === "object" && payloadData.task.id) {
+                    await upsertRemoteTaskRow(host, payloadData.task);
+                    upsertedTask = true;
+                  }
+                  if (Array.isArray(payloadData.tasks)) {
+                    for (const item of payloadData.tasks) {
+                      if (item && typeof item === "object" && item.id) {
+                        await upsertRemoteTaskRow(host, item);
+                        upsertedTask = true;
+                      }
+                    }
+                  }
+                  if (Array.isArray(payloadData)) {
+                    for (const item of payloadData) {
+                      if (item && typeof item === "object" && item.id && typeof item.editVersion === "string") {
+                        await upsertRemoteTaskRow(host, item);
+                        upsertedTask = true;
+                      }
+                    }
+                  } else if (
+                    !upsertedTask &&
+                    typeof payloadData.id === "string" &&
+                    typeof payloadData.editVersion === "string"
+                  ) {
+                    await upsertRemoteTaskRow(host, payloadData);
+                    upsertedTask = true;
+                  }
+                }
+                if (!upsertedTask) {
+                  const taskIdMatch = /^\/api\/tasks\/([^/]+)/.exec(path);
+                  const targetTaskId = taskIdMatch
+                    ? resolveAliasId(host, decodeURIComponent(taskIdMatch[1]))
+                    : undefined;
+                  const targetRow = targetTaskId
+                    ? host.rows.find(
+                        (r) =>
+                          visible(r) &&
+                          r.value.kind === "task" &&
+                          r.value.id === targetTaskId,
+                      )
+                    : undefined;
+                  if (targetRow) {
+                    await host.persist([{ ...targetRow, refresh: true }]);
+                  }
+                  if (!host.offline && navigator.onLine) {
+                    void host.sync();
+                  }
+                }
+              }
             }
           }
           return result;

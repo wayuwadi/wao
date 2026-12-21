@@ -41,7 +41,8 @@ import { useDocumentTabs } from '@/stores/documentTabs'
 import { forgetKnowledgeResume } from '@/utils/knowledgeResume'
 import { useDocPresence } from '@/composables/docPresence'
 import { openEditorSelectionTask } from '@/composables/editorSelectionTask'
-import { toast } from '@/composables/toast'
+import { dismissToast, toast } from '@/composables/toast'
+import { desktopHost } from '@/utils/desktopHost'
 import { copyToClipboard } from '@/utils/clipboard'
 import { absoluteUrl, docOriginalUrl } from '@/utils/share'
 import DocumentTagSummary from '@/components/knowledge/DocumentTagSummary.vue'
@@ -1608,20 +1609,61 @@ async function onUploadFile(file: File, done: (item: FileItem | null) => void) {
   if (!item) toast('文件上传失败，正文仍可继续编辑', 'ri-error-warning-line')
   done(item)
 }
+const DOC_SAVE_ERROR_TOAST_KEY = 'doc-save-error'
+let docSaveErrorToastId: number | null = null
+function clearDocSaveErrorToast() {
+  if (docSaveErrorToastId !== null) {
+    dismissToast(docSaveErrorToastId)
+    docSaveErrorToastId = null
+  }
+}
+watch(docId, clearDocSaveErrorToast)
+watch(saveFailed, (failed) => { if (!failed) clearDocSaveErrorToast() })
+watch(docSavedAt, (savedAt) => { if (savedAt) clearDocSaveErrorToast() })
+onBeforeUnmount(clearDocSaveErrorToast)
+
 async function retryDocSave() {
   documentEditor.value?.flush?.()
-  if (docId.value && !(await data.persistDocNow(docId.value))) {
-    const reason = data.saveState(`doc:${docId.value}`).errorMessage
-    toast(reason ? `${reason}；本机草稿保持完整` : '仍未保存到服务器，本机草稿保持完整', 'ri-error-warning-line')
+  const id = docId.value
+  if (!id) return
+  const prevReason = data.saveState(`doc:${id}`).errorMessage
+  const maybeVersionLag =
+    prevReason.includes('内容已修改') ||
+    prevReason.includes('版本') ||
+    Boolean(desktopHost()?.localFirst)
+  if (maybeVersionLag && data.docEdits[id]) {
+    await data.refreshDocRevForRetry(id)
+    if (data.docConflicts[id]) {
+      clearDocSaveErrorToast()
+      return
+    }
   }
+  if (await data.persistDocNow(id)) {
+    clearDocSaveErrorToast()
+    return
+  }
+  if (data.docConflicts[id]) {
+    clearDocSaveErrorToast()
+    return
+  }
+  const reason = data.saveState(`doc:${id}`).errorMessage
+  docSaveErrorToastId = toast(
+    reason ? `${reason}；本机草稿保持完整` : '仍未保存到服务器，本机草稿保持完整',
+    'ri-error-warning-line',
+    { key: DOC_SAVE_ERROR_TOAST_KEY },
+  )
 }
 async function discardCurrentDocDraft() {
   if (!docId.value) return
   await data.discardDocDraft(docId.value)
+  clearDocSaveErrorToast()
   toast('已放弃未保存的本机草稿', 'ri-check-line')
 }
 async function loadServerConflict() {
-  if (docId.value && await data.useServerDoc(docId.value)) toast('已载入服务器版本', 'ri-refresh-line')
+  if (docId.value && await data.useServerDoc(docId.value)) {
+    clearDocSaveErrorToast()
+    toast('已载入服务器版本', 'ri-refresh-line')
+  }
 }
 async function keepConflictCopy() {
   if (!docId.value) return
@@ -1630,6 +1672,7 @@ async function keepConflictCopy() {
     toast('副本保存失败，本机草稿仍保留', 'ri-error-warning-line')
     return
   }
+  clearDocSaveErrorToast()
   selectDoc(copyId)
   toast('本机草稿已另存为冲突副本', 'ri-file-copy-2-line')
 }

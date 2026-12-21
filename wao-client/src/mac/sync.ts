@@ -50,6 +50,11 @@ export type Row = {
   // Preserve the previous local revision only on self-convergence so an editor
   // still holding that local revision is not falsely rejected as a 409 conflict.
   syncedFromRevision?: number;
+  // Local-first doc/note saves can advance row.web.rev multiple times before
+  // a single sync/push + sync/pull (or outbox PATCH) converges it back to the
+  // server rev. Preserve the previous local rev only on self-convergence so an
+  // editor still holding that local rev is not falsely rejected as a 409 conflict.
+  syncedFromRev?: number;
 };
 type LocalCopy = Pick<Row, "value" | "web" | "files" | "deleted"> & { savedAt: number };
 export type Page = {
@@ -152,24 +157,163 @@ export function acknowledge(rows: Row[], row: Row, receipt: Receipt): Row[] {
   const children = rows.filter(
     (r) =>
       op.value.id.startsWith("local-") &&
-      (r.value.parent === op.value.id || r.value.folder === op.value.id),
+      (r.value.parent === op.value.id ||
+        r.value.folder === op.value.id ||
+        r.web?.project === op.value.id ||
+        r.web?.kbId === op.value.id ||
+        r.web?.folderId === op.value.id),
   );
   return [
     result,
-    ...children.map((r) => ({
-      ...r,
-      value: {
-        ...r.value,
-        parent: r.value.parent === op.value.id ? receipt.id : r.value.parent,
-        folder:
-          r.value.folder === op.value.id
-            ? receipt.id
-            : r.value.kind === "doc"
-              ? receipt.folder
-              : r.value.folder,
-      },
-    })),
+    ...children.map((r) => {
+      const nextParent =
+        r.value.parent === op.value.id ? receipt.id : r.value.parent;
+      const nextFolder =
+        r.value.folder === op.value.id
+          ? receipt.id
+          : r.value.kind === "doc" && r.value.parent === op.value.id
+            ? (receipt.folder ?? r.value.folder)
+            : r.value.folder;
+      const nextWeb = r.web
+        ? {
+            ...r.web,
+            ...(r.web.project === op.value.id ? { project: receipt.id } : {}),
+            ...(r.web.kbId === op.value.id ? { kbId: receipt.id } : {}),
+            ...(r.web.folderId === op.value.id
+              ? { folderId: receipt.id }
+              : r.value.kind === "doc" &&
+                  r.value.parent === op.value.id &&
+                  receipt.folder
+                ? { folderId: receipt.folder }
+                : {}),
+          }
+        : r.web;
+      return {
+        ...r,
+        value: {
+          ...r.value,
+          parent: nextParent,
+          folder: nextFolder,
+        },
+        ...(nextWeb !== r.web ? { web: nextWeb } : {}),
+      };
+    }),
   ];
+}
+
+export function cascadeAliasesInRows(
+  rows: Row[],
+  aliases: Record<string, string>,
+  realAccount = true,
+): Row[] {
+  if (!Object.keys(aliases).length) return [];
+  const resolve = (id: string | null | undefined): string | null | undefined =>
+    id && aliases[id] ? aliases[id] : id;
+  const changed: Row[] = [];
+  for (const row of rows) {
+    if (row.value.id in aliases) continue;
+    let mutated = false;
+    const nextValue = { ...row.value };
+    const nextParent = resolve(row.value.parent);
+    if (nextParent !== row.value.parent) {
+      nextValue.parent = nextParent;
+      mutated = true;
+    }
+    const nextFolder = resolve(row.value.folder);
+    if (nextFolder !== row.value.folder) {
+      nextValue.folder = nextFolder;
+      mutated = true;
+    }
+    let nextWeb = row.web;
+    if (row.web) {
+      const patchedWeb: Record<string, any> = { ...row.web };
+      let webMutated = false;
+      if (typeof row.web.project === "string" && aliases[row.web.project]) {
+        patchedWeb.project = aliases[row.web.project];
+        webMutated = true;
+      }
+      if (typeof row.web.kbId === "string" && aliases[row.web.kbId]) {
+        patchedWeb.kbId = aliases[row.web.kbId];
+        webMutated = true;
+      }
+      if (typeof row.web.folderId === "string" && aliases[row.web.folderId]) {
+        patchedWeb.folderId = aliases[row.web.folderId];
+        webMutated = true;
+      }
+      if (row.value.kind === "kb" && Array.isArray(row.web.folders)) {
+        let foldersMutated = false;
+        const nextFolders = row.web.folders.map((folder: Record<string, any>) => {
+          const folderId =
+            typeof folder.id === "string" && aliases[folder.id]
+              ? aliases[folder.id]
+              : folder.id;
+          const docs = Array.isArray(folder.docs)
+            ? folder.docs.map((docId: string) => aliases[docId] ?? docId)
+            : folder.docs;
+          if (
+            folderId !== folder.id ||
+            (Array.isArray(folder.docs) &&
+              docs.some((docId: string, i: number) => docId !== folder.docs[i]))
+          ) {
+            foldersMutated = true;
+            return { ...folder, id: folderId, docs };
+          }
+          return folder;
+        });
+        if (foldersMutated) {
+          patchedWeb.folders = nextFolders;
+          webMutated = true;
+        }
+      }
+      if (row.value.kind === "kb" && row.web.directory && typeof row.web.directory === "object") {
+        let dirMutated = false;
+        const rewriteNode = (node: unknown) => {
+          if (typeof node !== "string") return node;
+          for (const [localId, remoteId] of Object.entries(aliases)) {
+            if (node === `f:${localId}`) return `f:${remoteId}`;
+            if (node === `d:${localId}`) return `d:${remoteId}`;
+          }
+          return node;
+        };
+        const nextDir: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row.web.directory)) {
+          const nk = rewriteNode(k) as string;
+          const nv = rewriteNode(v);
+          if (nk !== k || nv !== v) dirMutated = true;
+          nextDir[nk] = nv;
+        }
+        if (dirMutated) {
+          patchedWeb.directory = nextDir;
+          webMutated = true;
+        }
+      }
+      if (webMutated) {
+        nextWeb = patchedWeb;
+        mutated = true;
+      }
+    }
+    if (!mutated) continue;
+    const nextRow: Row = {
+      ...row,
+      value: nextValue,
+      ...(nextWeb !== row.web ? { web: nextWeb } : {}),
+    };
+    if (
+      row.value.kind === "task" &&
+      nextValue.parent &&
+      nextValue.parent !== row.value.parent &&
+      !nextValue.parent.startsWith("local-") &&
+      realAccount
+    ) {
+      nextRow.value = { ...nextValue, shared: true };
+      nextRow.deadline = nextRow.deadline || seconds() + 604800;
+      if (nextRow.blocked === "任务未获确认") {
+        nextRow.blocked = undefined;
+      }
+    }
+    changed.push(nextRow);
+  }
+  return changed;
 }
 export function needsConflictPull(row: Row) {
   return !!row.dirty && row.blocked === "版本冲突";
@@ -217,8 +361,118 @@ function mergeDraft(old: Row, fresh: Row): Row | undefined {
   };
 }
 
+// Safely 3-way merge disjoint task edits against a newer server editVersion.
+// Returns undefined if both sides edited the same field or non-projected fields
+// differ so genuine conflicts preserve a local copy and alert the user.
+function mergeTaskDraft(old: Row, fresh: Row): Row | undefined {
+  const { value, base } = old;
+  const remote = fresh.value;
+  if (
+    value.kind !== "task" ||
+    old.deleted ||
+    !base ||
+    !old.web ||
+    !fresh.web ||
+    !fresh.web.editVersion
+  ) {
+    return;
+  }
+  // A rejection against this exact editVersion cannot be fixed by sending it again.
+  if (old.web.editVersion && fresh.web.editVersion === old.web.editVersion) return;
+  for (const key of ["shared", "parent", "folder"] as const) {
+    if (
+      (value[key] ?? null) !== (base[key] ?? null) ||
+      (remote[key] ?? null) !== (base[key] ?? null)
+    ) {
+      return;
+    }
+  }
+  const extraFields = [
+    "pr",
+    "owner",
+    "groupId",
+    "waiting",
+    "start",
+    "startAt",
+    "endAt",
+    "schedulePeriod",
+  ] as const;
+  for (const key of extraFields) {
+    if (JSON.stringify(old.web[key] ?? null) !== JSON.stringify(fresh.web[key] ?? null)) {
+      return;
+    }
+  }
+  const sameSubs =
+    JSON.stringify(old.web.subs ?? []) === JSON.stringify(fresh.web.subs ?? []);
+  const localSubs = !sameSubs;
+  if (localSubs) {
+    if (
+      !old.web.subtaskVersion ||
+      !fresh.web.subtaskVersion ||
+      old.web.subtaskVersion !== fresh.web.subtaskVersion
+    ) {
+      return;
+    }
+  }
+  const localTitle = value.title !== base.title && value.title !== remote.title;
+  const remoteTitle = remote.title !== base.title;
+  const localBody =
+    (value.body ?? "") !== (base.body ?? "") &&
+    (value.body ?? "") !== (remote.body ?? "");
+  const remoteBody = (remote.body ?? "") !== (base.body ?? "");
+  const localStatus =
+    (value.status ?? null) !== (base.status ?? null) &&
+    (value.status ?? null) !== (remote.status ?? null);
+  const remoteStatus = (remote.status ?? null) !== (base.status ?? null);
+  const localDue =
+    (value.due ?? "") !== (base.due ?? "") &&
+    (value.due ?? "") !== (remote.due ?? "");
+  const remoteDue = (remote.due ?? "") !== (base.due ?? "");
+  if (
+    (localTitle && remoteTitle) ||
+    (localBody && remoteBody) ||
+    (localStatus && remoteStatus) ||
+    (localDue && remoteDue)
+  ) {
+    return;
+  }
+  if (!localTitle && !localBody && !localStatus && !localDue && !localSubs) {
+    return fresh;
+  }
+  const mergedValue: Item = {
+    ...remote,
+    title: localTitle ? value.title : remote.title,
+    body: localBody ? value.body : remote.body,
+    status: localStatus ? value.status : remote.status,
+    due: localDue ? value.due : remote.due,
+  };
+  const mergedWeb: Record<string, any> = {
+    ...clone(fresh.web),
+    title: mergedValue.title,
+    desc: mergedValue.body ?? "",
+    status: mergedValue.status ?? "待办",
+    due: mergedValue.due ?? "",
+    ...(localStatus && old.web.completedAt !== undefined
+      ? { completedAt: old.web.completedAt }
+      : {}),
+    ...(localSubs ? { subs: clone(old.web.subs) } : {}),
+    localOperation: uid(),
+  };
+  return {
+    ...fresh,
+    dirty: true,
+    blocked: undefined,
+    conflict: undefined,
+    taskFlight: undefined,
+    files: old.files,
+    value: mergedValue,
+    web: mergedWeb,
+  };
+}
+
 function resolveVersion(old: Row, fresh: Row): Row {
-  const merged = mergeDraft(old, fresh);
+  const merged =
+    old.value.kind === "task" ? mergeTaskDraft(old, fresh) : mergeDraft(old, fresh);
   if (merged) return merged;
   const { value, web, files, deleted } = old;
   return {
@@ -278,6 +532,21 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
       selfConvergedDrawing && nextRemoteRev > 0 && prevLocalRev > nextRemoteRev
         ? prevLocalRev
         : undefined;
+    const selfConvergedDoc =
+      (kind === "doc" || kind === "note") &&
+      old &&
+      !old.dirty &&
+      old.base?.version === item.version;
+    const prevLocalDocRev = selfConvergedDoc
+      ? Math.max(Number(old.web?.rev || 0), Number(old.syncedFromRev || 0))
+      : 0;
+    const nextRemoteDocRev = Number(
+      freshWeb?.rev || Number(item.version?.split(":")[0]) || 0,
+    );
+    const syncedFromRev =
+      selfConvergedDoc && nextRemoteDocRev > 0 && prevLocalDocRev > nextRemoteDocRev
+        ? prevLocalDocRev
+        : undefined;
     const fresh: Row = {
       key: old?.key || uid(),
       copies: old?.copies,
@@ -289,6 +558,7 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
       value: item,
       deadline,
       ...(syncedFromRevision !== undefined ? { syncedFromRevision } : {}),
+      ...(syncedFromRev !== undefined ? { syncedFromRev } : {}),
     };
     changes.push(old?.dirty ? resolveVersion(old, fresh) : fresh);
   }
@@ -334,7 +604,7 @@ export function taskSaved(row: Row, saved: Record<string, any>): Row {
     folder: saved.parentTaskId,
     due: saved.due,
     shared: !!saved.project,
-    version: "",
+    version: saved.editVersion,
   };
   return {
     ...row,

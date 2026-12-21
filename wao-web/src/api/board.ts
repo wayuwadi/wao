@@ -80,8 +80,19 @@ export async function apiGetProject(id: string): Promise<Project> {
   return res.data.data
 }
 export const fetchTasks = () => get<Task[]>('/api/tasks')
-/** 单条任务最新快照；不走桌面短缓存，用于保存冲突后的合并。 */
-export const apiGetTask = (id: string) => get<Task>(`/api/tasks/${encodeURIComponent(id)}`)
+export interface ApiGetTaskOptions {
+  bypassLocalCache?: boolean
+}
+/** 单条任务最新快照；不走桌面短缓存，默认携带强制回源标识以绕过本地缓存。 */
+export async function apiGetTask(id: string, options?: ApiGetTaskOptions): Promise<Task> {
+  const url = `/api/tasks/${encodeURIComponent(id)}`
+  const bypass = options?.bypassLocalCache !== false
+  const res = await http.get<ApiResponse<Task>>(
+    url,
+    bypass ? { headers: { 'X-WAO-Bypass-Local-Cache': '1' } } : undefined,
+  )
+  return res.data.data
+}
 
 // 内容 / 参考域
 export const fetchKbs = () => get<KnowledgeBase[]>('/api/kbs')

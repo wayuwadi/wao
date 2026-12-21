@@ -46,4 +46,30 @@ describe('服务端快照合并', () => {
       { id: 'new', title: '远端新建' },
     ])
   })
+
+  it('受保护项可通过回调只回填服务端元字段而不覆盖用户正在编辑的文本', () => {
+    const local = [
+      { id: 't1', title: '本地文本', editVersion: 'ev1', subtaskVersion: 'sv1', updatedAt: 't0', number: 1 },
+    ]
+    mergeServerList(
+      local,
+      [{ id: 't1', title: '远端旧文本', editVersion: 'ev2', subtaskVersion: 'sv2', updatedAt: 't1', number: 10 }],
+      new Set(['t1']),
+      new Set(),
+      (existing, incoming) => {
+        existing.editVersion = incoming.editVersion
+        existing.subtaskVersion = incoming.subtaskVersion
+        existing.updatedAt = incoming.updatedAt
+        existing.number = incoming.number
+      },
+    )
+    expect(local[0]).toEqual({
+      id: 't1',
+      title: '本地文本',
+      editVersion: 'ev2',
+      subtaskVersion: 'sv2',
+      updatedAt: 't1',
+      number: 10,
+    })
+  })
 })
