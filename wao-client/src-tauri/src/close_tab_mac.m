@@ -1,4 +1,6 @@
+#import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 
 // AppKit resolves the Edit menu before the WebView can handle these shortcuts.
 // Keep its native text actions everywhere outside the focused drawing editor.
@@ -52,21 +54,126 @@ void wao_install_close_tab(void *ptr) {
     }];
 }
 
+static const void *kWaoDrawingFrameObserverKey = &kWaoDrawingFrameObserverKey;
+
+@interface WaoDrawingFrameObserver : NSObject
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic) BOOL positioning;
+@property(nonatomic, strong) id moveObserver;
+@property(nonatomic, strong) id resizeObserver;
+@end
+
+@implementation WaoDrawingFrameObserver
+- (void)dealloc {
+    if (_moveObserver) [NSNotificationCenter.defaultCenter removeObserver:_moveObserver];
+    if (_resizeObserver) [NSNotificationCenter.defaultCenter removeObserver:_resizeObserver];
+}
+@end
+
+static NSScreen *wao_cursor_screen(void) {
+    NSPoint cursor = NSEvent.mouseLocation;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSPointInRect(cursor, screen.frame)) return screen;
+    }
+    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
+
+static NSString *wao_drawing_frame_key(NSScreen *screen) {
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    return [@"WAODrawingWindowFrame-" stringByAppendingString:(number ? number.stringValue : @"main")];
+}
+
+static NSRect wao_clamped_drawing_frame(NSRect frame, NSRect area, NSSize fallbackSize) {
+    if (NSIsEmptyRect(frame)) {
+        CGFloat width = MIN(fallbackSize.width > 0.0 ? fallbackSize.width : 1180.0, area.size.width);
+        CGFloat height = MIN(fallbackSize.height > 0.0 ? fallbackSize.height : 780.0, area.size.height);
+        return NSMakeRect(NSMidX(area) - width / 2.0, NSMidY(area) - height / 2.0, width, height);
+    }
+    frame.size.width = MIN(area.size.width, MAX(480.0, frame.size.width));
+    frame.size.height = MIN(area.size.height, MAX(400.0, frame.size.height));
+    frame.origin.x = MAX(NSMinX(area), MIN(frame.origin.x, NSMaxX(area) - frame.size.width));
+    frame.origin.y = MAX(NSMinY(area), MIN(frame.origin.y, NSMaxY(area) - frame.size.height));
+    return frame;
+}
+
+static void wao_remember_drawing_frame(NSWindow *window) {
+    if (!window || !window.visible || window.miniaturized || !window.screen) return;
+    [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(window.frame)
+                                            forKey:wao_drawing_frame_key(window.screen)];
+}
+
+static void wao_position_drawing_window(WKWebView *view, NSWindow *window, BOOL display) {
+    NSScreen *screen = wao_cursor_screen();
+    if (!screen) return;
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:wao_drawing_frame_key(screen)];
+    NSRect parsed = saved ? NSRectFromString(saved) : NSZeroRect;
+    NSRect target = wao_clamped_drawing_frame(parsed, screen.visibleFrame, window.frame.size);
+    WaoDrawingFrameObserver *observer = objc_getAssociatedObject(view, kWaoDrawingFrameObserverKey);
+    observer.positioning = YES;
+    [window setFrame:target display:display];
+    observer.positioning = NO;
+}
+
 // Use AppKit points throughout, including displays to the left of the primary
 // screen and displays with a different backing scale.
 void wao_prepare_drawing_window(void *ptr) {
     wao_install_close_tab(ptr);
     WKWebView *view = (__bridge WKWebView *)ptr;
-    NSPoint cursor = NSEvent.mouseLocation;
-    for (NSScreen *screen in NSScreen.screens) {
-        if (!NSPointInRect(cursor, screen.frame)) continue;
-        NSRect area = screen.visibleFrame;
-        NSRect frame = view.window.frame;
-        frame.size.width = MIN(frame.size.width, area.size.width);
-        frame.size.height = MIN(frame.size.height, area.size.height);
-        frame.origin.x = NSMidX(area) - frame.size.width / 2;
-        frame.origin.y = NSMidY(area) - frame.size.height / 2;
-        [view.window setFrame:frame display:NO];
-        break;
-    }
+    NSWindow *window = view.window;
+    if (!window) return;
+    window.collectionBehavior =
+        (window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces) |
+        NSWindowCollectionBehaviorMoveToActiveSpace;
+    WaoDrawingFrameObserver *observer = [WaoDrawingFrameObserver new];
+    observer.window = window;
+    __weak WaoDrawingFrameObserver *weakObserver = observer;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    observer.moveObserver = [center addObserverForName:NSWindowDidMoveNotification
+                                                object:window
+                                                 queue:NSOperationQueue.mainQueue
+                                            usingBlock:^(__unused NSNotification *note) {
+        WaoDrawingFrameObserver *strong = weakObserver;
+        if (!strong || strong.positioning) return;
+        wao_remember_drawing_frame(strong.window);
+    }];
+    observer.resizeObserver = [center addObserverForName:NSWindowDidEndLiveResizeNotification
+                                                  object:window
+                                                   queue:NSOperationQueue.mainQueue
+                                              usingBlock:^(__unused NSNotification *note) {
+        WaoDrawingFrameObserver *strong = weakObserver;
+        if (!strong || strong.positioning) return;
+        wao_remember_drawing_frame(strong.window);
+    }];
+    objc_setAssociatedObject(view, kWaoDrawingFrameObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    wao_position_drawing_window(view, window, NO);
+}
+
+void wao_present_drawing_window(void *ptr) {
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    window.collectionBehavior =
+        (window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces) |
+        NSWindowCollectionBehaviorMoveToActiveSpace;
+    BOOL needsReposition = !window.visible || window.miniaturized || !window.isOnActiveSpace;
+    if (window.miniaturized) [window deminiaturize:nil];
+    if (needsReposition) wao_position_drawing_window(view, window, YES);
+    // Activate only this window without NSApplicationActivateAllWindows so a
+    // hidden or background main workspace window is never raised alongside it.
+    [window makeKeyAndOrderFront:nil];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [[NSRunningApplication currentApplication]
+        activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+}
+
+void wao_hide_drawing_window(void *ptr) {
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    wao_remember_drawing_frame(window);
+    [window orderOut:nil];
 }

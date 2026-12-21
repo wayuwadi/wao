@@ -39,6 +39,14 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     } catch { toast('无法切换到草图窗口，请重试', 'ri-error-warning-line') }
   }
 
+  async function hide() {
+    const control = window.waoDesktop?.drawingWindow
+    if (!control || moving.value || !detached.value || !token) return
+    try {
+      await control('hide', token)
+    } catch { toast('无法收起草图窗口，请重试', 'ri-error-warning-line') }
+  }
+
   async function dock() {
     if (moving.value || !detached.value) return
     moving.value = true
@@ -53,7 +61,10 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     }
   }
 
-  async function open(drawing?: string) {
+  async function open(
+    drawing?: string,
+    options?: { preferGallery?: boolean; revealOnFailure?: boolean },
+  ) {
     const control = window.waoDesktop?.drawingWindow
     if (!control || moving.value) return
     if (detached.value) return show()
@@ -64,7 +75,8 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     try {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
       await nextTick()
-      const initial = prepare ? await prepare() : { drawing }
+      const prepared = prepare ? await prepare() : { drawing }
+      const initial = options?.preferGallery ? { ...prepared, drawing: undefined } : prepared
       if (attempt !== token) return
       const ready = new Promise<void>((resolve, reject) => {
         peer = serveDrawingWindow(attempt, initial, signal => {
@@ -86,6 +98,7 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
       if (!peer) {
         reset()
         toast(cause instanceof Error ? cause.message : '草图尚未保存', 'ri-error-warning-line')
+        if (options?.revealOnFailure) void window.waoDesktop?.focusWorkspace?.().catch(() => {})
         return
       }
       await control('close', attempt).catch(() => {})
@@ -99,5 +112,28 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     }
   }
 
-  return { detached, moving, bind, open, show }
+  async function toggle() {
+    const control = window.waoDesktop?.drawingWindow
+    if (!control || moving.value) return
+    if (!detached.value) {
+      await open(undefined, { preferGallery: true, revealOnFailure: true }).catch(() => {})
+      return
+    }
+    const current = peer
+    if (!current || !token) return
+    try {
+      await control('toggle', token)
+    } catch (cause) {
+      if (peer !== current) return
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      if (reason.includes('草图窗口已关闭')) {
+        reset()
+        await open(undefined, { preferGallery: true, revealOnFailure: true }).catch(() => {})
+        return
+      }
+      toast('无法切换草图窗口，请重试', 'ri-error-warning-line')
+    }
+  }
+
+  return { detached, moving, bind, open, show, hide, toggle }
 })

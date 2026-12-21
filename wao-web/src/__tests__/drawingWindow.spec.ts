@@ -4,6 +4,7 @@ import axios from 'axios'
 import { http } from '@/api/http'
 import { useSessionStore } from '@/stores/session'
 import { connectDrawingWindow, serveDrawingWindow } from '@/components/drawings/drawingWindowBridge'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { drawingWorkspace } from '@/utils/drawingWorkspace'
 import { drawingViewport } from '@/utils/drawingViewport'
 
@@ -168,4 +169,49 @@ it('独立窗口保存失败时弹出逃生确认并允许保留本机草稿后�
     vi.doUnmock('@/views/DrawingsGalleryView.vue')
     vi.resetModules()
   }
+})
+
+it('toggle 首次默认弹出画板墙悬浮窗，再次触发切换显隐并支持隐藏保活，移交冲突时唤起主窗提示', async () => {
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  let openedToken = ''
+  let openedContext: unknown
+  const control = vi.fn(async (operation: string, token: string) => {
+    if (operation === 'open') {
+      openedToken = token
+      const peer = connectDrawingWindow(token, vi.fn())
+      openedContext = await peer.context()
+      peer.signal('ready')
+      peer.close()
+    }
+  })
+  const focusWorkspace = vi.fn(async () => {})
+  vi.stubGlobal('waoDesktop', { drawingWindow: control, focusWorkspace })
+
+  const store = useDrawingWindow()
+  // 主窗恰好有保存冲突阻断移交时，应主动唤起主窗避免静默无反应
+  const unbindConflict = store.bind(async () => { throw Error('版本冲突，请先处理') })
+  await store.toggle()
+  expect(store.detached).toBe(false)
+  expect(control).not.toHaveBeenCalled()
+  expect(focusWorkspace).toHaveBeenCalledOnce()
+  unbindConflict()
+
+  // 主窗草图正常刷盘时，toggle 首次打开应以画板墙为默认落点（drawing 为 undefined）
+  const unbindReady = store.bind(async () => ({ drawing: 'existing-file', sidebar: false }))
+  await store.toggle()
+  expect(store.detached).toBe(true)
+  expect(control).toHaveBeenNthCalledWith(1, 'open', openedToken)
+  expect(control).toHaveBeenNthCalledWith(2, 'show', openedToken)
+  expect(openedContext).toMatchObject({ accountId: 'account', member: account.member, drawing: undefined })
+  expect(focusWorkspace).toHaveBeenCalledOnce()
+
+  // 已打开时再次 toggle 直接交给原生显隐切换，不重建窗口；hide 保持 detached 保活
+  await store.toggle()
+  expect(control).toHaveBeenNthCalledWith(3, 'toggle', openedToken)
+  expect(store.detached).toBe(true)
+  await store.hide()
+  expect(control).toHaveBeenNthCalledWith(4, 'hide', openedToken)
+  expect(store.detached).toBe(true)
+  unbindReady()
 })

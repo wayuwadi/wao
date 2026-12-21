@@ -192,6 +192,45 @@ describe('右上角新建入口', () => {
     }
   })
 
+  it('Mac 快速操作支持 ⌘⇧T 跳转待办页且不强关锁定弹窗，⌘⇧H 直接切换画板墙悬浮窗', async () => {
+    useSessionStore().accept({
+      accountId: 'acc',
+      member: { id: 'm1', name: '测试', initial: '测', color: '#4358D6', role: 'member' },
+      identities: [],
+      createdAt: '',
+    })
+    const drawingWindow = vi.fn(async (operation: string, token: string) => {
+      if (operation === 'open') {
+        const channel = new BroadcastChannel('wao-drawings-' + token)
+        channel.postMessage({ type: 'ready' })
+        setTimeout(() => channel.close(), 0)
+      }
+    })
+    vi.stubGlobal('waoDesktop', { drawingWindow })
+    const ui = useUiStore()
+    const wrapper = await mountLayout()
+    try {
+      ui.openSearch()
+      ui.toggleHelp()
+      window.dispatchEvent(new CustomEvent('wao-local-quick', { detail: 'todo' }))
+      await flushPromises()
+      expect(ui.searchOpen).toBe(false)
+      expect(ui.helpOpen).toBe(false)
+      expect(wrapper.vm.$router.currentRoute.value.path).toBe('/todo')
+
+      window.dispatchEvent(new CustomEvent('wao-local-quick', { detail: 'drawing' }))
+      await vi.waitFor(() => expect(drawingWindow).toHaveBeenCalledWith('show', expect.any(String)))
+      expect(drawingWindow).toHaveBeenCalledWith('open', expect.any(String))
+      expect(wrapper.vm.$router.currentRoute.value.path).toBe('/todo')
+
+      window.dispatchEvent(new CustomEvent('wao-local-quick', { detail: 'drawing' }))
+      await vi.waitFor(() => expect(drawingWindow).toHaveBeenCalledWith('toggle', expect.any(String)))
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('手机悬浮新建入口仍可直接打开任务表单', async () => {
     const ui = useUiStore()
     const wrapper = await mountLayout()
