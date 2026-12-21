@@ -288,21 +288,21 @@ struct OrcaHandoffFormatterTests {
         // Own editable text: 4 Feishu quick cards + grouped sections, destructive recall in manage group
         let ownText = makeMessage(seq: 1, body: "今天进度")
         let ownLayout = ChatMessageMenuModel.layout(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(ownLayout.quickCards.map(\.kind) == [.reply, .orca, .topic, .copy])
-        #expect(ownLayout.quickCards.last?.title == "复制文字")
-        #expect(ownLayout.quickCards.last?.shortTitle == "复制")
-        #expect(ownLayout.sections.map(\.id) == ["primary", "manage", "productivity"])
-        #expect(ownLayout.sections[0].items.map(\.kind) == [.select])
-        #expect(ownLayout.sections[1].items.map(\.kind) == [.copyLink, .edit, .recall])
+        #expect(ownLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
+        #expect(ownLayout.quickCards.map(\.shortTitle) == ["回复", "转到 Orca", "转待办", "转小记"])
+        #expect(ownLayout.sections.map(\.id) == ["primary", "manage"])
+        #expect(ownLayout.sections[0].items.map(\.kind) == [.select, .topic])
+        #expect(ownLayout.sections[1].items.map(\.kind) == [.copy, .copyLink, .edit, .recall])
+        #expect(ownLayout.sections[1].items.first?.title == "复制文字")
+        #expect(ownLayout.sections[1].items.first?.shortTitle == "复制")
         #expect(ownLayout.sections[1].items.last?.title == "撤回消息")
         #expect(ownLayout.sections[1].items.last?.isDestructive == true)
-        #expect(ownLayout.sections[2].items.map(\.kind) == [.collect, .note])
-        #expect(ownLayout.sections[2].items.first?.title == "转待办")
+        #expect(Set(ownLayout.allItems.map(\.kind)).count == ownLayout.allItems.count)
 
         // Own non-editable (task mention / snapshot card): no edit
         let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
         let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
-        #expect(mentionItems.map(\.kind) == [.reply, .orca, .topic, .copy, .select, .copyLink, .recall, .collect, .note])
+        #expect(mentionItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .topic, .copy, .copyLink, .recall])
         #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
         #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
         #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
@@ -310,9 +310,9 @@ struct OrcaHandoffFormatterTests {
         // Peer text: no edit, no recall
         let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")
         let peerItems = ChatMessageMenuModel.items(for: peerText, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(peerItems.map(\.kind) == [.reply, .orca, .topic, .copy, .select, .copyLink, .collect, .note])
+        #expect(peerItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .topic, .copy, .copyLink])
 
-        // Image only: copy image in 4th quick card
+        // Image only: copy image in manage section next to copyLink
         let imageAtt = [Attachment(seq: 4, idx: 0, fileName: "pic.png", mediaType: "image/png")]
         let imageOnly = makeMessage(seq: 4, senderId: "peer", body: "", fileName: "pic.png", mediaType: "image/png")
         let imageItems = ChatMessageMenuModel.items(for: imageOnly, mine: false, files: imageAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
@@ -335,15 +335,24 @@ struct OrcaHandoffFormatterTests {
         #expect(fileCopy?.copyKind == .fileName)
         #expect(fileCopy?.title == "复制文件名")
 
-        // Audio / video only: no copy item, select promoted to 4th quick card and not duplicated below
+        // Audio / video only: no copy item, note still supported (files non-empty), no duplicates
         let voiceAtt = [Attachment(seq: 7, idx: 0, fileName: "voice-4s.m4a", mediaType: "audio/mp4")]
         let voiceOnly = makeMessage(seq: 7, body: "", fileName: "voice-4s.m4a", mediaType: "audio/mp4")
         let voiceLayout = ChatMessageMenuModel.layout(for: voiceOnly, mine: true, files: voiceAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(voiceLayout.quickCards.map(\.kind) == [.reply, .orca, .topic, .select])
-        #expect(voiceLayout.allItems.map(\.kind) == [.reply, .orca, .topic, .select, .copyLink, .recall, .collect, .note])
+        #expect(voiceLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
+        #expect(voiceLayout.allItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .topic, .copyLink, .recall])
+
+        // Empty body & no files: note unsupported, topic promoted to 4th quick card and not duplicated below
+        let emptyOnly = makeMessage(seq: 8, body: "   ")
+        let emptyLayout = ChatMessageMenuModel.layout(for: emptyOnly, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(emptyLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .topic])
+        #expect(emptyLayout.sections.map(\.id) == ["primary", "manage"])
+        #expect(emptyLayout.sections[0].items.map(\.kind) == [.select])
+        #expect(emptyLayout.sections[1].items.map(\.kind) == [.copyLink])
+        #expect(Set(emptyLayout.allItems.map(\.kind)).count == emptyLayout.allItems.count)
 
         // Recalled, seq<=0, selecting mode -> empty
-        #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 8, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
+        #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 9, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
         #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 0, body: "草稿"), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
         #expect(ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: true).isEmpty)
     }

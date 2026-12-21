@@ -133,7 +133,8 @@ enum ChatMessageMenuModel {
         }
 
         let copy = copyKind(for: message, files: files)
-        let promotedSelectToCard = (copy == nil)
+        let canConvertToNote = !message.body.trimmed.isEmpty || !files.isEmpty
+        let promotedTopicToCard = !canConvertToNote
 
         // Row 2: 4 equal-width Feishu-style quick cards (all real WAO actions, zero placeholders).
         var quickCards: [ChatMessageMenuItem] = [
@@ -149,52 +150,62 @@ enum ChatMessageMenuModel {
                 systemImage: "terminal"
             ),
             ChatMessageMenuItem(
-                kind: .topic,
-                title: "创建话题",
-                systemImage: "text.bubble"
+                kind: .collect,
+                title: hasOwnTodo ? "已转待办" : "转待办",
+                systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square",
+                isDisabled: hasOwnTodo
             )
         ]
 
-        if let copy {
+        if canConvertToNote {
             quickCards.append(ChatMessageMenuItem(
+                kind: .note,
+                title: hasOwnNote ? "再次转小记" : "转小记",
+                systemImage: "note.text"
+            ))
+        } else {
+            quickCards.append(ChatMessageMenuItem(
+                kind: .topic,
+                title: "创建话题",
+                systemImage: "text.bubble"
+            ))
+        }
+
+        var sections: [ChatMessageMenuSection] = []
+
+        // Section 1: High-frequency collaboration & batch actions (immediately visible in medium detent).
+        var primaryItems: [ChatMessageMenuItem] = [
+            ChatMessageMenuItem(
+                kind: .select,
+                title: "多选",
+                systemImage: "checklist"
+            )
+        ]
+        if !promotedTopicToCard {
+            primaryItems.append(ChatMessageMenuItem(
+                kind: .topic,
+                title: "创建话题",
+                systemImage: "text.bubble"
+            ))
+        }
+        sections.append(ChatMessageMenuSection(id: "primary", items: primaryItems))
+
+        // Section 2: Copy & message management group (peeks in medium detent, full on pull-up).
+        var manageItems: [ChatMessageMenuItem] = []
+        if let copy {
+            manageItems.append(ChatMessageMenuItem(
                 kind: .copy,
                 title: copy.title,
                 shortTitle: copy.shortTitle,
                 systemImage: copy.systemImage,
                 copyKind: copy
             ))
-        } else {
-            quickCards.append(ChatMessageMenuItem(
-                kind: .select,
-                title: "多选",
-                systemImage: "checklist"
-            ))
         }
-
-        var sections: [ChatMessageMenuSection] = []
-
-        // Section 1: Standalone high-frequency card (immediately visible in medium detent).
-        if !promotedSelectToCard {
-            sections.append(ChatMessageMenuSection(
-                id: "primary",
-                items: [
-                    ChatMessageMenuItem(
-                        kind: .select,
-                        title: "多选",
-                        systemImage: "checklist"
-                    )
-                ]
-            ))
-        }
-
-        // Section 2: Message management group (peeks in medium detent, full on pull-up).
-        var manageItems: [ChatMessageMenuItem] = [
-            ChatMessageMenuItem(
-                kind: .copyLink,
-                title: "复制消息链接",
-                systemImage: "link"
-            )
-        ]
+        manageItems.append(ChatMessageMenuItem(
+            kind: .copyLink,
+            title: "复制消息链接",
+            systemImage: "link"
+        ))
         if mine && message.canEdit {
             manageItems.append(ChatMessageMenuItem(
                 kind: .edit,
@@ -213,24 +224,6 @@ enum ChatMessageMenuModel {
         if !manageItems.isEmpty {
             sections.append(ChatMessageMenuSection(id: "manage", items: manageItems))
         }
-
-        // Section 3: WAO productivity extensions group (100% existing WAO features preserved).
-        var productivityItems: [ChatMessageMenuItem] = [
-            ChatMessageMenuItem(
-                kind: .collect,
-                title: hasOwnTodo ? "已转待办" : "转待办",
-                systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square",
-                isDisabled: hasOwnTodo
-            )
-        ]
-        if !message.body.trimmed.isEmpty || !files.isEmpty {
-            productivityItems.append(ChatMessageMenuItem(
-                kind: .note,
-                title: hasOwnNote ? "再次转小记" : "转小记",
-                systemImage: "note.text"
-            ))
-        }
-        sections.append(ChatMessageMenuSection(id: "productivity", items: productivityItems))
 
         return ChatMessageMenuLayout(quickCards: quickCards, sections: sections)
     }

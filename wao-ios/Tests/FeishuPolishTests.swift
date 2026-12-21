@@ -102,9 +102,14 @@ import Testing
             selecting: false
         )
         #expect(layout.quickCards.count == 4)
-        #expect(layout.quickCards.map(\.kind) == [.reply, .orca, .topic, .copy])
-        #expect(layout.sections.map(\.id) == ["primary", "manage", "productivity"])
-        #expect(layout.sections.flatMap(\.items).contains { $0.kind == .copyLink })
+        #expect(layout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
+        #expect(layout.quickCards.map(\.shortTitle) == ["回复", "转到 Orca", "转待办", "转小记"])
+        #expect(layout.sections.map(\.id) == ["primary", "manage"])
+        let sectionItems = layout.sections.flatMap(\.items)
+        #expect(sectionItems.contains { $0.kind == .topic })
+        #expect(sectionItems.contains { $0.kind == .copy })
+        #expect(sectionItems.contains { $0.kind == .copyLink })
+        #expect(Set(layout.allItems.map(\.kind)).count == layout.allItems.count)
     }
 
     // MARK: - 4. Feishu Topic Inline Card, Thread Split & Inbox Row
