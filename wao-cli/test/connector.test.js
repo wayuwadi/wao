@@ -1,11 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  buildMacKeychainAddCommand,
+  readMacCredential,
+  writeMacCredential,
+} from '../src/auth.js'
+import {
+  CONNECTOR_KEYCHAIN_ACCOUNT,
+  CONNECTOR_KEYCHAIN_SERVICE,
   normalizeConnectorToken,
+  readConnectorTokenInput,
   resolveConnectorEndpoint,
   runConnector,
   serveConnectorMcp,
@@ -13,13 +24,83 @@ import {
   loadConnectorCredentials,
 } from '../src/connector.js'
 
+const exec = promisify(execFile)
 const VALID_TOKEN = 'wao_orca_' + 'A'.repeat(43)
 
-test('normalizeConnectorToken accepts valid wao_orca_ token and rejects workspace tokens', () => {
+function createMockTty() {
+  const tty = new EventEmitter()
+  tty.isTTY = true
+  tty.isRaw = false
+  tty.paused = false
+  tty.resumed = false
+  tty.setRawMode = (mode) => { tty.isRaw = Boolean(mode) }
+  tty.resume = () => { tty.resumed = true; tty.paused = false }
+  tty.pause = () => { tty.paused = true }
+  return tty
+}
+
+test('normalizeConnectorToken accepts valid wao_orca_ token, cleans quotes/Bearer/escapes, and rejects invalid inputs', () => {
   assert.equal(normalizeConnectorToken(VALID_TOKEN), VALID_TOKEN)
   assert.equal(normalizeConnectorToken(`  Bearer ${VALID_TOKEN}\n`), VALID_TOKEN)
+  assert.equal(normalizeConnectorToken(`  "${VALID_TOKEN}"  `), VALID_TOKEN)
+  assert.equal(normalizeConnectorToken(`'Bearer ${VALID_TOKEN}'`), VALID_TOKEN)
+  assert.equal(normalizeConnectorToken(`Authorization: Bearer "${VALID_TOKEN}"`), VALID_TOKEN)
+  assert.equal(normalizeConnectorToken(`“${VALID_TOKEN}”`), VALID_TOKEN)
+  assert.equal(normalizeConnectorToken(`\u001b[200~${VALID_TOKEN}\u001b[201~`), VALID_TOKEN)
+
+  assert.throws(() => normalizeConnectorToken(''), /未输入连接器令牌/)
   assert.throws(() => normalizeConnectorToken('wao_workspace_' + 'B'.repeat(43)), /wao_orca_/)
   assert.throws(() => normalizeConnectorToken('invalid'), /wao_orca_/)
+  assert.throws(() => normalizeConnectorToken('pass1234'), /wao_orca_/)
+  assert.throws(() => normalizeConnectorToken('MacBook Pro 连接器'), /令牌名称/)
+  assert.throws(() => normalizeConnectorToken('wao_orca_abcd123…'), /短前缀|长度不足/)
+  assert.throws(() => normalizeConnectorToken('wao_orca_' + 'A'.repeat(20)), /至少 52 位/)
+  assert.throws(() => normalizeConnectorToken(`${VALID_TOKEN} ${VALID_TOKEN}`), /单个完整/)
+})
+
+test('readConnectorTokenInput handles chunked paste, bracketed paste, leading newlines, backspace, and Ctrl+C', async () => {
+  // 1) Bracketed paste split across chunks including split ESC sequence & trailing newline
+  {
+    const tty = createMockTty()
+    let out = ''
+    const promise = readConnectorTokenInput({ stdin: tty, stdout: { write: (s) => { out += s } } })
+    tty.emit('data', Buffer.from('\u001b[20'))
+    tty.emit('data', Buffer.from('0~\n' + VALID_TOKEN.slice(0, 15)))
+    tty.emit('data', Buffer.from(VALID_TOKEN.slice(15) + '\n\u001b[20'))
+    tty.emit('data', Buffer.from('1~'))
+    const result = await promise
+    assert.equal(result, VALID_TOKEN)
+    assert.equal(tty.isRaw, false)
+    assert.equal(tty.paused, true)
+    assert.ok(!out.includes(VALID_TOKEN))
+  }
+
+  // 2) Bracketed paste without trailing newline followed by Enter
+  {
+    const tty = createMockTty()
+    const promise = readConnectorTokenInput({ stdin: tty, stdout: { write: () => {} } })
+    tty.emit('data', Buffer.from(`\u001b[200~"${VALID_TOKEN}"\u001b[201~`))
+    tty.emit('data', Buffer.from('\r'))
+    assert.equal(await promise, `"${VALID_TOKEN}"`)
+  }
+
+  // 3) Plain paste with leading newline in same chunk + backspace correction
+  {
+    const tty = createMockTty()
+    const promise = readConnectorTokenInput({ stdin: tty, stdout: { write: () => {} } })
+    tty.emit('data', Buffer.from('\n' + VALID_TOKEN + 'X'))
+    tty.emit('data', Buffer.from('\u007f\r'))
+    assert.equal(await promise, VALID_TOKEN)
+  }
+
+  // 4) Ctrl+C cancels and restores raw mode
+  {
+    const tty = createMockTty()
+    const promise = readConnectorTokenInput({ stdin: tty, stdout: { write: () => {} } })
+    tty.emit('data', Buffer.from('partial\u0003'))
+    await assert.rejects(promise, /已取消输入/)
+    assert.equal(tty.isRaw, false)
+  }
 })
 
 test('resolveConnectorEndpoint enforces HTTPS for remote and allows localhost HTTP', () => {
@@ -237,5 +318,120 @@ test('serveConnectorMcp proxies all 5 tools, injects bot_name, downloads attachm
     assert.equal(statusCall.params.arguments.bot_name, 'WAO负责人')
   } finally {
     await rm(cacheRoot, { recursive: true, force: true })
+  }
+})
+
+test('runConnector login refuses to write keychain or config on HTTP 401 or readback mismatch, and status flags malformed stored token', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-conn-guard-'))
+  try {
+    const configPath = join(dir, 'orca-connector.json')
+    let writerCalled = false
+    const keychainWriter = async () => { writerCalled = true }
+
+    // 1) HTTP 401 -> refuses write
+    const stdin401 = new PassThrough()
+    stdin401.end(VALID_TOKEN + '\n')
+    await assert.rejects(
+      runConnector(['login', '--url', 'https://wao.example.test', '--token-stdin'], {
+        stdin: stdin401,
+        stdout: { write: () => {} },
+        platform: 'darwin',
+        configPath,
+        env: {},
+        keychainWriter,
+        keychainReader: async () => VALID_TOKEN,
+        fetchImpl: async () => new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          error: { code: -32001, message: 'Orca 连接器令牌无效或已吊销' },
+        }), { status: 401, headers: { 'Content-Type': 'application/json' } }),
+      }),
+      /未写入本机凭据.*401/,
+    )
+    assert.equal(writerCalled, false)
+    await assert.rejects(stat(configPath))
+
+    // 2) Keychain read-back mismatch (e.g. truncated 8-char password) -> rejects & does not save config
+    const stdinMismatch = new PassThrough()
+    stdinMismatch.end(VALID_TOKEN + '\n')
+    await assert.rejects(
+      runConnector(['login', '--url', 'https://wao.example.test', '--token-stdin'], {
+        stdin: stdinMismatch,
+        stdout: { write: () => {} },
+        platform: 'darwin',
+        configPath,
+        env: {},
+        keychainWriter,
+        keychainReader: async () => 'short8ch',
+        fetchImpl: async () => new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { tools: [{ name: 'wao_list_topics' }] },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      }),
+      /回读校验不一致/,
+    )
+    assert.equal(writerCalled, true)
+    await assert.rejects(stat(configPath))
+
+    // 3) Status detects malformed 8-char token already in keychain without leaking it or hitting network
+    let fetchCalled = false
+    await assert.rejects(
+      runConnector(['status'], {
+        stdin: new PassThrough(),
+        stdout: { write: () => {} },
+        platform: 'darwin',
+        configPath,
+        env: {},
+        keychainReader: async () => 'short8ch',
+        fetchImpl: async () => { fetchCalled = true; throw new Error('unexpected') },
+      }),
+      (err) => {
+        assert.match(err.message, /格式无效.*wao connector login/)
+        assert.ok(!err.message.includes('short8ch'))
+        return true
+      },
+    )
+    assert.equal(fetchCalled, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildMacKeychainAddCommand hex-encodes secret for security -i and rejects control characters', () => {
+  const cmd = buildMacKeychainAddCommand(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, VALID_TOKEN, { replace: true })
+  assert.ok(cmd.startsWith('add-generic-password '))
+  assert.ok(cmd.includes(' -U '))
+  assert.ok(cmd.includes(`-X ${Buffer.from(VALID_TOKEN, 'utf8').toString('hex')}`))
+  assert.ok(!cmd.includes(VALID_TOKEN))
+  assert.throws(() => buildMacKeychainAddCommand('bad\nservice', 'acct', VALID_TOKEN), /无效/)
+  assert.throws(() => buildMacKeychainAddCommand('svc', 'acct', ''), /不能为空/)
+})
+
+test('writeMacCredential writes and updates exact 52-char token via security -i in isolated temporary keychain without TTY prompt', { skip: process.platform !== 'darwin' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-kc-test-'))
+  const kc = join(dir, 'test.keychain-db')
+  try {
+    await exec('/usr/bin/security', ['create-keychain', '-p', 'testpass', kc])
+    await exec('/usr/bin/security', ['unlock-keychain', '-p', 'testpass', kc])
+
+    await writeMacCredential(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, VALID_TOKEN, { replace: true, keychain: kc })
+    const got1 = await readMacCredential(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, { keychain: kc })
+    assert.equal(got1, VALID_TOKEN)
+
+    // Duplicate without replace fails cleanly
+    await assert.rejects(
+      writeMacCredential(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, VALID_TOKEN, { replace: false, keychain: kc }),
+      /无法写入 macOS 钥匙串/,
+    )
+
+    // Update with replace succeeds and preserves exact new token
+    const token2 = 'wao_orca_' + 'Z'.repeat(43)
+    await writeMacCredential(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, token2, { replace: true, keychain: kc })
+    const got2 = await readMacCredential(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, { keychain: kc })
+    assert.equal(got2, token2)
+  } finally {
+    try { await exec('/usr/bin/security', ['delete-keychain', kc]) } catch { /* ignore */ }
+    await rm(dir, { recursive: true, force: true })
   }
 })

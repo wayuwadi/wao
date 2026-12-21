@@ -70,9 +70,10 @@ export async function tokenFromKeychain() {
   return readMacCredential(SERVICE, ACCOUNT)
 }
 
-export async function readMacCredential(service, account, { trim = true } = {}) {
+export async function readMacCredential(service, account, { trim = true, keychain } = {}) {
   try {
-    const { stdout } = await exec('/usr/bin/security', ['find-generic-password', '-a', account, '-s', service, '-w'], { timeout: 25000 })
+    const args = ['find-generic-password', '-a', account, '-s', service, '-w', ...(keychain ? [keychain] : [])]
+    const { stdout } = await exec('/usr/bin/security', args, { timeout: 25000 })
     return (trim ? stdout.trim() : stdout.replace(/\r?\n$/, '')) || null
   } catch (error) {
     if (error.code === 44) return null
@@ -80,15 +81,43 @@ export async function readMacCredential(service, account, { trim = true } = {}) 
   }
 }
 
-export async function writeMacCredential(service, account, secret, { replace = false } = {}) {
+function quoteSecurityArg(value, label) {
+  const text = String(value ?? '')
+  if (!text || /[\u0000-\u001f\u007f]/.test(text)) {
+    throw new Error(`无效的 macOS 钥匙串${label}`)
+  }
+  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+export function buildMacKeychainAddCommand(service, account, secret, { replace = false, keychain } = {}) {
+  if (typeof secret !== 'string' || !secret.length) {
+    throw new Error('凭据内容不能为空')
+  }
+  const hex = Buffer.from(secret, 'utf8').toString('hex')
+  const parts = [
+    'add-generic-password',
+    '-a', quoteSecurityArg(account, '账号'),
+    '-s', quoteSecurityArg(service, '服务名'),
+    ...(replace ? ['-U'] : []),
+    '-X', hex,
+    ...(keychain ? [quoteSecurityArg(keychain, '钥匙串路径')] : []),
+  ]
+  return parts.join(' ') + '\n'
+}
+
+export async function writeMacCredential(service, account, secret, { replace = false, keychain } = {}) {
+  const command = buildMacKeychainAddCommand(service, account, secret, { replace, keychain })
+  // 使用 security -i 通过 stdin 批处理写入 -X <hex>：
+  // 1) 避免 `security add-generic-password ... -w` 在存在控制终端时直接打开 /dev/tty 提示
+  //    `password data for new item:` 并忽略 stdin，导致误存用户在终端输入的内容；
+  // 2) 令牌不出现在命令行参数中（ps 不可见），且十六进制编码避免引号/空白/特殊字符解析问题。
   await new Promise((resolve, reject) => {
-    const options = ['add-generic-password', '-a', account, '-s', service, ...(replace ? ['-U'] : []), '-w']
-    const child = execFile('/usr/bin/security', options, { timeout: 25000 }, error => {
+    const child = execFile('/usr/bin/security', ['-i'], { timeout: 25000 }, error => {
       if (error) reject(new Error('无法写入 macOS 钥匙串'))
       else resolve()
     })
     child.stdin.on('error', () => {})
-    child.stdin.end(secret + '\n' + secret + '\n')
+    child.stdin.end(command)
   })
 }
 

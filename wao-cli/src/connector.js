@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { StringDecoder } from 'node:string_decoder'
 import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,7 +10,19 @@ import { readMacCredential, writeMacCredential } from './auth.js'
 const exec = promisify(execFile)
 export const CONNECTOR_KEYCHAIN_SERVICE = 'cn.wayuwa.wao.orca-connector'
 export const CONNECTOR_KEYCHAIN_ACCOUNT = 'connector-token'
-const CONNECTOR_TOKEN_RE = /(?<![A-Za-z0-9_-])wao_orca_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g
+export const CONNECTOR_TOKEN_PREFIX = 'wao_orca_'
+export const CONNECTOR_TOKEN_MIN_LENGTH = 52
+export const CONNECTOR_TOKEN_MAX_LENGTH = 128
+const CONNECTOR_TOKEN_EXACT_RE = /^wao_orca_[A-Za-z0-9_-]{43,119}$/
+const ANSI_ESCAPE_RE = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])/g
+const MAX_TOKEN_INPUT_CHARS = 16_384
+const QUOTE_PAIRS = [
+  ['"', '"'],
+  ["'", "'"],
+  ['`', '`'],
+  ['“', '”'],
+  ['‘', '’'],
+]
 const SAFE_TOPIC_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 const DOWNLOAD_PATH_RE = /^\/api\/orca-connector\/topics\/[A-Za-z0-9_-]{1,64}\/files\/\d+(?:\/\d+)?$/
 const DEFAULT_CONNECTOR_URL = 'https://wao.wayuwa.cn'
@@ -34,12 +47,47 @@ export const CONNECTOR_HELP = `WAO Orca 双向连接器 CLI & stdio MCP 桥接
   WAO_ORCA_TOKEN   覆盖钥匙串中的连接器令牌（可选）
   WAO_ORCA_URL     覆盖连接器服务地址（默认 https://wao.wayuwa.cn）`
 
-export function normalizeConnectorToken(input) {
-  const matches = [...String(input ?? '').matchAll(CONNECTOR_TOKEN_RE)]
-  if (matches.length !== 1) {
-    throw new Error('请只粘贴以 wao_orca_ 开头的 Orca 连接器令牌（不要使用工作区令牌）')
+function stripOuterQuotes(value) {
+  let current = value.trim()
+  let changed = true
+  while (changed && current.length >= 2) {
+    changed = false
+    for (const [open, close] of QUOTE_PAIRS) {
+      if (current.startsWith(open) && current.endsWith(close)) {
+        current = current.slice(open.length, -close.length).trim()
+        changed = true
+        break
+      }
+    }
   }
-  return matches[0][0]
+  return current
+}
+
+export function normalizeConnectorToken(input) {
+  let cleaned = String(input ?? '').replace(ANSI_ESCAPE_RE, '').trim()
+  cleaned = stripOuterQuotes(cleaned)
+  if (/^authorization\s*:\s*/i.test(cleaned)) {
+    cleaned = stripOuterQuotes(cleaned.replace(/^authorization\s*:\s*/i, ''))
+  }
+  if (/^bearer\s+/i.test(cleaned)) {
+    cleaned = stripOuterQuotes(cleaned.replace(/^bearer\s+/i, ''))
+  }
+  if (!cleaned) {
+    throw new Error('未输入连接器令牌，请粘贴在 WAO 设置中签发的完整一次性 wao_orca_... 令牌')
+  }
+  if (cleaned.startsWith('wao_workspace_')) {
+    throw new Error('检测到工作区令牌（wao_workspace_），请改用 Orca 连接器设置中签发的完整一次性 wao_orca_... 令牌')
+  }
+  if (!cleaned.startsWith(CONNECTOR_TOKEN_PREFIX)) {
+    throw new Error('连接器令牌格式无效：必须以 wao_orca_ 开头，请粘贴签发时展示的完整一次性 wao_orca_... 令牌，而不是令牌名称或短前缀')
+  }
+  if (cleaned.endsWith('…') || cleaned.endsWith('...') || cleaned.length < CONNECTOR_TOKEN_MIN_LENGTH) {
+    throw new Error(`连接器令牌长度不足（至少 ${CONNECTOR_TOKEN_MIN_LENGTH} 位），请粘贴签发时展示的完整一次性 wao_orca_... 令牌，而不是令牌列表中的短前缀`)
+  }
+  if (cleaned.length > CONNECTOR_TOKEN_MAX_LENGTH || !CONNECTOR_TOKEN_EXACT_RE.test(cleaned)) {
+    throw new Error('连接器令牌格式无效，请只粘贴单个完整的一次性 wao_orca_... 令牌（不能包含空格、换行或多余内容）')
+  }
+  return cleaned
 }
 
 export function resolveConnectorEndpoint(rawUrl) {
@@ -97,17 +145,29 @@ export async function storeConnectorCredentials({
   platform = process.platform,
   configPath = defaultConfigPath(),
   keychainWriter = writeMacCredential,
+  keychainReader,
 }) {
   const cleanToken = normalizeConnectorToken(token)
   const { origin } = resolveConnectorEndpoint(url)
   const config = { url: origin }
   if (platform === 'darwin') {
+    let wroteKeychain = false
     try {
       await keychainWriter(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT, cleanToken, { replace: true })
-      await writeConfigFile(configPath, config)
-      return { storage: 'keychain', url: origin }
+      wroteKeychain = true
     } catch {
       // 钥匙串不可用时降级到严格 0600 权限文件。
+    }
+    if (wroteKeychain) {
+      const reader = keychainReader ?? (keychainWriter === writeMacCredential ? readMacCredential : null)
+      if (reader) {
+        const verified = await reader(CONNECTOR_KEYCHAIN_SERVICE, CONNECTOR_KEYCHAIN_ACCOUNT)
+        if (verified !== cleanToken) {
+          throw new Error('写入 macOS 钥匙串后回读校验不一致，请检查钥匙串权限后重试')
+        }
+      }
+      await writeConfigFile(configPath, config)
+      return { storage: 'keychain', url: origin }
     }
   }
   await writeConfigFile(configPath, { ...config, token: cleanToken })
@@ -155,54 +215,142 @@ export async function removeConnectorCredentials({
 
 export async function readConnectorTokenInput({ stdin, stdout, fromStdin = false }) {
   if (fromStdin) {
+    const decoder = new StringDecoder('utf8')
     let value = ''
-    for await (const chunk of stdin) value += chunk
+    for await (const chunk of stdin) {
+      value += typeof chunk === 'string' ? chunk : decoder.write(chunk)
+      if (value.length > MAX_TOKEN_INPUT_CHARS) {
+        throw new Error('输入内容过长，请只粘贴单个完整的一次性 wao_orca_... 令牌')
+      }
+    }
+    value += decoder.end()
     return value.trim()
   }
   if (!stdin.isTTY) {
     throw new Error('非交互终端请使用 --token-stdin 或设置 WAO_ORCA_TOKEN 环境变量')
   }
   stdout.write('粘贴以 wao_orca_ 开头的连接器令牌（输入时不显示）：')
-  const chunks = []
+  const decoder = new StringDecoder('utf8')
+  const chars = []
+  let pendingEsc = ''
+  let inBracketedPaste = false
+  let sawPasteNewline = false
   const previousRaw = stdin.isRaw
-  stdin.setRawMode(true)
+  if (typeof stdin.setRawMode === 'function') stdin.setRawMode(true)
   stdin.resume()
-  try {
-    return await new Promise((resolvePromise, reject) => {
-      const cleanup = () => {
-        stdin.off('data', onData)
-        stdin.off('end', onEnd)
-        stdin.off('error', onError)
+  return await new Promise((resolvePromise, reject) => {
+    let settled = false
+    const cleanup = () => {
+      stdin.off('data', onData)
+      stdin.off('end', onEnd)
+      stdin.off('error', onError)
+      if (typeof stdin.setRawMode === 'function') {
         try { stdin.setRawMode(Boolean(previousRaw)) } catch { /* ignore */ }
-        stdin.pause()
       }
-      const onError = (err) => { cleanup(); reject(err) }
-      const onEnd = () => { cleanup(); stdout.write('\n'); resolvePromise(Buffer.concat(chunks).toString('utf8').trim()) }
-      const onData = (buf) => {
-        const text = buf.toString('utf8')
-        if (text.includes('\u0003')) {
-          cleanup()
-          stdout.write('\n')
-          reject(new Error('已取消输入'))
+      if (typeof stdin.pause === 'function') stdin.pause()
+    }
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      stdout.write('\n')
+      resolvePromise(value)
+    }
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      stdout.write('\n')
+      reject(err)
+    }
+    const onError = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+    const onEnd = () => {
+      const tail = decoder.end()
+      if (tail) chars.push(...tail)
+      finish(chars.join('').trim())
+    }
+    const onData = (buf) => {
+      const text = typeof buf === 'string' ? buf : decoder.write(buf)
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i]
+        if (pendingEsc) {
+          pendingEsc += ch
+          if (pendingEsc.length === 2) {
+            if (ch !== '[' && ch !== 'O') pendingEsc = ''
+            continue
+          }
+          if (pendingEsc.startsWith('\u001b[')) {
+            const code = ch.charCodeAt(0)
+            if (code >= 0x40 && code <= 0x7e) {
+              if (pendingEsc === '\u001b[200~') {
+                inBracketedPaste = true
+                sawPasteNewline = false
+              } else if (pendingEsc === '\u001b[201~') {
+                inBracketedPaste = false
+                if (sawPasteNewline && chars.join('').trim().length > 0) {
+                  finish(chars.join('').trim())
+                  return
+                }
+              }
+              pendingEsc = ''
+            } else if (pendingEsc.length > 32) {
+              pendingEsc = ''
+            }
+            continue
+          }
+          if (pendingEsc.startsWith('\u001bO') && pendingEsc.length >= 3) {
+            pendingEsc = ''
+          }
+          continue
+        }
+        if (ch === '\u001b') {
+          pendingEsc = '\u001b'
+          continue
+        }
+        if (ch === '\u0003') {
+          fail(new Error('已取消输入'))
           return
         }
-        const enterIdx = text.search(/[\r\n]/)
-        if (enterIdx >= 0) {
-          if (enterIdx > 0) chunks.push(Buffer.from(text.slice(0, enterIdx), 'utf8'))
-          cleanup()
-          stdout.write('\n')
-          resolvePromise(Buffer.concat(chunks).toString('utf8').trim())
+        if (ch === '\u0004') {
+          if (!inBracketedPaste) {
+            finish(chars.join('').trim())
+            return
+          }
+          continue
+        }
+        if (ch === '\r' || ch === '\n') {
+          if (inBracketedPaste) {
+            if (chars.join('').trim().length > 0) sawPasteNewline = true
+            continue
+          }
+          // 忽略同一粘贴块里的前导换行，避免误截断为空串
+          if (chars.join('').trim().length === 0 && /[^\r\n\s]/.test(text.slice(i + 1))) {
+            continue
+          }
+          finish(chars.join('').trim())
           return
         }
-        chunks.push(buf)
+        if (ch === '\u007f' || ch === '\u0008') {
+          if (!inBracketedPaste) chars.pop()
+          continue
+        }
+        if (ch < ' ' && ch !== '\t') continue
+        if (chars.length >= MAX_TOKEN_INPUT_CHARS) {
+          fail(new Error('输入内容过长，请只粘贴单个完整的一次性 wao_orca_... 令牌'))
+          return
+        }
+        chars.push(ch)
       }
-      stdin.on('data', onData)
-      stdin.on('end', onEnd)
-      stdin.on('error', onError)
-    })
-  } catch (err) {
-    throw err
-  }
+    }
+    stdin.on('data', onData)
+    stdin.on('end', onEnd)
+    stdin.on('error', onError)
+  })
 }
 
 export async function connectorRpc({ mcpUrl, token, method, params = {}, id = 1, fetchImpl = fetch }) {
@@ -224,7 +372,12 @@ export async function connectorRpc({ mcpUrl, token, method, params = {}, id = 1,
   if (!response.ok) {
     throw new Error(`WAO 连接器请求失败（HTTP ${response.status}）`)
   }
-  const payload = await response.json()
+  let payload
+  try {
+    payload = await response.json()
+  } catch {
+    throw new Error('WAO 连接器返回了非 JSON 响应，请检查服务地址是否正确')
+  }
   if (payload?.error) {
     throw new Error(payload.error.message || 'WAO 连接器返回错误')
   }
@@ -515,15 +668,24 @@ export async function runConnector(words, {
     const resolved = resolveConnectorEndpoint(effectiveUrl || env.WAO_ORCA_URL || DEFAULT_CONNECTOR_URL)
     const raw = await readConnectorTokenInput({ stdin, stdout, fromStdin: flags.has('--token-stdin') })
     const token = normalizeConnectorToken(raw)
-    const listed = await connectorRpc({ mcpUrl: resolved.mcpUrl, token, method: 'tools/list', params: {}, fetchImpl })
+    let listed
+    try {
+      listed = await connectorRpc({ mcpUrl: resolved.mcpUrl, token, method: 'tools/list', params: {}, fetchImpl })
+    } catch (err) {
+      throw new Error(`连接器校验失败，未写入本机凭据：${err.message}`)
+    }
+    if (!Array.isArray(listed?.tools)) {
+      throw new Error('连接器校验失败，未写入本机凭据：服务端未返回有效的工具目录')
+    }
     const stored = await storeConnectorCredentials({
       token,
       url: resolved.origin,
       platform,
       configPath,
       keychainWriter,
+      keychainReader: keychainReader !== readMacCredential || keychainWriter === writeMacCredential ? keychainReader : undefined,
     })
-    const toolCount = Array.isArray(listed?.tools) ? listed.tools.length : 0
+    const toolCount = listed.tools.length
     if (effectiveOutput === 'json') {
       stdout.write(JSON.stringify({ ok: true, url: resolved.origin, mcpUrl: resolved.mcpUrl, storage: stored.storage, toolCount }) + '\n')
     } else {
@@ -541,6 +703,11 @@ export async function runConnector(words, {
   if (action === 'status') {
     const creds = await loadConnectorCredentials({ env, platform, explicitUrl: effectiveUrl, configPath, keychainReader })
     if (!creds.token) throw new Error('尚未配置连接器令牌，请先运行 wao connector login')
+    try {
+      normalizeConnectorToken(creds.token)
+    } catch {
+      throw new Error('本机保存的连接器令牌格式无效（可能被截断或误存），请重新运行 wao connector login 粘贴完整的 wao_orca_... 令牌')
+    }
     const listed = await connectorRpc({ mcpUrl: creds.mcpUrl, token: creds.token, method: 'tools/list', params: {}, fetchImpl })
     const toolNames = Array.isArray(listed?.tools) ? listed.tools.map(t => t.name) : []
     const summary = {
