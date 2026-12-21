@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import axios from "../../../wao-web/node_modules/axios/index.js";
 import { createLocalStore } from "./localStore";
-import { clone, create, type Row } from "./sync";
+import { acknowledge, clone, create, outgoing, reconcile, type Row } from "./sync";
 import { installTransport, upsertRemoteDocRow, type Host } from "./transport";
 
 function makeHost(localFirst = true) {
@@ -887,5 +887,135 @@ describe("transport localFirst", () => {
       order: ["g:dg2", "f:dr1", "f:dr2"],
       revision: 3,
     });
+  });
+
+  it("localFirst 下画板连续保存 2 次经 sync/push 与 sync/pull 回写后再保存不误报冲突，真实远端并发修改仍报 409", async () => {
+    const { host } = makeHost(true);
+    const drawing = create("drawing");
+    drawing.value.id = "dr-sap";
+    drawing.value.title = "SAP 入湖流程";
+    drawing.value.body = '{"elements":[],"appState":{}}';
+    drawing.value.version = "v10";
+    drawing.base = clone(drawing.value);
+    drawing.dirty = false;
+    drawing.web = {
+      id: "dr-sap",
+      title: "SAP 入湖流程",
+      revision: 10,
+      createdAt: "2026-12-18T10:00:00Z",
+      updatedAt: "2026-12-18T10:00:00Z",
+      kbId: null,
+    };
+    host.rows.push(drawing);
+
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 连续本地自动保存 2 次：revision 从 10 -> 11 -> 12
+    const s1 = '{"elements":[{"id":"a"}],"appState":{}}';
+    const s2 = '{"elements":[{"id":"a"},{"id":"b"}],"appState":{}}';
+    const res1 = await http.put("/api/drawings/dr-sap", { sceneJson: s1, revision: 10 });
+    expect(res1.data.data.revision).toBe(11);
+    const res2 = await http.put("/api/drawings/dr-sap", { sceneJson: s2, revision: 11 });
+    expect(res2.data.data.revision).toBe(12);
+
+    // 2. 模拟后台 2.5s sync/push 将两次本地修改合并成一次服务端保存（10 -> 11），随后 sync/pull 回写 revision=11
+    const dirtyRow = host.rows.find((r) => r.value.id === "dr-sap")!;
+    const flight = outgoing(dirtyRow);
+    await host.persist([{ ...dirtyRow, flight }]);
+    const acked = acknowledge(host.rows, host.rows.find((r) => r.value.id === "dr-sap")!, {
+      operation: flight.operation,
+      id: "dr-sap",
+      version: "v11",
+    });
+    await host.persist(acked);
+    const pulled = reconcile(host.rows, "drawing", {
+      items: [{ ...dirtyRow.value, version: "v11" }],
+      web: {
+        "dr-sap": {
+          id: "dr-sap",
+          title: "SAP 入湖流程",
+          revision: 11,
+          createdAt: "2026-12-18T10:00:00Z",
+          updatedAt: "2026-12-18T10:01:00Z",
+          kbId: null,
+        },
+      },
+      removed: [],
+      more: false,
+      total: 1,
+    });
+    await host.persist(pulled);
+    const syncedRow = host.rows.find((r) => r.value.id === "dr-sap")!;
+    expect(syncedRow.web?.revision).toBe(11);
+    expect(syncedRow.syncedFromRevision).toBe(12);
+
+    // 3. 即使保活编辑器尚未对齐版本仍携带 revision=12 发起第 3 次保存，也应无缝成功并推进版本
+    const s3 = '{"elements":[{"id":"a"},{"id":"b"},{"id":"c"}],"appState":{}}';
+    const res3 = await http.put("/api/drawings/dr-sap", { sceneJson: s3, revision: 12 });
+    expect(res3.data.data.revision).toBe(13);
+
+    // 4. 模拟另一台设备在远端并发修改（base.version 变为 v12，非自收敛）后，旧版本编辑器提交必须报 409
+    const currentRow = host.rows.find((r) => r.value.id === "dr-sap")!;
+    await host.persist([{ ...currentRow, dirty: false }]);
+    const remotePulled = reconcile(host.rows, "drawing", {
+      items: [{ ...currentRow.value, body: '{"elements":[{"id":"remote"}],"appState":{}}', version: "v12-remote" }],
+      web: {
+        "dr-sap": {
+          id: "dr-sap",
+          title: "SAP 入湖流程",
+          revision: 12,
+          createdAt: "2026-12-18T10:00:00Z",
+          updatedAt: "2026-12-18T10:02:00Z",
+          kbId: null,
+        },
+      },
+      removed: [],
+      more: false,
+      total: 1,
+    });
+    await host.persist(remotePulled);
+    expect(host.rows.find((r) => r.value.id === "dr-sap")?.syncedFromRevision).toBeUndefined();
+    await expect(
+      http.put("/api/drawings/dr-sap", { sceneJson: '{"elements":[{"id":"stale"}],"appState":{}}', revision: 13 }),
+    ).rejects.toMatchObject({ message: "内容已修改，请刷新后重试", status: 409 });
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("localFirst 下画板改名不递增 revision，改名后紧接着保存画布正常成功", async () => {
+    const { host } = makeHost(true);
+    const drawing = create("drawing");
+    drawing.value.id = "dr-rename";
+    drawing.value.title = "旧名称";
+    drawing.value.body = '{"elements":[],"appState":{}}';
+    drawing.value.version = "v4";
+    drawing.base = clone(drawing.value);
+    drawing.dirty = false;
+    drawing.web = {
+      id: "dr-rename",
+      title: "旧名称",
+      revision: 4,
+      createdAt: "2026-12-18T10:00:00Z",
+      updatedAt: "2026-12-18T10:00:00Z",
+      kbId: null,
+    };
+    host.rows.push(drawing);
+
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    const renamed = await http.patch("/api/drawings/dr-rename", { title: "ADF02 入湖 pipeline" });
+    expect(renamed.data.data.title).toBe("ADF02 入湖 pipeline");
+    expect(renamed.data.data.revision).toBe(4);
+
+    const saved = await http.put("/api/drawings/dr-rename", {
+      sceneJson: '{"elements":[{"id":"n1"}],"appState":{}}',
+      revision: 4,
+    });
+    expect(saved.data.data.revision).toBe(5);
+    expect(saved.data.data.title).toBe("ADF02 入湖 pipeline");
+    expect(network).not.toHaveBeenCalled();
   });
 });

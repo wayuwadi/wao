@@ -191,8 +191,18 @@ public class MacSync {
                 if (digest(Arrays.asList(d.revision(), d.title(), d.kbId())).equals(known.get(d.id()))) continue;
                 // One drawing can contain up to 50 MB of embedded images. Cap each page independently.
                 if (++changed == 1) {
-                    changes.add(drawing(drawings.get(d.id(), member)));
-                    web.put(d.id(), Map.of("revision",d.revision()));
+                    var full = drawings.get(d.id(), member);
+                    changes.add(drawing(full));
+                    Map<String, Object> meta = new LinkedHashMap<>();
+                    meta.put("id", full.id());
+                    meta.put("title", full.title());
+                    meta.put("revision", full.revision());
+                    if (full.createdAt() != null) meta.put("createdAt", full.createdAt());
+                    if (full.updatedAt() != null) meta.put("updatedAt", full.updatedAt());
+                    meta.put("kbId", full.kbId());
+                    if (full.docId() != null) meta.put("docId", full.docId());
+                    meta.put("canShare", full.canShare());
+                    web.put(d.id(), meta);
                 }
             }
             return new Page(changes, removed, changed > 1, total, web);

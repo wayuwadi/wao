@@ -17,7 +17,7 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
   const quick = ref(false)
   const editor = ref<InstanceType<typeof DrawingsGalleryView>>()
   let closing = false
-  async function save() {
+  async function save(reportToast = true) {
     try {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
       await nextTick()
@@ -25,15 +25,27 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
       await editor.value.prepareWindowMove()
       return true
     } catch (error) {
-      toast(error instanceof Error ? error.message : '草图未保存，请重试', 'ri-error-warning-line')
+      if (reportToast) toast(error instanceof Error ? error.message : '草图未保存，请重试', 'ri-error-warning-line')
       return false
     }
   }
   async function dock() {
     if (closing || document.body.inert) return
     closing = document.body.inert = true
-    if (await save()) bridge.signal('dock')
-    else closing = document.body.inert = false
+    const hasEscape = typeof editor.value?.openDockEscape === 'function'
+    if (await save(!hasEscape)) {
+      bridge.signal('dock')
+      return
+    }
+    closing = document.body.inert = false
+    if (hasEscape) {
+      const opened = editor.value?.openDockEscape?.(() => {
+        if (closing || document.body.inert) return
+        closing = document.body.inert = true
+        bridge.signal('dock')
+      })
+      if (!opened) toast('草图未保存，请重试', 'ri-error-warning-line')
+    }
   }
   const bridge = connectDrawingWindow(token, action => {
     if (action.type === 'close') void dock()
@@ -43,6 +55,9 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
     }
     if (action.type === 'new') quick.value = true
     if (action.type === 'show' && action.drawing) void router.replace({ query: { drawing: action.drawing } })
+    if (action.type === 'revisions') {
+      window.dispatchEvent(new CustomEvent('wao-drawing-revisions', { detail: action.revisions }))
+    }
   })
   window.addEventListener('pagehide', bridge.close, { once: true })
   const context = await bridge.context()

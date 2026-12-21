@@ -95,12 +95,28 @@ const MAX_ALIVE_EDITORS = 6
 const activeId = ref<string | null>(null)
 const tabBusy = ref(false)
 interface EmbeddedDrawingEditorHandle {
-  flush?: () => Promise<number>
+  flush?: () => Promise<number | void>
+  ensureLocalDraft?: () => Promise<boolean>
+  downloadDraft?: () => void
+  inspectUnsaved?: () => { id: string; title: string; dirty: boolean; conflict: boolean; error: string; durable: boolean }
   openShareMenu?: (event: MouseEvent) => void
   openExportMenu?: (event: MouseEvent) => void
   toggleFullscreen?: () => void
   openMoreMenu?: (event: MouseEvent) => void
 }
+type UnsavedExitIntent = 'switch' | 'close-tab' | 'gallery' | 'dock'
+interface UnsavedExitPrompt {
+  drawingId: string
+  title: string
+  reason: string
+  conflict: boolean
+  intent: UnsavedExitIntent
+  proceed: () => Promise<void> | void
+}
+const unsavedPrompt = ref<UnsavedExitPrompt | null>(null)
+const unsavedPromptBusy = ref(false)
+const unsavedPromptError = ref('')
+let lastFlushError = ''
 const editorRefs = new Map<string, EmbeddedDrawingEditorHandle>()
 const busy = ref(false)
 const photoOpen = ref(false)
@@ -440,16 +456,118 @@ function persistOpenTabs() {
   workspaceState.value.write(openIds.value, activeId.value || '')
 }
 
-async function flushCurrentEditor(): Promise<boolean> {
+function promptTitleFor(intent: UnsavedExitIntent) {
+  if (intent === 'dock') return '画板尚未保存，是否收回主窗口？'
+  if (intent === 'close-tab') return '画板尚未保存，是否关闭页签？'
+  return '画板尚未保存，是否离开当前画板？'
+}
+
+function promptActionLabel(intent: UnsavedExitIntent) {
+  if (intent === 'dock') return '收回'
+  if (intent === 'close-tab') return '关闭'
+  return '离开'
+}
+
+function openUnsavedPrompt(
+  intent: UnsavedExitIntent,
+  reason: string,
+  proceed: () => Promise<void> | void,
+) {
+  const id = activeId.value
+  if (!id) return false
+  const editor = editorRefs.get(id)
+  const inspected = editor?.inspectUnsaved?.()
+  const file = files.value.find(item => item.id === id)
+  const effectiveReason = inspected?.error || reason || '当前画板尚未保存'
+  const conflict =
+    inspected?.conflict ?? /版本冲突|内容已修改|其它页面|其他页面/.test(effectiveReason)
+  unsavedPromptError.value = ''
+  unsavedPrompt.value = {
+    drawingId: id,
+    title: inspected?.title || file?.title || '未命名草图',
+    reason: effectiveReason,
+    conflict,
+    intent,
+    proceed,
+  }
+  return true
+}
+
+function dismissUnsavedPrompt() {
+  if (unsavedPromptBusy.value) return
+  unsavedPrompt.value = null
+  unsavedPromptError.value = ''
+}
+
+function exportUnsavedBackup() {
+  const prompt = unsavedPrompt.value
+  if (!prompt) return
+  const editor = editorRefs.get(prompt.drawingId)
+  if (editor?.downloadDraft) {
+    editor.downloadDraft()
+    toast('已触发草稿源文件导出，请核对下载目录', 'ri-download-2-line')
+    return
+  }
+  unsavedPromptError.value = '当前编辑器暂不支持直接导出，请在画布内全选复制后处理。'
+}
+
+async function keepDraftAndProceed() {
+  const prompt = unsavedPrompt.value
+  if (!prompt || unsavedPromptBusy.value) return
+  unsavedPromptBusy.value = true
+  unsavedPromptError.value = ''
+  try {
+    const editor = editorRefs.get(prompt.drawingId)
+    const durable = editor?.ensureLocalDraft ? await editor.ensureLocalDraft() : true
+    if (!durable) {
+      unsavedPromptError.value = '本机草稿未能写入，请先点击「导出备份」或复制画布内容后再离开。'
+      return
+    }
+    unsavedPrompt.value = null
+    await prompt.proceed()
+  } finally {
+    unsavedPromptBusy.value = false
+  }
+}
+
+async function retryUnsavedPrompt() {
+  const prompt = unsavedPrompt.value
+  if (!prompt || unsavedPromptBusy.value) return
+  unsavedPromptBusy.value = true
+  unsavedPromptError.value = ''
+  try {
+    const editor = editorRefs.get(prompt.drawingId)
+    if (editor?.flush) await editor.flush()
+    unsavedPrompt.value = null
+    await prompt.proceed()
+  } catch (cause) {
+    const msg = cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试'
+    const inspected = editorRefs.get(prompt.drawingId)?.inspectUnsaved?.()
+    if (unsavedPrompt.value) {
+      unsavedPrompt.value = {
+        ...unsavedPrompt.value,
+        reason: inspected?.error || msg,
+        conflict: inspected?.conflict ?? /版本冲突|内容已修改|其它页面|其他页面/.test(msg),
+      }
+    }
+    unsavedPromptError.value = msg
+  } finally {
+    unsavedPromptBusy.value = false
+  }
+}
+
+async function flushCurrentEditor(): Promise<{ ok: boolean; error?: string }> {
   const id = activeId.value
   const currentEditor = id ? editorRefs.get(id) : undefined
-  if (!id || !currentEditor?.flush) return true
+  if (!id || !currentEditor?.flush) return { ok: true }
   try {
     await currentEditor.flush()
-    return true
+    lastFlushError = ''
+    return { ok: true }
   } catch (cause) {
-    toast(cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试', 'ri-error-warning-line')
-    return false
+    const msg = cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试'
+    lastFlushError = msg
+    return { ok: false, error: msg }
   }
 }
 
@@ -507,17 +625,7 @@ async function loadAll() {
   }
 }
 
-async function openDrawing(file: DrawingFileSummary) {
-  if (tabBusy.value) return
-  lightboxFile.value = null
-  if (activeId.value === file.id) return
-  const leavingId = activeId.value
-  if (leavingId) {
-    tabBusy.value = true
-    const ok = await flushCurrentEditor()
-    tabBusy.value = false
-    if (!ok) return
-  }
+async function finishOpenDrawing(file: DrawingFileSummary, leavingId: string | null) {
   // 若目标画板尚未加载到内存，尝试秒读本地 IndexedDB 快照以便编辑器 0ms 渲染
   if (!previewMap[file.id]) {
     const cached = await readDrawingSnapshot(snapshotScope.value, file.id).catch(() => undefined)
@@ -532,22 +640,30 @@ async function openDrawing(file: DrawingFileSummary) {
   if (leavingId) void refreshDrawingPreviewAfterLeave(leavingId)
 }
 
+async function openDrawing(file: DrawingFileSummary) {
+  if (tabBusy.value) return
+  lightboxFile.value = null
+  if (activeId.value === file.id) return
+  const leavingId = activeId.value
+  if (leavingId) {
+    tabBusy.value = true
+    const result = await flushCurrentEditor()
+    tabBusy.value = false
+    if (!result.ok) {
+      openUnsavedPrompt('switch', result.error || '', () => finishOpenDrawing(file, leavingId))
+      return
+    }
+    unsavedPrompt.value = null
+  }
+  await finishOpenDrawing(file, leavingId)
+}
+
 async function selectTab(id: string) {
   const target = files.value.find(item => item.id === id)
   if (target) await openDrawing(target)
 }
 
-async function closeTab(id: string) {
-  if (tabBusy.value) return
-  const index = openIds.value.indexOf(id)
-  if (index < 0) return
-  const closingActive = activeId.value === id
-  if (closingActive) {
-    tabBusy.value = true
-    const ok = await flushCurrentEditor()
-    tabBusy.value = false
-    if (!ok) return
-  }
+function finishCloseTab(id: string, index: number, closingActive: boolean) {
   const nextIds = openIds.value.filter(item => item !== id)
   openIds.value = nextIds
   mountedEditorIds.value = mountedEditorIds.value.filter(item => item !== id)
@@ -561,16 +677,42 @@ async function closeTab(id: string) {
   persistOpenTabs()
 }
 
+async function closeTab(id: string) {
+  if (tabBusy.value) return
+  const index = openIds.value.indexOf(id)
+  if (index < 0) return
+  const closingActive = activeId.value === id
+  if (closingActive) {
+    tabBusy.value = true
+    const result = await flushCurrentEditor()
+    tabBusy.value = false
+    if (!result.ok) {
+      openUnsavedPrompt('close-tab', result.error || '', () => finishCloseTab(id, index, true))
+      return
+    }
+    unsavedPrompt.value = null
+  }
+  finishCloseTab(id, index, closingActive)
+}
+
+function finishBackToGallery(leavingId: string) {
+  activeId.value = null
+  persistOpenTabs()
+  void refreshDrawingPreviewAfterLeave(leavingId)
+}
+
 async function backToGallery() {
   if (tabBusy.value || !activeId.value) return
   const leavingId = activeId.value
   tabBusy.value = true
-  const ok = await flushCurrentEditor()
+  const result = await flushCurrentEditor()
   tabBusy.value = false
-  if (!ok) return
-  activeId.value = null
-  persistOpenTabs()
-  void refreshDrawingPreviewAfterLeave(leavingId)
+  if (!result.ok) {
+    openUnsavedPrompt('gallery', result.error || '', () => finishBackToGallery(leavingId))
+    return
+  }
+  unsavedPrompt.value = null
+  finishBackToGallery(leavingId)
 }
 
 async function detachDrawing(targetId?: string) {
@@ -604,9 +746,20 @@ async function prepareWindowMove() {
   if (tabBusy.value || busy.value) throw new Error('请先完成当前草图操作')
   const currentEditor = activeId.value ? editorRefs.get(activeId.value) : undefined
   if (activeId.value && currentEditor?.flush) {
-    await currentEditor.flush()
+    try {
+      await currentEditor.flush()
+      lastFlushError = ''
+    } catch (cause) {
+      lastFlushError = cause instanceof Error ? cause.message : '当前画板尚未保存'
+      throw cause
+    }
   }
   return { drawing: pendingDetachId || activeId.value || undefined, sidebar: false }
+}
+
+function openDockEscape(proceed: () => void) {
+  if (!activeId.value) return false
+  return openUnsavedPrompt('dock', lastFlushError, proceed)
 }
 
 const unbindDrawingWindow = drawingWindow?.bind(prepareWindowMove)
@@ -626,7 +779,7 @@ if (props.detachedWindow && quickDrawing) {
   })
 }
 
-defineExpose({ prepareWindowMove, closeActiveDrawing })
+defineExpose({ prepareWindowMove, closeActiveDrawing, openDockEscape })
 
 async function handleRenameTab(id: string, nextTitle: string) {
   const file = files.value.find(item => item.id === id)
@@ -912,7 +1065,26 @@ watch(() => localRoute?.query.drawing, requested => {
   if (match) void openDrawing(match)
 })
 
+function onDrawingRevisions(event: Event) {
+  const updates = (event as CustomEvent<Record<string, { revision: number; syncedFromRevision?: number }>>).detail
+  if (!updates || typeof updates !== 'object') return
+  files.value = files.value.map(file => {
+    const info = updates[file.id]
+    if (info && info.syncedFromRevision != null && file.revision === info.syncedFromRevision) {
+      return { ...file, revision: info.revision }
+    }
+    return file
+  })
+  for (const [id, info] of Object.entries(updates)) {
+    const cached = previewMap[id]
+    if (cached && info && info.syncedFromRevision != null && cached.revision === info.syncedFromRevision) {
+      previewMap[id] = { ...cached, revision: info.revision }
+    }
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.addEventListener('keydown', onGlobalKeydown, true)
   void loadAll()
   // 后台静默预热画布引擎分包，首次点开任意画板即可毫秒级进入编辑
@@ -927,6 +1099,7 @@ onBeforeUnmount(() => {
   previewAbort.abort()
   observer?.disconnect()
   observedCards.clear()
+  window.removeEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.removeEventListener('keydown', onGlobalKeydown, true)
 })
 </script>
@@ -1353,6 +1526,37 @@ onBeforeUnmount(() => {
       @close="collectingFile = null"
       @saved="loadAll"
     />
+    <SettingsDialogShell
+      v-if="unsavedPrompt"
+      :title="promptTitleFor(unsavedPrompt.intent)"
+      icon="ri-error-warning-line"
+      width="520px"
+      height="auto"
+      appearance="compact"
+      :close-disabled="unsavedPromptBusy"
+      @close="dismissUnsavedPrompt"
+    >
+      <div class="unsaved-exit-body">
+        <p class="unsaved-exit-title">画板：<b>{{ unsavedPrompt.title }}</b></p>
+        <p>{{ unsavedPrompt.reason }}</p>
+        <p class="unsaved-exit-tip">
+          选择「保留本机草稿并{{ promptActionLabel(unsavedPrompt.intent) }}」前会先确认最新画布已写入本机草稿，下次打开可继续恢复；也可先点「导出备份」保存源文件。
+        </p>
+        <p v-if="unsavedPromptError" class="dialog-error" role="alert">{{ unsavedPromptError }}</p>
+      </div>
+      <template #footer>
+        <div class="unsaved-exit-actions">
+          <WaoButton :disabled="unsavedPromptBusy" @click="dismissUnsavedPrompt">留在此页</WaoButton>
+          <WaoButton :disabled="unsavedPromptBusy" @click="exportUnsavedBackup">导出备份</WaoButton>
+          <WaoButton :loading="unsavedPromptBusy" @click="keepDraftAndProceed">
+            保留本机草稿并{{ promptActionLabel(unsavedPrompt.intent) }}
+          </WaoButton>
+          <WaoButton v-if="!unsavedPrompt.conflict" variant="primary" :loading="unsavedPromptBusy" @click="retryUnsavedPrompt">
+            重试保存
+          </WaoButton>
+        </div>
+      </template>
+    </SettingsDialogShell>
     <SettingsDialogShell
       v-if="dialogMode"
       :title="dialogMode === 'new-group' ? '新建分组' : dialogMode === 'rename-group' ? '重命名分组' : '重命名草图'"
@@ -2158,6 +2362,11 @@ onBeforeUnmount(() => {
 }
 .dialog-error { margin: 0; color: var(--wao-danger-strong); font-size: var(--wao-font-help); }
 .dialog-footer { display: flex; justify-content: flex-end; gap: var(--wao-space-1); }
+.unsaved-exit-body { display: flex; flex-direction: column; gap: var(--wao-space-1); padding: var(--wao-space-2) var(--wao-space-3); font-size: var(--wao-font-body); color: var(--wao-text); }
+.unsaved-exit-body p { margin: 0; line-height: 1.5; }
+.unsaved-exit-title { color: var(--wao-text); }
+.unsaved-exit-tip { font-size: var(--wao-font-caption); color: var(--wao-text-2); }
+.unsaved-exit-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--wao-space-1); }
 
 .spin { display: inline-block; animation: waoSpin .9s linear infinite; }
 

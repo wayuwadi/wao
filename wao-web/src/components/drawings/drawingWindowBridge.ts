@@ -16,7 +16,10 @@ type Capture = { type: 'capture'; id: string }
 type Result = { id: string; result?: unknown; error?: string; status?: number }
 type Context = Pick<AuthSession, 'member' | 'accountId'> & { drawing?: string; sidebar?: boolean }
 type Signal = { type: 'ready' | 'failed' | 'dock' | 'context' }
-export type DrawingAction = { type: 'show' | 'new' | 'close' | 'retry'; drawing?: string }
+export type DrawingRevisionSync = Record<string, { revision: number; syncedFromRevision?: number }>
+export type DrawingAction =
+  | { type: 'show' | 'new' | 'close' | 'retry'; drawing?: string }
+  | { type: 'revisions'; revisions: DrawingRevisionSync }
 
 // Keep the vault, offline write queue and the network session in the main window.
 // Never forward an arbitrary Axios configuration or accept a URL outside drawing operations.
@@ -69,9 +72,21 @@ export function serveDrawingWindow(token: string, initial: Pick<Context, 'drawin
       }
     } else signal(data.type)
   }
+  const onRevisions = (event: Event) => {
+    if (!active()) return
+    const revisions = (event as CustomEvent<DrawingRevisionSync>).detail
+    if (revisions && typeof revisions === 'object') {
+      channel.postMessage({ type: 'revisions', revisions })
+    }
+  }
+  window.addEventListener('wao-drawing-revisions', onRevisions)
   return {
     send(action: DrawingAction) { if (active()) channel.postMessage(action) },
-    close() { closed = true; channel.close() },
+    close() {
+      closed = true
+      window.removeEventListener('wao-drawing-revisions', onRevisions)
+      channel.close()
+    },
   }
 }
 

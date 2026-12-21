@@ -352,4 +352,66 @@ describe('DrawingsGalleryView', () => {
       wrapper.unmount()
     }
   })
+
+  it('画板冲突或保存失败时，关闭页签与收回独立窗口弹出逃生框，可导出备份并保留草稿离开', async () => {
+    const ensureLocalDraft = vi.fn().mockResolvedValue(true)
+    const downloadDraft = vi.fn()
+    const DrawingStub = defineComponent({
+      props: ['drawingId'],
+      setup(props) {
+        return {
+          flush: async () => {
+            throw Object.assign(new Error('内容已修改，请刷新后重试'), { status: 409 })
+          },
+          ensureLocalDraft,
+          downloadDraft,
+          inspectUnsaved: () => ({
+            id: props.drawingId,
+            title: '20261215 SAP 入湖',
+            dirty: true,
+            conflict: true,
+            error: '内容已修改，请刷新后重试',
+            durable: true,
+          }),
+        }
+      },
+      template: '<div class="embedded-drawing-stub">{{ drawingId }}</div>',
+    })
+
+    const wrapper = mount(DrawingsGalleryView, {
+      attachTo: document.body,
+      props: { detachedWindow: true, initialDrawingId: 'd1' },
+      global: { stubs: { DrawingsView: DrawingStub } },
+    })
+    await flushPromises()
+
+    // 1. 触发收回逃生弹窗：提供导出备份与保留本机草稿并收回
+    const proceedDock = vi.fn()
+    const opened = (wrapper.vm as unknown as { openDockEscape: (fn: () => void) => boolean }).openDockEscape(proceedDock)
+    expect(opened).toBe(true)
+    await flushPromises()
+    expect(document.body.textContent).toContain('画板尚未保存，是否收回主窗口？')
+    expect(document.body.textContent).toContain('导出备份')
+    expect(document.body.textContent).toContain('保留本机草稿并收回')
+
+    const buttons = () => Array.from(document.body.querySelectorAll('button'))
+    buttons().find(btn => btn.textContent?.includes('导出备份'))?.click()
+    await flushPromises()
+    expect(downloadDraft).toHaveBeenCalledOnce()
+
+    buttons().find(btn => btn.textContent?.includes('保留本机草稿并收回'))?.click()
+    await flushPromises()
+    expect(ensureLocalDraft).toHaveBeenCalledOnce()
+    expect(proceedDock).toHaveBeenCalledOnce()
+
+    // 2. 点击关闭页签遇到冲突同样弹出逃生框，允许保留本机草稿并关闭页签
+    await wrapper.get('.tab-close').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('画板尚未保存，是否关闭页签？')
+    buttons().find(btn => btn.textContent?.includes('保留本机草稿并关闭'))?.click()
+    await flushPromises()
+    expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(0)
+
+    wrapper.unmount()
+  })
 })

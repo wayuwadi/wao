@@ -9,9 +9,12 @@ import cn.wayuwa.wao.controller.MacController;
 import cn.wayuwa.wao.dto.TaskDto;
 import cn.wayuwa.wao.dto.KbDto;
 import cn.wayuwa.wao.dto.DocDto;
+import cn.wayuwa.wao.dto.DrawingFileDto;
+import cn.wayuwa.wao.dto.DrawingFileSummaryDto;
 import cn.wayuwa.wao.dto.FolderDto;
 import cn.wayuwa.wao.dto.CreateFolderRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDateTime;
 import java.util.*;
 import org.junit.jupiter.api.*;
 import org.springframework.core.io.ClassPathResource;
@@ -189,5 +192,31 @@ class MacSyncTest {
         assertThat(page.items().get(0).id()).isEqualTo("sheet1");
         assertThat(page.web()).containsKey("sheet1");
         assertThat(page.web()).doesNotContainKey("draw1");
+    }
+
+    @Test void drawingPullReturnsCompleteSummaryMetadataInWeb() {
+        var drawingFiles = mock(DrawingFileService.class);
+        sync = new MacSync(null, drawingFiles, tasks, null, jdbc, new ObjectMapper(), null);
+        var created = LocalDateTime.of(2026, 12, 18, 9, 0);
+        var updated = LocalDateTime.of(2026, 12, 21, 10, 30);
+        when(drawingFiles.list("m")).thenReturn(List.of(
+                new DrawingFileSummaryDto("dr1", "SAP 入湖流程", 11, created, updated, "kb1", "doc1")));
+        when(drawingFiles.get("dr1", "m")).thenReturn(
+                new DrawingFileDto("dr1", "SAP 入湖流程", "{\"elements\":[]}", 11, created, updated, "kb1", "doc1", true));
+
+        var page = sync.pull("m", "drawing", Map.of());
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.web()).containsKey("dr1");
+        @SuppressWarnings("unchecked")
+        var meta = (Map<String, Object>) page.web().get("dr1");
+        assertThat(meta)
+                .containsEntry("id", "dr1")
+                .containsEntry("title", "SAP 入湖流程")
+                .containsEntry("revision", 11)
+                .containsEntry("createdAt", created)
+                .containsEntry("updatedAt", updated)
+                .containsEntry("kbId", "kb1")
+                .containsEntry("docId", "doc1")
+                .containsEntry("canShare", true);
     }
 }

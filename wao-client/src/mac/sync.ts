@@ -45,6 +45,11 @@ export type Row = {
   conflict?: Item | null;
   blocked?: string;
   purge?: boolean;
+  // Local-first drawing saves can advance row.web.revision multiple times before
+  // a single sync/push + sync/pull converges it back to the server revision.
+  // Preserve the previous local revision only on self-convergence so an editor
+  // still holding that local revision is not falsely rejected as a 409 conflict.
+  syncedFromRevision?: number;
 };
 type LocalCopy = Pick<Row, "value" | "web" | "files" | "deleted"> & { savedAt: number };
 export type Page = {
@@ -256,16 +261,34 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
       });
       continue;
     }
+    const freshWeb = page.web?.[item.id];
+    const selfConvergedDrawing =
+      kind === "drawing" &&
+      old &&
+      !old.dirty &&
+      old.base?.version === item.version;
+    const prevLocalRev = selfConvergedDrawing
+      ? Math.max(
+          Number(old.web?.revision || 0),
+          Number(old.syncedFromRevision || 0),
+        )
+      : 0;
+    const nextRemoteRev = Number(freshWeb?.revision || 0);
+    const syncedFromRevision =
+      selfConvergedDrawing && nextRemoteRev > 0 && prevLocalRev > nextRemoteRev
+        ? prevLocalRev
+        : undefined;
     const fresh: Row = {
       key: old?.key || uid(),
       copies: old?.copies,
       files: old?.files.filter(
         (f) => f.path ? (serialized ??= JSON.stringify(item)).includes(f.path) : !old.dirty,
       ) || [],
-      web: page.web?.[item.id],
+      web: freshWeb,
       base: item,
       value: item,
       deadline,
+      ...(syncedFromRevision !== undefined ? { syncedFromRevision } : {}),
     };
     changes.push(old?.dirty ? resolveVersion(old, fresh) : fresh);
   }

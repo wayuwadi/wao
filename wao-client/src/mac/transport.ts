@@ -878,14 +878,19 @@ export async function writeLocal(
 
   const row = old ? clone(old) : create(kind, parent);
   const before = webRow(row, host.rows, user.id);
+  const matchedSyncedDrawingRev =
+    kind === "drawing" &&
+    old?.syncedFromRevision != null &&
+    data.revision === old.syncedFromRevision;
   if (
     old &&
     ((data.expectedRev != null && data.expectedRev !== before.rev) ||
       (kind === "drawing" &&
         data.revision != null &&
-        data.revision !== before.revision))
+        data.revision !== before.revision &&
+        !matchedSyncedDrawingRev))
   )
-    throw Error("内容已修改，请刷新后重试");
+    throw Object.assign(Error("内容已修改，请刷新后重试"), { status: 409 });
 
   const effectiveContent =
     data.content &&
@@ -895,6 +900,19 @@ export async function writeLocal(
       : data.content;
   const normalizedData =
     effectiveContent !== data.content ? { ...data, content: effectiveContent } : data;
+  const isDrawingRename =
+    kind === "drawing" && m === "patch" && data.sceneJson === undefined;
+  const nextDrawingRevision = !old
+    ? 1
+    : isDrawingRename
+      ? before.revision
+      : Math.max(
+          before.revision,
+          matchedSyncedDrawingRev ? old.syncedFromRevision! : before.revision,
+        ) + 1;
+  if (kind === "drawing" && !isDrawingRename) {
+    delete row.syncedFromRevision;
+  }
   const now = new Date().toISOString();
   row.web = {
     ...row.web,
@@ -906,7 +924,7 @@ export async function writeLocal(
     created: old?.web?.created || now,
     createdAt: old?.web?.createdAt || now,
     rev: old ? before.rev + 1 : 1,
-    revision: old ? before.revision + 1 : 1,
+    revision: kind === "drawing" ? nextDrawingRevision : old ? before.revision + 1 : 1,
   };
   const v = row.value;
   if (note) v.id = extra;

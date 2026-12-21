@@ -1280,6 +1280,28 @@ async function sync(trigger: SyncTrigger = "write") {
         }
         await store(changes);
         check();
+        if (kind === "drawing") {
+          const drawingRevisions: Record<string, { revision: number; syncedFromRevision?: number }> = {};
+          for (const changedRow of changes) {
+            if (
+              changedRow.value.kind === "drawing" &&
+              !changedRow.dirty &&
+              !changedRow.purge &&
+              Number.isSafeInteger(changedRow.web?.revision) &&
+              changedRow.web!.revision > 0
+            ) {
+              drawingRevisions[changedRow.value.id] = {
+                revision: changedRow.web!.revision,
+                ...(changedRow.syncedFromRevision !== undefined
+                  ? { syncedFromRevision: changedRow.syncedFromRevision }
+                  : {}),
+              };
+            }
+          }
+          if (Object.keys(drawingRevisions).length) {
+            notifyDrawingRevisions(drawingRevisions);
+          }
+        }
         if (savedCopy) {
           toast("已同步最新版本。本机修改可在「设置 → 本机同步」查看。", "ri-file-copy-line", { duration: 5500 });
         }
@@ -1339,6 +1361,10 @@ function notifyWorkspace(kinds: Kind[]) {
 function notifyIdAliases(docs: Record<string, string>) {
   if (!Object.keys(docs).length) return;
   window.dispatchEvent(new CustomEvent("wao-id-aliases", { detail: { docs } }));
+}
+function notifyDrawingRevisions(revisions: Record<string, { revision: number; syncedFromRevision?: number }>) {
+  if (!Object.keys(revisions).length) return;
+  window.dispatchEvent(new CustomEvent("wao-drawing-revisions", { detail: revisions }));
 }
 let downloading = -1;
 const nowTick = ref(seconds());
