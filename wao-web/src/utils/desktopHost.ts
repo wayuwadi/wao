@@ -302,7 +302,7 @@ declare global {
       screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
       openScreenshotPermissions?(kind: 'screen' | 'accessibility'): Promise<void>
       macCalendar?: DesktopMacCalendar
-      drawingWindow?(operation: 'open' | 'show' | 'close', token: string): Promise<void>
+      drawingWindow?(operation: 'open' | 'show' | 'hide' | 'toggle' | 'close', token: string): Promise<void>
       openQuickNote?(): Promise<boolean>
       openCommunication?(room?: string, message?: number): Promise<void>
       setCommunicationUnread?(count: number, room?: string, message?: number): void

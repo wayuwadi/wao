@@ -1648,6 +1648,11 @@ async function quick(kind: string) {
     return;
   }
   if (kind === "note" && await openQuickNote()) return
+  if (kind === "drawing" && !windows) {
+    if (updating.value || !session.value) return;
+    window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
+    return;
+  }
   if (kind === "lookup") {
     if (windows || !session.value || updating.value) return;
     try {
@@ -1682,7 +1687,7 @@ async function quick(kind: string) {
   await w.unminimize();
   await w.setFocus();
   if (updating.value || !session.value) return;
-  if (kind === "settings" && settings.value && !busy.value) popup.value?.close();
+  if ((kind === "settings" || kind === "todo") && settings.value && !busy.value) popup.value?.close();
   window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
 const lookupIndex = commands.findIndex(item => item.id === "lookup");
@@ -2100,7 +2105,7 @@ defineExpose({
     await main.unminimize();
     await main.setFocus();
   },
-  drawingWindow: windows ? undefined : (operation: "open" | "show" | "close", token: string) =>
+  drawingWindow: windows ? undefined : (operation: "open" | "show" | "hide" | "toggle" | "close", token: string) =>
     call("drawing_window", { operation, token }),
   openQuickNote: windows ? undefined : openQuickNote,
   openCommunication: async (room?: string, message?: number) => {

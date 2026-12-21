@@ -880,6 +880,72 @@ it("独立消息窗口确认已读时只刷新未读数，不显示、恢复或�
   }
 });
 
+it("Mac 触发 drawing 快捷键只派发画板墙悬浮切换，不显示或聚焦主窗口；锁屏后静默忽略", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p1", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const onQuick = vi.fn();
+  window.addEventListener("wao-local-quick", onQuick);
+  const view = mount(Workspace);
+  try {
+    await view.vm.open({});
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+    trigger({ event: "quick", id: 1, payload: "drawing" });
+    await flushPromises();
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(onQuick).toHaveBeenCalledWith(expect.objectContaining({ detail: "drawing" }));
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+    await view.vm.lock();
+    trigger({ event: "quick", id: 2, payload: "drawing" });
+    await flushPromises();
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+  } finally {
+    window.removeEventListener("wao-local-quick", onQuick);
+    view.unmount();
+  }
+});
+
+it("触发 todo 快捷键会拉起并聚焦主窗口后派发跳转；锁屏后仅显示主窗不派发", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  const { listen } = await import("@tauri-apps/api/event");
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p1", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const onQuick = vi.fn();
+  window.addEventListener("wao-local-quick", onQuick);
+  const view = mount(Workspace);
+  try {
+    await view.vm.open({});
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+    trigger({ event: "quick", id: 1, payload: "todo" });
+    await flushPromises();
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(onQuick).toHaveBeenCalledWith(expect.objectContaining({ detail: "todo" }));
+    expect(remote.mock.calls.some(([cmd]) => cmd === "plugin:window|show")).toBe(true);
+    expect(remote.mock.calls.some(([cmd]) => cmd === "plugin:window|unminimize")).toBe(true);
+    expect(remote.mock.calls.some(([cmd]) => cmd === "plugin:window|set_focus")).toBe(true);
+    await view.vm.lock();
+    trigger({ event: "quick", id: 2, payload: "todo" });
+    await flushPromises();
+    expect(onQuick).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("wao-local-quick", onQuick);
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});
+
 it("独立消息窗口转存变化时仅在登录后转发事件，不激活、恢复或聚焦主窗口", async () => {
   native.mockReturnValue(true);
   const { listen } = await import("@tauri-apps/api/event");

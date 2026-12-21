@@ -78,7 +78,7 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
   app.use(pinia)
   useSessionStore(pinia).accept({ accountId: context.accountId, member: context.member, identities: [], createdAt: '' })
   app.provide('wao-quick-drawing', quick)
-  await router.replace({ path: '/', query: { drawing: context.drawing } })
+  await router.replace({ path: '/', query: context.drawing ? { drawing: context.drawing } : {} })
   app.use(router)
   document.title = 'WAO · 草图'
   document.getElementById('app')!.style.height = '100dvh'

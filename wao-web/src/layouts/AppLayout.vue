@@ -87,9 +87,18 @@ async function quickAction(event: Event) {
   }
   if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
+  if (action === 'todo') {
+    if (ui.searchOpen) ui.closeSearch()
+    if (ui.helpOpen) ui.closeHelp()
+    if (route.path !== '/todo') await router.push('/todo')
+    return
+  }
   if (action === 'drawing') {
+    if (window.waoDesktop?.drawingWindow) {
+      await useDrawingWindow().toggle()
+      return
+    }
     if (ui.taskComposerLocked || ui.modal) return
-    if (useDrawingWindow().detached) return useDrawingWindow().show({ type: 'new' })
     if (route.path !== '/drawings') await router.push('/drawings')
     if (route.path === '/drawings') quickDrawing.value = true
   }

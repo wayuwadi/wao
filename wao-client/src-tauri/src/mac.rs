@@ -158,7 +158,7 @@ fn apply_main_window_appearance(
 fn show_main_for_quick_action(app: &tauri::AppHandle, action: &str) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
-        if action == "note" {
+        if matches!(action, "note" | "drawing") {
             let _ = window.emit("quick", action);
             return;
         }
@@ -2263,7 +2263,8 @@ fn build_tray_menu(
         .separator()
         .text("note", "快速小记")
         .text("task", "添加任务")
-        .text("drawing", "新建草图")
+        .text("todo", "打开待办")
+        .text("drawing", "画板墙（悬浮）")
         .separator()
         .quit()
         .build()
@@ -2426,6 +2427,7 @@ pub fn run() {
                 .separator()
                 .text("note", "快速小记")
                 .text("task", "添加任务")
+                .text("todo", "打开待办")
                 .text("drawing", "新建草图")
                 .separator()
                 .quit()
@@ -2487,7 +2489,7 @@ pub fn run() {
                             }
                             return;
                         }
-                        id @ ("open" | "task" | "note" | "drawing") => id,
+                        id @ ("open" | "task" | "todo" | "note" | "drawing") => id,
                         _ => return,
                     };
                     show_main_for_quick_action(app, action);

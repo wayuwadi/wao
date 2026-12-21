@@ -3,7 +3,8 @@ import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 export const commands = [
   { id: "note", label: "快速小记", key: "mac-quick", fallback: "CommandOrControl+Shift+X" },
   { id: "task", label: "添加任务", key: "wao-quick-task", fallback: "CommandOrControl+Shift+U" },
-  { id: "drawing", label: "新建草图", key: "wao-quick-drawing", fallback: "CommandOrControl+Shift+H" },
+  { id: "todo", label: "打开待办", key: "wao-quick-todo", fallback: "CommandOrControl+Shift+T" },
+  { id: "drawing", label: "画板墙悬浮框", key: "wao-quick-drawing", fallback: "CommandOrControl+Shift+H" },
   { id: "screenshot", label: "屏幕截图", key: "wao-quick-screenshot", fallback: "F1" },
   { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "F3" },
   { id: "togglePins", label: "隐藏或恢复贴图", key: "wao-toggle-pins", fallback: "F4" },
@@ -115,7 +116,7 @@ export function readShortcuts() {
 
 export async function applyShortcuts(keys: string[], quick: (id: string) => void) {
   const previous = readShortcuts();
-  const legacy: Record<string, string> = { pinClipboard: "CommandOrControl+Shift+T" };
+  const legacy: Record<string, string> = {};
   // Resolve duplicate edits before unregistering working shortcuts. This also
   // allows swapping two assignments in one Apply operation.
   const requested = commands.map((_, index) => (keys[index] ?? previous[index] ?? "").trim());

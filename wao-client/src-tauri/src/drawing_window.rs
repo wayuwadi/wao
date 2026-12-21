@@ -82,6 +82,38 @@ fn handle_download(app: &tauri::AppHandle, event: tauri::webview::DownloadEvent<
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_hide_on_toggle(visible: bool, minimized: bool, focused: bool) -> bool {
+    visible && !minimized && focused
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_valid_operation(operation: &str) -> bool {
+    matches!(operation, "open" | "show" | "hide" | "toggle" | "close")
+}
+
+#[cfg(target_os = "macos")]
+fn present_window(window: &tauri::WebviewWindow) -> Result<()> {
+    window.with_webview(|view| {
+        extern "C" {
+            fn wao_present_drawing_window(view: *mut std::ffi::c_void);
+        }
+        unsafe { wao_present_drawing_window(view.inner()) }
+    })?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn hide_window(window: &tauri::WebviewWindow) -> Result<()> {
+    window.with_webview(|view| {
+        extern "C" {
+            fn wao_hide_drawing_window(view: *mut std::ffi::c_void);
+        }
+        unsafe { wao_hide_drawing_window(view.inner()) }
+    })?;
+    Ok(())
+}
+
 // Only the unlocked main window may create, raise or retire its editor.
 // The WebView receives no vault commands or general network capability.
 #[cfg(target_os = "macos")]
@@ -98,7 +130,11 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
         return Err("工作区已切换".into());
     }
     let existing = app.get_webview_window(&label);
-    match text(args, "operation")? {
+    let operation = text(args, "operation")?;
+    if !is_valid_operation(operation) {
+        return Err("无效的草图窗口操作".into());
+    }
+    match operation {
         "open" => {
             if app
                 .webview_windows()
@@ -141,9 +177,24 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
         }
         "show" => {
             let window = existing.ok_or("草图窗口已关闭")?;
-            window.show()?;
-            window.unminimize()?;
-            window.set_focus()?;
+            present_window(&window)?;
+        }
+        "hide" => {
+            if let Some(window) = existing {
+                hide_window(&window)?;
+            }
+        }
+        "toggle" => {
+            let window = existing.ok_or("草图窗口已关闭")?;
+            if should_hide_on_toggle(
+                window.is_visible()?,
+                window.is_minimized()?,
+                window.is_focused()?,
+            ) {
+                hide_window(&window)?;
+            } else {
+                present_window(&window)?;
+            }
         }
         "close" => {
             if let Some(window) = existing {
@@ -191,5 +242,23 @@ mod tests {
         let second = download_path(&dir, Path::new("SAP流程.excalidraw"));
         assert_eq!(second, dir.join("SAP流程 (1).excalidraw"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggle_hides_only_when_visible_unminimized_and_focused() {
+        assert!(should_hide_on_toggle(true, false, true));
+        assert!(!should_hide_on_toggle(false, false, false));
+        assert!(!should_hide_on_toggle(false, false, true));
+        assert!(!should_hide_on_toggle(true, true, true));
+        assert!(!should_hide_on_toggle(true, false, false));
+    }
+
+    #[test]
+    fn operation_whitelist_includes_hide_and_toggle() {
+        for op in ["open", "show", "hide", "toggle", "close"] {
+            assert!(is_valid_operation(op));
+        }
+        assert!(!is_valid_operation("destroy"));
+        assert!(!is_valid_operation(""));
     }
 }
