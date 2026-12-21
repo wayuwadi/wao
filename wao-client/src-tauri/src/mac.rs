@@ -152,6 +152,8 @@ extern "C" {
         is_main: i32,
         has_other_visible_windows: i32,
     );
+    fn wao_install_custom_undo(view: *mut std::ffi::c_void);
+    fn wao_reset_custom_undo_focus(view: *mut std::ffi::c_void);
 }
 
 #[cfg(target_os = "macos")]
@@ -247,6 +249,24 @@ fn show_main_window_native(window: &tauri::WebviewWindow) {
     });
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn supports_custom_undo_reset(label: &str) -> bool {
+    label == "main"
+        || label.starts_with("drawing-")
+        || label.starts_with("floating-")
+        || label.starts_with("chat-")
+}
+
+#[cfg(target_os = "macos")]
+fn reset_custom_undo_focus(window: &tauri::WebviewWindow) {
+    if !supports_custom_undo_reset(window.label()) {
+        return;
+    }
+    let _ = window.with_webview(|view| unsafe {
+        wao_reset_custom_undo_focus(view.inner());
+    });
+}
+
 #[cfg(target_os = "macos")]
 fn hide_window_and_restore_focus(
     window: &tauri::WebviewWindow,
@@ -256,6 +276,7 @@ fn hide_window_and_restore_focus(
     let is_main_flag = i32::from(is_main);
     let other_flag = i32::from(has_other_visible_windows);
     let _ = run_with_webview_sync(window, move |view| unsafe {
+        wao_reset_custom_undo_focus(view);
         wao_hide_window_and_restore_focus(view, is_main_flag, other_flag);
     });
 }
@@ -444,6 +465,10 @@ fn open_communication_window(
             let _ = window.destroy();
             return Err("工作区已切换，请重试".into());
         }
+        #[cfg(target_os = "macos")]
+        let _ = window.with_webview(|view| unsafe {
+            wao_install_custom_undo(view.inner());
+        });
         #[cfg(windows)]
         apply_windows_chat_identity(&window);
     }
@@ -2777,9 +2802,21 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            #[cfg(target_os = "macos")]
+            if matches!(e, tauri::WindowEvent::Focused(false)) {
+                if let Some(webview) = w.app_handle().get_webview_window(w.label()) {
+                    if w.label().starts_with("quick-note-") {
+                        quick_note::reset_focus(&webview);
+                    } else {
+                        reset_custom_undo_focus(&webview);
+                    }
+                }
+            }
             if w.label().starts_with("drawing-") {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                     if let Some(editor) = w.app_handle().get_webview_window(w.label()) {
+                        #[cfg(target_os = "macos")]
+                        reset_custom_undo_focus(&editor);
                         if editor
                             .eval("window.dispatchEvent(new Event('wao-dock-drawings'))")
                             .is_ok()
@@ -2792,6 +2829,10 @@ pub fn run() {
             }
             if w.label().starts_with("floating-") {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                    #[cfg(target_os = "macos")]
+                    if let Some(webview) = w.app_handle().get_webview_window(w.label()) {
+                        reset_custom_undo_focus(&webview);
+                    }
                     api.prevent_close();
                     let _ = w.hide();
                 }
@@ -2801,6 +2842,10 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                #[cfg(target_os = "macos")]
+                if let Some(webview) = w.app_handle().get_webview_window(w.label()) {
+                    reset_custom_undo_focus(&webview);
+                }
                 api.prevent_close();
                 let _ = w.hide();
             }
@@ -3377,5 +3422,29 @@ mod tests {
             .get_avatar(&profile_b, "/api/conversations/avatars/m1?v=1")
             .is_none());
         Ok(())
+    }
+
+    #[test]
+    fn custom_undo_reset_targets_editor_windows_only() {
+        for label in [
+            "main",
+            "drawing-abc-token",
+            "floating-todo-abc",
+            "floating-calendar-abc",
+            "floating-vault-abc",
+            "chat-abc",
+        ] {
+            assert!(supports_custom_undo_reset(label), "{label} should reset custom undo focus");
+        }
+        for label in [
+            "quick-note-abc",
+            "lookup-abc",
+            "reader-abc",
+            "orca-picker-main",
+            "screenshot-overlay-0",
+            "screenshot-pin-1",
+        ] {
+            assert!(!supports_custom_undo_reset(label), "{label} should not use close_tab undo bridge");
+        }
     }
 }

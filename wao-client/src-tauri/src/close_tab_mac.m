@@ -5,49 +5,109 @@
 extern void wao_remember_window_return_app(void *ptr);
 extern void wao_hide_window_and_restore_focus(void *ptr, int is_main, int has_other_visible_windows);
 
+static const void *kWaoEditorFocusBridgeKey = &kWaoEditorFocusBridgeKey;
+
+static BOOL wao_responder_in_webview(NSResponder *responder, WKWebView *view) {
+    if (!responder || !view) return NO;
+    return responder == view || ([responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:view]);
+}
+
 // AppKit resolves the Edit menu before the WebView can handle these shortcuts.
-// Keep its native text actions everywhere outside the focused drawing editor.
-@interface WaoDrawingFocus : NSObject <WKScriptMessageHandler>
-@property(nonatomic) BOOL focused;
+// Keep its native text actions for standard inputs/textareas, and forward
+// Cmd+Z / Cmd+Shift+Z (and Cmd+A for Excalidraw) to custom-undo editors.
+@interface WaoEditorFocusBridge : NSObject <WKScriptMessageHandler>
+@property(nonatomic) BOOL drawingFocused;
+@property(nonatomic) BOOL customUndoFocused;
+@property(nonatomic) BOOL handleCloseTab;
+@property(nonatomic, weak) WKWebView *webView;
 @property(nonatomic, strong) id monitor;
+@property(nonatomic, strong) id resignKeyObserver;
+@property(nonatomic, strong) id becomeKeyObserver;
+- (void)resetCustomUndoFocus;
 @end
 
-@implementation WaoDrawingFocus
+@implementation WaoEditorFocusBridge
 - (void)dealloc {
     if (_monitor) [NSEvent removeMonitor:_monitor];
+    if (_resignKeyObserver) [NSNotificationCenter.defaultCenter removeObserver:_resignKeyObserver];
+    if (_becomeKeyObserver) [NSNotificationCenter.defaultCenter removeObserver:_becomeKeyObserver];
+}
+- (void)resetCustomUndoFocus {
+    self.customUndoFocused = NO;
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-    if (message.frameInfo.isMainFrame && [message.body isKindOfClass:NSNumber.class]) {
-        self.focused = [message.body boolValue];
+    (void)controller;
+    if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSNumber.class]) return;
+    BOOL value = [message.body boolValue];
+    if ([message.name isEqualToString:@"waoDrawingFocus"]) {
+        self.drawingFocused = value;
+    } else if ([message.name isEqualToString:@"waoCustomUndoFocus"]) {
+        self.customUndoFocused = value;
     }
 }
 @end
 
-// Only the main workspace has tabs. Leave sheets and other windows to AppKit.
-void wao_install_close_tab(void *ptr) {
-    __weak WKWebView *workspace = (__bridge WKWebView *)ptr;
-    WaoDrawingFocus *drawing = [WaoDrawingFocus new];
-    [workspace.configuration.userContentController addScriptMessageHandler:drawing name:@"waoDrawingFocus"];
-    __weak WaoDrawingFocus *focus = drawing;
-    drawing.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+static void wao_install_editor_shortcuts(WKWebView *view, BOOL handleCloseTab) {
+    if (!view) return;
+    WaoEditorFocusBridge *existing = objc_getAssociatedObject(view, kWaoEditorFocusBridgeKey);
+    if (existing) {
+        if (handleCloseTab) existing.handleCloseTab = YES;
+        return;
+    }
+    WaoEditorFocusBridge *bridge = [WaoEditorFocusBridge new];
+    bridge.webView = view;
+    bridge.handleCloseTab = handleCloseTab;
+    WKUserContentController *controller = view.configuration.userContentController;
+    [controller addScriptMessageHandler:bridge name:@"waoDrawingFocus"];
+    [controller addScriptMessageHandler:bridge name:@"waoCustomUndoFocus"];
+    objc_setAssociatedObject(view, kWaoEditorFocusBridgeKey, bridge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak WKWebView *workspace = view;
+    __weak WaoEditorFocusBridge *focus = bridge;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    bridge.resignKeyObserver = [center addObserverForName:NSWindowDidResignKeyNotification
+                                                   object:nil
+                                                    queue:NSOperationQueue.mainQueue
+                                               usingBlock:^(NSNotification *note) {
+        WKWebView *strongView = workspace;
+        WaoEditorFocusBridge *strongFocus = focus;
+        if (!strongView || !strongFocus || note.object != strongView.window) return;
+        [strongFocus resetCustomUndoFocus];
+    }];
+    bridge.becomeKeyObserver = [center addObserverForName:NSWindowDidBecomeKeyNotification
+                                                   object:nil
+                                                    queue:NSOperationQueue.mainQueue
+                                               usingBlock:^(NSNotification *note) {
+        WKWebView *strongView = workspace;
+        if (!strongView || note.object != strongView.window) return;
+        [strongView evaluateJavaScript:@"window.dispatchEvent(new Event('wao-custom-undo-resync'));void 0"
+                     completionHandler:nil];
+    }];
+    bridge.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                          NSEventModifierFlagOption | NSEventModifierFlagShift;
         NSEventModifierFlags flags = event.modifierFlags & modifiers;
         if ((flags & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand) return event;
 
-        WKWebView *view = workspace;
-        NSWindow *window = view.window;
-        if (!window.isKeyWindow || window.attachedSheet || event.window != window) return event;
+        WKWebView *strongView = workspace;
+        WaoEditorFocusBridge *strongFocus = focus;
+        NSWindow *window = strongView.window;
+        if (!strongView || !strongFocus || !window.isKeyWindow || window.attachedSheet || event.window != window) return event;
         NSString *key = event.charactersIgnoringModifiers.lowercaseString;
-        if (focus.focused && window.firstResponder == view && ([key isEqualToString:@"z"] ||
-            ([key isEqualToString:@"a"] && flags == NSEventModifierFlagCommand))) {
-            [view keyDown:event];
-            return nil;
+        if (wao_responder_in_webview(window.firstResponder, strongView)) {
+            if ((strongFocus.drawingFocused || strongFocus.customUndoFocused) && [key isEqualToString:@"z"]) {
+                [strongView keyDown:event];
+                return nil;
+            }
+            if (strongFocus.drawingFocused && flags == NSEventModifierFlagCommand && [key isEqualToString:@"a"]) {
+                [strongView keyDown:event];
+                return nil;
+            }
         }
-        if (flags != NSEventModifierFlagCommand || ![key isEqualToString:@"w"]) return event;
+        if (!strongFocus.handleCloseTab || flags != NSEventModifierFlagCommand || ![key isEqualToString:@"w"]) return event;
         if (!event.isARepeat) {
-            [view evaluateJavaScript:@"window.dispatchEvent(new Event('wao-close-active-tab', {cancelable:true}))"
-                   completionHandler:^(id unhandled, NSError *error) {
+            [strongView evaluateJavaScript:@"window.dispatchEvent(new Event('wao-close-active-tab', {cancelable:true}))"
+                         completionHandler:^(id unhandled, NSError *error) {
                 if (!error && [unhandled boolValue] && window.isKeyWindow && !window.attachedSheet) {
                     [window performClose:nil];
                 }
@@ -55,6 +115,24 @@ void wao_install_close_tab(void *ptr) {
         }
         return nil;
     }];
+}
+
+// Only the main workspace and module windows have tab close handling. Leave sheets and other windows to AppKit.
+void wao_install_close_tab(void *ptr) {
+    if (!ptr) return;
+    wao_install_editor_shortcuts((__bridge WKWebView *)ptr, YES);
+}
+
+void wao_install_custom_undo(void *ptr) {
+    if (!ptr) return;
+    wao_install_editor_shortcuts((__bridge WKWebView *)ptr, NO);
+}
+
+void wao_reset_custom_undo_focus(void *ptr) {
+    if (!ptr) return;
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    WaoEditorFocusBridge *bridge = objc_getAssociatedObject(view, kWaoEditorFocusBridgeKey);
+    [bridge resetCustomUndoFocus];
 }
 
 static const void *kWaoDrawingFrameObserverKey = &kWaoDrawingFrameObserverKey;
@@ -178,6 +256,7 @@ void wao_hide_drawing_window(void *ptr, int has_other_visible_windows) {
     WKWebView *view = (__bridge WKWebView *)ptr;
     NSWindow *window = view.window;
     if (!window) return;
+    wao_reset_custom_undo_focus(ptr);
     wao_remember_drawing_frame(window);
     wao_hide_window_and_restore_focus(ptr, 0, has_other_visible_windows);
 }
@@ -292,6 +371,7 @@ void wao_hide_floating_window(void *ptr, const char *key, int has_other_visible_
     WKWebView *view = (__bridge WKWebView *)ptr;
     NSWindow *window = view.window;
     if (!window) return;
+    wao_reset_custom_undo_focus(ptr);
     NSString *moduleKey = key ? [NSString stringWithUTF8String:key] : @"module";
     wao_remember_floating_frame(window, moduleKey);
     wao_hide_window_and_restore_focus(ptr, 0, has_other_visible_windows);

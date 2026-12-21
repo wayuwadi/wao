@@ -1,5 +1,6 @@
 // Install local storage before the shared router starts its first session lookup.
 import { createApp } from 'vue'
+import { ensureCustomUndoFocusTracker } from './desktop-entry'
 import '../../wao-web/src/styles/action-icons.css'
 import { applyPersonalActionIcons } from '../../wao-web/src/config/actionIcons'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -22,6 +23,7 @@ import {
 } from './mac/screenshotBridge'
 
 applyPersonalActionIcons(document.documentElement.style)
+ensureCustomUndoFocusTracker()
 
 function protectPeer() {
   const label = getCurrentWindow().label

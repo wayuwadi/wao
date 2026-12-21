@@ -4,9 +4,198 @@ import { protectUiWindow } from './mac/uiWindows'
 import { getCurrentWindow, LogicalSize, LogicalPosition } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 
+export const CUSTOM_UNDO_SELECTOR = '.ProseMirror, .excalidraw, [data-wao-custom-undo]:not([data-wao-custom-undo="false"])'
+const NATIVE_INPUT_SELECTOR = 'input, textarea, select'
+const CUSTOM_UNDO_TRACKER_KEY = '__waoCustomUndoTrackerDispose'
+
+function resolveActiveElement(doc) {
+  let active = doc?.activeElement ?? null
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement
+  }
+  return active
+}
+
+export function isCustomUndoElement(element) {
+  if (!element || typeof element.matches !== 'function' || typeof element.closest !== 'function') {
+    return false
+  }
+  if (element.isConnected === false) return false
+  if (element.closest('[inert]')) return false
+  if (element.matches(NATIVE_INPUT_SELECTOR)) return false
+  return Boolean(element.closest(CUSTOM_UNDO_SELECTOR))
+}
+
+export function postCustomUndoFocus(focused, win = window) {
+  const value = Boolean(focused)
+  try {
+    win?.webkit?.messageHandlers?.waoCustomUndoFocus?.postMessage(value)
+  } catch {
+    /* ignore native bridge errors outside macOS WKWebView */
+  }
+}
+
+export function installCustomUndoFocusTracker({ win = window, doc = document, post } = {}) {
+  if (!win || !doc) return () => {}
+  const emit = typeof post === 'function' ? post : focused => postCustomUndoFocus(focused, win)
+  let disposed = false
+  let windowFocused = typeof doc.hasFocus === 'function' ? doc.hasFocus() : true
+  let lastReported = false
+  let pendingSync = false
+  let pendingForce = false
+
+  const report = (focused, force = false) => {
+    const next = Boolean(focused)
+    if (!force && lastReported === next) return
+    lastReported = next
+    emit(next)
+  }
+
+  const syncFromActive = (force = false) => {
+    if (disposed) return
+    const active = (!windowFocused || doc.visibilityState === 'hidden') ? null : resolveActiveElement(doc)
+    report(isCustomUndoElement(active), force)
+  }
+
+  const scheduleSync = (force = false) => {
+    pendingForce = pendingForce || force
+    if (pendingSync) return
+    pendingSync = true
+    queueMicrotask(() => {
+      const shouldForce = pendingForce
+      pendingSync = false
+      pendingForce = false
+      if (disposed) return
+      syncFromActive(shouldForce)
+    })
+  }
+
+  const onFocusIn = (event) => {
+    windowFocused = true
+    if (doc.visibilityState === 'hidden') {
+      report(false)
+      return
+    }
+    const active = resolveActiveElement(doc)
+    const candidate = active && active !== doc.body && active !== doc.documentElement
+      ? active
+      : (event?.target ?? active)
+    report(isCustomUndoElement(candidate))
+  }
+
+  const onFocusOut = (event) => {
+    if (!windowFocused || doc.visibilityState === 'hidden') {
+      report(false)
+      return
+    }
+    const related = event?.relatedTarget
+    if (related && typeof related.matches === 'function') {
+      report(isCustomUndoElement(related))
+    } else {
+      report(false)
+    }
+    scheduleSync(false)
+  }
+
+  const onWindowBlur = () => {
+    windowFocused = false
+    report(false)
+  }
+
+  const onWindowFocus = () => {
+    windowFocused = true
+    syncFromActive(true)
+  }
+
+  const onResync = () => {
+    windowFocused = true
+    syncFromActive(true)
+    scheduleSync(true)
+  }
+
+  const onNoteHide = () => {
+    windowFocused = false
+    report(false)
+  }
+
+  const onVisibilityChange = () => {
+    if (doc.visibilityState === 'hidden') {
+      report(false)
+    } else {
+      syncFromActive(true)
+    }
+  }
+
+  const onPageHide = () => {
+    windowFocused = false
+    report(false)
+  }
+
+  const onSelectionChange = () => {
+    if (lastReported) {
+      syncFromActive(false)
+    }
+  }
+
+  doc.addEventListener('focusin', onFocusIn, true)
+  doc.addEventListener('focusout', onFocusOut, true)
+  doc.addEventListener('visibilitychange', onVisibilityChange)
+  doc.addEventListener('selectionchange', onSelectionChange)
+  win.addEventListener('blur', onWindowBlur)
+  win.addEventListener('focus', onWindowFocus)
+  win.addEventListener('pagehide', onPageHide)
+  win.addEventListener('wao-custom-undo-resync', onResync)
+  win.addEventListener('wao-note-focus', onResync)
+  win.addEventListener('wao-note-hide', onNoteHide)
+
+  syncFromActive(false)
+
+  return () => {
+    if (disposed) return
+    disposed = true
+    doc.removeEventListener('focusin', onFocusIn, true)
+    doc.removeEventListener('focusout', onFocusOut, true)
+    doc.removeEventListener('visibilitychange', onVisibilityChange)
+    doc.removeEventListener('selectionchange', onSelectionChange)
+    win.removeEventListener('blur', onWindowBlur)
+    win.removeEventListener('focus', onWindowFocus)
+    win.removeEventListener('pagehide', onPageHide)
+    win.removeEventListener('wao-custom-undo-resync', onResync)
+    win.removeEventListener('wao-note-focus', onResync)
+    win.removeEventListener('wao-note-hide', onNoteHide)
+    if (lastReported) {
+      lastReported = false
+      emit(false)
+    }
+  }
+}
+
+export function ensureCustomUndoFocusTracker(win = window, doc = document) {
+  if (!win || !doc) return () => {}
+  if (typeof win[CUSTOM_UNDO_TRACKER_KEY] === 'function') {
+    return win[CUSTOM_UNDO_TRACKER_KEY]
+  }
+  win.waoCustomUndoFocus = focused => postCustomUndoFocus(focused, win)
+  const dispose = installCustomUndoFocusTracker({
+    win,
+    doc,
+    post: focused => postCustomUndoFocus(focused, win),
+  })
+  const wrappedDispose = () => {
+    dispose()
+    if (win[CUSTOM_UNDO_TRACKER_KEY] === wrappedDispose) {
+      delete win[CUSTOM_UNDO_TRACKER_KEY]
+    }
+  }
+  win[CUSTOM_UNDO_TRACKER_KEY] = wrappedDispose
+  return wrappedDispose
+}
+
+if (!globalThis.__WAO_SKIP_DESKTOP_ENTRY_BOOT__) {
 // Suppress WebKit's menu even when a control stops bubbling. Keep dispatching
 // the event so the workspace and editors can still show their own actions.
 window.addEventListener('contextmenu', event => event.preventDefault(), true)
+ensureCustomUndoFocusTracker()
 
 const params = new URLSearchParams(location.search)
 
@@ -201,4 +390,5 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
   })()
 } else {
   void import('./workspace-entry')
+}
 }

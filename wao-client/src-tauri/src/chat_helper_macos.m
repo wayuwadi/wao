@@ -192,7 +192,128 @@ static NSString *JsonStringLiteral(NSString *value) {
 
 @end
 
-@interface WaoChatAppDelegate : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
+static BOOL WaoChatResponderInWebView(NSResponder *responder, WKWebView *view) {
+    if (!responder || !view) {
+        return NO;
+    }
+    return responder == view || ([responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:view]);
+}
+
+@interface WaoChatCustomUndoMonitor : NSObject <WKScriptMessageHandler>
+@property(nonatomic) BOOL customUndoFocused;
+@property(nonatomic, weak) WKWebView *webView;
+@property(nonatomic, strong) id keyMonitor;
+@property(nonatomic, strong) id resignKeyObserver;
+@property(nonatomic, strong) id becomeKeyObserver;
+- (void)attachToWebView:(WKWebView *)webView;
+- (void)resetFocus;
+- (void)detach;
+@end
+
+@implementation WaoChatCustomUndoMonitor
+
+- (void)attachToWebView:(WKWebView *)webView {
+    if (!webView) {
+        return;
+    }
+    if (self.webView == webView && self.keyMonitor) {
+        return;
+    }
+    [self detach];
+    self.webView = webView;
+    [webView.configuration.userContentController addScriptMessageHandler:self name:@"waoCustomUndoFocus"];
+
+    __weak typeof(self) weakSelf = self;
+    __weak WKWebView *weakWebView = webView;
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    self.resignKeyObserver = [center addObserverForName:NSWindowDidResignKeyNotification
+                                                 object:nil
+                                                  queue:[NSOperationQueue mainQueue]
+                                             usingBlock:^(NSNotification *note) {
+        __strong typeof(self) strongSelf = weakSelf;
+        WKWebView *strongView = weakWebView;
+        if (!strongSelf || !strongView || note.object != strongView.window) {
+            return;
+        }
+        [strongSelf resetFocus];
+    }];
+    self.becomeKeyObserver = [center addObserverForName:NSWindowDidBecomeKeyNotification
+                                                 object:nil
+                                                  queue:[NSOperationQueue mainQueue]
+                                             usingBlock:^(NSNotification *note) {
+        WKWebView *strongView = weakWebView;
+        if (!strongView || note.object != strongView.window) {
+            return;
+        }
+        [strongView evaluateJavaScript:@"window.dispatchEvent(new Event('wao-custom-undo-resync'));void 0"
+                     completionHandler:nil];
+    }];
+    self.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                         NSEventModifierFlagOption | NSEventModifierFlagShift;
+        NSEventModifierFlags flags = event.modifierFlags & modifiers;
+        if ((flags & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand) {
+            return event;
+        }
+        __strong typeof(self) strongSelf = weakSelf;
+        WKWebView *strongView = weakWebView;
+        NSWindow *window = strongView.window;
+        if (!strongSelf || !strongSelf.customUndoFocused || !strongView || !window.isKeyWindow ||
+            window.attachedSheet || event.window != window) {
+            return event;
+        }
+        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        if ([key isEqualToString:@"z"] && WaoChatResponderInWebView(window.firstResponder, strongView)) {
+            [strongView keyDown:event];
+            return nil;
+        }
+        return event;
+    }];
+}
+
+- (void)resetFocus {
+    self.customUndoFocused = NO;
+}
+
+- (void)detach {
+    self.customUndoFocused = NO;
+    if (self.keyMonitor) {
+        [NSEvent removeMonitor:self.keyMonitor];
+        self.keyMonitor = nil;
+    }
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    if (self.resignKeyObserver) {
+        [center removeObserver:self.resignKeyObserver];
+        self.resignKeyObserver = nil;
+    }
+    if (self.becomeKeyObserver) {
+        [center removeObserver:self.becomeKeyObserver];
+        self.becomeKeyObserver = nil;
+    }
+    WKWebView *view = self.webView;
+    self.webView = nil;
+    if (view) {
+        [view.configuration.userContentController removeScriptMessageHandlerForName:@"waoCustomUndoFocus"];
+    }
+}
+
+- (void)dealloc {
+    [self detach];
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    if (!message.frameInfo.mainFrame || ![message.body isKindOfClass:[NSNumber class]]) {
+        return;
+    }
+    if ([message.name isEqualToString:@"waoCustomUndoFocus"]) {
+        self.customUndoFocused = [message.body boolValue];
+    }
+}
+
+@end
+
+@interface WaoChatAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
 @property(nonatomic, assign) NSInteger port;
 @property(nonatomic, copy) NSString *token;
 @property(nonatomic, copy) NSString *initialRoom;
@@ -200,6 +321,7 @@ static NSString *JsonStringLiteral(NSString *value) {
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) WaoChatSchemeHandler *schemeHandler;
+@property(nonatomic, strong) WaoChatCustomUndoMonitor *customUndoMonitor;
 @end
 
 @implementation WaoChatAppDelegate
@@ -328,6 +450,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (NSApp.isActive && self.window.isKeyWindow && self.window.isVisible &&
                         !self.window.isMiniaturized && self.window.isOnActiveSpace && !self.window.attachedSheet) {
+                        [self.customUndoMonitor resetFocus];
                         [NSApp hide:nil];
                     } else {
                         [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
@@ -476,11 +599,14 @@ static NSColor *ColorFromHexString(NSString *raw) {
     [self.window center];
     [self.window setFrameAutosaveName:@"WAOChatWindow"];
 
+    self.window.delegate = self;
     self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.webView.UIDelegate = self;
     self.webView.navigationDelegate = self;
     self.window.contentView = self.webView;
+    self.customUndoMonitor = [[WaoChatCustomUndoMonitor alloc] init];
+    [self.customUndoMonitor attachToWebView:self.webView];
 
     NSMutableString *query = [NSMutableString stringWithString:@"communicationWindow=1"];
     if (self.initialRoom.length > 0) {
@@ -524,6 +650,25 @@ static NSColor *ColorFromHexString(NSString *raw) {
     } else if ([dict[@"type"] isEqualToString:@"appearance"]) {
         [self applyAppearanceDict:dict];
     }
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    if (notification.object == self.window) {
+        [self.customUndoMonitor detach];
+        self.customUndoMonitor = nil;
+    }
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    (void)notification;
+    [self.customUndoMonitor detach];
+    self.customUndoMonitor = nil;
+}
+
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    (void)webView;
+    (void)navigation;
+    [self.customUndoMonitor resetFocus];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {

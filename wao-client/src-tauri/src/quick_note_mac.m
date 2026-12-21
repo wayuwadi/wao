@@ -1,5 +1,94 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+
+static const void *kWaoNoteUndoBridgeKey = &kWaoNoteUndoBridgeKey;
+
+static BOOL wao_note_responder_in_webview(NSResponder *responder, WKWebView *view) {
+    if (!responder || !view) return NO;
+    return responder == view || ([responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:view]);
+}
+
+@interface WAONoteUndoBridge : NSObject <WKScriptMessageHandler>
+@property(nonatomic) BOOL customUndoFocused;
+@property(nonatomic, weak) WKWebView *webView;
+@property(nonatomic, strong) id keyMonitor;
+- (void)resetFocus;
+- (void)detach;
+@end
+
+@implementation WAONoteUndoBridge
+- (void)resetFocus {
+    self.customUndoFocused = NO;
+}
+- (void)detach {
+    self.customUndoFocused = NO;
+    if (_keyMonitor) {
+        [NSEvent removeMonitor:_keyMonitor];
+        _keyMonitor = nil;
+    }
+    WKWebView *view = _webView;
+    _webView = nil;
+    if (view) {
+        [view.configuration.userContentController removeScriptMessageHandlerForName:@"waoCustomUndoFocus"];
+        objc_setAssociatedObject(view, kWaoNoteUndoBridgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+- (void)dealloc {
+    if (_keyMonitor) [NSEvent removeMonitor:_keyMonitor];
+}
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)controller;
+    if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSNumber.class]) return;
+    if ([message.name isEqualToString:@"waoCustomUndoFocus"]) {
+        self.customUndoFocused = [message.body boolValue];
+    }
+}
+@end
+
+static WAONoteUndoBridge *wao_note_ensure_undo_bridge(WKWebView *editor) {
+    if (!editor) return nil;
+    WAONoteUndoBridge *existing = objc_getAssociatedObject(editor, kWaoNoteUndoBridgeKey);
+    if (existing) return existing;
+    WAONoteUndoBridge *bridge = [WAONoteUndoBridge new];
+    bridge.webView = editor;
+    [editor.configuration.userContentController addScriptMessageHandler:bridge name:@"waoCustomUndoFocus"];
+    objc_setAssociatedObject(editor, kWaoNoteUndoBridgeKey, bridge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak WKWebView *weakEditor = editor;
+    __weak WAONoteUndoBridge *weakBridge = bridge;
+    bridge.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                         NSEventModifierFlagOption | NSEventModifierFlagShift;
+        NSEventModifierFlags flags = event.modifierFlags & modifiers;
+        if ((flags & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand) return event;
+        WKWebView *view = weakEditor;
+        WAONoteUndoBridge *strongBridge = weakBridge;
+        NSWindow *window = view.window;
+        if (!view || !strongBridge || !strongBridge.customUndoFocused || !window.isKeyWindow ||
+            window.attachedSheet || event.window != window) {
+            return event;
+        }
+        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        if ([key isEqualToString:@"z"] && wao_note_responder_in_webview(window.firstResponder, view)) {
+            [view keyDown:event];
+            return nil;
+        }
+        return event;
+    }];
+    return bridge;
+}
+
+static void wao_note_reset_undo_focus(WKWebView *editor) {
+    if (!editor) return;
+    WAONoteUndoBridge *bridge = objc_getAssociatedObject(editor, kWaoNoteUndoBridgeKey);
+    [bridge resetFocus];
+}
+
+static void wao_note_detach_undo_bridge(WKWebView *editor) {
+    if (!editor) return;
+    WAONoteUndoBridge *bridge = objc_getAssociatedObject(editor, kWaoNoteUndoBridgeKey);
+    [bridge detach];
+}
 
 // The original Tauri window stays hidden. A nonactivating panel can take keyboard
 // focus over another app's full-screen Space without activating the WAO workspace.
@@ -188,6 +277,7 @@ static void addNoteGrips(NSView *content) {
 - (void)windowDidMove:(NSNotification *)notification { [self rememberFrame]; }
 - (void)windowDidEndLiveResize:(NSNotification *)notification { [self rememberFrame]; }
 - (void)dismiss {
+    wao_note_reset_undo_focus(self.editor);
     [self rememberFrame];
     [self orderOut:nil];
     self.pin.state = NSControlStateValueOff;
@@ -203,7 +293,14 @@ static void addNoteGrips(NSView *content) {
     return [super performKeyEquivalent:event];
 }
 - (BOOL)windowShouldClose:(NSWindow *)window { [self dismiss]; return NO; }
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    (void)notification;
+    [self.editor evaluateJavaScript:@"window.dispatchEvent(new Event('wao-custom-undo-resync'));void 0"
+                  completionHandler:nil];
+}
 - (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    wao_note_reset_undo_focus(self.editor);
     // Allow a file picker sheet to attach before deciding to dismiss.
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.visible && !self.keyWindow && !self.pin.state && !self.attachedSheet &&
@@ -215,18 +312,35 @@ static void addNoteGrips(NSView *content) {
 void wao_note_panel(void *view, const char *action) {
     static WAONotePanel *panel;
     WKWebView *editor = (__bridge WKWebView *)view;
+    if (!strcmp(action, "prepare")) {
+        wao_note_ensure_undo_bridge(editor);
+        return;
+    }
+    if (!strcmp(action, "reset")) {
+        wao_note_reset_undo_focus(editor);
+        return;
+    }
+    if (!strcmp(action, "dispose")) {
+        wao_note_detach_undo_bridge(editor);
+        if (panel.editor == editor) {
+            [panel orderOut:nil];
+            panel.contentView = nil;
+            panel = nil;
+        }
+        return;
+    }
     if (!strcmp(action, "ready")) {
+        wao_note_ensure_undo_bridge(editor);
         if (panel.editor != editor) {
+            if (panel.editor) {
+                wao_note_detach_undo_bridge(panel.editor);
+            }
             [panel orderOut:nil];
             panel = [[WAONotePanel alloc] initWithEditor:editor];
         }
         [panel present];
     } else if (panel.editor == editor) {
-        if (!strcmp(action, "dispose")) {
-            [panel orderOut:nil];
-            panel.contentView = nil;
-            panel = nil;
-        } else if (!strcmp(action, "toggle")) {
+        if (!strcmp(action, "toggle")) {
             if (panel.visible && panel.isKeyWindow && panel.isOnActiveSpace && !panel.attachedSheet) {
                 [panel dismiss];
             } else {

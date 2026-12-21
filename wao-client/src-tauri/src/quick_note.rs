@@ -14,6 +14,21 @@ fn panel(window: &tauri::WebviewWindow, action: &'static str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn reset_focus(window: &tauri::WebviewWindow) {
+    let _ = panel(window, "reset");
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn map_control_action(action: &str) -> Option<&'static str> {
+    match action {
+        "ready" => Some("ready"),
+        "hide" => Some("hide"),
+        "saved" => Some("saved"),
+        _ => None,
+    }
+}
+
 pub(super) fn clear(app: &tauri::AppHandle) {
     for (label, window) in app.webview_windows() {
         if label.starts_with(PREFIX) {
@@ -66,6 +81,7 @@ pub(super) fn toggle(app: &tauri::AppHandle, profile: &str, token: &str) -> Resu
         let _ = window.destroy();
         return Err("账号已切换".into());
     }
+    panel(&window, "prepare")?;
     Ok(())
 }
 
@@ -79,13 +95,10 @@ pub(super) fn quick_note_control(
     }
     #[cfg(target_os = "macos")]
     {
-        let task = match action.as_str() {
-            "ready" => panel(&window, "ready"),
-            "hide" => panel(&window, "hide"),
-            "saved" => panel(&window, "saved"),
-            _ => return Err("无效的小记操作".into()),
+        let Some(native_action) = map_control_action(action.as_str()) else {
+            return Err("无效的小记操作".into());
         };
-        task.map_err(|error| error.to_string())
+        panel(&window, native_action).map_err(|error| error.to_string())
     }
     #[cfg(windows)]
     Err("不支持快速小记".into())
@@ -121,5 +134,15 @@ mod tests {
         assert!(!allowed("alice", "POST", "/api/images/img-1/raw"));
         assert!(!allowed("alice", "GET", "/api/images/%2e%2e/raw"));
         assert!(!allowed("alice", "GET", "/api/auth/session"));
+    }
+
+    #[test]
+    fn quick_note_control_only_exposes_frontend_actions() {
+        assert_eq!(map_control_action("ready"), Some("ready"));
+        assert_eq!(map_control_action("hide"), Some("hide"));
+        assert_eq!(map_control_action("saved"), Some("saved"));
+        for internal_or_invalid in ["prepare", "dispose", "reset", "toggle", "", "unknown"] {
+            assert_eq!(map_control_action(internal_or_invalid), None);
+        }
     }
 }
