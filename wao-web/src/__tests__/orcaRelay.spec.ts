@@ -324,29 +324,40 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     })
     await flushPromises()
 
-    const botSelect = document.body.querySelector<HTMLSelectElement>('#orca-bot-select')!
-    const nodeSelect = document.body.querySelector<HTMLSelectElement>('#orca-node-select')!
-    const botOptions = Array.from(botSelect.options).map((o) => o.textContent || '')
-    expect(botOptions).toHaveLength(2)
-    expect(botOptions[0]).toContain('WAO-研发负责人（24h）')
-    expect(botOptions[0]).toContain('Home-Win32G · 在线')
-    expect(botOptions[1]).toContain('Mac UI 助手')
-    expect(botOptions[1]).toContain('wagedeMacBook-Pro · 离线')
-    expect(botSelect.value).toBe('bot_shared')
-    expect(nodeSelect.value).toBe('win_home_24h')
+    const botTrigger = document.body.querySelector<HTMLButtonElement>('#orca-bot-select')!
+    const nodeTrigger = document.body.querySelector<HTMLButtonElement>('#orca-node-select')!
+    expect(botTrigger.dataset.value).toBe('bot_shared')
+    expect(nodeTrigger.dataset.value).toBe('win_home_24h')
 
-    // 切换到 Mac UI 助手 -> 执行节点自动联动切到 wagedeMacBook-Pro
-    botSelect.value = 'bot_mac_ui'
-    botSelect.dispatchEvent(new Event('change'))
+    // 展开自定义 Bot 选择器，核验去重后的选项内容（名称 + 宿主机与在线态）
+    botTrigger.click()
     await flushPromises()
-    expect(nodeSelect.value).toBe('mac_pro_2222')
+    const botOptions = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+    expect(botOptions).toHaveLength(2)
+    expect(botOptions[0]!.textContent).toContain('WAO-研发负责人（24h）')
+    expect(botOptions[0]!.textContent).toContain('Home-Win32G · 在线')
+    expect(botOptions[1]!.textContent).toContain('Mac UI 助手')
+    expect(botOptions[1]!.textContent).toContain('wagedeMacBook-Pro · 离线')
+
+    // 键盘方向键切换焦点并点击选择 Mac UI 助手 -> 执行节点自动联动切到 wagedeMacBook-Pro
+    botOptions[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement).toBe(botOptions[1])
+    botOptions[1]!.click()
+    await flushPromises()
+    expect(botTrigger.dataset.value).toBe('bot_mac_ui')
+    expect(nodeTrigger.dataset.value).toBe('mac_pro_2222')
     expect(document.body.textContent).toContain('「wagedeMacBook-Pro」（macOS）当前离线')
 
     // 切回 WAO-研发负责人（24h）-> 执行节点自动联动切回在线的 Home-Win32G
-    botSelect.value = 'bot_shared'
-    botSelect.dispatchEvent(new Event('change'))
+    botTrigger.click()
     await flushPromises()
-    expect(nodeSelect.value).toBe('win_home_24h')
+    const sharedOption = document.body.querySelector<HTMLButtonElement>(
+      '[role="option"][data-value="bot_shared"]',
+    )!
+    sharedOption.click()
+    await flushPromises()
+    expect(botTrigger.dataset.value).toBe('bot_shared')
+    expect(nodeTrigger.dataset.value).toBe('win_home_24h')
     expect(document.body.textContent).toContain('「Home-Win32G」（Windows）在线')
   })
 
@@ -375,13 +386,18 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
 
     // 默认优先选中 sleeping_or_stale 节点
     expect(document.body.textContent).toContain('「书房 Mac」（macOS）可能休眠')
-    const nodeSelect = document.body.querySelector<HTMLSelectElement>('#orca-node-select')!
-    expect(nodeSelect.value).toBe('mac_slp_2222')
+    const nodeTrigger = document.body.querySelector<HTMLButtonElement>('#orca-node-select')!
+    expect(nodeTrigger.dataset.value).toBe('mac_slp_2222')
 
-    // 切换至离线节点
-    nodeSelect.value = 'mac_off_1111'
-    nodeSelect.dispatchEvent(new Event('change'))
+    // 展开自定义节点选择器并切换至离线节点
+    nodeTrigger.click()
     await flushPromises()
+    const offlineOption = document.body.querySelector<HTMLButtonElement>(
+      '[role="option"][data-value="mac_off_1111"]',
+    )!
+    offlineOption.click()
+    await flushPromises()
+    expect(nodeTrigger.dataset.value).toBe('mac_off_1111')
     expect(document.body.textContent).toContain('「卧室 Mac」（macOS）当前离线')
     expect(document.body.textContent).toContain('提交排队等待上线')
 
