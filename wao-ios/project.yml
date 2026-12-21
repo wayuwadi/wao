@@ -35,6 +35,34 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIUserInterfaceStyle: Light
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    postBuildScripts:
+      - name: Verify WAO App Bundle Assets
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          app="${TARGET_BUILD_DIR}/${WRAPPER_NAME}"
+          plist="${app}/Info.plist"
+          sdk="${PLATFORM_NAME:-iphoneos}"
+          [[ -f "${app}/Assets.car" ]] || { echo "error: WAO.app missing Assets.car" >&2; exit 1; }
+          [[ -f "${app}/chat-emoji-index.json" ]] || { echo "error: WAO.app missing chat-emoji-index.json" >&2; exit 1; }
+          [[ "$(/usr/bin/plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "${plist}" 2>/dev/null || true)" == "AppIcon" ]] || {
+            echo "error: Info.plist missing CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName=AppIcon" >&2
+            exit 1
+          }
+          [[ "$(/usr/bin/plutil -extract UIUserInterfaceStyle raw "${plist}" 2>/dev/null || true)" == "Light" ]] || {
+            echo "error: Info.plist missing UIUserInterfaceStyle=Light" >&2
+            exit 1
+          }
+          /usr/bin/xcrun --sdk "${sdk}" assetutil --info "${app}/Assets.car" | /usr/bin/python3 -c '
+          import json, sys
+          required = {"AppIcon", "Mark", "ChatAtlas", "ChatDaily", "ChatIndex"}
+          entries = json.load(sys.stdin)
+          names = {item.get("Name") for item in entries if isinstance(item, dict) and item.get("Name")}
+          missing = sorted(required - names)
+          if missing:
+              print(f"error: Assets.car missing required assets: {missing}", file=sys.stderr)
+              sys.exit(1)
+          '
     scheme:
       testTargets: [WAOTests, WAOUITests]
   WAOTests:

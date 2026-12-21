@@ -21,8 +21,27 @@ case "${1:-package}" in
     plist="$app/Info.plist"
     [[ "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$plist")" == iPhoneOS ]]
     [[ -x "$app/WAO" && -f "$app/Assets.car" ]]
+    [[ -f "$app/chat-emoji-index.json" ]] || { echo '错误：WAO.app 缺少 chat-emoji-index.json' >&2; exit 1; }
     [[ -n "$(plutil -extract CFBundleIdentifier raw "$plist")" ]]
     [[ "$(plutil -extract UIDeviceFamily json -o - "$plist")" == '[1]' ]]
+    [[ "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist" 2>/dev/null || true)" == AppIcon ]] || {
+      echo '错误：Info.plist 缺少 CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName=AppIcon' >&2
+      exit 1
+    }
+    [[ "$(plutil -extract UIUserInterfaceStyle raw "$plist" 2>/dev/null || true)" == Light ]] || {
+      echo '错误：Info.plist 缺少 UIUserInterfaceStyle=Light' >&2
+      exit 1
+    }
+    xcrun --sdk iphoneos assetutil --info "$app/Assets.car" | python3 -c '
+import json, sys
+required = {"AppIcon", "Mark", "ChatAtlas", "ChatDaily", "ChatIndex"}
+entries = json.load(sys.stdin)
+names = {item.get("Name") for item in entries if isinstance(item, dict) and item.get("Name")}
+missing = sorted(required - names)
+if missing:
+    print(f"错误：Assets.car 缺少必需资源：{missing}", file=sys.stderr)
+    sys.exit(1)
+'
     xcrun lipo "$app/WAO" -verify_arch arm64
     xcrun vtool -show-build "$app/WAO" | grep -E 'platform[[:space:]]+IOS[[:space:]]*$'
     [[ ! -e "$app/embedded.mobileprovision" && ! -d "$app/_CodeSignature" ]]

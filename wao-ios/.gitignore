@@ -1,8 +1,5 @@
 WAO.xcodeproj/
 DerivedData/
-Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-
 build/
-Sources/Assets.xcassets/Mark.imageset/Mark.png
 .build/
 .swiftpm/
