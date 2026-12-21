@@ -90,19 +90,36 @@ describe("localStore", () => {
 
     const dg = await store.writeRoute("post", "/api/drawings/groups", "", { name: "架构" });
     const dgId = (dg.data as { id: string }).id;
+    const dgKeep = await store.writeRoute("post", "/api/drawings/groups", "", { name: "保留" });
+    const dgKeepId = (dgKeep.data as { id: string }).id;
     await store.writeRoute("put", "/api/drawings/dr1/group", "", { groupId: dgId });
-    await store.writeRoute("put", "/api/drawings/order", "", { order: ["dr1"], revision: 1 });
+    await store.writeRoute("put", "/api/drawings/dr2/group", "", { groupId: dgKeepId });
+    await store.writeRoute("put", "/api/drawings/order", "", { order: [`g:${dgId}`, `g:${dgKeepId}`, "f:dr1"], revision: 1 });
     await store.writeRoute("patch", "/api/drawings/library", "", {
       upsert: [{ id: "lib1", elements: [] }],
       remove: [],
     });
-    expect((store.readRoute("/api/drawings/groups") as { order: string[]; revision: number }).order).toEqual(["dr1"]);
+    expect((store.readRoute("/api/drawings/groups") as { order: string[]; revision: number }).order).toEqual([`g:${dgId}`, `g:${dgKeepId}`, "f:dr1"]);
     expect(store.readRoute("/api/drawings/library")).toHaveLength(1);
+
+    // 删除草图分组：保留画板且移至未分组，清理排序键，拒绝虚拟分组
+    await expect(store.writeRoute("delete", "/api/drawings/groups/__all__", "", {})).rejects.toThrow("系统默认分组不可删除");
+    await expect(store.writeRoute("delete", "/api/drawings/groups/__ungrouped__", "", {})).rejects.toThrow("系统默认分组不可删除");
+    await store.writeRoute("delete", `/api/drawings/groups/${dgId}`, "", {});
+    const afterDelete = store.readRoute("/api/drawings/groups") as {
+      groups: Array<{ id: string; name: string }>;
+      assignments: Array<{ fileId: string; groupId: string }>;
+      order: string[];
+    };
+    expect(afterDelete.groups).toEqual([{ id: dgKeepId, name: "保留" }]);
+    expect(afterDelete.assignments).toEqual([{ fileId: "dr2", groupId: dgKeepId }]);
+    expect(afterDelete.order).toEqual([`g:${dgKeepId}`, "f:dr1"]);
 
     // coalesceKey 幂等合并：两次 task-labels 合并为一条，两次 favorites 合并为一条
     const outbox = store.getOutbox();
     expect(outbox.filter((o) => o.path === "/api/task-labels/t1")).toHaveLength(1);
     expect(outbox.filter((o) => o.path === "/api/favorites/doc/d1")).toHaveLength(1);
+    expect(outbox.filter((o) => o.method === "delete" && o.path === `/api/drawings/groups/${dgId}`)).toHaveLength(1);
   });
 
   it("支持日程本地区间查询、重复展开、单次修改与撤销，以及资料库路径清理", async () => {

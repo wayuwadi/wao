@@ -86,6 +86,7 @@ export const deleteDrawing = (id: string) =>
 export const fetchDrawingGroups = () => data(http.get<ApiResponse<DrawingGroupIndex>>('/api/drawings/groups'))
 export const createDrawingGroup = (name: string) => data(http.post<ApiResponse<DrawingGroup>>('/api/drawings/groups', { name }))
 export const renameDrawingGroup = (id: string, name: string) => data(http.patch<ApiResponse<void>>(`/api/drawings/groups/${encodeURIComponent(id)}`, { name }))
+export const deleteDrawingGroup = (id: string) => data(http.delete<ApiResponse<void>>(`/api/drawings/groups/${encodeURIComponent(id)}`))
 export const moveDrawing = (id: string, groupId: string | null) => data(http.put<ApiResponse<void>>(`/api/drawings/${encodeURIComponent(id)}/group`, { groupId }))
 export const copyDrawing = (id: string) => data(http.post<ApiResponse<DrawingFile>>(`/api/drawings/${encodeURIComponent(id)}/copy`))
 

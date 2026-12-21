@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest'
-import { fetchDrawing, saveDrawing } from '@/api/drawings'
+import { deleteDrawingGroup, fetchDrawing, saveDrawing } from '@/api/drawings'
 import { http } from '@/api/http'
 
-vi.mock('@/api/http', () => ({ http: { get: vi.fn(), put: vi.fn() } }))
+vi.mock('@/api/http', () => ({ http: { get: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 
 it('草图场景读写为内嵌图片留足等待时间，仍只发送一次写入', async () => {
   const file = { id: 'drawing', sceneJson: '{}', revision: 2 }
@@ -26,4 +26,10 @@ it('只在服务端确认同一草图和修订后补回内存中的画布数据'
   expect((await fetchDrawing(known.id, signal, known)).sceneJson).toBe('{"elements":[]}')
   vi.mocked(http.get).mockResolvedValueOnce({ data: { data: { ...metadata, revision: 3 } } })
   await expect(fetchDrawing(known.id, signal, known)).rejects.toThrow('草图文件缺少画布内容')
+})
+
+it('删除草图分组对分组标识编码并调用 DELETE 接口', async () => {
+  vi.mocked(http.delete).mockResolvedValueOnce({ data: { data: undefined } })
+  await deleteDrawingGroup('dg/1')
+  expect(http.delete).toHaveBeenCalledExactlyOnceWith('/api/drawings/groups/dg%2F1')
 })

@@ -6,6 +6,7 @@ import {
   createDrawing,
   createDrawingGroup,
   deleteDrawing,
+  deleteDrawingGroup,
   fetchDrawing,
   fetchDrawingGroups,
   fetchDrawings,
@@ -778,14 +779,51 @@ function openCardMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummar
   void contextMenu.value?.openAt(event, file.title || '未命名草图', actions, anchor)
 }
 
-function openGroupContextMenu(event: MouseEvent, group: { id: string; name: string; custom: boolean }) {
-  if (!group.custom) return
+function confirmDeleteGroup(group: { id: string; name: string; custom: boolean }) {
+  if (!group.custom || !group.id) return
+  const count = files.value.filter(file => assignments.value[file.id] === group.id).length
+  const actorAccount = session.account?.accountId
+  const actorUser = session.userId
+  confirmAction({
+    title: '删除分组',
+    confirmLabel: '删除分组',
+    danger: true,
+    description: count > 0
+      ? `确定删除分组「${group.name}」？该分组下的 ${count} 张画板不会被删除，将保留并移至「未分组」。`
+      : `确定删除分组「${group.name}」？删除后无法恢复。`,
+    run: async () => {
+      if (disposed || session.account?.accountId !== actorAccount || session.userId !== actorUser) return
+      await deleteDrawingGroup(group.id)
+      if (disposed || session.account?.accountId !== actorAccount || session.userId !== actorUser) return
+      groups.value = groups.value.filter(item => item.id !== group.id)
+      const nextAssignments = { ...assignments.value }
+      for (const [fileId, assignedGroupId] of Object.entries(nextAssignments)) {
+        if (assignedGroupId === group.id) delete nextAssignments[fileId]
+      }
+      assignments.value = nextAssignments
+      order.value = order.value.filter(key => key !== `g:${group.id}`)
+      delete collapsedDirectoryGroups[group.id]
+      if (selectedGroup.value === group.id) selectedGroup.value = '__all__'
+      if (dialogMode.value === 'rename-group' && dialogTargetId.value === group.id) dialogMode.value = null
+      toast(
+        count > 0
+          ? `已删除分组「${group.name}」，${count} 张画板已移至「未分组」`
+          : `已删除分组「${group.name}」`,
+        'ri-delete-bin-line',
+      )
+    },
+  })
+}
+
+function openGroupContextMenu(event: MouseEvent | KeyboardEvent, group: { id: string; name: string; custom: boolean }, anchor?: HTMLElement) {
+  if (!group.custom || !group.id) return
   event.preventDefault()
   event.stopPropagation()
   void contextMenu.value?.openAt(event, group.name, [
     { id: 'rename-group', label: '重命名分组', icon: 'ri-edit-line', run: () => openDialog('rename-group', group.id, group.name) },
     { id: 'new-group', label: '新建分组', icon: 'ri-folder-add-line', run: () => openDialog('new-group') },
-  ])
+    { id: 'delete-group', label: '删除分组', icon: 'ri-delete-bin-line', danger: true, separatorBefore: true, run: () => confirmDeleteGroup(group) },
+  ], anchor)
 }
 
 function resetLightboxTransform() {
@@ -1094,6 +1132,7 @@ onBeforeUnmount(() => {
               @dragover="onRailDragOver($event, 'group', group.id)"
               @drop="onRailDrop($event, 'group', group.id)"
               @contextmenu="openGroupContextMenu($event, group)"
+              @keydown.shift.f10.prevent="group.custom && openGroupContextMenu($event, group, $event.currentTarget as HTMLElement)"
             >
               <button
                 type="button"
@@ -1106,6 +1145,17 @@ onBeforeUnmount(() => {
               <button type="button" class="rail-group-btn" @click="selectedGroup = selectedGroup === group.id ? '__all__' : group.id">
                 <span>{{ group.name }}</span>
                 <small>{{ group.files.length }}</small>
+              </button>
+              <button
+                v-if="group.custom"
+                type="button"
+                class="rail-group-more"
+                title="分组操作"
+                :aria-label="`${group.name}的操作`"
+                aria-haspopup="menu"
+                @click.stop="openGroupContextMenu($event, group, $event.currentTarget as HTMLElement)"
+              >
+                <i class="ri-more-fill" aria-hidden="true" />
               </button>
             </div>
             <div v-if="!collapsedDirectoryGroups[group.id]" class="rail-items">
@@ -1754,6 +1804,26 @@ onBeforeUnmount(() => {
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
+.rail-group-more {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-right: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .12s ease, background-color .12s ease, color .12s ease;
+}
+.rail-group-head:is(:hover, :focus-within) .rail-group-more,
+.rail-group-more:focus-visible { opacity: 1; }
+.rail-group-more:hover { background: var(--wao-bg-hover-2); color: var(--wao-text); }
 .rail-items {
   display: flex;
   flex-direction: column;
@@ -2102,7 +2172,7 @@ onBeforeUnmount(() => {
   .gallery-grid { grid-template-columns: 1fr; }
 }
 @media (hover: none), (pointer: coarse) {
-  .card-overlay-actions { opacity: 1; }
-  .overlay-btn, .icon-act, .back-btn, .directory-rail-toggle, .secondary-act, .primary-create { min-height: 44px; min-width: 44px; }
+  .card-overlay-actions, .rail-group-more { opacity: 1; }
+  .overlay-btn, .icon-act, .back-btn, .directory-rail-toggle, .secondary-act, .primary-create, .rail-group-more { min-height: 44px; min-width: 44px; }
 }
 </style>

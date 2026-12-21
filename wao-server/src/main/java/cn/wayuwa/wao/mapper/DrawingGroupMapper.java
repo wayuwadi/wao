@@ -14,6 +14,8 @@ public interface DrawingGroupMapper {
     int ensureDirectoryOrder(@Param("member") String member);
     @Update("UPDATE drawing_directory_order SET order_json=#{orderJson}, revision=revision+1 WHERE member_id=#{member} AND revision=#{revision}")
     int saveDirectoryOrder(@Param("member") String member, @Param("orderJson") String orderJson, @Param("revision") long revision);
+    @Update("UPDATE drawing_directory_order SET order_json=#{orderJson} WHERE member_id=#{member}")
+    int replaceDirectoryOrder(@Param("member") String member, @Param("orderJson") String orderJson);
     @Select("SELECT id, name FROM drawing_group WHERE member_id=#{member} ORDER BY created_at, id")
     List<Group> groups(@Param("member") String member);
     @Select("SELECT file_id, group_id FROM drawing_group_assignment WHERE member_id=#{member}")
@@ -26,8 +28,12 @@ public interface DrawingGroupMapper {
     int create(@Param("id") String id, @Param("member") String member, @Param("name") String name);
     @Update("UPDATE drawing_group SET name=#{name} WHERE id=#{id} AND member_id=#{member}")
     int rename(@Param("id") String id, @Param("member") String member, @Param("name") String name);
+    @Delete("DELETE FROM drawing_group WHERE id=#{id} AND member_id=#{member}")
+    int deleteGroup(@Param("id") String id, @Param("member") String member);
     @Insert("INSERT INTO drawing_group_assignment(member_id, file_id, group_id) VALUES(#{member}, #{file}, #{group}) ON DUPLICATE KEY UPDATE group_id=VALUES(group_id)")
     int assign(@Param("member") String member, @Param("file") String file, @Param("group") String group);
     @Delete("DELETE FROM drawing_group_assignment WHERE member_id=#{member} AND file_id=#{file}")
     int unassign(@Param("member") String member, @Param("file") String file);
+    @Delete("DELETE FROM drawing_group_assignment WHERE member_id=#{member} AND group_id=#{group}")
+    int unassignGroup(@Param("member") String member, @Param("group") String group);
 }

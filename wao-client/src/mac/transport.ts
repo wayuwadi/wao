@@ -547,6 +547,19 @@ export async function writeLocal(
   if (host.domainStore) {
     const handled = await host.domainStore.writeRoute(m, path, queryString, data, headers);
     if (handled.handled) {
+      if (
+        path === "/api/drawings/groups" ||
+        /^\/api\/drawings\/groups\/[^/]+$/.test(path) ||
+        /^\/api\/drawings\/[^/]+\/group$/.test(path) ||
+        path === "/api/drawings/order"
+      ) {
+        const updated = host.domainStore.readRoute("/api/drawings/groups");
+        if (updated && typeof updated === "object") {
+          host.cacheDrawingGroups?.(
+            updated as import("../../../wao-web/src/types/drawingDirectory").DrawingGroupIndex,
+          );
+        }
+      }
       if (handled.evictedMediaPaths?.length) {
         await host.evictMedia?.(handled.evictedMediaPaths);
       }

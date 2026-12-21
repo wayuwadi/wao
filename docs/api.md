@@ -146,7 +146,7 @@ CLI 位于 `wao-cli/`，能力说明见 [CLI](specs/wao-cli.md)。新增接口�
 
 独立草图使用 `POST /api/drawings/{id}/trash` 移入回收站，旧 `DELETE /api/drawings/{id}` 也使用相同语义。`GET /api/trash?type=drawing` 返回当前成员有效期内的草图元数据，`POST /api/trash/drawing/{id}/restore` 恢复原画布、版本和分组。草图进入回收站后即无法通过日常入口或公开链接访问，恢复只开放给原成员，期限为移入后的 7 天。到期后由回收站任务清理。
 
-草图分组按当前成员隔离：`GET /api/drawings/groups` 返回分组和文件归属，`POST /api/drawings/groups` 新建，`PATCH /api/drawings/groups/{id}` 重命名，`PUT /api/drawings/{id}/group` 移动或传空值移回未分组。文件和目标分组分别校验当前成员权限。`POST /api/drawings/{id}/copy` 原子复制可访问的已保存画布到当前成员的个人草图，保留当前成员的分组，副本不关联原知识库文档。 `POST /api/drawings` 可选传 `groupId`，在同一事务校验成员分组并创建归属。分组列表返回 `order` 和 `revision`；`PUT /api/drawings/order` 使用 `order`（`g:` 分组、`f:` 草图键）及 `revision` 比较版本后保存手动排序，过期返回冲突，文件与分组均校验可访问范围。
+草图分组按当前成员隔离：`GET /api/drawings/groups` 返回分组和文件归属，`POST /api/drawings/groups` 新建，`PATCH /api/drawings/groups/{id}` 重命名，`DELETE /api/drawings/groups/{id}` 删除当前成员的自建分组（在同一事务中先将组内画板移至未分组而不删除画板，再删除分组并清理目录排序中的分组键；拒绝系统/虚拟分组标识，非本人或不存在分组返回 404），`PUT /api/drawings/{id}/group` 移动或传空值移回未分组。文件和目标分组分别校验当前成员权限。`POST /api/drawings/{id}/copy` 原子复制可访问的已保存画布到当前成员的个人草图，保留当前成员的分组，副本不关联原知识库文档。 `POST /api/drawings` 可选传 `groupId`，在同一事务校验成员分组并创建归属。分组列表返回 `order` 和 `revision`；`PUT /api/drawings/order` 使用 `order`（`g:` 分组、`f:` 草图键）及 `revision` 比较版本后保存手动排序，过期返回冲突，文件与分组均校验可访问范围。
 
 页面入口复用 ResourceMenu 和 ContextActionMenu，位于目录加号、目录行右键及目录空白处右键。小记不显示表格和画板创建选项。
 

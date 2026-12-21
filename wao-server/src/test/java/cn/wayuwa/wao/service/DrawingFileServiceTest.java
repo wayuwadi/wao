@@ -363,4 +363,46 @@ class DrawingFileServiceTest {
         assertThatThrownBy(() -> service.copy("dr1", OTHER)).isInstanceOf(NotFoundException.class);
     }
 
+    @Test
+    void deleteGroupIsTransactionalAndProtectsSystemAndForeignGroups() throws Exception {
+        var attributes = new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource();
+        var signature = DrawingFileService.class.getMethod("deleteGroup", String.class, String.class);
+        assertThat(attributes.getTransactionAttribute(signature, DrawingFileService.class)).isNotNull();
+
+        var groups = mock(cn.wayuwa.wao.mapper.DrawingGroupMapper.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "groups", groups);
+
+        // 保护系统/虚拟固定分组
+        for (String reserved : List.of("", "   ", "__all__", "__ungrouped__")) {
+            assertThatThrownBy(() -> service.deleteGroup(reserved, OWNER))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("不可删除");
+        }
+        verify(groups, never()).unassignGroup(any(), any());
+        verify(groups, never()).deleteGroup(any(), any());
+
+        // 不存在或他人分组拦截
+        when(groups.owned("missing", OWNER)).thenReturn(0);
+        assertThatThrownBy(() -> service.deleteGroup("missing", OWNER))
+                .isInstanceOf(NotFoundException.class);
+        verify(groups, never()).unassignGroup(OWNER, "missing");
+        verify(groups, never()).deleteGroup("missing", OWNER);
+
+        // 正常删除：先解除组内画板关联，再删分组，并清理目录排序中的分组键，严禁删画板本身
+        when(groups.owned("g1", OWNER)).thenReturn(1);
+        when(groups.deleteGroup("g1", OWNER)).thenReturn(1);
+        when(groups.directoryOrder(OWNER))
+                .thenReturn(new cn.wayuwa.wao.mapper.DrawingGroupMapper.DirectoryOrder("[\"g:g1\",\"g:g2\",\"f:dr1\"]", 3L));
+
+        service.deleteGroup("g1", OWNER);
+
+        var inOrder = org.mockito.Mockito.inOrder(groups);
+        inOrder.verify(groups).owned("g1", OWNER);
+        inOrder.verify(groups).unassignGroup(OWNER, "g1");
+        inOrder.verify(groups).deleteGroup("g1", OWNER);
+        inOrder.verify(groups).directoryOrder(OWNER);
+        inOrder.verify(groups).replaceDirectoryOrder(OWNER, "[\"g:g2\",\"f:dr1\"]");
+        org.mockito.Mockito.verifyNoInteractions(mapper);
+    }
+
 }

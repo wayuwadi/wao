@@ -43,6 +43,8 @@ public class DrawingFileService {
 
     public static final String DEFAULT_TITLE = "未命名草图";
     public static final String EMPTY_SCENE = "{\"type\":\"excalidraw\",\"version\":2,\"source\":\"https://wao.wayuwa.cn\",\"elements\":[],\"appState\":{},\"files\":{}}";
+    private static final java.util.Set<String> RESERVED_GROUP_IDS =
+            java.util.Set.of("__all__", "__ungrouped__");
 
     private final DrawingFileMapper mapper;
     private final ObjectMapper json;
@@ -204,6 +206,40 @@ public class DrawingFileService {
 
     public int purgeExpiredTrash(LocalDateTime now) {
         return mapper.purgeTrash(now.minusDays(KnowledgeService.TRASH_DAYS));
+    }
+
+    /**
+     * 删除当前成员的自建草图分组：在同一事务中先把组内画板移至未分组，再删除分组并清理目录排序中的分组键。
+     */
+    @Transactional
+    public void deleteGroup(String id, String memberId) {
+        String normalizedId = id == null ? "" : id.trim();
+        if (normalizedId.isEmpty() || RESERVED_GROUP_IDS.contains(normalizedId)) {
+            throw new BadRequestException("系统默认分组不可删除");
+        }
+        if (groups.owned(normalizedId, memberId) == 0) {
+            throw new NotFoundException("分组不存在");
+        }
+        groups.unassignGroup(memberId, normalizedId);
+        if (groups.deleteGroup(normalizedId, memberId) == 0) {
+            throw new NotFoundException("分组不存在");
+        }
+        removeGroupFromDirectoryOrder(memberId, normalizedId);
+    }
+
+    private void removeGroupFromDirectoryOrder(String memberId, String groupId) {
+        var saved = groups.directoryOrder(memberId);
+        if (saved == null || saved.orderJson() == null || saved.orderJson().isBlank()) return;
+        try {
+            List<String> order = json.readValue(saved.orderJson(),
+                    new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+            String targetKey = "g:" + groupId;
+            if (!order.contains(targetKey)) return;
+            List<String> cleaned = order.stream().filter(item -> !targetKey.equals(item)).toList();
+            groups.replaceDirectoryOrder(memberId, json.writeValueAsString(cleaned));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("草图排序数据无法更新", e);
+        }
     }
 
     /** 原子复制已授权的云端场景，副本属于当前成员，不关联原知识库文档。 */

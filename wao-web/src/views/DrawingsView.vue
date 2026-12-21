@@ -43,7 +43,7 @@ import { startDrawingDetach } from '@/components/drawings/detachDrawing'
 import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
 import {
   createDrawing,
-  createDrawingGroup, copyDrawing, fetchDrawingGroups, moveDrawing, renameDrawingGroup, saveDrawingOrder,
+  createDrawingGroup, copyDrawing, deleteDrawingGroup, fetchDrawingGroups, moveDrawing, renameDrawingGroup, saveDrawingOrder,
   type DrawingGroup,
   deleteDrawing,
   fetchDrawing,
@@ -383,13 +383,54 @@ function openFileMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummar
     ] : []),
   ], anchor)
 }
+function confirmDeleteGroup(group: DrawingGroup) {
+  if (!group.id) return
+  const count = files.value.filter(file => assignments.value[file.id] === group.id).length
+  confirmAction({
+    title: '删除分组',
+    confirmLabel: '删除分组',
+    danger: true,
+    description: count > 0
+      ? `确定删除分组「${group.name}」？该分组下的 ${count} 张画板不会被删除，将保留并移至「未分组」。`
+      : `确定删除分组「${group.name}」？删除后无法恢复。`,
+    run: async () => {
+      if (!sameOwner() || actionBusy.value) return
+      actionBusy.value = true
+      try {
+        await deleteDrawingGroup(group.id)
+        if (!sameOwner()) return
+        groups.value = groups.value.filter(item => item.id !== group.id)
+        const nextAssignments = { ...assignments.value }
+        for (const [fileId, assignedGroupId] of Object.entries(nextAssignments)) {
+          if (assignedGroupId === group.id) delete nextAssignments[fileId]
+        }
+        assignments.value = nextAssignments
+        order.value = order.value.filter(key => key !== `g:${group.id}`)
+        delete groupCollapsed.value[group.id]
+        if (dialogMode.value === 'rename-group' && dialogTarget.value === group.id) dialogMode.value = null
+        toast(
+          count > 0
+            ? `已删除分组「${group.name}」，${count} 张画板已移至「未分组」`
+            : `已删除分组「${group.name}」`,
+          'ri-delete-bin-line',
+        )
+      } catch (cause) {
+        throw new Error(message(cause, '删除分组失败，请重试'))
+      } finally {
+        actionBusy.value = false
+      }
+    },
+  })
+}
 function openGroupMenu(event: MouseEvent | KeyboardEvent, group: DrawingGroup, anchor?: HTMLElement) {
+  if (!group.id) return
   void contextMenu.value?.openAt(event, group.name, [
     { id: 'new', label: '新建分组', icon: 'ri-folder-add-line', disabled: actionBusy.value, run: () => showDialog('new-group') },
     { id: 'rename', label: '重命名分组', icon: 'ri-edit-line', disabled: actionBusy.value, run: () => showDialog('rename-group', group.id, group.name) },
     { id: 'new-file', label: '在此分组新建草图', icon: 'ri-file-add-line', disabled: actionBusy.value, run: () => newFile(group.id) },
     { id: 'up', label: '上移分组', icon: 'ri-arrow-up-line', disabled: actionBusy.value || !!search.value.trim(), run: () => shiftItem('group', group.id, -1) },
     { id: 'down', label: '下移分组', icon: 'ri-arrow-down-line', disabled: actionBusy.value || !!search.value.trim(), run: () => shiftItem('group', group.id, 1) },
+    { id: 'delete', label: '删除分组', icon: 'ri-delete-bin-line', danger: true, separatorBefore: true, disabled: actionBusy.value, run: () => confirmDeleteGroup(group) },
   ], anchor)
 }
 function menuFromButton(event: MouseEvent, file: DrawingFileSummary) { openFileMenu(event, file, event.currentTarget as HTMLElement) }
@@ -1961,7 +2002,7 @@ defineExpose({
       <button type="button" class="group-create" :disabled="groupLoading || !!groupError || actionBusy" @click="showDialog('new-group')"><i class="ri-folder-add-line"></i>新建分组</button>
       <div v-if="(!loadingList && !listError) || (hasNativeDirectory && files.length && !listError)" v-scroll-indicator class="file-list" @contextmenu.self.prevent="showDialog('new-group')">
        <section v-for="group in fileGroups" :key="group.id || 'ungrouped'" class="drawing-group">
-        <div class="group-header" :class="{ 'drop-target': dropKey === `g:${group.id}` }" :draggable="!!group.id && !search.trim()" @dragstart.stop="group.id && startDrag($event, 'group', group.id)" @dragend.stop="endDrag" @dragover.stop="dragOver($event, `g:${group.id}`)" @drop.stop="dropOnGroup($event, group.id)" @contextmenu.prevent.stop="group.id && openGroupMenu($event, group)">
+        <div class="group-header" :class="{ 'drop-target': dropKey === `g:${group.id}` }" :draggable="!!group.id && !search.trim()" @dragstart.stop="group.id && startDrag($event, 'group', group.id)" @dragend.stop="endDrag" @dragover.stop="dragOver($event, `g:${group.id}`)" @drop.stop="dropOnGroup($event, group.id)" @contextmenu.prevent.stop="group.id && openGroupMenu($event, group)" @keydown.shift.f10.prevent="group.id && openGroupMenu($event, group, $event.currentTarget as HTMLElement)">
           <button type="button" class="group-toggle" :aria-expanded="groupCollapsed[group.id] !== true || !!search.trim()" @click="groupCollapsed[group.id] = !groupCollapsed[group.id]"><i :class="groupCollapsed[group.id] && !search.trim() ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i><i class="ri-folder-line"></i><span class="group-name" :title="group.name">{{ group.name }}</span> <span>{{ group.files.length }}</span></button>
           <button v-if="group.id" type="button" class="group-menu" :aria-label="`在${group.name}新建草图`" title="在此分组新建草图" :disabled="creating || actionBusy || transitioning" @click="newFile(group.id)"><i class="ri-add-line"></i></button>
           <button v-if="group.id" type="button" class="group-menu" :aria-label="`${group.name}的操作`" @click="openGroupMenu($event, group, $event.currentTarget as HTMLElement)"><i class="ri-more-line"></i></button>

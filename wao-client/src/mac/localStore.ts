@@ -870,12 +870,25 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
       return { handled: true, data: created };
     }
     const drawingGroupMatch = /^\/api\/drawings\/groups\/([^/]+)$/.exec(path);
-    if (drawingGroupMatch && m === "patch") {
+    if (drawingGroupMatch && (m === "patch" || m === "delete")) {
       const id = decodeURIComponent(drawingGroupMatch[1]);
       const index = get<{ groups: Array<{ id: string; name: string }>; assignments: Array<{ fileId: string; groupId: string }>; order?: string[]; revision?: number }>(DRAWING_GROUPS_KEY) || { groups: [], assignments: [] };
-      index.groups = index.groups.map((g) => (g.id === id ? { ...g, name: String(body?.name || g.name) } : g));
+      if (m === "patch") {
+        index.groups = index.groups.map((g) => (g.id === id ? { ...g, name: String(body?.name || g.name) } : g));
+        await set(DRAWING_GROUPS_KEY, index);
+        await enqueue({ domain: "drawings", method: m, path, body });
+        return { handled: true, data: null };
+      }
+      if (!id.trim() || id === "__all__" || id === "__ungrouped__") {
+        throw new Error("系统默认分组不可删除");
+      }
+      index.groups = index.groups.filter((g) => g.id !== id);
+      index.assignments = index.assignments.filter((a) => a.groupId !== id);
+      if (Array.isArray(index.order)) {
+        index.order = index.order.filter((key) => key !== `g:${id}`);
+      }
       await set(DRAWING_GROUPS_KEY, index);
-      await enqueue({ domain: "drawings", method: m, path, body });
+      await enqueue({ domain: "drawings", method: m, path });
       return { handled: true, data: null };
     }
     const drawingMoveMatch = /^\/api\/drawings\/([^/]+)\/group$/.exec(path);

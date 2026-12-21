@@ -842,4 +842,50 @@ describe("transport localFirst", () => {
       sharedMembers: ["wd", "wg"],
     });
   });
+
+  it("删除草图分组同步清理本地缓存与 cacheDrawingGroups，且不删除组内画板", async () => {
+    const { host } = makeHost(true);
+    const cacheDrawingGroups = vi.fn();
+    host.cacheDrawingGroups = cacheDrawingGroups;
+    host.domainStore!.hydrate(
+      {
+        "drawings:groups": {
+          payload: {
+            groups: [
+              { id: "dg1", name: "Amer" },
+              { id: "dg2", name: "ELC" },
+            ],
+            assignments: [
+              { fileId: "dr1", groupId: "dg1" },
+              { fileId: "dr2", groupId: "dg2" },
+            ],
+            order: ["g:dg1", "g:dg2", "f:dr1", "f:dr2"],
+            revision: 3,
+          },
+          updatedAt: 1,
+        },
+      },
+      [],
+    );
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    await http.delete("/api/drawings/groups/dg1");
+    expect(network).not.toHaveBeenCalled();
+
+    const groupsRes = await http.get("/api/drawings/groups");
+    expect(groupsRes.data.data).toEqual({
+      groups: [{ id: "dg2", name: "ELC" }],
+      assignments: [{ fileId: "dr2", groupId: "dg2" }],
+      order: ["g:dg2", "f:dr1", "f:dr2"],
+      revision: 3,
+    });
+    expect(cacheDrawingGroups).toHaveBeenCalledWith({
+      groups: [{ id: "dg2", name: "ELC" }],
+      assignments: [{ fileId: "dr2", groupId: "dg2" }],
+      order: ["g:dg2", "f:dr1", "f:dr2"],
+      revision: 3,
+    });
+  });
 });

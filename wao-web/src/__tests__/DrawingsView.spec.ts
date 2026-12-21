@@ -14,7 +14,7 @@ vi.mock('@/stores/session', () => ({ useSessionStore: () => ({ userId: 'member-a
 import {
   collectDrawing, fetchDrawing,
   deleteDrawing,
-  fetchDrawingGroups, createDrawingGroup, moveDrawing, copyDrawing, createDrawing, saveDrawingOrder,
+  fetchDrawingGroups, createDrawingGroup, deleteDrawingGroup, moveDrawing, copyDrawing, createDrawing, saveDrawingOrder,
   fetchDrawings,
   fetchDrawingVersions,
   renameDrawing,
@@ -31,7 +31,7 @@ vi.mock('@/api/board', async (importOriginal) => ({
 vi.mock('@/api/drawings', () => ({
   collectDrawing: vi.fn(), createDrawing: vi.fn(),
   fetchDrawingGroups: vi.fn().mockResolvedValue({ groups: [], assignments: [] }),
-  createDrawingGroup: vi.fn(), renameDrawingGroup: vi.fn(), moveDrawing: vi.fn(), copyDrawing: vi.fn(), saveDrawingOrder: vi.fn(),
+  createDrawingGroup: vi.fn(), renameDrawingGroup: vi.fn(), deleteDrawingGroup: vi.fn(), moveDrawing: vi.fn(), copyDrawing: vi.fn(), saveDrawingOrder: vi.fn(),
   deleteDrawing: vi.fn(),
   fetchDrawing: vi.fn(),
   fetchDrawings: vi.fn(),
@@ -768,6 +768,51 @@ describe('个人草图优化', () => {
     expect(moveDrawing).toHaveBeenCalledWith('dr1', 'g1')
     expect(wrapper.findAll('.drawing-group')[0]!.text()).toContain('测试草图')
     wrapper.unmount()
+  })
+
+  it('支持删除自建分组且不丢失当前未保存画布，未分组不可删除', async () => {
+    vi.mocked(fetchDrawingGroups).mockResolvedValue({
+      groups: [{ id: 'g1', name: '项目' }],
+      assignments: [{ fileId: 'dr1', groupId: 'g1' }],
+      order: ['g:g1', 'f:dr1'],
+      revision: 1,
+    })
+    vi.mocked(deleteDrawingGroup).mockResolvedValue(undefined)
+    const wrapper = mount(DrawingsView, { attachTo: document.body })
+    const deleteMenuItem = () => document.querySelector<HTMLButtonElement>('[role=menuitem][aria-label="删除分组"]')
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button')]
+      .find(button => button.textContent?.trim() === label)
+    try {
+      await flushPromises()
+      // 模拟当前画布有未保存编辑
+      wrapper.findComponent(DrawingCanvas).vm.$emit('change', '{"type":"excalidraw","elements":[{"id":"unsaved"}],"appState":{}}')
+      await flushPromises()
+      expect(wrapper.find('.save-button').exists()).toBe(true)
+
+      // 「未分组」没有更多菜单按钮
+      expect(wrapper.find('[aria-label="未分组的操作"]').exists()).toBe(false)
+
+      // 删除「项目」分组
+      await wrapper.get('[aria-label="项目的操作"]').trigger('click')
+      await flushPromises()
+      expect(deleteMenuItem()?.classList.contains('danger')).toBe(true)
+      deleteMenuItem()!.click()
+      await flushPromises()
+      expect(document.querySelector('[role=dialog]')?.textContent).toContain('该分组下的 1 张画板不会被删除，将保留并移至「未分组」')
+
+      dialogButton('删除分组')!.click()
+      await flushPromises()
+      expect(deleteDrawingGroup).toHaveBeenCalledExactlyOnceWith('g1')
+      expect(deleteDrawing).not.toHaveBeenCalled()
+      expect(wrapper.findAll('.drawing-group')).toHaveLength(1)
+      expect(wrapper.get('.drawing-group').text()).toContain('未分组')
+      expect(wrapper.get('.drawing-group').text()).toContain('测试草图')
+      // 当前打开的画布与未保存状态保持不变
+      expect(wrapper.get('.title-trigger').text()).toBe('测试草图')
+      expect(wrapper.find('.save-button').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('从列表确认删除所点的个人草图，保留正在打开的画布', async () => {

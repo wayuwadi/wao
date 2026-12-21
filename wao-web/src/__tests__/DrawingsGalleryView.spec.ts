@@ -23,6 +23,7 @@ vi.mock('@/api/drawings', () => ({
   moveDrawing: vi.fn(),
   copyDrawing: vi.fn(),
   deleteDrawing: vi.fn(),
+  deleteDrawingGroup: vi.fn(),
   saveDrawingOrder: vi.fn().mockResolvedValue(2),
 }))
 
@@ -255,5 +256,100 @@ describe('DrawingsGalleryView', () => {
     await flushPromises()
     expect(tabs.activeKey).toBe('home')
     wrapper.unmount()
+  })
+
+  it('支持从分组右键菜单与更多按钮删除自建分组，保护未分组、回退全部画板并保留已打开页签与画板', async () => {
+    vi.mocked(drawingsApi.fetchDrawingGroups).mockResolvedValue({
+      groups: [
+        { id: 'g1', name: 'Amer' },
+        { id: 'g2', name: 'ELC' },
+        { id: 'g3', name: '空分组' },
+      ],
+      assignments: [
+        { fileId: 'd1', groupId: 'g1' },
+        { fileId: 'd2', groupId: 'g2' },
+      ],
+      order: ['g:g1', 'g:g2', 'g:g3', 'f:d1', 'f:d2'],
+      revision: 1,
+    })
+    vi.mocked(drawingsApi.deleteDrawingGroup).mockResolvedValue(undefined)
+
+    const wrapper = mount(DrawingsGalleryView, {
+      attachTo: document.body,
+      global: { stubs: { DrawingsView: { props: ['drawingId'], template: '<div class="embedded-drawing-stub">{{ drawingId }}</div>' } } },
+    })
+    const deleteMenuItem = () => document.querySelector<HTMLButtonElement>('[role=menuitem][aria-label="删除分组"]')
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role=dialog] button')]
+      .find(button => button.textContent?.trim() === label)
+
+    try {
+      await flushPromises()
+
+      // 「未分组」虚拟分组不可删除：无更多操作按钮，右键不弹删除菜单
+      const ungroupedHead = wrapper.findAll('.rail-group-head').find(node => node.text().includes('未分组'))!
+      expect(ungroupedHead.find('.rail-group-more').exists()).toBe(false)
+      await ungroupedHead.trigger('contextmenu')
+      await flushPromises()
+      expect(deleteMenuItem()).toBeNull()
+
+      // 先打开 d1 到页签再返回画板墙，验证删除分组不影响已打开页签与后台编辑器实例
+      await wrapper.findAll('.drawing-card')[0]!.trigger('click')
+      await flushPromises()
+      await wrapper.get('.gallery-home-tab').trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
+      expect(wrapper.findAll('.embedded-drawing-stub')).toHaveLength(1)
+
+      // 选中 Amer 分组，右键删除非空分组：确认框提示组内画板保留并移至「未分组」
+      const amerHead = wrapper.findAll('.rail-group-head').find(node => node.text().includes('Amer'))!
+      await amerHead.get('.rail-group-btn').trigger('click')
+      expect(wrapper.findAll('.drawing-card')).toHaveLength(1)
+
+      await amerHead.trigger('contextmenu')
+      await flushPromises()
+      expect(deleteMenuItem()?.classList.contains('danger')).toBe(true)
+      deleteMenuItem()!.click()
+      await flushPromises()
+
+      const nonEmptyDialog = document.querySelector('[role=dialog]')
+      expect(nonEmptyDialog?.textContent).toContain('该分组下的 1 张画板不会被删除，将保留并移至「未分组」')
+
+      // 确认删除：先测试一次失败保留分组与重试，再成功删除
+      vi.mocked(drawingsApi.deleteDrawingGroup).mockRejectedValueOnce(new Error('服务暂时不可用'))
+      dialogButton('删除分组')!.click()
+      await flushPromises()
+      expect(document.querySelector('[role=dialog] [role=alert]')?.textContent).toContain('服务暂时不可用')
+      expect(wrapper.findAll('.rail-group-head').some(node => node.text().includes('Amer'))).toBe(true)
+
+      dialogButton('重试')!.click()
+      await flushPromises()
+      expect(drawingsApi.deleteDrawingGroup).toHaveBeenCalledWith('g1')
+      expect(drawingsApi.deleteDrawing).not.toHaveBeenCalled()
+      // 分组移除、选中自动回退到「全部画板」、组内画板保留且卡片显示「未分组」
+      expect(wrapper.findAll('.rail-group-head').some(node => node.text().includes('Amer'))).toBe(false)
+      expect(wrapper.get('.rail-all-btn').classes()).toContain('active')
+      expect(wrapper.findAll('.drawing-card')).toHaveLength(2)
+      const d1Card = wrapper.findAll('.drawing-card').find(card => card.text().includes('20261215 SAP 入湖'))!
+      expect(d1Card.get('.group-chip').text()).toContain('未分组')
+      // 已打开画板页签和后台编辑器实例原样保留
+      expect(wrapper.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
+      expect(wrapper.findAll('.embedded-drawing-stub')).toHaveLength(1)
+
+      // 通过悬浮「更多」按钮删除空分组：确认文案为简洁确认删除
+      const emptyMoreBtn = wrapper.get('[aria-label="空分组的操作"]')
+      await emptyMoreBtn.trigger('click')
+      await flushPromises()
+      deleteMenuItem()!.click()
+      await flushPromises()
+      const emptyDialog = document.querySelector('[role=dialog]')
+      expect(emptyDialog?.textContent).toContain('确定删除分组「空分组」')
+      expect(emptyDialog?.textContent).not.toContain('张画板不会被删除')
+      dialogButton('删除分组')!.click()
+      await flushPromises()
+      expect(drawingsApi.deleteDrawingGroup).toHaveBeenCalledWith('g3')
+      expect(wrapper.findAll('.rail-group-head').some(node => node.text().includes('空分组'))).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

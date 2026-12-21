@@ -147,6 +147,14 @@ public class DrawingFileController {
         return ApiResponse.ok(null);
     }
 
+    @DeleteMapping("/groups/{id}")
+    public ApiResponse<Void> deleteGroup(@PathVariable String id, HttpServletRequest http) {
+        String memberId = currentMember.id(http);
+        if (memberId == null || memberId.isBlank()) throw new UnauthorizedException("请登录后再删除分组");
+        drawings.deleteGroup(id, memberId);
+        return ApiResponse.ok(null);
+    }
+
     @PutMapping("/{id}/group")
     public ApiResponse<Void> move(@PathVariable String id, @RequestBody MoveRequest request, HttpServletRequest http) {
         String member = member(http);

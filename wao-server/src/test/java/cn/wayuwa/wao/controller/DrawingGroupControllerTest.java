@@ -62,4 +62,17 @@ class DrawingGroupControllerTest {
         assertThatThrownBy(() -> controller.saveOrder(new DrawingFileController.OrderRequest(java.util.List.of("f:d1"), 0), request)).isInstanceOf(cn.wayuwa.wao.common.ConflictException.class);
     }
 
+    @Test void deleteGroupRequiresSignedInMemberAndDelegatesToService() {
+        var files = mock(DrawingFileService.class);
+        var current = mock(CurrentMember.class);
+        var request = mock(HttpServletRequest.class);
+        var controller = new DrawingFileController(files, current);
+        assertThatThrownBy(() -> controller.deleteGroup("g1", request))
+                .isInstanceOf(cn.wayuwa.wao.common.UnauthorizedException.class);
+        verifyNoInteractions(files);
+        when(current.id(request)).thenReturn("m1");
+        controller.deleteGroup("g1", request);
+        verify(files).deleteGroup("g1", "m1");
+    }
+
 }
