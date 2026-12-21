@@ -227,8 +227,11 @@ void wao_note_panel(void *view, const char *action) {
             panel.contentView = nil;
             panel = nil;
         } else if (!strcmp(action, "toggle")) {
-            if (panel.visible && !panel.pin.state) [panel dismiss];
-            else [panel present];
+            if (panel.visible && panel.isKeyWindow && panel.isOnActiveSpace && !panel.attachedSheet) {
+                [panel dismiss];
+            } else {
+                [panel present];
+            }
         } else if (!strcmp(action, "saved") && panel.pin.state) {
             if (panel.keyWindow) [panel focusEditor];
         } else {

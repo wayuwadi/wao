@@ -69,7 +69,31 @@ fn selection() -> Value {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn open(app: &tauri::AppHandle, profile: &str) -> Result<()> {
+pub(super) fn open_or_toggle(app: &tauri::AppHandle, profile: &str, toggle: bool) -> Result<()> {
+    let paused = app
+        .state::<global_shortcuts::GlobalShortcutState>()
+        .is_recording_paused();
+    if toggle && paused {
+        return Ok(());
+    }
+    if toggle {
+        let existing = app
+            .webview_windows()
+            .into_iter()
+            .find(|(label, _)| owns(label, profile));
+        if let Some((label, window)) = existing {
+            let snapshot = query_window_focus_snapshot(&window);
+            if matches!(
+                global_shortcuts::decide_floating_window_toggle(snapshot, paused, true),
+                global_shortcuts::FloatingWindowToggleAction::Hide
+            ) {
+                let has_other_visible = has_other_visible_wao_windows(app, &label);
+                hide_window_and_restore_focus(&window, false, has_other_visible);
+                close_window(app);
+                return Ok(());
+            }
+        }
+    }
     open_with(app, profile, selection)
 }
 
@@ -89,6 +113,12 @@ pub(super) fn open_with(
     if !valid() {
         return Err("账号已切换".into());
     }
+    let prev_external_pid = unsafe {
+        extern "C" {
+            fn wao_capture_external_frontmost_pid() -> i32;
+        }
+        wao_capture_external_frontmost_pid()
+    };
     close_window(app);
     let label = format!("{}{}", label_prefix(profile), &random()?[..12]);
     *app.state::<LookupState>()
@@ -109,6 +139,14 @@ pub(super) fn open_with(
     .build();
     match built {
         Ok(w) if valid() => {
+            if prev_external_pid > 0 {
+                let _ = w.with_webview(move |view| {
+                    extern "C" {
+                        fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
+                    }
+                    unsafe { wao_set_window_return_pid(view.inner(), prev_external_pid) }
+                });
+            }
             let handle = app.clone();
             w.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Destroyed) {

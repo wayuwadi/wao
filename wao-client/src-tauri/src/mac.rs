@@ -142,6 +142,122 @@ extern "C" {
         b: f64,
         has_bg: i32,
     );
+    fn wao_install_focus_tracker();
+    fn wao_record_frontmost_external_app();
+    fn wao_window_focus_state(view: *mut std::ffi::c_void) -> i32;
+    fn wao_has_other_visible_appkit_panels(exclude_view: *mut std::ffi::c_void) -> i32;
+    fn wao_show_main_window(view: *mut std::ffi::c_void);
+    fn wao_hide_window_and_restore_focus(
+        view: *mut std::ffi::c_void,
+        is_main: i32,
+        has_other_visible_windows: i32,
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn run_with_webview_sync<T, F>(window: &tauri::WebviewWindow, task: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(*mut std::ffi::c_void) -> T + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::sync_channel::<T>(1);
+    window.with_webview(move |view| {
+        let _ = tx.send(task(view.inner()));
+    })?;
+    rx.recv_timeout(Duration::from_secs(2))
+        .map_err(|_| "原生窗口状态同步超时".into())
+}
+
+#[cfg(target_os = "macos")]
+fn query_window_focus_snapshot(
+    window: &tauri::WebviewWindow,
+) -> global_shortcuts::MainWindowSnapshot {
+    let bits = run_with_webview_sync(window, |view| unsafe { wao_window_focus_state(view) })
+        .unwrap_or(0);
+    global_shortcuts::MainWindowSnapshot::from_focus_bits(bits)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
+fn query_window_focus_snapshot(
+    window: &tauri::WebviewWindow,
+) -> global_shortcuts::MainWindowSnapshot {
+    let visible = window.is_visible().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(false);
+    global_shortcuts::MainWindowSnapshot {
+        app_active: focused,
+        visible,
+        minimized,
+        key_window: focused,
+        full_screen: window.is_fullscreen().unwrap_or(false),
+        has_attached_sheet: false,
+        on_active_space: true,
+    }
+}
+
+fn is_visible_other_window_label(label: &str, exclude_label: &str) -> bool {
+    if label == exclude_label {
+        return false;
+    }
+    label == "main"
+        || label.starts_with("screenshot-pin-")
+        || label.starts_with("floating-")
+        || label.starts_with("drawing-")
+        || label.starts_with("lookup-")
+        || label.starts_with("reader-")
+        || label.starts_with("chat-")
+}
+
+#[cfg(target_os = "macos")]
+fn has_other_visible_wao_windows(app: &tauri::AppHandle, exclude_label: &str) -> bool {
+    for (label, window) in app.webview_windows() {
+        if !is_visible_other_window_label(&label, exclude_label) {
+            continue;
+        }
+        let visible = window.is_visible().unwrap_or(false);
+        if !visible {
+            continue;
+        }
+        if label.starts_with("screenshot-pin-") {
+            return true;
+        }
+        if !window.is_minimized().unwrap_or(false) {
+            return true;
+        }
+    }
+    if let Some(exclude_window) = app.get_webview_window(exclude_label) {
+        let has_panel = run_with_webview_sync(&exclude_window, |view| unsafe {
+            wao_has_other_visible_appkit_panels(view) == 1
+        })
+        .unwrap_or(false);
+        if has_panel {
+            return true;
+        }
+    } else if unsafe { wao_has_other_visible_appkit_panels(std::ptr::null_mut()) == 1 } {
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn show_main_window_native(window: &tauri::WebviewWindow) {
+    let _ = run_with_webview_sync(window, |view| unsafe {
+        wao_show_main_window(view);
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn hide_window_and_restore_focus(
+    window: &tauri::WebviewWindow,
+    is_main: bool,
+    has_other_visible_windows: bool,
+) {
+    let is_main_flag = i32::from(is_main);
+    let other_flag = i32::from(has_other_visible_windows);
+    let _ = run_with_webview_sync(window, move |view| unsafe {
+        wao_hide_window_and_restore_focus(view, is_main_flag, other_flag);
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -170,6 +286,7 @@ fn show_main_for_quick_action(app: &tauri::AppHandle, action: &str) {
                 let _ = window.emit("quick", action);
                 return;
             }
+            unsafe { wao_record_frontmost_external_app() };
         }
         let _ = window.show();
         let _ = window.unminimize();
@@ -261,7 +378,26 @@ fn open_communication_window(
     }
     // A fallback window may already own a draft. Reuse it on subsequent presses.
     if toggle {
+        if app
+            .state::<global_shortcuts::GlobalShortcutState>()
+            .is_recording_paused()
+        {
+            return Ok(());
+        }
         if let Some(window) = app.get_webview_window(label) {
+            #[cfg(target_os = "macos")]
+            {
+                let snapshot = query_window_focus_snapshot(&window);
+                if matches!(
+                    global_shortcuts::decide_floating_window_toggle(snapshot, false, true),
+                    global_shortcuts::FloatingWindowToggleAction::Hide
+                ) {
+                    let has_other_visible = has_other_visible_wao_windows(app, label);
+                    hide_window_and_restore_focus(&window, false, has_other_visible);
+                    return Ok(());
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
             if window.is_visible()? && !window.is_minimized()? && window.is_focused()? {
                 window.hide()?;
                 return Ok(());
@@ -1541,6 +1677,80 @@ async fn workspace(
                 .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
             return Ok(Value::Null);
         }
+        if action == "quick_active_module" {
+            if label == "main" {
+                let module_arg = args.get("module").and_then(Value::as_str);
+                let path_arg = args.get("path").and_then(Value::as_str);
+                let resolved = global_shortcuts::QuickOpenModule::from_route(module_arg, path_arg);
+                app.state::<global_shortcuts::GlobalShortcutState>()
+                    .set_active_main_module(resolved);
+            }
+            return Ok(Value::Null);
+        }
+        if action == "quick_recording_paused" {
+            let paused = args.get("paused").and_then(Value::as_bool).unwrap_or(false);
+            app.state::<global_shortcuts::GlobalShortcutState>()
+                .set_recording_paused(paused);
+            return Ok(Value::Null);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "quick_main_toggle" {
+            let kind = text(&args, "kind")?;
+            let Some(target) = global_shortcuts::QuickOpenModule::from_id(kind) else {
+                return Err("无效的快捷打开模块".into());
+            };
+            let shortcut_state = app.state::<global_shortcuts::GlobalShortcutState>();
+            let has_explicit_route = args.get("activeModule").is_some() || args.get("activePath").is_some();
+            let active_module = if has_explicit_route {
+                let resolved = global_shortcuts::QuickOpenModule::from_route(
+                    args.get("activeModule").and_then(Value::as_str),
+                    args.get("activePath").and_then(Value::as_str),
+                );
+                shortcut_state.set_active_main_module(resolved);
+                resolved
+            } else {
+                shortcut_state.active_main_module()
+            };
+            let allow_toggle_hide = args.get("toggle").and_then(Value::as_bool).unwrap_or(true);
+            let settings_dialog_open = args
+                .get("settingsOpen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let recording_paused = shortcut_state.is_recording_paused();
+            let Some(main_window) = app.get_webview_window("main") else {
+                return Ok(json!({ "action": "show" }));
+            };
+            let snapshot = query_window_focus_snapshot(&main_window);
+            let has_other_visible = has_other_visible_wao_windows(&app, "main");
+            match global_shortcuts::decide_main_window_toggle(
+                target,
+                active_module,
+                snapshot,
+                has_other_visible,
+                recording_paused,
+                settings_dialog_open,
+                allow_toggle_hide,
+            ) {
+                global_shortcuts::MainWindowToggleAction::Ignore => {
+                    return Ok(json!({ "action": "ignore" }));
+                }
+                global_shortcuts::MainWindowToggleAction::Hide {
+                    hide_main_only,
+                    full_screen,
+                } => {
+                    hide_window_and_restore_focus(&main_window, true, hide_main_only);
+                    return Ok(json!({
+                        "action": "hidden",
+                        "hideMainOnly": hide_main_only,
+                        "fullScreen": full_screen,
+                    }));
+                }
+                global_shortcuts::MainWindowToggleAction::ShowAndNavigate => {
+                    show_main_window_native(&main_window);
+                    return Ok(json!({ "action": "show" }));
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         if action == "quick_note" {
             quick_note::toggle(&app, &profile, args["token"].as_str().unwrap_or_default())?;
@@ -1605,7 +1815,8 @@ async fn workspace(
         }
         #[cfg(target_os = "macos")]
         if action == "lookup" {
-            lookup::open(&app, &profile)?;
+            let toggle = args.get("toggle").and_then(Value::as_bool).unwrap_or(false);
+            lookup::open_or_toggle(&app, &profile, toggle)?;
             return Ok(Value::Null);
         }
         #[cfg(target_os = "macos")]
@@ -2432,7 +2643,10 @@ pub fn run() {
                     orca_monitor::start(app.handle().clone(), home.clone());
                     orca_relay::start(app.handle().clone(), home, app.state::<State>().inner().clone());
                 }
-                unsafe { wao_alarm_setup() };
+                unsafe {
+                    wao_alarm_setup();
+                    wao_install_focus_tracker();
+                };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 let menu = app.menu().ok_or("应用菜单不可用")?;
                 let items = menu.items()?;
@@ -2647,6 +2861,28 @@ mod tests {
         for label in ["main", "chat-id", "reader-id"] {
             assert!(restore_window_state(label));
         }
+    }
+
+    #[test]
+    fn auxiliary_visible_window_classification_protects_pins_and_floating_windows() {
+        for label in [
+            "screenshot-pin-abc",
+            "floating-todo-hash-token",
+            "drawing-hash-token",
+            "lookup-hash-nonce",
+            "reader-id",
+            "chat-hash",
+        ] {
+            assert!(
+                is_visible_other_window_label(label, "main"),
+                "expected {label} to count as another visible window when hiding main"
+            );
+        }
+        assert!(!is_visible_other_window_label("main", "main"));
+        assert!(is_visible_other_window_label("main", "floating-todo-hash-token"));
+        assert!(!is_visible_other_window_label("quick-note-owner", "main"));
+        assert!(!is_visible_other_window_label("screenshot-overlay-1-0", "main"));
+        assert!(!is_visible_other_window_label("orca-picker-main", "main"));
     }
 
     #[test]

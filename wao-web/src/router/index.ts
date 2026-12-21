@@ -1,6 +1,7 @@
 import { installKnowledgeResume } from '@/utils/knowledgeResume'
 import { createRouter, createWebHistory } from 'vue-router'
 import { legacyCapabilityRedirect } from '@/utils/capabilityRoutes'
+import { desktopHost } from '@/utils/desktopHost'
 import { useSessionStore } from '@/stores/session'
 
 export function legacyNotificationSettingsRedirect() {
@@ -362,6 +363,19 @@ router.beforeEach(async (to) => {
 installKnowledgeResume(router, () => {
   const session = useSessionStore()
   return session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+})
+
+function syncDesktopActiveRoute(route: { path: string; meta?: Record<string, unknown> }) {
+  const moduleName = typeof route.meta?.module === 'string' ? route.meta.module : null
+  desktopHost()?.syncActiveModule?.({ module: moduleName, path: route.path })
+}
+
+router.afterEach((to) => {
+  syncDesktopActiveRoute(to)
+})
+
+void router.isReady().then(() => {
+  syncDesktopActiveRoute(router.currentRoute.value)
 })
 
 export default router

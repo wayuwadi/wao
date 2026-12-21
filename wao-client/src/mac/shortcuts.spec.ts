@@ -413,3 +413,23 @@ it("Orca 待我决定默认使用 CommandOrControl+Shift+Slash 并展示为 ⌘ 
   expect(errors).toContain("⌘ ⇧ ?");
   expect(errors).toContain("占用");
 });
+
+it("按住全局快捷键产生的连续 Pressed 不会双触发闪烁，松开后二次按下立即再次触发", async () => {
+  vi.mocked(register).mockResolvedValue(undefined);
+  const quick = vi.fn();
+  expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+  const chatHandler = vi
+    .mocked(register)
+    .mock.calls.find(([key]) => key === "CommandOrControl+Shift+L")![1];
+
+  // 首次按下与未松开的重复按键只触发一次（防显示瞬间又隐藏）
+  chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+  chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+  expect(quick).toHaveBeenCalledTimes(1);
+
+  // 松开后再次按下立即触发第二次（用于二次按下隐藏）
+  chatHandler({ state: "Released", id: 1, shortcut: "CommandOrControl+Shift+L" });
+  chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+  expect(quick).toHaveBeenCalledTimes(2);
+  expect(quick).toHaveBeenLastCalledWith("toggle-chat");
+});

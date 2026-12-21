@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -47,12 +48,39 @@ impl QuickOpenModule {
     pub(super) fn from_id(id: &str) -> Option<Self> {
         match id {
             "todo" => Some(Self::Todo),
-            "drawing" => Some(Self::Drawing),
+            "drawing" | "drawings" => Some(Self::Drawing),
             "toggle-chat" | "communication" => Some(Self::Chat),
-            "note" => Some(Self::Note),
+            "note" | "notes" => Some(Self::Note),
             "vault" => Some(Self::Vault),
             "calendar" => Some(Self::Calendar),
             "lookup" => Some(Self::Lookup),
+            _ => None,
+        }
+    }
+
+    pub(super) fn from_route(module: Option<&str>, path: Option<&str>) -> Option<Self> {
+        if let Some(m) = module.map(str::trim).filter(|m| !m.is_empty()) {
+            if let Some(found) = Self::from_id(m) {
+                return Some(found);
+            }
+            // Explicit non-quick-open route modules (e.g. "home", "knowledge", "settings")
+            // must not fall back to path heuristics.
+            return None;
+        }
+        let raw_path = path?.trim();
+        let clean = raw_path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        match clean {
+            "/todo" => Some(Self::Todo),
+            "/drawings" => Some(Self::Drawing),
+            "/communication" => Some(Self::Chat),
+            "/notes" => Some(Self::Note),
+            "/vault" => Some(Self::Vault),
+            "/calendar" => Some(Self::Calendar),
+            "/lookup" => Some(Self::Lookup),
             _ => None,
         }
     }
@@ -125,17 +153,124 @@ impl QuickOpenShortcutConfig {
     }
 }
 
-pub(super) struct GlobalShortcutState(RwLock<QuickOpenShortcutConfig>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct MainWindowSnapshot {
+    pub(super) app_active: bool,
+    pub(super) visible: bool,
+    pub(super) minimized: bool,
+    pub(super) key_window: bool,
+    pub(super) full_screen: bool,
+    pub(super) has_attached_sheet: bool,
+    pub(super) on_active_space: bool,
+}
+
+impl MainWindowSnapshot {
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(super) fn from_focus_bits(bits: i32) -> Self {
+        Self {
+            app_active: (bits & (1 << 0)) != 0,
+            visible: (bits & (1 << 1)) != 0,
+            minimized: (bits & (1 << 2)) != 0,
+            key_window: (bits & (1 << 3)) != 0,
+            full_screen: (bits & (1 << 4)) != 0,
+            has_attached_sheet: (bits & (1 << 5)) != 0,
+            on_active_space: (bits & (1 << 6)) != 0,
+        }
+    }
+
+    pub(super) fn is_foreground_focused(self) -> bool {
+        self.app_active
+            && self.visible
+            && !self.minimized
+            && self.key_window
+            && self.on_active_space
+            && !self.has_attached_sheet
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MainWindowToggleAction {
+    /// Show/unminimize/focus main window and navigate to the target module.
+    ShowAndNavigate,
+    /// Hide the main window and restore focus to the previous macOS app.
+    /// `hide_main_only` is true when other visible floating windows or pinned screenshots exist.
+    Hide {
+        hide_main_only: bool,
+        full_screen: bool,
+    },
+    /// Suppressed (e.g. shortcut recording active).
+    Ignore,
+}
+
+pub(super) fn decide_main_window_toggle(
+    target: QuickOpenModule,
+    active_module: Option<QuickOpenModule>,
+    window: MainWindowSnapshot,
+    has_other_visible_windows: bool,
+    recording_paused: bool,
+    settings_dialog_open: bool,
+    allow_toggle_hide: bool,
+) -> MainWindowToggleAction {
+    if recording_paused {
+        return MainWindowToggleAction::Ignore;
+    }
+    if allow_toggle_hide
+        && window.is_foreground_focused()
+        && !settings_dialog_open
+        && active_module == Some(target)
+    {
+        MainWindowToggleAction::Hide {
+            hide_main_only: has_other_visible_windows,
+            full_screen: window.full_screen,
+        }
+    } else {
+        MainWindowToggleAction::ShowAndNavigate
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FloatingWindowToggleAction {
+    ShowAndFocus,
+    Hide,
+    Ignore,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn decide_floating_window_toggle(
+    window: MainWindowSnapshot,
+    recording_paused: bool,
+    allow_toggle_hide: bool,
+) -> FloatingWindowToggleAction {
+    if recording_paused {
+        return FloatingWindowToggleAction::Ignore;
+    }
+    if allow_toggle_hide && window.is_foreground_focused() {
+        FloatingWindowToggleAction::Hide
+    } else {
+        FloatingWindowToggleAction::ShowAndFocus
+    }
+}
+
+pub(super) struct GlobalShortcutState {
+    config: RwLock<QuickOpenShortcutConfig>,
+    active_main_module: RwLock<Option<QuickOpenModule>>,
+    recording_paused: AtomicBool,
+}
 
 impl Default for GlobalShortcutState {
     fn default() -> Self {
-        Self(RwLock::new(QuickOpenShortcutConfig::default()))
+        Self {
+            config: RwLock::new(QuickOpenShortcutConfig::default()),
+            active_main_module: RwLock::new(None),
+            recording_paused: AtomicBool::new(false),
+        }
     }
 }
 
 impl GlobalShortcutState {
     pub(super) fn snapshot(&self) -> QuickOpenShortcutConfig {
-        self.0
+        self.config
             .read()
             .map(|guard| guard.clone())
             .unwrap_or_default()
@@ -143,10 +278,31 @@ impl GlobalShortcutState {
 
     pub(super) fn update_from_value(&self, value: &Value) -> std::result::Result<(), String> {
         let parsed = parse_quick_open_config(value)?;
-        if let Ok(mut guard) = self.0.write() {
+        if let Ok(mut guard) = self.config.write() {
             *guard = parsed;
         }
         Ok(())
+    }
+
+    pub(super) fn active_main_module(&self) -> Option<QuickOpenModule> {
+        self.active_main_module
+            .read()
+            .ok()
+            .and_then(|guard| *guard)
+    }
+
+    pub(super) fn set_active_main_module(&self, module: Option<QuickOpenModule>) {
+        if let Ok(mut guard) = self.active_main_module.write() {
+            *guard = module;
+        }
+    }
+
+    pub(super) fn is_recording_paused(&self) -> bool {
+        self.recording_paused.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn set_recording_paused(&self, paused: bool) {
+        self.recording_paused.store(paused, Ordering::SeqCst);
     }
 }
 
@@ -608,5 +764,379 @@ mod tests {
             resolve_dispatch_target(QuickOpenModule::Lookup, true, true).unwrap(),
             DispatchTarget::FloatingLookupWindow
         );
+    }
+
+    #[test]
+    fn route_mapping_resolves_all_seven_modules_and_excludes_unrelated_pages() {
+        assert_eq!(
+            QuickOpenModule::from_route(Some("todo"), Some("/todo")),
+            Some(QuickOpenModule::Todo)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("drawings"), Some("/drawings")),
+            Some(QuickOpenModule::Drawing)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("communication"), Some("/communication")),
+            Some(QuickOpenModule::Chat)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("notes"), Some("/notes")),
+            Some(QuickOpenModule::Note)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("vault"), Some("/vault")),
+            Some(QuickOpenModule::Vault)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("calendar"), Some("/calendar")),
+            Some(QuickOpenModule::Calendar)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("lookup"), Some("/lookup")),
+            Some(QuickOpenModule::Lookup)
+        );
+
+        // Path fallback when route.meta.module is absent (including query/hash/trailing slash).
+        assert_eq!(
+            QuickOpenModule::from_route(None, Some("/communication?room=abc#top")),
+            Some(QuickOpenModule::Chat)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some(""), Some("/todo/")),
+            Some(QuickOpenModule::Todo)
+        );
+
+        // Non-quick-open modules never falsely match.
+        for (module, path) in [
+            (Some("home"), Some("/")),
+            (Some("knowledge"), Some("/knowledge")),
+            (Some("knowledge"), Some("/kb/abc")),
+            (Some("settings"), Some("/settings")),
+            (Some("files"), Some("/files")),
+            (None, Some("/")),
+            (None, Some("/settings")),
+            (None, Some("/knowledge")),
+        ] {
+            assert_eq!(
+                QuickOpenModule::from_route(module, path),
+                None,
+                "unexpected module for ({module:?}, {path:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn main_window_toggle_state_machine_covers_show_switch_hide_pins_fullscreen_and_recording() {
+        let focused = MainWindowSnapshot {
+            app_active: true,
+            visible: true,
+            minimized: false,
+            key_window: true,
+            full_screen: false,
+            has_attached_sheet: false,
+            on_active_space: true,
+        };
+
+        // 1. Hidden -> ShowAndNavigate
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    visible: false,
+                    ..focused
+                },
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 2. Minimized -> ShowAndNavigate
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    minimized: true,
+                    ..focused
+                },
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 3. Background app (!app_active) -> ShowAndNavigate
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    app_active: false,
+                    ..focused
+                },
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 4. Visible & app active, but main window is not key (!key_window) -> ShowAndNavigate
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    key_window: false,
+                    ..focused
+                },
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 5. On another macOS Space (!on_active_space) -> ShowAndNavigate
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    on_active_space: false,
+                    ..focused
+                },
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 6. Attached sheet present -> ShowAndNavigate (never hide behind a sheet)
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    has_attached_sheet: true,
+                    ..focused
+                },
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 7. Foreground & focused, but on a DIFFERENT module (Todo vs Chat) -> switch, never hide
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Todo),
+                focused,
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                None,
+                focused,
+                false,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 8. Foreground & focused & same module, but local settings dialog is open -> ShowAndNavigate
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                focused,
+                false,
+                false,
+                true,
+                true,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 9. Foreground & focused & same module, NO other visible pins/floating windows -> full hide + focus return
+        for module in QuickOpenModule::ALL {
+            assert_eq!(
+                decide_main_window_toggle(module, Some(module), focused, false, false, false, true),
+                MainWindowToggleAction::Hide {
+                    hide_main_only: false,
+                    full_screen: false,
+                }
+            );
+        }
+
+        // 10. Foreground & focused & same module, WITH pinned screenshot or floating window -> hide main only
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Todo,
+                Some(QuickOpenModule::Todo),
+                focused,
+                true,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::Hide {
+                hide_main_only: true,
+                full_screen: false,
+            }
+        );
+
+        // 11. Native fullscreen -> Hide preserves fullscreen flag so native side yields Space cleanly
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                MainWindowSnapshot {
+                    full_screen: true,
+                    ..focused
+                },
+                true,
+                false,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::Hide {
+                hide_main_only: true,
+                full_screen: true,
+            }
+        );
+
+        // 12. Tray click (allow_toggle_hide = false) -> never hides
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                focused,
+                false,
+                false,
+                false,
+                false,
+            ),
+            MainWindowToggleAction::ShowAndNavigate
+        );
+
+        // 13. Shortcut recording active -> always Ignore
+        assert_eq!(
+            decide_main_window_toggle(
+                QuickOpenModule::Chat,
+                Some(QuickOpenModule::Chat),
+                focused,
+                false,
+                true,
+                false,
+                true,
+            ),
+            MainWindowToggleAction::Ignore
+        );
+    }
+
+    #[test]
+    fn floating_window_toggle_and_focus_bits_and_state_tracking() {
+        let bits = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 4) | (1 << 6);
+        let snap = MainWindowSnapshot::from_focus_bits(bits);
+        assert!(snap.app_active);
+        assert!(snap.visible);
+        assert!(!snap.minimized);
+        assert!(snap.key_window);
+        assert!(snap.full_screen);
+        assert!(!snap.has_attached_sheet);
+        assert!(snap.on_active_space);
+        assert!(snap.is_foreground_focused());
+
+        assert_eq!(
+            decide_floating_window_toggle(snap, false, true),
+            FloatingWindowToggleAction::Hide
+        );
+        assert_eq!(
+            decide_floating_window_toggle(
+                MainWindowSnapshot {
+                    app_active: false,
+                    ..snap
+                },
+                false,
+                true
+            ),
+            FloatingWindowToggleAction::ShowAndFocus
+        );
+        assert_eq!(
+            decide_floating_window_toggle(
+                MainWindowSnapshot {
+                    key_window: false,
+                    ..snap
+                },
+                false,
+                true
+            ),
+            FloatingWindowToggleAction::ShowAndFocus
+        );
+        assert_eq!(
+            decide_floating_window_toggle(
+                MainWindowSnapshot {
+                    visible: false,
+                    ..snap
+                },
+                false,
+                true
+            ),
+            FloatingWindowToggleAction::ShowAndFocus
+        );
+        assert_eq!(
+            decide_floating_window_toggle(
+                MainWindowSnapshot {
+                    minimized: true,
+                    ..snap
+                },
+                false,
+                true
+            ),
+            FloatingWindowToggleAction::ShowAndFocus
+        );
+        assert_eq!(
+            decide_floating_window_toggle(snap, true, true),
+            FloatingWindowToggleAction::Ignore
+        );
+        assert_eq!(
+            decide_floating_window_toggle(snap, false, false),
+            FloatingWindowToggleAction::ShowAndFocus
+        );
+
+        let state = GlobalShortcutState::default();
+        assert_eq!(state.active_main_module(), None);
+        assert!(!state.is_recording_paused());
+        state.set_active_main_module(Some(QuickOpenModule::Chat));
+        state.set_recording_paused(true);
+        assert_eq!(state.active_main_module(), Some(QuickOpenModule::Chat));
+        assert!(state.is_recording_paused());
+        state.set_active_main_module(None);
+        state.set_recording_paused(false);
+        assert_eq!(state.active_main_module(), None);
+        assert!(!state.is_recording_paused());
     }
 }

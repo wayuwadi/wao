@@ -265,6 +265,7 @@ export interface DesktopAppearancePayload {
 declare global {
   interface Window {
     __WAO_INITIAL_APPEARANCE__?: DesktopAppearancePayload
+    __WAO_LAST_GLOBAL_SHORTCUT_AT__?: number
     waoOrcaBridge?: WaoOrcaBridge
     waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
@@ -285,6 +286,7 @@ declare global {
       installedVersion?: string
       localFirst?: boolean
       focusWorkspace?(): Promise<void>
+      syncActiveModule?(payload: { module: string | null; path: string }): void
       syncAgyQuota?(): Promise<unknown>
       startScreenshot?(options?: {
         acceptDraft?: (file: File) => string

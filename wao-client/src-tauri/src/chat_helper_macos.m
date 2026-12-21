@@ -326,7 +326,8 @@ static NSColor *ColorFromHexString(NSString *raw) {
             }
             if ([line isEqualToString:@"TOGGLE"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (NSApp.isActive && self.window.isKeyWindow && self.window.isVisible && !self.window.isMiniaturized) {
+                    if (NSApp.isActive && self.window.isKeyWindow && self.window.isVisible &&
+                        !self.window.isMiniaturized && self.window.isOnActiveSpace && !self.window.attachedSheet) {
                         [NSApp hide:nil];
                     } else {
                         [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];

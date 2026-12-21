@@ -116,4 +116,22 @@ describe('全局快捷键', () => {
     expect(fixedItems.some(([keys]) => keys === '⌘/Ctrl K')).toBe(true)
     wrapper.unmount()
   })
+
+  it('系统级全局热键刚触发后的短窗口内抑制 WebView 修饰键 keydown，防止双触发', async () => {
+    const wrapper = await mountHost()
+    const ui = useUiStore()
+    window.__WAO_LAST_GLOBAL_SHORTCUT_AT__ = Date.now()
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', altKey: true, cancelable: true }))
+      expect(ui.modal).toBeNull()
+
+      // 超过防抖窗口后恢复正常触发
+      window.__WAO_LAST_GLOBAL_SHORTCUT_AT__ = Date.now() - 400
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', altKey: true, cancelable: true }))
+      expect(ui.modal).toBe('task')
+    } finally {
+      delete window.__WAO_LAST_GLOBAL_SHORTCUT_AT__
+      wrapper.unmount()
+    }
+  })
 })

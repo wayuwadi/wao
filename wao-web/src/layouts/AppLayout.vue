@@ -127,6 +127,10 @@ async function openQuickModule(kind: import('@/utils/globalQuickShortcuts').Quic
   const target = targetMap[kind]
   if (floatingTabs.keys.includes(target.tabKey)) floatingTabs.dock(target.tabKey)
   if (route.path !== target.path) await router.push(target.path)
+  localHost?.syncActiveModule?.({
+    module: typeof route.meta.module === 'string' ? route.meta.module : null,
+    path: route.path,
+  })
   if (kind === 'note') {
     await nextTick()
     window.dispatchEvent(new Event('wao-notes-focus-composer'))
@@ -713,6 +717,10 @@ watch([() => session.account?.accountId, () => session.userId, () => session.rec
 }, { immediate: true })
 
 onMounted(async () => {
+  localHost?.syncActiveModule?.({
+    module: typeof route.meta.module === 'string' ? route.meta.module : null,
+    path: route.path,
+  })
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('wao-assistant-screenshot', onPreMountAssistantScreenshot)
   window.addEventListener('wao-task-screenshot', onPreMountTaskScreenshot)

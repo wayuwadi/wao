@@ -2,6 +2,9 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
+extern void wao_remember_window_return_app(void *ptr);
+extern void wao_hide_window_and_restore_focus(void *ptr, int is_main, int has_other_visible_windows);
+
 // AppKit resolves the Edit menu before the WebView can handle these shortcuts.
 // Keep its native text actions everywhere outside the focused drawing editor.
 @interface WaoDrawingFocus : NSObject <WKScriptMessageHandler>
@@ -152,6 +155,7 @@ void wao_present_drawing_window(void *ptr) {
     WKWebView *view = (__bridge WKWebView *)ptr;
     NSWindow *window = view.window;
     if (!window) return;
+    wao_remember_window_return_app(ptr);
     window.collectionBehavior =
         (window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces) |
         NSWindowCollectionBehaviorMoveToActiveSpace;
@@ -170,12 +174,12 @@ void wao_present_drawing_window(void *ptr) {
     [window makeFirstResponder:view];
 }
 
-void wao_hide_drawing_window(void *ptr) {
+void wao_hide_drawing_window(void *ptr, int has_other_visible_windows) {
     WKWebView *view = (__bridge WKWebView *)ptr;
     NSWindow *window = view.window;
     if (!window) return;
     wao_remember_drawing_frame(window);
-    [window orderOut:nil];
+    wao_hide_window_and_restore_focus(ptr, 0, has_other_visible_windows);
 }
 
 void wao_set_drawing_window_floating(void *ptr, int floating) {
@@ -265,6 +269,7 @@ void wao_present_floating_window(void *ptr, const char *key, int floating) {
     WKWebView *view = (__bridge WKWebView *)ptr;
     NSWindow *window = view.window;
     if (!window) return;
+    wao_remember_window_return_app(ptr);
     NSString *moduleKey = key ? [NSString stringWithUTF8String:key] : @"module";
     window.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
     window.collectionBehavior =
@@ -283,11 +288,11 @@ void wao_present_floating_window(void *ptr, const char *key, int floating) {
     [window makeFirstResponder:view];
 }
 
-void wao_hide_floating_window(void *ptr, const char *key) {
+void wao_hide_floating_window(void *ptr, const char *key, int has_other_visible_windows) {
     WKWebView *view = (__bridge WKWebView *)ptr;
     NSWindow *window = view.window;
     if (!window) return;
     NSString *moduleKey = key ? [NSString stringWithUTF8String:key] : @"module";
     wao_remember_floating_frame(window, moduleKey);
-    [window orderOut:nil];
+    wao_hide_window_and_restore_focus(ptr, 0, has_other_visible_windows);
 }

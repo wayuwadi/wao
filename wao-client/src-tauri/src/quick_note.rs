@@ -26,6 +26,12 @@ pub(super) fn clear(app: &tauri::AppHandle) {
 
 #[cfg(target_os = "macos")]
 pub(super) fn toggle(app: &tauri::AppHandle, profile: &str, token: &str) -> Result<()> {
+    if app
+        .state::<global_shortcuts::GlobalShortcutState>()
+        .is_recording_paused()
+    {
+        return Ok(());
+    }
     let unlocked = || {
         app.state::<State>()
             .http_session()

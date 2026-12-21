@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 import {
   QUICK_OPEN_MIGRATION_KEY,
@@ -53,8 +54,25 @@ export interface ApplyShortcutsDetailedResult {
   errorsById: Partial<Record<CommandId, string>>;
 }
 
+const HELD_REPEAT_GUARD_MS = 450;
 let recordingPaused = false;
 let operationQueue: Promise<unknown> = Promise.resolve();
+const heldShortcuts = new Map<string, number>();
+
+function syncRecordingPausedToNative(paused: boolean) {
+  if (!isTauri()) return;
+  void invoke("workspace", {
+    action: "quick_recording_paused",
+    profile: "",
+    args: { paused },
+  }).catch(() => {});
+}
+
+function setRecordingPausedFlag(paused: boolean) {
+  recordingPaused = paused;
+  if (paused) heldShortcuts.clear();
+  syncRecordingPausedToNative(paused);
+}
 
 function serializeShortcutOp<T>(task: () => Promise<T>): Promise<T> {
   const next = operationQueue.then(task, task);
@@ -156,7 +174,7 @@ async function applyShortcutsDetailedUnlocked(
   quick: (id: string) => void,
 ): Promise<ApplyShortcutsDetailedResult> {
   const wasPaused = recordingPaused;
-  recordingPaused = false;
+  setRecordingPausedFlag(false);
 
   const previous = readShortcuts();
   const currentQuickConfig = readQuickOpenShortcutConfig();
@@ -207,11 +225,23 @@ async function applyShortcutsDetailedUnlocked(
       throw Error("invalid");
     }
     await register(key, (event) => {
-      if (event.state === "Pressed" && !recordingPaused) quick(id);
+      if (event.state === "Released") {
+        heldShortcuts.delete(id);
+        return;
+      }
+      if (event.state !== "Pressed" || recordingPaused) return;
+      const now = Date.now();
+      const lastPressed = heldShortcuts.get(id);
+      if (lastPressed !== undefined && now - lastPressed < HELD_REPEAT_GUARD_MS) {
+        return;
+      }
+      heldShortcuts.set(id, now);
+      quick(id);
     });
     bound.add(normalized);
   };
 
+  heldShortcuts.clear();
   await unregisterAll();
   for (const [index, command] of commands.entries()) {
     const key = requested[index]!;
@@ -273,7 +303,7 @@ export async function setShortcutRecordingPaused(
   registerActive = true,
 ): Promise<void> {
   return serializeShortcutOp(async () => {
-    recordingPaused = paused;
+    setRecordingPausedFlag(paused);
     if (paused) {
       try {
         await unregisterAll();
@@ -313,7 +343,7 @@ export async function applyQuickOpenShortcutConfig(
     const registerNative = options?.registerNative !== false;
     const restorePausedIfNeeded = async () => {
       if (!wasPaused) return;
-      recordingPaused = false;
+      setRecordingPausedFlag(false);
       if (registerNative) {
         await applyShortcutsDetailedUnlocked(readShortcuts(), quick);
       }
@@ -360,7 +390,7 @@ export async function applyQuickOpenShortcutConfig(
     const keysChanged = nextKeys.some((key, idx) => key !== existing[idx]);
 
     if (!registerNative) {
-      recordingPaused = false;
+      setRecordingPausedFlag(false);
       writeQuickOpenConfig(candidate, localStorage);
       notifyQuickOpenShortcutsChanged();
       return {

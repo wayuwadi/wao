@@ -1194,3 +1194,166 @@ it("flush 抛错或超时时点击升级仍直接触发安装与重启", async (
     vi.useRealTimers();
   }
 });
+
+it("全局快捷键二次按下主窗模式完整状态机：后台/隐藏唤起、异模块切换不隐藏、同模块隐藏、悬浮模式切换与录制态抑制", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  const { register } = await import("@tauri-apps/plugin-global-shortcut");
+  const { createDefaultQuickOpenConfig } = await import(
+    "../../../wao-web/src/utils/globalQuickShortcuts"
+  );
+
+  // 模拟原生 macOS 窗口焦点状态机
+  let appActive = false;
+  let mainVisible = false;
+  let mainKey = false;
+  let hasOtherVisiblePins = false;
+  let nativeRecordingPaused = false;
+  const hiddenEvents: Array<{ kind: string; hideMainOnly: boolean }> = [];
+  const syncedModules: Array<{ module: string | null; path: string }> = [];
+
+  remote.mockImplementation(async (cmd, { action, args } = {}) => {
+    if (action === "open" || action === "info") {
+      return { profile: "p1", online: true, account: "a", member: "m" };
+    }
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "sync/status") return { protocol: 1, partner: "other" };
+    if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
+    if (action === "quick_active_module") {
+      syncedModules.push({ module: args.module ?? null, path: args.path ?? "" });
+      return null;
+    }
+    if (action === "quick_recording_paused") {
+      nativeRecordingPaused = Boolean(args.paused);
+      return null;
+    }
+    if (action === "quick_main_toggle") {
+      if (nativeRecordingPaused) return { action: "ignore" };
+      const routeMatches =
+        (args.kind === "toggle-chat" && args.activeModule === "communication") ||
+        (args.kind === "todo" && args.activeModule === "todo");
+      if (args.toggle && appActive && mainVisible && mainKey && !args.settingsOpen && routeMatches) {
+        mainVisible = false;
+        mainKey = false;
+        if (!hasOtherVisiblePins) appActive = false;
+        hiddenEvents.push({ kind: args.kind, hideMainOnly: hasOtherVisiblePins });
+        return { action: "hidden", hideMainOnly: hasOtherVisiblePins, fullScreen: false };
+      }
+      appActive = true;
+      mainVisible = true;
+      mainKey = true;
+      return { action: "show" };
+    }
+  });
+
+  const dispatched: unknown[] = [];
+  const onQuick = (e: Event) => dispatched.push((e as CustomEvent).detail);
+  window.addEventListener("wao-local-quick", onQuick);
+  const view = mount(Workspace);
+  try {
+    const host = view.vm as unknown as {
+      open: (args: { email: string }) => Promise<void>;
+      syncActiveModule: (payload: { module: string | null; path: string }) => void;
+      quickShortcuts: {
+        save: (next: ReturnType<typeof createDefaultQuickOpenConfig>) => Promise<{ ok: boolean }>;
+        setRecordingPaused: (paused: boolean) => Promise<void>;
+      };
+    };
+    await host.open({ email: "demo@example.invalid" });
+    // 注册全部全局快捷键（测试环境下通过恢复录制态触发一次完整原生注册）
+    await host.quickShortcuts.setRecordingPaused(true);
+    const saveRes = await host.quickShortcuts.save(createDefaultQuickOpenConfig());
+    expect(saveRes.ok).toBe(true);
+
+    const getHandler = (key: string) =>
+      vi.mocked(register).mock.calls.find(([shortcut]) => shortcut === key)![1];
+    const pressAndRelease = async (key: string) => {
+      const handler = getHandler(key);
+      handler({ state: "Pressed", id: 1, shortcut: key });
+      handler({ state: "Released", id: 1, shortcut: key });
+      await flushPromises();
+    };
+
+    // 1. 隐藏态下按 ⌘⇧L -> 显示聚焦并派发进入聊天
+    await pressAndRelease("CommandOrControl+Shift+L");
+    expect(appActive).toBe(true);
+    expect(mainVisible).toBe(true);
+    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false }]);
+    expect(hiddenEvents).toEqual([]);
+
+    // 路由切换完成后同步当前模块为 communication
+    host.syncActiveModule({ module: "communication", path: "/communication" });
+    expect(syncedModules.at(-1)).toEqual({ module: "communication", path: "/communication" });
+
+    // 2. 前台聚焦但处于不同模块：在聊天页按 ⌘⇧T -> 切到任务，绝不隐藏
+    dispatched.length = 0;
+    await pressAndRelease("CommandOrControl+Shift+T");
+    expect(mainVisible).toBe(true);
+    expect(hiddenEvents).toEqual([]);
+    expect(dispatched).toEqual([{ kind: "todo", floating: false }]);
+
+    // 模拟手动或跳转后停留在任务页
+    host.syncActiveModule({ module: "todo", path: "/todo" });
+
+    // 3. 后台未聚焦（appActive=false）时即使当前已在任务页，按 ⌘⇧T -> 聚焦唤起，不隐藏
+    appActive = false;
+    dispatched.length = 0;
+    await pressAndRelease("CommandOrControl+Shift+T");
+    expect(appActive).toBe(true);
+    expect(mainVisible).toBe(true);
+    expect(hiddenEvents).toEqual([]);
+    expect(dispatched).toEqual([{ kind: "todo", floating: false }]);
+
+    // 4. 前台聚焦且已在同一模块（任务页），再按 ⌘⇧T -> 隐藏并归还焦点（不派发导航）
+    dispatched.length = 0;
+    await pressAndRelease("CommandOrControl+Shift+T");
+    expect(mainVisible).toBe(false);
+    expect(appActive).toBe(false);
+    expect(hiddenEvents).toEqual([{ kind: "todo", hideMainOnly: false }]);
+    expect(dispatched).toEqual([]);
+
+    // 5. 存在置顶贴图/其他可见悬浮窗时，再唤起并二次按下 -> 仅隐藏主窗（hideMainOnly=true）
+    hasOtherVisiblePins = true;
+    await pressAndRelease("CommandOrControl+Shift+T");
+    expect(mainVisible).toBe(true);
+    dispatched.length = 0;
+    await pressAndRelease("CommandOrControl+Shift+T");
+    expect(mainVisible).toBe(false);
+    expect(hiddenEvents.at(-1)).toEqual({ kind: "todo", hideMainOnly: true });
+    expect(dispatched).toEqual([]);
+
+    // 6. 悬浮模式查词快捷键带 toggle: true
+    remote.mockClear();
+    await pressAndRelease("CommandOrControl+Shift+C");
+    expect(
+      remote.mock.calls.some(
+        ([cmd, arg]) => cmd === "workspace" && arg?.action === "lookup" && arg?.args?.toggle === true,
+      ),
+    ).toBe(true);
+
+    // 7. 快捷键录制态抑制：录制期间即使收到残留全局热键回调也绝不触发隐藏或切换
+    hasOtherVisiblePins = false;
+    appActive = true;
+    mainVisible = true;
+    mainKey = true;
+    const staleTodoHandler = getHandler("CommandOrControl+Shift+T");
+    await host.quickShortcuts.setRecordingPaused(true);
+    expect(nativeRecordingPaused).toBe(true);
+    const hiddenBefore = hiddenEvents.length;
+    dispatched.length = 0;
+    staleTodoHandler({ state: "Pressed", id: 99, shortcut: "CommandOrControl+Shift+T" });
+    await flushPromises();
+    expect(hiddenEvents.length).toBe(hiddenBefore);
+    expect(dispatched).toEqual([]);
+    await host.quickShortcuts.setRecordingPaused(false);
+    expect(nativeRecordingPaused).toBe(false);
+  } finally {
+    window.removeEventListener("wao-local-quick", onQuick);
+    delete (window as Window & { __WAO_LAST_GLOBAL_SHORTCUT_AT__?: number }).__WAO_LAST_GLOBAL_SHORTCUT_AT__;
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});

@@ -113,6 +113,15 @@ export function useShortcuts() {
   }
 
   function onKey(e: KeyboardEvent) {
+    // 刚由系统级全局热键触发后的短窗口内忽略同修饰键 WebView keydown，防双触发闪烁。
+    if (
+      (e.metaKey || e.ctrlKey || e.altKey) &&
+      typeof window !== 'undefined' &&
+      typeof window.__WAO_LAST_GLOBAL_SHORTCUT_AT__ === 'number' &&
+      Date.now() - window.__WAO_LAST_GLOBAL_SHORTCUT_AT__ < 250
+    ) {
+      return
+    }
     // WAO 的编辑内容各自自动保存；只拦截浏览器「另存为」，不额外触发重复写入。
     // 这条必须早于输入框判断，确保光标在 Tiptap、textarea 或 input 内时同样生效。
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {

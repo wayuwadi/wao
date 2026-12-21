@@ -82,7 +82,7 @@ fn handle_download(app: &tauri::AppHandle, event: tauri::webview::DownloadEvent<
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 fn should_hide_on_toggle(visible: bool, minimized: bool, focused: bool) -> bool {
     visible && !minimized && focused
 }
@@ -115,12 +115,13 @@ fn present_window(window: &tauri::WebviewWindow) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn hide_window(window: &tauri::WebviewWindow) -> Result<()> {
-    window.with_webview(|view| {
+fn hide_window(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Result<()> {
+    let has_other_visible = i32::from(has_other_visible_wao_windows(app, window.label()));
+    run_with_webview_sync(window, move |view| {
         extern "C" {
-            fn wao_hide_drawing_window(view: *mut std::ffi::c_void);
+            fn wao_hide_drawing_window(view: *mut std::ffi::c_void, has_other_visible_windows: i32);
         }
-        unsafe { wao_hide_drawing_window(view.inner()) }
+        unsafe { wao_hide_drawing_window(view, has_other_visible) }
     })?;
     Ok(())
 }
@@ -199,22 +200,26 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
         }
         "hide" => {
             if let Some(window) = existing {
-                hide_window(&window)?;
+                hide_window(app, &window)?;
             }
         }
         "toggle" => {
             let window = existing.ok_or("草图窗口已关闭")?;
-            if should_hide_on_toggle(
-                window.is_visible()?,
-                window.is_minimized()?,
-                window.is_focused()?,
-            ) {
-                hide_window(&window)?;
-            } else {
-                if let Some(pin) = floating {
-                    set_window_floating(&window, pin)?;
+            let snapshot = query_window_focus_snapshot(&window);
+            let paused = app
+                .state::<global_shortcuts::GlobalShortcutState>()
+                .is_recording_paused();
+            match global_shortcuts::decide_floating_window_toggle(snapshot, paused, true) {
+                global_shortcuts::FloatingWindowToggleAction::Ignore => {}
+                global_shortcuts::FloatingWindowToggleAction::Hide => {
+                    hide_window(app, &window)?;
                 }
-                present_window(&window)?;
+                global_shortcuts::FloatingWindowToggleAction::ShowAndFocus => {
+                    if let Some(pin) = floating {
+                        set_window_floating(&window, pin)?;
+                    }
+                    present_window(&window)?;
+                }
             }
         }
         "set_floating" => {
