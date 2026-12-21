@@ -492,4 +492,82 @@ class NoteAiManagedServiceTest {
   assertThat(db.queryForObject("SELECT COUNT(*) FROM note_ai_stage_attempt WHERE id=?",Integer.class,request)).isEqualTo(1);
   assertThatThrownBy(()->tx.executeWithoutResult(t->managed.manual("m","n","polish",2,request))).isInstanceOf(ConflictException.class);
  }
+ @Test void chatToNoteLongTextTriggersImageWhileProtectingTitleAndPolishAndRespectingCompatAndSettings(){
+  values.put(NoteAiSettingsService.DEFAULTS,"{\"thinking\":false,\"title\":true,\"image\":true,\"polish\":true}");
+  String longChat="关于这次聊天记录转小记自动生成总览图的方案讨论，我们确认统一在服务端校验成员开关与有效纯文本字数门槛，同时保护聊天原话不被自动润色改写，确保全端一致、旧客户端兼容且支持幂等防重。";
+  var source=new CreateNoteRequest.SourceConversation("room-1",List.of(101L,102L));
+  var chatDoc=new DocDto("n","讨论记录","m",null,null,false,List.of(),List.of(),new RichDocContentDto(1,null,"[101] 娃哥\n\n"+longChat),
+      List.of(),"kb-notes",null,1,List.of(),true,false,"document",null,true);
+  var newClientReq=new CreateNoteRequest("讨论记录",List.of(),chatDoc.content(),List.of(),false,null,false,null,null,null,null,true,source);
+  tx.executeWithoutResult(t->managed.saved(chatDoc,"m","讨论记录",newClientReq));
+  var status=managed.status("n","m");
+  assertThat(status.image()).isEqualTo("PENDING");
+  assertThat(status.polish()).isEqualTo("SKIPPED");
+  assertThat(status.stages().get("polish").reasonCode()).isEqualTo("NOTE_DISABLED");
+  assertThat(status.title()).isEqualTo("SKIPPED");
+  assertThat(status.stages().get("title").reasonCode()).isEqualTo("DISABLED");
+  // 同篇相同正文重复触发幂等，不重复创建 image attempt
+  tx.executeWithoutResult(t->managed.saved(chatDoc,"m","讨论记录",newClientReq));
+  assertThat(db.queryForObject("SELECT COUNT(*) FROM note_ai_stage_attempt WHERE doc_id='n' AND stage='image'",Integer.class)).isEqualTo(1);
+
+  // 兼容未升级旧客户端：带 sourceConversation 且传 autoImage=false 时，成员开关开启仍触发 image=PENDING
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  var legacyChatReq=new CreateNoteRequest("讨论记录",List.of(),chatDoc.content(),List.of(),false,false,false,null,null,null,null,true,source);
+  tx.executeWithoutResult(t->managed.saved(chatDoc,"m","讨论记录",legacyChatReq));
+  assertThat(managed.status("n","m").image()).isEqualTo("PENDING");
+  assertThat(managed.status("n","m").stages().get("polish").reasonCode()).isEqualTo("NOTE_DISABLED");
+  assertThat(managed.status("n","m").stages().get("title").reasonCode()).isEqualTo("DISABLED");
+
+  // 严格边界：不带 sourceConversation 且显式传 autoImage=false（如资料引用/快捷窗/MCP）仍跳过 image
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  var nonChatDisabledReq=new CreateNoteRequest("普通小记",List.of(),chatDoc.content(),List.of(),false,false,false,null,null,null,null,true,null);
+  tx.executeWithoutResult(t->managed.saved(chatDoc,"m","普通小记",nonChatDisabledReq));
+  assertThat(managed.status("n","m").image()).isEqualTo("SKIPPED");
+  assertThat(managed.status("n","m").stages().get("image").reasonCode()).isEqualTo("DISABLED");
+
+  // 尊重成员全局自动配图开关：成员关闭 image 时，即便带 sourceConversation 且正文足够长也必须跳过
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  values.put(NoteAiSettingsService.DEFAULTS,"{\"thinking\":false,\"title\":true,\"image\":false,\"polish\":true}");
+  tx.executeWithoutResult(t->managed.saved(chatDoc,"m","讨论记录",newClientReq));
+  assertThat(managed.status("n","m").image()).isEqualTo("SKIPPED");
+  assertThat(managed.status("n","m").stages().get("image").reasonCode()).isEqualTo("DISABLED");
+ }
+ @Test void imageThresholdUsesPlainTextExcludingMediaUrlsAndChatHeadersWhileKeepingLinkLabels(){
+  values.put(NoteAiSettingsService.DEFAULTS,"{\"thinking\":false,\"title\":false,\"image\":true,\"polish\":false}");
+  var source=new CreateNoteRequest.SourceConversation("room-1",List.of(101L,102L,103L));
+  // 1. 短文字 + 多张聊天截图 URL（原始字符 > 120，但纯文本不足 80）-> SHORT_IMAGE_INPUT
+  String shortWithImages="看一下这两张截图\n\n![image.png](/api/images/11111111111111111111111111111111/raw)\n\n![shot\\[1\\].png](/api/images/22222222222222222222222222222222/raw)";
+  var req1=new CreateNoteRequest("看一下这两张截图",List.of(),new RichDocContentDto(1,null,shortWithImages),List.of(),false,null,false,null,null,null,null,true,source);
+  tx.executeWithoutResult(t->managed.saved(doc(shortWithImages,"看一下这两张截图",1),"m","看一下这两张截图",req1));
+  assertThat(managed.status("n","m").image()).isEqualTo("SKIPPED");
+  assertThat(managed.status("n","m").stages().get("image").reasonCode()).isEqualTo("SHORT_IMAGE_INPUT");
+
+  // 2. 多选纯图片消息（带 [seq] 作者前缀）-> 剥离图片与聊天元信息后无有效文字 -> NOT_APPLICABLE
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  String multiPureImages="[101] 娃哥\n\n![shot-1.png](/api/images/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/raw)\n\n[102] 娃弟\n\n![image.png](/api/images/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/raw)";
+  var req2=new CreateNoteRequest("测试 · 图片小记（2 张）",List.of(),new RichDocContentDto(1,null,multiPureImages),List.of(),false,null,false,null,null,null,null,true,source);
+  tx.executeWithoutResult(t->managed.saved(doc(multiPureImages,"测试 · 图片小记（2 张）",1),"m","测试 · 图片小记（2 张）",req2));
+  assertThat(managed.status("n","m").image()).isEqualTo("SKIPPED");
+  assertThat(managed.status("n","m").stages().get("image").reasonCode()).isEqualTo("NOT_APPLICABLE");
+
+  // 3. 多选短消息 + 附件链接（含 [seq] 作者 · 与时间行）-> 剥离后仍不足 80 字 -> SHORT_IMAGE_INPUT
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  String multiShortAttachment="[101] 娃哥 · 收到\n\n[102] 娃弟 · 好的\n\n娃哥 · 2026-12-20T18:00:00\n\n[103] 娃哥\n\n附上文档\n\n[附件 · 架构设计说明书V2.pdf](/api/conversations/room-1/files/103)";
+  var req3=new CreateNoteRequest("测试 · 讨论记录",List.of(),new RichDocContentDto(1,null,multiShortAttachment),List.of(),false,null,false,null,null,null,null,true,source);
+  tx.executeWithoutResult(t->managed.saved(doc(multiShortAttachment,"测试 · 讨论记录",1),"m","测试 · 讨论记录",req3));
+  assertThat(managed.status("n","m").image()).isEqualTo("SKIPPED");
+  assertThat(managed.status("n","m").stages().get("image").reasonCode()).isEqualTo("SHORT_IMAGE_INPUT");
+
+  // 4. 非聊天普通小记：普通 Markdown 链接保留可见文字、不计入超长 URL
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  String shortWithLongUrl="参考这份资料 [短链接](https://example.com/very/long/path/that/exceeds/eighty/characters/12345678901234567890)";
+  tx.executeWithoutResult(t->managed.saved(doc(shortWithLongUrl,"资料",1),"m","资料",null));
+  assertThat(managed.status("n","m").image()).isEqualTo("SKIPPED");
+  assertThat(managed.status("n","m").stages().get("image").reasonCode()).isEqualTo("SHORT_IMAGE_INPUT");
+
+  db.update("DELETE FROM note_ai_stage_attempt");db.update("DELETE FROM note_ai_save_signal");db.update("DELETE FROM note_ai_workflow");
+  String longWithVisibleLink="一".repeat(70)+"[这是十二个字的可见链接标题](https://example.com/a)";
+  tx.executeWithoutResult(t->managed.saved(doc(longWithVisibleLink,"长文带链接",1),"m","长文带链接",null));
+  assertThat(managed.status("n","m").image()).isEqualTo("PENDING");
+ }
 }

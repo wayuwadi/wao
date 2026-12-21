@@ -36,6 +36,13 @@ public class NoteAiManagedService {
     public static String actor(){return ACTOR.get();}
     /** 统一锁顺序时识别派生写回。 */
     public static boolean derived(){return DERIVED.get();}
+    private static final java.util.regex.Pattern MARKDOWN_IMAGE = java.util.regex.Pattern.compile("!\\[(?:\\\\.|[^\\]\\\\])*]\\([^)]*\\)");
+    private static final java.util.regex.Pattern CHAT_ATTACHMENT_LINK = java.util.regex.Pattern.compile("\\[附件\\s*·\\s*(?:\\\\.|[^\\]\\\\])*]\\([^)]*\\)");
+    private static final java.util.regex.Pattern MARKDOWN_LINK = java.util.regex.Pattern.compile("\\[((?:\\\\.|[^\\]\\\\])*)]\\([^)]*\\)");
+    private static final java.util.regex.Pattern CHAT_INLINE_HEADER = java.util.regex.Pattern.compile("(?m)^[ \\t]*\\[\\d+][ \\t]+[^\\r\\n·]{1,32}?[ \\t]*·[ \\t]*");
+    private static final java.util.regex.Pattern CHAT_STANDALONE_HEADER = java.util.regex.Pattern.compile("(?m)^[ \\t]*\\[\\d+][ \\t]+[^\\r\\n，。！？；：、,.:!?]{1,24}[ \\t]*(?=\\r?\\n[ \\t]*\\r?\\n|\\r?\\n?[ \\t]*\\z)");
+    private static final java.util.regex.Pattern CHAT_AUTHOR_TIME_HEADER = java.util.regex.Pattern.compile("(?m)^[ \\t]*[^\\r\\n·]{1,32}[ \\t]*·[ \\t]*\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}(?:[T ]\\d{1,2}:\\d{2}(?::\\d{2})?)?[ \\t]*$");
+    private static final java.util.regex.Pattern CHAT_TIME_LINE = java.util.regex.Pattern.compile("(?m)^[ \\t]*\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}(?:[T ]\\d{1,2}:\\d{2}(?::\\d{2})?)?[ \\t]*$");
     private static final ThreadLocal<Boolean> NO_AUTO=ThreadLocal.withInitial(()->false);
     public NoteAiManagedService(JdbcTemplate db,ObjectMapper json,NoteAiSettingsService settings,ObjectProvider<KnowledgeService> knowledge,
             TextPolishJobService text,ArticleImageService image,NotePolishVersionService versions){
@@ -107,10 +114,12 @@ public class NoteAiManagedService {
         if(adopted!=null&&adopted.polish()&&!policy.equals("{}")){
             ObjectNode node=(ObjectNode)decode(policy,JsonNode.class);node.put("polish",false);policy=settings.write(node);
         }
+        boolean fromConversation=hasSourceConversation(selection);
         if(selection!=null&&!policy.equals("{}")){
             ObjectNode node=(ObjectNode)decode(policy,JsonNode.class);
             if(Boolean.FALSE.equals(selection.autoTitle()))node.put("title",false);
-            if(Boolean.FALSE.equals(selection.autoImage()))node.put("image",false);
+            // 聊天记录转小记放开总览图自动生成，同时兼容未升级旧客户端传来的 autoImage=false；仍严格尊重成员全局开关与纯文本字数门槛。
+            if(Boolean.FALSE.equals(selection.autoImage())&&!fromConversation)node.put("image",false);
             if(Boolean.FALSE.equals(selection.autoPolish()))node.put("polish",false);
             policy=settings.write(node);
         }
@@ -126,7 +135,7 @@ public class NoteAiManagedService {
             project(doc,"SKIPPED","SKIPPED","SKIPPED",NO_AUTO.get()?"来源未授权自动 AI；原内容已保存":"正文已保存，自动整理设置暂不可确认；请读取设置后重试");return;
         }
         NoteAiSettingsService.Settings s=decode(policy,NoteAiSettingsService.Settings.class);
-        for(String stage:List.of("title","image","polish","tags","thinking"))create(doc,cycle,stage,s,false,1,origin,cover);
+        for(String stage:List.of("title","image","polish","tags","thinking"))create(doc,doc.author(),cycle,stage,s,false,1,origin,cover,fromConversation);
         if(adopted!=null&&adopted.polish())db.update("UPDATE note_ai_stage_attempt SET reason_code='MANUAL_APPLIED',message='本次已采用手动润色，不重复自动润色' WHERE doc_id=? AND cycle_id=? AND stage='polish'",doc.id(),cycle);
         projectCurrent(doc);
     }
@@ -141,13 +150,34 @@ public class NoteAiManagedService {
             """, docId, member);
     }
 
-    private void create(DocDto doc,String cycle,String stage,NoteAiSettingsService.Settings s,boolean manual,int attempt,String origin,String cover){create(doc,doc.author(),cycle,stage,s,manual,attempt,origin,cover);}
-    private void create(DocDto doc,String member,String cycle,String stage,NoteAiSettingsService.Settings s,boolean manual,int attempt,String origin,String cover){
+    private static boolean hasSourceConversation(CreateNoteRequest selection){
+        return selection!=null&&selection.sourceConversation()!=null
+                &&selection.sourceConversation().roomId()!=null&&!selection.sourceConversation().roomId().isBlank()
+                &&selection.sourceConversation().seqs()!=null&&!selection.sourceConversation().seqs().isEmpty();
+    }
+    /** 提取用于自动配图门槛的有效纯文本：移除图片与附件链接，保留普通链接可见文字，聊天来源再移除行首序号/作者/时间元信息。 */
+    static String plainTextForImage(String effective,boolean fromConversation){
+        if(effective==null||effective.isBlank())return "";
+        String cleaned=MARKDOWN_IMAGE.matcher(effective).replaceAll("");
+        cleaned=CHAT_ATTACHMENT_LINK.matcher(cleaned).replaceAll("");
+        cleaned=MARKDOWN_LINK.matcher(cleaned).replaceAll(m->java.util.regex.Matcher.quoteReplacement(m.group(1)));
+        if(fromConversation){
+            cleaned=CHAT_AUTHOR_TIME_HEADER.matcher(cleaned).replaceAll("");
+            cleaned=CHAT_INLINE_HEADER.matcher(cleaned).replaceAll("");
+            cleaned=CHAT_STANDALONE_HEADER.matcher(cleaned).replaceAll("");
+            cleaned=CHAT_TIME_LINE.matcher(cleaned).replaceAll("");
+        }
+        return cleaned.replaceAll("\\s+"," ").strip();
+    }
+    private void create(DocDto doc,String cycle,String stage,NoteAiSettingsService.Settings s,boolean manual,int attempt,String origin,String cover){create(doc,doc.author(),cycle,stage,s,manual,attempt,origin,cover,false);}
+    private void create(DocDto doc,String member,String cycle,String stage,NoteAiSettingsService.Settings s,boolean manual,int attempt,String origin,String cover){create(doc,member,cycle,stage,s,manual,attempt,origin,cover,false);}
+    private void create(DocDto doc,String member,String cycle,String stage,NoteAiSettingsService.Settings s,boolean manual,int attempt,String origin,String cover,boolean fromConversation){
         cover=presentCover(doc,cover);
         String body=userBody(doc,cover),code=null,message=null;
         if ("polish".equals(stage)) body=BookExcerptProtection.thoughts(body);
         String effective=body.strip();
-        String letters=effective.replaceAll("!\\[[^]]*]\\([^)]*\\)","").replaceAll("\\[[^]]*]\\([^)]*\\)"," ").strip();
+        String imageText=plainTextForImage(effective,fromConversation);
+        String letters=fromConversation?imageText:MARKDOWN_LINK.matcher(MARKDOWN_IMAGE.matcher(effective).replaceAll("")).replaceAll(" ").strip();
         if(!manual && "polish".equals(stage) && doc.autoPolishDisabled()) {
             code="NOTE_DISABLED";message="本篇已关闭自动润色";
         }
@@ -158,7 +188,7 @@ public class NoteAiManagedService {
         else if("thinking".equals(stage)&&effective.length()>12000){code="THINKING_TOO_LONG";message="思考图最多分析12000字符，请选用较短的小记";}
         else if("tags".equals(stage)&&noteTags.list(member).isEmpty()){code="NO_EXISTING_TAGS";message="暂无已有标签，不创建新标签";}
         else if("tags".equals(stage)&&effective.length()>12000){code="TAGS_TOO_LONG";message="标签推荐最多 12000 个实现字符，本次未标注";}
-        else if("image".equals(stage)&&!manual&&effective.length()<80){code="SHORT_IMAGE_INPUT";message="自动配图暂需至少 80 个实现字符，可手动配图";}
+        else if("image".equals(stage)&&!manual&&imageText.length()<80){code="SHORT_IMAGE_INPUT";message="自动配图暂需至少 80 个实现字符，可手动配图";}
         else if("polish".equals(stage)&&effective.length()>12000){code="BODY_TOO_LONG";message="整篇润色最多 12000 个实现字符；请编辑并选择不超过 4000 字符的片段润色";}
         else if("image".equals(stage)&&effective.length()>60000){code="IMAGE_TOO_LONG";message="配图最多 60000 个实现字符，请明确选择较短材料";}
         String input="title".equals(stage)&&body.length()>12000?body.substring(0,12000):body;

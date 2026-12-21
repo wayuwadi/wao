@@ -232,7 +232,7 @@ import Testing
         let decodedTodoDraft = try JSONDecoder().decode(TodoDraft.self, from: legacyTodoDraftJSON)
         #expect(decodedTodoDraft.resolvedSourceSeqs == [7])
 
-        // NoteWrite includes sourceConversation and autoPolishDisabled on chat creation
+        // NoteWrite includes sourceConversation, protects title/polish, and omits autoImage on chat creation
         let multiDraft = NoteDraft(
             id: "n-multi",
             title: "讨论记录",
@@ -249,6 +249,27 @@ import Testing
         #expect(source["seqs"] as? [Int] == [10, 20, 30])
         #expect(json["autoPolishDisabled"] as? Bool == true)
         #expect(json["autoTitle"] as? Bool == false)
+        #expect(json["autoPolish"] as? Bool == false)
+        #expect(json["autoImage"] == nil)
+
+        // Single-message chat-to-note draft matches multi-select policy (protects original text, leaves autoImage to server)
+        let singleDraft = NoteDraft(
+            id: "n-single",
+            title: "单条消息",
+            text: "单条聊天正文",
+            sourceRoom: "room1",
+            sourceSeq: 12,
+            disableAutoAi: true
+        )
+        let encodedSingle = try JSONEncoder().encode(NoteWrite(singleDraft))
+        let singleJson = try JSONSerialization.jsonObject(with: encodedSingle) as! [String: Any]
+        let singleSource = singleJson["sourceConversation"] as! [String: Any]
+        #expect(singleSource["roomId"] as? String == "room1")
+        #expect(singleSource["seqs"] as? [Int] == [12])
+        #expect(singleJson["autoPolishDisabled"] as? Bool == true)
+        #expect(singleJson["autoTitle"] as? Bool == false)
+        #expect(singleJson["autoPolish"] as? Bool == false)
+        #expect(singleJson["autoImage"] == nil)
 
         // Over 50 images chunk into 50 + 5 requests
         final class ChunkMockProtocol: URLProtocol, @unchecked Sendable {
