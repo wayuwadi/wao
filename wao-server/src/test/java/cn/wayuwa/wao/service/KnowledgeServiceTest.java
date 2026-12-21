@@ -1794,4 +1794,34 @@ class KnowledgeServiceTest {
         verify(drawings).linkDocument("dr1", result.id(), "m1");
         verify(drawings, never()).create(any(), any());
     }
+
+    @Test
+    void idempotentChatNoteReplayInvokesNoteAiManagedOnlyOnce() {
+        KbEntity notesKb = kb("kb-notes");
+        notesKb.setNotes(true);
+        KbFolderEntity authorFolder = folder("kb-notes-wg", "kb-notes");
+        authorFolder.setName("娃哥");
+        member("wg", "娃哥");
+        when(kbMapper.selectList(any())).thenReturn(List.of(notesKb));
+        when(folderMapper.selectList(any())).thenReturn(List.of(authorFolder));
+        when(docMapper.selectCount(any())).thenReturn(0L);
+        var inserted = new AtomicReference<DocEntity>();
+        org.mockito.Mockito.doAnswer(call -> { inserted.set(call.getArgument(0)); return 1; })
+                .when(docMapper).insert(any(DocEntity.class));
+        when(docMapper.selectById("chatnote01")).thenAnswer(call -> inserted.get());
+        var managed = mock(NoteAiManagedService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "noteAiManaged", managed);
+
+        String body = "关于聊天转小记自动总结生图的完整讨论记录。".repeat(5);
+        var source = new CreateNoteRequest.SourceConversation("room-1", List.of(10L, 11L));
+        var req = new CreateNoteRequest("讨论记录", List.of(new DocBlockDto(null, null, body, null, null)),
+                new RichDocContentDto(1, null, body), null, false, null, false, null, null, null, null, true, source);
+
+        DocDto first = service.createNote("chatnote01", req, "wg");
+        DocDto replay = service.createNote("chatnote01", req, "wg");
+
+        assertThat(replay.id()).isEqualTo(first.id());
+        verify(docMapper, times(1)).insert(any(DocEntity.class));
+        verify(managed, times(1)).saved(any(DocDto.class), eq("wg"), eq("讨论记录"), eq(req));
+    }
 }

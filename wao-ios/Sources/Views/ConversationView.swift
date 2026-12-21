@@ -879,7 +879,13 @@ struct ConversationView: View {
             filesBySeq: [current.seq: files],
             imageUrls: imageUrls
         )
-        noteDraft = NoteDraft(title: built.title, text: built.markdown, sourceRoom: chat.id, sourceSeq: message.seq)
+        noteDraft = NoteDraft(
+            title: built.title,
+            text: built.markdown,
+            sourceRoom: chat.id,
+            sourceSeq: message.seq,
+            disableAutoAi: true
+        )
     }
 
     private func perform(_ action: MessageBubble.Action, on message: Message) async {

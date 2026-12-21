@@ -2996,12 +2996,12 @@ describe('聊天发送与阅读', () => {
       expect(addNote.mock.calls[0]?.[1]).toBe('图文说明')
       expect(addNote.mock.calls[0]?.[5]).toMatchObject({
         autoTitle: false,
-        autoImage: false,
         autoPolish: false,
         autoPolishDisabled: true,
         sourceConversation: { roomId: 'r', seqs: [1] },
         requirePersisted: true,
       })
+      expect(addNote.mock.calls[0]?.[5]).not.toHaveProperty('autoImage')
       expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-note').exists()).toBe(true)
       expect(w.get('[data-seq="1"] .im-conv-chip.is-note').text()).toBe('小记')
       expect(useToastHost().items.map((item) => item.text)).toContain('已存为小记')
@@ -3335,12 +3335,12 @@ describe('聊天发送与阅读', () => {
       )
       expect(addNote.mock.calls[0]?.[5]).toMatchObject({
         autoTitle: false,
-        autoImage: false,
         autoPolish: false,
         autoPolishDisabled: true,
         sourceConversation: { roomId: 'r', seqs: [101, 102, 103] },
         requirePersisted: true,
       })
+      expect(addNote.mock.calls[0]?.[5]).not.toHaveProperty('autoImage')
       noteDeferred.resolve('note-merged-1')
       await flushPromises()
       expect(w.find('footer.im-choose-bar').exists()).toBe(false)
@@ -3507,7 +3507,14 @@ describe('聊天发送与阅读', () => {
       await flushPromises()
 
       expect(addNote).toHaveBeenCalledTimes(1)
-      expect(addNote.mock.calls[0]?.[5]).toMatchObject({ requirePersisted: true })
+      expect(addNote.mock.calls[0]?.[5]).toMatchObject({
+        autoTitle: false,
+        autoPolish: false,
+        autoPolishDisabled: true,
+        sourceConversation: { roomId: 'r', seqs: [1] },
+        requirePersisted: true,
+      })
+      expect(addNote.mock.calls[0]?.[5]).not.toHaveProperty('autoImage')
       expect(w.find('[data-seq="1"] .im-conv-chip.is-note').exists()).toBe(true)
     } finally {
       localStorage.clear()

@@ -2991,7 +2991,6 @@ async function toNote(messages: im.Message[]) {
       undefined,
       {
         autoTitle: false,
-        autoImage: false,
         autoPolish: false,
         autoPolishDisabled: true,
         sourceConversation: { roomId: id, seqs },
@@ -3055,7 +3054,6 @@ async function save() {
       undefined,
       {
         autoTitle: false,
-        autoImage: false,
         autoPolish: false,
         autoPolishDisabled: true,
         ...(seqs.length ? { sourceConversation: { roomId: id, seqs } } : {}),

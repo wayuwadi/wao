@@ -703,7 +703,7 @@ struct NoteWrite: Encodable {
         let isCreate = draft.revision == nil
         if isCreate && draft.disableAutoAi {
             autoTitle = false
-            autoImage = false
+            autoImage = nil
             autoPolish = false
             autoPolishDisabled = true
         } else {
