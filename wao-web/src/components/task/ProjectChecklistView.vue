@@ -89,6 +89,7 @@ const pins=useTaskPinsStore()
 const today = useToday()
 const overdue = (task:Task) => deadlineInfo(task.due, today.value, task.status === '已完成').overdue
 const actions = useProjectItemActions(() => props.itemRefs)
+const completionLocked = (id: string) => !!data.movingSubtasks || !!data.movingTask || !!data.taskConflicts[actions.sourceId(id)]
 // Keep completion reversible locally before saving, so even a slow request cannot block undo.
 const pendingCompletion = ref(new Set<string>())
 // Only the row being completed may stay visible while its shared source saves.
@@ -114,7 +115,7 @@ function commitCompletion(id: string) {
     if (member !== useSessionStore().userId || !pendingCompletion.value.has(id)) return
     retainedCompletion.value.add(id)
     cancelCompletion(id)
-    await actions.status(id, '已完成')
+    await actions.status(id, '已完成', { allowWhileSaving: true })
     if (data.taskSaveState(actions.sourceId(id)) !== 'error') retainedCompletion.value.delete(id)
     if (selectedId.value === id && data.taskSaveState(actions.sourceId(id)) === 'saved') detailOnlySelection.value = false
     cancelCompletion(id)
@@ -128,7 +129,7 @@ function commitCompletion(id: string) {
 function toggleCompletion(id: string) {
   if (pendingCompletion.value.has(id)) { cancelCompletion(id); return }
   const task = props.contextItems.find(task => task.id === id)
-  if (!task || actions.busy(id)) return
+  if (!task || completionLocked(id)) return
   if (task.status === '已完成') { void actions.toggle(id); return }
   pendingCompletion.value = new Set([...pendingCompletion.value, id])
   completionTimers.set(id, setTimeout(() => { void commitCompletion(id) }, 3000))
@@ -137,7 +138,7 @@ const isComplete = (task: Task) => task.status === '已完成' || pendingComplet
 const progressStatus = (task: Task) => isComplete(task) ? '已完成' : taskProgressStatus(task.status)
 const taskPriority = (task: Task) => props.itemRefs[task.id]?.priorityUnset ? undefined : task.pr
 async function setTaskStatus(id: string | undefined, status: TaskStatus) {
-  if (!id || actions.busy(id)) return
+  if (!id || (status === '已完成' ? completionLocked(id) : actions.busy(id))) return
   const task = props.contextItems.find(task => task.id === id)
   if (!task) return
   cancelCompletion(id)
@@ -555,7 +556,12 @@ const taskTitle = computed(() => source.value.subId
 const titleDraft = ref('')
 const titleComposition = useInputComposition(), childComposition = useInputComposition()
 watch(selectedId, () => { titleComposition.end(); childComposition.end() })
-watch([selectedId, taskTitle], () => { titleDraft.value = taskTitle.value }, { immediate:true })
+watch([selectedId, taskTitle], ([nextId, nextTitle], previous) => {
+  const selectionChanged = !previous || nextId !== previous[0]
+  if (selectionChanged || !titleField.value || document.activeElement !== titleField.value) {
+    titleDraft.value = nextTitle
+  }
+}, { immediate:true })
 function editTitle(event: Event) {
   const field = event.target as HTMLTextAreaElement
   const title = field.value.replace(/[\r\n]+/g, ' ')
@@ -735,7 +741,7 @@ function openChecklistMenu(event: MouseEvent | KeyboardEvent, id: string, fromDe
     ...(task.workItemType !== 'note' && task.status !== '已放弃' ? [{
       id: 'complete', label: isComplete(task) ? '重新打开任务' : '完成任务',
       icon: isComplete(task) ? 'ri-restart-line' : 'ri-checkbox-circle-line',
-      disabled: !pendingCompletion.value.has(id) && actions.busy(id), run: () => toggleCompletion(id),
+      disabled: !pendingCompletion.value.has(id) && completionLocked(id), run: () => toggleCompletion(id),
     }] : []),
     ...(!popupDetail.value ? [{ id:'add-child', label:'添加子任务', icon:'ri-node-tree', disabled:childBlocked.value, run:()=>startChild(id) }] : []),
     { id:'delete', label:actions.isSub(id)?'删除子任务':'删除任务', icon:'ri-delete-bin-line', danger:true, separatorBefore:true,
@@ -794,7 +800,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <span v-else-if="!board" class="tree-spacer"></span>
         <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
         <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
-        <TaskProgressCircle v-else :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && actions.busy(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
+        <TaskProgressCircle v-else :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && completionLocked(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
         <button class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
           <i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span class="task-title" :class="{ finished: isComplete(task) }">{{ task.title || '未命名任务' }}</span>
           <TaskRowLabels v-if="todoTags && !timeline" :tags="todoTags(task.id)" />
@@ -846,7 +852,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           <span v-if="selected.workItemType==='note'"><i class="ri-sticky-note-line" /> 笔记</span>
           <span v-else-if="selected.status==='已放弃'">已放弃</span>
           <label v-else class="detail-completion">
-            <TaskProgressCircle :status="progressStatus(selected)" :priority="taskPriority(selected)" :checkbox-label="`完成 ${selected.title}`" :disabled="!pendingCompletion.has(selected.id) && actions.busy(selected.id)" @toggle="toggleCompletion(selected.id)" />
+            <TaskProgressCircle :status="progressStatus(selected)" :priority="taskPriority(selected)" :checkbox-label="`完成 ${selected.title}`" :disabled="!pendingCompletion.has(selected.id) && completionLocked(selected.id)" @toggle="toggleCompletion(selected.id)" />
             <span v-if="!hideGroups || pendingCompletion.has(selected.id)">{{ pendingCompletion.has(selected.id) ? '3 秒内可取消' : selected.status === '已完成' ? '已完成' : '未完成' }}</span>
           </label>
           <span v-if="selected.status !== '已完成' && selected.status!=='已放弃' && selected.workItemType!=='note'" ref="statusAnchor" class="property-anchor">
@@ -899,7 +905,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         </h2>
         <TaskHashLabels :key="'hash:' + selected.id" :anchor="titleField" :editor="labelEditor" />
         <div ref="descriptionHost" :key="selected.id" class="checklist-description">
-          <MarkdownEditor hide-image-button hide-character-count markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar v-model="description" bare allow-h1 slash-commands :polishable="false" :min-height="144" placeholder="添加描述，输入 / 插入内容" @upload-image="uploadImage" @upload-file="uploadEditorFile" />
+          <MarkdownEditor hide-image-button hide-character-count markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" disable-selection-menu hide-toolbar v-model="description" bare allow-h1 slash-commands :polishable="false" :min-height="144" placeholder="添加描述，输入 / 插入内容" @upload-image="uploadImage" @upload-file="uploadEditorFile" />
         </div>
         <div class="detail-secondary-actions">
         <TaskLabelEditor ref="labelEditor" compact :key="selected.id" :task-id="props.itemRefs[selected.id]?.taskId ?? selected.id" :sub-id="props.itemRefs[selected.id]?.subId" />
@@ -916,7 +922,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           <WaoButton v-else-if="canAddChild" class="add-child-button" variant="ghost" :disabled="childBlocked" @click="startChild(selected.id)"><i class="ri-add-line" aria-hidden="true"></i>添加子任务</WaoButton>
           <div v-for="child in directChildren" :key="child.id" class="detail-subtask" @contextmenu.capture="openChecklistMenu($event, child.id)" @keydown="openChecklistMenu($event, child.id)">
             <i v-if="child.workItemType==='note' || child.status==='已放弃'" :class="child.workItemType==='note'?'ri-sticky-note-line':'ri-close-circle-line'" :aria-label="child.workItemType==='note'?'笔记':'已放弃'"></i>
-            <TaskProgressCircle v-else :status="progressStatus(child)" :priority="taskPriority(child)" :disabled="!pendingCompletion.has(child.id) && actions.busy(child.id)" :checkbox-label="`完成子任务 ${child.title}`" @toggle="toggleCompletion(child.id)" />
+            <TaskProgressCircle v-else :status="progressStatus(child)" :priority="taskPriority(child)" :disabled="!pendingCompletion.has(child.id) && completionLocked(child.id)" :checkbox-label="`完成子任务 ${child.title}`" @toggle="toggleCompletion(child.id)" />
             <button class="child-title" :class="{ finished: isComplete(child) }" @click="selectChild(child.id)">{{ child.title || '未命名任务' }}</button>
             <TaskAlarmButton v-if="child.workItemType!=='note'" compact v-bind="actions.source(child.id)" />
             <TaskDueDate v-if="child.due && child.workItemType!=='note'" compact :due="child.due" :today="today" :label="relativeDate(child)" :completed="isComplete(child)" :accessible-label="`修改 ${child.title} 的截止日期`" :disabled="actions.busy(child.id)" @change="changeDue($event,child.id)" />

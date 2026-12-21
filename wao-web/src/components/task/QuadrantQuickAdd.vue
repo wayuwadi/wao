@@ -25,6 +25,17 @@ const title = ref(''), id = ref(''), error = ref(''), saving = ref(false)
 const composition = useInputComposition()
 watch(saving, value => emit('saving-change', value), { flush: 'sync' })
 const projects = computed(() => props.navigation ? data.projects.filter(p => p.status !== '已完成') : undefined)
+const selectableProjects = computed(() => projects.value ?? data.projects)
+const isValidProject = (projectId: string) => !projectId || selectableProjects.value.some(p => p.id === projectId)
+const defaultProjectId = () => (props.projectId && isValidProject(props.projectId)) ? props.projectId : ''
+const targetProjectName = computed(() => {
+  if (!fields.value.project) return '收集箱'
+  return data.projectById(fields.value.project)?.name ?? ''
+})
+const placeholder = computed(() => {
+  if (props.navigation) return '输入任务名称，回车添加'
+  return targetProjectName.value ? `添加到「${targetProjectName.value}」，回车保存` : '添加任务，回车保存'
+})
 const storage = () => props.navigation ? sessionStorage : localStorage
 const key = computed(() => props.navigation
   ? `wao-nav-task-draft:${session.account?.accountId}:${session.userId}`
@@ -36,7 +47,17 @@ watch(key, () => {
   expanded.value = false
   confirmed.value=false;title.value = ''; id.value = ''; error.value = ''; saving.value = false
   composition.end()
-  try { const draft = JSON.parse(storage().getItem(key.value) || '{}'); title.value = draft.title || ''; id.value = draft.id || ''; confirmed.value=!!draft.saved; fields.value={...emptyCapture(props.projectId,props.priority),...draft.fields} }
+  try {
+    const draft = JSON.parse(storage().getItem(key.value) || '{}')
+    title.value = draft.title || ''
+    id.value = draft.id || ''
+    confirmed.value = !!draft.saved
+    const loaded = { ...emptyCapture(defaultProjectId(), props.priority), ...draft.fields }
+    if (!confirmed.value && loaded.project && !isValidProject(loaded.project)) {
+      loaded.project = defaultProjectId()
+    }
+    fields.value = loaded
+  }
   catch { error.value = '无法读取草稿' }
 }, { immediate: true, flush: 'sync' })
 function protect() {
@@ -54,7 +75,7 @@ async function submit() {
   const draftKey = key.value, taskId = id.value, taskTitle = title.value.trim()
   const form = input.value?.form, restoreInput = !!form?.contains(document.activeElement)
   try {
-    if (!confirmed.value && fields.value.project && projects.value && !projects.value.some(p => p.id === fields.value.project)) {
+    if (!confirmed.value && fields.value.project && !isValidProject(fields.value.project)) {
       throw new Error('所选清单暂不可用，请重新选择或存入收集箱')
     }
     const payload={...capturePayload(fields.value),title:taskTitle,desc:'',owner:session.userId}
@@ -113,7 +134,7 @@ onBeforeUnmount(() => document.removeEventListener('click', outsideClick, true))
   <form class="quadrant-quick-add" :class="{ navigation, compact: !navigation }" :aria-label="`在${label}添加任务`" @submit.prevent="submit" @compositionstart="composition.start" @compositionend="composition.end" @keydown="composition.guard" @keydown.esc="onEscape">
     <div class="input-row">
       <i v-if="!navigation" class="ri-add-line add-mark" aria-hidden="true" />
-      <input ref="input" v-model="title" :aria-label="`${label}任务名称`" :placeholder="navigation ? '输入任务名称，回车添加' : '添加任务，回车保存'" :disabled="saving || confirmed" @input="protect" @keydown="inputKey" />
+      <input ref="input" v-model="title" :aria-label="`${label}任务名称`" :placeholder="placeholder" :disabled="saving || confirmed" @input="protect" @keydown="inputKey" />
       <WaoButton v-if="navigation" type="submit" variant="primary" :loading="saving" :disabled="!title.trim()">
         {{ saving ? '保存中…' : confirmed ? '重试标签' : error ? '重试' : '添加任务' }}
       </WaoButton>

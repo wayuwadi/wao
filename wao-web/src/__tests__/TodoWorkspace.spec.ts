@@ -89,6 +89,64 @@ describe('task workspace',()=>{
   } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
  })
 
+ it('选中文件夹后列表与四象限快捷添加默认落入首个子清单并留在当前视图，支持切换子清单，空文件夹回落收集箱',async()=>{
+  const data=useDataStore()
+  const [first,second]=data.projects
+  const raw=JSON.stringify({
+   folders:[{id:'amer',name:'Amer'},{id:'empty',name:'空目录'}],
+   assignments:{[first!.id]:'amer',[second!.id]:'amer'},
+   order:['folder:amer','project:'+second!.id,'project:'+first!.id,'folder:empty'],
+  })
+  vi.mocked(fetchPreference).mockImplementation(async id=>id==='todo-list-folders-v1'?raw:'')
+  const add=vi.spyOn(data,'addTask').mockImplementation(async(payload,id)=>{
+   const task={...data.tasks[0]!,...payload,id:id!,subs:[]}
+   data.tasks.push(task)
+   return {task,persisted:true}
+  })
+  const w=mount(TodoView,options)
+  try {
+   await flushPromises()
+   await w.get('[data-scope="folder:amer"] .folder-heading').trigger('click')
+   await flushPromises()
+   const quickInput=w.get<HTMLInputElement>('input[aria-label="添加任务"]')
+   expect(quickInput.attributes('placeholder')).toBe(`添加任务到「${second!.name}」`)
+   await quickInput.setValue('列表新建任务')
+   await w.get('form.quick-add').trigger('submit')
+   await flushPromises()
+   expect(add).toHaveBeenCalledWith(expect.objectContaining({project:second!.id,title:'列表新建任务'}),expect.any(String))
+   expect(w.findAll('.checklist-row').some(row=>row.text().includes('列表新建任务'))).toBe(true)
+
+   await w.get('[data-scope="folder:amer"] .folder-heading span').trigger('contextmenu')
+   await w.get('[aria-label="四象限"]').trigger('click')
+   await flushPromises()
+   const quadrant=w.getComponent(TaskQuadrantView)
+   expect(quadrant.props('addProjectId')).toBe(second!.id)
+   expect(quadrant.props('hideListName')).toBe(false)
+   await w.get('[aria-label^="在"][aria-label$="新建任务"]').trigger('click')
+   await flushPromises()
+   const qInput=w.get<HTMLInputElement>('.quadrant-quick-add input')
+   expect(qInput.attributes('placeholder')).toBe(`添加到「${second!.name}」，回车保存`)
+   await qInput.setValue('象限默认子清单任务')
+   await w.get('.quadrant-quick-add').trigger('submit')
+   await flushPromises()
+   expect(add).toHaveBeenLastCalledWith(expect.objectContaining({project:second!.id,title:'象限默认子清单任务'}),expect.any(String))
+   expect(w.findAll('.quadrant-task').some(row=>row.text().includes('象限默认子清单任务'))).toBe(true)
+
+   await w.get('.quadrant-quick-add [aria-label="任务选项"]').trigger('click')
+   await w.get('.quadrant-quick-add [aria-label="所属清单"]').setValue(first!.id)
+   expect(qInput.attributes('placeholder')).toBe(`添加到「${first!.name}」，回车保存`)
+   await qInput.setValue('象限切换子清单任务')
+   await w.get('.quadrant-quick-add').trigger('submit')
+   await flushPromises()
+   expect(add).toHaveBeenLastCalledWith(expect.objectContaining({project:first!.id,title:'象限切换子清单任务'}),expect.any(String))
+   expect(w.findAll('.quadrant-task').some(row=>row.text().includes('象限切换子清单任务'))).toBe(true)
+
+   await w.get('[data-scope="folder:empty"] .folder-heading').trigger('click')
+   await flushPromises()
+   expect(w.get<HTMLInputElement>('input[aria-label="添加任务"]').attributes('placeholder')).toBe('添加任务到「收集箱」')
+  } finally { w.unmount(); vi.mocked(fetchPreference).mockResolvedValue('') }
+ })
+
  it('右键文件夹独立切换汇总视图，键盘和更多菜单保留勾选与文件夹操作',async()=>{
   const data=useDataStore()
   const project=data.projects[0]!

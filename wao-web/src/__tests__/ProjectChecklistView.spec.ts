@@ -27,7 +27,7 @@ function setup(error = false, realEditor = false, attach = false, visible = ref(
   const wrapper = mount(ProjectChecklistView, {
     attachTo: attach ? document.body : undefined,
     props: { items: projection.items, contextItems: projection.items, itemRefs: projection.refs, showDone: false, collapsed: [], query: '' },
-    global: { provide: { [pageVisibleKey as symbol]: visible }, stubs: { RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' }, TaskDocuments: true, CellMenu: { template: '<div><slot /></div>' }, MarkdownEditor: realEditor ? false : { name: 'MarkdownEditor', props: ['modelValue', 'bare'], template: '<div>{{ modelValue }}</div>' } } },
+    global: { provide: { [pageVisibleKey as symbol]: visible }, stubs: { RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' }, TaskDocuments: true, CellMenu: { template: '<div><slot /></div>' }, MarkdownEditor: realEditor ? false : { name: 'MarkdownEditor', props: { modelValue: String, bare: Boolean, disableSelectionMenu: Boolean }, template: '<div>{{ modelValue }}</div>' } } },
   })
   return { data, wrapper }
 }
@@ -601,6 +601,7 @@ describe('项目清单详情', () => {
     expect(wrapper.find('.slash-menu').exists() || document.querySelector('.slash-menu') !== null).toBe(true)
     await wrapper.get('.tiptap').trigger('keydown', { key: 'Enter' })
     editor.commands.insertContent('一级验收')
+    ;(component.vm as unknown as { flush?: () => void }).flush?.()
     await flushPromises()
     expect(wrapper.get('.tiptap h1').text()).toBe('一级验收')
     expect(data.tasks[0]!.desc).toContain('# 一级验收')
@@ -669,6 +670,52 @@ describe('项目清单详情', () => {
     wrapper.unmount(); await flushPromises()
     expect(state).toHaveBeenCalledWith('parent', 'child', '已完成')
     expect(state).toHaveBeenCalledWith('parent', 'second', '已完成')
+  })
+  it('taskSaveState 为 saving 期间触发 3 秒延迟完成不丢勾选且正常落盘', async () => {
+    vi.useFakeTimers()
+    const { data, wrapper } = setup()
+    vi.spyOn(data, 'taskSaveState').mockReturnValue('saving')
+    const flush = vi.spyOn(data, 'flushTask').mockResolvedValue()
+    const patch = vi.spyOn(data, 'patchTask').mockImplementation((id, values) => Object.assign(data.taskById(id)!, values))
+    const subState = vi.spyOn(data, 'setSubState').mockImplementation((taskId, subId, state) => {
+      const sub = data.subById(taskId, subId)
+      if (sub) { sub.done = state === '已完成'; sub.status = state === '已完成' || state === '未开始' ? undefined : state }
+    })
+    try {
+      const parentCheck = wrapper.get('[aria-label="完成 父任务"]')
+      const childCheck = wrapper.get('[aria-label="完成 子任务"]')
+      expect(parentCheck.attributes('disabled')).toBeUndefined()
+      expect(childCheck.attributes('disabled')).toBeUndefined()
+      await parentCheck.setValue(true)
+      await childCheck.setValue(true)
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(patch).toHaveBeenCalledWith('parent', { status: '已完成' })
+      expect(subState).toHaveBeenCalledWith('parent', 'child', '已完成')
+      expect(flush).toHaveBeenCalledWith('parent')
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+  it('标题输入框聚焦期间外部标题变化不覆写正在输入的内容，且详情编辑器禁用选区浮条', async () => {
+    const { data, wrapper } = setup(false, false, true)
+    const editorStub = wrapper.getComponent({ name: 'MarkdownEditor' })
+    expect(editorStub.props('disableSelectionMenu')).toBe(true)
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="任务标题"]')
+    input.element.focus()
+    await input.setValue('')
+    data.tasks[0]!.title = '外部回包标题'
+    await flushPromises()
+    expect(input.element.value).toBe('')
+    await input.trigger('blur')
+    await flushPromises()
+    expect(input.element.value).toBe('外部回包标题')
+    input.element.focus()
+    await input.setValue('正在编辑的新标题')
+    data.tasks[0]!.title = '再次外部同步标题'
+    await flushPromises()
+    expect(input.element.value).toBe('正在编辑的新标题')
+    await wrapper.get('[data-task-id="sub:parent:child"] .task-select').trigger('click')
+    await flushPromises()
+    expect(input.element.value).toBe('子任务')
   })
   it('完成保留三秒，可再次点击取消且不改原状态；到期才保存并隐藏', async () => {
     vi.useFakeTimers()

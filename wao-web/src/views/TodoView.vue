@@ -12,6 +12,7 @@ import { useTaskNlQueueStore } from '@/stores/taskNlQueue'
 import TaskBatchActions from '@/components/task/TaskBatchActions.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { emptyCapture, capturePayload, type CaptureFields } from '@/utils/taskCapture'
+import { taskDirectory, type DirectoryRow } from '@/utils/taskOrganization'
 import { searchProjectTasks } from '@/utils/projectTaskSearch'
 import { useTodoTaskMove } from '@/composables/todoTaskMove'
 import { useTodoSidebarDrop } from '@/composables/todoSidebarDrop'
@@ -144,11 +145,17 @@ const activeFolder = computed(() => isFolder.value
 watch([isFolder, activeFolder, () => folders.value?.loaded], ([selected, folder, loaded]) => {
  if (selected && loaded && !folder) selection.value = 'all'
 })
-const folderItems = computed(() => {
+const folderProjects = computed(() => {
  const folder = activeFolder.value
- const assignments = folders.value?.settings?.assignments
- if (!folder || !assignments) return []
- const ids = new Set(data.projects.filter(project => assignments[project.id] === folder.id).map(project => project.id))
+ const settings = folders.value?.settings
+ if (!folder || !settings) return []
+ return taskDirectory(data.projects, settings)
+  .filter((row): row is Extract<DirectoryRow, { kind: 'project' }> => row.kind === 'project' && row.parent === folder.id)
+  .map(row => row.item)
+})
+const folderItems = computed(() => {
+ if (!folderProjects.value.length) return []
+ const ids = new Set(folderProjects.value.map(project => project.id))
  return projection.value.items.filter(task => task.project && ids.has(task.project))
 })
 const contextItems = computed(() => {
@@ -184,18 +191,22 @@ const filtered = computed(() => scope.value.filter(task => {
 }))
 const searched = computed(()=>query.value.trim() ? searchProjectTasks(filtered.value,query.value).map(hit=>hit.task) : filtered.value)
 const heading = computed(() => activeFolder.value?.name ?? nav.find(x=>x.id===selection.value)?.name ?? (selection.value.startsWith('project:') ? data.projects.find(p=>p.id===selection.value.slice(8))?.name : selection.value.startsWith('tag:') ? '# '+selection.value.slice(4) : ({completed:'已完成',abandoned:'已放弃',review:'每日回顾',legacy:'所有'} as Record<string,string>)[selection.value]) ?? '任务')
-const destinationProject = computed(() => selection.value.startsWith('project:') ? data.projectById(selection.value.slice(8)) : undefined)
-const hideListName = computed(() => selection.value === 'inbox' || !!destinationProject.value)
+const destinationProject = computed(() => {
+ if (selection.value.startsWith('project:')) return data.projectById(selection.value.slice(8))
+ if (isFolder.value) return folderProjects.value[0]
+ return undefined
+})
+const hideListName = computed(() => selection.value === 'inbox' || (selection.value.startsWith('project:') && !!destinationProject.value))
 const destinationName = computed(() => destinationProject.value?.name ?? (selection.value.startsWith('project:') ? '当前清单' : '收集箱'))
 const showDone = computed(() => showingCompleted.value || view.value.showDone || !!query.value.trim())
 const quickFields = ref<CaptureFields>(emptyCapture())
-watch(destinationProject, p => { if (!quick.value.trim()) quickFields.value.project=p?.id??'' })
 const quickSaved=ref(false)
 const quick = ref(''), quickError = ref(''), creating = ref(false), quickId = ref('')
 const draftKey = computed(() => `wao-todo-quick:${labels.identity}`)
 let quickGeneration = 0
 onBeforeUnmount(()=>{quickGeneration++})
 watch(draftKey,()=>{ quickGeneration++; creating.value=false; quickError.value=''; try { const v=JSON.parse(localStorage.getItem(draftKey.value)||'null'); quick.value=v?.title||'';quickId.value=v?.id||'';quickSaved.value=!!v?.saved;quickFields.value={...emptyCapture(destinationProject.value?.id),...v?.fields} } catch { quickError.value='无法读取新任务草稿' } },{immediate:true,flush:'sync'})
+watch(destinationProject, p => { if (!quick.value.trim()) quickFields.value.project=p?.id??'' }, { immediate:true })
 function protect() { try { quickId.value ||= crypto.randomUUID().replace(/-/g,''); localStorage.setItem(draftKey.value,JSON.stringify({title:quick.value,id:quickId.value,fields:quickFields.value,saved:quickSaved.value})) } catch { quickError.value='无法保护草稿，请保持页面直到保存成功' } }
 watch(quickFields, protect, {deep:true})
 async function add() {

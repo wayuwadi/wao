@@ -5,7 +5,12 @@ import QuadrantQuickAdd from '@/components/task/QuadrantQuickAdd.vue'
 import { seedDataStore } from './helpers/seedDataStore'
 import { useDataStore } from '@/stores/data'
 
-beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); seedDataStore() })
+beforeEach(() => {
+  localStorage.clear()
+  setActivePinia(createPinia())
+  const data = seedDataStore()
+  data.projects.push({ ...data.projects[0]!, id: 'current-list', name: '当前清单' })
+})
 const mountAdd = () => mount(QuadrantQuickAdd, { props: { priority: 'P1', projectId: 'current-list', label: '重要不紧急' } })
 
 it('在当前清单及对应象限创建，失败后重试同一任务且保留输入', async () => {
@@ -151,4 +156,51 @@ it('象限保存期间切换到其他输入后，不抢回焦点', async () => {
     finish({ task: data.tasks[0]!, persisted: true }); await flushPromises()
     expect(document.activeElement).toBe(nextInput)
   } finally { w.unmount(); nextInput.remove() }
+})
+
+it('非导航模式下本地草稿残留已删清单 ID 时自动重置，清单中途失效则拦截提交不产生未知清单', async () => {
+  const data = useDataStore()
+  const add = vi.spyOn(data, 'addTask').mockImplementation(async (payload, id) => ({
+    task: { ...data.tasks[0]!, ...payload, id: id! },
+    persisted: true,
+  }))
+  const draftKey = 'wao-quadrant-draft:undefined::current-list:P1'
+  localStorage.setItem(draftKey, JSON.stringify({
+    title: '草稿残留已删清单',
+    id: 'stale-draft-1',
+    saved: false,
+    fields: { project: 'deleted-list-id', pr: 'P1', due: '', start: '', startAt: '', endAt: '', tags: '' },
+  }))
+  const w = mountAdd()
+  try {
+    expect(w.get<HTMLInputElement>('input').attributes('placeholder')).toBe('添加到「当前清单」，回车保存')
+    expect(w.get<HTMLSelectElement>('[aria-label="所属清单"]').element.value).toBe('current-list')
+    await w.get('form').trigger('submit'); await flushPromises()
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ project: 'current-list', title: '草稿残留已删清单' }), 'stale-draft-1')
+  } finally { w.unmount() }
+
+  add.mockClear()
+  const inboxDraftKey = 'wao-quadrant-draft:undefined:::P1'
+  localStorage.setItem(inboxDraftKey, JSON.stringify({
+    title: '无默认清单回落收集箱',
+    id: 'stale-draft-2',
+    saved: false,
+    fields: { project: 'deleted-list-id', pr: 'P1', due: '', start: '', startAt: '', endAt: '', tags: '' },
+  }))
+  const inboxW = mount(QuadrantQuickAdd, { props: { priority: 'P1', projectId: '', label: '重要不紧急' } })
+  try {
+    expect(inboxW.get<HTMLSelectElement>('[aria-label="所属清单"]').element.value).toBe('')
+    await inboxW.get('form').trigger('submit'); await flushPromises()
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ project: '', title: '无默认清单回落收集箱' }), 'stale-draft-2')
+  } finally { inboxW.unmount() }
+
+  add.mockClear()
+  const runtimeW = mountAdd()
+  try {
+    data.projects = data.projects.filter(p => p.id !== 'current-list')
+    await runtimeW.get('input').setValue('中途失效清单')
+    await runtimeW.get('form').trigger('submit'); await flushPromises()
+    expect(add).not.toHaveBeenCalled()
+    expect(runtimeW.get('[role="alert"]').text()).toContain('所选清单暂不可用')
+  } finally { runtimeW.unmount() }
 })
