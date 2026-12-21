@@ -414,4 +414,90 @@ describe('DrawingsGalleryView', () => {
 
     wrapper.unmount()
   })
+
+  it('主窗口画板冲突时左侧导航切模块先落盘草稿后直接放行（含退回画板墙后），离开应用壳弹出逃生确认框', async () => {
+    const ensureLocalDraft = vi.fn().mockResolvedValue(true)
+    const downloadDraft = vi.fn()
+    const DrawingStub = defineComponent({
+      props: { drawingId: String, delegateRouteLeave: Boolean },
+      setup(props) {
+        return {
+          flush: async () => {
+            throw Object.assign(new Error('内容已修改，请刷新后重试'), { status: 409 })
+          },
+          ensureLocalDraft,
+          downloadDraft,
+          inspectUnsaved: () => ({
+            id: props.drawingId,
+            title: '20261215 SAP 入湖',
+            dirty: true,
+            conflict: true,
+            error: '内容已修改，请刷新后重试',
+            durable: true,
+          }),
+        }
+      },
+      template: '<div class="embedded-drawing-stub" :data-delegate="String(!!delegateRouteLeave)">{{ drawingId }}</div>',
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/drawings', component: DrawingsGalleryView, meta: { tabKind: 'module', module: 'drawings' } },
+        { path: '/todo', component: { template: '<div class="todo-stub">待办</div>' }, meta: { tabKind: 'module', module: 'todo' } },
+        { path: '/notes', component: { template: '<div class="notes-stub">小记</div>' }, meta: { tabKind: 'module', module: 'notes' } },
+        { path: '/public-exit', component: { template: '<div class="public-stub">公开页</div>' }, meta: { public: true } },
+      ],
+    })
+    await router.push('/drawings')
+    await router.isReady()
+
+    const wrapper = mount(
+      { template: '<router-view v-slot="{ Component }"><keep-alive><component :is="Component" /></keep-alive></router-view>' },
+      {
+        attachTo: document.body,
+        global: { plugins: [pinia, router], stubs: { DrawingsView: DrawingStub } },
+      },
+    )
+    try {
+      await flushPromises()
+      await wrapper.findAll('.drawing-card')[0]!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.embedded-drawing-stub').attributes('data-delegate')).toBe('true')
+
+      // 1. 左侧导航 / ⌘⇧T 切到 /todo：落盘本机草稿后直接放行，不再静默锁死
+      await router.push('/todo')
+      await flushPromises()
+      expect(ensureLocalDraft).toHaveBeenCalledTimes(1)
+      expect(router.currentRoute.value.path).toBe('/todo')
+
+      // 2. 返回草图并用逃生框退回画板墙（冲突编辑器仍保活在 mountedEditorIds），再切 /notes 依然放行
+      await router.push('/drawings')
+      await flushPromises()
+      await wrapper.get('.gallery-home-tab').trigger('click')
+      await flushPromises()
+      const buttons = () => Array.from(document.body.querySelectorAll('button'))
+      buttons().find(btn => btn.textContent?.includes('保留本机草稿并离开'))?.click()
+      await flushPromises()
+      await router.push('/notes')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/notes')
+
+      // 3. 离开应用壳（public/非 tabKind 路由）弹出逃生确认框，确认保留本机草稿后完成跳转
+      await router.push('/drawings')
+      await flushPromises()
+      const leavePromise = router.push('/public-exit')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/drawings')
+      expect(document.body.textContent).toContain('画板尚未保存，是否离开草图页面？')
+      buttons().find(btn => btn.textContent?.includes('保留本机草稿并离开'))?.click()
+      await leavePromise
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/public-exit')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

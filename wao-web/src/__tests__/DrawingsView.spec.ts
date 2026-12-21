@@ -1146,4 +1146,50 @@ describe('个人草图优化', () => {
       vi.useRealTimers()
     }
   })
+
+  it('embedded 画板冲突时切换 tabKind 路由落盘草稿后直接放行，delegateRouteLeave 时不注册重复守卫', async () => {
+    vi.useFakeTimers()
+    try {
+      const makeRouter = (delegate: boolean) => createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/drawings', component: DrawingsView, props: { drawingId: 'dr1', embedded: true, delegateRouteLeave: delegate }, meta: { tabKind: 'module' } },
+          { path: '/todo', component: { template: '<div class="todo">待办</div>' }, meta: { tabKind: 'module' } },
+        ],
+      })
+
+      // 1. 未委托（embedded 独立挂载）时遇到 409 冲突，本机草稿落盘后允许切至 /todo
+      const routerA = makeRouter(false)
+      await routerA.push('/drawings')
+      await routerA.isReady()
+      const wrapperA = mount({ template: '<router-view />' }, { global: { plugins: [routerA] } })
+      await flushPromises()
+      vi.mocked(saveDrawing).mockRejectedValueOnce(new Error('内容已修改，请刷新后重试'))
+      wrapperA.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"c1"}],"appState":{}}')
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+      expect(wrapperA.find('.error-banner.conflict').exists()).toBe(true)
+      await routerA.push('/todo')
+      await flushPromises()
+      expect(routerA.currentRoute.value.path).toBe('/todo')
+      wrapperA.unmount()
+
+      // 2. delegateRouteLeave 为 true 时，即使本机草稿写入失败也不由子组件静默拦截路由
+      const { writeDrawingDraft } = await import('@/utils/drawingDrafts')
+      vi.mocked(writeDrawingDraft).mockRejectedValueOnce(new Error('磁盘已满'))
+      const routerB = makeRouter(true)
+      await routerB.push('/drawings')
+      await routerB.isReady()
+      const wrapperB = mount({ template: '<router-view />' }, { global: { plugins: [routerB] } })
+      await flushPromises()
+      wrapperB.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"c2"}],"appState":{}}')
+      await flushPromises()
+      await routerB.push('/todo')
+      await flushPromises()
+      expect(routerB.currentRoute.value.path).toBe('/todo')
+      wrapperB.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

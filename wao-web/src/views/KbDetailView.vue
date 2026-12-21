@@ -162,6 +162,7 @@ async function keepDraftAndLeave() {
   if (!prompt || unsavedLeaveBusy.value) return
   unsavedLeaveBusy.value = true
   try {
+    await drawingEditor.value?.ensureLocalDraft?.().catch(() => undefined)
     await data.flushLocalDocDraft(prompt.docId).catch(() => undefined)
     await executeUnsavedLeave(prompt)
   } finally {
@@ -221,8 +222,9 @@ async function canSwitchDocument(proceed?: () => Promise<void> | void) {
     return true
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : '尚未保存，请重试后再切换'
+    const isConflict = drawingEditor.value?.inspectUnsaved?.()?.conflict ?? Boolean(id && data.docConflicts[id])
     if (id && proceed) {
-      openUnsavedLeavePrompt(id, message, Boolean(data.docConflicts[id]), proceed)
+      openUnsavedLeavePrompt(id, message, isConflict, proceed)
     } else {
       toast(message, 'ri-error-warning-line')
     }
@@ -2194,7 +2196,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             </div>
 
             <KnowledgeSheet v-if="pageType === 'spreadsheet'" ref="sheetEditor" :document-id="docId ?? undefined" :content="bodyContent" :disabled="!!(docId && data.docConflicts[docId])" @change="onContentChange" />
-            <KnowledgeDrawing v-else-if="pageType === 'drawing' && base?.drawingId" ref="drawingEditor" :key="base.drawingId" :drawing-id="base.drawingId" embedded external-title />
+            <KnowledgeDrawing v-else-if="pageType === 'drawing' && base?.drawingId" ref="drawingEditor" :key="base.drawingId" :drawing-id="base.drawingId" embedded delegate-route-leave external-title />
             <MarkdownEditor v-bind="DOCUMENT_EDITOR_FEATURES" v-else
               ref="documentEditor"
               :key="docId ?? 'empty-doc'"

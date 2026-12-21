@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch, type Ref } from 'vue'
-import { routeLocationKey } from 'vue-router'
+import { onBeforeRouteLeave, routerKey, routeLocationKey } from 'vue-router'
 import {
   copyDrawing,
   createDrawing,
@@ -69,6 +69,7 @@ const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const tabPanelId = `drawings-gallery-panel-${useId()}`
 const drawingWindow = !props.detachedWindow && desktopHost()?.drawingWindow ? useDrawingWindow() : null
 const localRoute = inject(routeLocationKey, null)
+const localRouter = inject(routerKey, null)
 const quickDrawing = inject<Ref<boolean> | null>('wao-quick-drawing', null)
 const workspaceState = computed(() => drawingWorkspace(session.account?.accountId, session.userId))
 
@@ -104,7 +105,7 @@ interface EmbeddedDrawingEditorHandle {
   toggleFullscreen?: () => void
   openMoreMenu?: (event: MouseEvent) => void
 }
-type UnsavedExitIntent = 'switch' | 'close-tab' | 'gallery' | 'dock'
+type UnsavedExitIntent = 'switch' | 'close-tab' | 'gallery' | 'dock' | 'leave'
 interface UnsavedExitPrompt {
   drawingId: string
   title: string
@@ -459,6 +460,7 @@ function persistOpenTabs() {
 function promptTitleFor(intent: UnsavedExitIntent) {
   if (intent === 'dock') return '画板尚未保存，是否收回主窗口？'
   if (intent === 'close-tab') return '画板尚未保存，是否关闭页签？'
+  if (intent === 'leave') return '画板尚未保存，是否离开草图页面？'
   return '画板尚未保存，是否离开当前画板？'
 }
 
@@ -472,8 +474,9 @@ function openUnsavedPrompt(
   intent: UnsavedExitIntent,
   reason: string,
   proceed: () => Promise<void> | void,
+  targetId?: string,
 ) {
-  const id = activeId.value
+  const id = targetId || activeId.value
   if (!id) return false
   const editor = editorRefs.get(id)
   const inspected = editor?.inspectUnsaved?.()
@@ -647,8 +650,12 @@ async function openDrawing(file: DrawingFileSummary) {
   const leavingId = activeId.value
   if (leavingId) {
     tabBusy.value = true
-    const result = await flushCurrentEditor()
-    tabBusy.value = false
+    let result: { ok: boolean; error?: string }
+    try {
+      result = await flushCurrentEditor()
+    } finally {
+      tabBusy.value = false
+    }
     if (!result.ok) {
       openUnsavedPrompt('switch', result.error || '', () => finishOpenDrawing(file, leavingId))
       return
@@ -684,8 +691,12 @@ async function closeTab(id: string) {
   const closingActive = activeId.value === id
   if (closingActive) {
     tabBusy.value = true
-    const result = await flushCurrentEditor()
-    tabBusy.value = false
+    let result: { ok: boolean; error?: string }
+    try {
+      result = await flushCurrentEditor()
+    } finally {
+      tabBusy.value = false
+    }
     if (!result.ok) {
       openUnsavedPrompt('close-tab', result.error || '', () => finishCloseTab(id, index, true))
       return
@@ -705,8 +716,12 @@ async function backToGallery() {
   if (tabBusy.value || !activeId.value) return
   const leavingId = activeId.value
   tabBusy.value = true
-  const result = await flushCurrentEditor()
-  tabBusy.value = false
+  let result: { ok: boolean; error?: string }
+  try {
+    result = await flushCurrentEditor()
+  } finally {
+    tabBusy.value = false
+  }
   if (!result.ok) {
     openUnsavedPrompt('gallery', result.error || '', () => finishBackToGallery(leavingId))
     return
@@ -735,12 +750,81 @@ function dockDetachedWindow() {
 }
 
 function closeActiveDrawing(): boolean {
+  if (unsavedPromptBusy.value) return true
   if (!activeId.value) return false
   void closeTab(activeId.value)
   return true
 }
 
 if (!props.detachedWindow) useContentTabClose(closeActiveDrawing)
+
+let bypassRouteLeave = false
+if (!props.detachedWindow && localRouter) {
+  onBeforeRouteLeave(async to => {
+    if (bypassRouteLeave) return true
+    const dirtyEditors: { id: string; editor: EmbeddedDrawingEditorHandle; state: NonNullable<ReturnType<NonNullable<EmbeddedDrawingEditorHandle['inspectUnsaved']>>> }[] = []
+    for (const id of mountedEditorIds.value) {
+      const editor = editorRefs.get(id)
+      const state = editor?.inspectUnsaved?.()
+      if (editor && state?.dirty) dirtyEditors.push({ id, editor, state })
+    }
+    if (!dirtyEditors.length) return true
+
+    let undurableEntry: (typeof dirtyEditors)[number] | undefined
+    for (const entry of dirtyEditors) {
+      const durable = entry.editor.ensureLocalDraft ? await entry.editor.ensureLocalDraft() : true
+      if (!durable && !undurableEntry) undurableEntry = entry
+    }
+
+    const proceedToTarget = async () => {
+      bypassRouteLeave = true
+      try {
+        await localRouter.push(to.fullPath)
+      } finally {
+        bypassRouteLeave = false
+      }
+    }
+
+    if (to.meta.tabKind && !to.meta.public) {
+      if (!undurableEntry) {
+        unsavedPrompt.value = null
+        return true
+      }
+      openUnsavedPrompt(
+        'leave',
+        undurableEntry.state.error || '本机草稿未能写入，请先导出备份后再离开。',
+        proceedToTarget,
+        undurableEntry.id,
+      )
+      return false
+    }
+
+    let blockingEntry: (typeof dirtyEditors)[number] | undefined
+    let blockingError = ''
+    for (const entry of dirtyEditors) {
+      if (entry.state.conflict) {
+        blockingEntry = entry
+        blockingError = entry.state.error || '云端已有新版本，本机草稿尚未合并'
+        break
+      }
+      if (entry.editor.flush) {
+        try {
+          await entry.editor.flush()
+        } catch (cause) {
+          blockingEntry = entry
+          blockingError = cause instanceof Error ? cause.message : '当前画板尚未保存'
+          break
+        }
+      }
+    }
+    if (!blockingEntry) {
+      unsavedPrompt.value = null
+      return true
+    }
+    openUnsavedPrompt('leave', blockingError, proceedToTarget, blockingEntry.id)
+    return false
+  })
+}
 
 async function prepareWindowMove() {
   if (tabBusy.value || busy.value) throw new Error('请先完成当前草图操作')
@@ -1206,6 +1290,7 @@ onBeforeUnmount(() => {
           :drawing-id="id"
           :initial-file="initialFileFor(id)"
           embedded
+          delegate-route-leave
           external-title
           hide-toolbar
         />

@@ -99,7 +99,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
-const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; externalTitle?: boolean; minimalToolbar?: boolean; hideToolbar?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
+const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; delegateRouteLeave?: boolean; externalTitle?: boolean; minimalToolbar?: boolean; hideToolbar?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -1844,12 +1844,24 @@ useSaveBeforeRefresh(async () => {
 })
 // TabWorkspace keeps this editor mounted. An outstanding cloud PUT may take two
 // minutes, but switching modules only requires the latest recoverable local draft.
-if (localRouter) onBeforeRouteLeave(async to => {
-  if (props.embedded || !to.meta.tabKind || to.meta.public) return settleEdits(!props.embedded)
+// Containers that own multi-tab or document escape prompts pass delegateRouteLeave
+// so an embedded editor never silently vetoes sidebar navigation.
+if (localRouter && !props.delegateRouteLeave) onBeforeRouteLeave(async to => {
+  if (!to.meta.tabKind || to.meta.public) {
+    if (conflict.value) {
+      window.dispatchEvent(new Event('wao-flush-drawing'))
+      await nextTick()
+      if (!hasDurableScene()) await persistDraft()
+      return hasDurableScene()
+    }
+    return settleEdits(!props.embedded)
+  }
   if (editingTitle.value) {
     await saveTitle()
     if (editingTitle.value) return false
   }
+  window.dispatchEvent(new Event('wao-flush-drawing'))
+  await nextTick()
   if (!hasDurableScene()) await persistDraft()
   // An edit or a server acknowledgement can advance the base during the local write.
   if (!hasDurableScene() && !draftError.value && sameOwner()) await persistDraft()
