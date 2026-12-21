@@ -12,11 +12,12 @@ const props = defineProps<{
   }>
   close: () => Promise<void>
   pin: (value: boolean) => Promise<void>
+  initialPinned?: boolean
 }>()
 const editor = ref<HTMLTextAreaElement>()
 const text = ref(''),
   error = ref(''),
-  pinned = ref(false),
+  pinned = ref(Boolean(props.initialPinned)),
   ready = ref(false),
   query = ref('')
 const action = ref<LookupInput['action']>()

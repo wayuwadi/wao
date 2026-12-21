@@ -641,18 +641,23 @@ pub(super) fn open_or_focus(
     room: &str,
     message: Option<u64>,
     toggle: bool,
+    floating: bool,
 ) -> Result<()> {
     let focus_cmd = match message {
         None if toggle && room.is_empty() => "TOGGLE".to_owned(),
         Some(seq) => format!("FOCUS:{room}:{seq}"),
         None => format!("FOCUS:{room}"),
     };
+    let floating_cmd = if floating { "FLOATING:1" } else { "FLOATING:0" };
     let (port, token, exe_path, initial_appearance) = {
         let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
         if refresh_session_alive(&mut mgr) {
             if let Some(session) = mgr.session.as_mut() {
                 if session.label == label {
-                    if writeln!(session.stdin, "{focus_cmd}").is_ok() && session.stdin.flush().is_ok() {
+                    if writeln!(session.stdin, "{floating_cmd}").is_ok()
+                        && writeln!(session.stdin, "{focus_cmd}").is_ok()
+                        && session.stdin.flush().is_ok()
+                    {
                         return Ok(());
                     }
                 }
@@ -674,7 +679,8 @@ pub(super) fn open_or_focus(
     command
         .env("WAO_BRIDGE_PORT", port.to_string())
         .env("WAO_BRIDGE_TOKEN", token)
-        .env("WAO_INITIAL_ROOM", room);
+        .env("WAO_INITIAL_ROOM", room)
+        .env("WAO_INITIAL_FLOATING", if floating { "1" } else { "0" });
     if let Some(seq) = message {
         command.env("WAO_INITIAL_MESSAGE", seq.to_string());
     }

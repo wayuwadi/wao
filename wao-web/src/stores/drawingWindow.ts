@@ -13,32 +13,66 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
   const floating = useFloatingTabsStore()
   const detached = ref(false)
   const moving = ref(false)
+  const alwaysOnTop = ref(false)
   let prepare: Editor | undefined
   let peer: ReturnType<typeof serveDrawingWindow> | undefined
   let token = ''
   let pendingDock = false
+
   function bind(editor: Editor) {
     prepare = editor
-    return () => { if (prepare === editor) prepare = undefined }
+    return () => {
+      if (prepare === editor) prepare = undefined
+    }
   }
+
   function reset() {
     peer?.close()
     peer = undefined
     token = ''
     pendingDock = false
-    detached.value = moving.value = false
+    detached.value = moving.value = alwaysOnTop.value = false
   }
-  watch(() => [session.account?.accountId, session.userId] as const, ([account, member], previous) => {
-    if (account !== previous[0] || member !== previous[1]) reset()
-  }, { flush: 'sync' })
 
-  async function show(action: DrawingAction = { type: 'show' }) {
+  watch(
+    () => [session.account?.accountId, session.userId] as const,
+    ([account, member], previous) => {
+      if (account !== previous[0] || member !== previous[1]) reset()
+    },
+    { flush: 'sync' },
+  )
+
+  async function show(
+    action: DrawingAction = { type: 'show' },
+    options?: { floating?: boolean },
+  ) {
     const current = peer
     if (!detached.value || !current) return
     try {
-      await window.waoDesktop!.drawingWindow!('show', token)
-      if (peer === current) current.send(action)
-    } catch { toast('无法切换到草图窗口，请重试', 'ri-error-warning-line') }
+      const nextFloating = options?.floating
+      await window.waoDesktop!.drawingWindow!(
+        'show',
+        token,
+        nextFloating !== undefined ? { floating: nextFloating } : undefined,
+      )
+      if (peer === current) {
+        if (nextFloating !== undefined) alwaysOnTop.value = nextFloating
+        current.send(action)
+      }
+    } catch {
+      toast('无法切换到草图窗口，请重试', 'ri-error-warning-line')
+    }
+  }
+
+  async function setFloating(pinned: boolean) {
+    const control = window.waoDesktop?.drawingWindow
+    if (!control || !detached.value || !token) return
+    try {
+      await control('set_floating', token, { floating: pinned })
+      alwaysOnTop.value = pinned
+    } catch {
+      toast('无法调整草图置顶状态，请重试', 'ri-error-warning-line')
+    }
   }
 
   async function hide() {
@@ -46,7 +80,9 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     if (!control || moving.value || !detached.value || !token) return
     try {
       await control('hide', token)
-    } catch { toast('无法收起草图窗口，请重试', 'ri-error-warning-line') }
+    } catch {
+      toast('无法收起草图窗口，请重试', 'ri-error-warning-line')
+    }
   }
 
   async function dock() {
@@ -69,34 +105,47 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
 
   async function open(
     drawing?: string,
-    options?: { preferGallery?: boolean; revealOnFailure?: boolean },
+    options?: { preferGallery?: boolean; revealOnFailure?: boolean; floating?: boolean },
   ) {
     const control = window.waoDesktop?.drawingWindow
     if (!control || moving.value) return
-    if (detached.value) return show()
+    if (detached.value) {
+      return show(
+        drawing ? { type: 'show', drawing } : { type: 'show' },
+        options?.floating !== undefined ? { floating: options.floating } : undefined,
+      )
+    }
     moving.value = true
     const attempt = crypto.randomUUID()
     token = attempt
+    const controlOpts =
+      options?.floating !== undefined ? { floating: options.floating } : undefined
     let timer: number | undefined
     try {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
       await nextTick()
       const prepared = prepare ? await prepare() : { drawing }
-      const initial = options?.preferGallery ? { ...prepared, drawing: undefined } : prepared
+      const initial = options?.preferGallery
+        ? { ...prepared, drawing: undefined }
+        : { ...prepared, drawing: drawing || prepared.drawing }
       if (attempt !== token) return
       const ready = new Promise<void>((resolve, reject) => {
-        peer = serveDrawingWindow(attempt, initial, signal => {
+        peer = serveDrawingWindow(attempt, initial, (signal) => {
           if (signal === 'ready') resolve()
           if (signal === 'failed') reject(Error('草图窗口加载失败'))
           if (signal === 'dock') void dock()
         })
         timer = window.setTimeout(() => reject(Error('草图窗口加载超时')), 20000)
       })
-      await Promise.all([control('open', attempt), ready])
+      await Promise.all([
+        controlOpts ? control('open', attempt, controlOpts) : control('open', attempt),
+        ready,
+      ])
       if (attempt !== token) return
-      await control('show', attempt)
+      await (controlOpts ? control('show', attempt, controlOpts) : control('show', attempt))
       if (attempt !== token) return
       detached.value = true
+      alwaysOnTop.value = Boolean(options?.floating)
       floating.dock('drawings')
     } catch (cause) {
       if (attempt !== token) return
@@ -121,28 +170,42 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     }
   }
 
-  async function toggle() {
+  async function toggle(options?: { floating?: boolean }) {
     const control = window.waoDesktop?.drawingWindow
     if (!control || moving.value) return
+    const wantFloating = options?.floating
     if (!detached.value) {
-      await open(undefined, { preferGallery: true, revealOnFailure: true }).catch(() => {})
+      await open(undefined, {
+        preferGallery: true,
+        revealOnFailure: true,
+        ...(wantFloating !== undefined ? { floating: wantFloating } : {}),
+      }).catch(() => {})
       return
     }
     const current = peer
     if (!current || !token) return
     try {
-      await control('toggle', token)
+      if (wantFloating !== undefined) {
+        await control('toggle', token, { floating: wantFloating })
+        alwaysOnTop.value = wantFloating
+      } else {
+        await control('toggle', token)
+      }
     } catch (cause) {
       if (peer !== current) return
       const reason = cause instanceof Error ? cause.message : String(cause)
       if (reason.includes('草图窗口已关闭')) {
         reset()
-        await open(undefined, { preferGallery: true, revealOnFailure: true }).catch(() => {})
+        await open(undefined, {
+          preferGallery: true,
+          revealOnFailure: true,
+          ...(wantFloating !== undefined ? { floating: wantFloating } : {}),
+        }).catch(() => {})
         return
       }
       toast('无法切换草图窗口，请重试', 'ri-error-warning-line')
     }
   }
 
-  return { detached, moving, bind, open, show, hide, toggle }
+  return { detached, moving, alwaysOnTop, bind, open, show, hide, toggle, setFloating }
 })

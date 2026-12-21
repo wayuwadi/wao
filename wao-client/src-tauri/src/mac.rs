@@ -27,6 +27,12 @@ mod lookup;
 #[path = "drawing_window.rs"]
 mod drawing_window;
 
+#[path = "floating_window.rs"]
+mod floating_window;
+
+#[path = "global_shortcuts.rs"]
+mod global_shortcuts;
+
 #[path = "quick_note.rs"]
 mod quick_note;
 
@@ -158,9 +164,12 @@ fn apply_main_window_appearance(
 fn show_main_for_quick_action(app: &tauri::AppHandle, action: &str) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
-        if matches!(action, "note" | "drawing") {
-            let _ = window.emit("quick", action);
-            return;
+        {
+            let config = app.state::<global_shortcuts::GlobalShortcutState>().snapshot();
+            if !global_shortcuts::should_focus_main_window(action, &config) {
+                let _ = window.emit("quick", action);
+                return;
+            }
         }
         let _ = window.show();
         let _ = window.unminimize();
@@ -234,6 +243,7 @@ fn open_communication_window(
     room: &str,
     message: Option<u64>,
     toggle: bool,
+    floating: bool,
 ) -> Result<()> {
     if !room.is_empty() && !valid_communication_room(room) {
         return Err("会话编号无效".into());
@@ -260,7 +270,7 @@ fn open_communication_window(
     }
     #[cfg(target_os = "macos")]
     if app.get_webview_window(label).is_none() {
-        match chat_bridge::open_or_focus(app, label, room, message, toggle) {
+        match chat_bridge::open_or_focus(app, label, room, message, toggle, floating) {
             Ok(()) => return Ok(()),
             Err(error) => eprintln!("启动独立消息子应用失败，回退内置窗口: {error}"),
         }
@@ -275,6 +285,7 @@ fn open_communication_window(
         }
         #[cfg(windows)]
         apply_windows_chat_identity(&window);
+        let _ = window.set_always_on_top(floating);
         window.show()?;
         window.unminimize()?;
         window.set_focus()?;
@@ -291,6 +302,7 @@ fn open_communication_window(
             .title("WAO · 消息")
             .inner_size(1040., 760.)
             .min_inner_size(480., 400.)
+            .always_on_top(floating)
             .build()?;
         if !active_communication_session(app).is_some_and(|(active, connected)| active == label && connected) {
             let _ = window.destroy();
@@ -302,11 +314,17 @@ fn open_communication_window(
     Ok(())
 }
 
-fn show_communication_window(app: &tauri::AppHandle, label: String, room: String, message: Option<u64>) {
+fn show_communication_window(
+    app: &tauri::AppHandle,
+    label: String,
+    room: String,
+    message: Option<u64>,
+    floating: bool,
+) {
     let app = app.clone();
     // On Windows, create the WebView outside the native event callback.
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = open_communication_window(&app, &label, &room, message, false) {
+        if let Err(error) = open_communication_window(&app, &label, &room, message, false, floating) {
             eprintln!("打开消息窗口失败: {error}");
         }
     });
@@ -319,7 +337,11 @@ fn open_windows_tray(app: &tauri::AppHandle) {
         if active_communication_session(app).is_some_and(|(active, connected)| active == label && connected)
             && is_communication_window_open(app, &label)
         {
-            show_communication_window(app, label, room, message);
+            let floating = app
+                .state::<global_shortcuts::GlobalShortcutState>()
+                .snapshot()
+                .is_floating(global_shortcuts::QuickOpenModule::Chat);
+            show_communication_window(app, label, room, message, floating);
             return;
         }
     }
@@ -361,7 +383,11 @@ fn focus_message(app: &tauri::AppHandle, scope: &str, room: &str) {
     if room == "mentions" {
         show_main_for_quick_action(app, "comment-mentions");
     } else if is_communication_window_open(app, scope) {
-        show_communication_window(app, scope.to_owned(), room.to_owned(), None);
+        let floating = app
+            .state::<global_shortcuts::GlobalShortcutState>()
+            .snapshot()
+            .is_floating(global_shortcuts::QuickOpenModule::Chat);
+        show_communication_window(app, scope.to_owned(), room.to_owned(), None, floating);
     } else {
         show_main_for_quick_action(app, &format!("communication/{room}"));
     }
@@ -1509,6 +1535,12 @@ async fn workspace(
     #[cfg(all(target_os = "macos", feature = "live-dev"))]
     let root = root.join("dev-session-v1");
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
+        if action == "quick_shortcut_config" {
+            app.state::<global_shortcuts::GlobalShortcutState>()
+                .update_from_value(&args)
+                .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
+            return Ok(Value::Null);
+        }
         #[cfg(target_os = "macos")]
         if action == "quick_note" {
             quick_note::toggle(&app, &profile, args["token"].as_str().unwrap_or_default())?;
@@ -1528,14 +1560,28 @@ async fn workspace(
                 return Err("外观参数无效".into());
             };
             apply_main_window_appearance(&app, &sanitized);
+            let dark = i32::from(sanitized.dark);
+            let (has_bg, r, g, b) = match sanitized.bg_rgb {
+                Some((r, g, b)) => (1, r, g, b),
+                None => (0, 0.0, 0.0, 0.0),
+            };
+            let script = format!(
+                "window.dispatchEvent(new CustomEvent('wao-appearance-sync', {{ detail: {json_str} }}));"
+            );
+            for (win_label, win) in app.webview_windows() {
+                if win_label.starts_with("floating-") {
+                    let _ = win.with_webview(move |view| unsafe {
+                        wao_set_window_appearance(view.inner(), dark, r, g, b, has_bg);
+                    });
+                    let _ = win.eval(&script);
+                }
+            }
             if label == "main" {
                 let target_label = communication_label(&profile);
                 chat_bridge::notify_appearance(&target_label, &json_str);
             } else if label.starts_with("chat-") {
                 if let Some(main) = app.get_webview_window("main") {
-                    let _ = main.eval(&format!(
-                        "window.dispatchEvent(new CustomEvent('wao-appearance-sync', {{ detail: {json_str} }}));"
-                    ));
+                    let _ = main.eval(&script);
                 }
             }
             return Ok(Value::Null);
@@ -1739,6 +1785,7 @@ async fn workspace(
             }
             quick_note::clear(&app);
             drawing_window::clear(&app);
+            floating_window::clear(&app);
             lookup::clear(&app);
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
@@ -1885,6 +1932,7 @@ async fn workspace(
             screenshot::lock_cleanup(&app);
             quick_note::clear(&app);
             drawing_window::clear(&app);
+            floating_window::clear(&app);
             lookup::clear(&app);
             return Ok(Value::Null);
         }
@@ -1894,12 +1942,19 @@ async fn workspace(
             drawing_window::control(&app, &profile, &args)?;
             return Ok(Value::Null);
         }
+        #[cfg(target_os = "macos")]
+        if action == "floating_module_window" {
+            drop(guard);
+            floating_window::control(&app, &profile, &args)?;
+            return Ok(Value::Null);
+        }
         if action == "open_communication" {
             let room = args.get("room").and_then(Value::as_str).unwrap_or("");
             let label = communication_label(&profile);
             drop(guard);
             let toggle = room.is_empty() && args["toggle"] == true;
-            open_communication_window(&app, &label, room, communication_message(&args), toggle)?;
+            let floating = args.get("floating").and_then(Value::as_bool).unwrap_or(false);
+            open_communication_window(&app, &label, room, communication_message(&args), toggle, floating)?;
             return Ok(Value::Null);
         }
         if action == "notify_communication" {
@@ -1947,6 +2002,7 @@ async fn workspace(
             drop(guard);
             quick_note::clear(&app);
             drawing_window::clear(&app);
+            floating_window::clear(&app);
             lookup::clear(&app);
             screenshot::lock_cleanup(&app);
             for (label, w) in app.webview_windows() {
@@ -2212,6 +2268,7 @@ fn restore_window_state(label: &str) -> bool {
     !label.starts_with("quick-note-")
         && !label.starts_with("screenshot-")
         && !label.starts_with("drawing-")
+        && !label.starts_with("floating-")
         && !label.starts_with("orca-picker-")
 }
 
@@ -2261,10 +2318,13 @@ fn build_tray_menu(
         .text("restoreLast", "恢复上一个隐藏贴图")
         .text("recoverPins", "关闭所有贴图的鼠标穿透")
         .separator()
-        .text("note", "快速小记")
+        .text("note", "小记输入框")
         .text("task", "添加任务")
-        .text("todo", "打开待办")
-        .text("drawing", "画板墙（悬浮）")
+        .text("todo", "打开任务（待办）")
+        .text("drawing", "打开画板（草图）")
+        .text("vault", "打开密码本")
+        .text("calendar", "打开日程（日历）")
+        .text("lookup", "查词")
         .separator()
         .quit()
         .build()
@@ -2282,6 +2342,7 @@ pub fn run() {
     assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     let builder = tauri::Builder::default()
         .manage(State::default())
+        .manage(global_shortcuts::GlobalShortcutState::default())
         .manage(lookup::LookupState::default())
         .manage(screenshot::ScreenshotState::default());
     #[cfg(target_os = "macos")]
@@ -2480,16 +2541,20 @@ pub fn run() {
                         id @ ("file-pick" | "file-folder") => id,
                         "wao-settings" => "settings",
                         "communication" => {
+                            let chat_floating = app
+                                .state::<global_shortcuts::GlobalShortcutState>()
+                                .snapshot()
+                                .is_floating(global_shortcuts::QuickOpenModule::Chat);
                             if let Some((label, true)) = active_communication_session(app)
-                                .filter(|(label, _)| is_communication_window_open(app, label))
+                                .filter(|(label, _)| chat_floating || is_communication_window_open(app, label))
                             {
-                                show_communication_window(app, label, String::new(), None);
+                                show_communication_window(app, label, String::new(), None, chat_floating);
                             } else {
                                 show_main_for_quick_action(app, "communication");
                             }
                             return;
                         }
-                        id @ ("open" | "task" | "todo" | "note" | "drawing") => id,
+                        id @ ("open" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
                         _ => return,
                     };
                     show_main_for_quick_action(app, action);
@@ -2508,6 +2573,13 @@ pub fn run() {
                             api.prevent_close();
                         }
                     }
+                }
+                return;
+            }
+            if w.label().starts_with("floating-") {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                    api.prevent_close();
+                    let _ = w.hide();
                 }
                 return;
             }
@@ -2562,7 +2634,14 @@ mod tests {
 
     #[test]
     fn window_restore_never_surfaces_capture_or_preload_windows() {
-        for label in ["screenshot-overlay-id-0", "screenshot-pin-id", "quick-note-id", "drawing-id", "orca-picker-main"] {
+        for label in [
+            "screenshot-overlay-id-0",
+            "screenshot-pin-id",
+            "quick-note-id",
+            "drawing-id",
+            "floating-todo-id",
+            "orca-picker-main",
+        ] {
             assert!(!restore_window_state(label));
         }
         for label in ["main", "chat-id", "reader-id"] {

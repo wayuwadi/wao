@@ -880,9 +880,15 @@ it("独立消息窗口确认已读时只刷新未读数，不显示、恢复或�
   }
 });
 
-it("Mac 触发 drawing 快捷键只派发画板墙悬浮切换，不显示或聚焦主窗口；锁屏后静默忽略", async () => {
+it("Mac 开启画板悬浮模式时触发 drawing 快捷键只派发画板墙悬浮切换，不显示或聚焦主窗口；锁屏后静默忽略", async () => {
   native.mockReturnValue(true);
   const { listen } = await import("@tauri-apps/api/event");
+  const { createDefaultQuickOpenConfig, writeQuickOpenConfig } = await import(
+    "../../../wao-web/src/utils/globalQuickShortcuts"
+  );
+  const cfg = createDefaultQuickOpenConfig();
+  cfg.drawing.floating = true;
+  writeQuickOpenConfig(cfg, localStorage);
   remote.mockImplementation(async (cmd, { action } = {}) => {
     if (action === "open") return { profile: "p1", online: false };
     if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
@@ -897,7 +903,9 @@ it("Mac 触发 drawing 快捷键只派发画板墙悬浮切换，不显示或聚
     trigger({ event: "quick", id: 1, payload: "drawing" });
     await flushPromises();
     expect(onQuick).toHaveBeenCalledTimes(1);
-    expect(onQuick).toHaveBeenCalledWith(expect.objectContaining({ detail: "drawing" }));
+    expect(onQuick).toHaveBeenCalledWith(
+      expect.objectContaining({ detail: { kind: "drawing", floating: true } }),
+    );
     expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
     await view.vm.lock();
     trigger({ event: "quick", id: 2, payload: "drawing" });
@@ -931,7 +939,9 @@ it("触发 todo 快捷键会拉起并聚焦主窗口后派发跳转；锁屏后�
     trigger({ event: "quick", id: 1, payload: "todo" });
     await flushPromises();
     expect(onQuick).toHaveBeenCalledTimes(1);
-    expect(onQuick).toHaveBeenCalledWith(expect.objectContaining({ detail: "todo" }));
+    expect(onQuick).toHaveBeenCalledWith(
+      expect.objectContaining({ detail: { kind: "todo", floating: false } }),
+    );
     expect(remote.mock.calls.some(([cmd]) => cmd === "plugin:window|show")).toBe(true);
     expect(remote.mock.calls.some(([cmd]) => cmd === "plugin:window|unminimize")).toBe(true);
     expect(remote.mock.calls.some(([cmd]) => cmd === "plugin:window|set_focus")).toBe(true);
@@ -1022,28 +1032,80 @@ it("同步进行中调用 sync('conversion') 会排队补跑一轮并在补跑�
   }
 });
 
-it("聊天快捷键两次均交给独立消息窗切换，不激活工作台或改变会话", async () => {
+it("7 项全局快捷打开遵循各自悬浮配置：聊天、任务、画板、小记、密码本、日程与查词双链路生效且锁定态保护密码本", async () => {
   native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
   const { listen } = await import("@tauri-apps/api/event");
+  const { createDefaultQuickOpenConfig, writeQuickOpenConfig } = await import(
+    "../../../wao-web/src/utils/globalQuickShortcuts"
+  );
   remote.mockImplementation(async (cmd, { action } = {}) => {
     if (action === "open" || action === "info") return { profile: "p1", online: true, account: "a", member: "m" };
     if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
     if (action === "sync/status") return { protocol: 1, partner: "other" };
     if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
   });
+  const dispatched: unknown[] = [];
+  const onQuick = (e: Event) => dispatched.push((e as CustomEvent).detail);
+  window.addEventListener("wao-local-quick", onQuick);
   const view = mount(Workspace);
   try {
-    await view.vm.open({ email: "demo@example.invalid" });
     const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+
+    // 锁定态下按密码本快捷键绝不派发业务事件
+    trigger({ event: "quick", id: 0, payload: "vault" });
+    await flushPromises();
+    expect(dispatched).toEqual([]);
+
+    await view.vm.open({ email: "demo@example.invalid" });
+    remote.mockClear();
+
+    // 默认配置下：toggle-chat 为主窗口模式（floating: false），lookup 为悬浮模式（floating: true）
+    trigger({ event: "quick", id: 1, payload: "toggle-chat" });
+    await flushPromises();
+    expect(dispatched).toContainEqual({ kind: "toggle-chat", floating: false });
+    expect(remote.mock.calls.some(([, arg]) => arg?.action === "open_communication")).toBe(false);
+
+    trigger({ event: "quick", id: 2, payload: "lookup" });
+    await flushPromises();
+    expect(remote.mock.calls.some(([, arg]) => arg?.action === "lookup")).toBe(true);
+
+    // 将聊天与待办、密码本切为悬浮模式后立即生效且不激活主窗口
+    const cfg = createDefaultQuickOpenConfig();
+    cfg["toggle-chat"].floating = true;
+    cfg.todo.floating = true;
+    cfg.vault.floating = true;
+    cfg.lookup.floating = false;
+    writeQuickOpenConfig(cfg, localStorage);
+    remote.mockClear();
+    dispatched.length = 0;
+
     for (let i = 0; i < 2; i++) {
-      trigger({ event: "quick", id: 1, payload: "toggle-chat" });
+      trigger({ event: "quick", id: 10 + i, payload: "toggle-chat" });
       await flushPromises();
     }
-    const calls = remote.mock.calls.filter(([, arg]) => arg?.action === "open_communication");
-    expect(calls).toHaveLength(2);
-    expect(calls[0]![1]).toMatchObject({ profile: "p1", args: { toggle: true } });
+    const chatCalls = remote.mock.calls.filter(([, arg]) => arg?.action === "open_communication");
+    expect(chatCalls).toHaveLength(2);
+    expect(chatCalls[0]![1]).toMatchObject({ profile: "p1", args: { toggle: true, floating: true } });
     expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+
+    trigger({ event: "quick", id: 12, payload: "todo" });
+    trigger({ event: "quick", id: 13, payload: "vault" });
+    await flushPromises();
+    expect(dispatched).toContainEqual({ kind: "todo", floating: true });
+    expect(dispatched).toContainEqual({ kind: "vault", floating: true });
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+
+    // 查词切回主窗口模式（floating: false）后唤起主窗口并派发主窗事件
+    trigger({ event: "quick", id: 14, payload: "lookup" });
+    await flushPromises();
+    expect(dispatched).toContainEqual({ kind: "lookup", floating: false });
   } finally {
+    window.removeEventListener("wao-local-quick", onQuick);
+    vi.unstubAllGlobals();
     view.unmount();
   }
 });

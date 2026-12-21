@@ -112,6 +112,19 @@ watch(writingFocusPending, request => {
   writingFocusRequest.value = request
   writingFocusPending.value = 0
 }, { immediate: true })
+function focusInlineComposerFromShortcut() {
+  discoveryMode.value = 'notes'
+  if (reading.value) void stopReading()
+  if (!props.gallery) writingOpen.value = true
+  writingFocusRequest.value++
+  void nextTick(() => {
+    if (notesList.value) notesList.value.scrollTop = 0
+    const editorEl = document.querySelector<HTMLElement>('.note-stream-composer [contenteditable="true"], .note-stream-composer textarea')
+    editorEl?.focus({ preventScroll: true })
+  })
+}
+onMounted(() => window.addEventListener('wao-notes-focus-composer', focusInlineComposerFromShortcut))
+onBeforeUnmount(() => window.removeEventListener('wao-notes-focus-composer', focusInlineComposerFromShortcut))
 const companionNoteId = ref('')
 const companionExplicitId = ref('')
 const readerCompanionOpen = ref(false)

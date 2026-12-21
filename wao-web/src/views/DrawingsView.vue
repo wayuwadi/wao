@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { vScrollIndicator } from '@/utils/scrollbar'
 import { useDrawingWindow } from '@/stores/drawingWindow'
+import { useFloatingTabsStore } from '@/stores/floatingTabs'
+import { useTabsStore } from '@/stores/tabs'
+import { moduleTab } from '@/config/nav'
 import { desktopHost } from '@/utils/desktopHost'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import {
@@ -368,6 +371,13 @@ function openShareMenu(event: MouseEvent) {
 function openFileMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummary, anchor?: HTMLElement) {
   const disabled = actionBusy.value || transitioning.value || !!deletingId.value || restoringVersion.value !== null
   void contextMenu.value?.openAt(event, file.title, [
+    ...(!props.embedded ? [{
+      id: 'float',
+      label: '悬浮打开',
+      icon: 'ri-picture-in-picture-line',
+      disabled: disabled || tabsBusy.value || !!drawingWindow?.moving,
+      run: () => { void detachDrawing(file.id, true) },
+    }] : []),
     { id: 'new-group', label: '新建分组', icon: 'ri-folder-add-line', disabled: groupLoading.value || !!groupError.value, run: () => showDialog('new-group') },
     { id: 'rename', label: '重命名', icon: 'ri-edit-line', disabled, run: () => showDialog('rename-file', file.id, file.title) },
     ...shareActions(file, disabled),
@@ -1952,12 +1962,23 @@ async function prepareWindowMove() {
   return { drawing: activeId.value || undefined, sidebar: sidebarOpen.value }
 }
 const drawingWindow = !props.embedded && desktopHost()?.drawingWindow ? useDrawingWindow() : null
-async function detachDrawing(id = activeId.value) {
-  if (!drawingWindow || drawingWindow.moving || tabsBusy.value || !sameOwner()) return
+async function detachDrawing(id = activeId.value, floating = false) {
+  if (tabsBusy.value || !sameOwner()) return
+  if (drawingWindow) {
+    if (drawingWindow.moving) return
+    if (id && id !== activeId.value) await openFile(id)
+    if (!sameOwner() || (id && id !== activeId.value) || !pageVisible.value) return
+    // The store reports launch errors and leaves this editor intact.
+    await drawingWindow.open(id || undefined, { floating, revealOnFailure: true }).catch(() => {})
+    return
+  }
+  if (props.embedded) return
   if (id && id !== activeId.value) await openFile(id)
-  if (!sameOwner() || id !== activeId.value || !pageVisible.value) return
-  // The store reports launch errors and leaves this editor intact.
-  await drawingWindow.open().catch(() => {})
+  if (!sameOwner() || (id && id !== activeId.value)) return
+  const tabs = useTabsStore()
+  const floatingStore = useFloatingTabsStore()
+  tabs.ensureBackground(moduleTab('drawings'))
+  floatingStore.float('drawings')
 }
 if (drawingWindow) {
   const unbind = drawingWindow.bind(prepareWindowMove)

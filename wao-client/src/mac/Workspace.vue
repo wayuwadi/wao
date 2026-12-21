@@ -11,7 +11,25 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { commands, readShortcuts, applyShortcuts, formatShortcutDisplay, shortcutFromKeyboardEvent } from "./shortcuts";
+import {
+  commands,
+  readShortcuts,
+  applyShortcuts,
+  applyQuickOpenShortcutConfig,
+  resetQuickOpenShortcutConfig,
+  readQuickOpenShortcutConfig,
+  readQuickOpenShortcutStates,
+  getExtraOccupiedShortcuts,
+  isShortcutRecordingPaused,
+  setShortcutRecordingPaused,
+  formatShortcutDisplay,
+  shortcutFromKeyboardEvent,
+} from "./shortcuts";
+import {
+  isQuickOpenShortcutId,
+  readQuickOpenFloating,
+  type QuickOpenShortcutConfig,
+} from "../../../wao-web/src/utils/globalQuickShortcuts";
 import {
   getDesktopScreenshotPermissions,
   openDesktopScreenshotPermissions,
@@ -207,18 +225,30 @@ function startShortcutRecord(id: string, event: MouseEvent) {
   (event.currentTarget as HTMLButtonElement).focus();
   recordingShortcutId.value = id;
   shortcutStatus.value = "";
+  if (isTauri()) void setShortcutRecordingPaused(true, (cmd) => void quick(cmd), false);
+}
+function stopShortcutRecord() {
+  if (!recordingShortcutId.value && !isShortcutRecordingPaused()) return;
+  recordingShortcutId.value = null;
+  if (isTauri()) void setShortcutRecordingPaused(false, (cmd) => void quick(cmd), import.meta.env.PROD);
+}
+function onShortcutWindowInterrupt() {
+  if (recordingShortcutId.value) stopShortcutRecord();
+}
+function onShortcutVisibilityChange() {
+  if (document.hidden && recordingShortcutId.value) stopShortcutRecord();
 }
 function recordShortcutKey(index: number, event: KeyboardEvent) {
   if (recordingShortcutId.value !== commands[index]?.id || event.key === "Tab") return;
   event.preventDefault();
   event.stopPropagation();
   if (event.key === "Escape") {
-    recordingShortcutId.value = null;
+    stopShortcutRecord();
     return;
   }
   const combo = shortcutFromKeyboardEvent(event);
   if (!combo) {
-    shortcutStatus.value = "请按住 ⌘、⌥ 或 ⌃ 再按一个字母、数字或 / 键";
+    shortcutStatus.value = "请按住 ⌘、⌥ 或 ⌃ 再按一个字母、数字、/ 或功能键";
     return;
   }
   shortcutKeys.value[index] = combo;
@@ -269,7 +299,10 @@ async function saveShotPreferences(folder?: "choose" | "reset") {
   } finally { savingShotPreferences.value = false; }
 }
 watch(settings, open => {
-  if (!open) return;
+  if (!open) {
+    stopShortcutRecord();
+    return;
+  }
   void refreshScreenshotPermissions();
   void refreshMediaStats();
   if (!shotPreferences.value) void invoke<ShotPreferences>("screenshot_preferences")
@@ -1622,6 +1655,16 @@ async function openQuickNote(): Promise<boolean> {
 if (!windows && typeof window !== "undefined") {
   (window as Window & { waoOpenQuickNote?: () => Promise<boolean> }).waoOpenQuickNote = openQuickNote;
 }
+function syncQuickConfigToNative() {
+  if (!isTauri()) return;
+  const items = readQuickOpenShortcutConfig();
+  void invoke("workspace", {
+    action: "quick_shortcut_config",
+    profile: "",
+    args: { items },
+  }).catch(() => {});
+}
+
 async function quick(kind: string) {
   // Read receipts arrive from the separate chat process, including on scroll.
   // Refresh unread badges without activating the workspace or changing Spaces.
@@ -1635,16 +1678,6 @@ async function quick(kind: string) {
     void invoke("workspace", { action: "orca_needs_you_trigger", profile: "", args: {} }).catch(() => {});
     return;
   }
-  if (kind === "toggle-chat" && session.value && session.value.profile !== "local") {
-    if (updating.value) return;
-    try {
-      if (!session.value.online) await ensureConnected(true);
-      await call("open_communication", { toggle: true });
-    } catch (cause) {
-      error.value = String(cause);
-    }
-    return;
-  }
   if (kind.startsWith("file-")) {
     window.dispatchEvent(new CustomEvent("wao-file-open", { detail: kind.slice(5) }))
     return
@@ -1652,21 +1685,6 @@ async function quick(kind: string) {
   if (kind === "togglePins" || kind === "recoverPins") {
     try { await invoke("screenshot_manage", { action: kind }); }
     catch (e) { error.value = String(e); }
-    return;
-  }
-  if (kind === "note" && await openQuickNote()) return
-  if (kind === "drawing" && !windows) {
-    if (updating.value || !session.value) return;
-    window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
-    return;
-  }
-  if (kind === "lookup") {
-    if (windows || !session.value || updating.value) return;
-    try {
-      await call("lookup");
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : String(e);
-    }
     return;
   }
   if (kind === "screenshot" || kind.startsWith("shot-")) {
@@ -1689,12 +1707,98 @@ async function quick(kind: string) {
     }
     return;
   }
+
+  // Align tray "communication" with the chat floating preference.
+  if (kind === "communication") {
+    const chatFloating = readQuickOpenFloating("toggle-chat");
+    if (updating.value) return;
+    if (!session.value) {
+      const w = getCurrentWindow();
+      await w.show();
+      await w.unminimize();
+      await w.setFocus();
+      return;
+    }
+    if (chatFloating && session.value.profile !== "local") {
+      try {
+        if (!session.value.online) await ensureConnected(true);
+        await call("open_communication", { toggle: false, floating: true });
+      } catch (cause) {
+        error.value = String(cause);
+      }
+      return;
+    }
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (settings.value && !busy.value) popup.value?.close();
+    window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind: "toggle-chat", floating: false } }));
+    return;
+  }
+
+  // Handle the 7 configurable quick-open modules with dual-mode (floating vs main window) dispatch.
+  if (isQuickOpenShortcutId(kind)) {
+    const floating = readQuickOpenFloating(kind);
+    if (updating.value) return;
+    if (!session.value) {
+      // Strictly preserve workspace lock/unlock security: never open floating vault/modules while locked.
+      if (!floating || kind === "vault") {
+        const w = getCurrentWindow();
+        await w.show();
+        await w.unminimize();
+        await w.setFocus();
+      }
+      return;
+    }
+
+    if (floating) {
+      if (kind === "note") {
+        if (await openQuickNote()) return;
+      } else if (kind === "lookup") {
+        if (!windows) {
+          try {
+            if (!session.value.online && session.value.canConnect) await ensureConnected(true);
+            await call("lookup");
+          } catch (e) {
+            error.value = e instanceof Error ? e.message : String(e);
+          }
+          return;
+        }
+      } else if (kind === "toggle-chat") {
+        if (session.value.profile !== "local") {
+          try {
+            if (!session.value.online) await ensureConnected(true);
+            await call("open_communication", { toggle: true, floating: true });
+          } catch (cause) {
+            error.value = String(cause);
+          }
+          return;
+        }
+      } else if (kind === "drawing" || kind === "todo" || kind === "calendar" || kind === "vault") {
+        if (!windows) {
+          window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind, floating: true } }));
+          return;
+        }
+      }
+    }
+
+    // Main-window dispatch (floating: false, or fallback when native floating window is unavailable)
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (settings.value && !busy.value) popup.value?.close();
+    window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind, floating } }));
+    return;
+  }
+
   const w = getCurrentWindow();
   await w.show();
   await w.unminimize();
   await w.setFocus();
   if (updating.value || !session.value) return;
-  if ((kind === "settings" || kind === "todo") && settings.value && !busy.value) popup.value?.close();
+  if (kind === "settings" && settings.value && !busy.value) popup.value?.close();
   window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
 const lookupIndex = commands.findIndex(item => item.id === "lookup");
@@ -1753,30 +1857,111 @@ const lookupSettings = windows ? undefined : {
     }
   },
   async bind(key: string) {
-    if (bindingKeys.value) throw Error("正在应用快捷键，请稍后重试");
+    if (bindingKeys.value) {
+      if (isTauri() && isShortcutRecordingPaused()) {
+        await setShortcutRecordingPaused(false, (id) => void quick(id), true);
+      }
+      throw Error("正在应用快捷键，请稍后重试");
+    }
     const next = readShortcuts();
     next[lookupIndex] = key;
     bindingKeys.value = true;
     try {
       const errors = await applyShortcuts(next, (id) => void quick(id));
-      shortcutKeys.value[lookupIndex] = readShortcuts()[lookupIndex] || "";
+      shortcutKeys.value = readShortcuts();
+      syncQuickConfigToNative();
       shortcutStatus.value = errors || "快捷键已生效";
-      const problem = errors.split("。").find(item => item.includes("划词翻译"));
+      const problem = errors.split("。").find(item => item.includes("查词") || item.includes("划词翻译"));
       if (problem) throw Error(problem);
     } finally {
       bindingKeys.value = false;
     }
   },
+  async setRecordingPaused(paused: boolean) {
+    if (!isTauri()) return;
+    await setShortcutRecordingPaused(paused, (id) => void quick(id), true);
+  },
+};
+const quickShortcuts = {
+  read() {
+    return readQuickOpenShortcutStates();
+  },
+  extraOccupied() {
+    return getExtraOccupiedShortcuts();
+  },
+  async save(next: QuickOpenShortcutConfig) {
+    if (bindingKeys.value) {
+      if (isTauri() && isShortcutRecordingPaused()) {
+        await setShortcutRecordingPaused(false, (id) => void quick(id), true);
+      }
+      return {
+        ok: false,
+        items: readQuickOpenShortcutStates(),
+        errors: {},
+        message: "正在应用快捷键，请稍后重试",
+      };
+    }
+    bindingKeys.value = true;
+    try {
+      const result = await applyQuickOpenShortcutConfig(next, (id) => void quick(id), {
+        registerNative: isTauri(),
+      });
+      shortcutKeys.value = readShortcuts();
+      shortcutStatus.value = result.message || "快捷键已生效";
+      syncQuickConfigToNative();
+      return result;
+    } finally {
+      bindingKeys.value = false;
+    }
+  },
+  async resetAll() {
+    if (bindingKeys.value) {
+      if (isTauri() && isShortcutRecordingPaused()) {
+        await setShortcutRecordingPaused(false, (id) => void quick(id), true);
+      }
+      return {
+        ok: false,
+        items: readQuickOpenShortcutStates(),
+        errors: {},
+        message: "正在应用快捷键，请稍后重试",
+      };
+    }
+    bindingKeys.value = true;
+    try {
+      const result = await resetQuickOpenShortcutConfig((id) => void quick(id), {
+        registerNative: isTauri(),
+      });
+      shortcutKeys.value = readShortcuts();
+      shortcutStatus.value = result.message || "快捷键已恢复默认并生效";
+      syncQuickConfigToNative();
+      return result;
+    } finally {
+      bindingKeys.value = false;
+    }
+  },
+  async setRecordingPaused(paused: boolean) {
+    if (!isTauri()) return;
+    await setShortcutRecordingPaused(paused, (id) => void quick(id), true);
+  },
 };
 async function shortcuts() {
-  if (bindingKeys.value) return;
+  if (bindingKeys.value) {
+    if (isTauri() && isShortcutRecordingPaused()) {
+      await setShortcutRecordingPaused(false, (id) => void quick(id), import.meta.env.PROD);
+    }
+    return;
+  }
   bindingKeys.value = true;
   try {
     const errors = await applyShortcuts([...shortcutKeys.value], (id) => void quick(id));
     if (!errors) shortcutKeys.value = readShortcuts();
     shortcutStatus.value = errors || "快捷键已生效";
+    syncQuickConfigToNative();
   } catch {
     shortcutStatus.value = "快捷键注册失败，请稍后重试";
+    if (isTauri() && isShortcutRecordingPaused()) {
+      await setShortcutRecordingPaused(false, (id) => void quick(id), import.meta.env.PROD);
+    }
   } finally {
     bindingKeys.value = false;
   }
@@ -1861,13 +2046,20 @@ onBeforeUnmount(() => {
     if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
   }
   clearAutoSyncTimer();
+  stopShortcutRecord();
   releaseQuickNote()
   if (answer) finishDecision(false);
   window.removeEventListener("keydown", foregroundShotKey, true);
   window.removeEventListener("keydown", openSettings, true);
+  window.removeEventListener("blur", onShortcutWindowInterrupt);
+  window.removeEventListener("pagehide", onShortcutWindowInterrupt);
+  document.removeEventListener("visibilitychange", onShortcutVisibilityChange);
   while (cleanups.length) cleanups.pop()?.();
 });
 onMounted(() => {
+  window.addEventListener("blur", onShortcutWindowInterrupt);
+  window.addEventListener("pagehide", onShortcutWindowInterrupt);
+  document.addEventListener("visibilitychange", onShortcutVisibilityChange);
   if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
@@ -1920,6 +2112,7 @@ onMounted(() => {
   void call<boolean>("startup")
     .then((v) => (startup.value = v))
     .catch(fail);
+  syncQuickConfigToNative();
   if (import.meta.env.PROD) void shortcuts();
   const onOffline = () => {
     offline.value = true;
@@ -2112,12 +2305,34 @@ defineExpose({
     await main.unminimize();
     await main.setFocus();
   },
-  drawingWindow: windows ? undefined : (operation: "open" | "show" | "hide" | "toggle" | "close", token: string) =>
-    call("drawing_window", { operation, token }),
+  drawingWindow: windows
+    ? undefined
+    : (
+        operation: "open" | "show" | "hide" | "toggle" | "close" | "set_floating",
+        token: string,
+        options?: { floating?: boolean },
+      ) => call("drawing_window", { operation, token, ...(options?.floating !== undefined ? { floating: options.floating } : {}) }),
+  floatingModuleWindow: windows
+    ? undefined
+    : (
+        module: "todo" | "calendar" | "vault",
+        operation: "open" | "show" | "hide" | "toggle" | "close" | "set_floating",
+        token: string,
+        options?: { floating?: boolean },
+      ) => call("floating_module_window", { module, operation, token, ...(options?.floating !== undefined ? { floating: options.floating } : {}) }),
   openQuickNote: windows ? undefined : openQuickNote,
-  openCommunication: async (room?: string, message?: number) => {
+  openCommunication: async (
+    room?: string,
+    message?: number,
+    options?: { floating?: boolean; toggle?: boolean },
+  ) => {
     if (!session.value?.online) await ensureConnected(true);
-    return call("open_communication", { room, message });
+    return call("open_communication", {
+      room,
+      message,
+      ...(options?.floating !== undefined ? { floating: options.floating } : {}),
+      ...(options?.toggle !== undefined ? { toggle: options.toggle } : {}),
+    });
   },
   setCommunicationUnread: (count: number, room?: string, message?: number) => {
     communicationBadge.value = { profile: session.value?.profile, count, room, message };
@@ -2163,6 +2378,7 @@ defineExpose({
   startScreenshot: startDesktopScreenshot,
   pinClipboard: pinDesktopClipboard,
   lookupSettings,
+  quickShortcuts,
   syncAgyQuota: windows ? undefined : () => call("sync_agy_quota"),
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
@@ -2207,6 +2423,7 @@ defineExpose({
     ref="popup"
     class="storage"
     @close="
+      stopShortcutRecord();
       settings = false;
       expandedCopy = undefined;
       recovery = restoreKey = '';
@@ -2405,16 +2622,16 @@ defineExpose({
         <span>{{ command.label }}<small v-if="shortcutKeys[index]">（{{ displayShortcutKey(shortcutKeys[index]!) }}）</small></span>
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
         <WaoButton
-          v-if="!windows && command.id === 'orca-needs-you'"
+          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'orca-needs-you')"
           :disabled="bindingKeys"
           @click="startShortcutRecord(command.id, $event)"
           @keydown.capture="recordShortcutKey(index, $event)"
-          @blur="recordingShortcutId = null"
+          @blur="stopShortcutRecord"
         >{{ recordingShortcutId === command.id ? "请按组合键 · Esc 取消" : "录制" }}</WaoButton>
       </label>
       <p v-if="!windows">F1 截图，F3 贴出选区或剪贴板。若功能键控制亮度或调度中心，请同时按住 fn。遇到冲突可退出占用的应用后重新应用。</p>
       <p v-if="!windows">Orca 待我决定默认使用 ⌘ ⇧ ?（CommandOrControl+Shift+Slash）。若被 macOS 帮助菜单搜索或其他应用占用，请在下方或此处改绑。</p>
-      <p v-if="!windows">划词翻译默认关闭。可填 CommandOrControl+Alt+L，应用后在其他应用选中文字按 ⌘⌥L，核对选区后按回车查询。首次读取需要辅助功能权限，无法读取时可粘贴。</p>
+      <p v-if="!windows">查词默认使用 ⌘ ⇧ C（CommandOrControl+Shift+C），支持跨应用选区查询与主窗口查询。首次读取其他应用选区需要辅助功能权限，无法读取时可直接粘贴。</p>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
       <template v-if="!windows && orcaIndex >= 0">
@@ -2428,7 +2645,7 @@ defineExpose({
             :disabled="bindingKeys"
             @click="startShortcutRecord('orca-needs-you', $event)"
             @keydown.capture="recordShortcutKey(orcaIndex, $event)"
-            @blur="recordingShortcutId = null"
+            @blur="stopShortcutRecord"
           >{{ recordingShortcutId === "orca-needs-you" ? "请按组合键 · Esc 取消" : "录制快捷键" }}</WaoButton>
           <WaoButton :disabled="bindingKeys" @click="restoreDefaultOrcaShortcut">恢复默认 ⌘ ⇧ ?</WaoButton>
           <WaoButton :disabled="bindingKeys || !shortcutKeys[orcaIndex]" @click="disableOrcaShortcut">停用</WaoButton>

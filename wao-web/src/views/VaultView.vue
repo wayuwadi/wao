@@ -5,7 +5,7 @@ import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useConfirmAction } from '@/composables/confirmAction'
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { copyText } from '@/utils/clipboard'
@@ -216,7 +216,22 @@ function commitAllDirtyDrafts() {
   }
 }
 
+function hideAllRevealedSecrets() {
+  resetHiddenReveals(new Set())
+}
+
+function onVaultVisibilityChange() {
+  if (document.hidden) hideAllRevealedSecrets()
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVaultVisibilityChange)
+  window.addEventListener('pagehide', hideAllRevealedSecrets)
+})
+
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVaultVisibilityChange)
+  window.removeEventListener('pagehide', hideAllRevealedSecrets)
   if (copiedTimer != null) window.clearTimeout(copiedTimer)
   for (const timer of savedTimers.values()) window.clearTimeout(timer)
   savedTimers.clear()

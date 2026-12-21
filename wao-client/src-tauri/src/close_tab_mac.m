@@ -177,3 +177,117 @@ void wao_hide_drawing_window(void *ptr) {
     wao_remember_drawing_frame(window);
     [window orderOut:nil];
 }
+
+void wao_set_drawing_window_floating(void *ptr, int floating) {
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    window.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+}
+
+static const void *kWaoFloatingFrameObserverKey = &kWaoFloatingFrameObserverKey;
+
+@interface WaoFloatingFrameObserver : NSObject
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, copy) NSString *moduleKey;
+@property(nonatomic) BOOL positioning;
+@property(nonatomic, strong) id moveObserver;
+@property(nonatomic, strong) id resizeObserver;
+@end
+
+@implementation WaoFloatingFrameObserver
+- (void)dealloc {
+    if (_moveObserver) [NSNotificationCenter.defaultCenter removeObserver:_moveObserver];
+    if (_resizeObserver) [NSNotificationCenter.defaultCenter removeObserver:_resizeObserver];
+}
+@end
+
+static NSString *wao_floating_frame_key(NSString *moduleKey, NSScreen *screen) {
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    NSString *mod = moduleKey.length > 0 ? moduleKey : @"module";
+    return [NSString stringWithFormat:@"WAOFloatingWindowFrame-%@-%@", mod, number ? number.stringValue : @"main"];
+}
+
+static void wao_remember_floating_frame(NSWindow *window, NSString *moduleKey) {
+    if (!window || !window.visible || window.miniaturized || !window.screen) return;
+    [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(window.frame)
+                                            forKey:wao_floating_frame_key(moduleKey, window.screen)];
+}
+
+static void wao_position_floating_window(WKWebView *view, NSWindow *window, NSString *moduleKey, BOOL display) {
+    NSScreen *screen = wao_cursor_screen();
+    if (!screen) return;
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:wao_floating_frame_key(moduleKey, screen)];
+    NSRect parsed = saved ? NSRectFromString(saved) : NSZeroRect;
+    NSRect target = wao_clamped_drawing_frame(parsed, screen.visibleFrame, window.frame.size);
+    WaoFloatingFrameObserver *observer = objc_getAssociatedObject(view, kWaoFloatingFrameObserverKey);
+    observer.positioning = YES;
+    [window setFrame:target display:display];
+    observer.positioning = NO;
+}
+
+void wao_prepare_floating_window(void *ptr, const char *key, int floating) {
+    wao_install_close_tab(ptr);
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    NSString *moduleKey = key ? [NSString stringWithUTF8String:key] : @"module";
+    window.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    window.collectionBehavior =
+        (window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces) |
+        NSWindowCollectionBehaviorMoveToActiveSpace;
+    WaoFloatingFrameObserver *observer = [WaoFloatingFrameObserver new];
+    observer.window = window;
+    observer.moduleKey = moduleKey;
+    __weak WaoFloatingFrameObserver *weakObserver = observer;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    observer.moveObserver = [center addObserverForName:NSWindowDidMoveNotification
+                                                object:window
+                                                 queue:NSOperationQueue.mainQueue
+                                            usingBlock:^(__unused NSNotification *note) {
+        WaoFloatingFrameObserver *strong = weakObserver;
+        if (!strong || strong.positioning) return;
+        wao_remember_floating_frame(strong.window, strong.moduleKey);
+    }];
+    observer.resizeObserver = [center addObserverForName:NSWindowDidEndLiveResizeNotification
+                                                  object:window
+                                                   queue:NSOperationQueue.mainQueue
+                                              usingBlock:^(__unused NSNotification *note) {
+        WaoFloatingFrameObserver *strong = weakObserver;
+        if (!strong || strong.positioning) return;
+        wao_remember_floating_frame(strong.window, strong.moduleKey);
+    }];
+    objc_setAssociatedObject(view, kWaoFloatingFrameObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    wao_position_floating_window(view, window, moduleKey, NO);
+}
+
+void wao_present_floating_window(void *ptr, const char *key, int floating) {
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    NSString *moduleKey = key ? [NSString stringWithUTF8String:key] : @"module";
+    window.level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    window.collectionBehavior =
+        (window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces) |
+        NSWindowCollectionBehaviorMoveToActiveSpace;
+    BOOL needsReposition = !window.visible || window.miniaturized || !window.isOnActiveSpace;
+    if (window.miniaturized) [window deminiaturize:nil];
+    if (needsReposition) wao_position_floating_window(view, window, moduleKey, YES);
+    [window makeKeyAndOrderFront:nil];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [[NSRunningApplication currentApplication]
+        activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+}
+
+void wao_hide_floating_window(void *ptr, const char *key) {
+    WKWebView *view = (__bridge WKWebView *)ptr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    NSString *moduleKey = key ? [NSString stringWithUTF8String:key] : @"module";
+    wao_remember_floating_frame(window, moduleKey);
+    [window orderOut:nil];
+}

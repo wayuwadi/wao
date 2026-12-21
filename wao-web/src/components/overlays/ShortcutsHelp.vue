@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
 import { SHORTCUT_GROUPS } from '@/composables/shortcuts'
 import { useShortcutSettingsStore } from '@/stores/shortcuts'
+import { desktopHost } from '@/utils/desktopHost'
+import {
+  QUICK_OPEN_CHANGED_EVENT,
+  buildQuickOpenItemStates,
+  formatQuickOpenShortcutDisplay,
+  readQuickOpenConfig,
+  type QuickOpenShortcutItemState,
+} from '@/utils/globalQuickShortcuts'
 import {
   DEFAULT_SHORTCUT_SETTINGS,
   SHORTCUT_ACTIONS,
@@ -13,10 +22,37 @@ import {
   type ShortcutSettings,
 } from '@/utils/shortcutConfig'
 
+const router = useRouter()
 const ui = useUiStore()
 const store = useShortcutSettingsStore()
 const draft = ref<ShortcutSettings>(cloneShortcutSettings(store.settings))
 const localError = ref('')
+const quickOpenItems = ref<QuickOpenShortcutItemState[]>([])
+const isMac = typeof navigator === 'undefined' ? true : !/Windows/i.test(navigator.userAgent)
+
+function refreshQuickOpen() {
+  const native = desktopHost()?.quickShortcuts
+  quickOpenItems.value = native ? native.read() : buildQuickOpenItemStates(readQuickOpenConfig())
+}
+refreshQuickOpen()
+onMounted(() => {
+  window.addEventListener(QUICK_OPEN_CHANGED_EVENT, refreshQuickOpen)
+  window.addEventListener('storage', refreshQuickOpen)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, refreshQuickOpen)
+  window.removeEventListener('storage', refreshQuickOpen)
+})
+
+function openQuickShortcutSettings() {
+  ui.closeHelp()
+  void router.push({ path: '/settings', query: { tab: 'shortcuts' } })
+}
+
+function quickKeyTokens(shortcut: string): string[] {
+  const formatted = formatQuickOpenShortcutDisplay(shortcut, isMac)
+  return formatted ? formatted.split(' ') : []
+}
 watch(
   () => store.settings,
   (settings) => {
@@ -77,6 +113,26 @@ function reset() {
     </div>
 
     <div class="groups">
+      <div class="group configurable">
+        <div class="group-title-bar">
+          <div class="group-title">全局快捷打开（可在设置中自定义与切换悬浮）</div>
+          <button type="button" class="quick-settings-link" @click="openQuickShortcutSettings">
+            前往设置修改
+          </button>
+        </div>
+        <div v-for="item in quickOpenItems" :key="item.id" class="row">
+          <span class="desc">
+            {{ item.label }}
+            <span class="quick-mode-tag">{{ item.floating ? '悬浮' : '主窗' }}</span>
+          </span>
+          <span class="keys">
+            <template v-if="item.shortcut">
+              <kbd v-for="(k, j) in quickKeyTokens(item.shortcut)" :key="j">{{ k }}</kbd>
+            </template>
+            <span v-else class="quick-disabled">未启用</span>
+          </span>
+        </div>
+      </div>
       <div class="group configurable">
         <div class="group-title">可配置快捷键</div>
         <p class="hint">
@@ -292,6 +348,44 @@ function reset() {
   .config-row .desc {
     grid-column: 1 / -1;
   }
+}
+.group-title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  margin-bottom: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+.group-title-bar .group-title {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.quick-settings-link {
+  border: 0;
+  background: transparent;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--wao-radius-control);
+}
+.quick-settings-link:hover {
+  background: var(--wao-primary-soft);
+}
+.quick-mode-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.quick-disabled {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
 }
 .group-title {
   font-size: 12px;

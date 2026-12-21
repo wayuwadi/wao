@@ -298,13 +298,33 @@ declare global {
         read(): { enabled: boolean; shortcut: string }
         toggle(enabled: boolean): Promise<void>
         bind(key: string): Promise<void>
+        setRecordingPaused?(paused: boolean): Promise<void>
+      }
+      quickShortcuts?: {
+        read(): import('@/utils/globalQuickShortcuts').QuickOpenShortcutItemState[]
+        extraOccupied(): import('@/utils/globalQuickShortcuts').ExtraShortcutOccupation[]
+        save(
+          next: import('@/utils/globalQuickShortcuts').QuickOpenShortcutConfig,
+        ): Promise<import('@/utils/globalQuickShortcuts').QuickOpenShortcutApplyResult>
+        resetAll(): Promise<import('@/utils/globalQuickShortcuts').QuickOpenShortcutApplyResult>
+        setRecordingPaused(paused: boolean): Promise<void>
       }
       screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
       openScreenshotPermissions?(kind: 'screen' | 'accessibility'): Promise<void>
       macCalendar?: DesktopMacCalendar
-      drawingWindow?(operation: 'open' | 'show' | 'hide' | 'toggle' | 'close', token: string): Promise<void>
+      drawingWindow?(
+        operation: 'open' | 'show' | 'hide' | 'toggle' | 'close' | 'set_floating',
+        token: string,
+        options?: { floating?: boolean },
+      ): Promise<void>
+      floatingModuleWindow?(
+        module: 'todo' | 'calendar' | 'vault',
+        operation: 'open' | 'show' | 'hide' | 'toggle' | 'close' | 'set_floating',
+        token: string,
+        options?: { floating?: boolean },
+      ): Promise<void>
       openQuickNote?(): Promise<boolean>
-      openCommunication?(room?: string, message?: number): Promise<void>
+      openCommunication?(room?: string, message?: number, options?: { floating?: boolean; toggle?: boolean }): Promise<void>
       setCommunicationUnread?(count: number, room?: string, message?: number): void
       notifyCommentMention?(): Promise<void>
       notifyCommunication?(room: string, title: string): Promise<void>

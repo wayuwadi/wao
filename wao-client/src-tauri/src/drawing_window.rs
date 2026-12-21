@@ -89,7 +89,18 @@ fn should_hide_on_toggle(visible: bool, minimized: bool, focused: bool) -> bool 
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_valid_operation(operation: &str) -> bool {
-    matches!(operation, "open" | "show" | "hide" | "toggle" | "close")
+    matches!(operation, "open" | "show" | "hide" | "toggle" | "close" | "set_floating")
+}
+
+#[cfg(target_os = "macos")]
+fn set_window_floating(window: &tauri::WebviewWindow, floating: bool) -> Result<()> {
+    window.with_webview(move |view| {
+        extern "C" {
+            fn wao_set_drawing_window_floating(view: *mut std::ffi::c_void, floating: i32);
+        }
+        unsafe { wao_set_drawing_window_floating(view.inner(), i32::from(floating)) }
+    })?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -131,6 +142,7 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
     }
     let existing = app.get_webview_window(&label);
     let operation = text(args, "operation")?;
+    let floating = args.get("floating").and_then(Value::as_bool);
     if !is_valid_operation(operation) {
         return Err("无效的草图窗口操作".into());
     }
@@ -174,9 +186,15 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
                     wao_prepare_drawing_window(view.inner());
                 }
             })?;
+            if let Some(pin) = floating {
+                set_window_floating(&window, pin)?;
+            }
         }
         "show" => {
             let window = existing.ok_or("草图窗口已关闭")?;
+            if let Some(pin) = floating {
+                set_window_floating(&window, pin)?;
+            }
             present_window(&window)?;
         }
         "hide" => {
@@ -193,8 +211,15 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
             ) {
                 hide_window(&window)?;
             } else {
+                if let Some(pin) = floating {
+                    set_window_floating(&window, pin)?;
+                }
                 present_window(&window)?;
             }
+        }
+        "set_floating" => {
+            let window = existing.ok_or("草图窗口已关闭")?;
+            set_window_floating(&window, floating.unwrap_or(true))?;
         }
         "close" => {
             if let Some(window) = existing {
@@ -255,7 +280,7 @@ mod tests {
 
     #[test]
     fn operation_whitelist_includes_hide_and_toggle() {
-        for op in ["open", "show", "hide", "toggle", "close"] {
+        for op in ["open", "show", "hide", "toggle", "close", "set_floating"] {
             assert!(is_valid_operation(op));
         }
         assert!(!is_valid_operation("destroy"));

@@ -30,6 +30,23 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
     channel.close()
     void getCurrentWindow().destroy().catch(() => {})
   })
+} else if (params.has('floatingModuleWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('floating-')) {
+  const label = getCurrentWindow().label
+  const token = label.slice(-36)
+  const rawModule = params.get('module')
+  const moduleId = rawModule === 'todo' || rawModule === 'calendar' || rawModule === 'vault' ? rawModule : ''
+  if (!moduleId) {
+    void getCurrentWindow().destroy().catch(() => {})
+  } else {
+    void import('../../wao-web/src/components/floating/floatingModuleEntry').then(({ mountFloatingModuleWindow }) =>
+      mountFloatingModuleWindow(moduleId, token, save => protectUiWindow(label, save))
+    ).catch(() => {
+      const channel = new BroadcastChannel(`wao-floating-${moduleId}-${token}`)
+      channel.postMessage({ type: 'failed' })
+      channel.close()
+      void getCurrentWindow().destroy().catch(() => {})
+    })
+  }
 } else if (params.has('quickNoteWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('quick-note-')) {
   const label = getCurrentWindow().label
   const control = action => invoke('quick_note_control', { action })
@@ -57,6 +74,7 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
       read: () => invoke('lookup_input'),
       close: () => win.close(),
       pin: value => win.setAlwaysOnTop(value),
+      initialPinned: true,
     }).mount(document.getElementById('app'))
     protectUiWindow(win.label, async () => {
       const draft = lookup.upgradeDraft()

@@ -627,4 +627,65 @@ describe('DrawingsGalleryView', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('画板卡片与左侧目录右键菜单支持「悬浮打开」单个画板，且独立窗内不重复显示', async () => {
+    const { useSessionStore } = await import('@/stores/session')
+    const { connectDrawingWindow } = await import('@/components/drawings/drawingWindowBridge')
+    useSessionStore().accept({
+      accountId: 'acc',
+      member: { id: 'm1', name: '测试', initial: '测', color: '#4358D6', role: 'member' },
+      identities: [],
+      createdAt: '',
+    })
+    const peers: Array<ReturnType<typeof connectDrawingWindow>> = []
+    let openedContext: unknown
+    const control = vi.fn(async (operation: string, token: string) => {
+      if (operation === 'open') {
+        const peer = connectDrawingWindow(token, vi.fn())
+        peers.push(peer)
+        openedContext = await peer.context()
+        peer.signal('ready')
+      }
+    })
+    vi.stubGlobal('waoDesktop', { drawingWindow: control, focusWorkspace: vi.fn(async () => {}) })
+
+    const view = mount(DrawingsGalleryView, { attachTo: document.body })
+    try {
+      await flushPromises()
+      // 1. 卡片右键弹出菜单，包含「悬浮打开」并直达该单个画板 d2
+      const cards = view.findAll('.drawing-card')
+      expect(cards.length).toBeGreaterThanOrEqual(2)
+      await cards[1]!.trigger('contextmenu', { clientX: 120, clientY: 140 })
+      await flushPromises()
+      const floatItem = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((btn) => btn.textContent?.includes('悬浮打开'))
+      expect(floatItem).toBeTruthy()
+      floatItem!.click()
+      await vi.waitFor(() =>
+        expect(control).toHaveBeenCalledWith('show', expect.any(String), { floating: true }),
+      )
+      expect(control).toHaveBeenCalledWith('open', expect.any(String), { floating: true })
+      expect(openedContext).toMatchObject({ drawing: 'd2' })
+    } finally {
+      for (const peer of peers) peer.close()
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+
+    // 2. 独立窗内右键卡片不重复展示「悬浮打开」
+    const detached = mount(DrawingsGalleryView, {
+      attachTo: document.body,
+      props: { detachedWindow: true },
+    })
+    try {
+      await flushPromises()
+      await detached.findAll('.drawing-card')[0]!.trigger('contextmenu', { clientX: 80, clientY: 80 })
+      await flushPromises()
+      const detachedFloatItem = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((btn) => btn.textContent?.includes('悬浮打开'))
+      expect(detachedFloatItem).toBeUndefined()
+    } finally {
+      detached.unmount()
+    }
+  })
 })

@@ -38,13 +38,15 @@ const Celebration = defineAsyncComponent(() => import('@/components/overlays/Cel
 const ShortcutsHelp = defineAsyncComponent(() => import('@/components/overlays/ShortcutsHelp.vue'))
 const AiAssistantPanel = defineAsyncComponent(() => import('@/components/assistant/AiAssistantPanel.vue'))
 const FloatingChat = defineAsyncComponent(() => import('@/components/chat/FloatingChat.vue'))
-import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, tabFromRoute } from '@/config/nav'
+import { externalAppItemId, MODULES, RETIRED_MODULE_IDS, moduleTab, tabFromRoute } from '@/config/nav'
 import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useNavStore } from '@/stores/nav'
 import { useTabsStore } from '@/stores/tabs'
 import { useDocumentTabs } from '@/stores/documentTabs'
 import { useDrawingWindow } from '@/stores/drawingWindow'
+import { useFloatingModuleWindow } from '@/stores/floatingModuleWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
+import { isQuickOpenShortcutId, readQuickOpenFloating } from '@/utils/globalQuickShortcuts'
 import { useUiStore } from '@/stores/ui'
 import { useDataStore } from '@/stores/data'
 import { usePreferenceStore } from '@/stores/preferences'
@@ -67,8 +69,84 @@ const chatLinks = useChatLinkTabs()
 const mobileEntries = ['home', 'todo', 'communication', 'notes'] as const
 const quickDrawing = ref(false)
 if (localHost) provide('wao-quick-drawing', quickDrawing)
+async function openQuickModule(kind: import('@/utils/globalQuickShortcuts').QuickOpenShortcutId, floating: boolean) {
+  if (kind === 'vault' && !session.authed && !session.userId) return
+
+  if (floating) {
+    if (kind === 'drawing') {
+      if (window.waoDesktop?.drawingWindow) {
+        await useDrawingWindow().toggle({ floating: true })
+        return
+      }
+      tabs.ensureBackground(moduleTab('drawings'))
+      floatingTabs.float('drawings')
+      return
+    }
+    if (kind === 'todo' || kind === 'calendar' || kind === 'vault') {
+      if (window.waoDesktop?.floatingModuleWindow) {
+        await useFloatingModuleWindow().toggle(kind, true)
+        return
+      }
+      tabs.ensureBackground(moduleTab(kind))
+      floatingTabs.float(kind)
+      return
+    }
+    if (kind === 'toggle-chat') {
+      if (window.waoDesktop?.openCommunication) {
+        await window.waoDesktop.openCommunication(undefined, undefined, { toggle: true, floating: true })
+        return
+      }
+      tabs.ensureBackground(moduleTab('communication'))
+      floatingTabs.float('communication')
+      return
+    }
+    if (kind === 'note') {
+      if (window.waoDesktop?.openQuickNote && (await window.waoDesktop.openQuickNote())) return
+      newNote()
+      return
+    }
+    if (kind === 'lookup') {
+      tabs.ensureBackground(moduleTab('lookup'))
+      floatingTabs.float('lookup')
+      return
+    }
+  }
+
+  // Main-window opening path (floating: false)
+  if (ui.searchOpen) ui.closeSearch()
+  if (ui.helpOpen) ui.closeHelp()
+  const targetMap: Record<import('@/utils/globalQuickShortcuts').QuickOpenShortcutId, { path: string; tabKey: string }> = {
+    todo: { path: '/todo', tabKey: 'todo' },
+    drawing: { path: '/drawings', tabKey: 'drawings' },
+    'toggle-chat': { path: '/communication', tabKey: 'communication' },
+    note: { path: '/notes', tabKey: 'notes' },
+    vault: { path: '/vault', tabKey: 'vault' },
+    calendar: { path: '/calendar', tabKey: 'calendar' },
+    lookup: { path: '/lookup', tabKey: 'lookup' },
+  }
+  const target = targetMap[kind]
+  if (floatingTabs.keys.includes(target.tabKey)) floatingTabs.dock(target.tabKey)
+  if (route.path !== target.path) await router.push(target.path)
+  if (kind === 'note') {
+    await nextTick()
+    window.dispatchEvent(new Event('wao-notes-focus-composer'))
+  } else if (kind === 'lookup') {
+    await nextTick()
+    window.dispatchEvent(new Event('wao-lookup-focus-input'))
+  }
+}
+
 async function quickAction(event: Event) {
-  const action = (event as CustomEvent).detail
+  const detail = (event as CustomEvent).detail
+  if (detail && typeof detail === 'object' && 'kind' in detail && typeof detail.kind === 'string') {
+    const kind = detail.kind
+    if (isQuickOpenShortcutId(kind)) {
+      const floating = typeof detail.floating === 'boolean' ? detail.floating : readQuickOpenFloating(kind)
+      await openQuickModule(kind, floating)
+    }
+    return
+  }
+  const action = detail
   if (typeof action !== 'string') return
   if (action === 'comment-mentions') {
     document.querySelector<HTMLButtonElement>('[data-desktop-action="notifications"][aria-expanded="false"]')?.click()
@@ -87,22 +165,12 @@ async function quickAction(event: Event) {
   }
   if (chat) await router.push(chat)
   if (action === 'settings') await router.push('/settings')
-  if (action === 'todo') {
-    if (ui.searchOpen) ui.closeSearch()
-    if (ui.helpOpen) ui.closeHelp()
-    if (route.path !== '/todo') await router.push('/todo')
+  if (isQuickOpenShortcutId(action)) {
+    const floating = readQuickOpenFloating(action)
+    if (action === 'drawing' && !floating && !window.waoDesktop?.drawingWindow && (ui.taskComposerLocked || ui.modal)) return
+    await openQuickModule(action, floating)
     return
   }
-  if (action === 'drawing') {
-    if (window.waoDesktop?.drawingWindow) {
-      await useDrawingWindow().toggle()
-      return
-    }
-    if (ui.taskComposerLocked || ui.modal) return
-    if (route.path !== '/drawings') await router.push('/drawings')
-    if (route.path === '/drawings') quickDrawing.value = true
-  }
-  if (action === 'note') newNote()
   if (action === 'task') ui.openNewTask()
 }
 async function refreshDesktop(event: Event) {

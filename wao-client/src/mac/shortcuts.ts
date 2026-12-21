@@ -1,17 +1,40 @@
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
+import {
+  QUICK_OPEN_MIGRATION_KEY,
+  QUICK_OPEN_SHORTCUTS,
+  buildQuickOpenItemStates,
+  cloneQuickOpenConfig,
+  createDefaultQuickOpenConfig,
+  findQuickOpenShortcutConflicts,
+  formatQuickOpenShortcutDisplay,
+  isQuickOpenShortcutId,
+  notifyQuickOpenShortcutsChanged,
+  readQuickOpenConfig,
+  recordQuickOpenShortcutFromEvent,
+  shortcutBindingId,
+  validateQuickOpenShortcut,
+  writeQuickOpenConfig,
+  type ExtraShortcutOccupation,
+  type QuickOpenShortcutApplyResult,
+  type QuickOpenShortcutConfig,
+  type QuickOpenShortcutId,
+  type QuickOpenShortcutItemState,
+} from "../../../wao-web/src/utils/globalQuickShortcuts";
 
 export const commands = [
-  { id: "note", label: "快速小记", key: "mac-quick", fallback: "CommandOrControl+Shift+X" },
+  { id: "note", label: "小记输入框", key: "mac-quick", fallback: "CommandOrControl+Shift+J" },
   { id: "task", label: "添加任务", key: "wao-quick-task", fallback: "CommandOrControl+Shift+U" },
-  { id: "todo", label: "打开待办", key: "wao-quick-todo", fallback: "CommandOrControl+Shift+T" },
-  { id: "drawing", label: "画板墙悬浮框", key: "wao-quick-drawing", fallback: "CommandOrControl+Shift+H" },
+  { id: "todo", label: "任务（待办）", key: "wao-quick-todo", fallback: "CommandOrControl+Shift+T" },
+  { id: "drawing", label: "画板（草图）", key: "wao-quick-drawing", fallback: "CommandOrControl+Shift+H" },
+  { id: "vault", label: "密码本", key: "wao-quick-vault", fallback: "CommandOrControl+Shift+M" },
+  { id: "calendar", label: "日程（日历）", key: "wao-quick-calendar", fallback: "CommandOrControl+Shift+R" },
   { id: "screenshot", label: "屏幕截图", key: "wao-quick-screenshot", fallback: "F1" },
   { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "F3" },
   { id: "togglePins", label: "隐藏或恢复贴图", key: "wao-toggle-pins", fallback: "F4" },
   { id: "recoverPins", label: "恢复鼠标操作", key: "wao-recover-pins", fallback: "Alt+F4" },
-  { id: "toggle-chat", label: "显示或隐藏聊天", key: "wao-toggle-chat", fallback: "CommandOrControl+Shift+L" },
+  { id: "toggle-chat", label: "聊天", key: "wao-toggle-chat", fallback: "CommandOrControl+Shift+L" },
   { id: "orca-needs-you", label: "Orca 待我决定", key: "wao-orca-needs-you", fallback: "CommandOrControl+Shift+Slash" },
-  { id: "lookup", label: "划词翻译", key: "wao-lookup", fallback: "" },
+  { id: "lookup", label: "查词", key: "wao-lookup", fallback: "CommandOrControl+Shift+C" },
   { id: "shot-active", label: "截取前台窗口", key: "wao-shot-active", fallback: "" },
   { id: "shot-last", label: "重复上次选区", key: "wao-shot-last", fallback: "" },
   { id: "shot-delay", label: "延时 3 秒截图", key: "wao-shot-delay", fallback: "" },
@@ -22,156 +45,372 @@ export const commands = [
   { id: "shot-gif", label: "区域录屏", key: "wao-shot-gif", fallback: "" },
 ] as const;
 
-const previousDefaults: Record<string, string> = {
-  drawing: "CommandOrControl+Alt+Shift+D",
-};
+export type CommandId = (typeof commands)[number]["id"];
 
-function isRetiredShiftJ(value: string) {
-  return ["cmd+shift+j", "ctrl+shift+j"].includes(bindingId(value));
+export interface ApplyShortcutsDetailedResult {
+  ok: boolean;
+  message: string;
+  errorsById: Partial<Record<CommandId, string>>;
 }
 
-// Treat modifier aliases and different modifier orders as the same Mac binding.
-function normalizeKeyToken(code: string) {
-  const lower = code.toLowerCase();
-  if (lower === "/" || lower === "?" || lower === "slash") return "slash";
-  return lower;
+let recordingPaused = false;
+let operationQueue: Promise<unknown> = Promise.resolve();
+
+function serializeShortcutOp<T>(task: () => Promise<T>): Promise<T> {
+  const next = operationQueue.then(task, task);
+  operationQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
 }
 
-function bindingId(key: string) {
-  const parts = key.toLowerCase().split("+");
-  const code = normalizeKeyToken(parts.pop() ?? "");
-  return [...parts.map(part => {
-    if (["cmd", "command", "commandorcontrol", "cmdorctrl", "super"].includes(part)) return "cmd";
-    if (part === "control") return "ctrl";
-    if (part === "option") return "alt";
-    return part;
-  }).sort(), code].join("+");
+export function isShortcutRecordingPaused(): boolean {
+  return recordingPaused;
 }
 
 export function formatShortcutDisplay(key: string, isMac = true): string {
-  const trimmed = key.trim();
-  if (!trimmed) return "";
-  const parts = trimmed.split("+").map(part => part.trim()).filter(Boolean);
-  const hasShift = parts.slice(0, -1).some(part => part.toLowerCase() === "shift");
-  return parts.map((part, index) => {
-    const isLast = index === parts.length - 1;
-    const lower = part.toLowerCase();
-    if (isLast) {
-      if (lower === "slash" || lower === "/") return hasShift ? "?" : "/";
-      if (lower === "?") return "?";
-      return part.length === 1 ? part.toUpperCase() : part;
-    }
-    if (isMac) {
-      if (["commandorcontrol", "cmdorctrl", "command", "cmd", "super"].includes(lower)) return "⌘";
-      if (["control", "ctrl"].includes(lower)) return "⌃";
-      if (["alt", "option"].includes(lower)) return "⌥";
-      if (lower === "shift") return "⇧";
-    } else {
-      if (["commandorcontrol", "cmdorctrl", "control", "ctrl"].includes(lower)) return "Ctrl";
-      if (["alt", "option"].includes(lower)) return "Alt";
-      if (lower === "shift") return "Shift";
-    }
-    return part;
-  }).join(" ");
+  return formatQuickOpenShortcutDisplay(key, isMac);
 }
 
 export function shortcutFromKeyboardEvent(event: KeyboardEvent): string | null {
-  if (event.repeat || ["Meta", "Control", "Shift", "Alt"].includes(event.key)) return null;
-  if (!(event.metaKey || event.ctrlKey || event.altKey)) return null;
-  let mainKey = "";
-  const codeMatch = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code);
-  if (codeMatch) mainKey = codeMatch[1] || codeMatch[2] || "";
-  else if (event.code === "Slash") mainKey = "Slash";
-  else return null;
-  return [
-    event.metaKey && "CommandOrControl",
-    event.ctrlKey && "Control",
-    event.altKey && "Alt",
-    event.shiftKey && "Shift",
-    mainKey,
-  ].filter(Boolean).join("+");
+  return recordQuickOpenShortcutFromEvent(event);
 }
 
-export function readShortcuts() {
-  const migrate = !localStorage.getItem("wao-quick-keys-v3");
-  const migrateShiftJ = !localStorage.getItem("wao-quick-keys-v4");
+function readAuxCommandKeys(): Record<string, string> {
+  const shotMigrated = !!localStorage.getItem("wao-shot-keys-v2");
   const saved = commands.map(({ key, id }) => {
+    if (isQuickOpenShortcutId(id)) return null;
     const value = localStorage.getItem(key);
-    if (!localStorage.getItem("wao-shot-keys-v2") &&
-        ((id === "screenshot" && value === "CommandOrControl+Shift+X") ||
-         (id === "pinClipboard" && value === "CommandOrControl+Shift+T"))) return null;
-    if (id === "note" && value && (migrate || migrateShiftJ) && isRetiredShiftJ(value)) return null;
-    if (migrate && value === previousDefaults[id]) return null;
+    if (
+      !shotMigrated &&
+      ((id === "screenshot" && value === "CommandOrControl+Shift+X") ||
+        (id === "pinClipboard" && value === "CommandOrControl+Shift+T"))
+    ) {
+      return null;
+    }
     return value;
   });
-  const reserved = new Set(saved.filter((value): value is string => !!value).map(bindingId));
-  return commands.map(({ fallback, id }, index) => {
-    if (saved[index] != null) return saved[index];
-    if (!reserved.has(bindingId(fallback))) return fallback;
-    // A user may already have assigned the new default to another tool.
-    const old = previousDefaults[id];
-    return old && !reserved.has(bindingId(old)) ? old : "";
+
+  const reserved = new Set(saved.filter((v): v is string => !!v).map(shortcutBindingId));
+  const result: Record<string, string> = {};
+  commands.forEach(({ fallback, id }, index) => {
+    if (isQuickOpenShortcutId(id)) return;
+    if (saved[index] != null) {
+      result[id] = saved[index]!;
+      return;
+    }
+    const defBind = shortcutBindingId(fallback);
+    if (!defBind || !reserved.has(defBind)) {
+      result[id] = fallback;
+      if (defBind) reserved.add(defBind);
+    } else {
+      result[id] = "";
+    }
+  });
+  return result;
+}
+
+export function getExtraOccupiedShortcuts(): ExtraShortcutOccupation[] {
+  const aux = readAuxCommandKeys();
+  const list: ExtraShortcutOccupation[] = [];
+  for (const command of commands) {
+    if (isQuickOpenShortcutId(command.id)) continue;
+    const shortcut = aux[command.id] ?? "";
+    if (shortcut) {
+      list.push({ id: command.id, label: command.label, shortcut });
+    }
+  }
+  return list;
+}
+
+export function readQuickOpenShortcutConfig(): QuickOpenShortcutConfig {
+  return readQuickOpenConfig(localStorage, getExtraOccupiedShortcuts());
+}
+
+export function readQuickOpenShortcutStates(
+  errors: Partial<Record<QuickOpenShortcutId, string>> = {},
+): QuickOpenShortcutItemState[] {
+  return buildQuickOpenItemStates(readQuickOpenShortcutConfig(), errors);
+}
+
+export function readShortcuts(): string[] {
+  const aux = readAuxCommandKeys();
+  const quickConfig = readQuickOpenConfig(
+    localStorage,
+    commands
+      .filter((cmd) => !isQuickOpenShortcutId(cmd.id))
+      .map((cmd) => ({ id: cmd.id, label: cmd.label, shortcut: aux[cmd.id] ?? "" }))
+      .filter((item) => Boolean(item.shortcut)),
+  );
+  return commands.map(({ id }) => {
+    if (isQuickOpenShortcutId(id)) {
+      return quickConfig[id].shortcut;
+    }
+    return aux[id] ?? "";
   });
 }
 
-export async function applyShortcuts(keys: string[], quick: (id: string) => void) {
+async function applyShortcutsDetailedUnlocked(
+  keys: string[],
+  quick: (id: string) => void,
+): Promise<ApplyShortcutsDetailedResult> {
+  const wasPaused = recordingPaused;
+  recordingPaused = false;
+
   const previous = readShortcuts();
-  const legacy: Record<string, string> = {};
+  const currentQuickConfig = readQuickOpenShortcutConfig();
+  const requested = commands.map((_, index) => (keys[index] ?? previous[index] ?? "").trim());
+
   // Resolve duplicate edits before unregistering working shortcuts. This also
   // allows swapping two assignments in one Apply operation.
-  const requested = commands.map((_, index) => (keys[index] ?? previous[index] ?? "").trim());
-  const conflicts = new Map<string, string>();
+  const conflicts = new Map<string, { id: CommandId; label: string }>();
   for (const [index, key] of requested.entries()) {
     if (!key) continue;
-    const id = bindingId(key);
-    const owner = conflicts.get(id);
-    if (owner) return owner + "与" + commands[index]!.label + "使用了相同快捷键，未应用更改";
-    conflicts.set(id, commands[index]!.label);
+    const bindId = shortcutBindingId(key);
+    const owner = conflicts.get(bindId);
+    const current = commands[index]!;
+    if (owner) {
+      const display = formatShortcutDisplay(key);
+      const message = `${owner.label}与${current.label}使用了相同快捷键${display ? `（${display}）` : ""}，未应用更改`;
+      const errorsById: Partial<Record<CommandId, string>> = {
+        [current.id]: `与「${owner.label}」快捷键冲突`,
+        [owner.id]: `与「${current.label}」快捷键冲突`,
+      };
+      if (wasPaused) {
+        await applyShortcutsDetailedUnlocked(previous, quick);
+      }
+      return { ok: false, message, errorsById };
+    }
+    conflicts.set(bindId, { id: current.id, label: current.label });
   }
+
   const errors: string[] = [];
+  const errorsById: Partial<Record<CommandId, string>> = {};
   const bound = new Set<string>();
-  const bind = async (key: string, id: string) => {
+  const finalQuickConfig = cloneQuickOpenConfig(currentQuickConfig);
+
+  const bind = async (key: string, id: CommandId) => {
     if (!key) return;
-    const normalized = bindingId(key);
+    const normalized = shortcutBindingId(key);
     if (bound.has(normalized)) throw Error("occupied");
-    // Plain function keys do not intercept text input.
-    const functionKey = /^(?:screenshot|pinClipboard|togglePins|recoverPins|shot-[a-z]+)$/.test(id) && /^F(?:[1-9]|1[0-9]|20)$/i.test(key);
-    if (!functionKey && (!/^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|Shift|Super)\+)+(?:[a-z\d]+|slash)$/i.test(key)
-        || /^(shift\+)+[^+]+$|\+comma$/i.test(key)))
+    const functionKey =
+      /^(?:screenshot|pinClipboard|togglePins|recoverPins|shot-[a-z]+)$/.test(id) &&
+      /^F(?:[1-9]|1[0-9]|20)$/i.test(key);
+    if (
+      !functionKey &&
+      (!/^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|Shift|Super)\+)+(?:[a-z\d]+|slash|f(?:[1-9]|1[0-9]|20))$/i.test(
+        key,
+      ) ||
+        /^(shift\+)+[^+]+$|\+comma$/i.test(key))
+    ) {
       throw Error("invalid");
+    }
     await register(key, (event) => {
-      if (event.state === "Pressed") quick(id);
+      if (event.state === "Pressed" && !recordingPaused) quick(id);
     });
     bound.add(normalized);
   };
+
   await unregisterAll();
   for (const [index, command] of commands.entries()) {
     const key = requested[index]!;
     try {
       await bind(key, command.id);
       localStorage.setItem(command.key, key);
-    } catch {
+      if (isQuickOpenShortcutId(command.id)) {
+        finalQuickConfig[command.id].shortcut = key;
+      }
+    } catch (cause) {
+      const invalidFormat = cause instanceof Error && cause.message === "invalid";
       // Store the migrated preference even when another app owns its key.
       // Otherwise the migration marker would bring the obsolete binding back.
-      if (key === previous[index]) localStorage.setItem(command.key, key);
+      if (key === previous[index]) {
+        localStorage.setItem(command.key, key);
+        if (isQuickOpenShortcutId(command.id)) {
+          finalQuickConfig[command.id].shortcut = key;
+        }
+      }
       let restored = false;
       if (previous[index] && key !== previous[index]) {
-        try { await bind(previous[index], command.id); restored = true; } catch { /* also occupied */ }
-      }
-      if (!restored && legacy[command.id] && key !== legacy[command.id]) {
         try {
-          await bind(legacy[command.id]!, command.id);
-          if (key === command.fallback) localStorage.setItem(command.key, key);
-          errors.push(command.label + "快捷键已占用，暂用 " + legacy[command.id] + "。释放后请重新应用快捷键");
-          continue;
-        } catch { /* Both keys are occupied. */ }
+          await bind(previous[index], command.id);
+          restored = true;
+          if (isQuickOpenShortcutId(command.id)) {
+            finalQuickConfig[command.id].shortcut = previous[index];
+          }
+        } catch {
+          /* also occupied */
+        }
       }
       const display = formatShortcutDisplay(key);
-      errors.push(`${command.label}快捷键${display ? `（${display}）` : ""}无效或已被系统/其他应用占用` + (restored ? "，已保留原快捷键" : "，请更换"));
+      const itemError = invalidFormat
+        ? `${command.label}快捷键${display ? `（${display}）` : ""}格式无效${restored ? "，已保留原快捷键" : "，请更换"}`
+        : `${command.label}快捷键${display ? `（${display}）` : ""}无效或已被系统/其他应用占用${restored ? "，已保留原快捷键" : "，请更换"}`;
+      errorsById[command.id] = itemError;
+      errors.push(itemError);
     }
   }
+
   localStorage.setItem("wao-shot-keys-v2", "1");
   localStorage.setItem("wao-quick-keys-v3", "1");
   localStorage.setItem("wao-quick-keys-v4", "1");
-  return errors.join("。");
+  localStorage.setItem(QUICK_OPEN_MIGRATION_KEY, "1");
+  writeQuickOpenConfig(finalQuickConfig, localStorage);
+  notifyQuickOpenShortcutsChanged();
+
+  const message = errors.join("。");
+  return {
+    ok: errors.length === 0,
+    message,
+    errorsById,
+  };
+}
+
+export async function setShortcutRecordingPaused(
+  paused: boolean,
+  quick: (id: string) => void,
+  registerActive = true,
+): Promise<void> {
+  return serializeShortcutOp(async () => {
+    recordingPaused = paused;
+    if (paused) {
+      try {
+        await unregisterAll();
+      } catch {
+        /* ignore unregister errors */
+      }
+      return;
+    }
+    if (registerActive) {
+      await applyShortcutsDetailedUnlocked(readShortcuts(), quick);
+    }
+  });
+}
+
+export async function applyShortcutsDetailed(
+  keys: string[],
+  quick: (id: string) => void,
+): Promise<ApplyShortcutsDetailedResult> {
+  return serializeShortcutOp(() => applyShortcutsDetailedUnlocked(keys, quick));
+}
+
+export async function applyShortcuts(
+  keys: string[],
+  quick: (id: string) => void,
+): Promise<string> {
+  const result = await applyShortcutsDetailed(keys, quick);
+  return result.message;
+}
+
+export async function applyQuickOpenShortcutConfig(
+  nextConfig: QuickOpenShortcutConfig,
+  quick: (id: string) => void,
+  options?: { registerNative?: boolean },
+): Promise<QuickOpenShortcutApplyResult> {
+  return serializeShortcutOp(async () => {
+    const wasPaused = recordingPaused;
+    const registerNative = options?.registerNative !== false;
+    const restorePausedIfNeeded = async () => {
+      if (!wasPaused) return;
+      recordingPaused = false;
+      if (registerNative) {
+        await applyShortcutsDetailedUnlocked(readShortcuts(), quick);
+      }
+    };
+
+    const candidate = cloneQuickOpenConfig(nextConfig);
+    const validationErrors: Partial<Record<QuickOpenShortcutId, string>> = {};
+    for (const item of QUICK_OPEN_SHORTCUTS) {
+      const check = validateQuickOpenShortcut(candidate[item.id].shortcut);
+      if (!check.valid) {
+        validationErrors[item.id] = check.error;
+      } else {
+        candidate[item.id].shortcut = check.normalized;
+      }
+    }
+    if (Object.keys(validationErrors).length > 0) {
+      await restorePausedIfNeeded();
+      const current = readQuickOpenShortcutConfig();
+      return {
+        ok: false,
+        items: buildQuickOpenItemStates(current, validationErrors),
+        errors: validationErrors,
+        message: Object.values(validationErrors).join("；"),
+      };
+    }
+
+    const extra = getExtraOccupiedShortcuts();
+    const conflictErrors = findQuickOpenShortcutConflicts(candidate, extra);
+    if (Object.keys(conflictErrors).length > 0) {
+      await restorePausedIfNeeded();
+      const current = readQuickOpenShortcutConfig();
+      return {
+        ok: false,
+        items: buildQuickOpenItemStates(current, conflictErrors),
+        errors: conflictErrors,
+        message: Object.values(conflictErrors)[0] || "快捷键存在冲突，未应用更改",
+      };
+    }
+
+    const existing = readShortcuts();
+    const nextKeys = commands.map((cmd, idx) =>
+      isQuickOpenShortcutId(cmd.id) ? candidate[cmd.id].shortcut : existing[idx]!,
+    );
+    const keysChanged = nextKeys.some((key, idx) => key !== existing[idx]);
+
+    if (!registerNative) {
+      recordingPaused = false;
+      writeQuickOpenConfig(candidate, localStorage);
+      notifyQuickOpenShortcutsChanged();
+      return {
+        ok: true,
+        items: buildQuickOpenItemStates(candidate),
+        errors: {},
+        message: "",
+      };
+    }
+
+    // If only floating flags changed and shortcuts were not paused, avoid
+    // unnecessary unregisterAll() + full OS re-registration of all 21 hotkeys.
+    if (!keysChanged && !wasPaused) {
+      writeQuickOpenConfig(candidate, localStorage);
+      notifyQuickOpenShortcutsChanged();
+      return {
+        ok: true,
+        items: buildQuickOpenItemStates(candidate),
+        errors: {},
+        message: "",
+      };
+    }
+
+    // Save floating toggles before native registration so applyShortcutsDetailed preserves them.
+    const mergedBeforeRegister = cloneQuickOpenConfig(readQuickOpenShortcutConfig());
+    for (const item of QUICK_OPEN_SHORTCUTS) {
+      mergedBeforeRegister[item.id].floating = candidate[item.id].floating;
+    }
+    writeQuickOpenConfig(mergedBeforeRegister, localStorage);
+
+    const detailed = await applyShortcutsDetailedUnlocked(nextKeys, quick);
+    const quickErrors: Partial<Record<QuickOpenShortcutId, string>> = {};
+    for (const item of QUICK_OPEN_SHORTCUTS) {
+      if (detailed.errorsById[item.id]) {
+        quickErrors[item.id] = detailed.errorsById[item.id];
+      }
+    }
+    const actual = readQuickOpenShortcutConfig();
+    return {
+      ok: detailed.ok,
+      items: buildQuickOpenItemStates(actual, quickErrors),
+      errors: quickErrors,
+      message: detailed.message,
+    };
+  });
+}
+
+export async function resetQuickOpenShortcutConfig(
+  quick: (id: string) => void,
+  options?: { registerNative?: boolean },
+): Promise<QuickOpenShortcutApplyResult> {
+  return applyQuickOpenShortcutConfig(createDefaultQuickOpenConfig(), quick, options);
 }

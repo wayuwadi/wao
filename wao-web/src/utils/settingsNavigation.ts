@@ -94,6 +94,7 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['thinkingPrompt', 'notes', '思考洞察', '思考提示词'],
   ['thinkingImagePrompt', 'notes', '思考图样式', '思考图提示词'],
   ['execution', 'notes', '执行安排', '并行 并发 串行'],
+  ['global-quick-shortcuts', 'shortcuts', '全局快捷打开与悬浮模式', '全局快捷键 悬浮打开 任务 待办 画板 草图 聊天 小记 密码本 日程 日历 查词 热键'],
   ['lookup-keys', 'lookup', '划词快捷键', '录制快捷键 全局快捷键'],
   ['collection', 'lookup', '自动收录到单词本', '英文短语 单词收集'],
 ]

@@ -776,19 +776,36 @@ async function backToGallery() {
   finishBackToGallery(leavingId)
 }
 
-async function detachDrawing(targetId?: string) {
+async function detachDrawing(targetId?: string, options?: { floating?: boolean }) {
   if (tabBusy.value) return
   if (drawingWindow) {
     if (drawingWindow.moving) return
     pendingDetachId = targetId || activeId.value || openIds.value[0] || undefined
-    await drawingWindow.open(pendingDetachId).catch(() => {})
+    await drawingWindow
+      .open(pendingDetachId, {
+        ...(options?.floating !== undefined ? { floating: options.floating } : {}),
+        revealOnFailure: true,
+      })
+      .catch(() => {})
     pendingDetachId = undefined
     return
+  }
+  if (targetId && targetId !== activeId.value) {
+    const match = files.value.find(item => item.id === targetId)
+    if (match) {
+      await openDrawing(match)
+      if (activeId.value !== targetId) return
+    }
   }
   const tabs = useTabsStore()
   const floating = useFloatingTabsStore()
   tabs.ensureBackground(moduleTab('drawings'))
   floating.float('drawings')
+}
+
+async function floatDrawing(file: DrawingFileSummary) {
+  lightboxFile.value = null
+  await detachDrawing(file.id, { floating: true })
 }
 
 function dockDetachedWindow() {
@@ -1057,6 +1074,15 @@ function openCardMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummar
   const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
   const actions: ContextAction[] = [
     { id: 'open', label: '打开编辑', icon: 'ri-edit-line', run: () => { void openDrawing(file) } },
+    ...(!props.detachedWindow
+      ? [{
+          id: 'float',
+          label: '悬浮打开',
+          icon: 'ri-picture-in-picture-line',
+          disabled: tabBusy.value || !!drawingWindow?.moving,
+          run: () => { void floatDrawing(file) },
+        }]
+      : []),
     { id: 'preview', label: '大图预览', icon: 'ri-zoom-in-line', run: () => openLightbox(file) },
     { id: 'rename', label: '重命名', icon: 'ri-input-cursor-move', run: () => openDialog('rename-file', file.id, file.title) },
     { id: 'copy', label: '复制草图', icon: 'ri-file-copy-line', run: () => { void handleDuplicate(file) } },
@@ -1064,6 +1090,25 @@ function openCardMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummar
     { id: 'delete', label: '移入回收站', icon: 'ri-delete-bin-line', danger: true, separatorBefore: true, run: () => confirmDelete(file) },
   ]
   void contextMenu.value?.openAt(event, file.title || '未命名草图', actions, anchor)
+}
+
+function openTabMenu(event: MouseEvent, id: string) {
+  const file = files.value.find(item => item.id === id)
+  if (!file) return
+  const actions: ContextAction[] = [
+    ...(!props.detachedWindow
+      ? [{
+          id: 'float',
+          label: '悬浮打开',
+          icon: 'ri-picture-in-picture-line',
+          disabled: tabBusy.value || !!drawingWindow?.moving,
+          run: () => { void floatDrawing(file) },
+        }]
+      : []),
+    { id: 'rename', label: '重命名', icon: 'ri-input-cursor-move', run: () => openDialog('rename-file', file.id, file.title) },
+    { id: 'close', label: '关闭页签', icon: 'ri-close-line', separatorBefore: true, disabled: tabBusy.value, run: () => { void closeTab(file.id) } },
+  ]
+  void contextMenu.value?.openAt(event, file.title || '未命名草图', actions)
 }
 
 function confirmDeleteGroup(group: { id: string; name: string; custom: boolean }) {
@@ -1284,8 +1329,9 @@ onBeforeUnmount(() => {
           renamable
           @select="selectTab"
           @close="closeTab"
-          @detach="detachDrawing"
+          @detach="id => detachDrawing(id, { floating: true })"
           @rename="handleRenameTab"
+          @contextmenu="openTabMenu"
         />
         <div v-if="detachedWindow" class="tab-drag-spacer" data-tauri-drag-region />
         <div v-if="activeId && activeFile" class="tab-bar-actions">
@@ -1386,7 +1432,7 @@ onBeforeUnmount(() => {
               class="secondary-act"
               title="独立悬浮窗口打开草图"
               :disabled="tabBusy || !!drawingWindow?.moving"
-              @click="detachDrawing()"
+              @click="detachDrawing(undefined, { floating: true })"
             >
               <i class="ri-picture-in-picture-line" aria-hidden="true" />
               <span>悬浮</span>

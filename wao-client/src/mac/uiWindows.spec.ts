@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { savePeerWindowsBestEffort, withSavedWindows } from './uiWindows'
+import { savePeerWindowsBestEffort, windowNames, withSavedWindows } from './uiWindows'
 
 it('升级只提示保存失败的窗口，取消后释放其他已保存窗口', async () => {
   const peer = new BroadcastChannel('wao-ui-activation-v1')
@@ -83,4 +83,10 @@ it('草图独立窗在升级保护回调中收到 upgrade=true，放行且不锁
     listeners.get('pagehide')?.()
     vi.unstubAllGlobals()
   }
+})
+
+it('windowNames 返回悬浮窗的友好中文名称', () => {
+  expect(windowNames(['floating-todo-a', 'floating-calendar-b', 'floating-vault-c', 'floating-other-d'])).toBe(
+    '待办悬浮窗、日程悬浮窗、密码本悬浮窗、悬浮窗口',
+  )
 })

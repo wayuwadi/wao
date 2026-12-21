@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PersonalAvatar from '@/components/chat/PersonalAvatar.vue'
 import LookupSettingsPanel from '@/components/settings/LookupSettingsPanel.vue'
+import GlobalQuickShortcutsPanel from '@/components/settings/GlobalQuickShortcutsPanel.vue'
 import MacAccountPanel from "@/components/settings/MacAccountPanel.vue"
 import AgentMemoryPanel from '@/components/settings/AgentMemoryPanel.vue'
 import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
@@ -755,15 +756,16 @@ async function bindFeishu() {
               </div>
             </template>
             <template v-else-if="section.id === 'shortcuts'">
+              <GlobalQuickShortcutsPanel data-field="global-quick-shortcuts" />
               <div class="pref-row">
                 <div class="pref-main"><div class="pref-name">快捷键列表</div><div class="pref-desc">查看记录、搜索和页面操作的快捷方式。</div></div>
                 <button class="value-btn" type="button" @click="ui.toggleHelp()">查看快捷键</button>
               </div>
               <button v-if="hasDesktopSettings" class="settings-entry" @click="selectTab('mac-keys')">
-                <i class="entry-icon ri-mac-line"></i><span><strong>全局快捷键</strong><small>修改聊天、画图、快速小记和截图等快捷键</small></span><i class="ri-arrow-right-s-line"></i>
+                <i class="entry-icon ri-mac-line"></i><span><strong>更多桌面快捷键</strong><small>修改截图、贴图、Orca 待我决定等高级桌面热键</small></span><i class="ri-arrow-right-s-line"></i>
               </button>
               <button class="settings-entry" @click="selectTab('lookup-keys')">
-                <i class="entry-icon ri-translate-2"></i><span><strong>划词快捷键</strong><small>在 Mac 版设置全局查词快捷键</small></span><i class="ri-arrow-right-s-line"></i>
+                <i class="entry-icon ri-translate-2"></i><span><strong>划词快捷键与工具条</strong><small>配置跨应用划词工具条与单词本自动收录</small></span><i class="ri-arrow-right-s-line"></i>
               </button>
             </template>
             <template v-if="section.id === 'appearance' || section.id === 'calendar'">

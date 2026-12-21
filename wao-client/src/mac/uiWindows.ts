@@ -6,7 +6,9 @@ type Request = { type: 'prepare' | 'hold' | 'cancel' | 'answer'; token: string; 
 export function windowNames(labels: string[]) {
   const names = [
     ['quick-note-', '快速小记'], ['drawing-', '草图'], ['chat-', '消息'], ['reader-', '阅读'],
-    ['lookup-', '查词'], ['screenshot-overlay-', '截图或录屏'], ['screenshot-pin-', '贴图'],
+    ['lookup-', '查词'], ['floating-todo-', '待办悬浮窗'], ['floating-calendar-', '日程悬浮窗'],
+    ['floating-vault-', '密码本悬浮窗'], ['floating-', '悬浮窗口'],
+    ['screenshot-overlay-', '截图或录屏'], ['screenshot-pin-', '贴图'],
   ] as const
   return [...new Set(labels.map(label => names.find(([prefix]) => label.startsWith(prefix))?.[1] ?? '其他窗口'))].join('、')
 }

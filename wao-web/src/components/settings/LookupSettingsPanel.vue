@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { desktopHost } from '@/utils/desktopHost'
+import {
+  QUICK_OPEN_CHANGED_EVENT,
+  formatQuickOpenShortcutDisplay,
+  recordQuickOpenShortcutFromEvent,
+} from '@/utils/globalQuickShortcuts'
 import { readLookupOptions, type LookupOptions } from '@/composables/lookupPreferences'
 import AiSettingsToggleRow from '@/components/ui/AiSettingsToggleRow.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -15,6 +20,7 @@ const granted = ref<boolean>()
 const error = ref('')
 const busy = ref(false)
 const recording = ref(false)
+let pauseActive = false
 const rows = [
   ['words', '英文单词', '查询英文单词后自动收录，例如 curious。', 'ri-font-size'],
   ['phrases', '英文短语', '包括普通搭配和动词短语，例如 pursuing a goal。', 'ri-double-quotes-l'],
@@ -40,67 +46,91 @@ async function refresh() {
     granted.value = undefined
   }
 }
-async function apply(task: () => Promise<void>) {
-  if (busy.value) return
+async function setPaused(paused: boolean) {
+  if (pauseActive === paused) return
+  pauseActive = paused
+  if (!mac?.setRecordingPaused) return
+  try {
+    await mac.setRecordingPaused(paused)
+  } catch {
+    if (paused) pauseActive = false
+  }
+}
+async function apply(task: () => Promise<void>, restoresPause = false) {
+  if (busy.value) {
+    if (pauseActive) await setPaused(false)
+    return
+  }
   busy.value = true
   recording.value = false
   error.value = ''
   try {
     await task()
+    if (restoresPause) pauseActive = false
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
+    if (pauseActive) await setPaused(false)
   } finally {
     await refresh()
     busy.value = false
   }
 }
 function beginRecording(e: MouseEvent) {
+  if (busy.value) return
   ;(e.currentTarget as HTMLButtonElement).focus()
   recording.value = true
   error.value = ''
+  void setPaused(true)
+}
+function stopRecording(resume = true) {
+  if (!recording.value && !pauseActive) return
+  recording.value = false
+  if (resume) void setPaused(false)
 }
 function record(e: KeyboardEvent) {
   if (!recording.value || !mac || e.key === 'Tab') return
   e.stopPropagation()
   e.preventDefault()
   if (e.key === 'Escape') {
-    recording.value = false
     error.value = ''
+    stopRecording(true)
     return
   }
   if (e.repeat || ['Meta', 'Control', 'Shift', 'Alt'].includes(e.key)) return
-  const key = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code)
-  if (!key || !(e.metaKey || e.altKey || e.ctrlKey)) {
-    error.value = '请按住 ⌘、⌥ 或 ⌃ 再按一个字母或数字'
+  const combo = recordQuickOpenShortcutFromEvent(e)
+  if (!combo) {
+    error.value = '请按住 ⌘、⌥ 或 ⌃ 再按一个字母、数字、/ 或功能键'
     return
   }
-  const combo = [
-    e.metaKey && 'CommandOrControl',
-    e.ctrlKey && 'Control',
-    e.altKey && 'Alt',
-    e.shiftKey && 'Shift',
-    key[1] || key[2],
-  ]
-    .filter(Boolean)
-    .join('+')
-  void apply(() => mac.bind(combo))
+  recording.value = false
+  void apply(() => mac.bind(combo), true)
 }
 function display(key: string) {
-  return key
-    .replace(/CommandOrControl|CmdOrCtrl|Command|Cmd|Super/gi, '⌘')
-    .replace(/Control|Ctrl/gi, '⌃')
-    .replace(/Alt|Option/gi, '⌥')
-    .replace(/Shift/gi, '⇧')
-    .replace(/\+/g, ' ')
+  return formatQuickOpenShortcutDisplay(key, true)
+}
+function onWindowInterrupt() {
+  if (recording.value || pauseActive) stopRecording(true)
+}
+function onVisibilityChange() {
+  if (document.hidden && (recording.value || pauseActive)) stopRecording(true)
 }
 onMounted(() => {
   void refresh()
   window.addEventListener('focus', refresh)
   window.addEventListener('storage', refresh)
+  window.addEventListener(QUICK_OPEN_CHANGED_EVENT, refresh)
+  window.addEventListener('blur', onWindowInterrupt)
+  window.addEventListener('pagehide', onWindowInterrupt)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('focus', refresh)
   window.removeEventListener('storage', refresh)
+  window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, refresh)
+  window.removeEventListener('blur', onWindowInterrupt)
+  window.removeEventListener('pagehide', onWindowInterrupt)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (recording.value || pauseActive) stopRecording(true)
 })
 </script>
 <template>
@@ -154,7 +184,7 @@ onBeforeUnmount(() => {
               :disabled="busy"
               @click="beginRecording"
               @keydown.capture="record"
-              @blur="recording = false"
+              @blur="stopRecording(true)"
             >
               {{ recording ? '请按组合键 · Esc 取消' : display(current.shortcut) || '录制快捷键' }}
             </WaoButton>
@@ -162,15 +192,17 @@ onBeforeUnmount(() => {
               v-if="current.shortcut"
               variant="ghost"
               :disabled="busy"
-              @click="apply(() => mac!.bind(''))"
+              @mousedown.prevent
+              @click="apply(() => mac!.bind(''), true)"
               >停用</WaoButton
             >
             <WaoButton
               v-else
               variant="ghost"
               :disabled="busy"
-              @click="apply(() => mac!.bind('CommandOrControl+Alt+L'))"
-              >使用 ⌘ ⌥ L</WaoButton
+              @mousedown.prevent
+              @click="apply(() => mac!.bind('CommandOrControl+Shift+C'), true)"
+              >恢复默认 ⌘ ⇧ C</WaoButton
             >
           </div>
         </div>

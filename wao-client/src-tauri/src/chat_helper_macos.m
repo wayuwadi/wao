@@ -332,6 +332,13 @@ static NSColor *ColorFromHexString(NSString *raw) {
                         [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
                     }
                 });
+            } else if ([line isEqualToString:@"FLOATING:1"] || [line isEqualToString:@"FLOATING:0"]) {
+                BOOL enableFloating = [line isEqualToString:@"FLOATING:1"];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (self.window) {
+                        self.window.level = enableFloating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+                    }
+                });
             } else if ([line isEqualToString:@"RESTORE-FOCUS"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
@@ -458,6 +465,10 @@ static NSColor *ColorFromHexString(NSString *raw) {
     self.window = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"WAO · 消息";
     self.window.minSize = NSMakeSize(480, 400);
+    const char *initialFloatingEnv = getenv("WAO_INITIAL_FLOATING");
+    if (initialFloatingEnv && strcmp(initialFloatingEnv, "1") == 0) {
+        self.window.level = NSFloatingWindowLevel;
+    }
     if (initialAppearance) {
         [self applyAppearanceDict:initialAppearance];
     }

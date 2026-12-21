@@ -172,12 +172,16 @@ watch(page, () => {
   removing.value = undefined
   void refresh()
 })
+function focusLookupInput() {
+  editor.value?.focus()
+}
 let firstActivation = true
 onMounted(() => {
   preview()
   void refresh()
   window.addEventListener('focus', refresh)
   window.addEventListener('wao-wordbook-change', changed)
+  window.addEventListener('wao-lookup-focus-input', focusLookupInput)
 })
 onActivated(() => {
   if (!firstActivation) void refresh()
@@ -188,6 +192,7 @@ onBeforeUnmount(() => {
   clearTimeout(timer)
   window.removeEventListener('focus', refresh)
   window.removeEventListener('wao-wordbook-change', changed)
+  window.removeEventListener('wao-lookup-focus-input', focusLookupInput)
 })
 </script>
 <template>

@@ -103,6 +103,7 @@ pub(super) fn open_with(
     .title("WAO · 查词")
     .inner_size(440.0, 410.0)
     .min_inner_size(340.0, 280.0)
+    .always_on_top(true)
     .center()
     .focused(true)
     .build();

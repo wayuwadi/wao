@@ -1,0 +1,612 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::RwLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(super) enum QuickOpenModule {
+    #[serde(rename = "todo")]
+    Todo,
+    #[serde(rename = "drawing")]
+    Drawing,
+    #[serde(rename = "toggle-chat")]
+    Chat,
+    #[serde(rename = "note")]
+    Note,
+    #[serde(rename = "vault")]
+    Vault,
+    #[serde(rename = "calendar")]
+    Calendar,
+    #[serde(rename = "lookup")]
+    Lookup,
+}
+
+impl QuickOpenModule {
+    pub(super) const ALL: [QuickOpenModule; 7] = [
+        Self::Todo,
+        Self::Drawing,
+        Self::Chat,
+        Self::Note,
+        Self::Vault,
+        Self::Calendar,
+        Self::Lookup,
+    ];
+
+    pub(super) fn as_id(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Drawing => "drawing",
+            Self::Chat => "toggle-chat",
+            Self::Note => "note",
+            Self::Vault => "vault",
+            Self::Calendar => "calendar",
+            Self::Lookup => "lookup",
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "todo" => Some(Self::Todo),
+            "drawing" => Some(Self::Drawing),
+            "toggle-chat" | "communication" => Some(Self::Chat),
+            "note" => Some(Self::Note),
+            "vault" => Some(Self::Vault),
+            "calendar" => Some(Self::Calendar),
+            "lookup" => Some(Self::Lookup),
+            _ => None,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Todo => "任务（待办）",
+            Self::Drawing => "画板（草图）",
+            Self::Chat => "聊天",
+            Self::Note => "小记输入框",
+            Self::Vault => "密码本",
+            Self::Calendar => "日程（日历）",
+            Self::Lookup => "查词",
+        }
+    }
+
+    pub(super) fn default_shortcut(self) -> &'static str {
+        match self {
+            Self::Todo => "CommandOrControl+Shift+T",
+            Self::Drawing => "CommandOrControl+Shift+H",
+            Self::Chat => "CommandOrControl+Shift+L",
+            Self::Note => "CommandOrControl+Shift+J",
+            Self::Vault => "CommandOrControl+Shift+M",
+            Self::Calendar => "CommandOrControl+Shift+R",
+            Self::Lookup => "CommandOrControl+Shift+C",
+        }
+    }
+
+    pub(super) fn default_floating(self) -> bool {
+        matches!(self, Self::Note | Self::Lookup)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct QuickOpenEntry {
+    pub(super) shortcut: String,
+    pub(super) floating: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct QuickOpenShortcutConfig {
+    entries: BTreeMap<QuickOpenModule, QuickOpenEntry>,
+}
+
+impl Default for QuickOpenShortcutConfig {
+    fn default() -> Self {
+        let mut entries = BTreeMap::new();
+        for module in QuickOpenModule::ALL {
+            entries.insert(
+                module,
+                QuickOpenEntry {
+                    shortcut: module.default_shortcut().to_owned(),
+                    floating: module.default_floating(),
+                },
+            );
+        }
+        Self { entries }
+    }
+}
+
+impl QuickOpenShortcutConfig {
+    pub(super) fn get(&self, module: QuickOpenModule) -> &QuickOpenEntry {
+        self.entries
+            .get(&module)
+            .expect("QuickOpenShortcutConfig always contains all 7 modules")
+    }
+
+    pub(super) fn is_floating(&self, module: QuickOpenModule) -> bool {
+        self.get(module).floating
+    }
+}
+
+pub(super) struct GlobalShortcutState(RwLock<QuickOpenShortcutConfig>);
+
+impl Default for GlobalShortcutState {
+    fn default() -> Self {
+        Self(RwLock::new(QuickOpenShortcutConfig::default()))
+    }
+}
+
+impl GlobalShortcutState {
+    pub(super) fn snapshot(&self) -> QuickOpenShortcutConfig {
+        self.0
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn update_from_value(&self, value: &Value) -> std::result::Result<(), String> {
+        let parsed = parse_quick_open_config(value)?;
+        if let Ok(mut guard) = self.0.write() {
+            *guard = parsed;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn canonical_binding_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut parts: Vec<String> = trimmed
+        .split('+')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    let last = parts.pop().unwrap_or_default();
+    let code = match last.as_str() {
+        "/" | "?" | "slash" => "slash".to_owned(),
+        other => other.to_owned(),
+    };
+    let mut mods: Vec<&str> = Vec::new();
+    for part in &parts {
+        let normalized = match part.as_str() {
+            "cmd" | "command" | "commandorcontrol" | "cmdorctrl" | "super" | "meta" => "cmd",
+            "control" | "ctrl" => "ctrl",
+            "alt" | "option" => "alt",
+            "shift" => "shift",
+            other => other,
+        };
+        if !mods.contains(&normalized) {
+            mods.push(normalized);
+        }
+    }
+    mods.sort_unstable();
+    let mut out: Vec<String> = mods.into_iter().map(str::to_owned).collect();
+    out.push(code);
+    out.join("+")
+}
+
+pub(super) fn validate_accelerator(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let mut parts: Vec<&str> = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Ok(String::new());
+    }
+    let raw_key = parts.pop().unwrap_or_default();
+    if raw_key.eq_ignore_ascii_case("comma") {
+        return Err("⌘ , 保留用于打开 WAO 设置，请选择其他组合键".into());
+    }
+    let canonical_key = if raw_key.len() == 1 && raw_key.as_bytes()[0].is_ascii_alphanumeric() {
+        raw_key.to_ascii_uppercase()
+    } else if matches!(raw_key.to_ascii_lowercase().as_str(), "slash" | "/" | "?") {
+        "Slash".to_owned()
+    } else if let Some(rest) = raw_key
+        .strip_prefix('F')
+        .or_else(|| raw_key.strip_prefix('f'))
+    {
+        match rest.parse::<u8>() {
+            Ok(num) if (1..=20).contains(&num) => format!("F{num}"),
+            _ => return Err("主键格式无效，请使用字母、数字、/ 或功能键".into()),
+        }
+    } else {
+        return Err("主键格式无效，请使用字母、数字、/ 或功能键".into());
+    };
+
+    if parts.is_empty() {
+        return Err("必须包含 ⌘ / ⌥ / ⌃ 修饰键，禁止单键误触".into());
+    }
+
+    let mut has_cmd = false;
+    let mut has_ctrl = false;
+    let mut has_alt = false;
+    let mut has_shift = false;
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "commandorcontrol" | "cmdorctrl" | "command" | "cmd" | "super" | "meta" => {
+                has_cmd = true
+            }
+            "control" | "ctrl" => has_ctrl = true,
+            "alt" | "option" => has_alt = true,
+            "shift" => has_shift = true,
+            _ => return Err(format!("不支持的修饰键：{part}")),
+        }
+    }
+
+    if !(has_cmd || has_ctrl || has_alt) {
+        return Err("必须包含 ⌘ / ⌥ / ⌃ 修饰键，禁止仅使用 Shift 组合".into());
+    }
+
+    let mut ordered = Vec::new();
+    if has_cmd {
+        ordered.push("CommandOrControl");
+    }
+    if has_ctrl {
+        ordered.push("Control");
+    }
+    if has_alt {
+        ordered.push("Alt");
+    }
+    if has_shift {
+        ordered.push("Shift");
+    }
+    ordered.push(&canonical_key);
+    Ok(ordered.join("+"))
+}
+
+pub(super) fn parse_quick_open_config(
+    value: &Value,
+) -> std::result::Result<QuickOpenShortcutConfig, String> {
+    let mut config = QuickOpenShortcutConfig::default();
+    let Some(items) = value.get("items").and_then(Value::as_object) else {
+        return Ok(config);
+    };
+    let mut seen: HashMap<String, QuickOpenModule> = HashMap::new();
+    for module in QuickOpenModule::ALL {
+        let mut entry = config.get(module).clone();
+        if let Some(raw_entry) = items.get(module.as_id()).and_then(Value::as_object) {
+            if let Some(raw_shortcut) = raw_entry.get("shortcut").and_then(Value::as_str) {
+                entry.shortcut = validate_accelerator(raw_shortcut)?;
+            }
+            if let Some(floating) = raw_entry.get("floating").and_then(Value::as_bool) {
+                entry.floating = floating;
+            }
+        }
+        let bind = canonical_binding_id(&entry.shortcut);
+        if !bind.is_empty() {
+            if let Some(existing) = seen.insert(bind, module) {
+                return Err(format!(
+                    "「{}」与「{}」使用了相同的快捷键",
+                    existing.label(),
+                    module.label()
+                ));
+            }
+        }
+        config.entries.insert(module, entry);
+    }
+    Ok(config)
+}
+
+pub(super) fn should_focus_main_window(action: &str, config: &QuickOpenShortcutConfig) -> bool {
+    if let Some(module) = QuickOpenModule::from_id(action) {
+        return !config.is_floating(module);
+    }
+    true
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DispatchTarget {
+    MainWindowRoute(&'static str),
+    MainWindowNoteComposer,
+    MainWindowLookup,
+    MainWindowVault,
+    FloatingModuleWindow(&'static str),
+    FloatingDrawingWindow,
+    FloatingChatWindow,
+    FloatingQuickNotePanel,
+    FloatingLookupWindow,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn resolve_dispatch_target(
+    module: QuickOpenModule,
+    floating: bool,
+    unlocked: bool,
+) -> std::result::Result<DispatchTarget, &'static str> {
+    if !unlocked {
+        return Err("请先解锁当前工作区");
+    }
+    Ok(match (module, floating) {
+        (QuickOpenModule::Todo, false) => DispatchTarget::MainWindowRoute("/todo"),
+        (QuickOpenModule::Todo, true) => DispatchTarget::FloatingModuleWindow("todo"),
+        (QuickOpenModule::Drawing, false) => DispatchTarget::MainWindowRoute("/drawings"),
+        (QuickOpenModule::Drawing, true) => DispatchTarget::FloatingDrawingWindow,
+        (QuickOpenModule::Chat, false) => DispatchTarget::MainWindowRoute("/communication"),
+        (QuickOpenModule::Chat, true) => DispatchTarget::FloatingChatWindow,
+        (QuickOpenModule::Note, false) => DispatchTarget::MainWindowNoteComposer,
+        (QuickOpenModule::Note, true) => DispatchTarget::FloatingQuickNotePanel,
+        (QuickOpenModule::Vault, false) => DispatchTarget::MainWindowVault,
+        (QuickOpenModule::Vault, true) => DispatchTarget::FloatingModuleWindow("vault"),
+        (QuickOpenModule::Calendar, false) => DispatchTarget::MainWindowRoute("/calendar"),
+        (QuickOpenModule::Calendar, true) => DispatchTarget::FloatingModuleWindow("calendar"),
+        (QuickOpenModule::Lookup, false) => DispatchTarget::MainWindowLookup,
+        (QuickOpenModule::Lookup, true) => DispatchTarget::FloatingLookupWindow,
+    })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) trait ShortcutRegistrar {
+    fn unregister_all(&mut self) -> std::result::Result<(), String>;
+    fn register(&mut self, accelerator: &str, module: QuickOpenModule)
+        -> std::result::Result<(), String>;
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct RegistrationReport {
+    pub(super) registered: Vec<(QuickOpenModule, String)>,
+    pub(super) errors: BTreeMap<QuickOpenModule, String>,
+}
+
+/// Applies the 7 quick-open shortcuts via the provided registrar.
+/// - Detects duplicates before touching existing OS registrations.
+/// - On OS-level registration failure for one key, records the error and continues registering all other keys.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn apply_quick_open_registration<R: ShortcutRegistrar>(
+    registrar: &mut R,
+    config: &QuickOpenShortcutConfig,
+    extra_occupied: &[(&str, &str)],
+    paused: bool,
+) -> std::result::Result<RegistrationReport, String> {
+    let mut owners: HashMap<String, String> = HashMap::new();
+    for (label, key) in extra_occupied {
+        let bind = canonical_binding_id(key);
+        if !bind.is_empty() {
+            owners.insert(bind, (*label).to_owned());
+        }
+    }
+    let mut validated: Vec<(QuickOpenModule, String)> = Vec::new();
+    for module in QuickOpenModule::ALL {
+        let shortcut = validate_accelerator(&config.get(module).shortcut)?;
+        let bind = canonical_binding_id(&shortcut);
+        if !bind.is_empty() {
+            if let Some(existing) = owners.insert(bind, module.label().to_owned()) {
+                return Err(format!(
+                    "「{existing}」与「{}」快捷键冲突，未应用更改",
+                    module.label()
+                ));
+            }
+        }
+        validated.push((module, shortcut));
+    }
+
+    registrar.unregister_all()?;
+    let mut report = RegistrationReport::default();
+    if paused {
+        return Ok(report);
+    }
+
+    let mut bound = HashSet::new();
+    for (module, shortcut) in validated {
+        if shortcut.is_empty() {
+            continue;
+        }
+        let bind = canonical_binding_id(&shortcut);
+        if !bound.insert(bind) {
+            report
+                .errors
+                .insert(module, format!("{}快捷键重复", module.label()));
+            continue;
+        }
+        match registrar.register(&shortcut, module) {
+            Ok(()) => report.registered.push((module, shortcut)),
+            Err(err) => {
+                report.errors.insert(
+                    module,
+                    format!("{}快捷键（{shortcut}）注册失败：{err}", module.label()),
+                );
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct MockRegistrar {
+        unregister_calls: usize,
+        active: Vec<(QuickOpenModule, String)>,
+        fail_keys: HashSet<String>,
+    }
+
+    impl ShortcutRegistrar for MockRegistrar {
+        fn unregister_all(&mut self) -> std::result::Result<(), String> {
+            self.unregister_calls += 1;
+            self.active.clear();
+            Ok(())
+        }
+
+        fn register(
+            &mut self,
+            accelerator: &str,
+            module: QuickOpenModule,
+        ) -> std::result::Result<(), String> {
+            if self.fail_keys.contains(accelerator) {
+                return Err("已被其他应用占用".into());
+            }
+            self.active.push((module, accelerator.to_owned()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn default_config_matches_all_seven_modules_and_floating_flags() {
+        let cfg = QuickOpenShortcutConfig::default();
+        let expected = [
+            (QuickOpenModule::Todo, "CommandOrControl+Shift+T", false),
+            (QuickOpenModule::Drawing, "CommandOrControl+Shift+H", false),
+            (QuickOpenModule::Chat, "CommandOrControl+Shift+L", false),
+            (QuickOpenModule::Note, "CommandOrControl+Shift+J", true),
+            (QuickOpenModule::Vault, "CommandOrControl+Shift+M", false),
+            (QuickOpenModule::Calendar, "CommandOrControl+Shift+R", false),
+            (QuickOpenModule::Lookup, "CommandOrControl+Shift+C", true),
+        ];
+        for (module, shortcut, floating) in expected {
+            let entry = cfg.get(module);
+            assert_eq!(entry.shortcut, shortcut);
+            assert_eq!(entry.floating, floating);
+        }
+        assert!(should_focus_main_window("todo", &cfg));
+        assert!(should_focus_main_window("drawing", &cfg));
+        assert!(should_focus_main_window("toggle-chat", &cfg));
+        assert!(!should_focus_main_window("note", &cfg));
+        assert!(should_focus_main_window("vault", &cfg));
+        assert!(should_focus_main_window("calendar", &cfg));
+        assert!(!should_focus_main_window("lookup", &cfg));
+    }
+
+    #[test]
+    fn validates_accelerators_and_detects_conflicts() {
+        assert_eq!(
+            validate_accelerator("shift+cmd+t").unwrap(),
+            "CommandOrControl+Shift+T"
+        );
+        assert_eq!(validate_accelerator("").unwrap(), "");
+        assert!(validate_accelerator("T").is_err());
+        assert!(validate_accelerator("9").is_err());
+        assert!(validate_accelerator("Shift+T").is_err());
+        assert!(validate_accelerator("CommandOrControl+Comma").is_err());
+
+        let dup = parse_quick_open_config(&json!({
+            "items": {
+                "todo": { "shortcut": "CommandOrControl+Shift+T", "floating": false },
+                "drawing": { "shortcut": "Shift+Cmd+T", "floating": true }
+            }
+        }));
+        assert!(dup.is_err());
+
+        let valid = parse_quick_open_config(&json!({
+            "items": {
+                "todo": { "shortcut": "CommandOrControl+Shift+T", "floating": true },
+                "note": { "shortcut": "", "floating": false }
+            }
+        }))
+        .unwrap();
+        assert!(valid.is_floating(QuickOpenModule::Todo));
+        assert!(!valid.is_floating(QuickOpenModule::Note));
+        assert_eq!(valid.get(QuickOpenModule::Note).shortcut, "");
+    }
+
+    #[test]
+    fn registration_handles_os_conflicts_gracefully_and_supports_recording_pause() {
+        let cfg = QuickOpenShortcutConfig::default();
+        let mut registrar = MockRegistrar::default();
+        registrar.fail_keys.insert("CommandOrControl+Shift+C".into());
+
+        let report = apply_quick_open_registration(
+            &mut registrar,
+            &cfg,
+            &[("添加任务", "CommandOrControl+Shift+U")],
+            false,
+        )
+        .unwrap();
+        assert_eq!(registrar.unregister_calls, 1);
+        assert_eq!(report.registered.len(), 6);
+        assert!(report.errors.contains_key(&QuickOpenModule::Lookup));
+        assert_eq!(registrar.active.len(), 6);
+
+        // Recording pause unregisters all shortcuts and registers none until resumed.
+        let paused = apply_quick_open_registration(&mut registrar, &cfg, &[], true).unwrap();
+        assert!(paused.registered.is_empty());
+        assert!(paused.errors.is_empty());
+        assert!(registrar.active.is_empty());
+
+        // Extra app-level conflict prevents unregistering existing shortcuts.
+        let before_unregisters = registrar.unregister_calls;
+        let conflict = apply_quick_open_registration(
+            &mut registrar,
+            &cfg,
+            &[("其他快捷键", "Shift+Cmd+T")],
+            false,
+        );
+        assert!(conflict.is_err());
+        assert_eq!(registrar.unregister_calls, before_unregisters);
+    }
+
+    #[test]
+    fn dispatch_resolution_covers_all_seven_modules_in_both_modes_and_enforces_unlock() {
+        for module in QuickOpenModule::ALL {
+            assert!(resolve_dispatch_target(module, false, false).is_err());
+            assert!(resolve_dispatch_target(module, true, false).is_err());
+        }
+
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Todo, false, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/todo")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Todo, true, true).unwrap(),
+            DispatchTarget::FloatingModuleWindow("todo")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Drawing, false, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/drawings")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Drawing, true, true).unwrap(),
+            DispatchTarget::FloatingDrawingWindow
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Chat, false, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/communication")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Chat, true, true).unwrap(),
+            DispatchTarget::FloatingChatWindow
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Note, false, true).unwrap(),
+            DispatchTarget::MainWindowNoteComposer
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Note, true, true).unwrap(),
+            DispatchTarget::FloatingQuickNotePanel
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Vault, false, true).unwrap(),
+            DispatchTarget::MainWindowVault
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Vault, true, true).unwrap(),
+            DispatchTarget::FloatingModuleWindow("vault")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Calendar, false, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/calendar")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Calendar, true, true).unwrap(),
+            DispatchTarget::FloatingModuleWindow("calendar")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Lookup, false, true).unwrap(),
+            DispatchTarget::MainWindowLookup
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Lookup, true, true).unwrap(),
+            DispatchTarget::FloatingLookupWindow
+        );
+    }
+}

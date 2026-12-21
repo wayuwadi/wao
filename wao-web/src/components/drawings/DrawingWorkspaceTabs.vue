@@ -11,7 +11,7 @@ const props = defineProps<{
   detachable?: boolean
   renamable?: boolean
 }>()
-const emit = defineEmits<{ select: [id: string]; close: [id: string]; detach: [id: string]; rename: [id: string, title: string] }>()
+const emit = defineEmits<{ select: [id: string]; close: [id: string]; detach: [id: string]; rename: [id: string, title: string]; contextmenu: [event: MouseEvent, id: string] }>()
 const strip = ref<HTMLElement>()
 const editingId = ref('')
 const editingTitle = ref('')
@@ -155,6 +155,7 @@ watch(() => props.tabs, async (tabs, previous) => {
         @pointerdown="detachable && !busy && startDrawingDetach($event, () => emit('detach', tab.id))"
         @focus="focusedId = tab.id" @keydown="onKeydown($event, start + index, tab.id)"
         @click="!busy && emit('select', tab.id)"
+        @contextmenu.prevent.stop="emit('contextmenu', $event, tab.id)"
         @dblclick.stop="startRename(tab)">
         <i :class="tab.icon || 'ri-artboard-line'" aria-hidden="true"></i><span>{{ tab.title }}</span>
       </button>

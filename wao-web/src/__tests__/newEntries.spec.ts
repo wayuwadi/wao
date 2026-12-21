@@ -192,18 +192,19 @@ describe('右上角新建入口', () => {
     }
   })
 
-  it('Mac 快速操作支持 ⌘⇧T 跳转待办页且不强关锁定弹窗，⌘⇧H 直接切换画板墙悬浮窗', async () => {
+  it('Mac 快速操作支持 ⌘⇧T 跳转待办页且不强关锁定弹窗，⌘⇧H 支持主窗口与悬浮模式双链路切换', async () => {
     useSessionStore().accept({
       accountId: 'acc',
       member: { id: 'm1', name: '测试', initial: '测', color: '#4358D6', role: 'member' },
       identities: [],
       createdAt: '',
     })
+    const channels: BroadcastChannel[] = []
     const drawingWindow = vi.fn(async (operation: string, token: string) => {
       if (operation === 'open') {
         const channel = new BroadcastChannel('wao-drawings-' + token)
+        channels.push(channel)
         channel.postMessage({ type: 'ready' })
-        setTimeout(() => channel.close(), 0)
       }
     })
     vi.stubGlobal('waoDesktop', { drawingWindow })
@@ -218,14 +219,29 @@ describe('右上角新建入口', () => {
       expect(ui.helpOpen).toBe(false)
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/todo')
 
-      window.dispatchEvent(new CustomEvent('wao-local-quick', { detail: 'drawing' }))
-      await vi.waitFor(() => expect(drawingWindow).toHaveBeenCalledWith('show', expect.any(String)))
-      expect(drawingWindow).toHaveBeenCalledWith('open', expect.any(String))
+      // 画板开启悬浮模式时直接切换置顶画板墙悬浮窗，不改主窗路由
+      window.dispatchEvent(
+        new CustomEvent('wao-local-quick', { detail: { kind: 'drawing', floating: true } }),
+      )
+      await vi.waitFor(() =>
+        expect(drawingWindow).toHaveBeenCalledWith('show', expect.any(String), { floating: true }),
+      )
+      expect(drawingWindow).toHaveBeenCalledWith('open', expect.any(String), { floating: true })
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/todo')
 
+      window.dispatchEvent(
+        new CustomEvent('wao-local-quick', { detail: { kind: 'drawing', floating: true } }),
+      )
+      await vi.waitFor(() =>
+        expect(drawingWindow).toHaveBeenCalledWith('toggle', expect.any(String), { floating: true }),
+      )
+
+      // 画板默认主窗口模式（floating: false）直接导航到主窗 /drawings
       window.dispatchEvent(new CustomEvent('wao-local-quick', { detail: 'drawing' }))
-      await vi.waitFor(() => expect(drawingWindow).toHaveBeenCalledWith('toggle', expect.any(String)))
+      await flushPromises()
+      expect(wrapper.vm.$router.currentRoute.value.path).toBe('/drawings')
     } finally {
+      for (const channel of channels) channel.close()
       wrapper.unmount()
       vi.unstubAllGlobals()
     }

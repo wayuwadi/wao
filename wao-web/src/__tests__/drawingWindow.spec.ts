@@ -283,3 +283,52 @@ it('独立窗口升级保护遇到冲突时静默落盘不阻断升级，打开�
     peer?.close()
   }
 })
+
+it('支持指定单个画板以置顶悬浮模式打开，并在已打开独立窗时切换目标画板且保持冲突拦截', async () => {
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  const receivedActions: unknown[] = []
+  let openedContext: unknown
+  let activePeer: ReturnType<typeof connectDrawingWindow> | undefined
+  const control = vi.fn(async (operation: string, token: string) => {
+    if (operation === 'open') {
+      activePeer = connectDrawingWindow(token, (action) => receivedActions.push(action))
+      openedContext = await activePeer.context()
+      activePeer.signal('ready')
+    }
+  })
+  const focusWorkspace = vi.fn(async () => {})
+  vi.stubGlobal('waoDesktop', { drawingWindow: control, focusWorkspace })
+
+  const store = useDrawingWindow()
+  try {
+    // 1. 存在未解决保存冲突时阻止悬浮打开，不产生双窗竞态
+    const unbindConflict = store.bind(async () => {
+      throw Error('版本冲突，请先处理')
+    })
+    await store.open('drawing-b', { floating: true, revealOnFailure: true })
+    expect(store.detached).toBe(false)
+    expect(control).not.toHaveBeenCalled()
+    expect(focusWorkspace).toHaveBeenCalledOnce()
+    unbindConflict()
+
+    // 2. 正常情况下指定 drawing-b 以 floating: true 打开，直接定位到 drawing-b
+    const unbindClean = store.bind(async () => ({ drawing: 'drawing-a', sidebar: false }))
+    await store.open('drawing-b', { floating: true, revealOnFailure: true })
+    expect(store.detached).toBe(true)
+    expect(store.alwaysOnTop).toBe(true)
+    expect(control).toHaveBeenNthCalledWith(1, 'open', expect.any(String), { floating: true })
+    expect(control).toHaveBeenNthCalledWith(2, 'show', expect.any(String), { floating: true })
+    expect(openedContext).toMatchObject({ drawing: 'drawing-b' })
+
+    // 3. 独立窗口已打开时，再次右键对另一张画板 drawing-c 执行悬浮打开，应切换过去而非忽略
+    await store.open('drawing-c', { floating: true })
+    expect(control).toHaveBeenNthCalledWith(3, 'show', expect.any(String), { floating: true })
+    await vi.waitFor(() =>
+      expect(receivedActions).toContainEqual({ type: 'show', drawing: 'drawing-c' }),
+    )
+    unbindClean()
+  } finally {
+    activePeer?.close()
+  }
+})
