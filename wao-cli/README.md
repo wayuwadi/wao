@@ -225,3 +225,48 @@ wao daily operation OPERATION_ID
 排程需要完整提供 `start`、`start_at`、`end_at`、`schedule_period`，清空用 `null`；`due` 仍表示截止日期，不能拿来代替执行安排。文档、小记标签和任务编辑的版本字段从读取结果获得，CLI 不自动抓取新版本覆盖原请求。日读取、排程、日小记保存和回执查询分别需要当前令牌操作快照授权，写入还需写权限；`permissions.daily` 是从逐项 policy 快照推导的诊断指标，不是数据库权限开关。CLI 只按实际工具目录提供能力，不修改任何已有授权。
 
 `documents list` 在工具 schema 包含 `offset` 时默认传 `offset=0,limit=50`，明确显示总数量及下一页；后续页使用 `--offset 50` 等参数。旧服务端没有分页字段时保持原数组调用。`tasks list --status open` 会包含主任务已完成但子任务未收尾的任务。跨任务子树移动的 `--expected-source-version` 和 `--expected-target-version` 来自双方的 `subtaskVersion`，子任务编辑的 `--expected-edit-version` 来自任务 `editVersion`。
+
+## Orca 远程接力节点（`wao relay`）
+
+`wao relay` 用于在 Windows / Linux / macOS 上以无头守护模式运行 WAO「转到 Orca」远程接力节点（例如 7×24 在线的 Windows 主机 `Home-Win32G`），让手机端与网页端在 Mac 离线时仍能将聊天消息与图片附件派发到本机托管的 Orca Bot。
+
+### 1. 签发专用接力令牌
+
+在 WAO 网页端打开「能力中心 → 我的连接 → Orca 远程接力节点」（`/capabilities?area=connections`），签发一枚仅含 `relay:node` 范围的专用接力令牌（`wao_orca_relay_...`）。旧的工作区令牌（`wao_workspace_...`）与话题连接器令牌（`wao_orca_...`）不会自动获得接力权限。
+
+### 2. 登录、核验与启动
+
+```bash
+# 仅做本地只读检测（探测本机 Orca CLI 与本机 ~/.orca/bots 托管的 Bot，不发网络请求）
+wao relay status --local-only --label "Home-Win32G" --output json
+
+# 安全输入 wao_orca_relay_ 令牌（Windows 存入当前用户 DPAPI，macOS 存入钥匙串）
+wao relay login --url https://wao.wayuwa.cn
+
+# 单次心跳与认领测试（适合首次接入验收）
+wao relay start --label "Home-Win32G" --once
+
+# 前台常驻运行
+wao relay start --label "Home-Win32G"
+```
+
+- 仅上报本机 `~/.orca/bots/*/bot.json` 实际托管的 Bot，自动过滤配对远端机器的 Bot。
+- 派发附件仅使用单次任务租约头 `X-Orca-Lease-Token` 从 `/api/orca/dispatches/{id}/files/{seq}[/{idx}]` 下载，落盘到本机私密暂存目录并自动清理 7 天前旧缓存。
+- `wao relay logout` 仅清除本机接力凭据，不影响工作区与连接器凭据，也不吊销服务端令牌。
+
+### 3. Windows 7×24 计划任务自启
+
+在完成 `wao relay login` 后，可在当前 Windows 用户下执行仓库脚本注册登录后自启并自动保活的计划任务：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\scripts\install-windows-orca-relay.ps1 `
+  -Server "https://wao.wayuwa.cn" `
+  -Label "Home-Win32G" `
+  -TaskName "WAO-Orca-Relay"
+```
+
+如需卸载该计划任务：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\scripts\install-windows-orca-relay.ps1 -TaskName "WAO-Orca-Relay" -Uninstall
+```

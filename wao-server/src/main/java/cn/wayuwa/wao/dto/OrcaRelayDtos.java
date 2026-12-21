@@ -168,4 +168,24 @@ public final class OrcaRelayDtos {
             this(deviceId, leaseToken, succeeded, errorCode, errorMessage, null);
         }
     }
+
+    public record RelayTokenDto(
+            String id,
+            String name,
+            String tokenPrefix,
+            List<String> scopes,
+            LocalDateTime createdAt,
+            LocalDateTime lastUsedAt) {}
+
+    public record CreateRelayTokenRequest(String name) {}
+
+    public record CreatedRelayTokenDto(RelayTokenDto token, String secret) {}
+
+    public record RelayVerifyResponse(
+            boolean ok,
+            String tokenId,
+            String tokenName,
+            String tokenPrefix,
+            List<String> scopes,
+            LocalDateTime serverNow) {}
 }

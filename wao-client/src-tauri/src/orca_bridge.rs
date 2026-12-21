@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs,
     io::{Read, Write},
@@ -548,6 +549,141 @@ pub(super) fn build_final_prompt(
     out
 }
 
+pub(crate) fn is_remote_bot_entry(bot: &Value) -> bool {
+    let Some(obj) = bot.as_object() else {
+        return true;
+    };
+    if obj.get("remote").and_then(Value::as_bool) == Some(true)
+        || obj.get("isRemote").and_then(Value::as_bool) == Some(true)
+        || obj.get("local").and_then(Value::as_bool) == Some(false)
+        || obj.get("isLocal").and_then(Value::as_bool) == Some(false)
+    {
+        return true;
+    }
+    const REMOTE_KEYS: &[&str] = &[
+        "on",
+        "onClient",
+        "on_client",
+        "server",
+        "serverId",
+        "server_id",
+        "serverName",
+        "server_name",
+        "pairedServer",
+        "paired_server",
+        "pairedHost",
+        "paired_host",
+        "clientId",
+        "client_id",
+        "clientName",
+        "client_name",
+        "remoteHost",
+        "remote_host",
+        "remoteServer",
+        "remote_server",
+        "peer",
+        "peerId",
+        "peerName",
+    ];
+    for key in REMOTE_KEYS {
+        if let Some(val) = obj.get(*key) {
+            if val.as_str().is_some_and(|s| !s.trim().is_empty()) || val.is_object() {
+                return true;
+            }
+        }
+    }
+    if let Some(host) = obj.get("host") {
+        if let Some(s) = host.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let lower = s.to_ascii_lowercase();
+            if lower != "local" && lower != "this machine" {
+                return true;
+            }
+        } else if let Some(kind) = host
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !kind.eq_ignore_ascii_case("local") {
+                return true;
+            }
+        }
+    }
+    for key in ["environment", "origin", "scope", "source"] {
+        if let Some(s) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let lower = s.to_ascii_lowercase();
+            if lower != "local" && lower != "this machine" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 扫描本机 `~/.orca/bots/<dir>/bot.json`，获取本机实际托管的 Bot ID 集合。
+pub(crate) fn read_local_hosted_bot_ids(home: &Path) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let bots_root = home.join(".orca").join("bots");
+    let Ok(entries) = fs::read_dir(&bots_root) else {
+        return ids;
+    };
+    for entry in entries.flatten() {
+        let bot_json = entry.path().join("bot.json");
+        let Ok(raw) = fs::read_to_string(&bot_json) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if let Some(id) = parsed["id"].as_str().map(str::trim) {
+            if is_valid_bot_id(id) {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// 仅保留本机托管且不带配对远端标记的 Bot，避免把配对 Windows/远程机器上的 Bot 挂在本机名下上报。
+pub(crate) fn filter_local_hosted_bots(
+    items: &[Value],
+    local_hosted_ids: &HashSet<String>,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for bot in items {
+        let Some(id) = bot["id"].as_str().map(str::trim) else {
+            continue;
+        };
+        let Some(name) = bot["name"].as_str().map(str::trim) else {
+            continue;
+        };
+        if !is_valid_bot_id(id)
+            || name.is_empty()
+            || is_remote_bot_entry(bot)
+            || !local_hosted_ids.contains(id)
+            || !seen.insert(id.to_owned())
+        {
+            continue;
+        }
+        out.push(json!({
+            "id": id,
+            "name": name,
+            "agent": bot["agent"].as_str().unwrap_or(""),
+            "paused": bot["paused"].as_bool().unwrap_or(false),
+            "specialty": bot["specialty"].as_str().unwrap_or(""),
+            "hasHomeChat": bot["chats"]["home"].as_bool().unwrap_or(false),
+            "chatCount": bot["chats"]["count"].as_u64().unwrap_or(0),
+        }));
+    }
+    out
+}
+
 pub(super) fn orca_status_and_bots(home: &Path) -> Value {
     let Some(exe) = resolve_orca_executable(home) else {
         return json!({
@@ -647,29 +783,10 @@ pub(super) fn orca_status_and_bots(home: &Path) -> Value {
             "error": message
         });
     }
+    let local_hosted_ids = read_local_hosted_bot_ids(home);
     let bots: Vec<Value> = list_json["result"]["bots"]
         .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|bot| {
-                    let id = bot["id"].as_str()?;
-                    let name = bot["name"].as_str()?;
-                    if !is_valid_bot_id(id) || name.trim().is_empty() {
-                        return None;
-                    }
-                    Some(json!({
-                        "id": id,
-                        "name": name,
-                        "agent": bot["agent"].as_str().unwrap_or(""),
-                        "paused": bot["paused"].as_bool().unwrap_or(false),
-                        "specialty": bot["specialty"].as_str().unwrap_or(""),
-                        "hasHomeChat": bot["chats"]["home"].as_bool().unwrap_or(false),
-                        "chatCount": bot["chats"]["count"].as_u64().unwrap_or(0),
-                    }))
-                })
-                .collect()
-        })
+        .map(|items| filter_local_hosted_bots(items, &local_hosted_ids))
         .unwrap_or_default();
     json!({
         "installed": true,
@@ -2063,6 +2180,59 @@ mod tests {
         let timeout_err = open_bot_chat_with_runner(&target, |_, _| Err(RunError::Timeout))
             .unwrap_err();
         assert!(timeout_err.to_string().contains("超时"));
+    }
+
+    #[test]
+    fn read_local_hosted_bot_ids_and_filter_drop_paired_remote_bots() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let local_bot_dir = home.join(".orca/bots/mac-specialist");
+        fs::create_dir_all(&local_bot_dir).unwrap();
+        fs::write(
+            local_bot_dir.join("bot.json"),
+            r#"{"id":"mac-local-bot-1","name":"Mac 专员"}"#,
+        )
+        .unwrap();
+
+        let local_ids = read_local_hosted_bot_ids(home);
+        assert!(local_ids.contains("mac-local-bot-1"));
+        assert!(!local_ids.contains("97160ca8-79d6-4c27-80e2-3631bf527429"));
+
+        assert!(is_remote_bot_entry(&json!({ "id": "b1", "on": "Home-Win32G" })));
+        assert!(is_remote_bot_entry(&json!({ "id": "b1", "onClient": "Windows1" })));
+        assert!(is_remote_bot_entry(&json!({ "id": "b1", "host": { "kind": "environment" } })));
+        assert!(!is_remote_bot_entry(&json!({ "id": "b1", "host": { "kind": "local" } })));
+
+        let items = vec![
+            json!({
+                "id": "mac-local-bot-1",
+                "name": "Mac 专员",
+                "agent": "codex",
+                "paused": false,
+                "specialty": "负责苹果端打包",
+                "chats": { "home": true, "count": 2 }
+            }),
+            json!({
+                "id": "97160ca8-79d6-4c27-80e2-3631bf527429",
+                "name": "WAO-研发负责人（24h）",
+                "agent": "antigravity",
+                "paused": false,
+                "specialty": "运行在 Home-Win32G",
+                "chats": { "home": true, "count": 1 }
+            }),
+            json!({
+                "id": "mac-local-bot-1",
+                "name": "伪装远端副本",
+                "on": "Windows1",
+                "paused": false
+            }),
+        ];
+
+        let filtered = filter_local_hosted_bots(&items, &local_ids);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0]["id"], "mac-local-bot-1");
+        assert_eq!(filtered[0]["name"], "Mac 专员");
+        assert_eq!(filtered[0]["hasHomeChat"], true);
     }
 
     #[test]

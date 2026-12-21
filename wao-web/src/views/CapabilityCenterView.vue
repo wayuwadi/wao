@@ -27,6 +27,7 @@ import {
 } from '@/api/skills'
 import { fetchPets, fetchMyPets, type PetCard } from '@/api/pets'
 import WorkspaceConnectionPanel from '@/components/capabilities/WorkspaceConnectionPanel.vue'
+import OrcaRelayTokenPanel from '@/components/capabilities/OrcaRelayTokenPanel.vue'
 const BotCenter = resourcePanel(() => import('@/components/settings/WebhookConfigPanel.vue'))
 const SystemAiCenter = resourcePanel(() => import('@/components/capabilities/SystemAiCenter.vue'))
 import '@/styles/capabilityResources.css'
@@ -171,6 +172,14 @@ const entries = computed<Entry[]>(() => {
         description: '逐项选择操作与数据范围',
         status: '权限草稿',
         icon: 'ri-add-circle-line',
+      },
+      {
+        id: 'orca-relay',
+        type: 'CLI',
+        name: 'Orca 远程接力节点',
+        description: '管理 Windows / Mac 接力节点专用令牌',
+        status: '节点令牌',
+        icon: 'ri-cpu-line',
       },
       ...tokens.value.map((token) => ({
         id: token.id,
@@ -458,7 +467,7 @@ watch([entries, () => route.path], ([items]) => {
     selected.value = String(route.params.id)
     return
   }
-  if (publishKind.value || selected.value === 'new') return
+  if (publishKind.value || selected.value === 'new' || selected.value === 'orca-relay') return
   if (!items.some((e) => e.id === selected.value)) selected.value = items[0]?.id ?? ''
 })
 void loadCatalog()
@@ -677,6 +686,9 @@ onBeforeUnmount(() => {
             :key="`${route.params.handle}/${route.params.slug}`"
           />
           <PetDetailPanel v-else-if="detailKind === 'pet'" :key="String(route.params.id)" />
+          <OrcaRelayTokenPanel
+            v-else-if="area === 'connections' && selected === 'orca-relay'"
+          />
           <WorkspaceConnectionPanel
             v-else-if="
               area === 'connections' ||

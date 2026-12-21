@@ -689,4 +689,20 @@ class FlywayMigrationsTest {
                 .contains("ALTER TABLE im_participant ADD COLUMN last_offline_at BIGINT NULL DEFAULT NULL;")
                 .doesNotContain("DROP TABLE", "DELETE FROM im_participant");
     }
+
+    @Test
+    void orcaRelayTokensMigrationCreatesIsolatedTableWithUniqueHashAndMemberFk() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V254__orca_relay_tokens.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE orca_relay_token")
+                .contains("UNIQUE KEY uk_orca_relay_token_hash (token_hash)")
+                .contains("KEY idx_orca_relay_token_member (member_id, revoked_at, created_at)")
+                .contains("FOREIGN KEY (member_id) REFERENCES member(id)")
+                .doesNotContain("DROP TABLE", "orca_connector_token", "workspace_mcp_token");
+    }
 }

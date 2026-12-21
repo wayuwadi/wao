@@ -415,13 +415,14 @@ fn is_valid_item_uid(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn parse_bots(stdout: &str) -> Option<Vec<CachedBot>> {
+fn parse_bots(stdout: &str, local_hosted_ids: &HashSet<String>) -> Option<Vec<CachedBot>> {
     let root: Value = serde_json::from_str(stdout).ok()?;
     if root["ok"].as_bool() != Some(true) {
         return None;
     }
     let list = root["result"]["bots"].as_array()?;
     let mut bots = Vec::with_capacity(list.len());
+    let mut seen = HashSet::new();
     for entry in list {
         let Some(id) = entry["id"].as_str().map(str::trim) else {
             continue;
@@ -429,7 +430,12 @@ fn parse_bots(stdout: &str) -> Option<Vec<CachedBot>> {
         let Some(name) = entry["name"].as_str().map(str::trim) else {
             continue;
         };
-        if !is_valid_bot_id(id) || name.is_empty() {
+        if !is_valid_bot_id(id)
+            || name.is_empty()
+            || orca_bridge::is_remote_bot_entry(entry)
+            || !local_hosted_ids.contains(id)
+            || !seen.insert(id.to_owned())
+        {
             continue;
         }
         bots.push(CachedBot {
@@ -969,7 +975,9 @@ fn refresh_inner(
             "--json".to_owned(),
         ];
         match run_orca_command(&exe, home, &args, CLI_TIMEOUT) {
-            Ok(out) if out.success => match parse_bots(&out.stdout) {
+            Ok(out) if out.success => {
+                let local_hosted_ids = orca_bridge::read_local_hosted_bot_ids(home);
+                match parse_bots(&out.stdout, &local_hosted_ids) {
                 Some(parsed) => {
                     bots = parsed;
                     if let Ok(mut cache) = state.cache.lock() {
@@ -986,7 +994,8 @@ fn refresh_inner(
                 None => {
                     return mark_offline(app, &state, "Orca Bot 列表响应无效");
                 }
-            },
+            }
+            }
             Ok(_) | Err(RunError::Timeout | RunError::Spawn(_)) => {
                 return mark_offline(app, &state, "Orca 当前未运行");
             }
@@ -1645,5 +1654,44 @@ mod tests {
         assert!(!is_valid_item_uid("--bot"));
         assert!(!is_valid_item_uid(""));
         assert!(!is_valid_item_uid("uid/bad"));
+    }
+
+    #[test]
+    fn parse_bots_filters_paired_remote_bots_and_keeps_local_hosted_bots() {
+        let raw = r#"{
+          "ok": true,
+          "result": {
+            "bots": [
+              {
+                "id": "mac-local-1",
+                "name": "Mac 专员",
+                "agent": "codex",
+                "paused": false,
+                "specialty": "苹果端打包",
+                "chats": { "home": true }
+              },
+              {
+                "id": "win-remote-24h",
+                "name": "WAO-研发负责人（24h）",
+                "agent": "antigravity",
+                "paused": false,
+                "specialty": "Home-Win32G",
+                "chats": { "home": true }
+              },
+              {
+                "id": "mac-local-1",
+                "name": "远端同名",
+                "on": "Home-Win32G",
+                "paused": false
+              }
+            ]
+          }
+        }"#;
+        let local_ids: HashSet<String> = ["mac-local-1".to_owned()].into_iter().collect();
+        let parsed = parse_bots(raw, &local_ids).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "mac-local-1");
+        assert_eq!(parsed[0].name, "Mac 专员");
+        assert!(parsed[0].has_home_chat);
     }
 }

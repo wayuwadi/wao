@@ -37,6 +37,10 @@ public class AuthInterceptor implements HandlerInterceptor {
             Pattern.compile("/api/pages/[^/]+(?:/icon)?");
     private static final Pattern ORCA_CONNECTOR_FILE_PATH =
             Pattern.compile("^/api/orca-connector/topics/[A-Za-z0-9_-]{1,64}/files/\\d+(?:/\\d+)?$");
+    private static final Pattern ORCA_RELAY_COMPLETE_PATH =
+            Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/complete$");
+    private static final Pattern ORCA_RELAY_DISPATCH_FILE_PATH =
+            Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/files/\\d+(?:/\\d+)?$");
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
@@ -122,6 +126,15 @@ public class AuthInterceptor implements HandlerInterceptor {
         // Agy 额度上报接受受控工作区 Bearer 令牌，由 AgyQuotaController 校验 report_agy_quota 权限。
         if ("POST".equals(method) && path.equals("/api/agy-quota/report")
                 && request.getHeader("Authorization") != null) return true;
+        // Orca 远程接力节点端点接受受控 relay:node Bearer 令牌，由 MemberOrcaRelayController 校验令牌与派发租约。
+        if (request.getHeader("Authorization") != null
+                && (("PUT".equals(method) && path.equals("/api/orca/nodes/heartbeat"))
+                    || ("GET".equals(method) && path.equals("/api/orca/relay/verify"))
+                    || ("POST".equals(method) && (path.equals("/api/orca/dispatches/claim")
+                        || ORCA_RELAY_COMPLETE_PATH.matcher(path).matches()))
+                    || ("GET".equals(method) && ORCA_RELAY_DISPATCH_FILE_PATH.matcher(path).matches()))) {
+            return true;
+        }
         if ("GET".equals(method) && path.equals("/api/edge/ready")) return true;
         // 飞书事件订阅与卡片交互回调没有 WAO 会话，真实性由 Verification Token / Encrypt Key 保证
         if (path.equals("/api/hello") || path.startsWith("/api/auth/") || ("GET".equals(method) && path.startsWith("/api/share/"))

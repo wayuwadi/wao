@@ -5,9 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -22,6 +25,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CompleteRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchRequest;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateRelayTokenRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeBotDto;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,6 +53,8 @@ class MemberOrcaRelayIntegrationTest {
 
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MemberOrcaRelayService relayService;
+    @Autowired private OrcaRelayTokenService relayTokenService;
+    @Autowired private OrcaConnectorTokenService connectorTokenService;
     @Autowired private ConversationService conversationService;
     @Autowired private ObjectMapper json;
 
@@ -174,22 +180,44 @@ class MemberOrcaRelayIntegrationTest {
                     UNIQUE (member_id, client_request_id)
                 )
                 """);
+        jdbc.execute("""
+                CREATE TABLE orca_relay_token (
+                    id VARCHAR(32) PRIMARY KEY, member_id VARCHAR(32) NOT NULL,
+                    name VARCHAR(80) NOT NULL, token_prefix VARCHAR(24) NOT NULL,
+                    token_hash VARCHAR(64) NOT NULL UNIQUE, scopes_json TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    last_used_at TIMESTAMP NULL, revoked_at TIMESTAMP NULL
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE orca_connector_token (
+                    id VARCHAR(32) PRIMARY KEY, member_id VARCHAR(32) NOT NULL,
+                    name VARCHAR(80) NOT NULL, token_prefix VARCHAR(24) NOT NULL,
+                    token_hash VARCHAR(64) NOT NULL UNIQUE, scopes_json TEXT NOT NULL,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    last_used_at TIMESTAMP NULL, last_verified_at TIMESTAMP NULL,
+                    revoked_at TIMESTAMP NULL
+                )
+                """);
 
         jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('a','娃哥','哥','#4358d6','管理员'),('b','娃弟','弟','#2c8a5b','管理员')");
-        jdbc.update("INSERT INTO im_room(id,direct_key,title,owner_id,last_seq,updated_at) VALUES ('r1','a:b','私聊','a',3,CURRENT_TIMESTAMP)");
-        jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('r1','a',0,3),('r1','b',0,3)");
+        jdbc.update("INSERT INTO im_room(id,direct_key,title,owner_id,last_seq,updated_at) VALUES ('r1','a:b','私聊','a',4,CURRENT_TIMESTAMP)");
+        jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('r1','a',0,4),('r1','b',0,4)");
         jdbc.update("""
                 INSERT INTO im_message(room_id,seq,sender_id,nonce,body,reply_seq,file_name,media_type,created_at,revision,recalled) VALUES
                 ('r1',1,'b','n1','原始引用需求',NULL,'ref.png','image/png',CURRENT_TIMESTAMP,0,FALSE),
                 ('r1',2,'a','n2','实现多选打包',1,'shot1.png','image/png',CURRENT_TIMESTAMP,0,FALSE),
-                ('r1',3,'b','n3','补充截图二',NULL,NULL,NULL,CURRENT_TIMESTAMP,0,FALSE)
+                ('r1',3,'b','n3','补充截图二',NULL,NULL,NULL,CURRENT_TIMESTAMP,0,FALSE),
+                ('r1',4,'b','n4','无关消息附件',NULL,'outside.png','image/png',CURRENT_TIMESTAMP,0,FALSE)
                 """);
-        jdbc.update("INSERT INTO im_message_attachment(room_id,seq,idx,file_name,media_type,payload) VALUES ('r1',2,0,'shot1.png','image/png',X'8950'),('r1',3,1,'shot2.png','image/png',X'8951')");
+        jdbc.update("INSERT INTO im_attachment(room_id,seq,payload) VALUES ('r1',1,X'89504E4701'),('r1',2,X'89504E4702'),('r1',4,X'89504E4704')");
+        jdbc.update("INSERT INTO im_message_attachment(room_id,seq,idx,file_name,media_type,payload) VALUES ('r1',2,0,'shot1.png','image/png',X'89504E4702'),('r1',3,1,'shot2.png','image/png',X'89504E4703')");
 
         actor = new AtomicReference<>("a");
         CurrentMember current = mock(CurrentMember.class);
         when(current.id(any())).thenAnswer(inv -> actor.get());
-        mvc = MockMvcBuilders.standaloneSetup(new MemberOrcaRelayController(relayService, current))
+        mvc = MockMvcBuilders.standaloneSetup(
+                        new MemberOrcaRelayController(relayService, relayTokenService, conversationService, current))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
@@ -403,5 +431,168 @@ class MemberOrcaRelayIntegrationTest {
                         .content(json.writeValueAsString(new CompleteRequest("mac_rest_1111", lease, true, null, null))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("succeeded"));
+    }
+
+    @Test
+    void scopedRelayBearerTokenRunsFullLifecycleAndRejectsLegacyRevokedAndOutOfScopeAccess() throws Exception {
+        // 1. 仅主站会话可签发/列出接力令牌
+        actor.set("a");
+        var issuedMvc = mvc.perform(post("/api/orca/relay-tokens")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CreateRelayTokenRequest("Home-Win32G 24h"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.token.name").value("Home-Win32G 24h"))
+                .andExpect(jsonPath("$.data.token.scopes[0]").value("relay:node"))
+                .andReturn();
+        var issuedTree = json.readTree(issuedMvc.getResponse().getContentAsString()).path("data");
+        String tokenId = issuedTree.path("token").path("id").asText();
+        String relaySecret = issuedTree.path("secret").asText();
+        assertThat(relaySecret).startsWith(OrcaRelayTokenService.TOKEN_PREFIX);
+
+        mvc.perform(get("/api/orca/relay-tokens"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(tokenId))
+                .andExpect(jsonPath("$.data[0].secret").doesNotExist());
+
+        // 生成成员 b 的接力令牌、以及成员 a 的旧连接器令牌（wao_orca_）和假工作区令牌（wao_workspace_）
+        String otherMemberRelaySecret = relayTokenService.createToken("b", "Other Win").secret();
+        String connectorSecret = connectorTokenService.createToken("a", "Topic Connector").secret();
+        String workspaceSecret = "wao_workspace_" + "X".repeat(43);
+
+        // 2. 脱离主站会话，仅用合法 relay:node Bearer 跑通 verify -> heartbeat -> claim -> attachment download -> complete
+        actor.set(null);
+
+        mvc.perform(get("/api/orca/relay/verify")
+                        .header("Authorization", "Bearer " + relaySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ok").value(true))
+                .andExpect(jsonPath("$.data.tokenId").value(tokenId))
+                .andExpect(jsonPath("$.data.scopes[0]").value("relay:node"));
+
+        // 负向鉴权：无令牌、连接器令牌、工作区令牌、错误令牌全部 401
+        mvc.perform(put("/api/orca/nodes/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(sampleHeartbeat("win_home_24h1", true))))
+                .andExpect(status().isUnauthorized());
+        for (String rejected : List.of(connectorSecret, workspaceSecret, "wao_orca_relay_invalid")) {
+            mvc.perform(put("/api/orca/nodes/heartbeat")
+                            .header("Authorization", "Bearer " + rejected)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(sampleHeartbeat("win_home_24h1", true))))
+                    .andExpect(status().isUnauthorized());
+            mvc.perform(get("/api/orca/relay/verify")
+                            .header("Authorization", "Bearer " + rejected))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        // Windows 24h 节点用合法 Relay Bearer 上报心跳
+        var winHeartbeat = new HeartbeatRequest(
+                "win_home_24h1",
+                "Home-Win32G",
+                "windows",
+                "wao-cli/0.10.0",
+                true,
+                true,
+                List.of(new OrcaNodeBotDto("bot_win_24h", "WAO-研发负责人（24h）", "antigravity", false, "Home-Win32G", true)),
+                null,
+                null);
+        mvc.perform(put("/api/orca/nodes/heartbeat")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(winHeartbeat)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pendingDispatchCount").value(0));
+
+        // 成员 a 通过主站会话创建派发（包含主消息 2:0、额外附件 3:1 与引用消息 1:0；排除 3:2；不含消息 4）
+        jdbc.update("INSERT INTO im_message_attachment(room_id,seq,idx,file_name,media_type,payload) VALUES ('r1',3,2,'excluded.png','image/png',X'89504E4705')");
+        actor.set("a");
+        var created = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_win_bearer_1", "win_home_24h1", "bot_win_24h", "WAO-研发负责人（24h）",
+                "home", "r1", List.of(2L, 3L), true, List.of("1:0", "2:0", "3:1"), "Windows 接力测试"));
+        String dispatchId = created.dispatch().id();
+
+        // 脱离会话：用 Relay Bearer 认领任务
+        actor.set(null);
+        var claimMvc = mvc.perform(post("/api/orca/dispatches/claim")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ClaimRequest("win_home_24h1", true, List.of("bot_win_24h")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dispatch.id").value(dispatchId))
+                .andExpect(jsonPath("$.data.dispatch.status").value("running"))
+                .andReturn();
+        String leaseToken = json.readTree(claimMvc.getResponse().getContentAsString()).path("data").path("leaseToken").asText();
+
+        // 合法下载：引用附件 1:0、主附件 2:0、多附件 3:1
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/1")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(content().bytes(new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x01}));
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/2")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x02}));
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/3/1")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x03}));
+
+        // 安全负向下载校验：
+        // a) 缺失或错误 leaseToken -> 403
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/2")
+                        .header("Authorization", "Bearer " + relaySecret))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/2")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, "0".repeat(32)))
+                .andExpect(status().isForbidden());
+        // b) 越权读取同会话但不在本次派发中的消息 seq=4 -> 404
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/4")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isNotFound());
+        // c) 读取同消息但未被勾选在 selectedAttachments 中的附件 3:2 -> 404
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/3/2")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isNotFound());
+        // d) 跨成员 Bearer 令牌访问 a 的 dispatchId -> 404
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/2")
+                        .header("Authorization", "Bearer " + otherMemberRelaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isNotFound());
+
+        // 完成派发后租约失效，再次下载同一附件必须被拒 (403)
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/complete")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CompleteRequest("win_home_24h1", leaseToken, true, null, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("succeeded"));
+
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/2")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, leaseToken))
+                .andExpect(status().isForbidden());
+
+        // 3. 令牌缺少 relay:node 范围或被吊销后全部立即失效 (401)
+        jdbc.update("UPDATE orca_relay_token SET scopes_json = ? WHERE id = ?", "[\"other:scope\"]", tokenId);
+        mvc.perform(get("/api/orca/relay/verify")
+                        .header("Authorization", "Bearer " + relaySecret))
+                .andExpect(status().isUnauthorized());
+        jdbc.update("UPDATE orca_relay_token SET scopes_json = ? WHERE id = ?", "[\"relay:node\"]", tokenId);
+
+        actor.set("a");
+        mvc.perform(delete("/api/orca/relay-tokens/" + tokenId)).andExpect(status().isOk());
+        actor.set(null);
+        mvc.perform(put("/api/orca/nodes/heartbeat")
+                        .header("Authorization", "Bearer " + relaySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(winHeartbeat)))
+                .andExpect(status().isUnauthorized());
     }
 }
