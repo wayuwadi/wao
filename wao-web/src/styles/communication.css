@@ -624,7 +624,8 @@
   white-space: pre-wrap;
   user-select: text;
 }
-.im-bubble :is(.im-image-open img, audio) {
+.im-bubble :is(.im-image-open img, audio),
+.im-topic-starter-body :is(.im-image-open img, audio) {
   display: block;
   max-height: 320px;
   object-fit: contain;
@@ -634,12 +635,24 @@
 .im-bubble .im-image-open img {
   max-width: min(340px, max(0px, calc(78cqi - 60px)));
 }
-.im-bubble audio {
+.im-topic-starter-body .im-image-open img {
+  width: auto;
+  height: auto;
+  max-width: min(340px, max(0px, calc(100cqi - 24px)));
+  border: 1px solid var(--wao-line);
+}
+.im-topic-starter-body > .im-image-open,
+.im-topic-starter-body > .im-image-loading {
+  align-self: flex-start;
+}
+.im-bubble audio,
+.im-topic-starter-body audio {
   width: 340px;
   max-width: 100%;
 }
 .im button.im-image-open { display: block; max-width: 100%; padding: 0; cursor: zoom-in; }
 .im-bubble .im-image-open.is-loading,
+.im-topic-starter-body .im-image-open.is-loading,
 .im-image-loading {
   display: inline-grid;
   place-items: center;
@@ -860,7 +873,7 @@
   color: var(--wao-text-weak);
   user-select: none;
 }
-.im .im-image-open img.im-sticker-image { width: auto; max-width: 120px; height: 30px; object-fit: contain; vertical-align: middle; }
+.im .im-image-open img.im-sticker-image { width: auto; max-width: 120px; height: 30px; border: 0; border-radius: 0; object-fit: contain; vertical-align: middle; }
 /* Keep the editable content full width whenever a draft or attachment is present. */
 .im-thread { position: relative; }
 .im-compose:not(.im-row) { display: flex; flex-direction: column; gap: 4px; background: var(--wao-bg-card); cursor: text; }

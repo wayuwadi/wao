@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -10,6 +12,7 @@ import { connectConversationEvents } from '@/api/conversationEvents'
 import { buildTopicMentionCandidates } from '@/utils/chatMentions'
 import CommunicationView from '@/views/CommunicationView.vue'
 import RoomThread from '@/components/chat/RoomThread.vue'
+import ChatImageViewer from '@/components/chat/ChatImageViewer.vue'
 import TopicContextBar from '@/components/chat/TopicContextBar.vue'
 import MessageConversionBadges from '@/components/chat/MessageConversionBadges.vue'
 import OrcaHandoffDialog from '@/components/chat/OrcaHandoffDialog.vue'
@@ -1134,5 +1137,137 @@ describe('话题渲染防退化与 @ Orca 机器人补全', () => {
       }),
       undefined,
     )
+  })
+
+  it('话题首帖卡片内的单图与多图附件遵守缩略图尺寸约束且保留点击查看大图', async () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/communication.css'), 'utf8')
+    expect(css).toContain('.im-topic-starter-body :is(.im-image-open img, audio)')
+    expect(css).toContain('.im-topic-starter-body .im-image-open img')
+    expect(css).toContain('max-width: min(340px, max(0px, calc(100cqi - 24px)))')
+    expect(css).toContain('border: 1px solid var(--wao-line)')
+    expect(css).toContain('.im-topic-starter-body > .im-image-open')
+    expect(css).toContain('.im-topic-starter-body .im-image-open.is-loading')
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push({ name: 'communication', query: { room: TOPIC_ID } })
+    await router.isReady()
+
+    const session = useSessionStore()
+    session.account = {
+      accountId: 'acc-topic-img',
+      member: { id: 'wd', name: '娃弟' },
+    } as AuthSession
+    const store = useConversations()
+    const topicRoom = makeRoom({
+      id: TOPIC_ID,
+      title: '草图的分组目前创建了之后只可以 rename',
+      direct: false,
+      roomKind: 'topic',
+      lastSeq: 1,
+      readSeq: 1,
+      topic: makeTopicMeta({ lastDispatchedSeq: 1 }),
+    })
+    store.ready = true
+    store.state = {
+      rooms: [topicRoom],
+      people: [
+        { roomId: TOPIC_ID, memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 1 },
+        { roomId: TOPIC_ID, memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 1 },
+      ],
+      calls: [],
+    }
+    const singleImagePage: im.Page = {
+      messages: [
+        {
+          seq: 1,
+          senderId: 'wg',
+          author: '娃哥',
+          body: '【源自会话：娃哥】\n> 娃弟：草图的分组目前创建了之后只可以 rename',
+          richBody: null,
+          replySeq: null,
+          quote: null,
+          fileName: 'desktop-screenshot.png',
+          mediaType: 'image/png',
+          createdAt: '2026-12-21T13:54:00',
+          revision: 0,
+          recalled: false,
+        },
+      ],
+      reactions: [],
+      attachments: [],
+      conversions: [],
+      aiAsks: [],
+    }
+    store.rememberPage(topicRoom, singleImagePage)
+    vi.spyOn(im, 'messages').mockResolvedValue(singleImagePage)
+    vi.spyOn(im, 'inbox').mockResolvedValue(store.state)
+
+    wrapper = mount(RoomThread, {
+      global: { plugins: [router] },
+      props: {
+        room: topicRoom,
+        title: topicRoom.title,
+        people: store.state.people,
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+
+    const starterImgBtn = wrapper.find('.im-topic-starter-card .im-topic-starter-body > button.im-image-open')
+    expect(starterImgBtn.exists()).toBe(true)
+    expect(starterImgBtn.classes()).toContain('is-loading')
+    await starterImgBtn.get('img').trigger('load')
+    await flushPromises()
+    expect(starterImgBtn.classes()).not.toContain('is-loading')
+
+    // jsdom 未实现 HTMLDialogElement.showModal/close，补齐以验证 ChatImageViewer 挂载
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+    }
+
+    // 点击首帖卡片缩略图应正常打开原图预览 Lightbox
+    await starterImgBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ChatImageViewer).exists()).toBe(true)
+
+    wrapper.unmount()
+
+    // 多图附件在首帖卡片中渲染为 .im-image-group
+    const multiImagePage: im.Page = {
+      ...singleImagePage,
+      messages: [
+        {
+          ...singleImagePage.messages[0]!,
+          fileName: 'shot-1.png',
+        },
+      ],
+      attachments: [
+        { seq: 1, idx: 1, fileName: 'shot-2.png', mediaType: 'image/png' },
+      ],
+    }
+    store.rememberPage(topicRoom, multiImagePage)
+    vi.spyOn(im, 'messages').mockResolvedValue(multiImagePage)
+
+    wrapper = mount(RoomThread, {
+      global: { plugins: [router] },
+      props: {
+        room: topicRoom,
+        title: topicRoom.title,
+        people: store.state.people,
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+
+    const groupBtns = wrapper.findAll('.im-topic-starter-card .im-topic-starter-body .im-image-group button.im-image-open')
+    expect(groupBtns).toHaveLength(2)
   })
 })
