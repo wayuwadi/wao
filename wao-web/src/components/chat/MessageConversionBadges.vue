@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import type { MessageConversion } from '@/api/conversations'
 import { cancelOrcaDispatch, listOrcaDispatches, type OrcaDispatch } from '@/api/orcaRelay'
+import { useConversations } from '@/stores/conversations'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 type SupportedKind = 'topic' | 'todo' | 'task' | 'note' | 'orca'
-const ORDER: SupportedKind[] = ['topic', 'todo', 'task', 'note', 'orca']
+const CHIP_ORDER: Exclude<SupportedKind, 'topic'>[] = ['todo', 'task', 'note', 'orca']
+const ORDER: SupportedKind[] = ['topic', ...CHIP_ORDER]
 
 const META: Record<SupportedKind, { short: string; full: string; icon: string }> = {
   topic: { short: '话题', full: '聊天话题', icon: 'ri-hashtag' },
@@ -40,13 +43,24 @@ const emit = defineEmits<{
 }>()
 
 interface BadgeGroup {
-  kind: SupportedKind
+  kind: Exclude<SupportedKind, 'topic'>
   items: MessageConversion[]
   failed: boolean
-  topicStatus?: string
   icon: string
   shortLabel: string
   title: string
+}
+
+interface TopicCardView {
+  item: MessageConversion
+  title: string
+  botLabel: string
+  status: string
+  statusLabel: string
+  replyCount: number | null
+  latestPreview: string
+  clickable: boolean
+  ariaLabel: string
 }
 
 const filtered = computed(() =>
@@ -56,41 +70,69 @@ const filtered = computed(() =>
   ),
 )
 
+const topicCards = computed<TopicCardView[]>(() => {
+  const topicItems = filtered.value.filter((item) => item.kind === 'topic')
+  if (!topicItems.length) return []
+  const activePinia = getActivePinia()
+  const conversations = activePinia ? useConversations(activePinia) : null
+  return topicItems.map((item) => {
+    const targetId = item.targetId?.trim() || ''
+    const cachedRoom = targetId
+      ? conversations?.state.rooms.find((room) => room.id === targetId)
+      : undefined
+    const title = cachedRoom?.title?.trim() || item.targetTitle?.trim() || '话题讨论'
+    const botLabel = cachedRoom?.topic?.orcaBotName?.trim() || item.meta?.label?.trim() || ''
+    const status = cachedRoom?.topic?.status || item.targetStatus || 'open'
+    const statusLabel = status === 'open' ? '' : (TOPIC_STATUS_LABELS[status] || '')
+    const replyCount = cachedRoom ? Math.max(0, (cachedRoom.lastSeq ?? 0) - 1) : null
+    const latestPreview =
+      cachedRoom && replyCount && replyCount > 0
+        ? (conversations?.roomPreview(cachedRoom) || cachedRoom.preview || '').trim()
+        : ''
+    const clickable = Boolean(item.accessible && (targetId || item.targetRoute))
+    const summaryParts = [
+      `话题「${title}」`,
+      botLabel || '',
+      statusLabel || '',
+      replyCount !== null ? (replyCount > 0 ? `${replyCount} 条回复` : '暂无回复') : '',
+      latestPreview || '',
+      clickable ? '点击查看话题' : '',
+    ].filter(Boolean)
+    return {
+      item,
+      title,
+      botLabel,
+      status,
+      statusLabel,
+      replyCount,
+      latestPreview,
+      clickable,
+      ariaLabel: summaryParts.join(' · '),
+    }
+  })
+})
+
 const groups = computed<BadgeGroup[]>(() => {
-  const buckets = new Map<SupportedKind, MessageConversion[]>()
+  const buckets = new Map<Exclude<SupportedKind, 'topic'>, MessageConversion[]>()
   for (const item of filtered.value) {
-    const list = buckets.get(item.kind as SupportedKind) ?? []
+    if (item.kind === 'topic') continue
+    const kind = item.kind as Exclude<SupportedKind, 'topic'>
+    const list = buckets.get(kind) ?? []
     list.push(item)
-    buckets.set(item.kind as SupportedKind, list)
+    buckets.set(kind, list)
   }
   const out: BadgeGroup[] = []
-  for (const kind of ORDER) {
+  for (const kind of CHIP_ORDER) {
     const list = buckets.get(kind)
     if (!list?.length) continue
     const latest = list[list.length - 1]!
     const failed = kind === 'orca' && latest.status === 'failed'
     const base = META[kind]
-    let shortLabel = failed ? '失败' : base.short
-    let topicStatus: string | undefined
-    if (kind === 'topic') {
-      topicStatus = latest.targetStatus || 'open'
-      const botLabel = latest.meta?.label?.trim()
-      const titleSnippet = latest.targetTitle?.trim()
-        ? Array.from(latest.targetTitle.trim()).slice(0, 10).join('')
-        : ''
-      if (list.length === 1) {
-        shortLabel = botLabel
-          ? `话题 · ${botLabel}`
-          : titleSnippet
-            ? `话题 · ${titleSnippet}`
-            : base.short
-      }
-    }
+    const shortLabel = failed ? '失败' : base.short
     out.push({
       kind,
       items: list,
       failed,
-      topicStatus,
       icon: failed ? 'ri-error-warning-line' : base.icon,
       shortLabel,
       title: buildGroupTitle(kind, list, failed),
@@ -224,6 +266,12 @@ function buildGroupTitle(kind: SupportedKind, list: MessageConversion[], failed:
   return `${META[kind].full} · ${list.length} 条${suffix}（点击查看明细）`
 }
 
+function handleTopicCardClick(item: MessageConversion) {
+  if (!item.accessible || (!item.targetId && !item.targetRoute)) return
+  openKind.value = null
+  emit('open', item)
+}
+
 function handleClick(group: BadgeGroup) {
   if (group.items.length === 1) {
     const only = group.items[0]!
@@ -258,31 +306,80 @@ function openFromPopover(item: MessageConversion) {
 
 <template>
   <div
-    v-if="groups.length"
-    class="im-conv-rail"
-    role="group"
-    aria-label="消息转存标识"
+    v-if="topicCards.length || groups.length"
+    class="im-conv-wrap"
   >
-    <button
-      v-for="group in groups"
-      :key="group.kind"
-      :ref="(el) => setAnchor(group.kind, el)"
-      type="button"
-      class="im-conv-chip"
-      :class="[
-        `is-${group.kind}`,
-        { 'is-failed': group.failed },
-        group.topicStatus ? `is-topic-${group.topicStatus}` : '',
-      ]"
-      :title="group.title"
-      :aria-label="group.title"
-      :aria-expanded="openKind === group.kind"
-      @click.stop="handleClick(group)"
+    <div
+      v-if="topicCards.length"
+      class="im-topic-card-list"
+      role="group"
+      aria-label="关联话题"
     >
-      <i :class="group.icon" aria-hidden="true" />
-      <span class="im-conv-label">{{ group.shortLabel }}</span>
-      <span v-if="group.items.length > 1" class="im-conv-count">×{{ group.items.length }}</span>
-    </button>
+      <button
+        v-for="card in topicCards"
+        :key="card.item.id"
+        type="button"
+        class="im-topic-card"
+        :class="[`is-topic-${card.status}`, { 'is-clickable': card.clickable }]"
+        :disabled="!card.clickable"
+        :title="card.ariaLabel"
+        :aria-label="card.ariaLabel"
+        @click.stop="handleTopicCardClick(card.item)"
+      >
+        <span class="im-topic-card-head">
+          <span class="im-topic-card-main">
+            <i class="ri-hashtag im-topic-card-icon" aria-hidden="true" />
+            <span class="im-topic-card-title">{{ card.title }}</span>
+            <span v-if="card.botLabel" class="im-topic-card-bot">
+              <i class="ri-flashlight-line" aria-hidden="true" />
+              {{ card.botLabel }}
+            </span>
+            <span v-if="card.statusLabel" class="im-topic-card-status" :class="`is-${card.status}`">
+              {{ card.statusLabel }}
+            </span>
+          </span>
+          <span v-if="card.clickable" class="im-topic-card-cta">
+            查看话题
+            <i class="ri-arrow-right-s-line" aria-hidden="true" />
+          </span>
+        </span>
+        <span v-if="card.replyCount !== null" class="im-topic-card-summary">
+          <span class="im-topic-card-replies">
+            {{ card.replyCount > 0 ? `${card.replyCount} 条回复` : '暂无回复' }}
+          </span>
+          <template v-if="card.latestPreview">
+            <span class="im-topic-card-sep" aria-hidden="true">·</span>
+            <span class="im-topic-card-preview">{{ card.latestPreview }}</span>
+          </template>
+        </span>
+      </button>
+    </div>
+
+    <div
+      v-if="groups.length"
+      class="im-conv-rail"
+      role="group"
+      aria-label="消息转存标识"
+    >
+      <button
+        v-for="group in groups"
+        :key="group.kind"
+        :ref="(el) => setAnchor(group.kind, el)"
+        type="button"
+        class="im-conv-chip"
+        :class="[
+          `is-${group.kind}`,
+          { 'is-failed': group.failed },
+        ]"
+        :title="group.title"
+        :aria-label="group.title"
+        :aria-expanded="openKind === group.kind"
+        @click.stop="handleClick(group)"
+      >
+        <i :class="group.icon" aria-hidden="true" />
+        <span class="im-conv-label">{{ group.shortLabel }}</span>
+        <span v-if="group.items.length > 1" class="im-conv-count">×{{ group.items.length }}</span>
+      </button>
 
     <WaoPopover
       v-if="activeGroup && activeAnchor"
@@ -373,10 +470,157 @@ function openFromPopover(item: MessageConversion) {
         <p v-if="cancelError" class="im-conv-pop-error" role="alert">{{ cancelError }}</p>
       </div>
     </WaoPopover>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.im-conv-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+.im-topic-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+.im-topic-card-list > button.im-topic-card[type='button'] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(360px, 100%);
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--wao-line);
+  border-left: 3px solid var(--wao-primary);
+  border-radius: var(--wao-radius-nav);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1.45;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.im-topic-card-list > button.im-topic-card[type='button']:hover:not(:disabled) {
+  border-color: var(--wao-primary-line);
+  border-left-color: var(--wao-primary);
+  background: var(--wao-primary-tint);
+}
+.im-topic-card-list > button.im-topic-card[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+.im-topic-card-list > button.im-topic-card[type='button']:disabled {
+  cursor: default;
+}
+.im-topic-card-list > button.im-topic-card[type='button'].is-topic-needs_user {
+  border-left-color: var(--wao-warning);
+}
+.im-topic-card-list > button.im-topic-card[type='button'].is-topic-resolved {
+  border-left-color: var(--wao-success);
+}
+.im-topic-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  min-width: 0;
+}
+.im-topic-card-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.im-topic-card-icon {
+  flex-shrink: 0;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-body);
+}
+.im-topic-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+}
+.im-topic-card-bot {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 1px solid var(--wao-conv-orca-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-conv-orca-bg);
+  color: var(--wao-conv-orca-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.im-topic-card-status {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-line);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.im-topic-card-status.is-needs_user {
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  border-color: var(--wao-warning-line);
+}
+.im-topic-card-status.is-resolved {
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+  border-color: var(--wao-success-line);
+}
+.im-topic-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.im-topic-card-summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+.im-topic-card-replies {
+  flex-shrink: 0;
+  color: var(--wao-primary-text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.im-topic-card-sep {
+  flex-shrink: 0;
+  color: var(--wao-text-faint);
+}
+.im-topic-card-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wao-text-3);
+}
 .im-conv-rail {
   display: inline-flex;
   align-items: center;

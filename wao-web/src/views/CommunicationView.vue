@@ -152,11 +152,12 @@ const directAvatar = (r: Room) => {
 }
 const isTopicRoom = (r: Room) => r.roomKind === 'topic'
 const topicStatusOf = (r: Room): TopicStatus => r.topic?.status ?? (r.completed ? 'resolved' : 'open')
-const topicSubtitle = (r: Room): string => {
-  const parts: string[] = []
-  if (r.topic?.parentRoomTitle) parts.push(`源自 ${r.topic.parentRoomTitle}`)
-  if (r.topic?.orcaBotName) parts.push(r.topic.orcaBotName)
-  return parts.join(' · ')
+const topicRowSummary = (r: Room): string => {
+  const preview = store.roomPreview(r)?.trim() || ''
+  const origin = r.topic?.parentRoomTitle?.trim() ? `来自「${r.topic.parentRoomTitle.trim()}」` : ''
+  if (origin && preview) return `${origin} · ${preview}`
+  if (origin) return `${origin} · 暂无回复`
+  return preview || '进入话题继续讨论'
 }
 const name = (r: Room) =>
   r.direct && !isTopicRoom(r) ? directPeer(r)?.name || '私聊' : r.title
@@ -645,17 +646,17 @@ onBeforeUnmount(() => {
               ><b class="im-clip im-row-title"
                 ><span class="im-clip">{{ name(r) }}</span>
                 <span
-                  v-if="isTopicRoom(r)"
+                  v-if="isTopicRoom(r) && topicStatusOf(r) !== 'open'"
                   class="im-topic-status-badge"
                   :class="`is-${topicStatusOf(r)}`"
                 >{{ TOPIC_STATUS_LABELS[topicStatusOf(r)] }}</span>
                 <i v-if="r.flagged" class="ri-flag-line" />
                 <small v-if="r.label">{{ r.label }}</small></b
-              ><small v-if="isTopicRoom(r) && topicSubtitle(r)" class="im-clip im-topic-subtitle">{{
-                topicSubtitle(r)
+              ><small v-if="isTopicRoom(r)" class="im-clip im-topic-summary">{{
+                topicRowSummary(r)
               }}</small
-              ><small class="im-clip">{{
-                store.roomPreview(r) || (isTopicRoom(r) ? '进入话题继续讨论' : '开始聊天吧')
+              ><small v-else class="im-clip">{{
+                store.roomPreview(r) || '开始聊天吧'
               }}</small></span
             >
             <span class="im-end"

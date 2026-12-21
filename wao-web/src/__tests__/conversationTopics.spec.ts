@@ -7,6 +7,7 @@ import { http } from '@/api/http'
 import * as im from '@/api/conversations'
 import { connectConversationEvents } from '@/api/conversationEvents'
 import CommunicationView from '@/views/CommunicationView.vue'
+import RoomThread from '@/components/chat/RoomThread.vue'
 import TopicContextBar from '@/components/chat/TopicContextBar.vue'
 import MessageConversionBadges from '@/components/chat/MessageConversionBadges.vue'
 import OrcaHandoffDialog from '@/components/chat/OrcaHandoffDialog.vue'
@@ -172,10 +173,11 @@ describe('话题 API 与 SSE 监听封装', () => {
 describe('TopicContextBar 属主权限与状态切换', () => {
   afterEach(() => {
     delete window.waoOrcaBridge
+    document.body.replaceChildren()
     vi.restoreAllMocks()
   })
 
-  it('属主可见自动转发、唤醒策略与手动同步按钮，支持直达 Orca 与更新状态', async () => {
+  it('属主在顶栏可见状态与增量同步按钮，低频自动转发/唤醒策略/常驻同步收拢在 ... 菜单中', async () => {
     const openBot = vi.fn().mockResolvedValue(true)
     window.waoOrcaBridge = {
       listBots: vi.fn(),
@@ -185,6 +187,7 @@ describe('TopicContextBar 属主权限与状态切换', () => {
     const patchSpy = vi
       .spyOn(http, 'patch')
       .mockResolvedValueOnce({ data: { code: 0, data: makeTopicMeta({ status: 'needs_user' }) } })
+      .mockResolvedValueOnce({ data: { code: 0, data: makeTopicMeta({ orcaAutoDispatch: false }) } })
       .mockResolvedValueOnce({ data: { code: 0, data: makeTopicMeta({ orcaTriggerPolicy: 'mention_only' }) } })
     const postSpy = vi
       .spyOn(http, 'post')
@@ -193,6 +196,7 @@ describe('TopicContextBar 属主权限与状态切换', () => {
     const room = makeRoom({ id: TOPIC_ID, title: '样式修复', roomKind: 'topic', lastSeq: 6 })
     const topic = makeTopicMeta({ lastDispatchedSeq: 3 })
     const wrapper = mount(TopicContextBar, {
+      attachTo: document.body,
       props: { room, topic, memberId: 'wd' },
     })
 
@@ -216,23 +220,53 @@ describe('TopicContextBar 属主权限与状态切换', () => {
       status: 'needs_user',
     })
 
-    // 属主可见唤醒策略与手动同步按钮
-    const policySelect = wrapper.find('select[aria-label="Orca 唤醒策略"]')
-    expect(policySelect.exists()).toBe(true)
-    await policySelect.setValue('mention_only')
-    await flushPromises()
-    expect(patchSpy).toHaveBeenNthCalledWith(2, `/api/conversations/topics/${TOPIC_ID}`, {
-      orcaTriggerPolicy: 'mention_only',
-    })
+    // 未展开 ... 菜单前，顶栏保持清爽不直接堆叠自动转发和唤醒策略
+    expect(document.body.querySelector('select[aria-label="Orca 唤醒策略"]')).toBeNull()
+    expect(document.body.querySelector('.topic-ctx-toggle')).toBeNull()
 
+    // 存在增量消息时顶栏显示克制的同步按钮
     const syncBtn = wrapper.find('.topic-ctx-sync-btn')
     expect(syncBtn.exists()).toBe(true)
     await syncBtn.trigger('click')
     await flushPromises()
     expect(postSpy).toHaveBeenCalledWith(`/api/conversations/topics/${TOPIC_ID}/sync-orca`, {})
+
+    // 点击 ... 展开管理 Popover，操作自动转发与唤醒策略
+    const moreBtn = wrapper.find('button[aria-label="话题管理"]')
+    expect(moreBtn.exists()).toBe(true)
+    await moreBtn.trigger('click')
+    await flushPromises()
+
+    const autoToggle = document.body.querySelector<HTMLButtonElement>('.topic-ctx-toggle')!
+    expect(autoToggle).toBeTruthy()
+    autoToggle.click()
+    await flushPromises()
+    expect(patchSpy).toHaveBeenNthCalledWith(2, `/api/conversations/topics/${TOPIC_ID}`, {
+      orcaAutoDispatch: false,
+    })
+
+    const policySelect = document.body.querySelector<HTMLSelectElement>('select[aria-label="Orca 唤醒策略"]')!
+    expect(policySelect).toBeTruthy()
+    policySelect.value = 'mention_only'
+    policySelect.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(patchSpy).toHaveBeenNthCalledWith(3, `/api/conversations/topics/${TOPIC_ID}`, {
+      orcaTriggerPolicy: 'mention_only',
+    })
+    expect(document.body.querySelector('.topic-ctx-menu-sync')).toBeTruthy()
+    wrapper.unmount()
   })
 
-  it('非属主成员不可见自动转发、唤醒策略与同步给 Orca 按钮', () => {
+  it('无增量消息时隐藏顶栏同步按钮，非属主成员不可见 ... 菜单与同步按钮', () => {
+    const syncedRoom = makeRoom({ id: TOPIC_ID, title: '已同步话题', roomKind: 'topic', lastSeq: 3 })
+    const syncedTopic = makeTopicMeta({ orcaOwnerMemberId: 'wd', lastDispatchedSeq: 3 })
+    const ownerWrapper = mount(TopicContextBar, {
+      props: { room: syncedRoom, topic: syncedTopic, memberId: 'wd' },
+    })
+    expect(ownerWrapper.find('.topic-ctx-sync-btn').exists()).toBe(false)
+    expect(ownerWrapper.find('button[aria-label="话题管理"]').exists()).toBe(true)
+    ownerWrapper.unmount()
+
     const room = makeRoom({ id: TOPIC_ID, title: '共享话题', roomKind: 'topic', lastSeq: 8 })
     const topic = makeTopicMeta({ orcaOwnerMemberId: 'wd', lastDispatchedSeq: 2 })
     const wrapper = mount(TopicContextBar, {
@@ -240,14 +274,37 @@ describe('TopicContextBar 属主权限与状态切换', () => {
     })
 
     expect(wrapper.find('select[aria-label="话题状态"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="话题管理"]').exists()).toBe(false)
     expect(wrapper.find('select[aria-label="Orca 唤醒策略"]').exists()).toBe(false)
     expect(wrapper.find('.topic-ctx-toggle').exists()).toBe(false)
     expect(wrapper.find('.topic-ctx-sync-btn').exists()).toBe(false)
+    wrapper.unmount()
   })
 })
 
-describe('MessageConversionBadges 话题胶囊渲染与跳转', () => {
-  it('渲染 kind=topic 胶囊并点击直达话题房', async () => {
+describe('MessageConversionBadges 飞书风内联话题摘要卡片渲染与跳转', () => {
+  it('命中房间缓存时展示实时回复条数与最新回复摘要，点击直达话题房；未缓存时优雅降级', async () => {
+    setActivePinia(createPinia())
+    const store = useConversations()
+    store.state = {
+      rooms: [
+        makeRoom({
+          id: TOPIC_ID,
+          title: '登录页样式排查',
+          roomKind: 'topic',
+          lastSeq: 4,
+          preview: '已经定位到顶栏高度问题',
+          topic: makeTopicMeta({
+            roomId: TOPIC_ID,
+            status: 'needs_user',
+            orcaBotName: 'WAO负责人',
+          }),
+        }),
+      ],
+      people: [],
+      calls: [],
+    }
+
     const topicConversion: im.MessageConversion = {
       id: 'conv-topic-1',
       seq: 12,
@@ -267,13 +324,289 @@ describe('MessageConversionBadges 话题胶囊渲染与跳转', () => {
       props: { items: [topicConversion], roomId: ROOM_ID },
     })
 
-    const chip = wrapper.find('button.im-conv-chip.is-topic')
-    expect(chip.exists()).toBe(true)
-    expect(chip.classes()).toContain('is-topic-needs_user')
-    expect(chip.text()).toContain('话题 · WAO负责人')
+    const card = wrapper.find('button.im-topic-card')
+    expect(card.exists()).toBe(true)
+    expect(card.classes()).toContain('is-topic-needs_user')
+    expect(card.text()).toContain('登录页样式排查')
+    expect(card.text()).toContain('WAO负责人')
+    expect(card.text()).toContain('待确认')
+    expect(card.text()).toContain('3 条回复')
+    expect(card.text()).toContain('已经定位到顶栏高度问题')
+    expect(card.text()).toContain('查看话题')
 
-    await chip.trigger('click')
+    await card.trigger('click')
     expect(wrapper.emitted('open')).toEqual([[topicConversion]])
+    wrapper.unmount()
+
+    // 未缓存房间时优雅降级展示标题/Bot 标签与查看话题入口，进行中不堆砌状态胶囊
+    const uncachedConversion: im.MessageConversion = {
+      ...topicConversion,
+      id: 'conv-topic-2',
+      targetId: 'uncached-topic-id',
+      targetTitle: '未缓存的新话题',
+      targetStatus: 'open',
+      targetRoute: '/communication?room=uncached-topic-id',
+    }
+    const fallbackWrapper = mount(MessageConversionBadges, {
+      props: { items: [uncachedConversion], roomId: ROOM_ID },
+    })
+    const fallbackCard = fallbackWrapper.find('button.im-topic-card')
+    expect(fallbackCard.exists()).toBe(true)
+    expect(fallbackCard.text()).toContain('未缓存的新话题')
+    expect(fallbackCard.text()).toContain('WAO负责人')
+    expect(fallbackCard.text()).toContain('查看话题')
+    expect(fallbackCard.text()).not.toContain('进行中')
+    expect(fallbackCard.find('.im-topic-card-summary').exists()).toBe(false)
+    await fallbackCard.trigger('click')
+    expect(fallbackWrapper.emitted('open')).toEqual([[uncachedConversion]])
+    fallbackWrapper.unmount()
+  })
+})
+
+describe('RoomThread 飞书话题首帖卡片与回复分隔线', () => {
+  let wrapper: VueWrapper | undefined
+
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    )
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    document.body.replaceChildren()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('话题房顶部渲染飞书首帖卡片、N 条回复分隔线、Bot 徽标与「回复话题...」占位符', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push({ name: 'communication', query: { room: TOPIC_ID } })
+    await router.isReady()
+
+    const session = useSessionStore()
+    session.account = {
+      accountId: 'acc-topic-thread',
+      member: { id: 'wd', name: '娃弟' },
+    } as AuthSession
+    const store = useConversations()
+    const topicRoom = makeRoom({
+      id: TOPIC_ID,
+      title: '飞书样式升级讨论',
+      roomKind: 'topic',
+      lastSeq: 3,
+      topic: makeTopicMeta({ roomId: TOPIC_ID, parentRoomTitle: '娃哥' }),
+    })
+    store.ready = true
+    store.state = {
+      rooms: [topicRoom],
+      people: [
+        { roomId: TOPIC_ID, memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 3 },
+        { roomId: TOPIC_ID, memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 3 },
+      ],
+      calls: [],
+    }
+    const topicPage: im.Page = {
+      messages: [
+        {
+          seq: 1,
+          senderId: 'wg',
+          author: '娃哥',
+          body: '请把话题页升级为飞书线程风格',
+          richBody: null,
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-20T10:00:00',
+          revision: 0,
+          recalled: false,
+        },
+        {
+          seq: 2,
+          senderId: 'bot:orca-wao',
+          author: 'WAO负责人',
+          body: '收到，开始重构首帖卡片与回复流',
+          richBody: null,
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-20T10:01:00',
+          revision: 0,
+          recalled: false,
+        },
+        {
+          seq: 3,
+          senderId: 'wd',
+          author: '娃弟',
+          body: '好的，我看一下效果',
+          richBody: null,
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-20T10:02:00',
+          revision: 0,
+          recalled: false,
+        },
+      ],
+      reactions: [],
+      attachments: [],
+      conversions: [],
+    }
+    store.rememberPage(topicRoom, topicPage)
+    vi.spyOn(http, 'get').mockResolvedValue({ data: { code: 0, data: topicPage } })
+
+    wrapper = mount(RoomThread, {
+      global: { plugins: [router] },
+      props: {
+        room: topicRoom,
+        title: topicRoom.title,
+        people: store.state.people,
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+
+    const starterCard = wrapper.find('.im-topic-starter-card')
+    expect(starterCard.exists()).toBe(true)
+    expect(starterCard.text()).toContain('娃哥')
+    expect(starterCard.text()).toContain('请把话题页升级为飞书线程风格')
+    expect(starterCard.text()).toContain('源自「娃哥」')
+
+    const divider = wrapper.find('.im-topic-replies-divider')
+    expect(divider.exists()).toBe(true)
+    expect(divider.text()).toBe('2 条回复')
+
+    const replyRows = wrapper.findAll('.im-message')
+    expect(replyRows).toHaveLength(2)
+    expect(replyRows[0]!.find('.im-bot-badge').exists()).toBe(true)
+    expect(replyRows[0]!.text()).toContain('收到，开始重构首帖卡片与回复流')
+
+    const composer = wrapper.find('textarea[aria-label="发送消息"]')
+    expect(composer.exists()).toBe(true)
+    expect(composer.attributes('placeholder')).toBe('回复话题...')
+  })
+
+  it('原会话源消息气泡下方挂载飞书风内联话题卡片，待办胶囊仍留在气泡内', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push({ name: 'communication', query: { room: ROOM_ID } })
+    await router.isReady()
+
+    const session = useSessionStore()
+    session.account = {
+      accountId: 'acc-topic-parent',
+      member: { id: 'wd', name: '娃弟' },
+    } as AuthSession
+    const store = useConversations()
+    const parentRoom = makeRoom({ id: ROOM_ID, title: '娃哥', direct: true, roomKind: 'direct', lastSeq: 12 })
+    const cachedTopic = makeRoom({
+      id: TOPIC_ID,
+      title: '导航栏重叠排查',
+      roomKind: 'topic',
+      lastSeq: 5,
+      preview: '已经提交了修复',
+      topic: makeTopicMeta({ roomId: TOPIC_ID, orcaBotName: 'WAO负责人' }),
+    })
+    store.ready = true
+    store.state = {
+      rooms: [parentRoom, cachedTopic],
+      people: [
+        { roomId: ROOM_ID, memberId: 'wd', name: '娃弟', joinedSeq: 0, readSeq: 12 },
+        { roomId: ROOM_ID, memberId: 'wg', name: '娃哥', joinedSeq: 0, readSeq: 12 },
+      ],
+      calls: [],
+    }
+    const parentPage: im.Page = {
+      messages: [
+        {
+          seq: 12,
+          senderId: 'wg',
+          author: '娃哥',
+          body: '导航栏有点重叠',
+          richBody: null,
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-20T10:00:00',
+          revision: 0,
+          recalled: false,
+        },
+      ],
+      reactions: [],
+      attachments: [],
+      conversions: [
+        {
+          id: 'conv-topic-12',
+          seq: 12,
+          kind: 'topic',
+          status: 'active',
+          creatorId: 'wd',
+          creatorName: '娃弟',
+          mine: true,
+          accessible: true,
+          targetId: TOPIC_ID,
+          targetTitle: '导航栏重叠排查',
+          targetStatus: 'open',
+          targetRoute: `/communication?room=${TOPIC_ID}`,
+          meta: { label: 'WAO负责人' },
+        },
+        {
+          id: 'conv-todo-12',
+          seq: 12,
+          kind: 'todo',
+          status: 'active',
+          creatorId: 'wd',
+          creatorName: '娃弟',
+          mine: true,
+          accessible: true,
+          targetId: 't-12',
+          targetTitle: '修导航栏',
+          targetStatus: '待办',
+          targetRoute: '/todo?task=t-12',
+        },
+      ],
+    }
+    store.rememberPage(parentRoom, parentPage)
+    vi.spyOn(http, 'get').mockResolvedValue({ data: { code: 0, data: parentPage } })
+
+    wrapper = mount(RoomThread, {
+      global: { plugins: [router] },
+      props: {
+        room: parentRoom,
+        title: parentRoom.title,
+        people: store.state.people,
+        contacts: [],
+        visible: true,
+      },
+    })
+    await flushPromises()
+
+    // 待办胶囊保留在气泡内，话题卡片挂在气泡下方
+    expect(wrapper.find('.im-bubble .im-conv-chip.is-todo').exists()).toBe(true)
+    expect(wrapper.find('.im-bubble .im-topic-card').exists()).toBe(false)
+    const inlineCard = wrapper.find('.im-bubble-topic-cards .im-topic-card')
+    expect(inlineCard.exists()).toBe(true)
+    expect(inlineCard.text()).toContain('导航栏重叠排查')
+    expect(inlineCard.text()).toContain('4 条回复')
+    expect(inlineCard.text()).toContain('已经提交了修复')
+    expect(inlineCard.text()).toContain('查看话题')
   })
 })
 
@@ -517,8 +850,12 @@ describe('CommunicationView 主列表话题渲染与状态子筛选', () => {
     await flushPromises()
 
     // 主列表（全部）包含私聊、进行中话题、待确认话题，不包含已完成话题
+    // 进行中话题保持清爽不展示「进行中」状态胶囊，待确认话题展示克制状态标与柔和来源摘要
     const allTexts = wrapper.findAll('.im-contact').map((n) => n.text())
-    expect(allTexts.some((t) => t.includes('待修登录页') && t.includes('进行中'))).toBe(true)
+    const openRowText = allTexts.find((t) => t.includes('待修登录页'))!
+    expect(openRowText).toBeTruthy()
+    expect(openRowText).not.toContain('进行中')
+    expect(openRowText).toContain('来自「娃哥」 · 最新消息')
     expect(allTexts.some((t) => t.includes('确认配色方案') && t.includes('待确认'))).toBe(true)
     expect(allTexts.some((t) => t.includes('已完成迁移'))).toBe(false)
 
@@ -536,6 +873,7 @@ describe('CommunicationView 主列表话题渲染与状态子筛选', () => {
     const needsRows = wrapper.findAll('.im-contact').map((n) => n.text())
     expect(needsRows).toHaveLength(1)
     expect(needsRows[0]).toContain('确认配色方案')
+    expect(needsRows[0]).toContain('待确认')
 
     // 切换状态子筛选到「已完成」
     const doneBtn = wrapper.findAll('.im-topic-status-pill').find((b) => b.text() === '已完成')!
@@ -544,5 +882,6 @@ describe('CommunicationView 主列表话题渲染与状态子筛选', () => {
     const doneRows = wrapper.findAll('.im-contact').map((n) => n.text())
     expect(doneRows).toHaveLength(1)
     expect(doneRows[0]).toContain('已完成迁移')
+    expect(doneRows[0]).toContain('已完成')
   })
 })

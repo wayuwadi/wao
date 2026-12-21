@@ -1976,10 +1976,101 @@
   color: var(--wao-success-strong);
   border-color: var(--wao-success-line);
 }
-.im-topic-subtitle {
+.im-topic-summary {
   display: block;
-  color: var(--wao-conv-orca-fg);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
+}
+.im-bubble-topic-cards {
+  margin-top: 2px;
+  max-width: 100%;
+}
+.im-topic-starter-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+  margin: 0 0 var(--wao-space-2);
+  padding: var(--wao-space-2);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+}
+.im-topic-starter-card.im-message-located {
+  outline: 2px solid var(--wao-primary);
+}
+.im-topic-starter-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.im-topic-starter-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.im-topic-starter-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  line-height: 1.3;
+}
+.im-topic-starter-time {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+}
+.im-topic-starter-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wao-space-1);
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  line-height: var(--wao-line-body);
+  overflow-wrap: anywhere;
+}
+.im-topic-starter-footer {
+  display: flex;
+  align-items: center;
+  padding-top: var(--wao-space-1);
+  border-top: 1px solid var(--wao-divider);
+}
+.im-topic-starter-card .im-topic-starter-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text-3);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+.im-topic-starter-card button.im-topic-starter-origin {
+  cursor: pointer;
+}
+.im-topic-starter-card button.im-topic-starter-origin:hover {
+  color: var(--wao-primary-text);
+}
+.im-topic-replies-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  margin: 0 0 var(--wao-space-2);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+.im-topic-replies-divider::before,
+.im-topic-replies-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--wao-divider);
 }
 .im-bot-badge {
   display: inline-flex;

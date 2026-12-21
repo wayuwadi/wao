@@ -1619,6 +1619,24 @@ const timeline = computed<TimelineItem[]>(() => {
     }),
   ]
 })
+const topicStarter = computed(() => {
+  if (!isTopic.value || hasOlder.value) return null
+  const first = timeline.value[0]
+  if (!first || first.pending) return null
+  return first
+})
+const streamTimeline = computed(() =>
+  topicStarter.value ? timeline.value.slice(1) : timeline.value,
+)
+const topicReplyCount = computed(() => {
+  if (!isTopic.value) return 0
+  const pendingCount = outgoing.value.filter((entry) => !entry.seq).length
+  if (props.room.lastSeq > 0) {
+    return Math.max(streamTimeline.value.length, Math.max(0, props.room.lastSeq - 1) + pendingCount)
+  }
+  return streamTimeline.value.length
+})
+const composerPlaceholder = computed(() => (isTopic.value ? '回复话题...' : '发送给 ' + props.title))
 let advanceTo = 0
 const pageEnd = ref<number>()
 const lastLoaded = computed(() => rows.value[rows.value.length - 1]?.seq ?? 0)
@@ -2630,6 +2648,14 @@ const conversionsBySeq = computed(() => {
   return map
 })
 
+function nonTopicConversionsFor(seq: number): im.MessageConversion[] {
+  return (conversionsBySeq.value.get(seq) ?? []).filter((item) => item.kind !== 'topic')
+}
+
+function topicConversionsFor(seq: number): im.MessageConversion[] {
+  return (conversionsBySeq.value.get(seq) ?? []).filter((item) => item.kind === 'topic')
+}
+
 const OPTIMISTIC_RETRY_INTERVAL_MS = 30_000
 const OLDER_CONVERSIONS_REFRESH_MS = 15_000
 const BROWSER_OLDER_CONVERSIONS_REFRESH_MS = 30_000
@@ -3426,7 +3452,152 @@ onBeforeUnmount(() => {
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
         {{ older ? '加载中…' : '查看更早消息' }}
       </button>
-      <template v-for="{ key, message: m, segments, continued, pending } in timeline" :key="key">
+      <template v-if="topicStarter">
+        <article
+          :data-seq="topicStarter.message.seq"
+          :aria-label="topicStarter.message.author + ' · ' + time(topicStarter.message.createdAt)"
+          class="im-topic-starter-card"
+          :class="{
+            'is-bot-message': topicStarter.message.senderId.startsWith('bot:') && !isAiAnswerMessage(topicStarter.message),
+            'im-recalled': topicStarter.message.recalled,
+            'im-message-located': highlight === topicStarter.message.seq,
+          }"
+          @contextmenu="!choosing && showMessageMenu($event, topicStarter.message)"
+        >
+          <header class="im-topic-starter-head">
+            <span class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(topicStarter.message) }">
+              <i v-if="isAiAnswerMessage(topicStarter.message)" class="ri-sparkling-2-line" aria-hidden="true" />
+              <ChatAvatarImage v-else :src="avatarFor(topicStarter.message.senderId)">
+                <i v-if="topicStarter.message.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" />
+                <template v-else>{{ topicStarter.message.author.slice(0, 1) }}</template>
+              </ChatAvatarImage>
+            </span>
+            <div class="im-topic-starter-meta">
+              <div class="im-topic-starter-author">
+                <strong>{{ topicStarter.message.author }}</strong>
+                <span
+                  v-if="topicStarter.message.senderId.startsWith('bot:') && !isAiAnswerMessage(topicStarter.message)"
+                  class="im-bot-badge"
+                >
+                  <i class="ri-robot-2-line" aria-hidden="true" />Bot
+                </span>
+              </div>
+              <small class="im-topic-starter-time">
+                {{ time(topicStarter.message.createdAt) }}
+                {{ topicStarter.message.revision && !isAiAnswerMessage(topicStarter.message) ? ' · 已编辑' : '' }}
+              </small>
+            </div>
+          </header>
+          <div v-if="topicStarter.message.recalled" class="im-recall-note">
+            <span>{{ mine(topicStarter.message) ? '你撤回了一条消息' : topicStarter.message.author + '撤回了一条消息' }}</span>
+          </div>
+          <div v-else class="im-topic-starter-body">
+            <TaskCommentMentionCard
+              v-if="topicStarter.message.taskCommentMention"
+              :room="id"
+              :seq="topicStarter.message.seq"
+              :mine="mine(topicStarter.message)"
+              @open="openCommentSource"
+            />
+            <ChatAiAnswerView
+              v-else-if="isAiAnswerMessage(topicStarter.message)"
+              :body="topicStarter.message.body"
+              :ask="aiAskByAnswerSeq.get(topicStarter.message.seq)"
+              :busy="aiActionBusy"
+              @retry="retryAiAskAction"
+              @cancel="cancelAiAskAction"
+              @followup="quote(topicStarter.message)"
+            />
+            <template
+              v-for="(seg, segIdx) in (topicStarter.message.taskCommentMention || isAiAnswerMessage(topicStarter.message)) ? [] : topicStarter.segments ?? []"
+              :key="segIdx"
+            >
+              <ChatMessageText v-if="seg.kind === 'html' || seg.kind === 'text'" :segment="seg" />
+              <ChatMessageCard v-else-if="seg.kind === 'bot'" class="im-bot-card" kind="bot" :title="seg.title">
+                <ChatMessageText :segment="{ kind: 'html', html: seg.html }" />
+              </ChatMessageCard>
+              <ChatLinkCard v-else-if="seg.kind === 'link'" :link="seg.link" @preview="previewWebsite" />
+              <ChatSnapshotCard v-else-if="seg.kind === 'snapshot'" :card="seg.card" :item="seg.item" :mine="mine(topicStarter.message)" />
+              <div v-else-if="seg.kind === 'images' && seg.items.length > 1" class="im-image-group">
+                <ChatImage
+                  v-for="img in seg.items"
+                  :key="img.idx"
+                  :source="img.source"
+                  :name="img.fileName"
+                  :data-attachment-index="img.idx"
+                  @preview="previewSource = $event"
+                  @load="nextTick(followLatest)"
+                />
+              </div>
+              <ChatImage
+                v-else-if="seg.kind === 'images'"
+                :source="seg.items[0]!.source"
+                :name="seg.items[0]!.fileName"
+                :data-attachment-index="seg.items[0]!.idx"
+                @preview="previewSource = $event"
+                @load="nextTick(followLatest)"
+              />
+              <audio
+                v-else-if="seg.kind === 'file' && seg.item.mediaType.startsWith('audio/') && typeof seg.item.source === 'string'"
+                controls
+                preload="none"
+                :src="seg.item.source"
+              />
+              <ChatFileCard
+                v-else-if="seg.kind === 'file'"
+                :source="seg.item.source"
+                :name="seg.item.fileName"
+                :media-type="seg.item.mediaType"
+              />
+            </template>
+            <div
+              v-if="itemReactionMap(topicStarter.message) || (topicStarter.message.seq > 0 && nonTopicConversionsFor(topicStarter.message.seq).length)"
+              class="im-bubble-meta-row"
+            >
+              <MessageConversionBadges
+                v-if="topicStarter.message.seq > 0 && nonTopicConversionsFor(topicStarter.message.seq).length"
+                :items="nonTopicConversionsFor(topicStarter.message.seq)"
+                :room-id="id"
+                @open="openConversionTarget"
+                @cancelled="onOrcaCancelled"
+              />
+              <div v-if="itemReactionMap(topicStarter.message)" class="im-reaction-chips">
+                <button
+                  v-for="[value, names] in itemReactionMap(topicStarter.message)"
+                  :key="value"
+                  :aria-pressed="ownItemReaction(topicStarter.message, value)"
+                  :title="names.join('、')"
+                  @click="reactTo(topicStarter.message, value)"
+                >
+                  <ReactionBadge :value="value" /><span>{{ names.join('、') }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <footer v-if="room.topic?.parentRoomTitle" class="im-topic-starter-footer">
+            <button
+              v-if="room.topic.parentRoomId"
+              type="button"
+              class="im-topic-starter-origin"
+              @click="openParentRoom(room.topic.parentRoomId, room.topic.sourceSeqs?.[0])"
+            >
+              <i class="ri-corner-up-left-line" aria-hidden="true" />
+              源自「{{ room.topic.parentRoomTitle }}」
+            </button>
+            <span v-else class="im-topic-starter-origin">
+              源自「{{ room.topic.parentRoomTitle }}」
+            </span>
+          </footer>
+        </article>
+        <div
+          class="im-topic-replies-divider"
+          role="separator"
+          :aria-label="topicReplyCount + ' 条回复'"
+        >
+          <span>{{ topicReplyCount }} 条回复</span>
+        </div>
+      </template>
+      <template v-for="({ key, message: m, segments, continued, pending }, itemIdx) in streamTimeline" :key="key">
         <p v-if="!pending && m.seq === initialUnread" data-unread-start class="im-caption im-unread-start">
           以下为进入时的未读消息
         </p>
@@ -3440,7 +3611,7 @@ onBeforeUnmount(() => {
           @pointerenter="placeTools" @focusin="placeTools"
           :class="{
             own: mine(m),
-            continued,
+            continued: !(topicStarter && itemIdx === 0) && continued,
             'is-bot-message': m.senderId.startsWith('bot:') && !isAiAnswerMessage(m),
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
@@ -3468,12 +3639,12 @@ onBeforeUnmount(() => {
                 class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
             </span>
           </div>
-          <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m) }">
+          <span v-if="!m.recalled && !(!(topicStarter && itemIdx === 0) && continued)" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m) }">
             <i v-if="isAiAnswerMessage(m)" class="ri-sparkling-2-line" aria-hidden="true" />
             <ChatAvatarImage v-else :src="avatarFor(m.senderId)"><i v-if="m.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" /><template v-else>{{ m.author.slice(0, 1) }}</template></ChatAvatarImage>
           </span>
           <div v-if="!m.recalled" class="im-packet">
-            <small v-if="!continued"
+            <small v-if="!(!(topicStarter && itemIdx === 0) && continued)"
               >{{ m.author }}<span v-if="m.senderId.startsWith('bot:') && !isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
               {{ m.revision && !isAiAnswerMessage(m) ? ' · 已编辑' : '' }}</small
             >
@@ -3555,12 +3726,12 @@ onBeforeUnmount(() => {
                     />
                   </template>
                   <div
-                    v-if="itemReactionMap(m, pending) || (!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length)"
+                    v-if="itemReactionMap(m, pending) || (!pending && !m.recalled && m.seq > 0 && nonTopicConversionsFor(m.seq).length)"
                     class="im-bubble-meta-row"
                   >
                     <MessageConversionBadges
-                      v-if="!pending && !m.recalled && m.seq > 0 && conversionsBySeq.get(m.seq)?.length"
-                      :items="conversionsBySeq.get(m.seq)!"
+                      v-if="!pending && !m.recalled && m.seq > 0 && nonTopicConversionsFor(m.seq).length"
+                      :items="nonTopicConversionsFor(m.seq)"
                       :room-id="id"
                       @open="openConversionTarget"
                       @cancelled="onOrcaCancelled"
@@ -3590,6 +3761,14 @@ onBeforeUnmount(() => {
                   <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" /></button>
                 </div>
               </div>
+              <MessageConversionBadges
+                v-if="!pending && !m.recalled && m.seq > 0 && topicConversionsFor(m.seq).length"
+                class="im-bubble-topic-cards"
+                :items="topicConversionsFor(m.seq)"
+                :room-id="id"
+                @open="openConversionTarget"
+                @cancelled="onOrcaCancelled"
+              />
             </template>
             <template v-if="pending?.status === 'failed'">
               <small role="status">发送失败 · {{ pending.error }}</small>
@@ -3762,13 +3941,13 @@ onBeforeUnmount(() => {
             <i class="ri-add-line" />
           </button>
         </div>
-        <ChatRichEditor v-if="formatted" ref="rich" :text="draft" :html="richBody" :toolbar="showFormat" :placeholder="'发送给 ' + title"
+        <ChatRichEditor v-if="formatted" ref="rich" :text="draft" :html="richBody" :toolbar="showFormat" :placeholder="composerPlaceholder"
           :resolve-image="resolveDraftImage" :image-version="attachmentImageVersion"
           @focus="focusCompose"
           @change="onRichChange" @caret="syncMentions">
           <input v-if="expanded || subject" v-model="subject" class="im-subject" maxlength="120" aria-label="消息标题" placeholder="无标题" />
         </ChatRichEditor>
-        <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="'发送给 ' + title" aria-label="发送消息"
+        <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="composerPlaceholder" aria-label="发送消息"
           rows="1" @focus="focusCompose"
           :aria-controls="mention ? mentionMenuId : undefined"
           :aria-activedescendant="mentionOption"
