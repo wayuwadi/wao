@@ -231,4 +231,74 @@ describe('Batch 4 轮询瘦身：ETag/304 零抖动、不写 IDB 与任务增量
     expect(data.taskById(target.id)).toBeUndefined()
     expect(fetchTasksSpy).not.toHaveBeenCalled()
   })
+
+  it('fetchLatestPage 条件请求复用在途无条件拉取，且 force 模式清空房间 ETag 并跳过在途去重', async () => {
+    const scope = JSON.stringify(['acc-1', 'wg'])
+    const targetRoom: im.Room = {
+      id: 'r1',
+      direct: true,
+      title: '',
+      ownerId: 'wg',
+      lastSeq: 6,
+      updatedAt: '2026-12-21T19:00:00',
+      joinedSeq: 0,
+      readSeq: 5,
+      pinned: false,
+      muted: false,
+      preview: '新消息',
+      unread: 1,
+    }
+    const page6: im.Page = {
+      messages: [
+        {
+          seq: 6,
+          senderId: 'wd',
+          author: '娃弟',
+          body: '新消息',
+          replySeq: null,
+          quote: null,
+          fileName: null,
+          mediaType: null,
+          createdAt: '2026-12-21T19:00:00',
+          revision: 0,
+          recalled: false,
+        },
+      ],
+      reactions: [],
+    }
+    let resolveFirst!: (val: unknown) => void
+    const firstPromise = new Promise((r) => { resolveFirst = r })
+    const getSpy = vi.spyOn(http, 'get')
+      .mockReturnValueOnce(firstPromise as never)
+      .mockResolvedValueOnce({
+        status: 200,
+        headers: { etag: '"msg-v6-force"' },
+        data: { code: 0, message: 'ok', data: { ...page6, messages: [...page6.messages] }, timestamp: 2 },
+      } as never)
+
+    const store = useConversations()
+    // 预置旧 ETag 模拟常规状态
+    await im.withConversationEtag(scope, 'capture', async () => {
+      // 模拟无条件 prefetch 已在途，条件请求应复用同一在途请求而不发第二次 HTTP
+      const p1 = store.fetchLatestPage(targetRoom, false)
+      const p2 = store.fetchLatestPage(targetRoom, true)
+      expect(getSpy).toHaveBeenCalledTimes(1)
+
+      // force 强制同步必须跳过旧在途请求并清空旧 ETag
+      const forced = await store.fetchLatestPage(targetRoom, true, { force: true })
+      expect(getSpy).toHaveBeenCalledTimes(2)
+      expect((forced as im.Page).messages[0]?.seq).toBe(6)
+      expect(im.etagForPage(forced as im.Page)).toBe('"msg-v6-force"')
+      expect(im.getMessageEtag(scope, 'r1')).toBe('"msg-v6-force"')
+
+      resolveFirst({
+        status: 200,
+        headers: { etag: '"msg-v6"' },
+        data: { code: 0, message: 'ok', data: page6, timestamp: 1 },
+      })
+      const [firstResult, sharedResult] = await Promise.all([p1, p2])
+      expect(sharedResult).toBe(firstResult)
+      expect(im.etagForPage(firstResult)).toBe('"msg-v6"')
+    })
+  })
 })

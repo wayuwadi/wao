@@ -176,6 +176,7 @@ function upsertLocalAiAsk(item: im.AiAsk) {
   ]
 }
 function clearCurrentRoomEtags() {
+  renderedPageEtag = ''
   const etagScope = session.account?.accountId && session.userId && !session.recoveryRequired
     ? JSON.stringify([session.account.accountId, session.userId])
     : ''
@@ -1791,30 +1792,55 @@ function pageContentSignature(
   return JSON.stringify([msgs, reacts, atts, convs, asks])
 }
 let lastRenderedPageSignature = ''
+// 仅当当前视图渲染的页与全局 ETag 缓存一致且不落后于 room.lastSeq 时，才允许走 304 条件请求。
+let renderedPageBefore: number | undefined
+let renderedPageEtag = ''
+let pendingForcedReload = false
 
-async function reload() {
-  if (!active() || !stream.value?.getClientRects().length || older.value) return
+async function reload(options?: { force?: boolean }) {
+  if (!active() || !stream.value?.getClientRects().length) return
+  const force = Boolean(options?.force)
+  if (older.value) {
+    if (force || hasNewer.value) pendingForcedReload = true
+    return
+  }
   const key = ++request
   const startConvEpoch = conversionMutationEpoch
   try {
     const priorEnd = lastLoaded.value
     // Preserve the current history window when a reader has scrolled away from live messages.
-    if ((away.value || previewSource.value) && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
+    if (!force && (away.value || previewSource.value) && pageEnd.value === undefined && priorEnd && props.room.lastSeq > priorEnd + 60)
       pageEnd.value = priorEnd + 60
     const before = pageEnd.value === undefined ? undefined : pageEnd.value + 1
     const snapshotMark = outbox.nextSyncMark()
     const etagScope = session.account?.accountId && session.userId && !session.recoveryRequired
       ? JSON.stringify([session.account.accountId, session.userId])
       : ''
-    const canConditional = ready.value && rows.value.length > 0 && Boolean(etagScope)
-    const incoming = before === undefined
-      ? await store.fetchLatestPage(props.room, canConditional)
+    const cachedEtag = etagScope ? im.getMessageEtag(etagScope, id, before) : undefined
+    const etagMatchesRendered = Boolean(cachedEtag) && renderedPageBefore === before && renderedPageEtag === cachedEtag
+    const behindRoomLatest = before === undefined && hasNewer.value
+    const canConditional =
+      !force &&
+      !behindRoomLatest &&
+      ready.value &&
+      rows.value.length > 0 &&
+      Boolean(etagScope) &&
+      etagMatchesRendered
+    let incoming = before === undefined
+      ? await store.fetchLatestPage(props.room, canConditional, { force })
       : await im.withConversationEtag(
           etagScope,
           canConditional && im.hasMessageEtag(etagScope, id, before) ? 'conditional' : 'capture',
           () => im.messages(id, before),
         )
     if (!active() || request !== key) return
+    if ((incoming as unknown) === im.NOT_MODIFIED && before === undefined && hasNewer.value) {
+      // 防御：若在途期间收到更新的 room.lastSeq 导致本地已落后于最新序号，不得吞掉 304，立即降级为无条件拉取。
+      if (etagScope) im.clearRoomMessageEtags(etagScope, id)
+      renderedPageEtag = ''
+      incoming = await store.fetchLatestPage(props.room, false, { force: true })
+      if (!active() || request !== key) return
+    }
     if ((incoming as unknown) === im.NOT_MODIFIED) {
       issue.value = ''
       if (serverSupportsConversions) {
@@ -1824,6 +1850,7 @@ async function reload() {
       if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
       return
     }
+    let incomingEtag = im.etagForPage(incoming as im.Page) ?? ''
     const page = store.applyRecalls(props.room, incoming as im.Page)
     // An older snapshot must not replace messages already displayed at the live edge.
     const last = page.messages[page.messages.length - 1]?.seq ?? 0
@@ -1858,6 +1885,7 @@ async function reload() {
           ...pageConversions.value.filter((c) => fresherSeqs.has(c.seq) && !recalledInPage.has(c.seq)),
         ]
         if (etagScope) im.clearRoomMessageEtags(etagScope, id)
+        incomingEtag = ''
       }
     }
     const rememberedConversions = before === undefined && first > 0
@@ -1887,11 +1915,14 @@ async function reload() {
       : (page.aiAsks ?? [])
     const nextSignature = pageContentSignature(nextRows, nextReactions, nextAttachments, nextConversions, nextAiAsks)
     if (ready.value && nextSignature === lastRenderedPageSignature && !advanceTo) {
+      renderedPageBefore = before
+      renderedPageEtag = incomingEtag
       if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
       outbox.reconcile(id, page.messages)
       if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
       issue.value = ''
       if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
+      if (hasNewer.value && pageEnd.value === undefined) poll.reschedule()
       return
     }
     void store.warmRoomImages(id, page)
@@ -1903,12 +1934,15 @@ async function reload() {
     pageConversions.value = nextConversions
     pageAiAsks.value = nextAiAsks
     lastRenderedPageSignature = nextSignature
+    renderedPageBefore = before
+    renderedPageEtag = incomingEtag
     if (Array.isArray(page.conversions)) refreshStaleLoadedConversions(false)
     outbox.reconcile(id, page.messages)
     if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
     issue.value = ''
     // A failed receipt retains only the furthest position the reader already acknowledged.
     if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
+    if (hasNewer.value && pageEnd.value === undefined) poll.reschedule()
     const opening = !ready.value
     ready.value = true
     await nextTick()
@@ -1937,6 +1971,8 @@ async function reload() {
         pageAiAsks.value = []
         rows.value = []
         lastRenderedPageSignature = ''
+        renderedPageBefore = undefined
+        renderedPageEtag = ''
         summary.value = ''
         if (drawer.value === 'find') drawer.value = ''
         void store.refresh()
@@ -1979,6 +2015,10 @@ async function history() {
     return false
   } finally {
     older.value = false
+    if (pendingForcedReload && active()) {
+      pendingForcedReload = false
+      void reload({ force: true })
+    }
   }
 }
 let jumpRequest = 0
@@ -3061,7 +3101,7 @@ async function save() {
 const pageRefreshMs = 4500
 const aiAskRefreshMs = 1500
 const hiddenTabRefreshMs = 30_000
-const poll = createVisibilityPoller(reload, () => {
+const poll = createVisibilityPoller(() => reload(), () => {
   if (!props.visible) return hiddenTabRefreshMs
   if (issue.value) return 5000
   if (hasActiveAiAsk.value) return aiAskRefreshMs
@@ -3144,7 +3184,7 @@ function openLatest() {
   const leavingHistoryPage = leaveHistory()
   bottom()
   autoReadVisible()
-  if (leavingHistoryPage || hasNewer.value) void reload()
+  if (leavingHistoryPage || hasNewer.value) void reload({ force: true })
   else void poll.trigger()
 }
 defineExpose({ openLatest, focusComposer, reopenMessage })
@@ -3162,7 +3202,9 @@ function focusWindow() {
   if (canRead) {
     if (native) {
       void store.syncOptimisticConversionsFromBridge(false)
-      if (!shouldOpenLatest) void poll.trigger()
+    }
+    if (!shouldOpenLatest && (native || (hasNewer.value && pageEnd.value === undefined))) {
+      void poll.trigger()
     }
     refreshStaleLoadedConversions(true)
   }
@@ -3352,7 +3394,7 @@ onBeforeUnmount(() => {
       @click="openMessageLink($event); tapReadingArea($event)"
       @auxclick="openMessageLink"
     >
-      <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload">重试</button></p>
+      <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload({ force: true })">重试</button></p>
       <p v-else-if="!ready && !timeline.length" class="im-caption" aria-busy="true"></p>
       <p v-else-if="!timeline.length" class="im-caption">还没有消息，打个招呼吧</p>
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
