@@ -4,6 +4,8 @@ import { reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, routerKey, routeLocationKey } from 'vue-router'
 import { pageVisibleKey } from '@/composables/pageVisibility'
+import { clearToasts, useToastHost } from '@/composables/toast'
+import { useDrawingLibraryStore } from '@/stores/drawingLibrary'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useDataStore } from '@/stores/data'
 import DrawingsView from '@/views/DrawingsView.vue'
@@ -16,10 +18,12 @@ import {
   deleteDrawing,
   fetchDrawingGroups, createDrawingGroup, deleteDrawingGroup, moveDrawing, copyDrawing, createDrawing, saveDrawingOrder,
   fetchDrawings,
+  fetchDrawingLibrary,
   fetchDrawingVersions,
   renameDrawing,
   restoreDrawingVersion,
   saveDrawing,
+  updateDrawingLibrary,
   type DrawingFile,
 } from '@/api/drawings'
 
@@ -36,6 +40,7 @@ vi.mock('@/api/drawings', () => ({
   fetchDrawing: vi.fn(),
   fetchDrawings: vi.fn(),
   fetchDrawingLibrary: vi.fn().mockResolvedValue([]),
+  updateDrawingLibrary: vi.fn().mockResolvedValue([]),
   fetchDrawingVersions: vi.fn(),
   renameDrawing: vi.fn(),
   restoreDrawingVersion: vi.fn(),
@@ -1258,6 +1263,39 @@ describe('个人草图优化', () => {
       urlSpy.mockRestore()
       revokeSpy.mockRestore()
       clickSpy.mockRestore()
+    }
+  })
+
+  it('账号素材库后台同步完成保持静默不弹 toast，同步失败时仍保留错误横幅与重试入口', async () => {
+    clearToasts()
+    const { readDrawingDraft } = await import('@/utils/drawingDrafts')
+    vi.mocked(readDrawingDraft).mockResolvedValue(null)
+    const itemA = { id: 'lib-a', status: 'published' as const, created: 1, elements: [] }
+    const itemB = { id: 'lib-b', status: 'published' as const, created: 2, elements: [] }
+    vi.mocked(fetchDrawingLibrary).mockResolvedValue([])
+    vi.mocked(updateDrawingLibrary).mockResolvedValueOnce([itemA])
+    const wrapper = mount(DrawingsView)
+    try {
+      await flushPromises()
+      const library = useDrawingLibraryStore()
+      library.change([], [itemA])
+      await flushPromises()
+      expect(library.pending).toBe(false)
+      expect(library.error).toBe('')
+      expect(useToastHost().items).toEqual([])
+      expect(wrapper.find('.error-banner').exists()).toBe(false)
+
+      vi.mocked(updateDrawingLibrary).mockRejectedValueOnce({
+        response: { status: 400, data: { message: '素材数量超限' } },
+      })
+      library.change([itemA], [itemA, itemB])
+      await flushPromises()
+      expect(library.pending).toBe(true)
+      expect(wrapper.text()).toContain('素材数量超限')
+      expect(wrapper.findAll('.error-banner button').some(b => b.text() === '重试同步素材')).toBe(true)
+    } finally {
+      clearToasts()
+      wrapper.unmount()
     }
   })
 })

@@ -494,7 +494,11 @@ function close() {
   const id = task.value?.id
   if (id && (saveState.value === 'saving' || saveState.value === 'error') && !data.taskConflicts[id]) {
     void data.flushTask(id)
-    toast(data.taskDraftErrors[id] ? '后台继续保存，完成前请勿退出应用' : '已转到后台继续保存')
+    if (data.taskDraftErrors[id]) {
+      toast('后台继续保存，完成前请勿退出应用', 'ri-error-warning-line')
+    } else if (saveState.value === 'error') {
+      toast('任务尚未保存到服务器，后台将继续重试', 'ri-error-warning-line')
+    }
   }
   ui.closeTask()
 }

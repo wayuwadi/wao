@@ -1652,9 +1652,6 @@ function checkLibraryInstallLink() {
   })
 }
 
-watch(() => library.pending, (pending, previous) => {
-  if (previous && !pending && sameOwner() && pageVisible.value) toast('素材库已同步到账号。', 'ri-cloud-line')
-})
 watch(pageVisible, (visible) => {
   if (!visible) return
   refreshLibrary()
