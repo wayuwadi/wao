@@ -1,82 +1,6 @@
 import { http, type ApiResponse } from './http'
 
-export type RoomKind = 'direct' | 'group' | 'topic'
-export type TopicStatus = 'open' | 'needs_user' | 'resolved'
-export type TopicVisibility = 'shared' | 'private'
-export type OrcaTriggerPolicy = 'owner_only' | 'mention_only' | 'all_participants'
-
-export interface TopicMetaDto {
-  roomId: string
-  parentRoomId?: string | null
-  parentRoomTitle?: string | null
-  sourceSeqs?: number[]
-  status: TopicStatus
-  visibility: TopicVisibility
-  createdBy: string
-  orcaOwnerMemberId?: string | null
-  orcaBotId?: string | null
-  orcaBotName?: string | null
-  orcaNodeId?: string | null
-  orcaChatId?: string | null
-  orcaAutoDispatch: boolean
-  orcaTriggerPolicy: OrcaTriggerPolicy
-  lastDispatchedSeq: number
-  createdAt?: string | null
-  updatedAt?: string | null
-  resolvedAt?: string | null
-}
-
-export interface CreateTopicRequest {
-  nonce: string
-  title?: string
-  parentRoomId?: string | null
-  sourceSeqs?: number[]
-  visibility?: TopicVisibility
-  initialMessage?: string
-  orcaBotId?: string | null
-  orcaBotName?: string | null
-  orcaNodeId?: string | null
-  orcaAutoDispatch?: boolean
-  orcaTriggerPolicy?: OrcaTriggerPolicy
-  includeQuotes?: boolean
-  selectedAttachments?: string[]
-}
-
-export interface UpdateTopicRequest {
-  title?: string
-  status?: TopicStatus
-  orcaBotId?: string | null
-  orcaBotName?: string | null
-  orcaNodeId?: string | null
-  orcaAutoDispatch?: boolean
-  orcaTriggerPolicy?: OrcaTriggerPolicy
-  unbindOrca?: boolean
-}
-
-export interface SyncTopicOrcaRequest {
-  instruction?: string
-  targetNodeId?: string | null
-}
-
-export interface TopicDetailDto {
-  roomId: string
-  title: string
-  topic: TopicMetaDto
-  anchorSeq?: number | null
-  dispatch?: import('./orcaRelay').OrcaDispatch | null
-  conversions?: MessageConversion[] | null
-}
-
-export interface TopicListItemDto {
-  roomId: string
-  title: string
-  lastSeq: number
-  unread: number
-  preview: string | null
-  updatedAt: string
-  completed: boolean
-  topic: TopicMetaDto
-}
+export type RoomKind = 'direct' | 'group' | string
 
 export interface Room {
   description?: string
@@ -87,7 +11,7 @@ export interface Room {
   id: string
   direct: boolean
   roomKind?: RoomKind
-  topic?: TopicMetaDto | null
+  topic?: unknown | null
   title: string
   ownerId: string
   lastSeq: number
@@ -104,10 +28,6 @@ export interface Room {
   unread: number
   latestUnreadSeq?: number | null
   firstUnreadSeq?: number | null
-}
-
-export function isTopicRoom(room?: Pick<Room, 'roomKind' | 'topic'> | null): boolean {
-  return room?.roomKind === 'topic' || Boolean(room?.topic)
 }
 export interface Participant {
   groupAdmin?: boolean
@@ -181,7 +101,7 @@ export interface Reaction {
   memberId: string
   emoji: string
 }
-export type ConversionKind = 'note' | 'todo' | 'task' | 'orca' | 'topic' | string
+export type ConversionKind = 'note' | 'todo' | 'task' | 'orca' | string
 export interface MessageConversion {
   id: string
   seq: number
@@ -242,8 +162,6 @@ export interface Draft {
   richBody?: string | null
   reply?: number
   urgentRecipients?: string[]
-  mentionOrcaBotId?: string
-  mentionOrcaBotName?: string
 }
 const path = '/api/conversations'
 export const NOT_MODIFIED = Symbol('not-modified')
@@ -319,32 +237,8 @@ async function data<T>(request: Promise<{ data: ApiResponse<T> }>) {
   return (await request).data.data
 }
 export const contacts = () => data<import('@/types').Member[]>(http.get(path + '/contacts'))
-export const filteredRooms = (group: 'mentions' | 'documents' | 'discussions' | 'topics') =>
+export const filteredRooms = (group: 'mentions' | 'documents') =>
   data<string[]>(http.get(path + '/filters/' + group))
-export const createTopic = (input: CreateTopicRequest) =>
-  data<TopicDetailDto>(http.post(path + '/topics', input))
-export const listTopics = (params?: {
-  status?: 'all' | TopicStatus
-  parentRoomId?: string
-  limit?: number
-}) =>
-  data<TopicListItemDto[]>(
-    http.get(path + '/topics', {
-      params: {
-        status: params?.status ?? 'all',
-        ...(params?.parentRoomId ? { parentRoomId: params.parentRoomId } : {}),
-        ...(params?.limit ? { limit: params.limit } : {}),
-      },
-    }),
-  )
-export const getTopic = (roomId: string) =>
-  data<TopicMetaDto>(http.get(path + '/topics/' + encodeURIComponent(roomId)))
-export const updateTopic = (roomId: string, input: UpdateTopicRequest) =>
-  data<TopicMetaDto>(http.patch(path + '/topics/' + encodeURIComponent(roomId), input))
-export const syncTopicToOrca = (roomId: string, input?: SyncTopicOrcaRequest) =>
-  data<import('./orcaRelay').OrcaDispatch>(
-    http.post(path + '/topics/' + encodeURIComponent(roomId) + '/sync-orca', input ?? {}),
-  )
 export async function inbox(): Promise<Inbox> {
   const ctx = activeEtagContext
   if (!ctx) return data<Inbox>(http.get(path))
@@ -564,8 +458,6 @@ export function send(
   form.append('body', draft.body)
   if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
-  if (draft.mentionOrcaBotId) form.append('mentionOrcaBotId', draft.mentionOrcaBotId)
-  if (draft.mentionOrcaBotName) form.append('mentionOrcaBotName', draft.mentionOrcaBotName)
   draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))

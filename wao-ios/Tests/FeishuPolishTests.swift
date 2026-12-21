@@ -106,147 +106,111 @@ import Testing
         #expect(layout.quickCards.map(\.shortTitle) == ["回复", "转到 Orca", "转待办", "转小记"])
         #expect(layout.sections.map(\.id) == ["primary", "manage"])
         let sectionItems = layout.sections.flatMap(\.items)
-        #expect(sectionItems.contains { $0.kind == .topic })
+        #expect(sectionItems.contains { $0.kind == .select })
         #expect(sectionItems.contains { $0.kind == .copy })
         #expect(sectionItems.contains { $0.kind == .copyLink })
         #expect(Set(layout.allItems.map(\.kind)).count == layout.allItems.count)
     }
 
-    // MARK: - 4. Feishu Topic Inline Card, Thread Split & Inbox Row
+    // MARK: - 4. Legacy Topic Cache Decoding & Cold-Start Filtering
 
-    @Test func feishuTopicInlineCardAndGracefulDegradation() {
-        let item = MessageConversionItem(
-            id: "conv-1",
-            seq: 10,
-            kind: .topic,
-            status: "active",
-            creatorId: "wd",
-            creatorName: "娃弟",
-            mine: true,
-            accessible: true,
-            targetId: "topic-1",
-            targetTitle: "排查表情面板",
-            targetStatus: "open",
-            targetRoute: "/communication?room=topic-1",
-            meta: ["label": "WAO负责人"],
-            createdAt: nil,
-            updatedAt: nil
-        )
+    @Test func legacyTopicCacheDecodesSafelyAndFiltersOutTopics() throws {
+        // 1. Legacy cached Inbox JSON containing a roomKind="topic" room and nested "topic" metadata
+        let legacyInboxJSON = """
+        {
+          "rooms": [
+            {
+              "id": "chat-1",
+              "title": "小雨",
+              "updatedAt": "2026-12-21T09:00:00",
+              "direct": true,
+              "pinned": false,
+              "muted": false,
+              "unread": 1,
+              "lastSeq": 5,
+              "readSeq": 4,
+              "roomKind": "direct"
+            },
+            {
+              "id": "topic-legacy-1",
+              "title": "旧话题房间",
+              "updatedAt": "2026-12-21T09:10:00",
+              "direct": false,
+              "pinned": false,
+              "muted": false,
+              "unread": 3,
+              "lastSeq": 4,
+              "readSeq": 1,
+              "roomKind": "topic",
+              "topic": {
+                "roomId": "topic-legacy-1",
+                "parentRoomId": "chat-1",
+                "status": "open",
+                "orcaBotName": "WAO负责人"
+              }
+            }
+          ],
+          "people": [
+            {"roomId": "chat-1", "memberId": "peer", "name": "小雨"},
+            {"roomId": "topic-legacy-1", "memberId": "peer", "name": "小雨"}
+          ]
+        }
+        """
+        let decodedInbox = try JSONDecoder().decode(Inbox.self, from: Data(legacyInboxJSON.utf8))
+        #expect(decodedInbox.rooms.count == 2)
+        #expect(decodedInbox.rooms[1].isLegacyTopic)
 
-        // When Room is not yet cached: graceful fallback
-        let fallback = TopicInlineCardSummary(item: item, room: nil)
-        #expect(fallback.title == "排查表情面板")
-        #expect(fallback.botName == "WAO负责人")
-        #expect(fallback.replyCount == nil)
-        #expect(fallback.latestReplyPreview == nil)
-        #expect(fallback.replyCountText == "话题讨论")
-        #expect(!fallback.showsStatusBadge)
+        let sanitized = Workspace.stripLegacyTopics(from: decodedInbox)
+        #expect(sanitized.removedTopics)
+        #expect(sanitized.inbox.rooms.map(\.id) == ["chat-1"])
+        #expect(sanitized.inbox.people.map(\.roomId) == ["chat-1"])
+        #expect(InboxFilter.allCases == [.all, .unread, .direct, .groups])
 
-        // When Room is cached with replies & needs_user status
-        let cachedRoom = Room(
-            id: "topic-1",
-            title: "排查表情面板",
-            updatedAt: "2026-12-21T09:10:00",
-            direct: false,
-            pinned: false,
-            muted: false,
-            unread: 2,
-            lastSeq: 4,
-            readSeq: 2,
-            joinedSeq: 0,
-            latestUnreadSeq: 4,
-            preview: "WAO负责人：已定位根因",
-            manualUnread: nil,
-            avatarVersion: nil,
-            completed: false,
-            roomKind: "topic",
-            topic: TopicMeta(
-                roomId: "topic-1",
-                parentRoomId: "r-direct",
-                parentRoomTitle: "娃哥",
-                status: "needs_user",
-                orcaBotName: "WAO负责人"
-            )
-        )
-        let rich = TopicInlineCardSummary(item: item, room: cachedRoom)
-        #expect(rich.replyCount == 3)
-        #expect(rich.replyCountText == "3 条回复")
-        #expect(rich.latestReplyPreview == "WAO负责人：已定位根因")
-        #expect(rich.unread == 2)
-        #expect(rich.showsStatusBadge)
-        #expect(rich.status == .needsUser)
+        let partitioned = InboxFilter.partition(rooms: decodedInbox.rooms, filter: .all, query: "", titleProvider: { $0.title })
+        #expect(partitioned.active.map(\.id) == ["chat-1"])
+        #expect(partitioned.completed.isEmpty)
 
-        // Private inaccessible topic
-        let privateItem = MessageConversionItem(
-            id: "conv-2",
-            seq: 11,
-            kind: .topic,
-            status: "active",
-            creatorId: "other",
-            creatorName: "小雨",
-            mine: false,
-            accessible: false,
-            targetId: nil,
-            targetTitle: nil,
-            targetStatus: nil,
-            targetRoute: nil,
-            meta: nil,
-            createdAt: nil,
-            updatedAt: nil
-        )
-        let locked = TopicInlineCardSummary(item: privateItem, room: nil)
-        #expect(!locked.accessible)
-        #expect(locked.replyCountText == "私密话题 · 仅参与者可见")
-    }
-
-    @Test func feishuTopicThreadSplitAndInboxPresentation() {
-        let m1 = makeMessage(seq: 1, author: "娃哥", body: "手机表情坏了")
-        let m2 = makeMessage(seq: 2, senderId: "bot:orca_1", author: "WAO负责人", body: "排查中")
-        let m3 = makeMessage(seq: 3, author: "娃弟", body: "已修复")
-
-        let split = TopicThreadSplit(messages: [m1, m2, m3], hasEarlier: false, roomLastSeq: 3)
-        #expect(split.rootMessage?.seq == 1)
-        #expect(split.replies.map(\.seq) == [2, 3])
-        #expect(split.replyCount == 2)
-        #expect(split.dividerLabel == "2 条回复")
-
-        let noReplies = TopicThreadSplit(messages: [m1], hasEarlier: false, roomLastSeq: 1)
-        #expect(noReplies.rootMessage?.seq == 1)
-        #expect(noReplies.replies.isEmpty)
-        #expect(noReplies.dividerLabel == "暂无回复")
-
-        let openTopicRoom = Room(
-            id: "t-open",
-            title: "话题 A",
-            updatedAt: "2026-12-21T09:15:00",
-            direct: false,
-            pinned: false,
-            muted: false,
-            unread: 0,
-            lastSeq: 3,
-            readSeq: 3,
-            joinedSeq: 0,
-            latestUnreadSeq: nil,
-            preview: "娃弟：已修复",
-            manualUnread: nil,
-            avatarVersion: nil,
-            completed: false,
-            roomKind: "topic",
-            topic: TopicMeta(roomId: "t-open", parentRoomId: "r1", parentRoomTitle: "娃哥", status: "open")
-        )
-        let openSummary = TopicInboxRowSummary(room: openTopicRoom, showPreview: true)
-        #expect(openSummary.visibleStatusBadge == nil)
-        #expect(openSummary.subtitle == "来自「娃哥」 · 娃弟：已修复")
-
-        let resolvedTopicRoom = openTopicRoom.withTopic(
-            TopicMeta(roomId: "t-open", parentRoomId: "r1", parentRoomTitle: "娃哥", status: "resolved")
-        )
-        let resolvedSummary = TopicInboxRowSummary(room: resolvedTopicRoom, showPreview: true)
-        #expect(resolvedSummary.visibleStatusBadge == .resolved)
-
-        #expect(TopicThreadPresentation.composerPlaceholder(isTopic: true, roomName: "话题 A", hasMedia: false) == "回复话题...")
-        #expect(TopicThreadPresentation.composerPlaceholder(isTopic: false, roomName: "娃哥", hasMedia: false) == "发送给 娃哥")
-        #expect(TopicThreadPresentation.composerPlaceholder(isTopic: true, roomName: "话题 A", hasMedia: true) == "添加文字说明（可选）")
+        // 2. Legacy cached Timeline JSON containing a "kind": "topic" conversion alongside "orca"
+        let legacyTimelineJSON = """
+        {
+          "messages": [
+            {"seq": 1, "senderId": "demo", "author": "阿林", "body": "你好", "createdAt": "2026-12-21T09:00:00", "recalled": false, "revision": 0}
+          ],
+          "conversions": {
+            "1": [
+              {
+                "id": "conv-topic-old",
+                "seq": 1,
+                "kind": "topic",
+                "status": "active",
+                "creatorId": "demo",
+                "creatorName": "阿林",
+                "mine": true,
+                "accessible": true,
+                "targetId": "topic-legacy-1",
+                "targetTitle": "旧话题房间"
+              },
+              {
+                "id": "conv-orca-keep",
+                "seq": 1,
+                "kind": "orca",
+                "status": "succeeded",
+                "creatorId": "demo",
+                "creatorName": "阿林",
+                "mine": true,
+                "accessible": false,
+                "meta": {"label": "WAO负责人"}
+              }
+            ]
+          },
+          "hasEarlier": false
+        }
+        """
+        let decodedTimeline = try JSONDecoder().decode(Timeline.self, from: Data(legacyTimelineJSON.utf8))
+        let items = decodedTimeline.conversions[1] ?? []
+        #expect(items.count == 1)
+        #expect(items[0].id == "conv-orca-keep")
+        #expect(items[0].kind == .orca)
     }
 }
 #endif

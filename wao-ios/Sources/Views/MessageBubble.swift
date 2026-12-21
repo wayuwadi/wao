@@ -13,7 +13,7 @@ struct MessageBubble: View {
     let toggle: (String) -> Void
     let botVersion: Int?
     let action: (Action) -> Void
-    enum Action { case edit, recall, collect, note, restore, topic, orca, select }
+    enum Action { case edit, recall, collect, note, restore, orca, select }
     let canRestore: Bool
     let conversions: [MessageConversionItem]
     let hasOwnTodo: Bool

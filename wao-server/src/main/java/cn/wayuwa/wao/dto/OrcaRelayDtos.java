@@ -131,15 +131,6 @@ public final class OrcaRelayDtos {
 
     public record ClaimedAttachmentDto(long seq, int idx, String fileName, String mediaType) {}
 
-    public record ClaimedTopicContextDto(
-            String topicId,
-            String title,
-            String parentRoomId,
-            String parentRoomTitle,
-            String status,
-            String triggerPolicy,
-            String orcaChatId) {}
-
     public record ClaimedDispatchDto(
             OrcaDispatchDto dispatch,
             String leaseToken,
@@ -148,20 +139,7 @@ public final class OrcaRelayDtos {
             boolean direct,
             List<ClaimedMessageDto> messages,
             List<ClaimedAttachmentDto> attachments,
-            List<ClaimedMessageDto> quotedMessages,
-            ClaimedTopicContextDto topic) {
-        public ClaimedDispatchDto(
-                OrcaDispatchDto dispatch,
-                String leaseToken,
-                String instruction,
-                String roomTitle,
-                boolean direct,
-                List<ClaimedMessageDto> messages,
-                List<ClaimedAttachmentDto> attachments,
-                List<ClaimedMessageDto> quotedMessages) {
-            this(dispatch, leaseToken, instruction, roomTitle, direct, messages, attachments, quotedMessages, null);
-        }
-    }
+            List<ClaimedMessageDto> quotedMessages) {}
 
     public record CompleteRequest(
             String deviceId,

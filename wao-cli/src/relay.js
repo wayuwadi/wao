@@ -3,10 +3,10 @@ import { promisify } from 'node:util'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
 import { readMacCredential, writeMacCredential } from './auth.js'
-import { readConnectorTokenInput, sanitizeAttachmentFilename } from './connector.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -31,6 +31,7 @@ const STAGING_RETENTION_MS = 7 * 24 * 3600 * 1000
 const MAX_BOTS = 50
 const MAX_ATTACHMENTS = 20
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+const MAX_TOKEN_INPUT_CHARS = 16_384
 const MAX_ERROR_CHARS = 240
 // Windows CreateProcessW 限制命令行约 32767 字符，超过保守阈值时改用 orchestration send --body-file。
 const AGENT_SEND_MAX_PROMPT_CHARS = 20_000
@@ -105,7 +106,7 @@ export const RELAY_HELP = `WAO Orca 远程接力守护进程（跨平台 Windows
   wao relay status [--url ...] [--label <节点名>] [--local-only] [--output json|table]
       查看登录态、目标地址、本机 deviceId、探测到的 Orca CLI 路径及本机托管 Bot（未登录或 --local-only 不发网络请求）
   wao relay logout
-      仅删除本机保存的接力令牌与配置，不影响工作区/连接器凭据，也不吊销服务端令牌
+      仅删除本机保存的接力令牌与配置，不影响工作区凭据，也不吊销服务端令牌
   wao relay start [--url ...] [--label <节点名>] [--once] [--poll-ms 5000] [--output json|table]
       启动无头接力守护进程，上报本机 Orca 状态与本机托管 Bot，并认领投递远程派发任务
 
@@ -173,10 +174,164 @@ export function normalizeRelayToken(input) {
   const matches = [...String(input ?? '').matchAll(RELAY_TOKEN_RE)]
   if (matches.length !== 1) {
     throw new Error(
-      '请只粘贴以 wao_orca_relay_ 开头的 Orca 接力令牌（不要使用工作区令牌或话题连接器令牌）',
+      '请只粘贴以 wao_orca_relay_ 开头的 Orca 接力令牌（不要使用工作区令牌）',
     )
   }
   return matches[0][0]
+}
+
+export function sanitizeAttachmentFilename(raw, fallback = 'attachment') {
+  const base = String(raw || '')
+    .split(/[/\\]/)
+    .pop()
+    ?.replace(/[\u0000-\u001f:*?"<>|]/g, '_')
+    .replace(/^[ .]+|[ .]+$/g, '')
+  if (!base || base === '.' || base === '..') return fallback
+  if (base.length <= 120) return base
+  const dot = base.lastIndexOf('.')
+  if (dot > 0 && base.length - dot <= 16) {
+    return base.slice(0, Math.max(1, 120 - (base.length - dot))) + base.slice(dot)
+  }
+  return base.slice(0, 120)
+}
+
+export async function readRelayTokenInput({ stdin, stdout, fromStdin = false }) {
+  if (fromStdin) {
+    const decoder = new StringDecoder('utf8')
+    let value = ''
+    for await (const chunk of stdin) {
+      value += typeof chunk === 'string' ? chunk : decoder.write(chunk)
+      if (value.length > MAX_TOKEN_INPUT_CHARS) {
+        throw new Error('输入内容过长，请只粘贴单个完整的一次性 wao_orca_relay_... 令牌')
+      }
+    }
+    value += decoder.end()
+    return value.trim()
+  }
+  if (!stdin.isTTY) {
+    throw new Error('非交互终端请使用 --token-stdin 或设置 WAO_ORCA_RELAY_TOKEN 环境变量')
+  }
+  stdout.write('粘贴以 wao_orca_relay_ 开头的接力令牌（输入时不显示）：')
+  const decoder = new StringDecoder('utf8')
+  const chars = []
+  let pendingEsc = ''
+  let inBracketedPaste = false
+  let sawPasteNewline = false
+  const previousRaw = stdin.isRaw
+  if (typeof stdin.setRawMode === 'function') stdin.setRawMode(true)
+  stdin.resume()
+  return await new Promise((resolvePromise, reject) => {
+    let settled = false
+    const cleanup = () => {
+      stdin.off('data', onData)
+      stdin.off('end', onEnd)
+      stdin.off('error', onError)
+      if (typeof stdin.setRawMode === 'function') {
+        try { stdin.setRawMode(Boolean(previousRaw)) } catch { /* ignore */ }
+      }
+      if (typeof stdin.pause === 'function') stdin.pause()
+    }
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      stdout.write('\n')
+      resolvePromise(value)
+    }
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      stdout.write('\n')
+      reject(err)
+    }
+    const onError = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+    const onEnd = () => {
+      const tail = decoder.end()
+      if (tail) chars.push(...tail)
+      finish(chars.join('').trim())
+    }
+    const onData = (buf) => {
+      const text = typeof buf === 'string' ? buf : decoder.write(buf)
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i]
+        if (pendingEsc) {
+          pendingEsc += ch
+          if (pendingEsc.length === 2) {
+            if (ch !== '[' && ch !== 'O') pendingEsc = ''
+            continue
+          }
+          if (pendingEsc.startsWith('\u001b[')) {
+            const code = ch.charCodeAt(0)
+            if (code >= 0x40 && code <= 0x7e) {
+              if (pendingEsc === '\u001b[200~') {
+                inBracketedPaste = true
+                sawPasteNewline = false
+              } else if (pendingEsc === '\u001b[201~') {
+                inBracketedPaste = false
+                if (sawPasteNewline && chars.join('').trim().length > 0) {
+                  finish(chars.join('').trim())
+                  return
+                }
+              }
+              pendingEsc = ''
+            } else if (pendingEsc.length > 32) {
+              pendingEsc = ''
+            }
+            continue
+          }
+          if (pendingEsc.startsWith('\u001bO') && pendingEsc.length >= 3) {
+            pendingEsc = ''
+          }
+          continue
+        }
+        if (ch === '\u001b') {
+          pendingEsc = '\u001b'
+          continue
+        }
+        if (ch === '\u0003') {
+          fail(new Error('已取消输入'))
+          return
+        }
+        if (ch === '\u0004') {
+          if (!inBracketedPaste) {
+            finish(chars.join('').trim())
+            return
+          }
+          continue
+        }
+        if (ch === '\r' || ch === '\n') {
+          if (inBracketedPaste) {
+            if (chars.join('').trim().length > 0) sawPasteNewline = true
+            continue
+          }
+          if (chars.join('').trim().length === 0 && /[^\r\n\s]/.test(text.slice(i + 1))) {
+            continue
+          }
+          finish(chars.join('').trim())
+          return
+        }
+        if (ch === '\u007f' || ch === '\u0008') {
+          if (!inBracketedPaste) chars.pop()
+          continue
+        }
+        if (ch < ' ' && ch !== '\t') continue
+        if (chars.length >= MAX_TOKEN_INPUT_CHARS) {
+          fail(new Error('输入内容过长，请只粘贴单个完整的一次性 wao_orca_relay_... 令牌'))
+          return
+        }
+        chars.push(ch)
+      }
+    }
+    stdin.on('data', onData)
+    stdin.on('end', onEnd)
+    stdin.on('error', onError)
+  })
 }
 
 export function resolveRelayEndpoint(rawUrl) {
@@ -198,7 +353,7 @@ export function resolveRelayEndpoint(rawUrl) {
   const pathname = parsed.pathname.replace(/\/+$/, '')
   if (
     pathname &&
-    !['/api', '/api/orca', '/api/mcp/workspace', '/api/mcp/orca-connector'].includes(pathname)
+    !['/api', '/api/orca', '/api/mcp/workspace'].includes(pathname)
   ) {
     throw new Error('WAO 接力服务地址不支持自定义路径前缀，请使用站点根地址（如 https://wao.wayuwa.cn）')
   }
@@ -457,6 +612,7 @@ export function resolveOrcaExecutable({
   exists = existsSync,
 } = {}) {
   const pathSep = platform === 'win32' ? ';' : ':'
+  const joinPath = platform === 'win32' ? win32.join : posix.join
   const pathVar = env.PATH || env.Path || ''
   const pathDirs = pathVar.split(pathSep).filter(Boolean)
   const names = platform === 'win32' ? ['orca.exe', 'orca.cmd'] : ['orca']
@@ -472,7 +628,7 @@ export function resolveOrcaExecutable({
       return checkDirect(override)
     }
     for (const dir of pathDirs) {
-      const hit = checkDirect(join(dir, override))
+      const hit = checkDirect(joinPath(dir, override))
       if (hit) return hit
     }
     return null
@@ -483,12 +639,12 @@ export function resolveOrcaExecutable({
       ? [
           ...(env.LOCALAPPDATA
             ? [
-                join(env.LOCALAPPDATA, 'Programs', 'orca', 'resources', 'bin', 'orca.exe'),
-                join(env.LOCALAPPDATA, 'Programs', 'Orca', 'resources', 'bin', 'orca.exe'),
+                joinPath(env.LOCALAPPDATA, 'Programs', 'orca', 'resources', 'bin', 'orca.exe'),
+                joinPath(env.LOCALAPPDATA, 'Programs', 'Orca', 'resources', 'bin', 'orca.exe'),
               ]
             : []),
           ...(env.ProgramFiles
-            ? [join(env.ProgramFiles, 'Orca', 'resources', 'bin', 'orca.exe')]
+            ? [joinPath(env.ProgramFiles, 'Orca', 'resources', 'bin', 'orca.exe')]
             : []),
         ]
       : platform === 'darwin'
@@ -496,9 +652,9 @@ export function resolveOrcaExecutable({
             '/Applications/Orca.app/Contents/Resources/bin/orca',
             '/usr/local/bin/orca',
             '/opt/homebrew/bin/orca',
-            join(home, '.local', 'bin', 'orca'),
+            joinPath(home, '.local', 'bin', 'orca'),
           ]
-        : [join(home, '.local', 'bin', 'orca'), '/usr/local/bin/orca', '/usr/bin/orca']
+        : [joinPath(home, '.local', 'bin', 'orca'), '/usr/local/bin/orca', '/usr/bin/orca']
 
   for (const candidate of candidates) {
     const hit = checkDirect(candidate)
@@ -507,7 +663,7 @@ export function resolveOrcaExecutable({
 
   for (const dir of pathDirs) {
     for (const name of names) {
-      const hit = checkDirect(join(dir, name))
+      const hit = checkDirect(joinPath(dir, name))
       if (hit) return hit
     }
   }
@@ -936,41 +1092,6 @@ export function buildRelayPromptAndAttachments(claimed) {
   return { subject, body: lines.join('\n').trimEnd(), attachments: stagedInputs }
 }
 
-export function buildTopicTurnPromptAndAttachments(claimed) {
-  const { messages, stagedInputs, markersBySeq } = collectAttachmentsFromClaimed(claimed, false)
-  const topicId = claimed.topic?.topicId || claimed.dispatch.roomId
-  const rawTitle = String(claimed.topic?.title || claimed.roomTitle || '').trim()
-  const subject = rawTitle ? [...rawTitle].slice(0, 60).join('') : `WAO 话题（${topicId}）`
-  const seqText = messages.map((m) => String(m.seq)).join(', ')
-
-  const lines = [
-    '【WAO 话题同步 · 双向模式】',
-    `- topic_id: ${topicId}`,
-    `- topic_title: ${subject}`,
-  ]
-  const parent = String(claimed.topic?.parentRoomTitle || '').trim()
-  if (parent) lines.push(`- source: ${parent}`)
-  lines.push(`- seq_range: ${seqText}`)
-  const inst = String(claimed.instruction || '').trim()
-  if (inst) lines.push(`- 补充指令：${inst}`)
-  lines.push(
-    `> 回写约定：处理完毕、阶段性进展或需要主人拍板时，请调用 \`wao_reply_topic(topic_id="${topicId}", body=..., status="open|needs_user|resolved")\` 直接回写到该 WAO 话题；无需调用 \`orca orchestration reply\`。`,
-    '',
-    '### 本轮新增消息',
-  )
-  for (const msg of messages) {
-    const time = formatShortTime(msg.createdAt)
-    lines.push(`[${msg.seq}] ${msg.author}${time ? ` · ${time}` : ''}`)
-    let content = String(msg.body || '').trim()
-    const markers = markersBySeq.get(msg.seq) || []
-    if (markers.length) {
-      content = content ? `${content}\n${markers.join(' ')}` : markers.join(' ')
-    }
-    lines.push(content || '（仅附件消息，请结合下方截图查看）', '')
-  }
-  return { subject, body: lines.join('\n').trimEnd(), attachments: stagedInputs }
-}
-
 export function buildFinalPrompt(body, stagedAttachments, includeOneWayNote) {
   let out = String(body || '').trimEnd()
   if (stagedAttachments.length) {
@@ -1088,26 +1209,6 @@ function extractCliError(out) {
   }
 }
 
-function isMissingOrClosedChatError(out) {
-  const combined = `${out.stdout || ''} ${out.stderr || ''}`.toLowerCase()
-  try {
-    const parsed = JSON.parse(out.stdout)
-    const code = String(parsed?.error?.code || '').toLowerCase()
-    if (['not_found', 'chat_not_found', 'chat_closed', 'session_not_found'].includes(code)) {
-      return true
-    }
-  } catch {
-    /* fallback to substring check */
-  }
-  return (
-    combined.includes('chat_not_found') ||
-    combined.includes('chat not found') ||
-    combined.includes('chat is closed') ||
-    combined.includes('closed chat') ||
-    combined.includes('session_not_found')
-  )
-}
-
 function extractOrchestrationChatId(parsed) {
   const result = parsed?.result
   if (!result || typeof result !== 'object') return null
@@ -1146,42 +1247,11 @@ async function findHomeChatId(exe, botName, runnerOpts, cliRunner = runOrcaCli) 
   return null
 }
 
-async function findLatestNonHomeChatId(exe, botName, subject, runnerOpts, cliRunner = runOrcaCli) {
-  const out = await cliRunner(
-    exe,
-    ['bot', 'chats', '--environment', 'local', '--bot', botName, '--json'],
-    { ...runnerOpts, timeoutMs: DISCOVERY_TIMEOUT_MS },
-  )
-  if (!out.success) return null
-  try {
-    const parsed = JSON.parse(out.stdout)
-    if (parsed?.ok !== true || !Array.isArray(parsed?.result?.chats)) return null
-    const trimmedSubject = String(subject || '').trim()
-    let bestMatch = null
-    let latestAny = null
-    for (const chat of parsed.result.chats) {
-      if (chat?.home === true || chat?.closed === true) continue
-      const cid = normalizeChatId(chat.id)
-      if (!cid) continue
-      const ts = Number(chat.lastActivityAt || 0)
-      if (trimmedSubject && String(chat.title || '').trim() === trimmedSubject) {
-        if (!bestMatch || ts >= bestMatch.ts) bestMatch = { ts, cid }
-      }
-      if (!latestAny || ts >= latestAny.ts) latestAny = { ts, cid }
-    }
-    return (bestMatch || latestAny)?.cid || null
-  } catch {
-    return null
-  }
-}
-
 export function buildOrchestrationSendArgs({
   botId,
   subject,
   bodyPath,
   mode,
-  dispatchKind,
-  targetChatId,
   retryRequestId,
 }) {
   const args = [
@@ -1201,9 +1271,7 @@ export function buildOrchestrationSendArgs({
     bodyPath,
     '--json',
   ]
-  if (dispatchKind === 'topic_turn') {
-    args.push('--chat', normalizeChatId(targetChatId) || 'new')
-  } else if (mode === 'new_chat') {
+  if (mode === 'new_chat') {
     args.push('--chat', 'new')
   }
   if (retryRequestId) {
@@ -1213,27 +1281,22 @@ export function buildOrchestrationSendArgs({
 }
 
 async function sendViaOrchestration(exe, req, runnerOpts, cliRunner = runOrcaCli) {
-  const isTopicTurn = req.dispatchKind === 'topic_turn'
-  const bodyText =
-    isTopicTurn || req.prompt.includes(ONE_WAY_NOTE)
-      ? req.prompt
-      : `${req.prompt.trimEnd()}\n\n${ONE_WAY_NOTE}`
+  const bodyText = req.prompt.includes(ONE_WAY_NOTE)
+    ? req.prompt
+    : `${req.prompt.trimEnd()}\n\n${ONE_WAY_NOTE}`
 
   const tempDir = await mkdtemp(join(tmpdir(), 'wao-relay-body-'))
   const bodyPath = join(tempDir, 'body.md')
   try {
     await writeFile(bodyPath, bodyText, { encoding: 'utf8', mode: 0o600 })
-    const requestedChatId = isTopicTurn ? normalizeChatId(req.targetChatId) : null
     const args = buildOrchestrationSendArgs({
       botId: req.botId,
       subject: req.subject,
       bodyPath,
       mode: req.mode,
-      dispatchKind: req.dispatchKind,
-      targetChatId: requestedChatId,
       retryRequestId: req.retryRequestId,
     })
-    let out = await cliRunner(exe, args, { ...runnerOpts, timeoutMs: SEND_TIMEOUT_MS })
+    const out = await cliRunner(exe, args, { ...runnerOpts, timeoutMs: SEND_TIMEOUT_MS })
     if (out.timedOut) {
       return {
         ok: false,
@@ -1243,44 +1306,14 @@ async function sendViaOrchestration(exe, req, runnerOpts, cliRunner = runOrcaCli
       }
     }
 
-    let fellBackToNewChat = false
-    if (isTopicTurn && requestedChatId && !out.success && isMissingOrClosedChatError(out)) {
-      const fallbackArgs = buildOrchestrationSendArgs({
-        botId: req.botId,
-        subject: req.subject,
-        bodyPath,
-        mode: 'new_chat',
-        dispatchKind: 'topic_turn',
-        targetChatId: null,
-        retryRequestId: null,
-      })
-      fellBackToNewChat = true
-      out = await cliRunner(exe, fallbackArgs, { ...runnerOpts, timeoutMs: SEND_TIMEOUT_MS })
-      if (out.timedOut) {
-        return {
-          ok: false,
-          retryable: false,
-          retryRequestId: null,
-          error: '原话题会话已关闭，重建新会话超时，请先在 Orca 核对。',
-        }
-      }
-    }
-
     if (out.success) {
       try {
         const parsed = JSON.parse(out.stdout)
         if (parsed?.ok === true) {
-          let resolvedChatId = extractOrchestrationChatId(parsed)
-          if (!resolvedChatId && isTopicTurn) {
-            resolvedChatId =
-              !fellBackToNewChat && requestedChatId
-                ? requestedChatId
-                : await findLatestNonHomeChatId(exe, req.botName, req.subject, runnerOpts, cliRunner)
-          }
           return {
             ok: true,
             channel: 'orchestration_send',
-            chatId: resolvedChatId,
+            chatId: extractOrchestrationChatId(parsed),
           }
         }
       } catch {
@@ -1299,9 +1332,8 @@ export async function deliverToOrca(
   { env = process.env, platform = process.platform, cliRunner = runOrcaCli } = {},
 ) {
   const runnerOpts = { env, platform }
-  const isTopicTurn = req.dispatchKind === 'topic_turn'
 
-  if (!isTopicTurn && req.mode === 'home' && req.prompt.length <= AGENT_SEND_MAX_PROMPT_CHARS) {
+  if (req.mode === 'home' && req.prompt.length <= AGENT_SEND_MAX_PROMPT_CHARS) {
     const homeChatId = await findHomeChatId(exe, req.botName, runnerOpts, cliRunner)
     if (homeChatId) {
       const args = [
@@ -1389,8 +1421,6 @@ export async function executeClaimedDispatch({
 }) {
   const dispatchId = claimed.dispatch.id
   const leaseToken = claimed.leaseToken
-  const isTopicTurn = claimed.dispatch.dispatchKind === 'topic_turn'
-  const targetChatId = claimed.topic?.orcaChatId || claimed.dispatch.targetChatId || null
 
   const complete = async (succeeded, errorCode, errorMessage, resultChatId) => {
     const safeMsg = errorMessage ? [...String(errorMessage)].slice(0, MAX_ERROR_CHARS).join('') : null
@@ -1416,9 +1446,7 @@ export async function executeClaimedDispatch({
     return { dispatchId, succeeded: false, errorCode: 'ORCA_OFFLINE' }
   }
 
-  const { subject, body, attachments } = isTopicTurn
-    ? buildTopicTurnPromptAndAttachments(claimed)
-    : buildRelayPromptAndAttachments(claimed)
+  const { subject, body, attachments } = buildRelayPromptAndAttachments(claimed)
 
   const handoffId = `wao_${randomBytes(12).toString('hex')}`
   let staged = []
@@ -1437,14 +1465,12 @@ export async function executeClaimedDispatch({
     return { dispatchId, succeeded: false, errorCode: 'ATTACHMENT_FAILED' }
   }
 
-  const includeOneWay = !isTopicTurn && claimed.dispatch.mode === 'new_chat'
+  const includeOneWay = claimed.dispatch.mode === 'new_chat'
   const prompt = buildFinalPrompt(body, staged, includeOneWay)
   const req = {
     botId: claimed.dispatch.botId,
     botName: claimed.dispatch.botName,
     mode: claimed.dispatch.mode || 'home',
-    dispatchKind: claimed.dispatch.dispatchKind || 'handoff',
-    targetChatId,
     subject,
     prompt,
     retryRequestId: null,
@@ -1656,7 +1682,7 @@ export async function runRelay(
 
   if (action === 'login') {
     const resolved = resolveRelayEndpoint(effectiveUrl || env.WAO_ORCA_RELAY_URL || DEFAULT_RELAY_URL)
-    const raw = await readConnectorTokenInput({
+    const raw = await readRelayTokenInput({
       stdin,
       stdout,
       fromStdin: flags.has('--token-stdin'),

@@ -36,7 +36,8 @@ public class ConversationCallService {
 
     private void requireMember(String me,String id) {
         rooms.lock(id);
-        if (rooms.access(id,me)==null) throw new NotFoundException("会话不可见");
+        var access = rooms.access(id,me);
+        if (access==null || access.topic()) throw new NotFoundException("会话不可见");
     }
 
     public Join join(String me, String id, boolean video) {

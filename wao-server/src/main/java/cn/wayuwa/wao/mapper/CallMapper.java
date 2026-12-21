@@ -11,6 +11,7 @@ public interface CallMapper {
 
     @Select("""
         SELECT p.room_id,MAX(p.video) AS video,COUNT(*) AS total FROM im_call_peer p
+        JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant m ON m.room_id=p.room_id AND m.member_id=#{me}
         WHERE p.expires_at>NOW(6) AND p.member_id<>#{me} GROUP BY p.room_id
         """)

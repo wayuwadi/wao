@@ -34,15 +34,17 @@ class IPhonePushIntegrationTest {
     private static final Message MESSAGE = new Message("r", 2);
 
     @BeforeEach void setup() throws Exception {
-        sql.execute("DROP TABLE IF EXISTS im_iphone_push, im_message, im_participant, account");
+        sql.execute("DROP TABLE IF EXISTS im_iphone_push, im_message, im_participant, im_room, account");
         sql.execute("DELETE FROM SPRING_SESSION");
         sql.execute("CREATE TABLE account(id VARCHAR, member_id VARCHAR, status VARCHAR)");
+        sql.execute("CREATE TABLE im_room(id VARCHAR PRIMARY KEY, dissolved BOOLEAN NOT NULL DEFAULT FALSE, room_kind VARCHAR(16) NOT NULL DEFAULT 'group')");
         sql.execute("CREATE TABLE im_participant(room_id VARCHAR, member_id VARCHAR, muted BOOLEAN, joined_seq BIGINT, read_seq BIGINT)");
         sql.execute("CREATE TABLE im_message(room_id VARCHAR, seq BIGINT, sender_id VARCHAR, recalled BOOLEAN)");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V235__iphone_push.sql"))
                 .execute(sql.getDataSource());
         sql.execute("INSERT INTO SPRING_SESSION VALUES ('one','s',0,0,300,9999999999999,'a'),('two','t',0,0,300,9999999999999,'b')");
         sql.execute("INSERT INTO account VALUES ('a','alice','ACTIVE'), ('b','bob','ACTIVE')");
+        sql.execute("INSERT INTO im_room VALUES ('r',false,'group')");
         sql.execute("INSERT INTO im_participant VALUES ('r','alice',false,0,0), ('r','bob',false,0,0)");
         sql.execute("INSERT INTO im_message VALUES ('r',1,NULL,false),('r',2,'bob',false)");
         when(apple.enabled()).thenReturn(true);
@@ -107,5 +109,22 @@ class IPhonePushIntegrationTest {
         verify(apple, never()).send(anyString(), anyString(), anyString(), anyLong());
         tx.executeWithoutResult(status -> events.publishEvent(MESSAGE));
         verify(apple, timeout(3000).times(1)).send(TOKEN, BINDING, "r", 2);
+    }
+
+    @Test void topicRoomsExcludedFromBadgeAndPushDelivery() throws Exception {
+        service.register("s", "a", INPUT);
+        sql.execute("INSERT INTO im_room VALUES ('t1',false,'topic')");
+        sql.execute("INSERT INTO im_participant VALUES ('t1','alice',false,0,0), ('t1','bob',false,0,1)");
+        sql.execute("INSERT INTO im_message VALUES ('t1',1,'bob',false)");
+
+        // 正常房间 r 的推送角标保持为 2，不叠加 topic 房间的未读消息
+        var normalRecipients = recipients();
+        assertThat(normalRecipients).hasSize(1);
+        assertThat(normalRecipients.get(0).badge()).isEqualTo(2);
+
+        // 历史 topic 房间自身不产生推送接收者，也不触发 APNs 发送
+        assertThat(db.recipients("t1", 1, System.currentTimeMillis(), "test.app", "sandbox")).isEmpty();
+        service.deliver(new Message("t1", 1));
+        verify(apple, never()).send(anyString(), anyString(), eq("t1"), anyLong());
     }
 }

@@ -232,7 +232,7 @@ wao daily operation OPERATION_ID
 
 ### 1. 签发专用接力令牌
 
-在 WAO 网页端打开「能力中心 → 我的连接 → Orca 远程接力节点」（`/capabilities?area=connections`），签发一枚仅含 `relay:node` 范围的专用接力令牌（`wao_orca_relay_...`）。旧的工作区令牌（`wao_workspace_...`）与话题连接器令牌（`wao_orca_...`）不会自动获得接力权限。
+在 WAO 网页端打开「能力中心 → 我的连接 → Orca 远程接力节点」（`/capabilities?area=connections`），签发一枚仅含 `relay:node` 范围的专用接力令牌（`wao_orca_relay_...`）。旧的工作区令牌（`wao_workspace_...`）不会自动获得接力权限。
 
 ### 2. 登录、核验与启动
 
@@ -252,7 +252,7 @@ wao relay start --label "Home-Win32G"
 
 - 仅上报本机 `~/.orca/bots/*/bot.json` 实际托管的 Bot，自动过滤配对远端机器的 Bot。
 - 派发附件仅使用单次任务租约头 `X-Orca-Lease-Token` 从 `/api/orca/dispatches/{id}/files/{seq}[/{idx}]` 下载，落盘到本机私密暂存目录并自动清理 7 天前旧缓存。
-- `wao relay logout` 仅清除本机接力凭据，不影响工作区与连接器凭据，也不吊销服务端令牌。
+- `wao relay logout` 仅清除本机接力凭据，不影响工作区凭据，也不吊销服务端令牌。
 
 ### 3. Windows 7×24 计划任务自启
 

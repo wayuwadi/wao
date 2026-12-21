@@ -12,8 +12,6 @@ import cn.wayuwa.wao.mapper.ConversationConversionMapper.Row;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
-import cn.wayuwa.wao.mapper.ConversationTopicMapper;
-import cn.wayuwa.wao.mapper.ConversationTopicMapper.TopicConversionMeta;
 import cn.wayuwa.wao.mapper.KbMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,10 +50,9 @@ public class ConversationConversionService {
     private static final String REVOKED_STATUS = "revoked";
     private static final String ACTIVE_STATUS = "active";
 
-    private static final Set<String> ALLOWED_KINDS = Set.of("note", "todo", "task", "orca", "topic");
+    private static final Set<String> ALLOWED_KINDS = Set.of("note", "todo", "task", "orca");
     private static final Set<String> TASK_KINDS = Set.of("todo", "task");
     private static final Set<String> NOTE_KINDS = Set.of("note");
-    private static final Set<String> TOPIC_KINDS = Set.of("topic");
     private static final Set<String> ORCA_STATUSES = Set.of("queued", "running", "succeeded", "failed");
     private static final Set<String> META_ALLOWED_KEYS = Set.of("label", "errorCode");
     private static final Pattern SAFE_TARGET_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
@@ -71,8 +68,6 @@ public class ConversationConversionService {
     private final ProjectService projects;
     private final ObjectMapper json;
     private final ApplicationEventPublisher events;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private ConversationTopicMapper topicMapper;
 
     public ConversationConversionService(
             ConversationMapper conversations,
@@ -104,11 +99,11 @@ public class ConversationConversionService {
 
         Set<String> noteIds = new LinkedHashSet<>();
         Set<String> taskIds = new LinkedHashSet<>();
-        Set<String> topicIds = new LinkedHashSet<>();
+        Set<String> realOrcaSeqCreators = new HashSet<>();
         for (Row row : rows) {
             if ("note".equals(row.kind())) noteIds.add(row.targetId());
             else if (TASK_KINDS.contains(row.kind())) taskIds.add(row.targetId());
-            else if ("topic".equals(row.kind())) topicIds.add(row.targetId());
+            else if ("orca".equals(row.kind())) realOrcaSeqCreators.add(row.seq() + "\0" + row.creatorId());
         }
 
         Map<String, DocMeta> docsById = new HashMap<>();
@@ -160,24 +155,8 @@ public class ConversationConversionService {
             }
         }
 
-        Map<String, TopicConversionMeta> topicsById = new HashMap<>();
-        Set<String> participatingTopics = Set.of();
-        if (!topicIds.isEmpty() && topicMapper != null) {
-            List<TopicConversionMeta> metas = topicMapper.selectTopicConversionMeta(topicIds);
-            if (metas != null) {
-                for (TopicConversionMeta meta : metas) {
-                    if (meta != null && !meta.dissolved()) {
-                        topicsById.put(meta.roomId(), meta);
-                    }
-                }
-            }
-            if (!topicsById.isEmpty()) {
-                List<String> allowed = topicMapper.filterParticipatingRooms(viewer, topicsById.keySet());
-                participatingTopics = allowed == null ? Set.of() : new HashSet<>(allowed);
-            }
-        }
-
         List<MessageConversionDto> result = new ArrayList<>(rows.size());
+        Set<String> projectedLegacyOrcaKeys = new HashSet<>();
         for (Row row : rows) {
             boolean mine = Objects.equals(viewer, row.creatorId());
             if ("note".equals(row.kind())) {
@@ -253,30 +232,28 @@ public class ConversationConversionService {
                         row.createdAt(),
                         row.updatedAt()));
             } else if ("topic".equals(row.kind())) {
-                TopicConversionMeta topic = topicsById.get(row.targetId());
-                // 私密话题严格对非参与成员隐藏，避免在双人私聊中泄漏隐私话题回链。
-                if (topic == null || !participatingTopics.contains(topic.roomId())) continue;
-                Map<String, Object> topicMeta = null;
-                if (StringUtils.hasText(topic.orcaBotName())) {
-                    String safeLabel = truncate(topic.orcaBotName().trim(), MAX_ORCA_LABEL_CHARS);
-                    if (!safeLabel.isEmpty() && !FORBIDDEN_META_VALUE.matcher(safeLabel).find()) {
-                        topicMeta = Map.of("label", safeLabel);
-                    }
-                }
+                // 历史融合话题已下线：若曾绑定 Orca Bot（meta_json 含非空 label）且同消息同创建人无真实 orca 记录，
+                // 只读投影为 succeeded 状态的 orca 胶囊保留历史标识；纯人类话题直接忽略。
+                if (realOrcaSeqCreators.contains(row.seq() + "\0" + row.creatorId())) continue;
+                Map<String, Object> parsedMeta = safeParseMeta(row.metaJson());
+                Object rawLabel = parsedMeta == null ? null : parsedMeta.get("label");
+                if (!(rawLabel instanceof String label) || !StringUtils.hasText(label)) continue;
+                String dedupKey = row.seq() + "\0" + row.creatorId() + "\0" + label;
+                if (!projectedLegacyOrcaKeys.add(dedupKey)) continue;
                 result.add(new MessageConversionDto(
                         row.id(),
                         row.seq(),
-                        "topic",
-                        row.status(),
+                        "orca",
+                        "succeeded",
                         row.creatorId(),
                         row.creatorName(),
                         mine,
-                        true,
-                        topic.roomId(),
-                        truncate(topic.title(), MAX_TITLE_CHARS),
-                        topic.status(),
-                        "/communication?room=" + topic.roomId(),
-                        topicMeta,
+                        false,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of("label", label),
                         row.createdAt(),
                         row.updatedAt()));
             }
@@ -363,17 +340,6 @@ public class ConversationConversionService {
             }
             status = ACTIVE_STATUS;
             rejectNonEmptyMeta(rawMeta);
-        } else if ("topic".equals(kind)) {
-            if (topicMapper == null) throw new NotFoundException("话题服务未初始化");
-            List<TopicConversionMeta> found = topicMapper.selectTopicConversionMeta(List.of(targetId));
-            TopicConversionMeta topic = found == null || found.isEmpty() ? null : found.get(0);
-            if (topic == null || topic.dissolved()) throw new NotFoundException("话题不存在或已结束");
-            List<String> memberRooms = topicMapper.filterParticipatingRooms(actor, List.of(targetId));
-            if (memberRooms == null || !memberRooms.contains(targetId)) {
-                throw new NotFoundException("话题不存在或无权访问");
-            }
-            status = ACTIVE_STATUS;
-            metaJson = encodeSanitizedMeta(rawMeta);
         } else {
             // orca
             status = normalizeOrcaStatus(rawStatus, true);
@@ -519,14 +485,6 @@ public class ConversationConversionService {
         publishByRoomSeqs(affected, "upsert", "note");
     }
 
-    /** 话题标题、状态、绑定 Bot 或解散变更时通知来源会话刷新回链胶囊。 */
-    public void notifyTopicChanged(String topicRoomId) {
-        if (!StringUtils.hasText(topicRoomId)) return;
-        List<RoomSeq> affected = conversions.findRoomSeqsByKindsAndTarget(TOPIC_KINDS, topicRoomId);
-        if (affected == null || affected.isEmpty()) return;
-        publishByRoomSeqs(affected, "upsert", "topic");
-    }
-
     /** 批量小记权限或容器变更（如知识库权限切换）时通知受影响会话失效并重算可见性。 */
     public void notifyNotesChanged(Collection<String> docIds) {
         if (docIds == null || docIds.isEmpty()) return;
@@ -551,7 +509,7 @@ public class ConversationConversionService {
     private Access requireAccess(String memberId, String roomId) {
         if (!StringUtils.hasText(memberId)) throw new ForbiddenException("请先登录");
         Access access = conversations.access(roomId, memberId);
-        if (access == null) throw new NotFoundException("会话不存在或已退出");
+        if (access == null || access.topic()) throw new NotFoundException("会话不存在或已退出");
         return access;
     }
 

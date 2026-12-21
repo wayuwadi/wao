@@ -373,12 +373,6 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     })
     await flushPromises()
 
-    // 切换回单向远程派发模式以验证单向排队与重试链路
-    const topicCheck = document.body.querySelector<HTMLInputElement>('.orca-topic-check input[type="checkbox"]')!
-    topicCheck.checked = false
-    topicCheck.dispatchEvent(new Event('change'))
-    await flushPromises()
-
     // 默认优先选中 sleeping_or_stale 节点
     expect(document.body.textContent).toContain('「书房 Mac」（macOS）可能休眠')
     const nodeSelect = document.body.querySelector<HTMLSelectElement>('#orca-node-select')!

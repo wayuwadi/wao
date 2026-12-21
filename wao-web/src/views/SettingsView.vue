@@ -37,7 +37,6 @@ import {
 } from '@/stores/preferences'
 import { useUiStore } from '@/stores/ui'
 import AiAccountPanel from '@/components/settings/AiAccountPanel.vue'
-import OrcaConnectorPanel from '@/components/settings/OrcaConnectorPanel.vue'
 import { DEVOPS_LINKS } from '@/config/quickLinks'
 import WebPetSettingsPanel from '@/components/settings/WebPetSettingsPanel.vue'
 import NotificationSettingsPanel from '@/components/settings/NotificationSettingsPanel.vue'
@@ -505,9 +504,6 @@ async function bindFeishu() {
         <ProjectNotificationSettingsPanel v-else-if="tab === 'project-notifications'" />
         <TianrenNotificationSettingsPanel v-else-if="tab === 'tianren-notifications'" ref="tianrenNotificationPanel" />
 
-
-        <!-- 系统 · Orca 连接器 -->
-        <OrcaConnectorPanel v-else-if="tab === 'orca-connector'" :key="session.userId" />
 
         <!-- 系统 · 通用 Webhook 配置 -->
         <template v-else-if="tab === 'webhook'">

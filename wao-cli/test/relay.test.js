@@ -8,7 +8,6 @@ import {
   buildCleanOrcaEnv,
   buildFinalPrompt,
   buildRelayPromptAndAttachments,
-  buildTopicTurnPromptAndAttachments,
   cleanupOldHandoffDirs,
   deliverToOrca,
   discoverLocalOrca,
@@ -181,7 +180,7 @@ test('filterLocalHostedBots and readLocalHostedBotIds keep only locally hosted b
   }
 })
 
-test('prompt builders format handoff and topic_turn identically to desktop relay protocol', () => {
+test('prompt builders format handoff identically to desktop relay protocol', () => {
   const handoffClaimed = {
     dispatch: {
       id: '0123456789abcdef0123456789abcdef',
@@ -233,17 +232,6 @@ test('prompt builders format handoff and topic_turn identically to desktop relay
   )
   assert.ok(finalNewChat.includes('C:\\WAO\\01-shot1.png'))
   assert.ok(finalNewChat.includes('单向转交'))
-
-  const topicClaimed = {
-    ...handoffClaimed,
-    dispatch: { ...handoffClaimed.dispatch, dispatchKind: 'topic_turn', mode: 'new_chat' },
-    topic: { topicId: 'topic_1', title: '排查 Windows 转发', parentRoomTitle: '娃哥' },
-  }
-  const t = buildTopicTurnPromptAndAttachments(topicClaimed)
-  assert.equal(t.subject, '排查 Windows 转发')
-  assert.ok(t.body.includes('【WAO 话题同步 · 双向模式】'))
-  assert.ok(t.body.includes('wao_reply_topic'))
-  assert.ok(!buildFinalPrompt(t.body, [], false).includes('单向转交'))
 })
 
 test('Windows DPAPI credential store isolates relay token from workspace token and round-trips cleanly', async (t) => {
@@ -515,7 +503,7 @@ test('runRelay login, status, and start --once execute full heartbeat -> claim -
   }
 })
 
-test('deliverToOrca uses UTF-8 --body-file for long prompts or topic_turn with closed-chat fallback', async () => {
+test('deliverToOrca uses UTF-8 --body-file for long prompts or new_chat mode', async () => {
   const seen = []
   let readBodyContent = ''
   const cliRunner = async (_exe, args) => {
@@ -523,14 +511,6 @@ test('deliverToOrca uses UTF-8 --body-file for long prompts or topic_turn with c
     const bodyIdx = args.indexOf('--body-file')
     if (bodyIdx >= 0) {
       readBodyContent = await readFile(args[bodyIdx + 1], 'utf8')
-    }
-    if (args[0] === 'orchestration' && args.includes('old_closed_chat')) {
-      return {
-        success: false,
-        stdout: JSON.stringify({ ok: false, error: { code: 'chat_closed', message: 'chat is closed' } }),
-        stderr: '',
-        timedOut: false,
-      }
     }
     if (args[0] === 'orchestration' && args.includes('new')) {
       return {
@@ -549,9 +529,7 @@ test('deliverToOrca uses UTF-8 --body-file for long prompts or topic_turn with c
       botId: 'bot_1',
       botName: 'WAO-研发负责人（24h）',
       mode: 'new_chat',
-      dispatchKind: 'topic_turn',
-      targetChatId: 'old_closed_chat',
-      subject: '中文话题测试',
+      subject: '中文单向派发测试',
       prompt: '这是一段含 "引号" 和 `反引号` 与 %PATH% 的 UTF-8 中文长正文\n' + '字'.repeat(21_000),
       retryRequestId: null,
     },
@@ -560,7 +538,7 @@ test('deliverToOrca uses UTF-8 --body-file for long prompts or topic_turn with c
 
   assert.equal(res.ok, true)
   assert.equal(res.chatId, 'fresh-chat-99')
-  assert.equal(seen.length, 2)
+  assert.equal(seen.length, 1)
   assert.ok(readBodyContent.includes('这是一段含 "引号"'))
   assert.ok(readBodyContent.length > 21_000)
 })

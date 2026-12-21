@@ -244,7 +244,7 @@ public class ChatAskAiService {
     public List<AiAskDto> hydrateForPage(String me, String roomId, Collection<Long> answerSeqs) {
         if (answerSeqs == null || answerSeqs.isEmpty()) return List.of();
         Access access = conversations.access(roomId, me);
-        if (access == null) return List.of();
+        if (access == null || access.topic()) return List.of();
         boolean manager = isGroupManager(me, access);
         List<Row> rows = asks.findByRoomAndAnswerSeqs(roomId, answerSeqs);
         if (rows == null || rows.isEmpty()) return List.of();
@@ -288,7 +288,7 @@ public class ChatAskAiService {
         Row row = asks.findByAiRunId(runId);
         if (row == null || !isActiveStatus(row.status())) return List.of();
         Access access = conversations.access(row.roomId(), row.requesterId());
-        if (access == null || row.targetSeq() <= access.joinedSeq()) return List.of();
+        if (access == null || access.topic() || row.targetSeq() <= access.joinedSeq()) return List.of();
         ContextMessage target = asks.findContextMessage(row.roomId(), row.targetSeq(), access.joinedSeq());
         if (target == null || target.recalled()) return List.of();
 
@@ -411,7 +411,7 @@ public class ChatAskAiService {
 
     private Access requireAccess(String me, String roomId) {
         Access access = conversations.access(roomId, me);
-        if (access == null) throw new NotFoundException("会话不存在或已退出");
+        if (access == null || access.topic()) throw new NotFoundException("会话不存在或已退出");
         return access;
     }
 

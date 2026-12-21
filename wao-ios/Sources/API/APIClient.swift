@@ -289,81 +289,22 @@ actor APIClient {
         return try await send("/api/orca/dispatches/\(trimmed)/cancel", method: .post)
     }
 
-    // MARK: - Conversation Topics
-
-    func createTopic(_ request: CreateTopicRequest) async throws -> TopicDetailResponse {
-        try await send("/api/conversations/topics", method: .post, body: request)
-    }
-
-    func listTopics(status: String = "all", parentRoomId: String? = nil, limit: Int = 50) async throws -> [TopicListItem] {
-        var params = ["limit=\(max(1, min(limit, 100)))"]
-        let cleanStatus = status.trimmed
-        if !cleanStatus.isEmpty,
-           let encoded = cleanStatus.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
-            params.append("status=\(encoded)")
-        }
-        if let parentRoomId, !parentRoomId.trimmed.isEmpty,
-           let encoded = parentRoomId.trimmed.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
-            params.append("parentRoomId=\(encoded)")
-        }
-        return try await get("/api/conversations/topics?\(params.joined(separator: "&"))")
-    }
-
-    func getTopic(roomId: String) async throws -> TopicMeta {
-        let trimmed = roomId.trimmed
-        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
-            throw APIError.invalidConfiguration
-        }
-        return try await get("/api/conversations/topics/\(trimmed)")
-    }
-
-    func updateTopic(roomId: String, _ request: UpdateTopicRequest) async throws -> TopicMeta {
-        let trimmed = roomId.trimmed
-        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
-            throw APIError.invalidConfiguration
-        }
-        return try await send("/api/conversations/topics/\(trimmed)", method: .patch, body: request)
-    }
-
-    func syncTopicToOrca(roomId: String, instruction: String? = nil, targetNodeId: String? = nil) async throws -> OrcaDispatch {
-        let trimmed = roomId.trimmed
-        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
-            throw APIError.invalidConfiguration
-        }
-        let body = SyncTopicOrcaRequest(
-            instruction: instruction?.trimmed.isEmpty == false ? instruction?.trimmed : nil,
-            targetNodeId: targetNodeId?.trimmed.isEmpty == false ? targetNodeId?.trimmed : nil
-        )
-        return try await send("/api/conversations/topics/\(trimmed)/sync-orca", method: .post, body: body)
-    }
-
-    func topicFilterRoomIds() async throws -> [String] {
-        try await get("/api/conversations/filters/topics")
-    }
-
     struct ConversationEvent: Equatable {
         enum Kind: Equatable {
             case conversionChanged
-            case topicChanged
         }
         let kind: Kind
         let roomId: String
         let seqs: [Int]
-        let parentRoomId: String?
-        let action: String?
 
         init(
             kind: Kind = .conversionChanged,
             roomId: String,
-            seqs: [Int] = [],
-            parentRoomId: String? = nil,
-            action: String? = nil
+            seqs: [Int] = []
         ) {
             self.kind = kind
             self.roomId = roomId
             self.seqs = seqs
-            self.parentRoomId = parentRoomId
-            self.action = action
         }
     }
 
@@ -400,8 +341,6 @@ actor APIClient {
                     var currentData = ""
                     struct RawPayload: Decodable {
                         let roomId: String?
-                        let parentRoomId: String?
-                        let action: String?
                         let seq: Int?
                         let seqs: [Int]?
                     }
@@ -417,16 +356,6 @@ actor APIClient {
                                 if !valid.isEmpty {
                                     continuation.yield(ConversationEvent(kind: .conversionChanged, roomId: roomId, seqs: valid))
                                 }
-                            } else if currentEvent == "topic_changed",
-                                      let data = currentData.data(using: .utf8),
-                                      let decoded = try? JSONDecoder().decode(RawPayload.self, from: data),
-                                      let roomId = decoded.roomId, !roomId.isEmpty {
-                                continuation.yield(ConversationEvent(
-                                    kind: .topicChanged,
-                                    roomId: roomId,
-                                    parentRoomId: decoded.parentRoomId,
-                                    action: decoded.action
-                                ))
                             }
                             currentEvent = ""
                             currentData = ""

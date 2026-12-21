@@ -33,7 +33,6 @@ enum ChatMessageCopyKind: Equatable {
 enum ChatMessageActionKind: String, Equatable, Identifiable {
     case copy
     case reply
-    case topic
     case orca
     case select
     case collect
@@ -134,7 +133,7 @@ enum ChatMessageMenuModel {
 
         let copy = copyKind(for: message, files: files)
         let canConvertToNote = !message.body.trimmed.isEmpty || !files.isEmpty
-        let promotedTopicToCard = !canConvertToNote
+        let promotedSelectToCard = !canConvertToNote
 
         // Row 2: 4 equal-width Feishu-style quick cards (all real WAO actions, zero placeholders).
         var quickCards: [ChatMessageMenuItem] = [
@@ -165,30 +164,27 @@ enum ChatMessageMenuModel {
             ))
         } else {
             quickCards.append(ChatMessageMenuItem(
-                kind: .topic,
-                title: "创建话题",
-                systemImage: "text.bubble"
+                kind: .select,
+                title: "多选",
+                systemImage: "checklist"
             ))
         }
 
         var sections: [ChatMessageMenuSection] = []
 
-        // Section 1: High-frequency collaboration & batch actions (immediately visible in medium detent).
-        var primaryItems: [ChatMessageMenuItem] = [
-            ChatMessageMenuItem(
-                kind: .select,
-                title: "多选",
-                systemImage: "checklist"
-            )
-        ]
-        if !promotedTopicToCard {
-            primaryItems.append(ChatMessageMenuItem(
-                kind: .topic,
-                title: "创建话题",
-                systemImage: "text.bubble"
+        // Section 1: Batch selection action (immediately visible in medium detent).
+        if !promotedSelectToCard {
+            sections.append(ChatMessageMenuSection(
+                id: "primary",
+                items: [
+                    ChatMessageMenuItem(
+                        kind: .select,
+                        title: "多选",
+                        systemImage: "checklist"
+                    )
+                ]
             ))
         }
-        sections.append(ChatMessageMenuSection(id: "primary", items: primaryItems))
 
         // Section 2: Copy & message management group (peeks in medium detent, full on pull-up).
         var manageItems: [ChatMessageMenuItem] = []

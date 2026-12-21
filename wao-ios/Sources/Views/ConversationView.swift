@@ -18,10 +18,6 @@ struct ConversationView: View {
     @State private var selecting = false
     @State private var selectedSeqs: Set<Int> = []
     @State private var orcaPayload: OrcaDispatchPayload?
-    @State private var topicPayload: TopicCreatePayload?
-    @State private var topicMeta: TopicMeta?
-    @State private var updatingTopic = false
-    @State private var syncingOrca = false
     private enum BatchAction { case note, todo }
     @State private var batchBusy = false
     @State private var batchAction: BatchAction? = nil
@@ -29,10 +25,6 @@ struct ConversationView: View {
     @State private var recovered: [Int: String] = [:]
 
     private struct OrcaDispatchPayload: Identifiable {
-        let id = UUID()
-        let messages: [Message]
-    }
-    private struct TopicCreatePayload: Identifiable {
         let id = UUID()
         let messages: [Message]
     }
@@ -95,427 +87,8 @@ struct ConversationView: View {
         _lastRead = State(initialValue: initialReadSeq)
     }
 
-    private var currentRoom: Room? {
-        space.room(id: chat.id)
-    }
-
-    private var isTopicRoom: Bool {
-        currentRoom?.isTopic == true || chat.isTopic
-    }
-
-    private var effectiveTopic: TopicMeta? {
-        currentRoom?.topic ?? topicMeta
-    }
-
-    private var effectiveRoomLastSeq: Int {
-        max(currentRoom?.lastSeq ?? 0, timeline.messages.last?.seq ?? 0)
-    }
-
     private var status: ChatStatus {
         ChatStatus(chat, inbox: space.inbox, me: space.me)
-    }
-
-    private func topicStatusTint(_ status: TopicStatus) -> Color {
-        switch status {
-        case .open: return Color.wao
-        case .needsUser: return .orange
-        case .resolved: return .green
-        }
-    }
-
-    private func resolvedParentRoom(for topic: TopicMeta) -> (id: String, title: String)? {
-        guard let parentId = topic.parentRoomId?.trimmed, !parentId.isEmpty else { return nil }
-        let title = topic.parentRoomTitle?.trimmed.isEmpty == false
-            ? topic.parentRoomTitle!.trimmed
-            : (space.room(id: parentId).map { space.roomTitle(for: $0) } ?? "原会话")
-        return (parentId, title)
-    }
-
-    @ViewBuilder
-    private var topicOverflowMenu: some View {
-        let topic = effectiveTopic
-        let status = topic?.topicStatus ?? .open
-        let isOwner = topic?.isOrcaOwner(space.me) == true
-        let canSync = topic?.canSyncToOrca(memberId: space.me, roomLastSeq: effectiveRoomLastSeq) == true
-        let parent = topic.flatMap { resolvedParentRoom(for: $0) }
-
-        Menu {
-            if let topic {
-                Section("话题状态") {
-                    ForEach(TopicStatus.allCases, id: \.self) { option in
-                        Button {
-                            Task { await updateTopicStatus(option) }
-                        } label: {
-                            if option == status {
-                                Label(option.label, systemImage: "checkmark")
-                            } else {
-                                Text(option.label)
-                            }
-                        }
-                        .disabled(updatingTopic || !space.network.isOnline)
-                    }
-                }
-
-                if topic.hasOrcaBinding {
-                    let botLabel = topic.orcaBotName?.trimmed.isEmpty == false ? topic.orcaBotName!.trimmed : "Orca Bot"
-                    Section("关联 Orca · \(botLabel)") {
-                        if canSync {
-                            Button {
-                                Task { await syncCurrentTopicToOrca() }
-                            } label: {
-                                Label(syncingOrca ? "正在同步给 Orca…" : "同步给 Orca", systemImage: "bolt.fill")
-                            }
-                            .disabled(syncingOrca || !space.network.isOnline)
-                        }
-
-                        if isOwner {
-                            Button {
-                                Task { await updateTopicAutoDispatch(!topic.autoDispatchEnabled) }
-                            } label: {
-                                Label(
-                                    topic.autoDispatchEnabled ? "暂停自动转发给 Orca" : "开启自动转发给 Orca",
-                                    systemImage: topic.autoDispatchEnabled ? "pause.circle" : "play.circle"
-                                )
-                            }
-                            .disabled(updatingTopic || !space.network.isOnline)
-
-                            Menu {
-                                ForEach(TopicOrcaTriggerPolicy.allCases, id: \.self) { policy in
-                                    Button {
-                                        Task { await updateTopicTriggerPolicy(policy) }
-                                    } label: {
-                                        if policy == topic.triggerPolicy {
-                                            Label(policy.label, systemImage: "checkmark")
-                                        } else {
-                                            Text(policy.label)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("唤醒策略 · \(topic.triggerPolicy.label)", systemImage: "slider.horizontal.3")
-                            }
-                            .disabled(updatingTopic || !space.network.isOnline)
-                        }
-                    }
-                }
-            }
-
-            Section {
-                if let parent {
-                    Button {
-                        navigateToRoom(id: parent.id, fallbackTitle: parent.title, isTopic: false)
-                    } label: {
-                        Label("查看原消息（\(parent.title)）", systemImage: "arrow.uturn.backward")
-                    }
-                }
-                Button {
-                    focused = false
-                    searching = true
-                } label: {
-                    Label("查找话题记录", systemImage: "magnifyingglass")
-                }
-                .disabled(requesting)
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .frame(width: 32, height: 32)
-        }
-        .accessibilityLabel("话题选项")
-        .accessibilityIdentifier("topicActionsMenu")
-    }
-
-    @ViewBuilder
-    private func topicRootPostCard(
-        message: Message?,
-        files: [Attachment],
-        botVersion: Int?
-    ) -> some View {
-        let topic = effectiveTopic
-        let status = topic?.topicStatus ?? .open
-        let statusTint = topicStatusTint(status)
-        let parent = topic.flatMap { resolvedParentRoom(for: $0) }
-        let botName = topic?.orcaBotName?.trimmed.isEmpty == false ? topic?.orcaBotName?.trimmed : nil
-        let canSync = topic?.canSyncToOrca(memberId: space.me, roomLastSeq: effectiveRoomLastSeq) == true
-
-        VStack(alignment: .leading, spacing: 12) {
-            if let message {
-                let isBot = message.senderId.hasPrefix("bot:")
-                let person = space.person(in: chat.id, member: message.senderId)
-                HStack(alignment: .center, spacing: 10) {
-                    if isBot && (botVersion == nil || botVersion == 0) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.teal.opacity(0.14))
-                            Image(systemName: "sparkles")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.teal)
-                        }
-                        .frame(width: 36, height: 36)
-                    } else {
-                        Avatar(
-                            name: message.author,
-                            size: 36,
-                            source: isBot ? String(message.senderId.dropFirst(4)) : message.senderId,
-                            version: isBot ? botVersion : person?.avatarVersion,
-                            botRoom: isBot ? chat.id : nil
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(message.author)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(FeishuSheetPalette.ink)
-                            if isBot {
-                                Text("Bot")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.teal)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.teal.opacity(0.12), in: Capsule())
-                            }
-                            if status == .needsUser || status == .resolved {
-                                Text(status.label)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(statusTint)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(statusTint.opacity(0.11), in: Capsule())
-                            }
-                        }
-                        Text(message.createdAt.shortTime)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if let botName {
-                        HStack(spacing: 3) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(botName)
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(.teal)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.teal.opacity(0.10), in: Capsule())
-                        .accessibilityIdentifier("topicOrcaBotBadge")
-                    }
-                }
-
-                if message.recalled {
-                    Text("原消息已撤回")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    if let quote = message.quotePreview {
-                        Text(quote)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                            .padding(.leading, 8)
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(Color.wao.opacity(0.45)).frame(width: 3)
-                            }
-                    }
-                    if !message.body.isEmpty {
-                        LinkableMessageText(
-                            body: message.body,
-                            richBody: message.richBody,
-                            linksEnabled: !selecting,
-                            tone: .standard
-                        )
-                        .font(.body)
-                        .foregroundStyle(FeishuSheetPalette.ink)
-                        .lineSpacing(4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    ForEach(files) { file in
-                        FileView(file: file, room: chat.id, nonce: message.nonce) { opened in
-                            focused = false
-                            gallery = ChatGallery(timeline: timeline, opening: opened)
-                        }
-                        .id("root-\(file.idx)-\(message.revision)")
-                    }
-                }
-            } else {
-                HStack(spacing: 8) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.wao.opacity(0.11))
-                        Image(systemName: "number")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Color.wao)
-                    }
-                    .frame(width: 30, height: 30)
-                    Text(chat.name.trimmed.isEmpty ? "话题" : chat.name)
-                        .font(.headline)
-                        .foregroundStyle(FeishuSheetPalette.ink)
-                    Spacer()
-                    if !ready {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-            }
-
-            if parent != nil || canSync {
-                Rectangle()
-                    .fill(FeishuSheetPalette.divider)
-                    .frame(height: 0.5)
-
-                HStack(spacing: 8) {
-                    if let parent {
-                        Button {
-                            navigateToRoom(id: parent.id, fallbackTitle: parent.title, isTopic: false)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("来自「\(parent.title)」· 查看原消息")
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.wao)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("topicParentRoomButton")
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if canSync {
-                        Button {
-                            Task { await syncCurrentTopicToOrca() }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if syncingOrca {
-                                    ProgressView().controlSize(.mini).tint(Color.wao)
-                                } else {
-                                    Image(systemName: "bolt.fill")
-                                        .font(.system(size: 10))
-                                }
-                                Text(syncingOrca ? "同步中…" : "同步给 Orca")
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.wao)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.wao.opacity(0.10), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(syncingOrca || !space.network.isOnline)
-                        .accessibilityIdentifier("topicSyncOrcaButton")
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color(red: 229/255, green: 230/255, blue: 235/255), lineWidth: 0.75)
-        }
-        .shadow(color: Color.black.opacity(0.03), radius: 5, y: 1)
-        .background {
-            if let message, !selecting && !message.recalled && message.seq > 0 {
-                BubbleLongPressTrigger(enabled: true) {
-                    openActionMenu(for: message)
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("topicRootPostCard")
-    }
-
-    private func topicRepliesDivider(label: String) -> some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("topicRepliesDivider")
-            Rectangle()
-                .fill(FeishuSheetPalette.divider)
-                .frame(height: 0.5)
-        }
-        .padding(.top, 2)
-        .padding(.bottom, 2)
-    }
-
-    private func navigateToRoom(id: String, fallbackTitle: String?, isTopic: Bool) {
-        guard !id.isEmpty, id != chat.id else { return }
-        if let room = space.room(id: id) {
-            let dest = Conversation(
-                id: room.id,
-                name: space.roomTitle(for: room),
-                direct: room.direct,
-                isTopic: room.isTopic
-            )
-            onNavigate?(dest)
-        } else {
-            let title = (fallbackTitle?.trimmed.isEmpty == false) ? fallbackTitle!.trimmed : (isTopic ? "话题" : "会话")
-            let dest = Conversation(id: id, name: title, direct: false, isTopic: isTopic)
-            onNavigate?(dest)
-            Task { await space.refreshInbox() }
-        }
-    }
-
-    private func updateTopicStatus(_ status: TopicStatus) async {
-        guard !updatingTopic else { return }
-        updatingTopic = true
-        defer { updatingTopic = false }
-        do {
-            let updated = try await space.updateTopic(roomId: chat.id, UpdateTopicRequest(status: status.rawValue))
-            topicMeta = updated
-            showToast("话题状态已更新为「\(status.label)」")
-        } catch {
-            notice = "更新话题状态失败：" + error.localizedDescription
-        }
-    }
-
-    private func updateTopicAutoDispatch(_ enabled: Bool) async {
-        guard !updatingTopic else { return }
-        updatingTopic = true
-        defer { updatingTopic = false }
-        do {
-            let updated = try await space.updateTopic(roomId: chat.id, UpdateTopicRequest(orcaAutoDispatch: enabled))
-            topicMeta = updated
-            showToast(enabled ? "已开启自动转发给 Orca" : "已暂停自动转发给 Orca")
-        } catch {
-            notice = "更新自动转发设置失败：" + error.localizedDescription
-        }
-    }
-
-    private func updateTopicTriggerPolicy(_ policy: TopicOrcaTriggerPolicy) async {
-        guard !updatingTopic else { return }
-        updatingTopic = true
-        defer { updatingTopic = false }
-        do {
-            let updated = try await space.updateTopic(roomId: chat.id, UpdateTopicRequest(orcaTriggerPolicy: policy.rawValue))
-            topicMeta = updated
-            showToast("唤醒策略已切换为「\(policy.label)」")
-        } catch {
-            notice = "更新唤醒策略失败：" + error.localizedDescription
-        }
-    }
-
-    private func syncCurrentTopicToOrca() async {
-        guard !syncingOrca else { return }
-        syncingOrca = true
-        defer { syncingOrca = false }
-        do {
-            let dispatch = try await space.syncTopicToOrca(roomId: chat.id)
-            if let meta = space.room(id: chat.id)?.topic {
-                topicMeta = meta
-            }
-            showToast("已同步给「\(dispatch.botName)」")
-        } catch {
-            notice = "同步给 Orca 失败：" + error.localizedDescription
-        }
     }
 
     private var conversation: some View {
@@ -640,36 +213,10 @@ struct ConversationView: View {
                 openingNoteID = id
             }, onOpenTask: { id in
                 Task { await openTaskTarget(id) }
-            }, onOpenTopic: { targetId, targetTitle in
-                navigateToRoom(id: targetId, fallbackTitle: targetTitle, isTopic: true)
             }, roomId: chat.id, onCancelled: {
                 notice = "已取消排队"
                 Task { await refresh() }
             })
-            .preferredColorScheme(.light)
-        }
-        .sheet(item: $topicPayload) { payload in
-            let quotedBySeq = Dictionary(timeline.messages.map { ($0.seq, $0) }, uniquingKeysWith: { first, last in last })
-            let allAttachments = OrcaHandoffFormatter.collectAttachments(
-                for: payload.messages,
-                attachments: timeline.files.values.flatMap { $0 },
-                quotedMessages: quotedBySeq,
-                includeQuotes: true
-            )
-            TopicCreateSheet(
-                parentRoomId: chat.id,
-                parentRoomTitle: chat.name,
-                sourceMessages: payload.messages,
-                attachments: allAttachments
-            ) { detail in
-                exitSelection()
-                if let convs = detail.conversions, !convs.isEmpty {
-                    let seqs = payload.messages.map(\.seq)
-                    timeline.applyConversions(convs, for: seqs)
-                    latestPageEtag = nil
-                }
-                navigateToRoom(id: detail.roomId, fallbackTitle: detail.title, isTopic: true)
-            }
             .preferredColorScheme(.light)
         }
         .sheet(item: $orcaPayload) { payload in
@@ -700,15 +247,6 @@ struct ConversationView: View {
                     }
                     notice = "已发往「\(response.dispatch.botName)」（排队中，在线时数秒内启动）"
                     Task { await refresh() }
-                },
-                onTopicCreated: { detail in
-                    exitSelection()
-                    if let convs = detail.conversions, !convs.isEmpty {
-                        let seqs = payload.messages.map(\.seq)
-                        timeline.applyConversions(convs, for: seqs)
-                        latestPageEtag = nil
-                    }
-                    navigateToRoom(id: detail.roomId, fallbackTitle: detail.title, isTopic: true)
                 }
             )
             .preferredColorScheme(.light)
@@ -750,20 +288,6 @@ struct ConversationView: View {
             Button("好", role: .cancel) {}
         }
         .task(id: chat.id) {
-            if isTopicRoom {
-                if let cachedMeta = currentRoom?.topic {
-                    topicMeta = cachedMeta
-                }
-                if space.network.isOnline {
-                    if let fetchedMeta = try? await space.loadTopicMeta(roomId: chat.id) {
-                        topicMeta = fetchedMeta
-                    }
-                    if space.orcaNodes.isEmpty {
-                        _ = try? await space.loadOrcaNodes()
-                    }
-                }
-                return
-            }
             guard !chat.direct else { return }
             let path = "/api/conversations/\(chat.id)/bots"
             if let fetched = try? await space.api.get(path, as: [ChatBotProfile].self) {
@@ -786,14 +310,7 @@ struct ConversationView: View {
 
     private var titledConversation: some View {
         conversationSheets
-        .navigationTitle(
-            TopicThreadPresentation.navigationTitle(
-                isTopic: isTopicRoom,
-                roomName: chat.name,
-                selecting: selecting,
-                selectedCount: selectedSeqs.count
-            )
-        )
+        .navigationTitle(selecting ? "已选 \(selectedSeqs.count) 条" : chat.name)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(selecting)
         .toolbar {
@@ -801,10 +318,6 @@ struct ConversationView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { exitSelection() }
                         .disabled(batchBusy)
-                }
-            } else if isTopicRoom {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    topicOverflowMenu
                 }
             } else {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -871,15 +384,6 @@ struct ConversationView: View {
             } else {
                 Task { await refresh() }
             }
-        }
-        .onChange(of: space.topicEventTick) {
-            guard visible, phase == .active, isTopicRoom, space.lastTopicChangedRoomId == chat.id else { return }
-            if let updated = currentRoom?.topic {
-                topicMeta = updated
-            }
-            latestPageEtag = nil
-            if loading { refreshRequested = true }
-            else { Task { await refresh() } }
         }
         .onAppear { visible = true; space.activeChat = chat.id }
         .onChange(of: accepted) {
@@ -985,21 +489,9 @@ struct ConversationView: View {
             guard let seq = entry.beforeSequence, timeline.messages.contains(where: { $0.seq == seq }) else { return nil }
             return seq
         }
-        let topicSplit: TopicThreadSplit? = isTopicRoom
-            ? TopicThreadSplit(messages: timeline.messages, hasEarlier: timeline.hasEarlier, roomLastSeq: effectiveRoomLastSeq)
-            : nil
-        let streamMessages = topicSplit?.replies ?? timeline.messages
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    if let split = topicSplit {
-                        topicRootPostCard(
-                            message: split.rootMessage,
-                            files: split.rootMessage.flatMap { timeline.files[$0.seq] } ?? [],
-                            botVersion: split.rootMessage.flatMap { botVersions[$0.senderId] }
-                        )
-                        topicRepliesDivider(label: split.dividerLabel)
-                    }
                     if timeline.hasEarlier {
                         Button {
                             Task { await refresh(earlier: true) }
@@ -1011,7 +503,7 @@ struct ConversationView: View {
                         }
                         .font(.footnote).disabled(loading)
                     }
-                    ForEach(streamMessages) { message in
+                    ForEach(timeline.messages) { message in
                         if let rows = grouped[message.seq] { pendingRows(rows) }
                         messageBubbleRow(message, current: current, botVersions: botVersions)
                     }
@@ -1040,9 +532,9 @@ struct ConversationView: View {
                 },
                 including: (focused || emojis) ? .all : .subviews
             )
-            .defaultScrollAnchor(isTopicRoom ? .top : .bottom)
+            .defaultScrollAnchor(.bottom)
             .overlay {
-                if !isTopicRoom && timeline.messages.isEmpty && pending.isEmpty && error == nil {
+                if timeline.messages.isEmpty && pending.isEmpty && error == nil {
                     if ready { Text("发条消息，聊一聊").foregroundStyle(.secondary) }
                     else { ProgressView() }
                 }
@@ -1080,9 +572,6 @@ struct ConversationView: View {
             persist()
             recovered[message.seq] = nil
             focused = true
-        case .topic:
-            guard !message.recalled, message.seq > 0 else { return }
-            topicPayload = TopicCreatePayload(messages: [message])
         case .orca:
             guard !message.recalled, message.seq > 0 else { return }
             orcaPayload = OrcaDispatchPayload(messages: [message])
@@ -1189,10 +678,6 @@ struct ConversationView: View {
                 draft.quote = String(message.summary.prefix(120))
                 draft.revise()
                 focused = true
-            }
-        case .topic:
-            scheduleAfterActionSheet {
-                handle(.topic, message: message)
             }
         case .orca:
             scheduleAfterActionSheet {
@@ -1342,8 +827,6 @@ struct ConversationView: View {
             switch only.kind {
             case .note:
                 openingNoteID = targetId
-            case .topic:
-                navigateToRoom(id: targetId, fallbackTitle: only.targetTitle, isTopic: true)
             default:
                 Task { await openTaskTarget(targetId) }
             }
@@ -1628,96 +1111,15 @@ struct ConversationView: View {
         .disabled(preparing)
     }
 
-    private var activeMentionToken: ChatMentionToken? {
-        guard isTopicRoom, !composing, !restoring else { return nil }
-        return TopicMentionBuilder.tokenAtEnd(of: draft.text)
-    }
-
-    private var mentionCandidates: [TopicMentionCandidate] {
-        guard let token = activeMentionToken else { return [] }
-        return TopicMentionBuilder.candidates(
-            isTopic: isTopicRoom,
-            query: token.query,
-            participants: space.participants(in: chat.id),
-            me: space.me,
-            orcaNodes: space.orcaNodes,
-            boundTopic: effectiveTopic
-        )
-    }
-
-    @ViewBuilder
-    private var topicMentionBar: some View {
-        if let token = activeMentionToken, !mentionCandidates.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(mentionCandidates) { item in
-                        Button {
-                            draft.text = TopicMentionBuilder.applying(item, to: draft.text, token: token)
-                            draft.revise()
-                            sendError = nil
-                        } label: {
-                            HStack(spacing: 6) {
-                                if item.kind == .orcaBot {
-                                    HStack(spacing: 2) {
-                                        Image(systemName: "bolt.fill")
-                                            .font(.system(size: 10, weight: .semibold))
-                                        Text("Orca")
-                                            .font(.caption2.weight(.semibold))
-                                    }
-                                    .foregroundStyle(.teal)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.teal.opacity(0.14), in: Capsule())
-                                } else {
-                                    Image(systemName: "person.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(item.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(FeishuSheetPalette.ink)
-                                        .lineLimit(1)
-                                    if let sub = item.subtitle, !sub.isEmpty {
-                                        Text(sub)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(item.kind == .orcaBot ? Color.teal.opacity(0.32) : Color(.separator).opacity(0.45), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("topicMentionOption-\(item.id)")
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .accessibilityIdentifier("topicMentionPicker")
-        }
-    }
-
     private var inputBar: some View {
         VStack(spacing: 3) {
-            topicMentionBar
             ChatTextInput(text: Binding(get: { draft.text }, set: {
                 if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
             }), focused: $focused, composing: $composing, locked: restoring)
             .padding(.vertical, 10)
             .overlay(alignment: .topLeading) {
                 if draft.text.isEmpty && !composing {
-                    Text(TopicThreadPresentation.composerPlaceholder(
-                        isTopic: isTopicRoom,
-                        roomName: chat.name,
-                        hasMedia: !draft.media.isEmpty
-                    ))
+                    Text(draft.media.isEmpty ? "发送给 \(chat.name)" : "添加文字说明（可选）")
                         .foregroundStyle(.tertiary).lineLimit(1)
                         .padding(.horizontal, 12).padding(.vertical, 11)
                         .allowsHitTesting(false).accessibilityHidden(true)

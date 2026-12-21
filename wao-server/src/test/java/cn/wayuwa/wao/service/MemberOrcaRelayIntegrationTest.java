@@ -54,7 +54,6 @@ class MemberOrcaRelayIntegrationTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MemberOrcaRelayService relayService;
     @Autowired private OrcaRelayTokenService relayTokenService;
-    @Autowired private OrcaConnectorTokenService connectorTokenService;
     @Autowired private ConversationService conversationService;
     @Autowired private ObjectMapper json;
 
@@ -77,19 +76,6 @@ class MemberOrcaRelayIntegrationTest {
                     dissolved BOOLEAN NOT NULL DEFAULT FALSE, description VARCHAR(256) DEFAULT '',
                     avatar_text VARCHAR(12) DEFAULT '', avatar_color VARCHAR(7) DEFAULT '#4358d6',
                     avatar_outline BOOLEAN NOT NULL DEFAULT FALSE, avatar_version BIGINT NOT NULL DEFAULT 0
-                )
-                """);
-        jdbc.execute("""
-                CREATE TABLE im_topic_meta (
-                    room_id VARCHAR(32) PRIMARY KEY, parent_room_id VARCHAR(32) NULL,
-                    parent_room_title VARCHAR(80) DEFAULT '', source_seqs_json TEXT NULL,
-                    status VARCHAR(16) DEFAULT 'open', visibility VARCHAR(16) DEFAULT 'private',
-                    created_by VARCHAR(32) DEFAULT '', orca_owner_member_id VARCHAR(32) NULL,
-                    orca_bot_id VARCHAR(128) NULL, orca_bot_name VARCHAR(80) NULL,
-                    orca_node_id VARCHAR(64) NULL, orca_chat_id VARCHAR(128) NULL,
-                    orca_auto_dispatch BOOLEAN DEFAULT TRUE, orca_trigger_policy VARCHAR(24) DEFAULT 'owner_only',
-                    last_dispatched_seq BIGINT DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, resolved_at TIMESTAMP NULL
                 )
                 """);
         jdbc.execute("""
@@ -189,17 +175,6 @@ class MemberOrcaRelayIntegrationTest {
                     last_used_at TIMESTAMP NULL, revoked_at TIMESTAMP NULL
                 )
                 """);
-        jdbc.execute("""
-                CREATE TABLE orca_connector_token (
-                    id VARCHAR(32) PRIMARY KEY, member_id VARCHAR(32) NOT NULL,
-                    name VARCHAR(80) NOT NULL, token_prefix VARCHAR(24) NOT NULL,
-                    token_hash VARCHAR(64) NOT NULL UNIQUE, scopes_json TEXT NOT NULL,
-                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    last_used_at TIMESTAMP NULL, last_verified_at TIMESTAMP NULL,
-                    revoked_at TIMESTAMP NULL
-                )
-                """);
-
         jdbc.update("INSERT INTO member(id,name,initial,color,role) VALUES ('a','娃哥','哥','#4358d6','管理员'),('b','娃弟','弟','#2c8a5b','管理员')");
         jdbc.update("INSERT INTO im_room(id,direct_key,title,owner_id,last_seq,updated_at) VALUES ('r1','a:b','私聊','a',4,CURRENT_TIMESTAMP)");
         jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('r1','a',0,4),('r1','b',0,4)");
@@ -457,9 +432,9 @@ class MemberOrcaRelayIntegrationTest {
                 .andExpect(jsonPath("$.data[0].id").value(tokenId))
                 .andExpect(jsonPath("$.data[0].secret").doesNotExist());
 
-        // 生成成员 b 的接力令牌、以及成员 a 的旧连接器令牌（wao_orca_）和假工作区令牌（wao_workspace_）
+        // 生成成员 b 的接力令牌、以及伪造的旧连接器令牌（wao_orca_）和工作区令牌（wao_workspace_）
         String otherMemberRelaySecret = relayTokenService.createToken("b", "Other Win").secret();
-        String connectorSecret = connectorTokenService.createToken("a", "Topic Connector").secret();
+        String connectorSecret = "wao_orca_" + "Y".repeat(43);
         String workspaceSecret = "wao_workspace_" + "X".repeat(43);
 
         // 2. 脱离主站会话，仅用合法 relay:node Bearer 跑通 verify -> heartbeat -> claim -> attachment download -> complete

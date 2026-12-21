@@ -154,7 +154,7 @@ public class ConversationController {
         InboxStamp stamp = service.inboxStamp(me);
         if (stamp != null) {
             Map<String, ConversationPresence.Activity> activity = presence.refresh(me, stamp.directPeers(), phone);
-            String etag = quotedHashEtag("inbox:" + me + ":" + stamp.token() + ":" + presenceSignature(activity));
+            String etag = quotedHashEtag("inbox-v2:" + me + ":" + stamp.token() + ":" + presenceSignature(activity));
             if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
                 ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
                 applyCacheControl(request, notModified, cacheControl);
@@ -167,7 +167,7 @@ public class ConversationController {
         }
         Inbox raw = service.inbox(me);
         Inbox inbox = raw.withPresence(presence.refresh(me, raw, phone));
-        String etag = quotedHashEtag("inbox-fallback:" + me + ":" + inbox);
+        String etag = quotedHashEtag("inbox-v2-fallback:" + me + ":" + inbox);
         if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
             ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
             applyCacheControl(request, notModified, cacheControl);
@@ -369,7 +369,7 @@ public class ConversationController {
         CacheControl cacheControl = CacheControl.noCache().cachePrivate();
         String stamp = service.pageStamp(me, id, before, query);
         if (stamp != null) {
-            String etag = quotedHashEtag("messages:" + stamp);
+            String etag = quotedHashEtag("page-v2:" + stamp);
             if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
                 ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
                 applyCacheControl(request, notModified, cacheControl);
@@ -381,7 +381,7 @@ public class ConversationController {
             return ok.body(ApiResponse.ok(page));
         }
         Page page = service.page(me, id, before, query);
-        String etag = quotedHashEtag("messages-fallback:" + me + ":" + id + ":" + before + ":" + query + ":" + page);
+        String etag = quotedHashEtag("page-v2-fallback:" + me + ":" + id + ":" + before + ":" + query + ":" + page);
         if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
             ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
             applyCacheControl(request, notModified, cacheControl);
@@ -397,26 +397,18 @@ public class ConversationController {
         return ApiResponse.ok(service.send(actor(request), id, input, (Upload) null));
     }
 
-    public ApiResponse<Long> upload(HttpServletRequest request, String id,
-            List<MultipartFile> files, String nonce, String body, Long reply,
-            String richBody, List<String> urgentRecipients) throws IOException {
-        return upload(request, id, files, nonce, body, reply, richBody, urgentRecipients, null, null);
-    }
-
     @PostMapping("/{id}/files")
     public ApiResponse<Long> upload(HttpServletRequest request, @PathVariable String id,
             @RequestParam("file") List<MultipartFile> files, @RequestParam String nonce,
             @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
             @RequestParam(required = false) String richBody,
-            @RequestParam(required = false) List<String> urgentRecipients,
-            @RequestParam(required = false) String mentionOrcaBotId,
-            @RequestParam(required = false) String mentionOrcaBotName) throws IOException {
+            @RequestParam(required = false) List<String> urgentRecipients) throws IOException {
         String me = actor(request);
         List<Upload> uploads = readUploads(files);
         return ApiResponse.ok(service.send(
                 me,
                 id,
-                new Send(nonce, body, reply, richBody, urgentRecipients, mentionOrcaBotId, mentionOrcaBotName),
+                new Send(nonce, body, reply, richBody, urgentRecipients),
                 uploads));
     }
 

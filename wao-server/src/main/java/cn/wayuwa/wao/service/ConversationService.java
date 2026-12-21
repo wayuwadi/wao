@@ -7,7 +7,6 @@ import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.dto.MemberDto;
 import cn.wayuwa.wao.mapper.ConversationMapper;
-import cn.wayuwa.wao.mapper.ConversationTopicMapper;
 import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.*;
 import java.nio.charset.StandardCharsets;
@@ -43,25 +42,6 @@ public class ConversationService {
     private ConversationConversionService conversions;
     @Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<ChatAskAiService> chatAskAi;
-    @Autowired(required = false)
-    private ConversationTopicMapper topicMapper;
-    @Autowired(required = false)
-    private ConversationTopicMessageHook topicMessageHook;
-
-    /** 解耦的话题人类消息钩子，避免 ConversationService 与 ConversationTopicService 循环依赖。 */
-    public interface ConversationTopicMessageHook {
-        default void onHumanMessageSent(String actor, String roomId, long seq, String body) {
-            onHumanMessageSent(actor, roomId, seq, body, null, null);
-        }
-
-        void onHumanMessageSent(
-                String actor,
-                String roomId,
-                long seq,
-                String body,
-                String mentionOrcaBotId,
-                String mentionOrcaBotName);
-    }
 
     @org.springframework.transaction.event.TransactionalEventListener(
             phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT,
@@ -79,15 +59,6 @@ public class ConversationService {
         if (event != null && event.roomId() != null) {
             touchRoom(event.roomId());
         }
-    }
-
-    @org.springframework.transaction.event.TransactionalEventListener(
-            phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT,
-            fallbackExecution = true)
-    void onTopicChanged(ConversationTopicChangedEvent event) {
-        if (event == null) return;
-        if (event.roomId() != null) touchRoom(event.roomId());
-        if (event.parentRoomId() != null) touchRoom(event.parentRoomId());
     }
 
     private void touchInbox() {
@@ -137,16 +108,6 @@ public class ConversationService {
         db.advance(room, seq);
         touchRoom(room);
         events.publishEvent(new IPhonePushService.Message(room, seq));
-    }
-
-    /** 供话题引擎与 Orca 连接器回帖统一推进房间序号、失效 ETag 并触发 APNs 提醒。 */
-    public void advanceRoom(String room, long seq) {
-        advance(room, seq);
-    }
-
-    /** 供话题元数据更新或解散时失效会话 ETag。 */
-    public void invalidateRoom(String room) {
-        touchRoom(room);
     }
 
     public Long avatarVersion(String me) { return db.avatarVersion(me); }
@@ -219,14 +180,10 @@ public class ConversationService {
     public record ReadyRecord(String member) {}
     public record OfflineRecord(String member) {}
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
-    public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients,
-                       String mentionOrcaBotId, String mentionOrcaBotName) {
-        public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null, null, null, null); }
+    public record Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
+        public Send(String nonce, String body, Long reply) { this(nonce, body, reply, null, null); }
         public Send(String nonce, String body, Long reply, String richBody) {
-            this(nonce, body, reply, richBody, null, null, null);
-        }
-        public Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
-            this(nonce, body, reply, richBody, urgentRecipients, null, null);
+            this(nonce, body, reply, richBody, null);
         }
     }
     public record Change(int revision, String body, boolean recall, String richBody, List<Integer> removeAttachments) {
@@ -298,27 +255,8 @@ public class ConversationService {
                     person.lastReadyAt(),
                     person.lastOfflineAt());
         }).toList();
-        List<Room> rooms = hydrateTopics(db.rooms(me));
+        List<Room> rooms = db.rooms(me);
         return new Inbox(rooms, people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of(), Map.of());
-    }
-
-    private List<Room> hydrateTopics(List<Room> rawRooms) {
-        if (topicMapper == null || rawRooms == null || rawRooms.isEmpty()) return rawRooms;
-        List<String> candidateRoomIds = rawRooms.stream()
-                .filter(r -> "topic".equals(r.roomKind()) || !r.direct())
-                .map(Room::id)
-                .toList();
-        if (candidateRoomIds.isEmpty()) return rawRooms;
-        Map<String, cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto> byRoom = new HashMap<>();
-        List<cn.wayuwa.wao.mapper.ConversationTopicMapper.TopicMetaRow> rows = topicMapper.findByRoomIds(candidateRoomIds);
-        if (rows != null) {
-            for (var row : rows) {
-                byRoom.put(row.roomId(), ConversationTopicService.toMetaDto(row));
-            }
-        }
-        return rawRooms.stream()
-                .map(r -> byRoom.containsKey(r.id()) ? r.withTopic(byRoom.get(r.id())) : r)
-                .toList();
     }
 
     @Transactional
@@ -368,7 +306,7 @@ public class ConversationService {
         return switch (group) {
             case "mentions" -> db.mentionedRooms(me);
             case "documents" -> db.documentRooms(me);
-            case "discussions", "topics" -> db.discussionRooms(me);
+            case "discussions", "topics" -> List.of();
             default -> throw new BadRequestException("未知消息分组");
         };
     }
@@ -430,7 +368,7 @@ public class ConversationService {
     private Access access(String me, String room, boolean lock) {
         if (lock) db.lock(room);
         Access a = db.access(room, me);
-        if (a == null) throw new NotFoundException("会话不存在或已退出");
+        if (a == null || a.topic()) throw new NotFoundException("会话不存在或已退出");
         return a;
     }
 
@@ -442,7 +380,6 @@ public class ConversationService {
     private Access groupAccess(String me, String room, boolean lock) {
         Access a = access(me,room,lock);
         if (a.direct()) throw new BadRequestException("请选择群组");
-        if (a.topic()) throw new BadRequestException("话题请使用话题设置接口");
         return a;
     }
     public GroupInfo groupInfo(String me,String room) {
@@ -513,14 +450,10 @@ public class ConversationService {
         db.removeParticipants(room);
         db.dissolve(room);
         touchRoom(room);
-        if (a.topic() && conversions != null) {
-            conversions.notifyTopicChanged(room);
-        }
     }
     public List<Bot> bots(String me, String room) {
         Access a = access(me, room, false);
         if (a.direct()) throw new BadRequestException("请选择群聊");
-        if (a.topic()) return List.of();
         return db.bots(room);
     }
     public record Profile(String name,String description,String avatarText,String avatarColor,boolean avatarOutline,String avatarImage) {}
@@ -662,7 +595,6 @@ public class ConversationService {
         touchInbox();
         if (input.title() == null && input.invite() == null && input.remove() == null) return;
         if (a.direct()) throw new BadRequestException("请另建群聊，私聊历史不会带入群聊");
-        if (a.topic()) throw new BadRequestException("话题请使用话题设置接口");
         if (!me.equals(a.ownerId()) && !a.groupAdmin() && (input.title() != null || input.invite() != null || !me.equals(input.remove())))
             throw new ForbiddenException("需要群主或群管理员权限");
         if (input.title() != null) {
@@ -752,10 +684,6 @@ public class ConversationService {
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         advance(room, seq);
-        if (a.topic() && topicMessageHook != null && me != null && !me.startsWith("bot:")) {
-            topicMessageHook.onHumanMessageSent(
-                    me, room, seq, body, input.mentionOrcaBotId(), input.mentionOrcaBotName());
-        }
         return seq;
     }
 

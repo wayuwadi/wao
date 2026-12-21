@@ -1,11 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import {
-  createTopic,
-  type MessageConversion,
-  type TopicDetailDto,
-  type TopicVisibility,
-} from '@/api/conversations'
+import type { MessageConversion } from '@/api/conversations'
 import {
   aggregateOrcaBots,
   cancelOrcaDispatch,
@@ -51,7 +46,6 @@ const emit = defineEmits<{
   close: []
   sent: [result: OrcaSendResult]
   dispatched: [result: CreateOrcaDispatchResponse]
-  'topic-created': [detail: TopicDetailDto]
   cancelled: [seqs: number[]]
 }>()
 
@@ -81,10 +75,6 @@ const cancellingDispatchId = ref('')
 const remoteClientRequestId = ref(generateOrcaClientRequestId())
 const selectedBotId = ref(savedPrefs.botId)
 const mode = ref<OrcaSendMode>(savedPrefs.mode)
-const createTrackingTopic = ref(true)
-const topicVisibility = ref<TopicVisibility>(props.payload.roomId ? 'shared' : 'private')
-const topicTitle = ref('')
-const topicNonce = ref(generateOrcaClientRequestId())
 const instruction = ref('')
 const includeQuotes = ref(props.payload.quotes.length > 0)
 const selectedAttachmentIds = ref<string[]>(
@@ -222,9 +212,6 @@ watch(
     selectedNodeId,
     selectedBotId,
     mode,
-    createTrackingTopic,
-    topicVisibility,
-    topicTitle,
     instruction,
     includeQuotes,
     selectedAttachmentIds,
@@ -233,7 +220,6 @@ watch(
     if (isRemoteMode.value) {
       remoteClientRequestId.value = generateOrcaClientRequestId()
     }
-    topicNonce.value = generateOrcaClientRequestId()
   },
   { deep: true },
 )
@@ -431,55 +417,8 @@ async function submitRemote() {
   }
 }
 
-async function submitTopic() {
-  const bot = selectedBot.value
-  if (!bot || bot.paused) {
-    submitError.value = '请选择一个未暂停的 Orca Bot。'
-    return
-  }
-  const trimmedInstruction = instruction.value.trim()
-  if (Array.from(trimmedInstruction).length > MAX_INSTRUCTION_CHARS) {
-    submitError.value = `补充指令最多 ${MAX_INSTRUCTION_CHARS} 字。`
-    return
-  }
-  const selectedIds = new Set(selectedAttachmentIds.value)
-  const selectedAtts = visibleAttachments.value
-    .filter((att) => att.selectable && selectedIds.has(att.id))
-    .map((att) => att.id)
-  sending.value = true
-  submitError.value = ''
-  try {
-    saveOrcaPrefs(props.memberId, { botId: bot.id, mode: mode.value })
-    const detail = await createTopic({
-      nonce: topicNonce.value,
-      title: topicTitle.value.trim() || undefined,
-      parentRoomId: props.payload.roomId || undefined,
-      sourceSeqs: props.payload.seqs,
-      visibility: topicVisibility.value,
-      initialMessage: trimmedInstruction || undefined,
-      orcaBotId: bot.id,
-      orcaBotName: bot.name,
-      orcaNodeId: isRemoteMode.value ? selectedNodeId.value || undefined : undefined,
-      orcaAutoDispatch: true,
-      orcaTriggerPolicy: 'owner_only',
-      includeQuotes: includeQuotes.value,
-      selectedAttachments: selectedAtts,
-    })
-    emit('topic-created', detail)
-  } catch (error) {
-    const err = error as { response?: { data?: { message?: string } }; message?: string }
-    submitError.value = err?.response?.data?.message || err?.message || '建立跟踪话题失败，请重试。'
-  } finally {
-    sending.value = false
-  }
-}
-
 async function submit() {
   if (!canSend.value) return
-  if (createTrackingTopic.value && !pendingRetry.value) {
-    await submitTopic()
-    return
-  }
   const bridge = window.waoOrcaBridge
   if (!bridge) {
     await submitRemote()
@@ -692,56 +631,7 @@ onMounted(() => {
           </p>
         </div>
 
-        <div class="orca-topic-toggle-card">
-          <label class="orca-topic-check">
-            <input
-              v-model="createTrackingTopic"
-              type="checkbox"
-              :disabled="sending || Boolean(pendingRetry)"
-            />
-            <span>同时在消息列表建立跟踪话题（支持 Bot 自动回写与持续追问）</span>
-          </label>
-          <div v-if="createTrackingTopic" class="orca-topic-options">
-            <input
-              v-model="topicTitle"
-              type="text"
-              class="orca-input"
-              maxlength="80"
-              :disabled="sending"
-              placeholder="话题标题（可选，留空自动取首句前 36 字）"
-              aria-label="话题标题"
-            />
-            <div class="orca-topic-vis-row">
-              <span class="orca-help">可见范围：</span>
-              <button
-                v-if="payload.roomId"
-                type="button"
-                class="orca-vis-chip"
-                :class="{ active: topicVisibility === 'shared' }"
-                :aria-pressed="topicVisibility === 'shared'"
-                :disabled="sending"
-                @click="topicVisibility = 'shared'"
-              >
-                原会话成员共享
-              </button>
-              <button
-                type="button"
-                class="orca-vis-chip"
-                :class="{ active: topicVisibility === 'private' }"
-                :aria-pressed="topicVisibility === 'private'"
-                :disabled="sending"
-                @click="topicVisibility = 'private'"
-              >
-                仅自己可见
-              </button>
-            </div>
-            <p class="orca-help">
-              默认仅属主发言会唤醒本机 Orca（owner_only），可在话题顶栏随时调整。
-            </p>
-          </div>
-        </div>
-
-        <div v-if="!createTrackingTopic" class="orca-field">
+        <div class="orca-field">
           <span class="orca-label">投递落点</span>
           <div class="orca-mode-group" role="radiogroup" aria-label="投递落点">
             <button
@@ -878,21 +768,17 @@ onMounted(() => {
           @click="submit"
         >
           {{
-            createTrackingTopic
+            isRemoteMode
               ? sending
-                ? '创建中…'
-                : '建立话题并转交 Orca（⌘Enter）'
-              : isRemoteMode
-                ? sending
-                  ? '提交中…'
-                  : selectedNode?.onlineState === 'online'
-                    ? '远程发送到 Orca（⌘Enter）'
-                    : '提交排队等待上线（⌘Enter）'
-                : sending
-                  ? '发送中…'
-                  : pendingRetry
-                    ? '安全重试（不重复发送）'
-                    : '发送到 Orca（⌘Enter）'
+                ? '提交中…'
+                : selectedNode?.onlineState === 'online'
+                  ? '远程发送到 Orca（⌘Enter）'
+                  : '提交排队等待上线（⌘Enter）'
+              : sending
+                ? '发送中…'
+                : pendingRetry
+                  ? '安全重试（不重复发送）'
+                  : '发送到 Orca（⌘Enter）'
           }}
         </WaoButton>
       </div>
@@ -968,7 +854,6 @@ onMounted(() => {
 }
 
 .orca-select,
-.orca-input,
 .orca-textarea {
   box-sizing: border-box;
   width: 100%;
@@ -979,64 +864,6 @@ onMounted(() => {
   font-family: inherit;
   font-size: var(--wao-font-body);
   line-height: var(--wao-line-body);
-}
-
-.orca-input {
-  min-height: 36px;
-  padding: 0 10px;
-}
-
-.orca-topic-toggle-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--wao-space-1);
-  padding: var(--wao-space-1) 12px;
-  border: 1px solid var(--wao-primary-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-tint);
-}
-
-.orca-topic-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--wao-font-help);
-  font-weight: var(--wao-weight-heading);
-  color: var(--wao-text);
-  cursor: pointer;
-}
-
-.orca-topic-options {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 2px;
-}
-
-.orca-topic-vis-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.orca-vis-chip {
-  min-height: 26px;
-  padding: 2px 10px;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font-family: inherit;
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-}
-
-.orca-vis-chip.active {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font-weight: 600;
 }
 
 .orca-select {

@@ -42,6 +42,7 @@ public class MaterialChatService {
     public void save(String me, String room, long seq, int idx) {
         var count = db.queryForObject("""
             SELECT COUNT(*) FROM im_participant p
+            JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
             JOIN im_message m ON m.room_id=p.room_id AND m.seq>p.joined_seq AND NOT m.recalled
             LEFT JOIN im_attachment first_file ON first_file.room_id=m.room_id AND first_file.seq=m.seq AND ?=0
             LEFT JOIN im_message_attachment extra ON extra.room_id=m.room_id AND extra.seq=m.seq AND extra.idx=? AND ?>0

@@ -69,19 +69,6 @@ class ConversationConversionIntegrationTest {
                 )
                 """);
         jdbc.execute("""
-                CREATE TABLE im_topic_meta (
-                    room_id VARCHAR(32) PRIMARY KEY, parent_room_id VARCHAR(32) NULL,
-                    parent_room_title VARCHAR(80) DEFAULT '', source_seqs_json TEXT NULL,
-                    status VARCHAR(16) DEFAULT 'open', visibility VARCHAR(16) DEFAULT 'private',
-                    created_by VARCHAR(32) DEFAULT '', orca_owner_member_id VARCHAR(32) NULL,
-                    orca_bot_id VARCHAR(128) NULL, orca_bot_name VARCHAR(80) NULL,
-                    orca_node_id VARCHAR(64) NULL, orca_chat_id VARCHAR(128) NULL,
-                    orca_auto_dispatch BOOLEAN DEFAULT TRUE, orca_trigger_policy VARCHAR(24) DEFAULT 'owner_only',
-                    last_dispatched_seq BIGINT DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, resolved_at TIMESTAMP NULL
-                )
-                """);
-        jdbc.execute("""
                 CREATE TABLE im_participant (
                     room_id VARCHAR(32) NOT NULL, member_id VARCHAR(32) NOT NULL,
                     joined_seq BIGINT NOT NULL, read_seq BIGINT NOT NULL,

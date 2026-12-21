@@ -9,7 +9,6 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedAttachmentDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedMessageDto;
-import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimedTopicContextDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CompleteRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchResponse;
@@ -23,8 +22,6 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeDto;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
-import cn.wayuwa.wao.mapper.ConversationTopicMapper;
-import cn.wayuwa.wao.mapper.ConversationTopicMapper.TopicMetaRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.AttachmentRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.DispatchRow;
@@ -84,8 +81,6 @@ public class MemberOrcaRelayService {
     private final ConversationConversionMapper conversionMapper;
     private final OrcaMessageStatusSink statusSink;
     private final ObjectMapper json;
-    @Autowired(required = false)
-    private ConversationTopicMapper topicMapper;
     @Autowired(required = false)
     private ApplicationEventPublisher events;
 
@@ -198,83 +193,6 @@ public class MemberOrcaRelayService {
         }
     }
 
-    @Transactional(readOnly = true)
-    public boolean hasOnlineNodeForBot(String memberId, String botId) {
-        if (!StringUtils.hasText(memberId)) return false;
-        LocalDateTime now = LocalDateTime.now();
-        for (NodeRow row : mapper.findNodesByMember(memberId)) {
-            OrcaNodeDto dto = toNodeDto(row, now);
-            if (!"online".equals(dto.onlineState())) continue;
-            if (!StringUtils.hasText(botId)) return true;
-            boolean hasBot = dto.bots().stream().anyMatch(b -> botId.equals(b.id()) && !b.paused());
-            if (hasBot) return true;
-        }
-        return false;
-    }
-
-    @Transactional
-    public OrcaDispatchDto enqueueTopicTurn(
-            String ownerMemberId,
-            String clientRequestId,
-            String targetNodeId,
-            String botId,
-            String botName,
-            String topicRoomId,
-            List<Long> seqs,
-            String targetChatId,
-            String instruction) {
-        requireActor(ownerMemberId);
-        String reqId = clientRequestId == null ? "" : clientRequestId.trim();
-        if (!CLIENT_REQ_RE.matcher(reqId).matches()) {
-            throw new BadRequestException("派发幂等标识无效");
-        }
-        LocalDateTime now = LocalDateTime.now();
-        reconcileExpired(ownerMemberId, now);
-        DispatchRow existing = mapper.findByClientRequestId(ownerMemberId, reqId);
-        if (existing != null) return toDispatchDto(existing);
-
-        if (seqs == null || seqs.isEmpty()) {
-            throw new BadRequestException("没有需要同步到 Orca 的话题消息");
-        }
-        List<Long> uniqueSeqs = seqs.stream().filter(s -> s != null && s > 0).distinct().sorted().toList();
-        if (uniqueSeqs.isEmpty()) throw new BadRequestException("没有需要同步到 Orca 的话题消息");
-        if (uniqueSeqs.size() > MAX_SEQS) {
-            uniqueSeqs = uniqueSeqs.subList(uniqueSeqs.size() - MAX_SEQS, uniqueSeqs.size());
-        }
-        String cleanBotId = botId == null ? "" : botId.trim();
-        if (!BOT_ID_RE.matcher(cleanBotId).matches() || "access-request".equals(cleanBotId)) {
-            throw new BadRequestException("目标 Orca Bot 标识无效");
-        }
-        String cleanBotName = truncate(botName, 120, "");
-        if (cleanBotName.isEmpty()) throw new BadRequestException("请选择目标 Orca Bot");
-        String cleanNodeId = StringUtils.hasText(targetNodeId) ? targetNodeId.trim() : null;
-        if (cleanNodeId != null && (!DEVICE_ID_RE.matcher(cleanNodeId).matches()
-                || mapper.findNode(ownerMemberId, cleanNodeId) == null)) {
-            cleanNodeId = null;
-        }
-        String cleanChatId = normalizeChatId(targetChatId);
-        String cleanInstruction = instruction == null ? null : instruction.trim();
-        if (cleanInstruction != null && cleanInstruction.isEmpty()) cleanInstruction = null;
-        if (cleanInstruction != null && cleanInstruction.codePointCount(0, cleanInstruction.length()) > MAX_INSTRUCTION_CHARS) {
-            cleanInstruction = truncate(cleanInstruction, MAX_INSTRUCTION_CHARS, null);
-        }
-
-        String id = newId();
-        LocalDateTime expiresAt = now.plus(DISPATCH_TTL);
-        try {
-            mapper.insertDispatch(id, ownerMemberId, reqId, cleanNodeId, cleanBotId, cleanBotName, "new_chat",
-                    topicRoomId, writeJson(uniqueSeqs), true, null, cleanInstruction, expiresAt, now,
-                    "topic_turn", cleanChatId);
-        } catch (DuplicateKeyException dup) {
-            DispatchRow raced = mapper.findByClientRequestId(ownerMemberId, reqId);
-            if (raced != null) return toDispatchDto(raced);
-            throw dup;
-        }
-        DispatchRow created = mapper.findByIdAndMember(id, ownerMemberId);
-        publishQueued(ownerMemberId, created, uniqueSeqs);
-        return toDispatchDto(created);
-    }
-
     @Transactional
     public CreateDispatchResponse createDispatch(String actor, CreateDispatchRequest req) {
         requireActor(actor);
@@ -291,7 +209,7 @@ public class MemberOrcaRelayService {
 
         String roomId = req.roomId() == null ? "" : req.roomId().trim();
         Access access = conversations.access(roomId, actor);
-        if (access == null) throw new NotFoundException("会话不存在或已退出");
+        if (access == null || access.topic()) throw new NotFoundException("会话不存在或已退出");
 
         List<Long> seqs = validateSeqs(roomId, access, req.seqs());
         String botId = req.botId() == null ? "" : req.botId().trim();
@@ -363,9 +281,7 @@ public class MemberOrcaRelayService {
         if (mapper.cancelQueued(dispatchId, actor, now) != 1) {
             throw new ConflictException("执行节点已开始投递或任务已结束，无法撤回");
         }
-        if (!"topic_turn".equals(row.dispatchKind())) {
-            statusSink.onCancelled(dispatchId);
-        }
+        statusSink.onCancelled(dispatchId);
         return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor));
     }
 
@@ -403,9 +319,7 @@ public class MemberOrcaRelayService {
             if (header == null || messages.isEmpty()) {
                 mapper.completeRunning(candidate.id(), actor, leaseToken, "failed",
                         "MSG_RECALLED", "原消息已撤回或已无法访问", null, now);
-                if (!"topic_turn".equals(candidate.dispatchKind())) {
-                    statusSink.onStatusChanged(candidate.id(), "failed", candidate.botName(), "MSG_RECALLED");
-                }
+                statusSink.onStatusChanged(candidate.id(), "failed", candidate.botName(), "MSG_RECALLED");
                 continue;
             }
             List<Long> activeSeqs = messages.stream().map(MessageRow::seq).toList();
@@ -426,24 +340,8 @@ public class MemberOrcaRelayService {
                     ? List.of()
                     : mapper.selectAttachmentsBySeqs(candidate.roomId(), attSeqs);
 
-            if (!"topic_turn".equals(candidate.dispatchKind())) {
-                statusSink.onStatusChanged(candidate.id(), "running", candidate.botName(), null);
-            }
+            statusSink.onStatusChanged(candidate.id(), "running", candidate.botName(), null);
             DispatchRow claimed = mapper.findByIdAndMember(candidate.id(), actor);
-            ClaimedTopicContextDto topicCtx = null;
-            if ("topic_turn".equals(claimed.dispatchKind()) && topicMapper != null) {
-                TopicMetaRow meta = topicMapper.findByRoomId(claimed.roomId());
-                if (meta != null) {
-                    topicCtx = new ClaimedTopicContextDto(
-                            meta.roomId(),
-                            header.title() == null || header.title().isBlank() ? "话题" : header.title(),
-                            meta.parentRoomId(),
-                            meta.parentRoomTitle(),
-                            meta.status(),
-                            meta.orcaTriggerPolicy(),
-                            meta.orcaChatId() != null ? meta.orcaChatId() : claimed.targetChatId());
-                }
-            }
             return new ClaimedDispatchDto(
                     toDispatchDto(claimed),
                     leaseToken,
@@ -452,8 +350,7 @@ public class MemberOrcaRelayService {
                     header.direct(),
                     messages.stream().map(this::toClaimedMessage).toList(),
                     attachments.stream().map(a -> new ClaimedAttachmentDto(a.seq(), a.idx(), a.fileName(), a.mediaType())).toList(),
-                    quotedRows.stream().map(this::toClaimedMessage).toList(),
-                    topicCtx);
+                    quotedRows.stream().map(this::toClaimedMessage).toList());
         }
         return null;
     }
@@ -475,18 +372,7 @@ public class MemberOrcaRelayService {
         if (mapper.completeRunning(dispatchId, actor, leaseToken, status, errorCode, errorMsg, resultChatId, now) != 1) {
             throw new ConflictException("派发租约已失效或任务已完成");
         }
-        if ("topic_turn".equals(existing.dispatchKind())) {
-            if (req.succeeded() && resultChatId != null && topicMapper != null) {
-                topicMapper.bindOrcaChat(existing.roomId(), actor, resultChatId, req.deviceId().trim(), now);
-                if (events != null) {
-                    List<String> recipients = topicMapper.participantIds(existing.roomId());
-                    events.publishEvent(new ConversationTopicChangedEvent(
-                            existing.roomId(), null, recipients, "chat_bound", System.currentTimeMillis()));
-                }
-            }
-        } else {
-            statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
-        }
+        statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
         return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor));
     }
 

@@ -83,12 +83,6 @@ extension Workspace {
                     self.update(next.id, in: room, state: .accepted(seq))
                     if self.activeChat != room { self.outgoing[room]?.removeAll { $0.id == next.id } }
                     self.clearPending(next.id, in: room)
-                    if self.inbox.rooms.first(where: { $0.id == room })?.isTopic == true,
-                       (next.draft.text.contains("@") || next.draft.text.contains("＠")) {
-                        Task { [weak self] in
-                            _ = try? await self?.loadTopicMeta(roomId: room)
-                        }
-                    }
                 } catch {
                     self.update(next.id, in: room, state: .failed(error.localizedDescription),
                                 retryableOnReconnect: error.isNetworkError)

@@ -71,7 +71,6 @@ struct MessageConversionBadges: View {
     let items: [MessageConversionItem]
     let seq: Int
     var onSelect: (([MessageConversionItem]) -> Void)? = nil
-    @EnvironmentObject private var space: Workspace
 
     private struct Group: Identifiable {
         let kind: ConversionKind
@@ -84,7 +83,6 @@ struct MessageConversionBadges: View {
             case .todo: return "checkmark.circle.fill"
             case .task: return "checklist"
             case .note: return "note.text"
-            case .topic: return "number.circle.fill"
             case .orca: return "sparkles"
             case .unknown: return "circle"
             }
@@ -95,7 +93,6 @@ struct MessageConversionBadges: View {
             case .todo: base = "已转待办"
             case .task: base = "已转任务"
             case .note: base = "已转小记"
-            case .topic: base = "话题"
             case .orca: base = failed ? "Orca 失败" : "Orca"
             case .unknown: base = ""
             }
@@ -107,19 +104,14 @@ struct MessageConversionBadges: View {
             case .todo: return .green
             case .task: return .wao
             case .note: return .orange
-            case .topic: return .wao
             case .orca: return .teal
             case .unknown: return .secondary
             }
         }
     }
 
-    private var topicItems: [MessageConversionItem] {
-        items.filter { $0.isVisible && $0.kind == .topic }
-    }
-
     private var badgeGroups: [Group] {
-        let visible = items.filter { $0.isVisible && $0.kind != .topic }
+        let visible = items.filter(\.isVisible)
         let order: [ConversionKind] = [.todo, .task, .note, .orca]
         return order.compactMap { kind in
             let list = visible.filter { $0.kind == kind }
@@ -128,40 +120,20 @@ struct MessageConversionBadges: View {
     }
 
     var body: some View {
-        let topics = topicItems
         let groups = badgeGroups
-        if !topics.isEmpty || !groups.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(topics) { item in
-                    let cachedRoom = item.targetId.flatMap { space.room(id: $0) }
-                    let summary = TopicInlineCardSummary(item: item, room: cachedRoom)
-                    if let onSelect, item.accessible {
-                        Button { onSelect([item]) } label: {
-                            TopicInlineCard(summary: summary)
+        if !groups.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(groups) { group in
+                    if let onSelect {
+                        Button { onSelect(group.items) } label: {
+                            badgeLabel(group)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("converted-topic-\(seq)")
+                        .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
                     } else {
-                        TopicInlineCard(summary: summary)
+                        badgeLabel(group)
                             .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("converted-topic-\(seq)")
-                    }
-                }
-                if !groups.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(groups) { group in
-                            if let onSelect {
-                                Button { onSelect(group.items) } label: {
-                                    badgeLabel(group)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
-                            } else {
-                                badgeLabel(group)
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
-                            }
-                        }
+                            .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
                     }
                 }
             }
@@ -178,109 +150,10 @@ struct MessageConversionBadges: View {
     }
 }
 
-struct TopicInlineCard: View {
-    let summary: TopicInlineCardSummary
-
-    private var statusTint: Color {
-        switch summary.status {
-        case .open: return .wao
-        case .needsUser: return .orange
-        case .resolved: return .green
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.wao.opacity(0.12))
-                    Image(systemName: "text.bubble.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.wao)
-                }
-                .frame(width: 22, height: 22)
-
-                Text(summary.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(FeishuSheetPalette.ink)
-                    .lineLimit(1)
-
-                if let bot = summary.botName {
-                    HStack(spacing: 2) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text(bot)
-                            .font(.caption2.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.teal)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.teal.opacity(0.10), in: Capsule())
-                }
-
-                Spacer(minLength: 4)
-
-                if summary.showsStatusBadge {
-                    Text(summary.status.label)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(statusTint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(statusTint.opacity(0.10), in: Capsule())
-                }
-
-                if summary.unread > 0 {
-                    Text(summary.unread > 99 ? "99+" : "\(summary.unread)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 16, minHeight: 16)
-                        .background(Color.wao, in: Capsule())
-                }
-            }
-
-            if summary.accessible, let preview = summary.latestReplyPreview {
-                Text(preview)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-
-            HStack(spacing: 6) {
-                Text(summary.replyCountText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                if summary.accessible {
-                    HStack(spacing: 2) {
-                        Text("查看话题")
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.wao)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: 278, alignment: .leading)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color(red: 229/255, green: 230/255, blue: 235/255), lineWidth: 1)
-        }
-        .shadow(color: Color.black.opacity(0.035), radius: 4, y: 1)
-    }
-}
-
 struct ConversionDetailSheet: View {
     let items: [MessageConversionItem]
     let onOpenNote: (String) -> Void
     let onOpenTask: (String) -> Void
-    var onOpenTopic: ((String, String?) -> Void)? = nil
     var roomId: String? = nil
     var onCancelled: (() -> Void)? = nil
     @EnvironmentObject private var space: Workspace
@@ -340,12 +213,6 @@ struct ConversionDetailSheet: View {
         case .task:
             if !item.accessible { return "由 \(item.creatorName) 转为项目任务 · 仅本人可见" }
             return "\(item.creatorName) 已转为项目任务\(item.targetTitle.map { "「\($0)」" } ?? "")\(item.targetStatus.map { " · \($0)" } ?? "")"
-        case .topic:
-            if !item.accessible { return "由 \(item.creatorName) 开启私密话题 · 仅参与者可见" }
-            let title = item.targetTitle.map { "「\($0)」" } ?? ""
-            let bot = item.meta?["label"].map { " · \($0)" } ?? ""
-            let statusText = item.targetStatus.flatMap { TopicStatus(rawValue: $0)?.label }.map { "（\($0)）" } ?? ""
-            return "\(item.creatorName) 开启了话题\(title)\(bot)\(statusText)"
         case .unknown:
             return "转存记录"
         }
@@ -365,7 +232,6 @@ struct ConversionDetailSheet: View {
                             dismiss()
                             switch item.kind {
                             case .note: onOpenNote(targetId)
-                            case .topic: onOpenTopic?(targetId, item.targetTitle)
                             default: onOpenTask(targetId)
                             }
                         } label: {

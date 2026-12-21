@@ -13,7 +13,6 @@ import {
   fileUrl,
   hasMessageEtag,
   inbox,
-  isTopicRoom,
   NOT_MODIFIED,
   organizeRoom,
   read,
@@ -27,7 +26,6 @@ import {
   type NotModified,
   type Page,
   type Room,
-  type TopicMetaDto,
 } from '@/api/conversations'
 import { connectConversationEvents } from '@/api/conversationEvents'
 import { recordOrcaConversion, type OrcaConversionStatus } from '@/utils/chatOrcaHandoff'
@@ -152,21 +150,39 @@ interface RecentPageEntry {
   fetchedAt: number
 }
 
-function normalizeRoom(room: Room): Room {
-  if (room.topic && room.roomKind !== 'topic') {
-    return { ...room, roomKind: 'topic' }
+function isLegacyTopicRoom(room: Room): boolean {
+  return room.roomKind === 'topic' || Boolean(room.topic)
+}
+
+function normalizeInbox(value: Inbox): { inbox: Inbox; strippedTopics: boolean } {
+  const hasTopicRooms = value.rooms.some(isLegacyTopicRoom)
+  if (!hasTopicRooms) return { inbox: value, strippedTopics: false }
+  const rooms = value.rooms.filter((room) => !isLegacyTopicRoom(room))
+  const validRoomIds = new Set(rooms.map((room) => room.id))
+  const people = value.people.filter((person) => validRoomIds.has(person.roomId))
+  const urgent = value.urgent?.filter((item) => validRoomIds.has(item.roomId))
+  return {
+    inbox: {
+      ...value,
+      rooms,
+      people,
+      ...(value.urgent ? { urgent } : {}),
+    },
+    strippedTopics: true,
   }
-  return room
 }
 
-function normalizeInbox(value: Inbox): Inbox {
-  const needsUpdate = value.rooms.some((room) => room.topic && room.roomKind !== 'topic')
-  if (!needsUpdate) return value
-  return { ...value, rooms: value.rooms.map(normalizeRoom) }
-}
-
-function hasLegacyRoomsWithoutKind(value: Inbox): boolean {
-  return value.rooms.some((room) => !room.direct && !room.roomKind)
+function stripLegacyTopicConversions(page: Page): { page: Page; stripped: boolean } {
+  if (!page.conversions?.some((item) => item.kind === 'topic')) {
+    return { page, stripped: false }
+  }
+  return {
+    page: {
+      ...page,
+      conversions: page.conversions.filter((item) => item.kind !== 'topic'),
+    },
+    stripped: true,
+  }
 }
 
 function inboxSignature(value: Inbox): string {
@@ -1189,7 +1205,7 @@ export const useConversations = defineStore('conversations', () => {
       }
     }
     for (const room of value.rooms) {
-      if (!room.direct && !isTopicRoom(room) && room.avatarVersion && room.avatarVersion > 0) {
+      if (!room.direct && room.avatarVersion && room.avatarVersion > 0) {
         urls.add(profileAvatar(room.id, room.avatarVersion))
       }
     }
@@ -1257,30 +1273,41 @@ export const useConversations = defineStore('conversations', () => {
   async function hydrate(scope: string, key: number) {
     const cached = await loadConversationCache(scope)
     if (scope !== currentScope()) return
+    let needsRefresh = false
     if (cached.inbox && request === key && !ready.value) {
-      const normalized = normalizeInbox({ ...cached.inbox, calls: [], urgent: [] })
+      const { inbox: normalized, strippedTopics } = normalizeInbox({ ...cached.inbox, calls: [], urgent: [] })
       state.value = normalized
       ready.value = true
       lastSavedInboxSignature = inboxSignature(state.value)
       lastAppliedInboxSignature = inboxFullSignature(state.value)
-      if (hasLegacyRoomsWithoutKind(normalized)) {
-        clearInboxEtag(scope)
-        void refresh()
+      if (strippedTopics) {
+        needsRefresh = true
+        void saveInboxCache(scope, normalized)
       }
     }
-    const knownRooms = state.value.rooms.length ? state.value.rooms : (cached.inbox?.rooms ?? [])
+    const knownRooms = state.value.rooms.length
+      ? state.value.rooms
+      : (cached.inbox?.rooms.filter((r) => !isLegacyTopicRoom(r)) ?? [])
     const validJoined = new Map(knownRooms.map((r) => [r.id, r.joinedSeq]))
     for (const entry of cached.pages) {
       if (validJoined.get(entry.roomId) !== entry.joinedSeq) continue
       if (recent.has(entry.roomId)) continue
+      const { page: cleanPage, stripped } = stripLegacyTopicConversions(entry.page)
+      if (stripped) needsRefresh = true
       recent.set(entry.roomId, {
         joinedSeq: entry.joinedSeq,
         lastSeq: entry.lastSeq,
-        page: entry.page,
+        page: cleanPage,
         fetchedAt: entry.fetchedAt,
       })
-      lastSavedPageSignatures.set(entry.roomId, JSON.stringify([entry.joinedSeq, pageSignature(entry.page)]))
+      lastSavedPageSignatures.set(entry.roomId, JSON.stringify([entry.joinedSeq, pageSignature(cleanPage)]))
       if (recent.size > MAX_RECENT_PAGES) recent.delete(recent.keys().next().value!)
+    }
+    if (needsRefresh) {
+      clearInboxEtag(scope)
+      clearRoomMessageEtags(scope)
+      void pruneRoomPages(scope, validJoined)
+      void refresh()
     }
     await Promise.allSettled(
       cached.avatars.filter(item => !avatarUrls.has(item.url))
@@ -1371,16 +1398,6 @@ export const useConversations = defineStore('conversations', () => {
                 clearRoomMessageEtags(scope, roomId)
                 messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
               },
-              onTopicChanged: ({ roomId, parentRoomId }) => {
-                if (scope !== currentScope()) return
-                clearInboxEtag(scope)
-                clearRoomMessageEtags(scope, roomId)
-                if (parentRoomId) {
-                  clearRoomMessageEtags(scope, parentRoomId)
-                  conversionRefreshHint.value = { roomId: parentRoomId, seqs: [], tick: ++conversionHintTick }
-                }
-                void refresh()
-              },
             },
           )
         }
@@ -1408,7 +1425,7 @@ export const useConversations = defineStore('conversations', () => {
         error.value = ''
         return
       }
-      const value = normalizeInbox(raw)
+      const { inbox: value } = normalizeInbox(raw)
       const fullSignature = inboxFullSignature(value)
       if (ready.value && fullSignature === lastAppliedInboxSignature) {
         clearTimeout(expiry)
@@ -1590,34 +1607,12 @@ export const useConversations = defineStore('conversations', () => {
     receiptConfirmed()
   }
 
-  function applyTopicMeta(roomId: string, topic: TopicMetaDto, title?: string) {
-    const scope = currentScope()
-    const nextRooms = state.value.rooms.map((item) => {
-      if (item.id !== roomId) return item
-      return {
-        ...item,
-        ...(title ? { title } : {}),
-        roomKind: 'topic' as const,
-        topic,
-        completed: topic.status === 'resolved',
-      }
-    })
-    state.value = { ...state.value, rooms: nextRooms }
-    lastAppliedInboxSignature = inboxFullSignature(state.value)
-    if (scope) {
-      clearInboxEtag(scope)
-      lastSavedInboxSignature = inboxSignature(state.value)
-      void saveInboxCache(scope, state.value)
-    }
-  }
-
   return {
     state,
     presenceFor,
     ready,
     error,
     refresh,
-    applyTopicMeta,
     confirmUrgent,
     confirmRecall,
     applyRecalls,

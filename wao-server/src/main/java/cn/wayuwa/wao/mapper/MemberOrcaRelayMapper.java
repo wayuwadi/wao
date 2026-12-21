@@ -140,6 +140,7 @@ public interface MemberOrcaRelayMapper {
             SELECT COUNT(*) FROM member_orca_dispatch
             WHERE member_id = #{memberId}
               AND status = 'queued'
+              AND dispatch_kind <> 'topic_turn'
               AND expires_at > #{now}
               AND (target_node_id IS NULL OR target_node_id = #{deviceId})
             """)
@@ -214,6 +215,7 @@ public interface MemberOrcaRelayMapper {
                    dispatch_kind, target_chat_id, result_chat_id
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
+              AND dispatch_kind &lt;&gt; 'topic_turn'
             <if test="roomId != null and roomId != ''">AND room_id = #{roomId}</if>
             ORDER BY created_at DESC, id DESC
             LIMIT #{limit}
@@ -280,6 +282,7 @@ public interface MemberOrcaRelayMapper {
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
               AND status = 'queued'
+              AND dispatch_kind &lt;&gt; 'topic_turn'
               AND expires_at &gt; #{now}
               AND attempts &lt; max_attempts
               AND (target_node_id IS NULL OR target_node_id = #{deviceId})
@@ -358,7 +361,7 @@ public interface MemberOrcaRelayMapper {
                    END AS title
             FROM im_room r
             JOIN im_participant p ON p.room_id = r.id AND p.member_id = #{memberId}
-            WHERE r.id = #{roomId} AND NOT r.dissolved
+            WHERE r.id = #{roomId} AND NOT r.dissolved AND r.room_kind <> 'topic'
             """)
     RoomHeader selectRoomHeader(@Param("roomId") String roomId, @Param("memberId") String memberId);
 

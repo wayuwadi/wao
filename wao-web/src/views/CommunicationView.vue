@@ -11,12 +11,9 @@ import {
   avatarUrl,
   filteredRooms,
   configure,
-  isTopicRoom,
   organizeRoom,
   createRoom,
   type Room,
-  type TopicDetailDto,
-  type TopicStatus,
 } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -28,7 +25,6 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 import { actionIconArtwork } from '@/config/actionIcons'
 import RoomThread from '@/components/chat/RoomThread.vue'
-import TopicCreateDialog from '@/components/chat/TopicCreateDialog.vue'
 import type { Member } from '@/types'
 import '@/styles/communication.css'
 
@@ -75,22 +71,9 @@ const active = ref(''),
   creating = ref(false)
 const query = ref(''),
   filter = ref('全部'),
-  topicStatusFilter = ref<'all' | TopicStatus>('all'),
-  topicDialogOpen = ref(false),
   contacts = ref<Member[]>([]),
   selected = ref<string[]>([]),
   title = ref('')
-const TOPIC_STATUS_FILTERS: ReadonlyArray<{ id: 'all' | TopicStatus; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'open', label: '进行中' },
-  { id: 'needs_user', label: '待确认' },
-  { id: 'resolved', label: '已完成' },
-]
-const TOPIC_STATUS_LABELS: Record<TopicStatus, string> = {
-  open: '进行中',
-  needs_user: '待确认',
-  resolved: '已完成',
-}
 const groupMode = ref(false), searchingList = ref(false)
 const groupsOpen = ref(false), tagsOpen = ref(true)
 const shortcuts = [
@@ -103,13 +86,12 @@ const categories = [
   ['单聊', '单聊', actionIconArtwork('person', 'filter-person')],
   ['群聊', '群组', actionIconArtwork('group', 'filter-group')],
   ['云文档', '云文档', actionIconArtwork('cloud-document', 'filter-documents')],
-  ['话题', '话题', actionIconArtwork('thread', 'filter-topic')],
   ['已完成', '已完成', actionIconArtwork('done', 'filter-done')],
 ] as const
 const tags = computed(() => [...new Set(store.state.rooms.map(r => r.label).filter((l): l is string => !!l))])
 const filterTitle = computed(() => filter.value.startsWith('tag:') ? filter.value.slice(4)
   : filter.value==='全部' ? '消息' : filter.value==='群聊' ? '群组' : filter.value)
-const remoteGroups = new Map<string,'mentions'|'documents'|'topics'>([['@我','mentions'],['云文档','documents'],['话题','topics']])
+const remoteGroups = new Map<string,'mentions'|'documents'>([['@我','mentions'],['云文档','documents']])
 const matchingIds = ref(new Set<string>()), findingRooms = ref(false)
 let filterRequest = 0
 const menu = ref<InstanceType<typeof ContextActionMenu>>()
@@ -151,57 +133,27 @@ const directAvatar = (r: Room) => {
   const p = r.direct && directPeer(r)
   return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId,p.avatarVersion)) : undefined
 }
-const topicStatusOf = (r: Room): TopicStatus => r.topic?.status ?? (r.completed ? 'resolved' : 'open')
-const topicRowSummary = (r: Room): string => {
-  const preview = store.roomPreview(r)?.trim() || ''
-  const origin = r.topic?.parentRoomTitle?.trim() ? `来自「${r.topic.parentRoomTitle.trim()}」` : ''
-  if (origin && preview) return `${origin} · ${preview}`
-  if (origin) return `${origin} · 暂无回复`
-  return preview || '进入话题继续讨论'
-}
 const name = (r: Room) =>
-  r.direct && !isTopicRoom(r) ? directPeer(r)?.name || '私聊' : r.title
+  r.direct ? directPeer(r)?.name || '私聊' : r.title
 const shown = computed(() =>
   store.visibleRooms.filter((r) => {
-    const isTopic = isTopicRoom(r)
-    const matchesCompletion =
-      filter.value === '话题'
-        ? topicStatusFilter.value === 'all'
-          ? true
-          : topicStatusFilter.value === 'resolved'
-            ? topicStatusOf(r) === 'resolved' || Boolean(r.completed)
-            : topicStatusFilter.value === 'needs_user'
-              ? topicStatusOf(r) === 'needs_user'
-              : topicStatusOf(r) === 'open' && !r.completed
-        : filter.value === '已完成'
-          ? r.completed
-          : !r.completed
+    const matchesCompletion = filter.value === '已完成' ? r.completed : !r.completed
     if (!matchesCompletion) return false
-    const matchesGroup =
-      filter.value === '话题'
-        ? isTopic || matchingIds.value.has(r.id)
-        : remoteGroups.has(filter.value)
-          ? matchingIds.value.has(r.id)
-          : filter.value.startsWith('tag:')
-            ? r.label === filter.value.slice(4)
-            : filter.value === '未读'
-              ? r.unread || r.manualUnread
-              : filter.value === '标记'
-                ? r.flagged
-                : filter.value === '单聊'
-                  ? r.direct && !isTopic
-                  : filter.value === '群聊'
-                    ? !r.direct && !isTopic
-                    : true
+    const matchesGroup = remoteGroups.has(filter.value)
+      ? matchingIds.value.has(r.id)
+      : filter.value.startsWith('tag:')
+        ? r.label === filter.value.slice(4)
+        : filter.value === '未读'
+          ? r.unread || r.manualUnread
+          : filter.value === '标记'
+            ? r.flagged
+            : filter.value === '单聊'
+              ? r.direct
+              : filter.value === '群聊'
+                ? !r.direct
+                : true
     if (!matchesGroup) return false
-    return [
-      name(r),
-      r.preview,
-      r.label,
-      r.topic?.parentRoomTitle,
-      r.topic?.orcaBotName,
-      ...people(r.id).map((p) => p.name),
-    ]
+    return [name(r), r.preview, r.label, ...people(r.id).map((p) => p.name)]
       .join(' ')
       .toLowerCase()
       .includes(query.value.trim().toLowerCase())
@@ -233,7 +185,6 @@ async function selectFilter(value: string) {
 function openGroupOptions(event: MouseEvent) {
   const items: ContextAction[] = [
     { id: 'create', label: '创建群聊', icon: 'ri-group-line', run: () => start([], true) },
-    { id: 'create-topic', label: '新建话题', icon: 'ri-hashtag', run: () => { topicDialogOpen.value = true } },
   ]
   if (browserNotifications && webPermission.value === 'default') {
     items.push({ id: 'notifications', label: '开启桌面通知', icon: 'ri-notification-line', run: enableNotifications })
@@ -249,22 +200,8 @@ function openCreateMenu(event: MouseEvent) {
   const items: ContextAction[] = [
     { id: 'new-chat', label: '发起聊天', icon: 'ri-chat-new-line', run: () => start([], false) },
     { id: 'new-group', label: '创建群聊', icon: 'ri-group-line', run: () => start([], true) },
-    { id: 'new-topic', label: '新建话题', icon: 'ri-hashtag', separatorBefore: true, run: () => { topicDialogOpen.value = true } },
   ]
   void menu.value?.openAt(event, '新建', items, event.currentTarget as HTMLElement)
-}
-async function onTopicCreated(detail: TopicDetailDto) {
-  topicDialogOpen.value = false
-  if (detail.topic) store.applyTopicMeta(detail.roomId, detail.topic, detail.title)
-  await store.refresh()
-  if (filter.value !== '话题') filter.value = '全部'
-  else topicStatusFilter.value = 'all'
-  query.value = ''
-  await router.push({
-    name: detached.value ? 'communication-window' : 'communication',
-    query: { room: detail.roomId },
-  })
-  open(detail.roomId)
 }
 function toggleGroups() {
   if (folded.value) fold(false)
@@ -394,8 +331,6 @@ watch(
     groupsOpen.value = preference('groupsOpen') === 'true'
     findingRooms.value = false
     filter.value = '全部'
-    topicStatusFilter.value = 'all'
-    topicDialogOpen.value = false
     tagRoom.value = undefined
     menu.value?.close()
     autoAttempted = false
@@ -566,47 +501,6 @@ onBeforeUnmount(() => {
         >
       </template>
       <template v-else>
-        <div class="im-inbox-quick-filters" role="tablist" aria-label="快捷筛选">
-          <button
-            type="button"
-            class="im-quick-filter-pill"
-            :class="{ active: filter === '全部' }"
-            role="tab"
-            :aria-selected="filter === '全部'"
-            @click="selectFilter('全部')"
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            class="im-quick-filter-pill"
-            :class="{ active: filter === '话题' }"
-            role="tab"
-            :aria-selected="filter === '话题'"
-            @click="selectFilter('话题')"
-          >
-            <i class="ri-hashtag" aria-hidden="true" />
-            话题
-          </button>
-        </div>
-        <div
-          v-if="filter === '话题'"
-          class="im-topic-status-filters"
-          role="group"
-          aria-label="话题状态筛选"
-        >
-          <button
-            v-for="item in TOPIC_STATUS_FILTERS"
-            :key="item.id"
-            type="button"
-            class="im-topic-status-pill"
-            :class="{ active: topicStatusFilter === item.id }"
-            :aria-pressed="topicStatusFilter === item.id"
-            @click="topicStatusFilter = item.id"
-          >
-            {{ item.label }}
-          </button>
-        </div>
         <form v-if="tagRoom" class="im-row" @submit.prevent="saveTag"><input v-model="tag" class="im-field im-grow" maxlength="40" aria-label="会话标签" placeholder="标签名称" /><button>保存</button><button type="button" @click="tagRoom=undefined">取消</button></form>
         <input v-if="searchingList"
           v-model="query"
@@ -628,35 +522,20 @@ onBeforeUnmount(() => {
             v-for="r in shown"
             :key="r.id"
             class="im-contact im-row"
-            :class="{ 'is-topic-row': isTopicRoom(r) }"
             :aria-pressed="r.id === active"
             @contextmenu.prevent="roomMenu($event,r)" @keydown.shift.f10.prevent="roomMenu($event,r)" @keydown.context-menu.prevent="roomMenu($event,r)"
             @click="open(r.id)"
           >
-            <span v-if="isTopicRoom(r)" class="im-avatar im-topic-avatar" aria-hidden="true">
-              <i class="ri-hashtag" />
-              <span v-if="r.topic?.orcaBotName" class="im-topic-orca-dot" title="已关联 Orca Bot">
-                <i class="ri-flashlight-fill" />
-              </span>
-            </span>
-            <GroupAvatar v-else-if="!r.direct" :room="r" /><span v-else class="im-avatar">
+            <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar">
               <ChatAvatarImage :src="directAvatar(r)">{{ name(r).slice(0, 1) }}</ChatAvatarImage>
               <PresenceBadge dot :state="store.presenceFor(directPeer(r)?.memberId)" />
             </span>
             <span class="im-grow"
               ><b class="im-clip im-row-title"
                 ><span class="im-clip">{{ name(r) }}</span>
-                <span
-                  v-if="isTopicRoom(r) && topicStatusOf(r) !== 'open'"
-                  class="im-topic-status-badge"
-                  :class="`is-${topicStatusOf(r)}`"
-                >{{ TOPIC_STATUS_LABELS[topicStatusOf(r)] }}</span>
                 <i v-if="r.flagged" class="ri-flag-line" />
                 <small v-if="r.label">{{ r.label }}</small></b
-              ><small v-if="isTopicRoom(r)" class="im-clip im-topic-summary">{{
-                topicRowSummary(r)
-              }}</small
-              ><small v-else class="im-clip">{{
+              ><small class="im-clip">{{
                 store.roomPreview(r) || '开始聊天吧'
               }}</small></span
             >
@@ -714,10 +593,5 @@ onBeforeUnmount(() => {
     <div v-if="store.error" role="alert" class="im-error">
       {{ store.error }} · 将自动重试 <button @click="store.refresh">重试</button>
     </div>
-    <TopicCreateDialog
-      v-if="topicDialogOpen"
-      @close="topicDialogOpen = false"
-      @created="onTopicCreated"
-    />
   </section>
 </template>

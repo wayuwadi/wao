@@ -37,7 +37,7 @@ extension Inbox {
 
     func destination(_ id: String, me: String) -> Conversation? {
         guard let room = rooms.first(where: { $0.id == id }) else { return nil }
-        return Conversation(id: id, name: title(for: room, me: me), direct: room.direct, isTopic: room.isTopic)
+        return Conversation(id: id, name: title(for: room, me: me), direct: room.direct)
     }
 }
 

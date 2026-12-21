@@ -5,7 +5,6 @@ struct InboxView: View {
     @Binding var path: [Conversation]
     @AppStorage("showInboxPreview") private var showPreview = true
     @State private var creating = false
-    @State private var creatingTopic = false
     @State private var showCompleted = false
     @State private var search = ""
     private struct HistoryRequest: Identifiable {
@@ -40,82 +39,36 @@ struct InboxView: View {
         )
     }
 
-    private func topicStatusTint(_ status: TopicStatus) -> Color {
-        switch status {
-        case .open: return Color.wao
-        case .needsUser: return .orange
-        case .resolved: return .green
-        }
-    }
-
     @ViewBuilder
     private func roomAvatar(for room: Room, name: String, peer: Inbox.Person?) -> some View {
-        if room.isTopic {
-            ZStack {
-                RoundedRectangle(cornerRadius: 46 * 0.34, style: .continuous)
-                    .fill(Color.wao.opacity(0.10))
-                Image(systemName: "number")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(Color.wao)
-            }
-            .frame(width: 46, height: 46)
+        Avatar(name: name, group: !room.direct,
+               source: room.direct ? peer?.memberId : room.id,
+               version: room.direct ? peer?.avatarVersion : room.avatarVersion)
             .overlay(alignment: .bottomTrailing) {
-                if room.topic?.hasOrcaBinding == true {
-                    ZStack {
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: 18, height: 18)
-                        Circle()
-                            .fill(Color.teal.opacity(0.16))
-                            .frame(width: 16, height: 16)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.teal)
-                    }
-                    .offset(x: 2, y: 2)
+                if room.direct, let peer, space.inboxError == nil,
+                   let online = space.inbox.online(peer.memberId) {
+                    Circle().fill(online ? Color.green : Color.gray)
+                        .frame(width: 12, height: 12)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                        .accessibilityLabel(online ? "在线" : "离线")
                 }
             }
-            .accessibilityHidden(true)
-        } else {
-            Avatar(name: name, group: !room.direct,
-                   source: room.direct ? peer?.memberId : room.id,
-                   version: room.direct ? peer?.avatarVersion : room.avatarVersion)
-                .overlay(alignment: .bottomTrailing) {
-                    if room.direct, let peer, space.inboxError == nil,
-                       let online = space.inbox.online(peer.memberId) {
-                        Circle().fill(online ? Color.green : Color.gray)
-                            .frame(width: 12, height: 12)
-                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                            .accessibilityLabel(online ? "在线" : "离线")
-                    }
-                }
-        }
     }
 
     private func roomRow(_ room: Room) -> some View {
         let name = space.roomTitle(for: room)
         let peer = space.peer(in: room.id)
-        let topicRow = room.isTopic ? TopicInboxRowSummary(room: room, showPreview: showPreview) : nil
         return Button {
-            path.append(Conversation(id: room.id, name: name, direct: room.direct, isTopic: room.isTopic))
+            path.append(Conversation(id: room.id, name: name, direct: room.direct))
         } label: {
             HStack(spacing: 14) {
                 roomAvatar(for: room, name: name, peer: peer)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
-                        Text(topicRow?.title ?? name)
+                        Text(name)
                             .font(.headline)
                             .foregroundStyle(FeishuSheetPalette.ink)
                             .lineLimit(1)
-                        if let badgeStatus = topicRow?.visibleStatusBadge {
-                            let tint = topicStatusTint(badgeStatus)
-                            Text(badgeStatus.label)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(tint)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(tint.opacity(0.11), in: Capsule())
-                        }
                         if room.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                         if room.muted { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(.secondary) }
                         Spacer()
@@ -126,7 +79,7 @@ struct InboxView: View {
                             Label("发送失败", systemImage: "exclamationmark.circle.fill")
                                 .font(.caption).foregroundStyle(.red)
                         }
-                        Text(topicRow?.subtitle ?? (showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容")))
+                        Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
                             .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
                         Spacer()
                         if room.unread > 0 {
@@ -204,11 +157,9 @@ struct InboxView: View {
                     }
                     else if search.trimmed.isEmpty {
                         ContentUnavailableView(
-                            filter == .unread ? "已读完所有消息" : (filter == .topics ? "还没有话题" : "还没有对话"),
-                            systemImage: filter == .topics ? "number.circle" : "bubble.left.and.bubble.right",
-                            description: Text(filter == .topics
-                                ? "点右上角「+ → 新建话题」，或在消息菜单中选择「开启话题」。"
-                                : (filter != .all ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。"))
+                            filter == .unread ? "已读完所有消息" : "还没有对话",
+                            systemImage: "bubble.left.and.bubble.right",
+                            description: Text(filter != .all ? "关闭筛选可查看全部会话。" : "点右上角，发起一段对话。")
                         )
                     }
                 }
@@ -224,22 +175,10 @@ struct InboxView: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索会话或聊天记录")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            creating = true
-                        } label: {
-                            Label("发起聊天", systemImage: "square.and.pencil")
-                        }
-                        .accessibilityIdentifier("menuStartChat")
-
-                        Button {
-                            creatingTopic = true
-                        } label: {
-                            Label("新建话题", systemImage: "number.circle")
-                        }
-                        .accessibilityIdentifier("menuCreateTopic")
+                    Button {
+                        creating = true
                     } label: {
-                        Label("新建", systemImage: "plus")
+                        Label("发起聊天", systemImage: "plus")
                     }
                     .accessibilityIdentifier("startChat")
                 }
@@ -267,13 +206,6 @@ struct InboxView: View {
                     creating = false
                     path.append(chat)
                     Task { await space.refreshInbox() }
-                }
-                .preferredColorScheme(.light)
-            }
-            .sheet(isPresented: $creatingTopic) {
-                TopicCreateSheet { detail in
-                    creatingTopic = false
-                    path.append(Conversation(id: detail.roomId, name: detail.title, direct: false, isTopic: true))
                 }
                 .preferredColorScheme(.light)
             }

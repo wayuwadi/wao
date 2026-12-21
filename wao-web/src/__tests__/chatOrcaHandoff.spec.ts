@@ -312,11 +312,6 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(select.value).toBe('bot-a')
     expect(select.querySelector<HTMLOptionElement>('option[value="bot-paused"]')?.disabled).toBe(true)
 
-    const topicCheck = document.body.querySelector<HTMLInputElement>('.orca-topic-check input[type="checkbox"]')!
-    topicCheck.checked = false
-    topicCheck.dispatchEvent(new Event('change'))
-    await flushPromises()
-
     const newChatBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((b) =>
       b.textContent?.includes('新建独立对话'),
     )!
@@ -388,11 +383,6 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(openBot).toHaveBeenCalledWith({ launchOnly: true })
     await vi.advanceTimersByTimeAsync(1300)
     vi.useRealTimers()
-    await flushPromises()
-
-    const topicCheck = document.body.querySelector<HTMLInputElement>('.orca-topic-check input[type="checkbox"]')!
-    topicCheck.checked = false
-    topicCheck.dispatchEvent(new Event('change'))
     await flushPromises()
 
     const sendBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>

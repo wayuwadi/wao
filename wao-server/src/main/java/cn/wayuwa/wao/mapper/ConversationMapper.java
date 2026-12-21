@@ -19,17 +19,37 @@ public interface ConversationMapper {
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
                 String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
                 String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
-                String roomKind, cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto topic) {
+                String roomKind) {
         @AutomapConstructor
         public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
                     LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
                     String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
                     String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
                     String roomKind) {
-            this(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
-                    preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
-                    description, avatarText, avatarColor, avatarOutline, avatarVersion,
-                    roomKind == null || roomKind.isBlank() ? (direct ? "direct" : "group") : roomKind, null);
+            this.id = id;
+            this.direct = direct;
+            this.title = title;
+            this.ownerId = ownerId;
+            this.lastSeq = lastSeq;
+            this.updatedAt = updatedAt;
+            this.joinedSeq = joinedSeq;
+            this.readSeq = readSeq;
+            this.pinned = pinned;
+            this.muted = muted;
+            this.preview = preview;
+            this.unread = unread;
+            this.firstUnreadSeq = firstUnreadSeq;
+            this.latestUnreadSeq = latestUnreadSeq;
+            this.flagged = flagged;
+            this.label = label;
+            this.manualUnread = manualUnread;
+            this.completed = completed;
+            this.description = description;
+            this.avatarText = avatarText;
+            this.avatarColor = avatarColor;
+            this.avatarOutline = avatarOutline;
+            this.avatarVersion = avatarVersion;
+            this.roomKind = roomKind == null || roomKind.isBlank() ? (direct ? "direct" : "group") : roomKind;
         }
 
         public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
@@ -39,35 +59,25 @@ public interface ConversationMapper {
             this(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
                     preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
                     description, avatarText, avatarColor, avatarOutline, avatarVersion,
-                    direct ? "direct" : "group", null);
-        }
-
-        public Room withTopic(cn.wayuwa.wao.dto.ConversationTopicDtos.TopicMetaDto topicMeta) {
-            return new Room(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
-                    preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
-                    description, avatarText, avatarColor, avatarOutline, avatarVersion,
-                    topicMeta != null ? "topic" : roomKind, topicMeta);
+                    direct ? "direct" : "group");
         }
     }
     @Select("""
-        SELECT p.room_id FROM im_participant p JOIN member u ON u.id=p.member_id
+        SELECT p.room_id FROM im_participant p
+        JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
+        JOIN member u ON u.id=p.member_id
         WHERE p.member_id=#{me} AND EXISTS (SELECT 1 FROM im_message m WHERE m.room_id=p.room_id
           AND m.seq>p.joined_seq AND NOT m.recalled AND LOCATE(CONCAT('@',u.name,' '),CONCAT(m.body,' '))>0)
         """)
     List<String> mentionedRooms(String me);
 
     @Select("""
-        SELECT p.room_id FROM im_participant p WHERE p.member_id=#{me} AND EXISTS (
+        SELECT p.room_id FROM im_participant p
+        JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
+        WHERE p.member_id=#{me} AND EXISTS (
           SELECT 1 FROM im_group_link l WHERE l.room_id=p.room_id AND l.document)
         """)
     List<String> documentRooms(String me);
-
-    @Select("""
-        SELECT p.room_id FROM im_participant p
-        JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved
-        WHERE p.member_id=#{me} AND r.room_kind='topic'
-        """)
-    List<String> discussionRooms(String me);
 
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                   boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
@@ -119,7 +129,7 @@ public interface ConversationMapper {
                          WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1),'附件') AS preview
         FROM im_urgent_recipient u
         JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
-        JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved
+        JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled
         JOIN member a ON a.id=m.sender_id
         WHERE u.member_id=#{me} AND u.acknowledged_at IS NULL
@@ -161,8 +171,7 @@ public interface ConversationMapper {
     record InboxRoomStamp(long roomCount, long sumLastSeq, long sumReadSeq, long sumJoinedSeq,
                           LocalDateTime maxUpdatedAt, long sumAvatarVersion, long flagsSum,
                           long sumCompletedSeq, long sumLastMsgRev, long lastMsgRecalledCount,
-                          long metaLen, long unreadCount, long unreadSeqSum,
-                          long topicCount, LocalDateTime maxTopicUpdatedAt, long topicMetaLen) {}
+                          long metaLen, long unreadCount, long unreadSeqSum) {}
     record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
                           long groupAdminCount, long sumWaterAt, long sumReadyAt, long sumOfflineAt,
                           LocalDateTime maxClientUpdatedAt, long clientMetaLen) {}
@@ -193,31 +202,20 @@ public interface ConversationMapper {
                  + CHAR_LENGTH(COALESCE(p.label, '')) + CHAR_LENGTH(COALESCE(r.avatar_text, ''))
                  + CHAR_LENGTH(COALESCE(r.avatar_color, ''))), 0) AS meta_len,
                COALESCE(SUM(COALESCE(u.unread, 0)), 0) AS unread_count,
-               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum,
-               COALESCE(SUM(CASE WHEN r.room_kind='topic' THEN 1 ELSE 0 END), 0) AS topic_count,
-               MAX(t.updated_at) AS max_topic_updated_at,
-               COALESCE(SUM(CASE WHEN t.room_id IS NULL THEN 0 ELSE
-                 CHAR_LENGTH(COALESCE(t.status, '')) + CHAR_LENGTH(COALESCE(t.orca_bot_id, ''))
-                 + CHAR_LENGTH(COALESCE(t.orca_bot_name, '')) + CHAR_LENGTH(COALESCE(t.orca_node_id, ''))
-                 + CHAR_LENGTH(COALESCE(t.orca_owner_member_id, ''))
-                 + CHAR_LENGTH(COALESCE(t.orca_chat_id, '')) + CHAR_LENGTH(COALESCE(t.orca_trigger_policy, ''))
-                 + (CASE WHEN t.orca_auto_dispatch THEN 1 ELSE 0 END)
-                 + t.last_dispatched_seq
-               END), 0) AS topic_meta_len
+               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
-        LEFT JOIN im_topic_meta t ON t.room_id=r.id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
         LEFT JOIN (
             SELECT up.room_id, COUNT(*) AS unread, COALESCE(SUM(um.seq), 0) AS seq_sum
             FROM im_participant up
-            JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved
+            JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved AND ur.room_kind<>'topic'
             JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq
             WHERE up.member_id=#{me} AND up.read_seq < ur.last_seq
               AND (um.sender_id IS NULL OR um.sender_id<>up.member_id) AND NOT um.recalled
             GROUP BY up.room_id
         ) u ON u.room_id=r.id
-        WHERE p.member_id=#{me} AND NOT r.dissolved
+        WHERE p.member_id=#{me} AND NOT r.dissolved AND r.room_kind<>'topic'
         """)
     InboxRoomStamp inboxRoomStamp(String me);
 
@@ -234,7 +232,7 @@ public interface ConversationMapper {
                COALESCE(SUM(CHAR_LENGTH(m.name) + CHAR_LENGTH(COALESCE(c.client_version, ''))
                  + CHAR_LENGTH(COALESCE(c.client_platform, ''))), 0) AS client_meta_len
         FROM im_participant a
-        JOIN im_room r ON r.id=a.room_id AND NOT r.dissolved
+        JOIN im_room r ON r.id=a.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON a.room_id=p.room_id
         JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
@@ -246,7 +244,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT DISTINCT p.member_id
         FROM im_participant a
-        JOIN im_room r ON r.id=a.room_id AND r.direct_key IS NOT NULL AND NOT r.dissolved
+        JOIN im_room r ON r.id=a.room_id AND r.direct_key IS NOT NULL AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=a.room_id AND p.member_id<>#{me}
         WHERE a.member_id=#{me}
         ORDER BY p.member_id
@@ -257,7 +255,7 @@ public interface ConversationMapper {
         SELECT COUNT(*) AS pending_count, COALESCE(SUM(u.seq), 0) AS seq_sum
         FROM im_urgent_recipient u
         JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
-        JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved
+        JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled
         WHERE u.member_id=#{me} AND u.acknowledged_at IS NULL
         """)
@@ -345,7 +343,7 @@ public interface ConversationMapper {
                    MIN(um.seq) AS first_unread_seq,
                    MAX(um.seq) AS latest_unread_seq
             FROM im_participant up
-            JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved
+            JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved AND ur.room_kind<>'topic'
             JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq
             WHERE up.member_id=#{me}
               AND up.read_seq < ur.last_seq
@@ -353,7 +351,7 @@ public interface ConversationMapper {
               AND NOT um.recalled
             GROUP BY up.room_id
         ) u ON u.room_id=r.id
-        WHERE p.member_id=#{me} AND NOT r.dissolved ORDER BY p.pinned DESC, r.updated_at DESC, r.id
+        WHERE p.member_id=#{me} AND NOT r.dissolved AND r.room_kind<>'topic' ORDER BY p.pinned DESC, r.updated_at DESC, r.id
         """)
     List<Room> rooms(String me);
 
@@ -361,6 +359,7 @@ public interface ConversationMapper {
         SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
                p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at,p.last_ready_at,p.last_offline_at
         FROM im_participant a
+        JOIN im_room r ON r.id=a.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
         LEFT JOIN im_avatar v ON v.member_id=p.member_id
         LEFT JOIN im_member_client c ON c.member_id=p.member_id
@@ -606,6 +605,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT m.file_name,m.media_type,OCTET_LENGTH(f.payload) AS byte_size FROM im_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
@@ -614,6 +614,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT f.file_name,f.media_type,OCTET_LENGTH(f.payload) AS byte_size FROM im_message_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
@@ -622,6 +623,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT SUBSTRING(f.payload, #{pos}, #{len}) AS bytes FROM im_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
@@ -630,6 +632,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT SUBSTRING(f.payload, #{pos}, #{len}) AS bytes FROM im_message_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
@@ -638,6 +641,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT m.file_name,m.media_type,f.payload FROM im_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
@@ -646,6 +650,7 @@ public interface ConversationMapper {
     @Select("""
         SELECT f.file_name,f.media_type,f.payload FROM im_message_attachment f
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
+        JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
         """)
