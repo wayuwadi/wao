@@ -3962,4 +3962,250 @@ describe('聊天发送与阅读', () => {
       localStorage.clear()
     }
   })
+
+  it('prefetchRecent 推进全局 ETag 后，点击「同步 1 条未读消息」绕过 304 拉取并渲染超长多图新消息', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    const scope = JSON.stringify(['b', 'b'])
+    let hidden = false
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    vi.spyOn(api, 'read').mockResolvedValue()
+    const longRichMessage: api.Message = {
+      seq: 11,
+      author: '另一人',
+      senderId: 'other',
+      createdAt: '2026-12-21T19:00:00',
+      revision: 0,
+      recalled: false,
+      body: '第一段说明文字\n第二段详细复盘\n第三段结论汇总',
+      richBody:
+        '<p>第一段说明文字</p>' +
+        '<p><img data-chat-attachment="0" alt="图1.png" /></p>' +
+        '<p>第二段详细复盘</p>' +
+        '<p><img data-chat-attachment="1" alt="图2.png" /></p>' +
+        '<p>第三段结论汇总</p>' +
+        '<p><img data-chat-attachment="2" alt="图3.png" /></p>',
+      replySeq: null,
+      quote: null,
+      fileName: '图1.png',
+      mediaType: 'image/png',
+    }
+    const page10: api.Page = page(1, 10)
+    const page11: api.Page = {
+      messages: [...page10.messages, longRichMessage],
+      reactions: [],
+      attachments: [
+        { seq: 11, idx: 1, fileName: '图2.png', mediaType: 'image/png' },
+        { seq: 11, idx: 2, fileName: '图3.png', mediaType: 'image/png' },
+      ],
+    }
+
+    let serverSeq = 10
+    const requests: Array<{ ifNoneMatch?: string; status: number }> = []
+    vi.spyOn(http, 'get').mockImplementation(async (url, config) => {
+      if (url === '/api/conversations/r/messages') {
+        const headers = config?.headers as Record<string, string> | undefined
+        const ifNoneMatch = headers?.['If-None-Match']
+        const currentEtag = serverSeq === 10 ? '"page-10"' : '"page-11"'
+        if (ifNoneMatch === currentEtag) {
+          requests.push({ ifNoneMatch, status: 304 })
+          return { status: 304, headers: { etag: currentEtag }, data: '' } as never
+        }
+        requests.push({ ifNoneMatch, status: 200 })
+        return {
+          status: 200,
+          headers: { etag: currentEtag },
+          data: { code: 0, message: 'ok', data: serverSeq === 10 ? page10 : page11, timestamp: 1 },
+        } as never
+      }
+      return { status: 200, headers: {}, data: { code: 0, message: 'ok', data: null, timestamp: 1 } } as never
+    })
+
+    try {
+      await start({ ...room, lastSeq: 10, readSeq: 10 }, document.body)
+      expect(w.find('[data-seq="10"]').exists()).toBe(true)
+      expect(api.getMessageEtag(scope, 'r')).toBe('"page-10"')
+
+      // 稳态下继续支持 304 条件请求
+      await (w.vm as unknown as { openLatest: () => void }).openLatest()
+      await flushPromises()
+      expect(requests[requests.length - 1]).toEqual({ ifNoneMatch: '"page-10"', status: 304 })
+
+      // 模拟后台轮询（document.hidden=true）：服务端出现 seq=11 超长 3 图消息，prefetchRecent 将全局 ETag 推进为 "page-11"
+      hidden = true
+      serverSeq = 11
+      const convStore = useConversations()
+      const updatedRoom: api.Room = {
+        ...room,
+        lastSeq: 11,
+        readSeq: 10,
+        unread: 1,
+        firstUnreadSeq: 11,
+        latestUnreadSeq: 11,
+        preview: '第一段说明文字',
+      }
+      const prefetched = await convStore.fetchLatestPage(updatedRoom)
+      expect(prefetched.messages[prefetched.messages.length - 1]?.seq).toBe(11)
+      expect(api.getMessageEtag(scope, 'r')).toBe('"page-11"')
+
+      await w.setProps({ room: updatedRoom })
+      await flushPromises()
+
+      // 回到前台，此时消息区仍停留在 seq 10，出现「同步 1 条未读消息 ↓」按钮
+      hidden = false
+      expect(w.find('[data-seq="11"]').exists()).toBe(false)
+      const syncBtn = w.findAll('button.im-more').find((btn) => btn.text().includes('同步 1 条未读消息'))
+      expect(syncBtn).toBeDefined()
+
+      // 模拟超长消息高度超过可视区域，验证点击后滚动到底部且保持在底部
+      const log = w.get<HTMLElement>('[role="log"]')
+      let top = 0
+      Object.defineProperties(log.element, {
+        scrollHeight: { get: () => (w.find('[data-seq="11"]').exists() ? 2200 : 800) },
+        clientHeight: { value: 500 },
+        scrollTop: {
+          get: () => top,
+          set: (value: number) => { top = Math.min(value, log.element.scrollHeight - 500) },
+        },
+      })
+
+      const beforeClickCount = requests.length
+      await syncBtn!.trigger('click')
+      await flushPromises()
+
+      // 点击必须走无条件拉取（不携带已被 prefetchRecent 污染的 If-None-Match: "page-11"），不再卡死 304
+      expect(requests.length).toBeGreaterThan(beforeClickCount)
+      expect(requests[beforeClickCount]).toEqual({ ifNoneMatch: undefined, status: 200 })
+      expect(w.find('[data-seq="11"]').exists()).toBe(true)
+      expect(w.get('[data-seq="11"]').text()).toContain('第一段说明文字')
+      expect(w.get('[data-seq="11"]').text()).toContain('第三段结论汇总')
+      expect(w.find('[data-seq="11"] [data-attachment-index="0"]').exists()).toBe(true)
+      expect(w.find('[data-seq="11"] [data-attachment-index="1"]').exists()).toBe(true)
+      expect(w.find('[data-seq="11"] [data-attachment-index="2"]').exists()).toBe(true)
+      expect(w.text()).not.toContain('同步 1 条未读消息')
+      expect(top).toBe(1700)
+
+      // 渲染完成后回到稳态，后续刷新恢复携带 If-None-Match: "page-11" 命中 304
+      await w.setProps({ room: { ...updatedRoom, readSeq: 11, unread: 0 } })
+      await flushPromises()
+      const steadyCount = requests.length
+      await (w.vm as unknown as { openLatest: () => void }).openLatest()
+      await flushPromises()
+      expect(requests[steadyCount]).toEqual({ ifNoneMatch: '"page-11"', status: 304 })
+    } finally {
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
+
+  it('在途收到 304 NOT_MODIFIED 但本地仍落后于 room.lastSeq 时，自动降级无条件补拉新消息', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    try {
+      const fetchMessages = vi.spyOn(api, 'messages')
+        .mockResolvedValueOnce(page(1, 10))
+        .mockResolvedValueOnce(api.NOT_MODIFIED as unknown as api.Page)
+        .mockResolvedValueOnce(page(1, 11))
+
+      await start({ ...room, lastSeq: 10, readSeq: 10 }, document.body)
+      expect(w.find('[data-seq="10"]').exists()).toBe(true)
+
+      await w.setProps({ room: { ...room, lastSeq: 11, readSeq: 10, unread: 1 } })
+      await flushPromises()
+
+      expect(fetchMessages).toHaveBeenCalledTimes(3)
+      expect(w.find('[data-seq="11"]').exists()).toBe(true)
+      expect(w.text()).not.toContain('同步 1 条未读消息')
+    } finally {
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
+
+  it('离开历史分页返回最新页时不受旧 live-edge ETag 304 卡死', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    const latestPage = page(41, 100)
+    const historyPage = page(1, 30)
+    const calls: Array<{ before?: number; ifNoneMatch?: string; status: number }> = []
+    vi.spyOn(http, 'get').mockImplementation(async (url, config) => {
+      if (url === '/api/conversations/r/messages') {
+        const before = (config?.params as { before?: number } | undefined)?.before
+        const ifNoneMatch = (config?.headers as Record<string, string> | undefined)?.['If-None-Match']
+        const etag = before === undefined ? '"live-100"' : '"hist-31"'
+        if (ifNoneMatch === etag) {
+          calls.push({ before, ifNoneMatch, status: 304 })
+          return { status: 304, headers: { etag }, data: '' } as never
+        }
+        calls.push({ before, ifNoneMatch, status: 200 })
+        return {
+          status: 200,
+          headers: { etag },
+          data: { code: 0, message: 'ok', data: before === undefined ? latestPage : historyPage, timestamp: 1 },
+        } as never
+      }
+      return { status: 200, headers: {}, data: { code: 0, message: 'ok', data: null, timestamp: 1 } } as never
+    })
+
+    try {
+      await start({ ...room, lastSeq: 100, readSeq: 100 }, document.body)
+      expect(w.find('[data-seq="100"]').exists()).toBe(true)
+
+      // 打开搜索抽屉并定位到历史消息 seq 2（触发 locateHistory -> pageEnd=31），此时全局 ETag 仍保留 before=undefined 的 "live-100"
+      await w.get('[aria-label="查找聊天记录"]').trigger('click')
+      await flushPromises()
+      w.getComponent(ChatHistoryPanel).vm.$emit('locate', 2)
+      await flushPromises()
+      expect(w.find('[data-seq="2"]').exists()).toBe(true)
+      expect(w.find('[data-seq="100"]').exists()).toBe(false)
+
+      // 返回最新页：绝不能因为 live-edge ETag 仍是 "live-100" 就命中 304 卡死在历史分页
+      const beforeOpenLatest = calls.length
+      await (w.vm as unknown as { openLatest: () => void }).openLatest()
+      await flushPromises()
+      expect(calls[beforeOpenLatest]).toEqual({ before: undefined, ifNoneMatch: undefined, status: 200 })
+      expect(w.find('[data-seq="100"]').exists()).toBe(true)
+    } finally {
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
+
+  it('加载更早历史期间点击「同步 1 条未读消息」，历史加载完成后自动补拉新消息', async () => {
+    localStorage.clear()
+    api.clearConversationEtags()
+    const olderReq = defer<api.Page>()
+    const fetchMessages = vi.spyOn(api, 'messages')
+      .mockResolvedValueOnce(page(11, 70))
+      .mockReturnValueOnce(olderReq.promise)
+      .mockResolvedValueOnce(page(12, 71))
+
+    try {
+      await start({ ...room, lastSeq: 70, readSeq: 70 }, document.body)
+      const loadOlderBtn = w.findAll('button.im-more').find((btn) => btn.text().includes('查看更早消息'))
+      expect(loadOlderBtn).toBeDefined()
+
+      // 触发加载更早历史，占住 older 锁
+      await loadOlderBtn!.trigger('click')
+      await flushPromises()
+
+      // 期间收到新未读消息并点击「同步 1 条未读消息」
+      await w.setProps({ room: { ...room, lastSeq: 71, readSeq: 70, unread: 1 } })
+      await flushPromises()
+      const syncBtn = w.findAll('button.im-more').find((btn) => btn.text().includes('同步 1 条未读消息'))
+      expect(syncBtn).toBeDefined()
+      await syncBtn!.trigger('click')
+      await flushPromises()
+
+      // 更早历史返回后，挂起的强制同步自动执行，渲染 seq 71 并收起未读同步按钮
+      olderReq.resolve(page(1, 10))
+      await flushPromises()
+      expect(fetchMessages).toHaveBeenCalledTimes(3)
+      expect(w.find('[data-seq="71"]').exists()).toBe(true)
+      expect(w.text()).not.toContain('同步 1 条未读消息')
+    } finally {
+      api.clearConversationEtags()
+      localStorage.clear()
+    }
+  })
 })

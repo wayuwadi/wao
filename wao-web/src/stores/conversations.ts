@@ -263,14 +263,27 @@ export const useConversations = defineStore('conversations', () => {
   }
 
   function fetchLatestPage(room: Room): Promise<Page>
-  function fetchLatestPage(room: Room, conditional: false): Promise<Page>
-  function fetchLatestPage(room: Room, conditional: boolean): Promise<Page | NotModified>
-  function fetchLatestPage(room: Room, conditional = false): Promise<Page | NotModified> {
+  function fetchLatestPage(room: Room, conditional: false, options?: { force?: boolean }): Promise<Page>
+  function fetchLatestPage(room: Room, conditional: boolean, options?: { force?: boolean }): Promise<Page | NotModified>
+  function fetchLatestPage(
+    room: Room,
+    conditional = false,
+    options?: { force?: boolean },
+  ): Promise<Page | NotModified> {
     const scope = currentScope()
-    const useConditional = conditional && Boolean(scope) && hasMessageEtag(scope, room.id)
+    const force = Boolean(options?.force)
+    const useConditional = !force && conditional && Boolean(scope) && hasMessageEtag(scope, room.id)
+    const unconditionalKey = JSON.stringify([false, room.id, room.joinedSeq, room.lastSeq])
     const key = JSON.stringify([useConditional, room.id, room.joinedSeq, room.lastSeq])
-    const existing = latestPageRequests.get(key)
-    if (existing) return existing
+    if (!force) {
+      const existingUnconditional = latestPageRequests.get(unconditionalKey)
+      if (existingUnconditional) return existingUnconditional
+      const existing = latestPageRequests.get(key)
+      if (existing) return existing
+    }
+    if (force && scope) {
+      clearRoomMessageEtags(scope, room.id)
+    }
     const loading = withConversationEtag(
       scope,
       useConditional ? 'conditional' : 'capture',

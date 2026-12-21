@@ -176,6 +176,7 @@ interface ActiveEtagContext {
 let activeEtagContext: ActiveEtagContext | null = null
 const inboxEtags = new Map<string, string>()
 const messageEtags = new Map<string, string>()
+const pageEtags = new WeakMap<Page, string>()
 
 function messageEtagKey(scope: string, id: string, before?: number, query?: string) {
   return JSON.stringify([scope, id, before ?? null, query ?? ''])
@@ -197,6 +198,14 @@ export function hasInboxEtag(scope: string): boolean {
 
 export function hasMessageEtag(scope: string, id: string, before?: number, query?: string): boolean {
   return Boolean(scope && messageEtags.has(messageEtagKey(scope, id, before, query)))
+}
+
+export function getMessageEtag(scope: string, id: string, before?: number, query?: string): string | undefined {
+  return scope ? messageEtags.get(messageEtagKey(scope, id, before, query)) : undefined
+}
+
+export function etagForPage(page: Page | null | undefined): string | undefined {
+  return page ? pageEtags.get(page) : undefined
 }
 
 export function clearInboxEtag(scope?: string) {
@@ -321,7 +330,9 @@ export async function messages(id: string, before?: number, query?: string): Pro
   const nextEtag = headerValue(response.headers, 'etag') ?? stored
   if (nextEtag) messageEtags.set(key, nextEtag)
   if (response.status === 304) return NOT_MODIFIED as unknown as Page
-  return response.data.data
+  const body = response.data.data
+  if (nextEtag && body && typeof body === 'object') pageEtags.set(body, nextEtag)
+  return body
 }
 export const taskCommentPreview = (id: string, seq: number, signal: AbortSignal) =>
   data<TaskCommentPreview>(http.get(path + '/' + id + '/messages/' + seq + '/task-comment', { signal }))
