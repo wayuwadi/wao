@@ -1075,4 +1075,75 @@ describe('个人草图优化', () => {
     expect(saveDrawing).toHaveBeenCalledWith('dr1',expect.stringContaining('linked-edit'),5)
     wrapper.unmount()
   })
+
+  it('收到 409 或「内容已修改」报错后立即进入 conflict、清空 pendingSave 且后续绘制不再死循环自动保存', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(DrawingsView, { props: { drawingId: 'dr1', embedded: true } })
+      await flushPromises()
+
+      vi.mocked(saveDrawing).mockRejectedValueOnce(new Error('内容已修改，请刷新后重试'))
+      wrapper.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"s1"}],"appState":{}}')
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+
+      expect(saveDrawing).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(true)
+      expect(wrapper.find('.error-banner.conflict').text()).toContain('下载本机草稿')
+      expect(wrapper.find('.error-banner.conflict').text()).toContain('重新读取云端')
+      expect(wrapper.find('.error-banner.conflict').text()).not.toContain('重试保存')
+
+      const { writeDrawingDraft } = await import('@/utils/drawingDrafts')
+      const draftCalls = vi.mocked(writeDrawingDraft).mock.calls
+      const lastDraft = draftCalls[draftCalls.length - 1]?.[0]
+      expect(lastDraft?.id).toBe('dr1')
+      expect(lastDraft?.pendingSave).toBeUndefined()
+
+      // 继续绘制不应重新触发自动保存循环
+      wrapper.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"s1"},{"id":"s2"}],"appState":{}}')
+      await vi.advanceTimersByTimeAsync(3_000)
+      await flushPromises()
+      expect(saveDrawing).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('收到本地同步自收敛修订事件后静默对齐版本号，后续编辑携带对齐版本保存', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(DrawingsView, { props: { drawingId: 'dr1', embedded: true } })
+      await flushPromises()
+
+      // 模拟本地连续保存两次（5 -> 6 -> 7）
+      vi.mocked(saveDrawing)
+        .mockResolvedValueOnce(drawing({ revision: 6, sceneJson: '{"elements":[{"id":"e1"}],"appState":{}}' }))
+        .mockResolvedValueOnce(drawing({ revision: 7, sceneJson: '{"elements":[{"id":"e2"}],"appState":{}}' }))
+      wrapper.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"e1"}],"appState":{}}')
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+      wrapper.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"e2"}],"appState":{}}')
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+
+      // 模拟后台 sync/pull 将服务端版本收敛回 6，并广播自收敛事件
+      window.dispatchEvent(new CustomEvent('wao-drawing-revisions', {
+        detail: { dr1: { revision: 6, syncedFromRevision: 7 } },
+      }))
+      await flushPromises()
+
+      vi.mocked(saveDrawing).mockResolvedValueOnce(
+        drawing({ revision: 7, sceneJson: '{"elements":[{"id":"e3"}],"appState":{}}' }),
+      )
+      wrapper.findComponent(DrawingCanvas).vm.$emit('change', '{"elements":[{"id":"e3"}],"appState":{}}')
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+
+      expect(saveDrawing).toHaveBeenLastCalledWith('dr1', '{"elements":[{"id":"e3"}],"appState":{}}', 6)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

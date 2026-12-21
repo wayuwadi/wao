@@ -17,6 +17,71 @@ fn label_for(profile: &str, token: &str) -> Result<String> {
     Ok(format!("{PREFIX}{}-{token}", hash(profile.as_bytes())))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn download_url_allowed(url: &tauri::Url) -> bool {
+    if url.scheme() == "data" {
+        return true;
+    }
+    if url.scheme() == "blob" {
+        let Ok(inner) = tauri::Url::parse(url.path()) else {
+            return false;
+        };
+        return match inner.scheme() {
+            "tauri" | "wao" => inner.host_str() == Some("localhost"),
+            "https" => true,
+            "http" => cfg!(debug_assertions) && matches!(inner.host_str(), Some("localhost" | "127.0.0.1")),
+            _ => false,
+        };
+    }
+    matches!(url.scheme(), "https" | "tauri")
+        || (cfg!(debug_assertions) && url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1")))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn download_path(directory: &Path, suggested: &Path) -> PathBuf {
+    let name = suggested
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("WAO-drawing.excalidraw"));
+    let mut path = directory.join(name);
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let extension = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    let mut number = 1;
+    while path.symlink_metadata().is_ok() {
+        path = directory.join(format!("{stem} ({number}){extension}"));
+        number += 1;
+    }
+    path
+}
+
+#[cfg(target_os = "macos")]
+fn handle_download(app: &tauri::AppHandle, event: tauri::webview::DownloadEvent<'_>) -> bool {
+    use tauri::webview::DownloadEvent;
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            if !download_url_allowed(&url) {
+                return false;
+            }
+            let Ok(directory) = app.path().download_dir() else {
+                return false;
+            };
+            if fs::create_dir_all(&directory).is_err() {
+                return false;
+            }
+            *destination = download_path(&directory, destination);
+            true
+        }
+        DownloadEvent::Finished { success, .. } => success,
+        _ => false,
+    }
+}
+
 // Only the unlocked main window may create, raise or retire its editor.
 // The WebView receives no vault commands or general network capability.
 #[cfg(target_os = "macos")]
@@ -57,6 +122,7 @@ pub(super) fn control(app: &tauri::AppHandle, profile: &str, args: &Value) -> Re
             .focused(false)
             .disable_drag_drop_handler()
             .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+            .on_download(|view, event| handle_download(view.app_handle(), event))
             .build()?;
             if !unlocked() {
                 let _ = window.destroy();
@@ -101,5 +167,29 @@ mod tests {
         assert_ne!(label, label_for("b", token).unwrap());
         assert!(label_for("a", "").is_err());
         assert!(label_for("a", &"/".repeat(36)).is_err());
+    }
+
+    #[test]
+    fn drawing_downloads_allow_app_blobs_and_avoid_overwrite_or_traversal() {
+        assert!(download_url_allowed(
+            &tauri::Url::parse("blob:tauri://localhost/abc-123").unwrap()
+        ));
+        assert!(download_url_allowed(
+            &tauri::Url::parse("blob:https://wao.wayuwa.cn/abc-123").unwrap()
+        ));
+        assert!(!download_url_allowed(
+            &tauri::Url::parse("blob:file:///etc/passwd").unwrap()
+        ));
+        assert!(!download_url_allowed(
+            &tauri::Url::parse("file:///etc/passwd").unwrap()
+        ));
+        let dir = std::env::temp_dir().join(format!("wao-drawing-dl-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let first = download_path(&dir, Path::new("../../SAP流程.excalidraw"));
+        assert_eq!(first, dir.join("SAP流程.excalidraw"));
+        let _ = fs::write(&first, b"{}");
+        let second = download_path(&dir, Path::new("SAP流程.excalidraw"));
+        assert_eq!(second, dir.join("SAP流程 (1).excalidraw"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

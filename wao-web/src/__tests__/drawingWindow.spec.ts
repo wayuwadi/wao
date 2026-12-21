@@ -108,3 +108,64 @@ it('独立入口只加载草图，关闭前等待编辑器保存，失败后可�
     vi.doUnmock('@/views/DrawingsGalleryView.vue')
   }
 })
+
+it('独立窗口保存失败时弹出逃生确认并允许保留本机草稿后安全收回，且透传修订同步事件', async () => {
+  vi.resetModules()
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  const token = crypto.randomUUID()
+  const signal = vi.fn()
+  const server = serveDrawingWindow(token, { drawing: 'selected', sidebar: false }, signal)
+  const prepare = vi.fn().mockRejectedValue(Object.assign(Error('内容已修改，请刷新后重试'), { status: 409 }))
+  let pendingDockProceed: (() => void) | undefined
+  const openDockEscape = vi.fn((proceed: () => void) => {
+    pendingDockProceed = proceed
+    return true
+  })
+  const receivedRevisions: unknown[] = []
+  const onRevisions = (event: Event) => {
+    receivedRevisions.push((event as CustomEvent).detail)
+  }
+  window.addEventListener('wao-drawing-revisions', onRevisions)
+  vi.doMock('@/views/DrawingsGalleryView.vue', () => ({ default: {
+    props: ['detachedWindow', 'initialDrawingId'],
+    setup(_: unknown, { expose }: { expose: (value: object) => void }) {
+      expose({ prepareWindowMove: prepare, openDockEscape })
+    },
+    template: '<div class="editor">detached</div>',
+  } }))
+  const adapter = http.defaults.adapter
+  const title = document.title
+  document.body.innerHTML = '<div id="app"></div>'
+  try {
+    const { mountDrawingWindow } = await import('@/components/drawings/drawingWindowEntry')
+    await mountDrawingWindow(token, vi.fn())
+    await vi.waitFor(() => expect(signal).toHaveBeenCalledWith('ready'))
+
+    // 1. 主窗口广播修订对齐事件，应桥接到独立窗口
+    window.dispatchEvent(new CustomEvent('wao-drawing-revisions', {
+      detail: { selected: { revision: 11, syncedFromRevision: 12 } },
+    }))
+    await vi.waitFor(() => expect(receivedRevisions.length).toBeGreaterThanOrEqual(2))
+    expect(receivedRevisions[receivedRevisions.length - 1]).toEqual({ selected: { revision: 11, syncedFromRevision: 12 } })
+
+    // 2. 点击收回且保存冲突时，先触发逃生弹窗，用户确认保留草稿后再发送 dock 信号收回窗口
+    window.dispatchEvent(new Event('wao-dock-drawings'))
+    await vi.waitFor(() => expect(openDockEscape).toHaveBeenCalledOnce())
+    expect(document.body.inert).toBe(false)
+    expect(signal).not.toHaveBeenCalledWith('dock')
+
+    pendingDockProceed?.()
+    await vi.waitFor(() => expect(signal).toHaveBeenCalledWith('dock'))
+  } finally {
+    window.removeEventListener('wao-drawing-revisions', onRevisions)
+    window.dispatchEvent(new Event('pagehide'))
+    server.close()
+    http.defaults.adapter = adapter
+    document.title = title
+    document.body.inert = false
+    document.body.innerHTML = ''
+    vi.doUnmock('@/views/DrawingsGalleryView.vue')
+    vi.resetModules()
+  }
+})

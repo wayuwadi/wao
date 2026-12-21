@@ -1173,11 +1173,11 @@ async function saveNow() {
         error.value = message(cause, '草图保存失败')
         const status = cause as { response?: { status?: number }; status?: number }
         const code = status?.response?.status ?? status?.status
-        if (code && code < 500 && code !== 408 && code !== 429) pendingSave = undefined
         conflict.value =
           status?.response?.status === 409 ||
           status?.status === 409 ||
-          /其它页面|其他页面|版本冲突/.test(error.value)
+          /其它页面|其他页面|版本冲突|内容已修改/.test(error.value)
+        if (conflict.value || (code && code < 500 && code !== 408 && code !== 429)) pendingSave = undefined
         waitingForNetwork.value = !conflict.value && isTransientReadFailure(cause)
         if (waitingForNetwork.value) recovery.queue('save', cause)
         syncState.value = conflict.value ? 'conflict' : waitingForNetwork.value ? 'dirty' : 'error'
@@ -1633,6 +1633,38 @@ watch(pageVisible, (visible) => {
 })
 watch(() => localRoute?.hash, checkLibraryInstallLink)
 
+function onDrawingRevisions(event: Event) {
+  if (!sameOwner()) return
+  const updates = (event as CustomEvent<Record<string, { revision: number; syncedFromRevision?: number }>>).detail
+  if (!updates || typeof updates !== 'object') return
+  for (const [id, info] of Object.entries(updates)) {
+    if (!info || !Number.isSafeInteger(info.revision) || info.revision <= 0) continue
+    const cached = cachedDrawings.get(id)
+    if (cached && info.syncedFromRevision != null && cached.file.revision === info.syncedFromRevision) {
+      cached.file = { ...cached.file, revision: info.revision }
+    }
+    const index = files.value.findIndex((item) => item.id === id)
+    if (index >= 0 && info.syncedFromRevision != null && files.value[index]!.revision === info.syncedFromRevision) {
+      files.value.splice(index, 1, { ...files.value[index]!, revision: info.revision })
+    }
+  }
+  const file = current.value
+  if (!file || conflict.value || savePromise) return
+  const activeUpdate = updates[file.id]
+  if (!activeUpdate || !Number.isSafeInteger(activeUpdate.revision) || activeUpdate.revision <= 0) return
+  const matchesSelfConvergence =
+    activeUpdate.syncedFromRevision != null &&
+    (revision.value === activeUpdate.syncedFromRevision || file.revision === activeUpdate.syncedFromRevision)
+  if (!matchesSelfConvergence) return
+  revision.value = activeUpdate.revision
+  current.value = { ...file, revision: activeUpdate.revision }
+  if (pendingSave && pendingSave.revision === activeUpdate.syncedFromRevision) {
+    pendingSave = { ...pendingSave, revision: activeUpdate.revision }
+  }
+  updateSummary(current.value)
+  if (dirty.value) void persistDraft()
+}
+
 onMounted(() => {
   if (!props.embedded && navigator.serviceWorker && import.meta.env.PROD) {
     const prepare = () => navigator.serviceWorker.controller?.postMessage({ type: 'prepare-drawing-reader', base: import.meta.env.BASE_URL })
@@ -1646,6 +1678,7 @@ onMounted(() => {
       window.removeEventListener('focus', prepare)
     })
   }
+  window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('hashchange', checkLibraryInstallLink)
   window.addEventListener('focus', refreshLibrary)
@@ -1671,6 +1704,7 @@ onBeforeUnmount(() => {
   libraryRequests.abort()
   ++loadToken
   openingRequest?.abort()
+  window.removeEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('hashchange', checkLibraryInstallLink)
   window.removeEventListener('focus', refreshLibrary)
@@ -1822,10 +1856,28 @@ if (localRouter) onBeforeRouteLeave(async to => {
   return hasDurableScene()
 })
 async function flushEmbedded() {
+  window.dispatchEvent(new Event('wao-flush-drawing'))
+  await nextTick()
   if (!(await settleEdits())) throw new Error(error.value || '画板尚未保存，请重试')
   await persistDraft()
   await saveNow()
   if (dirty.value || conflict.value) throw new Error(error.value || '画板尚未保存，请重试')
+}
+async function ensureLocalDraft() {
+  window.dispatchEvent(new Event('wao-flush-drawing'))
+  await nextTick()
+  if (dirty.value) await persistDraft()
+  return hasDurableScene()
+}
+function inspectUnsaved() {
+  return {
+    id: activeId.value,
+    title: current.value?.title || '未命名草图',
+    dirty: dirty.value,
+    conflict: conflict.value,
+    error: error.value,
+    durable: hasDurableScene(),
+  }
 }
 const collection = shallowRef<{ kind: 'drawing'; id: string; title: string; flush: () => Promise<number> }>()
 async function openInKnowledge() {
@@ -1882,6 +1934,9 @@ if (drawingWindow) {
 }
 defineExpose({
   flush: flushEmbedded,
+  ensureLocalDraft,
+  downloadDraft,
+  inspectUnsaved,
   prepareWindowMove,
   closeActiveDrawing,
   openShareMenu,
