@@ -308,9 +308,31 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     })
     await flushPromises()
 
-    const select = document.body.querySelector<HTMLSelectElement>('#orca-bot-select')!
-    expect(select.value).toBe('bot-a')
-    expect(select.querySelector<HTMLOptionElement>('option[value="bot-paused"]')?.disabled).toBe(true)
+    const botTrigger = document.body.querySelector<HTMLButtonElement>('#orca-bot-select')!
+    expect(botTrigger.getAttribute('role')).toBe('combobox')
+    expect(botTrigger.dataset.value).toBe('bot-a')
+    expect(botTrigger.getAttribute('aria-expanded')).toBe('false')
+
+    // 打开自定义 Bot 下拉，确认已暂停 Bot 禁用且支持键盘选择与 Esc 关闭
+    botTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await flushPromises()
+    expect(botTrigger.getAttribute('aria-expanded')).toBe('true')
+    const pausedOption = document.body.querySelector<HTMLButtonElement>(
+      '[role="option"][data-value="bot-paused"]',
+    )!
+    expect(pausedOption.disabled).toBe(true)
+    const activeOption = document.body.querySelector<HTMLButtonElement>(
+      '[role="option"][data-value="bot-a"]',
+    )!
+    expect(activeOption.getAttribute('aria-selected')).toBe('true')
+
+    // 下拉展开时按 ⌘Enter 不误触提交，Esc 收起下拉
+    activeOption.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }))
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(0)
+    activeOption.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(botTrigger.getAttribute('aria-expanded')).toBe('false')
 
     const newChatBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((b) =>
       b.textContent?.includes('新建独立对话'),
@@ -447,5 +469,109 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(document.body.textContent).toContain('已选 2 条消息 · 1 个附件')
     expect(document.body.textContent).toContain('[#21] Alice')
     expect(document.body.textContent).toContain('[#22] Bob')
+  })
+
+  it('支持多条超长消息边界展示、禁用音视频附件不可勾选及底栏复制内容', async () => {
+    const longToken = 'https://example.test/' + 'verylongsegment-'.repeat(12)
+    const boundaryPayload = extractChatOrcaPayload({
+      room: { id: '0123456789abcdef0123456789abcdef', direct: false },
+      roomTitle: '研发联调群',
+      messages: [
+        msg({ seq: 31, author: '林墨', body: `第一条超长消息：${longToken}` }),
+        msg({ seq: 32, author: '沈清', body: '附带规范与录屏', fileName: 'spec.pdf', mediaType: 'application/pdf' }),
+        msg({ seq: 33, author: '周遥', body: '第三条补充说明' }),
+      ],
+      pageAttachments: [{ seq: 32, idx: 1, fileName: 'demo.mp4', mediaType: 'video/mp4' }],
+      allRows: [],
+    })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const send = vi.fn().mockResolvedValue({
+      ok: true,
+      channel: 'agent_send',
+      mode: 'home',
+      botId: 'bot-1',
+      botName: 'Demo Dev',
+      handoffId: 'wao_boundary',
+    })
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [{ id: 'bot-1', name: 'Demo Dev', agent: 'antigravity', paused: false, specialty: '负责样式审查', hasHomeChat: true, chatCount: 1 }],
+      }),
+      send,
+      openBot: vi.fn().mockResolvedValue(true),
+    })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: boundaryPayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    expect(document.body.querySelectorAll('.orca-preview-item')).toHaveLength(3)
+    expect(document.body.textContent).toContain(longToken)
+    expect(document.body.textContent).toContain('暂不支持直接附带音视频文件')
+    const checkboxes = Array.from(document.body.querySelectorAll<HTMLInputElement>('.orca-att-check'))
+    expect(checkboxes).toHaveLength(2)
+    expect(checkboxes[0]!.disabled).toBe(false)
+    expect(checkboxes[0]!.checked).toBe(true)
+    expect(checkboxes[1]!.disabled).toBe(true)
+    expect(checkboxes[1]!.checked).toBe(false)
+
+    const copyBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('复制内容'),
+    )!
+    copyBtn.click()
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0]![0]).toContain(longToken)
+    expect(document.body.textContent).not.toContain('⌘Enter 发送')
+  })
+
+  it('主按钮快捷键键帽按操作系统分别显示 Ctrl+↵ 与 ⌘↵', async () => {
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [{ id: 'bot-1', name: 'Demo Dev', agent: 'antigravity', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 }],
+      }),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+    })
+
+    const originalPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform')
+    try {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+      wrapper = mount(OrcaHandoffDialog, {
+        attachTo: document.body,
+        props: { payload: basePayload, memberId: 'member-1' },
+      })
+      await flushPromises()
+      expect(document.body.querySelector('.orca-kbd')?.textContent?.trim()).toBe('Ctrl+↵')
+      wrapper.unmount()
+      document.body.replaceChildren()
+
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+      wrapper = mount(OrcaHandoffDialog, {
+        attachTo: document.body,
+        props: { payload: basePayload, memberId: 'member-1' },
+      })
+      await flushPromises()
+      expect(document.body.querySelector('.orca-kbd')?.textContent?.trim()).toBe('⌘↵')
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(Navigator.prototype, 'platform', originalPlatform)
+      }
+      Reflect.deleteProperty(navigator, 'platform')
+    }
   })
 })

@@ -13,11 +13,12 @@ const props = withDefaults(
     embedded?: boolean
     theme?: 'light' | 'dark'
     icon?: string
+    showIcon?: boolean
     closeDisabled?: boolean
     maskClosable?: boolean
     appearance?: 'default' | 'compact' | 'palette' | 'frameless'
   }>(),
-  { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', closeDisabled: false, maskClosable: true, appearance: 'default' },
+  { description: '', width: '1000px', height: 'min(760px, calc(100dvh - 48px))', embedded: false, icon: 'ri-sparkling-2-line', showIcon: undefined, closeDisabled: false, maskClosable: true, appearance: 'default' },
 )
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLElement>()
@@ -97,7 +98,12 @@ onBeforeUnmount(() => {
       <section
         ref="dialog"
         class="settings-dialog-shell"
-        :class="{ compact: appearance === 'compact', palette: appearance === 'palette', frameless: appearance === 'frameless' }"
+        :class="{
+          compact: appearance === 'compact',
+          'with-icon': showIcon ?? appearance !== 'compact',
+          palette: appearance === 'palette',
+          frameless: appearance === 'frameless',
+        }"
         :style="{ '--settings-dialog-width': width, '--settings-dialog-height': height }"
         :role="embedded ? 'region' : 'dialog'"
         :aria-modal="embedded ? undefined : true"
@@ -106,7 +112,7 @@ onBeforeUnmount(() => {
         @keydown="trap"
       >
         <header v-if="appearance !== 'palette' && appearance !== 'frameless'" class="dialog-heading">
-          <div v-if="appearance !== 'compact'" class="title-icon"><i :class="icon" aria-hidden="true"></i></div>
+          <div v-if="showIcon ?? appearance !== 'compact'" class="title-icon"><i :class="icon" aria-hidden="true"></i></div>
           <div class="dialog-title">
             <h2
               :class="{ 'limited-title': titleMaxLines && titleMaxLines > 0 }"
@@ -217,11 +223,32 @@ p {
   color: var(--wao-text-weak);
   cursor: pointer;
   font-size: 20px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.dialog-close:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .dialog-close:disabled { opacity: 0.5; cursor: wait; }
 .compact .dialog-heading { padding: var(--wao-space-2) var(--wao-space-3); border-bottom: 0; }
+.compact.with-icon .dialog-heading {
+  gap: 12px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+.compact.with-icon .title-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--wao-radius-nav);
+  font-size: var(--wao-font-section);
+}
+.compact.with-icon .dialog-title p {
+  margin-top: 2px;
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
+}
 .compact .dialog-heading h2 { font-size: var(--wao-font-section); }
 .compact .dialog-close { background: transparent; }
+.compact .dialog-close:hover:not(:disabled) { background: var(--wao-bg-hover); color: var(--wao-text); }
 .compact .dialog-footer { padding: var(--wao-space-2) var(--wao-space-3); }
 .settings-dialog-mask.mask-palette {
   align-items: flex-start;

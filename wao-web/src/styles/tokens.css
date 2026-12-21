@@ -152,6 +152,11 @@
   --wao-shadow-pop: 0 10px 30px rgba(16, 18, 28, 0.12);
   --wao-shadow-pop-2: 0 10px 30px rgba(16, 18, 28, 0.14);
   --wao-shadow-modal: 0 24px 64px rgba(16, 18, 28, 0.24);
+  --wao-focus-ring: 0 0 0 3px rgba(67, 88, 214, 0.14);
+  --wao-segment-track: var(--wao-bg-sub-2);
+  --wao-segment-active: var(--wao-bg-card);
+  --wao-kbd-bg: rgba(255, 255, 255, 0.14);
+  --wao-kbd-border: rgba(255, 255, 255, 0.3);
 
   /* 尺寸常量 */
   --wao-side-w: 236px;
@@ -506,6 +511,11 @@
   --wao-shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.36);
   --wao-shadow-pop-2: 0 10px 30px rgba(0, 0, 0, 0.42);
   --wao-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.52);
+  --wao-focus-ring: 0 0 0 3px rgba(130, 152, 255, 0.22);
+  --wao-segment-track: #181818;
+  --wao-segment-active: #2e2e2e;
+  --wao-kbd-bg: rgba(255, 255, 255, 0.14);
+  --wao-kbd-border: rgba(255, 255, 255, 0.28);
   --wao-mask-bg: #00000099;
   --wao-media-overlay-bg: rgba(10, 14, 20, 0.82);
   --wao-media-overlay-hover: rgba(10, 14, 20, 0.94);
@@ -910,6 +920,11 @@
   --wao-shadow-pop: 0 12px 34px rgba(3, 8, 22, 0.56);
   --wao-shadow-pop-2: 0 14px 38px rgba(3, 8, 22, 0.62);
   --wao-shadow-modal: 0 24px 68px rgba(2, 6, 18, 0.72);
+  --wao-focus-ring: 0 0 0 3px rgba(60, 230, 255, 0.2), 0 0 14px rgba(60, 230, 255, 0.14);
+  --wao-segment-track: #0b1124;
+  --wao-segment-active: #1b2a52;
+  --wao-kbd-bg: rgba(245, 248, 255, 0.14);
+  --wao-kbd-border: rgba(245, 248, 255, 0.3);
   --wao-mask-bg: rgba(4, 9, 24, 0.72);
 
   /* 侧栏与导航图标 */

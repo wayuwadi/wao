@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import type { MessageConversion } from '@/api/conversations'
 import {
   aggregateOrcaBots,
@@ -14,9 +14,11 @@ import {
   type OrcaAggregatedBot,
   type OrcaDispatch,
   type OrcaNode,
+  type OrcaNodeOnlineState,
 } from '@/api/orcaRelay'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { copyText } from '@/utils/clipboard'
 import {
   buildOrcaClipboardFallback,
@@ -81,6 +83,42 @@ const selectedAttachmentIds = ref<string[]>(
   props.payload.attachments.filter((att) => att.selectable).map((att) => att.id),
 )
 
+const botTriggerRef = ref<HTMLButtonElement | null>(null)
+const botListRef = ref<HTMLElement | null>(null)
+const botMenuOpen = ref(false)
+const botMenuWidth = ref('480px')
+const botListboxId = `orca-bot-list-${useId()}`
+
+const nodeTriggerRef = ref<HTMLButtonElement | null>(null)
+const nodeListRef = ref<HTMLElement | null>(null)
+const nodeMenuOpen = ref(false)
+const nodeMenuWidth = ref('480px')
+const nodeListboxId = `orca-node-list-${useId()}`
+
+const previewListRef = ref<HTMLElement | null>(null)
+const previewHasMoreBelow = ref(false)
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ||
+    navigator.platform ||
+    navigator.userAgent ||
+    ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
+const submitShortcutLabel = computed(() => (isApplePlatform() ? '⌘↵' : 'Ctrl+↵'))
+
+function syncPreviewOverflow() {
+  const el = previewListRef.value
+  if (!el) {
+    previewHasMoreBelow.value = false
+    return
+  }
+  previewHasMoreBelow.value = el.scrollHeight - el.scrollTop - el.clientHeight > 4
+}
+
 interface PendingRetryState {
   request: OrcaSendRequest
   retryRequestId: string
@@ -103,8 +141,18 @@ const selectedBot = computed<OrcaBotInfo | undefined>(() => {
   return raw ? { ...raw, chatCount: raw.hasHomeChat ? 1 : 0 } : undefined
 })
 const hasRemoteSelectableBots = computed(() => aggregatedBots.value.length > 0)
+const botSelectDisabled = computed(
+  () =>
+    sending.value ||
+    Boolean(pendingRetry.value) ||
+    (isRemoteMode.value ? !hasRemoteSelectableBots.value : !bots.value.length),
+)
+const instructionCount = computed(() => Array.from(instruction.value).length)
 const visibleAttachments = computed(() =>
   props.payload.attachments.filter((att) => !att.isQuote || includeQuotes.value),
+)
+const singleMessage = computed(() =>
+  props.payload.messages.length === 1 ? props.payload.messages[0] : null,
 )
 const textPreview = computed(() =>
   props.payload.messages
@@ -113,7 +161,9 @@ const textPreview = computed(() =>
     .trim(),
 )
 const previewHeading = computed(() => {
-  if (props.payload.messages.length <= 1) return '附带内容'
+  if (props.payload.messages.length <= 1) {
+    return props.payload.roomTitle ? `附带内容 · ${props.payload.roomTitle}` : '附带内容'
+  }
   const attCount = visibleAttachments.value.length
   return attCount > 0
     ? `已选 ${props.payload.messages.length} 条消息 · ${attCount} 个附件`
@@ -142,17 +192,26 @@ const existingTimeLabel = computed(() => {
   const mm = String(date.getMinutes()).padStart(2, '0')
   return `${hh}:${mm}`
 })
-const nodeStatusText = computed(() => {
+const nodeStatusHeadline = computed(() => {
   const node = selectedNode.value
   if (!node) return ''
-  const platform = formatOrcaPlatformLabel(node.platform)
-  if (node.onlineState === 'online') {
-    return `「${node.deviceLabel}」（${platform}）在线 · 预计数秒内自动投递`
-  }
-  if (node.onlineState === 'sleeping_or_stale') {
-    return `「${node.deviceLabel}」（${platform}）可能休眠 · 提交后排队等待认领（12h 内有效）`
-  }
-  return `「${node.deviceLabel}」（${platform}）当前离线 · 提交后排队等待上线自动执行（12h 内有效，认领前可取消）`
+  if (node.onlineState === 'online') return '在线直连'
+  if (node.onlineState === 'sleeping_or_stale') return '节点可能休眠'
+  return '当前离线排队'
+})
+const nodeStatusHint = computed(() => {
+  const node = selectedNode.value
+  if (!node) return ''
+  if (node.onlineState === 'online') return '预计数秒内自动投递'
+  if (node.onlineState === 'sleeping_or_stale') return '排队等待认领 · 12h 内有效'
+  return '上线后自动执行 · 12h 内有效，认领前可取消'
+})
+const hasExecutionNodeField = computed(() => isRemoteMode.value && nodes.value.length > 0)
+const selectedBotTriggerPill = computed(() => {
+  if (!selectedBot.value) return ''
+  if (selectedBot.value.paused) return '已暂停'
+  if (hasExecutionNodeField.value) return ''
+  return selectedBot.value.agent || ''
 })
 const canSend = computed(() => {
   if (loading.value || sending.value || !installed.value || !running.value) return false
@@ -166,44 +225,169 @@ const canSend = computed(() => {
   }
   return true
 })
+const submitLabel = computed(() => {
+  if (isRemoteMode.value) {
+    if (sending.value) return '提交中…'
+    return selectedNode.value?.onlineState === 'online' ? '远程发送到 Orca' : '提交排队等待上线'
+  }
+  if (sending.value) return '发送中…'
+  if (pendingRetry.value) return '安全重试（不重复发送）'
+  return '发送到 Orca'
+})
 
 function formatShortTime(value?: string): string {
   if (!value) return ''
   return value.replace('T', ' ').slice(5, 16)
 }
 
-function remoteBotOptionLabel(entry: OrcaAggregatedBot): string {
-  const host = entry.preferredNode
-  if (entry.bot.paused) {
-    return `${entry.bot.name}（已暂停 · ${host.deviceLabel}）`
-  }
-  return `${entry.bot.name}（${host.deviceLabel} · ${NODE_STATE_LABELS[host.onlineState]}）`
+function platformIconClass(platform?: string | null): string {
+  const normalized = (platform ?? '').trim().toLowerCase()
+  if (normalized === 'windows' || normalized === 'win32') return 'ri-windows-line'
+  if (normalized === 'macos' || normalized === 'darwin') return 'ri-macbook-line'
+  if (normalized === 'linux') return 'ri-ubuntu-line'
+  return 'ri-computer-line'
 }
 
-function remoteNodeOptionLabel(node: OrcaNode): string {
-  return `${node.deviceLabel} · ${formatOrcaPlatformLabel(node.platform)}（${NODE_STATE_LABELS[node.onlineState]}）`
+function botDotClass(paused: boolean, state?: OrcaNodeOnlineState): string {
+  if (paused) return 'is-paused'
+  return state ? `is-${state}` : 'is-online'
 }
 
-function handleBotSelectChange(event: Event) {
-  const nextBotId = (event.target as HTMLSelectElement).value
+function activeBotCount(node: OrcaNode): number {
+  return node.bots.filter((bot) => !bot.paused).length
+}
+
+function measureMenuWidth(triggerEl: HTMLButtonElement | null): string {
+  const width = Math.round(triggerEl?.getBoundingClientRect().width ?? 0)
+  return `${Math.max(260, width || 480)}px`
+}
+
+function optionButtons(listEl: HTMLElement | null): HTMLButtonElement[] {
+  return [...(listEl?.querySelectorAll<HTMLButtonElement>('button[role="option"]:not(:disabled)') ?? [])]
+}
+
+async function openBotMenu(focusTarget: 'selected' | 'first' | 'last' = 'selected') {
+  if (botSelectDisabled.value) return
+  nodeMenuOpen.value = false
+  botMenuWidth.value = measureMenuWidth(botTriggerRef.value)
+  botMenuOpen.value = true
+  await nextTick()
+  const buttons = optionButtons(botListRef.value)
+  if (!buttons.length) return
+  const target =
+    focusTarget === 'first'
+      ? buttons[0]
+      : focusTarget === 'last'
+        ? buttons[buttons.length - 1]
+        : buttons.find((btn) => btn.getAttribute('aria-selected') === 'true') ?? buttons[0]
+  target?.scrollIntoView?.({ block: 'nearest' })
+  target?.focus({ preventScroll: true })
+}
+
+function closeBotMenu(restoreFocus = false) {
+  botMenuOpen.value = false
+  if (restoreFocus) botTriggerRef.value?.focus({ preventScroll: true })
+}
+
+function toggleBotMenu() {
+  if (botSelectDisabled.value) return
+  if (botMenuOpen.value) closeBotMenu(false)
+  else void openBotMenu('selected')
+}
+
+function selectBot(nextBotId: string, paused = false) {
+  if (paused) return
   selectedBotId.value = nextBotId
-  if (!isRemoteMode.value) return
-  const entry = aggregatedBots.value.find((item) => item.bot.id === nextBotId)
-  if (entry) {
-    selectedNodeId.value = entry.preferredNode.deviceId
+  if (isRemoteMode.value) {
+    const entry = aggregatedBots.value.find((item) => item.bot.id === nextBotId)
+    if (entry) {
+      selectedNodeId.value = entry.preferredNode.deviceId
+    }
+  }
+  closeBotMenu(true)
+}
+
+async function openNodeMenu(focusTarget: 'selected' | 'first' | 'last' = 'selected') {
+  if (sending.value) return
+  botMenuOpen.value = false
+  nodeMenuWidth.value = measureMenuWidth(nodeTriggerRef.value)
+  nodeMenuOpen.value = true
+  await nextTick()
+  const buttons = optionButtons(nodeListRef.value)
+  if (!buttons.length) return
+  const target =
+    focusTarget === 'first'
+      ? buttons[0]
+      : focusTarget === 'last'
+        ? buttons[buttons.length - 1]
+        : buttons.find((btn) => btn.getAttribute('aria-selected') === 'true') ?? buttons[0]
+  target?.scrollIntoView?.({ block: 'nearest' })
+  target?.focus({ preventScroll: true })
+}
+
+function closeNodeMenu(restoreFocus = false) {
+  nodeMenuOpen.value = false
+  if (restoreFocus) nodeTriggerRef.value?.focus({ preventScroll: true })
+}
+
+function toggleNodeMenu() {
+  if (sending.value) return
+  if (nodeMenuOpen.value) closeNodeMenu(false)
+  else void openNodeMenu('selected')
+}
+
+function selectNode(nextNodeId: string) {
+  selectedNodeId.value = nextNodeId
+  if (isRemoteMode.value) {
+    const node = nodes.value.find((item) => item.deviceId === nextNodeId)
+    if (node) {
+      const stillHosted = node.bots.some((item) => item.id === selectedBotId.value && !item.paused)
+      if (!stillHosted) {
+        const fallback = node.bots.find((item) => !item.paused)
+        selectedBotId.value = fallback?.id ?? ''
+      }
+    }
+  }
+  closeNodeMenu(true)
+}
+
+function onTriggerKeydown(
+  event: KeyboardEvent,
+  disabled: boolean,
+  openFn: (target: 'selected' | 'first' | 'last') => Promise<void>,
+) {
+  if (disabled) return
+  if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    void openFn('selected')
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    void openFn('last')
   }
 }
 
-function handleNodeSelectChange(event: Event) {
-  const nextNodeId = (event.target as HTMLSelectElement).value
-  selectedNodeId.value = nextNodeId
-  if (!isRemoteMode.value) return
-  const node = nodes.value.find((item) => item.deviceId === nextNodeId)
-  if (!node) return
-  const stillHosted = node.bots.some((item) => item.id === selectedBotId.value && !item.paused)
-  if (!stillHosted) {
-    const fallback = node.bots.find((item) => !item.paused)
-    selectedBotId.value = fallback?.id ?? ''
+function onMenuKeydown(
+  event: KeyboardEvent,
+  listEl: HTMLElement | null,
+  closeFn: (restoreFocus: boolean) => void,
+) {
+  const buttons = optionButtons(listEl)
+  if (!buttons.length) return
+  const currentIndex = buttons.findIndex((btn) => btn === document.activeElement)
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    buttons[(currentIndex + 1 + buttons.length) % buttons.length]?.focus()
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    buttons[(currentIndex - 1 + buttons.length) % buttons.length]?.focus()
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    buttons[0]?.focus()
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    buttons[buttons.length - 1]?.focus()
+  } else if (event.key === 'Tab') {
+    closeFn(false)
   }
 }
 
@@ -488,7 +672,7 @@ async function submit() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (event.isComposing || botMenuOpen.value || nodeMenuOpen.value) return
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
     event.preventDefault()
     void submit()
@@ -498,15 +682,26 @@ function handleKeydown(event: KeyboardEvent) {
 onMounted(() => {
   void fetchBots()
 })
+
+watch(
+  [loading, () => props.payload.messages.length],
+  async () => {
+    await nextTick()
+    syncPreviewOverflow()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <SettingsDialogShell
     title="转到 Orca 去实现"
+    description="整理所选聊天上下文并派发至目标 Bot 执行"
     icon="ri-terminal-box-line"
     width="560px"
     height="auto"
     appearance="compact"
+    :show-icon="true"
     :close-disabled="sending"
     @close="emit('close')"
   >
@@ -523,7 +718,7 @@ onMounted(() => {
       </div>
 
       <p v-if="loading" class="orca-state" role="status">
-        <i class="ri-loader-4-line" aria-hidden="true" />
+        <i class="ri-loader-4-line orca-spin" aria-hidden="true" />
         {{ isRemoteMode ? '正在查询执行节点…' : '正在连接本机 Orca…' }}
       </p>
 
@@ -558,77 +753,243 @@ onMounted(() => {
 
         <div
           v-if="isRemoteMode && selectedNode"
-          class="orca-node-status"
+          class="orca-route-bar"
           :class="`is-${selectedNode.onlineState}`"
           role="status"
         >
-          <span class="orca-node-dot" aria-hidden="true" />
-          <span>{{ nodeStatusText }}</span>
+          <div class="orca-route-main">
+            <span class="orca-status-dot" :class="`is-${selectedNode.onlineState}`" aria-hidden="true" />
+            <span class="orca-route-title">{{ nodeStatusHeadline }}</span>
+          </div>
+          <span class="orca-route-hint">{{ nodeStatusHint }}</span>
         </div>
 
         <div class="orca-field">
-          <label for="orca-bot-select">目标 Bot</label>
-          <select
+          <div class="orca-field-head">
+            <label for="orca-bot-select">目标 Bot</label>
+            <span v-if="isRemoteMode && aggregatedBots.length" class="orca-field-meta">
+              {{ aggregatedBots.length }} 个节点 Bot
+            </span>
+          </div>
+          <button
             id="orca-bot-select"
-            :value="selectedBotId"
-            class="orca-select"
-            :disabled="
-              sending ||
-              Boolean(pendingRetry) ||
-              (isRemoteMode ? !hasRemoteSelectableBots : !bots.length)
-            "
-            @change="handleBotSelectChange"
+            ref="botTriggerRef"
+            type="button"
+            class="orca-picker-trigger"
+            :class="{ open: botMenuOpen }"
+            role="combobox"
+            aria-haspopup="listbox"
+            aria-label="目标 Bot"
+            :aria-expanded="botMenuOpen"
+            :aria-controls="botMenuOpen ? botListboxId : undefined"
+            :data-value="selectedBotId"
+            :disabled="botSelectDisabled"
+            @click.stop="toggleBotMenu"
+            @keydown="onTriggerKeydown($event, botSelectDisabled, openBotMenu)"
           >
-            <template v-if="isRemoteMode">
-              <option v-if="!hasRemoteSelectableBots" value="">未发现可用 Bot</option>
-              <option
-                v-for="entry in aggregatedBots"
-                :key="entry.bot.id"
-                :value="entry.bot.id"
-                :disabled="entry.bot.paused"
-              >
-                {{ remoteBotOptionLabel(entry) }}
-              </option>
-            </template>
-            <template v-else>
-              <option v-if="!bots.length" value="">未发现可用 Bot</option>
-              <option v-for="bot in bots" :key="bot.id" :value="bot.id" :disabled="bot.paused">
-                {{ bot.name }}{{ bot.paused ? '（已暂停）' : '' }}
-              </option>
-            </template>
-          </select>
-          <p v-if="isRemoteMode && selectedNode && selectedBot" class="orca-help">
-            将由「{{ selectedNode.deviceLabel }}」（{{ formatOrcaPlatformLabel(selectedNode.platform) }} ·
-            {{ NODE_STATE_LABELS[selectedNode.onlineState] }}）执行<template v-if="selectedBot.specialty"> · {{ selectedBot.specialty }}</template>
-          </p>
-          <p v-else-if="selectedBot?.specialty" class="orca-help">{{ selectedBot.specialty }}</p>
+            <span class="orca-picker-value" :class="{ placeholder: !selectedBot }">
+              <i
+                class="ri-robot-2-line orca-bot-icon"
+                :class="{ 'is-paused': selectedBot?.paused }"
+                aria-hidden="true"
+              />
+              <span class="orca-picker-name">{{ selectedBot?.name || '未发现可用 Bot' }}</span>
+            </span>
+            <span
+              v-if="selectedBotTriggerPill"
+              class="orca-picker-pill"
+              :class="{ 'is-paused': selectedBot?.paused }"
+            >
+              {{ selectedBotTriggerPill }}
+            </span>
+            <i class="ri-arrow-down-s-line orca-picker-caret" aria-hidden="true" />
+          </button>
+          <WaoPopover
+            v-if="botMenuOpen && botTriggerRef"
+            :anchor="botTriggerRef"
+            :width="botMenuWidth"
+            :align-start="true"
+            class="orca-select-popover"
+            @close="closeBotMenu(false)"
+          >
+            <div
+              :id="botListboxId"
+              ref="botListRef"
+              class="orca-picker-list"
+              role="listbox"
+              aria-label="目标 Bot"
+              @keydown="onMenuKeydown($event, botListRef, closeBotMenu)"
+            >
+              <template v-if="isRemoteMode">
+                <p v-if="!hasRemoteSelectableBots" class="orca-picker-empty">未发现可用 Bot</p>
+                <button
+                  v-for="entry in aggregatedBots"
+                  :key="entry.bot.id"
+                  type="button"
+                  class="orca-picker-option"
+                  role="option"
+                  :data-value="entry.bot.id"
+                  :aria-selected="entry.bot.id === selectedBotId"
+                  :disabled="entry.bot.paused"
+                  @click="selectBot(entry.bot.id, entry.bot.paused)"
+                >
+                  <span
+                    class="orca-status-dot"
+                    :class="botDotClass(entry.bot.paused, entry.preferredNode.onlineState)"
+                    aria-hidden="true"
+                  />
+                  <span class="orca-option-copy">
+                    <span class="orca-option-row">
+                      <span class="orca-option-title">{{ entry.bot.name }}</span>
+                      <span
+                        class="orca-option-badge"
+                        :class="entry.bot.paused ? 'is-paused' : `is-${entry.preferredNode.onlineState}`"
+                      >
+                        {{
+                          entry.bot.paused
+                            ? `${entry.preferredNode.deviceLabel} · 已暂停`
+                            : `${entry.preferredNode.deviceLabel} · ${NODE_STATE_LABELS[entry.preferredNode.onlineState]}`
+                        }}
+                      </span>
+                    </span>
+                    <small v-if="entry.bot.specialty" class="orca-option-desc">{{ entry.bot.specialty }}</small>
+                  </span>
+                  <i
+                    v-if="entry.bot.id === selectedBotId"
+                    class="ri-check-line orca-option-check"
+                    aria-hidden="true"
+                  />
+                </button>
+              </template>
+              <template v-else>
+                <p v-if="!bots.length" class="orca-picker-empty">未发现可用 Bot</p>
+                <button
+                  v-for="bot in bots"
+                  :key="bot.id"
+                  type="button"
+                  class="orca-picker-option"
+                  role="option"
+                  :data-value="bot.id"
+                  :aria-selected="bot.id === selectedBotId"
+                  :disabled="bot.paused"
+                  @click="selectBot(bot.id, bot.paused)"
+                >
+                  <span class="orca-status-dot" :class="botDotClass(bot.paused)" aria-hidden="true" />
+                  <span class="orca-option-copy">
+                    <span class="orca-option-row">
+                      <span class="orca-option-title">{{ bot.name }}</span>
+                      <span v-if="bot.paused" class="orca-option-badge is-paused">已暂停</span>
+                      <span v-else-if="bot.agent" class="orca-option-badge">{{ bot.agent }}</span>
+                    </span>
+                    <small v-if="bot.specialty" class="orca-option-desc">{{ bot.specialty }}</small>
+                  </span>
+                  <i
+                    v-if="bot.id === selectedBotId"
+                    class="ri-check-line orca-option-check"
+                    aria-hidden="true"
+                  />
+                </button>
+              </template>
+            </div>
+          </WaoPopover>
+          <p v-if="selectedBot?.specialty" class="orca-help">{{ selectedBot.specialty }}</p>
         </div>
 
         <div v-if="isRemoteMode && nodes.length > 0" class="orca-field">
-          <label v-if="nodes.length > 1" for="orca-node-select">执行节点</label>
-          <span v-else class="orca-label">执行节点</span>
-          <select
-            v-if="nodes.length > 1"
-            id="orca-node-select"
-            :value="selectedNodeId"
-            class="orca-select"
-            :disabled="sending"
-            @change="handleNodeSelectChange"
-          >
-            <option v-for="node in nodes" :key="node.deviceId" :value="node.deviceId">
-              {{ remoteNodeOptionLabel(node) }}
-            </option>
-          </select>
+          <div class="orca-field-head">
+            <label v-if="nodes.length > 1" for="orca-node-select">执行节点</label>
+            <span v-else class="orca-label">执行节点</span>
+            <span v-if="nodes.length > 1" class="orca-field-meta">随 Bot 自动联动</span>
+          </div>
+          <template v-if="nodes.length > 1">
+            <button
+              id="orca-node-select"
+              ref="nodeTriggerRef"
+              type="button"
+              class="orca-picker-trigger"
+              :class="{ open: nodeMenuOpen }"
+              role="combobox"
+              aria-haspopup="listbox"
+              aria-label="执行节点"
+              :aria-expanded="nodeMenuOpen"
+              :aria-controls="nodeMenuOpen ? nodeListboxId : undefined"
+              :data-value="selectedNodeId"
+              :disabled="sending"
+              @click.stop="toggleNodeMenu"
+              @keydown="onTriggerKeydown($event, sending, openNodeMenu)"
+            >
+              <span v-if="selectedNode" class="orca-picker-value">
+                <span class="orca-status-dot" :class="`is-${selectedNode.onlineState}`" aria-hidden="true" />
+                <i :class="platformIconClass(selectedNode.platform)" class="orca-platform-icon" aria-hidden="true" />
+                <span class="orca-picker-name">{{ selectedNode.deviceLabel }}</span>
+              </span>
+              <span v-else class="orca-picker-value placeholder">
+                <span class="orca-picker-name">请选择执行节点</span>
+              </span>
+              <span v-if="selectedNode" class="orca-picker-badges">
+                <span class="orca-node-badge">{{ formatOrcaPlatformLabel(selectedNode.platform) }}</span>
+                <span class="orca-node-badge" :class="`is-${selectedNode.onlineState}`">
+                  {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
+                </span>
+              </span>
+              <i class="ri-arrow-down-s-line orca-picker-caret" aria-hidden="true" />
+            </button>
+            <WaoPopover
+              v-if="nodeMenuOpen && nodeTriggerRef"
+              :anchor="nodeTriggerRef"
+              :width="nodeMenuWidth"
+              :align-start="true"
+              class="orca-select-popover"
+              @close="closeNodeMenu(false)"
+            >
+              <div
+                :id="nodeListboxId"
+                ref="nodeListRef"
+                class="orca-picker-list"
+                role="listbox"
+                aria-label="执行节点"
+                @keydown="onMenuKeydown($event, nodeListRef, closeNodeMenu)"
+              >
+                <button
+                  v-for="node in nodes"
+                  :key="node.deviceId"
+                  type="button"
+                  class="orca-picker-option"
+                  role="option"
+                  :data-value="node.deviceId"
+                  :aria-selected="node.deviceId === selectedNodeId"
+                  @click="selectNode(node.deviceId)"
+                >
+                  <span class="orca-status-dot" :class="`is-${node.onlineState}`" aria-hidden="true" />
+                  <span class="orca-option-copy">
+                    <span class="orca-option-row">
+                      <i :class="platformIconClass(node.platform)" class="orca-platform-icon" aria-hidden="true" />
+                      <span class="orca-option-title">{{ node.deviceLabel }}</span>
+                      <span class="orca-node-badge">{{ formatOrcaPlatformLabel(node.platform) }}</span>
+                      <span class="orca-node-badge" :class="`is-${node.onlineState}`">
+                        {{ NODE_STATE_LABELS[node.onlineState] }}
+                      </span>
+                    </span>
+                    <small class="orca-option-desc">{{ activeBotCount(node) }} 个可用 Bot</small>
+                  </span>
+                  <i
+                    v-if="node.deviceId === selectedNodeId"
+                    class="ri-check-line orca-option-check"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </WaoPopover>
+          </template>
           <div v-else-if="selectedNode" class="orca-node-readonly" role="group" aria-label="执行节点">
+            <span class="orca-status-dot" :class="`is-${selectedNode.onlineState}`" aria-hidden="true" />
+            <i :class="platformIconClass(selectedNode.platform)" class="orca-platform-icon" aria-hidden="true" />
             <span class="orca-node-readonly-name">{{ selectedNode.deviceLabel }}</span>
             <span class="orca-node-badge">{{ formatOrcaPlatformLabel(selectedNode.platform) }}</span>
             <span class="orca-node-badge" :class="`is-${selectedNode.onlineState}`">
               {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
             </span>
           </div>
-          <p v-if="nodes.length > 1" class="orca-help">
-            切换目标 Bot 会自动联动其在线宿主机，也可手动指定其他执行节点。
-          </p>
         </div>
 
         <div class="orca-field">
@@ -643,7 +1004,9 @@ onMounted(() => {
               :disabled="sending || Boolean(pendingRetry)"
               @click="mode = 'home'"
             >
-              主对话（推荐）
+              <i class="ri-chat-3-line" aria-hidden="true" />
+              <span>主对话</span>
+              <span class="orca-mode-tag">推荐</span>
             </button>
             <button
               type="button"
@@ -654,7 +1017,8 @@ onMounted(() => {
               :disabled="sending || Boolean(pendingRetry)"
               @click="mode = 'new_chat'"
             >
-              新建独立对话
+              <i class="ri-chat-new-line" aria-hidden="true" />
+              <span>新建独立对话</span>
             </button>
           </div>
           <p class="orca-help">
@@ -667,7 +1031,12 @@ onMounted(() => {
         </div>
 
         <div class="orca-field">
-          <label for="orca-instruction">补充指令（可选）</label>
+          <div class="orca-field-head">
+            <label for="orca-instruction">补充指令<span class="orca-optional">（可选）</span></label>
+            <span v-if="instructionCount > 0" class="orca-field-meta wao-tabular">
+              {{ instructionCount }} / {{ MAX_INSTRUCTION_CHARS }}
+            </span>
+          </div>
           <textarea
             id="orca-instruction"
             v-model="instruction"
@@ -676,71 +1045,99 @@ onMounted(() => {
             autofocus
             :maxlength="MAX_INSTRUCTION_CHARS"
             :disabled="sending || Boolean(pendingRetry)"
-            placeholder="例如：先排查原因出方案，暂不改代码（⌘Enter 发送）"
+            placeholder="例如：先排查原因出方案，暂不改代码"
           />
         </div>
 
         <div class="orca-preview">
           <div class="orca-preview-head">
-            <strong>{{ previewHeading }}</strong>
+            <span class="orca-preview-heading">
+              <i class="ri-chat-quote-line" aria-hidden="true" />
+              <strong>{{ previewHeading }}</strong>
+            </span>
             <label v-if="payload.quotes.length" class="orca-quote-toggle">
               <input
                 v-model="includeQuotes"
                 type="checkbox"
                 :disabled="sending || Boolean(pendingRetry)"
               />
-              包含引用上下文
+              <span>包含引用上下文</span>
             </label>
           </div>
-          <ul v-if="payload.messages.length > 1" class="orca-preview-list">
-            <li v-for="item in payload.messages" :key="item.seq" class="orca-preview-item">
-              <div class="orca-preview-meta">
-                <span>[#{{ item.seq }}] {{ item.author }}</span>
-                <time v-if="item.createdAt">{{ formatShortTime(item.createdAt) }}</time>
-              </div>
-              <p class="orca-preview-item-body">{{ item.textWithMarkers || '（仅附件消息）' }}</p>
-            </li>
-          </ul>
-          <p v-else class="orca-preview-text">{{ textPreview }}</p>
-
-          <div v-if="visibleAttachments.length" class="orca-attachments">
-            <label
-              v-for="att in visibleAttachments"
-              :key="att.id"
-              class="orca-att-item"
-              :class="{ disabled: !att.selectable }"
+          <div class="orca-preview-body">
+            <ul
+              v-if="payload.messages.length > 1"
+              ref="previewListRef"
+              class="orca-preview-list"
+              :class="{ 'has-more-below': previewHasMoreBelow }"
+              @scroll="syncPreviewOverflow"
             >
-              <input
-                type="checkbox"
-                :checked="att.selectable && selectedAttachmentIds.includes(att.id)"
-                :disabled="!att.selectable || sending || Boolean(pendingRetry)"
-                @change="toggleAttachment(att.id, ($event.target as HTMLInputElement).checked)"
-              />
-              <img
-                v-if="att.isImage"
-                class="orca-att-thumb"
-                :src="imagePreviewSrc(att.path)"
-                :alt="att.fileName"
-              />
-              <i v-else class="ri-file-line orca-att-icon" aria-hidden="true" />
-              <span class="orca-att-meta">
-                <span class="orca-att-name">{{ att.marker }} {{ att.fileName }}</span>
-                <small v-if="att.disabledReason" class="orca-att-reason">{{
-                  att.disabledReason
-                }}</small>
-              </span>
-            </label>
+              <li v-for="item in payload.messages" :key="item.seq" class="orca-preview-item">
+                <div class="orca-preview-meta">
+                  <span class="orca-preview-author">[#{{ item.seq }}] {{ item.author }}</span>
+                  <time v-if="item.createdAt" class="wao-tabular">{{ formatShortTime(item.createdAt) }}</time>
+                </div>
+                <p class="orca-preview-item-body">{{ item.textWithMarkers || '（仅附件消息）' }}</p>
+              </li>
+            </ul>
+            <div v-else class="orca-preview-single">
+              <div v-if="singleMessage" class="orca-preview-meta">
+                <span class="orca-preview-author">{{ singleMessage.author }}</span>
+                <time v-if="singleMessage.createdAt" class="wao-tabular">{{ formatShortTime(singleMessage.createdAt) }}</time>
+              </div>
+              <p class="orca-preview-text">{{ textPreview }}</p>
+            </div>
+
+            <div v-if="visibleAttachments.length" class="orca-attachments">
+              <label
+                v-for="att in visibleAttachments"
+                :key="att.id"
+                class="orca-att-item"
+                :class="{ disabled: !att.selectable }"
+              >
+                <input
+                  type="checkbox"
+                  class="orca-att-check"
+                  :checked="att.selectable && selectedAttachmentIds.includes(att.id)"
+                  :disabled="!att.selectable || sending || Boolean(pendingRetry)"
+                  @change="toggleAttachment(att.id, ($event.target as HTMLInputElement).checked)"
+                />
+                <img
+                  v-if="att.isImage"
+                  class="orca-att-thumb"
+                  :src="imagePreviewSrc(att.path)"
+                  :alt="att.fileName"
+                />
+                <span v-else class="orca-att-icon-box" aria-hidden="true">
+                  <i class="ri-file-text-line" />
+                </span>
+                <span class="orca-att-meta">
+                  <span class="orca-att-title-row">
+                    <span class="orca-att-marker">{{ att.marker }}</span>
+                    <span class="orca-att-name">{{ att.fileName }}</span>
+                  </span>
+                  <small v-if="att.disabledReason" class="orca-att-reason">{{
+                    att.disabledReason
+                  }}</small>
+                </span>
+              </label>
+            </div>
           </div>
         </div>
 
         <div v-if="isRemoteMode && queuedDispatches.length" class="orca-queue">
-          <strong class="orca-queue-head">本会话排队中（{{ queuedDispatches.length }}）</strong>
+          <div class="orca-queue-head">
+            <i class="ri-time-line" aria-hidden="true" />
+            <strong>本会话排队中（{{ queuedDispatches.length }}）</strong>
+          </div>
           <div v-for="job in queuedDispatches" :key="job.id" class="orca-queue-item">
             <span class="orca-queue-meta">
-              {{ job.botName }} · {{ job.seqs.length }} 条消息
+              <span class="orca-queue-bot">{{ job.botName }}</span>
+              <span class="orca-queue-sep" aria-hidden="true">·</span>
+              <span>{{ job.seqs.length }} 条消息</span>
             </span>
             <WaoButton
-              size="small"
+              class="orca-queue-cancel"
               :loading="cancellingDispatchId === job.id"
               :disabled="sending"
               @click="cancelQueued(job)"
@@ -756,31 +1153,37 @@ onMounted(() => {
 
     <template #footer>
       <div class="orca-footer">
-        <WaoButton v-if="!isRemoteMode && pendingRetry" :disabled="sending" @click="discardRetry">
-          放弃重试
-        </WaoButton>
-        <WaoButton :disabled="sending" @click="emit('close')">取消</WaoButton>
         <WaoButton
-          v-if="installed && running"
-          variant="primary"
-          :disabled="!canSend"
-          :loading="sending"
-          @click="submit"
+          v-if="!loading && installed && running"
+          variant="ghost"
+          class="orca-footer-copy"
+          :disabled="sending"
+          @click="copyFallbackPrompt"
         >
-          {{
-            isRemoteMode
-              ? sending
-                ? '提交中…'
-                : selectedNode?.onlineState === 'online'
-                  ? '远程发送到 Orca（⌘Enter）'
-                  : '提交排队等待上线（⌘Enter）'
-              : sending
-                ? '发送中…'
-                : pendingRetry
-                  ? '安全重试（不重复发送）'
-                  : '发送到 Orca（⌘Enter）'
-          }}
+          <i class="ri-file-copy-line" aria-hidden="true" />
+          复制内容
         </WaoButton>
+        <div class="orca-footer-actions">
+          <WaoButton v-if="!isRemoteMode && pendingRetry" :disabled="sending" @click="discardRetry">
+            放弃重试
+          </WaoButton>
+          <WaoButton :disabled="sending" @click="emit('close')">取消</WaoButton>
+          <WaoButton
+            v-if="installed && running"
+            variant="primary"
+            :disabled="!canSend"
+            :loading="sending"
+            @click="submit"
+          >
+            <i
+              v-if="!sending"
+              :class="isRemoteMode && selectedNode?.onlineState !== 'online' ? 'ri-time-line' : 'ri-send-plane-2-line'"
+              aria-hidden="true"
+            />
+            <span>{{ submitLabel }}</span>
+            <kbd v-if="!sending && !pendingRetry" class="orca-kbd" aria-hidden="true">{{ submitShortcutLabel }}</kbd>
+          </WaoButton>
+        </div>
       </div>
     </template>
   </SettingsDialogShell>
@@ -790,39 +1193,57 @@ onMounted(() => {
 .orca-dialog {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-2);
-  padding: 0 var(--wao-space-3) var(--wao-space-2);
+  gap: 12px;
+  padding: var(--wao-space-2) var(--wao-space-3);
   color: var(--wao-text);
   font-size: var(--wao-font-body);
 }
 
 .orca-notice {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--wao-space-1);
-  padding: var(--wao-space-1) 12px;
+  padding: 9px 12px;
   border: 1px solid var(--wao-primary-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-primary-tint);
   color: var(--wao-primary-text);
   font-size: var(--wao-font-help);
+  line-height: 1.5;
+}
+
+.orca-notice i {
+  flex-shrink: 0;
+  margin-top: 2px;
+  font-size: var(--wao-font-body);
 }
 
 .orca-state {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--wao-space-1);
   margin: 0;
-  padding: var(--wao-space-2) 0;
+  padding: var(--wao-space-4) 0;
   color: var(--wao-text-3);
   font-size: var(--wao-font-body);
+}
+
+.orca-spin {
+  animation: orca-spin 1s linear infinite;
+}
+
+@keyframes orca-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .orca-alert {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-1);
-  padding: 12px var(--wao-space-2);
+  gap: 12px;
+  padding: 14px var(--wao-space-2);
   border: 1px solid var(--wao-warning-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-warning-bg);
@@ -832,6 +1253,7 @@ onMounted(() => {
 
 .orca-alert p {
   margin: 0;
+  line-height: 1.55;
 }
 
 .orca-alert-actions {
@@ -840,10 +1262,99 @@ onMounted(() => {
   gap: var(--wao-space-1);
 }
 
+.orca-route-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  font-size: var(--wao-font-help);
+  line-height: 1.45;
+}
+
+.orca-route-bar.is-online {
+  border-color: var(--wao-success-line);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.orca-route-bar.is-sleeping_or_stale,
+.orca-route-bar.is-offline {
+  border-color: var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+
+.orca-route-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.orca-route-title {
+  font-weight: var(--wao-weight-heading);
+  overflow-wrap: anywhere;
+}
+
+.orca-route-hint {
+  font-size: var(--wao-font-caption);
+  opacity: 0.88;
+}
+
+.orca-status-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--wao-text-weak);
+}
+
+.orca-status-dot.is-online {
+  background: var(--wao-success);
+}
+
+.orca-status-dot.is-sleeping_or_stale,
+.orca-status-dot.is-offline {
+  background: var(--wao-warning);
+}
+
+.orca-status-dot.is-paused,
+.orca-status-dot.is-muted {
+  background: var(--wao-text-faint);
+}
+
+.orca-platform-icon {
+  flex-shrink: 0;
+  font-size: var(--wao-font-body);
+  opacity: 0.85;
+}
+
+.orca-bot-icon {
+  flex-shrink: 0;
+  font-size: var(--wao-font-section);
+  color: var(--wao-primary-text);
+}
+
+.orca-bot-icon.is-paused {
+  color: var(--wao-text-weak);
+}
+
 .orca-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.orca-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
 }
 
 .orca-field label,
@@ -851,67 +1362,355 @@ onMounted(() => {
   font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text-2);
+  line-height: 1.4;
 }
 
-.orca-select,
-.orca-textarea {
-  box-sizing: border-box;
+.orca-optional {
+  font-weight: var(--wao-weight-body);
+  color: var(--wao-text-3);
+}
+
+.orca-field-meta {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.4;
+}
+
+.orca-picker-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
   width: 100%;
+  min-width: 0;
+  min-height: var(--wao-control-height);
+  padding: 6px 10px 6px 12px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   color: var(--wao-text);
   font-family: inherit;
   font-size: var(--wao-font-body);
-  line-height: var(--wao-line-body);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
-.orca-select {
-  min-height: var(--wao-control-height);
-  padding: 0 12px;
+.orca-picker-trigger:hover:not(:disabled) {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
+}
+
+.orca-picker-trigger.open,
+.orca-picker-trigger:focus-visible {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+  outline: none;
+}
+
+.orca-picker-trigger:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.orca-picker-value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.orca-picker-value.placeholder {
+  color: var(--wao-text-3);
+}
+
+.orca-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--wao-weight-heading);
+}
+
+.orca-picker-value.placeholder .orca-picker-name {
+  font-weight: var(--wao-weight-body);
+}
+
+.orca-picker-pill {
+  flex-shrink: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px var(--wao-space-1);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+
+.orca-picker-pill.is-paused {
+  border-color: var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+
+.orca-picker-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.orca-picker-caret {
+  flex-shrink: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-section);
+  transition: transform 0.16s ease, color 0.14s ease;
+}
+
+.orca-picker-trigger.open .orca-picker-caret {
+  transform: rotate(180deg);
+  color: var(--wao-primary-text);
+}
+
+.orca-select-popover {
+  z-index: 3200;
+}
+
+.orca-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 264px;
+  overflow-y: auto;
+}
+
+.orca-picker-empty {
+  margin: 0;
+  padding: 12px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+  text-align: center;
+}
+
+.orca-picker-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.orca-picker-option .orca-status-dot {
+  margin-top: 6px;
+}
+
+.orca-picker-option:hover:not(:disabled),
+.orca-picker-option:focus-visible {
+  background: var(--wao-bg-hover);
+  outline: none;
+}
+
+.orca-picker-option[aria-selected='true'] {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.orca-picker-option:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.orca-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.orca-option-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orca-option-title {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  overflow-wrap: anywhere;
+}
+
+.orca-picker-option[aria-selected='true'] .orca-option-title {
+  color: var(--wao-primary-text);
+}
+
+.orca-option-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-body);
+  line-height: 1.4;
+}
+
+.orca-option-badge.is-online {
+  border-color: var(--wao-success-line);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.orca-option-badge.is-sleeping_or_stale,
+.orca-option-badge.is-offline,
+.orca-option-badge.is-paused {
+  border-color: var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+
+.orca-option-desc {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.orca-option-check {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-section);
 }
 
 .orca-textarea {
-  padding: var(--wao-space-1) 12px;
-  resize: vertical;
+  box-sizing: border-box;
+  width: 100%;
   min-height: 68px;
+  padding: 9px 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.6;
+  resize: none;
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
-.orca-select:focus-visible,
-.orca-textarea:focus-visible,
-.orca-mode-btn:focus-visible {
-  outline: 2px solid var(--wao-primary);
-  outline-offset: 1px;
+.orca-textarea:hover:not(:disabled) {
+  border-color: var(--wao-line-strong);
+}
+
+.orca-textarea:focus,
+.orca-textarea:focus-visible {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+  outline: none;
+}
+
+.orca-textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .orca-mode-group {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--wao-space-1);
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-segment-track);
 }
 
 .orca-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 36px;
-  padding: 6px 12px;
-  border: 1px solid var(--wao-line-control);
+  padding: 6px 10px;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-card);
+  background: transparent;
   color: var(--wao-text-2);
   font-family: inherit;
   font-size: var(--wao-font-help);
   cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.orca-mode-btn i {
+  font-size: var(--wao-font-body);
+}
+
+.orca-mode-btn:hover:not(:disabled):not(.active) {
+  color: var(--wao-text);
+  background: var(--wao-bg-hover);
 }
 
 .orca-mode-btn.active {
-  border-color: var(--wao-primary);
-  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+  background: var(--wao-segment-active);
   color: var(--wao-primary-text);
   font-weight: var(--wao-weight-heading);
+  box-shadow: var(--wao-shadow-card-hover);
+}
+
+.orca-mode-btn:focus-visible {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+  outline: none;
 }
 
 .orca-mode-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.orca-mode-tag {
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-body);
+  line-height: 1.35;
 }
 
 .orca-help {
@@ -924,11 +1723,10 @@ onMounted(() => {
 .orca-preview {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-1);
-  padding: 12px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
+  overflow: hidden;
 }
 
 .orca-preview-head {
@@ -936,27 +1734,69 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--wao-divider);
   font-size: var(--wao-font-help);
   color: var(--wao-text-2);
+}
+
+.orca-preview-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orca-preview-heading i {
+  flex-shrink: 0;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-body);
+}
+
+.orca-preview-heading strong {
+  font-weight: var(--wao-weight-heading);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .orca-quote-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
   cursor: pointer;
 }
 
+.orca-quote-toggle input {
+  accent-color: var(--wao-primary);
+}
+
+.orca-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+
+.orca-preview-single {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 10px;
+  border-left: 3px solid var(--wao-primary-line);
+}
+
 .orca-preview-text {
   margin: 0;
   max-height: 112px;
-  overflow: auto;
+  overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: var(--wao-font-help);
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--wao-text);
 }
 
@@ -964,42 +1804,95 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wao-divider);
 }
 
 .orca-att-item {
   display: flex;
   align-items: center;
-  gap: var(--wao-space-1);
-  padding: 6px var(--wao-space-1);
+  gap: 10px;
+  padding: 7px 10px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
   cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.orca-att-item:hover:not(.disabled) {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-hover);
 }
 
 .orca-att-item.disabled {
-  opacity: 0.65;
   cursor: not-allowed;
 }
 
+.orca-att-item.disabled .orca-att-check,
+.orca-att-item.disabled .orca-att-thumb,
+.orca-att-item.disabled .orca-att-icon-box,
+.orca-att-item.disabled .orca-att-name {
+  opacity: 0.55;
+}
+
+.orca-att-item.disabled .orca-att-marker {
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+}
+
+.orca-att-check {
+  flex-shrink: 0;
+  accent-color: var(--wao-primary);
+}
+
 .orca-att-thumb {
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
   object-fit: cover;
   border-radius: var(--wao-radius-checkbox);
   border: 1px solid var(--wao-line);
 }
 
-.orca-att-icon {
+.orca-att-icon-box {
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub);
   color: var(--wao-text-3);
+  font-size: var(--wao-font-section);
 }
 
 .orca-att-meta {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
+  flex: 1;
+}
+
+.orca-att-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orca-att-marker {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.4;
 }
 
 .orca-att-name {
@@ -1013,39 +1906,7 @@ onMounted(() => {
 .orca-att-reason {
   font-size: var(--wao-font-caption);
   color: var(--wao-warning-strong);
-}
-
-.orca-node-status {
-  display: flex;
-  align-items: center;
-  gap: var(--wao-space-1);
-  padding: var(--wao-space-1) 12px;
-  border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-help);
-}
-
-.orca-node-status.is-online {
-  border-color: var(--wao-success-line);
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
-}
-
-.orca-node-status.is-sleeping_or_stale,
-.orca-node-status.is-offline {
-  border-color: var(--wao-warning-line);
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
-}
-
-.orca-node-dot {
-  width: 8px;
-  height: 8px;
-  flex-shrink: 0;
-  border-radius: var(--wao-radius-pill);
-  background: currentColor;
+  opacity: 1;
 }
 
 .orca-node-readonly {
@@ -1073,7 +1934,7 @@ onMounted(() => {
   padding: 2px var(--wao-space-1);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.4;
@@ -1095,20 +1956,29 @@ onMounted(() => {
 .orca-preview-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 156px;
+  gap: var(--wao-space-1);
+  max-height: 204px;
   margin: 0;
-  padding: 0;
-  overflow: auto;
+  padding: 0 2px 0 0;
+  overflow-y: auto;
   list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.orca-preview-list.has-more-below {
+  padding-bottom: 14px;
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 22px), transparent);
 }
 
 .orca-preview-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px var(--wao-space-1);
+  gap: 4px;
+  padding: 8px 10px;
   border: 1px solid var(--wao-line);
+  border-left: 3px solid var(--wao-primary-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
 }
@@ -1122,28 +1992,41 @@ onMounted(() => {
   color: var(--wao-text-3);
 }
 
+.orca-preview-author {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
+
 .orca-preview-item-body {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: var(--wao-font-help);
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--wao-text);
 }
 
 .orca-queue {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: var(--wao-space-1) 12px;
+  gap: var(--wao-space-1);
+  padding: 10px 12px;
   border: 1px solid var(--wao-line);
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
 }
 
 .orca-queue-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-2);
+}
+
+.orca-queue-head i {
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-body);
 }
 
 .orca-queue-item {
@@ -1151,35 +2034,111 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
+  padding: 6px 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
 }
 
 .orca-queue-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: var(--wao-font-help);
   color: var(--wao-text-2);
 }
 
+.orca-queue-bot {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-queue-sep {
+  color: var(--wao-text-weak);
+}
+
+.orca-queue-cancel {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: var(--wao-font-caption);
+}
+
 .orca-error {
   margin: 0;
-  padding: var(--wao-space-1) 12px;
+  padding: 9px 12px;
   border: 1px solid var(--wao-danger-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);
   font-size: var(--wao-font-help);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .orca-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: var(--wao-space-1);
   flex-wrap: wrap;
 }
 
+.orca-footer-copy {
+  margin-left: -10px;
+  padding-left: 10px;
+  padding-right: 10px;
+  color: var(--wao-text-2);
+}
+
+.orca-footer-copy:hover:not(:disabled) {
+  color: var(--wao-primary-text);
+  background: var(--wao-bg-hover);
+}
+
+.orca-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--wao-space-1);
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.orca-kbd {
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-checkbox);
+  border: 1px solid var(--wao-kbd-border);
+  background: var(--wao-kbd-bg);
+  color: currentColor;
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+}
+
 @media (max-width: 650px) {
   .orca-dialog {
-    padding: 0 var(--wao-space-2) var(--wao-space-2);
+    padding: var(--wao-space-2);
+  }
+  .orca-picker-pill {
+    max-width: 42%;
+  }
+}
+
+@media (pointer: coarse) {
+  .orca-picker-trigger,
+  .orca-picker-option,
+  .orca-mode-btn {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orca-spin {
+    animation: none;
   }
 }
 </style>
