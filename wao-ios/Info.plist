@@ -10,5 +10,7 @@
     <string>查找同一局域网内开发 Mac 公布的 WAO 版本号，提示可用更新。</string>
     <key>LSApplicationQueriesSchemes</key>
     <array><string>orca</string></array>
+    <key>UIUserInterfaceStyle</key>
+    <string>Light</string>
 </dict>
 </plist>

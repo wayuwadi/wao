@@ -159,8 +159,8 @@ struct MessageBubble: View {
                     .padding(.horizontal, 13).padding(.vertical, 10)
                     .background(
                         mine
-                            ? Color.wao.opacity(0.14)
-                            : (isBot ? botAccentColor.opacity(0.08) : Color(.secondarySystemGroupedBackground)),
+                            ? Color.wao.opacity(0.13)
+                            : (isBot ? botAccentColor.opacity(0.08) : Color.white),
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                     )
                     .overlay {
@@ -170,6 +170,9 @@ struct MessageBubble: View {
                         } else if isBot && !mine {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .stroke(botAccentColor.opacity(0.22), lineWidth: 1)
+                        } else if !mine {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color(red: 235/255, green: 237/255, blue: 240/255), lineWidth: 0.75)
                         }
                     }
                     .allowsHitTesting(!selecting)

@@ -534,6 +534,7 @@ struct OrcaDispatchSheet: View {
             }
             .sheet(item: $shareSession) { session in
                 ActivityShareSheet(items: session.items)
+                    .preferredColorScheme(.light)
             }
             .onChange(of: selectedNodeId) {
                 syncDefaultBot(for: selectedNode)

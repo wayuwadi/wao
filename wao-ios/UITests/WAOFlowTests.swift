@@ -744,7 +744,7 @@ final class WAOFlowTests: XCTestCase {
         let own = app.staticTexts["好呀，下午两点在河边见吧。"]
         XCTAssertTrue(own.waitForExistence(timeout: 6))
         own.press(forDuration: 1)
-        tap(app.buttons["转任务"])
+        tap(app.buttons["转待办"])
         tap(app.alerts.buttons["好"])
         XCTAssertTrue(app.buttons["converted-todo-2"].waitForExistence(timeout: 6))
         own.press(forDuration: 1)
@@ -908,9 +908,8 @@ final class WAOFlowTests: XCTestCase {
         let recallBtn = app.buttons["撤回消息"]
         XCTAssertTrue(copyBtn.exists)
         XCTAssertTrue(recallBtn.exists)
-        // Copy sits at top-left, destructive recall sits diagonally at bottom-right
+        // Copy sits in the top 4-card row, destructive recall sits below in the grouped management list
         XCTAssertLessThan(copyBtn.frame.minY, recallBtn.frame.minY)
-        XCTAssertLessThan(copyBtn.frame.minX, recallBtn.frame.minX)
 
         snapshot("MessageActionSheet")
         copyBtn.tap()

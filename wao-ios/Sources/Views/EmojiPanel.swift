@@ -11,32 +11,61 @@ struct EmojiPanel: View {
     private let dailyColumns = Array(repeating: GridItem(.flexible(minimum: 40), spacing: 2), count: 6)
 
     var body: some View {
-        let recent = displayedRecent ?? space.recentEmoji
-        VStack(spacing: 4) {
-            HStack(spacing: 2) {
-                LazyVGrid(columns: dailyColumns, spacing: 2) {
-                    ForEach(ChatEmoji.items.filter { $0.daily == true }) { emoji in tile(emoji) }
-                }.frame(maxWidth: .infinity)
+        let recent = (displayedRecent?.isEmpty == false ? displayedRecent : nil) ?? space.recentEmoji
+        VStack(spacing: 6) {
+            HStack(alignment: .center, spacing: 4) {
+                if !ChatEmoji.dailyItems.isEmpty {
+                    LazyVGrid(columns: dailyColumns, spacing: 2) {
+                        ForEach(ChatEmoji.dailyItems) { emoji in tile(emoji) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Spacer(minLength: 0)
+                }
                 if let backspace {
-                    Button(action: backspace) { Image(systemName: "delete.left").frame(width: 44, height: 44) }
-                        .accessibilityLabel("删除末尾字符")
+                    Button(action: backspace) {
+                        Image(systemName: "delete.left")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除末尾字符")
                 }
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("最近使用").font(.footnote).foregroundStyle(.secondary)
-                    LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(recent) { emoji in tile(emoji, recent: true) }
+                VStack(alignment: .leading, spacing: 6) {
+                    if !recent.isEmpty {
+                        Text("最近使用")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                        LazyVGrid(columns: columns, spacing: 2) {
+                            ForEach(recent) { emoji in tile(emoji, recent: true) }
+                        }
                     }
-                    Text("默认表情").font(.footnote).foregroundStyle(.secondary)
+                    Text("默认表情")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
                     LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(ChatEmoji.items.filter { $0.daily != true }) { emoji in tile(emoji) }
+                        ForEach(ChatEmoji.defaultItems) { emoji in tile(emoji) }
                     }
                 }
+                .padding(.bottom, 8)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(Color(.systemBackground))
         .onAppear {
             displayedRecent = space.recentEmoji
+        }
+        .onChange(of: space.recentEmoji.isEmpty) {
+            if displayedRecent?.isEmpty != false {
+                displayedRecent = space.recentEmoji
+            }
         }
     }
 
@@ -50,11 +79,19 @@ struct EmojiPanel: View {
             Group {
                 if let image = emoji.image {
                     Image(uiImage: image).resizable().scaledToFit().frame(width: 30, height: 30)
-                } else { Text(emoji.label).font(.caption) }
+                } else {
+                    Text(emoji.label)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
             }.frame(minWidth: 40, maxWidth: .infinity, minHeight: 44)
              .contentShape(Rectangle())
              .background(selected.contains(value) ? Color.wao.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-        }.accessibilityLabel(emoji.label).accessibilityIdentifier((recent ? "recent-" : "emoji-") + emoji.key)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(emoji.label)
+        .accessibilityIdentifier((recent ? "recent-" : "emoji-") + emoji.key)
     }
 }
 

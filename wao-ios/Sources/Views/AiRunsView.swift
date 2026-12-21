@@ -111,6 +111,7 @@ struct AiRunsView: View {
         .task { await store.load() }
         .sheet(isPresented: $showingLauncher) {
             GoalLauncherView(store: store, isPresented: $showingLauncher)
+                .preferredColorScheme(.light)
         }
         .safeAreaInset(edge: .bottom) {
             if let message = store.errorMessage, !store.runs.isEmpty {

@@ -1,10 +1,20 @@
 import SwiftUI
+import UIKit
 
 @main
 struct WAOApp: App {
     @UIApplicationDelegateAdaptor(PhoneNotifications.self) private var notifications
-    @AppStorage("phoneAppearance") private var appearance = PhoneAppearance.system
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var session = SessionStore()
+
+    private func enforceLightWindows() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows where window.overrideUserInterfaceStyle != .light {
+                window.overrideUserInterfaceStyle = .light
+            }
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -24,9 +34,18 @@ struct WAOApp: App {
             .onChange(of: session.state) {
                 if session.state == .signedOut { notifications.disconnect() }
             }
+            .onAppear {
+                enforceLightWindows()
+            }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active {
+                    enforceLightWindows()
+                }
+            }
             .tint(Color.wao)
-            .preferredColorScheme(appearance.scheme)
+            .preferredColorScheme(.light)
             .task {
+                enforceLightWindows()
                 await session.restore()
             }
         }

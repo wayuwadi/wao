@@ -48,38 +48,25 @@ struct InboxView: View {
         }
     }
 
-    private func topicSubtitleMeta(for topic: TopicMeta) -> String? {
-        var parts: [String] = []
-        if let parent = topic.parentRoomTitle?.trimmed, !parent.isEmpty {
-            parts.append("源自 \(parent)")
-        }
-        if let bot = topic.orcaBotName?.trimmed, !bot.isEmpty {
-            parts.append(bot)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
     @ViewBuilder
     private func roomAvatar(for room: Room, name: String, peer: Inbox.Person?) -> some View {
         if room.isTopic {
-            let status = room.topic?.topicStatus ?? .open
-            let tint = topicStatusTint(status)
             ZStack {
-                RoundedRectangle(cornerRadius: 46 * 0.36, style: .continuous)
-                    .fill(tint.opacity(0.14))
+                RoundedRectangle(cornerRadius: 46 * 0.34, style: .continuous)
+                    .fill(Color.wao.opacity(0.10))
                 Image(systemName: "number")
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(Color.wao)
             }
             .frame(width: 46, height: 46)
             .overlay(alignment: .bottomTrailing) {
                 if room.topic?.hasOrcaBinding == true {
                     ZStack {
                         Circle()
-                            .fill(Color(.systemBackground))
+                            .fill(Color.white)
                             .frame(width: 18, height: 18)
                         Circle()
-                            .fill(Color.teal.opacity(0.18))
+                            .fill(Color.teal.opacity(0.16))
                             .frame(width: 16, height: 16)
                         Image(systemName: "sparkles")
                             .font(.system(size: 9, weight: .semibold))
@@ -98,7 +85,7 @@ struct InboxView: View {
                        let online = space.inbox.online(peer.memberId) {
                         Circle().fill(online ? Color.green : Color.gray)
                             .frame(width: 12, height: 12)
-                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
                             .accessibilityLabel(online ? "在线" : "离线")
                     }
                 }
@@ -108,6 +95,7 @@ struct InboxView: View {
     private func roomRow(_ room: Room) -> some View {
         let name = space.roomTitle(for: room)
         let peer = space.peer(in: room.id)
+        let topicRow = room.isTopic ? TopicInboxRowSummary(room: room, showPreview: showPreview) : nil
         return Button {
             path.append(Conversation(id: room.id, name: name, direct: room.direct, isTopic: room.isTopic))
         } label: {
@@ -115,34 +103,30 @@ struct InboxView: View {
                 roomAvatar(for: room, name: name, peer: peer)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
-                        Text(name).font(.headline).lineLimit(1)
-                        if let topic = room.topic {
-                            let status = topic.topicStatus
-                            let tint = topicStatusTint(status)
-                            Text(status.label)
-                                .font(.caption2.weight(.semibold))
+                        Text(topicRow?.title ?? name)
+                            .font(.headline)
+                            .foregroundStyle(FeishuSheetPalette.ink)
+                            .lineLimit(1)
+                        if let badgeStatus = topicRow?.visibleStatusBadge {
+                            let tint = topicStatusTint(badgeStatus)
+                            Text(badgeStatus.label)
+                                .font(.caption2.weight(.medium))
                                 .foregroundStyle(tint)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(tint.opacity(0.12), in: Capsule())
+                                .background(tint.opacity(0.11), in: Capsule())
                         }
                         if room.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                         if room.muted { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(.secondary) }
                         Spacer()
                         Text(room.updatedAt.shortTime).font(.caption).foregroundStyle(.secondary)
                     }
-                    if let topic = room.topic, let metaLine = topicSubtitleMeta(for: topic) {
-                        Text(metaLine)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    HStack {
+                    HStack(spacing: 6) {
                         if space.outgoing[room.id]?.contains(where: { $0.failure != nil }) == true {
                             Label("发送失败", systemImage: "exclamationmark.circle.fill")
                                 .font(.caption).foregroundStyle(.red)
                         }
-                        Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
+                        Text(topicRow?.subtitle ?? (showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容")))
                             .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
                         Spacer()
                         if room.unread > 0 {
@@ -155,7 +139,7 @@ struct InboxView: View {
                 }
             }.padding(.vertical, 5).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("room-" + room.id)
-         .listRowBackground(room.pinned ? Color.wao.opacity(0.045) : Color(.systemBackground))
+         .listRowBackground(room.pinned ? Color.wao.opacity(0.045) : Color.white)
     }
 
     var body: some View {
@@ -276,6 +260,7 @@ struct InboxView: View {
             }
             .sheet(item: $history) { item in
                 InboxHistory(search: InboxHistorySearch(term: item.id, rooms: item.rooms))
+                    .preferredColorScheme(.light)
             }
             .sheet(isPresented: $creating) {
                 ContactsView { chat in
@@ -283,12 +268,14 @@ struct InboxView: View {
                     path.append(chat)
                     Task { await space.refreshInbox() }
                 }
+                .preferredColorScheme(.light)
             }
             .sheet(isPresented: $creatingTopic) {
                 TopicCreateSheet { detail in
                     creatingTopic = false
                     path.append(Conversation(id: detail.roomId, name: detail.title, direct: false, isTopic: true))
                 }
+                .preferredColorScheme(.light)
             }
         }
     }

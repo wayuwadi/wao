@@ -71,6 +71,7 @@ struct MessageConversionBadges: View {
     let items: [MessageConversionItem]
     let seq: Int
     var onSelect: (([MessageConversionItem]) -> Void)? = nil
+    @EnvironmentObject private var space: Workspace
 
     private struct Group: Identifiable {
         let kind: ConversionKind
@@ -94,16 +95,7 @@ struct MessageConversionBadges: View {
             case .todo: base = "已转待办"
             case .task: base = "已转任务"
             case .note: base = "已转小记"
-            case .topic:
-                if items.count == 1, let only = items.first {
-                    let detail = (only.targetTitle?.trimmed).flatMap { $0.isEmpty ? nil : $0 }
-                        ?? (only.meta?["label"]?.trimmed).flatMap { $0.isEmpty ? nil : $0 }
-                    if let detail {
-                        let clipped = detail.count > 12 ? String(detail.prefix(12)) + "…" : detail
-                        return "话题 · \(clipped)"
-                    }
-                }
-                base = "话题"
+            case .topic: base = "话题"
             case .orca: base = failed ? "Orca 失败" : "Orca"
             case .unknown: base = ""
             }
@@ -115,21 +107,20 @@ struct MessageConversionBadges: View {
             case .todo: return .green
             case .task: return .wao
             case .note: return .orange
-            case .topic:
-                switch items.last?.targetStatus {
-                case TopicStatus.resolved.rawValue: return .green
-                case TopicStatus.needsUser.rawValue: return .orange
-                default: return .wao
-                }
+            case .topic: return .wao
             case .orca: return .teal
             case .unknown: return .secondary
             }
         }
     }
 
-    private var groups: [Group] {
-        let visible = items.filter(\.isVisible)
-        let order: [ConversionKind] = [.todo, .task, .note, .topic, .orca]
+    private var topicItems: [MessageConversionItem] {
+        items.filter { $0.isVisible && $0.kind == .topic }
+    }
+
+    private var badgeGroups: [Group] {
+        let visible = items.filter { $0.isVisible && $0.kind != .topic }
+        let order: [ConversionKind] = [.todo, .task, .note, .orca]
         return order.compactMap { kind in
             let list = visible.filter { $0.kind == kind }
             return list.isEmpty ? nil : Group(kind: kind, items: list)
@@ -137,20 +128,40 @@ struct MessageConversionBadges: View {
     }
 
     var body: some View {
-        let currentGroups = groups
-        if !currentGroups.isEmpty {
-            HStack(spacing: 6) {
-                ForEach(currentGroups) { group in
-                    if let onSelect {
-                        Button { onSelect(group.items) } label: {
-                            badgeLabel(group)
+        let topics = topicItems
+        let groups = badgeGroups
+        if !topics.isEmpty || !groups.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(topics) { item in
+                    let cachedRoom = item.targetId.flatMap { space.room(id: $0) }
+                    let summary = TopicInlineCardSummary(item: item, room: cachedRoom)
+                    if let onSelect, item.accessible {
+                        Button { onSelect([item]) } label: {
+                            TopicInlineCard(summary: summary)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
+                        .accessibilityIdentifier("converted-topic-\(seq)")
                     } else {
-                        badgeLabel(group)
+                        TopicInlineCard(summary: summary)
                             .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
+                            .accessibilityIdentifier("converted-topic-\(seq)")
+                    }
+                }
+                if !groups.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(groups) { group in
+                            if let onSelect {
+                                Button { onSelect(group.items) } label: {
+                                    badgeLabel(group)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
+                            } else {
+                                badgeLabel(group)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityIdentifier("converted-\(group.kind.rawValue)-\(seq)")
+                            }
+                        }
                     }
                 }
             }
@@ -164,6 +175,104 @@ struct MessageConversionBadges: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(group.tint.opacity(0.12), in: Capsule())
+    }
+}
+
+struct TopicInlineCard: View {
+    let summary: TopicInlineCardSummary
+
+    private var statusTint: Color {
+        switch summary.status {
+        case .open: return .wao
+        case .needsUser: return .orange
+        case .resolved: return .green
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.wao.opacity(0.12))
+                    Image(systemName: "text.bubble.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.wao)
+                }
+                .frame(width: 22, height: 22)
+
+                Text(summary.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(FeishuSheetPalette.ink)
+                    .lineLimit(1)
+
+                if let bot = summary.botName {
+                    HStack(spacing: 2) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(bot)
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.teal)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.teal.opacity(0.10), in: Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                if summary.showsStatusBadge {
+                    Text(summary.status.label)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(statusTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(statusTint.opacity(0.10), in: Capsule())
+                }
+
+                if summary.unread > 0 {
+                    Text(summary.unread > 99 ? "99+" : "\(summary.unread)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Color.wao, in: Capsule())
+                }
+            }
+
+            if summary.accessible, let preview = summary.latestReplyPreview {
+                Text(preview)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 6) {
+                Text(summary.replyCountText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if summary.accessible {
+                    HStack(spacing: 2) {
+                        Text("查看话题")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.wao)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 278, alignment: .leading)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color(red: 229/255, green: 230/255, blue: 235/255), lineWidth: 1)
+        }
+        .shadow(color: Color.black.opacity(0.035), radius: 4, y: 1)
     }
 }
 

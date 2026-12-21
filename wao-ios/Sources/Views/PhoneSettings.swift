@@ -80,25 +80,18 @@ struct PhoneSettings: View {
 enum PhoneAppearance: String, CaseIterable {
     case system = "跟随系统", light = "浅色", dark = "深色"
 
-    var scheme: ColorScheme? {
-        switch self {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
+    var scheme: ColorScheme {
+        .light
     }
 }
 
 private struct GeneralSettings: View {
-    @AppStorage("phoneAppearance") private var appearance = PhoneAppearance.system
     @AppStorage("showInboxPreview") private var showPreview = true
 
     var body: some View {
         Form {
             Section("外观") {
-                ForEach(PhoneAppearance.allCases, id: \.self) { option in
-                    ChoiceRow(title: option.rawValue, selected: appearance == option) { appearance = option }
-                }
+                LabeledContent("界面外观", value: "始终浅色")
             }
             Section {
                 Toggle("会话列表显示消息预览", isOn: $showPreview)

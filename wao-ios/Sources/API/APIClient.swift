@@ -70,7 +70,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
 actor APIClient {
     static let shared = APIClient()
-    private let baseURL: URL
+    let baseURL: URL
     private let session: URLSession
     private let guardRedirect = NoRedirect()
     private var closed = false

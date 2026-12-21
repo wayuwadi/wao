@@ -94,6 +94,7 @@ struct RoomHistory: View {
                         }
                     }
             }.presentationDetents([.height(460), .large])
+             .preferredColorScheme(.light)
         }
     }
 }
@@ -284,6 +285,7 @@ struct HistoryContext: View {
             ConversionDetailSheet(items: conversionDetail ?? [], onOpenNote: { openingNoteID = $0 }, onOpenTask: { id in
                 if let found = space.todos.first(where: { $0.id == id }) { openingTodoDraft = TodoDraft(found) }
             })
+            .preferredColorScheme(.light)
         }
         .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
             if let noteID = openingNoteID {
@@ -293,6 +295,7 @@ struct HistoryContext: View {
                             ToolbarItem(placement: .cancellationAction) { Button("关闭") { openingNoteID = nil } }
                         }
                 }
+                .preferredColorScheme(.light)
             }
         }
         .sheet(item: $openingTodoDraft) { draft in
@@ -301,6 +304,7 @@ struct HistoryContext: View {
             } save: { value in
                 _ = try await space.saveTodoLocalFirst(value)
             }
+            .preferredColorScheme(.light)
         }
         .environmentObject(audio).environmentObject(space.thumbnails)
         .onChange(of: phase) { if phase != .active { audio.stop() } }

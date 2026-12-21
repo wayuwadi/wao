@@ -45,8 +45,8 @@ struct PhoneVaultView: View {
                     Button { lock() } label: { Label("锁定", systemImage: "lock") }
                     Button { creating = true } label: { Label("新增密码", systemImage: "plus") }
                 }
-                .sheet(item: $selected) { VaultDetail(item: $0) }
-                .sheet(isPresented: $creating) { CreateVaultEntry(groups: groups, saved: refresh) }
+                .sheet(item: $selected) { VaultDetail(item: $0).preferredColorScheme(.light) }
+                .sheet(isPresented: $creating) { CreateVaultEntry(groups: groups, saved: refresh).preferredColorScheme(.light) }
             } else {
                 ContentUnavailableView {
                     Label("密码本已锁定", systemImage: "lock.shield")

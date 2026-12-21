@@ -25,6 +25,12 @@ final class PhoneNotifications: NSObject, UIApplicationDelegate, UNUserNotificat
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         center.delegate = self
+        for scene in application.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = .light
+            }
+        }
         return true
     }
 

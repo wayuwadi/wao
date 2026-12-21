@@ -20,16 +20,39 @@ struct ChatEmoji: Decodable, Identifiable {
     }
     var reaction: String { "fs|" + key + "|" + label }
 
+    private final class BundleToken {}
     private struct Manifest: Decodable { let items: [ChatEmoji] }
+
+    static func decodeItems(from data: Data) -> [ChatEmoji] {
+        (try? JSONDecoder().decode(Manifest.self, from: data))?.items ?? []
+    }
+
     static let items: [ChatEmoji] = {
+        #if SWIFT_PACKAGE
+        if let url = Bundle.module.url(forResource: "chat-emoji-index", withExtension: "json"),
+           let data = try? Data(contentsOf: url) {
+            let decoded = decodeItems(from: data)
+            if !decoded.isEmpty { return decoded }
+        }
+        #endif
         #if os(iOS)
-        if let data = NSDataAsset(name: "ChatIndex")?.data,
-           let parsed = try? JSONDecoder().decode(Manifest.self, from: data) {
-            return parsed.items
+        let candidateBundles = [Bundle.main, Bundle(for: BundleToken.self)]
+        for bundle in candidateBundles {
+            if let data = NSDataAsset(name: "ChatIndex", bundle: bundle)?.data {
+                let decoded = decodeItems(from: data)
+                if !decoded.isEmpty { return decoded }
+            }
+            if let url = bundle.url(forResource: "chat-emoji-index", withExtension: "json"),
+               let data = try? Data(contentsOf: url) {
+                let decoded = decodeItems(from: data)
+                if !decoded.isEmpty { return decoded }
+            }
         }
         #endif
         return []
     }()
+    static let dailyItems: [ChatEmoji] = items.filter { $0.daily == true }
+    static let defaultItems: [ChatEmoji] = items.filter { $0.daily != true }
     static let byKey = Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0) })
     static let byToken = Dictionary(items.map { ($0.draftToken, $0) }, uniquingKeysWith: { first, _ in first })
     static let columns = 7

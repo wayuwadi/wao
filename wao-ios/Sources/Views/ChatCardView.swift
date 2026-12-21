@@ -101,6 +101,7 @@ struct ChatCardView: View {
                 .task { await fetch() }
                 .onDisappear { if card.url == nil { details = nil } }
             }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+             .preferredColorScheme(.light)
         }
     }
 

@@ -230,52 +230,62 @@ struct OrcaHandoffFormatterTests {
     }
 
     @Test func menuOrderAndAdaptiveCopyRules() {
-        // Own editable text: 9 items, copy text first, destructive recall last
+        // Own editable text: 4 Feishu quick cards + grouped sections, destructive recall in manage group
         let ownText = makeMessage(seq: 1, body: "今天进度")
-        let ownItems = ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(ownItems.map(\.kind) == [.copy, .reply, .topic, .orca, .select, .collect, .note, .edit, .recall])
-        #expect(ownItems.first?.title == "复制文字")
-        #expect(ownItems.last?.title == "撤回消息")
-        #expect(ownItems.last?.isDestructive == true)
+        let ownLayout = ChatMessageMenuModel.layout(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(ownLayout.quickCards.map(\.kind) == [.reply, .orca, .topic, .copy])
+        #expect(ownLayout.quickCards.last?.title == "复制文字")
+        #expect(ownLayout.quickCards.last?.shortTitle == "复制")
+        #expect(ownLayout.sections.map(\.id) == ["primary", "manage", "productivity"])
+        #expect(ownLayout.sections[0].items.map(\.kind) == [.select])
+        #expect(ownLayout.sections[1].items.map(\.kind) == [.copyLink, .edit, .recall])
+        #expect(ownLayout.sections[1].items.last?.title == "撤回消息")
+        #expect(ownLayout.sections[1].items.last?.isDestructive == true)
+        #expect(ownLayout.sections[2].items.map(\.kind) == [.collect, .note])
+        #expect(ownLayout.sections[2].items.first?.title == "转待办")
 
-        // Own non-editable (task mention / snapshot card): 8 items, no edit
+        // Own non-editable (task mention / snapshot card): no edit
         let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
         let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
-        #expect(mentionItems.map(\.kind) == [.copy, .reply, .topic, .orca, .select, .collect, .note, .recall])
+        #expect(mentionItems.map(\.kind) == [.reply, .orca, .topic, .copy, .select, .copyLink, .recall, .collect, .note])
         #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
         #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
         #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
 
-        // Peer text: 7 items, no edit, no recall
+        // Peer text: no edit, no recall
         let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")
         let peerItems = ChatMessageMenuModel.items(for: peerText, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(peerItems.map(\.kind) == [.copy, .reply, .topic, .orca, .select, .collect, .note])
+        #expect(peerItems.map(\.kind) == [.reply, .orca, .topic, .copy, .select, .copyLink, .collect, .note])
 
-        // Image only: copy image first
+        // Image only: copy image in 4th quick card
         let imageAtt = [Attachment(seq: 4, idx: 0, fileName: "pic.png", mediaType: "image/png")]
         let imageOnly = makeMessage(seq: 4, senderId: "peer", body: "", fileName: "pic.png", mediaType: "image/png")
         let imageItems = ChatMessageMenuModel.items(for: imageOnly, mine: false, files: imageAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(imageItems.first?.copyKind == .image)
-        #expect(imageItems.first?.title == "复制图片")
+        let imageCopy = imageItems.first { $0.kind == .copy }
+        #expect(imageCopy?.copyKind == .image)
+        #expect(imageCopy?.title == "复制图片")
 
         // Text + image: defaults to copy text
         let mixed = makeMessage(seq: 5, senderId: "peer", body: "图文消息", fileName: "pic.png", mediaType: "image/png")
         let mixedItems = ChatMessageMenuModel.items(for: mixed, mine: false, files: imageAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(mixedItems.first?.copyKind == .text)
-        #expect(mixedItems.first?.title == "复制文字")
+        let mixedCopy = mixedItems.first { $0.kind == .copy }
+        #expect(mixedCopy?.copyKind == .text)
+        #expect(mixedCopy?.title == "复制文字")
 
-        // Non-media file only: copy filename first
+        // Non-media file only: copy filename
         let fileAtt = [Attachment(seq: 6, idx: 0, fileName: "report.pdf", mediaType: "application/pdf")]
         let fileOnly = makeMessage(seq: 6, senderId: "peer", body: "", fileName: "report.pdf", mediaType: "application/pdf")
         let fileItems = ChatMessageMenuModel.items(for: fileOnly, mine: false, files: fileAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(fileItems.first?.copyKind == .fileName)
-        #expect(fileItems.first?.title == "复制文件名")
+        let fileCopy = fileItems.first { $0.kind == .copy }
+        #expect(fileCopy?.copyKind == .fileName)
+        #expect(fileCopy?.title == "复制文件名")
 
-        // Audio / video only: no copy item, reply first
+        // Audio / video only: no copy item, select promoted to 4th quick card and not duplicated below
         let voiceAtt = [Attachment(seq: 7, idx: 0, fileName: "voice-4s.m4a", mediaType: "audio/mp4")]
         let voiceOnly = makeMessage(seq: 7, body: "", fileName: "voice-4s.m4a", mediaType: "audio/mp4")
-        let voiceItems = ChatMessageMenuModel.items(for: voiceOnly, mine: true, files: voiceAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(voiceItems.map(\.kind) == [.reply, .topic, .orca, .select, .collect, .note, .recall])
+        let voiceLayout = ChatMessageMenuModel.layout(for: voiceOnly, mine: true, files: voiceAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
+        #expect(voiceLayout.quickCards.map(\.kind) == [.reply, .orca, .topic, .select])
+        #expect(voiceLayout.allItems.map(\.kind) == [.reply, .orca, .topic, .select, .copyLink, .recall, .collect, .note])
 
         // Recalled, seq<=0, selecting mode -> empty
         #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 8, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)

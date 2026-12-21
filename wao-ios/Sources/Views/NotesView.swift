@@ -106,6 +106,7 @@ struct NotesView: View {
                 tag = nil
                 notice = synced ? "小记已保存" : "小记已存本机，联网后自动同步"
             }
+            .preferredColorScheme(.light)
         }
         .task(id: notice) {
             if notice != nil {
@@ -236,6 +237,7 @@ struct NoteReader: View {
         .task { await reload() }
         .sheet(item: $draft, onDismiss: space.refreshDrafts) { value in
             NoteEditor(draft: value) { _ in latest = space.notes.first { $0.id == id } }
+                .preferredColorScheme(.light)
         }
     }
     private func reload() async {

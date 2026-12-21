@@ -170,9 +170,11 @@ struct PhoneAgendaView: View {
                     _ = try await space.saveAgendaLocalFirst(draft, delete: true)
                 }
             )
+            .preferredColorScheme(.light)
         }
         .sheet(item: $viewingExternal) { payload in
             ExternalEventDetailSheet(payload: payload)
+                .preferredColorScheme(.light)
         }
         .sheet(item: $editingTodo, onDismiss: { Task { await loadRange() } }) { draft in
             PlannerEditor(title: draft.version == nil ? "新建待办" : "待办详情", draft: draft) { value in
@@ -180,6 +182,7 @@ struct PhoneAgendaView: View {
             } save: { value in
                 _ = try await space.saveTodoLocalFirst(value)
             }
+            .preferredColorScheme(.light)
         }
         .sheet(isPresented: $showingFilters) {
             CalendarFilterSheet(
@@ -188,6 +191,7 @@ struct PhoneAgendaView: View {
                 deviceCalendar: deviceCalendar,
                 visibleRange: (visibleDates.first ?? selectedDate, visibleDates.last ?? selectedDate)
             )
+            .preferredColorScheme(.light)
         }
     }
 

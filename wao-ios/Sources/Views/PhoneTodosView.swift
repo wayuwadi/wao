@@ -263,6 +263,7 @@ struct PhoneTodosView: View {
                 let synced = try await space.saveTodoLocalFirst(todoDraft)
                 showToast(synced ? "已添加到\(projectDisplayName(todoDraft.project))" : "已存本机，联网后自动同步")
             }
+            .preferredColorScheme(.light)
         }
         .sheet(item: $detailTarget, onDismiss: { Task { await load() } }) { target in
             TodoDetailSheet(
@@ -276,9 +277,11 @@ struct PhoneTodosView: View {
                     await performDelete(id: id)
                 }
             )
+            .preferredColorScheme(.light)
         }
         .sheet(item: $review, onDismiss: space.refreshDrafts) { value in
             NoteEditor(draft: value) {}
+                .preferredColorScheme(.light)
         }
         .confirmationDialog(
             "调整优先级",
