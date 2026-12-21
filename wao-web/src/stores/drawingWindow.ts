@@ -16,6 +16,7 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
   let prepare: Editor | undefined
   let peer: ReturnType<typeof serveDrawingWindow> | undefined
   let token = ''
+  let pendingDock = false
   function bind(editor: Editor) {
     prepare = editor
     return () => { if (prepare === editor) prepare = undefined }
@@ -24,6 +25,7 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
     peer?.close()
     peer = undefined
     token = ''
+    pendingDock = false
     detached.value = moving.value = false
   }
   watch(() => [session.account?.accountId, session.userId] as const, ([account, member], previous) => {
@@ -48,7 +50,11 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
   }
 
   async function dock() {
-    if (moving.value || !detached.value) return
+    if (moving.value || !detached.value) {
+      if (peer) pendingDock = true
+      return
+    }
+    pendingDock = false
     moving.value = true
     const current = peer
     try {
@@ -108,7 +114,10 @@ export const useDrawingWindow = defineStore('drawing-window', () => {
       throw cause
     } finally {
       clearTimeout(timer)
-      if (attempt === token) moving.value = false
+      if (attempt === token) {
+        moving.value = false
+        if (pendingDock && detached.value) void dock()
+      }
     }
   }
 

@@ -100,6 +100,7 @@ import type { DrawingImageFormat } from '@/utils/drawingImageExport'
 type SyncState = 'loading' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
 const props = defineProps<{ inWorkspace?: boolean; drawingId?: string; embedded?: boolean; delegateRouteLeave?: boolean; externalTitle?: boolean; minimalToolbar?: boolean; hideToolbar?: boolean; initialSidebarCollapsed?: boolean; initialFile?: DrawingFile }>()
+const emit = defineEmits<{ synced: [file: DrawingFile] }>()
 const session = useSessionStore()
 const data = useDataStore()
 const library = useDrawingLibraryStore()
@@ -767,6 +768,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   warmCanvas()
 
   openingId.value = id
+  let usedLocalCache = false
   const settled = settleEdits(true)
   const cached = cachedDrawings.get(id)
   const localFile = localDrawings()?.file(id)
@@ -814,7 +816,18 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     const loaded = await target
     if ('cause' in loaded) throw loaded.cause
     if (token !== loadToken || !sameOwner()) return
-    const { remote: { file: remote, local }, draft } = loaded
+    let { remote: { file: remote, local }, draft } = loaded
+    // 若通过预览缓存快速首屏打开但本机存在草稿，先向云端核验最新版本，避免用旧预览误判为冲突。
+    if (local && draft && connected.value) {
+      try {
+        remote = await fetchDrawing(id, request.signal)
+        local = false
+      } catch (cause) {
+        if (!isTransientReadFailure(cause)) throw cause
+      }
+      if (token !== loadToken || !sameOwner()) return
+    }
+    usedLocalCache = local
     const targetScene = draft?.sceneJson ?? remote.sceneJson
     const targetDirty = !!draft && !sameDrawingContent(targetScene, remote.sceneJson)
     const targetPendingSave = targetDirty ? draft?.pendingSave : undefined
@@ -871,8 +884,9 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     if (reusable) canvasReady(reusable.key, reusable.tidy)
     else if (cover && canvasLayers.value.some(layer => layer.key === cover)) coverCanvasKey.value = cover
     updateSummary(remote)
+    if (!local) emit('synced', remote)
 
-    conflict.value = dirty.value && revision.value !== remote.revision
+    conflict.value = dirty.value && revision.value !== remote.revision && (!local || revision.value < remote.revision)
     if (conflict.value) {
       syncState.value = 'conflict'
       error.value = '本机草稿基于旧版本，云端已有更新。当前先展示本机草稿，不会覆盖云端。'
@@ -894,7 +908,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
       loadingFile.value = false
       transitioning.value = false
       openingId.value = ''
-      if (instant && current.value?.id === id && sameOwner() && connected.value) void refreshOnReturn()
+      if (usedLocalCache && instant && current.value?.id === id && sameOwner() && connected.value) void refreshOnReturn(!!preloaded)
       if (connected.value && parked.size) void syncParked()
     }
   }
@@ -950,10 +964,6 @@ async function closeDrawingTab(id: string) {
   if (!sameOwner() || tabsBusy.value) return
   const restoreTitleFocus = tabs.value.length === 2 && !!page.value?.querySelector('.drawing-tabs :focus')
   if (id !== activeId.value) {
-    if (await readDrawingDraft(owner, id).catch(() => null)) {
-      backgroundNotice.value = '这张草图还有本机修改，同步完成后可以关闭页签。'
-      return
-    }
     releaseTab(id)
     if (restoreTitleFocus) await nextTick(() => page.value?.querySelector<HTMLButtonElement>('.title-trigger')?.focus())
     if (openFailure.value?.id === id) openFailure.value = undefined
@@ -963,7 +973,13 @@ async function closeDrawingTab(id: string) {
   try {
     window.dispatchEvent(new Event('wao-flush-drawing'))
     await nextTick()
-    if (!(await settleEdits()) || !sameOwner()) return
+    if (conflict.value) {
+      if (dirty.value) await persistDraft()
+    } else if (!(await settleEdits())) {
+      if (!conflict.value) return
+      if (dirty.value) await persistDraft()
+    }
+    if (!sameOwner()) return
     const nextId = adjacentTab(id)
     releaseTab(id)
     openFailure.value = undefined
@@ -1155,6 +1171,7 @@ async function saveNow() {
         updateSummary(saved)
         current.value = saved
         revision.value = saved.revision
+        emit('synced', saved)
         if (sceneJson.value === capturedScene) {
           dirty.value = false
           syncState.value = 'saved'
@@ -1396,6 +1413,7 @@ async function restoreVersion(version: DrawingFileVersion) {
     revision.value = restored.revision
     canvasKey.value = `${restored.id}:${++canvasGeneration}`
     updateSummary(restored)
+    emit('synced', restored)
     syncState.value = 'saved'
     await loadVersions(restored.id)
   } catch (cause) {
@@ -1514,6 +1532,7 @@ async function useCloudVersion() {
     syncState.value = 'saved'
     canvasKey.value = `${id}:${++canvasGeneration}`
     updateSummary(remote)
+    emit('synced', remote)
     void loadVersions(id)
   } finally {
     transitioning.value = false
@@ -1742,8 +1761,8 @@ watch(
 )
 // 隐藏时保留画布实例；返回后只在云端版本变化时更新，不能覆盖新输入。
 let backgroundRequest = 0
-async function refreshOnReturn() {
-  if (props.embedded || !current.value || loadingFile.value || transitioning.value || !sameOwner()) return
+async function refreshOnReturn(allowEmbedded = false) {
+  if ((props.embedded && !allowEmbedded) || !current.value || loadingFile.value || transitioning.value || conflict.value || !sameOwner()) return
   if (connected.value && pendingSave && dirty.value && !conflict.value) {
     await saveNow()
     return
@@ -1766,7 +1785,7 @@ async function refreshOnReturn() {
         return
       }
       if (dirty.value) {
-        current.value = remote; revision.value = remote.revision; updateSummary(remote)
+        current.value = remote; revision.value = remote.revision; updateSummary(remote); emit('synced', remote)
         conflict.value = false
         dirty.value = false; syncState.value = 'saved'; error.value = ''
         await clearDraft(id)
@@ -1775,13 +1794,13 @@ async function refreshOnReturn() {
         return
       }
       current.value = remote; revision.value = remote.revision; sceneJson.value = remote.sceneJson
-      titleDraft.value = remote.title; updateSummary(remote)
+      titleDraft.value = remote.title; updateSummary(remote); emit('synced', remote)
       canvasKey.value = `${id}:${++canvasGeneration}`
       void loadVersions(id)
     } else if (remote.title !== current.value.title || !current.value.createdAt || remote.canShare !== current.value.canShare
       || remote.docId !== current.value.docId || remote.kbId !== current.value.kbId) {
       current.value = { ...current.value, docId: remote.docId, kbId: remote.kbId, title: remote.title, createdAt: remote.createdAt, updatedAt: remote.updatedAt, canShare: remote.canShare }
-      titleDraft.value = remote.title; updateSummary(remote)
+      titleDraft.value = remote.title; updateSummary(remote); emit('synced', current.value)
     }
   } catch (cause) {
     if (sameOwner() && request === backgroundRequest && current.value?.id === id && isTransientReadFailure(cause) && localDrawings()?.file(id)) {

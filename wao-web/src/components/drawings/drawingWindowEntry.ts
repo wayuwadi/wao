@@ -13,18 +13,23 @@ import ToastHost from '@/components/ui/ToastHost.vue'
 import DrawingsGalleryView from '@/views/DrawingsGalleryView.vue'
 import { connectDrawingWindow } from './drawingWindowBridge'
 
-export async function mountDrawingWindow(token: string, protect: (save: () => Promise<boolean>) => void) {
+export async function mountDrawingWindow(token: string, protect: (save: (upgrade?: boolean) => Promise<boolean>) => void) {
   const quick = ref(false)
   const editor = ref<InstanceType<typeof DrawingsGalleryView>>()
   let closing = false
-  async function save(reportToast = true) {
+  async function save(options: { reportToast?: boolean; bestEffort?: boolean } = {}) {
+    const { reportToast = true, bestEffort = false } = options
     try {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
       await nextTick()
-      if (!editor.value) return false
+      if (!editor.value) return bestEffort
       await editor.value.prepareWindowMove()
       return true
     } catch (error) {
+      if (bestEffort) {
+        await editor.value?.ensureAllLocalDrafts?.().catch(() => false)
+        return true
+      }
       if (reportToast) toast(error instanceof Error ? error.message : '草图未保存，请重试', 'ri-error-warning-line')
       return false
     }
@@ -33,7 +38,7 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
     if (closing || document.body.inert) return
     closing = document.body.inert = true
     const hasEscape = typeof editor.value?.openDockEscape === 'function'
-    if (await save(!hasEscape)) {
+    if (await save({ reportToast: !hasEscape })) {
       bridge.signal('dock')
       return
     }
@@ -89,6 +94,6 @@ export async function mountDrawingWindow(token: string, protect: (save: () => Pr
     if (!closing && !editor.value?.closeActiveDrawing?.()) void dock()
   })
   window.addEventListener('wao-dock-drawings', dock)
-  protect(save)
+  protect(upgrade => save({ reportToast: !upgrade, bestEffort: upgrade === true }))
   bridge.signal('ready')
 }

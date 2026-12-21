@@ -152,7 +152,7 @@ function touchMountedEditor(id: string) {
 function initialFileFor(id: string): DrawingFile | undefined {
   const file = files.value.find(item => item.id === id)
   const cached = previewMap[id]
-  if (!file || !cached?.sceneJson) return undefined
+  if (!file || !cached?.sceneJson || cached.revision !== file.revision) return undefined
   return { ...file, revision: cached.revision, sceneJson: cached.sceneJson }
 }
 
@@ -244,12 +244,37 @@ async function fetchSinglePreview(file: DrawingFileSummary) {
   try {
     const fetched = await fetchDrawing(file.id, previewAbort.signal)
     if (disposed) return
-    storePreview(file, fetched.sceneJson)
+    const updatedFile: DrawingFileSummary = {
+      ...file,
+      title: fetched.title,
+      revision: fetched.revision,
+      updatedAt: fetched.updatedAt,
+      kbId: fetched.kbId ?? file.kbId,
+      docId: fetched.docId ?? file.docId,
+    }
+    files.value = files.value.map(item => item.id === fetched.id && fetched.revision >= item.revision ? updatedFile : item)
+    storePreview(updatedFile, fetched.sceneJson)
     // 持久化写入本地 IndexedDB 快照，下次进入或重启应用直接命中本地缓存，不再重复拉取。
-    void writeDrawingSnapshot(scope, { id: fetched.id, revision: fetched.revision, sceneJson: fetched.sceneJson }).catch(() => undefined)
+    void writeDrawingSnapshot(scope, fetched).catch(() => undefined)
   } catch {
     if (!disposed) previewState[file.id] = 'error'
   }
+}
+
+function handleEditorSynced(file: DrawingFile) {
+  if (disposed) return
+  files.value = files.value.map(item => item.id === file.id
+    ? {
+        ...item,
+        title: file.title,
+        revision: file.revision,
+        updatedAt: file.updatedAt,
+        kbId: file.kbId ?? item.kbId,
+        docId: file.docId ?? item.docId,
+      }
+    : item)
+  storePreview(file, file.sceneJson)
+  void writeDrawingSnapshot(snapshotScope.value, file).catch(() => undefined)
 }
 
 function registerCardElement(file: DrawingFileSummary, el: Element | null) {
@@ -514,6 +539,19 @@ function exportUnsavedBackup() {
   unsavedPromptError.value = '当前编辑器暂不支持直接导出，请在画布内全选复制后处理。'
 }
 
+async function ensureAllLocalDrafts(skipId?: string): Promise<boolean> {
+  let allDurable = true
+  for (const id of mountedEditorIds.value) {
+    if (id === skipId) continue
+    const editor = editorRefs.get(id)
+    if (editor?.ensureLocalDraft) {
+      const ok = await editor.ensureLocalDraft().catch(() => false)
+      if (!ok) allDurable = false
+    }
+  }
+  return allDurable
+}
+
 async function keepDraftAndProceed() {
   const prompt = unsavedPrompt.value
   if (!prompt || unsavedPromptBusy.value) return
@@ -525,6 +563,10 @@ async function keepDraftAndProceed() {
     if (!durable) {
       unsavedPromptError.value = '本机草稿未能写入，请先点击「导出备份」或复制画布内容后再离开。'
       return
+    }
+    if (prompt.intent === 'dock') {
+      await ensureAllLocalDrafts(prompt.drawingId)
+      persistOpenTabs()
     }
     unsavedPrompt.value = null
     await prompt.proceed()
@@ -601,14 +643,17 @@ async function loadAll() {
     assignments.value = Object.fromEntries(groupIndex.assignments.map(item => [item.fileId, item.groupId]))
     order.value = groupIndex.order?.slice() ?? []
     orderRevision.value = groupIndex.revision ?? 0
+    const savedWorkspace = workspaceState.value.read()
     // 恢复上次未关闭的画板页签（首次加载时过滤已删除项）
     if (!openIds.value.length) {
-      const restored = workspaceState.value.read().ids.filter(id => list.some(item => item.id === id))
+      const restored = savedWorkspace.ids.filter(id => list.some(item => item.id === id))
       if (restored.length) openIds.value = restored
     } else {
       openIds.value = openIds.value.filter(id => list.some(item => item.id === id))
     }
-    const requested = props.initialDrawingId || (typeof localRoute?.query.drawing === 'string' ? localRoute.query.drawing : '')
+    const requested = props.initialDrawingId
+      || (typeof localRoute?.query.drawing === 'string' ? localRoute.query.drawing : '')
+      || (!props.detachedWindow && !savedWorkspace.explicitEmpty ? savedWorkspace.active : '')
     if (!initialDrawingConsumed && requested && !activeId.value) {
       initialDrawingConsumed = true
       const match = list.find(item => item.id === requested)
@@ -616,6 +661,7 @@ async function loadAll() {
         if (!openIds.value.includes(match.id)) openIds.value = [...openIds.value, match.id]
         touchMountedEditor(match.id)
         activeId.value = match.id
+        if (props.detachedWindow) persistOpenTabs()
       }
     }
     hydrateFromMemory(list)
@@ -838,12 +884,16 @@ async function prepareWindowMove() {
       throw cause
     }
   }
+  await ensureAllLocalDrafts(activeId.value ?? undefined)
+  persistOpenTabs()
   return { drawing: pendingDetachId || activeId.value || undefined, sidebar: false }
 }
 
 function openDockEscape(proceed: () => void) {
-  if (!activeId.value) return false
-  return openUnsavedPrompt('dock', lastFlushError, proceed)
+  const targetId = activeId.value
+    || mountedEditorIds.value.find(id => editorRefs.get(id)?.inspectUnsaved?.().dirty)
+  if (!targetId) return false
+  return openUnsavedPrompt('dock', lastFlushError, proceed, targetId)
 }
 
 const unbindDrawingWindow = drawingWindow?.bind(prepareWindowMove)
@@ -863,7 +913,7 @@ if (props.detachedWindow && quickDrawing) {
   })
 }
 
-defineExpose({ prepareWindowMove, closeActiveDrawing, openDockEscape })
+defineExpose({ prepareWindowMove, closeActiveDrawing, openDockEscape, ensureAllLocalDrafts })
 
 async function handleRenameTab(id: string, nextTitle: string) {
   const file = files.value.find(item => item.id === id)
@@ -1293,6 +1343,7 @@ onBeforeUnmount(() => {
           delegate-route-leave
           external-title
           hide-toolbar
+          @synced="handleEditorSynced"
         />
       </div>
     </div>

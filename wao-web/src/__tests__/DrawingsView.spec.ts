@@ -1192,4 +1192,72 @@ describe('个人草图优化', () => {
       vi.useRealTimers()
     }
   })
+
+  it('独立 DrawingsView 处于冲突态时，关闭激活页签与后台草稿页签均不死锁、不覆盖云端且保留本机草稿', async () => {
+    window.history.replaceState({}, '', '/drawings?drawing=dr2')
+    const first = drawing({ id: 'dr1', title: '草图一', revision: 5 })
+    const second = drawing({ id: 'dr2', title: '草图二', revision: 5 })
+    vi.mocked(fetchDrawings).mockResolvedValue([first, second])
+    vi.mocked(fetchDrawing).mockImplementation(async id => (id === 'dr1' ? first : second))
+    const { readDrawingDraft, writeDrawingDraft, removeDrawingDraft } = await import('@/utils/drawingDrafts')
+    vi.mocked(readDrawingDraft).mockImplementation(async (_member, id) => id === 'dr1'
+      ? { id: 'dr1', memberId: 'member-a', revision: 2, sceneJson: '{"elements":[{"id":"stale-local"}],"appState":{}}', updatedAt: 1 }
+      : null)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const urlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:standalone-draft')
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const wrapper = mount(DrawingsView)
+    try {
+      await flushPromises()
+      expect(wrapper.get('.title-trigger').text()).toBe('草图二')
+
+      // 打开冲突态的「草图一」作为第二个页签并处于激活态
+      await wrapper.get('.file-open[title="草图一"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('本机草稿基于旧版本，云端已有更新。当前先展示本机草稿，不会覆盖云端。')
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(true)
+      expect(wrapper.findAll('[role="tab"]')).toHaveLength(2)
+
+      // 横幅「下载本机草稿」正常可用
+      await wrapper.findAll('.error-banner button').find(b => b.text() === '下载本机草稿')!.trigger('click')
+      expect(urlSpy).toHaveBeenCalledOnce()
+      expect(clickSpy).toHaveBeenCalledOnce()
+
+      // 直接关闭激活的冲突页签「草图一」：落盘本地草稿后切至「草图二」，不死锁、不覆盖云端、不删草稿
+      await wrapper.get('[aria-label="关闭 草图一"]').trigger('click')
+      await flushPromises()
+      expect(writeDrawingDraft).toHaveBeenCalledWith(expect.objectContaining({ id: 'dr1', revision: 2 }))
+      expect(saveDrawing).not.toHaveBeenCalled()
+      expect(removeDrawingDraft).not.toHaveBeenCalled()
+      expect(wrapper.findAll('[role="tab"]')).toHaveLength(0)
+      expect(wrapper.get('.title-trigger').text()).toBe('草图二')
+
+      // 仅剩一张冲突草图时关闭也不死锁；重新打开后「重新读取云端」正常恢复云端版本
+      await wrapper.get('[aria-label="关闭 草图二"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('.file-open[title="草图一"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(true)
+      await wrapper.get('[aria-label="关闭 草图一"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.canvas-empty').exists()).toBe(true)
+      expect(removeDrawingDraft).not.toHaveBeenCalled()
+
+      await wrapper.get('.file-open[title="草图一"]').trigger('click')
+      await flushPromises()
+      await wrapper.findAll('.error-banner button').find(b => b.text() === '重新读取云端')!.trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalled()
+      expect(removeDrawingDraft).toHaveBeenCalledWith('member-a', 'dr1')
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      confirmSpy.mockRestore()
+      urlSpy.mockRestore()
+      revokeSpy.mockRestore()
+      clickSpy.mockRestore()
+    }
+  })
 })

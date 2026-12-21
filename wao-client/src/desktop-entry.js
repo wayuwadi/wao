@@ -13,14 +13,22 @@ const params = new URLSearchParams(location.search)
 if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('drawing-')) {
   const label = getCurrentWindow().label
   const token = label.slice(-36)
+  let earlyDock = false
+  const onEarlyDock = () => { earlyDock = true }
+  window.addEventListener('wao-dock-drawings', onEarlyDock)
   window.waoDesktop = {}
   window.waoDrawingFocus = focused => window.webkit?.messageHandlers?.waoDrawingFocus?.postMessage(focused)
   void import('../../wao-web/src/components/drawings/drawingWindowEntry').then(({ mountDrawingWindow }) =>
     mountDrawingWindow(token, save => protectUiWindow(label, save))
-  ).catch(() => {
+  ).then(() => {
+    window.removeEventListener('wao-dock-drawings', onEarlyDock)
+    if (earlyDock) window.dispatchEvent(new Event('wao-dock-drawings'))
+  }).catch(() => {
+    window.removeEventListener('wao-dock-drawings', onEarlyDock)
     const channel = new BroadcastChannel('wao-drawings-' + token)
     channel.postMessage({ type: 'failed' })
     channel.close()
+    void getCurrentWindow().destroy().catch(() => {})
   })
 } else if (params.has('quickNoteWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('quick-note-')) {
   const label = getCurrentWindow().label

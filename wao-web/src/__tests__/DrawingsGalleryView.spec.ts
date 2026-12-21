@@ -16,6 +16,9 @@ vi.mock('@/api/drawings', () => ({
   fetchDrawings: vi.fn(),
   fetchDrawingGroups: vi.fn(),
   fetchDrawing: vi.fn(),
+  fetchDrawingLibrary: vi.fn().mockResolvedValue([]),
+  fetchDrawingVersions: vi.fn().mockResolvedValue([]),
+  saveDrawing: vi.fn(),
   createDrawing: vi.fn(),
   createDrawingGroup: vi.fn(),
   renameDrawing: vi.fn(),
@@ -28,15 +31,36 @@ vi.mock('@/api/drawings', () => ({
 }))
 
 vi.mock('@/utils/drawingDrafts', () => ({
+  acknowledgeDrawingDraft: vi.fn().mockResolvedValue(true),
   readDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
   writeDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
+  forgetDrawingSnapshot: vi.fn().mockResolvedValue(undefined),
+  readDrawingDraft: vi.fn().mockResolvedValue(null),
+  removeDrawingDraft: vi.fn().mockResolvedValue(undefined),
+  writeDrawingDraft: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('@/components/drawings/DrawingCanvas.vue', () => ({
+  default: {
+    name: 'DrawingCanvas',
+    props: ['sceneJson', 'sceneKey', 'snapMode', 'inactive'],
+    emits: ['change', 'ready', 'save'],
+    template: '<div class="drawing-canvas-stub" />',
+  },
 }))
 
 describe('DrawingsGalleryView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     clearDrawingPreviewMemory()
+    localStorage.clear()
+    sessionStorage.clear()
     vi.clearAllMocks()
+    vi.mocked(drawingsApi.fetchDrawingLibrary).mockResolvedValue([])
+    vi.mocked(drawingsApi.fetchDrawingVersions).mockResolvedValue([])
+    vi.mocked(drawingDrafts.readDrawingDraft).mockResolvedValue(null)
+    vi.mocked(drawingDrafts.writeDrawingDraft).mockResolvedValue(undefined)
+    vi.mocked(drawingDrafts.removeDrawingDraft).mockResolvedValue(undefined)
     vi.mocked(drawingsApi.fetchDrawings).mockResolvedValue([
       { id: 'd1', title: '20261215 SAP 入湖', revision: 3, createdAt: '2026-12-10T10:00:00Z', updatedAt: '2026-12-15T10:00:00Z' },
       { id: 'd2', title: '20261201 ELC runtime', revision: 2, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-05T10:00:00Z' },
@@ -56,7 +80,7 @@ describe('DrawingsGalleryView', () => {
     vi.mocked(drawingsApi.fetchDrawing).mockImplementation(async (id: string) => ({
       id,
       title: id === 'd1' ? '20261215 SAP 入湖' : '20261201 ELC runtime',
-      revision: 3,
+      revision: id === 'd1' ? 3 : 2,
       createdAt: '2026-12-10T10:00:00Z',
       updatedAt: '2026-12-15T10:00:00Z',
       sceneJson: JSON.stringify({
@@ -498,6 +522,109 @@ describe('DrawingsGalleryView', () => {
       expect(router.currentRoute.value.path).toBe('/public-exit')
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('旧预览缓存叠加本机新草稿先核验云端不误判冲突，真实冲突不被刷新覆盖且收回自动恢复激活画板', async () => {
+    const { useSessionStore } = await import('@/stores/session')
+    useSessionStore().accept({
+      accountId: 'acc1',
+      member: { id: 'm1', name: '测试', initial: '测', role: '', color: '' },
+      identities: [],
+      createdAt: '',
+    })
+
+    // 1. 目录列表停留在 rev 3，但云端与本机草稿均已推进至 rev 4：打开画板须先核验云端，不能误判旧版本冲突
+    const cloudSceneV4 = JSON.stringify({
+      elements: [{ id: 'v4', type: 'rectangle', x: 0, y: 0, width: 100, height: 50 }],
+      appState: { viewBackgroundColor: '#ffffff' },
+    })
+    const draftSceneV4 = JSON.stringify({
+      elements: [{ id: 'v4-edit', type: 'rectangle', x: 0, y: 0, width: 120, height: 50 }],
+      appState: { viewBackgroundColor: '#ffffff' },
+    })
+    vi.mocked(drawingsApi.fetchDrawing).mockImplementation(async (id: string) => ({
+      id,
+      title: id === 'd1' ? '20261215 SAP 入湖' : '20261201 ELC runtime',
+      revision: id === 'd1' ? 4 : 2,
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-16T10:00:00Z',
+      sceneJson: id === 'd1' ? cloudSceneV4 : JSON.stringify({ elements: [], appState: { viewBackgroundColor: '#ffffff' } }),
+    }))
+    vi.mocked(drawingDrafts.readDrawingDraft).mockImplementation(async (_member, id) => id === 'd1'
+      ? { id: 'd1', memberId: 'm1', revision: 4, sceneJson: draftSceneV4, updatedAt: 200 }
+      : null)
+
+    const freshCheck = mount(DrawingsGalleryView)
+    try {
+      await flushPromises()
+      await freshCheck.findAll('.drawing-card')[0]!.trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(freshCheck.text()).not.toContain('本机草稿基于旧版本，云端已有更新。')
+      expect(freshCheck.find('.error-banner.conflict').exists()).toBe(false)
+    } finally {
+      freshCheck.unmount()
+    }
+
+    // 2. 真实旧版本草稿冲突：独立窗口打开展示准确文案（不被异步刷新覆盖），通过逃生框收回后主窗口自动恢复该激活画板
+    clearDrawingPreviewMemory()
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.stubGlobal('waoDesktop', {})
+    const staleDraftScene = JSON.stringify({
+      elements: [{ id: 'local-old', type: 'rectangle', x: 0, y: 0, width: 80, height: 40 }],
+      appState: { viewBackgroundColor: '#ffffff' },
+    })
+    vi.mocked(drawingDrafts.readDrawingDraft).mockImplementation(async (_member, id) => id === 'd1'
+      ? { id: 'd1', memberId: 'm1', revision: 1, sceneJson: staleDraftScene, updatedAt: 100 }
+      : null)
+
+    const detached = mount(DrawingsGalleryView, {
+      attachTo: document.body,
+      props: { detachedWindow: true, initialDrawingId: 'd1' },
+    })
+    try {
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(detached.text()).toContain('本机草稿基于旧版本，云端已有更新。当前先展示本机草稿，不会覆盖云端。')
+      const proceed = vi.fn()
+      expect((detached.vm as unknown as { openDockEscape: (fn: () => void) => boolean }).openDockEscape(proceed)).toBe(true)
+      await flushPromises()
+      Array.from(document.body.querySelectorAll('button')).find(btn => btn.textContent?.includes('保留本机草稿并收回'))?.click()
+      await flushPromises()
+      expect(proceed).toHaveBeenCalledOnce()
+      expect(drawingsApi.saveDrawing).not.toHaveBeenCalled()
+    } finally {
+      detached.unmount()
+    }
+
+    // 主窗口重挂载：恢复激活草图 d1 及其本机草稿冲突态
+    const mainDocked = mount(DrawingsGalleryView)
+    try {
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(mainDocked.find('.gallery-tab-strip [role="tab"][aria-selected="true"]').text()).toContain('20261215 SAP 入湖')
+      expect(mainDocked.text()).toContain('本机草稿基于旧版本，云端已有更新。')
+
+      // 用户显式退回画板墙后写入 explicitEmpty，下次重挂载停留在画板墙而非强行弹回编辑器
+      await mainDocked.get('.gallery-home-tab').trigger('click')
+      await flushPromises()
+      Array.from(document.body.querySelectorAll('button')).find(btn => btn.textContent?.includes('保留本机草稿并离开'))?.click()
+      await flushPromises()
+    } finally {
+      mainDocked.unmount()
+    }
+
+    const galleryHome = mount(DrawingsGalleryView)
+    try {
+      await flushPromises()
+      expect(galleryHome.find('.gallery-surface').isVisible()).toBe(true)
+      expect(galleryHome.find('.gallery-home-tab').classes()).toContain('selected')
+      expect(galleryHome.findAll('.gallery-tab-strip [role="tab"]')).toHaveLength(1)
+    } finally {
+      galleryHome.unmount()
+      vi.unstubAllGlobals()
     }
   })
 })

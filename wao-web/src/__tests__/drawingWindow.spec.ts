@@ -215,3 +215,71 @@ it('toggle 首次默认弹出画板墙悬浮窗，再次触发切换显隐并支
   expect(store.detached).toBe(true)
   unbindReady()
 })
+
+it('独立窗口升级保护遇到冲突时静默落盘不阻断升级，打开收尾阶段收到 dock 信号立即补发收回', async () => {
+  vi.resetModules()
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  const { clearToasts, useToastHost } = await import('@/composables/toast')
+  clearToasts()
+  const token = crypto.randomUUID()
+  const signal = vi.fn()
+  const server = serveDrawingWindow(token, { drawing: 'selected', sidebar: false }, signal)
+  const prepare = vi.fn().mockRejectedValue(Object.assign(Error('版本冲突'), { status: 409 }))
+  const ensureAllLocalDrafts = vi.fn().mockResolvedValue(true)
+  let registeredProtect: ((upgrade?: boolean) => Promise<boolean>) | undefined
+  vi.doMock('@/views/DrawingsGalleryView.vue', () => ({ default: {
+    props: ['detachedWindow', 'initialDrawingId'],
+    setup(_: unknown, { expose }: { expose: (value: object) => void }) {
+      expose({ prepareWindowMove: prepare, ensureAllLocalDrafts })
+    },
+    template: '<div class="editor">detached</div>',
+  } }))
+  const adapter = http.defaults.adapter
+  const title = document.title
+  document.body.innerHTML = '<div id="app"></div>'
+  try {
+    const { mountDrawingWindow } = await import('@/components/drawings/drawingWindowEntry')
+    await mountDrawingWindow(token, save => { registeredProtect = save })
+    await vi.waitFor(() => expect(signal).toHaveBeenCalledWith('ready'))
+
+    // 升级保护（upgrade=true）遇到版本冲突时不弹报错 Toast，落盘后直接返回 true
+    expect(await registeredProtect?.(true)).toBe(true)
+    expect(ensureAllLocalDrafts).toHaveBeenCalledOnce()
+    expect(useToastHost().items).toEqual([])
+  } finally {
+    window.dispatchEvent(new Event('pagehide'))
+    server.close()
+    http.defaults.adapter = adapter
+    document.title = title
+    document.body.inert = false
+    document.body.innerHTML = ''
+    vi.doUnmock('@/views/DrawingsGalleryView.vue')
+    vi.resetModules()
+  }
+
+  // 打开收尾阶段（show 尚未完成）提前收到 dock 信号时，不丢弃，open 结束后立即关闭窗口
+  setActivePinia(createPinia())
+  useSessionStore().accept(account)
+  const store = useDrawingWindow()
+  let peer: ReturnType<typeof connectDrawingWindow> | undefined
+  let releaseShow!: () => void
+  const showDeferred = new Promise<void>(resolve => { releaseShow = resolve })
+  const control = vi.fn(async (operation: string, currentToken: string) => {
+    if (operation === 'open') peer = connectDrawingWindow(currentToken, vi.fn())
+    if (operation === 'show') await showDeferred
+  })
+  vi.stubGlobal('waoDesktop', { drawingWindow: control })
+  try {
+    const opening = store.open('d1')
+    await vi.waitFor(() => expect(peer).toBeDefined())
+    peer!.signal('ready')
+    peer!.signal('dock')
+    releaseShow()
+    await opening
+    await vi.waitFor(() => expect(control).toHaveBeenCalledWith('close', expect.any(String)))
+    expect(store.detached).toBe(false)
+  } finally {
+    peer?.close()
+  }
+})

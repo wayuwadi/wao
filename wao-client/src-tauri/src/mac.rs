@@ -2500,9 +2500,13 @@ pub fn run() {
         .on_window_event(|w, e| {
             if w.label().starts_with("drawing-") {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                    api.prevent_close();
                     if let Some(editor) = w.app_handle().get_webview_window(w.label()) {
-                        let _ = editor.eval("window.dispatchEvent(new Event('wao-dock-drawings'))");
+                        if editor
+                            .eval("window.dispatchEvent(new Event('wao-dock-drawings'))")
+                            .is_ok()
+                        {
+                            api.prevent_close();
+                        }
                     }
                 }
                 return;

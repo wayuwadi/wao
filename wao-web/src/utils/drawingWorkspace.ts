@@ -12,12 +12,17 @@ export function drawingWorkspace(account: string | undefined, member: string) {
         const value = JSON.parse(raw)
         if (Array.isArray(value.ids)) {
           const ids = [...new Set<string>(value.ids.filter((id: unknown) => typeof id === 'string' && id))]
-          return { ids, legacy: false, active: ids.includes(value.active) ? String(value.active) : ids[0] ?? '' }
+          return {
+            ids,
+            legacy: false,
+            active: ids.includes(value.active) ? String(value.active) : ids[0] ?? '',
+            explicitEmpty: value.active === '',
+          }
         }
       }
       const active = localStorage.getItem(legacy) ?? ''
-      return { ids: active ? [active] : [], active, legacy: !!active }
-    } catch { return { ids: [] as string[], active: '', legacy: false } }
+      return { ids: active ? [active] : [], active, legacy: !!active, explicitEmpty: false }
+    } catch { return { ids: [] as string[], active: '', legacy: false, explicitEmpty: false } }
   }
   function write(ids: string[], active: string) {
     const raw = JSON.stringify({ ids, active })
