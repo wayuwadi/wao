@@ -667,6 +667,16 @@ const subDesc = computed({
     if (t && openSubId.value) data.updateSub(t.id, openSubId.value, { desc: v })
   },
 })
+/** 绑定当前任务/子任务 ID 的写回闭包，切换任务卸载旧编辑器时把去抖内容刷回原对象。 */
+const updateCurrentDesc = computed(() => {
+  const targetTaskId = task.value?.id
+  const targetSubId = openSubId.value
+  return (v: string) => {
+    if (!targetTaskId) return
+    if (targetSubId) data.updateSub(targetTaskId, targetSubId, { desc: v })
+    else data.patchTask(targetTaskId, { desc: v })
+  }
+})
 /** 分区布局仅保存浏览位置，业务输入继续走原有任务草稿。 */
 const detailLayout = ref<InstanceType<typeof TaskDetailLayout>>()
 const detailContextKey = computed(() => `${task.value?.id ?? ''}/${openSubId.value ?? ''}`)
@@ -1216,8 +1226,11 @@ async function uploadAttachment(event: Event) {
               <div v-if="!compact" class="field-headline">
                 <div class="field-label">描述</div>
               </div>
-              <MarkdownEditor hide-image-button markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar bare
-                v-model="subDesc"
+              <MarkdownEditor
+                :key="`${task.id}:${openSubId ?? 'root'}`"
+                hide-image-button markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar bare disable-selection-menu
+                :model-value="subDesc"
+                @update:model-value="updateCurrentDesc"
                 slash-commands
                 placeholder="添加描述，输入 / 插入内容"
                 :min-height="compact ? 144 : 240"
@@ -1244,8 +1257,11 @@ async function uploadAttachment(event: Event) {
               <div v-if="!compact" class="field-headline">
                 <div class="field-label">描述</div>
               </div>
-              <MarkdownEditor hide-image-button markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar bare
-                v-model="desc"
+              <MarkdownEditor
+                :key="`${task.id}:${openSubId ?? 'root'}`"
+                hide-image-button markdown-layout v-bind="DOCUMENT_EDITOR_FEATURES" hide-toolbar bare disable-selection-menu
+                :model-value="desc"
+                @update:model-value="updateCurrentDesc"
                 slash-commands
                 placeholder="添加描述，输入 / 插入内容"
                 :min-height="compact ? 144 : 240"

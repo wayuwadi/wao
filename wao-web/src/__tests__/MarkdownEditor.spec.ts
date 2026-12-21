@@ -3430,3 +3430,119 @@ describe('段落写作', () => {
     w.unmount()
   })
 })
+
+describe('失焦防丢字、插图撤销边界与选区浮条治理', () => {
+  it('350ms 去抖窗口内外部值到达后立即失焦，保留刚输入的文字并不被旧值覆盖', async () => {
+    const w = await mountEditor({ modelValue: '初始内容' })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.view.focus()
+    expect(e.isFocused).toBe(true)
+
+    // 在 350ms 序列化去抖窗口内继续输入新文字
+    e.commands.setTextSelection(e.state.doc.content.size - 1)
+    e.commands.insertContent('新增尾字')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+
+    // 失焦前外部 prop 回流过期旧值（因编辑器聚焦而暂存 pendingExternal）
+    await w.setProps({ modelValue: '过期外部旧值' })
+    expect(e.getMarkdown()).toBe('初始内容新增尾字')
+
+    // 立即失焦：应刷出刚输入的文字并跳过 flushExternal，不能倒回旧值
+    e.view.dom.dispatchEvent(new FocusEvent('blur'))
+    await nextTick()
+    expect(e.getMarkdown()).toBe('初始内容新增尾字')
+    const emitted = w.emitted('update:modelValue')
+    expect(emitted).toBeTruthy()
+    expect(emitted![emitted!.length - 1]![0]).toBe('初始内容新增尾字')
+    w.unmount()
+  })
+
+  it('无待刷出本地修改时，聚焦期间到达的外部值在失焦后仍正常回灌', async () => {
+    const w = await mountEditor({ modelValue: '初始内容' })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.view.focus()
+    expect(e.isFocused).toBe(true)
+
+    await w.setProps({ modelValue: '远端更新内容' })
+    expect(e.getMarkdown()).toBe('初始内容')
+
+    e.view.dom.dispatchEvent(new FocusEvent('blur'))
+    await nextTick()
+    expect(e.getMarkdown()).toBe('远端更新内容')
+    w.unmount()
+  })
+
+  it.each([false, true])('异步插图后单次 undo 精准撤销图片且保留紧邻前文（retryNoteUploads=%s）', async (retryNoteUploads) => {
+    const w = await mountEditor({ modelValue: '', retryNoteUploads })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.view.focus()
+    e.commands.insertContent('前文打字')
+    expect(e.getMarkdown()).toContain('前文打字')
+
+    // 在 ProseMirror 默认 500ms 历史合并窗口内立刻插入图片并完成异步上传
+    const file = new File([new Uint8Array(4)], 'shot.png', { type: 'image/png' })
+    ;(w.vm as unknown as { insertImages: (files: File[]) => void }).insertImages([file])
+    const uploaded = w.emitted('upload-image')
+    expect(uploaded).toBeTruthy()
+    const done = uploaded![0]![1] as (url: string | null, name: string) => void
+    done('/api/images/undo-shot/raw', 'shot.png')
+    await flushPromises()
+    await nextTick()
+
+    expect(w.findAll('.md-body img')).toHaveLength(1)
+    expect(e.state.doc.textContent).toContain('前文打字')
+
+    // 按一次撤销：仅撤掉刚插的图片，前文打字完好保留
+    expect(e.commands.undo()).toBe(true)
+    await nextTick()
+    expect(w.findAll('.md-body img')).toHaveLength(0)
+    expect(e.state.doc.textContent).toContain('前文打字')
+
+    // 再按一次撤销：才撤掉前文打字
+    expect(e.commands.undo()).toBe(true)
+    await nextTick()
+    expect(e.state.doc.textContent).toBe('')
+    w.unmount()
+  })
+
+  it('知识库选区浮条采用底部优先定位并避让顶栏，触发 copy 后立即隐藏', async () => {
+    setActivePinia(createPinia())
+    const w = await mountEditor({
+      modelValue: '选区复制测试文本',
+      advanced: true,
+      polishable: true,
+      linkControls: true,
+    })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    const menu = w.findAllComponents(BubbleMenu).find(m => m.props('pluginKey') === 'documentSelectionMenu')!
+    expect(menu).toBeTruthy()
+    const options = menu.props('options') as {
+      placement?: string
+      flip?: { fallbackPlacements?: string[]; padding?: { top?: number } }
+      shift?: { padding?: { top?: number } }
+    }
+    expect(options.placement).toBe('bottom')
+    expect(options.flip?.fallbackPlacements).toContain('top')
+    expect(options.flip?.padding?.top).toBeGreaterThanOrEqual(88)
+    expect(options.shift?.padding?.top).toBeGreaterThanOrEqual(88)
+
+    e.view.focus()
+    e.commands.setTextSelection({ from: 1, to: 9 })
+    await nextTick()
+    await new Promise(resolve => setTimeout(resolve, 300))
+
+    const bubbleWrapper = menu.element as HTMLElement
+    expect(bubbleWrapper.querySelector('.selection-menu')).not.toBeNull()
+    expect(bubbleWrapper.style.visibility).toBe('visible')
+
+    const clipboardData = { setData: vi.fn() }
+    const copyEvent = Object.assign(new Event('copy', { bubbles: true, cancelable: true }), { clipboardData })
+    e.view.dom.dispatchEvent(copyEvent)
+    await nextTick()
+
+    expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', '选区复制测试文本')
+    expect(bubbleWrapper.style.visibility).toBe('hidden')
+    expect(bubbleWrapper.isConnected).toBe(false)
+    w.unmount()
+  })
+})

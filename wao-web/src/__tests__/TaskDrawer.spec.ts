@@ -1431,4 +1431,60 @@ describe('TaskDrawer', () => {
     expect(keys).toContain('所属清单')
     expect(keys).not.toContain('分组')
   })
+
+  it('切换任务时隔离描述编辑器撤销栈、正确刷回原任务且不渲染选区浮条', async () => {
+    const MarkdownEditor = (await import('@/components/ui/MarkdownEditor.vue')).default
+    const { BubbleMenu } = await import('@tiptap/vue-3/menus')
+    const secondTaskId = data.tasks[1]!.id
+    data.taskById(taskId)!.desc = '任务一初始描述'
+    data.taskById(secondTaskId)!.desc = '任务二初始描述'
+    const subId = data.addSub(secondTaskId, '任务二的子任务')!
+    data.updateSub(secondTaskId, subId, { desc: '子任务初始描述' })
+
+    ui.openTask(taskId)
+    const w = mountDrawer()
+    await waitFor(w, '.tiptap')
+
+    const firstComp = w.findComponent(MarkdownEditor)
+    expect(firstComp.props('disableSelectionMenu')).toBe(true)
+    expect(firstComp.findAllComponents(BubbleMenu).filter(m => m.props('pluginKey') === 'documentSelectionMenu')).toHaveLength(0)
+
+    const firstEditor = (firstComp.vm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    await vi.waitFor(() => expect(firstEditor.isInitialized).toBe(true))
+    firstEditor.view.focus()
+    firstEditor.commands.setTextSelection(firstEditor.state.doc.content.size - 1)
+    firstEditor.commands.insertContent('新增未去抖文字')
+
+    // 在去抖窗口内直接切到第二个任务
+    ui.openTask(secondTaskId)
+    await flushPromises()
+    await waitFor(w, '.tiptap')
+
+    // 原任务未去抖的改动刷回原任务，不污染任务二
+    expect(data.taskById(taskId)!.desc).toContain('新增未去抖文字')
+    expect(data.taskById(secondTaskId)!.desc).toBe('任务二初始描述')
+
+    const secondComp = w.findComponent(MarkdownEditor)
+    expect(secondComp.props('disableSelectionMenu')).toBe(true)
+    expect(secondComp.findAllComponents(BubbleMenu).filter(m => m.props('pluginKey') === 'documentSelectionMenu')).toHaveLength(0)
+
+    const secondEditor = (secondComp.vm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    await vi.waitFor(() => expect(secondEditor.isInitialized).toBe(true))
+    // 切换任务后是全新编辑器实例，按撤销不会串回任务一的内容
+    expect(secondEditor.commands.undo()).toBe(false)
+    expect(secondEditor.getMarkdown()).toBe('任务二初始描述')
+
+    // 切入子任务同样隔离撤销栈并禁用选区浮条
+    ui.openTask(secondTaskId, subId)
+    await flushPromises()
+    await waitFor(w, '.tiptap')
+    const subComp = w.findComponent(MarkdownEditor)
+    expect(subComp.props('disableSelectionMenu')).toBe(true)
+    expect(subComp.findAllComponents(BubbleMenu).filter(m => m.props('pluginKey') === 'documentSelectionMenu')).toHaveLength(0)
+    const subEditor = (subComp.vm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    await vi.waitFor(() => expect(subEditor.isInitialized).toBe(true))
+    expect(subEditor.getMarkdown()).toBe('子任务初始描述')
+    expect(subEditor.commands.undo()).toBe(false)
+    w.unmount()
+  })
 })

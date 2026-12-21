@@ -346,3 +346,36 @@ it('聊天输入框选中英文单词仅展示一个划词工具栏且不重复�
   expect(lookup).not.toHaveBeenCalled()
   host.unmount()
 })
+
+it('划词浮条在触发 copy 事件后立即收起，已展开的查词卡片内复制不误关', async () => {
+  localStorage.setItem('wao-lookup-disclosure:a', '1')
+  const host = mount(LookupHost)
+  const root = document.createElement('div')
+  root.innerHTML = '<div class="im-bubble"><span class="im-body">We ship tomorrow.</span></div>'
+  document.body.appendChild(root)
+  const node = root.querySelector('span')!.firstChild!
+  const range = new Range()
+  range.setStart(node, 3)
+  range.setEnd(node, 7)
+  range.getBoundingClientRect = () => new DOMRect(5, 5, 50, 20)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  await flushPromises()
+  expect(document.querySelector('.selection-bar')).not.toBeNull()
+
+  // 按 Cmd+C 触发 copy 事件，划词浮条立刻收起
+  root.querySelector('span')!.dispatchEvent(new Event('copy', { bubbles: true }))
+  await flushPromises()
+  expect(document.querySelector('.selection-bar')).toBeNull()
+
+  // 主动展开查词卡片后，在卡片内复制释义不会误关卡片
+  openLookup({ text: 'ship' })
+  await flushPromises()
+  const card = document.querySelector('.lookup-card')
+  expect(card).not.toBeNull()
+  card!.dispatchEvent(new Event('copy', { bubbles: true }))
+  await flushPromises()
+  expect(document.querySelector('.lookup-card')).not.toBeNull()
+  host.unmount()
+})

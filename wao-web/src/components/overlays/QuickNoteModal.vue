@@ -155,7 +155,7 @@ function requestClose() {
         ref="quickNoteEditor"
         v-model="text"
         :document="content?.document"
-        advanced bare hide-toolbar
+        advanced bare hide-toolbar disable-selection-menu
         compact
         placeholder="写点什么，输入 / 插入内容"
         :min-height="180"

@@ -300,7 +300,7 @@ useOverlayDismiss(() => true, requestClose)
         ref="descriptionEditor"
         v-model="desc"
         :readonly="taskSaved || createState==='submitting'"
-        advanced compact bare hide-toolbar allow-h1
+        advanced compact bare hide-toolbar allow-h1 disable-selection-menu
         placeholder="添加描述，输入 / 插入内容"
         :min-height="110"
         @upload-image="onUploadImage"

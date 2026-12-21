@@ -113,10 +113,15 @@ function escape(e: KeyboardEvent) {
 function keyboard(e: KeyboardEvent) {
   if (!e.isComposing && e.shiftKey && e.key.startsWith('Arrow')) selected(e)
 }
+function copied(e: Event) {
+  if (!input.value || active.value || pinned.value || host.value?.contains(e.target as Node)) return
+  close()
+}
 onMounted(() => {
   window.addEventListener('wao-lookup', explicit)
   document.addEventListener('pointerdown', outside, true)
   document.addEventListener('mouseup', selected)
+  document.addEventListener('copy', copied, true)
   document.addEventListener('keydown', escape, true)
   document.addEventListener('keyup', keyboard, true)
   document.addEventListener('scroll', outside, true)
@@ -127,6 +132,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-lookup', explicit)
   document.removeEventListener('pointerdown', outside, true)
   document.removeEventListener('mouseup', selected)
+  document.removeEventListener('copy', copied, true)
   document.removeEventListener('keydown', escape, true)
   document.removeEventListener('keyup', keyboard, true)
   document.removeEventListener('scroll', outside, true)

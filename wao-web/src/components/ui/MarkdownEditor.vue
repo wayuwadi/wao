@@ -932,20 +932,23 @@ function scheduleMetricsRefresh(target: Editor) {
   }, METRICS_DEBOUNCE_MS)
 }
 
-function flushPendingUpdate(allowWhenReadonly = false) {
+function flushPendingUpdate(allowWhenReadonly = false): boolean {
   if (serializeTimer != null) {
     clearTimeout(serializeTimer)
     serializeTimer = null
   }
-  if (!hasPendingEmit) return
+  if (!hasPendingEmit) return false
   hasPendingEmit = false
   const e = editor.value
-  if (!e || e.isDestroyed || !editorReady.value || (!allowWhenReadonly && props.readonly)) return
+  if (!e || e.isDestroyed || !editorReady.value || (!allowWhenReadonly && props.readonly)) return false
+  pendingExternal = null
+  pendingExternalDocument = null
   const markdown = e.getMarkdown()
   const document = e.getJSON() as RichDocNode
   emit('update:modelValue', markdown)
   emit('update:document', document)
   emit('content-change', { version: 1, document, markdown })
+  return true
 }
 
 function scheduleSerialize() {
@@ -958,9 +961,10 @@ function scheduleSerialize() {
 }
 
 /** 立即将待去抖的序列化与统计结果刷出，供失焦/切后台/切文档/手动保存/卸载调用。 */
-function flush() {
-  flushPendingUpdate()
+function flush(): boolean {
+  const flushed = flushPendingUpdate()
   flushPendingMetrics()
+  return flushed
 }
 
 function onVisibilityChange() {
@@ -1298,7 +1302,11 @@ const editor = useEditor({
     attributes: { role: 'textbox', 'aria-label': '文档正文', 'aria-multiline': 'true', 'aria-readonly': String(props.readonly), 'data-note-drawings': String(!!props.noteMediaCopy) },
     handleDOMEvents: {
       copy: (view, event) => {
-        if (!event.clipboardData || view.state.selection.empty) return false
+        if (view.state.selection.empty) return false
+        if (!event.clipboardData) {
+          hideSelectionMenu()
+          return false
+        }
         const slice = view.state.selection.content()
         const { dom } = view.serializeForClipboard(slice)
         const markdown = editor.value?.markdown?.serialize({ type: 'doc', content: slice.content.toJSON() })
@@ -1309,11 +1317,13 @@ const editor = useEditor({
           event.preventDefault()
           mediaTextCopied.value = true
           mediaCopyContent.value = selectedContent
+          hideSelectionMenu()
           return true
         }
         event.clipboardData.setData('text/html', portableClipboardHtml(dom.innerHTML))
         event.clipboardData.setData('text/plain', plainClipboardText(dom.innerHTML))
         event.preventDefault()
+        hideSelectionMenu()
         return true
       },
     },
@@ -1421,7 +1431,11 @@ const editor = useEditor({
     syncSelectionControls(e)
   },
   onBlur: () => {
-    flush()
+    if (flush()) {
+      pendingExternal = null
+      pendingExternalDocument = null
+      return
+    }
     flushExternal()
   },
 })
@@ -1459,6 +1473,18 @@ const selectedText = ref('')
 const selectedCharacterCount = computed(() => countCharacters(selectedText.value))
 const selectionCanLink = ref(false)
 const selectionMenuParent = () => window.document.body
+const selectionMenuOptions = {
+  strategy: 'fixed' as const,
+  placement: 'bottom' as const,
+  offset: 8,
+  flip: {
+    fallbackPlacements: ['top' as const],
+    padding: { top: 96, right: 12, bottom: 12, left: 12 },
+  },
+  shift: {
+    padding: { top: 96, right: 12, bottom: 12, left: 12 },
+  },
+}
 const selectionDismissed = ref(false)
 const tableMenu = ref<{ x: number; y: number; ready: boolean } | null>(null)
 const tableMenuEl = ref<HTMLElement | null>(null)
@@ -2827,7 +2853,9 @@ function runFileUpload(uploadId: string) {
       if (typeof node.attrs.src === 'string') preserveUploadedImagePreview(upload.id, node.attrs.src)
       removeInlineImageUpload(upload.id, false, target)
     }
+    target.view.dispatch(closeHistory(target.state.tr))
     target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true }).insertContentAt(position, node, { updateSelection: false }).run()
+    if (!target.isDestroyed) target.view.dispatch(closeHistory(target.state.tr))
     removeFileUpload(uploadId)
     runNextFileUpload()
   }
@@ -3586,8 +3614,10 @@ function insertImages(files: File[]) {
       return
     }
     // Do not steal focus or replace a selection the user made while the upload was pending.
+    target.view.dispatch(closeHistory(target.state.tr))
     target.chain().command(({ tr }) => { tr.setMeta('wao-upload-insertion', true); return true })
       .insertContentAt(position, images.map(image => ({ type: 'image', attrs: { src: image.url, alt: image.name } })), { updateSelection: false }).run()
+    if (!target.isDestroyed) target.view.dispatch(closeHistory(target.state.tr))
   }).catch(() => {
     for (const id of previewIds) removeInlineImageUpload(id, false, target)
     refreshInlineImageDecorations(target)
@@ -3975,7 +4005,7 @@ onBeforeUnmount(() => {
           :style="{ zIndex: menuZIndex }"
           :append-to="selectionMenuParent"
           :should-show="shouldShowSelection"
-          :options="{ strategy: 'fixed', placement: 'top', offset: 8, flip: true, shift: { padding: 8 } }"
+          :options="selectionMenuOptions"
         >
           <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="hideSelectionMenu(); editor.commands.focus()">
             <template v-if="advanced && selectedText && !linkSelectionActive">
@@ -4654,8 +4684,8 @@ onBeforeUnmount(() => {
 .find-status { min-width: 3ch; padding-inline: 4px; font-variant-numeric: tabular-nums; }
 .find-notice { flex-basis: 100%; }
 @media (pointer: coarse) { .find-field input, .find-panel .find-icon, .find-panel :deep(.wao-button) { min-height: 44px; } }
-.selection-menu { display: flex; align-items: center; gap: 2px; width: max-content; max-width: min(560px, calc(100vw - 24px)); overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--wao-line-strong) transparent; padding: 4px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: var(--wao-font-body) / 1.5 var(--wao-font); }
-.selection-menu button,.selection-language { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px; width: 32px; height: 34px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.selection-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: min(560px, calc(100vw - 24px)); overflow-x: hidden; padding: 4px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: var(--wao-font-body) / 1.5 var(--wao-font); }
+.selection-menu button,.selection-language { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px; width: 30px; height: 32px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .selection-menu button:hover,.selection-language:hover,.selection-menu button[aria-pressed="true"] { background: var(--wao-bg-hover-2); color: var(--wao-text); }
 .selection-menu button.selection-generate { flex-basis: auto; width: auto; gap: 4px; padding: 0 var(--wao-space-1); font-size: var(--wao-font-help); }
 .selection-menu :focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
