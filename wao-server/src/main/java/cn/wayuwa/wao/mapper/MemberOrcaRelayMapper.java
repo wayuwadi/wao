@@ -3,6 +3,7 @@ package cn.wayuwa.wao.mapper;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -129,6 +130,12 @@ public interface MemberOrcaRelayMapper {
             """)
     NodeRow findNode(@Param("memberId") String memberId, @Param("deviceId") String deviceId);
 
+    @Delete("""
+            DELETE FROM member_orca_agent_node
+            WHERE member_id = #{memberId} AND device_id = #{deviceId}
+            """)
+    int deleteNode(@Param("memberId") String memberId, @Param("deviceId") String deviceId);
+
     @Select("""
             SELECT COUNT(*) FROM member_orca_dispatch
             WHERE member_id = #{memberId}
@@ -254,7 +261,7 @@ public interface MemberOrcaRelayMapper {
     @Update("""
             UPDATE member_orca_dispatch
             SET status = 'failed', error_code = 'LEASE_EXPIRED',
-                error_message = '家中 Mac 执行超时或中断，请确认 Orca 是否已收到后再决定是否重试',
+                error_message = '执行节点超时或中断，请确认 Orca 是否已收到后再决定是否重试',
                 lease_token = NULL, lease_until = NULL,
                 updated_at = #{now}, finished_at = #{now}
             WHERE id = #{id} AND member_id = #{memberId} AND status = 'running' AND lease_until <= #{now}
@@ -263,6 +270,7 @@ public interface MemberOrcaRelayMapper {
             @Param("id") String id, @Param("memberId") String memberId, @Param("now") LocalDateTime now);
 
     @Select("""
+            <script>
             SELECT id, member_id, client_request_id, target_node_id, claimed_node_id,
                    bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
                    selected_attachments_json, instruction, status, lease_token, lease_until,
@@ -272,16 +280,22 @@ public interface MemberOrcaRelayMapper {
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
               AND status = 'queued'
-              AND expires_at > #{now}
-              AND attempts < max_attempts
+              AND expires_at &gt; #{now}
+              AND attempts &lt; max_attempts
               AND (target_node_id IS NULL OR target_node_id = #{deviceId})
+              <if test="botIds != null and !botIds.isEmpty()">
+              AND bot_id IN
+                <foreach collection="botIds" item="botId" open="(" close=")" separator=",">#{botId}</foreach>
+              </if>
             ORDER BY created_at ASC, id ASC
             LIMIT 20
+            </script>
             """)
     List<DispatchRow> findClaimCandidates(
             @Param("memberId") String memberId,
             @Param("deviceId") String deviceId,
-            @Param("now") LocalDateTime now);
+            @Param("now") LocalDateTime now,
+            @Param("botIds") Collection<String> botIds);
 
     @Update("""
             UPDATE member_orca_dispatch

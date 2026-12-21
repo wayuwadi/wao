@@ -23,6 +23,7 @@ struct OrcaDispatchSheet: View {
     @State private var nodes: [OrcaNode] = []
     @State private var selectedNodeId = ""
     @State private var selectedBotId = ""
+    @State private var suppressBotAutoNodeForBotId: String? = nil
     @State private var createTrackingTopic = true
     @State private var topicTitle = ""
     @State private var topicVisibility: TopicVisibility = .shared
@@ -69,25 +70,33 @@ struct OrcaDispatchSheet: View {
         activeAttachments.filter { $0.isImage && $0.orcaSelectable && selectedAttachmentKeys.contains($0.orcaKey) }
     }
 
+    private var aggregatedBots: [OrcaAggregatedBot] {
+        OrcaHandoffFormatter.aggregateBots(from: nodes)
+    }
+
     private var selectedNode: OrcaNode? {
         nodes.first { $0.deviceId == selectedNodeId }
     }
 
-    private var bots: [OrcaNodeBot] {
-        selectedNode?.bots ?? []
+    private var selectedAggregatedBot: OrcaAggregatedBot? {
+        aggregatedBots.first { $0.id == selectedBotId }
     }
 
     private var selectedBot: OrcaNodeBot? {
-        bots.first { $0.id == selectedBotId }
+        if let onNode = selectedNode?.bots.first(where: { $0.id == selectedBotId }) {
+            return onNode
+        }
+        return selectedAggregatedBot?.bot
     }
 
     private var relayState: OrcaRelayState {
-        OrcaRelayState.evaluate(
+        let hostedBot = selectedNode?.bots.first(where: { $0.id == selectedBotId })
+        return OrcaRelayState.evaluate(
             isOnline: space.network.isOnline,
             loading: loading,
             nodes: nodes,
             selectedNode: selectedNode,
-            selectedBot: selectedBot,
+            selectedBot: hostedBot,
             loadError: loadError,
             isNotFoundError: loadErrorIsNotFound
         )
@@ -135,15 +144,21 @@ struct OrcaDispatchSheet: View {
             ?? list.first
     }
 
-    private func syncDefaultBot(for node: OrcaNode?) {
+    private func syncBotForSelectedNode(_ node: OrcaNode?) {
         let list = node?.bots ?? []
+        if list.contains(where: { $0.id == selectedBotId && !$0.paused }) {
+            return
+        }
         let prefs = space.orcaPrefs()
-        if let kept = list.first(where: { $0.id == selectedBotId && !$0.paused }) {
-            selectedBotId = kept.id
-        } else if let remembered = list.first(where: { $0.id == prefs.botId && !$0.paused }) {
-            selectedBotId = remembered.id
+        let nextBotId: String
+        if let remembered = list.first(where: { $0.id == prefs.botId && !$0.paused }) {
+            nextBotId = remembered.id
         } else {
-            selectedBotId = list.first(where: { !$0.paused })?.id ?? ""
+            nextBotId = list.first(where: { !$0.paused })?.id ?? ""
+        }
+        if nextBotId != selectedBotId {
+            suppressBotAutoNodeForBotId = nextBotId
+            selectedBotId = nextBotId
         }
     }
 
@@ -192,7 +207,7 @@ struct OrcaDispatchSheet: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("orcaRelayStatusBanner")
             case .remoteReady, .remoteQueued:
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Circle()
                             .fill(statusTint(relayState))
@@ -203,13 +218,6 @@ struct OrcaDispatchSheet: View {
                     Text(relayState.bannerDetail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if nodes.count > 1 {
-                        Picker("执行节点", selection: $selectedNodeId) {
-                            ForEach(nodes) { item in
-                                Text("\(item.deviceLabel)（\(item.onlineState.label)）").tag(item.deviceId)
-                            }
-                        }
-                    }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("orcaRelayStatusBanner")
@@ -235,13 +243,6 @@ struct OrcaDispatchSheet: View {
                             .buttonStyle(.borderless)
                             .disabled(!space.network.isOnline)
                             .accessibilityIdentifier("retryOrcaNodes")
-                        }
-                    }
-                    if nodes.count > 1 {
-                        Picker("执行节点", selection: $selectedNodeId) {
-                            ForEach(nodes) { item in
-                                Text("\(item.deviceLabel)（\(item.onlineState.label)）").tag(item.deviceId)
-                            }
                         }
                     }
                 }
@@ -334,24 +335,46 @@ struct OrcaDispatchSheet: View {
 
                 if !nodes.isEmpty {
                     Section("投递设置") {
-                        if bots.isEmpty {
-                            Text("该节点暂无可用 Bot").foregroundStyle(.secondary)
+                        if aggregatedBots.isEmpty {
+                            Text("当前执行节点暂无可用 Bot").foregroundStyle(.secondary)
                         } else {
                             Picker("目标 Bot", selection: $selectedBotId) {
-                                ForEach(bots) { bot in
-                                    Text(bot.paused ? "\(bot.name)（已暂停）" : bot.name)
-                                        .tag(bot.id)
+                                ForEach(aggregatedBots) { entry in
+                                    Text(OrcaHandoffFormatter.botOptionLabel(entry))
+                                        .tag(entry.id)
                                 }
                             }
+                            .accessibilityIdentifier("orcaBotPicker")
+
                             if let bot = selectedBot, bot.paused {
                                 Text("该 Bot 已暂停，请切换其他可用 Bot")
                                     .font(.caption)
                                     .foregroundStyle(.orange)
-                            } else if let specialty = selectedBot?.specialty, !specialty.isEmpty {
-                                Text(specialty)
+                            } else if let node = selectedNode, let bot = selectedBot {
+                                Text(OrcaHandoffFormatter.botHostSummary(node: node, bot: bot))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                        }
+
+                        if nodes.count > 1 {
+                            Picker("执行节点", selection: $selectedNodeId) {
+                                ForEach(nodes) { item in
+                                    Text(OrcaHandoffFormatter.nodeOptionLabel(item))
+                                        .tag(item.deviceId)
+                                }
+                            }
+                            .accessibilityIdentifier("orcaNodePicker")
+                        } else if let onlyNode = selectedNode {
+                            HStack(spacing: 8) {
+                                Text("执行节点")
+                                Spacer(minLength: 8)
+                                Text("\(onlyNode.deviceLabel) · \(onlyNode.platformLabel) · \(onlyNode.onlineState.label)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            .accessibilityIdentifier("orcaSingleNodeSummary")
                         }
 
                         Toggle(isOn: $createTrackingTopic) {
@@ -537,10 +560,18 @@ struct OrcaDispatchSheet: View {
                     .preferredColorScheme(.light)
             }
             .onChange(of: selectedNodeId) {
-                syncDefaultBot(for: selectedNode)
+                syncBotForSelectedNode(selectedNode)
                 resetRequestId()
             }
-            .onChange(of: selectedBotId) { resetRequestId() }
+            .onChange(of: selectedBotId) {
+                if suppressBotAutoNodeForBotId == selectedBotId {
+                    suppressBotAutoNodeForBotId = nil
+                } else if let entry = aggregatedBots.first(where: { $0.id == selectedBotId }),
+                          selectedNodeId != entry.preferredNode.deviceId {
+                    selectedNodeId = entry.preferredNode.deviceId
+                }
+                resetRequestId()
+            }
             .onChange(of: createTrackingTopic) { resetRequestId() }
             .onChange(of: topicTitle) { resetRequestId() }
             .onChange(of: topicVisibility) { resetRequestId() }
@@ -683,7 +714,7 @@ struct OrcaDispatchSheet: View {
     private func load() async {
         guard space.network.isOnline else {
             loading = false
-            loadError = "当前离线，联网后可读取家中 Mac 节点。"
+            loadError = "当前离线，联网后可读取执行节点。"
             loadErrorIsNotFound = false
             return
         }
@@ -694,9 +725,35 @@ struct OrcaDispatchSheet: View {
         do {
             let response = try await space.loadOrcaNodes()
             nodes = response.nodes
-            let target = nodes.first { $0.deviceId == selectedNodeId } ?? pickDefaultNode(from: nodes)
-            selectedNodeId = target?.deviceId ?? ""
-            syncDefaultBot(for: target)
+            let aggregated = OrcaHandoffFormatter.aggregateBots(from: nodes)
+            let prefs = space.orcaPrefs()
+            let currentNode = nodes.first { $0.deviceId == selectedNodeId }
+
+            let nextBotId: String
+            let nextNodeId: String
+            if let kept = aggregated.first(where: { $0.id == selectedBotId && !$0.bot.paused }) {
+                nextBotId = kept.id
+                if let currentNode, currentNode.bots.contains(where: { $0.id == kept.id && !$0.paused }) {
+                    nextNodeId = currentNode.deviceId
+                } else {
+                    nextNodeId = kept.preferredNode.deviceId
+                }
+            } else if let remembered = aggregated.first(where: { $0.id == prefs.botId && !$0.bot.paused }) {
+                nextBotId = remembered.id
+                nextNodeId = remembered.preferredNode.deviceId
+            } else if let firstActive = aggregated.first(where: { !$0.bot.paused }) {
+                nextBotId = firstActive.id
+                nextNodeId = firstActive.preferredNode.deviceId
+            } else {
+                let target = currentNode ?? pickDefaultNode(from: nodes)
+                nextNodeId = target?.deviceId ?? ""
+                nextBotId = target?.bots.first?.id ?? ""
+            }
+            if nextBotId != selectedBotId {
+                suppressBotAutoNodeForBotId = nextBotId
+            }
+            selectedNodeId = nextNodeId
+            selectedBotId = nextBotId
         } catch {
             nodes = []
             loadErrorIsNotFound = error.isNotFoundError

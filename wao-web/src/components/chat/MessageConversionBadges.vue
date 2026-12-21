@@ -205,7 +205,7 @@ async function handleCancelDispatch(dispatch: OrcaDispatch) {
     const failure = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
     cancelError.value =
       failure?.response?.data?.message ||
-      (failure?.response?.status === 409 ? '家中 Mac 已开始投递，无法撤回' : failure?.message || '取消排队失败，请重试')
+      (failure?.response?.status === 409 ? '执行节点已开始投递，无法撤回' : failure?.message || '取消排队失败，请重试')
   } finally {
     cancelBusyId.value = ''
   }

@@ -7,12 +7,16 @@ import {
   type TopicVisibility,
 } from '@/api/conversations'
 import {
+  aggregateOrcaBots,
   cancelOrcaDispatch,
   createOrcaDispatch,
   fetchOrcaNodes,
+  formatOrcaPlatformLabel,
   generateOrcaClientRequestId,
   listOrcaDispatches,
+  ORCA_NODE_STATE_LABELS,
   type CreateOrcaDispatchResponse,
+  type OrcaAggregatedBot,
   type OrcaDispatch,
   type OrcaNode,
 } from '@/api/orcaRelay'
@@ -58,11 +62,7 @@ const STATUS_LABELS: Record<string, string> = {
   succeeded: '已完成',
   failed: '执行失败',
 }
-const NODE_STATE_LABELS: Record<OrcaNode['onlineState'], string> = {
-  online: '在线',
-  sleeping_or_stale: '可能休眠',
-  offline: '离线',
-}
+const NODE_STATE_LABELS = ORCA_NODE_STATE_LABELS
 
 const isRemoteMode = computed(() => !window.waoOrcaBridge)
 const savedPrefs = loadOrcaPrefs(props.memberId)
@@ -99,8 +99,20 @@ interface PendingRetryState {
 }
 const pendingRetry = ref<PendingRetryState | null>(null)
 
+const aggregatedBots = computed<OrcaAggregatedBot[]>(() => aggregateOrcaBots(nodes.value))
 const selectedNode = computed(() => nodes.value.find((node) => node.deviceId === selectedNodeId.value))
-const selectedBot = computed(() => bots.value.find((bot) => bot.id === selectedBotId.value))
+const selectedAggregatedBot = computed(() =>
+  aggregatedBots.value.find((entry) => entry.bot.id === selectedBotId.value),
+)
+const selectedBot = computed<OrcaBotInfo | undefined>(() => {
+  if (!isRemoteMode.value) {
+    return bots.value.find((bot) => bot.id === selectedBotId.value)
+  }
+  const onNode = selectedNode.value?.bots.find((bot) => bot.id === selectedBotId.value)
+  const raw = onNode ?? selectedAggregatedBot.value?.bot
+  return raw ? { ...raw, chatCount: raw.hasHomeChat ? 1 : 0 } : undefined
+})
+const hasRemoteSelectableBots = computed(() => aggregatedBots.value.length > 0)
 const visibleAttachments = computed(() =>
   props.payload.attachments.filter((att) => !att.isQuote || includeQuotes.value),
 )
@@ -143,19 +155,26 @@ const existingTimeLabel = computed(() => {
 const nodeStatusText = computed(() => {
   const node = selectedNode.value
   if (!node) return ''
+  const platform = formatOrcaPlatformLabel(node.platform)
   if (node.onlineState === 'online') {
-    return `「${node.deviceLabel}」在线 · 预计数秒内自动投递`
+    return `「${node.deviceLabel}」（${platform}）在线 · 预计数秒内自动投递`
   }
   if (node.onlineState === 'sleeping_or_stale') {
-    return `「${node.deviceLabel}」可能休眠 · 提交后排队等待认领（12h 内有效）`
+    return `「${node.deviceLabel}」（${platform}）可能休眠 · 提交后排队等待认领（12h 内有效）`
   }
-  return `「${node.deviceLabel}」当前离线 · 提交后排队等待上线自动执行（12h 内有效，认领前可取消）`
+  return `「${node.deviceLabel}」（${platform}）当前离线 · 提交后排队等待上线自动执行（12h 内有效，认领前可取消）`
 })
 const canSend = computed(() => {
   if (loading.value || sending.value || !installed.value || !running.value) return false
   if (!isRemoteMode.value && pendingRetry.value) return true
   const bot = selectedBot.value
-  return Boolean(bot && !bot.paused)
+  if (!bot || bot.paused) return false
+  if (isRemoteMode.value) {
+    const node = selectedNode.value
+    if (!node) return false
+    return node.bots.some((item) => item.id === bot.id && !item.paused)
+  }
+  return true
 })
 
 function formatShortTime(value?: string): string {
@@ -163,20 +182,40 @@ function formatShortTime(value?: string): string {
   return value.replace('T', ' ').slice(5, 16)
 }
 
-function syncBotsFromNode(node?: OrcaNode) {
-  bots.value = (node?.bots ?? []).map((bot) => ({
-    ...bot,
-    chatCount: bot.hasHomeChat ? 1 : 0,
-  }))
-  const remembered = bots.value.find((bot) => bot.id === selectedBotId.value && !bot.paused)
-  const fallback = bots.value.find((bot) => !bot.paused)
-  selectedBotId.value = remembered?.id ?? fallback?.id ?? ''
+function remoteBotOptionLabel(entry: OrcaAggregatedBot): string {
+  const host = entry.preferredNode
+  if (entry.bot.paused) {
+    return `${entry.bot.name}（已暂停 · ${host.deviceLabel}）`
+  }
+  return `${entry.bot.name}（${host.deviceLabel} · ${NODE_STATE_LABELS[host.onlineState]}）`
 }
 
-watch(selectedNodeId, () => {
+function remoteNodeOptionLabel(node: OrcaNode): string {
+  return `${node.deviceLabel} · ${formatOrcaPlatformLabel(node.platform)}（${NODE_STATE_LABELS[node.onlineState]}）`
+}
+
+function handleBotSelectChange(event: Event) {
+  const nextBotId = (event.target as HTMLSelectElement).value
+  selectedBotId.value = nextBotId
   if (!isRemoteMode.value) return
-  syncBotsFromNode(selectedNode.value)
-})
+  const entry = aggregatedBots.value.find((item) => item.bot.id === nextBotId)
+  if (entry) {
+    selectedNodeId.value = entry.preferredNode.deviceId
+  }
+}
+
+function handleNodeSelectChange(event: Event) {
+  const nextNodeId = (event.target as HTMLSelectElement).value
+  selectedNodeId.value = nextNodeId
+  if (!isRemoteMode.value) return
+  const node = nodes.value.find((item) => item.deviceId === nextNodeId)
+  if (!node) return
+  const stillHosted = node.bots.some((item) => item.id === selectedBotId.value && !item.paused)
+  if (!stillHosted) {
+    const fallback = node.bots.find((item) => !item.paused)
+    selectedBotId.value = fallback?.id ?? ''
+  }
+}
 
 watch(
   [
@@ -234,7 +273,7 @@ async function fetchRemoteNodes() {
       nodes.value = nodesResult.value.nodes ?? []
     } else {
       const err = nodesResult.reason as { response?: { data?: { message?: string } }; message?: string }
-      loadError.value = err?.response?.data?.message || err?.message || '读取家中 Mac 节点失败，请重试。'
+      loadError.value = err?.response?.data?.message || err?.message || '读取执行节点失败，请重试。'
       nodes.value = []
     }
     if (dispatchesResult.status === 'fulfilled') {
@@ -242,14 +281,33 @@ async function fetchRemoteNodes() {
     } else {
       queuedDispatches.value = []
     }
-    const chosenNode =
-      nodes.value.find((n) => n.deviceId === selectedNodeId.value) ?? pickDefaultNode(nodes.value)
-    selectedNodeId.value = chosenNode?.deviceId ?? ''
-    syncBotsFromNode(chosenNode)
+    const aggregated = aggregateOrcaBots(nodes.value)
+    const currentNode = nodes.value.find((n) => n.deviceId === selectedNodeId.value)
+    const keptEntry = aggregated.find((item) => item.bot.id === selectedBotId.value && !item.bot.paused)
+    const rememberedEntry = aggregated.find((item) => item.bot.id === savedPrefs.botId && !item.bot.paused)
+    const firstActiveEntry = aggregated.find((item) => !item.bot.paused)
+
+    if (keptEntry) {
+      selectedBotId.value = keptEntry.bot.id
+      selectedNodeId.value =
+        currentNode && currentNode.bots.some((b) => b.id === keptEntry.bot.id && !b.paused)
+          ? currentNode.deviceId
+          : keptEntry.preferredNode.deviceId
+    } else if (rememberedEntry) {
+      selectedBotId.value = rememberedEntry.bot.id
+      selectedNodeId.value = rememberedEntry.preferredNode.deviceId
+    } else if (firstActiveEntry) {
+      selectedBotId.value = firstActiveEntry.bot.id
+      selectedNodeId.value = firstActiveEntry.preferredNode.deviceId
+    } else {
+      const chosenNode = currentNode ?? pickDefaultNode(nodes.value)
+      selectedNodeId.value = chosenNode?.deviceId ?? ''
+      selectedBotId.value = chosenNode?.bots[0]?.id ?? ''
+    }
     installed.value = nodes.value.length > 0
     running.value = nodes.value.length > 0
     if (!nodes.value.length && !loadError.value) {
-      loadError.value = '尚未检测到已登录的家中 Mac 节点。请先在家中 Mac 打开 WAO 桌面端并运行 Orca。'
+      loadError.value = '尚未检测到已注册的执行节点。请先在目标电脑打开 WAO 桌面端或运行 wao relay start。'
     }
   } finally {
     loading.value = false
@@ -314,7 +372,7 @@ async function cancelQueued(dispatch: OrcaDispatch) {
     const err = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
     submitError.value =
       err?.response?.data?.message ||
-      (err?.response?.status === 409 ? '家中 Mac 已开始投递，无法撤回' : err?.message || '取消排队失败，请重试。')
+      (err?.response?.status === 409 ? '执行节点已开始投递，无法撤回' : err?.message || '取消排队失败，请重试。')
   } finally {
     cancellingDispatchId.value = ''
   }
@@ -527,11 +585,11 @@ onMounted(() => {
 
       <p v-if="loading" class="orca-state" role="status">
         <i class="ri-loader-4-line" aria-hidden="true" />
-        {{ isRemoteMode ? '正在查询家中 Mac 节点…' : '正在连接本机 Orca…' }}
+        {{ isRemoteMode ? '正在查询执行节点…' : '正在连接本机 Orca…' }}
       </p>
 
       <div v-else-if="isRemoteMode && !nodes.length" class="orca-alert" role="alert">
-        <p>{{ loadError || '尚未检测到已登录的家中 Mac 节点。请先在家中 Mac 打开 WAO 桌面端并运行 Orca。' }}</p>
+        <p>{{ loadError || '尚未检测到已注册的执行节点。请先在目标电脑打开 WAO 桌面端或运行 wao relay start。' }}</p>
         <div class="orca-alert-actions">
           <WaoButton @click="copyFallbackPrompt">复制提示词</WaoButton>
           <WaoButton @click="fetchBots">重新检测</WaoButton>
@@ -569,34 +627,69 @@ onMounted(() => {
           <span>{{ nodeStatusText }}</span>
         </div>
 
-        <div v-if="isRemoteMode && nodes.length > 1" class="orca-field">
-          <label for="orca-node-select">执行节点</label>
-          <select
-            id="orca-node-select"
-            v-model="selectedNodeId"
-            class="orca-select"
-            :disabled="sending"
-          >
-            <option v-for="node in nodes" :key="node.deviceId" :value="node.deviceId">
-              {{ node.deviceLabel }}（{{ NODE_STATE_LABELS[node.onlineState] }}）
-            </option>
-          </select>
-        </div>
-
         <div class="orca-field">
           <label for="orca-bot-select">目标 Bot</label>
           <select
             id="orca-bot-select"
-            v-model="selectedBotId"
+            :value="selectedBotId"
             class="orca-select"
-            :disabled="sending || Boolean(pendingRetry) || !bots.length"
+            :disabled="
+              sending ||
+              Boolean(pendingRetry) ||
+              (isRemoteMode ? !hasRemoteSelectableBots : !bots.length)
+            "
+            @change="handleBotSelectChange"
           >
-            <option v-if="!bots.length" value="">未发现可用 Bot</option>
-            <option v-for="bot in bots" :key="bot.id" :value="bot.id" :disabled="bot.paused">
-              {{ bot.name }}{{ bot.paused ? '（已暂停）' : '' }}
+            <template v-if="isRemoteMode">
+              <option v-if="!hasRemoteSelectableBots" value="">未发现可用 Bot</option>
+              <option
+                v-for="entry in aggregatedBots"
+                :key="entry.bot.id"
+                :value="entry.bot.id"
+                :disabled="entry.bot.paused"
+              >
+                {{ remoteBotOptionLabel(entry) }}
+              </option>
+            </template>
+            <template v-else>
+              <option v-if="!bots.length" value="">未发现可用 Bot</option>
+              <option v-for="bot in bots" :key="bot.id" :value="bot.id" :disabled="bot.paused">
+                {{ bot.name }}{{ bot.paused ? '（已暂停）' : '' }}
+              </option>
+            </template>
+          </select>
+          <p v-if="isRemoteMode && selectedNode && selectedBot" class="orca-help">
+            将由「{{ selectedNode.deviceLabel }}」（{{ formatOrcaPlatformLabel(selectedNode.platform) }} ·
+            {{ NODE_STATE_LABELS[selectedNode.onlineState] }}）执行<template v-if="selectedBot.specialty"> · {{ selectedBot.specialty }}</template>
+          </p>
+          <p v-else-if="selectedBot?.specialty" class="orca-help">{{ selectedBot.specialty }}</p>
+        </div>
+
+        <div v-if="isRemoteMode && nodes.length > 0" class="orca-field">
+          <label v-if="nodes.length > 1" for="orca-node-select">执行节点</label>
+          <span v-else class="orca-label">执行节点</span>
+          <select
+            v-if="nodes.length > 1"
+            id="orca-node-select"
+            :value="selectedNodeId"
+            class="orca-select"
+            :disabled="sending"
+            @change="handleNodeSelectChange"
+          >
+            <option v-for="node in nodes" :key="node.deviceId" :value="node.deviceId">
+              {{ remoteNodeOptionLabel(node) }}
             </option>
           </select>
-          <p v-if="selectedBot?.specialty" class="orca-help">{{ selectedBot.specialty }}</p>
+          <div v-else-if="selectedNode" class="orca-node-readonly" role="group" aria-label="执行节点">
+            <span class="orca-node-readonly-name">{{ selectedNode.deviceLabel }}</span>
+            <span class="orca-node-badge">{{ formatOrcaPlatformLabel(selectedNode.platform) }}</span>
+            <span class="orca-node-badge" :class="`is-${selectedNode.onlineState}`">
+              {{ NODE_STATE_LABELS[selectedNode.onlineState] }}
+            </span>
+          </div>
+          <p v-if="nodes.length > 1" class="orca-help">
+            切换目标 Bot 会自动联动其在线宿主机，也可手动指定其他执行节点。
+          </p>
         </div>
 
         <div class="orca-topic-toggle-card">
@@ -1126,6 +1219,50 @@ onMounted(() => {
   flex-shrink: 0;
   border-radius: var(--wao-radius-pill);
   background: currentColor;
+}
+
+.orca-node-readonly {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+  min-height: var(--wao-control-height);
+  padding: 6px 12px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+}
+
+.orca-node-readonly-name {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
+.orca-node-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--wao-space-1);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+
+.orca-node-badge.is-online {
+  border-color: var(--wao-success-line);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.orca-node-badge.is-sleeping_or_stale,
+.orca-node-badge.is-offline {
+  border-color: var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
 }
 
 .orca-preview-list {

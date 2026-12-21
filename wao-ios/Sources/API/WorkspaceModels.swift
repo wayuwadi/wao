@@ -803,6 +803,7 @@ struct OrcaNode: Codable, Equatable, Identifiable {
     let lastSeenAt: String
     let bots: [OrcaNodeBot]
     var id: String { deviceId }
+    var platformLabel: String { OrcaHandoffFormatter.platformLabel(platform) }
 }
 
 struct OrcaNodesResponse: Codable, Equatable {

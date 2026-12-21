@@ -42,8 +42,10 @@ struct OrcaHandoffFormatterTests {
 
     private func makeNode(
         id: String = "mac_1",
-        label: String = "家中 Mac",
+        label: String = "wagedeMacBook-Pro",
+        platform: String = "macos",
         onlineState: OrcaNodeOnlineState = .online,
+        lastSeenAt: String = "2026-12-20T19:52:00",
         bots: [OrcaNodeBot] = [
             OrcaNodeBot(id: "b1", name: "研发", agent: "antigravity", paused: false, specialty: "", hasHomeChat: true)
         ]
@@ -51,12 +53,12 @@ struct OrcaHandoffFormatterTests {
         OrcaNode(
             deviceId: id,
             deviceLabel: label,
-            platform: "macos",
+            platform: platform,
             appVersion: "1.2.0",
             orcaInstalled: true,
             orcaRunning: onlineState == .online,
             onlineState: onlineState,
-            lastSeenAt: "2026-12-20T19:52:00",
+            lastSeenAt: lastSeenAt,
             bots: bots
         )
     }
@@ -210,23 +212,76 @@ struct OrcaHandoffFormatterTests {
         #expect(failed.isLocalFallbackPrimary && failed.canRetryDetect)
 
         let noBots = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [onlineNode], selectedNode: onlineNode, selectedBot: pausedBot, loadError: nil, isNotFoundError: false)
-        #expect(noBots == .noAvailableBots(nodeLabel: "家中 Mac"))
+        #expect(noBots == .noAvailableBots(nodeLabel: "wagedeMacBook-Pro"))
         #expect(noBots.isLocalFallbackPrimary && noBots.canRetryDetect)
+
+        let noBotsFallback = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [onlineNode], selectedNode: nil, selectedBot: nil, loadError: nil, isNotFoundError: false)
+        #expect(noBotsFallback == .noAvailableBots(nodeLabel: "执行节点"))
 
         let queuedOffline = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [offlineNode], selectedNode: offlineNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
         #expect(queuedOffline == .remoteQueued(node: offlineNode))
         #expect(queuedOffline.canSubmitRemote && !queuedOffline.isLocalFallbackPrimary)
+        #expect(queuedOffline.bannerTitle == "wagedeMacBook-Pro（macOS）· 离线")
 
         let queuedStale = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [staleNode], selectedNode: staleNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
         #expect(queuedStale == .remoteQueued(node: staleNode))
         #expect(queuedStale.canSubmitRemote)
+        #expect(queuedStale.bannerTitle == "wagedeMacBook-Pro（macOS）· 可能休眠")
 
         let ready = OrcaRelayState.evaluate(isOnline: true, loading: false, nodes: [onlineNode], selectedNode: onlineNode, selectedBot: bot, loadError: nil, isNotFoundError: false)
         #expect(ready == .remoteReady(node: onlineNode))
         #expect(ready.canSubmitRemote && !ready.isLocalFallbackPrimary)
+        #expect(ready.bannerTitle == "wagedeMacBook-Pro（macOS）· 在线")
+
+        for state in [loading, offline, unsupported, noNodes, failed, noBots, queuedOffline, queuedStale, ready] {
+            #expect(!state.bannerTitle.contains("家中 Mac"))
+            #expect(!state.bannerDetail.contains("家中 Mac"))
+        }
 
         #expect(OrcaRelayState.localPrimaryActionTitle(orcaAppInstalled: true) == "复制并打开 Orca")
         #expect(OrcaRelayState.localPrimaryActionTitle(orcaAppInstalled: false) == "一键复制打包内容")
+    }
+
+    @Test func aggregatesBotsAcrossNodesWithOnlinePriorityAndPlatformLabels() {
+        #expect(OrcaHandoffFormatter.platformLabel("windows") == "Windows")
+        #expect(OrcaHandoffFormatter.platformLabel("win32") == "Windows")
+        #expect(OrcaHandoffFormatter.platformLabel("macos") == "macOS")
+        #expect(OrcaHandoffFormatter.platformLabel("darwin") == "macOS")
+        #expect(OrcaHandoffFormatter.platformLabel("linux") == "Linux")
+        #expect(OrcaHandoffFormatter.platformLabel("  ") == "未知平台")
+
+        let sharedOnMac = OrcaNodeBot(id: "bot_shared", name: "WAO-研发负责人（24h）", agent: "antigravity", paused: false, specialty: "旧快照", hasHomeChat: true)
+        let macOnly = OrcaNodeBot(id: "bot_mac_only", name: "Mac 本机助手", agent: "codex", paused: false, specialty: "macOS", hasHomeChat: true)
+        let sharedOnWin = OrcaNodeBot(id: "bot_shared", name: "WAO-研发负责人（24h）", agent: "antigravity", paused: false, specialty: "Windows 24h", hasHomeChat: true)
+
+        let offlineMac = makeNode(
+            id: "mac_pro_1",
+            label: "wagedeMacBook-Pro",
+            platform: "macos",
+            onlineState: .offline,
+            lastSeenAt: "2026-12-20T18:00:00",
+            bots: [sharedOnMac, macOnly]
+        )
+        let onlineWin = makeNode(
+            id: "win_home_24h",
+            label: "Home-Win32G",
+            platform: "windows",
+            onlineState: .online,
+            lastSeenAt: "2026-12-21T10:00:00",
+            bots: [sharedOnWin]
+        )
+
+        let aggregated = OrcaHandoffFormatter.aggregateBots(from: [offlineMac, onlineWin])
+        #expect(aggregated.count == 2)
+        #expect(aggregated[0].id == "bot_shared")
+        #expect(aggregated[0].preferredNode.deviceId == "win_home_24h")
+        #expect(aggregated[0].hostNodes.map(\.deviceId) == ["win_home_24h", "mac_pro_1"])
+        #expect(OrcaHandoffFormatter.botOptionLabel(aggregated[0]) == "WAO-研发负责人（24h）（Home-Win32G · 在线）")
+        #expect(OrcaHandoffFormatter.nodeOptionLabel(onlineWin) == "Home-Win32G · Windows（在线）")
+
+        #expect(aggregated[1].id == "bot_mac_only")
+        #expect(aggregated[1].preferredNode.deviceId == "mac_pro_1")
+        #expect(OrcaHandoffFormatter.botOptionLabel(aggregated[1]) == "Mac 本机助手（wagedeMacBook-Pro · 离线）")
     }
 
     @Test func menuOrderAndAdaptiveCopyRules() {

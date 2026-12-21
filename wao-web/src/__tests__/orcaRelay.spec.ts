@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { http } from '@/api/http'
 import {
+  aggregateOrcaBots,
   cancelOrcaDispatch,
   createOrcaDispatch,
+  deleteOrcaRelayNode,
   fetchOrcaNodes,
+  formatOrcaPlatformLabel,
   generateOrcaClientRequestId,
   listOrcaDispatches,
   type OrcaDispatch,
@@ -37,7 +40,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
 function makeNode(overrides: Partial<OrcaNode> = {}): OrcaNode {
   return {
     deviceId: 'mac_home_1111',
-    deviceLabel: '家中 MacBook Pro',
+    deviceLabel: 'wagedeMacBook-Pro',
     platform: 'macos',
     appVersion: '1.1.10',
     orcaInstalled: true,
@@ -126,6 +129,74 @@ describe('orcaRelay API', () => {
     const cancelled = await cancelOrcaDispatch('disp/id')
     expect(postSpy).toHaveBeenNthCalledWith(2, '/api/orca/dispatches/disp%2Fid/cancel')
     expect(cancelled.status).toBe('cancelled')
+
+    const deleteSpy = vi
+      .spyOn(http, 'delete')
+      .mockResolvedValueOnce({ data: { code: 0, data: null } })
+    await deleteOrcaRelayNode('win/node 1')
+    expect(deleteSpy).toHaveBeenCalledWith('/api/orca/nodes/win%2Fnode%201')
+  })
+
+  it('aggregateOrcaBots 跨节点去重并优先绑定在线与最新心跳节点，支持平台标签归一化', () => {
+    expect(formatOrcaPlatformLabel('windows')).toBe('Windows')
+    expect(formatOrcaPlatformLabel('win32')).toBe('Windows')
+    expect(formatOrcaPlatformLabel('macos')).toBe('macOS')
+    expect(formatOrcaPlatformLabel('darwin')).toBe('macOS')
+    expect(formatOrcaPlatformLabel('linux')).toBe('Linux')
+    expect(formatOrcaPlatformLabel('')).toBe('未知平台')
+
+    const offlineMac = makeNode({
+      deviceId: 'mac_old_1111',
+      deviceLabel: 'wagedeMacBook-Pro',
+      platform: 'macos',
+      onlineState: 'offline',
+      orcaRunning: false,
+      lastSeenAt: '2026-12-20T18:00:00',
+      bots: [
+        {
+          id: 'bot_shared',
+          name: 'WAO-研发负责人（24h）',
+          agent: 'antigravity',
+          paused: false,
+          specialty: '旧快照',
+          hasHomeChat: true,
+        },
+        {
+          id: 'bot_mac_only',
+          name: 'Mac 本机助手',
+          agent: 'codex',
+          paused: false,
+          specialty: '仅在 Mac',
+          hasHomeChat: true,
+        },
+      ],
+    })
+    const onlineWin = makeNode({
+      deviceId: 'win_home_24h',
+      deviceLabel: 'Home-Win32G',
+      platform: 'windows',
+      onlineState: 'online',
+      orcaRunning: true,
+      lastSeenAt: '2026-12-21T10:00:00',
+      bots: [
+        {
+          id: 'bot_shared',
+          name: 'WAO-研发负责人（24h）',
+          agent: 'antigravity',
+          paused: false,
+          specialty: 'Windows 24h',
+          hasHomeChat: true,
+        },
+      ],
+    })
+
+    const aggregated = aggregateOrcaBots([offlineMac, onlineWin])
+    expect(aggregated).toHaveLength(2)
+    expect(aggregated[0]!.bot.id).toBe('bot_shared')
+    expect(aggregated[0]!.preferredNode.deviceId).toBe('win_home_24h')
+    expect(aggregated[0]!.hostNodes.map((n) => n.deviceId)).toEqual(['win_home_24h', 'mac_old_1111'])
+    expect(aggregated[1]!.bot.id).toBe('bot_mac_only')
+    expect(aggregated[1]!.preferredNode.deviceId).toBe('mac_old_1111')
   })
 })
 
@@ -166,8 +237,117 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
       props: { payload, memberId: 'member-1' },
     })
     await flushPromises()
-    expect(document.body.textContent).toContain('尚未检测到已登录的家中 Mac 节点')
+    expect(document.body.textContent).toContain('尚未检测到已注册的执行节点')
+    expect(document.body.textContent).not.toContain('家中 Mac')
     expect(document.body.textContent).toContain('复制提示词')
+  })
+
+  it('单节点展示只读节点来源与平台标签，多节点按 Bot 聚合去重且切换 Bot 自动联动执行节点', async () => {
+    const winNode = makeNode({
+      deviceId: 'win_home_24h',
+      deviceLabel: 'Home-Win32G',
+      platform: 'windows',
+      onlineState: 'online',
+      lastSeenAt: '2026-12-21T10:00:00',
+      bots: [
+        {
+          id: 'bot_shared',
+          name: 'WAO-研发负责人（24h）',
+          agent: 'antigravity',
+          paused: false,
+          specialty: 'Windows 24h',
+          hasHomeChat: true,
+        },
+      ],
+    })
+
+    // 1. 单节点场景：显示只读执行节点来源与 Windows 平台标签
+    vi.spyOn(http, 'get').mockImplementation(async (url) => {
+      if (url === '/api/orca/nodes') {
+        return { data: { code: 0, data: { serverNow: 'now', nodes: [winNode] } } }
+      }
+      return { data: { code: 0, data: [] } }
+    })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    expect(document.body.querySelector('#orca-node-select')).toBeNull()
+    const readonlyNode = document.body.querySelector('.orca-node-readonly')
+    expect(readonlyNode?.textContent).toContain('Home-Win32G')
+    expect(readonlyNode?.textContent).toContain('Windows')
+    expect(readonlyNode?.textContent).toContain('在线')
+    expect(document.body.textContent).not.toContain('家中 Mac')
+    wrapper.unmount()
+    document.body.replaceChildren()
+
+    // 2. 多节点场景：同 botId 去重优先在线 Windows；切换至 Mac 独有 Bot 自动联动切换节点
+    const offlineMac = makeNode({
+      deviceId: 'mac_pro_2222',
+      deviceLabel: 'wagedeMacBook-Pro',
+      platform: 'macos',
+      onlineState: 'offline',
+      orcaRunning: false,
+      lastSeenAt: '2026-12-20T18:00:00',
+      bots: [
+        {
+          id: 'bot_shared',
+          name: 'WAO-研发负责人（24h）',
+          agent: 'antigravity',
+          paused: false,
+          specialty: '旧 Mac 快照',
+          hasHomeChat: true,
+        },
+        {
+          id: 'bot_mac_ui',
+          name: 'Mac UI 助手',
+          agent: 'codex',
+          paused: false,
+          specialty: 'macOS 本机',
+          hasHomeChat: true,
+        },
+      ],
+    })
+    vi.spyOn(http, 'get').mockImplementation(async (url) => {
+      if (url === '/api/orca/nodes') {
+        return { data: { code: 0, data: { serverNow: 'now', nodes: [offlineMac, winNode] } } }
+      }
+      return { data: { code: 0, data: [] } }
+    })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    const botSelect = document.body.querySelector<HTMLSelectElement>('#orca-bot-select')!
+    const nodeSelect = document.body.querySelector<HTMLSelectElement>('#orca-node-select')!
+    const botOptions = Array.from(botSelect.options).map((o) => o.textContent || '')
+    expect(botOptions).toHaveLength(2)
+    expect(botOptions[0]).toContain('WAO-研发负责人（24h）')
+    expect(botOptions[0]).toContain('Home-Win32G · 在线')
+    expect(botOptions[1]).toContain('Mac UI 助手')
+    expect(botOptions[1]).toContain('wagedeMacBook-Pro · 离线')
+    expect(botSelect.value).toBe('bot_shared')
+    expect(nodeSelect.value).toBe('win_home_24h')
+
+    // 切换到 Mac UI 助手 -> 执行节点自动联动切到 wagedeMacBook-Pro
+    botSelect.value = 'bot_mac_ui'
+    botSelect.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(nodeSelect.value).toBe('mac_pro_2222')
+    expect(document.body.textContent).toContain('「wagedeMacBook-Pro」（macOS）当前离线')
+
+    // 切回 WAO-研发负责人（24h）-> 执行节点自动联动切回在线的 Home-Win32G
+    botSelect.value = 'bot_shared'
+    botSelect.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(nodeSelect.value).toBe('win_home_24h')
+    expect(document.body.textContent).toContain('「Home-Win32G」（Windows）在线')
   })
 
   it('离线节点仍允许提交排队，弱网重试复用 clientRequestId，并支持多节点切换与取消排队', async () => {
@@ -200,7 +380,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     await flushPromises()
 
     // 默认优先选中 sleeping_or_stale 节点
-    expect(document.body.textContent).toContain('「书房 Mac」可能休眠')
+    expect(document.body.textContent).toContain('「书房 Mac」（macOS）可能休眠')
     const nodeSelect = document.body.querySelector<HTMLSelectElement>('#orca-node-select')!
     expect(nodeSelect.value).toBe('mac_slp_2222')
 
@@ -208,7 +388,7 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     nodeSelect.value = 'mac_off_1111'
     nodeSelect.dispatchEvent(new Event('change'))
     await flushPromises()
-    expect(document.body.textContent).toContain('「卧室 Mac」当前离线')
+    expect(document.body.textContent).toContain('「卧室 Mac」（macOS）当前离线')
     expect(document.body.textContent).toContain('提交排队等待上线')
 
     // 首次提交失败，二次原样重试必须保持同一 clientRequestId

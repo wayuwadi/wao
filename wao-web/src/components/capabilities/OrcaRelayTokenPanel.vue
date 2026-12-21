@@ -2,8 +2,11 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   createOrcaRelayToken,
+  deleteOrcaRelayNode,
   fetchOrcaNodes,
   fetchOrcaRelayTokens,
+  formatOrcaPlatformLabel,
+  ORCA_NODE_STATE_LABELS,
   revokeOrcaRelayToken,
   type CreatedOrcaRelayToken,
   type OrcaNode,
@@ -11,19 +14,7 @@ import {
 } from '@/api/orcaRelay'
 import { copyText } from '@/utils/clipboard'
 
-const STATE_LABELS: Record<OrcaNode['onlineState'], string> = {
-  online: '在线',
-  sleeping_or_stale: '可能休眠',
-  offline: '离线',
-}
-
-const PLATFORM_LABELS: Record<string, string> = {
-  windows: 'Windows',
-  win32: 'Windows',
-  macos: 'macOS',
-  darwin: 'macOS',
-  linux: 'Linux',
-}
+const STATE_LABELS = ORCA_NODE_STATE_LABELS
 
 const loading = ref(true)
 const loadError = ref('')
@@ -36,6 +27,8 @@ const nodes = ref<OrcaNode[]>([])
 const issued = ref<CreatedOrcaRelayToken | null>(null)
 const pendingRevokeId = ref('')
 const revokingId = ref('')
+const pendingDeleteNodeId = ref('')
+const deletingNodeId = ref('')
 
 const origin = typeof window !== 'undefined' ? window.location.origin : 'https://wao.wayuwa.cn'
 
@@ -54,7 +47,7 @@ function formatTime(value?: string | null): string {
 }
 
 function platformLabel(platform: string): string {
-  return PLATFORM_LABELS[platform.toLowerCase()] || platform || '未知平台'
+  return formatOrcaPlatformLabel(platform)
 }
 
 function errorMessage(cause: unknown, fallback: string): string {
@@ -117,6 +110,23 @@ async function confirmRevoke(id: string) {
     actionError.value = errorMessage(cause, '吊销接力令牌失败，请重试。')
   } finally {
     revokingId.value = ''
+  }
+}
+
+async function confirmDeleteNode(deviceId: string) {
+  if (deletingNodeId.value) return
+  actionError.value = ''
+  notice.value = ''
+  deletingNodeId.value = deviceId
+  try {
+    await deleteOrcaRelayNode(deviceId)
+    nodes.value = nodes.value.filter((item) => item.deviceId !== deviceId)
+    pendingDeleteNodeId.value = ''
+    notice.value = '已移除该执行节点记录。如目标电脑仍在运行守护进程，下次心跳时将自动重新注册。'
+  } catch (cause) {
+    actionError.value = errorMessage(cause, '移除执行节点失败，请重试。')
+  } finally {
+    deletingNodeId.value = ''
   }
 }
 
@@ -253,16 +263,47 @@ onMounted(() => {
       <ul v-else class="relay-list">
         <li v-for="node in nodes" :key="node.deviceId" class="relay-item">
           <div class="relay-item-main">
-            <strong>{{ node.deviceLabel }}</strong>
+            <div class="relay-node-title-row">
+              <strong>{{ node.deviceLabel }}</strong>
+              <span class="cap-badge">{{ platformLabel(node.platform) }}</span>
+              <span class="cap-badge" :class="{ warm: node.onlineState !== 'online' }">
+                {{ STATE_LABELS[node.onlineState] }}
+              </span>
+            </div>
             <small class="cap-muted">
               {{ platformLabel(node.platform) }} · {{ node.bots.length }} 个 Bot · 最近心跳：{{
                 formatTime(node.lastSeenAt)
               }}
             </small>
           </div>
-          <span class="cap-badge" :class="{ warm: node.onlineState !== 'online' }">
-            {{ STATE_LABELS[node.onlineState] }}
-          </span>
+          <div class="relay-item-actions">
+            <template v-if="pendingDeleteNodeId === node.deviceId">
+              <button
+                type="button"
+                class="cap-button relay-danger"
+                :disabled="deletingNodeId === node.deviceId"
+                @click="confirmDeleteNode(node.deviceId)"
+              >
+                {{ deletingNodeId === node.deviceId ? '移除中…' : '确认移除' }}
+              </button>
+              <button
+                type="button"
+                class="cap-button"
+                :disabled="deletingNodeId === node.deviceId"
+                @click="pendingDeleteNodeId = ''"
+              >
+                取消
+              </button>
+            </template>
+            <button
+              v-else
+              type="button"
+              class="cap-button"
+              @click="pendingDeleteNodeId = node.deviceId"
+            >
+              移除节点
+            </button>
+          </div>
         </li>
       </ul>
     </section>
@@ -397,6 +438,13 @@ onMounted(() => {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.relay-node-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  flex-wrap: wrap;
 }
 
 .relay-item-actions {
