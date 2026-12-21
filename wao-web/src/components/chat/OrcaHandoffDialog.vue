@@ -95,6 +95,30 @@ const nodeMenuOpen = ref(false)
 const nodeMenuWidth = ref('480px')
 const nodeListboxId = `orca-node-list-${useId()}`
 
+const previewListRef = ref<HTMLElement | null>(null)
+const previewHasMoreBelow = ref(false)
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ||
+    navigator.platform ||
+    navigator.userAgent ||
+    ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
+const submitShortcutLabel = computed(() => (isApplePlatform() ? '⌘↵' : 'Ctrl+↵'))
+
+function syncPreviewOverflow() {
+  const el = previewListRef.value
+  if (!el) {
+    previewHasMoreBelow.value = false
+    return
+  }
+  previewHasMoreBelow.value = el.scrollHeight - el.scrollTop - el.clientHeight > 4
+}
+
 interface PendingRetryState {
   request: OrcaSendRequest
   retryRequestId: string
@@ -171,40 +195,22 @@ const existingTimeLabel = computed(() => {
 const nodeStatusHeadline = computed(() => {
   const node = selectedNode.value
   if (!node) return ''
-  const platform = formatOrcaPlatformLabel(node.platform)
-  if (node.onlineState === 'online') {
-    return `「${node.deviceLabel}」（${platform}）在线`
-  }
-  if (node.onlineState === 'sleeping_or_stale') {
-    return `「${node.deviceLabel}」（${platform}）可能休眠`
-  }
-  return `「${node.deviceLabel}」（${platform}）当前离线`
+  if (node.onlineState === 'online') return '在线直连'
+  if (node.onlineState === 'sleeping_or_stale') return '节点可能休眠'
+  return '当前离线排队'
 })
 const nodeStatusHint = computed(() => {
   const node = selectedNode.value
   if (!node) return ''
   if (node.onlineState === 'online') return '预计数秒内自动投递'
-  if (node.onlineState === 'sleeping_or_stale') return '排队等待认领（12h 内有效）'
-  return '排队等待上线执行（12h 有效，认领前可取消）'
+  if (node.onlineState === 'sleeping_or_stale') return '排队等待认领 · 12h 内有效'
+  return '上线后自动执行 · 12h 内有效，认领前可取消'
 })
-const selectedBotDotClass = computed(() => {
-  const bot = selectedBot.value
-  if (!bot) return 'is-muted'
-  if (bot.paused) return 'is-paused'
-  if (isRemoteMode.value) {
-    const state = selectedNode.value?.onlineState ?? selectedAggregatedBot.value?.preferredNode.onlineState
-    return state ? `is-${state}` : 'is-online'
-  }
-  return 'is-online'
-})
-const selectedBotHostSummary = computed(() => {
+const hasExecutionNodeField = computed(() => isRemoteMode.value && nodes.value.length > 0)
+const selectedBotTriggerPill = computed(() => {
   if (!selectedBot.value) return ''
   if (selectedBot.value.paused) return '已暂停'
-  if (isRemoteMode.value) {
-    const host = selectedNode.value ?? selectedAggregatedBot.value?.preferredNode
-    if (!host) return ''
-    return `${host.deviceLabel} · ${NODE_STATE_LABELS[host.onlineState]}`
-  }
+  if (hasExecutionNodeField.value) return ''
   return selectedBot.value.agent || ''
 })
 const canSend = computed(() => {
@@ -676,6 +682,15 @@ function handleKeydown(event: KeyboardEvent) {
 onMounted(() => {
   void fetchBots()
 })
+
+watch(
+  [loading, () => props.payload.messages.length],
+  async () => {
+    await nextTick()
+    syncPreviewOverflow()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -744,7 +759,6 @@ onMounted(() => {
         >
           <div class="orca-route-main">
             <span class="orca-status-dot" :class="`is-${selectedNode.onlineState}`" aria-hidden="true" />
-            <i :class="platformIconClass(selectedNode.platform)" class="orca-platform-icon" aria-hidden="true" />
             <span class="orca-route-title">{{ nodeStatusHeadline }}</span>
           </div>
           <span class="orca-route-hint">{{ nodeStatusHint }}</span>
@@ -774,11 +788,19 @@ onMounted(() => {
             @keydown="onTriggerKeydown($event, botSelectDisabled, openBotMenu)"
           >
             <span class="orca-picker-value" :class="{ placeholder: !selectedBot }">
-              <span class="orca-status-dot" :class="selectedBotDotClass" aria-hidden="true" />
+              <i
+                class="ri-robot-2-line orca-bot-icon"
+                :class="{ 'is-paused': selectedBot?.paused }"
+                aria-hidden="true"
+              />
               <span class="orca-picker-name">{{ selectedBot?.name || '未发现可用 Bot' }}</span>
             </span>
-            <span v-if="selectedBotHostSummary" class="orca-picker-pill" :class="{ 'is-paused': selectedBot?.paused }">
-              {{ selectedBotHostSummary }}
+            <span
+              v-if="selectedBotTriggerPill"
+              class="orca-picker-pill"
+              :class="{ 'is-paused': selectedBot?.paused }"
+            >
+              {{ selectedBotTriggerPill }}
             </span>
             <i class="ri-arrow-down-s-line orca-picker-caret" aria-hidden="true" />
           </button>
@@ -825,7 +847,7 @@ onMounted(() => {
                       >
                         {{
                           entry.bot.paused
-                            ? `已暂停 · ${entry.preferredNode.deviceLabel}`
+                            ? `${entry.preferredNode.deviceLabel} · 已暂停`
                             : `${entry.preferredNode.deviceLabel} · ${NODE_STATE_LABELS[entry.preferredNode.onlineState]}`
                         }}
                       </span>
@@ -1011,8 +1033,8 @@ onMounted(() => {
         <div class="orca-field">
           <div class="orca-field-head">
             <label for="orca-instruction">补充指令<span class="orca-optional">（可选）</span></label>
-            <span class="orca-field-meta wao-tabular">
-              {{ instructionCount > 0 ? `${instructionCount} / ${MAX_INSTRUCTION_CHARS}` : '⌘Enter 发送' }}
+            <span v-if="instructionCount > 0" class="orca-field-meta wao-tabular">
+              {{ instructionCount }} / {{ MAX_INSTRUCTION_CHARS }}
             </span>
           </div>
           <textarea
@@ -1043,7 +1065,13 @@ onMounted(() => {
             </label>
           </div>
           <div class="orca-preview-body">
-            <ul v-if="payload.messages.length > 1" class="orca-preview-list">
+            <ul
+              v-if="payload.messages.length > 1"
+              ref="previewListRef"
+              class="orca-preview-list"
+              :class="{ 'has-more-below': previewHasMoreBelow }"
+              @scroll="syncPreviewOverflow"
+            >
               <li v-for="item in payload.messages" :key="item.seq" class="orca-preview-item">
                 <div class="orca-preview-meta">
                   <span class="orca-preview-author">[#{{ item.seq }}] {{ item.author }}</span>
@@ -1153,7 +1181,7 @@ onMounted(() => {
               aria-hidden="true"
             />
             <span>{{ submitLabel }}</span>
-            <kbd v-if="!sending && !pendingRetry" class="orca-kbd" aria-hidden="true">⌘↵</kbd>
+            <kbd v-if="!sending && !pendingRetry" class="orca-kbd" aria-hidden="true">{{ submitShortcutLabel }}</kbd>
           </WaoButton>
         </div>
       </div>
@@ -1304,6 +1332,16 @@ onMounted(() => {
   flex-shrink: 0;
   font-size: var(--wao-font-body);
   opacity: 0.85;
+}
+
+.orca-bot-icon {
+  flex-shrink: 0;
+  font-size: var(--wao-font-section);
+  color: var(--wao-primary-text);
+}
+
+.orca-bot-icon.is-paused {
+  color: var(--wao-text-weak);
 }
 
 .orca-field {
@@ -1613,7 +1651,7 @@ onMounted(() => {
   padding: 3px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
+  background: var(--wao-segment-track);
 }
 
 .orca-mode-btn {
@@ -1648,7 +1686,7 @@ onMounted(() => {
 
 .orca-mode-btn.active {
   border-color: var(--wao-primary-line);
-  background: var(--wao-bg-card);
+  background: var(--wao-segment-active);
   color: var(--wao-primary-text);
   font-weight: var(--wao-weight-heading);
   box-shadow: var(--wao-shadow-card-hover);
@@ -1788,8 +1826,20 @@ onMounted(() => {
 }
 
 .orca-att-item.disabled {
-  opacity: 0.65;
   cursor: not-allowed;
+}
+
+.orca-att-item.disabled .orca-att-check,
+.orca-att-item.disabled .orca-att-thumb,
+.orca-att-item.disabled .orca-att-icon-box,
+.orca-att-item.disabled .orca-att-name {
+  opacity: 0.55;
+}
+
+.orca-att-item.disabled .orca-att-marker {
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
 }
 
 .orca-att-check {
@@ -1856,6 +1906,7 @@ onMounted(() => {
 .orca-att-reason {
   font-size: var(--wao-font-caption);
   color: var(--wao-warning-strong);
+  opacity: 1;
 }
 
 .orca-node-readonly {
@@ -1883,7 +1934,7 @@ onMounted(() => {
   padding: 2px var(--wao-space-1);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
+  background: var(--wao-bg-sub);
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.4;
@@ -1906,11 +1957,19 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-1);
-  max-height: 164px;
+  max-height: 204px;
   margin: 0;
   padding: 0 2px 0 0;
   overflow-y: auto;
   list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.orca-preview-list.has-more-below {
+  padding-bottom: 14px;
+  -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to bottom, currentColor calc(100% - 22px), transparent);
 }
 
 .orca-preview-item {
@@ -2029,6 +2088,7 @@ onMounted(() => {
 }
 
 .orca-footer-copy {
+  margin-left: -10px;
   padding-left: 10px;
   padding-right: 10px;
   color: var(--wao-text-2);
@@ -2051,13 +2111,12 @@ onMounted(() => {
 .orca-kbd {
   padding: 1px 6px;
   border-radius: var(--wao-radius-checkbox);
-  border: 1px solid currentColor;
-  background: transparent;
+  border: 1px solid var(--wao-kbd-border);
+  background: var(--wao-kbd-bg);
   color: currentColor;
   font-family: var(--wao-font-mono);
   font-size: var(--wao-font-caption);
   line-height: 1.3;
-  opacity: 0.85;
 }
 
 @media (max-width: 650px) {

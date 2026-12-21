@@ -534,5 +534,44 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     await flushPromises()
     expect(writeText).toHaveBeenCalledTimes(1)
     expect(writeText.mock.calls[0]![0]).toContain(longToken)
+    expect(document.body.textContent).not.toContain('⌘Enter 发送')
+  })
+
+  it('主按钮快捷键键帽按操作系统分别显示 Ctrl+↵ 与 ⌘↵', async () => {
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [{ id: 'bot-1', name: 'Demo Dev', agent: 'antigravity', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 }],
+      }),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+    })
+
+    const originalPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform')
+    try {
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+      wrapper = mount(OrcaHandoffDialog, {
+        attachTo: document.body,
+        props: { payload: basePayload, memberId: 'member-1' },
+      })
+      await flushPromises()
+      expect(document.body.querySelector('.orca-kbd')?.textContent?.trim()).toBe('Ctrl+↵')
+      wrapper.unmount()
+      document.body.replaceChildren()
+
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+      wrapper = mount(OrcaHandoffDialog, {
+        attachTo: document.body,
+        props: { payload: basePayload, memberId: 'member-1' },
+      })
+      await flushPromises()
+      expect(document.body.querySelector('.orca-kbd')?.textContent?.trim()).toBe('⌘↵')
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(Navigator.prototype, 'platform', originalPlatform)
+      }
+      Reflect.deleteProperty(navigator, 'platform')
+    }
   })
 })

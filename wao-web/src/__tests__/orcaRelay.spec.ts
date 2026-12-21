@@ -309,6 +309,14 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
           specialty: 'macOS 本机',
           hasHomeChat: true,
         },
+        {
+          id: 'bot_mac_paused',
+          name: '值班机器人',
+          agent: 'antigravity',
+          paused: true,
+          specialty: '暂停维护',
+          hasHomeChat: true,
+        },
       ],
     })
     vi.spyOn(http, 'get').mockImplementation(async (url) => {
@@ -328,16 +336,23 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     const nodeTrigger = document.body.querySelector<HTMLButtonElement>('#orca-node-select')!
     expect(botTrigger.dataset.value).toBe('bot_shared')
     expect(nodeTrigger.dataset.value).toBe('win_home_24h')
+    // 下方已有执行节点选择器时，目标 Bot 收起态不重复展示宿主机/在线胶囊
+    expect(botTrigger.querySelector('.orca-picker-pill')).toBeNull()
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('预计数秒内自动投递')
 
-    // 展开自定义 Bot 选择器，核验去重后的选项内容（名称 + 宿主机与在线态）
+    // 展开自定义 Bot 选择器，核验去重后的选项内容与统一的「主机 · 状态」顺序
     botTrigger.click()
     await flushPromises()
     const botOptions = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-    expect(botOptions).toHaveLength(2)
+    expect(botOptions).toHaveLength(3)
     expect(botOptions[0]!.textContent).toContain('WAO-研发负责人（24h）')
     expect(botOptions[0]!.textContent).toContain('Home-Win32G · 在线')
     expect(botOptions[1]!.textContent).toContain('Mac UI 助手')
     expect(botOptions[1]!.textContent).toContain('wagedeMacBook-Pro · 离线')
+    expect(botOptions[2]!.textContent).toContain('值班机器人')
+    expect(botOptions[2]!.textContent).toContain('wagedeMacBook-Pro · 已暂停')
+    expect(botOptions[2]!.disabled).toBe(true)
 
     // 键盘方向键切换焦点并点击选择 Mac UI 助手 -> 执行节点自动联动切到 wagedeMacBook-Pro
     botOptions[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
@@ -346,7 +361,10 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     await flushPromises()
     expect(botTrigger.dataset.value).toBe('bot_mac_ui')
     expect(nodeTrigger.dataset.value).toBe('mac_pro_2222')
-    expect(document.body.textContent).toContain('「wagedeMacBook-Pro」（macOS）当前离线')
+    expect(nodeTrigger.textContent).toContain('wagedeMacBook-Pro')
+    expect(nodeTrigger.textContent).toContain('macOS')
+    expect(nodeTrigger.textContent).toContain('离线')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('当前离线排队')
 
     // 切回 WAO-研发负责人（24h）-> 执行节点自动联动切回在线的 Home-Win32G
     botTrigger.click()
@@ -358,7 +376,9 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     await flushPromises()
     expect(botTrigger.dataset.value).toBe('bot_shared')
     expect(nodeTrigger.dataset.value).toBe('win_home_24h')
-    expect(document.body.textContent).toContain('「Home-Win32G」（Windows）在线')
+    expect(nodeTrigger.textContent).toContain('Home-Win32G')
+    expect(nodeTrigger.textContent).toContain('Windows')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('在线直连')
   })
 
   it('离线节点仍允许提交排队，弱网重试复用 clientRequestId，并支持多节点切换与取消排队', async () => {
@@ -385,9 +405,10 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     await flushPromises()
 
     // 默认优先选中 sleeping_or_stale 节点
-    expect(document.body.textContent).toContain('「书房 Mac」（macOS）可能休眠')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('节点可能休眠')
     const nodeTrigger = document.body.querySelector<HTMLButtonElement>('#orca-node-select')!
     expect(nodeTrigger.dataset.value).toBe('mac_slp_2222')
+    expect(nodeTrigger.textContent).toContain('书房 Mac')
 
     // 展开自定义节点选择器并切换至离线节点
     nodeTrigger.click()
@@ -398,7 +419,8 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     offlineOption.click()
     await flushPromises()
     expect(nodeTrigger.dataset.value).toBe('mac_off_1111')
-    expect(document.body.textContent).toContain('「卧室 Mac」（macOS）当前离线')
+    expect(nodeTrigger.textContent).toContain('卧室 Mac')
+    expect(document.body.querySelector('.orca-route-bar')?.textContent).toContain('当前离线排队')
     expect(document.body.textContent).toContain('提交排队等待上线')
 
     // 首次提交失败，二次原样重试必须保持同一 clientRequestId
