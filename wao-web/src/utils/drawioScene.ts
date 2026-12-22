@@ -232,13 +232,52 @@ export function buildDrawioEnvelope(input: BuildDrawioEnvelopeInput): string {
   return JSON.stringify(envelope)
 }
 
+const VOLATILE_MXFILE_ATTRS = new Set([
+  'modified',
+  'etag',
+  'agent',
+  'useragent',
+  'version',
+  'host',
+  'editor',
+  'type',
+])
+
+/** 规范化 <mxfile> 顶层易变属性（modified/etag/agent/version/host 等）与属性顺序，仅保留真实图形语义。 */
+export function canonicalizeDrawioXml(xml: string): string {
+  if (typeof xml !== 'string') return ''
+  const trimmed = xml.trim()
+  if (!trimmed) return ''
+  const openMatch = /^<mxfile(\s[^>]*?)?(\/?)>/i.exec(trimmed)
+  if (!openMatch) return trimmed
+  const rawAttrs = openMatch[1] ?? ''
+  const selfClosing = openMatch[2] ?? ''
+  const attrs: Array<[string, string]> = []
+  const attrRe = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  let m: RegExpExecArray | null
+  while ((m = attrRe.exec(rawAttrs)) !== null) {
+    const name = m[1]!
+    if (VOLATILE_MXFILE_ATTRS.has(name.toLowerCase())) continue
+    const value = m[2] ?? m[3] ?? ''
+    attrs.push([name, value])
+  }
+  attrs.sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()) || a[0].localeCompare(b[0]))
+  const serializedAttrs = attrs.map(([k, v]) => ` ${k}="${v}"`).join('')
+  return `<mxfile${serializedAttrs}${selfClosing}>${trimmed.slice(openMatch[0].length)}`
+}
+
+export function sameDrawioXml(left: string, right: string): boolean {
+  if (left === right) return true
+  return canonicalizeDrawioXml(left) === canonicalizeDrawioXml(right)
+}
+
 export function sameDrawioScene(left: string, right: string): boolean {
   if (left === right) return true
   const a = parseDrawioEnvelope(left)
   const b = parseDrawioEnvelope(right)
   if (!a || !b) return false
   return (
-    a.xml === b.xml &&
+    sameDrawioXml(a.xml, b.xml) &&
     a.previewSvg === b.previewSvg &&
     a.previewPng === b.previewPng &&
     a.appState.viewBackgroundColor === b.appState.viewBackgroundColor

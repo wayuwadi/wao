@@ -2,6 +2,7 @@ import { toRaw } from "vue";
 import {
   clone,
   create,
+  DRAWIO_SERVER_DROP_BLOCKED,
   emptyDrawingScene,
   normalizeDrawingEngine,
   seconds,
@@ -281,22 +282,97 @@ function normalizeHeaders(headers: unknown): Record<string, string> | undefined 
   return Object.keys(out).length ? out : undefined;
 }
 
-function hasBypassLocalCacheHeader(headers: unknown): boolean {
+export async function upsertRemoteDrawingRow(
+  host: Host,
+  payload: Data,
+  options?: { forceClean?: boolean },
+): Promise<Row | null> {
+  if (!payload || typeof payload !== "object" || typeof payload.id !== "string" || !payload.id) {
+    return null;
+  }
+  const resolvedId = resolveAliasId(host, payload.id) || payload.id;
+  const existing =
+    host.rows.find(
+      (r) =>
+        !r.deleted &&
+        r.value.kind === "drawing" &&
+        (r.value.id === resolvedId || r.value.id === payload.id),
+    ) ?? null;
+  const body = typeof payload.sceneJson === "string" ? payload.sceneJson : (existing?.value.body ?? "");
+  const engine = normalizeDrawingEngine(payload.engine ?? existing?.web?.engine ?? existing?.value.engine, body);
+  const revision = Number(payload.revision || existing?.web?.revision || 1);
+  const shared = Boolean(payload.kbId);
+  const keepLocalDirty = Boolean(existing?.dirty) && !options?.forceClean;
+  const remoteItem = {
+    id: payload.id,
+    kind: "drawing" as const,
+    title: payload.title ?? existing?.value.title ?? "",
+    body,
+    shared,
+    engine,
+    parent: payload.kbId ?? null,
+    folder: null,
+    rich: null,
+    version: existing?.base?.version,
+  };
+  const nextRow: Row = {
+    key: existing?.key || uid(),
+    copies: existing?.copies,
+    files: existing?.files || [],
+    value: keepLocalDirty
+      ? { ...existing!.value, id: payload.id, shared, engine }
+      : remoteItem,
+    base: existing?.base,
+    web: keepLocalDirty
+      ? {
+          ...(existing?.web || {}),
+          id: payload.id,
+          engine,
+        }
+      : {
+          ...(existing?.web || {}),
+          ...payload,
+          id: payload.id,
+          engine,
+          revision,
+          sceneJson: body,
+        },
+    deadline: shared ? seconds() + 604800 : 0,
+    dirty: keepLocalDirty,
+    flight: keepLocalDirty ? existing?.flight : undefined,
+    blocked: options?.forceClean ? undefined : existing?.blocked,
+    conflict: options?.forceClean ? undefined : existing?.conflict,
+    refresh: options?.forceClean || !keepLocalDirty,
+  };
+  await host.persist([nextRow]);
+  return nextRow;
+}
+
+function hasHeaderFlag(headers: unknown, headerName: string): boolean {
   if (!headers || typeof headers !== "object") return false;
+  const lower = headerName.toLowerCase();
   const getter = (headers as { get?: (name: string) => unknown }).get;
   if (typeof getter === "function") {
-    const val = getter.call(headers, "X-WAO-Bypass-Local-Cache");
+    const val = getter.call(headers, headerName);
     if (val === "1" || val === 1 || val === true || val === "true") return true;
   }
   for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
     if (
-      k.toLowerCase() === "x-wao-bypass-local-cache" &&
+      k.toLowerCase() === lower &&
       (v === "1" || v === 1 || v === true || v === "true")
     ) {
       return true;
     }
   }
   return false;
+}
+
+function hasBypassLocalCacheHeader(headers: unknown): boolean {
+  return hasHeaderFlag(headers, "X-WAO-Bypass-Local-Cache");
+}
+
+function hasResetLocalHeader(headers: unknown): boolean {
+  return hasHeaderFlag(headers, "X-WAO-Reset-Local");
 }
 
 export function webRow(row: Row, rows: Row[], member: string): Data {
@@ -420,6 +496,7 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
     engine: normalizeDrawingEngine(raw.engine ?? v.engine, body),
     sceneJson: body,
     kbId: v.parent,
+    ...(row.syncedFromRevision != null ? { syncedFromRevision: row.syncedFromRevision } : {}),
   };
 }
 
@@ -949,7 +1026,7 @@ export async function writeLocal(
   if (kind === "doc" && !old && data.pageType === "spreadsheet" && !data.content) {
     data = { ...data, content: emptySpreadsheetContent() };
   }
-  if (old?.blocked)
+  if (old?.blocked && old.blocked !== DRAWIO_SERVER_DROP_BLOCKED)
     throw Error("本机修改已保留，正在等待同步，请稍后重试");
   if (kind === "kb" && old && !isLocalFirstReal)
     throw Error("知识库权限和目录管理需要联网");
@@ -1431,12 +1508,34 @@ export function installTransport(
           (host.online || host.canConnect) &&
           /^\/api\/(docs|kbs|tasks|projects|drawings)/.test(path);
 
-        if (saved !== undefined && !allowEmptyCollection && !isExternalFeedRead && !bypassLocalCache) {
+        const drawingGetMatch = /^\/api\/drawings\/([^/]+)$/.exec(path);
+        const drawingGetRawId =
+          drawingGetMatch &&
+          drawingGetMatch[1] !== "groups" &&
+          drawingGetMatch[1] !== "library" &&
+          drawingGetMatch[1] !== "order"
+            ? decodeURIComponent(drawingGetMatch[1])
+            : undefined;
+        const drawingGetResolvedId = drawingGetRawId
+          ? resolveAliasId(host, drawingGetRawId) || drawingGetRawId
+          : undefined;
+        const isUnsyncedLocalDrawing =
+          Boolean(drawingGetResolvedId && drawingGetResolvedId.startsWith("local-"));
+
+        if (
+          saved !== undefined &&
+          !allowEmptyCollection &&
+          !isExternalFeedRead &&
+          (!bypassLocalCache || isUnsyncedLocalDrawing)
+        ) {
           return ok(saved);
         }
 
         if (!host.offline && navigator.onLine && (host.online || host.canConnect)) {
           try {
+            if (drawingGetRawId && drawingGetResolvedId && drawingGetResolvedId !== drawingGetRawId && config.url) {
+              config = { ...config, url: config.url.replace(drawingGetRawId, drawingGetResolvedId) };
+            }
             const result = await sendOnline();
             if (result.status === 200) {
               const envelope =
@@ -1455,6 +1554,11 @@ export function installTransport(
                 }
                 if (/^\/api\/tasks\/[^/]+$/.test(path) && envelope.data?.id) {
                   await upsertRemoteTaskRow(host, envelope.data);
+                }
+                if (drawingGetRawId && envelope.data?.id) {
+                  await upsertRemoteDrawingRow(host, envelope.data, {
+                    forceClean: hasResetLocalHeader(config.headers),
+                  });
                 }
                 await host.domainStore?.syncCacheFromResponse(
                   method,
@@ -1500,6 +1604,41 @@ export function installTransport(
       }
 
       // 6. 写操作：优先写本地 SQLCipher + outbox，不再立即触发 sync()
+      // 显式绕过本地缓存的画板保存（例如「以本机覆盖云端」）直连远端确认，成功后立即清理本机脏态/冲突态。
+      const drawingPutMatch = method === "put" ? /^\/api\/drawings\/([^/]+)$/.exec(path) : null;
+      const drawingPutRawId =
+        drawingPutMatch && drawingPutMatch[1] !== "order"
+          ? decodeURIComponent(drawingPutMatch[1])
+          : undefined;
+      if (drawingPutRawId && hasBypassLocalCacheHeader(config.headers)) {
+        const resolvedDrawingId = resolveAliasId(host, drawingPutRawId) || drawingPutRawId;
+        if (!resolvedDrawingId.startsWith("local-")) {
+          if (host.offline || !navigator.onLine || (!host.online && !host.canConnect)) {
+            throw Error("当前离线，无法覆盖云端版本，本机草稿已保留");
+          }
+          if (resolvedDrawingId !== drawingPutRawId && config.url) {
+            config = { ...config, url: config.url.replace(drawingPutRawId, resolvedDrawingId) };
+          }
+          const result = await sendOnline();
+          if (result.status >= 200 && result.status < 300) {
+            const envelope =
+              typeof result.data === "string"
+                ? (() => {
+                    try {
+                      return JSON.parse(result.data);
+                    } catch {
+                      return null;
+                    }
+                  })()
+                : result.data;
+            if (envelope?.code === 0 && envelope.data?.id) {
+              await upsertRemoteDrawingRow(host, envelope.data, { forceClean: true });
+            }
+          }
+          return result;
+        }
+      }
+
       try {
         const localResult = await writeLocal(
           host,

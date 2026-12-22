@@ -564,4 +564,32 @@ class DrawingFileServiceTest {
         org.mockito.Mockito.verifyNoInteractions(mapper);
     }
 
+    @Test
+    void drawioSameSceneIgnoresVolatileMxfileAttributes() throws Exception {
+        String xmlBase = "<mxfile host=\"wao\" compressed=\"false\"><diagram id=\"p1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"SAP\" vertex=\"1\" parent=\"1\"/></root></mxGraphModel></diagram></mxfile>";
+        String xmlVolatile = "<mxfile version=\"33.0.7\" agent=\"Mozilla/5.0\" modified=\"2026-12-22T06:40:00Z\" etag=\"e1\" host=\"tauri.localhost\" compressed=\"false\"><diagram id=\"p1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"SAP\" vertex=\"1\" parent=\"1\"/></root></mxGraphModel></diagram></mxfile>";
+        String xmlRealChange = xmlVolatile.replace("SAP", "MDM");
+
+        String sceneBase = drawioScene(xmlBase, "", "", "#ffffff", List.of("SAP"));
+        String sceneVolatile = drawioScene(xmlVolatile, "", "", "#ffffff", List.of("SAP"));
+        String sceneRealChange = drawioScene(xmlRealChange, "", "", "#ffffff", List.of("MDM"));
+
+        DrawingFileEntity current = drawioFile("dr-dio-norm", OWNER, 2, sceneBase);
+        when(mapper.findOwned("dr-dio-norm", OWNER)).thenReturn(current);
+
+        // 仅 <mxfile> 易变属性变化时视为相同场景，不写库也不递增 revision
+        var unchanged = service.save("dr-dio-norm", new SaveDrawingFileRequest(sceneVolatile, 2), OWNER);
+        assertThat(unchanged.revision()).isEqualTo(2);
+        verify(mapper, never()).saveScene(any(), any(), any(), anyInt(), any());
+
+        // 真实节点文本变化时正常落库并递增 revision
+        DrawingFileEntity updated = drawioFile("dr-dio-norm", OWNER, 3, sceneRealChange);
+        when(mapper.findOwned("dr-dio-norm", OWNER)).thenReturn(current, updated);
+        when(mapper.saveScene(eq("dr-dio-norm"), eq(OWNER), eq(sceneRealChange), eq(2), any(LocalDateTime.class)))
+                .thenReturn(1);
+        var saved = service.save("dr-dio-norm", new SaveDrawingFileRequest(sceneRealChange, 2), OWNER);
+        assertThat(saved.revision()).isEqualTo(3);
+        verify(mapper).saveScene(eq("dr-dio-norm"), eq(OWNER), eq(sceneRealChange), eq(2), any(LocalDateTime.class));
+    }
+
 }

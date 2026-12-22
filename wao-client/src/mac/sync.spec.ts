@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   acknowledge,
   create,
+  DRAWIO_SERVER_DROP_BLOCKED,
   EMPTY_DRAWIO_SCENE,
   outgoing,
   reconcile,
@@ -439,4 +440,52 @@ it("create 与 reconcile 完整支持 drawio 引擎默认空场景、自定义�
   expect(conflicted.value.body).toBe(remoteScene);
   expect(conflicted.copies).toHaveLength(1);
   expect(conflicted.copies?.[0].value.body).toBe(customScene);
+});
+
+it("acknowledge 拦截旧版服务端静默丢弃 Draw.io 更新，避免后续 sync/pull 覆写清空本机图形", () => {
+  const baseScene = EMPTY_DRAWIO_SCENE;
+  const editedScene = EMPTY_DRAWIO_SCENE.replace("Page-1", "SAP架构图");
+  const base = {
+    id: "dr-old-srv",
+    kind: "drawing" as const,
+    title: "未命名草图",
+    body: baseScene,
+    engine: "drawio" as const,
+    shared: false,
+    version: "v1-same",
+  };
+  const row: Row = {
+    key: "k-old-srv",
+    base,
+    value: { ...base, body: editedScene },
+    web: { id: "dr-old-srv", engine: "drawio", revision: 2 },
+    dirty: true,
+    files: [],
+    deadline: 0,
+  };
+  const flight = outgoing(row);
+  const [acked] = acknowledge([row], { ...row, flight }, {
+    operation: flight.operation,
+    id: "dr-old-srv",
+    version: "v1-same",
+  });
+  expect(acked.dirty).toBe(true);
+  expect(acked.refresh).toBeFalsy();
+  expect(acked.blocked).toBe(DRAWIO_SERVER_DROP_BLOCKED);
+  expect(acked.value.body).toBe(editedScene);
+
+  // 仅 <mxfile> 易变属性变化时服务端返回同一 version 属于合法空操作，不应误拦
+  const volatileOnlyScene = baseScene.replace(
+    'host=\\"wao\\"',
+    'host=\\"tauri.localhost\\" modified=\\"2026-12-22T06:45:00Z\\" etag=\\"e1\\" version=\\"33.0.7\\"',
+  );
+  const volatileRow: Row = { ...row, value: { ...base, body: volatileOnlyScene } };
+  const volatileFlight = outgoing(volatileRow);
+  const [volatileAcked] = acknowledge([volatileRow], { ...volatileRow, flight: volatileFlight }, {
+    operation: volatileFlight.operation,
+    id: "dr-old-srv",
+    version: "v1-same",
+  });
+  expect(volatileAcked.dirty).toBe(false);
+  expect(volatileAcked.blocked).toBeUndefined();
 });

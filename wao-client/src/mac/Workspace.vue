@@ -57,6 +57,7 @@ import WaoButton from "../../../wao-web/src/components/ui/WaoButton.vue";
 import {
   acknowledge,
   cascadeAliasesInRows,
+  DRAWIO_SERVER_DROP_BLOCKED,
   taskEnvelope,
   taskSaved,
   create,
@@ -1114,6 +1115,12 @@ async function sync(trigger: SyncTrigger = "write") {
       void persistAssetFailures(cleared);
     }
   }
+  if (trigger === "manual" || trigger === "open") {
+    const retryDrawio = rows.value
+      .filter((r) => r.value.kind === "drawing" && r.dirty && r.blocked === DRAWIO_SERVER_DROP_BLOCKED)
+      .map((r) => ({ ...r, blocked: undefined }));
+    if (retryDrawio.length) await store(retryDrawio);
+  }
   syncing.value = true;
   const run = generation;
   const check = () => {
@@ -1418,7 +1425,19 @@ async function sync(trigger: SyncTrigger = "write") {
           if (result.error === "conflict") liveConflictKeys.add(live.key);
           await store([{ ...live, blocked, flight: undefined }]);
         } else {
-          await store(acknowledge(rows.value, live, result));
+          const ackedRows = acknowledge(rows.value, live, result);
+          await store(ackedRows);
+          const ackedSelf = ackedRows[0];
+          if (ackedSelf?.blocked === DRAWIO_SERVER_DROP_BLOCKED) {
+            const title = ackedSelf.value.title || "未命名草图";
+            toast(
+              `云端服务尚未升级支持 Draw.io 更新，画板「${title}」已保留在本机，请先下载备份或稍后重试同步`,
+              "ri-error-warning-line",
+              { key: `sync-blocked:${ackedSelf.value.id}` },
+            );
+          } else if (ackedSelf?.dirty && !ackedSelf.blocked) {
+            pendingWriteSync = true;
+          }
           if (live.value.id.startsWith("local-") && result.id && result.id !== live.value.id) {
             domainStore.rememberAlias(live.value.id, result.id);
             if (live.value.kind === "doc" || live.value.kind === "note") {
@@ -1429,6 +1448,7 @@ async function sync(trigger: SyncTrigger = "write") {
             } else if (live.value.kind === "kb") {
               notifyIdAliases({ kbs: { [live.value.id]: result.id } });
             } else if (live.value.kind === "drawing") {
+              notifyIdAliases({ drawings: { [live.value.id]: result.id } });
               (drawingLocalIds[result.id] ??= []).push(live.value.id);
             }
           }
@@ -1554,7 +1574,11 @@ async function sync(trigger: SyncTrigger = "write") {
                   : {}),
               };
               drawingRevisions[changedRow.value.id] = revisionPayload;
-              for (const localId of drawingLocalIds[changedRow.value.id] ?? []) {
+              const knownLocalIds = new Set([
+                ...(drawingLocalIds[changedRow.value.id] ?? []),
+                ...domainStore.aliasesFor(changedRow.value.id),
+              ]);
+              for (const localId of knownLocalIds) {
                 drawingRevisions[localId] = revisionPayload;
               }
             }
@@ -1621,12 +1645,14 @@ function notifyIdAliases(aliases: {
   projects?: Record<string, string>;
   kbs?: Record<string, string>;
   folders?: Record<string, string>;
+  drawings?: Record<string, string>;
 }) {
   if (
     !Object.keys(aliases.docs || {}).length &&
     !Object.keys(aliases.projects || {}).length &&
     !Object.keys(aliases.kbs || {}).length &&
-    !Object.keys(aliases.folders || {}).length
+    !Object.keys(aliases.folders || {}).length &&
+    !Object.keys(aliases.drawings || {}).length
   ) {
     return;
   }

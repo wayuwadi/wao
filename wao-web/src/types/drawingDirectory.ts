@@ -14,6 +14,7 @@ export interface DrawingFileSummary {
 export interface DrawingFile extends DrawingFileSummary {
   sceneJson: string
   canShare?: boolean
+  syncedFromRevision?: number
 }
 
 export interface DrawingGroup { id: string; name: string }

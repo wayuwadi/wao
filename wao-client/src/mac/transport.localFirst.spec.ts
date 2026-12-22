@@ -1469,5 +1469,71 @@ describe("transport localFirst", () => {
       http.put("/api/drawings/drw-real-drawio", { sceneJson: edit3, revision: 4 }),
     ).rejects.toMatchObject({ message: "内容已修改，请刷新后重试", status: 409 });
     expect(network).not.toHaveBeenCalled();
+
+    // 8. 自收敛行通过 GET 暴露 syncedFromRevision，且显式 X-WAO-Bypass-Local-Cache 覆盖云端直连远端并清理脏态
+    host.domainStore!.rememberAlias(localId, "drw-real-drawio");
+    expect(host.domainStore!.aliasesFor("drw-real-drawio")).toContain(localId);
+    const localWithConv = host.rows.find((r) => r.value.id === "drw-real-drawio")!;
+    await host.persist([{ ...localWithConv, syncedFromRevision: 4, dirty: false }]);
+    const readWithConv = await http.get(`/api/drawings/${localId}`);
+    expect(readWithConv.data.data.syncedFromRevision).toBe(4);
+
+    network.mockImplementation(async (cfg: any) => {
+      if (cfg.method === "get" && cfg.url === "/api/drawings/drw-real-drawio") {
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              id: "drw-real-drawio",
+              title: "订单系统架构",
+              engine: "drawio",
+              revision: 5,
+              sceneJson: EMPTY_DRAWIO_SCENE,
+            },
+          },
+        };
+      }
+      if (cfg.method === "put" && cfg.url === "/api/drawings/drw-real-drawio") {
+        const payload = typeof cfg.data === "string" ? JSON.parse(cfg.data) : cfg.data;
+        expect(payload.revision).toBe(5);
+        return {
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config: cfg,
+          data: {
+            code: 0,
+            message: "success",
+            data: {
+              id: "drw-real-drawio",
+              title: "订单系统架构",
+              engine: "drawio",
+              revision: 6,
+              sceneJson: payload.sceneJson,
+            },
+          },
+        };
+      }
+      throw new Error("unexpected " + cfg.method + " " + cfg.url);
+    });
+    const bypassedGet = await http.get(`/api/drawings/${localId}`, {
+      headers: { "X-WAO-Bypass-Local-Cache": "1" },
+    });
+    expect(bypassedGet.data.data.revision).toBe(5);
+    const bypassedPut = await http.put(
+      `/api/drawings/${localId}`,
+      { sceneJson: edit3, revision: 5 },
+      { headers: { "X-WAO-Bypass-Local-Cache": "1" } },
+    );
+    expect(bypassedPut.data.data.revision).toBe(6);
+    const afterOverwrite = host.rows.find((r) => r.value.id === "drw-real-drawio")!;
+    expect(afterOverwrite.dirty).toBe(false);
+    expect(afterOverwrite.web?.revision).toBe(6);
+    expect(afterOverwrite.value.body).toBe(edit3);
   });
 });

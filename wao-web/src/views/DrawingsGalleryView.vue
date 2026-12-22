@@ -121,6 +121,16 @@ const unsavedPromptBusy = ref(false)
 const unsavedPromptError = ref('')
 let lastFlushError = ''
 const editorRefs = new Map<string, EmbeddedDrawingEditorHandle>()
+const editorMountKeys = new Map<string, string>()
+
+function editorMountKey(id: string): string {
+  let key = editorMountKeys.get(id)
+  if (!key) {
+    key = id
+    editorMountKeys.set(id, key)
+  }
+  return key
+}
 const busy = ref(false)
 const photoOpen = ref(false)
 const collectingFile = ref<DrawingFileSummary | null>(null)
@@ -1283,7 +1293,69 @@ function onDrawingRevisions(event: Event) {
   }
 }
 
+function onIdAliases(event: Event) {
+  const aliases = (event as CustomEvent<{ drawings?: Record<string, string> }>).detail?.drawings
+  if (!aliases || typeof aliases !== 'object') return
+  let changedTabs = false
+  for (const [localId, remoteId] of Object.entries(aliases)) {
+    if (!localId || !remoteId || localId === remoteId) continue
+    const stableKey = editorMountKeys.get(localId)
+    if (stableKey) {
+      editorMountKeys.set(remoteId, stableKey)
+      editorMountKeys.delete(localId)
+    }
+    const existingRef = editorRefs.get(localId)
+    if (existingRef) {
+      editorRefs.set(remoteId, existingRef)
+      editorRefs.delete(localId)
+    }
+    const hasLocalFile = files.value.some(item => item.id === localId)
+    if (hasLocalFile) {
+      const hasRemoteFile = files.value.some(item => item.id === remoteId)
+      files.value = hasRemoteFile
+        ? files.value.filter(item => item.id !== localId)
+        : files.value.map(item => (item.id === localId ? { ...item, id: remoteId } : item))
+    }
+    if (assignments.value[localId] && !assignments.value[remoteId]) {
+      const next = { ...assignments.value, [remoteId]: assignments.value[localId]! }
+      delete next[localId]
+      assignments.value = next
+    }
+    if (previewMap[localId] && !previewMap[remoteId]) {
+      previewMap[remoteId] = previewMap[localId]!
+      delete previewMap[localId]
+    }
+    if (previewState[localId] && !previewState[remoteId]) {
+      previewState[remoteId] = previewState[localId]!
+      delete previewState[localId]
+    }
+    if (openIds.value.includes(localId)) {
+      const deduped: string[] = []
+      for (const item of openIds.value) {
+        const mapped = item === localId ? remoteId : item
+        if (!deduped.includes(mapped)) deduped.push(mapped)
+      }
+      openIds.value = deduped
+      changedTabs = true
+    }
+    if (mountedEditorIds.value.includes(localId)) {
+      const deduped: string[] = []
+      for (const item of mountedEditorIds.value) {
+        const mapped = item === localId ? remoteId : item
+        if (!deduped.includes(mapped)) deduped.push(mapped)
+      }
+      mountedEditorIds.value = deduped
+    }
+    if (activeId.value === localId) {
+      activeId.value = remoteId
+      changedTabs = true
+    }
+  }
+  if (changedTabs) persistOpenTabs()
+}
+
 onMounted(() => {
+  window.addEventListener('wao-id-aliases', onIdAliases)
   window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.addEventListener('keydown', onGlobalKeydown, true)
   void loadAll()
@@ -1299,6 +1371,7 @@ onBeforeUnmount(() => {
   previewAbort.abort()
   observer?.disconnect()
   observedCards.clear()
+  window.removeEventListener('wao-id-aliases', onIdAliases)
   window.removeEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.removeEventListener('keydown', onGlobalKeydown, true)
 })
@@ -1398,7 +1471,7 @@ onBeforeUnmount(() => {
     <div v-if="mountedEditorIds.length" v-show="!!activeId" :id="tabPanelId" class="editor-host">
       <div
         v-for="id in mountedEditorIds"
-        :key="id"
+        :key="editorMountKey(id)"
         v-show="id === activeId"
         class="editor-pane-slot"
       >

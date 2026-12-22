@@ -301,4 +301,34 @@ describe('DrawioCanvas', () => {
       })
     }
   })
+
+  it('忽略仅改动 <mxfile> 易变属性（modified/etag/agent/version/host）的 autosave，不触发无意义保存', async () => {
+    const wrapper = mount(DrawioCanvas, {
+      props: {
+        sceneJson: EMPTY_DRAWIO_SCENE,
+        sceneKey: 'd6:1',
+        name: '未命名草图',
+      },
+    })
+    try {
+      const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+      const { fakeWindow } = attachFakeContentWindow(iframe)
+
+      dispatchDrawioMessage({ event: 'init' }, fakeWindow)
+      const volatileOnlyXml = EMPTY_DRAWIO_XML.replace(
+        '<mxfile host="wao" compressed="false">',
+        '<mxfile host="tauri.localhost" modified="2026-12-22T06:45:00.000Z" agent="Mozilla/5.0" etag="r1" version="33.0.7" compressed="false">',
+      )
+      dispatchDrawioMessage({ event: 'autosave', xml: volatileOnlyXml }, fakeWindow)
+      await flushPromises()
+      expect(wrapper.emitted('change')).toBeUndefined()
+
+      // 真实图形改动仍正常发射 change
+      dispatchDrawioMessage({ event: 'autosave', xml: UPDATED_XML }, fakeWindow)
+      await flushPromises()
+      expect(wrapper.emitted('change')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

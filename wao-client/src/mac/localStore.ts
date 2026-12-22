@@ -249,6 +249,20 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
     return current;
   }
 
+  function aliasesFor(remoteId: string): string[] {
+    if (!remoteId) return [];
+    const meta = readMeta();
+    const out = new Set<string>();
+    for (const map of [meta.aliases, sessionAliases]) {
+      for (const [localId, targetId] of Object.entries(map)) {
+        if (targetId === remoteId || resolveAlias(localId) === remoteId) {
+          if (localId !== remoteId) out.add(localId);
+        }
+      }
+    }
+    return [...out];
+  }
+
   function readMeta(): OutboxMeta {
     const entry = cache.get(OUTBOX_META_KEY)?.payload as OutboxMeta | undefined;
     return {
@@ -1319,6 +1333,7 @@ export function createLocalStore(bridge: LocalStoreBridge = noopBridge) {
     replay,
     rememberAlias,
     resolveAlias,
+    aliasesFor,
     readRoute,
     writeRoute,
     syncCacheFromResponse,

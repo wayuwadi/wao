@@ -23,9 +23,25 @@ export const fetchDrawingLibrary = (signal?: AbortSignal) =>
 export const updateDrawingLibrary = (upsert: LibraryItems, remove: string[], signal?: AbortSignal) =>
   data(http.patch<ApiResponse<LibraryItems>>('/api/drawings/library', { upsert, remove }, { signal }))
 
-export async function fetchDrawing(id: string, signal?: AbortSignal, known?: Pick<DrawingFile, 'id' | 'revision' | 'sceneJson'>): Promise<DrawingFile> {
+export interface FetchDrawingOptions {
+  bypassLocalCache?: boolean
+  resetLocal?: boolean
+}
+
+export async function fetchDrawing(
+  id: string,
+  signal?: AbortSignal,
+  known?: Pick<DrawingFile, 'id' | 'revision' | 'sceneJson'>,
+  options?: FetchDrawingOptions,
+): Promise<DrawingFile> {
+  const headers: Record<string, string> = {}
+  if (options?.bypassLocalCache) headers['X-WAO-Bypass-Local-Cache'] = '1'
+  if (options?.resetLocal) headers['X-WAO-Reset-Local'] = '1'
   const file = await data(http.get<ApiResponse<Omit<DrawingFile, 'sceneJson'> & { sceneJson?: string }>>(`/api/drawings/${id}`, {
-    timeout: 120_000, signal, params: known ? { knownRevision: known.revision } : undefined,
+    timeout: 120_000,
+    signal,
+    params: known ? { knownRevision: known.revision } : undefined,
+    ...(Object.keys(headers).length ? { headers } : {}),
   }))
   if (typeof file.sceneJson === 'string') return { ...file, sceneJson: file.sceneJson }
   if (known?.id === id && file.id === id && known.revision === file.revision) {
@@ -61,8 +77,22 @@ export const fetchDrawingLayout = (id: string, signal: AbortSignal) =>
     signal, headers: { 'Cache-Control': 'no-cache' },
   }))
 
-export const saveDrawing = (id: string, sceneJson: string, revision: number) =>
-  data(http.put<ApiResponse<DrawingFile>>(`/api/drawings/${id}`, { sceneJson, revision }, { timeout: 120_000 }))
+export const saveDrawing = (
+  id: string,
+  sceneJson: string,
+  revision: number,
+  options?: { bypassLocalCache?: boolean },
+) =>
+  data(
+    http.put<ApiResponse<DrawingFile>>(
+      `/api/drawings/${id}`,
+      { sceneJson, revision },
+      {
+        timeout: 120_000,
+        ...(options?.bypassLocalCache ? { headers: { 'X-WAO-Bypass-Local-Cache': '1' } } : {}),
+      },
+    ),
+  )
 
 export const fetchDrawingVersions = (id: string) =>
   data(http.get<ApiResponse<DrawingFileVersion[]>>(`/api/drawings/${id}/versions`))

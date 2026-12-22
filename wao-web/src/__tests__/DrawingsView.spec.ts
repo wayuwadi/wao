@@ -1343,4 +1343,172 @@ describe('个人草图优化', () => {
       clickSpy.mockRestore()
     }
   })
+
+  it('openFile 遇到 localFirst 自收敛（syncedFromRevision 匹配草稿版本）时静默对齐版本，不误报版本冲突', async () => {
+    const { EMPTY_DRAWIO_SCENE, buildDrawioEnvelope } = await import('@/utils/drawioScene')
+    const { readDrawingDraft, writeDrawingDraft } = await import('@/utils/drawingDrafts')
+    const draftScene = buildDrawioEnvelope({
+      xml: '<mxfile host="wao" compressed="false"><diagram id="page-1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="SAP 入湖节点" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>',
+    })
+    vi.mocked(readDrawingDraft).mockResolvedValueOnce({
+      id: 'dr-converge',
+      memberId: 'member-a',
+      revision: 4,
+      sceneJson: draftScene,
+      updatedAt: 100,
+    })
+    vi.mocked(fetchDrawing).mockResolvedValueOnce(
+      drawing({
+        id: 'dr-converge',
+        engine: 'drawio',
+        revision: 1,
+        syncedFromRevision: 4,
+        sceneJson: EMPTY_DRAWIO_SCENE,
+      }),
+    )
+
+    const wrapper = mount(DrawingsView, { props: { drawingId: 'dr-converge', embedded: true } })
+    try {
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('本机草稿基于旧版本')
+      expect(writeDrawingDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'dr-converge', revision: 1, sceneJson: draftScene }),
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('区分引擎不匹配 409 与真实版本冲突，且旧服务端静默丢弃 Draw.io 保存时保留草稿并报错', async () => {
+    vi.useFakeTimers()
+    try {
+      const { EMPTY_DRAWIO_SCENE, buildDrawioEnvelope } = await import('@/utils/drawioScene')
+      const { readDrawingDraft, removeDrawingDraft } = await import('@/utils/drawingDrafts')
+      vi.mocked(readDrawingDraft).mockResolvedValue(null)
+      const drawioFile = drawing({
+        id: 'dr-err',
+        engine: 'drawio',
+        revision: 1,
+        sceneJson: EMPTY_DRAWIO_SCENE,
+      })
+      vi.mocked(fetchDrawing).mockResolvedValue(drawioFile)
+
+      const wrapper = mount(DrawingsView, { props: { drawingId: 'dr-err', embedded: true } })
+      await vi.dynamicImportSettled()
+      await flushPromises()
+
+      const editedScene = buildDrawioEnvelope({
+        xml: '<mxfile host="wao" compressed="false"><diagram id="page-1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="MDM" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>',
+      })
+
+      // 1. 引擎不匹配 409：透出明确错误文案，不伪装成版本冲突，也不展示「以本机覆盖云端」
+      vi.mocked(saveDrawing).mockRejectedValueOnce(
+        Object.assign(new Error('该画板为 Excalidraw 格式，不能写入 Draw.io 内容'), { status: 409 }),
+      )
+      wrapper.findComponent({ name: 'DrawioCanvas' }).vm.$emit('change', editedScene)
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+      expect(wrapper.find('.error-banner').exists()).toBe(true)
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(false)
+      expect(wrapper.find('.error-banner').text()).toContain('该画板为 Excalidraw 格式，不能写入 Draw.io 内容')
+      expect(wrapper.find('.error-banner').text()).not.toContain('以本机覆盖云端')
+      expect(wrapper.get('.topbar-status').text()).toBe('保存异常 · 草稿已保留')
+
+      // 2. 旧服务端未涨 revision 且返回旧空白场景（静默丢弃）：保留本机草稿，不清除草稿、不假装已保存
+      vi.mocked(saveDrawing).mockResolvedValueOnce(drawioFile)
+      const editedScene2 = editedScene.replace('MDM', 'MDM-V2')
+      wrapper.findComponent({ name: 'DrawioCanvas' }).vm.$emit('change', editedScene2)
+      await vi.advanceTimersByTimeAsync(1_200)
+      await flushPromises()
+      expect(removeDrawingDraft).not.toHaveBeenCalled()
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(false)
+      expect(wrapper.find('.error-banner').text()).toContain('云端服务版本过旧')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('真实版本冲突支持「以本机覆盖云端」二次确认覆盖并退出冲突态，且 Draw.io 子状态条不重复刷屏', async () => {
+    const { EMPTY_DRAWIO_SCENE, buildDrawioEnvelope } = await import('@/utils/drawioScene')
+    const { readDrawingDraft, removeDrawingDraft } = await import('@/utils/drawingDrafts')
+    const localScene = buildDrawioEnvelope({
+      xml: '<mxfile host="wao" compressed="false"><diagram id="page-1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="本机复杂架构" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>',
+    })
+    vi.mocked(readDrawingDraft).mockResolvedValueOnce({
+      id: 'dr-ovw',
+      memberId: 'member-a',
+      revision: 2,
+      sceneJson: localScene,
+      updatedAt: 200,
+    })
+    vi.mocked(fetchDrawing)
+      .mockResolvedValueOnce(drawing({ id: 'dr-ovw', engine: 'drawio', revision: 5, sceneJson: EMPTY_DRAWIO_SCENE }))
+      .mockResolvedValueOnce(drawing({ id: 'dr-ovw', engine: 'drawio', revision: 6, sceneJson: EMPTY_DRAWIO_SCENE }))
+    vi.mocked(saveDrawing).mockResolvedValueOnce(
+      drawing({ id: 'dr-ovw', engine: 'drawio', revision: 7, sceneJson: localScene }),
+    )
+
+    const wrapper = mount(DrawingsView, { attachTo: document.body, props: { drawingId: 'dr-ovw', embedded: true } })
+    try {
+      await vi.dynamicImportSettled()
+      await flushPromises()
+
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(true)
+      const bannerBtns = wrapper.findAll('.error-banner.conflict button').map((b) => b.text())
+      expect(bannerBtns).toEqual(['以本机覆盖云端', '下载本机草稿', '重新读取云端'])
+      // Draw.io 子状态条收口为精简状态，不再重复「云端已有新版本，未覆盖」
+      expect(wrapper.get('.topbar-status').text()).toBe('版本冲突 · 仅本机预览')
+
+      // 点击「以本机覆盖云端」→ 弹出确认弹窗 → 点击「确认覆盖云端」
+      await wrapper.findAll('.error-banner.conflict button')[0]!.trigger('click')
+      await flushPromises()
+      const confirmBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('确认覆盖云端'),
+      )!
+      expect(confirmBtn).toBeTruthy()
+      confirmBtn.click()
+      await flushPromises()
+
+      expect(saveDrawing).toHaveBeenCalledWith('dr-ovw', localScene, 6)
+      expect(removeDrawingDraft).toHaveBeenCalledWith('member-a', 'dr-ovw')
+      expect(wrapper.find('.error-banner.conflict').exists()).toBe(false)
+      expect(wrapper.get('.topbar-status').text()).toBe('已保存到账号')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('收到 wao-id-aliases(drawings) 时原地迁移活动 local-* 画板 ID 且不重建画布', async () => {
+    const { EMPTY_DRAWIO_SCENE } = await import('@/utils/drawioScene')
+    const { readDrawingDraft } = await import('@/utils/drawingDrafts')
+    vi.mocked(readDrawingDraft).mockResolvedValue(null)
+    const localFile = drawing({
+      id: 'local-abc123',
+      engine: 'drawio',
+      revision: 1,
+      sceneJson: EMPTY_DRAWIO_SCENE,
+    })
+    vi.mocked(fetchDrawing).mockResolvedValueOnce(localFile)
+
+    const wrapper = mount(DrawingsView, { props: { drawingId: 'local-abc123', embedded: true } })
+    try {
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const iframeBefore = wrapper.get('iframe').element
+
+      window.dispatchEvent(new CustomEvent('wao-id-aliases', {
+        detail: { drawings: { 'local-abc123': 'dr-server-999' } },
+      }))
+      await flushPromises()
+
+      // 画布 iframe 保持原实例未重建
+      expect(wrapper.get('iframe').element).toBe(iframeBefore)
+      expect((wrapper.vm as unknown as { inspectUnsaved: () => { id: string } }).inspectUnsaved().id).toBe('dr-server-999')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

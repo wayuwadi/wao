@@ -60,6 +60,10 @@ public class DrawingFileService {
     private static final Pattern XML_XXE_PATTERN = Pattern.compile("<!\\s*(?:doctype|entity)", Pattern.CASE_INSENSITIVE);
     private static final Pattern SVG_SCRIPT_PATTERN = Pattern.compile("<\\s*script\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern SVG_JS_URI_PATTERN = Pattern.compile("javascript\\s*:", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MXFILE_OPEN_TAG_PATTERN = Pattern.compile("^<mxfile(\\s[^>]*?)?(/?)>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern XML_ATTR_PATTERN = Pattern.compile("([A-Za-z_:][\\w:.-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
+    private static final java.util.Set<String> VOLATILE_MXFILE_ATTRS = java.util.Set.of(
+            "modified", "etag", "agent", "useragent", "version", "host", "editor", "type");
     private static final java.util.Set<String> RESERVED_GROUP_IDS =
             java.util.Set.of("__all__", "__ungrouped__");
 
@@ -511,13 +515,43 @@ public class DrawingFileService {
         return true;
     }
 
+    /** 忽略 <mxfile> 顶层易变属性（modified/etag/agent/version/host 等）并按属性名排序，仅比较真实图形内容。 */
+    static String canonicalizeDrawioXml(String xml) {
+        if (xml == null) return "";
+        String trimmed = xml.trim();
+        if (trimmed.isEmpty()) return "";
+        var openMatch = MXFILE_OPEN_TAG_PATTERN.matcher(trimmed);
+        if (!openMatch.find()) return trimmed;
+        String rawAttrs = openMatch.group(1) == null ? "" : openMatch.group(1);
+        String selfClosing = openMatch.group(2) == null ? "" : openMatch.group(2);
+        var attrs = new java.util.ArrayList<String[]>();
+        var attrMatch = XML_ATTR_PATTERN.matcher(rawAttrs);
+        while (attrMatch.find()) {
+            String name = attrMatch.group(1);
+            if (VOLATILE_MXFILE_ATTRS.contains(name.toLowerCase(java.util.Locale.ROOT))) continue;
+            String value = attrMatch.group(2) != null ? attrMatch.group(2) : (attrMatch.group(3) == null ? "" : attrMatch.group(3));
+            attrs.add(new String[] { name, value });
+        }
+        attrs.sort((a, b) -> {
+            int cmp = a[0].toLowerCase(java.util.Locale.ROOT).compareTo(b[0].toLowerCase(java.util.Locale.ROOT));
+            return cmp != 0 ? cmp : a[0].compareTo(b[0]);
+        });
+        StringBuilder sb = new StringBuilder("<mxfile");
+        for (String[] pair : attrs) {
+            sb.append(' ').append(pair[0]).append("=\"").append(pair[1]).append('"');
+        }
+        sb.append(selfClosing).append('>').append(trimmed.substring(openMatch.end()));
+        return sb.toString();
+    }
+
     private boolean sameScene(String engine, String left, String right) {
         if (left == null || right == null) return false;
         try {
             JsonNode leftRoot = json.readTree(left);
             JsonNode rightRoot = json.readTree(right);
             if (ENGINE_DRAWIO.equals(engine)) {
-                return leftRoot.path("xml").asText("").equals(rightRoot.path("xml").asText(""))
+                return canonicalizeDrawioXml(leftRoot.path("xml").asText(""))
+                        .equals(canonicalizeDrawioXml(rightRoot.path("xml").asText("")))
                         && leftRoot.path("previewSvg").asText("").equals(rightRoot.path("previewSvg").asText(""))
                         && leftRoot.path("previewPng").asText("").equals(rightRoot.path("previewPng").asText(""))
                         && backgroundColor(leftRoot).equals(backgroundColor(rightRoot));

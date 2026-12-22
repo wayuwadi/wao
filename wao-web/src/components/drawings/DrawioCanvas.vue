@@ -17,6 +17,7 @@ import {
   rasterizeSvgToPngBlob,
   rasterizeSvgToPngDataUrl,
   resolveDrawioEmbedUrl,
+  sameDrawioXml,
   sanitizeDrawioPreviewSvg,
   svgToSafeDataUri,
   type DrawioMetadata,
@@ -420,18 +421,16 @@ function handleDrawioMessage(event: MessageEvent) {
   if (evt === 'autosave') {
     const xml = typeof msg.xml === 'string' ? msg.xml : ''
     if (!xml) return
-    const changed = xml !== currentXml.value
+    if (sameDrawioXml(xml, currentXml.value)) return
     currentXml.value = xml
-    if (changed) {
-      emitEnvelopeChange()
-      requestPreviewExport(false)
-    }
+    emitEnvelopeChange()
+    requestPreviewExport(false)
     return
   }
 
   if (evt === 'save') {
     const xml = typeof msg.xml === 'string' ? msg.xml : ''
-    if (xml && xml !== currentXml.value) {
+    if (xml && !sameDrawioXml(xml, currentXml.value)) {
       currentXml.value = xml
       emitEnvelopeChange()
       requestPreviewExport(true)

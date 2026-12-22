@@ -175,6 +175,7 @@ const deletingId = ref('')
 const conflict = ref(false)
 let pendingSave: DrawingDraft['pendingSave']
 const reloadingCloud = ref(false)
+const overwritingCloud = ref(false)
 let disposed = false
 let draftQueue: Promise<unknown> = Promise.resolve()
 const sameOwner = () => !disposed && session.userId === owner && session.account?.accountId === accountId
@@ -730,6 +731,7 @@ let savePromise: Promise<void> | null = null
 // A recoverable transport error needs no action once the current edit is durable.
 const backgroundSync = computed(() => dirty.value && !conflict.value && !draftError.value &&
   draftScene.value === sceneJson.value && waitingForNetwork.value)
+const showErrorBanner = computed(() => Boolean(error.value && (!waitingForNetwork.value || conflict.value)))
 const syncMeta = computed(
   () =>
     ({
@@ -750,6 +752,24 @@ const syncMeta = computed(
       conflict: { text: '云端已有新版本，未覆盖', icon: 'ri-git-merge-line' },
     })[syncState.value],
 )
+// 顶部红色横幅已展示详细冲突/错误说明时，Draw.io 子状态条收口为精简状态，避免重复刷屏。
+const drawioSyncStatusText = computed(() => {
+  if (showErrorBanner.value && syncState.value === 'conflict') return '版本冲突 · 仅本机预览'
+  if (showErrorBanner.value && syncState.value === 'error') return '保存异常 · 草稿已保留'
+  return syncMeta.value.text
+})
+
+function isDrawingEngineMismatch(errorText: string): boolean {
+  return /Draw\.io\s*格式|Excalidraw\s*格式|不能写入|升级\s*WAO\s*客户端|引擎不匹配/i.test(errorText)
+}
+
+function isDrawingVersionConflict(cause: unknown, errorText: string): boolean {
+  if (isDrawingEngineMismatch(errorText)) return false
+  const status = cause as { response?: { status?: number }; status?: number }
+  const code = status?.response?.status ?? status?.status
+  if (code === 409) return true
+  return /其它页面|其他页面|版本冲突|内容已修改|远端已更新/.test(errorText)
+}
 
 function updateRenamedDrawing(file: DrawingFileSummary) {
   updateSummary(file)
@@ -944,6 +964,13 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     const targetDirty = !!draft && !sameDrawingContent(targetScene, remote.sceneJson)
     const targetPendingSave = targetDirty ? draft?.pendingSave : undefined
     const pendingConfirmed = !!targetPendingSave && sameDrawingContent(targetPendingSave.sceneJson, remote.sceneJson)
+    const selfConvergedDraft = Boolean(
+      draft &&
+      targetDirty &&
+      !pendingConfirmed &&
+      remote.syncedFromRevision != null &&
+      draft.revision === remote.syncedFromRevision,
+    )
 
     if (draft && !targetDirty && !local) await clearDraft(id)
     if ((dirty.value || editingTitle.value) && !(await settleEdits(true))) return
@@ -974,8 +1001,12 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     titleDraft.value = remote.title
     sceneJson.value = targetScene
     dirty.value = targetDirty
-    pendingSave = pendingConfirmed ? undefined : targetPendingSave
-    revision.value = draft && targetDirty && !pendingConfirmed ? draft.revision : remote.revision
+    pendingSave = pendingConfirmed
+      ? undefined
+      : selfConvergedDraft && targetPendingSave && targetPendingSave.revision === remote.syncedFromRevision
+        ? { ...targetPendingSave, revision: remote.revision }
+        : targetPendingSave
+    revision.value = draft && targetDirty && !pendingConfirmed && !selfConvergedDraft ? draft.revision : remote.revision
     draftScene.value = draft?.sceneJson ?? ''
     durableRevision = draft?.revision ?? 0
     durablePending = draft?.pendingSave
@@ -1005,7 +1036,7 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
     } else {
       syncState.value = dirty.value ? 'dirty' : 'saved'
     }
-    if (pendingConfirmed) await persistDraft()
+    if (pendingConfirmed || selfConvergedDraft) await persistDraft()
     sidebarOpen.value = (page.value?.clientWidth || window.innerWidth) > 760 && sidebarOpen.value
   } catch (cause) {
     if (token !== loadToken || !sameOwner()) return
@@ -1275,6 +1306,9 @@ async function saveNow() {
       try {
         const saved = await saveDrawing(id, capturedScene, capturedRevision)
         if (!sameOwner() || activeId.value !== id || !current.value) return
+        if (saved.revision === capturedRevision && !sameDrawingContent(saved.sceneJson, capturedScene)) {
+          throw new Error('云端服务版本过旧，未能保存 Draw.io 画板变更；当前本机草稿已保留，请先下载备份或稍后重试')
+        }
         pendingSave = undefined
         waitingForNetwork.value = false
         localView.value = false
@@ -1285,7 +1319,7 @@ async function saveNow() {
         current.value = saved
         revision.value = saved.revision
         emit('synced', saved)
-        if (sceneJson.value === capturedScene) {
+        if (sameDrawingContent(sceneJson.value, capturedScene)) {
           dirty.value = false
           syncState.value = 'saved'
           await clearDraft(id)
@@ -1303,10 +1337,7 @@ async function saveNow() {
         error.value = message(cause, '草图保存失败')
         const status = cause as { response?: { status?: number }; status?: number }
         const code = status?.response?.status ?? status?.status
-        conflict.value =
-          status?.response?.status === 409 ||
-          status?.status === 409 ||
-          /其它页面|其他页面|版本冲突|内容已修改/.test(error.value)
+        conflict.value = isDrawingVersionConflict(cause, error.value)
         if (conflict.value || (code && code < 500 && code !== 408 && code !== 429)) pendingSave = undefined
         waitingForNetwork.value = !conflict.value && isTransientReadFailure(cause)
         if (waitingForNetwork.value) recovery.queue('save', cause)
@@ -1350,7 +1381,20 @@ function syncParked() {
               draft = next
               continue
             }
-            if (remote.revision !== (pending?.revision ?? draft.revision)) break
+            const expectedRev = pending?.revision ?? draft.revision
+            if (remote.revision !== expectedRev) {
+              if (remote.syncedFromRevision != null && expectedRev === remote.syncedFromRevision) {
+                const next: DrawingDraft = {
+                  ...draft,
+                  revision: remote.revision,
+                  ...(pending ? { pendingSave: { ...pending, revision: remote.revision } } : {}),
+                }
+                if (!await acknowledgeDrawingDraft(draft, next)) break
+                draft = next
+                continue
+              }
+              break
+            }
             remote = await saveDrawing(id, pending?.sceneJson ?? draft.sceneJson, remote.revision)
             if (!sameOwner()) return
             await writeDrawingSnapshot(snapshotScope, remote)
@@ -1621,7 +1665,13 @@ function downloadBlob(title: string, format: DrawingExportFormat, blob: Blob) {
 }
 
 async function useCloudVersion() {
-  if (!current.value || transitioning.value || deletingId.value || restoringVersion.value !== null)
+  if (
+    !current.value ||
+    transitioning.value ||
+    deletingId.value ||
+    restoringVersion.value !== null ||
+    overwritingCloud.value
+  )
     return
   if (!window.confirm('确定放弃当前本机草稿，重新读取云端版本吗？建议先下载草稿备份。')) return
   transitioning.value = true
@@ -1633,7 +1683,9 @@ async function useCloudVersion() {
     // Fetch first: a failed reload must never erase the only remaining draft.
     let remote: DrawingFile
     try {
-      remote = await fetchDrawing(id)
+      remote = desktopHost()
+        ? await fetchDrawing(id, undefined, undefined, { bypassLocalCache: true, resetLocal: true })
+        : await fetchDrawing(id)
     } catch (cause) {
       error.value = message(cause, '云端读取失败，当前草稿已保留')
       return
@@ -1657,6 +1709,92 @@ async function useCloudVersion() {
   } finally {
     transitioning.value = false
     reloadingCloud.value = false
+  }
+}
+
+function confirmOverwriteCloud() {
+  if (
+    !current.value ||
+    !conflict.value ||
+    transitioning.value ||
+    deletingId.value ||
+    restoringVersion.value !== null ||
+    reloadingCloud.value ||
+    overwritingCloud.value
+  )
+    return
+  confirmAction({
+    title: '以本机覆盖云端',
+    description: '确定使用当前本机草稿覆盖云端最新版本？云端旧版本将保留在历史版本中，可随时回溯；建议先下载本机草稿备份。',
+    confirmLabel: '确认覆盖云端',
+    danger: true,
+    run: overwriteCloudWithDraft,
+  })
+}
+
+async function overwriteCloudWithDraft() {
+  if (!current.value || !sameOwner() || overwritingCloud.value) return
+  overwritingCloud.value = true
+  try {
+    if (savePromise) await savePromise
+    clearTimeout(saveTimer)
+    window.dispatchEvent(new Event('wao-flush-drawing'))
+    await nextTick()
+    if (!current.value || !sameOwner()) return
+    const id = current.value.id
+    const capturedScene = sceneJson.value
+    const capturedTitle = current.value.title
+    const useBypass = Boolean(desktopHost())
+    const latest = useBypass
+      ? await fetchDrawing(id, undefined, undefined, { bypassLocalCache: true })
+      : await fetchDrawing(id)
+    if (!sameOwner() || activeId.value !== id || !current.value) return
+    let saved: DrawingFile
+    if (sameDrawingContent(capturedScene, latest.sceneJson)) {
+      saved = latest
+    } else {
+      saved = useBypass
+        ? await saveDrawing(id, capturedScene, latest.revision, { bypassLocalCache: true })
+        : await saveDrawing(id, capturedScene, latest.revision)
+      if (!sameOwner() || activeId.value !== id || !current.value) return
+      if (saved.revision === latest.revision && !sameDrawingContent(saved.sceneJson, capturedScene)) {
+        throw new Error('云端服务版本过旧，未能保存 Draw.io 画板变更；当前本机草稿已保留，请先下载备份或稍后重试')
+      }
+    }
+    if (current.value.title !== capturedTitle) saved.title = current.value.title
+    pendingSave = undefined
+    conflict.value = false
+    waitingForNetwork.value = false
+    localView.value = false
+    error.value = ''
+    recovery.succeeded('save')
+    current.value = saved
+    revision.value = saved.revision
+    updateSummary(saved)
+    emit('synced', saved)
+    if (sameDrawingContent(sceneJson.value, capturedScene)) {
+      dirty.value = false
+      syncState.value = 'saved'
+      await clearDraft(id)
+      if (dirty.value) await persistDraft()
+      void loadVersions(id)
+    } else {
+      dirty.value = true
+      syncState.value = 'dirty'
+      await persistDraft()
+      scheduleSave()
+    }
+    toast('已以本机草稿覆盖云端版本', 'ri-check-line')
+  } catch (cause) {
+    const errMsg = message(cause, '覆盖云端失败，当前本机草稿已保留')
+    if (sameOwner() && isDrawingEngineMismatch(errMsg)) {
+      conflict.value = false
+      syncState.value = 'error'
+      error.value = errMsg
+    }
+    throw new Error(errMsg)
+  } finally {
+    overwritingCloud.value = false
   }
 }
 
@@ -1801,6 +1939,63 @@ function onDrawingRevisions(event: Event) {
   if (dirty.value) void persistDraft()
 }
 
+function onIdAliases(event: Event) {
+  if (!sameOwner()) return
+  const aliases = (event as CustomEvent<{ drawings?: Record<string, string> }>).detail?.drawings
+  if (!aliases || typeof aliases !== 'object') return
+  for (const [localId, remoteId] of Object.entries(aliases)) {
+    if (!localId || !remoteId || localId === remoteId) continue
+    const localIdx = files.value.findIndex((item) => item.id === localId)
+    if (localIdx >= 0) {
+      const existingRemote = files.value.some((item) => item.id === remoteId)
+      if (existingRemote) files.value.splice(localIdx, 1)
+      else files.value.splice(localIdx, 1, { ...files.value[localIdx]!, id: remoteId })
+    }
+    if (assignments.value[localId] && !assignments.value[remoteId]) {
+      assignments.value[remoteId] = assignments.value[localId]!
+      delete assignments.value[localId]
+    }
+    if (order.value.includes(`f:${localId}`)) {
+      order.value = order.value.map((key) => (key === `f:${localId}` ? `f:${remoteId}` : key))
+    }
+    const cached = cachedDrawings.get(localId)
+    if (cached) {
+      cachedDrawings.delete(localId)
+      if (!cachedDrawings.has(remoteId)) {
+        cachedDrawings.set(remoteId, {
+          ...cached,
+          file: { ...cached.file, id: remoteId },
+        })
+      }
+    }
+    if (parked.delete(localId)) parked.add(remoteId)
+    if (openIds.value.includes(localId)) {
+      const deduped: string[] = []
+      for (const item of openIds.value) {
+        const mapped = item === localId ? remoteId : item
+        if (!deduped.includes(mapped)) deduped.push(mapped)
+      }
+      openIds.value = deduped
+      if (!props.embedded) rememberDrawing(rememberedId === localId ? remoteId : rememberedId)
+    }
+    if (activeId.value === localId && current.value?.id === localId) {
+      activeId.value = remoteId
+      current.value = { ...current.value, id: remoteId }
+      if (!props.embedded) {
+        rememberDrawing(remoteId)
+        syncDrawingLink(remoteId)
+      }
+      if (dirty.value) {
+        void persistDraft().finally(() => {
+          void clearDraft(localId)
+        })
+      } else {
+        void clearDraft(localId)
+      }
+    }
+  }
+}
+
 onMounted(() => {
   if (!props.embedded && navigator.serviceWorker && import.meta.env.PROD) {
     const prepare = () => navigator.serviceWorker.controller?.postMessage({ type: 'prepare-drawing-reader', base: import.meta.env.BASE_URL })
@@ -1814,6 +2009,7 @@ onMounted(() => {
       window.removeEventListener('focus', prepare)
     })
   }
+  window.addEventListener('wao-id-aliases', onIdAliases)
   window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('hashchange', checkLibraryInstallLink)
@@ -1840,6 +2036,7 @@ onBeforeUnmount(() => {
   libraryRequests.abort()
   ++loadToken
   openingRequest?.abort()
+  window.removeEventListener('wao-id-aliases', onIdAliases)
   window.removeEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('hashchange', checkLibraryInstallLink)
@@ -1895,6 +2092,26 @@ async function refreshOnReturn(allowEmbedded = false) {
     }
     localView.value = false
     if (remote.revision !== seenRevision) {
+      if (remote.syncedFromRevision != null && seenRevision === remote.syncedFromRevision) {
+        revision.value = remote.revision
+        current.value = {
+          ...current.value,
+          revision: remote.revision,
+          title: remote.title,
+          updatedAt: remote.updatedAt,
+          docId: remote.docId,
+          kbId: remote.kbId,
+          canShare: remote.canShare,
+        }
+        if (pendingSave && pendingSave.revision === remote.syncedFromRevision) {
+          pendingSave = { ...pendingSave, revision: remote.revision }
+        }
+        titleDraft.value = remote.title
+        updateSummary(current.value)
+        emit('synced', current.value)
+        if (dirty.value) await persistDraft()
+        return
+      }
       if (dirty.value && !sameDrawingContent(sceneJson.value, remote.sceneJson)) {
         conflict.value = true; syncState.value = 'conflict'
         error.value = '云端草图已更新，本机修改已保留，请处理版本冲突。'
@@ -2426,7 +2643,7 @@ defineExpose({
         <button type="button" @click="loadList">重试读取</button>
       </div>
       <div
-        v-if="error && (!waitingForNetwork || conflict)"
+        v-if="showErrorBanner"
         class="error-banner"
         :class="{ conflict: syncState === 'conflict' }"
         role="alert"
@@ -2434,17 +2651,19 @@ defineExpose({
         <i class="ri-error-warning-line"></i>
         <span>{{ error }}</span>
         <template v-if="syncState === 'conflict'">
-          <button @click="downloadDraft">下载本机草稿</button>
-          <button @click="useCloudVersion">重新读取云端</button>
+          <button type="button" :disabled="overwritingCloud || reloadingCloud" @click="confirmOverwriteCloud">以本机覆盖云端</button>
+          <button type="button" @click="downloadDraft">下载本机草稿</button>
+          <button type="button" :disabled="overwritingCloud || reloadingCloud" @click="useCloudVersion">重新读取云端</button>
         </template>
-        <template v-else-if="current && dirty"
-          ><button @click="saveNow">重试保存</button
-          ><button @click="useCloudVersion">重新读取云端</button></template
-        >
-        <button v-else-if="!current" @click="activeId ? openFile(activeId) : loadList()">
+        <template v-else-if="current && dirty">
+          <button v-if="!isDrawingEngineMismatch(error)" type="button" @click="saveNow">重试保存</button>
+          <button v-else type="button" @click="downloadDraft">下载本机草稿</button>
+          <button type="button" @click="useCloudVersion">重新读取云端</button>
+        </template>
+        <button v-else-if="!current" type="button" @click="activeId ? openFile(activeId) : loadList()">
           重试读取
         </button>
-        <button v-else @click="error = ''">关闭提示</button>
+        <button v-else type="button" @click="error = ''">关闭提示</button>
       </div>
 
       <div class="canvas-shell" :id="tabs.length > 1 ? tabPanelId : undefined"
@@ -2465,7 +2684,7 @@ defineExpose({
               :scene-key="layer.key"
               :name="layer.name"
               :inactive="layer.key !== canvasKey"
-              :sync-status-text="layer.key === canvasKey ? syncMeta.text : ''"
+              :sync-status-text="layer.key === canvasKey ? drawioSyncStatusText : ''"
               :sync-status-kind="layer.key === canvasKey ? syncState : 'saved'"
               :versions="layer.key === canvasKey ? versions : []"
               :versions-loading="layer.key === canvasKey && loadingVersions"
@@ -2536,17 +2755,19 @@ defineExpose({
         </div>
         <div
           v-if="
-            restoringVersion !== null || (deletingId && deletingId === activeId) || reloadingCloud
+            restoringVersion !== null || (deletingId && deletingId === activeId) || reloadingCloud || overwritingCloud
           "
           class="canvas-loading"
           role="status"
         >
           {{
-            reloadingCloud
-              ? '正在读取云端…'
-              : restoringVersion !== null
-                ? '正在恢复版本…'
-                : '正在删除…'
+            overwritingCloud
+              ? '正在覆盖云端…'
+              : reloadingCloud
+                ? '正在读取云端…'
+                : restoringVersion !== null
+                  ? '正在恢复版本…'
+                  : '正在删除…'
           }}
         </div>
       </div>

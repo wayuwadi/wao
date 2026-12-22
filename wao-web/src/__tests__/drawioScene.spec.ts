@@ -2,6 +2,7 @@ import { deflateRawSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
   buildDrawioEnvelope,
+  canonicalizeDrawioXml,
   createEmptyDrawioScene,
   EMPTY_DRAWIO_SCENE,
   EMPTY_DRAWIO_XML,
@@ -11,6 +12,7 @@ import {
   parseDrawioEnvelope,
   resolveDrawioEmbedUrl,
   sameDrawioScene,
+  sameDrawioXml,
   sanitizeDrawioPreviewSvg,
   svgToSafeDataUri,
 } from '@/utils/drawioScene'
@@ -150,5 +152,23 @@ describe('drawioScene 工具与安全管线', () => {
     expect(preview.elementCount).toBe(4)
     expect(preview.searchableText).toContain('异步回调')
     expect(preview.keywords).toContain('订单网关 入口')
+  })
+
+  it('sameDrawioXml 与 sameDrawioScene 忽略 <mxfile> 易变属性与属性顺序，仅比对真实图形内容', () => {
+    const baseXml = `<mxfile host="wao" compressed="false"><diagram id="p1" name="Page-1">${SAMPLE_MODEL}</diagram></mxfile>`
+    const mutatedAttrsXml = `<mxfile version="33.0.7" agent="Mozilla/5.0 (Macintosh)" modified="2026-12-22T06:40:12.345Z" etag="abc-999" host="tauri.localhost" type="embed" compressed="false"><diagram id="p1" name="Page-1">${SAMPLE_MODEL}</diagram></mxfile>`
+    const changedNodeXml = mutatedAttrsXml.replace('订单网关', '支付网关')
+
+    expect(canonicalizeDrawioXml(baseXml)).toBe(canonicalizeDrawioXml(mutatedAttrsXml))
+    expect(sameDrawioXml(baseXml, mutatedAttrsXml)).toBe(true)
+    expect(sameDrawioXml(baseXml, changedNodeXml)).toBe(false)
+
+    const envA = buildDrawioEnvelope({ xml: baseXml })
+    const envB = buildDrawioEnvelope({ xml: mutatedAttrsXml })
+    const envC = buildDrawioEnvelope({ xml: changedNodeXml })
+    expect(sameDrawioScene(envA, envB)).toBe(true)
+    expect(sameDrawingContent(envA, envB)).toBe(true)
+    expect(sameDrawioScene(envA, envC)).toBe(false)
+    expect(sameDrawingContent(envA, envC)).toBe(false)
   })
 })

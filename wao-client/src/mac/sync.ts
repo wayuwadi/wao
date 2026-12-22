@@ -36,6 +36,61 @@ export function normalizeDrawingEngine(
   return "excalidraw";
 }
 
+export const DRAWIO_SERVER_DROP_BLOCKED = "云端服务尚未支持 Draw.io 更新，本机修改已保留";
+
+const VOLATILE_MXFILE_ATTRS = new Set([
+  "modified",
+  "etag",
+  "agent",
+  "useragent",
+  "version",
+  "host",
+  "editor",
+  "type",
+]);
+
+function canonicalizeDrawioXml(xml: string): string {
+  const trimmed = xml.trim();
+  if (!trimmed) return "";
+  const openMatch = /^<mxfile(\s[^>]*?)?(\/?)>/i.exec(trimmed);
+  if (!openMatch) return trimmed;
+  const rawAttrs = openMatch[1] ?? "";
+  const selfClosing = openMatch[2] ?? "";
+  const attrs: Array<[string, string]> = [];
+  const attrRe = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(rawAttrs)) !== null) {
+    const name = m[1]!;
+    if (VOLATILE_MXFILE_ATTRS.has(name.toLowerCase())) continue;
+    attrs.push([name, m[2] ?? m[3] ?? ""]);
+  }
+  attrs.sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()) || a[0].localeCompare(b[0]));
+  const serializedAttrs = attrs.map(([k, v]) => ` ${k}="${v}"`).join("");
+  return `<mxfile${serializedAttrs}${selfClosing}>${trimmed.slice(openMatch[0].length)}`;
+}
+
+function sameDrawioSceneBody(left?: string | null, right?: string | null): boolean {
+  if ((left ?? "") === (right ?? "")) return true;
+  if (!left || !right) return false;
+  try {
+    const a = JSON.parse(left) as Record<string, any>;
+    const b = JSON.parse(right) as Record<string, any>;
+    if (a?.type !== "wao-drawio" || b?.type !== "wao-drawio") return false;
+    return (
+      canonicalizeDrawioXml(typeof a.xml === "string" ? a.xml : "") ===
+        canonicalizeDrawioXml(typeof b.xml === "string" ? b.xml : "") &&
+      (typeof a.previewSvg === "string" ? a.previewSvg : "") ===
+        (typeof b.previewSvg === "string" ? b.previewSvg : "") &&
+      (typeof a.previewPng === "string" ? a.previewPng : "") ===
+        (typeof b.previewPng === "string" ? b.previewPng : "") &&
+      (a.appState?.viewBackgroundColor ?? "#ffffff") ===
+        (b.appState?.viewBackgroundColor ?? "#ffffff")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function emptyDrawingScene(engine: DrawingEngine = "excalidraw"): string {
   return engine === "drawio" ? EMPTY_DRAWIO_SCENE : EMPTY_EXCALIDRAW_SCENE;
 }
@@ -166,6 +221,28 @@ export function acknowledge(rows: Row[], row: Row, receipt: Receipt): Row[] {
   if (!op || receipt.operation !== op.operation)
     throw Error("回执与原操作不匹配");
   if (op.deleted) return [{ ...row, purge: true }];
+  // 旧版服务端（未部署 V255）的 DrawingFileService.sameScene 仅比较 elements/appState/files，
+  // 对 wao-drawio 信封恒返回 true 并静默丢弃更新（version 不变）。拦截此类假成功，
+  // 防止后续 sync/pull 用远端旧空白画布覆盖本机最新 Draw.io 图形。
+  if (
+    op.value.kind === "drawing" &&
+    op.base?.version &&
+    receipt.version === op.base.version &&
+    normalizeDrawingEngine(op.value.engine ?? row.web?.engine, op.value.body) === "drawio"
+  ) {
+    const titleChanged = op.value.title !== op.base.title;
+    const bodyChanged = !sameDrawioSceneBody(op.base.body, op.value.body);
+    if (titleChanged || bodyChanged) {
+      return [
+        {
+          ...row,
+          dirty: true,
+          flight: undefined,
+          blocked: DRAWIO_SERVER_DROP_BLOCKED,
+        },
+      ];
+    }
+  }
   const shared = receipt.shared ?? row.value.shared;
   const base = {
     ...op.value,
