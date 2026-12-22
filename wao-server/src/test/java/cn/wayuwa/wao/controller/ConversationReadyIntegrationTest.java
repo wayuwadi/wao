@@ -105,14 +105,41 @@ class ConversationReadyIntegrationTest {
         assertThat(mapper.people("c")).allMatch(p -> p.lastReadyAt() == null);
 
         assertThatThrownBy(() -> service.recordReady("a", "r", new ReadyRecord("a")))
-                .isInstanceOf(ConflictException.class);
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("已处于就位状态");
         assertThat(sql.queryForObject("SELECT last_ready_at FROM im_participant WHERE room_id='r' AND member_id='a'", Long.class))
                 .isEqualTo(mine.lastReadyAt());
         assertThat(service.recordReady("b", "r", new ReadyRecord("b"))).isPositive();
         assertThat(service.recordReady("a", "s", new ReadyRecord("a"))).isPositive();
 
-        sql.update("UPDATE im_participant SET last_ready_at=? WHERE room_id='r' AND member_id='a'", before - 300_000L);
-        assertThat(service.recordReady("a", "r", new ReadyRecord("a"))).isGreaterThanOrEqualTo(before);
+        // 当日即使已过 5 分钟，只要未下线仍处于有效就位态，禁止二次就位
+        long todayNoon = ConversationService.shanghaiDayStartMillis(before) + 12 * 3600_000L;
+        long todayEarlier = todayNoon - 10 * 60_000L;
+        sql.update("UPDATE im_participant SET last_ready_at=?, last_offline_at=NULL WHERE room_id='r' AND member_id='a'", todayEarlier);
+        assertThatThrownBy(() -> service.recordReadyAt("a", "r", new ReadyRecord("a"), todayNoon))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("已处于就位状态");
+
+        // Asia/Shanghai 自然跨日零点重置：昨日 23:59:59 就位未下线，次日 00:00:00 视为未就位，允许重新就位且禁止直接下线
+        long todayStart = ConversationService.shanghaiDayStartMillis(before);
+        long yesterdayLastSec = todayStart - 1000L;
+        sql.update("UPDATE im_participant SET last_ready_at=?, last_offline_at=NULL WHERE room_id='r' AND member_id='a'", yesterdayLastSec);
+        assertThat(ConversationService.resolveDirectPresenceState(yesterdayLastSec, null, todayStart))
+                .isEqualTo(ConversationService.DirectPresenceState.IDLE);
+        assertThatThrownBy(() -> service.recordOfflineAt("a", "r", new ConversationService.OfflineRecord("a"), todayStart))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("尚未就位");
+        long reReadyAt = service.recordReadyAt("a", "r", new ReadyRecord("a"), todayStart);
+        assertThat(reReadyAt).isEqualTo(todayStart);
+        assertThat(ConversationService.resolveDirectPresenceState(reReadyAt, null, todayStart))
+                .isEqualTo(ConversationService.DirectPresenceState.READY);
+
+        // 下线后再重新就位应放行
+        long offAt = service.recordOfflineAt("a", "r", new ConversationService.OfflineRecord("a"), todayStart + 60_000L);
+        assertThat(offAt).isEqualTo(todayStart + 60_000L);
+        long nextReadyAt = service.recordReadyAt("a", "r", new ReadyRecord("a"), todayStart + 120_000L);
+        assertThat(nextReadyAt).isEqualTo(todayStart + 120_000L);
+
         assertThatThrownBy(() -> service.recordReady("b", "r", new ReadyRecord("a"))).isInstanceOf(ForbiddenException.class);
         assertThatThrownBy(() -> service.recordReady("c", "r", new ReadyRecord("c"))).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> service.recordReady("a", "g", new ReadyRecord("a"))).isInstanceOf(BadRequestException.class);

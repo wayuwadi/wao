@@ -367,6 +367,11 @@ public interface ConversationMapper {
         """)
     List<Person> people(String me);
 
+    record PresenceCheckIn(Long lastReadyAt, Long lastOfflineAt) {}
+
+    @Select("SELECT last_ready_at, last_offline_at FROM im_participant WHERE room_id=#{room} AND member_id=#{me}")
+    PresenceCheckIn presenceCheckIn(String room, String me);
+
     @Update("""
         UPDATE im_participant SET last_water_at=#{at}
         WHERE room_id=#{room} AND member_id=#{me} AND last_water_at <= #{cutoff}
@@ -375,15 +380,23 @@ public interface ConversationMapper {
 
     @Update("""
         UPDATE im_participant SET last_ready_at=#{at}
-        WHERE room_id=#{room} AND member_id=#{me} AND (last_ready_at IS NULL OR last_ready_at <= #{cutoff})
+        WHERE room_id=#{room} AND member_id=#{me}
+          AND (
+            last_ready_at IS NULL
+            OR last_ready_at < #{todayStart}
+            OR (last_offline_at IS NOT NULL AND last_offline_at >= last_ready_at)
+          )
         """)
-    int recordReady(String room, String me, long at, long cutoff);
+    int recordReady(String room, String me, long at, long todayStart);
 
     @Update("""
         UPDATE im_participant SET last_offline_at=#{at}
-        WHERE room_id=#{room} AND member_id=#{me} AND (last_offline_at IS NULL OR last_offline_at <= #{cutoff})
+        WHERE room_id=#{room} AND member_id=#{me}
+          AND last_ready_at IS NOT NULL
+          AND last_ready_at >= #{todayStart}
+          AND (last_offline_at IS NULL OR last_ready_at > last_offline_at)
         """)
-    int recordOffline(String room, String me, long at, long cutoff);
+    int recordOffline(String room, String me, long at, long todayStart);
 
     @Insert("""
         INSERT INTO im_member_client(member_id,client_version,client_platform,updated_at)

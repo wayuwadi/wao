@@ -1947,7 +1947,8 @@ describe('聊天发送与阅读', () => {
     await flushPromises()
     expect(status()).not.toContain('—')
     expect(button.attributes('disabled')).toBeDefined()
-    expect(w.find('.ready-countdown').exists()).toBe(true)
+    expect(button.text()).toContain('已就位')
+    expect(w.get('[aria-label="我下线了"]').attributes('disabled')).toBeUndefined()
     await useReadyStatus().checkIn(room, null)
     expect(record).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledTimes(1)
@@ -1956,28 +1957,33 @@ describe('聊天发送与阅读', () => {
     expect(w.get('textarea').element.value).toBe('还没写完')
   })
 
-  it('按服务端 lastReadyAt 恢复就位冷却，满五分钟恢复可点，失败不占冷却，409 刷新不发消息', async () => {
+  it('当日已就位互斥禁用二次就位，跨 Asia/Shanghai 零点自动重置可重新就位，失败可重试且 409 刷新不发消息', async () => {
     vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
     const send = vi.spyOn(api, 'send').mockResolvedValue(1)
     const record = vi
       .spyOn(api, 'recordReady')
       .mockRejectedValueOnce(Error('offline'))
-      .mockRejectedValueOnce(Object.assign(Error('cooldown'), { status: 409 }))
-    const at = new Date(2026, 11, 16, 20, 36).getTime()
+      .mockRejectedValueOnce(Object.assign(Error('当前已处于就位状态，请先下线后再重新就位'), { status: 409 }))
+    const at = Date.parse('2026-12-16T20:36:00+08:00')
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     try {
-      vi.setSystemTime(at + 298_000)
+      vi.setSystemTime(Date.parse('2026-12-16T23:59:58+08:00'))
       await start()
       await w.setProps({ people: readyPeople.map(p => p.memberId === 'b' ? { ...p, lastReadyAt: at } : p) })
       const button = w.get('[aria-label="我就位了"]')
-      expect(w.get('.ready-countdown').text()).toBe('0:02')
-      expect(w.get('.im-ready').text()).toContain('20:36')
-      expect(w.get('[aria-label="提醒对方就位"]').attributes('disabled')).toBeUndefined()
-      await vi.advanceTimersByTimeAsync(1999)
       expect(button.attributes('disabled')).toBeDefined()
-      await vi.advanceTimersByTimeAsync(1)
+      expect(button.text()).toContain('已就位')
+      expect(w.get('.im-ready').text()).toContain('20:36')
+      expect(w.get('[aria-label="我下线了"]').attributes('disabled')).toBeUndefined()
+      expect(w.get('[aria-label="提醒对方就位"]').attributes('disabled')).toBeUndefined()
+
+      // 跨过 Asia/Shanghai 零点后自动重置为今日未就位，仅「我就位了」可点击
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
       expect(button.attributes('disabled')).toBeUndefined()
-      expect(w.find('.ready-countdown').exists()).toBe(false)
+      expect(w.get('[aria-label="我下线了"]').attributes('disabled')).toBeDefined()
+
+      // 首次请求失败不占状态，重试遇 409 刷新会话且不发消息
       await button.trigger('click')
       await flushPromises()
       expect(button.attributes('disabled')).toBeUndefined()
@@ -2024,18 +2030,19 @@ describe('聊天发送与阅读', () => {
     }
   })
 
-  it('我下线了发送下线消息、独立冷却可立即互切我就位了，且对方按最新时间切换展示', async () => {
+  it('我就位了与我下线了严格互斥切换，未就位时下线禁用，且对方按最新时间切换展示', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     try {
       const { clearToasts, useToastHost } = await import('@/composables/toast')
       clearToasts()
-      const base = new Date(2026, 11, 20, 22, 12, 0).getTime()
+      const base = Date.parse('2026-12-20T22:12:00+08:00')
       vi.setSystemTime(base)
       vi.spyOn(api, 'messages').mockResolvedValue(page(1, 0))
       const send = vi.spyOn(api, 'send').mockResolvedValue(1)
-      const recordOff = vi.spyOn(api, 'recordOffline').mockResolvedValueOnce(base)
-      const recordReady = vi.spyOn(api, 'recordReady').mockResolvedValueOnce(base + 2000)
-        .mockRejectedValueOnce(Object.assign(new Error('本次私聊已记录就位状态，满 5 分钟后可再次记录'), { status: 409 }))
+      const recordReady = vi.spyOn(api, 'recordReady')
+        .mockResolvedValueOnce(base)
+        .mockRejectedValueOnce(Object.assign(new Error('当前已处于就位状态，请先下线后再重新就位'), { status: 409 }))
+      const recordOff = vi.spyOn(api, 'recordOffline').mockResolvedValueOnce(base + 2000)
       await start()
       await w.setProps({
         people: [
@@ -2047,36 +2054,41 @@ describe('聊天发送与阅读', () => {
       expect(peerRow.text()).toContain('下线 22:11')
       expect(peerRow.find('.ri-moon-clear-line.is-offline').exists()).toBe(true)
 
-      // 窄屏短文案 affix 节点存在且完整 aria-label 保留
-      expect(w.get('[aria-label="我就位了"]').findAll('.ready-label-affix').map(n => n.text())).toEqual(['我', '了'])
-      expect(w.get('[aria-label="我下线了"]').findAll('.ready-label-affix').map(n => n.text())).toEqual(['我', '了'])
-
-      const offlineBtn = w.get('[aria-label="我下线了"]')
+      // 窄屏短文案 affix 节点存在且完整 aria-label 保留；未就位时下线按钮禁用
       const readyBtn = w.get('[aria-label="我就位了"]')
+      const offlineBtn = w.get('[aria-label="我下线了"]')
+      expect(readyBtn.findAll('.ready-label-affix').map(n => n.text())).toEqual(['我', '了'])
+      expect(offlineBtn.findAll('.ready-label-affix').map(n => n.text())).toEqual(['我', '了'])
+      expect(readyBtn.attributes('disabled')).toBeUndefined()
+      expect(offlineBtn.attributes('disabled')).toBeDefined()
+
+      // 点击「我就位了」后就位按钮锁定禁用，下线按钮启用
+      await readyBtn.trigger('click')
+      await flushPromises()
+      expect(recordReady).toHaveBeenCalledWith('r', 'b')
+      expect(send.mock.calls[0]![1]).toMatchObject({ body: '[就位] 我就位了，进入 AI Building 状态！' })
+      expect(readyBtn.attributes('disabled')).toBeDefined()
+      expect(readyBtn.text()).toContain('已就位')
+      expect(offlineBtn.attributes('disabled')).toBeUndefined()
+      expect(w.findAll('.im-ready .ready-person')[1]!.text()).toContain('就位 22:12')
+      expect(w.findAll('.im-ready .ready-person')[1]!.find('.ri-rocket-2-fill').exists()).toBe(true)
+
+      // 点击「我下线了」后下线按钮锁定禁用，就位按钮重新启用
+      vi.setSystemTime(base + 2000)
       await offlineBtn.trigger('click')
       await flushPromises()
       expect(recordOff).toHaveBeenCalledWith('r', 'b')
-      expect(send.mock.calls[0]![1]).toMatchObject({ body: '[下线] 我下线了，收工休息啦～' })
+      expect(send.mock.calls[1]![1]).toMatchObject({ body: '[下线] 我下线了，收工休息啦～' })
       expect(offlineBtn.attributes('disabled')).toBeDefined()
+      expect(offlineBtn.text()).toContain('已下线')
       expect(readyBtn.attributes('disabled')).toBeUndefined()
       expect(w.findAll('.im-ready .ready-person')[1]!.text()).toContain('下线 22:12')
       expect(w.findAll('.im-ready .ready-person')[1]!.find('.ri-moon-clear-fill.is-offline').exists()).toBe(true)
 
-      // 下线冷却期内仍可立即互切「我就位了」
-      vi.setSystemTime(base + 2000)
+      // 重新点击「我就位了」若服务端返回 409 冲突时弹出清晰中文提示且不重发
       await readyBtn.trigger('click')
       await flushPromises()
-      expect(recordReady).toHaveBeenCalledWith('r', 'b')
-      expect(send.mock.calls[1]![1]).toMatchObject({ body: '[就位] 我就位了，进入 AI Building 状态！' })
-      expect(readyBtn.attributes('disabled')).toBeDefined()
-      expect(w.findAll('.im-ready .ready-person')[1]!.text()).toContain('就位 22:12')
-      expect(w.findAll('.im-ready .ready-person')[1]!.find('.ri-rocket-2-fill').exists()).toBe(true)
-
-      // 满 5 分钟后服务端返回 409 时弹出清晰中文提示且不重发
-      await vi.advanceTimersByTimeAsync(300_000)
-      await readyBtn.trigger('click')
-      await flushPromises()
-      expect(useToastHost().items.some(item => item.text.includes('满 5 分钟后可再次记录'))).toBe(true)
+      expect(useToastHost().items.some(item => item.text.includes('已处于就位状态'))).toBe(true)
       expect(send).toHaveBeenCalledTimes(2)
       clearToasts()
     } finally {

@@ -15,19 +15,90 @@ export const readyCheckInBody = '[就位] 我就位了，进入 AI Building 状�
 export const readyReminderPrefix = '快就位呀～'
 export const offlineTag = '[下线]'
 export const offlineCheckInBody = '[下线] 我下线了，收工休息啦～'
-export const readyCooldownNotice = '本次私聊已记录就位状态，满 5 分钟后可再次记录'
-export const offlineCooldownNotice = '本次私聊已记录下线状态，满 5 分钟后可再次记录'
+export const readyMutexNotice = '当前已处于就位状态，请先下线后再重新就位'
+export const offlineMutexNotice = '当前已处于下线状态，请先就位后再下线'
+export const offlineIdleNotice = '今日尚未就位，请先就位后再下线'
+/** 保持历史导出名称兼容 */
+export const readyCooldownNotice = readyMutexNotice
+export const offlineCooldownNotice = offlineMutexNotice
+
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60_000
+const DAY_MS = 24 * 60 * 60_000
 
 export type DirectPresenceKind = 'ready' | 'offline' | 'none'
+export type DirectPresenceMutexState = 'ready' | 'offline' | 'idle'
 
 export interface LatestPresenceState {
   kind: DirectPresenceKind
   at: number | null
 }
 
+export interface ResolvedPresenceMutex {
+  state: DirectPresenceMutexState
+  activeReadyAt: number | null
+  lastReadyAt: number | null
+  lastOfflineAt: number | null
+  canReady: boolean
+  canOffline: boolean
+  rolledOverFromPreviousDay: boolean
+}
+
 function validTimestamp(at?: number | null): number | null {
   if (at == null || !Number.isFinite(at) || at <= 0) return null
   return Number.isFinite(new Date(at).getTime()) ? at : null
+}
+
+/** 计算指定时间在 Asia/Shanghai (UTC+8) 业务时区的当日零点毫秒时间戳。 */
+export function shanghaiDayStartMs(nowMs: number = Date.now()): number {
+  const shifted = nowMs + SHANGHAI_OFFSET_MS
+  return Math.floor(shifted / DAY_MS) * DAY_MS - SHANGHAI_OFFSET_MS
+}
+
+/**
+ * 前后端一致的私聊「就位 / 下线」互斥状态机（按 Asia/Shanghai 零点自然跨日重置）：
+ * - OFFLINE: lastOfflineAt 有效且 (lastReadyAt 无效或 lastOfflineAt >= lastReadyAt)
+ * - READY: lastReadyAt 有效、属于 Asia/Shanghai 当日，且 (lastOfflineAt 无效或 lastReadyAt > lastOfflineAt)
+ * - IDLE: 首次无历史记录，或隔夜旧就位在今日零点后自动重置
+ */
+export function resolveDirectPresenceMutex(
+  lastReadyAt?: number | null,
+  lastOfflineAt?: number | null,
+  nowMs: number = Date.now(),
+): ResolvedPresenceMutex {
+  const readyAt = validTimestamp(lastReadyAt)
+  const offlineAt = validTimestamp(lastOfflineAt)
+  if (offlineAt != null && (readyAt == null || offlineAt >= readyAt)) {
+    return {
+      state: 'offline',
+      activeReadyAt: null,
+      lastReadyAt: readyAt,
+      lastOfflineAt: offlineAt,
+      canReady: true,
+      canOffline: false,
+      rolledOverFromPreviousDay: false,
+    }
+  }
+  const todayStart = shanghaiDayStartMs(nowMs)
+  if (readyAt != null && readyAt >= todayStart) {
+    return {
+      state: 'ready',
+      activeReadyAt: readyAt,
+      lastReadyAt: readyAt,
+      lastOfflineAt: offlineAt,
+      canReady: false,
+      canOffline: true,
+      rolledOverFromPreviousDay: false,
+    }
+  }
+  return {
+    state: 'idle',
+    activeReadyAt: null,
+    lastReadyAt: readyAt,
+    lastOfflineAt: offlineAt,
+    canReady: true,
+    canOffline: false,
+    rolledOverFromPreviousDay: readyAt != null,
+  }
 }
 
 export function resolveLatestPresenceState(
@@ -37,7 +108,7 @@ export function resolveLatestPresenceState(
   const readyAt = validTimestamp(lastReadyAt)
   const offlineAt = validTimestamp(lastOfflineAt)
   if (readyAt == null && offlineAt == null) return { kind: 'none', at: null }
-  if (offlineAt != null && (readyAt == null || offlineAt > readyAt)) {
+  if (offlineAt != null && (readyAt == null || offlineAt >= readyAt)) {
     return { kind: 'offline', at: offlineAt }
   }
   return { kind: 'ready', at: readyAt }
@@ -49,7 +120,7 @@ export function formatPresenceStatusLabel(kind: DirectPresenceKind): string {
   return ''
 }
 
-function cooldownToastMessage(error: unknown, fallback: string): string {
+function conflictToastMessage(error: unknown, fallback: string): string {
   const message = (error as { message?: unknown })?.message
   if (typeof message === 'string' && /[\u4e00-\u9fff]/.test(message)) {
     return message
@@ -85,12 +156,34 @@ export const useReadyStatus = defineStore('ready-status', () => {
   const confirmed = ref(new Map<string, number>())
   const recordingOffline = ref(new Set<string>())
   const confirmedOffline = ref(new Map<string, number>())
+
+  function ownParticipant(room: Room) {
+    return (inbox.state.people ?? []).find(
+      (person) => person.roomId === room.id && person.memberId === session.userId,
+    )
+  }
+
   function lastReady(room: Room, reported?: number | null) {
-    return Math.max(confirmed.value.get(readyKey(room)) ?? 0, reported ?? 0)
+    const fallback = reported !== undefined ? reported : ownParticipant(room)?.lastReadyAt
+    return Math.max(confirmed.value.get(readyKey(room)) ?? 0, fallback ?? 0)
   }
   function lastOffline(room: Room, reported?: number | null) {
-    return Math.max(confirmedOffline.value.get(readyKey(room)) ?? 0, reported ?? 0)
+    const fallback = reported !== undefined ? reported : ownParticipant(room)?.lastOfflineAt
+    return Math.max(confirmedOffline.value.get(readyKey(room)) ?? 0, fallback ?? 0)
   }
+  function mutexState(
+    room: Room,
+    reportedReadyAt?: number | null,
+    reportedOfflineAt?: number | null,
+    nowMs: number = Date.now(),
+  ): ResolvedPresenceMutex {
+    return resolveDirectPresenceMutex(
+      lastReady(room, reportedReadyAt),
+      lastOffline(room, reportedOfflineAt),
+      nowMs,
+    )
+  }
+
   let generation = 0
   function isRecording(room: Room) {
     return recording.value.has(readyKey(room))
@@ -98,12 +191,20 @@ export const useReadyStatus = defineStore('ready-status', () => {
   function isRecordingOffline(room: Room) {
     return recordingOffline.value.has(readyKey(room))
   }
-  async function checkIn(room: Room, reported?: number | null) {
+
+  async function checkIn(
+    room: Room,
+    reportedReadyAt?: number | null,
+    reportedOfflineAt?: number | null,
+  ) {
     const member = session.userId
     const key = readyKey(room)
     const start = generation
-    if (!room.direct || !member || session.recoveryRequired || isRecording(room)) return
-    if (lastReady(room, reported) + readyCooldownMs > Date.now()) return
+    if (!room.direct || !member || session.recoveryRequired || isRecording(room) || isRecordingOffline(room)) {
+      return
+    }
+    const current = mutexState(room, reportedReadyAt, reportedOfflineAt)
+    if (!current.canReady) return
     recording.value.add(key)
     try {
       const at = await recordReady(room.id, member)
@@ -117,7 +218,7 @@ export const useReadyStatus = defineStore('ready-status', () => {
     } catch (error) {
       if (generation === start && (error as { status?: number })?.status === 409) {
         void inbox.refresh()
-        toast(cooldownToastMessage(error, readyCooldownNotice), 'ri-time-line', { tone: 'status' })
+        toast(conflictToastMessage(error, readyMutexNotice), 'ri-information-line', { tone: 'status' })
         return
       }
       throw error
@@ -125,12 +226,20 @@ export const useReadyStatus = defineStore('ready-status', () => {
       if (generation === start) recording.value.delete(key)
     }
   }
-  async function checkOut(room: Room, reported?: number | null) {
+
+  async function checkOut(
+    room: Room,
+    reportedOfflineAt?: number | null,
+    reportedReadyAt?: number | null,
+  ) {
     const member = session.userId
     const key = readyKey(room)
     const start = generation
-    if (!room.direct || !member || session.recoveryRequired || isRecordingOffline(room)) return
-    if (lastOffline(room, reported) + offlineCooldownMs > Date.now()) return
+    if (!room.direct || !member || session.recoveryRequired || isRecordingOffline(room) || isRecording(room)) {
+      return
+    }
+    const current = mutexState(room, reportedReadyAt, reportedOfflineAt)
+    if (!current.canOffline) return
     recordingOffline.value.add(key)
     try {
       const at = await recordOffline(room.id, member)
@@ -144,7 +253,7 @@ export const useReadyStatus = defineStore('ready-status', () => {
     } catch (error) {
       if (generation === start && (error as { status?: number })?.status === 409) {
         void inbox.refresh()
-        toast(cooldownToastMessage(error, offlineCooldownNotice), 'ri-time-line', { tone: 'status' })
+        toast(conflictToastMessage(error, offlineMutexNotice), 'ri-information-line', { tone: 'status' })
         return
       }
       throw error
@@ -152,6 +261,7 @@ export const useReadyStatus = defineStore('ready-status', () => {
       if (generation === start) recordingOffline.value.delete(key)
     }
   }
+
   function readyReminderStatus(room: Room) {
     const nonce = readyReminders.value.get(readyKey(room))
     if (!nonce) return ''
@@ -198,5 +308,6 @@ export const useReadyStatus = defineStore('ready-status', () => {
     isRecordingOffline,
     lastOffline,
     checkOut,
+    mutexState,
   }
 })
