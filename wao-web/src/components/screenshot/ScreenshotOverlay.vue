@@ -52,6 +52,7 @@ import type {
   SnapElementRect,
   SnapHierarchyNode,
   SnapTarget,
+  TextAnnotation,
 } from '@/utils/screenshot/types'
 
 const props = withDefaults(
@@ -138,6 +139,7 @@ const visibleTools = computed(() => TOOLS.filter(tool => !foldedTools.value.incl
 const canRecord = computed(() => props.desktopBridge?.region && !props.editingPin && historyIndex.value < 0)
 function chooseTool(id: AnnotationTool) {
   endLine()
+  if (textDraft.value.open) commitTextAnnotation()
   if (id !== 'select') restoreStyle(id)
   if (id === 'polyline') showNotice('单击添加折点，回车完成')
   if (id === 'select') showNotice('按住 Shift 多选或框选标注')
@@ -501,6 +503,7 @@ let disposed = false
 function resetArtwork() {
   annotations.value = []
   draftAnnotation.value = null
+  cancelTextEditor()
   linePoints.value = []
   redoStack.value = []
   undoStack.value = []
@@ -564,15 +567,27 @@ const nextStepNumber = computed(() => {
 
 const textDraft = ref<{
   open: boolean
+  editingId: string
   point: Point
   value: string
   composing: boolean
 }>({
   open: false,
+  editingId: '',
   point: { x: 0, y: 0 },
   value: '',
   composing: false,
 })
+
+function findHitTextAnnotation(pt: Point, excludeId = ''): TextAnnotation | null {
+  for (let i = annotations.value.length - 1; i >= 0; i--) {
+    const item = annotations.value[i]!
+    if (item.tool === 'text' && item.id !== excludeId && hitsAnnotation(item, pt)) {
+      return item
+    }
+  }
+  return null
+}
 
 const ocrState = ref<{
   open: boolean
@@ -612,10 +627,20 @@ const resizeHandle = computed(() => {
       busy.value || panel.value || textDraft.value.open) return null
   return hitTestHandle(cursor, selection.value, 9)
 })
+const hoveredTextAnnotation = computed(() => {
+  if (drag.value.kind !== 'none' || !selection.value || !hasPointer.value ||
+      busy.value || panel.value || resizeHandle.value) return null
+  if (activeTool.value !== 'select' && activeTool.value !== 'text') return null
+  if (!pointInRect(cursor, selection.value)) return null
+  const editingId = textDraft.value.open ? textDraft.value.editingId : ''
+  return findHitTextAnnotation(cursor, editingId)
+})
 const canvasCursor = computed(() => {
   if (resizeHandle.value) return resizeCursor[resizeHandle.value]
   if (drag.value.kind === 'move' || drag.value.kind === 'annotation') return 'grabbing'
-  if (busy.value || panel.value || textDraft.value.open) return 'default'
+  if (busy.value || panel.value) return 'default'
+  if (hoveredTextAnnotation.value) return 'move'
+  if (textDraft.value.open) return 'default'
   if (drag.value.kind === 'none' && selection.value && pointInRect(cursor, selection.value)) {
     if (activeTool.value === 'select') return 'grab'
     if (activeTool.value === 'text') return 'text'
@@ -665,7 +690,7 @@ const paletteStyle = computed(() => {
   if (!pos || !selection.value) return {}
   const index = visibleTools.value.findIndex(tool => tool.id === activeTool.value)
   const center = pos.x + (index < 0 ? barSize.width - 215 : 48 + index * 36)
-  const width = Math.min(barViewport.width - 20, activeTool.value === 'text' ? 510 : 390)
+  const width = Math.min(barViewport.width - 20, toolKind.value === 'text' ? 510 : 390)
   const space = barViewport.width < 470 ? 100 : 52
   const above = pos.y < selection.value.y || pos.y + barSize.height + space > barViewport.height
   return {
@@ -893,6 +918,10 @@ function drawScene() {
   ctx.save()
   ctx.scale(dpr, dpr)
   const theme = readThemeColors()
+  const editingTextId = textDraft.value.open ? textDraft.value.editingId : ''
+  const visibleAnnotations = editingTextId
+    ? annotations.value.filter(i => i.id !== editingTextId)
+    : annotations.value
   renderOverlayScene(
     ctx,
     viewport,
@@ -900,7 +929,7 @@ function drawScene() {
     sourcePixels,
     drawSelection,
     drawHover,
-    annotations.value,
+    visibleAnnotations,
     draftAnnotation.value,
     theme,
     resizeHandle.value,
@@ -921,7 +950,7 @@ function drawScene() {
   if (selected.value.length || drag.value.kind === 'marquee') {
     ctx.strokeStyle = theme.selectionRing
     ctx.setLineDash([4,3])
-    for (const i of annotations.value) {
+    for (const i of visibleAnnotations) {
       if (!selected.value.includes(i.id)) continue
       const r = itemBounds(i), c = itemCenter(i), z = i.zoom ?? 1
       ctx.save()
@@ -1406,20 +1435,49 @@ function localPoint(event: PointerEvent | MouseEvent): Point {
   }
 }
 
+function selectTextForPointer(hitText: TextAnnotation, pt: Point, event: PointerEvent) {
+  if (event.shiftKey) {
+    selected.value = selected.value.includes(hitText.id)
+      ? selected.value.filter(id => id !== hitText.id)
+      : [...selected.value, hitText.id]
+    if (chosen.value) restoreStyle(chosen.value.tool, chosen.value)
+    scheduleDraw()
+    return
+  }
+  if (!selected.value.includes(hitText.id)) selectedId.value = hitText.id
+  restoreStyle(hitText.tool, hitText)
+  drag.value = { kind: 'annotation', start: pt, items: annotations.value, moved: false }
+  ;(event.currentTarget as HTMLElement)?.setPointerCapture?.(event.pointerId)
+  scheduleDraw()
+}
+
 function onPointerDown(event: PointerEvent) {
   if (busy.value || panel.value === 'privacy' || panel.value === 'devtask') return
   moreOpen.value = false
   manualPosition.value = undefined
   if (event.button === 2) return
   if (panel.value) { panel.value = null; return }
-  if (textDraft.value.open) {
-    commitTextAnnotation()
-    return
-  }
   const pt = localPoint(event)
   cursor.x = pt.x
   cursor.y = pt.y
   hasPointer.value = true
+
+  if (textDraft.value.open) {
+    const editingId = textDraft.value.editingId
+    const committedId = commitTextAnnotation()
+    if (
+      selection.value &&
+      pointInRect(pt, selection.value) &&
+      (activeTool.value === 'text' || activeTool.value === 'select')
+    ) {
+      const hitText = findHitTextAnnotation(pt, editingId || committedId)
+      if (hitText) {
+        selectTextForPointer(hitText, pt, event)
+        return
+      }
+    }
+    return
+  }
 
   if (!selection.value) {
     // The first click may arrive before the first pointermove on another display.
@@ -1485,6 +1543,13 @@ function onPointerDown(event: PointerEvent) {
       return
     }
     if (activeTool.value === 'text') {
+      const hitText = findHitTextAnnotation(pt)
+      if (hitText) {
+        selectTextForPointer(hitText, pt, event)
+        return
+      }
+      selectedId.value = ''
+      if (styleSaved.text) restoreStyle('text')
       // 阻止同次点击的 mousedown 将焦点从新建的输入框移回画布。
       event.preventDefault()
       void openTextEditor(pt)
@@ -1662,7 +1727,7 @@ function onContextMenu(event: MouseEvent) {
   if (busy.value) return
   if (panel.value) { panel.value = null; return }
   if (textDraft.value.open) {
-    textDraft.value.open = false
+    cancelTextEditor()
     return
   }
   if (ocrState.value.open) {
@@ -1687,9 +1752,22 @@ function onContextMenu(event: MouseEvent) {
 function onDoubleClick(event: MouseEvent) {
   if (busy.value || panel.value) return
   if (activeTool.value === 'polyline') return endLine()
+  const pt = localPoint(event)
+  if (
+    selection.value &&
+    pointInRect(pt, selection.value) &&
+    (activeTool.value === 'select' || activeTool.value === 'text')
+  ) {
+    if (textDraft.value.open) commitTextAnnotation()
+    const hitText = findHitTextAnnotation(pt)
+    if (hitText) {
+      event.preventDefault()
+      void openTextEditor(hitText.point, hitText)
+      return
+    }
+  }
   if (selectedId.value) { panel.value = 'style'; return }
   if (!selection.value) return
-  const pt = localPoint(event)
   if (!pointInRect(pt, selection.value)) return
   const mode = session.value?.targetMode ?? props.webSession?.targetMode ?? 'free'
   void commitAction(mode === 'return' ? 'return' : 'copy')
@@ -1714,6 +1792,7 @@ function styleSelection() {
 }
 function undo() {
   wheelItems = undefined
+  if (textDraft.value.open) cancelTextEditor()
   const previous = undoStack.value.pop()
   if (!previous) return
   redoStack.value.push(annotations.value)
@@ -1723,6 +1802,7 @@ function undo() {
 }
 function redo() {
   wheelItems = undefined
+  if (textDraft.value.open) cancelTextEditor()
   const next = redoStack.value.pop()
   if (!next) return
   undoStack.value.push(annotations.value)
@@ -1731,21 +1811,93 @@ function redo() {
   scheduleDraw()
 }
 
-async function openTextEditor(pt: Point) {
-  textDraft.value = { open: true, point: pt, value: '', composing: false }
-  await nextTick()
-  textInputEl.value?.focus()
+function cancelTextEditor() {
+  if (!textDraft.value.open) return
+  textDraft.value.open = false
+  textDraft.value.editingId = ''
+  textDraft.value.value = ''
+  textDraft.value.composing = false
+  scheduleDraw()
 }
 
-function commitTextAnnotation() {
-  if (!textDraft.value.open) return
+async function openTextEditor(pt: Point, existing?: TextAnnotation) {
+  if (existing) {
+    selectedId.value = existing.id
+    restoreStyle('text', existing)
+    textDraft.value = {
+      open: true,
+      editingId: existing.id,
+      point: { ...existing.point },
+      value: existing.text,
+      composing: false,
+    }
+    scheduleDraw()
+  } else {
+    textDraft.value = { open: true, editingId: '', point: { ...pt }, value: '', composing: false }
+  }
+  await nextTick()
+  const el = textInputEl.value
+  if (el) {
+    el.focus()
+    if (existing) {
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+    }
+  }
+}
+
+function commitTextAnnotation(): string {
+  if (!textDraft.value.open) return ''
+  const editingId = textDraft.value.editingId
   const text = textDraft.value.value.trim()
   const point = { ...textDraft.value.point }
   textDraft.value.open = false
+  textDraft.value.editingId = ''
   textDraft.value.value = ''
-  if (!text) return
+  textDraft.value.composing = false
+  if (editingId) {
+    const existing = annotations.value.find(
+      (item): item is TextAnnotation => item.id === editingId && item.tool === 'text',
+    )
+    if (!existing) {
+      scheduleDraw()
+      return ''
+    }
+    if (!text) {
+      checkpoint()
+      annotations.value = annotations.value.filter(item => item.id !== editingId)
+      if (selectedId.value === editingId) selectedId.value = ''
+      scheduleDraw()
+      return ''
+    }
+    if (
+      existing.text !== text ||
+      existing.color !== activeColor.value ||
+      existing.fontSize !== activeFontSize.value
+    ) {
+      checkpoint()
+      annotations.value = annotations.value.map(item =>
+        item.id === editingId && item.tool === 'text'
+          ? {
+              ...item,
+              text,
+              color: activeColor.value,
+              fontSize: activeFontSize.value,
+            }
+          : item,
+      )
+    }
+    selectedId.value = editingId
+    scheduleDraw()
+    return editingId
+  }
+  if (!text) {
+    scheduleDraw()
+    return ''
+  }
+  const id = crypto.randomUUID()
   pushAnnotation({
-    id: crypto.randomUUID(),
+    id,
     tool: 'text',
     color: activeColor.value,
     strokeWidth: activeStroke.value,
@@ -1754,6 +1906,7 @@ function commitTextAnnotation() {
     fontSize: activeFontSize.value,
   })
   scheduleDraw()
+  return id
 }
 
 function pinSelection() {
@@ -2015,8 +2168,7 @@ function onKeydown(event: KeyboardEvent) {
     if (textDraft.value.composing || event.isComposing) return
     if (event.key === 'Escape') {
       event.preventDefault()
-      textDraft.value.open = false
-      textDraft.value.value = ''
+      cancelTextEditor()
     } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault()
       commitTextAnnotation()
@@ -2354,6 +2506,7 @@ onBeforeUnmount(() => {
       class="wao-shot-text-editor"
       :style="{ left: `${textDraft.point.x}px`, top: `${textDraft.point.y}px` }"
       @pointerdown.stop
+      @dblclick.stop
     >
       <textarea
         ref="textInputEl"
@@ -2473,7 +2626,7 @@ onBeforeUnmount(() => {
             @click="activeColor = color; styleSelection()"
           ></button>
         </div>
-        <template v-if="activeTool === 'text'">
+        <template v-if="toolKind === 'text'">
           <span class="wao-shot-sep" aria-hidden="true"></span>
           <div class="wao-shot-group">
             <button

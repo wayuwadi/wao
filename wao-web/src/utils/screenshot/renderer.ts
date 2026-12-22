@@ -1,4 +1,4 @@
-import { handlePoints, itemCenter, type ResizeHandle } from './geometry'
+import { handlePoints, itemCenter, textAnnotationFont, textLineHeight, type ResizeHandle } from './geometry'
 import type { AnnotationItem, ColorFormatMode, Point, Rect, ShapeAnnotation } from './types'
 import { formatPixelColor } from './geometry'
 
@@ -139,10 +139,10 @@ export function drawAnnotation(
       break
     }
     case 'text': {
-      ctx.font = `600 ${item.fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif`
+      ctx.font = textAnnotationFont(item.fontSize)
       ctx.textBaseline = 'top'
       const lines = item.text.split('\n')
-      const lineHeight = Math.round(item.fontSize * 1.35)
+      const lineHeight = textLineHeight(item.fontSize)
       lines.forEach((line, idx) => {
         if (ink?.background) {
           ctx.fillStyle = ink.background
