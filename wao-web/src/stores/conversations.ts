@@ -1622,6 +1622,7 @@ export const useConversations = defineStore('conversations', () => {
 
   return {
     state,
+    presenceFresh,
     presenceFor,
     ready,
     error,

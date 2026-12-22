@@ -5,8 +5,7 @@ import { useWallClock } from '@/composables/now'
 import { toast } from '@/composables/toast'
 import {
   formatPresenceStatusLabel,
-  offlineCooldownMs,
-  readyCooldownMs,
+  resolveDirectPresenceMutex,
   resolveLatestPresenceState,
   useReadyStatus,
 } from '@/stores/readyStatus'
@@ -21,27 +20,11 @@ const ready = useReadyStatus()
 const reminder = computed(() => ready.readyReminderStatus(props.room))
 const readySaving = computed(() => ready.isRecording(props.room))
 const offlineSaving = computed(() => ready.isRecordingOffline(props.room))
+const busy = computed(() => readySaving.value || offlineSaving.value)
 const now = ref(new Date())
 const lastReadyAt = computed(() => ready.lastReady(props.room, props.mine?.lastReadyAt))
 const lastOfflineAt = computed(() => ready.lastOffline(props.room, props.mine?.lastOfflineAt))
-const readyRemaining = computed(() =>
-  Math.max(0, Math.min(readyCooldownMs, lastReadyAt.value + readyCooldownMs - now.value.getTime())),
-)
-const offlineRemaining = computed(() =>
-  Math.max(
-    0,
-    Math.min(offlineCooldownMs, lastOfflineAt.value + offlineCooldownMs - now.value.getTime()),
-  ),
-)
-const readyCooling = computed(() => readyRemaining.value > 0)
-const offlineCooling = computed(() => offlineRemaining.value > 0)
-const anyCooling = computed(() => readyCooling.value || offlineCooling.value)
-function formatCountdown(ms: number) {
-  const seconds = Math.ceil(ms / 1000)
-  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
-}
-const readyCountdown = computed(() => formatCountdown(readyRemaining.value))
-const offlineCountdown = computed(() => formatCountdown(offlineRemaining.value))
+
 // 新服务端未打卡时下发 null；旧服务端缺省该字段为 undefined，避免误发 404 请求。
 const supportsReadyCheckIn = computed(
   () => props.mine !== undefined && props.mine.lastReadyAt !== undefined,
@@ -52,7 +35,7 @@ const supportsOfflineCheckIn = computed(
 const supportsAnyCheckIn = computed(
   () => supportsReadyCheckIn.value || supportsOfflineCheckIn.value,
 )
-useWallClock(now, anyCooling)
+useWallClock(now)
 
 let alive = true
 onBeforeUnmount(() => {
@@ -75,7 +58,7 @@ function formatShortClock(at: number) {
   return prefix + clockTime(date)
 }
 
-function displayStatus(readyAt?: number | null, offlineAt?: number | null) {
+function displayPeerStatus(readyAt?: number | null, offlineAt?: number | null) {
   const latest = resolveLatestPresenceState(readyAt, offlineAt)
   if (latest.kind === 'none' || latest.at == null) {
     return { kind: 'none' as const, text: '—', title: '尚未记录就位或下线' }
@@ -91,22 +74,76 @@ function displayStatus(readyAt?: number | null, offlineAt?: number | null) {
   return { kind: latest.kind, text, title: parts.join(' · ') }
 }
 
-const other = computed(() => displayStatus(props.peer.lastReadyAt, props.peer.lastOfflineAt))
-const own = computed(() => displayStatus(lastReadyAt.value, lastOfflineAt.value))
+const ownMutex = computed(() =>
+  resolveDirectPresenceMutex(lastReadyAt.value, lastOfflineAt.value, now.value.getTime()),
+)
+
+const own = computed(() => {
+  const mutex = ownMutex.value
+  if (mutex.state === 'ready' && mutex.activeReadyAt != null) {
+    const parts = [`今日就位 ${absoluteTime(new Date(mutex.activeReadyAt).toISOString())}`]
+    if (mutex.lastOfflineAt != null) {
+      parts.push(`上次下线 ${absoluteTime(new Date(mutex.lastOfflineAt).toISOString())}`)
+    }
+    return {
+      kind: 'ready' as const,
+      text: `就位 ${formatShortClock(mutex.activeReadyAt)}`,
+      title: parts.join(' · '),
+    }
+  }
+  if (mutex.state === 'offline' && mutex.lastOfflineAt != null) {
+    const parts = [`上次下线 ${absoluteTime(new Date(mutex.lastOfflineAt).toISOString())}`]
+    if (mutex.lastReadyAt != null) {
+      parts.push(`上次就位 ${absoluteTime(new Date(mutex.lastReadyAt).toISOString())}`)
+    }
+    return {
+      kind: 'offline' as const,
+      text: `下线 ${formatShortClock(mutex.lastOfflineAt)}`,
+      title: parts.join(' · '),
+    }
+  }
+  if (mutex.rolledOverFromPreviousDay && mutex.lastReadyAt != null) {
+    return {
+      kind: 'none' as const,
+      text: '今日未就位',
+      title: `上次就位 ${absoluteTime(new Date(mutex.lastReadyAt).toISOString())}（已跨日自动重置，可直接重新就位）`,
+    }
+  }
+  return { kind: 'none' as const, text: '—', title: '今日尚未记录就位或下线' }
+})
+
+const other = computed(() => displayPeerStatus(props.peer.lastReadyAt, props.peer.lastOfflineAt))
+
+const readyDisabled = computed(() => busy.value || !ownMutex.value.canReady)
+const offlineDisabled = computed(() => busy.value || !ownMutex.value.canOffline)
+const isReadyLocked = computed(() => ownMutex.value.state === 'ready')
+const isOfflineLocked = computed(() => ownMutex.value.state === 'offline')
+const isOfflineUnavailable = computed(() => ownMutex.value.state === 'idle')
+
+const readyTitle = computed(() => {
+  if (isReadyLocked.value) return '今日已就位，如需重新就位请先点击「我下线了」'
+  return '记录就位时间，并在本次私聊发送一条就位消息'
+})
+
+const offlineTitle = computed(() => {
+  if (isOfflineLocked.value) return '当前已下线，请先点击「我就位了」'
+  if (isOfflineUnavailable.value) return '今日尚未就位，请先点击「我就位了」'
+  return '记录下线时间，并在本次私聊发送一条下线消息'
+})
 
 async function checkIn() {
-  if (!active() || readySaving.value || readyCooling.value) return
+  if (!active() || readyDisabled.value) return
   try {
-    await ready.checkIn(props.room, props.mine?.lastReadyAt)
+    await ready.checkIn(props.room, props.mine?.lastReadyAt, props.mine?.lastOfflineAt)
   } catch {
     if (active()) toast('就位时间未能确认，请刷新后重试', 'ri-error-warning-line', { tone: 'error' })
   }
 }
 
 async function checkOut() {
-  if (!active() || offlineSaving.value || offlineCooling.value) return
+  if (!active() || offlineDisabled.value) return
   try {
-    await ready.checkOut(props.room, props.mine?.lastOfflineAt)
+    await ready.checkOut(props.room, props.mine?.lastOfflineAt, props.mine?.lastReadyAt)
   } catch {
     if (active()) toast('下线时间未能确认，请刷新后重试', 'ri-error-warning-line', { tone: 'error' })
   }
@@ -140,66 +177,46 @@ async function checkOut() {
         />我
       </span>
       <span class="ready-state" :class="'is-' + own.kind" aria-live="polite">{{ own.text }}</span>
-      <div class="ready-actions">
+      <div class="ready-actions" role="group" aria-label="就位与下线互斥操作">
         <button
           v-if="supportsReadyCheckIn"
           type="button"
           class="ready-action ready-checkin"
-          :class="{ 'is-current': own.kind === 'ready' }"
-          :disabled="readySaving || readyCooling"
+          :class="{ 'is-locked-active': isReadyLocked }"
+          :disabled="readyDisabled"
+          :aria-pressed="isReadyLocked"
           aria-label="我就位了"
-          :aria-description="readyCooling ? readyCountdown + ' 后可再次记录' : undefined"
-          :title="readyCooling ? readyCountdown + ' 后可再次记录就位状态' : '记录就位时间，并在本次私聊发送一条就位消息'"
+          :aria-description="isReadyLocked ? '当前处于就位状态，不可重复就位' : undefined"
+          :title="readyTitle"
           @click="checkIn"
         >
-          <span :class="{ 'ready-reserve': readyCooling }">
-            <template v-if="readySaving">记录中…</template>
-            <template v-else><span class="ready-label-affix">我</span>就位<span class="ready-label-affix">了</span></template>
-          </span>
-          <span v-if="readyCooling" class="ready-countdown" aria-hidden="true">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="8" cy="8" r="6" opacity=".2" />
-              <circle
-                cx="8"
-                cy="8"
-                r="6"
-                pathLength="100"
-                stroke-dasharray="100"
-                :stroke-dashoffset="100 * (1 - readyRemaining / readyCooldownMs)"
-                transform="rotate(-90 8 8)"
-              />
-            </svg>{{ readyCountdown }}
-          </span>
+          <template v-if="readySaving">记录中…</template>
+          <template v-else-if="isReadyLocked">
+            <i class="ri-check-line ready-locked-icon" aria-hidden="true" /><span class="ready-action-label">已就位</span>
+          </template>
+          <template v-else>
+            <span class="ready-action-label"><span class="ready-label-affix">我</span>就位<span class="ready-label-affix">了</span></span>
+          </template>
         </button>
         <button
           v-if="supportsOfflineCheckIn"
           type="button"
           class="ready-action offline-checkin"
-          :class="{ 'is-current': own.kind === 'offline' }"
-          :disabled="offlineSaving || offlineCooling"
+          :class="{ 'is-locked-active': isOfflineLocked, 'is-unavailable': isOfflineUnavailable }"
+          :disabled="offlineDisabled"
+          :aria-pressed="isOfflineLocked"
           aria-label="我下线了"
-          :aria-description="offlineCooling ? offlineCountdown + ' 后可再次记录' : undefined"
-          :title="offlineCooling ? offlineCountdown + ' 后可再次记录下线状态' : '记录下线时间，并在本次私聊发送一条下线消息'"
+          :aria-description="isOfflineLocked ? '当前处于下线状态，不可重复下线' : isOfflineUnavailable ? '今日尚未就位，请先就位' : undefined"
+          :title="offlineTitle"
           @click="checkOut"
         >
-          <span :class="{ 'ready-reserve': offlineCooling }">
-            <template v-if="offlineSaving">记录中…</template>
-            <template v-else><span class="ready-label-affix">我</span>下线<span class="ready-label-affix">了</span></template>
-          </span>
-          <span v-if="offlineCooling" class="ready-countdown" aria-hidden="true">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="8" cy="8" r="6" opacity=".2" />
-              <circle
-                cx="8"
-                cy="8"
-                r="6"
-                pathLength="100"
-                stroke-dasharray="100"
-                :stroke-dashoffset="100 * (1 - offlineRemaining / offlineCooldownMs)"
-                transform="rotate(-90 8 8)"
-              />
-            </svg>{{ offlineCountdown }}
-          </span>
+          <template v-if="offlineSaving">记录中…</template>
+          <template v-else-if="isOfflineLocked">
+            <i class="ri-moon-clear-fill ready-locked-icon" aria-hidden="true" /><span class="ready-action-label">已下线</span>
+          </template>
+          <template v-else>
+            <span class="ready-action-label"><span class="ready-label-affix">我</span>下线<span class="ready-label-affix">了</span></span>
+          </template>
         </button>
       </div>
     </div>
@@ -223,46 +240,81 @@ async function checkOut() {
   align-items: center;
 }
 .ready-who { display: flex; align-items: center; gap: 4px; }
-.ready-person i { font-size: var(--wao-font-body); color: var(--wao-ready-accent); }
-.ready-person i.is-offline { color: var(--wao-offline-accent); }
+.ready-person > .ready-who i { font-size: var(--wao-font-body); color: var(--wao-ready-accent); }
+.ready-person > .ready-who i.is-offline { color: var(--wao-offline-accent); }
 .ready-state.is-ready { color: var(--wao-ready-accent); }
 .ready-state.is-offline { color: var(--wao-offline-accent); }
 .ready-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 .im-ready button.ready-remind { justify-self: start; }
 .im-ready button.ready-action {
-  min-height: 26px;
-  padding: 0 6px;
-  border-radius: var(--wao-radius-control);
-  color: var(--wao-ready-accent);
-}
-.im-ready button.ready-action:hover:not(:disabled) { background: var(--wao-ready-soft); }
-.im-ready button.offline-checkin { color: var(--wao-offline-accent); }
-.im-ready button.offline-checkin:hover:not(:disabled) { background: var(--wao-offline-soft); }
-.im-ready .ready-checkin,
-.im-ready .offline-checkin { position: relative; font-variant-numeric: tabular-nums; }
-.im-ready .ready-checkin.is-current:not(:disabled) { background: var(--wao-ready-soft); }
-.im-ready .offline-checkin.is-current:not(:disabled) { background: var(--wao-offline-soft); }
-.ready-reserve { visibility: hidden; }
-.ready-countdown {
-  position: absolute;
-  inset: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  color: var(--wao-ready-accent);
+  font-size: var(--wao-font-caption);
+  transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
 }
-.ready-countdown svg { width: 1.15em; height: 1.15em; }
-.im-ready .ready-action:has(.ready-countdown) { min-width: 56px; }
-.im-ready .ready-checkin:has(.ready-countdown) { opacity: 1; background: var(--wao-ready-soft); }
-.im-ready .offline-checkin:has(.ready-countdown) { opacity: 1; background: var(--wao-offline-soft); }
+.im-ready button.ready-action:not(:disabled) {
+  font-weight: 500;
+}
+.im-ready button.ready-action:hover:not(:disabled) {
+  background: var(--wao-ready-soft);
+  border-color: var(--wao-ready-line);
+}
+.im-ready button.offline-checkin {
+  color: var(--wao-offline-accent);
+}
+.im-ready button.offline-checkin:hover:not(:disabled) {
+  background: var(--wao-offline-soft);
+  border-color: var(--wao-offline-line);
+}
+.im-ready button.ready-checkin.is-locked-active:disabled {
+  opacity: 0.88;
+  cursor: default;
+  font-weight: 600;
+  color: var(--wao-ready-accent);
+  background: var(--wao-ready-soft);
+  border-color: var(--wao-ready-line);
+}
+.im-ready button.offline-checkin.is-locked-active:disabled {
+  opacity: 0.88;
+  cursor: default;
+  font-weight: 600;
+  color: var(--wao-offline-accent);
+  background: var(--wao-offline-soft);
+  border-color: var(--wao-offline-line);
+}
+.im-ready button.offline-checkin.is-unavailable:disabled {
+  opacity: 0.82;
+  cursor: not-allowed;
+  color: var(--wao-text-3);
+  background: transparent;
+  border: 1px dashed var(--wao-line-control);
+}
+.ready-action-label {
+  display: inline;
+  letter-spacing: 0;
+}
+.ready-locked-icon {
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+}
 @container water-heading (max-width: 440px) {
   .im-ready .ready-label-affix { display: none; }
 }
 @media (pointer: coarse) {
   .im-ready button.ready-action { min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .im-ready button.ready-action { transition: none; }
 }
 </style>

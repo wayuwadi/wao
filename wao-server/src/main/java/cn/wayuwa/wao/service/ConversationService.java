@@ -12,6 +12,8 @@ import cn.wayuwa.wao.mapper.ConversationMapper.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -27,6 +29,45 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class ConversationService {
     private static final Pattern CLIENT_VERSION = Pattern.compile("^[0-9A-Za-z.+-]{1,64}$");
+    public static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+
+    public enum DirectPresenceState {
+        READY,
+        OFFLINE,
+        IDLE
+    }
+
+    private static Long validTimestamp(Long value) {
+        return value != null && value > 0L ? value : null;
+    }
+
+    public static long shanghaiDayStartMillis(long nowMillis) {
+        return Instant.ofEpochMilli(nowMillis)
+                .atZone(BUSINESS_ZONE)
+                .toLocalDate()
+                .atStartOfDay(BUSINESS_ZONE)
+                .toInstant()
+                .toEpochMilli();
+    }
+
+    /**
+     * 按 Asia/Shanghai 自然日零点计算私聊成员当前就位/下线互斥状态：
+     * - OFFLINE: 存在有效下线记录且 lastOfflineAt >= lastReadyAt（或无就位记录）；
+     * - READY: 今日存在有效就位记录且 lastReadyAt > lastOfflineAt（或无下线记录）；
+     * - IDLE: 首次无历史记录，或隔夜旧就位已过零点自动重置。
+     */
+    public static DirectPresenceState resolveDirectPresenceState(
+            Long lastReadyAt, Long lastOfflineAt, long nowMillis) {
+        Long readyAt = validTimestamp(lastReadyAt);
+        Long offlineAt = validTimestamp(lastOfflineAt);
+        if (offlineAt != null && (readyAt == null || offlineAt >= readyAt)) {
+            return DirectPresenceState.OFFLINE;
+        }
+        if (readyAt != null && readyAt >= shanghaiDayStartMillis(nowMillis)) {
+            return DirectPresenceState.READY;
+        }
+        return DirectPresenceState.IDLE;
+    }
 
     private final ConversationMapper db;
     private final ApplicationEventPublisher events;
@@ -275,13 +316,30 @@ public class ConversationService {
 
     @Transactional
     public long recordReady(String me, String room, ReadyRecord input) {
+        return recordReadyAt(me, room, input, System.currentTimeMillis());
+    }
+
+    @Transactional
+    public long recordReadyAt(String me, String room, ReadyRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
         if (!a.direct()) throw new BadRequestException("仅私聊可记录就位状态");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
-        long at = System.currentTimeMillis();
-        if (db.recordReady(room, me, at, at - 5 * 60_000L) == 0) {
-            throw new ConflictException("本次私聊已记录就位状态，满 5 分钟后可再次记录");
+        PresenceCheckIn current = db.presenceCheckIn(room, me);
+        Long lastReadyAt = current == null ? null : current.lastReadyAt();
+        Long lastOfflineAt = current == null ? null : current.lastOfflineAt();
+        DirectPresenceState state = resolveDirectPresenceState(lastReadyAt, lastOfflineAt, nowMillis);
+        if (state == DirectPresenceState.READY) {
+            throw new ConflictException("当前已处于就位状态，请先下线后再重新就位");
+        }
+        long todayStart = shanghaiDayStartMillis(nowMillis);
+        long at = nowMillis;
+        Long validOfflineAt = validTimestamp(lastOfflineAt);
+        if (validOfflineAt != null && at <= validOfflineAt) {
+            at = validOfflineAt + 1L;
+        }
+        if (db.recordReady(room, me, at, todayStart) == 0) {
+            throw new ConflictException("当前已处于就位状态，请先下线后再重新就位");
         }
         touchInbox();
         return at;
@@ -289,13 +347,30 @@ public class ConversationService {
 
     @Transactional
     public long recordOffline(String me, String room, OfflineRecord input) {
+        return recordOfflineAt(me, room, input, System.currentTimeMillis());
+    }
+
+    @Transactional
+    public long recordOfflineAt(String me, String room, OfflineRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
         if (!a.direct()) throw new BadRequestException("仅私聊可记录下线状态");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
-        long at = System.currentTimeMillis();
-        if (db.recordOffline(room, me, at, at - 5 * 60_000L) == 0) {
-            throw new ConflictException("本次私聊已记录下线状态，满 5 分钟后可再次记录");
+        PresenceCheckIn current = db.presenceCheckIn(room, me);
+        Long lastReadyAt = current == null ? null : current.lastReadyAt();
+        Long lastOfflineAt = current == null ? null : current.lastOfflineAt();
+        DirectPresenceState state = resolveDirectPresenceState(lastReadyAt, lastOfflineAt, nowMillis);
+        if (state == DirectPresenceState.OFFLINE) {
+            throw new ConflictException("当前已处于下线状态，请先就位后再下线");
+        }
+        if (state == DirectPresenceState.IDLE) {
+            throw new ConflictException("今日尚未就位，请先就位后再下线");
+        }
+        long todayStart = shanghaiDayStartMillis(nowMillis);
+        Long validReadyAt = validTimestamp(lastReadyAt);
+        long at = validReadyAt != null && nowMillis < validReadyAt ? validReadyAt : nowMillis;
+        if (db.recordOffline(room, me, at, todayStart) == 0) {
+            throw new ConflictException("当前已处于下线状态，请先就位后再下线");
         }
         touchInbox();
         return at;

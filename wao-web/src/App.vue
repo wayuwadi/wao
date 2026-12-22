@@ -11,6 +11,7 @@ import { useUiStore } from '@/stores/ui'
 import { clearToasts } from '@/composables/toast'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
+import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import LookupHost from '@/components/lookup/LookupHost.vue'
 import WebScreenshotHost from '@/components/screenshot/WebScreenshotHost.vue'
@@ -48,10 +49,16 @@ const ISOLATED_ROUTE_NAMES = new Set([
   'desktop-pet',
   'connection-recovery',
 ])
+const isIsolatedRoute = computed(
+  () =>
+    !session.authed ||
+    route?.meta?.public === true ||
+    (typeof route?.name === 'string' && ISOLATED_ROUTE_NAMES.has(route.name)),
+)
 watch(
-  () => [session.authed, route?.name, route?.meta?.public] as const,
-  ([authed, name, isPublic]) => {
-    setWaoTimeIsolated(!authed || isPublic === true || (typeof name === 'string' && ISOLATED_ROUTE_NAMES.has(name)))
+  isIsolatedRoute,
+  (isolated) => {
+    setWaoTimeIsolated(isolated)
   },
   { immediate: true },
 )
@@ -141,6 +148,7 @@ onBeforeUnmount(() => {
     <WebScreenshotHost />
     <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />
     <ConversationUrgentAlert />
+    <WaterRestReminderHost v-if="useSessionStore().readOwner && !isIsolatedRoute" />
     <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />
     <div v-if="waoTime.entryAuraActive.value" class="wao-time-entry-aura" aria-hidden="true" />

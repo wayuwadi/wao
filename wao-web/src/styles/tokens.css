@@ -96,8 +96,29 @@
   /* 私聊「我就位了」与「我下线了」状态色 */
   --wao-ready-accent: var(--wao-success-strong);
   --wao-ready-soft: var(--wao-success-bg);
+  --wao-ready-line: #b8e2cc;
   --wao-offline-accent: var(--wao-warning-strong);
   --wao-offline-soft: var(--wao-warning-bg);
+  --wao-offline-line: #e5cf9f;
+
+  /* 全局喝水与 5 分钟闭眼静息提醒语义令牌（浅色） */
+  --wao-water-rest-bg: rgba(255, 255, 255, 0.96);
+  --wao-water-rest-sub-bg: #f3f9fb;
+  --wao-water-rest-border: #cde3ea;
+  --wao-water-rest-shadow: 0 18px 44px rgba(18, 44, 62, 0.14), 0 2px 10px rgba(18, 44, 62, 0.06);
+  --wao-water-rest-top-bar: linear-gradient(90deg, #2a9bb8 0%, #3ca685 100%);
+  --wao-water-rest-accent: #146d87;
+  --wao-water-rest-accent-soft: #e6f4f8;
+  --wao-water-rest-accent-line: #b9dce7;
+  --wao-water-rest-primary-bg: #187591;
+  --wao-water-rest-primary-hover: #13627a;
+  --wao-water-rest-primary-fg: #ffffff;
+  --wao-water-rest-breeze: #227356;
+  --wao-water-rest-breeze-soft: #e8f6f0;
+  --wao-water-rest-breeze-line: #b8e1cf;
+  --wao-water-rest-ring-track: rgba(20, 109, 135, 0.14);
+  --wao-water-rest-ring-halo: rgba(34, 115, 86, 0.12);
+  --wao-water-rest-timer-size: 32px;
 
   /* 优先级色（复用语义对） */
   --wao-p0: #d65454;
@@ -524,8 +545,28 @@
   /* 深色私聊「我就位了」与「我下线了」状态色 */
   --wao-ready-accent: var(--wao-success-strong);
   --wao-ready-soft: rgba(76, 175, 124, 0.16);
+  --wao-ready-line: rgba(106, 194, 149, 0.36);
   --wao-offline-accent: var(--wao-warning-strong);
   --wao-offline-soft: rgba(224, 172, 82, 0.16);
+  --wao-offline-line: rgba(236, 196, 118, 0.36);
+
+  /* 全局喝水与 5 分钟闭眼静息提醒语义令牌（标准深色） */
+  --wao-water-rest-bg: rgba(31, 35, 39, 0.96);
+  --wao-water-rest-sub-bg: #262c31;
+  --wao-water-rest-border: rgba(111, 210, 232, 0.24);
+  --wao-water-rest-shadow: 0 20px 48px rgba(0, 0, 0, 0.48), 0 2px 12px rgba(0, 0, 0, 0.28);
+  --wao-water-rest-top-bar: linear-gradient(90deg, #49b7d1 0%, #5bc295 100%);
+  --wao-water-rest-accent: #73d4ea;
+  --wao-water-rest-accent-soft: rgba(115, 212, 234, 0.14);
+  --wao-water-rest-accent-line: rgba(115, 212, 234, 0.32);
+  --wao-water-rest-primary-bg: #1d758f;
+  --wao-water-rest-primary-hover: #2386a3;
+  --wao-water-rest-primary-fg: #f4fbff;
+  --wao-water-rest-breeze: #72cf9e;
+  --wao-water-rest-breeze-soft: rgba(114, 207, 158, 0.14);
+  --wao-water-rest-breeze-line: rgba(114, 207, 158, 0.32);
+  --wao-water-rest-ring-track: rgba(115, 212, 234, 0.16);
+  --wao-water-rest-ring-halo: rgba(114, 207, 158, 0.14);
 
   /* 优先级色 */
   --wao-p0: #e86e6e;
@@ -932,8 +973,28 @@
   --wao-conv-orca-line: #1f5c73;
   --wao-ready-accent: #67f0c0;
   --wao-ready-soft: rgba(59, 227, 168, 0.14);
+  --wao-ready-line: rgba(103, 240, 192, 0.36);
   --wao-offline-accent: #ffd67a;
   --wao-offline-soft: rgba(246, 196, 83, 0.14);
+  --wao-offline-line: rgba(255, 214, 122, 0.36);
+
+  /* 全局喝水与 5 分钟闭眼静息提醒语义令牌（夜幕赛博） */
+  --wao-water-rest-bg: rgba(14, 24, 50, 0.95);
+  --wao-water-rest-sub-bg: rgba(22, 35, 68, 0.78);
+  --wao-water-rest-border: rgba(60, 230, 255, 0.32);
+  --wao-water-rest-shadow: 0 22px 54px rgba(2, 6, 18, 0.68), 0 0 24px rgba(60, 230, 255, 0.12);
+  --wao-water-rest-top-bar: linear-gradient(90deg, #3ce6ff 0%, #67f0c0 100%);
+  --wao-water-rest-accent: #7cecff;
+  --wao-water-rest-accent-soft: rgba(60, 230, 255, 0.14);
+  --wao-water-rest-accent-line: rgba(60, 230, 255, 0.34);
+  --wao-water-rest-primary-bg: #156a88;
+  --wao-water-rest-primary-hover: #1b7e9f;
+  --wao-water-rest-primary-fg: #f4fbff;
+  --wao-water-rest-breeze: #67f0c0;
+  --wao-water-rest-breeze-soft: rgba(59, 227, 168, 0.14);
+  --wao-water-rest-breeze-line: rgba(103, 240, 192, 0.34);
+  --wao-water-rest-ring-track: rgba(60, 230, 255, 0.18);
+  --wao-water-rest-ring-halo: rgba(103, 240, 192, 0.16);
   --wao-p0: #ff6e84;
   --wao-p0-bg: #331320;
   --wao-p1: #f6c453;

@@ -105,44 +105,59 @@ class ConversationOfflineIntegrationTest {
                 .andExpect(jsonPath("$.data.people[?(@.roomId=='r' && @.memberId=='a')].lastOfflineAt")
                         .value(org.hamcrest.Matchers.contains((Object) null)));
 
+        // 未就位态下不能直接下线
+        assertThatThrownBy(() -> service.recordOffline("a", "r", new OfflineRecord("a")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("尚未就位");
+
+        // 先就位，再下线，记录保留 lastReadyAt 且更新 lastOfflineAt
         long before = System.currentTimeMillis();
+        mvc.perform(post("/api/conversations/r/ready").contentType("application/json").content("{\"member\":\"a\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isNumber());
         mvc.perform(post("/api/conversations/r/offline").contentType("application/json").content("{\"member\":\"a\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").isNumber());
 
         var people = mapper.people("b");
         var mine = people.stream().filter(p -> p.roomId().equals("r") && p.memberId().equals("a")).findFirst().orElseThrow();
-        assertThat(mine.lastOfflineAt()).isBetween(before, System.currentTimeMillis());
-        assertThat(mine.lastReadyAt()).isNull();
+        assertThat(mine.lastReadyAt()).isBetween(before, System.currentTimeMillis());
+        assertThat(mine.lastOfflineAt()).isGreaterThanOrEqualTo(mine.lastReadyAt());
         assertThat(people).filteredOn(p -> p != mine).allMatch(p -> p.lastOfflineAt() == null);
         assertThat(mapper.people("c")).allMatch(p -> p.lastOfflineAt() == null);
 
-        // 独立冷却：a 刚下线即可就位，lastOfflineAt 保留不变；随后重复提交各自返回 ConflictException。
+        // 下线后重复下线被互斥拦截（即使超过 5 分钟也禁止重复下线）
+        assertThatThrownBy(() -> service.recordOffline("a", "r", new OfflineRecord("a")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("已处于下线状态");
+        assertThatThrownBy(() -> service.recordOfflineAt("a", "r", new OfflineRecord("a"), mine.lastOfflineAt() + 10 * 60_000L))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("已处于下线状态");
+
+        // 从下线重新就位应成功，并保留原 lastOfflineAt，且 lastReadyAt > lastOfflineAt；随后再次就位被拦截
         mvc.perform(post("/api/conversations/r/ready").contentType("application/json").content("{\"member\":\"a\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").isNumber());
         var mineAfterReady = mapper.people("b").stream()
                 .filter(p -> p.roomId().equals("r") && p.memberId().equals("a")).findFirst().orElseThrow();
         assertThat(mineAfterReady.lastOfflineAt()).isEqualTo(mine.lastOfflineAt());
-        assertThat(mineAfterReady.lastReadyAt()).isBetween(before, System.currentTimeMillis());
+        assertThat(mineAfterReady.lastReadyAt()).isGreaterThan(mine.lastOfflineAt());
 
-        assertThatThrownBy(() -> service.recordOffline("a", "r", new OfflineRecord("a")))
-                .isInstanceOf(ConflictException.class)
-                .hasMessageContaining("下线状态");
         assertThatThrownBy(() -> service.recordReady("a", "r", new ReadyRecord("a")))
                 .isInstanceOf(ConflictException.class)
-                .hasMessageContaining("就位状态");
+                .hasMessageContaining("已处于就位状态");
 
-        // 反向互切：b 先就位后立即可下线，再重复下线抛冲突。
+        // 另一成员 b 与另一私聊 s 各自独立互斥流转
         assertThat(service.recordReady("b", "r", new ReadyRecord("b"))).isPositive();
         assertThat(service.recordOffline("b", "r", new OfflineRecord("b"))).isPositive();
         assertThatThrownBy(() -> service.recordOffline("b", "r", new OfflineRecord("b")))
-                .isInstanceOf(ConflictException.class);
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("已处于下线状态");
+        assertThat(service.recordReady("a", "s", new ReadyRecord("a"))).isPositive();
         assertThat(service.recordOffline("a", "s", new OfflineRecord("a"))).isPositive();
 
-        // 满 5 分钟后恢复可再次下线打卡。
-        sql.update("UPDATE im_participant SET last_offline_at=? WHERE room_id='r' AND member_id='a'", before - 300_000L);
-        assertThat(service.recordOffline("a", "r", new OfflineRecord("a"))).isGreaterThanOrEqualTo(before);
+        // a 在 r 中重新就位后可再次下线
+        assertThat(service.recordOffline("a", "r", new OfflineRecord("a"))).isGreaterThanOrEqualTo(mineAfterReady.lastReadyAt());
 
         // 权限与边界校验。
         assertThatThrownBy(() -> service.recordOffline("b", "r", new OfflineRecord("a"))).isInstanceOf(ForbiddenException.class);

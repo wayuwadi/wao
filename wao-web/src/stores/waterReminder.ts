@@ -82,6 +82,7 @@ export const useWaterReminder = defineStore('water-reminder', () => {
   // Keep the request tied to its original private room even if the view is closed.
   const recording = ref(new Set<string>())
   const confirmed = ref(new Map<string, number>())
+  const lastGlobalDrinkAt = ref(0)
   function lastDrink(room: Room, reported = 0) {
     return Math.max(confirmed.value.get(waterKey(room)) ?? 0, reported)
   }
@@ -100,6 +101,7 @@ export const useWaterReminder = defineStore('water-reminder', () => {
       if (!Number.isSafeInteger(at) || at <= 0) throw new Error('喝水时间未确认')
       if (inbox.ready && !inbox.visibleRooms.some(item => item.direct && waterKey(item) === key)) return
       confirmed.value.set(key, at)
+      lastGlobalDrinkAt.value = Math.max(lastGlobalDrinkAt.value, at)
       outbox.enqueue(room, { nonce: crypto.randomUUID(), body: drinkBody, richBody: drinkHtml }, undefined, 'send')
       void inbox.refresh()
       return at
@@ -140,8 +142,8 @@ export const useWaterReminder = defineStore('water-reminder', () => {
 
   watch(
     [() => session.account?.accountId, () => session.userId, () => session.recoveryRequired],
-    () => { generation++; waterReminders.value.clear(); recording.value.clear(); confirmed.value.clear() },
+    () => { generation++; waterReminders.value.clear(); recording.value.clear(); confirmed.value.clear(); lastGlobalDrinkAt.value = 0 },
     { flush: 'sync' },
   )
-  return { waterReminderStatus, remindWater, isRecording, lastDrink, drink }
+  return { waterReminderStatus, remindWater, isRecording, lastDrink, lastGlobalDrinkAt, drink }
 })
