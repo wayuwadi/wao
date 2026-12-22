@@ -48,6 +48,21 @@
   --wao-divider: #eeeeee;
   --wao-divider-2: #f3f3f3;
 
+  /* 任务与子任务层级、树形引导线与进度胶囊（浅色主题） */
+  --wao-task-check-size: 18px;
+  --wao-subtask-check-size: 15px;
+  --wao-task-selected-bg: #eef2fc;
+  --wao-task-selected-shadow: inset 2.5px 0 0 #4358d6;
+  --wao-subtask-surface: #f8f9fc;
+  --wao-subtask-surface-hover: #f1f3f9;
+  --wao-subtask-group-selected-bg: #f4f6fd;
+  --wao-subtask-guide: #dce1ec;
+  --wao-subtask-guide-active: rgba(67, 88, 214, 0.36);
+  --wao-subtask-pill-bg: #f1f3f8;
+  --wao-subtask-pill-border: #e1e5ef;
+  --wao-subtask-pill-hover-bg: #e7ebfa;
+  --wao-subtask-pill-hover-border: #c5cef2;
+
   /* 语义色 */
   --wao-success: #2c8a5b;
   --wao-success-strong: #257a50;
@@ -447,6 +462,19 @@
   --wao-line-strong: #4a4a4a;
   --wao-divider: #2b2b2b;
   --wao-divider-2: #252525;
+
+  /* 任务与子任务层级、树形引导线与进度胶囊（标准深色） */
+  --wao-task-selected-bg: rgba(96, 122, 255, 0.16);
+  --wao-task-selected-shadow: inset 2.5px 0 0 #7c8eff;
+  --wao-subtask-surface: rgba(255, 255, 255, 0.028);
+  --wao-subtask-surface-hover: rgba(255, 255, 255, 0.06);
+  --wao-subtask-group-selected-bg: rgba(96, 122, 255, 0.065);
+  --wao-subtask-guide: #3b3d46;
+  --wao-subtask-guide-active: rgba(164, 176, 255, 0.45);
+  --wao-subtask-pill-bg: rgba(255, 255, 255, 0.06);
+  --wao-subtask-pill-border: rgba(255, 255, 255, 0.11);
+  --wao-subtask-pill-hover-bg: rgba(96, 122, 255, 0.22);
+  --wao-subtask-pill-hover-border: rgba(164, 176, 255, 0.42);
 
   /* 语义色：降低饱和度、压暗背景，避免刺眼 */
   --wao-success: #4caf7c;
@@ -854,6 +882,19 @@
   --wao-line-strong: rgba(60, 230, 255, 0.4);
   --wao-divider: rgba(96, 174, 255, 0.11);
   --wao-divider-2: rgba(96, 174, 255, 0.08);
+
+  /* 任务与子任务层级、树形引导线与进度胶囊（夜幕赛博） */
+  --wao-task-selected-bg: rgba(60, 230, 255, 0.13);
+  --wao-task-selected-shadow: inset 2.5px 0 0 #3ce6ff;
+  --wao-subtask-surface: rgba(96, 174, 255, 0.045);
+  --wao-subtask-surface-hover: rgba(60, 230, 255, 0.095);
+  --wao-subtask-group-selected-bg: rgba(60, 230, 255, 0.06);
+  --wao-subtask-guide: rgba(96, 174, 255, 0.26);
+  --wao-subtask-guide-active: rgba(60, 230, 255, 0.52);
+  --wao-subtask-pill-bg: rgba(96, 174, 255, 0.11);
+  --wao-subtask-pill-border: rgba(96, 174, 255, 0.24);
+  --wao-subtask-pill-hover-bg: rgba(60, 230, 255, 0.19);
+  --wao-subtask-pill-hover-border: rgba(60, 230, 255, 0.48);
 
   /* 品牌电靛主色 + 冰青高光文字 */
   --wao-primary: #5b6ef8;

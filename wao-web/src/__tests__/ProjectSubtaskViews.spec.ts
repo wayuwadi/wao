@@ -233,9 +233,9 @@ describe('子任务四视图', () => {
     const { wrapper, data } = await open('quadrant')
     const section = () => wrapper.findAll('.quadrant').find(n => n.attributes('aria-label') === '不重要紧急')!
     expect(section().findAll('.quadrant-title').map(n => n.text())).toEqual(['主任务甲','普通子事项','嵌套子事项','完整下级任务'])
-    expect(section().findAll('.parent-arrow').map(b => b.attributes('aria-label'))).toEqual([
-      '定位父任务：主任务甲', '定位父任务：普通子事项', '定位父任务：主任务甲',
-    ])
+    expect(section().findAll('.parent-arrow')).toHaveLength(0)
+    expect(section().findAll('.quadrant-task.is-subtask')).toHaveLength(3)
+    expect(section().findAll('.subtask-guides')).toHaveLength(3)
     expect(section().find('.quadrant-parent').exists()).toBe(false)
     expect(section().findAll('.quadrant-project').length).toBeLessThanOrEqual(1)
     expect(section().get('.quadrant-count').text()).toBe('1')
