@@ -1976,6 +1976,7 @@ mod chat_file_tests {
     fn static_asset_content_type_covers_all_embedded_drawio_files() {
         for (path, expected) in [
             ("/drawio/index.html", "text/html; charset=utf-8"),
+            ("/drawio/wao-editor.css", "text/css; charset=utf-8"),
             ("/drawio/wao-preconfig.js?v=1", "application/javascript; charset=utf-8"),
             ("/drawio/styles/grapheditor.css", "text/css; charset=utf-8"),
             ("/drawio/img/lib/azure2/databases/Data_Factory.svg", "image/svg+xml"),
@@ -2003,6 +2004,21 @@ mod chat_file_tests {
             "expected embedded drawio assets directory at {}",
             drawio_root.display()
         );
+        let drawio_html = std::fs::read_to_string(drawio_root.join("index.html"))
+            .expect("missing wao-web/public/drawio/index.html");
+        let drawio_html_lower = drawio_html.to_ascii_lowercase();
+        assert!(
+            !drawio_html_lower.contains("<style"),
+            "drawio/index.html must not contain inline <style> tags (Tauri injects style-src nonce that disables unsafe-inline in WKWebView)"
+        );
+        assert!(
+            drawio_html.contains("wao-editor.css"),
+            "drawio/index.html must load external wao-editor.css"
+        );
+        assert!(
+            drawio_root.join("wao-editor.css").is_file(),
+            "missing wao-web/public/drawio/wao-editor.css"
+        );
         let mut stack = vec![drawio_root];
         let mut checked = 0usize;
         while let Some(dir) = stack.pop() {
@@ -2023,5 +2039,53 @@ mod chat_file_tests {
             }
         }
         assert!(checked > 100, "expected >100 drawio assets checked, got {checked}");
+    }
+
+    #[cfg(not(feature = "live-dev"))]
+    #[test]
+    fn bundled_tauri_drawio_html_has_no_style_nonce_and_all_runtime_assets_exist() {
+        use tauri::utils::assets::{AssetKey, CspHash};
+
+        let context = super::super::app_context();
+        let assets = context.assets();
+
+        for required in [
+            "drawio/index.html",
+            "drawio/wao-editor.css",
+            "drawio/wao-preconfig.js",
+            "drawio/wao-postconfig.js",
+            "drawio/js/app.min.js",
+            "drawio/js/shapes-14-6-5.min.js",
+            "drawio/js/stencils.min.js",
+            "drawio/resources/dia_zh.txt",
+            "drawio/styles/grapheditor.css",
+        ] {
+            let bytes = assets
+                .get(&AssetKey::from(required))
+                .unwrap_or_else(|| panic!("missing bundled asset in wao-client/dist: {required}"));
+            assert!(!bytes.is_empty(), "bundled asset is empty: {required}");
+        }
+
+        let html_key = AssetKey::from("drawio/index.html");
+        let html_bytes = assets.get(&html_key).expect("drawio/index.html must be bundled");
+        let html = std::str::from_utf8(&html_bytes).expect("drawio/index.html must be UTF-8");
+        assert!(
+            !html.contains("__TAURI_STYLE_NONCE__"),
+            "Tauri injected __TAURI_STYLE_NONCE__ into drawio/index.html, which disables style-src unsafe-inline in WKWebView"
+        );
+        assert!(
+            !html.contains("__TAURI_SCRIPT_NONCE__"),
+            "unexpected __TAURI_SCRIPT_NONCE__ in drawio/index.html"
+        );
+        assert!(
+            !html.to_ascii_lowercase().contains("<style"),
+            "bundled drawio/index.html must not contain inline <style>"
+        );
+        assert!(
+            !assets
+                .csp_hashes(&html_key)
+                .any(|hash| matches!(hash, CspHash::Style(_))),
+            "bundled drawio/index.html must not emit style CSP hashes that disable unsafe-inline"
+        );
     }
 }

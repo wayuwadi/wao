@@ -365,6 +365,25 @@ function buildPostConfigSource() {
 `
 }
 
+function buildEditorCssSource() {
+  return `#geInfo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 16px 16px 10vh 16px;
+  text-align: center;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  color: #667085;
+}
+
+#geStatus:empty {
+  display: none;
+}
+`
+}
+
 function buildIndexHtml() {
   return `<!DOCTYPE html>
 <html>
@@ -375,22 +394,7 @@ function buildIndexHtml() {
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <link rel="stylesheet" type="text/css" href="styles/grapheditor.css">
   <link rel="stylesheet" media="(forced-colors: active)" href="styles/high-contrast.css" id="high-contrast-stylesheet">
-  <style type="text/css">
-    #geInfo {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 16px;
-      padding: 16px 16px 10vh 16px;
-      text-align: center;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
-      color: #667085;
-    }
-    #geStatus:empty {
-      display: none;
-    }
-  </style>
+  <link rel="stylesheet" type="text/css" href="wao-editor.css">
   <script src="wao-preconfig.js"></script>
 </head>
 <body class="geEditor geClassic">
@@ -473,7 +477,7 @@ function measureZipBytes(rootDir) {
 }
 
 function verifyZeroExternalLinks(outputDir) {
-  for (const file of ['index.html', 'wao-preconfig.js', 'wao-postconfig.js']) {
+  for (const file of ['index.html', 'wao-editor.css', 'wao-preconfig.js', 'wao-postconfig.js']) {
     const fullPath = join(outputDir, file)
     const content = readFileSync(fullPath, 'utf8')
     const lower = content.toLowerCase()
@@ -486,6 +490,11 @@ function verifyZeroExternalLinks(outputDir) {
   const indexHtml = readFileSync(join(outputDir, 'index.html'), 'utf8')
   if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(indexHtml)) {
     throw new Error('Inline <script> detected in index.html; violate CSP script-src self')
+  }
+  if (/<style\b[^>]*>/i.test(indexHtml)) {
+    throw new Error(
+      'Inline <style> detected in index.html; Tauri injects style-src nonce that disables unsafe-inline in WKWebView',
+    )
   }
 }
 
@@ -547,7 +556,8 @@ function main() {
       shouldKeepImageFile,
     )
 
-    // 5. Generate clean offline entry & pre/post config (zero inline script, zero external links)
+    // 5. Generate clean offline entry & pre/post config (zero inline script/style, zero external links)
+    writeFileSync(join(args.outputDir, 'wao-editor.css'), buildEditorCssSource(), 'utf8')
     writeFileSync(join(args.outputDir, 'wao-preconfig.js'), buildPreConfigSource(), 'utf8')
     writeFileSync(join(args.outputDir, 'wao-postconfig.js'), buildPostConfigSource(), 'utf8')
     writeFileSync(join(args.outputDir, 'index.html'), buildIndexHtml(), 'utf8')

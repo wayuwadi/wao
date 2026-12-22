@@ -204,4 +204,101 @@ describe('DrawioCanvas', () => {
       wrapper.unmount()
     }
   })
+
+  it('加载超时后保留已保存状态条样式与图标，并输出完整非侵入式诊断日志', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mount(DrawioCanvas, {
+      props: {
+        sceneJson: EMPTY_DRAWIO_SCENE,
+        sceneKey: 'd4:1',
+        name: '未命名草图',
+        syncStatusText: '已保存到账号',
+        syncStatusKind: 'saved',
+      },
+    })
+    try {
+      const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+      const { fakeWindow } = attachFakeContentWindow(iframe)
+
+      // 模拟 iframe 仅完成了 configure，随后在 init 前发生异常（如 CSP 拦截）
+      await wrapper.get('iframe').trigger('load')
+      dispatchDrawioMessage({ event: 'configure' }, fakeWindow)
+
+      // 加载中：状态条仍忠实展示账号保存态，不误用告警/错误态
+      const statusBefore = wrapper.get('.topbar-status')
+      expect(statusBefore.classes()).toContain('status-saved')
+      expect(statusBefore.classes()).not.toContain('status-error')
+      expect(statusBefore.get('i').classes()).toContain('ri-checkbox-circle-line')
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      await flushPromises()
+
+      expect(wrapper.find('.drawio-fallback').exists()).toBe(true)
+      // 回归验证：左上角必须仍为绿色已保存，绝不出现红色“⚠ 已保存到账号”
+      const statusAfter = wrapper.get('.topbar-status')
+      expect(statusAfter.text()).toBe('已保存到账号')
+      expect(statusAfter.classes()).toContain('status-saved')
+      expect(statusAfter.classes()).not.toContain('status-error')
+      expect(statusAfter.get('i').classes()).toContain('ri-checkbox-circle-line')
+      expect(statusAfter.get('i').classes()).not.toContain('ri-error-warning-line')
+
+      // 诊断日志完整记录 iframe URL、origin、configure/init 状态与事件序列
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[WAO Draw.io] 编辑器加载异常诊断',
+        expect.objectContaining({
+          reason: 'timeout',
+          iframeSrc: expect.stringContaining('drawio/index.html?'),
+          pageOrigin: window.location.origin,
+          iframeLoaded: true,
+          receivedConfigure: true,
+          receivedInit: false,
+          receivedEvents: ['configure'],
+        }),
+      )
+
+      // 未传入 syncStatusText 时，降级态才展示只读预览模式错误态
+      await wrapper.setProps({ syncStatusText: '' })
+      const fallbackStatus = wrapper.get('.topbar-status')
+      expect(fallbackStatus.text()).toBe('只读预览模式')
+      expect(fallbackStatus.classes()).toContain('status-error')
+      expect(fallbackStatus.get('i').classes()).toContain('ri-error-warning-line')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('兼容 custom-scheme 下的 opaque origin ("null") 回退并继续拦截跨源消息', async () => {
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, origin: 'null' },
+    })
+    const wrapper = mount(DrawioCanvas, {
+      props: {
+        sceneJson: EMPTY_DRAWIO_SCENE,
+        sceneKey: 'd5:1',
+        name: '自定义协议草图',
+      },
+    })
+    try {
+      const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+      const { fakeWindow, postMessage } = attachFakeContentWindow(iframe)
+
+      dispatchDrawioMessage({ event: 'configure' }, fakeWindow, 'https://evil.example')
+      expect(postMessage).not.toHaveBeenCalled()
+
+      dispatchDrawioMessage({ event: 'configure' }, fakeWindow, 'null')
+      expect(postMessage).toHaveBeenCalledTimes(1)
+      expect(postMessage.mock.calls[0]![1]).toBe('*')
+
+      dispatchDrawioMessage({ event: 'init' }, fakeWindow, 'null')
+      expect(wrapper.emitted('ready')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
 })

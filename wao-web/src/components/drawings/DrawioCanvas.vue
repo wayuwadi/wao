@@ -116,17 +116,8 @@ const fallbackPreviewUrl = computed(() => {
   return ''
 })
 
-const statusLabel = computed(() => {
-  if (props.syncStatusText) return props.syncStatusText
-  if (loadFailed.value) return '只读预览模式'
-  if (!iframeReady.value) return '正在加载 Draw.io…'
-  return '已就绪'
-})
-
-const statusIcon = computed(() => {
-  if (loadFailed.value) return 'ri-error-warning-line'
-  if (!iframeReady.value) return 'ri-loader-4-line'
-  switch (props.syncStatusKind) {
+function iconForSyncKind(kind: SyncKind): string {
+  switch (kind) {
     case 'loading':
       return 'ri-loader-4-line'
     case 'dirty':
@@ -139,6 +130,39 @@ const statusIcon = computed(() => {
       return 'ri-git-merge-line'
     default:
       return 'ri-checkbox-circle-line'
+  }
+}
+
+const statusMeta = computed<{ label: string; icon: string; kind: SyncKind; spin: boolean }>(() => {
+  if (props.syncStatusText) {
+    return {
+      label: props.syncStatusText,
+      icon: iconForSyncKind(props.syncStatusKind),
+      kind: props.syncStatusKind,
+      spin: props.syncStatusKind === 'loading',
+    }
+  }
+  if (loadFailed.value) {
+    return {
+      label: '只读预览模式',
+      icon: 'ri-error-warning-line',
+      kind: 'error',
+      spin: false,
+    }
+  }
+  if (!iframeReady.value) {
+    return {
+      label: '正在加载 Draw.io…',
+      icon: 'ri-loader-4-line',
+      kind: 'loading',
+      spin: true,
+    }
+  }
+  return {
+    label: '已就绪',
+    icon: 'ri-checkbox-circle-line',
+    kind: 'saved',
+    spin: false,
   }
 })
 
@@ -158,6 +182,52 @@ let pendingDownloadExport:
   | null = null
 let ownsShortcuts = false
 let emittedReadyOnce = false
+const MAX_DIAGNOSTIC_EVENTS = 20
+let iframeLoaded = false
+let receivedConfigure = false
+let receivedInit = false
+let receivedEvents: string[] = []
+let lastPostError = ''
+
+function resetLoadDiagnostics() {
+  iframeLoaded = false
+  receivedConfigure = false
+  receivedInit = false
+  receivedEvents = []
+  lastPostError = ''
+}
+
+function recordDiagnosticEvent(entry: string) {
+  if (receivedEvents.length < MAX_DIAGNOSTIC_EVENTS) {
+    receivedEvents.push(entry)
+  }
+}
+
+function logLoadDiagnostic(reason: 'timeout' | 'iframe-error') {
+  console.warn('[WAO Draw.io] 编辑器加载异常诊断', {
+    reason,
+    iframeSrc: iframeSrc.value,
+    pageOrigin: window.location.origin,
+    iframeLoaded,
+    receivedConfigure,
+    receivedInit,
+    receivedEvents: [...receivedEvents],
+    ...(lastPostError ? { lastPostError } : {}),
+  })
+}
+
+function resolvePostTargetOrigin(): string {
+  const origin = window.location.origin
+  return origin && origin !== 'null' ? origin : '*'
+}
+
+function isTrustedDrawioOrigin(eventOrigin: string): boolean {
+  const expected = window.location.origin
+  if (expected && expected !== 'null') {
+    return eventOrigin === expected
+  }
+  return eventOrigin === 'null'
+}
 
 function clearInitTimer() {
   if (initTimer !== undefined) {
@@ -185,6 +255,7 @@ function startInitTimeout() {
   initTimer = setTimeout(() => {
     if (!iframeReady.value) {
       loadFailed.value = true
+      logLoadDiagnostic('timeout')
       if (!emittedReadyOnce) {
         emittedReadyOnce = true
         emit('ready')
@@ -205,9 +276,10 @@ function postToDrawio(payload: Record<string, unknown>): boolean {
   const win = iframeRef.value?.contentWindow
   if (!win) return false
   try {
-    win.postMessage(JSON.stringify(payload), window.location.origin)
+    win.postMessage(JSON.stringify(payload), resolvePostTargetOrigin())
     return true
-  } catch {
+  } catch (cause) {
+    lastPostError = cause instanceof Error ? cause.message : String(cause)
     return false
   }
 }
@@ -297,7 +369,10 @@ async function applyExportedPreviewSvg(rawData: string, sourceXml: string) {
 function handleDrawioMessage(event: MessageEvent) {
   if (!iframeRef.value?.contentWindow) return
   if (event.source !== iframeRef.value.contentWindow) return
-  if (event.origin !== window.location.origin) return
+  if (!isTrustedDrawioOrigin(event.origin)) {
+    recordDiagnosticEvent(`origin-mismatch:${event.origin}`)
+    return
+  }
   if (typeof event.data !== 'string' || !event.data.startsWith('{')) return
 
   let msg: Record<string, unknown>
@@ -308,7 +383,9 @@ function handleDrawioMessage(event: MessageEvent) {
   }
 
   const evt = typeof msg.event === 'string' ? msg.event : ''
+  if (evt) recordDiagnosticEvent(evt)
   if (evt === 'configure') {
+    receivedConfigure = true
     postToDrawio({
       action: 'configure',
       config: {
@@ -321,6 +398,7 @@ function handleDrawioMessage(event: MessageEvent) {
   }
 
   if (evt === 'init') {
+    receivedInit = true
     clearInitTimer()
     iframeReady.value = true
     loadFailed.value = false
@@ -518,15 +596,21 @@ function handleRestoreVersion(version: DrawingFileVersion) {
 function retryLoadIframe() {
   clearPendingPreviewExport()
   clearPreviewThrottle()
+  resetLoadDiagnostics()
   iframeReady.value = false
   loadFailed.value = false
   reloadNonce.value++
   startInitTimeout()
 }
 
+function onIframeLoad() {
+  iframeLoaded = true
+}
+
 function onIframeError() {
   clearInitTimer()
   loadFailed.value = true
+  logLoadDiagnostic('iframe-error')
   if (!emittedReadyOnce) {
     emittedReadyOnce = true
     emit('ready')
@@ -600,6 +684,7 @@ watch(
 watch(embedUrl, () => {
   clearPendingPreviewExport()
   clearPreviewThrottle()
+  resetLoadDiagnostics()
   iframeReady.value = false
   loadFailed.value = false
   startInitTimeout()
@@ -647,9 +732,9 @@ defineExpose({
 <template>
   <div ref="containerRef" class="drawio-canvas-shell">
     <div class="drawio-topbar" data-wao-drawio-bar="true">
-      <div class="topbar-status" :class="`status-${loadFailed ? 'error' : syncStatusKind}`" role="status">
-        <i :class="[statusIcon, { spin: !iframeReady && !loadFailed || syncStatusKind === 'loading' }]" aria-hidden="true" />
-        <span>{{ statusLabel }}</span>
+      <div class="topbar-status" :class="`status-${statusMeta.kind}`" role="status">
+        <i :class="[statusMeta.icon, { spin: statusMeta.spin }]" aria-hidden="true" />
+        <span>{{ statusMeta.label }}</span>
       </div>
       <div class="topbar-actions">
         <button
@@ -767,6 +852,7 @@ defineExpose({
         data-wao-custom-undo="true"
         :title="`${name || 'Draw.io'} 画板编辑器`"
         @focus="setCanvasFocus(true)"
+        @load="onIframeLoad"
         @error="onIframeError"
       />
     </div>

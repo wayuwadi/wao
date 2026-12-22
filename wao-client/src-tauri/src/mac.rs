@@ -2601,8 +2601,12 @@ fn orca_picker_control() -> std::result::Result<Value, String> {
     Err("仅支持 macOS".into())
 }
 
+pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 pub fn run() {
-    let context = tauri::generate_context!();
+    let context = app_context();
     #[cfg(feature = "live-dev")]
     assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     let builder = tauri::Builder::default()
