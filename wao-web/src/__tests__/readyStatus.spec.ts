@@ -371,6 +371,9 @@ describe('readyStatus 互斥状态机、跨日重置、提醒与组件交互', (
       expect(readyBtn.classes()).toContain('is-locked-active')
       expect(offlineBtn.attributes('disabled')).toBeUndefined()
       expect(offlineBtn.text()).toContain('我下线了')
+      // 单层 .ready-action-label 包裹文字，避免 inline-flex gap 撕裂字距
+      expect(offlineBtn.find('.ready-action-label').text()).toBe('我下线了')
+      expect(offlineBtn.element.children).toHaveLength(1)
     })
 
     it('已下线态禁用「我下线了」并展示「已下线」，仅「我就位了」可点击', () => {
@@ -394,6 +397,8 @@ describe('readyStatus 互斥状态机、跨日重置、提醒与组件交互', (
       const offlineBtn = wrapper.find('.offline-checkin')
       expect(readyBtn.attributes('disabled')).toBeUndefined()
       expect(readyBtn.text()).toContain('我就位了')
+      expect(readyBtn.find('.ready-action-label').text()).toBe('我就位了')
+      expect(readyBtn.element.children).toHaveLength(1)
       expect(offlineBtn.attributes('disabled')).toBeDefined()
       expect(offlineBtn.text()).toContain('已下线')
       expect(offlineBtn.classes()).toContain('is-locked-active')
@@ -451,6 +456,9 @@ describe('readyStatus 互斥状态机、跨日重置、提醒与组件交互', (
       expect(tokens.match(/--wao-water-rest-bg:/g)?.length).toBeGreaterThanOrEqual(3)
       expect(comm).toContain('.im-direct-statuses')
       expect(component).toContain('ready-label-affix')
+      expect(component).toContain('ready-action-label')
+      expect(component).not.toContain('opacity: 0.62;')
+      expect(component).toContain('opacity: 0.88;')
     })
   })
 })

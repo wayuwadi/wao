@@ -1,15 +1,67 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useWaterRestReminder } from '@/stores/waterRestReminder'
 
 const reminder = useWaterRestReminder()
 
 const RING_RADIUS = 46
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
+const DEFAULT_BOTTOM_OFFSET_PX = 52
+const COMPOSE_CLEARANCE_PX = 16
 
 const ringDashOffset = computed(() => RING_CIRCUMFERENCE * (1 - reminder.restProgress))
+const bottomOffsetPx = ref(DEFAULT_BOTTOM_OFFSET_PX)
+const hostStyle = computed(() => ({
+  '--water-rest-bottom-offset': `${bottomOffsetPx.value}px`,
+}))
 
 let restTimer: ReturnType<typeof setInterval> | undefined
+let composeResizeObserver: ResizeObserver | undefined
+let composeMutationObserver: MutationObserver | undefined
+let observedComposeEl: Element | null = null
+let measureRafId: number | null = null
+
+function scheduleMeasure() {
+  if (typeof window === 'undefined') return
+  if (typeof window.requestAnimationFrame !== 'function') {
+    measureBottomClearance()
+    return
+  }
+  if (measureRafId !== null) return
+  measureRafId = window.requestAnimationFrame(() => {
+    measureRafId = null
+    measureBottomClearance()
+  })
+}
+
+function measureBottomClearance() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  const candidates = document.querySelectorAll('.im-compose-wrap, .im-compose')
+  let activeEl: Element | null = null
+  let highestNeeded = DEFAULT_BOTTOM_OFFSET_PX
+
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) continue
+    // 仅避让贴近视口底部的可见聊天输入栏，避免被隐藏/屏外元素干扰
+    if (rect.top >= window.innerHeight || rect.bottom <= 0) continue
+    const clearance = Math.ceil(window.innerHeight - rect.top + COMPOSE_CLEARANCE_PX)
+    if (clearance > highestNeeded) {
+      highestNeeded = clearance
+      activeEl = el
+    }
+  }
+
+  // 限制最大上移，确保极矮窗口内卡片顶部不被推出视口
+  const maxSafeOffset = Math.max(DEFAULT_BOTTOM_OFFSET_PX, window.innerHeight - 160)
+  bottomOffsetPx.value = Math.min(highestNeeded, maxSafeOffset)
+
+  if (composeResizeObserver && observedComposeEl !== activeEl) {
+    if (observedComposeEl) composeResizeObserver.unobserve(observedComposeEl)
+    observedComposeEl = activeEl
+    if (observedComposeEl) composeResizeObserver.observe(observedComposeEl)
+  }
+}
 
 function syncRestTimer() {
   const active =
@@ -27,6 +79,7 @@ function syncRestTimer() {
 }
 
 function onFocus() {
+  measureBottomClearance()
   if (!document.hidden) {
     reminder.evaluateTrigger(Date.now())
   }
@@ -34,8 +87,13 @@ function onFocus() {
 
 function onVisibilityChange() {
   if (document.visibilityState === 'visible') {
+    measureBottomClearance()
     reminder.evaluateTrigger(Date.now())
   }
+}
+
+function onResize() {
+  measureBottomClearance()
 }
 
 function onStorage(event: StorageEvent) {
@@ -46,10 +104,37 @@ function onBeforeUnload() {
   reminder.releasePromptOwnership()
 }
 
-watch(() => reminder.mode, syncRestTimer, { immediate: true })
+watch(
+  () => reminder.mode,
+  (nextMode) => {
+    syncRestTimer()
+    if (nextMode !== 'hidden') {
+      void nextTick(() => measureBottomClearance())
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(() => {
+  if (typeof ResizeObserver !== 'undefined') {
+    composeResizeObserver = new ResizeObserver(() => {
+      measureBottomClearance()
+    })
+  }
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    composeMutationObserver = new MutationObserver(() => {
+      if (reminder.mode !== 'hidden') {
+        scheduleMeasure()
+      }
+    })
+    composeMutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+    })
+  }
+  measureBottomClearance()
   window.addEventListener('focus', onFocus)
+  window.addEventListener('resize', onResize)
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('storage', onStorage)
   window.addEventListener('beforeunload', onBeforeUnload)
@@ -63,7 +148,17 @@ onBeforeUnmount(() => {
     clearInterval(restTimer)
     restTimer = undefined
   }
+  composeResizeObserver?.disconnect()
+  composeResizeObserver = undefined
+  observedComposeEl = null
+  composeMutationObserver?.disconnect()
+  composeMutationObserver = undefined
+  if (measureRafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(measureRafId)
+    measureRafId = null
+  }
   window.removeEventListener('focus', onFocus)
+  window.removeEventListener('resize', onResize)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('storage', onStorage)
   window.removeEventListener('beforeunload', onBeforeUnload)
@@ -73,7 +168,13 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="reminder.mode !== 'hidden'" class="water-rest-host" aria-live="polite">
+    <div
+      v-if="reminder.mode !== 'hidden'"
+      class="water-rest-host"
+      :style="hostStyle"
+      data-testid="water-rest-host"
+      aria-live="polite"
+    >
       <!-- 1. 温和提醒浮层卡片 -->
       <section
         v-if="reminder.mode === 'prompt'"
@@ -320,8 +421,10 @@ onBeforeUnmount(() => {
 .water-rest-host {
   position: fixed;
   right: var(--wao-space-3);
-  bottom: calc(var(--wao-space-4) + var(--wao-space-1));
+  bottom: var(--water-rest-bottom-offset, calc(var(--wao-space-4) + 20px));
   z-index: 2600;
+  display: flex;
+  justify-content: flex-end;
   pointer-events: none;
   max-width: calc(100vw - var(--wao-space-4));
 }
@@ -534,7 +637,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 6px var(--wao-space-1) 4px;
+  padding: 16px 14px 14px;
   border-radius: var(--wao-radius-card);
   background: var(--wao-water-rest-sub-bg);
 }
@@ -697,7 +800,7 @@ onBeforeUnmount(() => {
   .water-rest-host {
     right: var(--wao-space-2);
     left: var(--wao-space-2);
-    bottom: var(--wao-space-2);
+    bottom: var(--water-rest-bottom-offset, calc(var(--wao-space-4) + 20px));
     max-width: none;
   }
   .water-rest-card {

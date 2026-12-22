@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { AuthSession } from '@/api/auth'
@@ -293,5 +294,67 @@ describe('waterRestReminder 全局喝水与 5 分钟闭眼静息提醒闭环', (
     expect(store.evaluateTrigger(nextTime + 60_000)).toBe(false)
 
     wrapper.unmount()
+  })
+
+  it('无 .im-compose 时保持 52px 页脚避让，有 .im-compose 时动态抬升至输入栏上方 16px，并展示喝水失败报错态', async () => {
+    const now = Date.parse('2026-12-22T16:40:00+08:00')
+    vi.setSystemTime(now)
+    seedInbox({
+      lastReadyAt: now - 90 * 60_000,
+      lastWaterAt: now - 68 * 60_000,
+    })
+    vi.spyOn(im, 'recordWater').mockRejectedValueOnce(new Error('network'))
+
+    const wrapper = mount(WaterRestReminderHost, {
+      global: {
+        stubs: {
+          Teleport: { template: '<div data-teleport-stub><slot /></div>' },
+        },
+      },
+    })
+
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    const host = wrapper.find('[data-testid="water-rest-host"]')
+    expect(host.attributes('style')).toContain('--water-rest-bottom-offset: 52px')
+
+    // 模拟私聊底部 .im-compose-wrap（底距 0，高 92px，位于 900px 视口底部）
+    const origInnerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+    const compose = document.createElement('div')
+    compose.className = 'im-compose-wrap'
+    compose.getBoundingClientRect = () =>
+      ({
+        top: 808,
+        bottom: 900,
+        left: 320,
+        right: 1440,
+        width: 1120,
+        height: 92,
+        x: 320,
+        y: 808,
+        toJSON: () => ({}),
+      }) as DOMRect
+    document.body.appendChild(compose)
+
+    try {
+      window.dispatchEvent(new Event('resize'))
+      await nextTick()
+      await flushPromises()
+      // 900 - 808 + 16 = 108px
+      expect(wrapper.find('[data-testid="water-rest-host"]').attributes('style')).toContain(
+        '--water-rest-bottom-offset: 108px',
+      )
+
+      // 点击喝水失败后原位显示 role="alert" 报错且保留卡片可重试
+      await wrapper.find('[data-testid="water-rest-drink-now"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').text()).toContain('喝水记录未能确认')
+      expect(wrapper.find('[data-testid="water-rest-reminder-card"]').exists()).toBe(true)
+    } finally {
+      compose.remove()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      wrapper.unmount()
+    }
   })
 })

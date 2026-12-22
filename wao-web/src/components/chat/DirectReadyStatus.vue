@@ -192,9 +192,11 @@ async function checkOut() {
         >
           <template v-if="readySaving">记录中…</template>
           <template v-else-if="isReadyLocked">
-            <i class="ri-check-line ready-locked-icon" aria-hidden="true" />已就位
+            <i class="ri-check-line ready-locked-icon" aria-hidden="true" /><span class="ready-action-label">已就位</span>
           </template>
-          <template v-else><span class="ready-label-affix">我</span>就位<span class="ready-label-affix">了</span></template>
+          <template v-else>
+            <span class="ready-action-label"><span class="ready-label-affix">我</span>就位<span class="ready-label-affix">了</span></span>
+          </template>
         </button>
         <button
           v-if="supportsOfflineCheckIn"
@@ -210,9 +212,11 @@ async function checkOut() {
         >
           <template v-if="offlineSaving">记录中…</template>
           <template v-else-if="isOfflineLocked">
-            <i class="ri-moon-clear-fill ready-locked-icon" aria-hidden="true" />已下线
+            <i class="ri-moon-clear-fill ready-locked-icon" aria-hidden="true" /><span class="ready-action-label">已下线</span>
           </template>
-          <template v-else><span class="ready-label-affix">我</span>下线<span class="ready-label-affix">了</span></template>
+          <template v-else>
+            <span class="ready-action-label"><span class="ready-label-affix">我</span>下线<span class="ready-label-affix">了</span></span>
+          </template>
         </button>
       </div>
     </div>
@@ -259,6 +263,9 @@ async function checkOut() {
   font-size: var(--wao-font-caption);
   transition: background-color 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
 }
+.im-ready button.ready-action:not(:disabled) {
+  font-weight: 500;
+}
 .im-ready button.ready-action:hover:not(:disabled) {
   background: var(--wao-ready-soft);
   border-color: var(--wao-ready-line);
@@ -271,7 +278,7 @@ async function checkOut() {
   border-color: var(--wao-offline-line);
 }
 .im-ready button.ready-checkin.is-locked-active:disabled {
-  opacity: 1;
+  opacity: 0.88;
   cursor: default;
   font-weight: 600;
   color: var(--wao-ready-accent);
@@ -279,7 +286,7 @@ async function checkOut() {
   border-color: var(--wao-ready-line);
 }
 .im-ready button.offline-checkin.is-locked-active:disabled {
-  opacity: 1;
+  opacity: 0.88;
   cursor: default;
   font-weight: 600;
   color: var(--wao-offline-accent);
@@ -287,11 +294,15 @@ async function checkOut() {
   border-color: var(--wao-offline-line);
 }
 .im-ready button.offline-checkin.is-unavailable:disabled {
-  opacity: 0.62;
+  opacity: 0.82;
   cursor: not-allowed;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   background: transparent;
-  border-color: var(--wao-line);
+  border: 1px dashed var(--wao-line-control);
+}
+.ready-action-label {
+  display: inline;
+  letter-spacing: 0;
 }
 .ready-locked-icon {
   font-size: var(--wao-font-caption);
