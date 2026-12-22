@@ -939,7 +939,7 @@ async function pushTask(row: Row, check: () => void, liveConflictKeys?: Set<stri
           action: {
             label: "查看详情",
             run: () => {
-              settings.value = true;
+              void details();
             },
           },
         },
@@ -1521,7 +1521,7 @@ async function sync(trigger: SyncTrigger = "write") {
                 action: {
                   label: "查看副本",
                   run: () => {
-                    settings.value = true;
+                    void details();
                   },
                 },
               },
@@ -1942,6 +1942,23 @@ function currentMainRouteForToggle(): { module: string | null; path: string } {
   return { module: null, path: activeMainRoute.path };
 }
 
+function syncSettingsDialogOpenState(): boolean {
+  const isOpen = Boolean(settings.value && popup.value?.open);
+  if (settings.value && !isOpen) {
+    settings.value = false;
+  }
+  return isOpen;
+}
+
+function closeSettingsDialogIfIdle() {
+  if (!settings.value || busy.value) return;
+  if (popup.value?.open) {
+    popup.value.close();
+  } else {
+    settings.value = false;
+  }
+}
+
 async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
   const fromGlobalShortcut = options?.fromGlobalShortcut === true;
   if (fromGlobalShortcut && (isShortcutRecordingPaused() || recordingShortcutId.value !== null)) {
@@ -2013,7 +2030,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     await w.show();
     await w.unminimize();
     await w.setFocus();
-    if (settings.value && !busy.value) popup.value?.close();
+    closeSettingsDialogIfIdle();
     window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind: "toggle-chat", floating: false } }));
     return;
   }
@@ -2055,7 +2072,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
             canConnectDetached:
               session.value.profile !== "local" &&
               (session.value.online || !!session.value.canConnect),
-            settingsOpen: settings.value,
+            settingsOpen: syncSettingsDialogOpenState(),
             activeModule: mainRoute.module,
             activePath: mainRoute.path,
           },
@@ -2082,7 +2099,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
           return;
         }
         if (decision?.action === "show") {
-          if (settings.value && !busy.value) popup.value?.close();
+          closeSettingsDialogIfIdle();
           const targetDef = getQuickOpenDefinition(kind);
           syncActiveModule({ module: targetDef.tabKey, path: targetDef.route });
           window.dispatchEvent(
@@ -2132,7 +2149,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
           args: {
             kind,
             toggle: true,
-            settingsOpen: settings.value,
+            settingsOpen: syncSettingsDialogOpenState(),
             activeModule: mainRoute.module,
             activePath: mainRoute.path,
           },
@@ -2141,7 +2158,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
           return;
         }
         if (decision?.action === "show") {
-          if (settings.value && !busy.value) popup.value?.close();
+          closeSettingsDialogIfIdle();
           const targetDef = getQuickOpenDefinition(kind);
           syncActiveModule({ module: targetDef.tabKey, path: targetDef.route });
           window.dispatchEvent(
@@ -2154,7 +2171,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
       await w.show();
       await w.unminimize();
       await w.setFocus();
-      if (settings.value && !busy.value) popup.value?.close();
+      closeSettingsDialogIfIdle();
       window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind, floating } }));
       return;
     } finally {
@@ -2167,7 +2184,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
   await w.unminimize();
   await w.setFocus();
   if (updating.value || !session.value) return;
-  if (kind === "settings" && settings.value && !busy.value) popup.value?.close();
+  if (kind === "settings") closeSettingsDialogIfIdle();
   window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: kind }));
 }
 const lookupIndex = commands.findIndex(item => item.id === "lookup");
@@ -2577,11 +2594,27 @@ const status = computed(() => {
 const online = computed(() => !!session.value?.online);
 const canConnect = computed(() => !!session.value?.canConnect);
 async function details(section?: string) {
+  if (!session.value) {
+    settings.value = false;
+    return;
+  }
   settings.value = true;
   await nextTick();
   const dialog = popup.value;
-  if (!dialog) return;
-  dialog.showModal();
+  if (!session.value || !dialog || typeof dialog.showModal !== "function") {
+    settings.value = false;
+    return;
+  }
+  if (!dialog.open) {
+    try {
+      dialog.showModal();
+    } catch {
+      if (!dialog.open) {
+        settings.value = false;
+        return;
+      }
+    }
+  }
   const target = Array.from(dialog.querySelectorAll<HTMLElement>("[data-mac-setting]"))
     .find(item => item.dataset.macSetting === section);
   if (!target) {

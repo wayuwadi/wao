@@ -172,27 +172,91 @@ pub(super) fn frontmost_app_pid() -> i32 {
     unsafe { wao_frontmost_app_pid() }
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct FocusSnapshotProbe {
+    bits: i32,
+    snapshot: global_shortcuts::MainWindowSnapshot,
+    query_failed: bool,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn window_label_kind(label: &str) -> &'static str {
+    if label == "main" {
+        "main"
+    } else if label.starts_with("chat-") {
+        "chat"
+    } else if label.starts_with("lookup-") {
+        "lookup"
+    } else if label.starts_with("floating-") {
+        "floating"
+    } else if label.starts_with("drawing-") {
+        "drawing"
+    } else if label.starts_with("reader-") {
+        "reader"
+    } else if label.starts_with("screenshot-pin-") {
+        "screenshot-pin"
+    } else {
+        "other"
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn focus_probe_from_result(
+    label: &str,
+    result: Result<i32>,
+) -> FocusSnapshotProbe {
+    match result {
+        Ok(bits) => FocusSnapshotProbe {
+            bits,
+            snapshot: global_shortcuts::MainWindowSnapshot::from_focus_bits(bits),
+            query_failed: false,
+        },
+        Err(err) => {
+            eprintln!(
+                "[wao-focus] query_window_focus_snapshot failed kind={} err={err}",
+                window_label_kind(label)
+            );
+            FocusSnapshotProbe {
+                bits: 0,
+                snapshot: global_shortcuts::MainWindowSnapshot::default(),
+                query_failed: true,
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_with_webview_sync<T, F>(window: &tauri::WebviewWindow, task: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce(*mut std::ffi::c_void) -> T + Send + 'static,
 {
+    if unsafe { libc::pthread_main_np() != 0 } {
+        return Err("原生窗口状态同步不能在主线程阻塞调用".into());
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel::<T>(1);
     window.with_webview(move |view| {
         let _ = tx.send(task(view.inner()));
     })?;
     rx.recv_timeout(Duration::from_secs(2))
-        .map_err(|_| "原生窗口状态同步超时".into())
+        .map_err(|err| match err {
+            std::sync::mpsc::RecvTimeoutError::Timeout => "原生窗口状态同步超时".into(),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => "原生窗口状态同步通道已断开".into(),
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn query_window_focus_probe(window: &tauri::WebviewWindow) -> FocusSnapshotProbe {
+    let result = run_with_webview_sync(window, |view| unsafe { wao_window_focus_state(view) });
+    focus_probe_from_result(window.label(), result)
 }
 
 #[cfg(target_os = "macos")]
 fn query_window_focus_snapshot(
     window: &tauri::WebviewWindow,
 ) -> global_shortcuts::MainWindowSnapshot {
-    let bits = run_with_webview_sync(window, |view| unsafe { wao_window_focus_state(view) })
-        .unwrap_or(0);
-    global_shortcuts::MainWindowSnapshot::from_focus_bits(bits)
+    query_window_focus_probe(window).snapshot
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -245,10 +309,18 @@ fn has_other_visible_wao_windows(app: &tauri::AppHandle, exclude_label: &str) ->
         }
     }
     if let Some(exclude_window) = app.get_webview_window(exclude_label) {
-        let has_panel = run_with_webview_sync(&exclude_window, |view| unsafe {
+        let has_panel = match run_with_webview_sync(&exclude_window, |view| unsafe {
             wao_has_other_visible_appkit_panels(view) == 1
-        })
-        .unwrap_or(false);
+        }) {
+            Ok(found) => found,
+            Err(err) => {
+                eprintln!(
+                    "[wao-focus] has_other_visible_appkit_panels failed kind={} err={err}",
+                    window_label_kind(exclude_label)
+                );
+                false
+            }
+        };
         if has_panel {
             return true;
         }
@@ -1807,10 +1879,11 @@ async fn workspace(
                             .and_then(Value::as_bool)
                             .unwrap_or(false));
                 let main_window = app.get_webview_window("main");
-                let snapshot = main_window
+                let main_probe = main_window
                     .as_ref()
-                    .map(query_window_focus_snapshot)
+                    .map(query_window_focus_probe)
                     .unwrap_or_default();
+                let snapshot = main_probe.snapshot;
                 let has_other_visible = has_other_visible_wao_windows(&app, "main");
                 let fallback_chat_window = chat_label
                     .as_deref()
@@ -1848,7 +1921,30 @@ async fn workspace(
                     can_open_detached,
                     last_hidden_surface: shortcut_state.last_hidden_chat_surface(),
                 };
-                match global_shortcuts::decide_chat_shortcut_toggle(ctx) {
+                let decision = global_shortcuts::decide_chat_shortcut_toggle(ctx);
+                let decision_tag = match decision {
+                    global_shortcuts::ChatToggleAction::Ignore => "ignore",
+                    global_shortcuts::ChatToggleAction::ToggleFrontmostDetached => "toggle_detached",
+                    global_shortcuts::ChatToggleAction::HideMainWindow { .. } => "hide_main",
+                    global_shortcuts::ChatToggleAction::ShowDetachedWindow { .. } => "show_detached",
+                    global_shortcuts::ChatToggleAction::ShowMainWindow => "show_main",
+                };
+                eprintln!(
+                    "{} prefer_floating={} detached=(alive={},front={})",
+                    global_shortcuts::format_quick_main_toggle_diag(
+                        target,
+                        active_module,
+                        settings_dialog_open,
+                        main_probe.bits,
+                        main_probe.query_failed,
+                        snapshot,
+                        decision_tag,
+                    ),
+                    prefer_floating,
+                    detached_alive,
+                    detached_frontmost,
+                );
+                match decision {
                     global_shortcuts::ChatToggleAction::Ignore => {
                         return Ok(json!({ "action": "ignore" }));
                     }
@@ -1937,9 +2033,10 @@ async fn workspace(
             let Some(main_window) = app.get_webview_window("main") else {
                 return Ok(json!({ "action": "show" }));
             };
-            let snapshot = query_window_focus_snapshot(&main_window);
+            let probe = query_window_focus_probe(&main_window);
+            let snapshot = probe.snapshot;
             let has_other_visible = has_other_visible_wao_windows(&app, "main");
-            match global_shortcuts::decide_main_window_toggle(
+            let decision = global_shortcuts::decide_main_window_toggle(
                 target,
                 active_module,
                 snapshot,
@@ -1947,7 +2044,25 @@ async fn workspace(
                 recording_paused,
                 settings_dialog_open,
                 allow_toggle_hide,
-            ) {
+            );
+            let decision_tag = match decision {
+                global_shortcuts::MainWindowToggleAction::Ignore => "ignore",
+                global_shortcuts::MainWindowToggleAction::Hide { .. } => "hide_main",
+                global_shortcuts::MainWindowToggleAction::ShowAndNavigate => "show_main",
+            };
+            eprintln!(
+                "{}",
+                global_shortcuts::format_quick_main_toggle_diag(
+                    target,
+                    active_module,
+                    settings_dialog_open,
+                    probe.bits,
+                    probe.query_failed,
+                    snapshot,
+                    decision_tag,
+                )
+            );
+            match decision {
                 global_shortcuts::MainWindowToggleAction::Ignore => {
                     return Ok(json!({ "action": "ignore" }));
                 }
@@ -3673,5 +3788,34 @@ mod tests {
         ] {
             assert!(!supports_custom_undo_reset(label), "{label} should not use close_tab undo bridge");
         }
+    }
+
+    #[test]
+    fn focus_probe_preserves_bits_and_marks_query_failures_without_leaking_labels() {
+        assert_eq!(window_label_kind("main"), "main");
+        assert_eq!(window_label_kind("chat-hash123"), "chat");
+        assert_eq!(window_label_kind("lookup-hash123-abc"), "lookup");
+        assert_eq!(window_label_kind("floating-todo-hash"), "floating");
+        assert_eq!(window_label_kind("drawing-hash-token"), "drawing");
+        assert_eq!(window_label_kind("reader-doc"), "reader");
+        assert_eq!(window_label_kind("screenshot-pin-1"), "screenshot-pin");
+        assert_eq!(window_label_kind("custom-unknown"), "other");
+
+        let ok_probe = focus_probe_from_result("main", Ok(0x4b));
+        assert!(!ok_probe.query_failed);
+        assert_eq!(ok_probe.bits, 0x4b);
+        assert!(ok_probe.snapshot.is_foreground_focused());
+
+        let missing_space_probe = focus_probe_from_result("main", Ok(0x0b));
+        assert!(!missing_space_probe.query_failed);
+        assert_eq!(missing_space_probe.bits, 0x0b);
+        assert!(!missing_space_probe.snapshot.on_active_space);
+        assert!(!missing_space_probe.snapshot.is_foreground_focused());
+
+        let err_probe = focus_probe_from_result("main", Err("原生窗口状态同步超时".into()));
+        assert!(err_probe.query_failed);
+        assert_eq!(err_probe.bits, 0);
+        assert_eq!(err_probe.snapshot, global_shortcuts::MainWindowSnapshot::default());
+        assert!(!err_probe.snapshot.is_foreground_focused());
     }
 }

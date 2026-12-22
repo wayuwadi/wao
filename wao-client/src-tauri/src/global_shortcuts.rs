@@ -189,6 +189,34 @@ impl MainWindowSnapshot {
     }
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn format_quick_main_toggle_diag(
+    target: QuickOpenModule,
+    active_module: Option<QuickOpenModule>,
+    settings_dialog_open: bool,
+    bits: i32,
+    query_failed: bool,
+    snapshot: MainWindowSnapshot,
+    decision: &str,
+) -> String {
+    format!(
+        "[wao-quick-toggle] target={} active={} settings_open={} bits=0x{:02x} query_failed={} snapshot=(active={},vis={},mini={},key={},fs={},sheet={},space={}) decision={}",
+        target.as_id(),
+        active_module.map_or("none", QuickOpenModule::as_id),
+        settings_dialog_open,
+        bits,
+        query_failed,
+        snapshot.app_active,
+        snapshot.visible,
+        snapshot.minimized,
+        snapshot.key_window,
+        snapshot.full_screen,
+        snapshot.has_attached_sheet,
+        snapshot.on_active_space,
+        decision,
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MainWindowToggleAction {
     /// Show/unminimize/focus main window and navigate to the target module.
@@ -1527,5 +1555,41 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(state.last_hidden_chat_surface(), None);
+    }
+
+    #[test]
+    fn format_quick_main_toggle_diag_includes_bits_snapshot_and_decision_without_user_data() {
+        let focused_bits = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 6); // 0x4b
+        let focused = MainWindowSnapshot::from_focus_bits(focused_bits);
+        assert!(focused.is_foreground_focused());
+        let line = format_quick_main_toggle_diag(
+            QuickOpenModule::Chat,
+            Some(QuickOpenModule::Chat),
+            false,
+            focused_bits,
+            false,
+            focused,
+            "hide_main",
+        );
+        assert_eq!(
+            line,
+            "[wao-quick-toggle] target=toggle-chat active=toggle-chat settings_open=false bits=0x4b query_failed=false snapshot=(active=true,vis=true,mini=false,key=true,fs=false,sheet=false,space=true) decision=hide_main"
+        );
+
+        let failed = MainWindowSnapshot::from_focus_bits(0);
+        assert!(!failed.is_foreground_focused());
+        let failed_line = format_quick_main_toggle_diag(
+            QuickOpenModule::Todo,
+            None,
+            true,
+            0,
+            true,
+            failed,
+            "show_main",
+        );
+        assert_eq!(
+            failed_line,
+            "[wao-quick-toggle] target=todo active=none settings_open=true bits=0x00 query_failed=true snapshot=(active=false,vis=false,mini=false,key=false,fs=false,sheet=false,space=false) decision=show_main"
+        );
     }
 }

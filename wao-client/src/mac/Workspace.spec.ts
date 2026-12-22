@@ -1791,3 +1791,329 @@ it("localFirst 回放 PATCH 文档与新建清单 alias 时刷新 base 版本、
     view.unmount();
   }
 });
+
+it("settings 状态与 dialog 未打开脱节时，⌘⇧L 与 ⌘⇧T 传 settingsOpen: false 并清理卡死状态，真打开弹窗与失败兜底均成对收敛", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  const { register } = await import("@tauri-apps/plugin-global-shortcut");
+  const { createDefaultQuickOpenConfig } = await import(
+    "../../../wao-web/src/utils/globalQuickShortcuts"
+  );
+
+  let mainFocused = true;
+  const toggleCalls: Array<Record<string, unknown>> = [];
+  remote.mockImplementation(async (cmd, { action, args } = {}) => {
+    if (action === "open" || action === "info") {
+      return { profile: "p1", online: true, account: "a", member: "m" };
+    }
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "sync/status") return { protocol: 1, partner: "other" };
+    if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
+    if (action === "quick_active_module" || action === "quick_recording_paused") return null;
+    if (action === "quick_main_toggle") {
+      toggleCalls.push({ ...args });
+      const routeMatches =
+        (args.kind === "toggle-chat" && args.activeModule === "communication") ||
+        (args.kind === "todo" && args.activeModule === "todo");
+      if (args.toggle && mainFocused && !args.settingsOpen && routeMatches) {
+        mainFocused = false;
+        return { action: "hidden", target: "main" };
+      }
+      mainFocused = true;
+      return { action: "show", floating: false };
+    }
+  });
+
+  const view = mount(Workspace);
+  try {
+    const popupEl = view
+      .findAll("dialog")
+      .find((item) => !item.attributes("aria-label"))!.element as HTMLDialogElement;
+    const host = view.vm as unknown as {
+      open: (args: { email: string }) => Promise<void>;
+      details: (section?: string) => Promise<void>;
+      syncActiveModule: (payload: { module: string | null; path: string }) => void;
+      quickShortcuts: {
+        save: (next: ReturnType<typeof createDefaultQuickOpenConfig>) => Promise<{ ok: boolean }>;
+        setRecordingPaused: (paused: boolean) => Promise<void>;
+      };
+    };
+    await host.open({ email: "demo@example.invalid" });
+    await host.quickShortcuts.setRecordingPaused(true);
+    await host.quickShortcuts.save(createDefaultQuickOpenConfig());
+
+    const press = async (key: string) => {
+      const handler = vi.mocked(register).mock.calls.find(([shortcut]) => shortcut === key)![1];
+      handler({ state: "Pressed", id: 1, shortcut: key });
+      handler({ state: "Released", id: 1, shortcut: key });
+      await flushPromises();
+    };
+
+    // 1. showModal 抛出异常时，details() 立即回退 settings=false，绝不卡死
+    Object.assign(popupEl, {
+      showModal: vi.fn(() => {
+        throw new Error("dialog not connected");
+      }),
+      close: vi.fn(),
+    });
+    await host.details();
+    await flushPromises();
+    expect(popupEl.open).toBe(false);
+    expect(popupEl.querySelector("header")).toBeNull();
+
+    // 2. 模拟 settings.value=true 但 <dialog> 实际未打开（popup.open === false）的卡死态
+    Object.assign(popupEl, { showModal: vi.fn(), close: vi.fn() });
+    await host.details();
+    await flushPromises();
+    expect(popupEl.querySelector("header")?.textContent).toContain("同步与备份");
+    expect(popupEl.open).toBe(false);
+
+    // 按 ⌘⇧L：传给 Rust 的 settingsOpen 必须为 false，允许隐藏并同步清理卡死状态
+    host.syncActiveModule({ module: "communication", path: "/communication" });
+    mainFocused = true;
+    await press("CommandOrControl+Shift+L");
+    expect(toggleCalls.at(-1)).toMatchObject({ kind: "toggle-chat", settingsOpen: false });
+    expect(mainFocused).toBe(false);
+    expect(popupEl.querySelector("header")).toBeNull();
+
+    // 同理验证非聊天主窗快捷键 ⌘⇧T：卡死态下也传 settingsOpen: false 并清理状态
+    await host.details();
+    await flushPromises();
+    expect(popupEl.querySelector("header")?.textContent).toContain("同步与备份");
+    host.syncActiveModule({ module: "todo", path: "/todo" });
+    mainFocused = true;
+    await press("CommandOrControl+Shift+T");
+    expect(toggleCalls.at(-1)).toMatchObject({ kind: "todo", settingsOpen: false });
+    expect(mainFocused).toBe(false);
+    expect(popupEl.querySelector("header")).toBeNull();
+
+    // 3. 真实打开/关闭 <dialog> 成对行为：弹窗真打开时 ⌘⇧L 传 settingsOpen: true 并关闭弹窗，再按隐藏主窗
+    const showModalSpy = vi.fn(() => {
+      popupEl.setAttribute("open", "");
+    });
+    const closeSpy = vi.fn(() => {
+      if (!popupEl.open) return;
+      popupEl.removeAttribute("open");
+      popupEl.dispatchEvent(new Event("close"));
+    });
+    Object.assign(popupEl, { showModal: showModalSpy, close: closeSpy });
+
+    host.syncActiveModule({ module: "communication", path: "/communication" });
+    mainFocused = true;
+    await host.details();
+    await flushPromises();
+    expect(popupEl.open).toBe(true);
+    expect(popupEl.querySelector("header")?.textContent).toContain("同步与备份");
+
+    await press("CommandOrControl+Shift+L");
+    expect(toggleCalls.at(-1)).toMatchObject({ kind: "toggle-chat", settingsOpen: true });
+    expect(mainFocused).toBe(true);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(popupEl.open).toBe(false);
+    expect(popupEl.querySelector("header")).toBeNull();
+
+    await press("CommandOrControl+Shift+L");
+    expect(toggleCalls.at(-1)).toMatchObject({ kind: "toggle-chat", settingsOpen: false });
+    expect(mainFocused).toBe(false);
+  } finally {
+    delete (window as Window & { __WAO_LAST_GLOBAL_SHORTCUT_AT__?: number })
+      .__WAO_LAST_GLOBAL_SHORTCUT_AT__;
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});
+
+it("同步受阻与同步冲突 toast 操作触发 details() 成对打开并关闭设置弹窗", async () => {
+  localStorage.setItem("wao-local-first", "1");
+  const blockedTaskRow: Row = {
+    key: "k-blocked",
+    value: {
+      id: "t-blocked",
+      kind: "task",
+      title: "待核对任务",
+      body: "本机修改",
+      status: "待办",
+      shared: false,
+      version: "ev1",
+    },
+    base: {
+      id: "t-blocked",
+      kind: "task",
+      title: "待核对任务",
+      body: "旧内容",
+      status: "待办",
+      shared: false,
+      version: "ev1",
+    },
+    deadline: 0,
+    files: [],
+    dirty: true,
+    web: {
+      id: "t-blocked",
+      title: "待核对任务",
+      desc: "本机修改",
+      status: "待办",
+      subs: [],
+      editVersion: "ev1",
+      subtaskVersion: "sv1",
+      localOperation: "op-blocked-1",
+    },
+  };
+  const conflictTaskRow: Row = {
+    key: "k-conflict",
+    value: {
+      id: "t-conflict",
+      kind: "task",
+      title: "冲突任务",
+      body: "我方正文",
+      status: "待办",
+      shared: true,
+      version: "ev1",
+    },
+    base: {
+      id: "t-conflict",
+      kind: "task",
+      title: "冲突任务",
+      body: "原始正文",
+      status: "待办",
+      shared: true,
+      version: "ev1",
+    },
+    deadline: 0,
+    files: [],
+    dirty: true,
+    web: {
+      id: "t-conflict",
+      title: "冲突任务",
+      desc: "我方正文",
+      status: "待办",
+      subs: [],
+      editVersion: "ev1",
+      subtaskVersion: "sv1",
+      localOperation: "op-conflict-1",
+    },
+  };
+  let diskRows: Row[] = [blockedTaskRow, conflictTaskRow];
+
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/tasks/t-blocked/operations/")) {
+      return new Response(JSON.stringify({ code: 1, message: "字段校验未通过" }), {
+        status: 422,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.includes("/api/tasks/t-conflict/operations/")) {
+      return new Response(JSON.stringify({ code: 1, message: "版本冲突" }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ code: 0, data: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  remote.mockImplementation(async (cmd, { action, args } = {}) => {
+    if (action === "open") return { profile: "p1", account: "a1", member: "m1", online: true };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode(JSON.stringify(diskRows)).buffer;
+    if (action === "domain_cache_all") return {};
+    if (action === "outbox_list") return [];
+    if (action === "sync/status") return { protocol: 1 };
+    if (action === "sync/bootstrap" || action === "sync/pull") {
+      if (args.kind === "task") {
+        return {
+          items: [
+            {
+              id: "t-conflict",
+              kind: "task",
+              title: "冲突任务",
+              body: "他人并发修改",
+              status: "待办",
+              shared: true,
+              version: "ev2",
+            },
+          ],
+          web: {
+            "t-conflict": {
+              id: "t-conflict",
+              title: "冲突任务",
+              desc: "他人并发修改",
+              status: "待办",
+              subs: [],
+              editVersion: "ev2",
+              subtaskVersion: "sv1",
+            },
+          },
+          removed: [],
+          more: false,
+          total: 1,
+        };
+      }
+      return { items: [], removed: [], more: false, total: 0 };
+    }
+    if (action === "commit") {
+      const batch = args.rows as Row[];
+      const byKey = new Map(batch.map((r) => [r.key, r]));
+      diskRows = [
+        ...batch.filter((r) => !r.purge && r.deadline >= 0),
+        ...diskRows.filter((r) => !byKey.has(r.key)),
+      ];
+    }
+  });
+
+  const view = mount(Workspace);
+  try {
+    const popupEl = view
+      .findAll("dialog")
+      .find((item) => !item.attributes("aria-label"))!.element as HTMLDialogElement;
+    const showModalSpy = vi.fn(() => {
+      popupEl.setAttribute("open", "");
+    });
+    const closeSpy = vi.fn(() => {
+      if (!popupEl.open) return;
+      popupEl.removeAttribute("open");
+      popupEl.dispatchEvent(new Event("close"));
+    });
+    Object.assign(popupEl, { showModal: showModalSpy, close: closeSpy });
+
+    await view.vm.open({ profile: "p1" });
+    await flushPromises();
+
+    const blockedToast = useToastHost().items.find((item) => item.key === "sync-blocked:t-blocked");
+    const conflictToast = useToastHost().items.find((item) => item.key === "sync-conflict:t-conflict");
+    expect(blockedToast?.action?.label).toBe("查看详情");
+    expect(conflictToast?.action?.label).toBe("查看副本");
+
+    // 同步受阻 toast -> details() 真正调用 showModal() 打开，关闭后成对重置 settings
+    blockedToast!.action!.run();
+    await flushPromises();
+    expect(showModalSpy).toHaveBeenCalledTimes(1);
+    expect(popupEl.open).toBe(true);
+    expect(popupEl.querySelector("header")?.textContent).toContain("同步与备份");
+
+    popupEl.close();
+    await flushPromises();
+    expect(popupEl.open).toBe(false);
+    expect(popupEl.querySelector("header")).toBeNull();
+
+    // 同步冲突 toast -> details() 真正调用 showModal() 打开，关闭后成对重置 settings
+    conflictToast!.action!.run();
+    await flushPromises();
+    expect(showModalSpy).toHaveBeenCalledTimes(2);
+    expect(popupEl.open).toBe(true);
+    expect(popupEl.querySelector("header")?.textContent).toContain("同步与备份");
+
+    popupEl.close();
+    await flushPromises();
+    expect(popupEl.open).toBe(false);
+    expect(popupEl.querySelector("header")).toBeNull();
+  } finally {
+    fetchSpy.mockRestore();
+    view.unmount();
+  }
+});
