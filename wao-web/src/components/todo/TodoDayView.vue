@@ -24,6 +24,7 @@ import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import { TASK_QUADRANTS, foldQuadrantRows, taskQuadrantRows } from '@/utils/taskQuadrants'
+import { annotateTreeRows } from '@/utils/taskHierarchy'
 import type { Priority } from '@/types'
 
 const props = defineProps<{ date: string }>()
@@ -112,12 +113,19 @@ const quadrantRows = computed(() => {
   const byId = new Map(entries.map(entry => [entry.task.id, entry]))
   const context = [...data.tasks.filter(task => !byId.has(task.id)), ...entries.map(current)]
   const rows = taskQuadrantRows(entries.map(current), context).map(row => ({ ...row, id: row.task.id }))
-  return foldQuadrantRows(rows, folded.value, row => byId.has(row.id), row => isTaskFinished(shown(byId.get(row.id)!)))
+  const foldedRows = foldQuadrantRows(rows, folded.value, row => byId.has(row.id), row => isTaskFinished(shown(byId.get(row.id)!)))
     .map(row => ({
       ...row, entry: byId.get(row.task.id)!,
       // 当日记录可能缺少祖先，仅在可见分支的首行补充主任务名。
       showRootName: row.rootId !== row.task.id && !byId.has(row.rootId) && !byId.has(row.task.parentTaskId ?? ''),
     }))
+  // 按每个象限独立计算树形引导线，避免跨象限边界误判。
+  const annotated = new Map<string, ReturnType<typeof annotateTreeRows<(typeof foldedRows)[number]>>[number]>()
+  for (const quadrant of TASK_QUADRANTS) {
+    const groupRows = foldedRows.filter(row => row.quadrantPriority === quadrant.priority)
+    for (const row of annotateTreeRows(groupRows)) annotated.set(row.id, row)
+  }
+  return foldedRows.map(row => annotated.get(row.id)!)
 })
 const families = computed(() => new Map(quadrantRows.value.map(row => [row.id, row])))
 const familyFor = (entry: DayTask) => families.value.get(entry.task.id)
@@ -323,7 +331,21 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
             </header>
             <div v-show="group.id !== 'records' || recordsVisible" :id="group.id === 'records' ? recordsId : undefined">
               <p v-if="!group.items.length" class="day-empty">{{ group.id === 'records' ? '这一天还没有已收尾的任务' : taskView === 'quadrant' ? '这个象限没有当天待办' : past ? '这一天还没有可靠的任务安排记录' : '这一天还没有安排，写下一件想做的事' }}</p>
-              <article v-for="entry in group.items" :key="entry.task.id" class="day-task" :style="taskView === 'quadrant' && (familyFor(entry)?.depth ?? 0) > 0 ? { paddingInlineStart: `${Math.min(familyFor(entry)?.depth ?? 0, 6) * 20}px` } : undefined" :data-task-id="entry.task.id" :class="{ 'task-finished': isTaskFinished(shown(entry)), 'is-day-subtask': taskView === 'quadrant' && childInQuadrant(entry), dragging: draggedTask?.id === entry.task.id }">
+              <article v-for="entry in group.items" :key="entry.task.id" class="day-task"
+                :style="taskView === 'quadrant' ? { '--sub-depth': Math.min(familyFor(entry)?.depth ?? 0, 6), '--day-drag-offset': !past && group.id !== 'records' ? '24px' : '0px' } : undefined"
+                :data-task-id="entry.task.id"
+                :class="{
+                  'task-finished': isTaskFinished(shown(entry)),
+                  'is-day-subtask': taskView === 'quadrant' && childInQuadrant(entry),
+                  'is-day-expanded-parent': taskView === 'quadrant' && !!familyFor(entry)?.hasVisibleChildren,
+                  'is-last-in-family': taskView === 'quadrant' && !!familyFor(entry)?.isLastInFamily,
+                  dragging: draggedTask?.id === entry.task.id,
+                }">
+                <span v-if="taskView === 'quadrant' && familyFor(entry)?.hasVisibleChildren" class="parent-tree-stem" aria-hidden="true" />
+                <span v-if="taskView === 'quadrant' && familyFor(entry)?.guides.length" class="subtask-guides" aria-hidden="true">
+                  <span v-for="guide in familyFor(entry)!.guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`"
+                    :style="{ '--guide-level': guide.level }" />
+                </span>
                 <div class="day-task-main">
                   <div class="task-heading">
                     <span v-if="taskView === 'quadrant' && !childInQuadrant(entry) && !past && group.id !== 'records'" class="task-drag-handle" :class="{ 'drag-ready': canDrag(entry) }" :draggable="canDrag(entry)" title="拖到其他象限，自动保存优先级" aria-hidden="true" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag"><i class="ri-draggable"></i></span>
@@ -411,7 +433,7 @@ button, input, select { font: inherit; }
 .day-quadrants .day-records { grid-column: 1 / -1; }
 .day-quadrants .day-task-group.drop-target { border-color: var(--wao-primary-line); background: var(--wao-primary-soft); }
 .day-task.dragging { opacity: .55; }
-.task-drag-handle { flex: none; color: var(--wao-text-3); padding-top: 4px; }
+.task-drag-handle { flex: none; display: inline-grid; place-items: center; width: 16px; color: var(--wao-text-3); padding-top: 4px; }
 .task-drag-handle.drag-ready, .task-title[draggable='true'] { cursor: grab; }
 .task-drag-handle.drag-ready:active, .task-title[draggable='true']:active { cursor: grabbing; }
 .task-priority-select { min-width: 0; max-width: 100%; min-height: 32px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text-2); font-size: var(--wao-font-caption); padding: 4px; }
@@ -420,16 +442,83 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
 .section-heading span { margin-left: var(--wao-space-1); color: var(--wao-text-3); font-size: var(--wao-font-caption); font-weight: 400; }
 .records-toggle { display: inline-flex; gap: 5px; align-items: center; min-height: 40px; padding: 4px 0; border: 0; background: transparent; color: var(--wao-text-2); font-size: var(--wao-font-body); text-align: left; }
 .day-records { border-color: transparent; background: transparent; }
-.day-task { padding: 14px 0; border-top: 1px solid var(--wao-line); }
-.day-task.is-day-subtask { padding-top: 10px; padding-bottom: 10px; border-top-color: var(--wao-divider-2); background: var(--wao-subtask-surface); border-left: 2px solid var(--wao-subtask-guide); }
+.day-task { position: relative; padding: 12px 4px; border-top: 1px solid var(--wao-line); }
+.day-task.is-day-expanded-parent { border-bottom-left-radius: 0; border-bottom-right-radius: 0; padding-bottom: 10px; }
+.day-task.is-day-subtask {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  padding-inline-start: calc(4px + var(--day-drag-offset, 0px) + var(--sub-depth, 1) * 20px);
+  padding-inline-end: 10px;
+  border-top-color: var(--wao-divider-2);
+  background: var(--wao-subtask-surface);
+  border-radius: 0;
+}
+.day-task.is-day-expanded-parent + .day-task.is-day-subtask {
+  border-top-color: transparent;
+  border-top-left-radius: var(--wao-radius-control);
+  border-top-right-radius: var(--wao-radius-control);
+}
+.day-task.is-day-subtask.is-last-in-family {
+  border-bottom-left-radius: var(--wao-radius-control);
+  border-bottom-right-radius: var(--wao-radius-control);
+  margin-bottom: 6px;
+}
+.day-task.is-day-subtask.is-last-in-family + .day-task {
+  border-top-color: var(--wao-line);
+}
+.day-task .parent-tree-stem {
+  position: absolute;
+  left: calc(4px + var(--day-drag-offset, 0px) + var(--sub-depth, 0) * 20px + 11.5px);
+  top: 34px;
+  bottom: 0;
+  width: 1px;
+  background: var(--wao-subtask-guide);
+  pointer-events: none;
+}
+.day-task.is-day-subtask .parent-tree-stem {
+  top: 30px;
+}
+.day-task .subtask-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.day-task .subtask-guide {
+  position: absolute;
+  left: calc(4px + var(--day-drag-offset, 0px) + var(--guide-level, 0) * 20px + 11.5px);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--wao-subtask-guide);
+}
+.day-task .subtask-guide.is-branch::after {
+  content: '';
+  position: absolute;
+  top: 22px;
+  left: 0;
+  width: 8px;
+  height: 1px;
+  background: var(--wao-subtask-guide);
+}
+.day-task .subtask-guide.is-last {
+  bottom: auto;
+  height: 22px;
+  width: 8px;
+  background: transparent;
+  border-left: 1px solid var(--wao-subtask-guide);
+  border-bottom: 1px solid var(--wao-subtask-guide);
+  border-bottom-left-radius: var(--wao-radius-checkbox);
+}
 .day-task-main { min-width: 0; }
 .task-heading { display: flex; align-items: flex-start; gap: var(--wao-space-1); }
 .task-title-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
 .task-title { flex: 0 1 auto; min-width: 0; padding: 2px 0; border: 0; background: transparent; color: var(--wao-text); font-size: var(--wao-font-body); font-weight: 650; text-align: left; overflow-wrap: anywhere; line-height: 1.65; }
 .day-task.is-day-subtask .task-title { font-size: var(--wao-font-help); font-weight: 500; color: var(--wao-text-2); }
-.task-title:hover { color: var(--wao-primary-text); }
-.task-check { flex: none; min-width: 24px; padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 20px; line-height: 1.4; }
-.task-finished .task-title { font-weight: 500; color: var(--wao-text-2); }
+.day-task.task-finished .task-title,
+.day-task.is-day-subtask.task-finished .task-title { font-weight: 400; text-decoration: line-through; color: var(--wao-text-weak); }
+.day-task .task-title:hover,
+.day-task.is-day-subtask .task-title:hover { color: var(--wao-primary-text); }
+.task-check { flex: none; display: inline-grid; place-items: center; width: 24px; min-width: 24px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 20px; line-height: 1; }
 .task-status { flex: none; padding-top: 4px; font-size: var(--wao-font-help); color: var(--wao-text-3); }
 .task-more { flex: none; min-width: 32px; min-height: 32px; padding: 4px; }
 .task-project, .task-priority { min-width: 0; overflow-wrap: anywhere; font-size: var(--wao-font-caption); color: var(--wao-text-3); }

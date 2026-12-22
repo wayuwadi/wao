@@ -274,11 +274,10 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             :draggable="canDrag(task)" @dragstart="startDrag($event, task)" @dragend="endDrag"
             @dragover.prevent.stop="orderingOver = !oldestFollowUpFirst && dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
             @dragleave="orderingOver = null" @drop.prevent.stop="dropOnTask($event, task)">
-            <span v-if="task.hasVisibleChildren" class="parent-tree-stem"
-              :style="{ left: `${Math.min(task.depth, 6) * 20 + 17.5}px` }" aria-hidden="true" />
+            <span v-if="task.hasVisibleChildren" class="parent-tree-stem" aria-hidden="true" />
             <span v-if="task.guides.length" class="subtask-guides" aria-hidden="true">
               <span v-for="guide in task.guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`"
-                :style="{ left: `${guide.level * 20 + 17.5}px` }" />
+                :style="{ '--guide-level': guide.level }" />
             </span>
             <button v-if="selectionMode" :disabled="task.contextOnly" class="quadrant-select" :aria-label="`选择任务 ${task.title}`" :aria-pressed="selectedIds.includes(task.id)"
               @click="emit('select', task.id)"><i :class="selectedIds.includes(task.id) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
@@ -400,10 +399,12 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-actions button:hover { background: var(--wao-bg-hover); color: var(--quadrant-color); }
 .quadrant-list { container-type: inline-size; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px; scrollbar-width: thin; }
 .quadrant-task {
+  --sub-step: 20px;
+  --sub-indent: min(calc(var(--sub-depth, 0) * var(--sub-step)), 30%);
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   padding: 5px 6px;
   border-radius: var(--wao-radius-control);
@@ -437,12 +438,12 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-task.is-subtask {
   padding-top: 3px;
   padding-bottom: 3px;
-  padding-inline-start: calc(6px + min(var(--sub-depth, 1) * 20px, 30%));
+  padding-inline-start: calc(6px + var(--sub-indent));
   border-radius: 0;
   background: var(--wao-subtask-surface);
 }
 .quadrant-task.is-subtask::after {
-  left: calc(34px + min(var(--sub-depth, 1) * 20px, 30%));
+  left: calc(34px + var(--sub-indent));
   background: var(--wao-divider-2);
 }
 .quadrant-task.is-subtask.is-parent-selected {
@@ -465,11 +466,15 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 }
 .parent-tree-stem {
   position: absolute;
-  top: calc(50% + 9px);
+  left: calc(17.5px + var(--sub-indent));
+  top: calc(50% + 8px);
   bottom: 0;
   width: 1px;
   background: var(--wao-subtask-guide);
   pointer-events: none;
+}
+.quadrant-task.is-subtask .parent-tree-stem {
+  top: calc(50% + 6.5px);
 }
 .quadrant-task.selected .parent-tree-stem {
   background: var(--wao-subtask-guide-active);
@@ -481,6 +486,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 }
 .subtask-guide {
   position: absolute;
+  left: calc(17.5px + min(calc(var(--guide-level, 0) * var(--sub-step)), max(0px, calc(30% - var(--sub-step)))));
   top: 0;
   bottom: 0;
   width: 1px;
@@ -516,14 +522,16 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-complete, .quadrant-select { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--quadrant-color); }
 .quadrant-select { color: var(--wao-primary-text); font-size: var(--wao-task-check-size); }
 .quadrant-task.is-subtask .quadrant-select { font-size: var(--wao-subtask-check-size); }
-.quadrant-task-body { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.quadrant-task-body { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
 .quadrant-task-body.has-error { flex-wrap: wrap; }
-.quadrant-title-group { display: flex; align-items: center; gap: 6px; flex: 1 1 80px; min-width: 0; }
+.quadrant-title-group { display: flex; align-items: center; gap: 4px; flex: 1 1 110px; min-width: 0; }
 .quadrant-title { display: block; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 3px 0; border: 0; background: none; color: var(--wao-text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 20px; font-size: var(--wao-font-body); font-weight: 450; }
 .quadrant-task.is-expanded-parent .quadrant-title { font-weight: 500; }
 .quadrant-task.is-subtask .quadrant-title { font-size: var(--wao-font-help); font-weight: 400; color: var(--wao-text-2); line-height: 18px; padding: 2px 0; }
-.quadrant-title:hover { color: var(--wao-primary-text); }
-.done .quadrant-title { text-decoration: line-through; color: var(--wao-text-3); }
+.quadrant-task.done .quadrant-title,
+.quadrant-task.is-subtask.done .quadrant-title { text-decoration: line-through; color: var(--wao-text-weak); }
+.quadrant-task .quadrant-title:hover,
+.quadrant-task.is-subtask .quadrant-title:hover { color: var(--wao-primary-text); }
 @media (hover: hover) and (pointer: fine) {
   .quadrant-task.is-subtask :deep(.add-subtask),
   .quadrant-task.is-subtask .quadrant-more {
@@ -535,7 +543,9 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
     opacity: 1;
   }
 }
-.quadrant-meta { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 40%; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
+.quadrant-meta { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 46%; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
+.quadrant-meta :deep(.row-labels) { max-width: none; flex-shrink: 0; }
+.quadrant-meta :deep(.label-chip) { max-width: 72px; }
 .quadrant-task-body > .save-hint { max-width: 20%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--wao-font-help); color: var(--wao-primary-text); }
 .quadrant-due { flex-shrink: 0; }
 .quadrant-project { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -548,6 +558,9 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-save button { color: var(--wao-danger-strong); font-size: var(--wao-font-body); }
 .quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
+@container (max-width: 620px) {
+  .quadrant-meta:has(.row-labels) .quadrant-project { display: none; }
+}
 @container (max-width: 460px) {
   .quadrant-task:has(.follow-up) .quadrant-meta { display:none; }
 }

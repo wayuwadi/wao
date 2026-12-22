@@ -878,12 +878,27 @@ describe('项目清单详情', () => {
 
     const s1Row = wrapper.get('[data-task-id="sub:parent:s1"]')
     const s2Row = wrapper.get('[data-task-id="sub:parent:s2"]')
+    expect(parentRow.find('.checklist-check-slot .task-progress-circle.is-md').exists()).toBe(true)
     expect(s1Row.classes()).toEqual(expect.arrayContaining(['is-subtask', 'is-parent-selected']))
     expect(s2Row.classes()).toEqual(expect.arrayContaining(['is-subtask', 'is-parent-selected', 'is-last-in-family']))
-    expect(s1Row.find('.task-progress-circle.is-sm').exists()).toBe(true)
+    expect(s1Row.find('.checklist-check-slot .task-progress-circle.is-sm').exists()).toBe(true)
     expect(s1Row.find('.subtask-guide.is-branch').exists()).toBe(true)
     expect(s2Row.find('.subtask-guide.is-last').exists()).toBe(true)
     expect(s1Row.text()).not.toContain('↳')
+
+    // 二级嵌套与批量选择复选框共用固定宽槽位，保证多轨树线 0px 居中对齐
+    data.tasks[0]!.subs.push({ id: 'g1', parentId: 's1', text: '二级孙子项', done: false, pr: 'P2' })
+    const p2 = projectWorkItems(data.tasks)
+    await wrapper.setProps({ items: p2.items, contextItems: p2.items, itemRefs: p2.refs, showDone: true })
+    const g1Row = wrapper.get('[data-task-id="sub:parent:g1"]')
+    expect(g1Row.find('.checklist-check-slot .task-progress-circle.is-sm').exists()).toBe(true)
+    expect(g1Row.findAll('.subtask-guide').map(g => g.classes())).toEqual([
+      ['subtask-guide', 'is-continue'],
+      ['subtask-guide', 'is-last'],
+    ])
+    await wrapper.setProps({ selectionMode: true })
+    expect(parentRow.find('.checklist-check-slot input[type="checkbox"]').exists()).toBe(true)
+    expect(g1Row.find('.checklist-check-slot input[type="checkbox"]').exists()).toBe(true)
 
     await toggle.trigger('click')
     expect(wrapper.emitted('toggle')).toEqual([['parent']])

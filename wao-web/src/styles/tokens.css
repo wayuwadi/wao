@@ -62,6 +62,8 @@
   --wao-subtask-pill-border: #e1e5ef;
   --wao-subtask-pill-hover-bg: #e7ebfa;
   --wao-subtask-pill-hover-border: #c5cef2;
+  --wao-subtask-pill-collapsed-hover-bg: #dae1f8;
+  --wao-subtask-pill-collapsed-hover-border: #a8b7ec;
 
   /* 语义色 */
   --wao-success: #2c8a5b;
@@ -475,6 +477,8 @@
   --wao-subtask-pill-border: rgba(255, 255, 255, 0.11);
   --wao-subtask-pill-hover-bg: rgba(96, 122, 255, 0.22);
   --wao-subtask-pill-hover-border: rgba(164, 176, 255, 0.42);
+  --wao-subtask-pill-collapsed-hover-bg: rgba(96, 122, 255, 0.31);
+  --wao-subtask-pill-collapsed-hover-border: rgba(164, 176, 255, 0.58);
 
   /* 语义色：降低饱和度、压暗背景，避免刺眼 */
   --wao-success: #4caf7c;
@@ -895,6 +899,8 @@
   --wao-subtask-pill-border: rgba(96, 174, 255, 0.24);
   --wao-subtask-pill-hover-bg: rgba(60, 230, 255, 0.19);
   --wao-subtask-pill-hover-border: rgba(60, 230, 255, 0.48);
+  --wao-subtask-pill-collapsed-hover-bg: rgba(60, 230, 255, 0.28);
+  --wao-subtask-pill-collapsed-hover-border: rgba(60, 230, 255, 0.66);
 
   /* 品牌电靛主色 + 冰青高光文字 */
   --wao-primary: #5b6ef8;

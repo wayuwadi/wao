@@ -821,9 +821,11 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <span v-if="!board && guides.length" class="subtask-guides" aria-hidden="true">
           <span v-for="guide in guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`" :style="{ left: `${guide.level * 16 + 16.5}px` }" />
         </span>
-        <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
-        <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
-        <TaskProgressCircle v-else :size="depth > 0 ? 'sm' : 'md'" :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && completionLocked(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
+        <span class="checklist-check-slot">
+          <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
+          <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
+          <TaskProgressCircle v-else :size="depth > 0 ? 'sm' : 'md'" :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && completionLocked(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
+        </span>
         <div class="checklist-main" @click.self="openRow(task.id)">
           <div class="checklist-title-line" @click.self="openRow(task.id)">
             <button class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
@@ -1127,7 +1129,9 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .checklist-row.is-subtask.is-last-in-family::after { opacity:0; }
 .checklist-row.is-subtask:hover { background:var(--wao-subtask-surface-hover); }
 .checklist-row.is-subtask.selected { background:var(--wao-task-selected-bg); box-shadow:var(--wao-task-selected-shadow); }
-.parent-tree-stem { position:absolute; top:calc(50% + 9px); bottom:0; width:1px; background:var(--wao-subtask-guide); pointer-events:none; }
+.checklist-check-slot { display:inline-grid; place-items:center; flex:0 0 18px; width:18px; height:18px; }
+.parent-tree-stem { position:absolute; top:calc(50% + 8px); bottom:0; width:1px; background:var(--wao-subtask-guide); pointer-events:none; }
+.checklist-row.is-subtask .parent-tree-stem { top:calc(50% + 6.5px); }
 .checklist-row.selected .parent-tree-stem { background:var(--wao-subtask-guide-active); }
 .subtask-guides { position:absolute; inset:0; pointer-events:none; }
 .subtask-guide { position:absolute; top:0; bottom:0; width:1px; background:var(--wao-subtask-guide); }
@@ -1166,7 +1170,10 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .task-title { font-family:var(--wao-font); font-weight:450; color:var(--wao-text); min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:1.5; }
 .checklist-row.is-expanded-parent .task-title { font-weight:500; }
 .checklist-row.is-subtask .task-title { font-weight:400; color:var(--wao-text-2); }
-.finished { text-decoration:line-through; color:var(--wao-text-3); }
+.task-title.finished,
+.checklist-row.is-subtask .task-title.finished { text-decoration:line-through; color:var(--wao-text-weak); }
+.checklist-row .task-select:hover .task-title,
+.checklist-row.is-subtask .task-select:hover .task-title { color:var(--wao-primary-text); }
 .task-meta.overdue { color:var(--wao-danger-strong); }
 .task-meta { flex-shrink:0; color:var(--wao-text-weak); font-size:var(--wao-font-caption); }
 .row-detailed .checklist-main { gap:2px; padding-block:var(--wao-space-1); }

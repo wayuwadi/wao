@@ -46,7 +46,7 @@ const tooltip = computed(() =>
   gap: 2px;
   flex: none;
   height: 20px;
-  padding: 0 6px 0 4px;
+  padding: 0 5px 0 3px;
   border: 1px solid var(--wao-subtask-pill-border);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-subtask-pill-bg);
@@ -80,6 +80,12 @@ const tooltip = computed(() =>
 .quadrant-branch-toggle:focus-visible {
   background: var(--wao-subtask-pill-hover-bg);
   border-color: var(--wao-subtask-pill-hover-border);
+  color: var(--wao-primary-text);
+}
+.quadrant-branch-toggle.is-collapsed:hover,
+.quadrant-branch-toggle.is-collapsed:focus-visible {
+  background: var(--wao-subtask-pill-collapsed-hover-bg);
+  border-color: var(--wao-subtask-pill-collapsed-hover-border);
   color: var(--wao-primary-text);
 }
 .quadrant-branch-toggle:focus-visible {
