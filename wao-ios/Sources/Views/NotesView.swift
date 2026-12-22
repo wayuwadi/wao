@@ -7,6 +7,7 @@ struct NotesView: View {
     @State private var draft: NoteDraft?
     @State private var tag: String?
     @State private var notice: String?
+    @State private var shareTarget: NoteShareTarget?
 
     private var tags: [String] { Set(space.notes.flatMap { $0.tags ?? [] }).sorted() }
     private var notes: [Note] {
@@ -67,7 +68,11 @@ struct NotesView: View {
                     } else { ProgressView().frame(maxWidth: .infinity) }
                 }
                 ForEach(notes) { note in
-                    NoteCard(note: note, pending: space.hasPendingSync(id: note.id)).contextMenu {
+                    NoteCard(note: note, pending: space.hasPendingSync(id: note.id),
+                             onShare: { shareTarget = NoteShareTarget(id: note.id) }).contextMenu {
+                        Button { shareTarget = NoteShareTarget(id: note.id) } label: {
+                            Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
+                        }
                         Button { UIPasteboard.general.string = note.text } label: {
                             Label("复制正文", systemImage: "doc.on.doc")
                         }
@@ -80,6 +85,10 @@ struct NotesView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground))
+        .sheet(item: $shareTarget) { target in
+            NoteChatShareSheet(noteID: target.id) { notice = $0 }
+                .preferredColorScheme(.light)
+        }
         .navigationTitle("小记")
         .overlay(alignment: .bottomTrailing) {
             Button(action: compose) {
@@ -129,6 +138,7 @@ struct NotesView: View {
 private struct NoteCard: View {
     let note: Note
     var pending = false
+    var onShare: (() -> Void)?
 
     private var timestamp: String {
         let date = note.updated ?? note.created ?? ""
@@ -152,6 +162,8 @@ private struct NoteCard: View {
                         }
                         Spacer()
                         if !note.plain { Image(systemName: "doc.richtext").foregroundStyle(.secondary) }
+                        // 给右上角的分享按钮留位置，避免与富文本标记重叠。
+                        if onShare != nil { Color.clear.frame(width: 30, height: 1) }
                     }
                     if let title = note.title?.trimmed, !title.isEmpty, !content.summary.trimmed.hasPrefix(title) {
                         Text(title).font(.headline).lineLimit(2)
@@ -170,6 +182,15 @@ private struct NoteCard: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
          .padding(18)
          .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+         .overlay(alignment: .topTrailing) {
+             if let onShare {
+                 Button(action: onShare) {
+                     Image(systemName: "arrowshape.turn.up.right").font(.subheadline)
+                         .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+                 }.buttonStyle(.plain).padding(.top, 4).padding(.trailing, 4)
+                  .accessibilityLabel("分享到聊天").accessibilityIdentifier("shareNote-" + note.id)
+             }
+         }
     }
 }
 
@@ -180,6 +201,8 @@ struct NoteReader: View {
     @State private var latest: Note?
     @State private var problem: String?
     @State private var verified = false
+    @State private var shareTarget: NoteShareTarget?
+    @State private var notice: String?
     private var note: Note? { latest ?? space.notes.first { $0.id == id } }
 
     private func canEditInPlace(_ note: Note) -> Bool {
@@ -198,6 +221,7 @@ struct NoteReader: View {
                 if let problem, (space.network.isOnline || note == nil) {
                     LoadProblem(message: problem, retry: reload)
                 }
+                if let notice { Label(notice, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
                 if let note {
                     Text(note.heading).font(.title2.bold())
                     Text([note.updated.map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }, note.tags?.map { "#" + $0 }.joined(separator: "  ")]
@@ -222,6 +246,13 @@ struct NoteReader: View {
         }
         .navigationTitle("小记").navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let note, note.kbId == "kb-notes", note.author == space.me {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { shareTarget = NoteShareTarget(id: id) } label: {
+                        Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
+                    }.accessibilityIdentifier("shareNote")
+                }
+            }
             if let note, canOpenEditor {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(canEditInPlace(note) ? "编辑" : "另存文字") {
@@ -235,8 +266,18 @@ struct NoteReader: View {
             }
         }
         .task { await reload() }
+        .task(id: notice) {
+            if notice != nil {
+                try? await Task.sleep(for: .seconds(2))
+                notice = nil
+            }
+        }
         .sheet(item: $draft, onDismiss: space.refreshDrafts) { value in
             NoteEditor(draft: value) { _ in latest = space.notes.first { $0.id == id } }
+                .preferredColorScheme(.light)
+        }
+        .sheet(item: $shareTarget) { target in
+            NoteChatShareSheet(noteID: target.id) { notice = $0 }
                 .preferredColorScheme(.light)
         }
     }
