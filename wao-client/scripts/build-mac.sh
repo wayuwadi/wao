@@ -118,19 +118,61 @@ echo "客户端验证耗时 $((SECONDS - phase)) 秒"
 phase=$SECONDS
 config=$(node -p 'JSON.stringify({...JSON.parse(process.argv[1]), build:{beforeBuildCommand:null}})' "$config")
 report_stage package
-npm run tauri build -- --bundles app --config "$config"
+(umask 022 && npm run tauri build -- --bundles app --config "$config")
 echo "Mac 打包耗时 $((SECONDS - phase)) 秒"
 out=src-tauri/target/release/bundle
 app="$out/macos/WAO.app"
+normalize_bundle_permissions() {
+  chmod -R u+rwX,go+rX,go-w "$1"
+}
+verify_bundle_display_name() {
+  local bundle="$1" dir file mode name display localized
+  name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$bundle/Contents/Info.plist")
+  display=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$bundle/Contents/Info.plist")
+  localized=$(/usr/libexec/PlistBuddy -c 'Print :LSHasLocalizedDisplayName' "$bundle/Contents/Info.plist")
+  [[ "$name" == 'WAO' && "$display" == 'WAO' && "$localized" == 'true' ]] || {
+    echo "Info.plist 显示名配置异常：name=$name display=$display localized=$localized" >&2
+    exit 1
+  }
+  for dir in \
+    "$bundle/Contents" \
+    "$bundle/Contents/Resources" \
+    "$bundle/Contents/_CodeSignature" \
+    "$bundle/Contents/Resources/Base.lproj" \
+    "$bundle/Contents/Resources/en.lproj" \
+    "$bundle/Contents/Resources/zh-Hans.lproj"; do
+    mode=$(stat -f '%Lp' "$dir")
+    [[ "$mode" == '755' ]] || { echo "目录权限异常（期望 755，实际 $mode）：$dir" >&2; exit 1; }
+  done
+  for file in \
+    "$bundle/Contents/Info.plist" \
+    "$bundle/Contents/Resources/Base.lproj/InfoPlist.strings" \
+    "$bundle/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$bundle/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"; do
+    mode=$(stat -f '%Lp' "$file")
+    [[ "$mode" == '644' ]] || { echo "文件权限异常（期望 644，实际 $mode）：$file" >&2; exit 1; }
+  done
+  for file in \
+    "$bundle/Contents/Resources/Base.lproj/InfoPlist.strings" \
+    "$bundle/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$bundle/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"; do
+    plutil -lint "$file" >/dev/null
+    grep -Fxq '"CFBundleDisplayName" = "WAO";' "$file" || { echo "InfoPlist.strings 缺少 CFBundleDisplayName = WAO：$file" >&2; exit 1; }
+    grep -Fxq '"CFBundleName" = "WAO";' "$file" || { echo "InfoPlist.strings 缺少 CFBundleName = WAO：$file" >&2; exit 1; }
+  done
+}
 stage_local_update() {
   local target_app="$1" ver="$2" notes="${3:-}" rev="${4:-}"
-  local compat_dir='' staged_app="$target_app" status=0
-  # Legacy /Applications/WAO Mac.app binaries expect WAO Mac.app inside update.zip.
-  # Stage under that outer directory name while only the legacy bundle is installed.
+  local compat_dir='' staged_app="$target_app" status=0 legacy_bundle_name=''
+  # Only pre-a0920fa3 /Applications/WAO Mac.app binaries (CFBundleName != WAO) expect
+  # WAO Mac.app as the outer directory name inside update.zip.
   if [[ ! -d '/Applications/WAO.app' && -d '/Applications/WAO Mac.app' ]]; then
-    compat_dir=$(mktemp -d)
-    staged_app="$compat_dir/WAO Mac.app"
-    ditto "$target_app" "$staged_app"
+    legacy_bundle_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' '/Applications/WAO Mac.app/Contents/Info.plist' 2>/dev/null || true)
+    if [[ "$legacy_bundle_name" != 'WAO' ]]; then
+      compat_dir=$(mktemp -d)
+      staged_app="$compat_dir/WAO Mac.app"
+      ditto "$target_app" "$staged_app"
+    fi
   fi
   if [[ -n "$rev" ]]; then
     node scripts/local-mac-update.mjs stage "$staged_app" "$ver" "$notes" "$rev" || status=$?
@@ -144,10 +186,15 @@ if [[ "$mode" == local-update || "$mode" == main-update ]]; then
   if [[ "$mode" == main-update ]]; then
     /usr/libexec/PlistBuddy -c "Add :WAOMainCommit string $commit" "$app/Contents/Info.plist"
   fi
+  normalize_bundle_permissions "$app"
   report_stage verify
   bash scripts/sign-local-mac.sh "$app"
+  normalize_bundle_permissions "$app"
+elif [[ "$mode" == local ]]; then
+  normalize_bundle_permissions "$app"
 fi
 codesign --verify --deep --strict "$app"
+verify_bundle_display_name "$app"
 cmp src-tauri/icons/icon-macos.icns "$app/Contents/Resources/icon-macos.icns"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 if [[ "$mode" == main-update ]]; then

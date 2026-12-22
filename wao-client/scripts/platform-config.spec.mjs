@@ -36,7 +36,20 @@ test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离"
   assert.equal(dev.identifier, "cn.wayuwa.wao.livedev");
   assert.match(plist, /<key>LSHasLocalizedDisplayName<\/key><true\/>/);
   assert.equal(macos.bundle.resources["resources/l10n/Base.lproj/InfoPlist.strings"], "Base.lproj/InfoPlist.strings");
+  assert.equal(macos.bundle.resources["resources/l10n/en.lproj/InfoPlist.strings"], "en.lproj/InfoPlist.strings");
   assert.equal(macos.bundle.resources["resources/l10n/zh-Hans.lproj/InfoPlist.strings"], "zh-Hans.lproj/InfoPlist.strings");
+  for (const locale of ["Base.lproj", "en.lproj", "zh-Hans.lproj"]) {
+    const strings = readFileSync(
+      new URL(`../src-tauri/resources/l10n/${locale}/InfoPlist.strings`, import.meta.url),
+      "utf8",
+    );
+    assert.match(strings, /^"CFBundleDisplayName" = "WAO";$/m);
+    assert.match(strings, /^"CFBundleName" = "WAO";$/m);
+  }
+  const buildScript = readFileSync(new URL("./build-mac.sh", import.meta.url), "utf8");
+  assert.match(buildScript, /\(umask 022 && npm run tauri build/);
+  assert.match(buildScript, /normalize_bundle_permissions/);
+  assert.match(buildScript, /verify_bundle_display_name/);
 });
 
 test("JavaScript and Rust Tauri plugins keep matching major and minor versions", () => {

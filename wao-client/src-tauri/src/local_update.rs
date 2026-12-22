@@ -5,7 +5,15 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{ffi::CString, fs, path::Path, process::Command};
+use std::{
+    ffi::{CString, OsString},
+    fs,
+    io::Write,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+};
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -57,8 +65,27 @@ pub fn prepare(home: &Path, current: &Version) -> Result<Option<(Release, Vec<u8
     Ok(Some((release, bytes)))
 }
 
-const INSTALLED_TARGETS: [&str; 2] = ["/Applications/WAO.app", "/Applications/WAO Mac.app"];
+const CANONICAL_TARGET: &str = "/Applications/WAO.app";
+const LEGACY_TARGET: &str = "/Applications/WAO Mac.app";
+const INSTALLED_TARGETS: [&str; 2] = [CANONICAL_TARGET, LEGACY_TARGET];
 const BUNDLE_NAMES: [&str; 2] = ["WAO.app", "WAO Mac.app"];
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+static PENDING_RELAUNCH_BUNDLE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn set_pending_relaunch_bundle(path: PathBuf) {
+    let mut slot = PENDING_RELAUNCH_BUNDLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = Some(path);
+}
+
+pub(crate) fn take_pending_relaunch_bundle() -> Option<PathBuf> {
+    let mut slot = PENDING_RELAUNCH_BUNDLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    slot.take()
+}
 
 fn resolve_installed_target(current_exe: &Path) -> Option<&'static Path> {
     INSTALLED_TARGETS.iter().map(Path::new).find(|target| {
@@ -66,11 +93,289 @@ fn resolve_installed_target(current_exe: &Path) -> Option<&'static Path> {
     })
 }
 
-fn find_staged_bundle(stage_dir: &Path) -> Option<std::path::PathBuf> {
+fn find_staged_bundle(stage_dir: &Path) -> Option<PathBuf> {
     BUNDLE_NAMES
         .iter()
         .map(|name| stage_dir.join(name))
         .find(|candidate| candidate.exists())
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+}
+
+fn write_plist_atomic(dir: &Path, dest: &Path, content: &str) -> Result<()> {
+    let tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.as_file().write_all(content.as_bytes())?;
+    let mode = fs::symlink_metadata(dest)
+        .map(|meta| meta.permissions().mode() & 0o777)
+        .unwrap_or(0o644);
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    tmp.persist(dest).map_err(|err| err.error)?;
+    Ok(())
+}
+
+fn replace_bundle_paths(
+    content: &str,
+    legacy_exe: &str,
+    canonical_exe: &str,
+    legacy_bundle: &str,
+    canonical_bundle: &str,
+) -> Option<String> {
+    let legacy_bundle_tag = format!("<string>{legacy_bundle}</string>");
+    let canonical_bundle_tag = format!("<string>{canonical_bundle}</string>");
+    let updated = content
+        .replace(legacy_exe, canonical_exe)
+        .replace(&legacy_bundle_tag, &canonical_bundle_tag);
+    (updated != content).then_some(updated)
+}
+
+fn migrate_legacy_bundle(legacy: &Path, canonical: &Path) -> Result<bool> {
+    if legacy == canonical {
+        return Ok(false);
+    }
+    match fs::symlink_metadata(legacy) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    }
+    match fs::symlink_metadata(canonical) {
+        Ok(_) => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    // Same-volume APFS rename preserves the bundle directory inode for Dock bookmarks.
+    fs::rename(legacy, canonical)?;
+    Ok(true)
+}
+
+fn reconcile_autostart_launch_agents(home: &Path, legacy_bundle: &Path, canonical_bundle: &Path) {
+    let agents_dir = home.join("Library/LaunchAgents");
+    if !fs::symlink_metadata(&agents_dir)
+        .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+    {
+        return;
+    }
+    let Some(legacy_bundle_str) = legacy_bundle.to_str() else {
+        return;
+    };
+    let Some(canonical_bundle_str) = canonical_bundle.to_str() else {
+        return;
+    };
+    let legacy_exe = legacy_bundle.join("Contents/MacOS/wao-client");
+    let canonical_exe = canonical_bundle.join("Contents/MacOS/wao-client");
+    let (Some(legacy_exe_str), Some(canonical_exe_str)) =
+        (legacy_exe.to_str(), canonical_exe.to_str())
+    else {
+        return;
+    };
+
+    let wao_plist = agents_dir.join("WAO.plist");
+    if is_regular_file(&wao_plist) {
+        match fs::read_to_string(&wao_plist) {
+            Ok(content) => {
+                if let Some(updated) = replace_bundle_paths(
+                    &content,
+                    legacy_exe_str,
+                    canonical_exe_str,
+                    legacy_bundle_str,
+                    canonical_bundle_str,
+                ) {
+                    if let Err(err) = write_plist_atomic(&agents_dir, &wao_plist, &updated) {
+                        eprintln!("wao local_update: update WAO.plist failed: {err}");
+                    }
+                }
+            }
+            Err(err) => eprintln!("wao local_update: read WAO.plist failed: {err}"),
+        }
+    }
+
+    let legacy_plist = agents_dir.join("WAO Mac.plist");
+    if is_regular_file(&legacy_plist) {
+        match fs::read_to_string(&legacy_plist) {
+            Ok(content) => {
+                if content.contains(legacy_exe_str) || content.contains(legacy_bundle_str) {
+                    match fs::symlink_metadata(&wao_plist) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            let migrated = content
+                                .replace("<string>WAO Mac</string>", "<string>WAO</string>")
+                                .replace(legacy_exe_str, canonical_exe_str)
+                                .replace(
+                                    &format!("<string>{legacy_bundle_str}</string>"),
+                                    &format!("<string>{canonical_bundle_str}</string>"),
+                                );
+                            if let Err(err) = write_plist_atomic(&agents_dir, &wao_plist, &migrated)
+                            {
+                                eprintln!("wao local_update: migrate WAO Mac.plist failed: {err}");
+                            } else if let Err(err) = fs::remove_file(&legacy_plist) {
+                                eprintln!("wao local_update: remove WAO Mac.plist failed: {err}");
+                            }
+                        }
+                        Ok(_) => {
+                            if let Err(err) = fs::remove_file(&legacy_plist) {
+                                eprintln!(
+                                    "wao local_update: remove stale WAO Mac.plist failed: {err}"
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("wao local_update: stat WAO.plist failed: {err}");
+                        }
+                    }
+                }
+            }
+            Err(err) => eprintln!("wao local_update: read WAO Mac.plist failed: {err}"),
+        }
+    }
+}
+
+fn refresh_launch_services(old_bundle: Option<&Path>, new_bundle: &Path) {
+    let lsregister = Path::new(LSREGISTER);
+    if !lsregister.is_file() {
+        return;
+    }
+    if let Some(old) = old_bundle {
+        let _ = Command::new(lsregister)
+            .arg("-u")
+            .arg(old)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = Command::new(lsregister)
+        .arg("-f")
+        .arg(new_bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn filter_relaunch_args(args: &[OsString]) -> Vec<OsString> {
+    args.iter()
+        .filter(|arg| !arg.to_str().is_some_and(|text| text.starts_with("-psn_")))
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn relaunch_bundle(bundle: &Path, args: &[OsString]) -> Result<()> {
+    let forwarded = filter_relaunch_args(args);
+    let mut open_cmd = Command::new("/usr/bin/open");
+    open_cmd.arg("-n").arg(bundle).stdin(Stdio::null());
+    if !forwarded.is_empty() {
+        open_cmd.arg("--args").args(&forwarded);
+    }
+    if open_cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return Ok(());
+    }
+    Command::new(bundle.join("Contents/MacOS/wao-client"))
+        .args(&forwarded)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(any(test, not(any(feature = "live-dev", debug_assertions))))]
+enum StartupMigrationOutcome {
+    Continue,
+    Relaunched,
+}
+
+#[cfg(any(test, not(any(feature = "live-dev", debug_assertions))))]
+fn migrate_legacy_install_with<F>(
+    current_exe: &Path,
+    legacy_bundle: &Path,
+    canonical_bundle: &Path,
+    home: Option<&Path>,
+    refresh_ls: bool,
+    relaunch: F,
+) -> StartupMigrationOutcome
+where
+    F: FnOnce(&Path) -> Result<()>,
+{
+    if current_exe == canonical_bundle.join("Contents/MacOS/wao-client") {
+        if !legacy_bundle.exists() {
+            if let Some(home) = home {
+                reconcile_autostart_launch_agents(home, legacy_bundle, canonical_bundle);
+            }
+        }
+        return StartupMigrationOutcome::Continue;
+    }
+    if current_exe != legacy_bundle.join("Contents/MacOS/wao-client") {
+        return StartupMigrationOutcome::Continue;
+    }
+    match migrate_legacy_bundle(legacy_bundle, canonical_bundle) {
+        Ok(false) => StartupMigrationOutcome::Continue,
+        Err(err) => {
+            eprintln!("wao local_update: startup migration skipped: {err}");
+            StartupMigrationOutcome::Continue
+        }
+        Ok(true) => {
+            if let Some(home) = home {
+                reconcile_autostart_launch_agents(home, legacy_bundle, canonical_bundle);
+            }
+            if refresh_ls {
+                refresh_launch_services(Some(legacy_bundle), canonical_bundle);
+            }
+            match relaunch(canonical_bundle) {
+                Ok(()) => StartupMigrationOutcome::Relaunched,
+                Err(err) => {
+                    eprintln!("wao local_update: startup relaunch failed, rolling back: {err}");
+                    if let Err(rollback_err) = fs::rename(canonical_bundle, legacy_bundle) {
+                        eprintln!("wao local_update: rollback rename failed: {rollback_err}");
+                    } else {
+                        if let Some(home) = home {
+                            reconcile_autostart_launch_agents(
+                                home,
+                                canonical_bundle,
+                                legacy_bundle,
+                            );
+                        }
+                        if refresh_ls {
+                            refresh_launch_services(Some(canonical_bundle), legacy_bundle);
+                        }
+                    }
+                    StartupMigrationOutcome::Continue
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "live-dev"), not(debug_assertions)))]
+pub(crate) fn migrate_legacy_install_on_startup() {
+    if std::env::var_os("WAO_SKIP_BUNDLE_MIGRATION").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return;
+    }
+    let Ok(current_exe) = std::env::current_exe() else {
+        return;
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if matches!(
+        migrate_legacy_install_with(
+            &current_exe,
+            Path::new(LEGACY_TARGET),
+            Path::new(CANONICAL_TARGET),
+            home.as_deref(),
+            true,
+            |bundle| relaunch_bundle(bundle, &args),
+        ),
+        StartupMigrationOutcome::Relaunched
+    ) {
+        std::process::exit(0);
+    }
 }
 
 impl Release {
@@ -137,7 +442,30 @@ impl Release {
         }
         let backup = home.join("Library/Application Support/WAO-Local-Updater");
         backup_previous_best_effort(target, &backup);
-        swap_contents(target, &app)
+        swap_contents(target, &app)?;
+        if target == Path::new(LEGACY_TARGET) {
+            let canonical = Path::new(CANONICAL_TARGET);
+            match migrate_legacy_bundle(target, canonical) {
+                Ok(true) => {
+                    reconcile_autostart_launch_agents(home, target, canonical);
+                    refresh_launch_services(Some(target), canonical);
+                    set_pending_relaunch_bundle(canonical.to_path_buf());
+                }
+                Ok(false) => {
+                    refresh_launch_services(None, target);
+                }
+                Err(err) => {
+                    eprintln!("wao local_update: legacy bundle migration skipped: {err}");
+                    refresh_launch_services(None, target);
+                }
+            }
+        } else {
+            if !Path::new(LEGACY_TARGET).exists() {
+                reconcile_autostart_launch_agents(home, Path::new(LEGACY_TARGET), target);
+            }
+            refresh_launch_services(None, target);
+        }
+        Ok(())
     }
 }
 
@@ -326,5 +654,247 @@ mod tests {
         fs::write(&blocked, "not-a-dir").unwrap();
         assert!(backup_previous(&target, &blocked).is_err());
         backup_previous_best_effort(&target, &blocked);
+    }
+
+    #[test]
+    fn migrates_legacy_bundle_preserving_inode_and_skips_when_canonical_exists() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("WAO Mac.app");
+        let canonical = dir.path().join("WAO.app");
+        fs::create_dir_all(legacy.join("Contents")).unwrap();
+        fs::write(legacy.join("Contents/marker"), "v1").unwrap();
+        let original_inode = legacy.metadata().unwrap().ino();
+
+        assert!(migrate_legacy_bundle(&legacy, &canonical).unwrap());
+        assert!(!legacy.exists());
+        assert_eq!(canonical.metadata().unwrap().ino(), original_inode);
+        assert_eq!(
+            fs::read_to_string(canonical.join("Contents/marker")).unwrap(),
+            "v1"
+        );
+
+        // 目标已存在时绝不覆盖，保持两者不动。
+        fs::create_dir_all(legacy.join("Contents")).unwrap();
+        fs::write(legacy.join("Contents/marker"), "legacy").unwrap();
+        assert!(!migrate_legacy_bundle(&legacy, &canonical).unwrap());
+        assert_eq!(
+            fs::read_to_string(canonical.join("Contents/marker")).unwrap(),
+            "v1"
+        );
+        assert_eq!(
+            fs::read_to_string(legacy.join("Contents/marker")).unwrap(),
+            "legacy"
+        );
+
+        // 符号链接不迁移。
+        let link_dir = tempfile::tempdir().unwrap();
+        let real = link_dir.path().join("real.app");
+        let link = link_dir.path().join("WAO Mac.app");
+        let target = link_dir.path().join("WAO.app");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+        assert!(!migrate_legacy_bundle(&link, &target).unwrap());
+        assert!(link.is_symlink());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn reconciles_current_and_legacy_autostart_launch_agents_safely() {
+        use std::os::unix::fs::symlink;
+
+        let legacy_bundle = Path::new("/Applications/WAO Mac.app");
+        let canonical_bundle = Path::new("/Applications/WAO.app");
+        let legacy_exe = "/Applications/WAO Mac.app/Contents/MacOS/wao-client";
+        let canonical_exe = "/Applications/WAO.app/Contents/MacOS/wao-client";
+
+        // 1) WAO.plist 含旧路径时重写为新路径；无关 plist 与 symlink 保持不变。
+        let home1 = tempfile::tempdir().unwrap();
+        let agents1 = home1.path().join("Library/LaunchAgents");
+        fs::create_dir_all(&agents1).unwrap();
+        let wao1 = agents1.join("WAO.plist");
+        let unrelated = agents1.join("other.plist");
+        let linked_target = home1.path().join("target.plist");
+        fs::write(
+            &wao1,
+            format!(
+                "<plist><dict><key>Label</key><string>WAO</string><key>ProgramArguments</key><array><string>{legacy_exe}</string></array></dict></plist>"
+            ),
+        )
+        .unwrap();
+        fs::write(&unrelated, format!("<string>{legacy_exe}</string>")).unwrap();
+        fs::write(&linked_target, format!("<string>{legacy_exe}</string>")).unwrap();
+        symlink(&linked_target, agents1.join("WAO Mac.plist")).unwrap();
+
+        reconcile_autostart_launch_agents(home1.path(), legacy_bundle, canonical_bundle);
+        assert!(fs::read_to_string(&wao1).unwrap().contains(canonical_exe));
+        assert!(!fs::read_to_string(&wao1).unwrap().contains(legacy_exe));
+        assert_eq!(
+            fs::read_to_string(&unrelated).unwrap(),
+            format!("<string>{legacy_exe}</string>")
+        );
+        assert!(agents1.join("WAO Mac.plist").is_symlink());
+
+        // 2) 仅存在旧版 WAO Mac.plist 且含旧路径时迁移为 WAO.plist 并移除旧文件。
+        let home2 = tempfile::tempdir().unwrap();
+        let agents2 = home2.path().join("Library/LaunchAgents");
+        fs::create_dir_all(&agents2).unwrap();
+        let legacy2 = agents2.join("WAO Mac.plist");
+        let wao2 = agents2.join("WAO.plist");
+        fs::write(
+            &legacy2,
+            format!(
+                "<plist><dict><key>Label</key><string>WAO Mac</string><key>ProgramArguments</key><array><string>{legacy_exe}</string></array></dict></plist>"
+            ),
+        )
+        .unwrap();
+
+        reconcile_autostart_launch_agents(home2.path(), legacy_bundle, canonical_bundle);
+        assert!(!legacy2.exists());
+        let migrated = fs::read_to_string(&wao2).unwrap();
+        assert!(migrated.contains("<string>WAO</string>"));
+        assert!(migrated.contains(canonical_exe));
+        assert!(!migrated.contains(legacy_exe));
+
+        // 3) 两者并存时删除陈旧 WAO Mac.plist 并更新 WAO.plist。
+        let home3 = tempfile::tempdir().unwrap();
+        let agents3 = home3.path().join("Library/LaunchAgents");
+        fs::create_dir_all(&agents3).unwrap();
+        let wao3 = agents3.join("WAO.plist");
+        let legacy3 = agents3.join("WAO Mac.plist");
+        fs::write(
+            &wao3,
+            "<plist><dict><key>Label</key><string>WAO</string><key>ProgramArguments</key><array><string>/Applications/WAO Mac.app</string></array></dict></plist>",
+        )
+        .unwrap();
+        fs::write(
+            &legacy3,
+            format!("<plist><dict><string>{legacy_exe}</string></dict></plist>"),
+        )
+        .unwrap();
+
+        reconcile_autostart_launch_agents(home3.path(), legacy_bundle, canonical_bundle);
+        assert!(!legacy3.exists());
+        assert!(fs::read_to_string(&wao3)
+            .unwrap()
+            .contains("<string>/Applications/WAO.app</string>"));
+    }
+
+    #[test]
+    fn startup_migration_relaunches_canonical_and_rolls_back_on_relaunch_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let agents = home.join("Library/LaunchAgents");
+        let apps = dir.path().join("Applications");
+        let legacy = apps.join("WAO Mac.app");
+        let canonical = apps.join("WAO.app");
+        fs::create_dir_all(&agents).unwrap();
+        fs::create_dir_all(legacy.join("Contents/MacOS")).unwrap();
+        let legacy_exe = legacy.join("Contents/MacOS/wao-client");
+        let canonical_exe = canonical.join("Contents/MacOS/wao-client");
+        fs::write(&legacy_exe, "bin").unwrap();
+
+        let wao_plist = agents.join("WAO.plist");
+        fs::write(
+            &wao_plist,
+            format!("<string>{}</string>", legacy_exe.display()),
+        )
+        .unwrap();
+
+        // 非 /Applications 路径不触发迁移。
+        let mut called = false;
+        assert!(matches!(
+            migrate_legacy_install_with(
+                Path::new("/tmp/other.app/Contents/MacOS/wao-client"),
+                &legacy,
+                &canonical,
+                Some(&home),
+                false,
+                |_| {
+                    called = true;
+                    Ok(())
+                },
+            ),
+            StartupMigrationOutcome::Continue
+        ));
+        assert!(!called);
+        assert!(legacy.exists());
+
+        // relaunch 失败时回滚目录与 plist 并返回 Continue。
+        assert!(matches!(
+            migrate_legacy_install_with(
+                &legacy_exe,
+                &legacy,
+                &canonical,
+                Some(&home),
+                false,
+                |_| Err("open failed".into()),
+            ),
+            StartupMigrationOutcome::Continue
+        ));
+        assert!(legacy.exists());
+        assert!(!canonical.exists());
+        assert!(fs::read_to_string(&wao_plist)
+            .unwrap()
+            .contains(&legacy_exe.display().to_string()));
+
+        // relaunch 成功时完成改名、更新 plist 并返回 Relaunched。
+        let mut relaunched_path = None;
+        assert!(matches!(
+            migrate_legacy_install_with(
+                &legacy_exe,
+                &legacy,
+                &canonical,
+                Some(&home),
+                false,
+                |bundle| {
+                    relaunched_path = Some(bundle.to_path_buf());
+                    Ok(())
+                },
+            ),
+            StartupMigrationOutcome::Relaunched
+        ));
+        assert_eq!(relaunched_path.as_deref(), Some(canonical.as_path()));
+        assert!(!legacy.exists());
+        assert!(canonical.exists());
+        assert!(fs::read_to_string(&wao_plist)
+            .unwrap()
+            .contains(&canonical_exe.display().to_string()));
+
+        // 已位于 canonical 路径时顺带修复残留旧路径 plist 并返回 Continue。
+        fs::write(
+            &wao_plist,
+            format!("<string>{}</string>", legacy_exe.display()),
+        )
+        .unwrap();
+        assert!(matches!(
+            migrate_legacy_install_with(
+                &canonical_exe,
+                &legacy,
+                &canonical,
+                Some(&home),
+                false,
+                |_| panic!("should not relaunch canonical bundle"),
+            ),
+            StartupMigrationOutcome::Continue
+        ));
+        assert!(fs::read_to_string(&wao_plist)
+            .unwrap()
+            .contains(&canonical_exe.display().to_string()));
+    }
+
+    #[test]
+    fn filters_macos_psn_arguments_before_relaunch() {
+        let input = vec![
+            OsString::from("-psn_0_123456"),
+            OsString::from("--open"),
+            OsString::from("note"),
+            OsString::from("-psn_99"),
+        ];
+        assert_eq!(
+            filter_relaunch_args(&input),
+            vec![OsString::from("--open"), OsString::from("note")]
+        );
     }
 }

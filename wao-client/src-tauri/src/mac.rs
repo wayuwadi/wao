@@ -2606,7 +2606,11 @@ pub(crate) fn app_context() -> tauri::Context<tauri::Wry> {
 }
 
 pub fn run() {
+    #[cfg(all(target_os = "macos", not(feature = "live-dev"), not(debug_assertions)))]
+    local_update::migrate_legacy_install_on_startup();
     let context = app_context();
+    #[cfg(target_os = "macos")]
+    let mut restart_requested = false;
     #[cfg(feature = "live-dev")]
     assert_eq!(context.config().identifier, "cn.wayuwa.wao.livedev", "请用 desktop:dev 启动开发版");
     let builder = tauri::Builder::default()
@@ -2885,7 +2889,7 @@ pub fn run() {
         })
         .build(context)
         .expect("WAO 启动失败")
-        .run(|app, event| {
+        .run(move |app, event| {
             #[cfg(windows)]
             let _ = (app, event);
             #[cfg(target_os = "macos")]
@@ -2912,8 +2916,24 @@ pub fn run() {
                         let _ = w.set_focus();
                     }
                 }
+                tauri::RunEvent::ExitRequested { code, .. } => {
+                    if code == Some(tauri::RESTART_EXIT_CODE) {
+                        restart_requested = true;
+                    }
+                }
                 tauri::RunEvent::Exit => {
                     chat_bridge::close_all();
+                    let pending = local_update::take_pending_relaunch_bundle();
+                    if restart_requested {
+                        restart_requested = false;
+                        if let Some(bundle) = pending {
+                            if let Err(err) = local_update::relaunch_bundle(&bundle, &[]) {
+                                eprintln!("wao local_update: relaunch migrated bundle failed: {err}");
+                            } else {
+                                std::process::exit(0);
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
