@@ -147,6 +147,7 @@ extern "C" {
     fn wao_remember_window_return_app(view: *mut std::ffi::c_void);
     fn wao_activate_window(view: *mut std::ffi::c_void);
     fn wao_yield_activation_to_pid(pid: i32);
+    fn wao_frontmost_app_pid() -> i32;
     fn wao_window_focus_state(view: *mut std::ffi::c_void) -> i32;
     fn wao_has_other_visible_appkit_panels(exclude_view: *mut std::ffi::c_void) -> i32;
     fn wao_show_main_window(view: *mut std::ffi::c_void);
@@ -164,6 +165,11 @@ pub(super) fn yield_activation_to_pid(pid: u32) {
     if let Ok(pid) = i32::try_from(pid) {
         unsafe { wao_yield_activation_to_pid(pid) };
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn frontmost_app_pid() -> i32 {
+    unsafe { wao_frontmost_app_pid() }
 }
 
 #[cfg(target_os = "macos")]
@@ -425,6 +431,10 @@ fn open_communication_window(
                 ) {
                     let has_other_visible = has_other_visible_wao_windows(app, label);
                     hide_window_and_restore_focus(&window, false, has_other_visible);
+                    app.state::<global_shortcuts::GlobalShortcutState>()
+                        .set_last_hidden_chat_surface(Some(
+                            global_shortcuts::ChatSurface::DetachedWindow,
+                        ));
                     return Ok(());
                 }
             }
@@ -435,6 +445,10 @@ fn open_communication_window(
             }
         }
     }
+    if !toggle {
+        app.state::<global_shortcuts::GlobalShortcutState>()
+            .set_last_hidden_chat_surface(None);
+    }
     #[cfg(target_os = "macos")]
     if app.get_webview_window(label).is_none() {
         match chat_bridge::open_or_focus(app, label, room, message, toggle, floating) {
@@ -443,6 +457,8 @@ fn open_communication_window(
         }
     }
     if let Some(window) = app.get_webview_window(label) {
+        app.state::<global_shortcuts::GlobalShortcutState>()
+            .set_last_hidden_chat_surface(None);
         let message = message.map_or_else(|| "undefined".to_owned(), |seq| seq.to_string());
         let notify = || window.eval(&format!(
             "window.waoPendingChatRoom = '{room}'; window.waoPendingChatMessage = {message}; window.dispatchEvent(new CustomEvent('wao-open-room', {{ detail: '{room}' }}));"
@@ -1771,6 +1787,153 @@ async fn workspace(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let recording_paused = shortcut_state.is_recording_paused();
+            if target == global_shortcuts::QuickOpenModule::Chat {
+                let prefer_floating = args
+                    .get("floating")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| {
+                        shortcut_state
+                            .snapshot()
+                            .is_floating(global_shortcuts::QuickOpenModule::Chat)
+                    });
+                let (chat_label, chat_connected) = match active_communication_session(&app) {
+                    Some((label, connected)) => (Some(label), connected),
+                    None => (None, false),
+                };
+                let can_open_detached = chat_label.is_some()
+                    && (chat_connected
+                        || args
+                            .get("canConnectDetached")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false));
+                let main_window = app.get_webview_window("main");
+                let snapshot = main_window
+                    .as_ref()
+                    .map(query_window_focus_snapshot)
+                    .unwrap_or_default();
+                let has_other_visible = has_other_visible_wao_windows(&app, "main");
+                let fallback_chat_window = chat_label
+                    .as_deref()
+                    .and_then(|chat_lbl| app.get_webview_window(chat_lbl));
+                let frontmost_pid = frontmost_app_pid();
+                let main_pid = std::process::id() as i32;
+                let main_chat_focused = snapshot.is_foreground_focused()
+                    && !settings_dialog_open
+                    && active_module == Some(global_shortcuts::QuickOpenModule::Chat);
+                let (detached_alive, detached_frontmost) = if let Some(ref win) = fallback_chat_window {
+                    let win_snap = query_window_focus_snapshot(win);
+                    (true, win_snap.is_foreground_focused())
+                } else if let Some(ref chat_lbl) = chat_label {
+                    let alive = chat_bridge::is_open(chat_lbl);
+                    let frontmost = alive
+                        && chat_bridge::is_frontmost_or_activating(
+                            chat_lbl,
+                            frontmost_pid,
+                            frontmost_pid == main_pid && main_chat_focused,
+                        );
+                    (alive, frontmost)
+                } else {
+                    (false, false)
+                };
+                let ctx = global_shortcuts::ChatToggleContext {
+                    prefer_floating,
+                    recording_paused,
+                    allow_toggle_hide,
+                    main_window: snapshot,
+                    main_active_module: active_module,
+                    main_settings_open: settings_dialog_open,
+                    main_has_other_visible_windows: has_other_visible,
+                    detached_alive,
+                    detached_frontmost,
+                    can_open_detached,
+                    last_hidden_surface: shortcut_state.last_hidden_chat_surface(),
+                };
+                match global_shortcuts::decide_chat_shortcut_toggle(ctx) {
+                    global_shortcuts::ChatToggleAction::Ignore => {
+                        return Ok(json!({ "action": "ignore" }));
+                    }
+                    global_shortcuts::ChatToggleAction::ToggleFrontmostDetached => {
+                        if let Some(ref win) = fallback_chat_window {
+                            let has_other_for_chat = has_other_visible_wao_windows(&app, win.label());
+                            hide_window_and_restore_focus(win, false, has_other_for_chat);
+                            shortcut_state.set_last_hidden_chat_surface(Some(
+                                global_shortcuts::ChatSurface::DetachedWindow,
+                            ));
+                            return Ok(json!({ "action": "hidden", "target": "detached" }));
+                        }
+                        if let Some(ref chat_lbl) = chat_label {
+                            match chat_bridge::toggle_existing(chat_lbl, None, frontmost_pid) {
+                                Ok(chat_bridge::ChatToggleOutcome::Hidden)
+                                | Ok(chat_bridge::ChatToggleOutcome::Unknown) => {
+                                    shortcut_state.set_last_hidden_chat_surface(Some(
+                                        global_shortcuts::ChatSurface::DetachedWindow,
+                                    ));
+                                    return Ok(json!({ "action": "hidden", "target": "detached" }));
+                                }
+                                Ok(chat_bridge::ChatToggleOutcome::Shown) => {
+                                    shortcut_state.set_last_hidden_chat_surface(None);
+                                    return Ok(json!({ "action": "detached_shown" }));
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        shortcut_state.set_last_hidden_chat_surface(None);
+                        return Ok(json!({
+                            "action": "open_detached",
+                            "floating": prefer_floating,
+                        }));
+                    }
+                    global_shortcuts::ChatToggleAction::HideMainWindow {
+                        hide_main_only,
+                        full_screen,
+                    } => {
+                        if let Some(ref main_win) = main_window {
+                            hide_window_and_restore_focus(main_win, true, hide_main_only);
+                        }
+                        shortcut_state.set_last_hidden_chat_surface(Some(
+                            global_shortcuts::ChatSurface::MainWindow,
+                        ));
+                        return Ok(json!({
+                            "action": "hidden",
+                            "target": "main",
+                            "hideMainOnly": hide_main_only,
+                            "fullScreen": full_screen,
+                        }));
+                    }
+                    global_shortcuts::ChatToggleAction::ShowDetachedWindow { floating } => {
+                        shortcut_state.set_last_hidden_chat_surface(None);
+                        if let Some(ref win) = fallback_chat_window {
+                            if let Some(pin) = floating {
+                                let _ = win.set_always_on_top(pin);
+                            }
+                            let _ = run_with_webview_sync(win, |view| unsafe {
+                                wao_remember_window_return_app(view);
+                                wao_activate_window(view);
+                            });
+                            return Ok(json!({ "action": "detached_shown" }));
+                        }
+                        if let Some(ref chat_lbl) = chat_label {
+                            if chat_bridge::is_open(chat_lbl)
+                                && chat_bridge::show_existing(chat_lbl, floating, frontmost_pid)
+                                    .is_ok()
+                            {
+                                return Ok(json!({ "action": "detached_shown" }));
+                            }
+                        }
+                        return Ok(json!({
+                            "action": "open_detached",
+                            "floating": floating.unwrap_or(prefer_floating),
+                        }));
+                    }
+                    global_shortcuts::ChatToggleAction::ShowMainWindow => {
+                        shortcut_state.set_last_hidden_chat_surface(None);
+                        if let Some(ref main_win) = main_window {
+                            show_main_window_native(main_win);
+                        }
+                        return Ok(json!({ "action": "show", "floating": false }));
+                    }
+                }
+            }
             let Some(main_window) = app.get_webview_window("main") else {
                 return Ok(json!({ "action": "show" }));
             };
@@ -1800,6 +1963,11 @@ async fn workspace(
                     }));
                 }
                 global_shortcuts::MainWindowToggleAction::ShowAndNavigate => {
+                    if shortcut_state.last_hidden_chat_surface()
+                        == Some(global_shortcuts::ChatSurface::MainWindow)
+                    {
+                        shortcut_state.set_last_hidden_chat_surface(None);
+                    }
                     show_main_window_native(&main_window);
                     return Ok(json!({ "action": "show" }));
                 }
@@ -2218,6 +2386,10 @@ async fn workspace(
             let label = communication_label(&profile);
             drop(guard);
             let toggle = room.is_empty() && args["toggle"] == true;
+            if !toggle {
+                app.state::<global_shortcuts::GlobalShortcutState>()
+                    .set_last_hidden_chat_surface(None);
+            }
             let floating = args.get("floating").and_then(Value::as_bool).unwrap_or(false);
             open_communication_window(&app, &label, room, communication_message(&args), toggle, floating)?;
             return Ok(Value::Null);
@@ -2270,6 +2442,8 @@ async fn workspace(
             floating_window::clear(&app);
             lookup::clear(&app);
             screenshot::lock_cleanup(&app);
+            app.state::<global_shortcuts::GlobalShortcutState>()
+                .set_last_hidden_chat_surface(None);
             for (label, w) in app.webview_windows() {
                 if label.starts_with("reader-") || label.starts_with("chat-") {
                     let _ = w.destroy();

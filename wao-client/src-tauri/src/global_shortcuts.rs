@@ -77,6 +77,7 @@ impl QuickOpenModule {
             "/todo" => Some(Self::Todo),
             "/drawings" => Some(Self::Drawing),
             "/communication" => Some(Self::Chat),
+            p if p.starts_with("/communication/") => Some(Self::Chat),
             "/notes" => Some(Self::Note),
             "/vault" => Some(Self::Vault),
             "/calendar" => Some(Self::Calendar),
@@ -267,9 +268,89 @@ pub(super) fn decide_floating_window_toggle(
     }
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChatSurface {
+    MainWindow,
+    DetachedWindow,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChatToggleContext {
+    pub(super) prefer_floating: bool,
+    pub(super) recording_paused: bool,
+    pub(super) allow_toggle_hide: bool,
+    pub(super) main_window: MainWindowSnapshot,
+    pub(super) main_active_module: Option<QuickOpenModule>,
+    pub(super) main_settings_open: bool,
+    pub(super) main_has_other_visible_windows: bool,
+    pub(super) detached_alive: bool,
+    pub(super) detached_frontmost: bool,
+    pub(super) can_open_detached: bool,
+    pub(super) last_hidden_surface: Option<ChatSurface>,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChatToggleAction {
+    Ignore,
+    ToggleFrontmostDetached,
+    HideMainWindow {
+        hide_main_only: bool,
+        full_screen: bool,
+    },
+    ShowDetachedWindow {
+        floating: Option<bool>,
+    },
+    ShowMainWindow,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn decide_chat_shortcut_toggle(ctx: ChatToggleContext) -> ChatToggleAction {
+    if ctx.recording_paused {
+        return ChatToggleAction::Ignore;
+    }
+    if ctx.allow_toggle_hide && ctx.detached_alive && ctx.detached_frontmost {
+        return ChatToggleAction::ToggleFrontmostDetached;
+    }
+    if ctx.allow_toggle_hide
+        && ctx.main_window.is_foreground_focused()
+        && !ctx.main_settings_open
+        && ctx.main_active_module == Some(QuickOpenModule::Chat)
+    {
+        return ChatToggleAction::HideMainWindow {
+            hide_main_only: ctx.main_has_other_visible_windows,
+            full_screen: ctx.main_window.full_screen,
+        };
+    }
+    match ctx.last_hidden_surface {
+        Some(ChatSurface::MainWindow)
+            if ctx.main_active_module == Some(QuickOpenModule::Chat)
+                && !ctx.main_window.is_foreground_focused() =>
+        {
+            return ChatToggleAction::ShowMainWindow;
+        }
+        Some(ChatSurface::DetachedWindow) if ctx.detached_alive => {
+            return ChatToggleAction::ShowDetachedWindow {
+                floating: ctx.prefer_floating.then_some(true),
+            };
+        }
+        _ => {}
+    }
+    if ctx.prefer_floating && ctx.can_open_detached {
+        ChatToggleAction::ShowDetachedWindow {
+            floating: Some(true),
+        }
+    } else {
+        ChatToggleAction::ShowMainWindow
+    }
+}
+
 pub(super) struct GlobalShortcutState {
     config: RwLock<QuickOpenShortcutConfig>,
     active_main_module: RwLock<Option<QuickOpenModule>>,
+    last_hidden_chat_surface: RwLock<Option<ChatSurface>>,
     recording_paused: AtomicBool,
 }
 
@@ -278,6 +359,7 @@ impl Default for GlobalShortcutState {
         Self {
             config: RwLock::new(QuickOpenShortcutConfig::default()),
             active_main_module: RwLock::new(None),
+            last_hidden_chat_surface: RwLock::new(None),
             recording_paused: AtomicBool::new(false),
         }
     }
@@ -293,8 +375,14 @@ impl GlobalShortcutState {
 
     pub(super) fn update_from_value(&self, value: &Value) -> std::result::Result<(), String> {
         let parsed = parse_quick_open_config(value)?;
+        let mut chat_floating_changed = false;
         if let Ok(mut guard) = self.config.write() {
+            chat_floating_changed =
+                guard.is_floating(QuickOpenModule::Chat) != parsed.is_floating(QuickOpenModule::Chat);
             *guard = parsed;
+        }
+        if chat_floating_changed {
+            self.set_last_hidden_chat_surface(None);
         }
         Ok(())
     }
@@ -309,6 +397,28 @@ impl GlobalShortcutState {
     pub(super) fn set_active_main_module(&self, module: Option<QuickOpenModule>) {
         if let Ok(mut guard) = self.active_main_module.write() {
             *guard = module;
+        }
+        if module != Some(QuickOpenModule::Chat) {
+            if let Ok(mut hidden) = self.last_hidden_chat_surface.write() {
+                if *hidden == Some(ChatSurface::MainWindow) {
+                    *hidden = None;
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(super) fn last_hidden_chat_surface(&self) -> Option<ChatSurface> {
+        self.last_hidden_chat_surface
+            .read()
+            .ok()
+            .and_then(|guard| *guard)
+    }
+
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(super) fn set_last_hidden_chat_surface(&self, surface: Option<ChatSurface>) {
+        if let Ok(mut guard) = self.last_hidden_chat_surface.write() {
+            *guard = surface;
         }
     }
 
@@ -818,6 +928,14 @@ mod tests {
             Some(QuickOpenModule::Chat)
         );
         assert_eq!(
+            QuickOpenModule::from_route(None, Some("/communication/window?room=abc")),
+            Some(QuickOpenModule::Chat)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(None, Some("/communication/room1")),
+            Some(QuickOpenModule::Chat)
+        );
+        assert_eq!(
             QuickOpenModule::from_route(Some(""), Some("/todo/")),
             Some(QuickOpenModule::Todo)
         );
@@ -1185,5 +1303,229 @@ mod tests {
             ),
             Some(QuickOpenModule::Chat)
         );
+    }
+
+    #[test]
+    fn chat_shortcut_toggle_arbitrates_main_detached_coexistence_and_symmetry() {
+        let focused = MainWindowSnapshot {
+            app_active: true,
+            visible: true,
+            minimized: false,
+            key_window: true,
+            full_screen: false,
+            has_attached_sheet: false,
+            on_active_space: true,
+        };
+        let hidden = MainWindowSnapshot {
+            app_active: false,
+            visible: false,
+            key_window: false,
+            ..focused
+        };
+        let base = ChatToggleContext {
+            prefer_floating: false,
+            recording_paused: false,
+            allow_toggle_hide: true,
+            main_window: hidden,
+            main_active_module: Some(QuickOpenModule::Chat),
+            main_settings_open: false,
+            main_has_other_visible_windows: false,
+            detached_alive: false,
+            detached_frontmost: false,
+            can_open_detached: true,
+            last_hidden_surface: None,
+        };
+
+        // Scenario A (floating: false & true): focused main /communication hides, then restores main symmetrically.
+        for prefer_floating in [false, true] {
+            assert_eq!(
+                decide_chat_shortcut_toggle(ChatToggleContext {
+                    prefer_floating,
+                    main_window: focused,
+                    ..base
+                }),
+                ChatToggleAction::HideMainWindow {
+                    hide_main_only: false,
+                    full_screen: false,
+                }
+            );
+            assert_eq!(
+                decide_chat_shortcut_toggle(ChatToggleContext {
+                    prefer_floating,
+                    last_hidden_surface: Some(ChatSurface::MainWindow),
+                    ..base
+                }),
+                ChatToggleAction::ShowMainWindow
+            );
+        }
+        // Scenario A edge: when main is on /todo and prefer_floating is true, open detached.
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                prefer_floating: true,
+                main_window: focused,
+                main_active_module: Some(QuickOpenModule::Todo),
+                ..base
+            }),
+            ChatToggleAction::ShowDetachedWindow {
+                floating: Some(true),
+            }
+        );
+
+        // Scenario B (floating: false & true): frontmost detached chat hides, then restores detached symmetrically.
+        for (prefer_floating, expected_floating) in [(false, None), (true, Some(true))] {
+            assert_eq!(
+                decide_chat_shortcut_toggle(ChatToggleContext {
+                    prefer_floating,
+                    main_window: MainWindowSnapshot {
+                        app_active: false,
+                        key_window: false,
+                        ..focused
+                    },
+                    detached_alive: true,
+                    detached_frontmost: true,
+                    ..base
+                }),
+                ChatToggleAction::ToggleFrontmostDetached
+            );
+            assert_eq!(
+                decide_chat_shortcut_toggle(ChatToggleContext {
+                    prefer_floating,
+                    detached_alive: true,
+                    detached_frontmost: false,
+                    last_hidden_surface: Some(ChatSurface::DetachedWindow),
+                    ..base
+                }),
+                ChatToggleAction::ShowDetachedWindow {
+                    floating: expected_floating,
+                }
+            );
+        }
+        // If detached was closed after being hidden and prefer_floating is false, fall back to main window.
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                prefer_floating: false,
+                detached_alive: false,
+                last_hidden_surface: Some(ChatSurface::DetachedWindow),
+                ..base
+            }),
+            ChatToggleAction::ShowMainWindow
+        );
+
+        // Scenario C: main /communication and detached both alive; detached takes priority when frontmost.
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                prefer_floating: false,
+                main_window: focused,
+                detached_alive: true,
+                detached_frontmost: true,
+                ..base
+            }),
+            ChatToggleAction::ToggleFrontmostDetached
+        );
+        // Once detached hides, main /communication focused hides main only if other windows remain visible.
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                prefer_floating: false,
+                main_window: focused,
+                main_has_other_visible_windows: true,
+                detached_alive: true,
+                detached_frontmost: false,
+                ..base
+            }),
+            ChatToggleAction::HideMainWindow {
+                hide_main_only: true,
+                full_screen: false,
+            }
+        );
+
+        // Fullscreen, settings_open, attached_sheet, recording_paused, allow_toggle_hide=false, local-only.
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                main_window: MainWindowSnapshot {
+                    full_screen: true,
+                    ..focused
+                },
+                ..base
+            }),
+            ChatToggleAction::HideMainWindow {
+                hide_main_only: false,
+                full_screen: true,
+            }
+        );
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                main_window: focused,
+                main_settings_open: true,
+                ..base
+            }),
+            ChatToggleAction::ShowMainWindow
+        );
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                main_window: MainWindowSnapshot {
+                    has_attached_sheet: true,
+                    ..focused
+                },
+                ..base
+            }),
+            ChatToggleAction::ShowMainWindow
+        );
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                recording_paused: true,
+                detached_alive: true,
+                detached_frontmost: true,
+                ..base
+            }),
+            ChatToggleAction::Ignore
+        );
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                allow_toggle_hide: false,
+                detached_alive: true,
+                detached_frontmost: true,
+                ..base
+            }),
+            ChatToggleAction::ShowMainWindow
+        );
+        assert_eq!(
+            decide_chat_shortcut_toggle(ChatToggleContext {
+                prefer_floating: true,
+                can_open_detached: false,
+                main_window: hidden,
+                ..base
+            }),
+            ChatToggleAction::ShowMainWindow
+        );
+    }
+
+    #[test]
+    fn global_shortcut_state_tracks_and_clears_last_hidden_chat_surface() {
+        let state = GlobalShortcutState::default();
+        assert_eq!(state.last_hidden_chat_surface(), None);
+
+        state.set_active_main_module(Some(QuickOpenModule::Chat));
+        state.set_last_hidden_chat_surface(Some(ChatSurface::MainWindow));
+        state.set_active_main_module(Some(QuickOpenModule::Chat));
+        assert_eq!(state.last_hidden_chat_surface(), Some(ChatSurface::MainWindow));
+
+        state.set_active_main_module(Some(QuickOpenModule::Todo));
+        assert_eq!(state.last_hidden_chat_surface(), None);
+
+        state.set_last_hidden_chat_surface(Some(ChatSurface::DetachedWindow));
+        state.set_active_main_module(Some(QuickOpenModule::Todo));
+        assert_eq!(
+            state.last_hidden_chat_surface(),
+            Some(ChatSurface::DetachedWindow)
+        );
+
+        state
+            .update_from_value(&json!({
+                "items": {
+                    "toggle-chat": { "shortcut": "CommandOrControl+Shift+L", "floating": true }
+                }
+            }))
+            .unwrap();
+        assert_eq!(state.last_hidden_chat_surface(), None);
     }
 }

@@ -313,6 +313,150 @@ static BOOL WaoChatResponderInWebView(NSResponder *responder, WKWebView *view) {
 
 @end
 
+static const NSUInteger kWaoChatMaxTrackedApps = 8;
+
+@interface WaoChatPreviousAppTracker : NSObject
+@property(nonatomic, strong) NSMutableArray<NSRunningApplication *> *history;
+@property(nonatomic, strong) id observer;
+@end
+
+@implementation WaoChatPreviousAppTracker
+
++ (instancetype)shared {
+    static WaoChatPreviousAppTracker *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [WaoChatPreviousAppTracker new];
+        instance.history = [NSMutableArray array];
+    });
+    return instance;
+}
+
+- (void)recordApplication:(NSRunningApplication *)app {
+    if (!app) {
+        return;
+    }
+    pid_t pid = app.processIdentifier;
+    if (pid <= 0 || pid == getpid()) {
+        return;
+    }
+    if (app.terminated || app.activationPolicy != NSApplicationActivationPolicyRegular) {
+        return;
+    }
+    for (NSInteger i = (NSInteger)self.history.count - 1; i >= 0; i--) {
+        NSRunningApplication *existing = self.history[(NSUInteger)i];
+        if (existing.terminated || existing.processIdentifier == pid) {
+            [self.history removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+    [self.history addObject:app];
+    while (self.history.count > kWaoChatMaxTrackedApps) {
+        [self.history removeObjectAtIndex:0];
+    }
+}
+
+- (void)recordCurrentFrontmostIfExternal {
+    [self recordApplication:NSWorkspace.sharedWorkspace.frontmostApplication];
+}
+
+- (void)install {
+    if (self.observer) {
+        return;
+    }
+    [self recordCurrentFrontmostIfExternal];
+    __weak typeof(self) weakSelf = self;
+    self.observer = [NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+        NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+        [weakSelf recordApplication:app];
+    }];
+}
+
+- (BOOL)activateApplication:(NSRunningApplication *)target {
+    if (!target || target.terminated || target.hidden) {
+        return NO;
+    }
+    if (target.processIdentifier <= 0 || target.processIdentifier == getpid()) {
+        return NO;
+    }
+    if (target.activationPolicy != NSApplicationActivationPolicyRegular) {
+        return NO;
+    }
+    BOOL activated = NO;
+    if (@available(macOS 14.0, *)) {
+        [NSApp yieldActivationToApplication:target];
+        activated = [target activateWithOptions:0];
+    }
+    if (!activated) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        activated = [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    }
+    return activated;
+}
+
+- (BOOL)restorePreviousFocusWithPreferredPid:(pid_t)preferredPid {
+    if (preferredPid > 0 && preferredPid != getpid()) {
+        NSRunningApplication *preferred =
+            [NSRunningApplication runningApplicationWithProcessIdentifier:preferredPid];
+        if ([self activateApplication:preferred]) {
+            return YES;
+        }
+    }
+    for (NSInteger i = (NSInteger)self.history.count - 1; i >= 0; i--) {
+        NSRunningApplication *candidate = self.history[(NSUInteger)i];
+        if (candidate.terminated) {
+            [self.history removeObjectAtIndex:(NSUInteger)i];
+            continue;
+        }
+        if ([self activateApplication:candidate]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)activateAnyFallbackRegularApp {
+    NSRunningApplication *finder = nil;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (app.terminated || app.hidden) {
+            continue;
+        }
+        if (app.processIdentifier <= 0 || app.processIdentifier == getpid()) {
+            continue;
+        }
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular) {
+            continue;
+        }
+        if ([app.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
+            finder = app;
+            continue;
+        }
+        if ([self activateApplication:app]) {
+            return YES;
+        }
+    }
+    return finder ? [self activateApplication:finder] : NO;
+}
+
+@end
+
+static void WriteChatReply(NSString *seq, NSString *status) {
+    if (seq.length == 0 || status.length == 0) {
+        return;
+    }
+    NSString *line = [NSString stringWithFormat:@"WAO_CHAT_REPLY:%@:%@\n", seq, status];
+    const char *utf8 = line.UTF8String;
+    if (utf8) {
+        fputs(utf8, stdout);
+        fflush(stdout);
+    }
+}
+
 @interface WaoChatAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
 @property(nonatomic, assign) NSInteger port;
 @property(nonatomic, copy) NSString *token;
@@ -323,6 +467,8 @@ static BOOL WaoChatResponderInWebView(NSResponder *responder, WKWebView *view) {
 @property(nonatomic, strong) WaoChatSchemeHandler *schemeHandler;
 @property(nonatomic, strong) WaoChatCustomUndoMonitor *customUndoMonitor;
 @property(nonatomic) NSTimeInterval activatingUntil;
+@property(nonatomic) BOOL desiredFloating;
+@property(nonatomic) pid_t returnPid;
 @end
 
 @implementation WaoChatAppDelegate
@@ -388,7 +534,11 @@ static NSColor *ColorFromHexString(NSString *raw) {
 }
 
 - (void)applyFloatingMode:(BOOL)enableFloating {
+    self.desiredFloating = enableFloating;
     if (!self.window) {
+        return;
+    }
+    if ((self.window.styleMask & NSWindowStyleMaskFullScreen) != 0) {
         return;
     }
     NSWindowLevel targetLevel = enableFloating ? NSFloatingWindowLevel : NSNormalWindowLevel;
@@ -404,6 +554,66 @@ static NSColor *ColorFromHexString(NSString *raw) {
     if (self.window.collectionBehavior != behavior) {
         self.window.collectionBehavior = behavior;
     }
+}
+
+- (void)rememberReturnAppWithHintPid:(pid_t)hintPid {
+    [[WaoChatPreviousAppTracker shared] recordCurrentFrontmostIfExternal];
+    if (NSApp.isActive) {
+        return;
+    }
+    if (hintPid > 0 && hintPid != getpid()) {
+        self.returnPid = hintPid;
+        return;
+    }
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (front && !front.terminated && front.processIdentifier > 0 &&
+        front.processIdentifier != getpid() &&
+        front.activationPolicy == NSApplicationActivationPolicyRegular) {
+        self.returnPid = front.processIdentifier;
+    }
+}
+
+- (BOOL)isChatWindowForegroundFocused {
+    if (!self.window || !self.window.isVisible || self.window.isMiniaturized ||
+        self.window.attachedSheet != nil || NSApp.modalWindow != nil ||
+        !self.window.isOnActiveSpace) {
+        return NO;
+    }
+    BOOL settledKey = NSApp.isActive && self.window.isKeyWindow;
+    if (settledKey) {
+        self.activatingUntil = 0;
+    }
+    BOOL frontmostSelf =
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+    BOOL pendingActivation =
+        ([NSProcessInfo.processInfo systemUptime] < self.activatingUntil &&
+         NSApp.keyWindow == nil);
+    BOOL activeOrFrontmost = NSApp.isActive || frontmostSelf;
+    BOOL windowActive = self.window.isKeyWindow || self.window.isMainWindow ||
+                        (frontmostSelf && (pendingActivation || NSApp.keyWindow == nil));
+    return activeOrFrontmost && windowActive;
+}
+
+- (void)hideChatWindow {
+    self.activatingUntil = 0;
+    [self.customUndoMonitor resetFocus];
+    pid_t preferredPid = self.returnPid;
+    self.returnPid = 0;
+    WaoChatPreviousAppTracker *tracker = [WaoChatPreviousAppTracker shared];
+    BOOL isFullScreen = self.window && (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (isFullScreen) {
+        // Never orderOut or hide a native fullscreen window in place.
+        BOOL restored = [tracker restorePreviousFocusWithPreferredPid:preferredPid];
+        if (!restored) {
+            restored = [tracker activateAnyFallbackRegularApp];
+        }
+        if (!restored) {
+            [NSApp hide:nil];
+        }
+        return;
+    }
+    [tracker restorePreviousFocusWithPreferredPid:preferredPid];
+    [NSApp hide:nil];
 }
 
 - (void)activateChatWindow {
@@ -480,27 +690,41 @@ static NSColor *ColorFromHexString(NSString *raw) {
             if ([line isEqualToString:@"QUIT"]) {
                 break;
             }
-            if ([line isEqualToString:@"TOGGLE"]) {
+            if ([line isEqualToString:@"TOGGLE"] || [line hasPrefix:@"TOGGLE:"]) {
+                NSArray<NSString *> *parts = [line componentsSeparatedByString:@":"];
+                NSString *seq = (parts.count >= 2 && IsDigitsOnly(parts[1])) ? parts[1] : @"";
+                pid_t returnPid = parts.count >= 3 ? (pid_t)[parts[2] intValue] : 0;
+                NSString *floatingOpt = parts.count >= 4 ? parts[3] : @"keep";
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    BOOL settledKey = NSApp.isActive && self.window.isKeyWindow;
-                    if (settledKey) {
-                        self.activatingUntil = 0;
-                    }
-                    BOOL frontmostSelf =
-                        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
-                    BOOL pendingActivation =
-                        ([NSProcessInfo.processInfo systemUptime] < self.activatingUntil &&
-                         self.window.isVisible && !self.window.isMiniaturized && NSApp.keyWindow == nil);
-                    BOOL appActive = NSApp.isActive || (frontmostSelf && (pendingActivation || self.window.isKeyWindow));
-                    BOOL windowKey = self.window.isKeyWindow || (frontmostSelf && pendingActivation);
-                    if (appActive && windowKey && self.window.isVisible &&
-                        !self.window.isMiniaturized && self.window.isOnActiveSpace && !self.window.attachedSheet) {
-                        self.activatingUntil = 0;
-                        [self.customUndoMonitor resetFocus];
-                        [NSApp hide:nil];
+                    if ([self isChatWindowForegroundFocused]) {
+                        [self hideChatWindow];
+                        WriteChatReply(seq, @"HIDDEN");
                     } else {
+                        if ([floatingOpt isEqualToString:@"1"]) {
+                            [self applyFloatingMode:YES];
+                        } else if ([floatingOpt isEqualToString:@"0"]) {
+                            [self applyFloatingMode:NO];
+                        }
+                        [self rememberReturnAppWithHintPid:returnPid];
                         [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+                        WriteChatReply(seq, @"SHOWN");
                     }
+                });
+            } else if ([line isEqualToString:@"SHOW"] || [line hasPrefix:@"SHOW:"]) {
+                NSArray<NSString *> *parts = [line componentsSeparatedByString:@":"];
+                NSString *seq = (parts.count >= 2 && IsDigitsOnly(parts[1])) ? parts[1] : @"";
+                pid_t returnPid = parts.count >= 3 ? (pid_t)[parts[2] intValue] : 0;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self rememberReturnAppWithHintPid:returnPid];
+                    [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+                    WriteChatReply(seq, @"SHOWN");
+                });
+            } else if ([line isEqualToString:@"HIDE"] || [line hasPrefix:@"HIDE:"]) {
+                NSArray<NSString *> *parts = [line componentsSeparatedByString:@":"];
+                NSString *seq = (parts.count >= 2 && IsDigitsOnly(parts[1])) ? parts[1] : @"";
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self hideChatWindow];
+                    WriteChatReply(seq, @"HIDDEN");
                 });
             } else if ([line isEqualToString:@"FLOATING:1"] || [line isEqualToString:@"FLOATING:0"]) {
                 BOOL enableFloating = [line isEqualToString:@"FLOATING:1"];
@@ -509,6 +733,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
                 });
             } else if ([line isEqualToString:@"RESTORE-FOCUS"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    [self rememberReturnAppWithHintPid:0];
                     [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
                 });
             } else if ([line hasPrefix:@"FOCUS:"]) {
@@ -521,6 +746,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
                     message = [payload substringFromIndex:sep.location + 1];
                 }
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    [self rememberReturnAppWithHintPid:0];
                     [self focusWithRoom:room message:message notifyWhenEmpty:YES];
                 });
             } else if ([line hasPrefix:@"BADGE:"]) {
@@ -663,8 +889,33 @@ static NSColor *ColorFromHexString(NSString *raw) {
     NSURL *entryUrl = [NSURL URLWithString:[NSString stringWithFormat:@"%@://localhost/index.html?%@", kScheme, query]];
     [self.webView loadRequest:[NSURLRequest requestWithURL:entryUrl]];
 
+    [[WaoChatPreviousAppTracker shared] install];
+    const char *initialReturnPidEnv = getenv("WAO_INITIAL_RETURN_PID");
+    pid_t initialReturnPid = initialReturnPidEnv ? (pid_t)atoi(initialReturnPidEnv) : 0;
+    [self rememberReturnAppWithHintPid:initialReturnPid];
+
     [self activateChatWindow];
     [self startStdinControlLoop];
+}
+
+- (void)windowDidExitFullScreen:(NSNotification *)notification {
+    if (notification.object == self.window) {
+        [self applyFloatingMode:self.desiredFloating];
+    }
+}
+
+- (void)applicationDidUnhide:(NSNotification *)notification {
+    (void)notification;
+    if (self.window && !self.window.isVisible && !self.window.isMiniaturized) {
+        [self.window makeKeyAndOrderFront:nil];
+    }
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    (void)notification;
+    if (self.window && !self.window.isVisible && !self.window.isMiniaturized) {
+        [self.window makeKeyAndOrderFront:nil];
+    }
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
@@ -675,6 +926,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
     (void)flag;
+    [self rememberReturnAppWithHintPid:0];
     [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
     return YES;
 }

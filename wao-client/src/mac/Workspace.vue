@@ -1925,6 +1925,23 @@ function syncQuickConfigToNative() {
   }).catch(() => {});
 }
 
+function currentMainRouteForToggle(): { module: string | null; path: string } {
+  const livePath =
+    typeof window !== "undefined" && typeof window.location?.pathname === "string"
+      ? window.location.pathname
+      : "";
+  if (activeMainRoute.module) {
+    return {
+      module: activeMainRoute.module,
+      path: activeMainRoute.path || livePath,
+    };
+  }
+  if (livePath && livePath !== "/") {
+    return { module: null, path: livePath };
+  }
+  return { module: null, path: activeMainRoute.path };
+}
+
 async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
   const fromGlobalShortcut = options?.fromGlobalShortcut === true;
   if (fromGlobalShortcut && (isShortcutRecordingPaused() || recordingShortcutId.value !== null)) {
@@ -2024,6 +2041,57 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
         return;
       }
 
+      // On macOS, arbitrate toggle-chat against both main window (/communication)
+      // and detached chat window before falling into the configured floating branch.
+      if (kind === "toggle-chat" && !windows && isTauri() && fromGlobalShortcut) {
+        const mainRoute = currentMainRouteForToggle();
+        const decision = await invoke<{ action?: string; floating?: boolean }>("workspace", {
+          action: "quick_main_toggle",
+          profile: "",
+          args: {
+            kind,
+            toggle: true,
+            floating,
+            canConnectDetached:
+              session.value.profile !== "local" &&
+              (session.value.online || !!session.value.canConnect),
+            settingsOpen: settings.value,
+            activeModule: mainRoute.module,
+            activePath: mainRoute.path,
+          },
+        }).catch(() => null);
+        if (
+          decision?.action === "hidden" ||
+          decision?.action === "ignore" ||
+          decision?.action === "detached_shown"
+        ) {
+          return;
+        }
+        if (decision?.action === "open_detached") {
+          if (session.value.profile !== "local") {
+            try {
+              if (!session.value.online) await ensureConnected(true);
+              await call("open_communication", {
+                toggle: true,
+                floating: typeof decision.floating === "boolean" ? decision.floating : floating,
+              });
+            } catch (cause) {
+              error.value = String(cause);
+            }
+          }
+          return;
+        }
+        if (decision?.action === "show") {
+          if (settings.value && !busy.value) popup.value?.close();
+          const targetDef = getQuickOpenDefinition(kind);
+          syncActiveModule({ module: targetDef.tabKey, path: targetDef.route });
+          window.dispatchEvent(
+            new CustomEvent("wao-local-quick", { detail: { kind, floating: false } }),
+          );
+          return;
+        }
+      }
+
       if (floating) {
         if (kind === "note") {
           if (await openQuickNote()) return;
@@ -2057,10 +2125,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
 
       // Main-window dispatch (floating: false, or fallback when native floating window is unavailable)
       if (!windows && isTauri() && fromGlobalShortcut) {
-        const fallbackPath =
-          !activeMainRoute.module && !activeMainRoute.path && typeof window !== "undefined"
-            ? window.location.pathname
-            : activeMainRoute.path;
+        const mainRoute = currentMainRouteForToggle();
         const decision = await invoke<{ action?: string }>("workspace", {
           action: "quick_main_toggle",
           profile: "",
@@ -2068,8 +2133,8 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
             kind,
             toggle: true,
             settingsOpen: settings.value,
-            activeModule: activeMainRoute.module,
-            activePath: fallbackPath,
+            activeModule: mainRoute.module,
+            activePath: mainRoute.path,
           },
         }).catch(() => null);
         if (decision?.action === "hidden" || decision?.action === "ignore") {
@@ -2079,7 +2144,9 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
           if (settings.value && !busy.value) popup.value?.close();
           const targetDef = getQuickOpenDefinition(kind);
           syncActiveModule({ module: targetDef.tabKey, path: targetDef.route });
-          window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind, floating } }));
+          window.dispatchEvent(
+            new CustomEvent("wao-local-quick", { detail: { kind, floating: false } }),
+          );
           return;
         }
       }

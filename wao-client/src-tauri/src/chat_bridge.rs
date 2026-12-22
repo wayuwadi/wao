@@ -7,8 +7,8 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -19,10 +19,26 @@ const BRIDGE_HEADER: &str = "x-wao-bridge-token";
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 256;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChatToggleOutcome {
+    Hidden,
+    Shown,
+    Unknown,
+}
+
+#[derive(Default)]
+struct ReplyWaiter {
+    latest: Mutex<Option<(u64, ChatToggleOutcome)>>,
+    condvar: Condvar,
+}
+
 struct HelperSession {
     label: String,
     child: Child,
     stdin: ChildStdin,
+    reply: Arc<ReplyWaiter>,
+    next_seq: u64,
+    last_activated_at: Option<Instant>,
 }
 
 struct BridgeServer {
@@ -625,6 +641,66 @@ pub(super) fn restore_focus(label: &str) {
     }
 }
 
+pub(super) fn parse_helper_reply_line(line: &str) -> Option<(u64, ChatToggleOutcome)> {
+    let rest = line
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("WAO_CHAT_REPLY:")?;
+    let (seq_str, status) = rest.split_once(':')?;
+    let seq = seq_str.parse::<u64>().ok()?;
+    let outcome = match status {
+        "HIDDEN" => ChatToggleOutcome::Hidden,
+        "SHOWN" => ChatToggleOutcome::Shown,
+        _ => ChatToggleOutcome::Unknown,
+    };
+    Some((seq, outcome))
+}
+
+pub(super) fn format_toggle_command(
+    seq: u64,
+    return_pid: i32,
+    floating_opt: Option<bool>,
+) -> String {
+    let safe_pid = return_pid.max(0);
+    let floating_token = match floating_opt {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "keep",
+    };
+    format!("TOGGLE:{seq}:{safe_pid}:{floating_token}")
+}
+
+pub(super) fn format_show_command(seq: u64, return_pid: i32) -> String {
+    let safe_pid = return_pid.max(0);
+    format!("SHOW:{seq}:{safe_pid}")
+}
+
+fn wait_for_reply(reply: &ReplyWaiter, seq: u64, timeout: Duration) -> ChatToggleOutcome {
+    let deadline = Instant::now() + timeout;
+    let Ok(mut guard) = reply.latest.lock() else {
+        return ChatToggleOutcome::Unknown;
+    };
+    loop {
+        if let Some((got_seq, outcome)) = *guard {
+            if got_seq == seq {
+                return outcome;
+            }
+            if got_seq > seq {
+                return ChatToggleOutcome::Unknown;
+            }
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return ChatToggleOutcome::Unknown;
+        };
+        if remaining.is_zero() {
+            return ChatToggleOutcome::Unknown;
+        }
+        let Ok((next_guard, _)) = reply.condvar.wait_timeout(guard, remaining) else {
+            return ChatToggleOutcome::Unknown;
+        };
+        guard = next_guard;
+    }
+}
+
 pub(super) fn is_open(label: &str) -> bool {
     let Ok(mut mgr) = manager().lock() else {
         return false;
@@ -635,6 +711,102 @@ pub(super) fn is_open(label: &str) -> bool {
     mgr.session.as_ref().is_some_and(|s| s.label == label)
 }
 
+pub(super) fn is_frontmost_or_activating(
+    label: &str,
+    frontmost_pid: i32,
+    main_chat_focused: bool,
+) -> bool {
+    let Ok(mut mgr) = manager().lock() else {
+        return false;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return false;
+    }
+    let Some(session) = mgr.session.as_ref().filter(|s| s.label == label) else {
+        return false;
+    };
+    if frontmost_pid > 0 && session.child.id() == frontmost_pid as u32 {
+        return true;
+    }
+    !main_chat_focused
+        && session
+            .last_activated_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+}
+
+pub(super) fn toggle_existing(
+    label: &str,
+    apply_floating: Option<bool>,
+    return_pid: i32,
+) -> Result<ChatToggleOutcome> {
+    let (seq, child_pid, reply) = {
+        let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
+        if !refresh_session_alive(&mut mgr) {
+            return Err("独立消息窗口已关闭".into());
+        }
+        let Some(session) = mgr.session.as_mut().filter(|s| s.label == label) else {
+            return Err("独立消息窗口已关闭".into());
+        };
+        let seq = session.next_seq;
+        session.next_seq = session.next_seq.saturating_add(1);
+        let cmd = format_toggle_command(seq, return_pid, apply_floating);
+        let child_pid = session.child.id();
+        let reply = Arc::clone(&session.reply);
+        writeln!(session.stdin, "{cmd}")?;
+        session.stdin.flush()?;
+        (seq, child_pid, reply)
+    };
+    let outcome = wait_for_reply(&reply, seq, Duration::from_millis(600));
+    if let Ok(mut mgr) = manager().lock() {
+        if let Some(session) = mgr
+            .session
+            .as_mut()
+            .filter(|s| s.label == label && s.child.id() == child_pid)
+        {
+            match outcome {
+                ChatToggleOutcome::Hidden => session.last_activated_at = None,
+                ChatToggleOutcome::Shown => session.last_activated_at = Some(Instant::now()),
+                ChatToggleOutcome::Unknown => {}
+            }
+        }
+    }
+    if outcome == ChatToggleOutcome::Shown {
+        super::yield_activation_to_pid(child_pid);
+    }
+    Ok(outcome)
+}
+
+pub(super) fn show_existing(
+    label: &str,
+    apply_floating: Option<bool>,
+    return_pid: i32,
+) -> Result<ChatToggleOutcome> {
+    let (seq, child_pid, reply) = {
+        let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
+        if !refresh_session_alive(&mut mgr) {
+            return Err("独立消息窗口已关闭".into());
+        }
+        let Some(session) = mgr.session.as_mut().filter(|s| s.label == label) else {
+            return Err("独立消息窗口已关闭".into());
+        };
+        let seq = session.next_seq;
+        session.next_seq = session.next_seq.saturating_add(1);
+        let child_pid = session.child.id();
+        let reply = Arc::clone(&session.reply);
+        if let Some(floating) = apply_floating {
+            let floating_cmd = if floating { "FLOATING:1" } else { "FLOATING:0" };
+            writeln!(session.stdin, "{floating_cmd}")?;
+        }
+        let cmd = format_show_command(seq, return_pid);
+        writeln!(session.stdin, "{cmd}")?;
+        session.stdin.flush()?;
+        session.last_activated_at = Some(Instant::now());
+        (seq, child_pid, reply)
+    };
+    super::yield_activation_to_pid(child_pid);
+    Ok(wait_for_reply(&reply, seq, Duration::from_millis(600)))
+}
+
 pub(super) fn open_or_focus(
     app: &tauri::AppHandle,
     label: &str,
@@ -643,6 +815,12 @@ pub(super) fn open_or_focus(
     toggle: bool,
     floating: bool,
 ) -> Result<()> {
+    let return_pid = super::frontmost_app_pid();
+    if toggle && room.is_empty() && message.is_none() && is_open(label) {
+        if toggle_existing(label, Some(floating), return_pid).is_ok() {
+            return Ok(());
+        }
+    }
     let focus_cmd = match message {
         None if toggle && room.is_empty() => "TOGGLE".to_owned(),
         Some(seq) => format!("FOCUS:{room}:{seq}"),
@@ -659,6 +837,7 @@ pub(super) fn open_or_focus(
                         && writeln!(session.stdin, "{focus_cmd}").is_ok()
                         && session.stdin.flush().is_ok()
                     {
+                        session.last_activated_at = Some(Instant::now());
                         drop(mgr);
                         super::yield_activation_to_pid(child_pid);
                         return Ok(());
@@ -684,6 +863,9 @@ pub(super) fn open_or_focus(
         .env("WAO_BRIDGE_TOKEN", token)
         .env("WAO_INITIAL_ROOM", room)
         .env("WAO_INITIAL_FLOATING", if floating { "1" } else { "0" });
+    if return_pid > 0 {
+        command.env("WAO_INITIAL_RETURN_PID", return_pid.to_string());
+    }
     if let Some(seq) = message {
         command.env("WAO_INITIAL_MESSAGE", seq.to_string());
     }
@@ -692,11 +874,35 @@ pub(super) fn open_or_focus(
     }
     let mut child = command
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
     let child_pid = child.id();
     let stdin = child.stdin.take().ok_or("无法建立消息进程控制通道")?;
+    let reply = Arc::new(ReplyWaiter::default());
+    if let Some(stdout) = child.stdout.take() {
+        let reply_reader = Arc::clone(&reply);
+        let _ = std::thread::Builder::new()
+            .name("wao-chat-reply".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if let Some(parsed) = parse_helper_reply_line(&line) {
+                                if let Ok(mut guard) = reply_reader.latest.lock() {
+                                    *guard = Some(parsed);
+                                }
+                                reply_reader.condvar.notify_all();
+                            }
+                        }
+                    }
+                }
+            });
+    }
 
     let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
     terminate_session(&mut mgr);
@@ -709,6 +915,9 @@ pub(super) fn open_or_focus(
         label: label.to_owned(),
         child,
         stdin,
+        reply,
+        next_seq: 1,
+        last_activated_at: Some(Instant::now()),
     });
     drop(mgr);
     super::yield_activation_to_pid(child_pid);
@@ -1048,5 +1257,29 @@ mod tests {
         assert!(raw_head.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(raw_head.contains("Content-Length: 100\r\n"));
         assert!(raw_head.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn helper_reply_parser_and_command_formatters_work() {
+        assert_eq!(
+            parse_helper_reply_line("WAO_CHAT_REPLY:7:HIDDEN\n"),
+            Some((7, ChatToggleOutcome::Hidden))
+        );
+        assert_eq!(
+            parse_helper_reply_line("WAO_CHAT_REPLY:12:SHOWN\r\n"),
+            Some((12, ChatToggleOutcome::Shown))
+        );
+        assert_eq!(
+            parse_helper_reply_line("WAO_CHAT_REPLY:3:OTHER"),
+            Some((3, ChatToggleOutcome::Unknown))
+        );
+        assert_eq!(parse_helper_reply_line("WAO_CHAT_REPLY:bad:HIDDEN"), None);
+        assert_eq!(parse_helper_reply_line("some debug log line"), None);
+
+        assert_eq!(format_toggle_command(5, 1234, None), "TOGGLE:5:1234:keep");
+        assert_eq!(format_toggle_command(6, 5678, Some(true)), "TOGGLE:6:5678:1");
+        assert_eq!(format_toggle_command(7, -10, Some(false)), "TOGGLE:7:0:0");
+        assert_eq!(format_show_command(8, 4321), "SHOW:8:4321");
+        assert_eq!(format_show_command(9, -5), "SHOW:9:0");
     }
 }

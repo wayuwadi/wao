@@ -24,11 +24,25 @@ static NSTimeInterval sWaoActivatingUntil = 0;
     return instance;
 }
 
+static BOOL wao_is_own_chat_helper_app(NSRunningApplication *app) {
+    if (!app) return NO;
+    NSString *ownBundle = NSBundle.mainBundle.bundleIdentifier.lowercaseString;
+    NSString *appBundle = app.bundleIdentifier.lowercaseString;
+    if (ownBundle.length > 0 && appBundle.length > 0 &&
+        ([appBundle isEqualToString:ownBundle] ||
+         [appBundle isEqualToString:[ownBundle stringByAppendingString:@".chat"]])) {
+        return YES;
+    }
+    NSString *execName = app.executableURL.lastPathComponent;
+    return [execName isEqualToString:@"wao-chat-helper"];
+}
+
 - (void)recordApplication:(NSRunningApplication *)app {
     if (!app) return;
     pid_t pid = app.processIdentifier;
     if (pid <= 0 || pid == getpid()) return;
     if (app.terminated || app.activationPolicy != NSApplicationActivationPolicyRegular) return;
+    if (wao_is_own_chat_helper_app(app)) return;
 
     for (NSInteger i = (NSInteger)self.history.count - 1; i >= 0; i--) {
         NSRunningApplication *existing = self.history[(NSUInteger)i];
@@ -64,6 +78,7 @@ static NSTimeInterval sWaoActivatingUntil = 0;
     if (!target || target.terminated || target.hidden) return NO;
     if (target.processIdentifier <= 0 || target.processIdentifier == getpid()) return NO;
     if (target.activationPolicy != NSApplicationActivationPolicyRegular) return NO;
+    if (wao_is_own_chat_helper_app(target)) return NO;
 
     BOOL activated = NO;
     if (@available(macOS 14.0, *)) {
@@ -106,6 +121,7 @@ static NSTimeInterval sWaoActivatingUntil = 0;
         if (app.terminated || app.hidden) continue;
         if (app.processIdentifier <= 0 || app.processIdentifier == getpid()) continue;
         if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+        if (wao_is_own_chat_helper_app(app)) continue;
         if ([app.bundleIdentifier isEqualToString:@"com.apple.finder"]) {
             finder = app;
             continue;
@@ -138,6 +154,17 @@ void wao_record_frontmost_external_app(void) {
     });
 }
 
+int wao_frontmost_app_pid(void) {
+    __block pid_t result = 0;
+    wao_run_main_sync(^{
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (front && !front.terminated && front.processIdentifier > 0) {
+            result = front.processIdentifier;
+        }
+    });
+    return (int)result;
+}
+
 int wao_capture_external_frontmost_pid(void) {
     __block pid_t result = 0;
     wao_run_main_sync(^{
@@ -146,7 +173,8 @@ int wao_capture_external_frontmost_pid(void) {
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (front && !front.terminated && front.processIdentifier > 0 &&
             front.processIdentifier != getpid() &&
-            front.activationPolicy == NSApplicationActivationPolicyRegular) {
+            front.activationPolicy == NSApplicationActivationPolicyRegular &&
+            !wao_is_own_chat_helper_app(front)) {
             result = front.processIdentifier;
         }
     });
@@ -176,7 +204,8 @@ void wao_remember_window_return_app(void *ptr) {
             NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
             pid_t pid = (front && !front.terminated && front.processIdentifier > 0 &&
                          front.processIdentifier != getpid() &&
-                         front.activationPolicy == NSApplicationActivationPolicyRegular)
+                         front.activationPolicy == NSApplicationActivationPolicyRegular &&
+                         !wao_is_own_chat_helper_app(front))
                 ? front.processIdentifier
                 : 0;
             objc_setAssociatedObject(window, kWaoWindowReturnPidKey, pid > 0 ? @(pid) : nil,
@@ -214,8 +243,12 @@ int wao_window_focus_state(void *ptr) {
             (sWaoActivatingWindow == window &&
              [NSProcessInfo.processInfo systemUptime] < sWaoActivatingUntil &&
              window.isVisible && !window.isMiniaturized && NSApp.keyWindow == nil);
-        BOOL appActive = NSApp.isActive || (pendingActivation && frontmostSelf);
-        BOOL keyWindow = window.isKeyWindow || (pendingActivation && frontmostSelf);
+        BOOL mainWindowFallback =
+            (window.isMainWindow && NSApp.keyWindow == nil &&
+             window.isVisible && !window.isMiniaturized &&
+             (NSApp.isActive || frontmostSelf));
+        BOOL appActive = NSApp.isActive || ((pendingActivation || mainWindowFallback) && frontmostSelf);
+        BOOL keyWindow = window.isKeyWindow || (pendingActivation && frontmostSelf) || mainWindowFallback;
 
         if (appActive) bits |= (1 << 0);
         if (window.isVisible) bits |= (1 << 1);
@@ -329,11 +362,10 @@ void wao_hide_window_and_restore_focus(void *ptr, int is_main, int has_other_vis
             // macOS slides cleanly back to its Space.
             BOOL restored = [tracker restorePreviousFocusWithPreferredPid:preferredPid];
             if (!restored) {
-                if (!has_other_visible_windows) {
-                    [NSApp hide:nil];
-                } else {
-                    [tracker activateAnyFallbackRegularApp];
-                }
+                restored = [tracker activateAnyFallbackRegularApp];
+            }
+            if (!restored && !has_other_visible_windows) {
+                [NSApp hide:nil];
             }
             return;
         }
@@ -342,8 +374,12 @@ void wao_hide_window_and_restore_focus(void *ptr, int is_main, int has_other_vis
 
         if (is_main) {
             BOOL restored = [tracker restorePreviousFocusWithPreferredPid:0];
-            if (!restored && !has_other_visible_windows) {
-                [NSApp hide:nil];
+            if (!restored) {
+                if (!has_other_visible_windows) {
+                    [NSApp hide:nil];
+                } else {
+                    [tracker activateAnyFallbackRegularApp];
+                }
             }
             return;
         }

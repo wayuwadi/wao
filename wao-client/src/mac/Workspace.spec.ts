@@ -1390,6 +1390,164 @@ it("全局快捷键二次按下主窗模式完整状态机：后台/隐藏唤起
   }
 });
 
+it("⌘⇧L 跨模式仲裁：主窗已在聊天页时即使 floating=true 也隐藏主窗并对称恢复，独立窗在前台时即使 floating=false 也隐藏独立窗，且修正过时 activeMainRoute", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  const { register } = await import("@tauri-apps/plugin-global-shortcut");
+  const { createDefaultQuickOpenConfig, writeQuickOpenConfig } = await import(
+    "../../../wao-web/src/utils/globalQuickShortcuts"
+  );
+
+  let mainFocused = false;
+  let mainRouteModule: string | null = null;
+  let detachedAlive = false;
+  let detachedFrontmost = false;
+  let lastHiddenSurface: "main" | "detached" | null = null;
+  const toggleCalls: Array<Record<string, unknown>> = [];
+  const openCommCalls: Array<Record<string, unknown>> = [];
+
+  remote.mockImplementation(async (cmd, { action, args } = {}) => {
+    if (action === "open" || action === "info") {
+      return { profile: "p1", online: true, account: "a", member: "m" };
+    }
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "sync/status") return { protocol: 1, partner: "other" };
+    if (action === "sync/bootstrap") return { items: [], removed: [], more: false, total: 0 };
+    if (action === "quick_active_module") {
+      mainRouteModule = args.module ?? null;
+      return null;
+    }
+    if (action === "open_communication") {
+      openCommCalls.push(args);
+      detachedAlive = true;
+      detachedFrontmost = true;
+      mainFocused = false;
+      return null;
+    }
+    if (action === "quick_main_toggle") {
+      toggleCalls.push(args);
+      const onChatRoute =
+        args.activeModule === "communication" ||
+        (!args.activeModule && String(args.activePath || "").startsWith("/communication"));
+      if (detachedAlive && detachedFrontmost) {
+        detachedFrontmost = false;
+        lastHiddenSurface = "detached";
+        return { action: "hidden", target: "detached" };
+      }
+      if (mainFocused && onChatRoute) {
+        mainFocused = false;
+        lastHiddenSurface = "main";
+        return { action: "hidden", target: "main", hideMainOnly: false, fullScreen: false };
+      }
+      if (lastHiddenSurface === "main" && onChatRoute && !mainFocused) {
+        lastHiddenSurface = null;
+        mainFocused = true;
+        return { action: "show", floating: false };
+      }
+      if (lastHiddenSurface === "detached" && detachedAlive) {
+        lastHiddenSurface = null;
+        detachedFrontmost = true;
+        return { action: "detached_shown" };
+      }
+      if (args.floating) {
+        return { action: "open_detached", floating: true };
+      }
+      mainFocused = true;
+      return { action: "show", floating: false };
+    }
+  });
+
+  const dispatched: unknown[] = [];
+  const onQuick = (e: Event) => dispatched.push((e as CustomEvent).detail);
+  window.addEventListener("wao-local-quick", onQuick);
+  const originalPath = window.location.pathname;
+  const view = mount(Workspace);
+  try {
+    const host = view.vm as unknown as {
+      open: (args: { email: string }) => Promise<void>;
+      syncActiveModule: (payload: { module: string | null; path: string }) => void;
+      quickShortcuts: {
+        save: (next: ReturnType<typeof createDefaultQuickOpenConfig>) => Promise<{ ok: boolean }>;
+        setRecordingPaused: (paused: boolean) => Promise<void>;
+      };
+    };
+    await host.open({ email: "demo@example.invalid" });
+    await host.quickShortcuts.setRecordingPaused(true);
+    const cfg = createDefaultQuickOpenConfig();
+    cfg["toggle-chat"].floating = true;
+    expect((await host.quickShortcuts.save(cfg)).ok).toBe(true);
+
+    const chatHandler = vi
+      .mocked(register)
+      .mock.calls.find(([shortcut]) => shortcut === "CommandOrControl+Shift+L")![1];
+    const pressChat = async () => {
+      chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+      chatHandler({ state: "Released", id: 1, shortcut: "CommandOrControl+Shift+L" });
+      await flushPromises();
+    };
+
+    // 场景 A：floating=true，但主窗已在 /communication 且前台聚焦 -> 隐藏主窗，绝不调用 open_communication；再按对称恢复主窗且 floating: false
+    host.syncActiveModule({ module: "communication", path: "/communication" });
+    mainFocused = true;
+    await pressChat();
+    expect(mainFocused).toBe(false);
+    expect(openCommCalls).toEqual([]);
+    expect(dispatched).toEqual([]);
+
+    await pressChat();
+    expect(mainFocused).toBe(true);
+    expect(openCommCalls).toEqual([]);
+    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false }]);
+
+    // 场景 C：floating=true 且主窗在 /todo -> 返回 open_detached 并调用 open_communication
+    host.syncActiveModule({ module: "todo", path: "/todo" });
+    mainFocused = true;
+    await pressChat();
+    expect(openCommCalls).toEqual([{ toggle: true, floating: true }]);
+    expect(detachedAlive).toBe(true);
+    expect(detachedFrontmost).toBe(true);
+
+    // 场景 B：切回 floating=false 后，独立窗仍在前台 -> 隐藏独立窗且不拉起主窗；再按对称恢复 detached_shown
+    cfg["toggle-chat"].floating = false;
+    writeQuickOpenConfig(cfg, localStorage);
+    dispatched.length = 0;
+    await pressChat();
+    expect(detachedFrontmost).toBe(false);
+    expect(mainFocused).toBe(false);
+    expect(dispatched).toEqual([]);
+
+    await pressChat();
+    expect(detachedFrontmost).toBe(true);
+    expect(mainFocused).toBe(false);
+    expect(dispatched).toEqual([]);
+
+    // activeMainRoute 过时为 /login（module=null）时，以 location.pathname="/communication" 兜底
+    detachedAlive = false;
+    detachedFrontmost = false;
+    lastHiddenSurface = null;
+    host.syncActiveModule({ module: null, path: "/login" });
+    window.history.replaceState(null, "", "/communication");
+    mainFocused = true;
+    toggleCalls.length = 0;
+    await pressChat();
+    expect(toggleCalls.at(-1)).toMatchObject({
+      activeModule: null,
+      activePath: "/communication",
+    });
+    expect(mainFocused).toBe(false);
+    expect(mainRouteModule).toBeNull();
+  } finally {
+    window.history.replaceState(null, "", originalPath);
+    window.removeEventListener("wao-local-quick", onQuick);
+    delete (window as Window & { __WAO_LAST_GLOBAL_SHORTCUT_AT__?: number }).__WAO_LAST_GLOBAL_SHORTCUT_AT__;
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});
+
 it("localFirst 回放 PATCH 文档与新建清单 alias 时刷新 base 版本、派发 wao-doc-revisions 与 wao-id-aliases，且 pushTask 真 409 弹出冲突提醒", async () => {
   localStorage.setItem("wao-local-first", "1");
   const docRow: Row = {
