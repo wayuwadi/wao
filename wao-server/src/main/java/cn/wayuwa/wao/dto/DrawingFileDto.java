@@ -7,11 +7,16 @@ import java.time.LocalDateTime;
 public record DrawingFileDto(
         String id,
         String title,
+        String engine,
         @JsonInclude(JsonInclude.Include.NON_NULL) String sceneJson,
         int revision,
         LocalDateTime createdAt,
         LocalDateTime updatedAt, String kbId, String docId, boolean canShare) {
     public DrawingFileDto(String id, String title, String sceneJson, int revision, LocalDateTime createdAt, LocalDateTime updatedAt) {
-        this(id, title, sceneJson, revision, createdAt, updatedAt, null, null, true);
+        this(id, title, "excalidraw", sceneJson, revision, createdAt, updatedAt, null, null, true);
+    }
+
+    public DrawingFileDto(String id, String title, String sceneJson, int revision, LocalDateTime createdAt, LocalDateTime updatedAt, String kbId, String docId, boolean canShare) {
+        this(id, title, "excalidraw", sceneJson, revision, createdAt, updatedAt, kbId, docId, canShare);
     }
 }

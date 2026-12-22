@@ -80,6 +80,7 @@ class DrawingFileServiceTest {
         DrawingFileEntity created = captor.getValue();
         assertThat(created.getOwnerMemberId()).isEqualTo(OWNER);
         assertThat(created.getTitle()).isEqualTo(DrawingFileService.DEFAULT_TITLE);
+        assertThat(created.getEngine()).isEqualTo(DrawingFileService.ENGINE_EXCALIDRAW);
         assertThat(created.getSceneJson()).isEqualTo(DrawingFileService.EMPTY_SCENE);
         assertThat(created.getRevision()).isEqualTo(1);
         verify(mapper, never()).insertVersion(any(), anyInt(), any(), any());
@@ -90,6 +91,140 @@ class DrawingFileServiceTest {
         ObjectMapper json = new ObjectMapper();
         assertThat(json.readValue("{\"title\":\"旧格式\"}", CreateDrawingFileRequest.class).groupId()).isNull();
         assertThat(json.readValue("{\"title\":\"新格式\",\"groupId\":\"g1\"}", CreateDrawingFileRequest.class).groupId()).isEqualTo("g1");
+        var drawioReq = json.readValue("{\"title\":\"架构图\",\"engine\":\"drawio\"}", CreateDrawingFileRequest.class);
+        assertThat(drawioReq.engine()).isEqualTo("drawio");
+    }
+
+    @Test
+    void createRequestValidationAllowsTenMegabytesAndValidatesEnginePattern() throws Exception {
+        var factory = jakarta.validation.Validation.buildDefaultValidatorFactory();
+        var validator = factory.getValidator();
+        try {
+            String largePayload = "{\"type\":\"wao-drawio\",\"xml\":\"<mxfile>" + "a".repeat(2_000_000) + "</mxfile>\"}";
+            assertThat(validator.validate(new CreateDrawingFileRequest("大图", null, largePayload, null, "drawio"))).isEmpty();
+            assertThat(validator.validate(new CreateDrawingFileRequest("非法引擎", null, null, null, "mermaid"))).isNotEmpty();
+            assertThat(validator.validate(new CreateDrawingFileRequest("超限", null, "x".repeat(10_000_001), null, "drawio"))).isNotEmpty();
+        } finally {
+            factory.close();
+        }
+    }
+
+    @Test
+    void createsEmptyAndPopulatedDrawioFilesWithStrictEnvelope() throws Exception {
+        var emptyCreated = service.create(new CreateDrawingFileRequest("流程画板", null, null, null, "drawio"), OWNER);
+        ArgumentCaptor<DrawingFileEntity> captor = ArgumentCaptor.forClass(DrawingFileEntity.class);
+        verify(mapper).insert(captor.capture());
+        assertThat(captor.getValue().getEngine()).isEqualTo("drawio");
+        assertThat(captor.getValue().getSceneJson()).isEqualTo(DrawingFileService.EMPTY_DRAWIO_SCENE);
+        assertThat(emptyCreated.engine()).isEqualTo("drawio");
+        assertThat(emptyCreated.sceneJson()).isEqualTo(DrawingFileService.EMPTY_DRAWIO_SCENE);
+
+        var tree = new ObjectMapper().readTree(DrawingFileService.EMPTY_DRAWIO_SCENE);
+        assertThat(tree.path("type").asText()).isEqualTo("wao-drawio");
+        assertThat(tree.path("version").asInt()).isEqualTo(1);
+        assertThat(tree.path("xml").asText()).contains("<mxfile host=\"wao\" compressed=\"false\">");
+        assertThat(tree.path("stats").path("pageCount").asInt()).isEqualTo(1);
+        assertThat(tree.path("appState").path("viewBackgroundColor").asText()).isEqualTo("#ffffff");
+        assertThat(tree.path("elements").isArray()).isTrue();
+        assertThat(tree.path("files").isObject()).isTrue();
+
+        String populated = drawioScene(
+                "<mxfile host=\"wao\" compressed=\"false\"><diagram id=\"p1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"2\" value=\"网关\" vertex=\"1\" parent=\"1\"/></root></mxGraphModel></diagram></mxfile>",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" direction=\"ltr\"><text>online=true</text><rect width=\"20\" height=\"10\"/></svg>",
+                "data:image/png;base64,iVBORw0KGgo=",
+                "#f8fafc",
+                List.of("网关"));
+        var createdWithContent = service.create(new CreateDrawingFileRequest("导入画板", null, populated, "b".repeat(32), "drawio"), OWNER);
+        assertThat(createdWithContent.engine()).isEqualTo("drawio");
+        assertThat(createdWithContent.sceneJson()).isEqualTo(populated);
+        verify(mapper).insertVersion(eq(createdWithContent.id()), eq(1), eq(populated), any());
+    }
+
+    @Test
+    void rejectsDrawioXxeScriptSvgBadPngAndInvalidExtractedText() throws Exception {
+        String validXml = "<mxfile><diagram><mxGraphModel><root/></mxGraphModel></diagram></mxfile>";
+        List<String> invalidScenes = List.of(
+                drawioScene("<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><mxfile/>", "", "", "#ffffff", List.of()),
+                drawioScene("<!doctype xml><mxGraphModel/>", "", "", "#ffffff", List.of()),
+                drawioScene("<!EnTiTy secret \"x\"><mxfile/>", "", "", "#ffffff", List.of()),
+                drawioScene("<svg>not drawio</svg>", "", "", "#ffffff", List.of()),
+                drawioScene(validXml, "<svg><script>alert(1)</script></svg>", "", "#ffffff", List.of()),
+                drawioScene(validXml, "<svg><a href=\"javascript:alert(1)\">x</a></svg>", "", "#ffffff", List.of()),
+                drawioScene(validXml, "<svg onload=\"alert(1)\"></svg>", "", "#ffffff", List.of()),
+                drawioScene(validXml, "<svg><rect onClick = \"evil()\"/></svg>", "", "#ffffff", List.of()),
+                drawioScene(validXml, "<svg>" + "a".repeat(2_000_001) + "</svg>", "", "#ffffff", List.of()),
+                drawioScene(validXml, "", "data:image/jpeg;base64,AAAA", "#ffffff", List.of()),
+                drawioScene(validXml, "", "data:image/png;base64," + "A".repeat(2_000_000), "#ffffff", List.of()),
+                "{\"type\":\"wao-drawio\",\"version\":1,\"xml\":\"<mxfile/>\",\"extractedText\":[123]}",
+                "{\"type\":\"wao-drawio\",\"version\":1,\"xml\":\"<mxfile/>\",\"extractedText\":\"not-array\"}"
+        );
+        for (String bad : invalidScenes) {
+            assertThatThrownBy(() -> service.create(new CreateDrawingFileRequest("非法", null, bad, null, "drawio"), OWNER))
+                    .as("Expected rejection for: %s", bad.substring(0, Math.min(bad.length(), 120)))
+                    .isInstanceOf(BadRequestException.class);
+        }
+        verify(mapper, never()).insert(any(DrawingFileEntity.class));
+    }
+
+    @Test
+    void oldExcalidrawClientCannotOverwriteDrawioAndCrossEngineWritesReturn409() throws Exception {
+        DrawingFileEntity drawioEntity = drawioFile("dr-dio", OWNER, 2, DrawingFileService.EMPTY_DRAWIO_SCENE);
+        when(mapper.findOwned("dr-dio", OWNER)).thenReturn(drawioEntity);
+
+        assertThatThrownBy(() -> service.save("dr-dio", new SaveDrawingFileRequest(CHANGED_SCENE, 2), OWNER))
+                .isInstanceOf(ConflictException.class)
+                .hasMessage("该画板为 Draw.io 格式，请升级 WAO 客户端后再编辑");
+        assertThatThrownBy(() -> service.save("dr-dio", new SaveDrawingFileRequest("{\"elements\":[],\"appState\":{}}", 2), OWNER))
+                .isInstanceOf(ConflictException.class)
+                .hasMessage("该画板为 Draw.io 格式，请升级 WAO 客户端后再编辑");
+        assertThat(drawioEntity.getSceneJson()).isEqualTo(DrawingFileService.EMPTY_DRAWIO_SCENE);
+
+        DrawingFileEntity excalidrawEntity = file("dr-exc", OWNER, 3);
+        when(mapper.findOwned("dr-exc", OWNER)).thenReturn(excalidrawEntity);
+        assertThatThrownBy(() -> service.save("dr-exc", new SaveDrawingFileRequest(DrawingFileService.EMPTY_DRAWIO_SCENE, 3), OWNER))
+                .isInstanceOf(ConflictException.class);
+        verify(mapper, never()).saveScene(any(), any(), any(), anyInt(), any());
+        verify(mapper, never()).insertVersion(any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void drawioSameSceneSkipsRedundantVersionsAndRecordsRollingSnapshotsOnRealChange() throws Exception {
+        String xmlV1 = "<mxfile host=\"wao\"><diagram id=\"p1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/></root></mxGraphModel></diagram></mxfile>";
+        String xmlV2 = "<mxfile host=\"wao\"><diagram id=\"p1\" name=\"Page-1\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"2\" value=\"变更\"/></root></mxGraphModel></diagram></mxfile>";
+        String initial = drawioScene(xmlV1, "<svg/>", "", "#ffffff", List.of("旧索引"));
+        String sameContentDifferentText = drawioScene(xmlV1, "<svg/>", "", "#ffffff", List.of("仅元信息变化"));
+        String changedContent = drawioScene(xmlV2, "<svg><rect/></svg>", "data:image/png;base64,iVBORw0KGgo=", "#f0f4f8", List.of("变更"));
+
+        DrawingFileEntity current = drawioFile("dr-dio", OWNER, 2, initial);
+        DrawingFileEntity updated = drawioFile("dr-dio", OWNER, 3, changedContent);
+        when(mapper.findOwned("dr-dio", OWNER)).thenReturn(current, current, updated);
+        when(mapper.saveScene(eq("dr-dio"), eq(OWNER), eq(changedContent), eq(2), any(LocalDateTime.class))).thenReturn(1);
+
+        // 无实质变化：不写库、不新增版本
+        assertThat(service.save("dr-dio", new SaveDrawingFileRequest(sameContentDifferentText, 2), OWNER).revision()).isEqualTo(2);
+        verify(mapper, never()).saveScene(any(), any(), any(), anyInt(), any());
+
+        // 实质变化：保存并记录滚动版本快照
+        var saved = service.save("dr-dio", new SaveDrawingFileRequest(changedContent, 2), OWNER);
+        assertThat(saved.revision()).isEqualTo(3);
+        assertThat(saved.engine()).isEqualTo("drawio");
+        verify(mapper).saveScene(eq("dr-dio"), eq(OWNER), eq(changedContent), eq(2), any(LocalDateTime.class));
+        verify(mapper).insertVersion(eq("dr-dio"), eq(3), eq(changedContent), any(LocalDateTime.class));
+        verify(mapper).pruneVersions("dr-dio");
+    }
+
+    @Test
+    void copyPreservesDrawioEngineAndCompleteXml() {
+        DrawingFileEntity source = drawioFile("dr-dio", OWNER, 4, DrawingFileService.EMPTY_DRAWIO_SCENE);
+        when(mapper.findOwned("dr-dio", OWNER)).thenReturn(source);
+        var copied = service.copy("dr-dio", OWNER);
+
+        ArgumentCaptor<DrawingFileEntity> captor = ArgumentCaptor.forClass(DrawingFileEntity.class);
+        verify(mapper).insert(captor.capture());
+        assertThat(captor.getValue().getEngine()).isEqualTo("drawio");
+        assertThat(captor.getValue().getSceneJson()).isEqualTo(DrawingFileService.EMPTY_DRAWIO_SCENE);
+        assertThat(copied.engine()).isEqualTo("drawio");
+        assertThat(copied.sceneJson()).isEqualTo(DrawingFileService.EMPTY_DRAWIO_SCENE);
     }
 
     @Test
@@ -292,11 +427,35 @@ class DrawingFileServiceTest {
         entity.setId(id);
         entity.setOwnerMemberId(owner);
         entity.setTitle("架构草图");
+        entity.setEngine(DrawingFileService.ENGINE_EXCALIDRAW);
         entity.setSceneJson(SCENE);
         entity.setRevision(revision);
         entity.setCreatedAt(LocalDateTime.of(2026, 8, 12, 9, 0));
         entity.setUpdatedAt(LocalDateTime.of(2026, 8, 12, 10, 0));
         return entity;
+    }
+
+    private DrawingFileEntity drawioFile(String id, String owner, int revision, String sceneJson) {
+        DrawingFileEntity entity = file(id, owner, revision);
+        entity.setEngine(DrawingFileService.ENGINE_DRAWIO);
+        entity.setSceneJson(sceneJson);
+        return entity;
+    }
+
+    private String drawioScene(String xml, String previewSvg, String previewPng, String bg, List<String> extractedText)
+            throws Exception {
+        return new ObjectMapper().writeValueAsString(java.util.Map.of(
+                "type", "wao-drawio",
+                "version", 1,
+                "xml", xml,
+                "previewSvg", previewSvg,
+                "previewPng", previewPng,
+                "stats", java.util.Map.of("nodeCount", 1, "edgeCount", 0, "pageCount", 1),
+                "extractedText", extractedText,
+                "appState", java.util.Map.of("viewBackgroundColor", bg),
+                "elements", List.of(),
+                "files", java.util.Map.of()
+        ));
     }
 
     private DrawingFileVersionEntity version(String fileId, int revision, String sceneJson) {

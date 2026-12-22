@@ -11,8 +11,8 @@ import org.apache.ibatis.annotations.Update;
 public interface DrawingPublicShareMapper {
     record Link(String id, LocalDateTime createdAt, LocalDateTime expiresAt, byte[] tokenCiphertext, byte[] tokenNonce) {}
     record ShareableDrawing(String id, String kbId) {}
-    record Scene(String title, int revision, LocalDateTime updatedAt, LocalDateTime expiresAt, String sceneJson,
-                 String ownerId, String kbId) {}
+    record Scene(String title, String engine, int revision, LocalDateTime updatedAt, LocalDateTime expiresAt,
+                 String sceneJson, String ownerId, String kbId) {}
 
     String KNOWLEDGE_CONTEXT = """
             LEFT JOIN doc d ON d.id = f.knowledge_doc_id
@@ -65,7 +65,7 @@ public interface DrawingPublicShareMapper {
     int revokeForDrawing(String drawingId, LocalDateTime now);
 
     @Select("""
-            SELECT COALESCE(d.title, f.title) AS title, f.revision, f.updated_at, s.expires_at,
+            SELECT COALESCE(d.title, f.title) AS title, f.engine, f.revision, f.updated_at, s.expires_at,
                    CASE WHEN f.revision = #{knownRevision} THEN NULL ELSE f.scene_json END AS scene_json,
                    f.owner_member_id AS owner_id, k.id AS kb_id
             FROM drawing_public_share s

@@ -18,7 +18,7 @@ import org.apache.ibatis.annotations.Update;
 public interface DrawingFileMapper extends BaseMapper<DrawingFileEntity> {
 
     @Select("""
-            SELECT f.id, f.owner_member_id, COALESCE(d.title, f.title) AS title, d.id AS doc_id, d.kb_id, f.revision, f.created_at, f.updated_at
+            SELECT f.id, f.owner_member_id, COALESCE(d.title, f.title) AS title, f.engine, d.id AS doc_id, d.kb_id, f.revision, f.created_at, f.updated_at
             FROM drawing_file f LEFT JOIN doc d ON d.id = f.knowledge_doc_id
             WHERE f.owner_member_id = #{ownerMemberId} AND f.deleted_at IS NULL AND (f.knowledge_doc_id IS NULL OR (d.id IS NOT NULL AND d.deleted_at IS NULL AND d.archived_at IS NULL))
             ORDER BY f.updated_at DESC, f.id DESC
@@ -32,7 +32,7 @@ public interface DrawingFileMapper extends BaseMapper<DrawingFileEntity> {
     }
 
     @Select("""
-            SELECT f.id, f.owner_member_id, COALESCE(d.title, f.title) AS title, d.id AS doc_id, d.kb_id,
+            SELECT f.id, f.owner_member_id, COALESCE(d.title, f.title) AS title, f.engine, d.id AS doc_id, d.kb_id,
             """ + SCENE_PROJECTION + """
             f.revision, f.created_at, f.updated_at
             FROM drawing_file f LEFT JOIN doc d ON d.id = f.knowledge_doc_id
@@ -49,7 +49,7 @@ public interface DrawingFileMapper extends BaseMapper<DrawingFileEntity> {
 
     /** Service must apply knowledge-base access before returning this linked drawing. */
     @Select("""
-            SELECT f.id, f.owner_member_id, d.title, d.id AS doc_id, d.kb_id,
+            SELECT f.id, f.owner_member_id, d.title, f.engine, d.id AS doc_id, d.kb_id,
             """ + SCENE_PROJECTION + """
             f.revision, f.created_at, f.updated_at
             FROM drawing_file f JOIN doc d ON d.id = f.knowledge_doc_id JOIN kb k ON k.id = d.kb_id
@@ -119,7 +119,7 @@ public interface DrawingFileMapper extends BaseMapper<DrawingFileEntity> {
 
     /** 锁定本人未删除的原件，避免并发收录产生多篇文档。 */
     @Select("""
-            SELECT id, title, revision, knowledge_doc_id AS doc_id FROM drawing_file
+            SELECT id, title, engine, revision, knowledge_doc_id AS doc_id FROM drawing_file
             WHERE id = #{id} AND owner_member_id = #{memberId} AND deleted_at IS NULL FOR UPDATE
             """)
     DrawingFileEntity lockOwnedForCollection(@Param("id") String id, @Param("memberId") String memberId);

@@ -25,7 +25,7 @@ class DrawingGroupMapperIntegrationTest {
         jdbc.execute("CREATE TABLE drawing_directory_order(member_id VARCHAR(32) PRIMARY KEY, revision BIGINT NOT NULL, order_json TEXT NOT NULL)");
         jdbc.execute("CREATE TABLE drawing_group(id VARCHAR(32) PRIMARY KEY, member_id VARCHAR(32), name VARCHAR(128), created_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE drawing_group_assignment(member_id VARCHAR(32), file_id VARCHAR(32), group_id VARCHAR(32), PRIMARY KEY(member_id,file_id))");
-        jdbc.execute("CREATE TABLE drawing_file(id VARCHAR(32) PRIMARY KEY, owner_member_id VARCHAR(32), title VARCHAR(128), scene_json TEXT, revision INT, created_at TIMESTAMP, updated_at TIMESTAMP, knowledge_doc_id VARCHAR(32), deleted_at TIMESTAMP)");
+        jdbc.execute("CREATE TABLE drawing_file(id VARCHAR(32) PRIMARY KEY, owner_member_id VARCHAR(32), title VARCHAR(128), engine VARCHAR(16) NOT NULL DEFAULT 'excalidraw', scene_json TEXT, revision INT, created_at TIMESTAMP, updated_at TIMESTAMP, knowledge_doc_id VARCHAR(32), deleted_at TIMESTAMP)");
     }
     @Test void groupAndAssignmentsAreMemberScopedAndCanMove() {
         groups.create("g1", "m1", "工作"); groups.create("g2", "m2", "私人");
@@ -47,9 +47,9 @@ class DrawingGroupMapperIntegrationTest {
         assertThat(groups.directoryOrder("m2")).isNull();
     }
     @Test void deleteGroupPreservesDrawingsMovesToUngroupedAndIsolatesMembers() {
-        jdbc.update("INSERT INTO drawing_file VALUES('dr1','m1','画板一','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
-        jdbc.update("INSERT INTO drawing_file VALUES('dr2','m1','画板二','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
-        jdbc.update("INSERT INTO drawing_file VALUES('dr3','m2','他人画板','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
+        jdbc.update("INSERT INTO drawing_file VALUES('dr1','m1','画板一','excalidraw','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
+        jdbc.update("INSERT INTO drawing_file VALUES('dr2','m1','画板二','drawio','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
+        jdbc.update("INSERT INTO drawing_file VALUES('dr3','m2','他人画板','excalidraw','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
         groups.create("g-empty", "m1", "空分组");
         groups.create("g-full", "m1", "项目分组");
         groups.create("g-keep", "m1", "保留分组");

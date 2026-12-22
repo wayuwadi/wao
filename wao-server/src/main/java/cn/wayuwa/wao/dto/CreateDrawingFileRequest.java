@@ -7,8 +7,12 @@ import jakarta.validation.constraints.Size;
 public record CreateDrawingFileRequest(
         @Size(max = 128, message = "草图名称不能超过 128 个字符") String title,
         @Size(max = 32) String groupId,
-        @Size(max = 1_000_000) String sceneJson,
-        @Pattern(regexp = "[a-f0-9]{32}") String requestId) {
+        @Size(max = 10_000_000) String sceneJson,
+        @Pattern(regexp = "[a-f0-9]{32}") String requestId,
+        @Pattern(regexp = "excalidraw|drawio") String engine) {
     public CreateDrawingFileRequest(String title) { this(title, null); }
-    public CreateDrawingFileRequest(String title, String groupId) { this(title, groupId, null, null); }
+    public CreateDrawingFileRequest(String title, String groupId) { this(title, groupId, null, null, null); }
+    public CreateDrawingFileRequest(String title, String groupId, String sceneJson, String requestId) {
+        this(title, groupId, sceneJson, requestId, null);
+    }
 }

@@ -705,4 +705,18 @@ class FlywayMigrationsTest {
                 .contains("FOREIGN KEY (member_id) REFERENCES member(id)")
                 .doesNotContain("DROP TABLE", "orca_connector_token", "workspace_mcp_token");
     }
+
+    @Test
+    void drawingEngineMigrationAddsEngineColumnWithExcalidrawDefault() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V255__drawing_engine.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE drawing_file")
+                .contains("ADD COLUMN engine VARCHAR(16) NOT NULL DEFAULT 'excalidraw' AFTER title")
+                .doesNotContain("DROP TABLE", "DELETE FROM drawing_file");
+    }
 }

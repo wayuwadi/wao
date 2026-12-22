@@ -4,12 +4,13 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.LocalDateTime;
 
-/** 归属到单个成员的 Excalidraw 草图文件。 */
+/** 归属到单个成员的草图文件（支持 Excalidraw 与 Draw.io）。 */
 @TableName("drawing_file")
 public class DrawingFileEntity {
     @TableId private String id;
     private String ownerMemberId;
     private String title;
+    private String engine;
     @com.baomidou.mybatisplus.annotation.TableField(exist = false) private String kbId;
     @com.baomidou.mybatisplus.annotation.TableField(exist = false) private String docId;
     public String getKbId() { return kbId; }
@@ -27,6 +28,8 @@ public class DrawingFileEntity {
     public void setOwnerMemberId(String value) { ownerMemberId = value; }
     public String getTitle() { return title; }
     public void setTitle(String value) { title = value; }
+    public String getEngine() { return engine; }
+    public void setEngine(String value) { engine = value; }
     public String getSceneJson() { return sceneJson; }
     public void setSceneJson(String value) { sceneJson = value; }
     public Integer getRevision() { return revision; }

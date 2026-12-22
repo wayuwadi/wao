@@ -1,6 +1,7 @@
 package cn.wayuwa.wao.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 
@@ -16,9 +17,14 @@ public record CreateDocRequest(
         String templateId,
         @Size(max = 5000) List<DocBlockDto> blocks,
         RichDocContentDto content,
-        String pageType) {
+        String pageType,
+        @Pattern(regexp = "excalidraw|drawio") String drawingEngine) {
+    public CreateDocRequest(String kbId, String folderId, String title, String templateId, List<DocBlockDto> blocks, RichDocContentDto content, String pageType) {
+        this(kbId, folderId, title, templateId, blocks, content, pageType, null);
+    }
+
     public CreateDocRequest(String kbId, String folderId, String title, String templateId, List<DocBlockDto> blocks, RichDocContentDto content) {
-        this(kbId, folderId, title, templateId, blocks, content, "document");
+        this(kbId, folderId, title, templateId, blocks, content, "document", null);
     }
 
     public CreateDocRequest(String kbId, String folderId, String title) {

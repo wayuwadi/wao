@@ -43,4 +43,28 @@ class WeKnoraSourceServiceTest {
         String result=WeKnoraSourceService.redact("Bearer abcdefghijklmnop sk-0123456789abcdefghijk https://example.test/?token=private-value&ok=yes");
         assertFalse(result.contains("abcdefghijklmnop"));assertFalse(result.contains("private-value"));assertTrue(result.contains("ok=yes"));
     }
+    @Test void drawioSceneIndexesOnlyExtractedTextAndSkipsXmlAndPreviews() throws Exception {
+        var json=new ObjectMapper();
+        var service=new WeKnoraSourceService(mock(JdbcTemplate.class),json);
+        String scene=json.writeValueAsString(Map.of(
+                "type","wao-drawio",
+                "version",1,
+                "xml","<mxfile><diagram><mxGraphModel><root><mxCell value=\"XML_ONLY_SECRET\"/></root></mxGraphModel></diagram></mxfile>",
+                "previewSvg","<svg><text>SVG_ONLY_NOISE</text></svg>",
+                "previewPng","data:image/png;base64,PNG_ONLY_NOISE",
+                "stats",Map.of("nodeCount",5,"edgeCount",4,"pageCount",1),
+                "extractedText",List.of("订单履约中心","库存扣减链路"),
+                "appState",Map.of("viewBackgroundColor","#ffffff"),
+                "elements",List.of(),
+                "files",Map.of()
+        ));
+        String rendered=service.render(scene);
+        assertTrue(rendered.contains("订单履约中心"));
+        assertTrue(rendered.contains("库存扣减链路"));
+        assertFalse(rendered.contains("XML_ONLY_SECRET"));
+        assertFalse(rendered.contains("SVG_ONLY_NOISE"));
+        assertFalse(rendered.contains("PNG_ONLY_NOISE"));
+        assertFalse(rendered.contains("nodeCount"));
+        assertFalse(rendered.contains("#ffffff"));
+    }
 }

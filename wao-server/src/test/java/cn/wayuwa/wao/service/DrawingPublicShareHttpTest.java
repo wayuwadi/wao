@@ -54,6 +54,7 @@ class DrawingPublicShareHttpTest {
 
     @Autowired private JdbcTemplate db;
     @Autowired private DrawingPublicShareService service;
+    @Autowired private DrawingFileService drawingFileService;
     @Autowired private ObjectMapper json;
     private MockMvc mvc;
 
@@ -71,7 +72,9 @@ class DrawingPublicShareHttpTest {
         db.execute("""
                 CREATE TABLE drawing_file (
                   id VARCHAR(32) PRIMARY KEY, owner_member_id VARCHAR(32) NOT NULL,
-                  knowledge_doc_id VARCHAR(32), title VARCHAR(128) NOT NULL, revision INT NOT NULL,
+                  knowledge_doc_id VARCHAR(32), title VARCHAR(128) NOT NULL,
+                  engine VARCHAR(16) NOT NULL DEFAULT 'excalidraw', revision INT NOT NULL,
+                  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                   updated_at TIMESTAMP NOT NULL, scene_json LONGTEXT NOT NULL, deleted_at TIMESTAMP
                 )
                 """);
@@ -83,8 +86,8 @@ class DrawingPublicShareHttpTest {
                   FOREIGN KEY (drawing_id) REFERENCES drawing_file(id) ON DELETE CASCADE
                 )
                 """);
-        db.update("INSERT INTO drawing_file VALUES ('personal','owner',NULL,'Old title',1,CURRENT_TIMESTAMP,?,NULL)", SCENE);
-        db.update("INSERT INTO drawing_file VALUES ('linked','owner','doc','Knowledge',1,CURRENT_TIMESTAMP,?,NULL)", SCENE);
+        db.update("INSERT INTO drawing_file(id,owner_member_id,knowledge_doc_id,title,engine,revision,updated_at,scene_json,deleted_at) VALUES ('personal','owner',NULL,'Old title','excalidraw',1,CURRENT_TIMESTAMP,?,NULL)", SCENE);
+        db.update("INSERT INTO drawing_file(id,owner_member_id,knowledge_doc_id,title,engine,revision,updated_at,scene_json,deleted_at) VALUES ('linked','owner','doc','Knowledge','excalidraw',1,CURRENT_TIMESTAMP,?,NULL)", SCENE);
         db.update("INSERT INTO kb(id,owner_id,perm) VALUES ('kb','library-owner','成员可编辑')");
         db.update("INSERT INTO doc(id,kb_id,title) VALUES ('doc','kb','Library title')");
         var sessions = mock(AuthSessionManager.class);
@@ -137,6 +140,7 @@ class DrawingPublicShareHttpTest {
                 .andExpect(header().string("Cache-Control", "private, no-store"))
                 .andExpect(header().string("Referrer-Policy", "no-referrer"))
                 .andExpect(jsonPath("$.data.title").value("Old title"))
+                .andExpect(jsonPath("$.data.engine").value("excalidraw"))
                 .andExpect(jsonPath("$.data.scene.elements.length()").value(3))
                 .andExpect(jsonPath("$.data.scene.elements[0].link").doesNotExist())
                 .andExpect(jsonPath("$.data.scene.elements[0].customData").doesNotExist())
@@ -260,6 +264,53 @@ class DrawingPublicShareHttpTest {
                 .andExpect(jsonPath("$.data[0].token").doesNotExist());
         mvc.perform(get(PUBLIC).header(TOKEN_HEADER, created.path("token").asText())).andExpect(status().isOk());
         mvc.perform(delete(MANAGE + "/" + id).header(SESSION, "owner")).andExpect(status().isOk());
+    }
+
+    @Test void drawioPublicShareStripsXmlAndSkipsDownsamplingWhileCopyRetainsFullSceneAndEngine() throws Exception {
+        String drawioXml = "<mxfile host=\"wao\" compressed=\"false\"><diagram id=\"p1\" name=\"架构\"><mxGraphModel><root><mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/><mxCell id=\"n1\" value=\"核心订单服务\" vertex=\"1\" parent=\"1\"/></root></mxGraphModel></diagram></mxfile>";
+        String drawioScene = json.writeValueAsString(java.util.Map.of(
+                "type", "wao-drawio",
+                "version", 1,
+                "xml", drawioXml,
+                "previewSvg", "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\"><rect width=\"100\" height=\"40\"/><text>核心订单服务</text></svg>",
+                "previewPng", "data:image/png;base64,iVBORw0KGgo=",
+                "stats", java.util.Map.of("nodeCount", 1, "edgeCount", 0, "pageCount", 1),
+                "extractedText", java.util.List.of("核心订单服务", "内部备注"),
+                "appState", java.util.Map.of("viewBackgroundColor", "#f8fafc", "privateZoom", 1.5),
+                "elements", java.util.List.of(),
+                "files", java.util.Map.of()
+        ));
+        db.update("INSERT INTO drawing_file(id,owner_member_id,knowledge_doc_id,title,engine,revision,updated_at,scene_json,deleted_at) VALUES ('drawio1','owner',NULL,'系统拓扑','drawio',2,CURRENT_TIMESTAMP,?,NULL)", drawioScene);
+
+        var created = create("/api/drawings/drawio1/public-shares", "7d");
+        String token = created.path("token").asText();
+
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token).param("preview", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.title").value("系统拓扑"))
+                .andExpect(jsonPath("$.data.engine").value("drawio"))
+                .andExpect(jsonPath("$.data.partial").value(false))
+                .andExpect(jsonPath("$.data.scene.type").value("wao-drawio"))
+                .andExpect(jsonPath("$.data.scene.version").value(1))
+                .andExpect(jsonPath("$.data.scene.xml").value(""))
+                .andExpect(jsonPath("$.data.scene.previewSvg").value("<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\"><rect width=\"100\" height=\"40\"/><text>核心订单服务</text></svg>"))
+                .andExpect(jsonPath("$.data.scene.previewPng").value("data:image/png;base64,iVBORw0KGgo="))
+                .andExpect(jsonPath("$.data.scene.stats.nodeCount").value(1))
+                .andExpect(jsonPath("$.data.scene.stats.edgeCount").value(0))
+                .andExpect(jsonPath("$.data.scene.stats.pageCount").value(1))
+                .andExpect(jsonPath("$.data.scene.appState.viewBackgroundColor").value("#f8fafc"))
+                .andExpect(jsonPath("$.data.scene.appState.privateZoom").doesNotExist())
+                .andExpect(jsonPath("$.data.scene.extractedText").doesNotExist())
+                .andExpect(jsonPath("$.data.scene.elements").isArray())
+                .andExpect(jsonPath("$.data.scene.elements").isEmpty())
+                .andExpect(jsonPath("$.data.scene.files").isMap());
+
+        // 复制到自己画板库仍完整保留数据库中的 engine 与 xml 源码
+        db.execute("CREATE TABLE IF NOT EXISTS drawing_group_assignment(member_id VARCHAR(32), file_id VARCHAR(32), group_id VARCHAR(32), PRIMARY KEY(member_id,file_id))");
+        var copied = drawingFileService.copy("drawio1", "owner");
+        assertThat(copied.engine()).isEqualTo("drawio");
+        assertThat(copied.sceneJson()).isEqualTo(drawioScene);
+        assertThat(json.readTree(copied.sceneJson()).path("xml").asText()).isEqualTo(drawioXml);
     }
 
     private JsonNode create(String validity) throws Exception {

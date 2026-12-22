@@ -44,7 +44,7 @@ public class DrawingPublicShareService {
     private final KnowledgeAccessService knowledgeAccess;
 
     public record Entry(String id, Instant createdAt, Instant expiresAt, String token) {}
-    public record PublicScene(String title, int revision, Instant updatedAt, Instant expiresAt, ObjectNode scene, boolean partial) {}
+    public record PublicScene(String title, String engine, int revision, Instant updatedAt, Instant expiresAt, ObjectNode scene, boolean partial) {}
 
     public DrawingPublicShareService(DrawingPublicShareMapper mapper, ObjectMapper json, VaultCryptoService crypto,
                                      KnowledgeAccessService knowledgeAccess) {
@@ -106,9 +106,12 @@ public class DrawingPublicShareService {
         if (token == null || !TOKEN.matcher(token).matches()) throw unavailable();
         var saved = mapper.read(hash(token), Math.max(knownRevision, 0), now());
         if (saved == null || !canAccessKnowledge(saved.kbId(), saved.ownerId())) throw unavailable();
-        ObjectNode scene = saved.sceneJson() == null ? null : readOnlyScene(saved.sceneJson());
-        boolean partial = preview && scene != null && shrinkImages(scene);
-        return new PublicScene(saved.title(), saved.revision(),
+        String engine = DrawingFileService.normalizeEngine(saved.engine());
+        ObjectNode scene = saved.sceneJson() == null ? null : readOnlyScene(engine, saved.sceneJson());
+        boolean partial = preview && scene != null
+                && !DrawingFileService.ENGINE_DRAWIO.equals(engine)
+                && shrinkImages(scene);
+        return new PublicScene(saved.title(), engine, saved.revision(),
                 saved.updatedAt().atZone(ZoneId.systemDefault()).toInstant(), utc(saved.expiresAt()),
                 scene, partial);
     }
@@ -187,9 +190,12 @@ public class DrawingPublicShareService {
         return true;
     }
 
-    private ObjectNode readOnlyScene(String saved) {
+    private ObjectNode readOnlyScene(String engine, String saved) {
         try {
             var source = json.readTree(saved);
+            if (DrawingFileService.ENGINE_DRAWIO.equals(engine)) {
+                return readOnlyDrawioScene(source);
+            }
             var result = json.createObjectNode();
             var elements = result.putArray("elements");
             var files = result.putObject("files");
@@ -223,6 +229,28 @@ public class DrawingPublicShareService {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("无法读取已保存的草图");
         }
+    }
+
+    /** Draw.io 公开只读视图：脱敏 xml 源码，仅返回预览图、统计、背景色与兼容空容器。 */
+    private ObjectNode readOnlyDrawioScene(JsonNode source) {
+        var result = json.createObjectNode();
+        result.put("type", DrawingFileService.DRAWIO_SCENE_TYPE);
+        result.put("version", source.path("version").isIntegralNumber() ? source.path("version").asInt(1) : 1);
+        result.put("xml", "");
+        String previewSvg = source.path("previewSvg").isTextual() ? source.path("previewSvg").asText() : "";
+        result.put("previewSvg", DrawingFileService.isSafePreviewSvg(previewSvg) ? previewSvg : "");
+        String previewPng = source.path("previewPng").isTextual() ? source.path("previewPng").asText() : "";
+        result.put("previewPng", DrawingFileService.isSafePreviewPng(previewPng) ? previewPng : "");
+        JsonNode sourceStats = source.path("stats");
+        var stats = result.putObject("stats");
+        stats.put("nodeCount", sourceStats.path("nodeCount").isIntegralNumber() ? sourceStats.path("nodeCount").asInt(0) : 0);
+        stats.put("edgeCount", sourceStats.path("edgeCount").isIntegralNumber() ? sourceStats.path("edgeCount").asInt(0) : 0);
+        stats.put("pageCount", sourceStats.path("pageCount").isIntegralNumber() ? sourceStats.path("pageCount").asInt(1) : 1);
+        String background = source.path("appState").path("viewBackgroundColor").asText("#ffffff");
+        result.putObject("appState").put("viewBackgroundColor", background);
+        result.putArray("elements");
+        result.putObject("files");
+        return result;
     }
 
     /** Only expose checked display fields. An older text snapshot may contain private edits. */

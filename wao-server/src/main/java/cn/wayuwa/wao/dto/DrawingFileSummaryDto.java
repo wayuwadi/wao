@@ -6,10 +6,15 @@ import java.time.LocalDateTime;
 public record DrawingFileSummaryDto(
         String id,
         String title,
+        String engine,
         int revision,
         LocalDateTime createdAt,
         LocalDateTime updatedAt, String kbId, String docId) {
     public DrawingFileSummaryDto(String id, String title, int revision, LocalDateTime createdAt, LocalDateTime updatedAt) {
-        this(id, title, revision, createdAt, updatedAt, null, null);
+        this(id, title, "excalidraw", revision, createdAt, updatedAt, null, null);
+    }
+
+    public DrawingFileSummaryDto(String id, String title, int revision, LocalDateTime createdAt, LocalDateTime updatedAt, String kbId, String docId) {
+        this(id, title, "excalidraw", revision, createdAt, updatedAt, kbId, docId);
     }
 }

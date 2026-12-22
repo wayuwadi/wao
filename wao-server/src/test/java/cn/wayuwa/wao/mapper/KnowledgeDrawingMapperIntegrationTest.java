@@ -20,13 +20,13 @@ class KnowledgeDrawingMapperIntegrationTest {
         jdbc.execute("DROP TABLE IF EXISTS drawing_group");
         jdbc.execute("CREATE TABLE doc(id VARCHAR(32) PRIMARY KEY, kb_id VARCHAR(32), title VARCHAR(256), drawing_id VARCHAR(32), deleted_at TIMESTAMP, archived_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE kb(id VARCHAR(32) PRIMARY KEY, deleted_at TIMESTAMP)");
-        jdbc.execute("CREATE TABLE drawing_file(id VARCHAR(32) PRIMARY KEY, owner_member_id VARCHAR(32), title VARCHAR(128), scene_json TEXT, revision INT, created_at TIMESTAMP, updated_at TIMESTAMP, knowledge_doc_id VARCHAR(32), deleted_at TIMESTAMP, FOREIGN KEY(knowledge_doc_id) REFERENCES doc(id) ON DELETE CASCADE)");
+        jdbc.execute("CREATE TABLE drawing_file(id VARCHAR(32) PRIMARY KEY, owner_member_id VARCHAR(32), title VARCHAR(128), engine VARCHAR(16) NOT NULL DEFAULT 'excalidraw', scene_json TEXT, revision INT, created_at TIMESTAMP, updated_at TIMESTAMP, knowledge_doc_id VARCHAR(32), deleted_at TIMESTAMP, FOREIGN KEY(knowledge_doc_id) REFERENCES doc(id) ON DELETE CASCADE)");
         jdbc.execute("CREATE TABLE drawing_group(id VARCHAR(32), member_id VARCHAR(32), name VARCHAR(128))");
         jdbc.execute("CREATE TABLE drawing_group_assignment(file_id VARCHAR(32), member_id VARCHAR(32), group_id VARCHAR(32))");
         jdbc.update("INSERT INTO doc(id,kb_id,title,drawing_id) VALUES('d1','k1','知识库画板','dr1')");
         jdbc.update("INSERT INTO kb(id) VALUES('k1')");
-        jdbc.update("INSERT INTO drawing_file VALUES('dr1','m1','旧标题','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'d1',NULL)");
-        jdbc.update("INSERT INTO drawing_file VALUES('dr2','m2','个人草图','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
+        jdbc.update("INSERT INTO drawing_file VALUES('dr1','m1','旧标题','excalidraw','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'d1',NULL)");
+        jdbc.update("INSERT INTO drawing_file VALUES('dr2','m2','个人草图','drawio','{}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,NULL,NULL)");
     }
     @Test void bothEntrancesShareTitleAndIdentityWithoutLeakingOtherMembers() {
         var list = drawings.listOwned("m1");
@@ -85,6 +85,7 @@ class KnowledgeDrawingMapperIntegrationTest {
         assertThat(drawings.purgeTrash(deletedAt.minusSeconds(1))).isZero();
         assertThat(drawings.restoreTrash("dr2", "m2", deletedAt.minusSeconds(1))).isOne();
         assertThat(drawings.findOwned("dr2", "m2").getRevision()).isEqualTo(1);
+        assertThat(drawings.findOwned("dr2", "m2").getEngine()).isEqualTo("drawio");
 
         assertThat(drawings.moveToTrash("dr2", "m2", deletedAt)).isOne();
         assertThat(drawings.listTrash("m2", deletedAt)).isEmpty();
@@ -96,14 +97,19 @@ class KnowledgeDrawingMapperIntegrationTest {
     @Test void collectsOnlyPersonalOriginalAndSharesSubsequentEdits() {
         assertThat(drawings.lockOwnedForCollection("dr2", "m1")).isNull();
         assertThat(drawings.lockOwnedForCollection("dr2", "m2").getRevision()).isEqualTo(1);
+        assertThat(drawings.lockOwnedForCollection("dr2", "m2").getEngine()).isEqualTo("drawio");
         jdbc.update("INSERT INTO doc(id,kb_id,title,drawing_id) VALUES('d2','k1','收录的画板','dr2')");
         assertThat(drawings.linkDocument("dr2","d2","m2")).isOne();
         assertThat(drawings.lockOwnedForCollection("dr2","m2").getDocId()).isEqualTo("d2");
         assertThat(drawings.linkDocument("dr2","d1","m2")).isZero();
         var saved = drawings.findKnowledge("dr2");
         assertThat(saved.getSceneJson()).isEqualTo("{}");
+        assertThat(saved.getEngine()).isEqualTo("drawio");
         assertThat(drawings.saveScene(saved.getId(),"m2","{\"elements\":[]}",1,LocalDateTime.now())).isOne();
         assertThat(drawings.findOwned("dr2","m2").getSceneJson()).isEqualTo("{\"elements\":[]}");
-        assertThat(drawings.listOwned("m2")).singleElement().satisfies(x -> assertThat(x.getDocId()).isEqualTo("d2"));
+        assertThat(drawings.listOwned("m2")).singleElement().satisfies(x -> {
+            assertThat(x.getDocId()).isEqualTo("d2");
+            assertThat(x.getEngine()).isEqualTo("drawio");
+        });
     }
 }

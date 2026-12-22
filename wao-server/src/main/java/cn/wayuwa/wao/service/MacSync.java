@@ -32,7 +32,13 @@ public class MacSync {
     }
 
     public record Item(String kind, String id, String title, String body, String status, String parent,
-                       String folder, RichDocContentDto rich, String version, boolean shared, String due) {}
+                       String folder, RichDocContentDto rich, String version, boolean shared, String due,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String engine) {
+        public Item(String kind, String id, String title, String body, String status, String parent,
+                    String folder, RichDocContentDto rich, String version, boolean shared, String due) {
+            this(kind, id, title, body, status, parent, folder, rich, version, shared, due, null);
+        }
+    }
     public record Change(String operation, Item value, Item base, boolean deleted) {}
     public record Receipt(String operation, String id, String version, String folder, boolean shared) {}
     public record Page(List<Item> items, Set<String> removed, boolean more, int total, Map<String,Object> web) {}
@@ -97,13 +103,17 @@ public class MacSync {
                 d.folderId(), d.content(), docVersion(d, shared), shared, null);
     }
 
-    private String drawingVersion(int revision, String title, String kbId) {
+    private String drawingVersion(int revision, String title, String kbId, String engine) {
+        if (DrawingFileService.ENGINE_DRAWIO.equals(engine)) {
+            return digest(Arrays.asList(revision, title, kbId, engine));
+        }
         return digest(Arrays.asList(revision, title, kbId));
     }
 
     private Item drawing(DrawingFileDto d) {
+        String engine = DrawingFileService.normalizeEngine(d.engine());
         return new Item("drawing", d.id(), d.title(), d.sceneJson(), null, d.kbId(), null, null,
-                drawingVersion(d.revision(), d.title(), d.kbId()), d.kbId() != null, null);
+                drawingVersion(d.revision(), d.title(), d.kbId(), engine), d.kbId() != null, null, engine);
     }
 
     /** 为各同步类型计算轻量指纹，供客户端无变更时跳过 sync/pull 全量扫描。 */
@@ -151,7 +161,7 @@ public class MacSync {
         if (drawings != null) {
             Map<String, String> drawingVersions = new TreeMap<>();
             for (DrawingFileSummaryDto d : drawings.list(member)) {
-                drawingVersions.put(d.id(), drawingVersion(d.revision(), d.title(), d.kbId()));
+                drawingVersions.put(d.id(), drawingVersion(d.revision(), d.title(), d.kbId(), d.engine()));
             }
             result.put("drawing", digest(drawingVersions));
         }
@@ -188,7 +198,7 @@ public class MacSync {
             for (var d : drawings.list(member)) {
                 total++;
                 removed.remove(d.id());
-                if (digest(Arrays.asList(d.revision(), d.title(), d.kbId())).equals(known.get(d.id()))) continue;
+                if (drawingVersion(d.revision(), d.title(), d.kbId(), d.engine()).equals(known.get(d.id()))) continue;
                 // One drawing can contain up to 50 MB of embedded images. Cap each page independently.
                 if (++changed == 1) {
                     var full = drawings.get(d.id(), member);
@@ -196,6 +206,7 @@ public class MacSync {
                     Map<String, Object> meta = new LinkedHashMap<>();
                     meta.put("id", full.id());
                     meta.put("title", full.title());
+                    meta.put("engine", DrawingFileService.normalizeEngine(full.engine()));
                     meta.put("revision", full.revision());
                     if (full.createdAt() != null) meta.put("createdAt", full.createdAt());
                     if (full.updatedAt() != null) meta.put("updatedAt", full.updatedAt());
@@ -279,7 +290,11 @@ public class MacSync {
                 if (KnowledgeService.NOTES_KB_ID.equals(v.parent())) throw new BadRequestException("请选择普通知识库");
                 yield doc(knowledge.createDoc(new CreateDocRequest(v.parent(), v.folder(), title, null, blocks, v.rich()), member), member);
             }
-            case "drawing" -> drawing(drawings.create(new CreateDrawingFileRequest(title, null, body, c.operation()), member));
+            case "drawing" -> {
+                String engine = resolveDrawingEngine(v.engine(), body);
+                yield drawing(drawings.create(new CreateDrawingFileRequest(title, null,
+                        body.isBlank() ? null : body, c.operation(), engine), member));
+            }
             case "project" -> project(projects.create(new CreateProjectRequest(title,null,body,false,false), member),member);
             case "task" -> {
                 TaskDto t = tasks.create(new CreateTaskRequest(title,v.parent(),null,member,v.due(),body,null), member);
@@ -343,6 +358,24 @@ public class MacSync {
         if (Objects.equals(value,base) || Objects.equals(value,current)) return null;
         if (!Objects.equals(base,current)) throw new ConflictException("同一字段已被修改");
         return value;
+    }
+
+    private String resolveDrawingEngine(String requestedEngine, String body) {
+        if (requestedEngine != null && !requestedEngine.isBlank()) {
+            return requestedEngine.trim();
+        }
+        if (body != null && !body.isBlank()) {
+            try {
+                var root = json.readTree(body);
+                if (root != null && root.isObject()
+                        && DrawingFileService.DRAWIO_SCENE_TYPE.equals(root.path("type").asText())) {
+                    return DrawingFileService.ENGINE_DRAWIO;
+                }
+            } catch (Exception ignored) {
+                // Invalid JSON is validated downstream by DrawingFileService.create.
+            }
+        }
+        return DrawingFileService.ENGINE_EXCALIDRAW;
     }
 
     private void requireVersion(Item base, Item actual) {

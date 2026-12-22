@@ -21,11 +21,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 按成员归属管理 Excalidraw 草图文件。 */
+/** 按成员归属管理草图文件（支持 Excalidraw 与 Draw.io）。 */
 @Service
 public class DrawingFileService {
     @org.springframework.beans.factory.annotation.Autowired
@@ -41,8 +42,24 @@ public class DrawingFileService {
     @org.springframework.context.annotation.Lazy
     private KnowledgeService knowledge;
 
+    public static final String ENGINE_EXCALIDRAW = "excalidraw";
+    public static final String ENGINE_DRAWIO = "drawio";
+    public static final String DRAWIO_SCENE_TYPE = "wao-drawio";
     public static final String DEFAULT_TITLE = "未命名草图";
     public static final String EMPTY_SCENE = "{\"type\":\"excalidraw\",\"version\":2,\"source\":\"https://wao.wayuwa.cn\",\"elements\":[],\"appState\":{},\"files\":{}}";
+    public static final String EMPTY_DRAWIO_SCENE =
+            "{\"type\":\"wao-drawio\",\"version\":1,"
+            + "\"xml\":\"<mxfile host=\\\"wao\\\" compressed=\\\"false\\\"><diagram id=\\\"page-1\\\" name=\\\"Page-1\\\"><mxGraphModel><root><mxCell id=\\\"0\\\"/><mxCell id=\\\"1\\\" parent=\\\"0\\\"/></root></mxGraphModel></diagram></mxfile>\","
+            + "\"previewSvg\":\"\",\"previewPng\":\"\","
+            + "\"stats\":{\"nodeCount\":0,\"edgeCount\":0,\"pageCount\":1},"
+            + "\"extractedText\":[],"
+            + "\"appState\":{\"viewBackgroundColor\":\"#ffffff\"},"
+            + "\"elements\":[],\"files\":{}}";
+    static final int MAX_SCENE_BYTES = 50_000_000;
+    static final int MAX_PREVIEW_BYTES = 2_000_000;
+    private static final Pattern XML_XXE_PATTERN = Pattern.compile("<!\\s*(?:doctype|entity)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SVG_SCRIPT_PATTERN = Pattern.compile("<\\s*script\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SVG_JS_URI_PATTERN = Pattern.compile("javascript\\s*:", Pattern.CASE_INSENSITIVE);
     private static final java.util.Set<String> RESERVED_GROUP_IDS =
             java.util.Set.of("__all__", "__ungrouped__");
 
@@ -71,14 +88,16 @@ public class DrawingFileService {
         if (requestId != null && mapper.selectById(id) != null) return get(id, memberId);
         String groupId = request == null ? null : request.groupId();
         if (groupId != null && !groupId.isBlank() && groups.owned(groupId, memberId) == 0) throw new NotFoundException("分组不存在");
+        String engine = resolveRequestedEngine(request == null ? null : request.engine());
         String initialScene = request == null ? null : request.sceneJson();
-        if (initialScene != null) validateScene(initialScene);
+        if (initialScene != null) validateScene(engine, initialScene);
         LocalDateTime now = LocalDateTime.now();
         DrawingFileEntity entity = new DrawingFileEntity();
         entity.setId(id);
         entity.setOwnerMemberId(memberId);
         entity.setTitle(normalizeTitle(request == null ? null : request.title(), true));
-        entity.setSceneJson(initialScene == null ? EMPTY_SCENE : initialScene);
+        entity.setEngine(engine);
+        entity.setSceneJson(initialScene == null ? emptySceneFor(engine) : initialScene);
         entity.setRevision(1);
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
@@ -124,14 +143,15 @@ public class DrawingFileService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public DrawingFileDto save(String id, SaveDrawingFileRequest request, String memberId) {
         DrawingFileEntity before = required(id, memberId);
-        validateScene(request.sceneJson());
-        if (sameScene(before.getSceneJson(), request.sceneJson())) return dto(before, memberId);
+        String engine = normalizeEngine(before.getEngine());
+        validateSaveScene(engine, request.sceneJson());
+        if (sameScene(engine, before.getSceneJson(), request.sceneJson())) return dto(before, memberId);
         LocalDateTime now = LocalDateTime.now();
         int changed = mapper.saveScene(id, before.getOwnerMemberId(), request.sceneJson(), request.revision(), now);
         if (changed == 0) {
             DrawingFileEntity latest = required(id, memberId);
             if (latest == null) throw notFound();
-            if (sameScene(latest.getSceneJson(), request.sceneJson())) return dto(latest, memberId);
+            if (sameScene(engine, latest.getSceneJson(), request.sceneJson())) return dto(latest, memberId);
             throw new ConflictException("草图已在其它页面被修改，当前草稿已保留，请重新加载后处理");
         }
         DrawingFileEntity saved = required(id, memberId);
@@ -252,6 +272,7 @@ public class DrawingFileService {
         copy.setOwnerMemberId(memberId);
         String title = source.getTitle();
         copy.setTitle(title.substring(0, Math.min(title.length(), 125)) + " 副本");
+        copy.setEngine(normalizeEngine(source.getEngine()));
         copy.setSceneJson(source.getSceneJson());
         copy.setRevision(1);
         copy.setCreatedAt(now); copy.setUpdatedAt(now);
@@ -282,26 +303,225 @@ public class DrawingFileService {
         return title;
     }
 
-    private void validateScene(String sceneJson) {
-        if (sceneJson.getBytes(StandardCharsets.UTF_8).length > 50_000_000) {
+    static String normalizeEngine(String value) {
+        if (value == null || value.isBlank()) return ENGINE_EXCALIDRAW;
+        String trimmed = value.trim();
+        return ENGINE_DRAWIO.equals(trimmed) ? ENGINE_DRAWIO : ENGINE_EXCALIDRAW;
+    }
+
+    private static String resolveRequestedEngine(String value) {
+        if (value == null || value.isBlank()) return ENGINE_EXCALIDRAW;
+        String trimmed = value.trim();
+        if (ENGINE_EXCALIDRAW.equals(trimmed) || ENGINE_DRAWIO.equals(trimmed)) return trimmed;
+        throw new BadRequestException("不支持的画板引擎：" + trimmed);
+    }
+
+    private static String emptySceneFor(String engine) {
+        return ENGINE_DRAWIO.equals(engine) ? EMPTY_DRAWIO_SCENE : EMPTY_SCENE;
+    }
+
+    void validateScene(String engine, String sceneJson) {
+        JsonNode root = parseSceneRoot(sceneJson);
+        if (ENGINE_DRAWIO.equals(engine)) {
+            if (!root.isObject() || !DRAWIO_SCENE_TYPE.equals(root.path("type").asText())) {
+                throw new BadRequestException("画布内容不是完整的 Draw.io 场景");
+            }
+            validateDrawioPayload(root);
+            return;
+        }
+        if (root.isObject() && DRAWIO_SCENE_TYPE.equals(root.path("type").asText())) {
+            throw new BadRequestException("画布内容与 Excalidraw 引擎不匹配");
+        }
+        validateExcalidrawPayload(root);
+    }
+
+    private void validateSaveScene(String engine, String sceneJson) {
+        JsonNode root = parseSceneRoot(sceneJson);
+        if (ENGINE_DRAWIO.equals(engine)) {
+            if (!root.isObject() || !DRAWIO_SCENE_TYPE.equals(root.path("type").asText())) {
+                throw new ConflictException("该画板为 Draw.io 格式，请升级 WAO 客户端后再编辑");
+            }
+            validateDrawioPayload(root);
+            return;
+        }
+        if (root.isObject() && DRAWIO_SCENE_TYPE.equals(root.path("type").asText())) {
+            throw new ConflictException("该画板为 Excalidraw 格式，不能写入 Draw.io 内容");
+        }
+        validateExcalidrawPayload(root);
+    }
+
+    private JsonNode parseSceneRoot(String sceneJson) {
+        if (sceneJson == null) {
+            throw new BadRequestException("画布内容不能为空");
+        }
+        if (sceneJson.getBytes(StandardCharsets.UTF_8).length > MAX_SCENE_BYTES) {
             throw new BadRequestException("画布内容超过 50MB");
         }
         try {
             JsonNode root = json.readTree(sceneJson);
-            if (root == null || !root.isObject() || !root.path("elements").isArray()
-                    || !root.path("appState").isObject()
-                    || (root.has("files") && !root.path("files").isObject())) {
-                throw new BadRequestException("画布内容不是完整的 Excalidraw 场景");
-            }
+            if (root == null) throw new BadRequestException("画布内容不是有效 JSON");
+            return root;
         } catch (JsonProcessingException exception) {
             throw new BadRequestException("画布内容不是有效 JSON");
         }
     }
 
-    private boolean sameScene(String left, String right) {
+    private void validateExcalidrawPayload(JsonNode root) {
+        if (!root.isObject() || !root.path("elements").isArray()
+                || !root.path("appState").isObject()
+                || (root.has("files") && !root.path("files").isObject())) {
+            throw new BadRequestException("画布内容不是完整的 Excalidraw 场景");
+        }
+    }
+
+    private void validateDrawioPayload(JsonNode root) {
+        JsonNode xmlNode = root.get("xml");
+        if (xmlNode == null || !xmlNode.isTextual() || xmlNode.asText().isBlank()) {
+            throw new BadRequestException("Draw.io 画布缺少有效的 XML 内容");
+        }
+        String xml = xmlNode.asText();
+        if (!xml.contains("<mxfile") && !xml.contains("<mxGraphModel")) {
+            throw new BadRequestException("Draw.io XML 缺少 mxfile 或 mxGraphModel 结构");
+        }
+        if (XML_XXE_PATTERN.matcher(xml).find()) {
+            throw new BadRequestException("Draw.io XML 包含不允许的文档声明");
+        }
+        if (root.has("previewSvg") && !root.get("previewSvg").isNull()) {
+            JsonNode svgNode = root.get("previewSvg");
+            if (!svgNode.isTextual()) {
+                throw new BadRequestException("Draw.io 预览 SVG 格式无效");
+            }
+            String svg = svgNode.asText();
+            if (!svg.isEmpty() && !isSafePreviewSvg(svg)) {
+                throw new BadRequestException("Draw.io 预览 SVG 超过 2MB 或包含不安全脚本");
+            }
+        }
+        if (root.has("previewPng") && !root.get("previewPng").isNull()) {
+            JsonNode pngNode = root.get("previewPng");
+            if (!pngNode.isTextual() || !isSafePreviewPng(pngNode.asText())) {
+                throw new BadRequestException("Draw.io 预览 PNG 格式无效或超过 2MB");
+            }
+        }
+        if (root.has("extractedText") && !root.get("extractedText").isNull()) {
+            JsonNode extracted = root.get("extractedText");
+            if (!extracted.isArray()) {
+                throw new BadRequestException("Draw.io extractedText 必须为字符串数组");
+            }
+            for (JsonNode item : extracted) {
+                if (!item.isTextual()) {
+                    throw new BadRequestException("Draw.io extractedText 必须为字符串数组");
+                }
+            }
+        }
+    }
+
+    static boolean isSafePreviewSvg(String svg) {
+        if (svg == null) return false;
+        if (svg.getBytes(StandardCharsets.UTF_8).length > MAX_PREVIEW_BYTES) return false;
+        if (SVG_SCRIPT_PATTERN.matcher(svg).find()) return false;
+        if (SVG_JS_URI_PATTERN.matcher(svg).find()) return false;
+        return !hasInlineEventHandlerAttribute(svg);
+    }
+
+    static boolean isSafePreviewPng(String png) {
+        if (png == null) return false;
+        if (png.isEmpty()) return true;
+        return png.getBytes(StandardCharsets.UTF_8).length <= MAX_PREVIEW_BYTES
+                && png.startsWith("data:image/png;base64,");
+    }
+
+    /** 线性扫描 SVG 标签属性，拦截 on* 事件处理器而不误伤普通文本或带 on 子串的合法属性。 */
+    private static boolean hasInlineEventHandlerAttribute(String svg) {
+        int len = svg.length();
+        int i = 0;
+        while (i < len) {
+            int lt = svg.indexOf('<', i);
+            if (lt < 0 || lt + 1 >= len) break;
+            char next = svg.charAt(lt + 1);
+            if (next == '!' && svg.startsWith("<!--", lt)) {
+                int end = svg.indexOf("-->", lt + 4);
+                i = end < 0 ? len : end + 3;
+                continue;
+            }
+            if (next == '!' && svg.startsWith("<![CDATA[", lt)) {
+                int end = svg.indexOf("]]>", lt + 9);
+                i = end < 0 ? len : end + 3;
+                continue;
+            }
+            if (next == '/' || next == '?' || next == '!') {
+                int gt = svg.indexOf('>', lt + 2);
+                i = gt < 0 ? len : gt + 1;
+                continue;
+            }
+            int pos = lt + 1;
+            while (pos < len && !Character.isWhitespace(svg.charAt(pos))
+                    && svg.charAt(pos) != '>' && svg.charAt(pos) != '/') {
+                pos++;
+            }
+            while (pos < len) {
+                while (pos < len && (Character.isWhitespace(svg.charAt(pos)) || svg.charAt(pos) == '/')) {
+                    pos++;
+                }
+                if (pos >= len) break;
+                if (svg.charAt(pos) == '>') {
+                    pos++;
+                    break;
+                }
+                int nameStart = pos;
+                while (pos < len && !Character.isWhitespace(svg.charAt(pos))
+                        && svg.charAt(pos) != '=' && svg.charAt(pos) != '>' && svg.charAt(pos) != '/') {
+                    pos++;
+                }
+                String attrName = svg.substring(nameStart, pos);
+                while (pos < len && Character.isWhitespace(svg.charAt(pos))) {
+                    pos++;
+                }
+                if (pos < len && svg.charAt(pos) == '=') {
+                    if (isEventHandlerName(attrName)) return true;
+                    pos++;
+                    while (pos < len && Character.isWhitespace(svg.charAt(pos))) {
+                        pos++;
+                    }
+                    if (pos < len && (svg.charAt(pos) == '"' || svg.charAt(pos) == '\'')) {
+                        char quote = svg.charAt(pos++);
+                        int close = svg.indexOf(quote, pos);
+                        pos = close < 0 ? len : close + 1;
+                    } else {
+                        while (pos < len && !Character.isWhitespace(svg.charAt(pos)) && svg.charAt(pos) != '>') {
+                            pos++;
+                        }
+                    }
+                }
+            }
+            i = pos;
+        }
+        return false;
+    }
+
+    private static boolean isEventHandlerName(String attrName) {
+        if (attrName.length() < 3) return false;
+        char c0 = attrName.charAt(0), c1 = attrName.charAt(1);
+        if ((c0 != 'o' && c0 != 'O') || (c1 != 'n' && c1 != 'N')) return false;
+        for (int idx = 2; idx < attrName.length(); idx++) {
+            char c = attrName.charAt(idx);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean sameScene(String engine, String left, String right) {
+        if (left == null || right == null) return false;
         try {
             JsonNode leftRoot = json.readTree(left);
             JsonNode rightRoot = json.readTree(right);
+            if (ENGINE_DRAWIO.equals(engine)) {
+                return leftRoot.path("xml").asText("").equals(rightRoot.path("xml").asText(""))
+                        && leftRoot.path("previewSvg").asText("").equals(rightRoot.path("previewSvg").asText(""))
+                        && leftRoot.path("previewPng").asText("").equals(rightRoot.path("previewPng").asText(""))
+                        && backgroundColor(leftRoot).equals(backgroundColor(rightRoot));
+            }
             return leftRoot.path("elements").equals(rightRoot.path("elements"))
                     && backgroundColor(leftRoot).equals(backgroundColor(rightRoot))
                     && normalizedFiles(leftRoot).equals(normalizedFiles(rightRoot));
@@ -325,14 +545,14 @@ public class DrawingFileService {
     }
 
     private DrawingFileSummaryDto summary(DrawingFileEntity entity) {
-        return new DrawingFileSummaryDto(entity.getId(), entity.getTitle(), entity.getRevision(),
-                entity.getCreatedAt(), entity.getUpdatedAt(), entity.getKbId(), entity.getDocId());
+        return new DrawingFileSummaryDto(entity.getId(), entity.getTitle(), normalizeEngine(entity.getEngine()),
+                entity.getRevision(), entity.getCreatedAt(), entity.getUpdatedAt(), entity.getKbId(), entity.getDocId());
     }
 
     private DrawingFileDto dto(DrawingFileEntity entity, String memberId) {
-        return new DrawingFileDto(entity.getId(), entity.getTitle(), entity.getSceneJson(), entity.getRevision(),
-                entity.getCreatedAt(), entity.getUpdatedAt(), entity.getKbId(), entity.getDocId(),
-                memberId.equals(entity.getOwnerMemberId()));
+        return new DrawingFileDto(entity.getId(), entity.getTitle(), normalizeEngine(entity.getEngine()),
+                entity.getSceneJson(), entity.getRevision(), entity.getCreatedAt(), entity.getUpdatedAt(),
+                entity.getKbId(), entity.getDocId(), memberId.equals(entity.getOwnerMemberId()));
     }
 
     private NotFoundException notFound() {

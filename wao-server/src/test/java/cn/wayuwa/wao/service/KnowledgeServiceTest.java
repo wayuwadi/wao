@@ -1759,10 +1759,13 @@ class KnowledgeServiceTest {
         when(docMapper.updateById(any(DocEntity.class))).thenReturn(1);
         DrawingFileService drawings = mock(DrawingFileService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "drawingFiles", drawings);
-        when(drawings.create(any(), eq("m1"))).thenReturn(new cn.wayuwa.wao.dto.DrawingFileDto("dr1", "画板", "{}", 1, null, null));
-        var result = service.createDoc(new CreateDocRequest("k1", "f1", "画板", null, null, null, "drawing"), "m1");
+        when(drawings.create(any(), eq("m1"))).thenReturn(new cn.wayuwa.wao.dto.DrawingFileDto("dr1", "画板", "drawio", DrawingFileService.EMPTY_DRAWIO_SCENE, 1, null, null, null, null, true));
+        var result = service.createDoc(new CreateDocRequest("k1", "f1", "画板", null, null, null, "drawing", "drawio"), "m1");
         assertThat(result.drawingId()).isEqualTo("dr1");
         assertThat(result.pageType()).isEqualTo("drawing");
+        var createCaptor = ArgumentCaptor.forClass(cn.wayuwa.wao.dto.CreateDrawingFileRequest.class);
+        verify(drawings).create(createCaptor.capture(), eq("m1"));
+        assertThat(createCaptor.getValue().engine()).isEqualTo("drawio");
         verify(drawings).linkDocument("dr1", result.id(), "m1");
     }
 

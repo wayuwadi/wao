@@ -133,14 +133,17 @@ public class WeKnoraSourceService {
         if (n==null || n.isNull()) return "";
         if (n.isTextual()) return n.asText();
         if (n.isValueNode()) return n.asText();
+        if (n.isObject() && DrawingFileService.DRAWIO_SCENE_TYPE.equals(n.path("type").asText())) {
+            return flatten(n.get("extractedText"));
+        }
         StringBuilder out=new StringBuilder();
         if (n.isArray()) n.forEach(v -> out.append(flatten(v)).append('\n'));
         else n.fields().forEachRemaining(e -> {
             String k=e.getKey();
             if (k.matches("(?i).*(password|secret|token|api.?key|cipher|nonce|cookie|authorization|base64|dataURL).*")) return;
-            if (Set.of("id","type","attrs","marks","style","x","y","width","height","seed","version","versionNonce","updated","groupIds","boundElements").contains(k)) return;
+            if (Set.of("id","type","attrs","marks","style","x","y","width","height","seed","version","versionNonce","updated","groupIds","boundElements","previewSvg","previewPng","xml").contains(k)) return;
             String value=flatten(e.getValue());
-            if (!value.isBlank()) out.append(Set.of("text","content","children","blocks","elements").contains(k) ? "" : k+": ").append(value).append('\n');
+            if (!value.isBlank()) out.append(Set.of("text","content","children","blocks","elements","extractedText").contains(k) ? "" : k+": ").append(value).append('\n');
         });
         return out.toString();
     }

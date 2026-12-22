@@ -200,23 +200,66 @@ class MacSyncTest {
         var created = LocalDateTime.of(2026, 12, 18, 9, 0);
         var updated = LocalDateTime.of(2026, 12, 21, 10, 30);
         when(drawingFiles.list("m")).thenReturn(List.of(
-                new DrawingFileSummaryDto("dr1", "SAP 入湖流程", 11, created, updated, "kb1", "doc1")));
+                new DrawingFileSummaryDto("dr1", "SAP 入湖流程", "drawio", 11, created, updated, "kb1", "doc1")));
         when(drawingFiles.get("dr1", "m")).thenReturn(
-                new DrawingFileDto("dr1", "SAP 入湖流程", "{\"elements\":[]}", 11, created, updated, "kb1", "doc1", true));
+                new DrawingFileDto("dr1", "SAP 入湖流程", "drawio", DrawingFileService.EMPTY_DRAWIO_SCENE, 11, created, updated, "kb1", "doc1", true));
 
         var page = sync.pull("m", "drawing", Map.of());
         assertThat(page.items()).hasSize(1);
+        assertThat(page.items().get(0).engine()).isEqualTo("drawio");
         assertThat(page.web()).containsKey("dr1");
         @SuppressWarnings("unchecked")
         var meta = (Map<String, Object>) page.web().get("dr1");
         assertThat(meta)
                 .containsEntry("id", "dr1")
                 .containsEntry("title", "SAP 入湖流程")
+                .containsEntry("engine", "drawio")
                 .containsEntry("revision", 11)
                 .containsEntry("createdAt", created)
                 .containsEntry("updatedAt", updated)
                 .containsEntry("kbId", "kb1")
                 .containsEntry("docId", "doc1")
                 .containsEntry("canShare", true);
+
+        // 版本摘要一致时跳过重复拉取
+        assertThat(sync.pull("m", "drawing", Map.of("dr1", page.items().get(0).version())).items()).isEmpty();
+    }
+
+    @Test void drawingWriteDetectsDrawioEngineOnCreateAndBlocksLegacyOverwriteWith409() {
+        var drawingMapper = mock(cn.wayuwa.wao.mapper.DrawingFileMapper.class);
+        var realDrawings = new DrawingFileService(drawingMapper, new ObjectMapper());
+        sync = new MacSync(null, realDrawings, tasks, null, jdbc, new ObjectMapper(), null);
+        var createdFiles = new HashMap<String, cn.wayuwa.wao.domain.DrawingFileEntity>();
+        when(drawingMapper.insert(any(cn.wayuwa.wao.domain.DrawingFileEntity.class))).thenAnswer(inv -> {
+            var e = inv.<cn.wayuwa.wao.domain.DrawingFileEntity>getArgument(0);
+            createdFiles.put(e.getId(), e);
+            return 1;
+        });
+        when(drawingMapper.findOwned(anyString(), eq("m"))).thenAnswer(inv -> createdFiles.get(inv.getArgument(0)));
+
+        // 1. 缺失 engine 字段时从 body 自动识别 wao-drawio
+        var autoDetectItem = new MacSync.Item("drawing", "local-1", "自动识别架构图",
+                DrawingFileService.EMPTY_DRAWIO_SCENE, null, null, null, null, null, false, null);
+        var receipt1 = sync.write("a", "m", device, new MacSync.Change("1".repeat(32), autoDetectItem, null, false));
+        assertThat(createdFiles.get(receipt1.id()).getEngine()).isEqualTo("drawio");
+
+        // 2. 显式传入 engine = drawio 且空 body 时由服务端补齐空信封
+        var explicitItem = new MacSync.Item("drawing", "local-2", "空白流程图",
+                "", null, null, null, null, null, false, null, "drawio");
+        var receipt2 = sync.write("a", "m", device, new MacSync.Change("2".repeat(32), explicitItem, null, false));
+        assertThat(createdFiles.get(receipt2.id()).getEngine()).isEqualTo("drawio");
+        assertThat(createdFiles.get(receipt2.id()).getSceneJson()).isEqualTo(DrawingFileService.EMPTY_DRAWIO_SCENE);
+
+        // 3. 旧客户端用 Excalidraw JSON 覆写 Draw.io 画板时触发 409 Conflict 且不落库
+        jdbc.execute("CREATE TABLE IF NOT EXISTS drawing_file(id VARCHAR(32) PRIMARY KEY)");
+        jdbc.update("INSERT INTO drawing_file(id) VALUES(?)", receipt1.id());
+        var legacyBase = new MacSync.Item("drawing", receipt1.id(), "自动识别架构图",
+                null, null, null, null, null, receipt1.version(), false, null);
+        var legacyOverwrite = new MacSync.Item("drawing", receipt1.id(), "自动识别架构图",
+                DrawingFileService.EMPTY_SCENE, null, null, null, null, null, false, null);
+        assertThatThrownBy(() -> sync.write("a", "m", device, new MacSync.Change("3".repeat(32), legacyOverwrite, legacyBase, false)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessage("该画板为 Draw.io 格式，请升级 WAO 客户端后再编辑");
+        verify(drawingMapper, never()).saveScene(any(), any(), any(), anyInt(), any());
     }
 }

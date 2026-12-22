@@ -675,7 +675,7 @@ public class KnowledgeService {
             if (KnowledgeSheetContent.isWorkbook(content)) applyRichContent(entity, content);
             if ("drawing".equals(pageType)) {
                 entity.setDrawingId(existingDrawingId != null ? existingDrawingId
-                        : drawingFiles.create(new cn.wayuwa.wao.dto.CreateDrawingFileRequest(title), author).id());
+                        : drawingFiles.create(new cn.wayuwa.wao.dto.CreateDrawingFileRequest(title, null, null, null, req.drawingEngine()), author).id());
             }
             if (docMapper.updateById(entity) != 1) throw new ConflictException("文档已变化，请刷新后重试");
             syncDocAssetRefs(entity);
