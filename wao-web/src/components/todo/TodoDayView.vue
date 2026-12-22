@@ -350,7 +350,7 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
                   <div class="task-heading">
                     <span v-if="taskView === 'quadrant' && !childInQuadrant(entry) && !past && group.id !== 'records'" class="task-drag-handle" :class="{ 'drag-ready': canDrag(entry) }" :draggable="canDrag(entry)" title="拖到其他象限，自动保存优先级" aria-hidden="true" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag"><i class="ri-draggable"></i></span>
                     <button v-if="!past && !future" type="button" class="task-check" :aria-label="`完成或重新打开：${shown(entry).title}`" :aria-pressed="isTaskFinished(current(entry))" @click="toggle(entry)"><TaskProgressCircle :size="taskView === 'quadrant' && childInQuadrant(entry) ? 'sm' : 'md'" :status="shown(entry).status" :priority="shown(entry).pr" /></button>
-                    <TaskProgressCircle v-else :size="taskView === 'quadrant' && childInQuadrant(entry) ? 'sm' : 'md'" :status="shown(entry).status" :priority="shown(entry).pr" />
+                    <span v-else class="task-check-readonly"><TaskProgressCircle :size="taskView === 'quadrant' && childInQuadrant(entry) ? 'sm' : 'md'" :status="shown(entry).status" :priority="shown(entry).pr" /></span>
                     <div class="task-title-group">
                       <button class="task-title" type="button" :draggable="canDrag(entry)" @dragstart="startTaskDrag($event, entry)" @dragend="clearDrag" @click="ui.openTask(entry.task.id)">{{ shown(entry).title }}</button>
                       <TaskBranchToggle v-if="taskView === 'quadrant' && familyFor(entry)?.descendantCount" :title="shown(entry).title"
@@ -453,7 +453,7 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
   background: var(--wao-subtask-surface);
   border-radius: 0;
 }
-.day-task.is-day-expanded-parent + .day-task.is-day-subtask {
+.day-task.is-day-expanded-parent:not(.is-day-subtask) + .day-task.is-day-subtask {
   border-top-color: transparent;
   border-top-left-radius: var(--wao-radius-control);
   border-top-right-radius: var(--wao-radius-control);
@@ -518,7 +518,7 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
 .day-task.is-day-subtask.task-finished .task-title { font-weight: 400; text-decoration: line-through; color: var(--wao-text-weak); }
 .day-task .task-title:hover,
 .day-task.is-day-subtask .task-title:hover { color: var(--wao-primary-text); }
-.task-check { flex: none; display: inline-grid; place-items: center; width: 24px; min-width: 24px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 20px; line-height: 1; }
+.task-check, .task-check-readonly { flex: none; display: inline-grid; place-items: center; width: 24px; min-width: 24px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: 20px; line-height: 1; }
 .task-status { flex: none; padding-top: 4px; font-size: var(--wao-font-help); color: var(--wao-text-3); }
 .task-more { flex: none; min-width: 32px; min-height: 32px; padding: 4px; }
 .task-project, .task-priority { min-width: 0; overflow-wrap: anywhere; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
@@ -526,6 +526,13 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
 .checklist-reopen { padding: 4px 0; min-height: 32px; border: 0; background: transparent; }
 .task-note-composer { margin: var(--wao-space-1) 0 0 32px; }
 .task-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 6px 0 0 32px; }
+.day-task:not(.is-day-subtask) .task-meta,
+.day-task:not(.is-day-subtask) .checklist-reopen,
+.day-task:not(.is-day-subtask) .latest-progress,
+.day-task:not(.is-day-subtask) .task-note-composer,
+.day-task:not(.is-day-subtask) .day-events {
+  margin-left: calc(32px + var(--day-drag-offset, 0px));
+}
 .task-trace, .past-schedule { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .task-error button { min-height: 28px; padding: 3px 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: var(--wao-font-help); }
 .day-create { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); margin: 0; padding: 12px 0 var(--wao-space-2); border-top: 1px solid var(--wao-line); }
@@ -560,9 +567,14 @@ button:disabled { opacity: .55; cursor: default; }
   .day-create select { width: 100%; max-width: none; }
   .day-heading input, .day-create input, .day-create select, .day-create button { min-height: 44px; font-size: var(--wao-font-card-title); }
   .task-check, .task-more, .checklist-reopen, .section-action, .records-toggle { min-height: 44px; }
-  .task-check { min-width: 32px; }
+  .task-check, .task-check-readonly { min-width: 32px; }
   .task-meta, .day-events, .checklist-reopen, .latest-progress, .task-note-composer { margin-left: 40px; }
+  .day-task:not(.is-day-subtask) .task-meta,
+  .day-task:not(.is-day-subtask) .day-events,
+  .day-task:not(.is-day-subtask) .checklist-reopen,
+  .day-task:not(.is-day-subtask) .latest-progress,
+  .day-task:not(.is-day-subtask) .task-note-composer { margin-left: calc(40px + var(--day-drag-offset, 0px)); }
   .task-status { max-width: 65px; overflow-wrap: anywhere; }
 }
-@media (pointer: coarse) { .task-check, .task-more, .checklist-reopen, .section-action, .records-toggle { min-height: 44px; } .task-check { min-width: 44px; } }
+@media (pointer: coarse) { .task-check, .task-more, .checklist-reopen, .section-action, .records-toggle { min-height: 44px; } .task-check, .task-check-readonly { min-width: 44px; } }
 </style>
