@@ -2,7 +2,18 @@
 import { describe, expect, it, vi } from "vitest";
 import axios from "../../../wao-web/node_modules/axios/index.js";
 import { createLocalStore } from "./localStore";
-import { acknowledge, cascadeAliasesInRows, clone, create, outgoing, reconcile, taskEnvelope, taskSaved, type Row } from "./sync";
+import {
+  acknowledge,
+  cascadeAliasesInRows,
+  clone,
+  create,
+  EMPTY_DRAWIO_SCENE,
+  outgoing,
+  reconcile,
+  taskEnvelope,
+  taskSaved,
+  type Row,
+} from "./sync";
 import { installTransport, upsertRemoteDocRow, type Host } from "./transport";
 
 function makeHost(localFirst = true) {
@@ -1329,6 +1340,134 @@ describe("transport localFirst", () => {
     expect(migratedTask.deadline).toBeGreaterThan(0);
     // 任务不再以 local- 开头，可直接构造 taskEnvelope 正常推送
     expect(taskEnvelope(migratedTask).task.project).toBe("p_real_amer");
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("localFirst 下 Draw.io 画板离线创建、自定义场景保留、连续编辑、同步自收敛防误冲突与远端 409 冲突保护全链路一致", async () => {
+    const { host } = makeHost(true);
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 离线新建空白 Draw.io 画板：使用精确 EMPTY_DRAWIO_SCENE，且空标题回退「未命名草图」而非 JSON 文本
+    host.offline = true;
+    const created = await http.post("/api/drawings", { title: "", engine: "drawio" });
+    const localId = created.data.data.id as string;
+    expect(localId.startsWith("local-")).toBe(true);
+    expect(created.data.data.title).toBe("未命名草图");
+    expect(created.data.data.engine).toBe("drawio");
+    expect(created.data.data.revision).toBe(1);
+    expect(created.data.data.sceneJson).toBe(EMPTY_DRAWIO_SCENE);
+
+    // 2. 离线新建带自定义 sceneJson 的 Draw.io 画板：优先保留自定义 sceneJson
+    const customScene = EMPTY_DRAWIO_SCENE.replace("Page-1", "核心链路");
+    const createdCustom = await http.post("/api/drawings", {
+      title: "导入架构图",
+      engine: "drawio",
+      sceneJson: customScene,
+    });
+    expect(createdCustom.data.data.engine).toBe("drawio");
+    expect(createdCustom.data.data.sceneJson).toBe(customScene);
+
+    // 3. 离线连续编辑 2 次（revision 1 -> 2 -> 3）+ 改名（revision 不变），列表与详情均返回 engine='drawio'
+    const edit1 = EMPTY_DRAWIO_SCENE.replace("Page-1", "编辑1");
+    const edit2 = EMPTY_DRAWIO_SCENE.replace("Page-1", "编辑2");
+    const saved1 = await http.put(`/api/drawings/${localId}`, { sceneJson: edit1, revision: 1 });
+    expect(saved1.data.data).toMatchObject({ engine: "drawio", revision: 2, sceneJson: edit1 });
+    const saved2 = await http.put(`/api/drawings/${localId}`, { sceneJson: edit2, revision: 2 });
+    expect(saved2.data.data).toMatchObject({ engine: "drawio", revision: 3, sceneJson: edit2 });
+    const renamed = await http.patch(`/api/drawings/${localId}`, { title: "订单系统架构" });
+    expect(renamed.data.data).toMatchObject({ title: "订单系统架构", engine: "drawio", revision: 3 });
+
+    const listed = await http.get("/api/drawings");
+    expect(
+      (listed.data.data as Array<{ id: string; engine: string }>).find((d) => d.id === localId),
+    ).toMatchObject({ id: localId, engine: "drawio" });
+
+    // 4. 模拟重启恢复后断网重连：outgoing 携带 engine='drawio'，acknowledge 分配正式 ID，reconcile 自收敛记录 syncedFromRevision=3
+    host.offline = false;
+    const dirtyRow = host.rows.find((r) => r.value.id === localId)!;
+    const flight = outgoing(dirtyRow);
+    expect(flight.value.engine).toBe("drawio");
+    expect(flight.value.body).toBe(edit2);
+    await host.persist([{ ...dirtyRow, flight }]);
+    const acked = acknowledge(host.rows, host.rows.find((r) => r.value.id === localId)!, {
+      operation: flight.operation,
+      id: "drw-real-drawio",
+      version: "v1",
+    });
+    await host.persist(acked);
+    const pulled = reconcile(host.rows, "drawing", {
+      items: [{ ...dirtyRow.value, id: "drw-real-drawio", version: "v1" }],
+      web: {
+        "drw-real-drawio": {
+          id: "drw-real-drawio",
+          title: "订单系统架构",
+          engine: "drawio",
+          revision: 1,
+          createdAt: "2026-12-22T00:00:00Z",
+          updatedAt: "2026-12-22T00:01:00Z",
+          kbId: null,
+        },
+      },
+      removed: [],
+      more: false,
+      total: 1,
+    });
+    await host.persist(pulled);
+    const syncedRow = host.rows.find((r) => r.value.id === "drw-real-drawio")!;
+    expect(syncedRow.web?.engine).toBe("drawio");
+    expect(syncedRow.web?.revision).toBe(1);
+    expect(syncedRow.syncedFromRevision).toBe(3);
+
+    // 5. 编辑器仍携带旧本地 revision=3 继续保存不误报 409，并推进到 revision=4
+    const edit3 = EMPTY_DRAWIO_SCENE.replace("Page-1", "编辑3");
+    const saved3 = await http.put("/api/drawings/drw-real-drawio", { sceneJson: edit3, revision: 3 });
+    expect(saved3.data.data).toMatchObject({ engine: "drawio", revision: 4, sceneJson: edit3 });
+
+    // 6. 复制 Draw.io 画板保留 engine='drawio' 与 sceneJson 并在 outbox 透传 engine
+    const copied = await http.post("/api/drawings/drw-real-drawio/copy");
+    expect(copied.data.data).toMatchObject({
+      title: "订单系统架构 副本",
+      engine: "drawio",
+      sceneJson: edit3,
+    });
+    const copyOutbox = host.domainStore!
+      .getOutbox()
+      .find((item) => item.domain === "drawings" && item.path === "/api/drawings/drw-real-drawio/copy");
+    expect(copyOutbox?.body).toEqual({ engine: "drawio" });
+
+    // 7. 远端并发修改拉回后（非自收敛），编辑器携带旧 revision=4 必须报 409
+    const currentRow = host.rows.find((r) => r.value.id === "drw-real-drawio")!;
+    await host.persist([{ ...currentRow, dirty: false }]);
+    const remotePulled = reconcile(host.rows, "drawing", {
+      items: [
+        {
+          ...currentRow.value,
+          body: EMPTY_DRAWIO_SCENE.replace("Page-1", "远端并发修改"),
+          version: "v2-remote",
+        },
+      ],
+      web: {
+        "drw-real-drawio": {
+          id: "drw-real-drawio",
+          title: "订单系统架构",
+          engine: "drawio",
+          revision: 2,
+          createdAt: "2026-12-22T00:00:00Z",
+          updatedAt: "2026-12-22T00:02:00Z",
+          kbId: null,
+        },
+      },
+      removed: [],
+      more: false,
+      total: 1,
+    });
+    await host.persist(remotePulled);
+    expect(host.rows.find((r) => r.value.id === "drw-real-drawio")?.syncedFromRevision).toBeUndefined();
+    await expect(
+      http.put("/api/drawings/drw-real-drawio", { sceneJson: edit3, revision: 4 }),
+    ).rejects.toMatchObject({ message: "内容已修改，请刷新后重试", status: 409 });
     expect(network).not.toHaveBeenCalled();
   });
 });

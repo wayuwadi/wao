@@ -1197,6 +1197,36 @@ fn dev_resource(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Result<Reply>
     Ok(out.body(response.bytes()?.to_vec())?)
 }
 
+pub(super) fn static_asset_content_type(path: &str) -> Option<&'static str> {
+    let clean = path.split('?').next().unwrap_or(path);
+    let file_name = clean.rsplit('/').next().unwrap_or(clean);
+    if file_name.eq_ignore_ascii_case("license") {
+        return Some("text/plain; charset=utf-8");
+    }
+    let (_, ext) = file_name.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "html" | "htm" => Some("text/html; charset=utf-8"),
+        "js" | "mjs" => Some("application/javascript; charset=utf-8"),
+        "css" => Some("text/css; charset=utf-8"),
+        "svg" => Some("image/svg+xml"),
+        "png" => Some("image/png"),
+        "gif" => Some("image/gif"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "ico" | "cur" => Some("image/x-icon"),
+        "txt" => Some("text/plain; charset=utf-8"),
+        "xml" => Some("application/xml; charset=utf-8"),
+        "json" | "webmanifest" => Some("application/json; charset=utf-8"),
+        "woff" => Some("font/woff"),
+        "woff2" => Some("font/woff2"),
+        "ttf" => Some("font/ttf"),
+        "otf" => Some("font/otf"),
+        "eot" => Some("application/vnd.ms-fontobject"),
+        "wasm" => Some("application/wasm"),
+        _ => None,
+    }
+}
+
 pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8>>, path: String) -> Reply {
     if path == "/_wao/chat-html-frame" && (label == "main" || label.starts_with("chat-")) && req.method() == "GET" {
         // Unlike drawing embeds, chat attachments may never load remote frames.
@@ -1217,18 +1247,23 @@ pub(super) fn resource(app: &tauri::AppHandle, label: &str, req: &Request<Vec<u8
     let _ = req;
     if let Some(result) = ui_update::resource(app, &path) {
         result.unwrap_or_else(|_| error(404, "界面资源不可用"))
-    } else if let Some(asset) = app.asset_resolver().get(if label.starts_with("chat-") && path == "/communication/window" {
-        "/index.html".into()
     } else {
-        path
-    }) {
-        let mut out = Response::builder().header("Content-Type", asset.mime_type());
-        if let Some(csp) = asset.csp_header() {
-            out = out.header("Content-Security-Policy", csp);
+        let asset_path = if label.starts_with("chat-") && path == "/communication/window" {
+            "/index.html".into()
+        } else {
+            path
+        };
+        if let Some(asset) = app.asset_resolver().get(asset_path.clone()) {
+            let content_type = static_asset_content_type(&asset_path)
+                .unwrap_or_else(|| asset.mime_type());
+            let mut out = Response::builder().header("Content-Type", content_type);
+            if let Some(csp) = asset.csp_header() {
+                out = out.header("Content-Security-Policy", csp);
+            }
+            out.body(asset.bytes().to_vec()).unwrap()
+        } else {
+            error(404, "本机资源不存在")
         }
-        out.body(asset.bytes().to_vec()).unwrap()
-    } else {
-        error(404, "本机资源不存在")
     }
 }
 
@@ -1935,5 +1970,58 @@ mod chat_file_tests {
         }
         assert!(state.client_for(&profile).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn static_asset_content_type_covers_all_embedded_drawio_files() {
+        for (path, expected) in [
+            ("/drawio/index.html", "text/html; charset=utf-8"),
+            ("/drawio/wao-preconfig.js?v=1", "application/javascript; charset=utf-8"),
+            ("/drawio/styles/grapheditor.css", "text/css; charset=utf-8"),
+            ("/drawio/img/lib/azure2/databases/Data_Factory.svg", "image/svg+xml"),
+            ("/drawio/images/help.png", "image/png"),
+            ("/drawio/mxgraph/images/maximize.gif", "image/gif"),
+            ("/drawio/resources/dia_zh.txt", "text/plain; charset=utf-8"),
+            ("/drawio/styles/default.xml", "application/xml; charset=utf-8"),
+            ("/drawio/config.json", "application/json; charset=utf-8"),
+            ("/drawio/styles/fonts/ArchitectsDaughter-Regular.ttf", "font/ttf"),
+            ("/drawio/font.woff", "font/woff"),
+            ("/drawio/font.woff2", "font/woff2"),
+            ("/drawio/LICENSE", "text/plain; charset=utf-8"),
+        ] {
+            assert_eq!(
+                super::static_asset_content_type(path),
+                Some(expected),
+                "unexpected MIME for {path}"
+            );
+        }
+
+        let drawio_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../wao-web/public/drawio");
+        assert!(
+            drawio_root.is_dir(),
+            "expected embedded drawio assets directory at {}",
+            drawio_root.display()
+        );
+        let mut stack = vec![drawio_root];
+        let mut checked = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.is_file() {
+                    let rel = path.to_string_lossy();
+                    let mime = super::static_asset_content_type(&rel);
+                    assert!(
+                        mime.is_some(),
+                        "missing static MIME mapping for embedded drawio file: {rel}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "expected >100 drawio assets checked, got {checked}");
     }
 }

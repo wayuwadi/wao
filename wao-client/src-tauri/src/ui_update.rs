@@ -328,13 +328,18 @@ pub(super) fn resource(app: &tauri::AppHandle, path: &str) -> Option<Result<Resp
                 .replacen("<head>", &marker, 1)
                 .into_bytes();
         }
+        let content_type = super::web_protocol::static_asset_content_type(name)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                mime_guess::from_path(name)
+                    .first_or_octet_stream()
+                    .as_ref()
+                    .to_owned()
+            });
         let mut response = Response::builder()
             .header("Cache-Control", "no-store")
             .header("X-Content-Type-Options", "nosniff")
-            .header(
-                "Content-Type",
-                mime_guess::from_path(name).first_or_octet_stream().as_ref(),
-            );
+            .header("Content-Type", content_type);
         if let Some(asset) = app.asset_resolver().get("/index.html".into()) {
             if let Some(csp) = asset.csp_header() {
                 response = response.header("Content-Security-Policy", csp);

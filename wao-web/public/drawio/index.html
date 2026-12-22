@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>WAO Diagram Editor</title>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <link rel="stylesheet" type="text/css" href="styles/grapheditor.css">
+  <link rel="stylesheet" media="(forced-colors: active)" href="styles/high-contrast.css" id="high-contrast-stylesheet">
+  <style type="text/css">
+    #geInfo {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      padding: 16px 16px 10vh 16px;
+      text-align: center;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      color: #667085;
+    }
+    #geStatus:empty {
+      display: none;
+    }
+  </style>
+  <script src="wao-preconfig.js"></script>
+</head>
+<body class="geEditor geClassic">
+  <div id="geInfo">
+    <div id="geStatus"></div>
+  </div>
+  <script src="js/app.min.js"></script>
+  <script src="wao-postconfig.js"></script>
+</body>
+</html>

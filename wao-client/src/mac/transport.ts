@@ -1,5 +1,14 @@
 import { toRaw } from "vue";
-import { clone, create, seconds, uid, type Row, type Kind } from "./sync";
+import {
+  clone,
+  create,
+  emptyDrawingScene,
+  normalizeDrawingEngine,
+  seconds,
+  uid,
+  type Row,
+  type Kind,
+} from "./sync";
 import type { LocalStore } from "./localStore";
 import type {
   AxiosInstance,
@@ -408,6 +417,7 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
     updatedAt: updated,
     createdAt: updated,
     ...common,
+    engine: normalizeDrawingEngine(raw.engine ?? v.engine, body),
     sceneJson: body,
     kbId: v.parent,
   };
@@ -833,16 +843,24 @@ export async function writeLocal(
 
   if (drawingCopy) {
     if (!old) throw Error("未找到草图");
-    const copy = create("drawing", old.value.parent ? host.rows.find((r) => r.value.id === old.value.parent) : undefined);
+    const copyEngine = normalizeDrawingEngine(old.web?.engine ?? old.value.engine, old.value.body);
+    const copyBody = old.value.body || emptyDrawingScene(copyEngine);
+    const copy = create(
+      "drawing",
+      old.value.parent ? host.rows.find((r) => r.value.id === old.value.parent) : undefined,
+      { engine: copyEngine, sceneJson: copyBody },
+    );
     const now = new Date().toISOString();
     copy.value.title = `${old.value.title} 副本`;
-    copy.value.body = old.value.body;
+    copy.value.body = copyBody;
+    copy.value.engine = copyEngine;
     copy.value.parent = old.value.parent ?? null;
     copy.web = {
       ...copy.web,
       id: copy.value.id,
       title: copy.value.title,
-      sceneJson: old.value.body || "{}",
+      engine: copyEngine,
+      sceneJson: copyBody,
       revision: 1,
       createdAt: now,
       updatedAt: now,
@@ -855,6 +873,7 @@ export async function writeLocal(
         domain: "drawings",
         method: "post",
         path,
+        body: { engine: copyEngine },
         localId: copy.value.id,
       });
     }
@@ -960,7 +979,26 @@ export async function writeLocal(
   )
     throw Error("此项含需要联网的字段，输入已保留");
 
-  const row = old ? clone(old) : create(kind, parent);
+  const requestedDrawingScene =
+    kind === "drawing" && typeof data.sceneJson === "string" && data.sceneJson.length > 0
+      ? data.sceneJson
+      : undefined;
+  const requestedDrawingEngine =
+    kind === "drawing"
+      ? normalizeDrawingEngine(
+          data.engine ?? old?.web?.engine ?? old?.value.engine,
+          requestedDrawingScene ?? old?.value.body,
+        )
+      : undefined;
+  const row = old
+    ? clone(old)
+    : create(
+        kind,
+        parent,
+        kind === "drawing"
+          ? { engine: requestedDrawingEngine, sceneJson: requestedDrawingScene }
+          : undefined,
+      );
   const before = webRow(row, host.rows, user.id);
   const matchedSyncedDocRev =
     (kind === "doc" || kind === "note") &&
@@ -1020,12 +1058,28 @@ export async function writeLocal(
         }
       : undefined;
   const now = new Date().toISOString();
+  const nextDrawingBody =
+    kind === "drawing"
+      ? !old
+        ? (requestedDrawingScene ?? row.value.body ?? emptyDrawingScene(requestedDrawingEngine))
+        : (data.sceneJson ?? row.value.body)
+      : undefined;
+  const resolvedDrawingEngine =
+    kind === "drawing"
+      ? normalizeDrawingEngine(
+          data.engine ?? old?.web?.engine ?? old?.value.engine,
+          nextDrawingBody,
+        )
+      : undefined;
   row.web = {
     ...row.web,
     ...normalizedData,
     ...(preservedTaskVersions || {}),
     ...(parentId && kind === "doc" ? { kbId: parentId } : {}),
     ...(resolvedFolderId && kind === "doc" ? { folderId: resolvedFolderId } : {}),
+    ...(resolvedDrawingEngine
+      ? { engine: resolvedDrawingEngine, sceneJson: nextDrawingBody }
+      : {}),
     updated: now,
     updatedAt: now,
     created: old?.web?.created || now,
@@ -1034,6 +1088,7 @@ export async function writeLocal(
     revision: kind === "drawing" ? nextDrawingRevision : old ? before.revision + 1 : 1,
   };
   const v = row.value;
+  if (resolvedDrawingEngine) v.engine = resolvedDrawingEngine;
   if (note) v.id = extra;
   if (taskOp) {
     v.id = id;
@@ -1047,17 +1102,19 @@ export async function writeLocal(
   }
   if (effectiveContent) v.rich = effectiveContent;
   v.body =
-    effectiveContent?.markdown ??
-    data.sceneJson ??
-    data.desc ??
-    data.goal ??
-    data.blocks?.map((b: Data) => b.p || b.h || "").join("\n") ??
-    v.body;
+    kind === "drawing"
+      ? nextDrawingBody ?? v.body
+      : effectiveContent?.markdown ??
+        data.sceneJson ??
+        data.desc ??
+        data.goal ??
+        data.blocks?.map((b: Data) => b.p || b.h || "").join("\n") ??
+        v.body;
   const fallbackTitle =
     !old && kind === "doc" && data.pageType === "spreadsheet" ? "未命名表格" : v.title;
   v.title =
     (data.title ?? data.name ?? (old ? v.title : "")).trim() ||
-    v.body?.split("\n")[0]?.slice(0, 60) ||
+    (kind === "drawing" ? "" : v.body?.split("\n")[0]?.slice(0, 60)) ||
     fallbackTitle;
   v.status = data.status ?? data.perm ?? v.status;
   v.due = data.due ?? v.due;

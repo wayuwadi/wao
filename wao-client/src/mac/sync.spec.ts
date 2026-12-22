@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   acknowledge,
   create,
+  EMPTY_DRAWIO_SCENE,
   outgoing,
   reconcile,
   clone,
@@ -403,4 +404,39 @@ it("任务 409 冲突拉取时互不冲突字段自动三方合并，同字段�
   expect(conflicted.value.body).toBe("别人改的正文");
   expect(conflicted.copies).toHaveLength(1);
   expect(conflicted.copies?.[0].value.body).toBe("我补充的正文");
+});
+
+it("create 与 reconcile 完整支持 drawio 引擎默认空场景、自定义场景及版本冲突副本保留", () => {
+  const blank = create("drawing", undefined, { engine: "drawio" });
+  expect(blank.value.engine).toBe("drawio");
+  expect(blank.web?.engine).toBe("drawio");
+  expect(blank.value.body).toBe(EMPTY_DRAWIO_SCENE);
+
+  const customScene = EMPTY_DRAWIO_SCENE.replace("Page-1", "架构页");
+  const custom = create("drawing", undefined, { engine: "drawio", sceneJson: customScene });
+  expect(custom.value.body).toBe(customScene);
+  expect(outgoing(custom).value.engine).toBe("drawio");
+
+  const base = { ...blank.value, id: "dr-dio-1", version: "v1", body: EMPTY_DRAWIO_SCENE };
+  const localRow: Row = {
+    ...blank,
+    base,
+    dirty: true,
+    value: { ...base, body: customScene },
+    web: { id: "dr-dio-1", engine: "drawio", revision: 2 },
+  };
+  const remoteScene = EMPTY_DRAWIO_SCENE.replace("Page-1", "他人修改页");
+  const [conflicted] = reconcile([localRow], "drawing", {
+    items: [{ ...base, body: remoteScene, version: "v2" }],
+    web: { "dr-dio-1": { id: "dr-dio-1", revision: 2 } },
+    removed: [],
+    more: false,
+    total: 1,
+  });
+  expect(conflicted.dirty).toBeFalsy();
+  expect(conflicted.value.engine).toBe("drawio");
+  expect(conflicted.web?.engine).toBe("drawio");
+  expect(conflicted.value.body).toBe(remoteScene);
+  expect(conflicted.copies).toHaveLength(1);
+  expect(conflicted.copies?.[0].value.body).toBe(customScene);
 });

@@ -8,12 +8,45 @@ export const labels = {
   ai: "AI 草稿",
 };
 export type Kind = keyof typeof labels;
+export type DrawingEngine = "excalidraw" | "drawio";
+export const EMPTY_EXCALIDRAW_SCENE = JSON.stringify({
+  type: "excalidraw",
+  version: 2,
+  elements: [],
+  files: {},
+  appState: {},
+});
+export const EMPTY_DRAWIO_SCENE =
+  '{"type":"wao-drawio","version":1,"xml":"<mxfile host=\\"wao\\" compressed=\\"false\\"><diagram id=\\"page-1\\" name=\\"Page-1\\"><mxGraphModel><root><mxCell id=\\"0\\"/><mxCell id=\\"1\\" parent=\\"0\\"/></root></mxGraphModel></diagram></mxfile>","previewSvg":"","previewPng":"","stats":{"nodeCount":0,"edgeCount":0,"pageCount":1},"extractedText":[],"appState":{"viewBackgroundColor":"#ffffff"},"elements":[],"files":{}}';
+
+export function normalizeDrawingEngine(
+  engine?: unknown,
+  sceneJson?: string | null,
+): DrawingEngine {
+  if (engine === "drawio") return "drawio";
+  if (engine === "excalidraw") return "excalidraw";
+  if (typeof sceneJson === "string" && sceneJson.includes('"wao-drawio"')) {
+    try {
+      const parsed = JSON.parse(sceneJson) as { type?: unknown };
+      if (parsed?.type === "wao-drawio") return "drawio";
+    } catch {
+      /* ignore invalid JSON */
+    }
+  }
+  return "excalidraw";
+}
+
+export function emptyDrawingScene(engine: DrawingEngine = "excalidraw"): string {
+  return engine === "drawio" ? EMPTY_DRAWIO_SCENE : EMPTY_EXCALIDRAW_SCENE;
+}
+
 export type Item = {
   id: string;
   kind: Kind;
   title: string;
   body: string | null;
   shared: boolean;
+  engine?: DrawingEngine;
   version?: string;
   parent?: string | null;
   folder?: string | null;
@@ -77,23 +110,29 @@ export const uid = () => crypto.randomUUID().replaceAll("-", "");
 export const seconds = () => Math.floor(Date.now() / 1000);
 export const lease = (v: Item) => (v.shared ? seconds() + 604800 : 0);
 export const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
-export function create(kind: Kind, parent?: Row): Row {
+export function create(
+  kind: Kind,
+  parent?: Row,
+  options?: { engine?: DrawingEngine; sceneJson?: string },
+): Row {
   const key = uid();
+  const drawingEngine =
+    kind === "drawing"
+      ? normalizeDrawingEngine(options?.engine, options?.sceneJson)
+      : undefined;
+  const drawingBody =
+    kind === "drawing"
+      ? typeof options?.sceneJson === "string" && options.sceneJson.length > 0
+        ? options.sceneJson
+        : emptyDrawingScene(drawingEngine)
+      : "";
   const value: Item = {
     kind,
     id: "local-" + key,
     title: "未命名" + labels[kind],
-    body:
-      kind === "drawing"
-        ? JSON.stringify({
-            type: "excalidraw",
-            version: 2,
-            elements: [],
-            files: {},
-            appState: {},
-          })
-        : "",
+    body: drawingBody,
     shared: !!parent?.value.shared,
+    ...(drawingEngine ? { engine: drawingEngine } : {}),
     parent: parent?.value.id,
     folder: parent?.value.folder,
     status: kind === "task" ? "待办" : null,
@@ -105,6 +144,7 @@ export function create(kind: Kind, parent?: Row): Row {
   return {
     key,
     value,
+    ...(drawingEngine ? { web: { engine: drawingEngine } } : {}),
     deadline: parent?.deadline || 0,
     dirty: true,
     files: [],
@@ -516,6 +556,20 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
       continue;
     }
     const freshWeb = page.web?.[item.id];
+    const resolvedDrawingEngine =
+      kind === "drawing"
+        ? normalizeDrawingEngine(
+            item.engine ?? freshWeb?.engine ?? old?.web?.engine ?? old?.value.engine,
+            item.body,
+          )
+        : undefined;
+    const normalizedItem: Item = resolvedDrawingEngine
+      ? { ...item, engine: resolvedDrawingEngine }
+      : item;
+    const normalizedWeb =
+      resolvedDrawingEngine && freshWeb
+        ? { ...freshWeb, engine: resolvedDrawingEngine }
+        : freshWeb;
     const selfConvergedDrawing =
       kind === "drawing" &&
       old &&
@@ -527,7 +581,7 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
           Number(old.syncedFromRevision || 0),
         )
       : 0;
-    const nextRemoteRev = Number(freshWeb?.revision || 0);
+    const nextRemoteRev = Number(normalizedWeb?.revision || 0);
     const syncedFromRevision =
       selfConvergedDrawing && nextRemoteRev > 0 && prevLocalRev > nextRemoteRev
         ? prevLocalRev
@@ -541,7 +595,7 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
       ? Math.max(Number(old.web?.rev || 0), Number(old.syncedFromRev || 0))
       : 0;
     const nextRemoteDocRev = Number(
-      freshWeb?.rev || Number(item.version?.split(":")[0]) || 0,
+      normalizedWeb?.rev || Number(item.version?.split(":")[0]) || 0,
     );
     const syncedFromRev =
       selfConvergedDoc && nextRemoteDocRev > 0 && prevLocalDocRev > nextRemoteDocRev
@@ -551,11 +605,11 @@ export function reconcile(rows: Row[], kind: Kind, page: Page): Row[] {
       key: old?.key || uid(),
       copies: old?.copies,
       files: old?.files.filter(
-        (f) => f.path ? (serialized ??= JSON.stringify(item)).includes(f.path) : !old.dirty,
+        (f) => f.path ? (serialized ??= JSON.stringify(normalizedItem)).includes(f.path) : !old.dirty,
       ) || [],
-      web: freshWeb,
-      base: item,
-      value: item,
+      web: normalizedWeb,
+      base: normalizedItem,
+      value: normalizedItem,
       deadline,
       ...(syncedFromRevision !== undefined ? { syncedFromRevision } : {}),
       ...(syncedFromRev !== undefined ? { syncedFromRev } : {}),

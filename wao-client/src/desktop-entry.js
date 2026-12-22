@@ -26,6 +26,10 @@ export function isCustomUndoElement(element) {
   return Boolean(element.closest(CUSTOM_UNDO_SELECTOR))
 }
 
+function isCustomUndoIframe(element) {
+  return Boolean(element && element.tagName === 'IFRAME' && isCustomUndoElement(element))
+}
+
 export function postCustomUndoFocus(focused, win = window) {
   const value = Boolean(focused)
   try {
@@ -53,7 +57,15 @@ export function installCustomUndoFocusTracker({ win = window, doc = document, po
 
   const syncFromActive = (force = false) => {
     if (disposed) return
-    const active = (!windowFocused || doc.visibilityState === 'hidden') ? null : resolveActiveElement(doc)
+    if (doc.visibilityState === 'hidden') {
+      report(false, force)
+      return
+    }
+    const active = resolveActiveElement(doc)
+    if (!windowFocused) {
+      report(isCustomUndoIframe(active), force)
+      return
+    }
     report(isCustomUndoElement(active), force)
   }
 
@@ -84,13 +96,19 @@ export function installCustomUndoFocusTracker({ win = window, doc = document, po
   }
 
   const onFocusOut = (event) => {
-    if (!windowFocused || doc.visibilityState === 'hidden') {
+    if (doc.visibilityState === 'hidden') {
       report(false)
+      return
+    }
+    if (!windowFocused) {
+      report(isCustomUndoIframe(resolveActiveElement(doc)))
       return
     }
     const related = event?.relatedTarget
     if (related && typeof related.matches === 'function') {
       report(isCustomUndoElement(related))
+    } else if (isCustomUndoIframe(resolveActiveElement(doc))) {
+      report(true)
     } else {
       report(false)
     }
@@ -99,6 +117,10 @@ export function installCustomUndoFocusTracker({ win = window, doc = document, po
 
   const onWindowBlur = () => {
     windowFocused = false
+    if (doc.visibilityState !== 'hidden' && isCustomUndoIframe(resolveActiveElement(doc))) {
+      report(true)
+      return
+    }
     report(false)
   }
 

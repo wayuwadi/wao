@@ -35,6 +35,7 @@ static BOOL wao_responder_in_webview(NSResponder *responder, WKWebView *view) {
 }
 - (void)resetCustomUndoFocus {
     self.customUndoFocused = NO;
+    self.drawingFocused = NO;
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     (void)controller;

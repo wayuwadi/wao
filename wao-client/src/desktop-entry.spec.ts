@@ -224,4 +224,72 @@ describe("macOS custom undo focus tracker", () => {
 
     expect(entry.isCustomUndoElement(prose)).toBe(false);
   });
+
+  it("聚焦带 [data-wao-custom-undo] 的同源 iframe 触发 window.blur 时保持上报 true，普通 iframe 仍上报 false", async () => {
+    const post = vi.fn();
+    const dispose = entry.installCustomUndoFocusTracker({ win: window, doc: document, post });
+    try {
+      const drawioFrame = document.createElement("iframe");
+      drawioFrame.setAttribute("data-wao-custom-undo", "");
+      drawioFrame.tabIndex = 0;
+
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("data-wao-custom-undo", "");
+      const wrappedFrame = document.createElement("iframe");
+      wrappedFrame.tabIndex = 0;
+      wrapper.append(wrappedFrame);
+
+      const plainFrame = document.createElement("iframe");
+      plainFrame.tabIndex = 0;
+
+      const disabledFrame = document.createElement("iframe");
+      disabledFrame.setAttribute("data-wao-custom-undo", "false");
+      disabledFrame.tabIndex = 0;
+
+      const input = document.createElement("input");
+      document.body.append(drawioFrame, wrapper, plainFrame, disabledFrame, input);
+
+      // 点击进入 Draw.io iframe：主窗口触发 window.blur 时 activeElement 为该 iframe，应保持上报 true
+      drawioFrame.focus();
+      expect(post).toHaveBeenLastCalledWith(true);
+      post.mockClear();
+      window.dispatchEvent(new Event("blur"));
+      drawioFrame.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      await flushMicrotasks();
+      expect(post).not.toHaveBeenCalledWith(false);
+
+      // 从原生输入框直接点进 [data-wao-custom-undo] 容器内的 iframe，window.blur 应立刻翻转为 true
+      window.dispatchEvent(new Event("focus"));
+      input.focus();
+      expect(post).toHaveBeenLastCalledWith(false);
+      post.mockClear();
+      wrappedFrame.focus();
+      window.dispatchEvent(new Event("blur"));
+      await flushMicrotasks();
+      expect(post).toHaveBeenLastCalledWith(true);
+
+      // 原生窗口隐藏/pagehide 仍必须重置为 false，回到前台 resync 时恢复 true
+      post.mockClear();
+      window.dispatchEvent(new Event("pagehide"));
+      expect(post).toHaveBeenCalledExactlyOnceWith(false);
+      window.dispatchEvent(new Event("wao-custom-undo-resync"));
+      await flushMicrotasks();
+      expect(post).toHaveBeenLastCalledWith(true);
+
+      // 普通 iframe 与显式关闭 custom-undo 的 iframe 触发 window.blur 时必须上报 false
+      window.dispatchEvent(new Event("focus"));
+      plainFrame.focus();
+      window.dispatchEvent(new Event("blur"));
+      await flushMicrotasks();
+      expect(post).toHaveBeenLastCalledWith(false);
+
+      window.dispatchEvent(new Event("focus"));
+      disabledFrame.focus();
+      window.dispatchEvent(new Event("blur"));
+      await flushMicrotasks();
+      expect(post).toHaveBeenLastCalledWith(false);
+    } finally {
+      dispose();
+    }
+  });
 });
