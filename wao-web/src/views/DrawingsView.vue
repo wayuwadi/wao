@@ -55,10 +55,17 @@ import {
   renameDrawing,
   restoreDrawingVersion,
   saveDrawing,
+  type DrawingEngine,
   type DrawingFile,
   type DrawingFileSummary,
   type DrawingFileVersion,
 } from '@/api/drawings'
+import {
+  EMPTY_DRAWIO_XML,
+  isDrawioSceneJson,
+  parseDrawioEnvelope,
+  sanitizeDrawioPreviewSvg,
+} from '@/utils/drawioScene'
 let canvasModule: Promise<typeof import('@/components/drawings/DrawingCanvas.vue').default> | undefined
 function loadCanvas() {
   return canvasModule ??= import('@/components/drawings/DrawingCanvas.vue')
@@ -79,6 +86,38 @@ const DrawingCanvas = defineAsyncComponent({
     render: () =>
       h('div', { class: 'canvas-loading', role: 'alert' }, [
         h('p', '画布加载失败，草图内容已保留。'),
+        h(
+          'button',
+          {
+            onClick: () => {
+              awaitingCanvas.value = true
+              canvasKey.value = `${activeId.value}:${++canvasGeneration}`
+            },
+          },
+          '重试加载画布',
+        ),
+      ]),
+  },
+})
+let drawioCanvasModule: Promise<typeof import('@/components/drawings/DrawioCanvas.vue').default> | undefined
+function loadDrawioCanvas() {
+  return drawioCanvasModule ??= import('@/components/drawings/DrawioCanvas.vue')
+    .then((module) => module.default)
+    .catch((cause: unknown) => { drawioCanvasModule = undefined; throw cause })
+}
+function warmDrawioCanvas() {
+  if (!drawioCanvasModule) void loadDrawioCanvas().catch(() => undefined)
+}
+const DrawioCanvas = defineAsyncComponent({
+  loader: loadDrawioCanvas,
+  errorComponent: {
+    mounted() {
+      awaitingCanvas.value = false
+      coverCanvasKey.value = ''
+    },
+    render: () =>
+      h('div', { class: 'canvas-loading', role: 'alert' }, [
+        h('p', 'Draw.io 画布加载失败，草图内容已保留。'),
         h(
           'button',
           {
@@ -313,7 +352,7 @@ async function duplicateFile(file: DrawingFileSummary) {
   } catch (cause) { error.value = message(cause, '复制结果未确认，请先刷新列表检查是否已创建副本') }
   finally { transitioning.value = false; actionBusy.value = false }
 }
-type DrawingExportFormat = DrawingImageFormat | 'excalidraw'
+type DrawingExportFormat = DrawingImageFormat | 'excalidraw' | 'drawio'
 const exporting = ref(false)
 const exportError = ref('')
 const exportFormats = [
@@ -322,9 +361,19 @@ const exportFormats = [
   { format: 'svg', label: '导出 SVG', icon: 'ri-image-line' },
   { format: 'excalidraw', label: '导出源文件', icon: 'ri-file-download-line' },
 ] as const
+const drawioExportFormats = [
+  { format: 'png', label: '导出 PNG', icon: 'ri-image-line' },
+  { format: 'svg', label: '导出 SVG', icon: 'ri-image-line' },
+  { format: 'drawio', label: '导出 .drawio', icon: 'ri-file-download-line' },
+] as const
+
+function isDrawioFileSummary(file: Pick<DrawingFileSummary, 'id' | 'engine'>) {
+  return file.engine === 'drawio' || (file.id === current.value?.id && isDrawio.value)
+}
 
 function exportActions(file: DrawingFileSummary, disabled = false) {
-  return exportFormats.map(({ format, label, icon }) => ({
+  const formats = isDrawioFileSummary(file) ? drawioExportFormats : exportFormats
+  return formats.map(({ format, label, icon }) => ({
     id: `export:${format}`, label, icon, disabled: disabled || exporting.value,
     run: () => exportFile(file, format),
   }))
@@ -343,6 +392,31 @@ async function exportFile(file: DrawingFileSummary, format: DrawingExportFormat)
     const selected = current.value?.id === file.id ? current.value : null
     const scene = selected ? { ...selected, sceneJson: sceneJson.value } : await fetchDrawing(file.id)
     if (!sameOwner()) return
+    const drawioTarget = format === 'drawio' || scene.engine === 'drawio' || isDrawioSceneJson(scene.sceneJson)
+    if (drawioTarget) {
+      const activeDrawio = file.id === current.value?.id ? drawioRefs.get(canvasKey.value) : undefined
+      if (activeDrawio?.exportFile && (format === 'png' || format === 'svg' || format === 'drawio')) {
+        await activeDrawio.exportFile(format)
+        return
+      }
+      if (format === 'drawio' || format === 'excalidraw') {
+        downloadScene(scene.title, scene.sceneJson)
+        return
+      }
+      if (format === 'svg') {
+        const envelope = parseDrawioEnvelope(scene.sceneJson)
+        const cleanSvg = envelope?.previewSvg ? sanitizeDrawioPreviewSvg(envelope.previewSvg) : ''
+        if (!cleanSvg) throw new Error('当前 Draw.io 画板暂无可导出的 SVG，请打开画板后重试')
+        downloadBlob(scene.title, 'svg', new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' }))
+        return
+      }
+      const { renderDrawingSnapshotBlob } = await import('@/utils/drawingImageExport')
+      if (!sameOwner()) return
+      const blob = await renderDrawingSnapshotBlob(scene.sceneJson)
+      if (!blob) throw new Error('当前 Draw.io 画板暂无可导出的 PNG，请打开画板后重试')
+      if (sameOwner()) downloadBlob(scene.title, 'png', blob)
+      return
+    }
     if (format === 'excalidraw') {
       downloadScene(scene.title, scene.sceneJson)
     } else {
@@ -515,9 +589,25 @@ let openingRequest: AbortController | undefined
 const openFailure = ref<{ id: string; message: string }>()
 let canvasGeneration = 0
 let readyCanvasKey = ''
+interface DrawioCanvasHandle {
+  exportFile?: (format: 'png' | 'svg' | 'drawio') => Promise<void>
+  openImportDialog?: (mode?: 'paste' | 'file') => void
+  flush?: () => void
+}
+const drawioRefs = new Map<string, DrawioCanvasHandle>()
+function setDrawioRef(key: string, instance: unknown) {
+  if (instance && typeof instance === 'object') drawioRefs.set(key, instance as DrawioCanvasHandle)
+  else drawioRefs.delete(key)
+}
+function resolveLayerEngine(file?: Pick<DrawingFileSummary, 'engine'> | null, scene?: string): DrawingEngine {
+  return file?.engine === 'drawio' || isDrawioSceneJson(scene) ? 'drawio' : 'excalidraw'
+}
+const currentEngine = computed<DrawingEngine>(() => resolveLayerEngine(current.value, sceneJson.value))
+const isDrawio = computed(() => currentEngine.value === 'drawio')
 const activeCanvas = computed(() => current.value
   ? {
       key: canvasKey.value, sceneJson: sceneJson.value, name: current.value.title,
+      engine: currentEngine.value,
       viewportScope: !props.embedded && owner ? JSON.stringify([accountId, owner, current.value.id]) : undefined,
     }
   : undefined)
@@ -527,8 +617,11 @@ type CachedDrawing = {
 }
 const cachedDrawings = shallowReactive(new Map<string, CachedDrawing>())
 const tabs = computed(() => {
-  const available = new Map(files.value.map(file => [file.id, file.title]))
-  return openIds.value.flatMap(id => available.has(id) ? [{ id, title: available.get(id)! }] : [])
+  const available = new Map(files.value.map(file => [file.id, file]))
+  return openIds.value.flatMap(id => {
+    const file = available.get(id)
+    return file ? [{ id, title: file.title, icon: file.engine === 'drawio' ? 'ri-flow-chart' : undefined }] : []
+  })
 })
 const tabPanelId = useId()
 const tabsBusy = computed(() => transitioning.value || !!deletingId.value || restoringVersion.value !== null || renaming.value)
@@ -603,13 +696,21 @@ function openMoreMenu(event: MouseEvent) {
   const compact = style.getPropertyValue('--compact-tools').trim() === '1'
   const narrow = style.getPropertyValue('--narrow-tools').trim() === '1'
   const modes = [['objects', '对象吸附'], ['grid', '网格吸附'], ['off', '关闭吸附']] as const
+  const activeDrawio = isDrawio.value ? drawioRefs.get(canvasKey.value) : undefined
   void contextMenu.value?.openAt(event, '更多操作', [
-    { id: 'tidy:layout', label: '智能排版', icon: 'ri-magic-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'layout' } },
-    { id: 'tidy:ai', label: 'AI 整理', icon: 'ri-sparkling-2-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'ai' } },
-    { id: 'tidy:light', label: '轻量整理', icon: 'ri-align-top', disabled: tidyDisabled, run: quickTidy },
-    { id: 'tidy:route', label: '只整理连线', icon: 'ri-route-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'route' } },
+    ...(isDrawio.value
+      ? [
+          { id: 'drawio:import-file', label: '导入 .drawio 文件', icon: 'ri-file-upload-line', disabled, run: () => activeDrawio?.openImportDialog?.('file') },
+          { id: 'drawio:paste-xml', label: '粘贴 AI XML', icon: 'ri-code-s-slash-line', disabled, run: () => activeDrawio?.openImportDialog?.('paste') },
+        ]
+      : [
+          { id: 'tidy:layout', label: '智能排版', icon: 'ri-magic-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'layout' } },
+          { id: 'tidy:ai', label: 'AI 整理', icon: 'ri-sparkling-2-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'ai' } },
+          { id: 'tidy:light', label: '轻量整理', icon: 'ri-align-top', disabled: tidyDisabled, run: quickTidy },
+          { id: 'tidy:route', label: '只整理连线', icon: 'ri-route-line', disabled: tidyDisabled, run: () => { tidyDialog.value = 'route' } },
+        ]),
     ...(narrow ? [{ id: 'fullscreen', label: '全屏演示', icon: 'ri-fullscreen-line', run: toggleFullscreen }] : []),
-    ...(compact ? modes.map(([mode, label], index) => ({
+    ...(compact && !isDrawio.value ? modes.map(([mode, label], index) => ({
       id: 'snap:' + mode, label, checked: snapMode.value === mode, separatorBefore: index === 0,
       run: () => { snapMode.value = mode },
     })) : []),
@@ -657,8 +758,8 @@ function updateRenamedDrawing(file: DrawingFileSummary) {
 }
 
 function updateSummary(file: DrawingFile | DrawingFileSummary) {
-  const { id, title, revision, createdAt, updatedAt, kbId, docId } = file
-  const summary = { id, title, revision, createdAt, updatedAt, kbId, docId }
+  const { id, title, engine, revision, createdAt, updatedAt, kbId, docId } = file
+  const summary: DrawingFileSummary = { id, title, ...(engine ? { engine } : {}), revision, createdAt, updatedAt, kbId, docId }
   const index = files.value.findIndex((item) => item.id === file.id)
   if (index >= 0) files.value.splice(index, 1, summary)
   else files.value.push(summary)
@@ -775,14 +876,15 @@ async function openFile(id: string, eligible: boolean | Promise<boolean> = true)
   loadingFile.value = true
   openFailure.value = undefined
   clearTimeout(saveTimer)
-  warmCanvas()
+  const summary = files.value.find(file => file.id === id)
+  if (summary?.engine === 'drawio' || isDrawioSceneJson(props.initialFile?.sceneJson)) warmDrawioCanvas()
+  else warmCanvas()
 
   openingId.value = id
   let usedLocalCache = false
   const settled = settleEdits(true)
   const cached = cachedDrawings.get(id)
   const localFile = localDrawings()?.file(id)
-  const summary = files.value.find(file => file.id === id)
   const preloaded = props.initialFile?.id === id && typeof props.initialFile.sceneJson === 'string'
     ? props.initialFile : undefined
   const instant = preloaded
@@ -1005,8 +1107,8 @@ async function closeDrawingTab(id: string) {
   }
 }
 
-async function loadVersions(id = activeId.value) {
-  if (!id || !versionMenu.value?.open) return
+async function loadVersions(id = activeId.value, force = false) {
+  if (!id || (!force && !versionMenu.value?.open)) return
   const request = ++versionsRequest
   const isCurrent = () => request === versionsRequest && activeId.value === id && sameOwner()
   loadingVersions.value = true
@@ -1077,7 +1179,7 @@ function scheduleSave() {
   saveTimer = window.setTimeout(() => void saveNow(), 1_100)
 }
 
-function canvasChanged(nextScene: string) {
+function canvasChanged(nextScene: string, immediateDraft = false) {
   if (
     !sameOwner() ||
     !current.value ||
@@ -1093,7 +1195,8 @@ function canvasChanged(nextScene: string) {
     error.value = ''
     syncState.value = savePromise ? 'saving' : 'dirty'
   }
-  scheduleDraft()
+  if (immediateDraft) void persistDraft()
+  else scheduleDraft()
   if (!conflict.value) scheduleSave()
 }
 
@@ -1292,7 +1395,7 @@ if (quickDrawing && !props.embedded) {
   }, { immediate: true })
 }
 
-async function newFile(groupId?: string) {
+async function newFile(groupId?: string, engine?: DrawingEngine) {
   if (
     creating.value ||
     transitioning.value ||
@@ -1305,7 +1408,9 @@ async function newFile(groupId?: string) {
   error.value = ''
   try {
     if (!(await settleEdits())) return
-    const created = groupId ? await createDrawing(undefined, groupId) : await createDrawing()
+    const created = engine === 'drawio'
+      ? await createDrawing(undefined, groupId, { engine: 'drawio' })
+      : (groupId ? await createDrawing(undefined, groupId) : await createDrawing())
     if (!sameOwner()) return
     updateSummary(created)
     if (groupId) { assignments.value[created.id] = groupId; groupCollapsed.value[groupId] = false }
@@ -1495,6 +1600,11 @@ function downloadDraft() {
 }
 
 function downloadScene(title: string, scene: string) {
+  if (isDrawioSceneJson(scene)) {
+    const xml = parseDrawioEnvelope(scene)?.xml ?? EMPTY_DRAWIO_XML
+    downloadBlob(title, 'drawio', new Blob([xml], { type: 'application/xml;charset=utf-8' }))
+    return
+  }
   downloadBlob(title, 'excalidraw', new Blob([scene], { type: 'application/json' }))
 }
 
@@ -2130,7 +2240,7 @@ defineExpose({
             @focus="warmCanvas"
             @click="openFile(file.id)"
           >
-            <i class="ri-artboard-line file-icon" aria-hidden="true"></i>
+            <i :class="file.engine === 'drawio' ? 'ri-flow-chart file-icon' : 'ri-artboard-line file-icon'" aria-hidden="true"></i>
             <span class="file-main"><strong>{{ file.title }}</strong></span>
           </button>
           <button type="button" class="file-menu" :aria-label="`${file.title}的操作`" @click="menuFromButton($event, file)"><i class="ri-more-line"></i></button>
@@ -2188,7 +2298,7 @@ defineExpose({
           :disabled="tabsBusy || drawingWindow.moving" @click="detachDrawing()">
           <i class="ri-window-2-line" aria-hidden="true" />
         </button>
-        <label v-if="current && !minimalToolbar" class="drawing-snap-control">
+        <label v-if="current && !minimalToolbar && !isDrawio" class="drawing-snap-control">
           <i class="ri-focus-3-line" aria-hidden="true"></i>
           <select v-model="snapMode" aria-label="草图吸附模式">
             <option value="objects">对象吸附</option>
@@ -2348,7 +2458,29 @@ defineExpose({
             :class="{ 'retained-canvas': layer.key !== canvasKey, 'parked-canvas': layer.key !== canvasKey && layer.key !== coverCanvasKey }"
             :inert.attr="transitioning || layer.key !== canvasKey ? true : undefined"
           >
+            <DrawioCanvas
+              v-if="layer.engine === 'drawio'"
+              :ref="el => setDrawioRef(layer.key, el)"
+              :scene-json="layer.sceneJson"
+              :scene-key="layer.key"
+              :name="layer.name"
+              :inactive="layer.key !== canvasKey"
+              :sync-status-text="layer.key === canvasKey ? syncMeta.text : ''"
+              :sync-status-kind="layer.key === canvasKey ? syncState : 'saved'"
+              :versions="layer.key === canvasKey ? versions : []"
+              :versions-loading="layer.key === canvasKey && loadingVersions"
+              :versions-error="layer.key === canvasKey ? versionsError : ''"
+              :current-revision="layer.key === canvasKey ? revision : 1"
+              :restoring-version="layer.key === canvasKey ? restoringVersion : null"
+              :dirty="layer.key === canvasKey && dirty"
+              @change="layer.key === canvasKey && canvasChanged($event, true)"
+              @ready="canvasReady(layer.key)"
+              @save="layer.key === canvasKey && saveNow()"
+              @load-versions="layer.key === canvasKey && loadVersions(activeId, true)"
+              @restore-version="layer.key === canvasKey && restoreVersion($event)"
+            />
             <DrawingCanvas
+              v-else
               v-model:snap-mode="snapMode"
               :scene-json="layer.sceneJson"
               :scene-key="layer.key"

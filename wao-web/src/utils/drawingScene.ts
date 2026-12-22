@@ -1,6 +1,11 @@
+import { isDrawioSceneJson, sameDrawioScene } from './drawioScene'
+
 /** Match the server's persisted scene fields, independent of JSON formatting/key order. */
 export function sameDrawingContent(left: string, right: string): boolean {
   if (left === right) return true
+  if (isDrawioSceneJson(left) || isDrawioSceneJson(right)) {
+    return sameDrawioScene(left, right)
+  }
   function content(value: string) {
     const scene = JSON.parse(value)
     return JSON.stringify({

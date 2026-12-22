@@ -2,8 +2,8 @@ import { http, type ApiResponse } from './http'
 import type { Doc } from '@/types'
 import type { LibraryItems } from '@excalidraw/excalidraw/types'
 
-import type { DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
-export type { DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
+import type { DrawingEngine, DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
+export type { DrawingEngine, DrawingFileSummary, DrawingFile, DrawingGroupIndex, DrawingGroup } from '../types/drawingDirectory'
 
 export interface DrawingFileVersion {
   revision: number
@@ -35,7 +35,7 @@ export async function fetchDrawing(id: string, signal?: AbortSignal, known?: Pic
 }
 
 export const createDrawing = (
-  title?: string, groupId?: string, initial?: { sceneJson: string; requestId: string },
+  title?: string, groupId?: string, initial?: { sceneJson?: string; requestId?: string; engine?: DrawingEngine },
 ) => data(http.post<ApiResponse<DrawingFile>>('/api/drawings', { title, groupId, ...initial }))
 
 export interface DrawingAiJob {

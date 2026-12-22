@@ -1,5 +1,6 @@
 import { publicOrigin } from '@/utils/share'
 import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
+import type { DrawioEnvelope } from '@/utils/drawioScene'
 import { http, type ApiResponse } from './http'
 
 export type DrawingShareValidity = '1h' | '1d' | '7d' | 'permanent'
@@ -17,7 +18,7 @@ export interface SharedDrawing {
   updatedAt: string
   expiresAt: string | null
   partial?: boolean
-  scene: ExcalidrawInitialDataState | null
+  scene: ExcalidrawInitialDataState | DrawioEnvelope | null
 }
 
 const managementPath = (id: string) => `/api/drawings/${encodeURIComponent(id)}/public-shares`

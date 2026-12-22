@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NodeViewWrapper, type NodeViewProps } from '@tiptap/vue-3'
 import { fetchDrawing, renameDrawing } from '@/api/drawings'
+import { renderDrawingSnapshotBlob } from '@/utils/drawingImageExport'
 import SettingsDialogShell from './SettingsDialogShell.vue'
 import WaoButton from './WaoButton.vue'
 import { apiUploadImage } from '@/api/board'
@@ -95,15 +96,14 @@ async function renderDrawing(persist: boolean) {
     if (disposed || String(attrs.value.id) !== id) return
     liveTitle.value = drawing.title
     linkedDocument.value = !!drawing.docId
-    const scene = JSON.parse(drawing.sceneJson) as { elements?: unknown[]; appState?: Record<string, unknown>; viewBackgroundColor?: string; files?: Record<string, unknown> }
-    const { exportToBlob } = await import('@excalidraw/excalidraw')
-    const blob = await exportToBlob({
-      elements: (scene.elements ?? []) as never,
-      appState: { ...scene.appState, viewBackgroundColor: scene.viewBackgroundColor ?? scene.appState?.viewBackgroundColor ?? '#ffffff', exportBackground: true } as never,
-      files: (scene.files ?? {}) as never,
-      mimeType: 'image/png',
-    })
+    const blob = await renderDrawingSnapshotBlob(drawing.sceneJson)
     if (disposed || String(attrs.value.id) !== id) return
+    if (!blob) {
+      if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = '' }
+      liveSnapshot.value = ''
+      if (persist) props.updateAttributes({ title: drawing.title })
+      return
+    }
     const previous = objectUrl
     objectUrl = URL.createObjectURL(blob)
     liveSnapshot.value = objectUrl

@@ -70,3 +70,18 @@ it('完成时快照上传失败保留画板编辑窗口，重试成功才关闭'
   await w.get('.dialog button').trigger('click'); await flushPromises()
   expect(w.find('.dialog').exists()).toBe(false); w.unmount()
 })
+
+it('支持渲染 Draw.io 画板内嵌卡片缩略图', async () => {
+  const { buildDrawioEnvelope, EMPTY_DRAWIO_XML } = await import('@/utils/drawioScene')
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  vi.mocked(fetchDrawing).mockResolvedValueOnce({
+    ...drawing,
+    title: 'Draw.io 架构',
+    engine: 'drawio',
+    sceneJson: buildDrawioEnvelope({ xml: EMPTY_DRAWIO_XML, previewPng: tinyPng }),
+  })
+  const w = card(); await flushPromises()
+  expect(w.get('img').attributes('src')).toBe('blob:latest')
+  expect(w.text()).toContain('Draw.io 架构')
+  w.unmount()
+})

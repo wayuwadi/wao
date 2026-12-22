@@ -105,3 +105,49 @@ it('原图临时失败保留预览，下一次轮询重试且不重建画布', a
     expect(wrapper.get('.test-shared-canvas').element).toBe(canvas)
   } finally { wrapper.unmount() }
 })
+
+it('识别 wao-drawio 展示可缩放 <img> 矢量预览并保持轮询更新', async () => {
+  const drawioV1: SharedDrawing = {
+    title: '架构分享',
+    revision: 1,
+    updatedAt: '2026-12-20T01:00:00Z',
+    expiresAt: null,
+    scene: {
+      type: 'wao-drawio',
+      version: 1,
+      xml: '<mxfile host="wao" compressed="false"><diagram id="page-1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>',
+      previewSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60"/></svg>',
+      previewPng: '',
+      stats: { nodeCount: 1, edgeCount: 0, pageCount: 1 },
+      extractedText: [],
+      appState: { viewBackgroundColor: '#ffffff' },
+      elements: [],
+      files: {},
+    },
+  }
+  const drawioV2: SharedDrawing = {
+    ...drawioV1,
+    revision: 2,
+    scene: {
+      ...drawioV1.scene!,
+      previewSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><circle cx="50" cy="50" r="40"/></svg>',
+    } as SharedDrawing['scene'],
+  }
+  read.mockResolvedValueOnce(drawioV1).mockResolvedValueOnce(drawioV2)
+  const wrapper = mount(ShareDrawingView)
+  try {
+    await flushPromises()
+    expect(wrapper.find('.test-shared-canvas').exists()).toBe(false)
+    const img1 = wrapper.get('.share-drawio-img').attributes('src')!
+    expect(img1.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+    expect(decodeURIComponent(img1)).toContain('<rect')
+
+    await wrapper.get('[aria-label="放大"]').trigger('click')
+    expect(wrapper.get('.share-zoom-reset').text()).toBe('125%')
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    const img2 = wrapper.get('.share-drawio-img').attributes('src')!
+    expect(decodeURIComponent(img2)).toContain('<circle')
+  } finally { wrapper.unmount() }
+})

@@ -1298,4 +1298,49 @@ describe('个人草图优化', () => {
       wrapper.unmount()
     }
   })
+
+  it('打开 Draw.io 画板时按引擎挂载 DrawioCanvas、切换导出菜单并支持 .drawio 草稿备份下载', async () => {
+    const { EMPTY_DRAWIO_SCENE } = await import('@/utils/drawioScene')
+    const { readDrawingDraft } = await import('@/utils/drawingDrafts')
+    vi.mocked(readDrawingDraft).mockResolvedValue(null)
+    const drawioFile = drawing({
+      id: 'dr-io',
+      title: '支付链路',
+      engine: 'drawio',
+      sceneJson: EMPTY_DRAWIO_SCENE,
+    })
+    vi.mocked(fetchDrawings).mockResolvedValue([drawioFile])
+    vi.mocked(fetchDrawing).mockResolvedValue(drawioFile)
+
+    const wrapper = mount(DrawingsView, {
+      attachTo: document.body,
+      props: { drawingId: 'dr-io', embedded: true },
+    })
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:drawio-backup')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(wrapper.find('.drawio-canvas-shell').exists()).toBe(true)
+      expect(wrapper.find('.drawing-canvas-stub').exists()).toBe(false)
+      expect(wrapper.find('.drawing-snap-control').exists()).toBe(false)
+
+      // 导出菜单切换为 PNG / SVG / .drawio（不含 JPG / 导出源文件）
+      await wrapper.get('.export-button').trigger('click')
+      await flushPromises()
+      const items = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map(el => el.textContent?.trim())
+      expect(items).toEqual(['导出 PNG', '导出 SVG', '导出 .drawio'])
+
+      // 草稿备份下载触发 .drawio XML 导出
+      ;(wrapper.vm as unknown as { downloadDraft: () => void }).downloadDraft()
+      expect(createUrl).toHaveBeenCalled()
+      expect(clickSpy).toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      createUrl.mockRestore()
+      revokeUrl.mockRestore()
+      clickSpy.mockRestore()
+    }
+  })
 })

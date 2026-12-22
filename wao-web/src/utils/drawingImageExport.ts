@@ -1,8 +1,55 @@
-import { exportToBlob, exportToSvg, restore } from '@excalidraw/excalidraw'
+import {
+  dataUrlToBlob,
+  isDrawioSceneJson,
+  isSafePngDataUrl,
+  parseDrawioEnvelope,
+  rasterizeSvgToPngBlob,
+} from './drawioScene'
 
 export type DrawingImageFormat = 'png' | 'jpg' | 'svg'
 
+export async function renderDrawingSnapshotBlob(
+  sceneJson: string,
+  options?: { skipEmptyExcalidraw?: boolean; maxDimension?: number },
+): Promise<Blob | null> {
+  if (isDrawioSceneJson(sceneJson)) {
+    const envelope = parseDrawioEnvelope(sceneJson)
+    if (!envelope) return null
+    if (envelope.previewPng && isSafePngDataUrl(envelope.previewPng)) {
+      return dataUrlToBlob(envelope.previewPng)
+    }
+    if (envelope.previewSvg) {
+      return rasterizeSvgToPngBlob(envelope.previewSvg, {
+        maxDimension: options?.maxDimension ?? 1600,
+        background: envelope.appState?.viewBackgroundColor || '#ffffff',
+      })
+    }
+    return null
+  }
+
+  const scene = JSON.parse(sceneJson) as {
+    elements?: unknown[]
+    appState?: Record<string, unknown>
+    viewBackgroundColor?: string
+    files?: Record<string, unknown>
+  }
+  if (options?.skipEmptyExcalidraw && !scene.elements?.length) return null
+  const { exportToBlob } = await import('@excalidraw/excalidraw')
+  return exportToBlob({
+    elements: (scene.elements ?? []) as never,
+    appState: {
+      ...scene.appState,
+      viewBackgroundColor:
+        scene.viewBackgroundColor ?? scene.appState?.viewBackgroundColor ?? '#ffffff',
+      exportBackground: true,
+    } as never,
+    files: (scene.files ?? {}) as never,
+    mimeType: 'image/png',
+  })
+}
+
 export async function renderDrawingImage(sceneJson: string, format: DrawingImageFormat, maxWidthOrHeight = 4096) {
+  const { exportToBlob, exportToSvg, restore } = await import('@excalidraw/excalidraw')
   const { elements, appState, files } = restore(JSON.parse(sceneJson), null, null)
   if (!elements.some((element) => !element.isDeleted)) {
     throw new Error('草图还没有可导出的内容')

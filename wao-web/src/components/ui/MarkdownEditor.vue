@@ -81,6 +81,7 @@ import ImageCopyMenu from './ImageCopyMenu.vue'
 import SettingsDialogShell from './SettingsDialogShell.vue'
 import WaoButton from './WaoButton.vue'
 import { createDrawing, fetchDrawing, fetchDrawings, type DrawingFileSummary } from '@/api/drawings'
+import { renderDrawingSnapshotBlob } from '@/utils/drawingImageExport'
 import type { FileItem, RichDocContent, RichDocNode } from '@/types'
 import { copyText } from '@/utils/clipboard'
 import { registerEditorFlush } from '@/utils/editorFlushRegistry'
@@ -2695,15 +2696,8 @@ function loadDrawings() {
 async function createDrawingSnapshot(item: DrawingFileSummary): Promise<string> {
   try {
     const drawing = await fetchDrawing(item.id)
-    const scene = JSON.parse(drawing.sceneJson) as { elements?: unknown[]; appState?: Record<string, unknown>; viewBackgroundColor?: string; files?: Record<string, unknown> }
-    if (!scene.elements?.length) return ''
-    const { exportToBlob } = await import('@excalidraw/excalidraw')
-    const blob = await exportToBlob({
-      elements: scene.elements as never,
-      appState: { ...scene.appState, viewBackgroundColor: scene.viewBackgroundColor ?? scene.appState?.viewBackgroundColor ?? '#ffffff', exportBackground: true } as never,
-      files: (scene.files ?? {}) as never,
-      mimeType: 'image/png',
-    })
+    const blob = await renderDrawingSnapshotBlob(drawing.sceneJson, { skipEmptyExcalidraw: true })
+    if (!blob) return ''
     const file = new File([blob], `${item.title || '画板'}.png`, { type: 'image/png' })
     return await new Promise<string>((resolve) => {
       emit('upload-image', file, (url) => resolve(url ?? ''))

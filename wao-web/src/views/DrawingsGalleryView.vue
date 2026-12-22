@@ -14,10 +14,12 @@ import {
   renameDrawing,
   renameDrawingGroup,
   saveDrawingOrder,
+  type DrawingEngine,
   type DrawingFile,
   type DrawingFileSummary,
   type DrawingGroup,
 } from '@/api/drawings'
+import { createEmptyDrawioScene } from '@/utils/drawioScene'
 import { readDrawingSnapshot, writeDrawingSnapshot } from '@/utils/drawingDrafts'
 import {
   getCachedDrawingPreview,
@@ -247,6 +249,7 @@ async function fetchSinglePreview(file: DrawingFileSummary) {
     const updatedFile: DrawingFileSummary = {
       ...file,
       title: fetched.title,
+      engine: fetched.engine ?? file.engine,
       revision: fetched.revision,
       updatedAt: fetched.updatedAt,
       kbId: fetched.kbId ?? file.kbId,
@@ -267,6 +270,7 @@ function handleEditorSynced(file: DrawingFile) {
     ? {
         ...item,
         title: file.title,
+        engine: file.engine ?? item.engine,
         revision: file.revision,
         updatedAt: file.updatedAt,
         kbId: file.kbId ?? item.kbId,
@@ -307,6 +311,10 @@ function fileSourceLabel(file: DrawingFileSummary): string {
   return file.kbId ? data.kbById(file.kbId)?.name || '知识库' : '个人草图'
 }
 
+function isDrawioFile(file: DrawingFileSummary): boolean {
+  return file.engine === 'drawio' || previewMap[file.id]?.engine === 'drawio'
+}
+
 const originScopedFiles = computed(() => files.value.filter(file => {
   if (originFilter.value === 'personal') return !file.kbId
   if (originFilter.value === 'knowledge') return !!file.kbId
@@ -337,7 +345,9 @@ const filteredFiles = computed(() => {
     const titleMatch = (file.title || '未命名草图').toLocaleLowerCase().includes(q)
     const groupMatch = fileGroupName(file.id).toLocaleLowerCase().includes(q)
     const sourceMatch = fileSourceLabel(file).toLocaleLowerCase().includes(q)
-    const keywordMatch = (previewMap[file.id]?.keywords ?? []).some(k => k.toLocaleLowerCase().includes(q))
+    const preview = previewMap[file.id]
+    const textPool = preview?.searchableText?.length ? preview.searchableText : (preview?.keywords ?? [])
+    const keywordMatch = textPool.some(k => k.toLocaleLowerCase().includes(q))
     return titleMatch || groupMatch || sourceMatch || keywordMatch
   })
   return list.slice().sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
@@ -476,7 +486,11 @@ const activeFile = computed(() => files.value.find(file => file.id === activeId.
 const openTabs = computed(() => openIds.value
   .map(id => files.value.find(file => file.id === id))
   .filter((file): file is DrawingFileSummary => !!file)
-  .map(file => ({ id: file.id, title: file.title || '未命名草图' })))
+  .map(file => ({
+    id: file.id,
+    title: file.title || '未命名草图',
+    icon: isDrawioFile(file) ? 'ri-flow-chart' : undefined,
+  })))
 
 function persistOpenTabs() {
   workspaceState.value.write(openIds.value, activeId.value || '')
@@ -943,16 +957,23 @@ async function handleRenameTab(id: string, nextTitle: string) {
   }
 }
 
-async function handleCreateDrawing() {
+async function handleCreateDrawing(engine?: DrawingEngine) {
   if (busy.value) return
   busy.value = true
   try {
     const targetGroup = selectedGroup.value && selectedGroup.value !== '__all__' ? selectedGroup.value : undefined
-    const created = await createDrawing('未命名草图', targetGroup)
-    files.value = [created, ...files.value]
-    if (targetGroup) assignments.value = { ...assignments.value, [created.id]: targetGroup }
-    storePreview(created, created.sceneJson)
-    await openDrawing(created)
+    const created = engine === 'drawio'
+      ? await createDrawing('未命名草图', targetGroup, { engine: 'drawio' })
+      : await createDrawing('未命名草图', targetGroup)
+    const resolved: DrawingFile = {
+      ...created,
+      engine: created.engine ?? engine,
+      sceneJson: created.sceneJson || (engine === 'drawio' ? createEmptyDrawioScene() : created.sceneJson),
+    }
+    files.value = [resolved, ...files.value]
+    if (targetGroup) assignments.value = { ...assignments.value, [resolved.id]: targetGroup }
+    storePreview(resolved, resolved.sceneJson)
+    await openDrawing(resolved)
   } catch {
     toast('新建草图失败，请稍后重试', 'ri-error-warning-line')
   } finally {
@@ -1441,7 +1462,11 @@ onBeforeUnmount(() => {
               <i class="ri-camera-lens-line" aria-hidden="true" />
               <span>拍照转草图</span>
             </button>
-            <button type="button" class="primary-create" :disabled="busy" @click="handleCreateDrawing">
+            <button type="button" class="drawio-create" :disabled="busy" @click="handleCreateDrawing('drawio')">
+              <i class="ri-flow-chart" aria-hidden="true" />
+              <span>新建 Draw.io</span>
+            </button>
+            <button type="button" class="primary-create" :disabled="busy" @click="handleCreateDrawing()">
               <i class="ri-add-line" aria-hidden="true" />
               <span>新建画板</span>
             </button>
@@ -1532,6 +1557,7 @@ onBeforeUnmount(() => {
                 @click="openDrawing(file)"
                 @contextmenu="openCardMenu($event, file)"
               >
+                <i v-if="isDrawioFile(file)" class="ri-flow-chart rail-item-engine-icon" aria-hidden="true" />
                 <span>{{ file.title || '未命名草图' }}</span>
               </button>
               <p v-if="!group.files.length" class="rail-empty">暂无画板</p>
@@ -1568,7 +1594,7 @@ onBeforeUnmount(() => {
           >
             <template #actions>
               <WaoButton v-if="search || selectedGroup !== '__all__'" @click="search = ''; selectedGroup = '__all__'; originFilter = 'all'">查看全部画板</WaoButton>
-              <WaoButton v-else variant="primary" @click="handleCreateDrawing">新建画板</WaoButton>
+              <WaoButton v-else variant="primary" @click="handleCreateDrawing()">新建画板</WaoButton>
             </template>
           </WaoEmptyState>
           <div v-else class="gallery-grid">
@@ -1623,6 +1649,10 @@ onBeforeUnmount(() => {
                   {{ previewMap[file.id]!.keywords.join(' · ') }}
                 </p>
                 <div class="card-meta">
+                  <span v-if="isDrawioFile(file)" class="meta-chip engine-chip">
+                    <i class="ri-flow-chart" aria-hidden="true" />
+                    Draw.io
+                  </span>
                   <span class="meta-chip group-chip">
                     <i class="ri-folder-3-line" aria-hidden="true" />
                     {{ fileGroupName(file.id) }}
@@ -2040,6 +2070,7 @@ onBeforeUnmount(() => {
 
 .directory-rail-toggle,
 .secondary-act,
+.drawio-create,
 .primary-create {
   display: inline-flex;
   align-items: center;
@@ -2064,6 +2095,16 @@ onBeforeUnmount(() => {
   border-color: var(--wao-primary-line);
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
+}
+.drawio-create {
+  border: 1px solid var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.drawio-create:hover:not(:disabled) {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft-2);
 }
 .primary-create {
   border: 0;
@@ -2254,6 +2295,12 @@ onBeforeUnmount(() => {
 .rail-item.drop-before::before { top: 0; }
 .rail-group-head.drop-after::after,
 .rail-item.drop-after::after { bottom: 0; }
+.rail-item-engine-icon {
+  flex: none;
+  margin-right: 5px;
+  color: var(--wao-text-weak);
+  font-size: var(--wao-font-caption);
+}
 .rail-item span {
   flex: 1;
   min-width: 0;
@@ -2414,6 +2461,7 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .group-chip { background: var(--wao-bg-sub); color: var(--wao-text-2); }
+.engine-chip { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
 .kb-chip { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
 .meta-count {
   margin-left: auto;
@@ -2564,6 +2612,6 @@ onBeforeUnmount(() => {
 }
 @media (hover: none), (pointer: coarse) {
   .card-overlay-actions, .rail-group-more { opacity: 1; }
-  .overlay-btn, .icon-act, .back-btn, .directory-rail-toggle, .secondary-act, .primary-create, .rail-group-more { min-height: 44px; min-width: 44px; }
+  .overlay-btn, .icon-act, .back-btn, .directory-rail-toggle, .secondary-act, .drawio-create, .primary-create, .rail-group-more { min-height: 44px; min-width: 44px; }
 }
 </style>

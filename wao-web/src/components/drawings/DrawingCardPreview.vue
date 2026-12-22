@@ -74,8 +74,15 @@ function textX(el: PreviewElement): number {
 </script>
 
 <template>
+  <img
+    v-if="parsed.previewImageUrl"
+    class="drawio-preview-img"
+    :src="parsed.previewImageUrl"
+    alt="画板预览"
+    draggable="false"
+  />
   <svg
-    v-if="parsed.elements.length"
+    v-else-if="parsed.elements.length"
     class="drawing-svg-preview"
     :viewBox="parsed.viewBox"
     preserveAspectRatio="xMidYMid meet"
@@ -162,13 +169,25 @@ function textX(el: PreviewElement): number {
       />
     </g>
   </svg>
+  <div v-else-if="parsed.engine === 'drawio' && parsed.elementCount > 0" class="drawing-svg-empty" aria-label="Draw.io 画板">
+    <i class="ri-flow-chart" aria-hidden="true" />
+    <span>Draw.io 画板</span>
+  </div>
   <div v-else class="drawing-svg-empty" aria-label="空白画板">
-    <i class="ri-artboard-line" aria-hidden="true" />
+    <i :class="parsed.engine === 'drawio' ? 'ri-flow-chart' : 'ri-artboard-line'" aria-hidden="true" />
     <span>空白画板</span>
   </div>
 </template>
 
 <style scoped>
+.drawio-preview-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  user-select: none;
+}
 .drawing-svg-preview {
   display: block;
   width: 100%;

@@ -688,4 +688,59 @@ describe('DrawingsGalleryView', () => {
       detached.unmount()
     }
   })
+
+  it('支持新建 Draw.io、展示引擎徽标与图标，并按全量 extractedText 搜索画板内容', async () => {
+    const { buildDrawioEnvelope, EMPTY_DRAWIO_SCENE } = await import('@/utils/drawioScene')
+    const drawioScene = buildDrawioEnvelope({
+      xml: '<mxfile host="wao" compressed="false"><diagram id="p1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="订单路由" vertex="1" parent="1"/><mxCell id="3" value="网关鉴权" vertex="1" parent="1"/><mxCell id="4" value="库存扣减" vertex="1" parent="1"/><mxCell id="5" value="异步事件" vertex="1" parent="1"/><mxCell id="6" value="深层补偿对账任务" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>',
+      previewSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80"/></svg>',
+    })
+    vi.mocked(drawingsApi.fetchDrawings).mockResolvedValue([
+      { id: 'd-io', title: '支付流程图', engine: 'drawio', revision: 1, createdAt: '2026-12-20T10:00:00Z', updatedAt: '2026-12-20T10:00:00Z' },
+      { id: 'd2', title: '20261201 ELC runtime', revision: 2, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-05T10:00:00Z' },
+    ])
+    vi.mocked(drawingsApi.fetchDrawing).mockImplementation(async (id: string) => ({
+      id,
+      title: id === 'd-io' ? '支付流程图' : '20261201 ELC runtime',
+      engine: id === 'd-io' ? 'drawio' : 'excalidraw',
+      revision: id === 'd-io' ? 1 : 2,
+      createdAt: '2026-12-20T10:00:00Z',
+      updatedAt: '2026-12-20T10:00:00Z',
+      sceneJson: id === 'd-io' ? drawioScene : JSON.stringify({ elements: [], appState: { viewBackgroundColor: '#ffffff' } }),
+    }))
+    vi.mocked(drawingsApi.createDrawing).mockResolvedValue({
+      id: 'd-io-new',
+      title: '未命名草图',
+      engine: 'drawio',
+      revision: 1,
+      createdAt: '2026-12-22T10:00:00Z',
+      updatedAt: '2026-12-22T10:00:00Z',
+      sceneJson: EMPTY_DRAWIO_SCENE,
+    })
+
+    const wrapper = mount(DrawingsGalleryView, {
+      global: { stubs: { DrawingsView: { template: '<div class="embedded-drawing-stub" />' } } },
+    })
+    try {
+      await flushPromises()
+      // 卡片展示 Draw.io 徽标与安全 <img> 预览；目录树展示淡色 ri-flow-chart 图标
+      expect(wrapper.find('.engine-chip').text()).toContain('Draw.io')
+      expect(wrapper.find('.drawio-preview-img').attributes('src')?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
+      expect(wrapper.find('.rail-item-engine-icon.ri-flow-chart').exists()).toBe(true)
+
+      // 搜索第 5 条深层文字（超出前 4 条 keywords），依赖 searchableText 命中
+      await wrapper.get('.search-box input').setValue('深层补偿对账')
+      expect(wrapper.findAll('.drawing-card')).toHaveLength(1)
+      expect(wrapper.get('.drawing-card .card-title').text()).toBe('支付流程图')
+      await wrapper.get('.search-box input').setValue('')
+
+      // 点击工具栏「新建 Draw.io」传 engine: 'drawio'，并在页签栏展示 ri-flow-chart 图标
+      await wrapper.get('.drawio-create').trigger('click')
+      await flushPromises()
+      expect(drawingsApi.createDrawing).toHaveBeenCalledWith('未命名草图', undefined, { engine: 'drawio' })
+      expect(wrapper.find('.gallery-tab-strip [role="tab"] i.ri-flow-chart').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

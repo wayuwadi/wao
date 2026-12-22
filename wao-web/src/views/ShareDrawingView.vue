@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
 import { readSharedDrawing, type SharedDrawing } from '@/api/publicDrawing'
+import {
+  isDrawioSceneJson,
+  isSafePngDataUrl,
+  parseDrawioEnvelope,
+  svgToSafeDataUri,
+} from '@/utils/drawioScene'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import DrawingOverview from '@/components/drawings/DrawingOverview.vue'
 
@@ -16,6 +23,67 @@ const partial = ref(false)
 let original: AbortController | undefined
 const metadata = shallowRef<SharedDrawing>()
 const scene = shallowRef<NonNullable<SharedDrawing['scene']>>()
+const isDrawioScene = computed(() =>
+  isDrawioSceneJson(scene.value as Record<string, unknown> | undefined),
+)
+const excalidrawScene = computed(() =>
+  !isDrawioScene.value ? (scene.value as ExcalidrawInitialDataState | undefined) : undefined,
+)
+const drawioPreviewUrl = computed(() => {
+  if (!isDrawioScene.value || !scene.value) return ''
+  const envelope = parseDrawioEnvelope(scene.value as Record<string, unknown>)
+  if (!envelope) return ''
+  const svgUri = envelope.previewSvg ? svgToSafeDataUri(envelope.previewSvg) : ''
+  return svgUri || (isSafePngDataUrl(envelope.previewPng) ? envelope.previewPng : '')
+})
+const drawioZoom = ref(1)
+const drawioPan = reactive({ x: 0, y: 0 })
+const drawioDragging = ref(false)
+let drawioDragOrigin = { x: 0, y: 0, panX: 0, panY: 0 }
+
+function resetDrawioView() {
+  drawioZoom.value = 1
+  drawioPan.x = 0
+  drawioPan.y = 0
+}
+function stepDrawioZoom(delta: number) {
+  const next = Math.min(5, Math.max(0.5, Math.round((drawioZoom.value + delta) * 100) / 100))
+  drawioZoom.value = next
+  if (next <= 1) {
+    drawioPan.x = 0
+    drawioPan.y = 0
+  }
+}
+function onDrawioWheel(event: WheelEvent) {
+  event.preventDefault()
+  const factor = event.deltaY < 0 ? 1.15 : 0.87
+  const next = Math.min(5, Math.max(0.5, Math.round(drawioZoom.value * factor * 100) / 100))
+  drawioZoom.value = next
+  if (next <= 1) {
+    drawioPan.x = 0
+    drawioPan.y = 0
+  }
+}
+function onDrawioDoubleClick() {
+  if (drawioZoom.value > 1.1) resetDrawioView()
+  else drawioZoom.value = 2
+}
+function onDrawioPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  drawioDragging.value = true
+  drawioDragOrigin = { x: event.clientX, y: event.clientY, panX: drawioPan.x, panY: drawioPan.y }
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+}
+function onDrawioPointerMove(event: PointerEvent) {
+  if (!drawioDragging.value) return
+  drawioPan.x = drawioDragOrigin.panX + (event.clientX - drawioDragOrigin.x)
+  drawioPan.y = drawioDragOrigin.panY + (event.clientY - drawioDragOrigin.y)
+}
+function onDrawioPointerUp(event: PointerEvent) {
+  if (!drawioDragging.value) return
+  drawioDragging.value = false
+  try { (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+}
 const unavailable = ref(false)
 const failed = ref(false)
 const page = ref<HTMLElement>()
@@ -161,18 +229,60 @@ onBeforeUnmount(() => {
         <h1>{{ metadata.title }}</h1>
         <p>只读 · 更新于 {{ new Date(metadata.updatedAt).toLocaleString() }}{{ partial ? ' · 正在加载原图' : '' }}</p>
       </div>
-      <WaoButton v-if="scene && canFullscreen" variant="ghost" @click="toggleFullscreen">
-        {{ fullscreen ? '退出全屏' : '全屏' }}
-      </WaoButton>
+      <div class="share-drawing-actions">
+        <div v-if="isDrawioScene && drawioPreviewUrl" class="share-zoom-bar" role="group" aria-label="缩放预览">
+          <button type="button" class="share-zoom-btn" aria-label="缩小" :disabled="drawioZoom <= 0.5" @click="stepDrawioZoom(-0.25)">
+            <i class="ri-subtract-line" aria-hidden="true" />
+          </button>
+          <button type="button" class="share-zoom-reset" title="恢复 100%" @click="resetDrawioView">
+            {{ Math.round(drawioZoom * 100) }}%
+          </button>
+          <button type="button" class="share-zoom-btn" aria-label="放大" :disabled="drawioZoom >= 5" @click="stepDrawioZoom(0.25)">
+            <i class="ri-add-line" aria-hidden="true" />
+          </button>
+        </div>
+        <WaoButton v-if="scene && canFullscreen" variant="ghost" @click="toggleFullscreen">
+          {{ fullscreen ? '退出全屏' : '全屏' }}
+        </WaoButton>
+      </div>
     </header>
     <div v-if="failed" class="share-drawing-notice" role="status">
       {{ scene ? '暂时无法同步，正在显示上次加载的版本。' : '暂时无法加载草图。' }}
       <WaoButton variant="ghost" @click="refresh">重试</WaoButton>
     </div>
-    <div v-if="scene" class="share-drawing-body">
+    <div v-if="scene && isDrawioScene" class="share-drawing-body">
+      <div
+        v-if="drawioPreviewUrl"
+        class="share-drawio-stage"
+        :class="{ dragging: drawioDragging }"
+        aria-label="Draw.io 只读预览"
+        @wheel="onDrawioWheel"
+        @dblclick="onDrawioDoubleClick"
+        @pointerdown="onDrawioPointerDown"
+        @pointermove="onDrawioPointerMove"
+        @pointerup="onDrawioPointerUp"
+        @pointercancel="onDrawioPointerUp"
+      >
+        <div
+          class="share-drawio-viewport"
+          :style="{ transform: `translate(${drawioPan.x}px, ${drawioPan.y}px) scale(${drawioZoom})` }"
+        >
+          <img
+            class="share-drawio-img"
+            :src="drawioPreviewUrl"
+            :alt="metadata?.title || 'Draw.io 画板预览'"
+            draggable="false"
+          />
+        </div>
+      </div>
+      <div v-else class="share-drawing-state" role="status">
+        <p>该 Draw.io 画板暂无可展示的预览图。</p>
+      </div>
+    </div>
+    <div v-else-if="excalidrawScene" class="share-drawing-body">
       <Suspense>
-        <SharedDrawingCanvas :scene="scene" />
-        <template #fallback><DrawingOverview :scene="scene" /></template>
+        <SharedDrawingCanvas :scene="excalidrawScene" />
+        <template #fallback><DrawingOverview :scene="excalidrawScene" /></template>
       </Suspense>
     </div>
     <div v-else-if="unavailable" class="share-drawing-state" role="status">
@@ -200,9 +310,61 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--wao-line);
 }
 .share-drawing-title { min-width: 0; }
+.share-drawing-actions { display: inline-flex; align-items: center; gap: var(--wao-space-1); flex-shrink: 0; }
+.share-zoom-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+.share-zoom-btn,
+.share-zoom-reset {
+  height: 28px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.share-zoom-btn { display: inline-grid; place-items: center; width: 28px; padding: 0; }
+.share-zoom-reset { min-width: 48px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+.share-zoom-btn:hover:not(:disabled),
+.share-zoom-reset:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
+.share-zoom-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 h1 { margin: 0; font-size: var(--wao-font-title); line-height: 1.4; overflow-wrap: anywhere; }
 p { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.share-drawing-body { flex: 1; min-height: 0; min-width: 0; }
+.share-drawing-body { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.share-drawio-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: var(--wao-space-2);
+  background: var(--wao-bg-sub);
+  cursor: grab;
+  user-select: none;
+}
+.share-drawio-stage.dragging { cursor: grabbing; }
+.share-drawio-viewport {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  transform-origin: center center;
+  transition: transform 0.08s ease-out;
+}
+.share-drawio-stage.dragging .share-drawio-viewport { transition: none; }
+.share-drawio-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
 .share-drawing-state { margin: auto; padding: var(--wao-space-2); text-align: center; }
 @media (pointer: coarse) { .share-drawing-page button { min-height: 44px; } }
 </style>

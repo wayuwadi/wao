@@ -1,8 +1,11 @@
+export type DrawingEngine = 'excalidraw' | 'drawio'
+
 export interface DrawingFileSummary {
   kbId?: string | null
   docId?: string | null
   id: string
   title: string
+  engine?: DrawingEngine
   revision: number
   createdAt: string
   updatedAt: string
