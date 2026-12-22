@@ -468,6 +468,9 @@ fn platform_capture_displays() -> std::result::Result<Vec<DisplayCapture>, Strin
 }
 
 fn platform_hit_element(global_x: f64, global_y: f64, scale: f64, pid: i32) -> Option<Value> {
+    if should_skip_native_hit_element_pid(pid, std::process::id()) {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     unsafe {
         let _ = scale;
@@ -1799,6 +1802,29 @@ pub async fn screenshot_refresh(
     Ok(json!(session.displays[display_index].windows))
 }
 
+fn topmost_window_pid_at(windows: &[Value], x: f64, y: f64) -> i32 {
+    windows
+        .iter()
+        .find_map(|win| {
+            let left = win["x"].as_f64()?;
+            let top = win["y"].as_f64()?;
+            if x >= left
+                && y >= top
+                && x < left + win["width"].as_f64()?
+                && y < top + win["height"].as_f64()?
+            {
+                win["pid"].as_i64().map(|pid| pid as i32)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+}
+
+fn should_skip_native_hit_element_pid(pid: i32, self_pid: u32) -> bool {
+    pid > 0 && (pid as u32) == self_pid
+}
+
 #[tauri::command]
 pub async fn screenshot_hit_element(
     app: tauri::AppHandle,
@@ -1820,25 +1846,12 @@ pub async fn screenshot_hit_element(
         let Some(d) = session.displays.get(display_index) else {
             return Ok(Value::Null);
         };
-        let pid = d
-            .windows
-            .iter()
-            .find_map(|win| {
-                let left = win["x"].as_f64()?;
-                let top = win["y"].as_f64()?;
-                if x >= left
-                    && y >= top
-                    && x < left + win["width"].as_f64()?
-                    && y < top + win["height"].as_f64()?
-                {
-                    win["pid"].as_i64().map(|pid| pid as i32)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
+        let pid = topmost_window_pid_at(&d.windows, x, y);
         (d.x, d.y, d.width, d.height, d.scale, pid)
     };
+    if should_skip_native_hit_element_pid(pid, std::process::id()) {
+        return Ok(Value::Null);
+    }
     let gx = dx + x;
     let gy = dy + y;
     let hit =
@@ -2815,6 +2828,50 @@ mod tests {
         assert_eq!(out["role"], "");
         assert_eq!(out["subrole"], "");
         assert_eq!(out["parents"], json!([]));
+    }
+
+    #[test]
+    fn hit_element_skips_self_process_topmost_window_and_keeps_external_processes() {
+        let self_pid = std::process::id();
+        let external_pid = self_pid.wrapping_add(10) as i32;
+        let helper_pid = self_pid.wrapping_add(20) as i32;
+        let windows = vec![
+            json!({ "x": 100.0, "y": 100.0, "width": 400.0, "height": 300.0, "pid": self_pid }),
+            json!({ "x": 50.0, "y": 50.0, "width": 800.0, "height": 600.0, "pid": external_pid }),
+            json!({ "x": 900.0, "y": 100.0, "width": 320.0, "height": 480.0, "pid": helper_pid }),
+        ];
+
+        let over_self = topmost_window_pid_at(&windows, 200.0, 200.0);
+        assert_eq!(over_self, self_pid as i32);
+        assert!(should_skip_native_hit_element_pid(over_self, self_pid));
+
+        let over_external = topmost_window_pid_at(&windows, 70.0, 70.0);
+        assert_eq!(over_external, external_pid);
+        assert!(!should_skip_native_hit_element_pid(over_external, self_pid));
+
+        let over_helper = topmost_window_pid_at(&windows, 1000.0, 200.0);
+        assert_eq!(over_helper, helper_pid);
+        assert!(!should_skip_native_hit_element_pid(over_helper, self_pid));
+
+        let over_empty = topmost_window_pid_at(&windows, 10.0, 10.0);
+        assert_eq!(over_empty, 0);
+        assert!(!should_skip_native_hit_element_pid(over_empty, self_pid));
+    }
+
+    #[test]
+    fn platform_hit_element_and_native_ffi_skip_self_pid_on_background_thread() {
+        let self_pid = std::process::id() as i32;
+        assert!(platform_hit_element(120.0, 120.0, 2.0, self_pid).is_none());
+        let handle = std::thread::spawn(move || {
+            assert!(platform_hit_element(120.0, 120.0, 2.0, self_pid).is_none());
+            assert!(platform_hit_element(-500.0, 200.0, 2.0, self_pid).is_none());
+            #[cfg(target_os = "macos")]
+            unsafe {
+                assert!(wao_screenshot_hit_element(120.0, 120.0, self_pid).is_null());
+                assert!(wao_screenshot_hit_element(-500.0, 200.0, self_pid).is_null());
+            }
+        });
+        handle.join().unwrap();
     }
 
     #[test]

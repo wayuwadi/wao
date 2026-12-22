@@ -384,10 +384,6 @@ static BOOL wao_ax_read_rect(AXUIElementRef el, CGRect *outRect) {
 
 static const int WaoAxMaxParentDepth = 32;
 
-static BOOL wao_ax_is_overlay_window_title(NSString *title) {
-  return [title isEqualToString:@"WAO · 截图"];
-}
-
 static NSString *wao_ax_read_string(AXUIElementRef el, CFStringRef attribute) {
   if (!el || !attribute) return @"";
   CFTypeRef val = NULL;
@@ -454,119 +450,19 @@ static NSArray<NSDictionary *> *wao_ax_filter_parents(NSArray<NSDictionary *> *r
   return parents;
 }
 
-static BOOL wao_ax_is_overlay_element(AXUIElementRef el) {
-  if (!el) return NO;
-  NSString *role = wao_ax_read_string(el, kAXRoleAttribute);
-  if ([role isEqualToString:(__bridge NSString *)kAXWindowRole]) {
-    return wao_ax_is_overlay_window_title(wao_ax_read_string(el, kAXTitleAttribute));
-  }
-  CFTypeRef winVal = NULL;
-  if (AXUIElementCopyAttributeValue(el, kAXWindowAttribute, &winVal) == kAXErrorSuccess && winVal) {
-    BOOL isOverlay = NO;
-    if (CFGetTypeID(winVal) == AXUIElementGetTypeID()) {
-      AXUIElementRef winEl = (AXUIElementRef)winVal;
-      AXUIElementSetMessagingTimeout(winEl, 0.04);
-      isOverlay = wao_ax_is_overlay_window_title(wao_ax_read_string(winEl, kAXTitleAttribute));
-    }
-    CFRelease(winVal);
-    return isOverlay;
-  }
-  AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
-  BOOL isOverlay = NO;
-  for (int i = 0; i < WaoAxMaxParentDepth; i++) {
-    NSString *curRole = wao_ax_read_string(cur, kAXRoleAttribute);
-    if ([curRole isEqualToString:(__bridge NSString *)kAXWindowRole]) {
-      isOverlay = wao_ax_is_overlay_window_title(wao_ax_read_string(cur, kAXTitleAttribute));
-      break;
-    }
-    CFTypeRef parent = NULL;
-    if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &parent) != kAXErrorSuccess ||
-        !parent) {
-      break;
-    }
-    if (CFGetTypeID(parent) != AXUIElementGetTypeID()) {
-      CFRelease(parent);
-      break;
-    }
-    CFRelease(cur);
-    cur = (AXUIElementRef)parent;
-    AXUIElementSetMessagingTimeout(cur, 0.04);
-  }
-  CFRelease(cur);
-  return isOverlay;
-}
-
-static AXUIElementRef wao_ax_hit_self_window(AXUIElementRef app,
-                                             double global_x,
-                                             double global_y,
-                                             CFTimeInterval deadline) CF_RETURNS_RETAINED {
-  if (!app) return NULL;
-  CFTypeRef winsVal = NULL;
-  if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &winsVal) != kAXErrorSuccess ||
-      !winsVal) {
-    return NULL;
-  }
-  if (CFGetTypeID(winsVal) != CFArrayGetTypeID()) {
-    CFRelease(winsVal);
-    return NULL;
-  }
-  CGPoint pt = CGPointMake(global_x, global_y);
-  AXUIElementRef targetWin = NULL;
-  CFArrayRef wins = (CFArrayRef)winsVal;
-  CFIndex winCount = CFArrayGetCount(wins);
-  for (CFIndex i = 0; i < winCount && CACurrentMediaTime() < deadline; i++) {
-    CFTypeRef item = CFArrayGetValueAtIndex(wins, i);
-    if (!item || CFGetTypeID(item) != AXUIElementGetTypeID()) continue;
-    AXUIElementRef win = (AXUIElementRef)item;
-    AXUIElementSetMessagingTimeout(win, 0.04);
-    if (wao_ax_is_overlay_window_title(wao_ax_read_string(win, kAXTitleAttribute))) continue;
-    CGRect winRect = CGRectZero;
-    if (!wao_ax_read_rect(win, &winRect)) continue;
-    if (CGRectContainsPoint(winRect, pt)) {
-      targetWin = (AXUIElementRef)CFRetain(win);
-      break;
-    }
-  }
-  CFRelease(winsVal);
-  if (!targetWin) return NULL;
-
-  AXUIElementRef best = targetWin;
-  for (int depth = 0; depth < 24 && CACurrentMediaTime() < deadline; depth++) {
-    CFTypeRef childrenVal = NULL;
-    if (AXUIElementCopyAttributeValue(best, kAXChildrenAttribute, &childrenVal) !=
-            kAXErrorSuccess ||
-        !childrenVal) {
-      break;
-    }
-    if (CFGetTypeID(childrenVal) != CFArrayGetTypeID()) {
-      CFRelease(childrenVal);
-      break;
-    }
-    CFArrayRef children = (CFArrayRef)childrenVal;
-    AXUIElementRef next = NULL;
-    for (CFIndex i = CFArrayGetCount(children) - 1; i >= 0 && CACurrentMediaTime() < deadline;
-         i--) {
-      CFTypeRef childItem = CFArrayGetValueAtIndex(children, i);
-      if (!childItem || CFGetTypeID(childItem) != AXUIElementGetTypeID()) continue;
-      AXUIElementRef child = (AXUIElementRef)childItem;
-      AXUIElementSetMessagingTimeout(child, 0.04);
-      CGRect childRect = CGRectZero;
-      if (!wao_ax_read_rect(child, &childRect)) continue;
-      if (CGRectContainsPoint(childRect, pt)) {
-        next = (AXUIElementRef)CFRetain(child);
-        break;
-      }
-    }
-    CFRelease(childrenVal);
-    if (!next) break;
-    CFRelease(best);
-    best = next;
-  }
-  return best;
+static BOOL wao_ax_is_foreign_element(AXUIElementRef el, pid_t selfPid) {
+  if (!el || CFGetTypeID(el) != AXUIElementGetTypeID()) return NO;
+  pid_t elPid = 0;
+  if (AXUIElementGetPid(el, &elPid) != kAXErrorSuccess) return NO;
+  return elPid > 0 && elPid != selfPid;
 }
 
 char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
   @autoreleasepool {
+    // HIServices dispatches AX queries for getpid() synchronously on the caller thread,
+    // which triggers WebKit's main-thread-only assertion inside WKWebView on background workers.
+    pid_t selfPid = getpid();
+    if (pid == selfPid) return NULL;
     if (!AXIsProcessTrusted()) return NULL;
     CFTimeInterval deadline = CACurrentMediaTime() + 0.12;
     // Query the window owner captured before our full-screen overlay appeared.
@@ -574,18 +470,11 @@ char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
     if (!sys) return NULL;
     AXUIElementSetMessagingTimeout(sys, 0.06);
     AXUIElementRef el = NULL;
-    if (pid == getpid()) {
-      el = wao_ax_hit_self_window(sys, global_x, global_y, deadline);
-    } else {
-      AXError err = AXUIElementCopyElementAtPosition(sys, (float)global_x, (float)global_y, &el);
-      if (err != kAXErrorSuccess) el = NULL;
-    }
+    AXError err = AXUIElementCopyElementAtPosition(sys, (float)global_x, (float)global_y, &el);
     CFRelease(sys);
-    if (!el) return NULL;
+    if (err != kAXErrorSuccess || !el) return NULL;
 
-    pid_t elPid = 0;
-    if (AXUIElementGetPid(el, &elPid) == kAXErrorSuccess && elPid == getpid() &&
-        wao_ax_is_overlay_element(el)) {
+    if (!wao_ax_is_foreign_element(el, selfPid)) {
       CFRelease(el);
       return NULL;
     }
@@ -596,7 +485,8 @@ char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
       CFTypeRef parent = NULL;
       if (AXUIElementCopyAttributeValue(el, kAXParentAttribute, &parent) == kAXErrorSuccess &&
           parent) {
-        if (CFGetTypeID(parent) == AXUIElementGetTypeID()) {
+        if (CFGetTypeID(parent) == AXUIElementGetTypeID() &&
+            wao_ax_is_foreign_element((AXUIElementRef)parent, selfPid)) {
           AXUIElementSetMessagingTimeout((AXUIElementRef)parent, 0.06);
           wao_ax_read_rect((AXUIElementRef)parent, &rect);
         }
@@ -614,7 +504,8 @@ char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
           !parent) {
         break;
       }
-      if (CFGetTypeID(parent) != AXUIElementGetTypeID()) {
+      if (CFGetTypeID(parent) != AXUIElementGetTypeID() ||
+          !wao_ax_is_foreign_element((AXUIElementRef)parent, selfPid)) {
         CFRelease(parent);
         break;
       }

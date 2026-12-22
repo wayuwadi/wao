@@ -9,7 +9,9 @@ static AXUIElementRef leaf, area, focus;
 static BOOL secure, protectedParent, foreign, secureInput;
 static CFIndex length;
 static int reads;
+static int attrCalls;
 static pid_t focusPid;
+static pid_t frontmostPid = 11;
 
 static void mockLookupAppInfoForPid(pid_t pid, NSString **bundleIdOut, NSString **execNameOut) {
     NSString *bundleId = nil;
@@ -29,6 +31,7 @@ static void mockLookupAppInfoForPid(pid_t pid, NSString **bundleIdOut, NSString 
 }
 
 static AXError mockAttribute(AXUIElementRef node, CFStringRef key, CFTypeRef *result) {
+    attrCalls++;
     id value = nil;
     if (CFEqual(key, kAXRoleAttribute)) value = @"AXStaticText";
     if (CFEqual(key, kAXFocusedUIElementAttribute)) value = (__bridge id)focus;
@@ -66,6 +69,10 @@ static AXError stringForRange(AXUIElementRef node, CFStringRef key, CFTypeRef ra
 static void lookupAppInfoForPid(pid_t pid, NSString **bundleIdOut, NSString **execNameOut) {
     mockLookupAppInfoForPid(pid, bundleIdOut, execNameOut);
 }
+#define WAO_LOOKUP_FRONTMOST_PID
+static pid_t lookupFrontmostPid(void) {
+    return frontmostPid;
+}
 #import "../src-tauri/src/lookup_mac.m"
 
 static void check(const char *expected, BOOL blocked) {
@@ -95,10 +102,45 @@ int main(void) {
 
         for (pid_t waoPid = 21; waoPid <= 22; waoPid++) {
             reads = 0;
+            attrCalls = 0;
             char *text = readSelection(NO, waoPid, CGPointZero);
-            assert(text && !strcmp("", text) && !reads);
+            assert(text && !strcmp("", text) && !reads && !attrCalls);
             free(text);
         }
+        reads = 0;
+        attrCalls = 0;
+        char *selfText = readSelection(NO, getpid(), CGPointZero);
+        assert(selfText && !strcmp("", selfText) && !reads && !attrCalls);
+        free(selfText);
+
+        frontmostPid = getpid();
+        reads = 0;
+        attrCalls = 0;
+        char *frontSelfMain = readSelection(NO, 0, CGPointZero);
+        assert(frontSelfMain && !strcmp("", frontSelfMain) && !reads && !attrCalls);
+        free(frontSelfMain);
+
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block BOOL frontSelfBgOk = NO;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            reads = 0;
+            attrCalls = 0;
+            char *frontSelfBg = readSelection(NO, 0, CGPointZero);
+            frontSelfBgOk = (frontSelfBg && !strcmp("", frontSelfBg) && !reads && !attrCalls);
+            free(frontSelfBg);
+            dispatch_semaphore_signal(done);
+        });
+        assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        assert(frontSelfBgOk);
+
+        frontmostPid = 21;
+        reads = 0;
+        attrCalls = 0;
+        char *frontHelper = readSelection(NO, 0, CGPointZero);
+        assert(frontHelper && !strcmp("", frontHelper) && !reads && !attrCalls);
+        free(frontHelper);
+
+        frontmostPid = 11;
         focusPid = 21;
         reads = 0;
         char *shortcutText = readSelection(NO, 0, CGPointZero);

@@ -239,14 +239,22 @@ static id wao_scroll_bar(WaoRegion *region) {
   for (int i = 0; node && i < 16 && CACurrentMediaTime() < deadline; i++) {
     AXUIElementRef element = (__bridge AXUIElementRef)node;
     if (CFGetTypeID(element) != AXUIElementGetTypeID()) break;
+    pid_t elPid = 0;
+    if (AXUIElementGetPid(element, &elPid) != kAXErrorSuccess || elPid <= 0 ||
+        elPid == getpid() || elPid != region.scrollOwner) {
+      break;
+    }
     AXUIElementSetMessagingTimeout(element, 0.12);
     id bar = wao_ax_child(element, axis);
     if (bar && CFGetTypeID((__bridge CFTypeRef)bar) == AXUIElementGetTypeID()) {
       AXUIElementRef scrollBar = (__bridge AXUIElementRef)bar;
       pid_t pid = 0;
-      AXUIElementSetMessagingTimeout(scrollBar, 0.12);
       if (AXUIElementGetPid(scrollBar, &pid) == kAXErrorSuccess && pid == region.scrollOwner &&
-          [wao_ax_child(scrollBar, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXScrollBarRole]) return bar;
+          pid != getpid()) {
+        AXUIElementSetMessagingTimeout(scrollBar, 0.12);
+        if ([wao_ax_child(scrollBar, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXScrollBarRole])
+          return bar;
+      }
     }
     node = wao_ax_child(element, kAXParentAttribute);
   }

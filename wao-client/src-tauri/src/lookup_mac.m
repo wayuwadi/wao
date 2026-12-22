@@ -49,6 +49,12 @@ static void lookupAppInfoForPid(pid_t pid, NSString **bundleIdOut, NSString **ex
 }
 #endif
 
+#ifndef WAO_LOOKUP_FRONTMOST_PID
+static pid_t lookupFrontmostPid(void) {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+}
+#endif
+
 static BOOL isWaoProcess(pid_t pid) {
     if (pid <= 0) return NO;
     if (pid == getpid()) return YES;
@@ -122,17 +128,18 @@ static char *readSelection(BOOL prompt, pid_t expected, CGPoint point) {
         NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
         if (!(prompt ? AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options) : AXIsProcessTrusted())) return NULL;
         if (IsSecureEventInputEnabled()) return strdup("");
-        if (expected && isWaoProcess(expected)) return strdup("");
+        pid_t targetPid = expected > 0 ? expected : lookupFrontmostPid();
+        if (targetPid <= 0 || targetPid == getpid() || isWaoProcess(targetPid)) return strdup("");
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.8;
-        AXUIElementRef app = expected ? AXUIElementCreateApplication(expected) : AXUIElementCreateSystemWide();
+        AXUIElementRef app = AXUIElementCreateApplication(targetPid);
         if (!app) return strdup("");
         AXUIElementSetMessagingTimeout(app, 0.2);
         id focused = readAttribute(app, kAXFocusedUIElementAttribute);
         AXUIElementRef hit = NULL;
-        if (expected) AXUIElementCopyElementAtPosition(app, point.x, point.y, &hit);
+        if (expected > 0) AXUIElementCopyElementAtPosition(app, point.x, point.y, &hit);
         CFRelease(app);
         id node = CFBridgingRelease(hit);
-        if (focused && !readableElement((__bridge AXUIElementRef)focused, expected)) return strdup("");
+        if (focused && !readableElement((__bridge AXUIElementRef)focused, targetPid)) return strdup("");
         // In a browser the pointer often hits a static text child while the
         // enclosing web area owns the selected range.
         NSMutableArray *candidates = [NSMutableArray array];
@@ -142,7 +149,7 @@ static char *readSelection(BOOL prompt, pid_t expected, CGPoint point) {
             if ([node isEqual:focused]) break;
             // Check the whole hit path first. A text leaf can be inside a
             // protected field even when the leaf itself is not marked secure.
-            if (!readableElement(element, expected)) return strdup("");
+            if (!readableElement(element, targetPid)) return strdup("");
             [candidates addObject:node];
             node = readAttribute(element, kAXParentAttribute);
         }

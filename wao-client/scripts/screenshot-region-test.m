@@ -157,11 +157,6 @@ static void testOverlay(void) {
 }
 
 static void testAxHierarchy(void) {
-  assert(wao_ax_is_overlay_window_title(@"WAO · 截图"));
-  assert(!wao_ax_is_overlay_window_title(@"WAO"));
-  assert(!wao_ax_is_overlay_window_title(@"独立聊天窗口"));
-  assert(!wao_ax_is_overlay_window_title(nil));
-
   // Scroll viewport clipping child vertically should be preserved, while sibling or tiny boxes are rejected.
   CGPoint pt = CGPointMake(-1500, 300);
   CGRect tallChild = CGRectMake(-1600, 100, 300, 1200);
@@ -218,7 +213,41 @@ static void testAxHierarchy(void) {
   assert(filteredMixed.count == 2);
   assert([filteredMixed[0][@"role"] isEqualToString:@"AXScrollArea"]);
   assert([filteredMixed[1][@"role"] isEqualToString:@"AXWindow"]);
-  puts("AX hierarchy depth, scroll clipping, overlay filter and role metadata OK");
+  puts("AX hierarchy depth, scroll clipping, and role metadata OK");
+}
+
+static void testAxSelfPidGuard(void) {
+  pid_t selfPid = getpid();
+  AXUIElementRef selfApp = AXUIElementCreateApplication(selfPid);
+  AXUIElementRef sysWide = AXUIElementCreateSystemWide();
+  AXUIElementRef otherApp = AXUIElementCreateApplication(selfPid + 1);
+  assert(!wao_ax_is_foreign_element(NULL, selfPid));
+  assert(!wao_ax_is_foreign_element(selfApp, selfPid));
+  assert(!wao_ax_is_foreign_element(sysWide, selfPid));
+  assert(wao_ax_is_foreign_element(otherApp, selfPid));
+  if (selfApp) CFRelease(selfApp);
+  if (sysWide) CFRelease(sysWide);
+  if (otherApp) CFRelease(otherApp);
+
+  assert(wao_screenshot_hit_element(120.0, 120.0, selfPid) == NULL);
+
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block BOOL bgPassed = NO;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    char *posHit = wao_screenshot_hit_element(120.0, 120.0, selfPid);
+    char *negHit = wao_screenshot_hit_element(-500.0, 200.0, selfPid);
+    WaoRegion *region = [WaoRegion new];
+    region.scrollOwner = selfPid;
+    region.scrollPoint = CGPointMake(120.0, 120.0);
+    id scrollBar = wao_scroll_bar(region);
+    bgPassed = (posHit == NULL && negHit == NULL && scrollBar == nil);
+    free(posHit);
+    free(negHit);
+    dispatch_semaphore_signal(done);
+  });
+  assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+  assert(bgPassed);
+  puts("AX self-pid guard (main + background thread, scroll bar) OK");
 }
 
 int main(int argc, char **argv) {
@@ -232,6 +261,7 @@ int main(int argc, char **argv) {
       return 0;
     }
     testAxHierarchy();
+    testAxSelfPidGuard();
     testScroll();
     CIFilter *qr = [CIFilter filterWithName:@"CIQRCodeGenerator"];
     [qr setValue:[@"WAO-QA-42" dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
