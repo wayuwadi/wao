@@ -3,10 +3,15 @@ import {
   axRoleLabel,
   buildSelectionHierarchy,
   clampRect,
+  estimateTextLineWidth,
   hitsAnnotation,
   HoverStabilizer,
   isCoarseSemanticNode,
+  itemBounds,
   pickCoarseViewTarget,
+  TEXT_HIT_PADDING,
+  textAnnotationBounds,
+  textLineHeight,
   translateItem,
   formatPixelColor,
   hitTestHandle,
@@ -142,6 +147,91 @@ it('移动标注时只改变命中的对象，保留撤销所需的原始坐标'
     start: { x: 6, y: 1 }, end: { x: 106, y: 101 }, rect: { x: 6, y: 1 },
   })
   expect(item.start).toEqual({ x: 1, y: 2 })
+})
+
+describe('text annotation bounds and hit testing', () => {
+  it.each([14, 18, 24, 32])('精确计算多行中文文字在 %ipx 字号下的包围盒与命中容差', (fontSize) => {
+    const item = {
+      id: `txt-${fontSize}`,
+      tool: 'text' as const,
+      color: '#E5484D',
+      strokeWidth: 4,
+      point: { x: 100, y: 120 },
+      text: '标题\n这是一段多行中文标注\n第三行',
+      fontSize,
+    }
+    const lineHeight = textLineHeight(fontSize)
+    expect(lineHeight).toBe(Math.round(fontSize * 1.35))
+
+    const bounds = textAnnotationBounds(item)
+    expect(itemBounds(item)).toEqual(bounds)
+    // 最长行是 10 个中文字符，每字按 1em 估算
+    expect(bounds.x).toBe(100)
+    expect(bounds.y).toBe(120)
+    expect(bounds.width).toBeCloseTo(fontSize * 10, 1)
+    expect(bounds.height).toBe(lineHeight * 3)
+
+    // 第一行、第二行右端、第三行以及边缘容差内均应命中
+    expect(hitsAnnotation(item, { x: 100, y: 120 })).toBe(true)
+    expect(hitsAnnotation(item, { x: 100 - TEXT_HIT_PADDING, y: 120 - TEXT_HIT_PADDING })).toBe(true)
+    expect(hitsAnnotation(item, { x: 100 + bounds.width - 2, y: 120 + lineHeight + 6 })).toBe(true)
+    expect(hitsAnnotation(item, { x: 120, y: 120 + lineHeight * 2 + lineHeight - 2 })).toBe(true)
+    expect(hitsAnnotation(item, { x: 100 + bounds.width + TEXT_HIT_PADDING, y: 120 + bounds.height + TEXT_HIT_PADDING })).toBe(true)
+
+    // 超出命中容差后不再误命中
+    expect(hitsAnnotation(item, { x: 100 + bounds.width + TEXT_HIT_PADDING + 2, y: 120 + lineHeight })).toBe(false)
+    expect(hitsAnnotation(item, { x: 120, y: 120 + bounds.height + TEXT_HIT_PADDING + 2 })).toBe(false)
+    expect(hitsAnnotation(item, { x: 100 - TEXT_HIT_PADDING - 2, y: 120 })).toBe(false)
+  })
+
+  it('区分中英文宽度估算并兼容空行、背景内边距与旋转缩放命中', () => {
+    // 英文/数字宽度应明显小于等字数的中文，避免在右侧空白区产生幽灵命中框
+    expect(estimateTextLineWidth('hello 123', 18)).toBeLessThan(estimateTextLineWidth('一二三四五六七八九', 18))
+
+    const withBg = {
+      id: 'txt-bg',
+      tool: 'text' as const,
+      color: '#1A1C23',
+      strokeWidth: 4,
+      point: { x: 200, y: 200 },
+      text: '第一行\n\n第三行说明',
+      fontSize: 18,
+      ink: {
+        pattern: 'solid' as const,
+        arrow: 'solid' as const,
+        radius: 0,
+        oval: false,
+        alpha: 1,
+        background: '#ffffff',
+        outline: '#ffffff',
+        outlineWidth: 0,
+        magnification: 2,
+      },
+    }
+    const bgBounds = textAnnotationBounds(withBg)
+    expect(bgBounds.x).toBe(197)
+    expect(bgBounds.y).toBe(198)
+    expect(bgBounds.height).toBe(textLineHeight(18) * 3 + 2)
+    // 中间空行区域也属于该段多行文字
+    expect(hitsAnnotation(withBg, { x: 220, y: 200 + textLineHeight(18) + 8 })).toBe(true)
+
+    // 旋转 90° 的文字按逆变换命中
+    const rotated = {
+      id: 'txt-rot',
+      tool: 'text' as const,
+      color: '#E5484D',
+      strokeWidth: 4,
+      point: { x: 100, y: 100 },
+      text: '旋转测试文字',
+      fontSize: 20,
+      angle: 90,
+    }
+    const b = textAnnotationBounds(rotated)
+    const cx = b.x + b.width / 2
+    const cy = b.y + b.height / 2
+    expect(hitsAnnotation(rotated, { x: cx, y: cy + b.width / 2 - 4 })).toBe(true)
+    expect(hitsAnnotation(rotated, { x: cx + b.width / 2 - 4, y: cy })).toBe(false)
+  })
 })
 
 describe('semantic selection hierarchy and hover stabilizer', () => {

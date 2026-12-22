@@ -1,4 +1,95 @@
-import type { AnnotationItem, ColorFormatMode, Point, Rect, SnapElementRect, SnapTarget, SnapWindowRect } from './types'
+import type { AnnotationItem, ColorFormatMode, Point, Rect, SnapElementRect, SnapTarget, SnapWindowRect, TextAnnotation } from './types'
+
+export const TEXT_LINE_HEIGHT_RATIO = 1.35
+export const TEXT_HIT_PADDING = 6
+export const TEXT_FONT_FAMILY = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif'
+
+const FULLWIDTH_CHAR_RE = /[\u1100-\u115F\u2E80-\u9FFF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/
+const EMOJI_CHAR_RE = /\p{Extended_Pictographic}/u
+const NARROW_ASCII_RE = /[ilI1!|.,:;'`()[\]{}]/
+const WIDE_ASCII_RE = /[WMmw@%&#]/
+
+let textMeasureCtx: CanvasRenderingContext2D | null | undefined
+
+export function textAnnotationFont(fontSize: number): string {
+  return `600 ${fontSize}px ${TEXT_FONT_FAMILY}`
+}
+
+export function textLineHeight(fontSize: number): number {
+  return Math.round(fontSize * TEXT_LINE_HEIGHT_RATIO)
+}
+
+export function estimateTextLineWidth(line: string, fontSize: number): number {
+  let width = 0
+  for (const ch of line) {
+    const cp = ch.codePointAt(0) ?? 0
+    if (FULLWIDTH_CHAR_RE.test(ch) || cp >= 0x20000) {
+      width += fontSize
+    } else if (EMOJI_CHAR_RE.test(ch)) {
+      width += fontSize * 1.1
+    } else if (ch === ' ' || ch === '\t') {
+      width += fontSize * (ch === '\t' ? 1.2 : 0.32)
+    } else if (NARROW_ASCII_RE.test(ch)) {
+      width += fontSize * 0.38
+    } else if (WIDE_ASCII_RE.test(ch)) {
+      width += fontSize * 0.85
+    } else if (ch >= 'A' && ch <= 'Z') {
+      width += fontSize * 0.68
+    } else if (cp <= 0x7f) {
+      width += fontSize * 0.58
+    } else {
+      width += fontSize * 0.85
+    }
+  }
+  return width
+}
+
+export function measureTextLineWidth(line: string, fontSize: number): number {
+  if (!line) return 0
+  if (typeof document !== 'undefined') {
+    try {
+      if (textMeasureCtx === undefined) {
+        const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)
+        if (isJsdom) {
+          textMeasureCtx = null
+        } else {
+          const canvas = document.createElement('canvas')
+          const ctx = canvas.getContext('2d')
+          textMeasureCtx = ctx && typeof ctx.measureText === 'function' ? ctx : null
+        }
+      }
+      if (textMeasureCtx) {
+        textMeasureCtx.font = textAnnotationFont(fontSize)
+        const measured = textMeasureCtx.measureText(line).width
+        if (Number.isFinite(measured) && measured > 0) return measured
+      }
+    } catch {
+      textMeasureCtx = null
+    }
+  }
+  return estimateTextLineWidth(line, fontSize)
+}
+
+export function textAnnotationBounds(item: TextAnnotation): Rect {
+  const lines = item.text.split('\n')
+  const lineHeight = textLineHeight(item.fontSize)
+  const measuredWidth = lines.reduce(
+    (max, line) => Math.max(max, measureTextLineWidth(line, item.fontSize)),
+    0,
+  )
+  const contentWidth = Math.max(item.fontSize * 0.6, measuredWidth)
+  const contentHeight = Math.max(lineHeight, lineHeight * lines.length)
+  const outlinePad = item.ink?.outlineWidth ? item.ink.outlineWidth / 2 : 0
+  const padX = Math.max(item.ink?.background ? 3 : 0, outlinePad)
+  const padTop = Math.max(item.ink?.background ? 2 : 0, outlinePad)
+  const padBottom = Math.max(0, outlinePad)
+  return {
+    x: item.point.x - padX,
+    y: item.point.y - padTop,
+    width: contentWidth + padX * 2,
+    height: contentHeight + padTop + padBottom,
+  }
+}
 
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
@@ -272,8 +363,7 @@ export function itemBounds(item: AnnotationItem): Rect {
     return { x, y, width: right - x, height: bottom - y }
   }
   if (item.tool === 'step') return { x: item.point.x - item.radius, y: item.point.y - item.radius, width: item.radius * 2, height: item.radius * 2 }
-  const lines = item.text.split('\n')
-  return { ...item.point, width: item.fontSize * Math.max(...lines.map(line => line.length)), height: item.fontSize * 1.35 * lines.length }
+  return textAnnotationBounds(item)
 }
 export function itemCenter(item: AnnotationItem) {
   const r = itemBounds(item)
@@ -297,9 +387,13 @@ export function hitsAnnotation(item: AnnotationItem, pt: Point): boolean {
   if ('rect' in item) return item.tool === 'line' || item.tool === 'arrow'
     ? nearLine(item.start, item.end) : pointInRect(pt, item.rect)
   if (item.tool === 'step') return Math.hypot(pt.x - item.point.x, pt.y - item.point.y) <= item.radius
-  const lines = item.text.split('\n')
-  return pointInRect(pt, { ...item.point, width: item.fontSize * Math.max(...lines.map(line => line.length)),
-    height: item.fontSize * 1.35 * lines.length })
+  const bounds = textAnnotationBounds(item)
+  return pointInRect(pt, {
+    x: bounds.x - TEXT_HIT_PADDING,
+    y: bounds.y - TEXT_HIT_PADDING,
+    width: bounds.width + TEXT_HIT_PADDING * 2,
+    height: bounds.height + TEXT_HIT_PADDING * 2,
+  })
 }
 
 export function translateItem(item: AnnotationItem, dx: number, dy: number): AnnotationItem {

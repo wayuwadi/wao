@@ -43,6 +43,9 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
       save: vi.fn(),
       restore: vi.fn(),
       scale: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      setLineDash: vi.fn(),
       getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([67, 88, 214, 255]) })),
     })) as unknown as typeof HTMLCanvasElement.prototype.getContext
 
@@ -431,6 +434,340 @@ describe('ScreenshotOverlay and useScreenshotCapture', () => {
       const top = Number.parseFloat((badge.element as HTMLElement).style.top)
       expect(top).toBeGreaterThanOrEqual(34)
     } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('输入两段文字后支持回头单击选中第一段、拖动、改色改字号、双击重编及 Undo/Redo', async () => {
+    localStorage.removeItem('wao-studio-styles')
+    const wrapper = mount(ScreenshotOverlay, {
+      attachTo: document.body,
+      props: {
+        mode: 'web',
+        webSession: {
+          width: 1280, height: 800, imageSrc: 'data:image/png;base64,iVBORw0KGgo=', targetMode: 'return',
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      const canvas = wrapper.get('.wao-shot-canvas').element as HTMLCanvasElement
+      const fire = async (type: string, clientX: number, clientY: number) => {
+        const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY })
+        canvas.dispatchEvent(ev)
+        await flushPromises()
+        return ev
+      }
+
+      // 框选区域并切换到文字工具
+      await fire('pointerdown', 100, 100)
+      await fire('pointermove', 700, 500)
+      await fire('pointerup', 700, 500)
+      await wrapper.get('button[aria-label="文字"]').trigger('click')
+
+      // 输入第 1 段文字
+      await fire('pointerdown', 160, 160)
+      await fire('pointerup', 160, 160)
+      const firstInput = wrapper.get('textarea')
+      await firstInput.setValue('第一段文字')
+      await firstInput.trigger('keydown', { key: 'Enter', metaKey: true })
+      await flushPromises()
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      // 输入第 2 段文字
+      await fire('pointerdown', 160, 280)
+      await fire('pointerup', 160, 280)
+      const secondInput = wrapper.get('textarea')
+      await secondInput.setValue('第二段文字')
+      await secondInput.trigger('keydown', { key: 'Enter', metaKey: true })
+      await flushPromises()
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      // 在文字工具下：悬停已有文字显示 move，悬停空白处显示 text
+      await fire('pointermove', 190, 170)
+      expect(canvas.style.cursor).toBe('move')
+      await fire('pointermove', 520, 420)
+      expect(canvas.style.cursor).toBe('text')
+
+      // 回头单击第 1 段文字：直接选中，不新建空白草稿，并支持直接拖动移动
+      await fire('pointerdown', 190, 170)
+      expect(wrapper.find('textarea').exists()).toBe(false)
+      expect(canvas.style.cursor).toBe('grabbing')
+      await fire('pointermove', 230, 195)
+      await fire('pointerup', 230, 195)
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      // 修改第 1 段文字的颜色与字号
+      await wrapper.get('button[aria-label="颜色 #0090FF"]').trigger('click')
+      const size24Btn = wrapper.findAll('.wao-shot-chip').find(b => b.text().trim() === '24')!
+      await size24Btn.trigger('click')
+      await flushPromises()
+
+      // 双击第 1 段文字（现位于 200, 185）重新进入内联编辑
+      await fire('dblclick', 220, 195)
+      const reEditInput = wrapper.get('textarea')
+      expect((reEditInput.element as HTMLTextAreaElement).value).toBe('第一段文字')
+      expect(document.activeElement).toBe(reEditInput.element)
+      await reEditInput.setValue('第一段已修改')
+      await reEditInput.trigger('keydown', { key: 'Enter', metaKey: true })
+      await flushPromises()
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      // 撤销 1 次：恢复编辑前文案；重做 1 次：恢复修改后文案
+      const undoBtn = wrapper.get('button[aria-label="撤销"]')
+      const redoBtn = wrapper.get('button[aria-label="重做"]')
+      await undoBtn.trigger('click')
+      await flushPromises()
+      await wrapper.get('button.wao-shot-btn.primary').trigger('click')
+      await flushPromises()
+      expect(exportCroppedPngMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        [
+          expect.objectContaining({
+            tool: 'text',
+            text: '第一段文字',
+            point: { x: 200, y: 185 },
+            color: '#0090FF',
+            fontSize: 24,
+          }),
+          expect.objectContaining({
+            tool: 'text',
+            text: '第二段文字',
+            point: { x: 160, y: 280 },
+          }),
+        ],
+        expect.anything(),
+      )
+
+      await redoBtn.trigger('click')
+      await flushPromises()
+      await wrapper.get('button.wao-shot-btn.primary').trigger('click')
+      await flushPromises()
+      expect(exportCroppedPngMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        [
+          expect.objectContaining({
+            tool: 'text',
+            text: '第一段已修改',
+            point: { x: 200, y: 185 },
+            color: '#0090FF',
+            fontSize: 24,
+          }),
+          expect.objectContaining({
+            tool: 'text',
+            text: '第二段文字',
+            point: { x: 160, y: 280 },
+          }),
+        ],
+        expect.anything(),
+      )
+    } finally {
+      localStorage.removeItem('wao-studio-styles')
+      wrapper.unmount()
+    }
+  })
+
+  it('第二段文字草稿打开时直接点击第一段文字会先提交第二段并选中第一段，不新建第三段；点空白处照常新建', async () => {
+    localStorage.removeItem('wao-studio-styles')
+    const wrapper = mount(ScreenshotOverlay, {
+      attachTo: document.body,
+      props: {
+        mode: 'web',
+        webSession: {
+          width: 1280, height: 800, imageSrc: 'data:image/png;base64,iVBORw0KGgo=', targetMode: 'return',
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      const canvas = wrapper.get('.wao-shot-canvas').element as HTMLCanvasElement
+      const fire = async (type: string, clientX: number, clientY: number) => {
+        const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY })
+        canvas.dispatchEvent(ev)
+        await flushPromises()
+        return ev
+      }
+
+      await fire('pointerdown', 100, 100)
+      await fire('pointermove', 700, 500)
+      await fire('pointerup', 700, 500)
+      await wrapper.get('button[aria-label="文字"]').trigger('click')
+
+      // 输入并提交第 1 段多行中文文字
+      await fire('pointerdown', 150, 150)
+      await fire('pointerup', 150, 150)
+      await wrapper.get('textarea').setValue('第一段标题\n第一段第二行说明')
+      await wrapper.get('textarea').trigger('keydown', { key: 'Enter', metaKey: true })
+      await flushPromises()
+
+      // 打开第 2 段草稿并输入内容（不按确认）
+      await fire('pointerdown', 150, 310)
+      await fire('pointerup', 150, 310)
+      await wrapper.get('textarea').setValue('第二段进行中')
+
+      // 草稿打开状态下悬停第 1 段第二行也显示 move 光标
+      await fire('pointermove', 210, 184)
+      expect(canvas.style.cursor).toBe('move')
+
+      // 直接点击第 1 段文字第二行：应提交第 2 段并选中第 1 段，不新建第 3 段草稿
+      await fire('pointerdown', 210, 184)
+      await fire('pointerup', 210, 184)
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      // 此时按 Delete 删除选中的第 1 段，再撤销恢复，确认刚才确实选中了第 1 段
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', cancelable: true }))
+      await flushPromises()
+      await wrapper.get('button.wao-shot-btn.primary').trigger('click')
+      await flushPromises()
+      expect(exportCroppedPngMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        [expect.objectContaining({ tool: 'text', text: '第二段进行中', point: { x: 150, y: 310 } })],
+        expect.anything(),
+      )
+
+      await wrapper.get('button[aria-label="撤销"]').trigger('click')
+      await flushPromises()
+
+      // 点击空白处应照常新建第 3 段草稿
+      const blankDown = await fire('pointerdown', 460, 380)
+      expect(blankDown.defaultPrevented).toBe(true)
+      await fire('pointerup', 460, 380)
+      const thirdInput = wrapper.get('textarea')
+      expect((thirdInput.element as HTMLTextAreaElement).value).toBe('')
+      await thirdInput.setValue('第三段新建文字')
+      await thirdInput.trigger('keydown', { key: 'Enter', metaKey: true })
+      await flushPromises()
+
+      await wrapper.get('button.wao-shot-btn.primary').trigger('click')
+      await flushPromises()
+      expect(exportCroppedPngMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        [
+          expect.objectContaining({ tool: 'text', text: '第一段标题\n第一段第二行说明', point: { x: 150, y: 150 } }),
+          expect.objectContaining({ tool: 'text', text: '第二段进行中', point: { x: 150, y: 310 } }),
+          expect.objectContaining({ tool: 'text', text: '第三段新建文字', point: { x: 460, y: 380 } }),
+        ],
+        expect.anything(),
+      )
+    } finally {
+      localStorage.removeItem('wao-studio-styles')
+      wrapper.unmount()
+    }
+  })
+
+  it('选择工具下选中与双击重编文字支持字号切换、Esc 取消、Space 防误触且不破坏扩选与导出', async () => {
+    localStorage.removeItem('wao-studio-snap')
+    localStorage.removeItem('wao-studio-styles')
+    const hitElement = vi.fn(async () => ({
+      x: 160, y: 120, width: 360, height: 220, role: 'AXGroup',
+      parents: [{ x: 120, y: 80, width: 680, height: 480, role: 'AXScrollArea' }],
+    }))
+    const bridge: DesktopOverlayBridge = {
+      getSession: async () => ({
+        sessionId: 'text-space', displayIndex: 0, targetMode: 'free', x: 0, y: 0,
+        width: 1280, height: 800, pixelWidth: 1280, pixelHeight: 800, scale: 1,
+        cursorX: 240, cursorY: 180, isCursorDisplay: true,
+        windows: [{ x: 80, y: 40, width: 960, height: 680, owner: 'WAO' }],
+        imageUrl: '/sample.png', permissions: { screen: true, accessibility: true, platform: 'macos' },
+      }),
+      finish: vi.fn(), hitElement, copyText: vi.fn(), ocr: vi.fn(), cancel: vi.fn(), openPermissionSettings: vi.fn(),
+    }
+    const wrapper = mount(ScreenshotOverlay, { attachTo: document.body, props: { mode: 'desktop', desktopBridge: bridge } })
+    try {
+      await flushPromises()
+      const canvas = wrapper.get('.wao-shot-canvas').element as HTMLCanvasElement
+      const fire = async (type: string, clientX: number, clientY: number) => {
+        const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY })
+        canvas.dispatchEvent(ev)
+        await flushPromises()
+        return ev
+      }
+
+      // 自由框选触发层级预取
+      await fire('pointerdown', 180, 140)
+      await fire('pointermove', 480, 320)
+      await fire('pointerup', 480, 320)
+      await new Promise(r => setTimeout(r, 110))
+      await flushPromises()
+
+      // 先画一个矩形，再切文字工具在矩形内部点击应仍可新建文字（不误拦非文字图形）
+      await wrapper.get('button[aria-label="矩形"]').trigger('click')
+      await fire('pointerdown', 200, 160)
+      await fire('pointermove', 440, 290)
+      await fire('pointerup', 440, 290)
+
+      await wrapper.get('button[aria-label="文字"]').trigger('click')
+      await fire('pointerdown', 220, 180)
+      await fire('pointerup', 220, 180)
+      await wrapper.get('textarea').setValue('框内文字')
+      await wrapper.get('textarea').trigger('keydown', { key: 'Enter', metaKey: true })
+      await flushPromises()
+
+      // 切回选择工具：悬停文字显示 move，单击选中并显示字号按钮 [14, 18, 24]
+      await wrapper.get('button[aria-label="选区/调整"]').trigger('click')
+      await fire('pointermove', 240, 190)
+      expect(canvas.style.cursor).toBe('move')
+      await fire('pointerdown', 240, 190)
+      await fire('pointerup', 240, 190)
+      const size14Btn = wrapper.findAll('.wao-shot-chip').find(b => b.text().trim() === '14')
+      expect(size14Btn?.exists()).toBe(true)
+      await size14Btn!.trigger('click')
+      await flushPromises()
+
+      // 双击文字进入内联编辑：按 Space / Shift+Space 绝不触发选区扩选，按 Esc 放弃修改
+      await fire('dblclick', 240, 190)
+      const editor = wrapper.get('textarea')
+      expect((editor.element as HTMLTextAreaElement).value).toBe('框内文字')
+      const spaceEv = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })
+      editor.element.dispatchEvent(spaceEv)
+      expect(spaceEv.defaultPrevented).toBe(false)
+      const shiftSpaceEv = new KeyboardEvent('keydown', { key: ' ', code: 'Space', shiftKey: true, bubbles: true, cancelable: true })
+      editor.element.dispatchEvent(shiftSpaceEv)
+      expect(shiftSpaceEv.defaultPrevented).toBe(false)
+      expect(wrapper.text()).toContain('300 × 180')
+
+      await editor.setValue('临时改动应撤销')
+      await editor.trigger('keydown', { key: 'Escape' })
+      await flushPromises()
+      expect(wrapper.find('textarea').exists()).toBe(false)
+
+      // 关闭编辑后，Space 扩选与 Shift+Space 退回仍正常，且导出保留原文字和字号 14
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', cancelable: true }))
+      await flushPromises()
+      expect(wrapper.text()).toContain('360 × 220 · 区块')
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', shiftKey: true, cancelable: true }))
+      await flushPromises()
+      expect(wrapper.text()).toContain('300 × 180')
+
+      await wrapper.get('button[aria-label="复制"]').trigger('click')
+      await flushPromises()
+      expect(exportCroppedPngMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        { x: 180, y: 140, width: 300, height: 180 },
+        [
+          expect.objectContaining({ tool: 'rect', rect: { x: 200, y: 160, width: 240, height: 130 } }),
+          expect.objectContaining({ tool: 'text', text: '框内文字', point: { x: 220, y: 180 }, fontSize: 14 }),
+        ],
+        expect.anything(),
+      )
+    } finally {
+      localStorage.removeItem('wao-studio-snap')
+      localStorage.removeItem('wao-studio-styles')
       wrapper.unmount()
     }
   })
