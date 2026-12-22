@@ -26,6 +26,7 @@ import {
   shortcutFromKeyboardEvent,
 } from "./shortcuts";
 import {
+  getQuickOpenDefinition,
   isQuickOpenShortcutId,
   readQuickOpenFloating,
   type QuickOpenShortcutConfig,
@@ -2030,6 +2031,10 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
 
       // Main-window dispatch (floating: false, or fallback when native floating window is unavailable)
       if (!windows && isTauri() && fromGlobalShortcut) {
+        const fallbackPath =
+          !activeMainRoute.module && !activeMainRoute.path && typeof window !== "undefined"
+            ? window.location.pathname
+            : activeMainRoute.path;
         const decision = await invoke<{ action?: string }>("workspace", {
           action: "quick_main_toggle",
           profile: "",
@@ -2038,7 +2043,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
             toggle: true,
             settingsOpen: settings.value,
             activeModule: activeMainRoute.module,
-            activePath: activeMainRoute.path,
+            activePath: fallbackPath,
           },
         }).catch(() => null);
         if (decision?.action === "hidden" || decision?.action === "ignore") {
@@ -2046,6 +2051,8 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
         }
         if (decision?.action === "show") {
           if (settings.value && !busy.value) popup.value?.close();
+          const targetDef = getQuickOpenDefinition(kind);
+          syncActiveModule({ module: targetDef.tabKey, path: targetDef.route });
           window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind, floating } }));
           return;
         }

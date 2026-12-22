@@ -4,6 +4,9 @@
 
 static const void *kWaoWindowReturnPidKey = &kWaoWindowReturnPidKey;
 static const NSUInteger kWaoMaxTrackedExternalApps = 8;
+static const NSTimeInterval kWaoPendingActivationWindowSeconds = 0.4;
+static __weak NSWindow *sWaoActivatingWindow = nil;
+static NSTimeInterval sWaoActivatingUntil = 0;
 
 @interface WaoPreviousAppTracker : NSObject
 @property(nonatomic, strong) NSMutableArray<NSRunningApplication *> *history;
@@ -200,15 +203,75 @@ int wao_window_focus_state(void *ptr) {
         WKWebView *view = (__bridge WKWebView *)ptr;
         NSWindow *window = view.window;
         if (!window) return;
-        if (NSApp.isActive) bits |= (1 << 0);
+        BOOL settledKey = NSApp.isActive && window.isKeyWindow;
+        if (settledKey && sWaoActivatingWindow == window) {
+            sWaoActivatingWindow = nil;
+            sWaoActivatingUntil = 0;
+        }
+        BOOL frontmostSelf =
+            NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+        BOOL pendingActivation =
+            (sWaoActivatingWindow == window &&
+             [NSProcessInfo.processInfo systemUptime] < sWaoActivatingUntil &&
+             window.isVisible && !window.isMiniaturized && NSApp.keyWindow == nil);
+        BOOL appActive = NSApp.isActive || (pendingActivation && frontmostSelf);
+        BOOL keyWindow = window.isKeyWindow || (pendingActivation && frontmostSelf);
+
+        if (appActive) bits |= (1 << 0);
         if (window.isVisible) bits |= (1 << 1);
         if (window.isMiniaturized) bits |= (1 << 2);
-        if (window.isKeyWindow) bits |= (1 << 3);
+        if (keyWindow) bits |= (1 << 3);
         if ((window.styleMask & NSWindowStyleMaskFullScreen) != 0) bits |= (1 << 4);
         if (window.attachedSheet != nil) bits |= (1 << 5);
         if (window.isOnActiveSpace) bits |= (1 << 6);
     });
     return bits;
+}
+
+static void wao_activate_window_on_main(NSWindow *window, WKWebView *view) {
+    if (!window) return;
+    if (NSApp.isHidden) {
+        [NSApp unhide:nil];
+    }
+    if (window.isMiniaturized) {
+        [window deminiaturize:nil];
+    }
+    sWaoActivatingWindow = window;
+    sWaoActivatingUntil = [NSProcessInfo.processInfo systemUptime] + kWaoPendingActivationWindowSeconds;
+    [window makeKeyAndOrderFront:nil];
+    // On macOS 14+, NSRunningApplication's NSApplicationActivateIgnoringOtherApps
+    // option is ignored and returns NO when another app is frontmost, leaving
+    // NSApp.isActive and window.isKeyWindow false. Use NSApp activateIgnoringOtherApps:
+    // (same as tao's set_focus) so global shortcuts reliably activate and focus.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    [window makeKeyAndOrderFront:nil];
+    if (view) {
+        [window makeFirstResponder:view];
+    }
+}
+
+void wao_activate_window(void *ptr) {
+    if (!ptr) return;
+    wao_run_main_sync(^{
+        WKWebView *view = (__bridge WKWebView *)ptr;
+        wao_activate_window_on_main(view.window, view);
+    });
+}
+
+void wao_yield_activation_to_pid(int pid) {
+    if (pid <= 0 || pid == getpid()) return;
+    wao_run_main_sync(^{
+        if (!NSApp.isActive) return;
+        NSRunningApplication *target =
+            [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        if (!target || target.terminated) return;
+        if (@available(macOS 14.0, *)) {
+            [NSApp yieldActivationToApplication:target];
+        }
+    });
 }
 
 int wao_has_other_visible_appkit_panels(void *exclude_ptr) {
@@ -239,22 +302,7 @@ void wao_show_main_window(void *ptr) {
         WaoPreviousAppTracker *tracker = [WaoPreviousAppTracker shared];
         [tracker recordCurrentFrontmostIfExternal];
         WKWebView *view = (__bridge WKWebView *)ptr;
-        NSWindow *window = view.window;
-        if (!window) return;
-        if (NSApp.isHidden) {
-            [NSApp unhide:nil];
-        }
-        if (window.isMiniaturized) {
-            [window deminiaturize:nil];
-        }
-        [window makeKeyAndOrderFront:nil];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        [[NSRunningApplication currentApplication]
-            activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-#pragma clang diagnostic pop
-        [window makeKeyAndOrderFront:nil];
-        [window makeFirstResponder:view];
+        wao_activate_window_on_main(view.window, view);
     });
 }
 
@@ -264,6 +312,10 @@ void wao_hide_window_and_restore_focus(void *ptr, int is_main, int has_other_vis
         WKWebView *view = (__bridge WKWebView *)ptr;
         NSWindow *window = view.window;
         if (!window) return;
+        if (sWaoActivatingWindow == window) {
+            sWaoActivatingWindow = nil;
+            sWaoActivatingUntil = 0;
+        }
         WaoPreviousAppTracker *tracker = [WaoPreviousAppTracker shared];
         BOOL isFullScreen = (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
 

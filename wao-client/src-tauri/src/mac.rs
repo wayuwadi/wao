@@ -144,6 +144,9 @@ extern "C" {
     );
     fn wao_install_focus_tracker();
     fn wao_record_frontmost_external_app();
+    fn wao_remember_window_return_app(view: *mut std::ffi::c_void);
+    fn wao_activate_window(view: *mut std::ffi::c_void);
+    fn wao_yield_activation_to_pid(pid: i32);
     fn wao_window_focus_state(view: *mut std::ffi::c_void) -> i32;
     fn wao_has_other_visible_appkit_panels(exclude_view: *mut std::ffi::c_void) -> i32;
     fn wao_show_main_window(view: *mut std::ffi::c_void);
@@ -154,6 +157,13 @@ extern "C" {
     );
     fn wao_install_custom_undo(view: *mut std::ffi::c_void);
     fn wao_reset_custom_undo_focus(view: *mut std::ffi::c_void);
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn yield_activation_to_pid(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        unsafe { wao_yield_activation_to_pid(pid) };
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -443,13 +453,30 @@ fn open_communication_window(
         #[cfg(windows)]
         apply_windows_chat_identity(&window);
         let _ = window.set_always_on_top(floating);
-        window.show()?;
-        window.unminimize()?;
-        window.set_focus()?;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = run_with_webview_sync(&window, |view| unsafe {
+                wao_remember_window_return_app(view);
+                wao_activate_window(view);
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window.show()?;
+            window.unminimize()?;
+            window.set_focus()?;
+        }
         if room.is_empty() && !toggle {
             notify()?;
         }
     } else {
+        #[cfg(target_os = "macos")]
+        let prev_external_pid = unsafe {
+            extern "C" {
+                fn wao_capture_external_frontmost_pid() -> i32;
+            }
+            wao_capture_external_frontmost_pid()
+        };
         let mut path = format!("index.html?communicationWindow=1&room={room}");
         if let Some(seq) = message {
             path.push_str(&format!("&message={seq}"));
@@ -466,8 +493,15 @@ fn open_communication_window(
             return Err("工作区已切换，请重试".into());
         }
         #[cfg(target_os = "macos")]
-        let _ = window.with_webview(|view| unsafe {
+        let _ = window.with_webview(move |view| unsafe {
+            extern "C" {
+                fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
+            }
             wao_install_custom_undo(view.inner());
+            if prev_external_pid > 0 {
+                wao_set_window_return_pid(view.inner(), prev_external_pid);
+            }
+            wao_activate_window(view.inner());
         });
         #[cfg(windows)]
         apply_windows_chat_identity(&window);
@@ -1725,17 +1759,12 @@ async fn workspace(
                 return Err("无效的快捷打开模块".into());
             };
             let shortcut_state = app.state::<global_shortcuts::GlobalShortcutState>();
-            let has_explicit_route = args.get("activeModule").is_some() || args.get("activePath").is_some();
-            let active_module = if has_explicit_route {
-                let resolved = global_shortcuts::QuickOpenModule::from_route(
-                    args.get("activeModule").and_then(Value::as_str),
-                    args.get("activePath").and_then(Value::as_str),
-                );
-                shortcut_state.set_active_main_module(resolved);
-                resolved
-            } else {
-                shortcut_state.active_main_module()
-            };
+            let active_module = global_shortcuts::resolve_active_main_module(
+                args.get("activeModule").and_then(Value::as_str),
+                args.get("activePath").and_then(Value::as_str),
+                shortcut_state.active_main_module(),
+            );
+            shortcut_state.set_active_main_module(active_module);
             let allow_toggle_hide = args.get("toggle").and_then(Value::as_bool).unwrap_or(true);
             let settings_dialog_open = args
                 .get("settingsOpen")

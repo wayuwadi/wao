@@ -54,7 +54,7 @@ export interface ApplyShortcutsDetailedResult {
   errorsById: Partial<Record<CommandId, string>>;
 }
 
-const HELD_REPEAT_GUARD_MS = 450;
+const HELD_REPEAT_GUARD_MS = 180;
 let recordingPaused = false;
 let operationQueue: Promise<unknown> = Promise.resolve();
 const heldShortcuts = new Map<string, number>();

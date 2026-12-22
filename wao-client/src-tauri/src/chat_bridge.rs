@@ -654,10 +654,13 @@ pub(super) fn open_or_focus(
         if refresh_session_alive(&mut mgr) {
             if let Some(session) = mgr.session.as_mut() {
                 if session.label == label {
+                    let child_pid = session.child.id();
                     if writeln!(session.stdin, "{floating_cmd}").is_ok()
                         && writeln!(session.stdin, "{focus_cmd}").is_ok()
                         && session.stdin.flush().is_ok()
                     {
+                        drop(mgr);
+                        super::yield_activation_to_pid(child_pid);
                         return Ok(());
                     }
                 }
@@ -692,6 +695,7 @@ pub(super) fn open_or_focus(
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()?;
+    let child_pid = child.id();
     let stdin = child.stdin.take().ok_or("无法建立消息进程控制通道")?;
 
     let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
@@ -706,6 +710,8 @@ pub(super) fn open_or_focus(
         child,
         stdin,
     });
+    drop(mgr);
+    super::yield_activation_to_pid(child_pid);
     Ok(())
 }
 

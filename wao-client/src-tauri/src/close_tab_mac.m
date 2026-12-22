@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 
 extern void wao_remember_window_return_app(void *ptr);
+extern void wao_activate_window(void *ptr);
 extern void wao_hide_window_and_restore_focus(void *ptr, int is_main, int has_other_visible_windows);
 
 static const void *kWaoEditorFocusBridgeKey = &kWaoEditorFocusBridgeKey;
@@ -240,16 +241,7 @@ void wao_present_drawing_window(void *ptr) {
     BOOL needsReposition = !window.visible || window.miniaturized || !window.isOnActiveSpace;
     if (window.miniaturized) [window deminiaturize:nil];
     if (needsReposition) wao_position_drawing_window(view, window, YES);
-    // Activate only this window without NSApplicationActivateAllWindows so a
-    // hidden or background main workspace window is never raised alongside it.
-    [window makeKeyAndOrderFront:nil];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [[NSRunningApplication currentApplication]
-        activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-#pragma clang diagnostic pop
-    [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:view];
+    wao_activate_window(ptr);
 }
 
 void wao_hide_drawing_window(void *ptr, int has_other_visible_windows) {
@@ -357,14 +349,7 @@ void wao_present_floating_window(void *ptr, const char *key, int floating) {
     BOOL needsReposition = !window.visible || window.miniaturized || !window.isOnActiveSpace;
     if (window.miniaturized) [window deminiaturize:nil];
     if (needsReposition) wao_position_floating_window(view, window, moduleKey, YES);
-    [window makeKeyAndOrderFront:nil];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [[NSRunningApplication currentApplication]
-        activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-#pragma clang diagnostic pop
-    [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:view];
+    wao_activate_window(ptr);
 }
 
 void wao_hide_floating_window(void *ptr, const char *key, int has_other_visible_windows) {

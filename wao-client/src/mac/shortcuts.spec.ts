@@ -433,3 +433,32 @@ it("按住全局快捷键产生的连续 Pressed 不会双触发闪烁，松开�
   expect(quick).toHaveBeenCalledTimes(2);
   expect(quick).toHaveBeenLastCalledWith("toggle-chat");
 });
+
+it("即使跨进程焦点切换丢失 Released，超过短防抖窗（180ms）后快速连按第二次仍可正常触发", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-22T12:00:00.000Z"));
+    vi.mocked(register).mockResolvedValue(undefined);
+    const quick = vi.fn();
+    expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+    const chatHandler = vi
+      .mocked(register)
+      .mock.calls.find(([key]) => key === "CommandOrControl+Shift+L")![1];
+
+    chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+    expect(quick).toHaveBeenCalledTimes(1);
+
+    // 100ms 内的无 Released 重复 Pressed 仍被过滤
+    vi.advanceTimersByTime(100);
+    chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+    expect(quick).toHaveBeenCalledTimes(1);
+
+    // 200ms 后即使未收到 Released，快速二次按下仍会触发收起
+    vi.advanceTimersByTime(100);
+    chatHandler({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+L" });
+    expect(quick).toHaveBeenCalledTimes(2);
+    expect(quick).toHaveBeenLastCalledWith("toggle-chat");
+  } finally {
+    vi.useRealTimers();
+  }
+});

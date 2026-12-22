@@ -322,6 +322,7 @@ static BOOL WaoChatResponderInWebView(NSResponder *responder, WKWebView *view) {
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) WaoChatSchemeHandler *schemeHandler;
 @property(nonatomic, strong) WaoChatCustomUndoMonitor *customUndoMonitor;
+@property(nonatomic) NSTimeInterval activatingUntil;
 @end
 
 @implementation WaoChatAppDelegate
@@ -386,15 +387,48 @@ static NSColor *ColorFromHexString(NSString *raw) {
                                alpha:1.0];
 }
 
-- (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
+- (void)applyFloatingMode:(BOOL)enableFloating {
+    if (!self.window) {
+        return;
+    }
+    NSWindowLevel targetLevel = enableFloating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    if (self.window.level != targetLevel) {
+        self.window.level = targetLevel;
+    }
+    NSWindowCollectionBehavior behavior = self.window.collectionBehavior & ~NSWindowCollectionBehaviorCanJoinAllSpaces;
+    if (enableFloating) {
+        behavior |= NSWindowCollectionBehaviorMoveToActiveSpace;
+    } else {
+        behavior &= ~NSWindowCollectionBehaviorMoveToActiveSpace;
+    }
+    if (self.window.collectionBehavior != behavior) {
+        self.window.collectionBehavior = behavior;
+    }
+}
+
+- (void)activateChatWindow {
     if (NSApp.isHidden) [NSApp unhide:nil];
     if (self.window) {
         if (self.window.isMiniaturized) {
             [self.window deminiaturize:nil];
         }
+        self.activatingUntil = [NSProcessInfo.processInfo systemUptime] + 0.4;
         [self.window makeKeyAndOrderFront:nil];
     }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    if (self.window) {
+        [self.window makeKeyAndOrderFront:nil];
+        if (self.webView) {
+            [self.window makeFirstResponder:self.webView];
+        }
+    }
+}
+
+- (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
+    [self activateChatWindow];
     if (self.webView && (room.length > 0 || notifyWhenEmpty)) {
         NSString *escaped = JsonStringLiteral(room ?: @"");
         NSString *msgExpr = IsDigitsOnly(message) ? message : @"undefined";
@@ -448,8 +482,20 @@ static NSColor *ColorFromHexString(NSString *raw) {
             }
             if ([line isEqualToString:@"TOGGLE"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (NSApp.isActive && self.window.isKeyWindow && self.window.isVisible &&
+                    BOOL settledKey = NSApp.isActive && self.window.isKeyWindow;
+                    if (settledKey) {
+                        self.activatingUntil = 0;
+                    }
+                    BOOL frontmostSelf =
+                        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+                    BOOL pendingActivation =
+                        ([NSProcessInfo.processInfo systemUptime] < self.activatingUntil &&
+                         self.window.isVisible && !self.window.isMiniaturized && NSApp.keyWindow == nil);
+                    BOOL appActive = NSApp.isActive || (frontmostSelf && (pendingActivation || self.window.isKeyWindow));
+                    BOOL windowKey = self.window.isKeyWindow || (frontmostSelf && pendingActivation);
+                    if (appActive && windowKey && self.window.isVisible &&
                         !self.window.isMiniaturized && self.window.isOnActiveSpace && !self.window.attachedSheet) {
+                        self.activatingUntil = 0;
                         [self.customUndoMonitor resetFocus];
                         [NSApp hide:nil];
                     } else {
@@ -459,9 +505,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
             } else if ([line isEqualToString:@"FLOATING:1"] || [line isEqualToString:@"FLOATING:0"]) {
                 BOOL enableFloating = [line isEqualToString:@"FLOATING:1"];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (self.window) {
-                        self.window.level = enableFloating ? NSFloatingWindowLevel : NSNormalWindowLevel;
-                    }
+                    [self applyFloatingMode:enableFloating];
                 });
             } else if ([line isEqualToString:@"RESTORE-FOCUS"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -590,9 +634,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
     self.window.title = @"WAO · 消息";
     self.window.minSize = NSMakeSize(480, 400);
     const char *initialFloatingEnv = getenv("WAO_INITIAL_FLOATING");
-    if (initialFloatingEnv && strcmp(initialFloatingEnv, "1") == 0) {
-        self.window.level = NSFloatingWindowLevel;
-    }
+    [self applyFloatingMode:(initialFloatingEnv && strcmp(initialFloatingEnv, "1") == 0)];
     if (initialAppearance) {
         [self applyAppearanceDict:initialAppearance];
     }
@@ -621,8 +663,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
     NSURL *entryUrl = [NSURL URLWithString:[NSString stringWithFormat:@"%@://localhost/index.html?%@", kScheme, query]];
     [self.webView loadRequest:[NSURLRequest requestWithURL:entryUrl]];
 
-    [self.window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    [self activateChatWindow];
     [self startStdinControlLoop];
 }
 

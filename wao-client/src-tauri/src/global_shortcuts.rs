@@ -202,6 +202,21 @@ pub(super) enum MainWindowToggleAction {
     Ignore,
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn resolve_active_main_module(
+    explicit_module: Option<&str>,
+    explicit_path: Option<&str>,
+    tracked: Option<QuickOpenModule>,
+) -> Option<QuickOpenModule> {
+    let has_module = explicit_module.is_some_and(|m| !m.trim().is_empty());
+    let has_path = explicit_path.is_some_and(|p| !p.trim().is_empty());
+    if has_module || has_path {
+        QuickOpenModule::from_route(explicit_module, explicit_path)
+    } else {
+        tracked
+    }
+}
+
 pub(super) fn decide_main_window_toggle(
     target: QuickOpenModule,
     active_module: Option<QuickOpenModule>,
@@ -1138,5 +1153,37 @@ mod tests {
         state.set_recording_paused(false);
         assert_eq!(state.active_main_module(), None);
         assert!(!state.is_recording_paused());
+    }
+
+    #[test]
+    fn resolve_active_main_module_preserves_tracked_module_when_args_empty_and_clears_on_non_quick_route() {
+        // Uninitialized args (None, Some("")) must not clobber already-tracked module.
+        assert_eq!(
+            resolve_active_main_module(None, Some(""), Some(QuickOpenModule::Chat)),
+            Some(QuickOpenModule::Chat)
+        );
+        assert_eq!(
+            resolve_active_main_module(Some("  "), None, Some(QuickOpenModule::Todo)),
+            Some(QuickOpenModule::Todo)
+        );
+        // Explicit non-quick-open route (e.g. home) clears active module to None.
+        assert_eq!(
+            resolve_active_main_module(Some("home"), Some("/"), Some(QuickOpenModule::Chat)),
+            None
+        );
+        // Explicit path-only fallback resolves cleanly.
+        assert_eq!(
+            resolve_active_main_module(None, Some("/communication"), None),
+            Some(QuickOpenModule::Chat)
+        );
+        // Explicit module overrides tracked module.
+        assert_eq!(
+            resolve_active_main_module(
+                Some("communication"),
+                Some("/communication"),
+                Some(QuickOpenModule::Todo)
+            ),
+            Some(QuickOpenModule::Chat)
+        );
     }
 }

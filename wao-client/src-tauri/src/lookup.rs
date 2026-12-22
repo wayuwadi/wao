@@ -139,14 +139,18 @@ pub(super) fn open_with(
     .build();
     match built {
         Ok(w) if valid() => {
-            if prev_external_pid > 0 {
-                let _ = w.with_webview(move |view| {
-                    extern "C" {
-                        fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
+            let _ = w.with_webview(move |view| {
+                extern "C" {
+                    fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
+                    fn wao_activate_window(view: *mut std::ffi::c_void);
+                }
+                unsafe {
+                    if prev_external_pid > 0 {
+                        wao_set_window_return_pid(view.inner(), prev_external_pid);
                     }
-                    unsafe { wao_set_window_return_pid(view.inner(), prev_external_pid) }
-                });
-            }
+                    wao_activate_window(view.inner());
+                }
+            });
             let handle = app.clone();
             w.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
