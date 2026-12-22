@@ -282,3 +282,66 @@ test('anonymous drawing paints before the app and removes the preview on link ch
   assert.equal(mounted, false)
   assert.equal(window.waoFirstDrawing, undefined)
 })
+
+test('embedded /drawio/ runtime assets cache offline by pathname and reject invalid or poisoned responses', async () => {
+  const stores = new Map()
+  const caches = {
+    async open(name) {
+      if (!stores.has(name)) stores.set(name, new Map())
+      const map = stores.get(name)
+      return {
+        async match(key) { return map.get(key)?.clone() },
+        async put(key, resp) { map.set(key, resp.clone()) },
+      }
+    },
+    async keys() { return [...stores.keys()] },
+    async delete(name) { return stores.delete(name) },
+  }
+
+  let offline = false
+  let poisoned = false
+  const h = harness({
+    caches,
+    respond: async (url) => {
+      if (offline) throw new TypeError('Failed to fetch')
+      if (url.endsWith('/drawio/index.html')) {
+        return new Response('<html>drawio</html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      }
+      if (url.endsWith('/drawio/js/app.min.js')) {
+        if (poisoned) return new Response('<html>SPA fallback</html>', { headers: { 'Content-Type': 'text/html' } })
+        return new Response('window.App={};', { headers: { 'Content-Type': 'application/javascript' } })
+      }
+      return null
+    },
+  })
+
+  // 1. Versioned release /releases/<sha>/drawio/index.html ignores query params and serves from cache offline
+  const firstHtml = await h.request(`${origin}/releases/${sha}/drawio/index.html?embed=1&dark=0&_r=0`)
+  assert.equal(await firstHtml.text(), '<html>drawio</html>')
+  offline = true
+  const offlineHtml = await h.request(`${origin}/releases/${sha}/drawio/index.html?embed=1&dark=1&_r=2`)
+  assert.equal(await offlineHtml.text(), '<html>drawio</html>')
+
+  // 2. Unversioned /drawio/js/app.min.js caches on success and falls back to cache when offline
+  offline = false
+  const firstJs = await h.request(`${origin}/drawio/js/app.min.js`)
+  assert.equal(await firstJs.text(), 'window.App={};')
+  offline = true
+  const offlineJs = await h.request(`${origin}/drawio/js/app.min.js`)
+  assert.equal(await offlineJs.text(), 'window.App={};')
+
+  // 3. SPA HTML fallback is never poisoned into cache; unsafe traversal/POST/Range stay untouched
+  offline = false
+  poisoned = true
+  stores.clear()
+  const badJs = await h.request(`${origin}/drawio/js/app.min.js`)
+  assert.equal(await badJs.text(), '<html>SPA fallback</html>')
+  assert.equal(stores.get('wao-drawio-runtime-v1-root')?.size ?? 0, 0)
+  for (const [url, options] of [
+    [`${origin}/drawio/../secret.txt`, {}],
+    [`${origin}/drawio/js/app.min.js`, { method: 'POST', body: 'x' }],
+    [`${origin}/drawio/js/app.min.js`, { headers: { Range: 'bytes=0-5' } }],
+  ]) {
+    assert.equal(h.request(url, options), undefined)
+  }
+})

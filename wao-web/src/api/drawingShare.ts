@@ -1,5 +1,6 @@
 import { publicOrigin } from '@/utils/share'
 import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
+import type { DrawingEngine } from '@/types/drawingDirectory'
 import type { DrawioEnvelope } from '@/utils/drawioScene'
 import { http, type ApiResponse } from './http'
 
@@ -14,6 +15,7 @@ export interface DrawingShareLink {
 
 export interface SharedDrawing {
   title: string
+  engine?: DrawingEngine
   revision: number
   updatedAt: string
   expiresAt: string | null

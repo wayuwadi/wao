@@ -24,6 +24,7 @@ let original: AbortController | undefined
 const metadata = shallowRef<SharedDrawing>()
 const scene = shallowRef<NonNullable<SharedDrawing['scene']>>()
 const isDrawioScene = computed(() =>
+  metadata.value?.engine === 'drawio' ||
   isDrawioSceneJson(scene.value as Record<string, unknown> | undefined),
 )
 const excalidrawScene = computed(() =>

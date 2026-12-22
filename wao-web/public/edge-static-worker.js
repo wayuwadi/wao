@@ -107,7 +107,63 @@ async function routeAsset(request, asset) {
 const readerPrefix = 'wao-offline-drawings-v1-'
 const readerMetadata = 'wao-offline-drawings-index-v1'
 const readerDocument = '/__offline_drawing_reader'
+const drawioCachePrefix = 'wao-drawio-runtime-v1-'
 let preparingReader
+
+function drawioAssetPath(request) {
+  const url = new URL(request.url)
+  if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('range')) return null
+  const match = /^(?:\/releases\/([0-9a-f]{40}))?\/drawio\/([A-Za-z0-9_./-]+)$/.exec(url.pathname)
+  if (!match || match[2].includes('..') || match[2].includes('/.') || match[2].startsWith('.')) return null
+  return {
+    release: match[1] || 'root',
+    versioned: Boolean(match[1]),
+    name: match[2],
+    cacheKey: `${url.origin}${url.pathname}`,
+  }
+}
+
+function isValidDrawioResponse(response, name) {
+  if (!response?.ok || response.redirected || response.type === 'opaque') return false
+  const contentType = (response.headers.get('content-type') || '').toLowerCase()
+  const expectsHtml = name.endsWith('.html') || name.endsWith('.htm')
+  if (!expectsHtml && contentType.includes('text/html')) return false
+  return true
+}
+
+async function pruneOldDrawioCaches(activeCacheName) {
+  if (typeof caches === 'undefined' || typeof caches.keys !== 'function') return
+  try {
+    for (const name of await caches.keys()) {
+      if (name.startsWith(drawioCachePrefix) && name !== activeCacheName) {
+        await caches.delete(name)
+      }
+    }
+  } catch { /* ignore cache cleanup errors */ }
+}
+
+async function handleDrawioAsset(request, target) {
+  const cacheName = drawioCachePrefix + target.release
+  const hasCaches = typeof caches !== 'undefined' && typeof caches.open === 'function'
+  const cache = hasCaches ? await caches.open(cacheName).catch(() => null) : null
+  const cached = cache ? await cache.match(target.cacheKey).catch(() => undefined) : undefined
+  if (target.versioned && cached) return cached
+  try {
+    const response = await fetch(target.cacheKey, { credentials: 'omit', redirect: 'error' })
+    if (isValidDrawioResponse(response, target.name)) {
+      if (cache) {
+        await cache.put(target.cacheKey, response.clone()).catch(() => {})
+        if (target.versioned) void pruneOldDrawioCaches(cacheName)
+      }
+      return response
+    }
+    if (cached && [500, 502, 503, 504].includes(response.status)) return cached
+    return response
+  } catch (error) {
+    if (cached) return cached
+    throw error
+  }
+}
 
 async function prepareReader(base) {
   const metadata = await caches.open(readerMetadata)
@@ -163,6 +219,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method === 'GET' && request.mode === 'navigate' && url.origin === self.location.origin &&
       (url.pathname === '/drawings' || url.pathname === '/')) {
     event.respondWith(reloadDrawing(event))
+    return
+  }
+  const drawio = drawioAssetPath(event.request)
+  if (drawio) {
+    event.respondWith(handleDrawioAsset(event.request, drawio))
     return
   }
   const asset = assetPath(event.request)
