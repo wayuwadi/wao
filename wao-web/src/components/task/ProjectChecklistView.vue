@@ -22,6 +22,7 @@ import { isTaskFinished } from '@/utils/projectCompletion'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
 import CellMenu from '@/components/task/CellMenu.vue'
 import TaskProgressCircle from './TaskProgressCircle.vue'
+import TaskBranchToggle from './TaskBranchToggle.vue'
 import { TASK_MENU_STATUSES, taskProgressStatus, PROJECT_PRIORITY_COLORS, PROJECT_PRIORITY_LABELS, projectStatusLabel } from '@/utils/projectStatusPresentation'
 import { SELECTABLE_TASK_STATUSES } from '@/config/features'
 import type { Task, TaskStatus, Priority } from '@/types'
@@ -29,7 +30,7 @@ import { useDataStore } from '@/stores/data'
 import { useProjectItemActions } from '@/composables/projectItemActions'
 import { toast } from '@/composables/toast'
 import { taskHierarchyDrop } from '@/utils/taskDrop'
-import { taskTreeRows } from '@/utils/taskHierarchy'
+import { taskTreeRows, annotateTreeRows, countTreeBranchStats } from '@/utils/taskHierarchy'
 import { subItemKey, withProjectAncestors, type ProjectItemRefs } from '@/utils/projectWorkItems'
 import { searchProjectTasks } from '@/utils/projectTaskSearch'
 import WaoCard from '@/components/ui/WaoCard.vue'
@@ -370,9 +371,14 @@ const expandableIds = computed(() => {
   }
   return result
 })
-const rows = computed(() => {
+const fullTreeRows = computed(() => {
   if (props.todoView && (grouping.value !== 'none' || board.value)) return matches.value.map(task => ({ task, depth: 0 }))
-  return taskTreeRows(ordered(withProjectAncestors(matches.value, props.contextItems)), props.query ? [] : props.collapsed.filter(id => expandableIds.value.has(id)))
+  return taskTreeRows(ordered(withProjectAncestors(matches.value, props.contextItems)), [])
+})
+const allBranchStats = computed(() => countTreeBranchStats(fullTreeRows.value, row => isComplete(row.task)))
+const rows = computed(() => {
+  if (props.todoView && (grouping.value !== 'none' || board.value)) return annotateTreeRows(matches.value.map(task => ({ task, depth: 0 })))
+  return annotateTreeRows(taskTreeRows(ordered(withProjectAncestors(matches.value, props.contextItems)), props.query ? [] : props.collapsed.filter(id => expandableIds.value.has(id))))
 })
 const dateSectionsCollapsed = ref(new Set<string>())
 function treeSection(items: Task[]) {
@@ -380,7 +386,10 @@ function treeSection(items: Task[]) {
   const tree = ordered(withProjectAncestors(items, props.contextItems))
   // An ancestor supplied as context cannot hide a match in another date/tag group.
   const expandable = new Set(tree.flatMap(task => task.parentTaskId && ids.has(task.parentTaskId) ? [task.parentTaskId] : []))
-  return { count:items.length, expandable, rows:taskTreeRows(tree, props.query || (timeline.value && focusedDay.value) ? [] : props.collapsed.filter(id=>expandable.has(id))) }
+  const full = taskTreeRows(tree, [])
+  const branchStats = countTreeBranchStats(full, row => isComplete(row.task))
+  const visible = taskTreeRows(tree, props.query || (timeline.value && focusedDay.value) ? [] : props.collapsed.filter(id=>expandable.has(id)))
+  return { count:items.length, expandable, branchStats, rows:annotateTreeRows(visible) }
 }
 const groupedRows = computed(() => {
   if (props.todoView) {
@@ -391,7 +400,7 @@ const groupedRows = computed(() => {
         id:g.id, name:g.name, header:true, collapsed:dateSectionsCollapsed.value.has(g.id), ...treeSection(g.tasks),
       }))
     }
-    if (group === 'none' && !board.value) return [{ id:'all', name:'任务', header:false, collapsed:false, rows:rows.value, count:matches.value.length, expandable:expandableIds.value }]
+    if (group === 'none' && !board.value) return [{ id:'all', name:'任务', header:false, collapsed:false, rows:rows.value, count:matches.value.length, expandable:expandableIds.value, branchStats:allBranchStats.value }]
     const groups = todoTaskGroups(rows.value.map(row => row.task), group, todoMeta.value, props.groupOverdue)
     if (boardStatusDrag.value) {
       for (const status of SELECTABLE_TASK_STATUSES) {
@@ -403,7 +412,7 @@ const groupedRows = computed(() => {
     }
     return groups.map(g => ({
       id:g.id, name:g.name, header:true, collapsed:!board.value && dateSectionsCollapsed.value.has(g.id),
-      ...(!board.value ? treeSection(g.tasks) : { count:g.tasks.length, expandable:new Set<string>(), rows:g.tasks.map(task=>({task,depth:0})) }),
+      ...(!board.value ? treeSection(g.tasks) : { count:g.tasks.length, expandable:new Set<string>(), branchStats:new Map<string, { total: number; done: number }>(), rows:annotateTreeRows(g.tasks.map(task=>({task,depth:0}))) }),
     }))
   }
   if (props.groupOverdue) {
@@ -415,10 +424,22 @@ const groupedRows = computed(() => {
     })
   }
   return (props.sections ?? [{ id:'__all', name:'', header:false, collapsed:false, itemIds:props.contextItems.map(t=>t.id) }]).map(section=>{
-    const sectionRows = rows.value.filter(row=>section.itemIds.includes(row.task.id))
-    return {...section, rows:sectionRows, count:sectionRows.length, expandable:expandableIds.value}
+    const sectionRows = annotateTreeRows(rows.value.filter(row=>section.itemIds.includes(row.task.id)))
+    return {...section, rows:sectionRows, count:sectionRows.length, expandable:expandableIds.value, branchStats:allBranchStats.value}
   })
 })
+const parentById = computed(() => new Map(props.contextItems.map(task => [task.id, task.parentTaskId ?? null])))
+function isAncestorSelected(taskId: string, depth: number) {
+  if (depth <= 0 || popupDetail.value || !selectedId.value) return false
+  let cur = parentById.value.get(taskId) ?? null
+  const seen = new Set<string>([taskId])
+  while (cur && !seen.has(cur)) {
+    if (cur === selectedId.value) return true
+    seen.add(cur)
+    cur = parentById.value.get(cur) ?? null
+  }
+  return false
+}
 const displayedRows = computed(() => groupedRows.value.flatMap(section => section.rows))
 function toggleSection(id:string) {
   if(!props.todoView && !props.groupOverdue){emit('toggleGroup',id);return}
@@ -794,22 +815,36 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       </div>
       <div v-show="!section.collapsed">
       <slot name="group-add" :section="section" />
-      <div v-for="{ task, depth } in section.rows" :key="task.id" :class="{ 'timeline-line':timeline }">
-      <div class="checklist-row" :tabindex="selectedId===task.id?0:-1" :aria-label="task.title" :data-task-id="task.id" @contextmenu.capture="openChecklistMenu($event, task.id)" @keydown="rowKey($event, task.id)" :draggable="!busy && (hierarchyDrag || canDragStatus(task) || canDragSidebar(task.id))" @dragstart="startDrag(task, $event)" @dragend="dragging = null; over = null; boardDrop = undefined" @dragover="hierarchyDrag && dragging && ($event.preventDefault(), over = { id: task.id, side: taskHierarchyDrop($event) })" @drop="hierarchyDrag && ($event.preventDefault(), $event.stopPropagation(), drop(task.id, $event))" :class="{ selected: selectedId === task.id && !popupDetail, 'timeline-task-cell':timeline, 'row-detailed':todoView?.showDetails || board, 'drop-inside': dragging && over?.id === task.id && over.side === 'inside', 'drop-before': dragging && over?.id === task.id && over.side === 'before', 'drop-after': dragging && over?.id === task.id && over.side === 'after' }" :style="{ paddingInlineStart: `${Math.min(depth, 6) * 16 + 8}px` }">
-        <button v-if="section.expandable.has(task.id) && !(timeline && (focusedDay || query))" class="tree-toggle" :aria-label="`${collapsed.includes(task.id) ? '展开' : '收起'} ${task.title}`" :aria-expanded="!collapsed.includes(task.id)" @click="$emit('toggle', task.id)"><i :class="collapsed.includes(task.id) ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'"></i></button>
-        <span v-else-if="!board" class="tree-spacer"></span>
-        <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
-        <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
-        <TaskProgressCircle v-else :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && completionLocked(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
-        <button class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
-          <i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span class="task-title" :class="{ finished: isComplete(task) }">{{ task.title || '未命名任务' }}</span>
-          <TaskRowLabels v-if="todoTags && !timeline" :tags="todoTags(task.id)" />
-          <span v-if="hideGroups && !hideListName" class="task-meta task-list-name" :title="listName(task)">{{ listName(task) }}</span>
-          <i v-if="task.desc && !todoView?.showDetails && todoView?.layout !== 'list'" class="ri-file-text-line task-meta" aria-label="含描述" />
-          <span v-if="todoView?.showDetails && (task.start || task.startAt)" class="row-execution task-meta">{{ taskExecutionLabel(task,today) }}<template v-if="task.startAt && task.endAt"> → {{ task.endAt.replace('T',' ').slice(0,16) }}</template></span>
+      <div v-for="{ task, depth, hasVisibleChildren, isLastInFamily, guides } in section.rows" :key="task.id" :class="{ 'timeline-line':timeline }">
+      <div class="checklist-row" :tabindex="selectedId===task.id?0:-1" :aria-label="task.title" :data-task-id="task.id" @click.self="openRow(task.id)" @contextmenu.capture="openChecklistMenu($event, task.id)" @keydown="rowKey($event, task.id)" :draggable="!busy && (hierarchyDrag || canDragStatus(task) || canDragSidebar(task.id))" @dragstart="startDrag(task, $event)" @dragend="dragging = null; over = null; boardDrop = undefined" @dragover="hierarchyDrag && dragging && ($event.preventDefault(), over = { id: task.id, side: taskHierarchyDrop($event) })" @drop="hierarchyDrag && ($event.preventDefault(), $event.stopPropagation(), drop(task.id, $event))" :class="{ selected: selectedId === task.id && !popupDetail, 'is-subtask': !board && depth > 0, 'is-expanded-parent': !board && hasVisibleChildren, 'is-last-in-family': !board && isLastInFamily, 'is-parent-selected': !board && isAncestorSelected(task.id, depth), 'timeline-task-cell':timeline, 'row-detailed':todoView?.showDetails || board, 'drop-inside': dragging && over?.id === task.id && over.side === 'inside', 'drop-before': dragging && over?.id === task.id && over.side === 'before', 'drop-after': dragging && over?.id === task.id && over.side === 'after' }" :style="{ paddingInlineStart: `${Math.min(depth, 6) * 16 + 8}px`, '--sub-depth': Math.min(depth, 6) }">
+        <span v-if="!board && hasVisibleChildren" class="parent-tree-stem" :style="{ left: `${Math.min(depth, 6) * 16 + 16.5}px` }" aria-hidden="true" />
+        <span v-if="!board && guides.length" class="subtask-guides" aria-hidden="true">
+          <span v-for="guide in guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`" :style="{ left: `${guide.level * 16 + 16.5}px` }" />
+        </span>
+        <span class="checklist-check-slot">
+          <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
+          <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
+          <TaskProgressCircle v-else :size="depth > 0 ? 'sm' : 'md'" :status="progressStatus(task)" :priority="taskPriority(task)" :disabled="!pendingCompletion.has(task.id) && completionLocked(task.id)" :checkbox-label="`完成 ${task.title}`" @toggle="toggleCompletion(task.id)" />
+        </span>
+        <div class="checklist-main" @click.self="openRow(task.id)">
+          <div class="checklist-title-line" @click.self="openRow(task.id)">
+            <button class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
+              <i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span class="task-title" :class="{ finished: isComplete(task) }">{{ task.title || '未命名任务' }}</span>
+            </button>
+            <TaskBranchToggle v-if="section.expandable.has(task.id) && !(timeline && (focusedDay || query))" class="tree-toggle"
+              :title="task.title" :aria-label="`${collapsed.includes(task.id) ? '展开' : '收起'} ${task.title}`"
+              :collapsed="collapsed.includes(task.id)"
+              :count="section.branchStats.get(task.id)?.total ?? 0"
+              :done-count="section.branchStats.get(task.id)?.done ?? 0"
+              @toggle="$emit('toggle', task.id)" />
+            <TaskRowLabels v-if="todoTags && !timeline" :tags="todoTags(task.id)" />
+            <span v-if="hideGroups && !hideListName && depth === 0" class="task-meta task-list-name" :title="listName(task)">{{ listName(task) }}</span>
+            <i v-if="task.desc && !todoView?.showDetails && todoView?.layout !== 'list'" class="ri-file-text-line task-meta" aria-label="含描述" />
+          </div>
+          <span v-if="todoView?.showDetails && (task.start || task.startAt)" class="row-execution task-meta" @click="openRow(task.id)">{{ taskExecutionLabel(task,today) }}<template v-if="task.startAt && task.endAt"> → {{ task.endAt.replace('T',' ').slice(0,16) }}</template></span>
           <TaskRowLabels v-if="timeline && todoView?.showDetails && todoTags" :tags="todoTags(task.id)" />
-          <span v-if="todoView?.showDetails && task.desc" class="row-preview">{{ task.desc.trim().slice(0, 200) }}</span>
-        </button>
+          <span v-if="todoView?.showDetails && task.desc" class="row-preview" @click="openRow(task.id)">{{ task.desc.trim().slice(0, 200) }}</span>
+        </div>
         <TaskFollowUpLabel v-if="!timeline && !pendingCompletion.has(task.id)" :task="task" :today="today"
           :task-id="task.workItemType !== 'note' ? actions.source(task.id).taskId : undefined"
           :sub-id="task.workItemType !== 'note' ? actions.source(task.id).subId : undefined" />
@@ -1012,7 +1047,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 }
 
 
-.tree-toggle,.task-select { border:0; background:transparent; font:inherit; color:inherit; cursor:pointer; }
+.task-select { border:0; background:transparent; font:inherit; color:inherit; cursor:pointer; }
 .split-sync { display:flex; gap:var(--wao-space-1); color:var(--wao-text-weak); font-size:var(--wao-font-caption); }
 .split-sync button { border:0; background:transparent; color:var(--wao-primary-text); cursor:pointer; }
 .checklist-divider { position:relative; align-self:stretch; min-height:440px; cursor:col-resize; touch-action:none; user-select:none; }
@@ -1079,9 +1114,32 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .child-draft-error { width:100%; margin:0; color:var(--wao-danger-strong); font-size:var(--wao-font-caption); }
 .add-child-button { margin-top:2px; padding:0; font-size:var(--wao-font-help); color:var(--wao-text-3); }
 
-.checklist-row { position:relative; display:flex; align-items:center; gap:var(--wao-space-1); border-radius:var(--wao-radius-control); min-height:40px; }
-.checklist-row::after { content:""; position:absolute; inset-inline:32px 8px; bottom:0; height:1px; background:var(--wao-line); pointer-events:none; }
-.checklist-row:hover,.checklist-row.selected { background:var(--wao-bg-sub); }
+.checklist-row { position:relative; display:flex; align-items:center; gap:var(--wao-space-1); padding-inline-end:6px; border-radius:var(--wao-radius-control); min-height:40px; transition:background-color 0.12s ease; }
+.checklist-row::after { content:""; position:absolute; inset-inline:34px 8px; bottom:0; height:1px; background:var(--wao-divider); pointer-events:none; }
+.checklist-row:hover { background:var(--wao-bg-hover); }
+.checklist-row.selected { background:var(--wao-task-selected-bg); box-shadow:var(--wao-task-selected-shadow); }
+.checklist-row.is-expanded-parent { border-bottom-left-radius:0; border-bottom-right-radius:0; }
+.checklist-row.is-expanded-parent::after,
+.checklist-row.selected::after,
+.checklist-row:hover::after { opacity:0; }
+.checklist-row.is-subtask { min-height:34px; border-radius:0; background:var(--wao-subtask-surface); }
+.checklist-row.is-subtask::after { inset-inline-start:calc(32px + var(--sub-depth, 1) * 16px); background:var(--wao-divider-2); }
+.checklist-row.is-subtask.is-parent-selected { background:var(--wao-subtask-group-selected-bg); }
+.checklist-row.is-subtask.is-last-in-family { border-bottom-left-radius:var(--wao-radius-control); border-bottom-right-radius:var(--wao-radius-control); margin-bottom:3px; }
+.checklist-row.is-subtask.is-last-in-family::after { opacity:0; }
+.checklist-row.is-subtask:hover { background:var(--wao-subtask-surface-hover); }
+.checklist-row.is-subtask.selected { background:var(--wao-task-selected-bg); box-shadow:var(--wao-task-selected-shadow); }
+.checklist-check-slot { display:inline-grid; place-items:center; flex:0 0 18px; width:18px; height:18px; }
+.parent-tree-stem { position:absolute; top:calc(50% + 8px); bottom:0; width:1px; background:var(--wao-subtask-guide); pointer-events:none; }
+.checklist-row.is-subtask .parent-tree-stem { top:calc(50% + 6.5px); }
+.checklist-row.selected .parent-tree-stem { background:var(--wao-subtask-guide-active); }
+.subtask-guides { position:absolute; inset:0; pointer-events:none; }
+.subtask-guide { position:absolute; top:0; bottom:0; width:1px; background:var(--wao-subtask-guide); }
+.subtask-guide.is-branch::after { content:""; position:absolute; top:50%; left:0; width:5px; height:1px; background:var(--wao-subtask-guide); }
+.subtask-guide.is-last { bottom:auto; height:50%; width:5px; background:transparent; border-left:1px solid var(--wao-subtask-guide); border-bottom:1px solid var(--wao-subtask-guide); border-bottom-left-radius:var(--wao-radius-checkbox); }
+.checklist-row.is-parent-selected .subtask-guide,
+.checklist-row.is-parent-selected .subtask-guide.is-branch::after { background:var(--wao-subtask-guide-active); }
+.checklist-row.is-parent-selected .subtask-guide.is-last { background:transparent; border-color:var(--wao-subtask-guide-active); }
 input[type=checkbox] { appearance:none; box-sizing:border-box; border:1px solid var(--wao-text-weak); border-radius:var(--wao-radius-checkbox); background:var(--wao-bg-card); display:grid; place-content:center; flex-shrink:0; accent-color:var(--wao-primary); width:14px; height:14px; margin:0; }
 input[type=checkbox]:checked { background:var(--wao-primary); border-color:var(--wao-primary); }
 input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary); font-size:var(--wao-font-caption); line-height:1; }
@@ -1103,17 +1161,27 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .drop-before::before,.drop-after::after { content:""; position:absolute; left:0; right:0; height:2px; background:var(--wao-primary); pointer-events:none; }
 .drop-before::before { top:0; }
 .drop-after::after { bottom:0; }
-.tree-toggle,.tree-spacer { width:16px; flex-shrink:0; }
-.tree-toggle { height:32px; padding:0; color:var(--wao-text-weak); }
-.task-select { display:flex; align-items:center; gap:var(--wao-space-1); flex:1; min-width:0; overflow:hidden; min-height:44px; padding:0 var(--wao-space-1) 0 0; text-align:left; font-size:var(--wao-font-body); }
-.task-title { font-family:var(--wao-font); font-weight:400; color:var(--wao-text-2); flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:1.5; }
-.finished { text-decoration:line-through; color:var(--wao-text-weak); }
+.checklist-main { display:flex; flex-direction:column; justify-content:center; flex:1; min-width:0; }
+.checklist-title-line { display:flex; align-items:center; gap:6px; min-width:0; width:100%; }
+.checklist-title-line :deep(.row-labels) { flex:0 0 auto; }
+.checklist-title-line .task-list-name { margin-inline-start:auto; }
+.task-select { display:inline-flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0; max-width:100%; overflow:hidden; min-height:38px; padding:0; text-align:left; font-size:var(--wao-font-body); }
+.checklist-row.is-subtask .task-select { min-height:32px; font-size:var(--wao-font-help); }
+.task-title { font-family:var(--wao-font); font-weight:450; color:var(--wao-text); min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:1.5; }
+.checklist-row.is-expanded-parent .task-title { font-weight:500; }
+.checklist-row.is-subtask .task-title { font-weight:400; color:var(--wao-text-2); }
+.task-title.finished,
+.checklist-row.is-subtask .task-title.finished { text-decoration:line-through; color:var(--wao-text-weak); }
+.checklist-row .task-select:hover .task-title,
+.checklist-row.is-subtask .task-select:hover .task-title { color:var(--wao-primary-text); }
 .task-meta.overdue { color:var(--wao-danger-strong); }
 .task-meta { flex-shrink:0; color:var(--wao-text-weak); font-size:var(--wao-font-caption); }
-.row-detailed .task-select { flex-wrap:wrap; gap:2px var(--wao-space-1); padding-block:var(--wao-space-1); }
+.row-detailed .checklist-main { gap:2px; padding-block:var(--wao-space-1); }
+.row-detailed .checklist-title-line { flex-wrap:wrap; gap:4px var(--wao-space-1); }
+.row-detailed .task-select { min-height:24px; }
 .row-detailed .row-labels { max-width:100%; }
-.row-detailed .task-title { flex:1 0 100%; white-space:normal; overflow-wrap:anywhere; }
-.row-preview,.row-execution { flex:1 0 100%; min-width:0; overflow-wrap:anywhere; color:var(--wao-text-3); font-size:var(--wao-font-help); }
+.row-detailed .task-title { white-space:normal; overflow-wrap:anywhere; }
+.row-preview,.row-execution { min-width:0; overflow-wrap:anywhere; color:var(--wao-text-3); font-size:var(--wao-font-help); cursor:pointer; }
 .row-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .board-columns { display:flex; align-items:stretch; gap:var(--wao-space-2); min-height:100%; width:max-content; max-width:none; padding:var(--wao-space-1) var(--wao-space-1) var(--wao-space-2) 0; }
 .board-column { flex:0 0 clamp(232px, 40cqw, 296px); width:clamp(232px, 40cqw, 296px); min-height:180px; padding:0 var(--wao-space-1) var(--wao-space-1); border:1px solid var(--wao-line); border-radius:var(--wao-radius-card); background:var(--wao-bg-sub); }
@@ -1198,12 +1266,11 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:2px soli
   .task-select { min-height:44px; }
 }
 @container (max-width:420px) {
-  .task-select { flex-wrap:wrap; column-gap:4px; row-gap:0; padding-block:4px; }
+  .checklist-title-line { flex-wrap:wrap; column-gap:4px; row-gap:2px; padding-block:4px; }
   .checklist-tasks[data-task-scroll='list'] .checklist-row { gap:4px; }
-  .checklist-tasks[data-task-scroll='list'] .task-select { padding-inline-end:0; }
-  .task-select .row-labels { max-width:100%; }
-  .task-title { flex:1 0 100%; }
-  .task-select .task-meta { font-size:var(--wao-font-caption); }
+  .checklist-tasks[data-task-scroll='list'] .task-select { padding-inline-end:0; min-height:28px; }
+  .checklist-title-line .row-labels { max-width:100%; }
+  .checklist-title-line .task-meta { font-size:var(--wao-font-caption); }
 }
 .task-detail-host { display:contents; }
 .embedded-detail { display:flex; height:100%; font:400 var(--wao-font-body)/1.5 var(--wao-font); }

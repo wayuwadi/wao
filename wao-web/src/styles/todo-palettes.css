@@ -35,7 +35,7 @@
 .task-workspace[data-todo-palette] .checklist-layout { gap:0; }
 .task-workspace[data-todo-palette] .task-select { gap:4px; }
 .task-workspace[data-todo-palette] .row-more { width:20px; padding:0; }
-.task-workspace[data-todo-palette] .checklist-row.selected { background:var(--wao-primary-soft); }
+.task-workspace[data-todo-palette] .checklist-row.selected { background:var(--wao-task-selected-bg); }
 .task-workspace[data-todo-palette='midnight'] {
   --wao-todo-nav-bg:linear-gradient(180deg,var(--wao-todo-gradient-start),var(--wao-todo-gradient-end));
   --wao-todo-list-bg:var(--wao-bg-page);

@@ -856,4 +856,51 @@ describe('项目清单详情', () => {
     await wrapper.findAll('button').find(b => b.text() === '查看保存问题')!.trigger('click')
     expect(useUiStore().openTaskId).toBe('parent')
   })
+
+  it('待办清单将折叠进度胶囊置于标题后，消除左侧占位，以树形引导线与轻权重呈现子任务', async () => {
+    const { data, wrapper } = setup()
+    data.tasks[0]!.subs = [
+      { id: 's1', text: '未完成子项', done: false, pr: 'P2' },
+      { id: 's2', text: '已完成子项', done: true, pr: 'P1' },
+    ]
+    const p = projectWorkItems(data.tasks)
+    await wrapper.setProps({ items: p.items, contextItems: p.items, itemRefs: p.refs, showDone: true })
+    expect(wrapper.find('.tree-spacer').exists()).toBe(false)
+    const parentRow = wrapper.get('[data-task-id="parent"]')
+    const lineChildren = Array.from(parentRow.get('.checklist-title-line').element.children).map(el => el.className)
+    expect(lineChildren[0]).toContain('task-select')
+    expect(lineChildren[1]).toContain('tree-toggle')
+    const toggle = parentRow.get('.tree-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(toggle.text()).toBe('1/2')
+    expect(parentRow.classes()).toContain('is-expanded-parent')
+    expect(parentRow.find('.parent-tree-stem').exists()).toBe(true)
+
+    const s1Row = wrapper.get('[data-task-id="sub:parent:s1"]')
+    const s2Row = wrapper.get('[data-task-id="sub:parent:s2"]')
+    expect(parentRow.find('.checklist-check-slot .task-progress-circle.is-md').exists()).toBe(true)
+    expect(s1Row.classes()).toEqual(expect.arrayContaining(['is-subtask', 'is-parent-selected']))
+    expect(s2Row.classes()).toEqual(expect.arrayContaining(['is-subtask', 'is-parent-selected', 'is-last-in-family']))
+    expect(s1Row.find('.checklist-check-slot .task-progress-circle.is-sm').exists()).toBe(true)
+    expect(s1Row.find('.subtask-guide.is-branch').exists()).toBe(true)
+    expect(s2Row.find('.subtask-guide.is-last').exists()).toBe(true)
+    expect(s1Row.text()).not.toContain('↳')
+
+    // 二级嵌套与批量选择复选框共用固定宽槽位，保证多轨树线 0px 居中对齐
+    data.tasks[0]!.subs.push({ id: 'g1', parentId: 's1', text: '二级孙子项', done: false, pr: 'P2' })
+    const p2 = projectWorkItems(data.tasks)
+    await wrapper.setProps({ items: p2.items, contextItems: p2.items, itemRefs: p2.refs, showDone: true })
+    const g1Row = wrapper.get('[data-task-id="sub:parent:g1"]')
+    expect(g1Row.find('.checklist-check-slot .task-progress-circle.is-sm').exists()).toBe(true)
+    expect(g1Row.findAll('.subtask-guide').map(g => g.classes())).toEqual([
+      ['subtask-guide', 'is-continue'],
+      ['subtask-guide', 'is-last'],
+    ])
+    await wrapper.setProps({ selectionMode: true })
+    expect(parentRow.find('.checklist-check-slot input[type="checkbox"]').exists()).toBe(true)
+    expect(g1Row.find('.checklist-check-slot input[type="checkbox"]').exists()).toBe(true)
+
+    await toggle.trigger('click')
+    expect(wrapper.emitted('toggle')).toEqual([['parent']])
+  })
 })

@@ -460,13 +460,58 @@ describe('TODO 四象限', () => {
   })
 })
 
-it('日视图中省略的祖先仍划分分支，折叠时只统计本日后代', () => {
+it('日视图中省略的祖先仍划分分支，折叠时只统计本日后代与已完成数', () => {
   const rows = [
-    { id: 'root', depth: 0 }, { id: 'a', depth: 1 }, { id: 'a1', depth: 2 },
-    { id: 'b', depth: 1 }, { id: 'b1', depth: 2 }, { id: 'next', depth: 0 },
+    { id: 'root', depth: 0, done: false }, { id: 'a', depth: 1, done: true }, { id: 'a1', depth: 2, done: false },
+    { id: 'b', depth: 1, done: true }, { id: 'b1', depth: 2, done: true }, { id: 'next', depth: 0, done: false },
   ]
-  const result = foldQuadrantRows(rows, new Set(['a']), row => row.id !== 'b')
-  expect(result.map(row => [row.id, row.descendantCount])).toEqual([
-    ['root', 3], ['a', 1], ['b1', 0], ['next', 0],
+  const result = foldQuadrantRows(rows, new Set(['a']), row => row.id !== 'b', row => row.done)
+  expect(result.map(row => [row.id, row.descendantCount, row.doneDescendantCount])).toEqual([
+    ['root', 3, 2], ['a', 1, 0], ['b1', 0, 0], ['next', 0, 0],
   ])
+})
+
+it('四象限子任务折叠胶囊位于标题后不撕裂对齐、不渲染冗余 ↳，并展示已完成/总数进度与父子视觉层级', async () => {
+  const data = useDataStore()
+  const base = data.tasks[0]!
+  data.tasks = [
+    { ...base, id: 'plain', title: '无子任务项', pr: 'P1', status: '待办', subs: [] },
+    { ...base, id: 'parent', title: '带子任务父项', pr: 'P1', status: '待办', subs: [] },
+    { ...base, id: 'c1', title: '子任务已完成', pr: 'P2', status: '已完成', parentTaskId: 'parent', subs: [] },
+    { ...base, id: 'c2', title: '子任务进行中', pr: 'P2', status: '进行中', parentTaskId: 'parent', subs: [] },
+  ]
+  const wrapper = mount(TaskQuadrantView, {
+    props: { tasks: data.tasks, selectedIds: ['parent'], showDone: true, stateKey: 'test:subtask-layout' },
+  })
+  try {
+    const parentRow = wrapper.get('#quadrant-item-parent')
+    const titleGroupChildren = Array.from(parentRow.get('.quadrant-title-group').element.children).map(el => el.className)
+    expect(titleGroupChildren[0]).toContain('quadrant-title')
+    expect(titleGroupChildren[1]).toContain('quadrant-branch-toggle')
+    const toggle = parentRow.get('.quadrant-branch-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(toggle.text()).toBe('1/2')
+    expect(parentRow.classes()).toContain('is-expanded-parent')
+    expect(parentRow.find('.parent-tree-stem').exists()).toBe(true)
+    expect(parentRow.find('.task-progress-circle.is-md').exists()).toBe(true)
+
+    const c1Row = wrapper.get('#quadrant-item-c1')
+    const c2Row = wrapper.get('#quadrant-item-c2')
+    expect(wrapper.findAll('.parent-arrow')).toHaveLength(0)
+    expect(c1Row.text()).not.toContain('↳')
+    expect(c2Row.text()).not.toContain('↳')
+    expect(c1Row.classes()).toEqual(expect.arrayContaining(['is-subtask', 'done', 'is-parent-selected']))
+    expect(c2Row.classes()).toEqual(expect.arrayContaining(['is-subtask', 'is-parent-selected', 'is-last-in-family']))
+    expect(c1Row.find('.task-progress-circle.is-sm').exists()).toBe(true)
+    expect(c1Row.find('.subtask-guide.is-branch').attributes('style')).toContain('--guide-level: 0')
+    expect(c2Row.find('.subtask-guide.is-last').attributes('style')).toContain('--guide-level: 0')
+
+    await toggle.trigger('click')
+    expect(wrapper.get('#quadrant-item-parent .quadrant-branch-toggle').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('#quadrant-item-parent .quadrant-branch-toggle').text()).toBe('1/2')
+    expect(wrapper.find('#quadrant-item-c1').exists()).toBe(false)
+    expect(wrapper.find('#quadrant-item-c2').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
 })

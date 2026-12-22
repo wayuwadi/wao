@@ -27,6 +27,7 @@ import QuadrantQuickAdd from './QuadrantQuickAdd.vue'
 import { useDeco } from '@/composables/deco'
 import { useSettle } from '@/composables/completion'
 import { TASK_QUADRANTS, foldQuadrantRows, taskQuadrantRows } from '@/utils/taskQuadrants'
+import { annotateTreeRows } from '@/utils/taskHierarchy'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import AddSubtaskButton from './AddSubtaskButton.vue'
 import TaskContextMenu from './TaskContextMenu.vue'
@@ -95,8 +96,20 @@ const sections = computed(() => TASK_QUADRANTS.map((quadrant,index) => {
  const matching=treeRows.value.filter(task=>{ if(!candidates.has(task.id))return false; const ref=props.itemRefs?.[task.id]; return rule.custom ? matchesTaskWorkspaceFilter({...task,pr:task.quadrantPriority},labels.get(ref?.taskId??task.id,ref?.subId).tags,rule,data.today) : task.quadrantPriority===quadrant.priority })
  const roots=new Set(matching.map(task=>task.rootId))
  const visible=treeRows.value.filter(task=>roots.has(task.rootId))
- return {...quadrant,label:rule.name,tasks:foldQuadrantRows(visible, props.searching ? new Set<string>() : folded.value).map(t=>({...t,contextOnly:!candidates.has(t.id)})),count:roots.size}
+ const foldedRows = foldQuadrantRows(visible, props.searching ? new Set<string>() : folded.value, () => true, t => finished(t))
+ return {
+   ...quadrant,
+   label: rule.name,
+   tasks: annotateTreeRows(foldedRows).map(t => ({ ...t, contextOnly: !candidates.has(t.id) })),
+   count: roots.size,
+ }
 }))
+function isFamilySelected(task: { depth: number; rootId: string; parentTaskId?: string | null }) {
+  if (task.depth <= 0) return false
+  if (props.selectedIds.includes(task.rootId) || detail.value?.id === task.rootId) return true
+  if (task.parentTaskId && (props.selectedIds.includes(task.parentTaskId) || detail.value?.id === task.parentTaskId)) return true
+  return false
+}
 const scrollRoot = ref<HTMLElement | null>(null)
 const rememberScroll = useTaskScrollMemory(scrollRoot, viewScope, () => sections.value.map(s => s.tasks.length).join(','))
 // 自定义规则允许同一任务出现在两侧，以点击的格子决定详情位置。
@@ -242,26 +255,42 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
         </header>
         <div :data-task-scroll="section.priority" class="quadrant-list" tabindex="0" :aria-label="`${section.label}任务列表`">
           <QuadrantQuickAdd v-if="adding === section.priority" :priority="section.priority" :label="section.label" :project-id="addProjectId ?? projectId ?? ''" @close="adding = null" />
-          <article v-for="task in section.tasks" :key="task.id" :id="`quadrant-item-${task.id}`" class="quadrant-task" :style="{ marginInlineStart: `min(${Math.min(task.depth, 6) * 18}px, 30%)` }"
+          <article v-for="task in section.tasks" :key="task.id" :id="`quadrant-item-${task.id}`" class="quadrant-task"
+            :style="{ '--sub-depth': Math.min(task.depth, 6) }"
             tabindex="0" :aria-label="`任务：${task.title}`" @click.self="toggleItem($event, task.id, index)"
             @keydown.enter.self.prevent="toggleItem($event, task.id, index)" @keydown="openTaskMenu($event, task.id)" @contextmenu="openTaskMenu($event, task.id)"
-            :class="{ 'context-only': task.contextOnly, done: task.status === '已完成', dragging: dragId === task.id, selected: selectedIds.includes(task.id) || detail?.id === task.id, 'order-before': orderingOver?.id === task.id && !orderingOver.after, 'order-after': orderingOver?.id === task.id && orderingOver.after }"
+            :class="{
+              'context-only': task.contextOnly,
+              done: task.status === '已完成',
+              dragging: dragId === task.id,
+              selected: selectedIds.includes(task.id) || detail?.id === task.id,
+              'is-subtask': task.depth > 0,
+              'is-expanded-parent': task.hasVisibleChildren,
+              'is-last-in-family': task.isLastInFamily,
+              'is-parent-selected': isFamilySelected(task),
+              'order-before': orderingOver?.id === task.id && !orderingOver.after,
+              'order-after': orderingOver?.id === task.id && orderingOver.after,
+            }"
             :draggable="canDrag(task)" @dragstart="startDrag($event, task)" @dragend="endDrag"
             @dragover.prevent.stop="orderingOver = !oldestFollowUpFirst && dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
             @dragleave="orderingOver = null" @drop.prevent.stop="dropOnTask($event, task)">
+            <span v-if="task.hasVisibleChildren" class="parent-tree-stem" aria-hidden="true" />
+            <span v-if="task.guides.length" class="subtask-guides" aria-hidden="true">
+              <span v-for="guide in task.guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`"
+                :style="{ '--guide-level': guide.level }" />
+            </span>
             <button v-if="selectionMode" :disabled="task.contextOnly" class="quadrant-select" :aria-label="`选择任务 ${task.title}`" :aria-pressed="selectedIds.includes(task.id)"
               @click="emit('select', task.id)"><i :class="selectedIds.includes(task.id) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
             <button v-else class="quadrant-complete" :aria-label="`${task.status === '已完成' ? '重新打开' : '完成任务'} ${task.title}`"
               :aria-pressed="task.status === '已完成'" :disabled="completionLocked(task.id)" @click="toggleComplete(task.id)">
-              <TaskProgressCircle :status="task.status" :priority="itemRefs?.[task.id]?.priorityUnset ? task.quadrantPriority : task.pr" />
+              <TaskProgressCircle :size="task.depth > 0 ? 'sm' : 'md'" :status="task.status" :priority="itemRefs?.[task.id]?.priorityUnset ? task.quadrantPriority : task.pr" />
             </button>
             <div class="quadrant-task-body" @click.self="toggleItem($event, task.id, index)" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
-              <button v-if="task.depth > 0 && itemRefs?.[task.id]?.parentKey" type="button" class="parent-arrow"
-                :aria-label="`定位父任务：${itemRefs[task.id]!.parentTitle}`" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`"
-                @click="locateParent($event, task.id)">↳</button>
-              <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
-                :count="task.descendantCount" @toggle="toggleFold(task.id)" />
-              <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="toggleItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
+              <div class="quadrant-title-group" @click.self="toggleItem($event, task.id, index)">
+                <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="toggleItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
+                <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
+                  :count="task.descendantCount" :done-count="task.doneDescendantCount" @toggle="toggleFold(task.id)" />
+              </div>
               <TaskFollowUpLabel :task="task" :today="today"
                 :task-id="itemActions.source(task.id).taskId" :sub-id="itemActions.source(task.id).subId" />
               <span v-if="itemRefs?.[task.id]?.priorityUnset && itemRefs?.[task.id]?.parentKey" class="save-hint" title="未单独设置优先级，跟随父任务">继承</span>
@@ -329,10 +358,9 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
 .rule-form button:focus-visible { outline:2px solid var(--wao-primary); outline-offset:2px; }
 @media(max-width:600px) { .rule-form {padding:var(--wao-space-2);} .rule-form>label,.rule-field {grid-template-columns:64px minmax(0,1fr);gap:var(--wao-space-1);} }
 
-.parent-arrow { flex: none; padding: 0; border: 0; background: transparent; color: var(--wao-text-3); font: inherit; }
-.parent-arrow:hover { color: var(--wao-primary-text); }
 .quadrant-parent { min-width: 0; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--wao-text-3); font-size: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.quadrant-task:focus { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
+.quadrant-task:focus-visible { outline: 1.5px solid var(--wao-primary); outline-offset: -1.5px; }
+.quadrant-task.selected:focus-visible { outline-color: var(--wao-primary-line); }
 .quadrant-more { flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-2); }
 .quadrant-more:hover, .quadrant-more:focus-visible { background: var(--wao-bg-hover); }
 .quadrant-task.order-before { box-shadow: inset 0 2px var(--wao-primary); }
@@ -369,20 +397,155 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-actions { display: flex; gap: 2px; margin-left: auto; }
 .quadrant-actions button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-card-title); }
 .quadrant-actions button:hover { background: var(--wao-bg-hover); color: var(--quadrant-color); }
-.quadrant-list { container-type: inline-size; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 7px; scrollbar-width: thin; }
-.quadrant-task { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); }
-.quadrant-task:last-child { border-bottom-color: transparent; }
+.quadrant-list { container-type: inline-size; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px; scrollbar-width: thin; }
+.quadrant-task {
+  --sub-step: 20px;
+  --sub-indent: min(calc(var(--sub-depth, 0) * var(--sub-step)), 30%);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: var(--wao-radius-control);
+  transition: background-color 0.12s ease;
+}
+.quadrant-task::after {
+  content: '';
+  position: absolute;
+  left: 36px;
+  right: 8px;
+  bottom: 0;
+  height: 1px;
+  background: var(--wao-divider);
+  pointer-events: none;
+}
+.quadrant-task:last-child::after,
+.quadrant-task.is-expanded-parent::after,
+.quadrant-task.selected::after,
+.quadrant-task:hover::after {
+  opacity: 0;
+}
 .quadrant-task:hover { background: var(--wao-bg-hover); }
-.quadrant-task.selected { background: var(--wao-primary-soft); }
+.quadrant-task.selected {
+  background: var(--wao-task-selected-bg);
+  box-shadow: var(--wao-task-selected-shadow);
+}
+.quadrant-task.is-expanded-parent {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.quadrant-task.is-subtask {
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-inline-start: calc(6px + var(--sub-indent));
+  border-radius: 0;
+  background: var(--wao-subtask-surface);
+}
+.quadrant-task.is-subtask::after {
+  left: calc(34px + var(--sub-indent));
+  background: var(--wao-divider-2);
+}
+.quadrant-task.is-subtask.is-parent-selected {
+  background: var(--wao-subtask-group-selected-bg);
+}
+.quadrant-task.is-subtask.is-last-in-family {
+  border-bottom-left-radius: var(--wao-radius-control);
+  border-bottom-right-radius: var(--wao-radius-control);
+  margin-bottom: 3px;
+}
+.quadrant-task.is-subtask.is-last-in-family::after {
+  opacity: 0;
+}
+.quadrant-task.is-subtask:hover {
+  background: var(--wao-subtask-surface-hover);
+}
+.quadrant-task.is-subtask.selected {
+  background: var(--wao-task-selected-bg);
+  box-shadow: var(--wao-task-selected-shadow);
+}
+.parent-tree-stem {
+  position: absolute;
+  left: calc(17.5px + var(--sub-indent));
+  top: calc(50% + 8px);
+  bottom: 0;
+  width: 1px;
+  background: var(--wao-subtask-guide);
+  pointer-events: none;
+}
+.quadrant-task.is-subtask .parent-tree-stem {
+  top: calc(50% + 6.5px);
+}
+.quadrant-task.selected .parent-tree-stem {
+  background: var(--wao-subtask-guide-active);
+}
+.subtask-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.subtask-guide {
+  position: absolute;
+  left: calc(17.5px + min(calc(var(--guide-level, 0) * var(--sub-step)), max(0px, calc(30% - var(--sub-step)))));
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--wao-subtask-guide);
+}
+.subtask-guide.is-branch::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 8px;
+  height: 1px;
+  background: var(--wao-subtask-guide);
+}
+.subtask-guide.is-last {
+  bottom: auto;
+  height: 50%;
+  width: 8px;
+  background: transparent;
+  border-left: 1px solid var(--wao-subtask-guide);
+  border-bottom: 1px solid var(--wao-subtask-guide);
+  border-bottom-left-radius: var(--wao-radius-checkbox);
+}
+.quadrant-task.is-parent-selected .subtask-guide,
+.quadrant-task.is-parent-selected .subtask-guide.is-branch::after {
+  background: var(--wao-subtask-guide-active);
+}
+.quadrant-task.is-parent-selected .subtask-guide.is-last {
+  background: transparent;
+  border-color: var(--wao-subtask-guide-active);
+}
 .quadrant-task.dragging { opacity: .4; }
-.quadrant-complete, .quadrant-select { display: grid; place-items: center; flex: 0 0 26px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--quadrant-color); font-size: 19px; }
-.quadrant-select { color: var(--wao-primary-text); }
-.quadrant-task-body { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.quadrant-complete, .quadrant-select { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--quadrant-color); }
+.quadrant-select { color: var(--wao-primary-text); font-size: var(--wao-task-check-size); }
+.quadrant-task.is-subtask .quadrant-select { font-size: var(--wao-subtask-check-size); }
+.quadrant-task-body { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
 .quadrant-task-body.has-error { flex-wrap: wrap; }
-.quadrant-title { display: block; flex: 1 1 80px; min-width: 0; padding: 3px 0; border: 0; background: none; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 20px; font-size: var(--wao-font-body); }
-.quadrant-title:hover { color: var(--wao-primary-text); }
-.done .quadrant-title { text-decoration: line-through; color: var(--wao-text-weak); }
-.quadrant-meta { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 40%; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
+.quadrant-title-group { display: flex; align-items: center; gap: 4px; flex: 1 1 110px; min-width: 0; }
+.quadrant-title { display: block; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 3px 0; border: 0; background: none; color: var(--wao-text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 20px; font-size: var(--wao-font-body); font-weight: 450; }
+.quadrant-task.is-expanded-parent .quadrant-title { font-weight: 500; }
+.quadrant-task.is-subtask .quadrant-title { font-size: var(--wao-font-help); font-weight: 400; color: var(--wao-text-2); line-height: 18px; padding: 2px 0; }
+.quadrant-task.done .quadrant-title,
+.quadrant-task.is-subtask.done .quadrant-title { text-decoration: line-through; color: var(--wao-text-weak); }
+.quadrant-task .quadrant-title:hover,
+.quadrant-task.is-subtask .quadrant-title:hover { color: var(--wao-primary-text); }
+@media (hover: hover) and (pointer: fine) {
+  .quadrant-task.is-subtask :deep(.add-subtask),
+  .quadrant-task.is-subtask .quadrant-more {
+    opacity: 0.55;
+    transition: opacity 0.12s ease;
+  }
+  .quadrant-task.is-subtask:is(:hover, :focus-within) :deep(.add-subtask),
+  .quadrant-task.is-subtask:is(:hover, :focus-within) .quadrant-more {
+    opacity: 1;
+  }
+}
+.quadrant-meta { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 46%; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
+.quadrant-meta :deep(.row-labels) { max-width: none; flex-shrink: 0; }
+.quadrant-meta :deep(.label-chip) { max-width: 72px; }
 .quadrant-task-body > .save-hint { max-width: 20%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--wao-font-help); color: var(--wao-primary-text); }
 .quadrant-due { flex-shrink: 0; }
 .quadrant-project { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -395,6 +558,9 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-save button { color: var(--wao-danger-strong); font-size: var(--wao-font-body); }
 .quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
+@container (max-width: 620px) {
+  .quadrant-meta:has(.row-labels) .quadrant-project { display: none; }
+}
 @container (max-width: 460px) {
   .quadrant-task:has(.follow-up) .quadrant-meta { display:none; }
 }
@@ -405,7 +571,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 @container (max-width: 235px) {
   .quadrant-task { flex-wrap: wrap; justify-content: flex-end; }
   .quadrant-task-body { display: contents; }
-  .quadrant-title { flex-basis: calc(100% - 56px); }
+  .quadrant-title-group { flex-basis: calc(100% - 56px); }
   .quadrant-task-body :deep(.comment-entry:has(.follow-up) .quick-comment) { display:none; }
   .quadrant-task-body :deep(.follow-up) { min-height:32px; }
   .quadrant-task :deep(.add-subtask) { width:32px; }

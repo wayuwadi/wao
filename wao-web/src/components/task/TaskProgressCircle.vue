@@ -8,6 +8,7 @@ const props = defineProps<{
   priority?: Priority | null
   checkboxLabel?: string
   disabled?: boolean
+  size?: 'default' | 'md' | 'sm'
 }>()
 defineEmits<{ toggle: [] }>()
 const progress = computed(() => TASK_PROGRESS[taskProgressStatus(props.status)])
@@ -18,7 +19,7 @@ const description = computed(() => {
 </script>
 
 <template>
-  <span class="task-progress-circle" :title="description" :style="{ color: PROJECT_PRIORITY_COLORS[priority ?? 'P3'] }">
+  <span class="task-progress-circle" :class="size && size !== 'default' ? `is-${size}` : undefined" :title="description" :style="{ color: PROJECT_PRIORITY_COLORS[priority ?? 'P3'] }">
     <input v-if="checkboxLabel" type="checkbox" :checked="status === '已完成'" :disabled="disabled"
       :aria-label="checkboxLabel" :aria-description="description" @change="$emit('toggle')" />
     <i :class="progress.icon" :role="checkboxLabel ? undefined : 'img'" :aria-label="checkboxLabel ? undefined : description" :aria-hidden="checkboxLabel ? true : undefined" />
@@ -35,6 +36,8 @@ const description = computed(() => {
   font-size: var(--wao-font-title);
   line-height: 1;
 }
+.task-progress-circle.is-md { font-size: var(--wao-task-check-size); }
+.task-progress-circle.is-sm { font-size: var(--wao-subtask-check-size); }
 .task-progress-circle input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .task-progress-circle i { line-height: 1; pointer-events: none; }
 .task-progress-circle input:disabled { cursor: not-allowed; }

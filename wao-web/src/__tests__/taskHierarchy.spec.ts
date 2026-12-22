@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises } from '@vue/test-utils'
-import { taskTreeRows, taskDropIsNesting } from '@/utils/taskHierarchy'
+import { taskTreeRows, taskDropIsNesting, annotateTreeRows, countTreeBranchStats } from '@/utils/taskHierarchy'
 import { useDataStore } from '@/stores/data'
 import { seedDataStore } from './helpers/seedDataStore'
 import { apiMoveTask, apiPutTask, apiDeleteTask, apiPromoteSubtask } from '@/api/board'
@@ -73,4 +73,31 @@ it('子事项提升保留在途标题草稿并更新保存版本，重复操作�
   vi.mocked(apiPromoteSubtask).mockRejectedValueOnce(new Error('离线'))
   await expect(data.promoteSubtask(source.id, 's2')).rejects.toThrow('离线')
   expect(source.subs[0]?.text).toBe('失败保留'); expect(data.movingSubtasks).toBe(false)
+})
+
+it('annotateTreeRows 与 countTreeBranchStats 正确计算多级树形引导线与进度计数', () => {
+  const rows = [
+    { task: { id: 'r1', done: false }, depth: 0 },
+    { task: { id: 'c1', done: false }, depth: 1 },
+    { task: { id: 'g1', done: true }, depth: 2 },
+    { task: { id: 'c2', done: true }, depth: 1 },
+    { task: { id: 'r2', done: false }, depth: 0 },
+  ]
+  const annotated = annotateTreeRows(rows)
+  expect(annotated.map(r => ({
+    id: r.task.id,
+    hasVisibleChildren: r.hasVisibleChildren,
+    isLastInFamily: r.isLastInFamily,
+    guides: r.guides,
+  }))).toEqual([
+    { id: 'r1', hasVisibleChildren: true, isLastInFamily: false, guides: [] },
+    { id: 'c1', hasVisibleChildren: true, isLastInFamily: false, guides: [{ level: 0, kind: 'branch' }] },
+    { id: 'g1', hasVisibleChildren: false, isLastInFamily: false, guides: [{ level: 0, kind: 'continue' }, { level: 1, kind: 'last' }] },
+    { id: 'c2', hasVisibleChildren: false, isLastInFamily: true, guides: [{ level: 0, kind: 'last' }] },
+    { id: 'r2', hasVisibleChildren: false, isLastInFamily: false, guides: [] },
+  ])
+  const stats = countTreeBranchStats(rows, r => r.task.done)
+  expect(stats.get('r1')).toEqual({ total: 3, done: 2 })
+  expect(stats.get('c1')).toEqual({ total: 1, done: 1 })
+  expect(stats.get('r2')).toBeUndefined()
 })
