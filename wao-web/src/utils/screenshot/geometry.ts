@@ -181,6 +181,47 @@ export function placeMagnifier(
   return { x, y }
 }
 
+export function placeSizeBadge(
+  rect: Rect,
+  viewport: { width: number; height: number },
+  badgeWidth: number,
+  options: { margin?: number; menuBarSafeTop?: number } = {},
+): { left: number; top: number; inside: boolean } {
+  const margin = options.margin ?? 10
+  const menuBarSafeTop = options.menuBarSafeTop ?? 34
+  const above = rect.y >= 52
+  const inside = !above
+  const top = above ? rect.y - 10 : (rect.y < 24 ? Math.max(rect.y + 10, menuBarSafeTop) : rect.y + 10)
+  const maxW = Math.max(120, viewport.width - margin * 2)
+  const clampedW = Math.min(Math.max(1, badgeWidth), maxW)
+  const preferredLeft = rect.x + (inside ? 10 : 0)
+  const left = Math.min(Math.max(margin, preferredLeft), Math.max(margin, viewport.width - clampedW - margin))
+  return { left, top, inside }
+}
+
+export function placeToast(
+  viewport: { width: number; height: number },
+  toastSize: { width: number; height: number },
+  badgeRect: Rect | null,
+  options: { defaultTop?: number; margin?: number; minGap?: number } = {},
+): { left: number; top: number } {
+  const defaultTop = options.defaultTop ?? 20
+  const margin = options.margin ?? 12
+  const minGap = options.minGap ?? 12
+  const maxLeft = Math.max(margin, viewport.width - toastSize.width - margin)
+  const centerLeft = Math.max(margin, Math.min(Math.round((viewport.width - toastSize.width) / 2), maxLeft))
+  const top = defaultTop
+  if (!badgeRect) return { left: centerLeft, top }
+  const overlapsY = top < badgeRect.y + badgeRect.height + 6 && top + toastSize.height + 6 > badgeRect.y
+  const overlapsX = centerLeft < badgeRect.x + badgeRect.width + minGap && centerLeft + toastSize.width + minGap > badgeRect.x
+  if (!overlapsY || !overlapsX) return { left: centerLeft, top }
+  const rightLeft = Math.ceil(badgeRect.x + badgeRect.width + minGap)
+  if (rightLeft + toastSize.width <= viewport.width - margin) return { left: rightLeft, top }
+  const leftAlt = Math.floor(badgeRect.x - minGap - toastSize.width)
+  if (leftAlt >= margin) return { left: leftAlt, top }
+  return { left: centerLeft, top: Math.ceil(badgeRect.y + badgeRect.height + 10) }
+}
+
 export function formatPixelColor(r: number, g: number, b: number, mode: ColorFormatMode): string {
   const cr = Math.max(0, Math.min(255, Math.round(r)))
   const cg = Math.max(0, Math.min(255, Math.round(g)))
@@ -269,6 +310,8 @@ export function translateItem(item: AnnotationItem, dx: number, dy: number): Ann
   }
   return { ...item, point: shift(item.point) }
 }
+
+export * from './selectionHierarchy'
 
 export function scaleAnnotation(item: AnnotationItem, sx: number, sy: number): AnnotationItem {
   const scale = (point: Point) => ({ x: point.x * sx, y: point.y * sy })

@@ -484,6 +484,17 @@ fn platform_hit_element(global_x: f64, global_y: f64, scale: f64, pid: i32) -> O
                     obj.insert(k.to_owned(), json!(v / scale));
                 }
             }
+            if let Some(parents) = obj.get_mut("parents").and_then(Value::as_array_mut) {
+                for parent in parents.iter_mut() {
+                    if let Some(pobj) = parent.as_object_mut() {
+                        for k in ["x", "y", "width", "height"] {
+                            if let Some(v) = pobj.get(k).and_then(Value::as_f64) {
+                                pobj.insert(k.to_owned(), json!(v / scale));
+                            }
+                        }
+                    }
+                }
+            }
         }
         Some(hit)
     }
@@ -1838,7 +1849,11 @@ pub async fn screenshot_hit_element(
     let Some(val) = hit else {
         return Ok(Value::Null);
     };
-    let Some(rect) = clip_rect_to_display(
+    Ok(normalize_hit_element(&val, dx, dy, dw, dh).unwrap_or(Value::Null))
+}
+
+fn normalize_hit_element(val: &Value, dx: f64, dy: f64, dw: f64, dh: f64) -> Option<Value> {
+    let rect = clip_rect_to_display(
         val["x"].as_f64().unwrap_or(0.0),
         val["y"].as_f64().unwrap_or(0.0),
         val["width"].as_f64().unwrap_or(0.0),
@@ -1847,19 +1862,40 @@ pub async fn screenshot_hit_element(
         dy,
         dw,
         dh,
-    ) else {
-        return Ok(Value::Null);
-    };
-    Ok(json!({
+    )?;
+    let parents = val["parents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let (x, y, width, height) = clip_rect_to_display(
+                r["x"].as_f64()?,
+                r["y"].as_f64()?,
+                r["width"].as_f64()?,
+                r["height"].as_f64()?,
+                dx,
+                dy,
+                dw,
+                dh,
+            )?;
+            Some(json!({
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "role": r["role"].as_str().unwrap_or(""),
+                "subrole": r["subrole"].as_str().unwrap_or(""),
+            }))
+        })
+        .collect::<Vec<_>>();
+    Some(json!({
         "x": rect.0,
         "y": rect.1,
         "width": rect.2,
         "height": rect.3,
-        "parents": val["parents"].as_array().into_iter().flatten().filter_map(|r| {
-            let (x,y,width,height) = clip_rect_to_display(r["x"].as_f64()?,r["y"].as_f64()?,r["width"].as_f64()?,r["height"].as_f64()?,dx,dy,dw,dh)?;
-            Some(json!({ "x":x,"y":y,"width":width,"height":height }))
-        }).collect::<Vec<_>>(),
+        "parents": parents,
         "role": val["role"].as_str().unwrap_or(""),
+        "subrole": val["subrole"].as_str().unwrap_or(""),
     }))
 }
 
@@ -2734,6 +2770,51 @@ mod tests {
             clip_rect_to_display(-2000.0, 100.0, 50.0, 50.0, 0.0, 0.0, 1440.0, 900.0).is_none()
         );
         assert!(clip_rect_to_display(10.0, 10.0, 3.0, 3.0, 0.0, 0.0, 1440.0, 900.0).is_none());
+    }
+
+    #[test]
+    fn normalize_hit_element_clips_negative_display_and_preserves_parent_roles() {
+        let raw = json!({
+            "x": -1800.0,
+            "y": 40.0,
+            "width": 160.0,
+            "height": 80.0,
+            "role": "AXGroup",
+            "subrole": "AXDocumentArticle",
+            "parents": [
+                { "x": -1850.0, "y": -20.0, "width": 400.0, "height": 500.0, "role": "AXScrollArea", "subrole": "" },
+                { "x": -2200.0, "y": -200.0, "width": 600.0, "height": 900.0, "role": "AXWindow", "subrole": "AXStandardWindow" },
+                { "x": 100.0, "y": 100.0, "width": 300.0, "height": 200.0, "role": "AXGroup", "subrole": "" }
+            ]
+        });
+        let out = normalize_hit_element(&raw, -1920.0, -120.0, 1920.0, 1080.0).unwrap();
+        assert_eq!(out["x"], 120.0);
+        assert_eq!(out["y"], 160.0);
+        assert_eq!(out["width"], 160.0);
+        assert_eq!(out["height"], 80.0);
+        assert_eq!(out["role"], "AXGroup");
+        assert_eq!(out["subrole"], "AXDocumentArticle");
+        let parents = out["parents"].as_array().unwrap();
+        assert_eq!(parents.len(), 2);
+        assert_eq!(parents[0]["x"], 70.0);
+        assert_eq!(parents[0]["y"], 100.0);
+        assert_eq!(parents[0]["role"], "AXScrollArea");
+        assert_eq!(parents[0]["subrole"], "");
+        assert_eq!(parents[1]["x"], 0.0);
+        assert_eq!(parents[1]["y"], 0.0);
+        assert_eq!(parents[1]["width"], 320.0);
+        assert_eq!(parents[1]["height"], 820.0);
+        assert_eq!(parents[1]["role"], "AXWindow");
+        assert_eq!(parents[1]["subrole"], "AXStandardWindow");
+    }
+
+    #[test]
+    fn normalize_hit_element_defaults_missing_optional_fields() {
+        let raw = json!({ "x": 20.0, "y": 30.0, "width": 100.0, "height": 40.0 });
+        let out = normalize_hit_element(&raw, 0.0, 0.0, 1440.0, 900.0).unwrap();
+        assert_eq!(out["role"], "");
+        assert_eq!(out["subrole"], "");
+        assert_eq!(out["parents"], json!([]));
     }
 
     #[test]

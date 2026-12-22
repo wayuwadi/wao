@@ -16,14 +16,30 @@ export interface SnapWindowRect extends Rect {
   active?: boolean
 }
 
-export interface SnapElementRect extends Rect {
-  parents?: Rect[]
+export interface SnapElementNode extends Rect {
   role?: string
+  subrole?: string
+}
+
+export interface SnapElementRect extends SnapElementNode {
+  parents?: SnapElementNode[]
+}
+
+export interface SnapHierarchyNode extends Rect {
+  kind: 'element' | 'window' | 'screen'
+  label: string
+  role?: string
+  subrole?: string
+  semantic?: boolean
 }
 
 export interface SnapTarget extends Rect {
   kind: 'element' | 'window' | 'screen'
   label: string
+  role?: string
+  subrole?: string
+  levelIndex?: number
+  levelCount?: number
 }
 
 export type AnnotationTool =

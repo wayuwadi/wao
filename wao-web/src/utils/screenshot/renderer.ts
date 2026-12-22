@@ -9,8 +9,13 @@ export interface OverlayThemeColors {
   handleBorder: string
   badgeBg: string
   badgeText: string
+  badgeMuted?: string
   hudBorder: string
 }
+
+export const MAGNIFIER_WIDTH = 164
+export const MAGNIFIER_PREVIEW_HEIGHT = 116
+export const MAGNIFIER_HEIGHT = 180
 
 export function drawAnnotation(
   ctx: CanvasRenderingContext2D,
@@ -344,6 +349,7 @@ export function renderOverlayScene(
   draftAnnotation: AnnotationItem | null,
   theme: OverlayThemeColors,
   highlighted?: ResizeHandle | null,
+  selectionRingWidth?: number,
 ) {
   const scaleX = sourcePixels.width / viewport.width
   const scaleY = sourcePixels.height / viewport.height
@@ -387,7 +393,7 @@ export function renderOverlayScene(
   // 选区边框
   ctx.save()
   ctx.strokeStyle = theme.selectionRing
-  ctx.lineWidth = selection ? 1 : 1.5
+  ctx.lineWidth = selection ? (selectionRingWidth ?? 1) : 1.5
   ctx.strokeRect(x, y, w, h)
 
   if (selection) {
@@ -436,18 +442,22 @@ export function drawMagnifierCanvas(
   theme: OverlayThemeColors,
   options = { cells: 11, grid: false },
 ): string {
-  const grid = options.cells
-  const previewW = 121
-  const cell = previewW / grid
-  const totalW = previewW
-  const totalH = previewW + 46
+  const rows = Math.max(3, options.cells)
+  const rawCols = Math.round(MAGNIFIER_WIDTH / (MAGNIFIER_PREVIEW_HEIGHT / rows))
+  const cols = rawCols % 2 === 0 ? rawCols + 1 : rawCols
+  const cellW = MAGNIFIER_WIDTH / cols
+  const cellH = MAGNIFIER_PREVIEW_HEIGHT / rows
+  const totalW = MAGNIFIER_WIDTH
+  const totalH = MAGNIFIER_HEIGHT
+  const padX = 10
   ctx.clearRect(0, 0, totalW, totalH)
 
   const scaleX = sourcePixels.width / viewport.width
   const scaleY = sourcePixels.height / viewport.height
   const sx = Math.floor(cursor.x * scaleX)
   const sy = Math.floor(cursor.y * scaleY)
-  const half = Math.floor(grid / 2)
+  const halfX = Math.floor(cols / 2)
+  const halfY = Math.floor(rows / 2)
 
   ctx.save()
   ctx.fillStyle = theme.badgeBg
@@ -456,47 +466,60 @@ export function drawMagnifierCanvas(
   ctx.imageSmoothingEnabled = false
   ctx.drawImage(
     source,
-    sx - half,
-    sy - half,
-    grid,
-    grid,
+    sx - halfX,
+    sy - halfY,
+    cols,
+    rows,
     0,
     0,
-    previewW,
-    previewW,
+    totalW,
+    MAGNIFIER_PREVIEW_HEIGHT,
   )
 
   if (options.grid) {
     ctx.fillStyle = theme.hudBorder
-    for (let i = 1; i < grid; i++) {
-      ctx.fillRect(Math.floor(i * cell), 0, 1, previewW)
-      ctx.fillRect(0, Math.floor(i * cell), previewW, 1)
+    for (let i = 1; i < cols; i++) {
+      ctx.fillRect(Math.floor(i * cellW), 0, 1, MAGNIFIER_PREVIEW_HEIGHT)
+    }
+    for (let i = 1; i < rows; i++) {
+      ctx.fillRect(0, Math.floor(i * cellH), totalW, 1)
     }
   }
   // 十字准星高亮中心像素
-  const center = half * cell
   ctx.strokeStyle = theme.selectionRing
   ctx.lineWidth = 2
-  ctx.strokeRect(center + 0.5, center + 0.5, cell - 1, cell - 1)
+  ctx.strokeRect(halfX * cellW + 0.5, halfY * cellH + 0.5, cellW - 1, cellH - 1)
 
   const [r, g, b] = readSourcePixel(offscreenCtx, sx, sy, sourcePixels.width, sourcePixels.height, source)
   const colorText = formatPixelColor(r, g, b, colorMode)
 
-  // 底栏信息
+  // 分隔线 + 三行底栏信息（右缘保留 >= 10px 留白，杜绝 4 位坐标与快捷键裁切）
   ctx.fillStyle = theme.badgeBg
-  ctx.fillRect(0, previewW, totalW, 46)
-  ctx.fillStyle = `rgb(${r},${g},${b})`
-  ctx.fillRect(8, previewW + 9, 12, 12)
+  ctx.fillRect(0, MAGNIFIER_PREVIEW_HEIGHT, totalW, totalH - MAGNIFIER_PREVIEW_HEIGHT)
   ctx.strokeStyle = theme.hudBorder
   ctx.lineWidth = 1
-  ctx.strokeRect(8.5, previewW + 9.5, 11, 11)
+  ctx.beginPath()
+  ctx.moveTo(0, MAGNIFIER_PREVIEW_HEIGHT + 0.5)
+  ctx.lineTo(totalW, MAGNIFIER_PREVIEW_HEIGHT + 0.5)
+  ctx.stroke()
 
+  ctx.fillStyle = `rgb(${r},${g},${b})`
+  ctx.fillRect(padX, 125, 12, 12)
+  ctx.strokeStyle = theme.hudBorder
+  ctx.lineWidth = 1
+  ctx.strokeRect(padX + 0.5, 125.5, 11, 11)
+
+  ctx.textBaseline = 'middle'
   ctx.fillStyle = theme.badgeText
   ctx.font = '600 11px ui-monospace, "SF Mono", Menlo, monospace'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(colorText, 25, previewW + 15)
-  ctx.font = '400 10px ui-monospace, "SF Mono", Menlo, monospace'
-  ctx.fillText(`${Math.round(cursor.x)}, ${Math.round(cursor.y)} · C复制 Shift切`, 8, previewW + 34)
+  ctx.fillText(colorText, 28, 131, totalW - 28 - padX)
+
+  ctx.font = '500 11px ui-monospace, "SF Mono", Menlo, monospace'
+  ctx.fillText(`${sx}, ${sy}`, padX, 150, totalW - padX * 2)
+
+  ctx.fillStyle = theme.badgeMuted ?? theme.badgeText
+  ctx.font = '400 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
+  ctx.fillText('C 复制 · ⇧ 格式', padX, 167, totalW - padX * 2)
   ctx.restore()
   return colorText
 }

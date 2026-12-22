@@ -338,3 +338,26 @@ it('原窗口失效后保留已采内容，不再显示无法生效的自动滚�
     expect(actions()).not.toContain('finish')
   } finally { wrapper.unmount(); vi.useRealTimers() }
 })
+
+it('RegionCapture 运行与预览期间按 Space 不会误干预采集或取消', async () => {
+  const region = vi.fn(async ({ action }: RegionRequest) => {
+    if (action === 'frame') return new Uint8Array([1]).buffer
+    if (action === 'finish') return new TextEncoder().encode('GIF89a').buffer
+    return new ArrayBuffer(0)
+  })
+  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:gif'), revokeObjectURL: vi.fn() })
+  const { wrapper, bridge } = setup(region)
+  try {
+    const spaceSetup = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })
+    window.dispatchEvent(spaceSetup)
+    expect(spaceSetup.defaultPrevented).toBe(false)
+    await wrapper.get('.start').trigger('click')
+    await flushPromises()
+    const spacePreview = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })
+    window.dispatchEvent(spacePreview)
+    expect(spacePreview.defaultPrevented).toBe(false)
+    expect(wrapper.find('.preview').exists()).toBe(true)
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+    expect(bridge.finish).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})

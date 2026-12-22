@@ -31,6 +31,10 @@ export const tools: Partial<Record<Command, AnnotationTool>> = {
 export function defaults() {
   return Object.fromEntries(Object.entries(bindings).map(([name, [,key]]) => [name, key])) as Record<Command,string>
 }
+export interface SnapPreference {
+  autoHover: boolean
+}
+export const DEFAULT_SNAP_PREFERENCE: SnapPreference = { autoHover: true }
 export function preference<T extends object>(key: string, fallback: T): T {
   try {
     return { ...fallback, ...JSON.parse(localStorage.getItem('wao-studio-' + key) || '{}') }

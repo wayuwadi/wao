@@ -156,6 +156,71 @@ static void testOverlay(void) {
   puts("overlay placement, input, foreground, restore and cleanup OK");
 }
 
+static void testAxHierarchy(void) {
+  assert(wao_ax_is_overlay_window_title(@"WAO · 截图"));
+  assert(!wao_ax_is_overlay_window_title(@"WAO"));
+  assert(!wao_ax_is_overlay_window_title(@"独立聊天窗口"));
+  assert(!wao_ax_is_overlay_window_title(nil));
+
+  // Scroll viewport clipping child vertically should be preserved, while sibling or tiny boxes are rejected.
+  CGPoint pt = CGPointMake(-1500, 300);
+  CGRect tallChild = CGRectMake(-1600, 100, 300, 1200);
+  CGRect scrollArea = CGRectMake(-1600, 200, 300, 420);
+  assert(wao_ax_rect_accept_parent(scrollArea, tallChild, pt));
+  CGRect tinyOverflowChild = CGRectMake(-1550, 240, 120, 60);
+  CGRect tightParent = CGRectMake(-1549, 240, 120, 60);
+  assert(wao_ax_rect_accept_parent(tightParent, tinyOverflowChild, pt));
+  CGRect sibling = CGRectMake(-1200, 200, 300, 400);
+  assert(!wao_ax_rect_accept_parent(sibling, tallChild, pt));
+  CGRect shrunkInner = CGRectMake(-1520, 280, 40, 40);
+  assert(!wao_ax_rect_accept_parent(shrunkInner, tallChild, pt));
+
+  // 25-layer deep tree preserves all levels; 40-layer tree caps at WaoAxMaxParentDepth (32).
+  NSMutableArray<NSDictionary *> *chain25 = [NSMutableArray array];
+  CGRect base = CGRectMake(-1600, 260, 100, 40);
+  for (int i = 1; i <= 25; i++) {
+    [chain25 addObject:@{
+      @"x" : @(base.origin.x - i * 4),
+      @"y" : @(base.origin.y - i * 4),
+      @"width" : @(base.size.width + i * 8),
+      @"height" : @(base.size.height + i * 8),
+      @"role" : i == 25 ? @"AXWindow" : (i == 12 ? @"AXScrollArea" : @"AXGroup"),
+      @"subrole" : i == 25 ? @"AXStandardWindow" : (i == 12 ? @"" : @"AXDocumentArticle")
+    }];
+  }
+  NSArray<NSDictionary *> *filtered25 = wao_ax_filter_parents(chain25, base, CGPointMake(-1550, 280));
+  assert(filtered25.count == 25);
+  assert([filtered25[11][@"role"] isEqualToString:@"AXScrollArea"]);
+  assert([filtered25[24][@"role"] isEqualToString:@"AXWindow"]);
+  assert([filtered25[24][@"subrole"] isEqualToString:@"AXStandardWindow"]);
+
+  NSMutableArray<NSDictionary *> *chain40 = [NSMutableArray array];
+  for (int i = 1; i <= 40; i++) {
+    [chain40 addObject:@{
+      @"x" : @(base.origin.x - i * 2),
+      @"y" : @(base.origin.y - i * 2),
+      @"width" : @(base.size.width + i * 4),
+      @"height" : @(base.size.height + i * 4),
+      @"role" : @"AXGroup",
+      @"subrole" : @""
+    }];
+  }
+  NSArray<NSDictionary *> *filtered40 = wao_ax_filter_parents(chain40, base, CGPointMake(-1550, 280));
+  assert(filtered40.count == (NSUInteger)WaoAxMaxParentDepth);
+
+  // Mixed scroll viewport + outer window with negative coordinates and roles.
+  NSArray<NSDictionary *> *mixed = @[
+    @{@"x": @(-1600), @"y": @200, @"width": @300, @"height": @420, @"role": @"AXScrollArea", @"subrole": @""},
+    @{@"x": @(-1200), @"y": @200, @"width": @200, @"height": @420, @"role": @"AXGroup", @"subrole": @""},
+    @{@"x": @(-1900), @"y": @0, @"width": @1200, @"height": @800, @"role": @"AXWindow", @"subrole": @"AXStandardWindow"}
+  ];
+  NSArray<NSDictionary *> *filteredMixed = wao_ax_filter_parents(mixed, tallChild, pt);
+  assert(filteredMixed.count == 2);
+  assert([filteredMixed[0][@"role"] isEqualToString:@"AXScrollArea"]);
+  assert([filteredMixed[1][@"role"] isEqualToString:@"AXWindow"]);
+  puts("AX hierarchy depth, scroll clipping, overlay filter and role metadata OK");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc == 2 && !strcmp(argv[1], "--overlay")) {
@@ -166,6 +231,7 @@ int main(int argc, char **argv) {
       if (@available(macOS 14.0, *)) testWebScroll();
       return 0;
     }
+    testAxHierarchy();
     testScroll();
     CIFilter *qr = [CIFilter filterWithName:@"CIQRCodeGenerator"];
     [qr setValue:[@"WAO-QA-42" dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];

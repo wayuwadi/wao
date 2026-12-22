@@ -5,6 +5,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -381,67 +382,273 @@ static BOOL wao_ax_read_rect(AXUIElementRef el, CGRect *outRect) {
   return YES;
 }
 
+static const int WaoAxMaxParentDepth = 32;
+
+static BOOL wao_ax_is_overlay_window_title(NSString *title) {
+  return [title isEqualToString:@"WAO · 截图"];
+}
+
+static NSString *wao_ax_read_string(AXUIElementRef el, CFStringRef attribute) {
+  if (!el || !attribute) return @"";
+  CFTypeRef val = NULL;
+  if (AXUIElementCopyAttributeValue(el, attribute, &val) != kAXErrorSuccess || !val) {
+    return @"";
+  }
+  NSString *out = @"";
+  if (CFGetTypeID(val) == CFStringGetTypeID()) {
+    out = [(__bridge NSString *)val copy];
+  }
+  CFRelease(val);
+  return out ?: @"";
+}
+
+static BOOL wao_ax_rect_accept_parent(CGRect parent, CGRect child, CGPoint point) {
+  if (parent.size.width < 4.0 || parent.size.height < 4.0) return NO;
+  if (CGRectEqualToRect(parent, child)) return NO;
+  CGRect parentTol = CGRectInset(parent, -2.0, -2.0);
+  if (!CGRectContainsPoint(parentTol, point)) return NO;
+  if (CGRectContainsRect(parentTol, child)) return YES;
+  CGRect inter = CGRectIntersection(parent, child);
+  if (CGRectIsNull(inter) || inter.size.width < 4.0 || inter.size.height < 4.0) return NO;
+  // Tolerate scroll viewports clipping a child along one axis while rejecting shrunken siblings.
+  BOOL spansAxis = parent.size.width >= child.size.width - 2.0 ||
+                   parent.size.height >= child.size.height - 2.0;
+  if (!spansAxis) return NO;
+  double childArea = child.size.width * child.size.height;
+  double parentArea = parent.size.width * parent.size.height;
+  double interArea = inter.size.width * inter.size.height;
+  if (childArea > 0.0 && interArea / childArea >= 0.70) return YES;
+  if (parentArea > 0.0 && interArea / parentArea >= 0.70 &&
+      (parent.size.width >= 16.0 && parent.size.height >= 16.0)) {
+    return YES;
+  }
+  return NO;
+}
+
+static NSArray<NSDictionary *> *wao_ax_filter_parents(NSArray<NSDictionary *> *rawParents,
+                                                      CGRect initialRect,
+                                                      CGPoint point) {
+  NSMutableArray<NSDictionary *> *parents = [NSMutableArray array];
+  CGRect last = initialRect;
+  NSUInteger limit = MIN(rawParents.count, (NSUInteger)WaoAxMaxParentDepth);
+  for (NSUInteger i = 0; i < limit; i++) {
+    NSDictionary *item = rawParents[i];
+    double x = [item[@"x"] doubleValue];
+    double y = [item[@"y"] doubleValue];
+    double w = [item[@"width"] doubleValue];
+    double h = [item[@"height"] doubleValue];
+    CGRect bounds = CGRectMake(x, y, w, h);
+    if (!wao_ax_rect_accept_parent(bounds, last, point)) continue;
+    NSString *role = [item[@"role"] isKindOfClass:NSString.class] ? item[@"role"] : @"";
+    NSString *subrole = [item[@"subrole"] isKindOfClass:NSString.class] ? item[@"subrole"] : @"";
+    [parents addObject:@{
+      @"x" : @(bounds.origin.x),
+      @"y" : @(bounds.origin.y),
+      @"width" : @(bounds.size.width),
+      @"height" : @(bounds.size.height),
+      @"role" : role,
+      @"subrole" : subrole
+    }];
+    last = bounds;
+  }
+  return parents;
+}
+
+static BOOL wao_ax_is_overlay_element(AXUIElementRef el) {
+  if (!el) return NO;
+  NSString *role = wao_ax_read_string(el, kAXRoleAttribute);
+  if ([role isEqualToString:(__bridge NSString *)kAXWindowRole]) {
+    return wao_ax_is_overlay_window_title(wao_ax_read_string(el, kAXTitleAttribute));
+  }
+  CFTypeRef winVal = NULL;
+  if (AXUIElementCopyAttributeValue(el, kAXWindowAttribute, &winVal) == kAXErrorSuccess && winVal) {
+    BOOL isOverlay = NO;
+    if (CFGetTypeID(winVal) == AXUIElementGetTypeID()) {
+      AXUIElementRef winEl = (AXUIElementRef)winVal;
+      AXUIElementSetMessagingTimeout(winEl, 0.04);
+      isOverlay = wao_ax_is_overlay_window_title(wao_ax_read_string(winEl, kAXTitleAttribute));
+    }
+    CFRelease(winVal);
+    return isOverlay;
+  }
+  AXUIElementRef cur = (AXUIElementRef)CFRetain(el);
+  BOOL isOverlay = NO;
+  for (int i = 0; i < WaoAxMaxParentDepth; i++) {
+    NSString *curRole = wao_ax_read_string(cur, kAXRoleAttribute);
+    if ([curRole isEqualToString:(__bridge NSString *)kAXWindowRole]) {
+      isOverlay = wao_ax_is_overlay_window_title(wao_ax_read_string(cur, kAXTitleAttribute));
+      break;
+    }
+    CFTypeRef parent = NULL;
+    if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &parent) != kAXErrorSuccess ||
+        !parent) {
+      break;
+    }
+    if (CFGetTypeID(parent) != AXUIElementGetTypeID()) {
+      CFRelease(parent);
+      break;
+    }
+    CFRelease(cur);
+    cur = (AXUIElementRef)parent;
+    AXUIElementSetMessagingTimeout(cur, 0.04);
+  }
+  CFRelease(cur);
+  return isOverlay;
+}
+
+static AXUIElementRef wao_ax_hit_self_window(AXUIElementRef app,
+                                             double global_x,
+                                             double global_y,
+                                             CFTimeInterval deadline) CF_RETURNS_RETAINED {
+  if (!app) return NULL;
+  CFTypeRef winsVal = NULL;
+  if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &winsVal) != kAXErrorSuccess ||
+      !winsVal) {
+    return NULL;
+  }
+  if (CFGetTypeID(winsVal) != CFArrayGetTypeID()) {
+    CFRelease(winsVal);
+    return NULL;
+  }
+  CGPoint pt = CGPointMake(global_x, global_y);
+  AXUIElementRef targetWin = NULL;
+  CFArrayRef wins = (CFArrayRef)winsVal;
+  CFIndex winCount = CFArrayGetCount(wins);
+  for (CFIndex i = 0; i < winCount && CACurrentMediaTime() < deadline; i++) {
+    CFTypeRef item = CFArrayGetValueAtIndex(wins, i);
+    if (!item || CFGetTypeID(item) != AXUIElementGetTypeID()) continue;
+    AXUIElementRef win = (AXUIElementRef)item;
+    AXUIElementSetMessagingTimeout(win, 0.04);
+    if (wao_ax_is_overlay_window_title(wao_ax_read_string(win, kAXTitleAttribute))) continue;
+    CGRect winRect = CGRectZero;
+    if (!wao_ax_read_rect(win, &winRect)) continue;
+    if (CGRectContainsPoint(winRect, pt)) {
+      targetWin = (AXUIElementRef)CFRetain(win);
+      break;
+    }
+  }
+  CFRelease(winsVal);
+  if (!targetWin) return NULL;
+
+  AXUIElementRef best = targetWin;
+  for (int depth = 0; depth < 24 && CACurrentMediaTime() < deadline; depth++) {
+    CFTypeRef childrenVal = NULL;
+    if (AXUIElementCopyAttributeValue(best, kAXChildrenAttribute, &childrenVal) !=
+            kAXErrorSuccess ||
+        !childrenVal) {
+      break;
+    }
+    if (CFGetTypeID(childrenVal) != CFArrayGetTypeID()) {
+      CFRelease(childrenVal);
+      break;
+    }
+    CFArrayRef children = (CFArrayRef)childrenVal;
+    AXUIElementRef next = NULL;
+    for (CFIndex i = CFArrayGetCount(children) - 1; i >= 0 && CACurrentMediaTime() < deadline;
+         i--) {
+      CFTypeRef childItem = CFArrayGetValueAtIndex(children, i);
+      if (!childItem || CFGetTypeID(childItem) != AXUIElementGetTypeID()) continue;
+      AXUIElementRef child = (AXUIElementRef)childItem;
+      AXUIElementSetMessagingTimeout(child, 0.04);
+      CGRect childRect = CGRectZero;
+      if (!wao_ax_read_rect(child, &childRect)) continue;
+      if (CGRectContainsPoint(childRect, pt)) {
+        next = (AXUIElementRef)CFRetain(child);
+        break;
+      }
+    }
+    CFRelease(childrenVal);
+    if (!next) break;
+    CFRelease(best);
+    best = next;
+  }
+  return best;
+}
+
 char *wao_screenshot_hit_element(double global_x, double global_y, int pid) {
   @autoreleasepool {
     if (!AXIsProcessTrusted()) return NULL;
+    CFTimeInterval deadline = CACurrentMediaTime() + 0.12;
     // Query the window owner captured before our full-screen overlay appeared.
     AXUIElementRef sys = pid > 0 ? AXUIElementCreateApplication(pid) : AXUIElementCreateSystemWide();
     if (!sys) return NULL;
-    AXUIElementSetMessagingTimeout(sys, 0.15);
+    AXUIElementSetMessagingTimeout(sys, 0.06);
     AXUIElementRef el = NULL;
-    AXError err = AXUIElementCopyElementAtPosition(sys, (float)global_x, (float)global_y, &el);
+    if (pid == getpid()) {
+      el = wao_ax_hit_self_window(sys, global_x, global_y, deadline);
+    } else {
+      AXError err = AXUIElementCopyElementAtPosition(sys, (float)global_x, (float)global_y, &el);
+      if (err != kAXErrorSuccess) el = NULL;
+    }
     CFRelease(sys);
-    if (err != kAXErrorSuccess || !el) return NULL;
+    if (!el) return NULL;
 
     pid_t elPid = 0;
-    if (AXUIElementGetPid(el, &elPid) == kAXErrorSuccess && elPid == getpid()) {
+    if (AXUIElementGetPid(el, &elPid) == kAXErrorSuccess && elPid == getpid() &&
+        wao_ax_is_overlay_element(el)) {
       CFRelease(el);
       return NULL;
     }
 
+    AXUIElementSetMessagingTimeout(el, 0.06);
     CGRect rect = CGRectZero;
     if (!wao_ax_read_rect(el, &rect)) {
       CFTypeRef parent = NULL;
       if (AXUIElementCopyAttributeValue(el, kAXParentAttribute, &parent) == kAXErrorSuccess &&
           parent) {
-        wao_ax_read_rect((AXUIElementRef)parent, &rect);
+        if (CFGetTypeID(parent) == AXUIElementGetTypeID()) {
+          AXUIElementSetMessagingTimeout((AXUIElementRef)parent, 0.06);
+          wao_ax_read_rect((AXUIElementRef)parent, &rect);
+        }
         CFRelease(parent);
       }
     }
 
-    NSString *role = @"";
-    CFTypeRef roleVal = NULL;
-    if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &roleVal) == kAXErrorSuccess &&
-        roleVal) {
-      if (CFGetTypeID(roleVal) == CFStringGetTypeID()) {
-        role = (__bridge NSString *)roleVal;
-      }
-      CFRelease(roleVal);
-    }
-    NSMutableArray *parents = [NSMutableArray array];
-    CGRect last = rect;
-    for (int i=0; i<12; i++) {
+    NSString *role = wao_ax_read_string(el, kAXRoleAttribute);
+    NSString *subrole = wao_ax_read_string(el, kAXSubroleAttribute);
+    NSMutableArray<NSDictionary *> *rawParents = [NSMutableArray array];
+    AXUIElementRef cursorEl = (AXUIElementRef)CFRetain(el);
+    for (int i = 0; i < WaoAxMaxParentDepth && CACurrentMediaTime() < deadline; i++) {
       CFTypeRef parent = NULL;
-      if (AXUIElementCopyAttributeValue(el, kAXParentAttribute, &parent) != kAXErrorSuccess || !parent) break;
-      CFRelease(el);
-      el = (AXUIElementRef)parent;
-      CGRect bounds;
-      if (wao_ax_read_rect(el, &bounds) && !CGRectEqualToRect(bounds,last) &&
-          CGRectContainsRect(bounds,last) && CGRectContainsPoint(bounds, CGPointMake(global_x,global_y))) {
-        [parents addObject:@{@"x":@(bounds.origin.x),@"y":@(bounds.origin.y),
-          @"width":@(bounds.size.width),@"height":@(bounds.size.height)}];
-        last=bounds;
+      if (AXUIElementCopyAttributeValue(cursorEl, kAXParentAttribute, &parent) != kAXErrorSuccess ||
+          !parent) {
+        break;
+      }
+      if (CFGetTypeID(parent) != AXUIElementGetTypeID()) {
+        CFRelease(parent);
+        break;
+      }
+      CFRelease(cursorEl);
+      cursorEl = (AXUIElementRef)parent;
+      AXUIElementSetMessagingTimeout(cursorEl, 0.06);
+      CGRect bounds = CGRectZero;
+      if (wao_ax_read_rect(cursorEl, &bounds)) {
+        NSString *pRole = wao_ax_read_string(cursorEl, kAXRoleAttribute);
+        NSString *pSubrole = wao_ax_read_string(cursorEl, kAXSubroleAttribute);
+        [rawParents addObject:@{
+          @"x" : @(bounds.origin.x),
+          @"y" : @(bounds.origin.y),
+          @"width" : @(bounds.size.width),
+          @"height" : @(bounds.size.height),
+          @"role" : pRole ?: @"",
+          @"subrole" : pSubrole ?: @""
+        }];
       }
     }
+    CFRelease(cursorEl);
     CFRelease(el);
 
     if (rect.size.width < 4 || rect.size.height < 4) return NULL;
+    NSArray<NSDictionary *> *parents =
+        wao_ax_filter_parents(rawParents, rect, CGPointMake(global_x, global_y));
     return wao_json_strdup(@{
       @"x" : @(rect.origin.x),
       @"y" : @(rect.origin.y),
       @"width" : @(rect.size.width),
       @"height" : @(rect.size.height),
-      @"parents": parents, @"role" : role ?: @""
+      @"parents" : parents,
+      @"role" : role ?: @"",
+      @"subrole" : subrole ?: @""
     });
   }
 }
