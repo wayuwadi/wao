@@ -226,11 +226,10 @@ final class WAOFlowTests: XCTestCase {
         composer.typeText("Unsent")
         own.press(forDuration: 1)
         tap(app.buttons["转小记"])
-        let body = app.textViews["noteBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 6))
-        XCTAssertEqual(body.value as? String, text)
-        tap(app.buttons["saveNote"])
-        XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        // 直接创建：不弹出编辑器与二次确认，仅出现轻量 toast
+        XCTAssertTrue(app.staticTexts["已存为小记"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.textViews["noteBody"].exists)
+        XCTAssertFalse(app.buttons["saveNote"].exists)
         XCTAssertEqual(composer.value as? String, "Unsent")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         tap(app.tabBars.buttons["小记"])
@@ -749,10 +748,7 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["converted-todo-2"].waitForExistence(timeout: 6))
         own.press(forDuration: 1)
         tap(app.buttons["转小记"])
-        let body = app.textViews["noteBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 6))
-        tap(app.buttons["saveNote"])
-        XCTAssertTrue(app.buttons["saveNote"].waitForNonExistence(timeout: 6))
+        XCTAssertFalse(app.textViews["noteBody"].waitForExistence(timeout: 1.5))
         XCTAssertTrue(app.buttons["converted-note-2"].waitForExistence(timeout: 6))
         app.terminate()
         let reopened = launch()
