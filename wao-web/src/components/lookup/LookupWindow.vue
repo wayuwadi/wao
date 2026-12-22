@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
-import type { LookupInput } from '@/composables/lookup'
+import { isImeComposing, isPlainEscape, type LookupInput } from '@/composables/lookup'
 import LookupCard from './LookupCard.vue'
 const props = defineProps<{
   read: () => Promise<{
@@ -15,6 +15,9 @@ const props = defineProps<{
   initialPinned?: boolean
 }>()
 const editor = ref<HTMLTextAreaElement>()
+const card = ref<InstanceType<typeof LookupCard>>()
+const composing = ref(false)
+let windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true
 const text = ref(''),
   error = ref(''),
   pinned = ref(Boolean(props.initialPinned)),
@@ -42,11 +45,35 @@ function back() {
 function submit() {
   if (text.value.length <= 4000) query.value = text.value.trim()
 }
+function isWindowFocused() {
+  return windowFocused && (typeof document.hasFocus !== 'function' || document.hasFocus())
+}
+function onWindowFocus() {
+  windowFocused = true
+}
+function onWindowBlur() {
+  windowFocused = false
+  composing.value = false
+}
+function onFocusIn() {
+  windowFocused = true
+}
 function key(e: KeyboardEvent) {
-  if (e.key === 'Escape' && !e.isComposing) void props.close()
+  if (!isPlainEscape(e)) return
+  if (!isWindowFocused()) return
+  if (isImeComposing(e, composing.value) || card.value?.isComposingEvent(e)) return
+  if (card.value?.dismissOpenMenu()) {
+    e.stopPropagation()
+    return
+  }
+  e.preventDefault()
+  void props.close()
 }
 onMounted(async () => {
   window.addEventListener('keydown', key)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('blur', onWindowBlur)
+  document.addEventListener('focusin', onFocusIn, true)
   try {
     const result = await props.read()
     owner.value = result.owner || ''
@@ -67,7 +94,12 @@ onMounted(async () => {
   await nextTick()
   editor.value?.focus()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', key))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', key)
+  window.removeEventListener('focus', onWindowFocus)
+  window.removeEventListener('blur', onWindowBlur)
+  document.removeEventListener('focusin', onFocusIn, true)
+})
 </script>
 <template>
   <main class="window">
@@ -80,7 +112,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
           v-model="text"
           placeholder="输入或粘贴单词、短语或句子"
           aria-label="待查文字"
-          @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+          @blur="composing = false"
+          @keydown.enter.exact="!isImeComposing($event, composing) && ($event.preventDefault(), submit())"
         />
         <div class="compose-foot">
           <p class="compose-hint">
@@ -94,6 +129,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
     </div>
     <LookupCard
       v-else
+      ref="card"
       embedded
       back-label="继续查词"
       :input="{ text: query, action, owner }"

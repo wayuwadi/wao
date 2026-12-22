@@ -379,3 +379,249 @@ it('划词浮条在触发 copy 事件后立即收起，已展开的查词卡片�
   expect(document.querySelector('.lookup-card')).not.toBeNull()
   host.unmount()
 })
+
+it('LookupWindow 在普通态、置顶态和正文划选态按 Esc 均可关闭，失焦时不误关', async () => {
+  vi.mocked(lookup).mockResolvedValue({
+    word: { ...word, term: 'Composio', meaning: 'n. Composio。\n解释：Composio 是一个面向 AI 智能体的工具集成平台。' },
+    answer: 'n. Composio。\n解释：Composio 是一个面向 AI 智能体的工具集成平台。',
+    pending: false,
+  })
+  const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const composeWin = mount(LookupWindow, {
+    props: {
+      read: async () => ({ text: '', permission: true, owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close,
+    },
+  })
+  await flushPromises()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+  composeWin.unmount()
+
+  close.mockClear()
+  const win = mount(LookupWindow, {
+    attachTo: document.body,
+    props: {
+      read: async () => ({ text: 'Composio', permission: true, action: 'translate', owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close,
+      initialPinned: true,
+    },
+  })
+  await flushPromises()
+  expect(win.get('[aria-label="取消固定"]').attributes('aria-pressed')).toBe('true')
+
+  // 置顶态按 Esc 直接关闭
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+
+  // 正文划选高亮态 + 置顶态按 Esc 依然直接关闭
+  close.mockClear()
+  const explainText = win.get('.explanation p').element.firstChild!
+  const range = new Range()
+  range.setStart(explainText, 0)
+  range.setEnd(explainText, 8)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+  expect(window.getSelection()!.toString()).toBe('Composio')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+
+  // 窗口失焦时不误关，恢复聚焦后按 Esc 可关闭
+  close.mockClear()
+  window.dispatchEvent(new Event('blur'))
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).not.toHaveBeenCalled()
+
+  hasFocusSpy.mockReturnValue(false)
+  window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).not.toHaveBeenCalled()
+
+  hasFocusSpy.mockReturnValue(true)
+  window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+
+  window.getSelection()?.removeAllRanges()
+  hasFocusSpy.mockRestore()
+  win.unmount()
+})
+
+it('LookupWindow 语言菜单展开时先收起菜单再按关闭，原生菜单关闭后一次 Esc 即关闭', async () => {
+  vi.mocked(lookup).mockResolvedValue({
+    word: { ...word, term: 'Composio', meaning: 'n. Composio。' },
+    answer: 'n. Composio。',
+    pending: false,
+  })
+  const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const win = mount(LookupWindow, {
+    attachTo: document.body,
+    props: {
+      read: async () => ({ text: 'Composio', permission: true, action: 'translate', owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close,
+      initialPinned: true,
+    },
+  })
+  await flushPromises()
+  const select = win.get('select[aria-label="翻译成"]')
+
+  // 鼠标打开下拉菜单：第 1 次 Esc 仅收起菜单，第 2 次 Esc 关闭浮窗
+  await select.trigger('mousedown', { button: 0 })
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).not.toHaveBeenCalled()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+
+  // 键盘打开下拉菜单：第 1 次 Esc 仅收起菜单，第 2 次 Esc 关闭浮窗
+  close.mockClear()
+  await select.trigger('keydown', { key: 'ArrowDown' })
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).not.toHaveBeenCalled()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+
+  // macOS 原生 NSMenu 关闭通知到达后，下一次 Esc 立即关窗
+  close.mockClear()
+  await select.trigger('mousedown', { button: 0 })
+  window.dispatchEvent(new Event('wao-native-menu-closed'))
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(close).toHaveBeenCalledTimes(1)
+
+  hasFocusSpy.mockRestore()
+  win.unmount()
+})
+
+it('LookupWindow 在输入法组词态按 Esc 不关闭浮窗，结束组词后可正常关闭', async () => {
+  vi.mocked(lookup).mockResolvedValue({
+    word: { ...word, term: 'Composio', meaning: 'n. Composio。' },
+    answer: 'n. Composio。',
+    pending: false,
+  })
+  const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const close = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const composeWin = mount(LookupWindow, {
+    attachTo: document.body,
+    props: {
+      read: async () => ({ text: '', permission: true, owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close,
+    },
+  })
+  await flushPromises()
+  const editor = composeWin.get('textarea[aria-label="待查文字"]')
+  await editor.trigger('compositionstart')
+  editor.element.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  )
+  expect(close).not.toHaveBeenCalled()
+  editor.element.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }),
+  )
+  expect(close).not.toHaveBeenCalled()
+  await editor.trigger('compositionend')
+  editor.element.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  )
+  expect(close).toHaveBeenCalledTimes(1)
+  composeWin.unmount()
+
+  close.mockClear()
+  const win = mount(LookupWindow, {
+    attachTo: document.body,
+    props: {
+      read: async () => ({ text: 'Composio', permission: true, action: 'translate', owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close,
+      initialPinned: true,
+    },
+  })
+  await flushPromises()
+  const followUp = win.get('input[aria-label="继续提问"]')
+  followUp.element.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Escape',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  )
+  expect(close).not.toHaveBeenCalled()
+  followUp.element.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }),
+  )
+  expect(close).not.toHaveBeenCalled()
+  await followUp.trigger('compositionstart')
+  followUp.element.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  )
+  expect(close).not.toHaveBeenCalled()
+  await followUp.trigger('compositionend')
+  followUp.element.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  )
+  expect(close).toHaveBeenCalledTimes(1)
+  hasFocusSpy.mockRestore()
+  win.unmount()
+})
+
+it('LookupHost 支持置顶划选态 Esc 关闭，并保护失焦、菜单展开与 IME 组词态', async () => {
+  localStorage.setItem('wao-lookup-disclosure:a', '1')
+  vi.mocked(lookup).mockResolvedValue({
+    word: { ...word, term: 'Composio', meaning: 'n. Composio。\n解释：Composio 工具集成平台。' },
+    answer: 'n. Composio。\n解释：Composio 工具集成平台。',
+    pending: false,
+  })
+  const host = mount(LookupHost)
+  openLookup({ text: 'Composio' })
+  await flushPromises()
+
+  // 开启置顶并划选解释文字
+  const pinBtn = document.querySelector<HTMLButtonElement>('button[aria-label="固定"]')!
+  pinBtn.click()
+  await flushPromises()
+  expect(document.querySelector('button[aria-label="取消固定"]')?.getAttribute('aria-pressed')).toBe('true')
+  const explainText = document.querySelector('.explanation p')!.firstChild!
+  const range = new Range()
+  range.setStart(explainText, 0)
+  range.setEnd(explainText, 8)
+  window.getSelection()!.removeAllRanges()
+  window.getSelection()!.addRange(range)
+
+  // 失焦时不误关
+  const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await flushPromises()
+  expect(document.querySelector('.lookup-card')).not.toBeNull()
+  hasFocusSpy.mockReturnValue(true)
+
+  // 语言菜单展开先收起再关
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="翻译成"]')!
+  select.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await flushPromises()
+  expect(document.querySelector('.lookup-card')).not.toBeNull()
+
+  // 继续提问 IME 组词态不关闭浮层
+  const followUp = document.querySelector<HTMLInputElement>('input[aria-label="继续提问"]')!
+  followUp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }))
+  followUp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }))
+  followUp.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+  followUp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await flushPromises()
+  expect(document.querySelector('.lookup-card')).not.toBeNull()
+  followUp.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+
+  // 结束组词后，即使仍置顶且有文字划选，按 Esc 直接关闭浮层
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await flushPromises()
+  expect(document.querySelector('.lookup-card')).toBeNull()
+
+  window.getSelection()?.removeAllRanges()
+  hasFocusSpy.mockRestore()
+  host.unmount()
+})

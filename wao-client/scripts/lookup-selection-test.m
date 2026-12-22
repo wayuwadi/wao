@@ -117,6 +117,77 @@ int main(void) {
         CFRelease(leaf);
         CFRelease(area);
         CFRelease(focus);
-        puts("AX range, focused selection, WAO process and protected input guards OK");
+
+        NSView *parentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+        NSView *childView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 50, 50)];
+        NSView *siblingView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 50, 50)];
+        NSWindow *dummyWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+                                                            styleMask:NSWindowStyleMaskTitled
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:NO];
+        [parentView addSubview:childView];
+        assert(wao_lookup_responder_in_view(parentView, parentView));
+        assert(wao_lookup_responder_in_view(childView, parentView));
+        assert(!wao_lookup_responder_in_view(siblingView, parentView));
+        assert(!wao_lookup_responder_in_view(dummyWindow, parentView));
+        assert(!wao_lookup_responder_in_view(nil, parentView));
+        assert(!wao_lookup_responder_has_marked_text(parentView));
+        assert(!wao_lookup_responder_has_marked_text(nil));
+
+        WaoLookupEscapeContext base = {
+            .isKeyDown = YES,
+            .keyCode = 53,
+            .modifierFlags = 0,
+            .isRepeat = NO,
+            .windowIsKey = YES,
+            .windowMatchesEvent = YES,
+            .hasAttachedSheet = NO,
+            .menuTracking = NO,
+            .responderInWebView = NO,
+            .responderHasMarkedText = NO,
+        };
+        assert(wao_lookup_decide_escape(base) == WaoLookupEscapeCloseWindow);
+
+        WaoLookupEscapeContext ctx = base;
+        ctx.responderInWebView = YES;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.windowIsKey = NO;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.windowMatchesEvent = NO;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.hasAttachedSheet = YES;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.menuTracking = YES;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.responderHasMarkedText = YES;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.isRepeat = YES;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.keyCode = 36;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        ctx = base; ctx.isKeyDown = NO;
+        assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+
+        NSEventModifierFlags mods[] = {
+            NSEventModifierFlagCommand,
+            NSEventModifierFlagControl,
+            NSEventModifierFlagOption,
+            NSEventModifierFlagShift,
+        };
+        for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+            ctx = base;
+            ctx.modifierFlags = mods[i];
+            assert(wao_lookup_decide_escape(ctx) == WaoLookupEscapePassThrough);
+        }
+
+        puts("AX range, focused selection, WAO process, protected input and escape guards OK");
     }
 }

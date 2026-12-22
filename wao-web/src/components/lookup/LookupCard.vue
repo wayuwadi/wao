@@ -5,6 +5,8 @@ import { invalidateWordbook } from '@/composables/wordbookCache'
 import { bookmarkWord, lookup, retryWord, type LookupResult, type Language } from '@/api/lookup'
 import {
   defaultTarget,
+  isImeComposing,
+  isPlainEscape,
   parseLookupDefinition,
   shortEnglish,
   type LookupInput,
@@ -28,6 +30,9 @@ const busy = ref(false),
   question = ref(''),
   reply = ref(''),
   copied = ref('')
+const langSelect = ref<HTMLSelectElement>()
+const langMenuOpen = ref(false)
+const composing = ref(false)
 const confirm = ref(props.confirm && !props.input.word)
 const action = ref(props.input.action)
 const owner = props.input.owner || ''
@@ -76,10 +81,64 @@ let requestId = crypto.randomUUID()
 let alive = true
 let switched = false
 const { voice, pronounce } = useLookupVoice()
+function closeLangMenu() {
+  langMenuOpen.value = false
+}
+function onLangMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || busy.value || result.value?.pending) return
+  langMenuOpen.value = !langMenuOpen.value
+}
+function onLangKeydown(e: KeyboardEvent) {
+  if (busy.value || result.value?.pending || isImeComposing(e)) return
+  if (e.key === 'Enter' && langMenuOpen.value) {
+    langMenuOpen.value = false
+    return
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    (e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter')
+  ) {
+    langMenuOpen.value = true
+  }
+}
+function onLangChange() {
+  langMenuOpen.value = false
+  changeTarget()
+}
+function isComposingEvent(event: KeyboardEvent) {
+  return isImeComposing(event, composing.value)
+}
+function dismissOpenMenu() {
+  if (!langMenuOpen.value) return false
+  langMenuOpen.value = false
+  langSelect.value?.blur()
+  return true
+}
+function onCardKeydown(event: KeyboardEvent) {
+  if (!isPlainEscape(event)) return
+  if (isComposingEvent(event)) {
+    event.stopPropagation()
+    return
+  }
+  if (dismissOpenMenu()) {
+    event.stopPropagation()
+    return
+  }
+  if (props.embedded) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('close')
+}
+defineExpose({ isComposingEvent, dismissOpenMenu })
 onBeforeUnmount(() => {
   alive = false
+  window.removeEventListener('wao-native-menu-closed', closeLangMenu)
+  window.removeEventListener('blur', closeLangMenu)
 })
 onMounted(() => {
+  window.addEventListener('wao-native-menu-closed', closeLangMenu)
+  window.addEventListener('blur', closeLangMenu)
   const word = props.input.word
   if (word) result.value = { word, answer: word.meaning, pending: false }
   else if (!confirm.value) void run()
@@ -167,7 +226,7 @@ async function copy() {
     :class="{ embedded }"
     role="dialog"
     aria-label="查词与翻译"
-    @keydown.esc.stop="emit('close')"
+    @keydown="onCardKeydown"
   >
     <header class="card-header">
       <div class="header-lead">
@@ -185,10 +244,14 @@ async function copy() {
       <div class="header-tools">
         <label v-if="action !== 'explain'" class="lang-choice">
           <select
+            ref="langSelect"
             v-model="target"
             :disabled="busy || result?.pending"
             aria-label="翻译成"
-            @change="changeTarget"
+            @mousedown="onLangMouseDown"
+            @keydown="onLangKeydown"
+            @change="onLangChange"
+            @blur="closeLangMenu"
           >
             <option value="ZH">中文</option>
             <option value="EN">英语</option>
@@ -335,6 +398,9 @@ async function copy() {
           placeholder="继续提问"
           maxlength="500"
           :disabled="busy"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+          @blur="composing = false"
         />
         <button
           type="submit"

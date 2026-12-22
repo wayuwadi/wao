@@ -14,6 +14,20 @@ export interface LookupInput {
 export function openLookup(input: LookupInput) {
   if (input.text.trim()) window.dispatchEvent(new CustomEvent('wao-lookup', { detail: input }))
 }
+export function isPlainEscape(event: KeyboardEvent) {
+  return (
+    event.key === 'Escape' &&
+    !event.repeat &&
+    !event.defaultPrevented &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey
+  )
+}
+export function isImeComposing(event: KeyboardEvent, composing = false) {
+  return composing || event.isComposing || event.keyCode === 229
+}
 export function lookupSentence(source: string, start: number, end: number) {
   const delimiter = /[。！？.!?\n]/
   const before =

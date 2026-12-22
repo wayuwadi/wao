@@ -2,7 +2,13 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
-import { readLookupSelection, shortEnglish, type LookupInput } from '@/composables/lookup'
+import {
+  isImeComposing,
+  isPlainEscape,
+  readLookupSelection,
+  shortEnglish,
+  type LookupInput,
+} from '@/composables/lookup'
 import { readLookupOptions } from '@/composables/lookupPreferences'
 import LookupCard from './LookupCard.vue'
 
@@ -24,6 +30,7 @@ function accept() {
   }
 }
 const host = ref<HTMLElement>()
+const card = ref<InstanceType<typeof LookupCard>>()
 const input = shallowRef<LookupInput>()
 const active = ref(false),
   pinned = ref(false),
@@ -104,11 +111,16 @@ watch(
   { flush: 'sync' },
 )
 function escape(e: KeyboardEvent) {
-  if (e.key === 'Escape' && input.value && !e.isComposing) {
+  if (!input.value || !isPlainEscape(e)) return
+  if (typeof document.hasFocus === 'function' && !document.hasFocus()) return
+  if (isImeComposing(e) || (active.value && card.value?.isComposingEvent(e))) return
+  if (active.value && card.value?.dismissOpenMenu()) {
     e.stopPropagation()
-    e.preventDefault()
-    close()
+    return
   }
+  e.stopPropagation()
+  e.preventDefault()
+  close()
 }
 function keyboard(e: KeyboardEvent) {
   if (!e.isComposing && e.shiftKey && e.key.startsWith('Arrow')) selected(e)
@@ -144,6 +156,7 @@ onBeforeUnmount(() => {
     <div v-if="input" ref="host" class="lookup-host" :class="{ active }" :style="position">
       <LookupCard
         v-if="active"
+        ref="card"
         :key="generation"
         :input="input"
         :confirm="!accepted"

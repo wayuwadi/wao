@@ -1,6 +1,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #include <libproc.h>
 #include <stdbool.h>
 #include <string.h>
@@ -342,4 +343,194 @@ void wao_lookup_monitor(uint64_t token, WaoAction callback) {
         bar.callback = callback;
         [bar start];
     });
+}
+
+@protocol WaoLookupJSView <NSObject>
+- (void)evaluateJavaScript:(NSString *)javaScriptString
+         completionHandler:(void (^)(id, NSError *))completionHandler;
+@end
+
+typedef struct {
+    BOOL isKeyDown;
+    unsigned short keyCode;
+    NSEventModifierFlags modifierFlags;
+    BOOL isRepeat;
+    BOOL windowIsKey;
+    BOOL windowMatchesEvent;
+    BOOL hasAttachedSheet;
+    BOOL menuTracking;
+    BOOL responderInWebView;
+    BOOL responderHasMarkedText;
+} WaoLookupEscapeContext;
+
+typedef NS_ENUM(NSInteger, WaoLookupEscapeAction) {
+    WaoLookupEscapePassThrough = 0,
+    WaoLookupEscapeCloseWindow = 1,
+};
+
+static BOOL wao_lookup_responder_in_view(NSResponder *responder, NSView *view) {
+    if (!responder || !view) return NO;
+    return responder == view ||
+        ([responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:view]);
+}
+
+static BOOL wao_lookup_responder_has_marked_text(NSResponder *responder) {
+    if (!responder || ![responder conformsToProtocol:@protocol(NSTextInputClient)]) return NO;
+    return [(id<NSTextInputClient>)responder hasMarkedText];
+}
+
+static WaoLookupEscapeAction wao_lookup_decide_escape(WaoLookupEscapeContext ctx) {
+    if (!ctx.isKeyDown || ctx.keyCode != 53 || ctx.isRepeat) {
+        return WaoLookupEscapePassThrough;
+    }
+    NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                     NSEventModifierFlagOption | NSEventModifierFlagShift;
+    if ((ctx.modifierFlags & modifiers) != 0) {
+        return WaoLookupEscapePassThrough;
+    }
+    if (!ctx.windowIsKey || !ctx.windowMatchesEvent || ctx.hasAttachedSheet) {
+        return WaoLookupEscapePassThrough;
+    }
+    if (ctx.menuTracking || ctx.responderHasMarkedText) {
+        return WaoLookupEscapePassThrough;
+    }
+    if (!ctx.responderInWebView) {
+        return WaoLookupEscapeCloseWindow;
+    }
+    return WaoLookupEscapePassThrough;
+}
+
+static const void *kWaoLookupEscapeMonitorKey = &kWaoLookupEscapeMonitorKey;
+
+@interface WaoLookupEscapeMonitor : NSObject
+@property(nonatomic, weak) NSView *webView;
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, strong) id keyMonitor;
+@property(nonatomic, strong) id menuBeginObserver;
+@property(nonatomic, strong) id menuEndObserver;
+@property(nonatomic, strong) id willCloseObserver;
+@property(nonatomic) NSInteger menuTrackingDepth;
+- (void)stop;
+@end
+
+@implementation WaoLookupEscapeMonitor
+- (void)removeObservers {
+    if (_keyMonitor) {
+        [NSEvent removeMonitor:_keyMonitor];
+        _keyMonitor = nil;
+    }
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (_menuBeginObserver) {
+        [center removeObserver:_menuBeginObserver];
+        _menuBeginObserver = nil;
+    }
+    if (_menuEndObserver) {
+        [center removeObserver:_menuEndObserver];
+        _menuEndObserver = nil;
+    }
+    if (_willCloseObserver) {
+        [center removeObserver:_willCloseObserver];
+        _willCloseObserver = nil;
+    }
+}
+
+- (void)stop {
+    [self removeObservers];
+    self.menuTrackingDepth = 0;
+    NSView *view = self.webView;
+    self.webView = nil;
+    self.window = nil;
+    if (view) {
+        objc_setAssociatedObject(view, kWaoLookupEscapeMonitorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+- (void)dealloc {
+    [self removeObservers];
+}
+@end
+
+void wao_install_lookup_escape(void *ptr) {
+    if (!ptr) return;
+    dispatch_block_t install = ^{
+        NSView *view = (__bridge NSView *)ptr;
+        NSWindow *window = view.window;
+        if (!view || !window) return;
+        if (objc_getAssociatedObject(view, kWaoLookupEscapeMonitorKey)) return;
+
+        WaoLookupEscapeMonitor *monitor = [WaoLookupEscapeMonitor new];
+        monitor.webView = view;
+        monitor.window = window;
+        objc_setAssociatedObject(view, kWaoLookupEscapeMonitorKey, monitor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        __weak WaoLookupEscapeMonitor *weakMonitor = monitor;
+        __weak NSView *weakView = view;
+
+        monitor.menuBeginObserver = [center addObserverForName:NSMenuDidBeginTrackingNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *__unused note) {
+            WaoLookupEscapeMonitor *strong = weakMonitor;
+            if (strong) strong.menuTrackingDepth++;
+        }];
+
+        monitor.menuEndObserver = [center addObserverForName:NSMenuDidEndTrackingNotification
+                                                      object:nil
+                                                       queue:NSOperationQueue.mainQueue
+                                                  usingBlock:^(NSNotification *__unused note) {
+            WaoLookupEscapeMonitor *strong = weakMonitor;
+            if (strong && strong.menuTrackingDepth > 0) strong.menuTrackingDepth--;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSView *targetView = weakView;
+                if (targetView && [targetView respondsToSelector:@selector(evaluateJavaScript:completionHandler:)]) {
+                    [(id<WaoLookupJSView>)targetView
+                        evaluateJavaScript:@"window.dispatchEvent(new Event('wao-native-menu-closed'));void 0"
+                         completionHandler:nil];
+                }
+            });
+        }];
+
+        monitor.willCloseObserver = [center addObserverForName:NSWindowWillCloseNotification
+                                                        object:window
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *__unused note) {
+            WaoLookupEscapeMonitor *strong = weakMonitor;
+            [strong stop];
+        }];
+
+        monitor.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                   handler:^NSEvent *(NSEvent *event) {
+            WaoLookupEscapeMonitor *strong = weakMonitor;
+            NSView *strongView = strong.webView;
+            NSWindow *strongWindow = strong.window;
+            if (!strong || !strongView || !strongWindow) return event;
+
+            NSResponder *responder = strongWindow.firstResponder;
+            BOOL menuTracking = strong.menuTrackingDepth > 0 ||
+                [NSRunLoop.currentRunLoop.currentMode isEqualToString:NSEventTrackingRunLoopMode];
+            WaoLookupEscapeContext ctx = {
+                .isKeyDown = event.type == NSEventTypeKeyDown,
+                .keyCode = event.keyCode,
+                .modifierFlags = event.modifierFlags,
+                .isRepeat = event.isARepeat,
+                .windowIsKey = strongWindow.isKeyWindow,
+                .windowMatchesEvent = event.window == strongWindow,
+                .hasAttachedSheet = strongWindow.attachedSheet != nil,
+                .menuTracking = menuTracking,
+                .responderInWebView = wao_lookup_responder_in_view(responder, strongView),
+                .responderHasMarkedText = wao_lookup_responder_has_marked_text(responder),
+            };
+            if (wao_lookup_decide_escape(ctx) == WaoLookupEscapeCloseWindow) {
+                [strongWindow performClose:nil];
+                return nil;
+            }
+            return event;
+        }];
+    };
+    if (NSThread.isMainThread) {
+        install();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), install);
+    }
 }

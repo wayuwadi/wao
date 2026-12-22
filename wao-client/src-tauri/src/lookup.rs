@@ -143,12 +143,14 @@ pub(super) fn open_with(
                 extern "C" {
                     fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
                     fn wao_activate_window(view: *mut std::ffi::c_void);
+                    fn wao_install_lookup_escape(view: *mut std::ffi::c_void);
                 }
                 unsafe {
                     if prev_external_pid > 0 {
                         wao_set_window_return_pid(view.inner(), prev_external_pid);
                     }
                     wao_activate_window(view.inner());
+                    wao_install_lookup_escape(view.inner());
                 }
             });
             let handle = app.clone();
@@ -294,6 +296,30 @@ mod tests {
         assert!(!allowed("POST", "/api/wordbook/search"));
         assert!(!allowed("GET", "/api/lookup"));
         assert!(!allowed("POST", "/api/lookup/../vault/retry"));
+    }
+
+    #[test]
+    fn lookup_capability_is_registered_and_scoped_to_lookup_windows() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let capabilities = config["app"]["security"]["capabilities"]
+            .as_array()
+            .expect("app.security.capabilities must be an array");
+        assert!(
+            capabilities.iter().any(|item| item.as_str() == Some("lookup")),
+            "tauri.conf.json must include the lookup capability"
+        );
+
+        let lookup_cap: Value =
+            serde_json::from_str(include_str!("../capabilities/lookup.json")).unwrap();
+        assert_eq!(lookup_cap["identifier"], json!("lookup"));
+        assert_eq!(lookup_cap["webviews"], json!(["lookup-*"]));
+        let permissions = lookup_cap["permissions"]
+            .as_array()
+            .expect("lookup.json permissions must be an array");
+        assert!(permissions.iter().any(|p| p.as_str() == Some("core:window:allow-close")));
+        assert!(permissions
+            .iter()
+            .any(|p| p.as_str() == Some("core:window:allow-set-always-on-top")));
     }
 
     #[cfg(target_os = "macos")]
