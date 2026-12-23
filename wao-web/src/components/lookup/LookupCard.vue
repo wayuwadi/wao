@@ -14,6 +14,7 @@ import {
 import LookupIpa from './LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import { renderLookupInlineMarkdown } from '@/utils/lookupMarkdown'
 
 const props = defineProps<{
   input: LookupInput
@@ -315,13 +316,17 @@ async function copy() {
         <div class="answer">
           <p class="meaning">
             <span v-if="parsedAnswer.part" class="part">{{ parsedAnswer.part }}</span
-            >{{ parsedAnswer.meaning }}
+            ><span class="rich-inline" v-html="renderLookupInlineMarkdown(parsedAnswer.meaning)" />
           </p>
           <div v-if="parsedAnswer.explain" class="explanation">
             <span class="explain-label">解释</span>
-            <p>{{ parsedAnswer.explain }}</p>
+            <p class="rich-inline" v-html="renderLookupInlineMarkdown(parsedAnswer.explain)" />
           </div>
-          <p v-if="parsedAnswer.example" class="collocation">{{ parsedAnswer.example }}</p>
+          <p
+            v-if="parsedAnswer.example"
+            class="collocation rich-inline"
+            v-html="renderLookupInlineMarkdown(parsedAnswer.example)"
+          />
         </div>
         <div class="meta-bar">
           <small v-if="result.word" class="saved" title="已收录到我的单词本">
@@ -373,7 +378,7 @@ async function copy() {
             </button>
           </div>
         </div>
-        <p v-if="reply" class="reply">{{ reply }}</p>
+        <p v-if="reply" class="reply rich-inline" v-html="renderLookupInlineMarkdown(reply)" />
       </template>
       <p v-if="busy" class="status-text">
         正在{{ collecting || result?.pending ? '收录' : result ? '回答' : '查询' }}…
@@ -658,6 +663,21 @@ select:disabled {
   font-size: var(--wao-font-body);
   line-height: 1.6;
   color: var(--wao-text);
+}
+.rich-inline :deep(strong) {
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.rich-inline :deep(em) {
+  font-style: italic;
+}
+.rich-inline :deep(code) {
+  padding: 1px 5px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-primary-text);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
 }
 .part {
   display: inline-block;

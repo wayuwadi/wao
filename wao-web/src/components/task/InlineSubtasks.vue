@@ -514,9 +514,9 @@ small {
   align-items: center;
   height: 20px;
   padding: 0 8px;
-  border: 1px solid #338fe5;
-  border-radius: 10px;
-  color: #338fe5;
+  border: 1px solid var(--wao-link);
+  border-radius: var(--wao-radius-pill);
+  color: var(--wao-link);
   font-size: var(--wao-font-caption);
   line-height: 1;
   white-space: nowrap;
@@ -529,8 +529,8 @@ small {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  color: #fff;
-  font-size: 10px;
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-caption);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -587,7 +587,7 @@ small {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--wao-bg-card);
   transition: transform 0.15s;
 }
 .done-switch[aria-checked='true'] .track {

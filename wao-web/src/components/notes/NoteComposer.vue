@@ -1064,7 +1064,10 @@ button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2p
 .note-composer.quick-layout:not(.fullscreen) .editor-space :deep(.block-controls .md-body) { padding-inline-start: 0; }
 .note-composer.simple:not(.fullscreen) .editor-space :deep(.block-drag-handle),
 .note-composer.quick-layout:not(.fullscreen) .editor-space :deep(.block-drag-handle) { display: none; }
-.simple .save-hint { font-size:var(--wao-font-caption); }
+.simple .save-hint { font-size:var(--wao-font-caption); color:var(--wao-text-3); }
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .simple .save-hint { display: none; }
+}
 .simple .composer-footer-row { display:flex; flex-wrap:wrap; }
 .simple .composer-feedback { flex:1; order:1; }
 .simple .note-save-options { display:contents; }

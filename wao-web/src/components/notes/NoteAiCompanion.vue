@@ -1158,13 +1158,14 @@ pre,
 .draft-warning {
   margin: 8px 14px;
   padding: 10px;
-  border-radius: 8px;
-  background: var(--wao-bg-sub);
-  color: var(--wao-danger-text, #b42318);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
   line-height: 1.7;
 }
 .draft-warning {
-  color: #9b743c;
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
 }
 .companion-settings {
   padding: 12px 16px;

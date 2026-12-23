@@ -197,7 +197,7 @@ onBeforeUnmount(() => {
   line-height: 1.8;
 }
 .discovery-preference p {
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
 }
 .discovery-preference label {
   display: flex;

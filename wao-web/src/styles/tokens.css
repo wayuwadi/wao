@@ -18,7 +18,7 @@
   --wao-link: #1677ff;
   --wao-link-hover-bg: rgba(22, 119, 255, 0.1);
   --wao-primary-soft: #e7ebfa;
-  --wao-primary-soft-2: #e9edfb;
+  --wao-primary-soft-2: #dce3fa;
   --wao-primary-tint: #f7f9fe;
   --wao-primary-line: #d9dff6;
   --wao-on-primary: #ffffff;
@@ -70,16 +70,24 @@
   --wao-success-strong: #257a50;
   --wao-success-bg: #e8f5ee;
   --wao-success-line: #cbe9d9;
-  --wao-note-save: #00b96b;
-  --wao-note-save-hover: #00a35e;
+  --wao-note-save: #00824b;
+  --wao-note-save-hover: #006e3f;
   --wao-warning: #d9a13b;
-  --wao-warning-strong: #a96a10;
+  --wao-warning-strong: #9a5e0a;
   --wao-warning-bg: #fbf3e4;
   --wao-warning-line: #e5d3a8;
   --wao-danger: #d65454;
   --wao-danger-strong: #bc4141;
   --wao-danger-bg: #fbebeb;
   --wao-danger-line: #f0c9c9;
+
+  /* 任务 / 项目语义状态色 */
+  --wao-status-paused-bg: #f4f1ee;
+  --wao-status-paused-fg: #6b5e52;
+  --wao-status-collecting-bg: #faecf4;
+  --wao-status-collecting-fg: #9c3472;
+  --wao-status-ai-bg: #f1ecfb;
+  --wao-status-ai-fg: #6338b5;
 
   /* 人生领域色 */
   --wao-area-career: #4358d6;
@@ -121,14 +129,24 @@
   --wao-water-rest-timer-size: 32px;
 
   /* 优先级色（复用语义对） */
-  --wao-p0: #d65454;
+  --wao-p0: #bc4141;
   --wao-p0-bg: #fbebeb;
-  --wao-p1: #a96a10;
+  --wao-p1: #9a5e0a;
   --wao-p1-bg: #fbf3e4;
   --wao-p2: #4358d6;
   --wao-p2-bg: #eef1fc;
   --wao-p3: #5a5e6b;
   --wao-p3-bg: #f0f1f4;
+
+  /* 浮层层级阶梯 */
+  --wao-z-sticky: 20;
+  --wao-z-dropdown: 1100;
+  --wao-z-panel: 1200;
+  --wao-z-popover: 2000;
+  --wao-z-reminder: 2600;
+  --wao-z-modal: 3000;
+  --wao-z-reaction: 3100;
+  --wao-z-toast: 4200;
 
   /* 兼容已有组件的语义别名；引用原始 token，随主题一同解析。 */
   --wao-text-1: var(--wao-text);
@@ -458,7 +476,7 @@
   --wao-link: #58a6ff;
   --wao-link-hover-bg: rgba(88, 166, 255, 0.16);
   --wao-primary-soft: rgba(96, 122, 255, 0.16);
-  --wao-primary-soft-2: rgba(96, 122, 255, 0.12);
+  --wao-primary-soft-2: rgba(96, 122, 255, 0.24);
   --wao-primary-tint: #252525;
   --wao-primary-line: rgba(130, 152, 255, 0.3);
 
@@ -507,8 +525,8 @@
   --wao-success-strong: #6ac295;
   --wao-success-bg: #143425;
   --wao-success-line: #24563b;
-  --wao-note-save: #16a36a;
-  --wao-note-save-hover: #1cb878;
+  --wao-note-save: #0d8552;
+  --wao-note-save-hover: #0a7346;
   --wao-cal-text: #e8e8e8;
   --wao-cal-text-muted: #9e9e9e;
   --wao-cal-time-text: #7c818c;
@@ -530,6 +548,14 @@
   --wao-danger-strong: #f28a8a;
   --wao-danger-bg: #381515;
   --wao-danger-line: #5a2525;
+
+  /* 任务 / 项目语义状态色（标准深色） */
+  --wao-status-paused-bg: #2e2924;
+  --wao-status-paused-fg: #cfc2b4;
+  --wao-status-collecting-bg: #361d2c;
+  --wao-status-collecting-fg: #f09bc8;
+  --wao-status-ai-bg: #271e3b;
+  --wao-status-ai-fg: #c2a5ff;
 
   /* 人生领域色保持色相，适度提亮 */
   --wao-area-career: #5b6fe8;
@@ -859,7 +885,8 @@
   --wao-text-2: var(--wao-time-text-2);
   --wao-text-3: var(--wao-time-text-3);
   --wao-text-weak: #6f85a8;
-  --wao-primary: #7c96f6;
+  --wao-primary: #5365d8;
+  --wao-primary-hover: #4658cc;
   --wao-primary-text: var(--wao-time-accent-bright);
   --wao-primary-soft: var(--wao-time-accent-soft);
   --wao-primary-line: var(--wao-time-border-strong);
@@ -961,6 +988,8 @@
   --wao-success-strong: #67f0c0;
   --wao-success-bg: #0d2d28;
   --wao-success-line: #1d5c50;
+  --wao-note-save: #0b7e50;
+  --wao-note-save-hover: #096d45;
   --wao-warning: #f6c453;
   --wao-warning-strong: #ffd67a;
   --wao-warning-bg: #2d2410;
@@ -969,6 +998,12 @@
   --wao-danger-strong: #ff94a5;
   --wao-danger-bg: #331320;
   --wao-danger-line: #65253d;
+  --wao-status-paused-bg: #1e2438;
+  --wao-status-paused-fg: #c4cfdf;
+  --wao-status-collecting-bg: #321833;
+  --wao-status-collecting-fg: #ff9fd3;
+  --wao-status-ai-bg: #221b47;
+  --wao-status-ai-fg: #c6b0ff;
   --wao-conv-orca-fg: #56e4ff;
   --wao-conv-orca-bg: #0e2b38;
   --wao-conv-orca-line: #1f5c73;

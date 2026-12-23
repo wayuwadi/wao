@@ -666,7 +666,7 @@ watch(() => true, load, { immediate: true })
 button { font: inherit; }
 .refresh-btn, .ghost, .primary, .deepseek-btn, .gateway-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 13px; border-radius: 9px; cursor: pointer; font-size: var(--wao-font-body); font-weight: 650; }
 .refresh-btn, .ghost { border: 1px solid var(--wao-line); background: var(--wao-bg-card); color: var(--wao-text-2); }
-.primary { border: 1px solid var(--wao-primary); background: var(--wao-primary); color: #fff; box-shadow: 0 7px 18px rgba(71,91,216,.18); }
+.primary { border: 1px solid var(--wao-primary); background: var(--wao-primary); color: var(--wao-on-primary); box-shadow: var(--wao-shadow-card-hover); }
 .deepseek-btn { border: 1px solid var(--wao-primary); background: var(--wao-primary-soft); color: var(--wao-primary-text); }
 .gateway-btn { border: 1px solid var(--wao-area-finance); background: color-mix(in srgb, var(--wao-area-finance) 12%, var(--wao-bg-card)); color: var(--wao-area-finance); }
 button:disabled { opacity: .55; cursor: not-allowed; }
@@ -676,19 +676,21 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .confirm-card h2 { margin: 0; font-size: var(--wao-font-section); }
 .confirm-card p { margin: 9px 0 20px; color: var(--wao-text-weak); font-size: var(--wao-font-caption); line-height: 1.65; }
 .confirm-card > div:last-child { display: flex; justify-content: center; gap: 9px; }
-.danger-btn { min-height: 34px; padding: 0 14px; border: 1px solid #d94c4c; border-radius: 9px; background: #d94c4c; color: #fff; cursor: pointer; font-size: var(--wao-font-body); font-weight: 700; }
+.danger-btn { min-height: 34px; padding: 0 14px; border: 1px solid var(--wao-danger-line); border-radius: var(--wao-radius-control); background: var(--wao-danger-bg); color: var(--wao-danger-strong); cursor: pointer; font-size: var(--wao-font-body); font-weight: 700; }
 .oauth-grid { display: grid; grid-template-columns: 1fr; gap: 13px; }
 .oauth-card { position: relative; display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 14px; min-height: 112px; padding: 17px 18px; overflow: hidden; border: 1px solid var(--wao-primary-line); border-radius: 15px; background: linear-gradient(120deg,var(--wao-bg-card) 25%,var(--wao-primary-tint)); box-shadow: var(--wao-shadow-card-hover-2); }
 .oauth-card.claude { background: linear-gradient(120deg,var(--wao-bg-card) 25%,var(--wao-warning-bg)); border-color: var(--wao-warning-bg); }
-.provider-mark, .account-icon, .login-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: #202638; color: #fff; font-size: 20px; }
+.provider-mark, .account-icon, .login-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: var(--wao-radius-card); background: var(--wao-bg-sub-2); color: var(--wao-text); font-size: var(--wao-font-title); }
 .claude .provider-mark, .account-icon.claude { background: var(--wao-warning-bg); color: var(--wao-warning-strong); }
 .oauth-title { display: flex; align-items: center; gap: 8px; }
 .oauth-title b { font-size: var(--wao-font-body); }
 .oauth-title span { padding: 3px 7px; border-radius: 10px; background: var(--wao-primary-soft); color: var(--wao-primary-text); font-size: var(--wao-font-body); font-weight: 700; }
 .claude .oauth-title span { background: var(--wao-warning-bg); color: var(--wao-warning-strong); }
 .oauth-copy p { margin: 7px 0 0; color: var(--wao-text-3); font-size: var(--wao-font-body); line-height: 1.55; }
-.oauth-card > button { min-height: 36px; padding: 0 13px; border: 0; border-radius: 9px; background: #8f8d88; color: #fff; cursor: pointer; font-size: var(--wao-font-body); font-weight: 700; }
-.oauth-card.codex > button { background: var(--wao-primary); }
+.oauth-card > button { min-height: 36px; padding: 0 13px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); cursor: pointer; font-size: var(--wao-font-body); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+.oauth-card > button:hover:not(:disabled) { background: var(--wao-bg-hover); }
+.oauth-card.codex > button { border-color: var(--wao-primary); background: var(--wao-primary); color: var(--wao-on-primary); }
+.oauth-card.codex > button:hover:not(:disabled) { background: var(--wao-primary-hover); }
 .login-panel { display: flex; gap: 13px; padding: 15px; border: 1px solid var(--wao-primary-line); border-radius: 13px; background: var(--wao-primary-tint); }
 .login-icon { flex: 0 0 auto; width: 36px; height: 36px; font-size: 16px; }
 .login-content { flex: 1; min-width: 0; }
@@ -768,7 +770,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--wao-primary); bo
 .quota-head span { flex: 1; color: var(--wao-text-weak); }
 .quota-head strong.ok { color: var(--wao-success-strong); }.quota-head strong.warn { color: var(--wao-warning-strong); }.quota-head strong.danger { color: var(--wao-danger-strong); }
 .quota-bar { height: 6px; margin-top: 7px; overflow: hidden; border-radius: 3px; background: var(--wao-bg-sub-2); }
-.quota-fill { display: block; height: 100%; border-radius: inherit; }.quota-fill.ok { background: #38b77d; }.quota-fill.warn { background: #e2a139; }.quota-fill.danger { background: #d85e53; }
+.quota-fill { display: block; height: 100%; border-radius: inherit; }.quota-fill.ok { background: var(--wao-success); }.quota-fill.warn { background: var(--wao-warning); }.quota-fill.danger { background: var(--wao-danger); }
 .quota small { display: block; margin-top: 6px; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .health-line { display: flex; align-items: flex-start; gap: 6px; min-height: 38px; padding: 9px 10px; border-radius: 9px; background: var(--wao-bg-sub); color: var(--wao-text-weak); font-size: var(--wao-font-caption); line-height: 1.45; }
 .health-line.failed { background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
@@ -797,7 +799,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--wao-primary); bo
 .card-buttons .delete { border-color: var(--wao-danger-line); background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
 .switch-label { display: flex; align-items: center; gap: 6px; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .toggle { position: relative; width: 34px; height: 19px; padding: 0; border: 0; border-radius: 10px; background: var(--wao-line-control); cursor: pointer; }
-.toggle span { position: absolute; top: 3px; left: 3px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18); transition: .18s; }
+.toggle span { position: absolute; top: 3px; left: 3px; width: 13px; height: 13px; border-radius: 50%; background: var(--wao-bg-card); box-shadow: var(--wao-shadow-card-hover); transition: .18s; }
 .toggle.on { background: var(--wao-primary); }.toggle.on span { transform: translateX(15px); }
 .empty-state { display: grid; place-items: center; min-height: 180px; color: var(--wao-text-weak); text-align: center; }
 .empty-state > i { font-size: 26px; }.empty-state b { margin-top: 6px; font-size: var(--wao-font-caption); }.empty-state p { margin: 4px 0; font-size: var(--wao-font-caption); }

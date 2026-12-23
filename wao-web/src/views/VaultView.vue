@@ -1132,33 +1132,33 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 .banner {
   margin-top: 12px;
   background: var(--wao-warning-bg);
-  border: 1px solid #f0e3c4;
-  border-radius: 12px;
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-card);
   padding: 11px 16px;
   display: flex;
   gap: 10px;
   font-size: var(--wao-font-caption);
-  color: #8a5b10;
+  color: var(--wao-warning-strong);
   line-height: 1.7;
 }
 .banner i {
-  font-size: 15px;
+  font-size: var(--wao-font-body);
   flex-shrink: 0;
   margin-top: 2px;
 }
 .banner.error {
   background: var(--wao-danger-bg);
-  border-color: #f3d2d2;
-  color: #a4302e;
+  border-color: var(--wao-danger-line);
+  color: var(--wao-danger-strong);
   align-items: center;
 }
 .banner.error .retry {
   margin-left: auto;
   flex-shrink: 0;
-  border: 1px solid #e6b7b6;
+  border: 1px solid var(--wao-danger-line);
   background: var(--wao-bg-card);
-  color: #a4302e;
-  border-radius: 8px;
+  color: var(--wao-danger-strong);
+  border-radius: var(--wao-radius-control);
   padding: 4px 12px;
   font-size: var(--wao-font-help);
   cursor: pointer;

@@ -1756,7 +1756,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
 .heading-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; }
 .daily-note-count { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--wao-line); border-radius: 8px; color: var(--wao-text-2); background: var(--wao-bg-card); font-size: var(--wao-font-caption); white-space: nowrap; }
 .daily-note-count i { color: var(--wao-primary-text); }
-.daily-note-count.error { color: var(--wao-danger-text, #b42318); }
+.daily-note-count.error { color: var(--wao-danger-strong); }
 .daily-note-count.error i { color: inherit; }
 .daily-note-count button { border: 0; padding: 0; background: transparent; color: var(--wao-primary-text); font: inherit; text-decoration: underline; }
 h1 { display: flex; flex: none; white-space: nowrap; gap: 10px; align-items: center; font-size: var(--wao-font-title); margin: 0; color: var(--wao-text);  font-weight: var(--wao-weight-heading); line-height: var(--wao-line-heading);}
@@ -2236,10 +2236,18 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .identity-trigger.wao-button) { order: 2; min-width: 28px; width: 28px; min-height: 28px; height: 28px; padding: 0; border-color: transparent; background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-body); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .identity-trigger.wao-button:hover) { background: var(--wao-bg-hover); border-color: transparent; color: var(--wao-primary-text); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-feedback) { order: 3; flex: 0 1 auto; margin-left: auto; gap: 6px; font-size: var(--wao-font-caption); color: var(--wao-text-weak); }
-.note-stream-composer :deep(.note-composer:not(.fullscreen) .save-hint) { font-size: var(--wao-font-caption); color: var(--wao-text-faint); }
+.note-stream-composer :deep(.note-composer:not(.fullscreen) .save-hint) { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .save-note.wao-button) { order: 4; min-height: 28px; height: 28px; padding: 0 12px; border: 1px solid var(--wao-note-save); border-radius: var(--wao-radius-control); background: var(--wao-note-save); color: var(--wao-on-primary); font-size: var(--wao-font-caption); font-weight: 500; transition: background .15s, border-color .15s, color .15s; }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .save-note.wao-button:hover:not(:disabled)) { background: var(--wao-note-save-hover); border-color: var(--wao-note-save-hover); }
 .note-stream-composer :deep(.note-composer:not(.fullscreen) .save-note.wao-button:disabled) { background: var(--wao-bg-card); border-color: var(--wao-line-control); color: var(--wao-text-faint); opacity: 1; }
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .note-stream-composer :deep(.note-composer:not(.fullscreen) .save-hint) { display: none; }
+  .tag-filter-scroll { scrollbar-width: none; }
+  .tag-filter-scroll::-webkit-scrollbar { display: none; }
+  .tag-filter { min-height: 36px; }
+  .tag-filter :deep(.label-chip),
+  .tag-filter .tag-filter-untagged { min-height: 36px; display: inline-flex; align-items: center; padding: 4px 12px; }
+}
 @media (hover: none), (pointer: coarse) {
   .note-stream-composer :deep(.note-composer:not(.fullscreen) .composer-heading button),
   .note-stream-composer :deep(.note-composer:not(.fullscreen) .identity-trigger.wao-button),

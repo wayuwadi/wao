@@ -23,7 +23,8 @@ describe('任务状态', () => {
   it('每个状态都有自己的胶囊配色与看板圆点色', () => {
     for (const st of TASK_STATUSES) {
       expect(TASK_STATUS_DOTS[st]).toMatch(/^#[0-9A-F]{6}$/i)
-      expect(statusMeta(st).bg).toMatch(/^#[0-9A-F]{6}$/i)
+      expect(statusMeta(st).bg).toMatch(/^var\(--wao-[\w-]+\)$/)
+      expect(statusMeta(st).color).toMatch(/^var\(--wao-[\w-]+\)$/)
     }
     // 新状态不能和「待办」撞成一个灰
     expect(statusMeta('AI 进行中').bg).not.toBe(statusMeta('待办').bg)
