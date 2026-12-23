@@ -559,6 +559,14 @@ actor APIClient {
                                      contentType: "multipart/form-data; boundary=\(boundary)", progress: progress), as: Int.self)
     }
 
+    /// 把小记的文字副本作为卡片消息发到会话，与网页「分享到聊天」使用同一接口和消息格式。
+    func post(_ snapshot: NoteChatSnapshot, nonce: String, to room: String) async throws -> Int {
+        let boundary = UUID().uuidString
+        let payload = snapshot.multipart(nonce: nonce, boundary: boundary)
+        return try decode(await load("/api/conversations/\(room)/files", method: .post, payload: payload,
+                                     contentType: "multipart/form-data; boundary=\(boundary)"), as: Int.self)
+    }
+
     func notes(member: String) async throws -> [Note] {
         let catalog: [Note] = try await get("/api/docs/catalog")
         return catalog.filter { $0.kbId == "kb-notes" && $0.author == member }
