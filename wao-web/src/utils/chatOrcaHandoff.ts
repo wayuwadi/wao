@@ -1,7 +1,7 @@
 import { fileUrl, type Message, type MessageAttachment, type MessageConversion, type Room } from '@/api/conversations'
 import { http } from '@/api/http'
 import { chatImageType } from '@/utils/chatImage'
-import { buildMessageSegments, type NormalizedAttachment } from '@/utils/chatMessageSegments'
+import { buildMessageSegments, stripImagePlaceholders, type NormalizedAttachment } from '@/utils/chatMessageSegments'
 import type { OrcaSendMode, OrcaStageAttachment } from '@/utils/desktopHost'
 
 export const MAX_ORCA_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -367,7 +367,11 @@ export function extractChatOrcaPayload(input: {
 }
 
 export function buildOrcaHandoffSubject(payload: ChatOrcaHandoffPayload): string {
-  const firstText = payload.messages.find((m) => m.rawBody)?.rawBody.split(/\r?\n/)[0]?.trim()
+  const firstText = payload.messages
+    .map((m) => stripImagePlaceholders(m.rawBody))
+    .find(Boolean)
+    ?.split(/\r?\n/)[0]
+    ?.trim()
   if (firstText) {
     return Array.from(firstText).slice(0, 48).join('')
   }

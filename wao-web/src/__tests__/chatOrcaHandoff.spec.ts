@@ -244,6 +244,32 @@ describe('chatOrcaHandoff 纯函数提取与脱敏', () => {
     })
     expect(resDisabled).toEqual({ synced: false, degraded: true })
   })
+
+  it('带 [图片 #N] 降级 body 的图文混排消息转 Orca 时主题干净且不与原位 [图1] 重复', () => {
+    const m = msg({
+      seq: 21,
+      body: '1. 顶部栏留白调整 [图片 #1] 参考这里',
+      richBody: '<p>1. 顶部栏留白调整 <span data-chat-attachment="0" aria-label="shot.png"></span> 参考这里</p>',
+      fileName: 'shot.png',
+      mediaType: 'image/png',
+    })
+    const payload = extractChatOrcaPayload({
+      room,
+      roomTitle: '研发评审群',
+      messages: [m],
+      pageAttachments: [],
+      allRows: [m],
+    })
+    expect(payload.messages[0]!.textWithMarkers).toContain('[图1]')
+    expect(payload.messages[0]!.textWithMarkers).not.toContain('[图片 #1]')
+    const doc = buildOrcaHandoffMarkdown(payload, {
+      includeQuotes: false,
+      selectedAttachmentIds: ['21:0'],
+      mode: 'home',
+    })
+    expect(doc.subject).toBe('1. 顶部栏留白调整 参考这里')
+    expect(doc.subject).not.toContain('[图片 #1]')
+  })
 })
 
 describe('OrcaHandoffDialog 交互与容错', () => {

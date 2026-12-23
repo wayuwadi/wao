@@ -321,4 +321,57 @@ describe('chatNotePayload', () => {
     expect(Array.from(todo.title).length).toBeLessThanOrEqual(80)
     expect(todo.desc.indexOf('i51')).toBeLessThan(todo.desc.indexOf('i52'))
   })
+
+  it('带 [图片 #N] 降级占位的图文消息转小记与转任务时，标题干净且正文不重复 [图片 #N]', () => {
+    const m = makeMessage({
+      seq: 66,
+      body: '1. 登录页改版方案 [图片 #1] 请看顶栏留白\n2. 暗色对比 [图片 #2]',
+      richBody:
+        '<p>1. 登录页改版方案 <span data-chat-attachment="0" aria-label="a.png"></span> 请看顶栏留白</p>' +
+        '<p>2. 暗色对比 <span data-chat-attachment="1" aria-label="b.png"></span></p>',
+      fileName: 'a.png',
+      mediaType: 'image/png',
+    })
+    const attachments = [
+      { idx: 0, fileName: 'a.png', mediaType: 'image/png' },
+      { idx: 1, fileName: 'b.png', mediaType: 'image/png' },
+    ]
+    const segments = buildMessageSegments({
+      body: m.body,
+      richBody: m.richBody,
+      attachments: attachments.map((att) => ({
+        ...att,
+        source: `/api/conversations/room1/files/${m.seq}/${att.idx}`,
+      })),
+    })
+    const imageUrls = new Map([
+      [chatAttachmentKey(66, 0), '/api/images/i66a/raw'],
+      [chatAttachmentKey(66, 1), '/api/images/i66b/raw'],
+    ])
+    const note = buildChatNotePayload({
+      roomId: 'room1',
+      roomTitle: '研发评审群',
+      messages: [m],
+      attachmentsFor: () => attachments,
+      segmentsFor: () => segments,
+      imageUrls,
+    })
+    expect(note.title).toBe('1. 登录页改版方案 请看顶栏留白')
+    expect(note.title).not.toContain('[图片 #1]')
+    expect(note.markdown).toContain('![a.png](/api/images/i66a/raw)')
+    expect(note.markdown).toContain('![b.png](/api/images/i66b/raw)')
+    expect(note.markdown).not.toContain('[图片 #1]')
+
+    const todo = buildChatTodoPayload({
+      roomId: 'room1',
+      roomTitle: '研发评审群',
+      messages: [m],
+      attachmentsFor: () => attachments,
+      segmentsFor: () => segments,
+      imageUrls,
+    })
+    expect(todo.title).toBe('1. 登录页改版方案 请看顶栏留白')
+    expect(todo.desc).not.toContain('[图片 #1]')
+    expect(todo.desc).toContain('![a.png](/api/images/i66a/raw)')
+  })
 })

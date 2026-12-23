@@ -398,4 +398,23 @@ describe('chatMessageClipboard', () => {
     await expect(copyChatMessagePlan(plan)).rejects.toThrow('原图读取失败')
     await expect(copyChatMessagePlan(plan)).rejects.not.toThrow('Load failed')
   })
+
+  it('带 [图片 #N] 降级 body 的图文消息复制时保持干净正文与图片，不重复 [图片 #1]', () => {
+    const plan = extractChatMessageCopyPlan({
+      message: {
+        body: '第一张图 [图片 #1] 说明',
+        richBody: '<p>第一张图 <span data-chat-attachment="0"></span> 说明</p>',
+        recalled: false,
+      },
+      segments: [
+        { kind: 'html', html: '<p>第一张图 </p>' },
+        { kind: 'images', items: [{ idx: 0, fileName: 'one.png', mediaType: 'image/png', source: roomPath }] },
+        { kind: 'html', html: '<p> 说明</p>' },
+      ],
+    })
+    expect(plan.mode).toBe('rich')
+    expect(plan.plainText).toBe('第一张图\n说明')
+    expect(plan.plainText).not.toContain('[图片 #1]')
+    expect(plan.images).toHaveLength(1)
+  })
 })
