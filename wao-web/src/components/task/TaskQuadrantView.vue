@@ -45,6 +45,10 @@ const orderingOver = ref<{ id: string; after: boolean } | null>(null)
 const adding = ref<Priority | null>(null)
 const itemActions = useProjectItemActions(() => props.itemRefs)
 const sourceId = itemActions.sourceId
+function quadrantExecutionLabel(task: Task): string {
+  const full = taskExecutionLabel(task, data.today)
+  return full.replace('（未指定时间）', '')
+}
 function locateParent(event: MouseEvent, id: string) {
   const key = props.itemRefs?.[id]?.parentKey
   if (!key) return
@@ -298,7 +302,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <span v-if="task.unfinishedSubCount" class="save-hint" :title="`仍有 ${task.unfinishedSubCount} 项子项未收尾`">{{ task.unfinishedSubCount }} 项未收尾</span>
               <div class="quadrant-meta">
                 <TaskRowLabels :tags="labels.get(itemActions.source(task.id).taskId, itemActions.source(task.id).subId).tags" />
-                <span v-if="task.start || task.startAt" class="quadrant-execution">{{ taskExecutionLabel(task, data.today) }}</span>
+                <span v-if="task.start || task.startAt" class="quadrant-execution" :title="taskExecutionLabel(task, data.today)">{{ quadrantExecutionLabel(task) }}</span>
                 <span v-if="task.due" class="quadrant-due" :style="{ color: task.dueColor }">{{ task.dueStr }}</span>
                 <button v-if="task.depth === 0 && itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent($event, task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>
                 <span v-else-if="task.depth === 0 && !hideListName" class="quadrant-project" :title="task.projName"><i class="ri-inbox-2-line"></i>{{ task.projName }}</span>
@@ -543,11 +547,18 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
     opacity: 1;
   }
 }
-.quadrant-meta { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 46%; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
+.quadrant-meta { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 52%; overflow: hidden; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
 .quadrant-meta :deep(.row-labels) { max-width: none; flex-shrink: 0; }
 .quadrant-meta :deep(.label-chip) { max-width: 72px; }
 .quadrant-task-body > .save-hint { max-width: 20%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--wao-font-help); color: var(--wao-primary-text); }
-.quadrant-due { flex-shrink: 0; }
+.quadrant-execution {
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quadrant-due { flex-shrink: 0; white-space: nowrap; }
 .quadrant-project { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quadrant-project i { margin-right: 3px; }
 .quadrant-save { display: flex; align-items: center; gap: 6px; flex: none; }
@@ -559,10 +570,12 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
 @container (max-width: 620px) {
-  .quadrant-meta:has(.row-labels) .quadrant-project { display: none; }
+  .quadrant-meta:has(.row-labels) .quadrant-project,
+  .quadrant-meta:has(.row-labels) .quadrant-execution { display: none; }
 }
 @container (max-width: 460px) {
   .quadrant-task:has(.follow-up) .quadrant-meta { display:none; }
+  .quadrant-execution { display: none; }
 }
 @container (max-width: 360px) {
   .quadrant-task-body :deep(.follow-up) { padding-inline: 0; }

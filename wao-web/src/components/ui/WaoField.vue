@@ -60,6 +60,9 @@ p {
   font-size: var(--wao-font-body);
   line-height: 1.6;
 }
+.wao-field :deep(select:not([multiple]):not([size])) {
+  padding-right: 28px;
+}
 .wao-field :deep(textarea) {
   resize: vertical;
 }

@@ -2,17 +2,18 @@
 withDefaults(
   defineProps<{
     variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'success'
+    size?: 'default' | 'small' | 'sm'
     type?: 'button' | 'submit' | 'reset'
     disabled?: boolean
     loading?: boolean
   }>(),
-  { variant: 'secondary', type: 'button', disabled: false, loading: false },
+  { variant: 'secondary', size: 'default', type: 'button', disabled: false, loading: false },
 )
 </script>
 <template>
   <button
     class="wao-button"
-    :class="`wao-button--${variant}`"
+    :class="[`wao-button--${variant}`, (size === 'small' || size === 'sm') && 'wao-button--small']"
     :type="type"
     :disabled="disabled || loading"
     :aria-busy="loading || undefined"
@@ -26,6 +27,7 @@ withDefaults(
   align-items: center;
   justify-content: center;
   gap: var(--wao-space-1);
+  flex-shrink: 0;
   min-height: var(--wao-control-height);
   padding: 8px 16px;
   border: 1px solid var(--wao-line-control);
@@ -34,7 +36,14 @@ withDefaults(
   color: var(--wao-text);
   font-size: var(--wao-font-body);
   line-height: 1.5;
+  white-space: nowrap;
   cursor: pointer;
+}
+.wao-button--small {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
 }
 .wao-button:hover:not(:disabled) {
   background: var(--wao-bg-hover);
@@ -73,6 +82,9 @@ withDefaults(
 .wao-button i {
   font-size: 16px;
 }
+.wao-button--small i {
+  font-size: var(--wao-font-body);
+}
 .wao-button[aria-busy='true'] i {
   animation: wao-button-spin 1s linear infinite;
 }
@@ -84,6 +96,10 @@ withDefaults(
 @media (pointer: coarse) {
   .wao-button {
     min-height: 44px;
+  }
+  .wao-button--small {
+    min-height: 36px;
+    padding: 6px 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,10 +1,42 @@
 <script setup lang="ts">
+import { onMounted, ref, watch } from 'vue'
 import { useToastHost, dismissToast, pauseToast, runToastAction } from '@/composables/toast'
+
 const host = useToastHost()
+const hostEl = ref<HTMLElement>()
+const nativePopover =
+  typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function'
+
+function syncTopLayer() {
+  const el = hostEl.value
+  if (!nativePopover || !el || !el.isConnected) return
+  try {
+    if (!host.items.length) {
+      if (el.matches(':popover-open')) el.hidePopover()
+      return
+    }
+    if (el.matches(':popover-open')) el.hidePopover()
+    el.showPopover()
+  } catch {
+    /* 降级依赖 --wao-z-toast 层级。 */
+  }
+}
+
+onMounted(syncTopLayer)
+watch(
+  () => host.items.map((item) => `${item.id}:${item.text}`).join('|'),
+  syncTopLayer,
+  { flush: 'post' },
+)
 </script>
 
 <template>
-  <div class="toast-host" aria-label="操作提示">
+  <div
+    ref="hostEl"
+    class="toast-host"
+    :popover="nativePopover ? 'manual' : undefined"
+    aria-label="操作提示"
+  >
     <div v-for="t in host.items" :key="t.id" class="toast" :class="{ error: t.tone === 'error' }"
       :role="t.tone === 'error' ? 'alert' : 'status'" aria-atomic="true"
       @mouseenter="pauseToast(t.id, 'pointer', true)" @mouseleave="pauseToast(t.id, 'pointer', false)"
@@ -18,7 +50,8 @@ const host = useToastHost()
 </template>
 
 <style scoped>
-.toast-host { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 6px; width: min(560px, calc(100vw - 24px)); max-height: 45dvh; overflow-y: auto; pointer-events: none; }
+.toast-host { position: fixed; inset: auto; top: 10px; left: 50%; transform: translateX(-50%); z-index: var(--wao-z-toast, 4200); margin: 0; padding: 0; border: 0; background: transparent; display: flex; flex-direction: column; align-items: center; gap: 6px; width: min(560px, calc(100vw - 24px)); max-height: 45dvh; overflow-y: auto; pointer-events: none; }
+.toast-host[popover]:not(:popover-open) { display: none; }
 .toast { display: flex; align-items: center; gap: 8px; box-sizing: border-box; max-width: 100%; flex-shrink: 0; border: 1px solid var(--wao-cal-toast-border); background: var(--wao-cal-toast-bg); color: var(--wao-cal-toast-text); border-radius: var(--wao-radius-control); padding: 7px 12px 7px 14px; font-size: var(--wao-font-help); font-weight: 500; line-height: 1.4; box-shadow: var(--wao-cal-toast-shadow); animation: waoToast .2s ease; pointer-events: auto; }
 .toast.error { border-color: var(--wao-danger-line); background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
 .toast span { min-width: 0; overflow-wrap: anywhere; }

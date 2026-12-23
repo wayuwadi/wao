@@ -491,6 +491,7 @@ function openFromPopover(item: MessageConversion) {
 .im-conv-pop-actions {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: var(--wao-space-1);
 }
 </style>

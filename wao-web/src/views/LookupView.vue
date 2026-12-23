@@ -5,6 +5,7 @@ import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { invalidateWordbook, wordbookCache } from '@/composables/wordbookCache'
 import { readLookupOptions } from '@/composables/lookupPreferences'
 import { openLookup, parseLookupDefinition, shortEnglish } from '@/composables/lookup'
+import { stripLookupMarkdown } from '@/utils/lookupMarkdown'
 import LookupIpa from '@/components/lookup/LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoCard from '@/components/ui/WaoCard.vue'
@@ -61,9 +62,19 @@ const states = [
 const filtered = computed(() => !!search.value.trim() || state.value !== 'all')
 const overLimit = computed(() => draft.value.length > 4000)
 
-// 只拆出明确的词性和搭配标记，未识别的释义按原文展示。
+// 只拆出明确的词性和搭配标记，并剥离原始 Markdown 符号避免列表裸露。
 const entries = computed(() =>
-  rows.value.map((word) => ({ word, ...parseLookupDefinition(word.meaning) })),
+  rows.value.map((word) => {
+    const parsed = parseLookupDefinition(word.meaning)
+    return {
+      word,
+      ipa: parsed.ipa,
+      part: parsed.part,
+      meaning: stripLookupMarkdown(parsed.meaning),
+      explain: stripLookupMarkdown(parsed.explain),
+      example: stripLookupMarkdown(parsed.example),
+    }
+  }),
 )
 function clearDraft() {
   draft.value = ''

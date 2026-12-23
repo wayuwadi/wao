@@ -250,8 +250,8 @@ function openSettings() {
   background: var(--wao-cyber-dot);
   box-shadow: var(--wao-cyber-dot-glow);
 }
-.wao-time-pill-wrap.is-sidebar.is-compact .wao-time-pill-dot,
-.wao-time-pill-wrap.is-chat-header:not(.is-active):not(.is-override) .wao-time-pill-dot {
+.wao-time-pill-wrap.is-sidebar.is-compact > button.wao-time-pill > .wao-time-pill-dot,
+.wao-time-pill-wrap.is-chat-header:not(.is-active):not(.is-override) > button.wao-time-pill > .wao-time-pill-dot {
   position: absolute;
   top: 4px;
   right: 4px;

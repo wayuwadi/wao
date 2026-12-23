@@ -3,6 +3,7 @@ import { offlineDrawingOwner } from '@/utils/drawingWorkspace'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
+import WaoButton from '@/components/ui/WaoButton.vue'
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
@@ -63,19 +64,18 @@ async function reconnect() {
       <h1 id="connection-heading">暂时无法连接 WAO</h1>
       <p>还无法确认登录状态，不代表你已经退出登录。请检查网络后重试，连接恢复后会继续打开原页面。</p>
       <p v-if="session.connectionError" class="error" role="alert">{{ session.connectionError }}</p>
-      <button :disabled="retrying" @click="reconnect">{{ retrying ? '正在重新连接…' : '重新连接' }}</button>
+      <WaoButton variant="primary" :loading="retrying" :disabled="retrying" @click="reconnect">
+        {{ retrying ? '正在重新连接…' : '重新连接' }}
+      </WaoButton>
       <p v-if="retrying" role="status">正在确认登录状态，请稍候。</p>
     </section>
   </main>
 </template>
 
 <style scoped>
-.connection-page { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--wao-bg-page); color: var(--wao-text); }
-section { width: min(100%, 480px); padding: 28px; border: 1px solid var(--wao-line); border-radius: 12px; background: var(--wao-bg-card); }
-h1 { font-size: 22px; margin: 0 0 16px; }
-p { line-height: 1.7; color: var(--wao-text-weak); overflow-wrap: anywhere; }
+.connection-page { min-height: 100dvh; display: grid; place-items: center; padding: var(--wao-space-3); background: var(--wao-bg-page); color: var(--wao-text); }
+section { width: min(100%, 480px); padding: 28px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); }
+h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); line-height: var(--wao-line-heading); margin: 0 0 var(--wao-space-2); color: var(--wao-text); }
+p { line-height: var(--wao-line-body); font-size: var(--wao-font-body); color: var(--wao-text-3); overflow-wrap: anywhere; }
 .error { color: var(--wao-danger-strong); }
-button { padding: 10px 18px; border: 0; border-radius: 8px; color: white; background: var(--wao-primary); cursor: pointer; }
-button:disabled { opacity: .6; cursor: wait; }
-button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 4px; }
 </style>

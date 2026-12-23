@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
 .settings-dialog-mask {
   position: fixed;
   inset: 0;
-  z-index: 3000;
+  z-index: var(--wao-z-modal, 3000);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -293,7 +293,8 @@ button:focus-visible {
     bottom: auto;
     height: var(--settings-visible-height, 100dvh);
   }
-  .settings-dialog-shell {
+  .settings-dialog-shell,
+  .settings-dialog-shell.palette {
     width: 100%;
     height: 100%;
     max-height: 100%;

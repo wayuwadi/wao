@@ -12,14 +12,14 @@ export interface DueInfo {
   color: string
 }
 
-/** 截止信息：逾期红 / 今天·明天橙 / 其余弱灰。 */
+/** 截止信息：逾期红 / 今天·明天橙 / 其余弱灰（复用语义变量适配三主题）。 */
 export function dueInfo(iso: string | null | undefined, today: string): DueInfo {
-  if (!iso) return { label: '—', color: '#9A9DA9' }
+  if (!iso) return { label: '—', color: 'var(--wao-text-3)' }
   const d = Math.round((+new Date(iso) - +new Date(today)) / 86400000)
-  if (d < 0) return { label: `逾期 ${-d} 天`, color: '#BC4141' }
-  if (d === 0) return { label: '今天', color: '#A96A10' }
-  if (d === 1) return { label: '明天', color: '#A96A10' }
-  return { label: fmtDate(iso), color: '#5A5E6B' }
+  if (d < 0) return { label: `逾期 ${-d} 天`, color: 'var(--wao-danger-strong)' }
+  if (d === 0) return { label: '今天', color: 'var(--wao-warning-strong)' }
+  if (d === 1) return { label: '明天', color: 'var(--wao-warning-strong)' }
+  return { label: fmtDate(iso), color: 'var(--wao-text-3)' }
 }
 
 export interface Swatch {
@@ -28,20 +28,20 @@ export interface Swatch {
 }
 
 const STATUS: Record<string, Swatch> = {
-  规划中: { bg: '#F0F1F4', color: '#5A5E6B' },
-  已搁置: { bg: '#F4F1EE', color: '#75685C' },
-  进行中: { bg: '#E9EDFB', color: '#3A4CC2' },
-  有风险: { bg: '#FBF3E4', color: '#A96A10' },
-  已完成: { bg: '#E8F5EE', color: '#257A50' },
-  待办: { bg: '#F0F1F4', color: '#5A5E6B' },
-  收集中: { bg: '#FAECF4', color: '#A63C7C' },
-  'AI 进行中': { bg: '#F1ECFB', color: '#6B3FBF' },
-  待验证: { bg: '#FBF3E4', color: '#A96A10' },
+  规划中: { bg: 'var(--wao-p3-bg)', color: 'var(--wao-text-3)' },
+  已搁置: { bg: 'var(--wao-status-paused-bg)', color: 'var(--wao-status-paused-fg)' },
+  进行中: { bg: 'var(--wao-primary-soft)', color: 'var(--wao-primary-text)' },
+  有风险: { bg: 'var(--wao-warning-bg)', color: 'var(--wao-warning-strong)' },
+  已完成: { bg: 'var(--wao-success-bg)', color: 'var(--wao-success-strong)' },
+  待办: { bg: 'var(--wao-p3-bg)', color: 'var(--wao-text-3)' },
+  收集中: { bg: 'var(--wao-status-collecting-bg)', color: 'var(--wao-status-collecting-fg)' },
+  'AI 进行中': { bg: 'var(--wao-status-ai-bg)', color: 'var(--wao-status-ai-fg)' },
+  待验证: { bg: 'var(--wao-warning-bg)', color: 'var(--wao-warning-strong)' },
 }
 
 /** 项目 / 任务状态胶囊配色。 */
 export function statusMeta(s: ProjectStatus | TaskStatus): Swatch {
-  return STATUS[s] ?? { bg: '#F0F1F4', color: '#5A5E6B' }
+  return STATUS[s] ?? { bg: 'var(--wao-p3-bg)', color: 'var(--wao-text-3)' }
 }
 
 /**
@@ -121,10 +121,10 @@ export function taskStatusesForDeliveryStage(stage: TaskDeliveryStage): TaskStat
 export const isOpenStatus = (s: TaskStatus) => s !== '已完成' && s !== '已放弃'
 
 const PRIORITY: Record<Priority, Swatch> = {
-  P0: { bg: '#FBEBEB', color: '#BC4141' },
-  P1: { bg: '#FBF3E4', color: '#A96A10' },
-  P2: { bg: '#E9EDFB', color: '#3A4CC2' },
-  P3: { bg: '#F0F1F4', color: '#5A5E6B' },
+  P0: { bg: 'var(--wao-p0-bg)', color: 'var(--wao-p0)' },
+  P1: { bg: 'var(--wao-p1-bg)', color: 'var(--wao-p1)' },
+  P2: { bg: 'var(--wao-p2-bg)', color: 'var(--wao-p2)' },
+  P3: { bg: 'var(--wao-p3-bg)', color: 'var(--wao-p3)' },
 }
 
 /** 优先级胶囊配色。 */
