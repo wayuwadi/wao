@@ -62,6 +62,12 @@ describe('ChatDraftMediaStrip 编号缩略图横条', () => {
     expect(cards[1]!.get('.im-draft-media-num').text()).toBe('#2')
     expect(cards[1]!.classes()).toContain('is-highlighted')
 
+    // 缩略图按钮的 mousedown 不得调用 preventDefault，否则会阻断 WKWebView / 浏览器原生 HTML5 拖拽启动
+    const thumbEl = cards[0]!.get('.im-draft-media-thumb').element
+    const mouseDownEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+    thumbEl.dispatchEvent(mouseDownEvent)
+    expect(mouseDownEvent.defaultPrevented).toBe(false)
+
     await cards[0]!.get('.im-draft-media-thumb').trigger('click')
     expect(wrapper.emitted('preview')?.[0]).toEqual(['k1'])
 
@@ -82,14 +88,71 @@ describe('ChatDraftMediaStrip 编号缩略图横条', () => {
     }
     vi.spyOn(cards[0]!.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 0, 56, 56))
     await cards[1]!.trigger('dragstart', { dataTransfer: dt })
+    // 拖拽进行中不应误触发预览点击
+    await cards[1]!.get('.im-draft-media-thumb').trigger('click')
+    expect(wrapper.emitted('preview')).toHaveLength(1)
     await cards[0]!.trigger('dragover', { dataTransfer: dt, clientX: 110 })
     expect(cards[0]!.classes()).toContain('is-drop-before')
     await cards[0]!.trigger('drop', { dataTransfer: dt })
     expect(wrapper.emitted('reorder')?.[0]).toEqual(['k2', 'k1', 'before'])
+    await cards[1]!.trigger('dragend')
+    await nextTick()
+
+    // 拖拽结束后，正常点击仍可触发预览
+    await cards[0]!.get('.im-draft-media-thumb').trigger('click')
+    expect(wrapper.emitted('preview')).toHaveLength(2)
 
     await wrapper.get('.im-draft-media-add').trigger('click')
     expect(wrapper.emitted('add')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('拖拽重排结束后将焦点归还给原输入元素', async () => {
+    const input = document.createElement('textarea')
+    document.body.appendChild(input)
+    input.focus()
+    expect(document.activeElement).toBe(input)
+
+    const f1 = new File(['a'], 'first.png', { type: 'image/png' })
+    const f2 = new File(['b'], 'second.png', { type: 'image/png' })
+    const wrapper = mount(ChatDraftMediaStrip, {
+      props: {
+        items: [
+          { id: 'k1', file: f1, name: 'first.png', number: 1 },
+          { id: 'k2', file: f2, name: 'second.png', number: 2 },
+        ],
+      },
+      attachTo: document.body,
+    })
+
+    const cards = wrapper.findAll('.im-draft-media-card')
+    const thumb = cards[0]!.get('.im-draft-media-thumb').element as HTMLButtonElement
+    const downEvt = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+    thumb.dispatchEvent(downEvt)
+    expect(downEvt.defaultPrevented).toBe(false)
+    thumb.focus()
+    expect(document.activeElement).toBe(thumb)
+
+    const dataMap = new Map<string, string>()
+    const dt = {
+      types: ['application/x-wao-draft-media-id'],
+      effectAllowed: 'move',
+      dropEffect: 'move',
+      setData: (k: string, v: string) => dataMap.set(k, v),
+      getData: (k: string) => dataMap.get(k) ?? '',
+    }
+    vi.spyOn(cards[1]!.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(160, 0, 56, 56))
+    await cards[0]!.trigger('dragstart', { dataTransfer: dt })
+    await cards[1]!.trigger('dragover', { dataTransfer: dt, clientX: 205 })
+    await cards[1]!.trigger('drop', { dataTransfer: dt })
+    await cards[0]!.trigger('dragend')
+    await nextTick()
+
+    expect(wrapper.emitted('reorder')?.[0]).toEqual(['k1', 'k2', 'after'])
+    expect(document.activeElement).toBe(input)
+
+    wrapper.unmount()
+    input.remove()
   })
 })
 
@@ -181,6 +244,20 @@ describe('RoomThread 方案 A 图文混排与双向联动闭环', () => {
     HTMLDialogElement.prototype.close = function () {
       this.open = false
     }
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
   })
 
   afterEach(() => {
@@ -383,5 +460,128 @@ describe('RoomThread 方案 A 图文混排与双向联动闭环', () => {
     expect(wrapper.findAll('.im-draft-media-card')).toHaveLength(2)
     expect(wrapper.findAll('.im-draft-media-card')[0]!.get('img').attributes('alt')).toBe('one.png')
     expect(wrapper.findAll('.im-image-chip').map((c) => c.text())).toEqual(['图片 #1', '图片 #2'])
+  })
+
+  it('中文输入法 compositionend 短窗内拦截 Enter/keyCode=13 防误发，超窗后恢复正常回车发送', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue({ messages: [], reactions: [], attachments: [] })
+    const sendSpy = vi.spyOn(api, 'send').mockResolvedValue(2)
+    let now = 10_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    wrapper = mount(RoomThread, {
+      props: { room, people, title: '林晓', contacts: [], visible: true },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    // 1) 纯文本 textarea 模式
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('你好')
+    textarea.element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    textarea.element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }))
+
+    // 紧随 compositionend 40ms 内的 Enter / keyCode=13 必须被拦截
+    now += 40
+    const strayKey = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(strayKey, 'keyCode', { value: 13 })
+    textarea.element.dispatchEvent(strayKey)
+    await flushPromises()
+    expect(strayKey.defaultPrevented).toBe(true)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // 仅派发 keyCode=13（模拟部分第三方输入法边界）同样在短窗内被拦截
+    now += 20
+    const strayCodeOnly = new KeyboardEvent('keydown', { key: 'Process', bubbles: true, cancelable: true })
+    Object.defineProperty(strayCodeOnly, 'keyCode', { value: 13 })
+    textarea.element.dispatchEvent(strayCodeOnly)
+    await flushPromises()
+    expect(strayCodeOnly.defaultPrevented).toBe(true)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // 超出短窗（>100ms）后，回车正常发送
+    now += 100
+    const normalEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(normalEnter, 'keyCode', { value: 13 })
+    textarea.element.dispatchEvent(normalEnter)
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+    expect(sendSpy.mock.calls[0]?.[1].body).toBe('你好')
+
+    // 2) TipTap 富文本模式（贴图切换为富文本态）同样拦截短窗 Enter 且超窗后正常发送
+    sendSpy.mockClear()
+    pasteImage(wrapper.get('textarea').element, 'ime.png')
+    await flushPromises()
+    const richBox = wrapper.get('[role="textbox"]').element as HTMLElement
+    richBox.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '附图' }))
+
+    now += 30
+    const richStrayEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(richStrayEnter, 'keyCode', { value: 13 })
+    richBox.dispatchEvent(richStrayEnter)
+    await flushPromises()
+    expect(richStrayEnter.defaultPrevented).toBe(true)
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    now += 120
+    const richNormalEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(richNormalEnter, 'keyCode', { value: 13 })
+    richBox.dispatchEvent(richNormalEnter)
+    await flushPromises()
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('截图 capture 完成后在纯文本与富文本双模式下均显式调用统一聚焦入口', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue({ messages: [], reactions: [], attachments: [] })
+    const prevCaptureChat = window.waoCaptureChat
+    try {
+      wrapper = mount(RoomThread, {
+        props: { room, people, title: '林晓', contacts: [], visible: true },
+        attachTo: document.body,
+      })
+      await flushPromises()
+
+      // 1) 纯文本模式：捕获非图片文件（如录屏 mp4）保持纯文本态，显式聚焦 textarea
+      const textareaEl = wrapper.get('textarea').element as HTMLTextAreaElement
+      const textareaFocusSpy = vi.spyOn(textareaEl, 'focus')
+      textareaEl.blur()
+      window.waoCaptureChat = vi.fn(
+        async () => new File(['video-bytes'], 'clip.mp4', { type: 'video/mp4' }),
+      )
+      await wrapper.get('button[aria-label="截图"]').trigger('click')
+      await flushPromises()
+      expect(textareaFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+      expect(document.activeElement).toBe(textareaEl)
+
+      // 2) 富文本模式：处于 TipTap 态时捕获截图，即使屏蔽 insertImage 的副作用仍显式调用 rich.focus()
+      pasteImage(textareaEl, 'seed.png')
+      await flushPromises()
+      const richComp = wrapper.findComponent(ChatRichEditor)
+      const richExposed = (
+        richComp.vm as unknown as {
+          $: {
+            exposed: {
+              focus: (pos?: 'end') => void
+              insertImage: (key: string, name: string) => void
+            }
+          }
+        }
+      ).$.exposed
+      const insertSpy = vi.spyOn(richExposed, 'insertImage').mockImplementation(() => {})
+      const richFocusSpy = vi.spyOn(richExposed, 'focus')
+      const richBox = wrapper.get('[role="textbox"]').element as HTMLElement
+      richBox.blur()
+
+      window.waoCaptureChat = vi.fn(
+        async () => new File(['png-bytes'], 'shot.png', { type: 'image/png' }),
+      )
+      await wrapper.get('button[aria-label="截图"]').trigger('click')
+      await flushPromises()
+
+      expect(insertSpy).toHaveBeenCalledTimes(1)
+      expect(richFocusSpy).toHaveBeenCalledTimes(1)
+      expect(richFocusSpy).toHaveBeenCalledWith(undefined)
+    } finally {
+      window.waoCaptureChat = prevCaptureChat
+    }
   })
 })

@@ -736,7 +736,10 @@ function syncMentions(event?: Event) {
 }
 function leaveMention(event: FocusEvent) {
   if (!(event.currentTarget instanceof HTMLElement) || !(event.relatedTarget instanceof Node)
-    || !event.currentTarget.contains(event.relatedTarget)) mention.value = undefined
+    || !event.currentTarget.contains(event.relatedTarget)) {
+    mention.value = undefined
+    imeComposing = false
+  }
 }
 function mentionCandidate(item: im.Participant) {
   const range = mention.value
@@ -881,9 +884,8 @@ async function capture(mode?: CaptureMode) {
     }
     const file = await captureForFile(`${mode === 'gif' ? '聊天录屏' : '聊天截图'}-${Date.now()}.png`, mode, acceptDraft)
     if (file && active() && props.room.id === id) failure.value = acceptDraft(file)
-    if (attached) {
-      await nextTick()
-      if (active() && props.room.id === id) editor.value?.focus()
+    if (attached && active() && props.room.id === id) {
+      await focusComposer()
     }
   } catch (error) {
     if (active() && !(error instanceof DOMException && error.name === 'NotAllowedError')) {
@@ -2713,6 +2715,8 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   mention.value = undefined
   failure.value = ''
   multilineWrapped.value = false
+  imeComposing = false
+  lastCompositionEndAt = 0
   if (!hasNewer.value && !away.value) {
     if (readingSurface(true)) engaged = true
     readPending = Math.max(readPending, lastLoaded.value)
@@ -2730,11 +2734,34 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   })
   return true
 }
+const COMPOSITION_ENTER_GUARD_MS = 100
+let imeComposing = false
+let lastCompositionEndAt = 0
+function onComposeStart(e: CompositionEvent) {
+  if (!(e.target instanceof HTMLElement) || !e.target.closest('textarea,[contenteditable="true"]')) return
+  imeComposing = true
+}
+function onComposeEnd(e: CompositionEvent) {
+  if (!(e.target instanceof HTMLElement) || !e.target.closest('textarea,[contenteditable="true"]')) return
+  imeComposing = false
+  lastCompositionEndAt = Date.now()
+}
 function keydown(e: KeyboardEvent) {
   if (!(e.target instanceof HTMLElement) || !e.target.closest('textarea,[contenteditable="true"]')) return
-  if (e.isComposing || e.keyCode === 229 || selectMention(e)) return
+  const isEnterKey = e.key === 'Enter' || e.keyCode === 13
+  if (e.isComposing || e.keyCode === 229 || imeComposing) return
   if (
-    e.key !== 'Enter' ||
+    isEnterKey &&
+    lastCompositionEndAt > 0 &&
+    Date.now() - lastCompositionEndAt < COMPOSITION_ENTER_GUARD_MS
+  ) {
+    e.preventDefault()
+    e.stopPropagation()
+    return
+  }
+  if (selectMention(e)) return
+  if (
+    !isEnterKey ||
     e.shiftKey !== shiftSend.value ||
     matchMedia('(pointer:coarse)').matches
   )
@@ -4304,7 +4331,7 @@ onBeforeUnmount(() => {
         <i class="ri-upload-cloud-2-line" /> 松开以添加图片或文件
       </div>
       <button v-if="expanded" class="im-icon im-collapse" title="收起" aria-label="收起编辑器" @click="expand"><WaoActionIcon icon="ri-collapse-diagonal-line" /></button>
-      <div class="im-compose-scroll" @click="focusComposeSurface" @paste.capture="pasteAttachment" @keydown.capture="keydown">
+      <div class="im-compose-scroll" @click="focusComposeSurface" @paste.capture="pasteAttachment" @compositionstart.capture="onComposeStart" @compositionend.capture="onComposeEnd" @keydown.capture="keydown">
         <div v-if="reply || pendingReplyNonce" class="im-quote-compose">
           <div class="im-quote">
             <img
