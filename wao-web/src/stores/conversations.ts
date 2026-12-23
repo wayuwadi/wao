@@ -69,6 +69,7 @@ const CONVERSION_SIGNAL_PREFIX = 'wao.im.convSignal.v1.'
 const conversionSignalKey = (scope: string) => CONVERSION_SIGNAL_PREFIX + scope
 
 const MAX_RECENT_PAGES = 20
+const MAX_VIEWPORT_STATES = 20
 const MAX_RECENT_RECALLS = 50
 const MAX_AVATAR_BYTES = 512 * 1024
 const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024
@@ -150,6 +151,40 @@ interface RecentPageEntry {
   fetchedAt: number
 }
 
+export interface RoomViewportSnapshot {
+  page: Page
+  hasOlder: boolean
+  pageEnd?: number
+}
+
+export type RoomViewportState =
+  | {
+      joinedSeq: number
+      mode: 'bottom'
+      updatedAt: number
+    }
+  | {
+      joinedSeq: number
+      mode: 'anchor'
+      seq: number
+      offsetTop: number
+      scrollTop: number
+      pageEnd?: number
+      snapshot?: RoomViewportSnapshot
+      updatedAt: number
+    }
+
+export type RoomViewportInput =
+  | { mode: 'bottom' }
+  | {
+      mode: 'anchor'
+      seq: number
+      offsetTop: number
+      scrollTop: number
+      pageEnd?: number
+      snapshot?: RoomViewportSnapshot
+    }
+
 function isLegacyTopicRoom(room: Room): boolean {
   return room.roomKind === 'topic' || Boolean(room.topic)
 }
@@ -224,6 +259,8 @@ export const useConversations = defineStore('conversations', () => {
     error = ref('')
   // 按房间保留最近一页消息，供切换房间或跨组件挂载时秒开复用。
   const recent = shallowReactive(new Map<string, RecentPageEntry>())
+  // 按房间记忆离开聊天时的阅读视口状态（贴底或历史锚点），避免切菜单/切房间后重置到顶部或强跳底部。
+  const viewportStates = new Map<string, RoomViewportState>()
   const avatarUrls = shallowReactive(new Map<string, string>())
   const loadingAvatars = new Set<string>()
   const imageUrls = shallowReactive(new Map<string, string>())
@@ -260,6 +297,38 @@ export const useConversations = defineStore('conversations', () => {
   function recentPage(room: Room): RecentPageEntry | undefined {
     const entry = recent.get(room.id)
     return entry?.joinedSeq === room.joinedSeq ? entry : undefined
+  }
+
+  function getRoomViewport(room: Pick<Room, 'id' | 'joinedSeq'>): RoomViewportState | undefined {
+    const entry = viewportStates.get(room.id)
+    return entry?.joinedSeq === room.joinedSeq ? entry : undefined
+  }
+
+  function saveRoomViewport(room: Pick<Room, 'id' | 'joinedSeq'>, input: RoomViewportInput) {
+    const updatedAt = Date.now()
+    const next: RoomViewportState =
+      input.mode === 'bottom'
+        ? { joinedSeq: room.joinedSeq, mode: 'bottom', updatedAt }
+        : {
+            joinedSeq: room.joinedSeq,
+            mode: 'anchor',
+            seq: input.seq,
+            offsetTop: input.offsetTop,
+            scrollTop: input.scrollTop,
+            ...(input.pageEnd !== undefined ? { pageEnd: input.pageEnd } : {}),
+            ...(input.snapshot ? { snapshot: input.snapshot } : {}),
+            updatedAt,
+          }
+    viewportStates.delete(room.id)
+    viewportStates.set(room.id, next)
+    if (viewportStates.size > MAX_VIEWPORT_STATES) {
+      const oldest = viewportStates.keys().next().value
+      if (oldest !== undefined) viewportStates.delete(oldest)
+    }
+  }
+
+  function clearRoomViewport(roomId: string) {
+    viewportStates.delete(roomId)
   }
 
   function fetchLatestPage(room: Room): Promise<Page>
@@ -373,6 +442,7 @@ export const useConversations = defineStore('conversations', () => {
 
   function forgetPage(id: string) {
     recent.delete(id)
+    viewportStates.delete(id)
     lastSavedPageSignatures.delete(id)
     warmedRooms.delete(id)
     evictRoomMemoryImages(id)
@@ -1131,6 +1201,7 @@ export const useConversations = defineStore('conversations', () => {
     messageRefreshHint.value = null
     ++optimisticVersion
     recent.clear()
+    viewportStates.clear()
     latestPageRequests.clear()
     confirmedRecalls.clear()
     optimisticConversions.value = []
@@ -1455,6 +1526,11 @@ export const useConversations = defineStore('conversations', () => {
           if (scope) clearRoomMessageEtags(scope, id)
         }
       }
+      for (const [id, entry] of viewportStates) {
+        if (validJoinedSeqs.get(id) !== entry.joinedSeq) {
+          viewportStates.delete(id)
+        }
+      }
       const prevOptimistic = optimisticConversions.value
       const filteredOptimistic = prevOptimistic.filter(
         (rec) => validJoinedSeqs.get(rec.roomId) === rec.joinedSeq,
@@ -1656,6 +1732,9 @@ export const useConversations = defineStore('conversations', () => {
     markRoomRead,
     reportRoomReadFailure,
     recentPage,
+    getRoomViewport,
+    saveRoomViewport,
+    clearRoomViewport,
     fetchLatestPage,
     rememberPage,
     forgetPage,

@@ -510,4 +510,35 @@ describe('沟通 · 私聊与群聊', () => {
       expect(remaining.map((item) => item.url)).toEqual([url2])
     })
   })
+
+  it('房间阅读视口记忆按 joinedSeq 和账号严格隔离，并在忘却/切号时清理', () => {
+    const store = useConversations()
+    const roomA = { id: 'room-vp', joinedSeq: 1 }
+    store.saveRoomViewport(roomA, {
+      mode: 'anchor',
+      seq: 42,
+      offsetTop: -14,
+      scrollTop: 1280,
+      pageEnd: 60,
+    })
+    expect(store.getRoomViewport(roomA)).toMatchObject({
+      joinedSeq: 1,
+      mode: 'anchor',
+      seq: 42,
+      offsetTop: -14,
+      scrollTop: 1280,
+      pageEnd: 60,
+    })
+    expect(store.getRoomViewport({ id: 'room-vp', joinedSeq: 2 })).toBeUndefined()
+
+    store.saveRoomViewport(roomA, { mode: 'bottom' })
+    expect(store.getRoomViewport(roomA)).toMatchObject({ joinedSeq: 1, mode: 'bottom' })
+
+    store.forgetPage('room-vp')
+    expect(store.getRoomViewport(roomA)).toBeUndefined()
+
+    store.saveRoomViewport(roomA, { mode: 'anchor', seq: 18, offsetTop: 0, scrollTop: 400 })
+    login('b')
+    expect(store.getRoomViewport(roomA)).toBeUndefined()
+  })
 })

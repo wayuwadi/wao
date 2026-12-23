@@ -4229,4 +4229,155 @@ describe('聊天发送与阅读', () => {
       localStorage.clear()
     }
   })
+
+  it('非底部切离页面即使隐藏导致 scrollTop 归零，切回仍精准恢复 seq + offsetTop 且保留回到最新按钮', async () => {
+    vi.spyOn(api, 'messages').mockResolvedValue(page(1, 30))
+    await start({ ...room, lastSeq: 30, readSeq: 30 }, document.body)
+    const log = w.get<HTMLElement>('[role="log"]').element
+    let scrollTop = 0
+    const rowHeight = 60
+    Object.defineProperties(log, {
+      scrollHeight: { value: 30 * rowHeight, configurable: true },
+      clientHeight: { value: 300, configurable: true },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = Math.max(0, Math.min(value, 30 * rowHeight - 300))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, 300)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) {
+        const top = 100 + (seq - 1) * rowHeight - scrollTop
+        return new DOMRect(0, top, 360, rowHeight)
+      }
+      return new DOMRect()
+    })
+
+    // 停留在 seq 12 向上偏 18px 的位置（scrollTop = 11 * 60 + 18 = 678）
+    scrollTop = 11 * rowHeight + 18
+    await w.get('[role="log"]').trigger('scroll')
+    expect(w.text()).toContain('回到最新')
+
+    // 切离消息菜单：模拟 WKWebView / WebKit 在 display:none 时将 scrollTop 归零（即顶部旧日期）
+    await w.setProps({ visible: false })
+    scrollTop = 0
+    await flushPromises()
+
+    // 切回消息菜单：不得停在 scrollTop = 0，也不得跳底，必须精准回到 seq 12 + offsetTop(-18) -> 678
+    await w.setProps({ visible: true })
+    await flushPromises()
+    expect(scrollTop).toBe(678)
+    expect(w.text()).toContain('回到最新')
+
+    // 主动点击「回到最新 ↓」后正常贴底并更新记忆为 bottom
+    const latestBtn = w.findAll('button.im-more').find((btn) => btn.text().includes('回到最新'))!
+    await latestBtn.trigger('click')
+    await flushPromises()
+    expect(scrollTop).toBe(30 * rowHeight - 300)
+    expect(w.text()).not.toContain('回到最新')
+    expect(useConversations().getRoomViewport(room)?.mode).toBe('bottom')
+  })
+
+  it('切房间或卸载重挂后：非底部离开精准恢复原窗口与锚点位置，贴底离开切回仍贴底', async () => {
+    const store = useConversations()
+    const longRoom: api.Room = { ...room, lastSeq: 120, readSeq: 120 }
+    store.state.rooms = [longRoom]
+    const messagesSpy = vi.spyOn(api, 'messages').mockImplementation(async (_id, before) => {
+      if (before === undefined) return page(61, 120)
+      const end = Math.max(1, before - 1)
+      const startSeq = Math.max(1, end - 59)
+      return page(startSeq, end)
+    })
+
+    const bindStreamGeometry = (log: HTMLElement, getTop: () => number, setTop: (v: number) => void, count: () => number) => {
+      const rowHeight = 60
+      Object.defineProperties(log, {
+        scrollHeight: { get: () => count() * rowHeight, configurable: true },
+        clientHeight: { value: 300, configurable: true },
+        scrollTop: {
+          get: getTop,
+          set: (v: number) => setTop(Math.max(0, Math.min(v, Math.max(0, count() * rowHeight - 300)))),
+          configurable: true,
+        },
+      })
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === log) return new DOMRect(0, 100, 400, 300)
+        const seq = Number(this.dataset.seq)
+        if (seq > 0) {
+          const all = Array.from(log.querySelectorAll<HTMLElement>('article[data-seq]'))
+          const idx = all.indexOf(this)
+          if (idx >= 0) {
+            return new DOMRect(0, 100 + idx * rowHeight - getTop(), 360, rowHeight)
+          }
+        }
+        return new DOMRect()
+      })
+    }
+
+    // 1. 首次进入并加载更早一页（1..120），滚动停在 seq 25 偏移 -12px
+    await start(longRoom, document.body)
+    await w.findAll('button.im-more').find((btn) => btn.text().includes('查看更早消息'))!.trigger('click')
+    await flushPromises()
+    let top1 = 0
+    const log1 = w.get<HTMLElement>('[role="log"]').element
+    bindStreamGeometry(log1, () => top1, (v) => { top1 = v }, () => w.findAll('article[data-seq]').length)
+    top1 = 24 * 60 + 12 // seq 25 在容器顶部上方 12px（offsetTop = -12）
+    await w.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(longRoom)).toMatchObject({ mode: 'anchor', seq: 25, offsetTop: -12 })
+
+    // 卸载（模拟切房间或组件卸载重挂）
+    w.unmount()
+
+    // 2. 重挂回来：应直接恢复包含 seq 25 的窗口并定位回 24*60+12，不跳 0 也不跳底
+    let top2 = 0
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: { room: longRoom, title: longRoom.title, people: [], contacts: [], visible: true },
+    })
+    const log2 = w.get<HTMLElement>('[role="log"]').element
+    bindStreamGeometry(log2, () => top2, (v) => { top2 = v }, () => w.findAll('article[data-seq]').length)
+    await flushPromises()
+    expect(w.find('[data-seq="25"]').exists()).toBe(true)
+    expect(top2).toBe(24 * 60 + 12)
+    expect(w.text()).toContain('回到最新')
+
+    // 3. 若快照丢失且仅缓存了最新页（61..120），仍按需拉取含 seq 25 的分页并精准恢复
+    w.unmount()
+    store.saveRoomViewport(longRoom, { mode: 'anchor', seq: 25, offsetTop: -12, scrollTop: 1452 })
+    messagesSpy.mockClear()
+    let top3 = 0
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: { room: longRoom, title: longRoom.title, people: [], contacts: [], visible: true },
+    })
+    const log3 = w.get<HTMLElement>('[role="log"]').element
+    bindStreamGeometry(log3, () => top3, (v) => { top3 = v }, () => w.findAll('article[data-seq]').length)
+    await flushPromises()
+    expect(messagesSpy).toHaveBeenCalledWith('r', 55)
+    expect(w.find('[data-seq="25"]').exists()).toBe(true)
+    expect(top3).toBe(24 * 60 + 12)
+    expect(w.text()).toContain('回到最新')
+
+    // 4. 贴底离开后卸载重挂仍保持贴底
+    const latestBtn = w.findAll('button.im-more').find((btn) => btn.text().includes('回到最新'))!
+    await latestBtn.trigger('click')
+    await flushPromises()
+    expect(store.getRoomViewport(longRoom)?.mode).toBe('bottom')
+    w.unmount()
+
+    let top4 = 0
+    w = mount(RoomThread, {
+      attachTo: document.body,
+      props: { room: longRoom, title: longRoom.title, people: [], contacts: [], visible: true },
+    })
+    const log4 = w.get<HTMLElement>('[role="log"]').element
+    bindStreamGeometry(log4, () => top4, (v) => { top4 = v }, () => w.findAll('article[data-seq]').length)
+    await flushPromises()
+    expect(top4).toBe(60 * 60 - 300)
+    expect(w.text()).not.toContain('回到最新')
+  })
 })

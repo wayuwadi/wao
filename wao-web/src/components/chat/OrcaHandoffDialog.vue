@@ -852,7 +852,7 @@ watch(
                         }}
                       </span>
                     </span>
-                    <small v-if="entry.bot.specialty" class="orca-option-desc">{{ entry.bot.specialty }}</small>
+                    <small v-if="entry.bot.specialty" class="orca-option-desc" :title="entry.bot.specialty">{{ entry.bot.specialty }}</small>
                   </span>
                   <i
                     v-if="entry.bot.id === selectedBotId"
@@ -881,7 +881,7 @@ watch(
                       <span v-if="bot.paused" class="orca-option-badge is-paused">已暂停</span>
                       <span v-else-if="bot.agent" class="orca-option-badge">{{ bot.agent }}</span>
                     </span>
-                    <small v-if="bot.specialty" class="orca-option-desc">{{ bot.specialty }}</small>
+                    <small v-if="bot.specialty" class="orca-option-desc" :title="bot.specialty">{{ bot.specialty }}</small>
                   </span>
                   <i
                     v-if="bot.id === selectedBotId"
@@ -1487,9 +1487,11 @@ watch(
 .orca-picker-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-height: 264px;
+  gap: 4px;
+  max-height: 280px;
+  padding: 2px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .orca-picker-empty {
@@ -1501,12 +1503,15 @@ watch(
 }
 
 .orca-picker-option {
+  box-sizing: border-box;
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  flex: 0 0 auto;
   width: 100%;
+  height: auto;
   min-height: 40px;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -1515,6 +1520,7 @@ watch(
   font-size: var(--wao-font-body);
   line-height: 1.4;
   text-align: left;
+  white-space: normal;
   cursor: pointer;
   transition:
     background-color 0.12s ease,
@@ -1532,6 +1538,10 @@ watch(
   outline: none;
 }
 
+.orca-picker-option:focus-visible {
+  border-color: var(--wao-primary-line);
+}
+
 .orca-picker-option[aria-selected='true'] {
   border-color: var(--wao-primary-line);
   background: var(--wao-primary-soft);
@@ -1546,8 +1556,8 @@ watch(
 .orca-option-copy {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  flex: 1;
+  gap: 4px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -1562,6 +1572,7 @@ watch(
 .orca-option-title {
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -1572,6 +1583,8 @@ watch(
 .orca-option-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  max-width: 100%;
   padding: 1px 7px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
@@ -1580,6 +1593,7 @@ watch(
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-body);
   line-height: 1.4;
+  white-space: nowrap;
 }
 
 .orca-option-badge.is-online {
@@ -1597,6 +1611,11 @@ watch(
 }
 
 .orca-option-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   line-height: 1.45;

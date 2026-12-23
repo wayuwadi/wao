@@ -126,7 +126,17 @@ function targetMessage(roomId: string) {
   const seq = Number(message)
   return Number.isSafeInteger(seq) ? seq : undefined
 }
-const focusMessage = computed(() => targetMessage(active.value))
+const focusedRouteMessage = ref<{ roomId: string; seq: number } | null>(null)
+const focusMessage = computed(() =>
+  focusedRouteMessage.value && focusedRouteMessage.value.roomId === active.value
+    ? focusedRouteMessage.value.seq
+    : undefined,
+)
+function onLocatedMessage(seq: number) {
+  if (focusedRouteMessage.value?.roomId === active.value && focusedRouteMessage.value.seq === seq) {
+    focusedRouteMessage.value = null
+  }
+}
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
 const directPeer = (r: Room) => people(r.id).find(p => p.memberId !== me.value)
 const directAvatar = (r: Room) => {
@@ -242,13 +252,18 @@ function preference(key: string, value?: string) {
   }
 }
 const threadView = ref<InstanceType<typeof RoomThread>>()
-function open(id: string, locateMessage = false) {
+function open(id: string, locateMessage = false, options?: { fromRoute?: boolean }) {
   const existingThread = active.value === id ? threadView.value : undefined
-  if (existingThread && !locateMessage && !list.value && !creating.value) existingThread.openLatest()
+  if (!locateMessage) focusedRouteMessage.value = null
+  if (existingThread && !locateMessage && !options?.fromRoute && !list.value && !creating.value) {
+    existingThread.openLatest()
+  }
   active.value = id
   target.value = ''
   const room = store.state.rooms.find(r => r.id === id)
+  const hasAnchoredViewport = !!room && store.getRoomViewport(room)?.mode === 'anchor'
   if (room && !document.hidden && (room.unread || room.manualUnread) &&
+      (!hasAnchoredViewport || locateMessage) &&
       (!locateMessage || targetMessage(id) === (room.latestUnreadSeq ?? room.lastSeq))) {
     store.markRoomRead(room)
   }
@@ -268,8 +283,9 @@ function openTarget(id: string, repeat = false) {
     query.value = ''
   }
   const message = targetMessage(id)
+  focusedRouteMessage.value = message !== undefined ? { roomId: id, seq: message } : null
   if (repeat && message && active.value === id) threadView.value?.reopenMessage(message)
-  open(id, message !== undefined)
+  open(id, message !== undefined, { fromRoute: true })
   return true
 }
 watch([
@@ -280,6 +296,7 @@ watch([
   if (view !== 'communication' && view !== 'communication-window') return
   target.value = typeof id === 'string' ? id : ''
   if (target.value) openTarget(target.value)
+  else focusedRouteMessage.value = null
 }, { immediate: true })
 // A notification may repeat the same URL after a manual switch to another room.
 const stopRepeatOpen = router.afterEach((to, _from, failure) => {
@@ -324,7 +341,7 @@ async function loadContacts() {
 }
 watch(
   [() => session.account?.accountId, me],
-  () => {
+  (_, oldValues) => {
     generation++
     ++filterRequest
     matchingIds.value = new Set()
@@ -335,6 +352,7 @@ watch(
     menu.value?.close()
     autoAttempted = false
     active.value = ''
+    if (oldValues?.length) focusedRouteMessage.value = null
     contacts.value = []
     creating.value = false
     selected.value = []
@@ -568,6 +586,7 @@ onBeforeUnmount(() => {
       @contacts="loadContacts"
       @back="list = true"
       @expand-sidebar="fold(false)"
+      @located-message="onLocatedMessage"
       @group="
         () => {
           start(

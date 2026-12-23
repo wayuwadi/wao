@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { Message, MessageAttachment } from '@/api/conversations'
 import { http } from '@/api/http'
 import OrcaHandoffDialog from '@/components/chat/OrcaHandoffDialog.vue'
+import orcaHandoffDialogSource from '@/components/chat/OrcaHandoffDialog.vue?raw'
 import {
   buildOrcaHandoffMarkdown,
   extractChatOrcaPayload,
@@ -573,5 +574,70 @@ describe('OrcaHandoffDialog 交互与容错', () => {
       }
       Reflect.deleteProperty(navigator, 'platform')
     }
+  })
+
+  it('目标 Bot 下拉支持多行长描述完整展示与切换选中，选项保持自适应高度且禁止被压缩重叠', async () => {
+    const longHrDesc =
+      '负责根据主人、各项目或其他 Bot 的角色需求，设计并提议创建新的专业角色 Bot（如 UI/UX 设计师、架构师等），并引导统一归集到「HR 新招收的机器人」文件夹。'
+    const longWaoDesc = '负责 WAO 项目的开发协作、需求拆解、代码排查与性能优化。'
+    const bridge: WaoOrcaBridge = {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [
+          { id: 'bot-wd', name: '娃弟', agent: 'antigravity', paused: false, specialty: '主人的主要助理与默认入口', hasHomeChat: true, chatCount: 1 },
+          { id: 'bot-wao', name: 'WAO 负责人-娃弟Mac', agent: 'antigravity', paused: false, specialty: longWaoDesc, hasHomeChat: true, chatCount: 1 },
+          { id: 'bot-amer', name: 'Amer 轶轩分身', agent: 'codex', paused: false, specialty: 'Amer 项目的唯一统筹者与总入口，统一负责所有 Amer 相关事务。', hasHomeChat: true, chatCount: 1 },
+          { id: 'bot-hr', name: 'HR bot', agent: 'antigravity', paused: false, specialty: longHrDesc, hasHomeChat: true, chatCount: 1 },
+          { id: 'bot-elc', name: 'ELC 负责人', agent: 'antigravity', paused: false, specialty: '负责 ELC 项目的架构、运维排查、系统迁移与日常事务统筹。', hasHomeChat: true, chatCount: 1 },
+        ],
+      }),
+      send: vi.fn(),
+      openBot: vi.fn().mockResolvedValue(true),
+    }
+    vi.stubGlobal('waoOrcaBridge', bridge)
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: basePayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    const trigger = document.body.querySelector<HTMLButtonElement>('#orca-bot-select')!
+    expect(trigger.dataset.value).toBe('bot-wd')
+
+    trigger.click()
+    await flushPromises()
+
+    const options = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.orca-picker-option[role="option"]'))
+    expect(options).toHaveLength(5)
+    expect(options[0]!.getAttribute('aria-selected')).toBe('true')
+    expect(options[0]!.querySelector('.orca-option-check')).not.toBeNull()
+    expect(options[3]!.querySelector('.orca-option-desc')?.getAttribute('title')).toBe(longHrDesc)
+    expect(options[4]!.querySelector('.orca-option-title')?.textContent).toBe('ELC 负责人')
+    expect(options[2]!.querySelector('.orca-option-badge')?.textContent?.trim()).toBe('codex')
+
+    // 切换到最底部的 ELC 负责人，验证触发器文案、胶囊、选中态与勾选图标同步更新
+    options[4]!.click()
+    await flushPromises()
+    expect(trigger.dataset.value).toBe('bot-elc')
+    expect(trigger.querySelector('.orca-picker-name')?.textContent).toBe('ELC 负责人')
+    expect(trigger.querySelector('.orca-picker-pill')?.textContent?.trim()).toBe('antigravity')
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+
+    // 再次展开确认 ELC 负责人高亮并带勾选图标
+    trigger.click()
+    await flushPromises()
+    const reopened = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.orca-picker-option[role="option"]'))
+    expect(reopened[4]!.getAttribute('aria-selected')).toBe('true')
+    expect(reopened[4]!.querySelector('.orca-option-check')).not.toBeNull()
+    expect(reopened[0]!.getAttribute('aria-selected')).toBe('false')
+    expect(reopened[0]!.querySelector('.orca-option-check')).toBeNull()
+
+    // 验证组件样式防止 flex 压缩导致多行选项文字溢出重叠
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-picker-option\s*\{[^}]*flex:\s*0\s+0\s+auto/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-picker-option\s*\{[^}]*height:\s*auto/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-option-desc\s*\{[^}]*-webkit-line-clamp:\s*2/)
+    expect(orcaHandoffDialogSource).toMatch(/\.orca-option-desc\s*\{[^}]*overflow:\s*hidden/)
   })
 })
