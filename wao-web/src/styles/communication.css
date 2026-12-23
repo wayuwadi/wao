@@ -194,12 +194,30 @@
 .im-contact small {
   margin-top: 3px;
 }
+/* 会话行右侧元信息：第一行时间；第二行状态槽「置顶 · 免打扰 · 未读」并排，互不覆盖。 */
 .im-end {
+  flex: none;
   align-self: stretch;
   display: flex;
   flex-direction: column;
   align-items: end;
   gap: 4px;
+}
+.im-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 20px;
+  white-space: nowrap;
+}
+.im-flag {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  line-height: 1;
 }
 .im-badge {
   padding: 1px 6px;
@@ -207,6 +225,13 @@
   color: var(--wao-on-primary);
   border-radius: var(--wao-radius-pill);
   font-size: var(--wao-font-caption);
+}
+/* 免打扰会话的未读按「弱化」展示：灰底描边 + 次级文字色，保持可读但不抢眼。 */
+.im-badge.im-badge-muted {
+  background: var(--wao-bg-hover);
+  border: 1px solid var(--wao-line-control);
+  padding: 0 5px;
+  color: var(--wao-text-2);
 }
 .im button.im-legacy {
   padding: 14px 0 0;

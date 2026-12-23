@@ -558,12 +558,28 @@ onBeforeUnmount(() => {
               }}</small></span
             >
             <span class="im-end"
-              ><small>{{ r.updatedAt.slice(11, 16) }}</small
-              ><strong v-if="r.unread || r.manualUnread" class="im-badge">{{ r.unread || '•' }}</strong
-              ><i
-                v-else-if="r.pinned || r.muted"
-                :class="r.pinned ? 'ri-pushpin-line' : 'ri-notification-off-line'"
-            /></span>
+              ><small class="im-time">{{ r.updatedAt.slice(11, 16) }}</small
+              ><span v-if="r.pinned || r.muted || r.unread || r.manualUnread" class="im-status"
+                ><i
+                  v-if="r.pinned"
+                  class="im-flag im-flag-pin ri-pushpin-line"
+                  role="img"
+                  aria-label="已置顶"
+                  title="已置顶"
+                /><i
+                  v-if="r.muted"
+                  class="im-flag im-flag-mute ri-notification-off-line"
+                  role="img"
+                  aria-label="消息免打扰"
+                  title="消息免打扰"
+                /><strong
+                  v-if="r.unread || r.manualUnread"
+                  class="im-badge"
+                  :class="{ 'im-badge-muted': r.muted }"
+                  :aria-label="r.unread ? r.unread + ' 条未读' : '标记为未读'"
+                  >{{ r.unread || '•' }}</strong
+                ></span
+              ></span>
           </button>
         </div>
 
