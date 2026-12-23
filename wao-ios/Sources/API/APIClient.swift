@@ -6,6 +6,7 @@ enum HTTPMethod: String {
 
 enum APIError: LocalizedError, Equatable {
     case invalidConfiguration, invalidResponse, unauthorized, conflict, notFound
+    case preferenceConflict(String)
     case server(String)
     var errorDescription: String? {
         switch self {
@@ -14,12 +15,18 @@ enum APIError: LocalizedError, Equatable {
         case .unauthorized: return "登录已过期，请重新登录"
         case .conflict: return "小记已在别处更新。可保留草稿或另存为新小记。"
         case .notFound: return "当前服务端暂不支持此功能"
+        case .preferenceConflict(let message): return message
         case .server(let message): return message
         }
     }
 }
 
 extension Error {
+    var isPreferenceConflictError: Bool {
+        if case .preferenceConflict = self as? APIError { return true }
+        return false
+    }
+
     var isNotFoundError: Bool {
         if let apiError = self as? APIError {
             switch apiError {
@@ -128,11 +135,18 @@ actor APIClient {
             throw APIError.unauthorized
         }
         if http.statusCode == 409 && path.hasPrefix("/api/docs/") { throw APIError.conflict }
+        if http.statusCode == 409 && path.hasPrefix("/api/preferences/") {
+            let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
+            throw APIError.preferenceConflict(failure?.message ?? "账号配置已被其他设备修改，请保留草稿并核对最新配置")
+        }
         if http.statusCode == 404 { throw APIError.notFound }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 && path == "/api/auth/session" { throw APIError.unauthorized }
             let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
             if failure?.code == 40400 { throw APIError.notFound }
+            if (failure?.code == 40900 || failure?.code == 40901) && path.hasPrefix("/api/preferences/") {
+                throw APIError.preferenceConflict(failure?.message ?? "账号配置已被其他设备修改，请保留草稿并核对最新配置")
+            }
             throw APIError.server(failure?.message ?? "请求失败（HTTP \(http.statusCode)）")
         }
         return data
@@ -143,6 +157,9 @@ actor APIClient {
             throw APIError.invalidResponse
         }
         if result.code == 40400 { throw APIError.notFound }
+        if result.code == 40900 || result.code == 40901 {
+            throw APIError.preferenceConflict(result.message ?? "账号配置已被其他设备修改，请保留草稿并核对最新配置")
+        }
         guard result.code == 0 else { throw APIError.server(result.message ?? "操作失败") }
         if let value = result.data { return value }
         if let empty = EmptyResponse() as? Value { return empty }

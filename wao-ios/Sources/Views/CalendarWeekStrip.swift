@@ -16,9 +16,9 @@ struct CalendarHeaderSection: View {
     let onOpenFilters: () -> Void
     let onAddAgenda: () -> Void
 
-    @State private var displayedMonth: Date = Date.now
+    @State private var displayedMonth: Date = CalendarClock.now
 
-    private var todayKey: String { WorkDate.day(.now) }
+    private var todayKey: String { WorkDate.day(CalendarClock.now) }
     private var selectedKey: String { WorkDate.day(selectedDate) }
     private var yearMonth: (year: String, month: String) {
         ChineseLunar.chineseYearMonth(for: monthExpanded ? displayedMonth : selectedDate)

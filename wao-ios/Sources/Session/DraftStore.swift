@@ -209,6 +209,24 @@ struct DraftStore {
         try write(trimmed, key: "cache-external-feeds")
     }
 
+    func cachedTimeAnchorsState() -> CalendarTimeAnchorCacheSnapshot? {
+        guard let data = try? Data(contentsOf: file("cache-time-anchors-v1")) else { return nil }
+        return try? JSONDecoder().decode(CalendarTimeAnchorCacheSnapshot.self, from: data)
+    }
+
+    func storeCachedTimeAnchorsState(_ snapshot: CalendarTimeAnchorCacheSnapshot) throws {
+        try write(snapshot, key: "cache-time-anchors-v1")
+    }
+
+    func cachedCalendarContext() -> CalendarExemptionContext? {
+        guard let data = try? Data(contentsOf: file("cache-calendar-context-v1")) else { return nil }
+        return try? JSONDecoder().decode(CalendarExemptionContext.self, from: data)
+    }
+
+    func storeCachedCalendarContext(_ context: CalendarExemptionContext) throws {
+        try write(context, key: "cache-calendar-context-v1")
+    }
+
     func cachedContacts() -> [Member]? {
         guard let data = try? Data(contentsOf: file("cache-contacts")) else { return nil }
         return try? JSONDecoder().decode([Member].self, from: data)

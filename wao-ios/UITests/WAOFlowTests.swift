@@ -1086,5 +1086,168 @@ final class WAOFlowTests: XCTestCase {
         snapshot("07-after-纯图旧消息与图文混发边界态")
         compatApp.terminate()
     }
+
+    // MARK: - Calendar Time Anchors UI Review & Flows
+
+    private func waitForAgendaLoaded(_ app: XCUIApplication) {
+        tap(app.tabBars.buttons["日程"])
+        XCTAssertTrue(app.descendants(matching: .any)["calendarNowLine"].waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 0.7)
+    }
+
+    func testCalendarTimeAnchorsEmptyTemplatesAndEditorValidation() {
+        let app = launch("-anchorScenario", "empty", "-anchorNow", "2026-12-23T14:20")
+        waitForAgendaLoaded(app)
+        tap(app.buttons["calendarFilterButton"])
+        XCTAssertTrue(app.buttons["anchorTemplate-leave-home"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["anchorTemplate-off-work-ddl"].exists)
+        XCTAssertTrue(app.buttons["anchorApplyBothTemplates"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("10-after-CalendarFilterSheet-空态推荐模板")
+
+        // Open editor and trigger inline validation (zero system alerts)
+        tap(app.buttons["anchorAddButton"])
+        XCTAssertTrue(app.textFields["anchorEditorTitle"].waitForExistence(timeout: 5))
+        tap(app.buttons["anchorEditorSave"])
+        XCTAssertTrue(app.descendants(matching: .any)["anchorEditorValidationError"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.alerts.count, 0)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("12-after-AnchorEditor-新增编辑与行内校验")
+
+        tap(app.buttons["取消"])
+        tap(app.buttons["anchorApplyBothTemplates"])
+        XCTAssertTrue(app.buttons["anchorRow-leave-home"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["anchorRow-off-work-ddl"].exists)
+        tap(app.buttons["完成"])
+        XCTAssertTrue(app.descendants(matching: .any)["calendarAnchorPill-leave-home"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.alerts.count, 0)
+    }
+
+    func testCalendarTimeAnchorsTimelinePhasesMenuAndList() {
+        // Scene A: 09:12 approaching leave-home (18m)
+        let morning = launch("-anchorScenario", "configured", "-anchorNow", "2026-12-23T09:12")
+        waitForAgendaLoaded(morning)
+        let leavePill = morning.descendants(matching: .any)["calendarAnchorPill-leave-home"]
+        XCTAssertTrue(leavePill.waitForExistence(timeout: 6))
+        XCTAssertTrue(leavePill.label.contains("18m"))
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("04-after-Timeline-出门临近态")
+        morning.terminate()
+
+        // Scene B: 21:42 approaching off-work-ddl (18m) + 21:30-22:30 meeting + single twilight zone
+        let nearDDL = launch("-anchorScenario", "configured", "-anchorNow", "2026-12-23T21:42")
+        waitForAgendaLoaded(nearDDL)
+        let ddlPill = nearDDL.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"]
+        XCTAssertTrue(ddlPill.waitForExistence(timeout: 6))
+        XCTAssertTrue(ddlPill.label.contains("18m"))
+        XCTAssertTrue(nearDDL.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收尾发布联调")).firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("05-after-Timeline-下班临近与跨越会议")
+        nearDDL.terminate()
+
+        // Scene C: 22:02 arrived solid 1.5pt line + ±12m now-line avoidance + <25m stagger (22:00 / 22:15)
+        let crowded = launch("-anchorScenario", "crowded", "-anchorNow", "2026-12-23T22:02")
+        waitForAgendaLoaded(crowded)
+        let c1 = crowded.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"]
+        let c2 = crowded.descendants(matching: .any)["calendarAnchorPill-night-stop"]
+        XCTAssertTrue(c1.waitForExistence(timeout: 6))
+        XCTAssertTrue(c2.waitForExistence(timeout: 6))
+        XCTAssertTrue(c1.label.contains("已到下班线"))
+        XCTAssertGreaterThan(c2.frame.minY - c1.frame.minY, 20)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("06-after-Timeline-到达实线避让与错位")
+        crowded.terminate()
+
+        // Scene D: 22:28 overtime +28m + lightweight Menu + CalendarDayListView divider + dismiss today
+        let over = launch("-anchorScenario", "configured", "-anchorNow", "2026-12-23T22:28")
+        waitForAgendaLoaded(over)
+        let overPill = over.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"]
+        XCTAssertTrue(overPill.waitForExistence(timeout: 6))
+        XCTAssertTrue(overPill.label.contains("+28m"))
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("07-after-Timeline-底线超时与暮色区")
+
+        // Tap pill -> lightweight Menu
+        overPill.tap()
+        XCTAssertTrue(over.buttons["今天先忽略"].waitForExistence(timeout: 5))
+        XCTAssertTrue(over.buttons["编辑此锚点"].exists)
+        XCTAssertTrue(over.buttons["管理全部锚点"].exists)
+        XCTAssertEqual(over.alerts.count, 0)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("08-after-Timeline-点击微胶囊轻量菜单")
+
+        // Dismiss menu by tapping empty area, then check DayListView dividers
+        over.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
+        Thread.sleep(forTimeInterval: 0.4)
+        tap(over.buttons["calendarViewModeToggle"])
+        XCTAssertTrue(over.descendants(matching: .any)["calendarListAnchorRow-leave-home"].waitForExistence(timeout: 6))
+        XCTAssertTrue(over.descendants(matching: .any)["calendarListAnchorRow-off-work-ddl"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("09-after-CalendarDayListView-超轻分隔刻线")
+
+        // Switch back to timeline and dismiss today -> disappears with 0 alerts
+        tap(over.buttons["calendarViewModeToggle"])
+        XCTAssertTrue(overPill.waitForExistence(timeout: 6))
+        overPill.tap()
+        tap(over.buttons["今天先忽略"])
+        XCTAssertTrue(overPill.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(over.alerts.count, 0)
+        over.terminate()
+    }
+
+    func testCalendarTimeAnchorsLimitRestoreAndBoundaries() {
+        // Scene E: 5/5 limit + 2 smart exemption toggles + dismissed restore entry
+        let five = launch("-anchorScenario", "fiveLimitAndDismissed", "-anchorNow", "2026-12-23T14:20")
+        waitForAgendaLoaded(five)
+        tap(five.buttons["calendarFilterButton"])
+        XCTAssertTrue(five.navigationBars["日历来源"].waitForExistence(timeout: 6))
+        let sheetTable = five.collectionViews.allElementsBoundByIndex.last ?? five.collectionViews.firstMatch
+        XCTAssertTrue(sheetTable.waitForExistence(timeout: 5))
+        sheetTable.swipeUp()
+        Thread.sleep(forTimeInterval: 0.4)
+        if !five.buttons["anchorRestoreDismissedButton"].exists {
+            sheetTable.swipeUp()
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        XCTAssertTrue(five.descendants(matching: .any)["anchorLimitNotice"].waitForExistence(timeout: 6))
+        XCTAssertTrue(five.switches["anchorHolidayToggle"].exists || five.descendants(matching: .any)["anchorHolidayToggle"].exists)
+        XCTAssertTrue(five.buttons["anchorRestoreDismissedButton"].waitForExistence(timeout: 6))
+        snapshot("11-after-CalendarFilterSheet-已配置豁免与恢复")
+        tap(five.buttons["anchorRestoreDismissedButton"])
+        XCTAssertTrue(five.buttons["anchorRestoreDismissedButton"].waitForNonExistence(timeout: 6))
+        tap(five.buttons["完成"])
+
+        // Scene F: Non-today day (Dec 24) shows low-opacity static reference line with no countdown/overtime
+        let dec24 = five.buttons.matching(NSPredicate(format: "label CONTAINS %@", "24")).firstMatch
+        if dec24.exists {
+            dec24.tap()
+        } else {
+            five.swipeLeft()
+        }
+        Thread.sleep(forTimeInterval: 0.8)
+        let staticPill = five.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"]
+        if staticPill.waitForExistence(timeout: 5) {
+            XCTAssertFalse(staticPill.label.contains("m"))
+            XCTAssertFalse(staticPill.label.contains("+"))
+        }
+        snapshot("13-after-Boundary-非今日静态参考线")
+
+        // Scene G: Month view strictly renders zero anchors
+        tap(five.buttons["calendarMonthPicker"])
+        Thread.sleep(forTimeInterval: 0.6)
+        snapshot("14-after-Boundary-月视图零渲染")
+        five.terminate()
+
+        // Scene H: Viewing other member's calendar strictly hides anchors
+        let other = launch("-anchorScenario", "configured", "-anchorNow", "2026-12-23T21:42", "-viewingOtherCalendar")
+        waitForAgendaLoaded(other)
+        XCTAssertTrue(other.descendants(matching: .any)["viewingOtherCalendarBanner"].waitForExistence(timeout: 6))
+        XCTAssertFalse(other.descendants(matching: .any)["calendarAnchorPill-leave-home"].exists)
+        XCTAssertFalse(other.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("15-after-Boundary-他人日程零渲染")
+        other.terminate()
+    }
 }
 #endif

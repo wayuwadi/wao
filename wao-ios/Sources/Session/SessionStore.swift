@@ -186,6 +186,7 @@ final class Workspace: ObservableObject {
     @Published var contacts: [Member] = []
     @Published private(set) var agendaRevision = 0
     @Published private(set) var externalFeedsRevision = 0
+    let timeAnchors: CalendarTimeAnchorStore
     @Published private(set) var pendingSyncOps: [PendingSyncOp] = []
     @Published private(set) var syncingLocal = false
     @Published private(set) var lastSyncedAt: Date?
@@ -228,7 +229,9 @@ final class Workspace: ObservableObject {
         me = profile.member.id
         account = profile.accountId
         drafts = DraftStore(profile: profile, root: root)
-        self.network = network ?? NetworkMonitor()
+        let resolvedNetwork = network ?? NetworkMonitor()
+        self.network = resolvedNetwork
+        timeAnchors = CalendarTimeAnchorStore(api: api, drafts: drafts, network: resolvedNetwork)
         let disk = MediaDiskCache(directory: drafts.mediaCacheDirectory)
         self.mediaCache = disk
         #if os(iOS)
