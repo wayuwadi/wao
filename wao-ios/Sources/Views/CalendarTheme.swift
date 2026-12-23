@@ -8,6 +8,16 @@ struct CalendarCardPalette {
     let border: Color
 }
 
+struct CalendarAnchorVisualPalette {
+    let line: Color
+    let active: Color
+    let text: Color
+    let pillBackground: Color
+    let pillBorder: Color
+    let twilight: Color
+    let twilightEdge: Color
+}
+
 enum CalendarPalette {
     static let appleRed = Color(red: 1.0, green: 0.231, blue: 0.188)
 
@@ -78,5 +88,19 @@ enum CalendarPalette {
                 border: Color(.systemBackground)
             )
         }
+    }
+
+    static func anchorPalette(tone: CalendarTimeAnchorTone, scheme: ColorScheme) -> CalendarAnchorVisualPalette {
+        let isDark = scheme == .dark
+        let hex = tone.hexPalette(dark: isDark)
+        return CalendarAnchorVisualPalette(
+            line: color(hex: hex.line),
+            active: color(hex: hex.active),
+            text: color(hex: hex.text),
+            pillBackground: color(hex: hex.pillBg).opacity(isDark ? 0.88 : 0.92),
+            pillBorder: color(hex: hex.pillBorder).opacity(isDark ? 0.36 : 0.42),
+            twilight: color(hex: hex.twilight).opacity(isDark ? 0.060 : 0.048),
+            twilightEdge: color(hex: hex.twilightEdge).opacity(isDark ? 0.16 : 0.15)
+        )
     }
 }

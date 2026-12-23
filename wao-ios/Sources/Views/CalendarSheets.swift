@@ -5,14 +5,28 @@ import UIKit
 
 // MARK: - Calendar Source Filter Sheet
 
+private struct EditingAnchorContext: Identifiable, Equatable {
+    let anchor: CalendarTimeAnchor?
+    let id: String
+
+    init(anchor: CalendarTimeAnchor?) {
+        self.anchor = anchor
+        self.id = anchor?.id ?? "new-\(UUID().uuidString)"
+    }
+}
+
 struct CalendarFilterSheet: View {
     @Binding var filters: AgendaFilterPreferences
     let externalFeeds: [ExternalCalendarFeed]
     @ObservedObject var deviceCalendar: DeviceCalendarManager
     let visibleRange: (start: Date, end: Date)
+    @ObservedObject var anchorStore: CalendarTimeAnchorStore
+    let todayKey: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var requestingPermission = false
+    @State private var editingAnchor: EditingAnchorContext?
 
     private var accountGroups: [ExternalFeedAccountGroup] {
         ExternalFeedAccountGroup.group(externalFeeds)
@@ -21,6 +35,10 @@ struct CalendarFilterSheet: View {
     private var groupedDeviceCalendars: [(source: String, calendars: [DeviceCalendarInfo])] {
         let grouped = Dictionary(grouping: deviceCalendar.calendars, by: \.sourceTitle)
         return grouped.keys.sorted().map { ($0, grouped[$0] ?? []) }
+    }
+
+    private var dismissedTodayCount: Int {
+        anchorStore.config.anchors.filter { $0.enabled && anchorStore.config.dismissed[$0.id] == todayKey }.count
     }
 
     var body: some View {
@@ -40,6 +58,8 @@ struct CalendarFilterSheet: View {
                     }
                     .tint(Color.wao)
                 }
+
+                timeAnchorsSection
 
                 Section {
                     if accountGroups.isEmpty {
@@ -165,6 +185,317 @@ struct CalendarFilterSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .sheet(item: $editingAnchor) { ctx in
+                CalendarTimeAnchorEditorSheet(
+                    anchorStore: anchorStore,
+                    editing: ctx.anchor,
+                    todayKey: todayKey
+                )
+                .preferredColorScheme(.light)
+            }
+        }
+    }
+
+    private var timeAnchorsSection: some View {
+        Section {
+            if let conflict = anchorStore.conflict {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(conflict.message)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.orange)
+                    HStack(spacing: 8) {
+                        Button("保留我的修改并覆盖") {
+                            Task { await anchorStore.resolveConflictKeepLocal(today: todayKey) }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color.wao)
+                        .accessibilityIdentifier("anchorConflictKeepLocal")
+
+                        Button("使用云端最新配置") {
+                            anchorStore.resolveConflictUseRemote()
+                        }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("anchorConflictUseRemote")
+                    }
+                }
+                .padding(.vertical, 2)
+            } else if let statusMessage = anchorStore.saveError ?? anchorStore.loadError {
+                HStack(spacing: 8) {
+                    Text(statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重试") {
+                        Task {
+                            if anchorStore.hasUnsyncedDraft {
+                                _ = await anchorStore.save(anchorStore.config, today: todayKey)
+                            } else {
+                                await anchorStore.load(force: true)
+                            }
+                        }
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("anchorRetryLoadButton")
+                }
+            }
+
+            Toggle(isOn: Binding(
+                get: { anchorStore.config.enabled },
+                set: { newValue in
+                    Task { await anchorStore.setMasterEnabled(newValue, today: todayKey) }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("启用时间锚点")
+                    Text("跨设备同步 · 默认关闭")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.wao)
+            .accessibilityIdentifier("anchorMasterToggle")
+
+            Toggle(isOn: Binding(
+                get: { anchorStore.localVisible },
+                set: { anchorStore.setLocalVisible($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本机显示时间锚点")
+                    Text("仅控制当前手机显隐，不修改配置")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.wao)
+            .accessibilityIdentifier("anchorLocalVisibilityToggle")
+
+            if anchorStore.config.anchors.isEmpty {
+                let indigoPalette = CalendarPalette.anchorPalette(tone: .indigo, scheme: scheme)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("一键推荐模板")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+
+                    ForEach(CalendarTimeAnchor.recommendedTemplates) { template in
+                        let palette = CalendarPalette.anchorPalette(tone: template.tone, scheme: scheme)
+                        Button {
+                            Task { await anchorStore.applyTemplate(template, today: todayKey) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(palette.active)
+                                    .frame(width: 9, height: 9)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(template.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text("\(template.time) · \(template.kind.shortLabel) · \(template.scheduleSummary)")
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("启用")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.text)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(palette.pillBackground, in: Capsule())
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("anchorTemplate-\(template.id)")
+                    }
+
+                    Button {
+                        Task { await anchorStore.applyRecommendedTemplates(today: todayKey) }
+                    } label: {
+                        Text("一键启用全部 2 条推荐")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(indigoPalette.text)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(indigoPalette.active.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("anchorApplyBothTemplates")
+                }
+                .padding(.vertical, 6)
+
+                Button {
+                    editingAnchor = EditingAnchorContext(anchor: nil)
+                } label: {
+                    Label("自定义新增锚点", systemImage: "plus.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.wao)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 2)
+                }
+                .accessibilityIdentifier("anchorAddButton")
+            } else {
+                ForEach(anchorStore.config.anchors) { anchor in
+                    anchorRow(anchor)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                Task { await anchorStore.deleteAnchor(id: anchor.id, today: todayKey) }
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                }
+
+                if anchorStore.config.anchors.count < CalendarTimeAnchorConfig.maxAnchors {
+                    Button {
+                        editingAnchor = EditingAnchorContext(anchor: nil)
+                    } label: {
+                        Label("新增时间锚点（\(anchorStore.config.anchors.count)/\(CalendarTimeAnchorConfig.maxAnchors)）", systemImage: "plus.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.wao)
+                    }
+                    .accessibilityIdentifier("anchorAddButton")
+                } else {
+                    Text("最多设置 5 个时间锚点，保持时间轴清爽")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("anchorLimitNotice")
+                }
+            }
+
+            Toggle(isOn: Binding(
+                get: { anchorStore.config.respectHolidayAndWorkWeek },
+                set: { newValue in
+                    Task { await anchorStore.setRespectHolidayAndWorkWeek(newValue, today: todayKey) }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("联动法定节假日与大小周")
+                    Text("放假自动隐藏，补班及大周周日自动生效")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.wao)
+            .accessibilityIdentifier("anchorHolidayToggle")
+
+            Toggle(isOn: Binding(
+                get: { anchorStore.config.silenceOnLeave },
+                set: { newValue in
+                    Task { await anchorStore.setSilenceOnLeave(newValue, today: todayKey) }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Moka 请假当日自动静默")
+                    Text("仅作用于工作日锚点，无考勤数据时静默生效")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(Color.wao)
+            .accessibilityIdentifier("anchorLeaveToggle")
+
+            if dismissedTodayCount > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.slash")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("今天已忽略 \(dismissedTodayCount) 项锚点")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("恢复显示") {
+                        Task { await anchorStore.restoreDismissed(today: todayKey) }
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color.wao)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("anchorRestoreDismissedButton")
+                }
+            }
+        } header: {
+            Text("个人时间锚点")
+        } footer: {
+            Text("弱感知时间标尺，不占日程格子、不触发会议冲突、不发送弹窗或推送，月视图与查看他人日程时自动隐藏。")
+        }
+    }
+
+    private func anchorRow(_ anchor: CalendarTimeAnchor) -> some View {
+        let palette = CalendarPalette.anchorPalette(tone: anchor.tone, scheme: scheme)
+        let isDismissedToday = anchorStore.config.dismissed[anchor.id] == todayKey
+
+        return HStack(spacing: 10) {
+            Button {
+                editingAnchor = EditingAnchorContext(anchor: anchor)
+            } label: {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(anchor.enabled ? palette.active : Color.secondary.opacity(0.35))
+                        .frame(width: 9, height: 9)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(anchor.title)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(anchor.enabled ? .primary : .secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
+                            Text(anchor.kind.shortLabel)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(palette.text)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(palette.pillBackground, in: Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        HStack(spacing: 5) {
+                            Text(anchor.time)
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Text(anchor.scheduleSummary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if isDismissedToday {
+                                Text("·")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                Text("今日已忽略")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary.opacity(0.65))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("anchorRow-\(anchor.id)")
+
+            Toggle("", isOn: Binding(
+                get: { anchor.enabled },
+                set: { enabled in
+                    Task { await anchorStore.toggleAnchor(id: anchor.id, enabled: enabled, today: todayKey) }
+                }
+            ))
+            .labelsHidden()
+            .tint(Color.wao)
+            .accessibilityLabel("开关 \(anchor.title)")
         }
     }
 
@@ -468,6 +799,316 @@ struct ExternalEventDetailSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Personal Time Anchor Editor Sheet (inline validation, zero alerts/toasts)
+
+struct CalendarTimeAnchorEditorSheet: View {
+    @ObservedObject var anchorStore: CalendarTimeAnchorStore
+    let editing: CalendarTimeAnchor?
+    let todayKey: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var anchorID: String
+    @State private var title: String
+    @State private var timeDate: Date
+    @State private var kind: CalendarTimeAnchorKind
+    @State private var tone: CalendarTimeAnchorTone
+    @State private var schedule: CalendarTimeAnchorSchedule
+    @State private var customDays: Set<Int>
+    @State private var enabled: Bool
+    @State private var validationError: String?
+    @State private var saving = false
+
+    private static let quickTimes = ["09:30", "13:30", "18:30", "22:00", "23:00"]
+    private static let isoWeekdayItems: [(day: Int, label: String)] = [
+        (1, "一"), (2, "二"), (3, "三"), (4, "四"), (5, "五"), (6, "六"), (7, "日")
+    ]
+
+    init(anchorStore: CalendarTimeAnchorStore, editing: CalendarTimeAnchor?, todayKey: String) {
+        self.anchorStore = anchorStore
+        self.editing = editing
+        self.todayKey = todayKey
+
+        let base = editing ?? CalendarTimeAnchor(
+            title: "",
+            time: "18:30",
+            kind: .node,
+            tone: .indigo,
+            schedule: .workday,
+            customDays: CalendarTimeAnchor.defaultWorkdays,
+            enabled: true
+        )
+        _anchorID = State(initialValue: base.id)
+        _title = State(initialValue: base.title)
+        let refDay = WorkDate.date(todayKey) ?? CalendarClock.now
+        let dayStart = WorkDate.calendar.startOfDay(for: refDay)
+        _timeDate = State(initialValue: dayStart.addingTimeInterval(TimeInterval(base.minuteOfDay * 60)))
+        _kind = State(initialValue: base.kind)
+        _tone = State(initialValue: base.tone)
+        _schedule = State(initialValue: base.schedule)
+        _customDays = State(initialValue: Set(base.customDays))
+        _enabled = State(initialValue: base.enabled)
+    }
+
+    private var formattedTime: String {
+        let comps = WorkDate.calendar.dateComponents([.hour, .minute], from: timeDate)
+        return String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+    }
+
+    private var draftAnchor: CalendarTimeAnchor {
+        CalendarTimeAnchor(
+            id: anchorID,
+            title: title,
+            time: formattedTime,
+            kind: kind,
+            tone: tone,
+            schedule: schedule,
+            customDays: Array(customDays).sorted(),
+            enabled: enabled
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let validationError {
+                    Section {
+                        Label(validationError, systemImage: "exclamationmark.circle")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("anchorEditorValidationError")
+                    }
+                }
+
+                Section {
+                    HStack {
+                        TextField("例如：最晚出门 / 下班 DDL", text: $title)
+                            .accessibilityIdentifier("anchorEditorTitle")
+                            .onChange(of: title) { validationError = nil }
+                        Text("\(title.trimmed.count)/12")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(title.trimmed.count > 12 ? .red : .secondary)
+                    }
+                    if title.trimmed.count > 12 {
+                        Text("名称请控制在 12 个字以内")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("名称（1–12 字）")
+                }
+
+                Section {
+                    DatePicker("触发时刻", selection: $timeDate, displayedComponents: .hourAndMinute)
+                        .environment(\.timeZone, WorkDate.zone)
+                        .accessibilityIdentifier("anchorEditorTimePicker")
+                        .onChange(of: timeDate) { validationError = nil }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Self.quickTimes, id: \.self) { hhmm in
+                                let selected = formattedTime == hhmm
+                                Button {
+                                    applyQuickTime(hhmm)
+                                } label: {
+                                    Text(hhmm)
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(selected ? .white : .primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(selected ? Color.wao : Color(.tertiarySystemFill), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("anchorQuickTime-\(hhmm)")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("时刻（北京时间）")
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("类型", selection: $kind) {
+                            Text("节点型").tag(CalendarTimeAnchorKind.node)
+                            Text("底线型").tag(CalendarTimeAnchorKind.deadline)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("anchorEditorKindPicker")
+                        .onChange(of: kind) { oldKind, newKind in
+                            if tone == oldKind.defaultTone {
+                                tone = newKind.defaultTone
+                            }
+                        }
+
+                        Text(kind.description)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 10) {
+                        ForEach(CalendarTimeAnchorTone.allCases, id: \.self) { item in
+                            let palette = CalendarPalette.anchorPalette(tone: item, scheme: scheme)
+                            let isSelected = tone == item
+                            Button {
+                                tone = item
+                            } label: {
+                                VStack(spacing: 4) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(palette.active)
+                                            .frame(width: 26, height: 26)
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                    Text(item.label)
+                                        .font(.caption2)
+                                        .foregroundStyle(isSelected ? .primary : .secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isSelected ? palette.pillBackground : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("anchorEditorTone-\(item.rawValue)")
+                        }
+                    }
+                } header: {
+                    Text("类型与色调")
+                }
+
+                Section {
+                    Picker("生效日", selection: $schedule) {
+                        ForEach(CalendarTimeAnchorSchedule.allCases, id: \.self) { item in
+                            Text(item.label).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("anchorEditorSchedulePicker")
+                    .onChange(of: schedule) { validationError = nil }
+
+                    if schedule == .custom {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                ForEach(Self.isoWeekdayItems, id: \.day) { item in
+                                    let active = customDays.contains(item.day)
+                                    Button {
+                                        if active { customDays.remove(item.day) }
+                                        else { customDays.insert(item.day) }
+                                        validationError = nil
+                                    } label: {
+                                        Text(item.label)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 34)
+                                            .background(active ? Color.wao : Color(.tertiarySystemFill), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("anchorEditorDay-\(item.day)")
+                                }
+                            }
+                            Text(customDaysSummary)
+                                .font(.caption)
+                                .foregroundStyle(customDays.isEmpty ? .red : .secondary)
+                        }
+                    }
+
+                    Toggle("启用此锚点", isOn: $enabled)
+                        .tint(Color.wao)
+                } header: {
+                    Text("生效规则")
+                }
+
+                if let editing {
+                    Section {
+                        Button(role: .destructive) {
+                            Task { await delete(id: editing.id) }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Text("删除此锚点")
+                                Spacer()
+                            }
+                        }
+                        .accessibilityIdentifier("anchorEditorDelete")
+                    }
+                }
+            }
+            .listSectionSpacing(6)
+            .contentMargins(.top, 2, for: .scrollContent)
+            .disabled(saving)
+            .navigationTitle(editing == nil ? "新增时间锚点" : "编辑时间锚点")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "保存中" : "保存") {
+                        Task { await saveNow() }
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("anchorEditorSave")
+                }
+            }
+        }
+        .environment(\.timeZone, WorkDate.zone)
+    }
+
+    private var customDaysSummary: String {
+        let sorted = customDays.sorted()
+        guard !sorted.isEmpty else { return "请至少选择一天" }
+        let labels = sorted.compactMap { day in
+            Self.isoWeekdayItems.first(where: { $0.day == day })?.label
+        }
+        return "已选：周\(labels.joined(separator: "、"))"
+    }
+
+    private func applyQuickTime(_ hhmm: String) {
+        guard let minute = CalendarTimeAnchorEngine.parseMinute(hhmm: hhmm) else { return }
+        let refDay = WorkDate.date(todayKey) ?? CalendarClock.now
+        let dayStart = WorkDate.calendar.startOfDay(for: refDay)
+        timeDate = dayStart.addingTimeInterval(TimeInterval(minute * 60))
+        validationError = nil
+    }
+
+    private func saveNow() async {
+        guard !saving else { return }
+        let candidate = draftAnchor
+        if let err = CalendarTimeAnchorEngine.validateAnchor(candidate, against: anchorStore.config.anchors) {
+            validationError = err.localizedDescription
+            return
+        }
+        saving = true
+        defer { saving = false }
+        if let err = await anchorStore.upsertAnchor(candidate, today: todayKey) {
+            validationError = err.localizedDescription
+            return
+        }
+        dismiss()
+    }
+
+    private func delete(id: String) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        await anchorStore.deleteAnchor(id: id, today: todayKey)
+        dismiss()
     }
 }
 

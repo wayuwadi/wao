@@ -8,12 +8,31 @@ private struct EditingAgendaContext: Identifiable, Equatable {
     var id: String { "\(isNew ? "new" : "edit"):\(draft.id)" }
 }
 
+private struct EditingAnchorSheetContext: Identifiable, Equatable {
+    let anchor: CalendarTimeAnchor?
+    let id: String
+
+    init(anchor: CalendarTimeAnchor?) {
+        self.anchor = anchor
+        self.id = anchor?.id ?? "new-\(UUID().uuidString)"
+    }
+}
+
 struct PhoneAgendaView: View {
     @EnvironmentObject private var space: Workspace
+
+    var body: some View {
+        PhoneAgendaContent(anchorStore: space.timeAnchors)
+    }
+}
+
+private struct PhoneAgendaContent: View {
+    @EnvironmentObject private var space: Workspace
+    @ObservedObject var anchorStore: CalendarTimeAnchorStore
     @Environment(\.scenePhase) private var phase
     @StateObject private var deviceCalendar = DeviceCalendarManager()
 
-    @State private var selectedDate = Date.now
+    @State private var selectedDate = CalendarClock.now
     @State private var viewMode: CalendarViewMode = .timeline
     @State private var monthExpanded = false
     @State private var allDayExpanded = false
@@ -28,12 +47,21 @@ struct PhoneAgendaView: View {
     @State private var editingAgenda: EditingAgendaContext?
     @State private var viewingExternal: ExternalEventDetailPayload?
     @State private var editingTodo: TodoDraft?
+    @State private var editingAnchor: EditingAnchorSheetContext?
     @State private var showingFilters = false
     @State private var loading = false
     @State private var requestID = UUID()
 
     private var selectedDay: String { WorkDate.day(selectedDate) }
-    private var todayKey: String { WorkDate.day(.now) }
+    private var todayKey: String { WorkDate.day(CalendarClock.now) }
+
+    private var isViewingOtherMember: Bool {
+        #if DEBUG && (targetEnvironment(simulator) || SWIFT_PACKAGE)
+        return ProcessInfo.processInfo.arguments.contains("-viewingOtherCalendar")
+        #else
+        return false
+        #endif
+    }
 
     private var visibleDates: [Date] {
         monthExpanded
@@ -93,6 +121,20 @@ struct PhoneAgendaView: View {
                 onAddAgenda: { openNewAgenda(hour: nil) }
             )
 
+            if isViewingOtherMember {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.2")
+                        .font(.caption2)
+                    Text("他人日程 · 只读视角")
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(Color(.secondarySystemBackground))
+                .accessibilityIdentifier("viewingOtherCalendarBanner")
+            }
+
             if !agendaDrafts.isEmpty && viewMode == .timeline {
                 localDraftsStrip
             }
@@ -108,19 +150,42 @@ struct PhoneAgendaView: View {
 
                 CalendarTimelineView(
                     snapshot: daySnapshot,
+                    day: selectedDay,
                     isToday: selectedDay == todayKey,
                     scrollTrigger: scrollTrigger,
                     draftTodoIDs: todoDraftIDs,
+                    anchorConfig: anchorStore.config,
+                    anchorsLocalVisible: anchorStore.localVisible,
+                    exemptionContext: anchorStore.context,
+                    isViewingOtherMember: isViewingOtherMember,
                     onTapTimed: handleTapTimed,
                     onToggleTodo: { todo in Task { await toggleTodo(todo) } },
-                    onTapEmptyHour: { hour in openNewAgenda(hour: hour) }
+                    onTapEmptyHour: { hour in openNewAgenda(hour: hour) },
+                    onDismissAnchorToday: { anchor in
+                        Task { await anchorStore.dismissToday(anchorID: anchor.id, today: selectedDay) }
+                    },
+                    onEditAnchor: { anchor in
+                        editingAnchor = EditingAnchorSheetContext(anchor: anchor)
+                    },
+                    onManageAnchors: {
+                        showingFilters = true
+                    }
                 )
                 .simultaneousGesture(daySwipeGesture)
             } else {
+                let listEvaluation = CalendarTimeAnchorEngine.evaluateDay(
+                    config: anchorStore.config,
+                    localVisible: anchorStore.localVisible,
+                    day: selectedDay,
+                    now: CalendarClock.now,
+                    context: anchorStore.context,
+                    isViewingOtherMember: isViewingOtherMember
+                )
                 CalendarDayListView(
                     snapshot: daySnapshot,
                     drafts: agendaDrafts,
                     draftTodoIDs: todoDraftIDs,
+                    anchorEvaluation: listEvaluation,
                     onTapAllDay: handleTapAllDay,
                     onTapTimed: handleTapTimed,
                     onToggleTodo: { todo in Task { await toggleTodo(todo) } },
@@ -128,6 +193,15 @@ struct PhoneAgendaView: View {
                         editingAgenda = EditingAgendaContext(draft: draft, isNew: draft.revision == 0)
                     },
                     onAddAgenda: { openNewAgenda(hour: nil) },
+                    onDismissAnchorToday: { anchor in
+                        Task { await anchorStore.dismissToday(anchorID: anchor.id, today: selectedDay) }
+                    },
+                    onEditAnchor: { anchor in
+                        editingAnchor = EditingAnchorSheetContext(anchor: anchor)
+                    },
+                    onManageAnchors: {
+                        showingFilters = true
+                    },
                     onRefresh: { await loadRange() }
                 )
                 .simultaneousGesture(daySwipeGesture)
@@ -189,7 +263,17 @@ struct PhoneAgendaView: View {
                 filters: $filters,
                 externalFeeds: externalFeeds,
                 deviceCalendar: deviceCalendar,
-                visibleRange: (visibleDates.first ?? selectedDate, visibleDates.last ?? selectedDate)
+                visibleRange: (visibleDates.first ?? selectedDate, visibleDates.last ?? selectedDate),
+                anchorStore: anchorStore,
+                todayKey: todayKey
+            )
+            .preferredColorScheme(.light)
+        }
+        .sheet(item: $editingAnchor) { ctx in
+            CalendarTimeAnchorEditorSheet(
+                anchorStore: anchorStore,
+                editing: ctx.anchor,
+                todayKey: todayKey
             )
             .preferredColorScheme(.light)
         }
@@ -245,7 +329,7 @@ struct PhoneAgendaView: View {
 
     private func jumpToToday() {
         withAnimation(.snappy(duration: 0.22)) {
-            selectedDate = .now
+            selectedDate = CalendarClock.now
             monthExpanded = false
         }
         scrollTrigger += 1
@@ -388,8 +472,10 @@ struct PhoneAgendaView: View {
         async let agendaFetch: Error? = space.refreshAgendaRange(days: days)
         async let feedsFetch: Error? = space.refreshExternalFeeds(from: from, to: to)
         async let todosFetch: Error? = space.refreshTodos()
+        async let anchorsFetch: Void = anchorStore.load()
+        async let contextFetch: Void = anchorStore.refreshCalendarContext(from: from, to: to)
 
-        _ = await (agendaFetch, feedsFetch, todosFetch)
+        _ = await (agendaFetch, feedsFetch, todosFetch, anchorsFetch, contextFetch)
         guard token == requestID, !Task.isCancelled else { return }
         personalByDay = space.cachedAgendaDays(visibleDayKeys)
         if let f = visibleDayKeys.first, let t = visibleDayKeys.last {

@@ -1,26 +1,43 @@
 import SwiftUI
 
+private struct AnchorPillWidthKey: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct CalendarTimelineView: View {
     let snapshot: AgendaDaySnapshot
+    let day: String
     let isToday: Bool
     let scrollTrigger: Int
     let draftTodoIDs: Set<String>
+    let anchorConfig: CalendarTimeAnchorConfig
+    let anchorsLocalVisible: Bool
+    let exemptionContext: CalendarExemptionContext
+    let isViewingOtherMember: Bool
     let onTapTimed: (AgendaTimedEntry) -> Void
     let onToggleTodo: (PhoneTodo) -> Void
     let onTapEmptyHour: (Int) -> Void
+    let onDismissAnchorToday: (CalendarTimeAnchor) -> Void
+    let onEditAnchor: (CalendarTimeAnchor) -> Void
+    let onManageAnchors: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var didInitialScroll = false
+    @State private var pillWidths: [String: CGFloat] = [:]
 
     private let hourHeight: CGFloat = 64
     private let gutterWidth: CGFloat = 54
     private let trailingPadding: CGFloat = 8
+    private let pillBaseTrailingInset: CGFloat = 15
     private let topPadding: CGFloat = 14
     private let bottomPadding: CGFloat = 44
 
     private var defaultScrollHour: Int {
         if isToday {
-            let currentHour = ChineseLunar.minuteOfDay(for: .now) / 60
+            let currentHour = ChineseLunar.minuteOfDay(for: CalendarClock.now) / 60
             return max(0, min(20, currentHour - 2))
         }
         if let earliest = snapshot.timedItems.first {
@@ -32,15 +49,48 @@ struct CalendarTimelineView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
-                ZStack(alignment: .topLeading) {
-                    hourGrid
-                    eventsOverlay
-                    if isToday {
-                        currentTimeIndicator
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let effectiveNow = CalendarClock.effectiveNow(context.date)
+                    let nowMinute = ChineseLunar.minuteOfDay(for: effectiveNow)
+                    let evaluation = CalendarTimeAnchorEngine.evaluateDay(
+                        config: anchorConfig,
+                        localVisible: anchorsLocalVisible,
+                        day: day,
+                        now: effectiveNow,
+                        context: exemptionContext,
+                        isViewingOtherMember: isViewingOtherMember
+                    )
+                    let anchorPlacements = CalendarTimeAnchorLayout.compute(
+                        items: evaluation.activeItems,
+                        hourHeight: Double(hourHeight),
+                        isToday: evaluation.isToday,
+                        nowMinute: nowMinute
+                    )
+
+                    ZStack(alignment: .topLeading) {
+                        hourGrid
+                            .zIndex(0)
+                        anchorBackdropOverlay(evaluation: evaluation, placements: anchorPlacements)
+                            .zIndex(1)
+                        eventsOverlay
+                            .zIndex(10)
+                        if !evaluation.activeItems.isEmpty {
+                            anchorPillsOverlay(evaluation: evaluation, placements: anchorPlacements)
+                                .zIndex(40)
+                        }
+                        if isToday {
+                            currentTimeIndicator(nowMinute: nowMinute)
+                                .zIndex(100)
+                        }
+                    }
+                    .frame(height: topPadding + hourHeight * 24 + bottomPadding)
+                    .frame(maxWidth: .infinity)
+                    .onPreferenceChange(AnchorPillWidthKey.self) { widths in
+                        if widths != pillWidths {
+                            pillWidths = widths
+                        }
                     }
                 }
-                .frame(height: topPadding + hourHeight * 24 + bottomPadding)
-                .frame(maxWidth: .infinity)
             }
             .background(Color(.systemBackground))
             .onAppear {
@@ -144,34 +194,196 @@ struct CalendarTimelineView: View {
         }
     }
 
-    private var currentTimeIndicator: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            let minute = ChineseLunar.minuteOfDay(for: context.date)
-            let label = ChineseLunar.formattedHHmm(minute: minute)
-            let y = topPadding + (CGFloat(minute) / 60.0) * hourHeight
+    private func anchorBackdropOverlay(
+        evaluation: CalendarDayAnchorsEvaluation,
+        placements: [String: CalendarTimeAnchorLayout.Placement]
+    ) -> some View {
+        GeometryReader { geo in
+            let trackWidth = max(80, geo.size.width - gutterWidth - trailingPadding)
+            ZStack(alignment: .topLeading) {
+                if let ddlMinute = evaluation.earliestDeadlineMinute {
+                    let ddlTone = evaluation.earliestDeadlineTone ?? .amber
+                    let ddlPalette = CalendarPalette.anchorPalette(tone: ddlTone, scheme: scheme)
+                    let startY = topPadding + (CGFloat(ddlMinute) / 60.0) * hourHeight
+                    let twilightHeight = max(0, (CGFloat(1440 - ddlMinute) / 60.0) * hourHeight)
 
-            HStack(spacing: 0) {
-                Text(label)
-                    .font(.system(size: 11, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(CalendarPalette.appleRed, in: Capsule())
-                    .frame(width: gutterWidth - 4, alignment: .trailing)
-                    .padding(.trailing, 4)
+                    Rectangle()
+                        .fill(ddlPalette.twilight)
+                        .frame(width: trackWidth, height: twilightHeight)
+                        .overlay(alignment: .top) {
+                            if evaluation.earliestDeadlinePhase?.showsTwilightEdgeGlow == true {
+                                LinearGradient(
+                                    colors: [ddlPalette.twilightEdge, .clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: 12)
+                            }
+                        }
+                        .offset(x: gutterWidth, y: startY)
+                        .accessibilityIdentifier("calendarAnchorTwilight")
+                        .accessibilityHidden(true)
+                }
 
-                Rectangle()
-                    .fill(CalendarPalette.appleRed)
-                    .frame(height: 1.5)
-                    .padding(.trailing, 2)
+                ForEach(evaluation.activeItems) { rendered in
+                    let palette = CalendarPalette.anchorPalette(tone: rendered.anchor.tone, scheme: scheme)
+                    let lineY = topPadding + (CGFloat(rendered.minuteOfDay) / 60.0) * hourHeight
+                    let isHighlightLine: Bool = {
+                        switch rendered.phase {
+                        case .approaching, .arrived: return true
+                        default: return false
+                        }
+                    }()
+                    let strokeColor = (isHighlightLine ? palette.active : palette.line)
+                        .opacity(rendered.phase.lineOpacity)
+                    let style = rendered.phase.isSolid
+                        ? StrokeStyle(lineWidth: CGFloat(rendered.phase.lineWidth), lineCap: .butt)
+                        : StrokeStyle(lineWidth: CGFloat(rendered.phase.lineWidth), lineCap: .butt, dash: [4, 3])
+                    let lineEndX: CGFloat = {
+                        let defaultEndX = gutterWidth + trackWidth
+                        guard let placement = placements[rendered.id],
+                              abs(placement.pillCenterY - placement.lineY) <= 6,
+                              let measuredWidth = pillWidths[rendered.id],
+                              measuredWidth > 0 else {
+                            return defaultEndX
+                        }
+                        let pillRightInset = pillBaseTrailingInset + CGFloat(placement.trailingOffset)
+                        return max(gutterWidth, min(defaultEndX, geo.size.width - pillRightInset - measuredWidth - 7))
+                    }()
+
+                    if lineEndX > gutterWidth {
+                        Path { path in
+                            path.move(to: CGPoint(x: gutterWidth, y: lineY))
+                            path.addLine(to: CGPoint(x: lineEndX, y: lineY))
+                        }
+                        .stroke(strokeColor, style: style)
+                        .accessibilityHidden(true)
+                    }
+                }
             }
-            .offset(y: y - 9)
-            .zIndex(100)
-            .allowsHitTesting(false)
-            .accessibilityLabel("当前时间 \(label)")
-            .accessibilityIdentifier("calendarNowLine")
         }
+        .allowsHitTesting(false)
+    }
+
+    private func anchorPillsOverlay(
+        evaluation: CalendarDayAnchorsEvaluation,
+        placements: [String: CalendarTimeAnchorLayout.Placement]
+    ) -> some View {
+        GeometryReader { geo in
+            let containerWidth = geo.size.width
+            let trackWidth = max(80, containerWidth - gutterWidth - trailingPadding)
+            let maxPillWidth = min(176, max(132, trackWidth * 0.52))
+            ZStack(alignment: .topTrailing) {
+                ForEach(evaluation.activeItems) { rendered in
+                    if let placement = placements[rendered.id] {
+                        let centerY = topPadding + CGFloat(placement.pillCenterY)
+                        anchorPillMenu(
+                            rendered: rendered,
+                            isToday: evaluation.isToday
+                        )
+                        .frame(maxWidth: maxPillWidth, alignment: .trailing)
+                        .padding(.trailing, pillBaseTrailingInset + CGFloat(placement.trailingOffset))
+                        .offset(y: centerY - 14)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+
+    private func anchorPillMenu(rendered: RenderedCalendarTimeAnchor, isToday: Bool) -> some View {
+        let palette = CalendarPalette.anchorPalette(tone: rendered.anchor.tone, scheme: scheme)
+        let hasSurface = rendered.phase.hasPillSurface
+        let dotColor = palette.active
+        let bgColor = hasSurface ? palette.pillBackground : Color(.systemBackground).opacity(scheme == .dark ? 0.90 : 0.96)
+        let borderColor = hasSurface ? palette.pillBorder : Color.clear
+        let horizontalPadding: CGFloat = hasSurface ? 7 : 6
+
+        return Menu {
+            Text("\(rendered.anchor.time) \(rendered.anchor.title)")
+            if isToday {
+                Button {
+                    onDismissAnchorToday(rendered.anchor)
+                } label: {
+                    Label("今天先忽略", systemImage: "eye.slash")
+                }
+            }
+            Button {
+                onEditAnchor(rendered.anchor)
+            } label: {
+                Label("编辑此锚点", systemImage: "pencil")
+            }
+            Button {
+                onManageAnchors()
+            } label: {
+                Label("管理全部锚点", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 5, height: 5)
+                Text(rendered.anchor.time)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
+                Text(rendered.anchor.title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let suffix = rendered.suffix {
+                    Text(suffix)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .foregroundStyle(palette.text)
+            .opacity(rendered.phase.pillOpacity)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, 3)
+            .background(bgColor, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(borderColor, lineWidth: 0.75)
+            )
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: AnchorPillWidthKey.self, value: [rendered.id: proxy.size.width])
+                }
+            )
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("时间锚点 \(rendered.pillAccessibilityText)")
+        .accessibilityIdentifier("calendarAnchorPill-\(rendered.anchor.id)")
+    }
+
+    private func currentTimeIndicator(nowMinute: Int) -> some View {
+        let label = ChineseLunar.formattedHHmm(minute: nowMinute)
+        let y = topPadding + (CGFloat(nowMinute) / 60.0) * hourHeight
+
+        return HStack(spacing: 0) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(CalendarPalette.appleRed, in: Capsule())
+                .frame(width: gutterWidth - 4, alignment: .trailing)
+                .padding(.trailing, 4)
+
+            Rectangle()
+                .fill(CalendarPalette.appleRed)
+                .frame(height: 1.5)
+                .padding(.trailing, 2)
+        }
+        .offset(y: y - 9)
+        .allowsHitTesting(false)
+        .accessibilityLabel("当前时间 \(label)")
+        .accessibilityIdentifier("calendarNowLine")
     }
 
     private func canToggleTodo(_ entry: AgendaTimedEntry) -> Bool {
@@ -300,14 +512,25 @@ struct CalendarDayListView: View {
     let snapshot: AgendaDaySnapshot
     let drafts: [AgendaDraft]
     let draftTodoIDs: Set<String>
+    let anchorEvaluation: CalendarDayAnchorsEvaluation
     let onTapAllDay: (AgendaAllDayEntry) -> Void
     let onTapTimed: (AgendaTimedEntry) -> Void
     let onToggleTodo: (PhoneTodo) -> Void
     let onTapDraft: (AgendaDraft) -> Void
     let onAddAgenda: () -> Void
+    let onDismissAnchorToday: (CalendarTimeAnchor) -> Void
+    let onEditAnchor: (CalendarTimeAnchor) -> Void
+    let onManageAnchors: () -> Void
     let onRefresh: () async -> Void
 
     @Environment(\.colorScheme) private var scheme
+
+    private var dayListSegments: [CalendarDayListSegment] {
+        CalendarDayListEngine.segments(
+            timedItems: snapshot.timedItems,
+            anchors: anchorEvaluation.activeItems
+        )
+    }
 
     var body: some View {
         List {
@@ -339,14 +562,54 @@ struct CalendarDayListView: View {
             }
 
             if !snapshot.timedItems.isEmpty {
-                Section("日程安排") {
-                    ForEach(snapshot.timedItems) { entry in
-                        timedRow(entry)
+                ForEach(Array(dayListSegments.enumerated()), id: \.element.id) { index, segment in
+                    switch segment {
+                    case .anchor(let rendered):
+                        if index == 0 {
+                            Section {
+                                anchorDividerRow(rendered)
+                            } header: {
+                                Text("日程安排")
+                            }
+                            .environment(\.defaultMinListRowHeight, 26)
+                        } else {
+                            Section {
+                                anchorDividerRow(rendered)
+                            }
+                            .environment(\.defaultMinListRowHeight, 26)
+                        }
+                    case .events(_, let entries):
+                        if index == 0 {
+                            Section {
+                                ForEach(entries) { entry in
+                                    timedRow(entry)
+                                }
+                            } header: {
+                                Text("日程安排")
+                            }
+                        } else {
+                            Section {
+                                ForEach(entries) { entry in
+                                    timedRow(entry)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             if snapshot.allDayItems.isEmpty && snapshot.timedItems.isEmpty && drafts.isEmpty {
+                if !anchorEvaluation.activeItems.isEmpty {
+                    Section {
+                        ForEach(anchorEvaluation.activeItems) { rendered in
+                            anchorDividerRow(rendered)
+                        }
+                    } header: {
+                        Text("时间标尺")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     VStack(spacing: 12) {
                         Image(systemName: "calendar")
@@ -371,7 +634,92 @@ struct CalendarDayListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(8)
         .refreshable { await onRefresh() }
+    }
+
+    private func anchorDividerRow(_ rendered: RenderedCalendarTimeAnchor) -> some View {
+        let palette = CalendarPalette.anchorPalette(tone: rendered.anchor.tone, scheme: scheme)
+        let strokeStyle = rendered.phase.isSolid
+            ? StrokeStyle(lineWidth: 1.5, lineCap: .butt)
+            : StrokeStyle(lineWidth: 1.0, lineCap: .butt, dash: [4, 3])
+        let lineColor = (rendered.phase.hasPillSurface ? palette.active : palette.line)
+            .opacity(rendered.phase.lineOpacity)
+        let horizontalPadding: CGFloat = rendered.phase.hasPillSurface ? 7 : 0
+
+        return Menu {
+            Text("\(rendered.anchor.time) \(rendered.anchor.title)")
+            if anchorEvaluation.isToday {
+                Button {
+                    onDismissAnchorToday(rendered.anchor)
+                } label: {
+                    Label("今天先忽略", systemImage: "eye.slash")
+                }
+            }
+            Button {
+                onEditAnchor(rendered.anchor)
+            } label: {
+                Label("编辑此锚点", systemImage: "pencil")
+            }
+            Button {
+                onManageAnchors()
+            } label: {
+                Label("管理全部锚点", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 8) {
+                GeometryReader { geo in
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: geo.size.height / 2))
+                        path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 2))
+                    }
+                    .stroke(lineColor, style: strokeStyle)
+                }
+                .frame(minWidth: 24, maxWidth: .infinity)
+                .frame(height: 12)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(palette.active)
+                        .frame(width: 5, height: 5)
+                    Text(rendered.anchor.time)
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(rendered.anchor.title)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let suffix = rendered.suffix {
+                        Text(suffix)
+                            .font(.caption2.weight(.medium))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .foregroundStyle(palette.text)
+                .opacity(rendered.phase.pillOpacity)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, 2)
+                .background(
+                    rendered.phase.hasPillSurface ? palette.pillBackground : Color.clear,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(rendered.phase.hasPillSurface ? palette.pillBorder : Color.clear, lineWidth: 0.75)
+                )
+                .layoutPriority(1)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .accessibilityLabel("时间锚点分隔线 \(rendered.pillAccessibilityText)")
+        .accessibilityIdentifier("calendarListAnchorRow-\(rendered.anchor.id)")
     }
 
     private func allDayRow(_ entry: AgendaAllDayEntry) -> some View {

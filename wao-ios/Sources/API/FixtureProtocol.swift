@@ -157,14 +157,159 @@ final class FixtureProtocol: URLProtocol {
     private static let gallery = ProcessInfo.processInfo.arguments.contains("-gallery")
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
+    private static let anchorScenario: String? = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-anchorScenario"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return nil
+    }()
+    private static var anchorPreferenceRaw: String = {
+        guard let scenario = anchorScenario else { return "" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func encode(_ cfg: CalendarTimeAnchorConfig) -> String {
+            String(data: (try? encoder.encode(cfg)) ?? Data(), encoding: .utf8) ?? ""
+        }
+        switch scenario {
+        case "empty", "notFound404":
+            return ""
+        case "configured", "conflict":
+            return encode(CalendarTimeAnchorConfig(
+                version: 1,
+                enabled: true,
+                respectHolidayAndWorkWeek: true,
+                silenceOnLeave: true,
+                anchors: CalendarTimeAnchor.recommendedTemplates,
+                dismissed: [:]
+            ))
+        case "crowded":
+            return encode(CalendarTimeAnchorConfig(
+                version: 1,
+                enabled: true,
+                respectHolidayAndWorkWeek: true,
+                silenceOnLeave: true,
+                anchors: [
+                    CalendarTimeAnchor.leaveHomeTemplate,
+                    CalendarTimeAnchor.offWorkDDLTemplate,
+                    CalendarTimeAnchor(
+                        id: "night-stop",
+                        title: "晚间停工",
+                        time: "22:15",
+                        kind: .deadline,
+                        tone: .violet,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    )
+                ],
+                dismissed: [:]
+            ))
+        case "fiveLimitAndDismissed":
+            return encode(CalendarTimeAnchorConfig(
+                version: 1,
+                enabled: true,
+                respectHolidayAndWorkWeek: true,
+                silenceOnLeave: true,
+                anchors: [
+                    CalendarTimeAnchor(id: "morning-read", title: "早间阅读", time: "08:30", kind: .node, tone: .mint, schedule: .daily, customDays: [1,2,3,4,5,6,7], enabled: true),
+                    CalendarTimeAnchor.leaveHomeTemplate,
+                    CalendarTimeAnchor(id: "lunch-end", title: "午休收尾", time: "13:30", kind: .node, tone: .mint, schedule: .workday, customDays: [1,2,3,4,5], enabled: true),
+                    CalendarTimeAnchor.offWorkDDLTemplate,
+                    CalendarTimeAnchor(id: "night-sleep", title: "最晚睡觉", time: "23:30", kind: .deadline, tone: .violet, schedule: .daily, customDays: [1,2,3,4,5,6,7], enabled: true)
+                ],
+                dismissed: ["lunch-end": "2026-12-23"]
+            ))
+        case "longTitleStress":
+            return encode(CalendarTimeAnchorConfig(
+                version: 1,
+                enabled: true,
+                respectHolidayAndWorkWeek: true,
+                silenceOnLeave: true,
+                anchors: [
+                    CalendarTimeAnchor(
+                        id: "stress-morning",
+                        title: "跨端研发复盘与收尾检查",
+                        time: "09:30",
+                        kind: .node,
+                        tone: .indigo,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    ),
+                    CalendarTimeAnchor(
+                        id: "stress-noon",
+                        title: "每日核心事项午间同步线",
+                        time: "13:30",
+                        kind: .node,
+                        tone: .mint,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    ),
+                    CalendarTimeAnchor(
+                        id: "stress-ddl",
+                        title: "每日核心事项收尾确认线",
+                        time: "22:00",
+                        kind: .deadline,
+                        tone: .amber,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    )
+                ],
+                dismissed: ["stress-noon": "2026-12-23"]
+            ))
+        default:
+            return ""
+        }
+    }()
     private static var todos: [Object] = [
         ["id":"tdemo","title":"整理阅读笔记","owner":"demo","project":"","status":"待办","editVersion":"initial",
-         "due":WorkDate.day(),"comments":[["text":"保留备注"]]],
+         "due": anchorScenario == nil ? WorkDate.day() : WorkDate.day(CalendarClock.now, offset: 1),
+         "comments":[["text":"保留备注"]]],
         ["id":"hidden","title":"隐藏清单","owner":"demo","project":"hidden","status":"待办"],
         ["id":"other","title":"他人任务","owner":"other","project":"shared","status":"待办"]
     ]
     private static var operations: [String: Object] = [:]
-    private static var agenda: [Object] = []
+    private static var agenda: [Object] = {
+        guard anchorScenario != nil else { return [] }
+        return [
+            [
+                "id": "ag-morning", "revision": 1, "part": 0, "occurrence": "2026-12-23",
+                "entry": [
+                    "title": "产品周会 · Q1 节奏对齐",
+                    "start": "2026-12-23T10:00",
+                    "end": "2026-12-23T11:00",
+                    "allDay": false,
+                    "location": "302 会议室",
+                    "repeat": "NONE"
+                ] as Object
+            ] as Object,
+            [
+                "id": "ag-afternoon", "revision": 1, "part": 0, "occurrence": "2026-12-23",
+                "entry": [
+                    "title": "WAO 交互稿评审",
+                    "start": "2026-12-23T14:30",
+                    "end": "2026-12-23T15:45",
+                    "allDay": false,
+                    "location": "线上会议",
+                    "repeat": "NONE"
+                ] as Object
+            ] as Object,
+            [
+                "id": "ag-night", "revision": 1, "part": 0, "occurrence": "2026-12-23",
+                "entry": [
+                    "title": anchorScenario == "longTitleStress" ? "WAO 全端发布联调与设计走查验收会议" : "收尾发布联调 & 跨端验收",
+                    "start": "2026-12-23T21:30",
+                    "end": "2026-12-23T22:30",
+                    "allDay": false,
+                    "location": "主协作区",
+                    "repeat": "NONE"
+                ] as Object
+            ] as Object
+        ]
+    }()
     private static var orcaDispatches: [Object] = []
     private static var orcaConversions: [Object] = hasInlineMediaFixture ? inlineMediaData.conversions : []
     private static var inboxLoads = 0
@@ -338,6 +483,28 @@ final class FixtureProtocol: URLProtocol {
                 ["id":"hidden","name":"隐藏项目","area":"其他","status":"进行中","progress":0] as Object
             ])
         case ("GET", "/api/preferences/smart-list/items"): return (200, ["hidden":"0"])
+        case ("GET", "/api/preferences/calendar-time-anchors-v1"):
+            if anchorScenario == "notFound404" { return (404, NSNull()) }
+            return (200, ["value": anchorPreferenceRaw])
+        case ("PUT", "/api/preferences/calendar-time-anchors-v1"):
+            if anchorScenario == "notFound404" { return (404, NSNull()) }
+            let incoming = json["value"] as? String ?? ""
+            let expected = json["expected"] as? String ?? ""
+            if anchorScenario == "conflict" {
+                return (409, NSNull())
+            }
+            if incoming != anchorPreferenceRaw && expected != anchorPreferenceRaw {
+                return (409, NSNull())
+            }
+            anchorPreferenceRaw = incoming
+            return (200, NSNull())
+        case ("GET", "/api/preferences/alternate-work-week"):
+            let raw = #"{"enabled":true,"anchorWeek":"2026-12-21","anchorType":"small"}"#
+            return (200, ["value": raw])
+        case ("GET", "/api/calendar/holidays"):
+            return (200, ["events": [] as [Object]])
+        case ("GET", "/api/attendance"):
+            return (200, ["days": [] as [Object]])
         case ("GET", "/api/calendar/agenda"): return (200, agenda)
         case ("GET", "/api/calendar/agenda/feeds"):
             return (200, [[
