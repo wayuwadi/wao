@@ -67,6 +67,21 @@ interface CardDraft {
 }
 
 const cardDrafts = reactive<Record<string, CardDraft>>({})
+const expandedSiteIds = reactive<Record<string, boolean>>({})
+
+async function openSiteField(id: string) {
+  expandedSiteIds[id] = true
+  await nextTick()
+  const field = workspace.value?.querySelector<HTMLTextAreaElement>(`.vault-card[data-vault-id="${id}"] .vc-site`)
+  field?.focus()
+}
+
+function handleSiteBlur(id: string) {
+  void commitCardEdit(id)
+  if (!textField(cardDrafts[id]?.site).trim()) {
+    delete expandedSiteIds[id]
+  }
+}
 
 const items = computed<FlatItem[]>(() =>
   (data.vault ?? []).flatMap((g) =>
@@ -719,6 +734,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           <article
             v-for="it in visibleItems"
             :key="it.id"
+            :data-vault-id="it.id"
             class="vault-card"
             :class="{
               dragging: draggedItemId === it.id,
@@ -769,6 +785,16 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     <i class="ri-check-line" aria-hidden="true" />已保存
                   </span>
                   <span v-else class="vc-updated">{{ it.updated }}</span>
+                  <button
+                    v-if="!textField(ensureDraft(it).site).trim() && !expandedSiteIds[it.id]"
+                    type="button"
+                    class="vc-add-site-btn"
+                    title="补充网址"
+                    aria-label="补充网址"
+                    @click="openSiteField(it.id)"
+                  >
+                    <i class="ri-link" aria-hidden="true" />补充网址
+                  </button>
                 </div>
               </div>
               <button
@@ -875,7 +901,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                 </div>
               </div>
 
-              <div class="vc-row">
+              <div v-if="textField(ensureDraft(it).site).trim() || expandedSiteIds[it.id]" class="vc-row vc-site-row">
                 <span class="vc-label">网址</span>
                 <div class="vc-grow-wrap">
                   <div class="vc-grow-mirror" aria-hidden="true">{{ mirrorText(ensureDraft(it).site) }}</div>
@@ -888,7 +914,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     aria-label="网址"
                     placeholder="https:// 选填"
                     @input="sanitizeSingleLineField(it, 'site')"
-                    @blur="commitCardEdit(it.id)"
+                    @blur="handleSiteBlur(it.id)"
                     @keydown.enter="onSingleLineEnter($event)"
                   />
                 </div>
@@ -953,7 +979,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         <div class="modal-head">
           <div class="modal-title">新建条目</div>
           <div class="spacer"></div>
-          <button class="icon-btn" @click="closeItem()"><i class="ri-close-line"></i></button>
+          <button type="button" class="icon-btn" aria-label="关闭" title="关闭" @click="closeItem()"><i class="ri-close-line" aria-hidden="true"></i></button>
         </div>
         <fieldset class="modal-body" :disabled="savingItem" style="border: 0; margin: 0; min-width: 0">
           <label class="f-label">分组 <span class="optional">点选分组；全部视图默认放入“{{ defaultGroupName }}”</span></label>
@@ -983,7 +1009,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
         <div class="modal-head">
           <div class="modal-title">新建分组</div>
           <div class="spacer"></div>
-          <button class="icon-btn" @click="closeNewGroup"><i class="ri-close-line"></i></button>
+          <button type="button" class="icon-btn" aria-label="关闭" title="关闭" @click="closeNewGroup"><i class="ri-close-line" aria-hidden="true"></i></button>
         </div>
         <div class="modal-body">
           <input v-model="newGroupName" :disabled="savingGroup" class="f-input" placeholder="分组名称" @keydown.enter="createGroup" />
@@ -1431,7 +1457,39 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 .vc-updated {
   white-space: nowrap;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
+}
+.vc-add-site-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-text-3);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.vault-card:is(:hover, :focus-within) .vc-add-site-btn,
+.vc-add-site-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.vc-add-site-btn:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-primary-text);
+}
+@media (hover: none), (pointer: coarse) {
+  .vc-add-site-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .vc-del-btn {
   flex: none;
@@ -1646,12 +1704,18 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
 }
 
 .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 32px;
   padding: 0 13px;
   background: var(--wao-primary);
-  color: #fff;
+  color: var(--wao-on-primary);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--wao-radius-control);
   font-size: var(--wao-font-body);
   font-weight: 500;
   cursor: pointer;
@@ -1762,12 +1826,17 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   .vtop .spacer { display:none; }
   .cols { flex-direction: column; min-height: 0; }
   .group-col {
-    width: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     border-right: 0;
     border-bottom: 1px solid var(--wao-divider);
+    overflow: hidden;
   }
   .group-scroll {
     padding: 4px var(--wao-space-1);
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .group-col:not(.managing) .group-scroll {
     display: flex;
@@ -1775,6 +1844,9 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
     gap: 6px;
     overflow-x: auto;
     overflow-y: hidden;
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
   .group-col:not(.managing) .group-scroll::-webkit-scrollbar { display: none; }

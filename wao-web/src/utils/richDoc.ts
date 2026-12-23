@@ -6,6 +6,41 @@ export const EMPTY_RICH_DOCUMENT: RichDocNode = {
   content: [{ type: 'paragraph' }],
 }
 
+/** 将旧文档中残留的 `!> ` 段落安全升级为规范 `callout` 节点，保留正文内联格式。 */
+function upgradeLegacyCalloutNode(node: RichDocNode): RichDocNode {
+  if (node.type === 'paragraph' && node.content?.length) {
+    const first = node.content[0]
+    if (first?.type === 'text' && typeof first.text === 'string' && /^!>[ \t]+/.test(first.text)) {
+      const stripped = first.text.replace(/^!>[ \t]+/, '')
+      const nextInline: RichDocNode[] = stripped
+        ? [{ ...first, text: stripped }, ...node.content.slice(1)]
+        : node.content.slice(1)
+      const paragraphAttrs = node.attrs ? { ...node.attrs } : undefined
+      if (paragraphAttrs) delete paragraphAttrs.uid
+      return {
+        type: 'callout',
+        attrs: { kind: 'info', ...(node.attrs?.uid ? { uid: node.attrs.uid } : {}) },
+        content: [
+          {
+            type: 'paragraph',
+            ...(paragraphAttrs && Object.keys(paragraphAttrs).length ? { attrs: paragraphAttrs } : {}),
+            ...(nextInline.length ? { content: nextInline } : {}),
+          },
+        ],
+      }
+    }
+  }
+  if (!node.content?.length) return node
+  let changed = false
+  const nextContent = node.content.map((child) => {
+    if (node.type === 'callout') return child
+    const updated = upgradeLegacyCalloutNode(child)
+    if (updated !== child) changed = true
+    return updated
+  })
+  return changed ? { ...node, content: nextContent } : node
+}
+
 /** 兼容旧 JSON / Markdown 的段落内块节点，保留原文顺序与格式，不修改输入。 */
 export function editorBlockImages(document: RichDocNode): RichDocNode {
   const blockTypes = new Set(['image', 'paragraph', 'heading', 'blockquote', 'bulletList',
@@ -38,7 +73,7 @@ export function editorBlockImages(document: RichDocNode): RichDocNode {
     if (['listItem', 'taskItem'].includes(node.type) && content[0]?.type !== 'paragraph') content.unshift({ type: 'paragraph' })
     return { ...node, content }
   }
-  return normalizeContainer(document)
+  return upgradeLegacyCalloutNode(normalizeContainer(document))
 }
 
 export function richContentFromLegacy(blocks: DocBlock[]): RichDocContent {
@@ -81,9 +116,13 @@ function upgradeArchiveAttachmentNode(node: RichDocNode): RichDocNode {
 export function resolvedRichContent(value: { blocks: DocBlock[]; content?: RichDocContent | null }): RichDocContent {
   if (value.content?.version === 1) {
     const markdown = formatArchiveAttachmentText(value.content.markdown)
-    const document = value.content.document && value.content.markdown.includes('附件 · ') && value.content.markdown.includes('/api/conversations/')
-      ? upgradeArchiveAttachmentNode(value.content.document)
-      : value.content.document
+    let document = value.content.document
+    if (document && value.content.markdown.includes('附件 · ') && value.content.markdown.includes('/api/conversations/')) {
+      document = upgradeArchiveAttachmentNode(document)
+    }
+    if (document) {
+      document = upgradeLegacyCalloutNode(document)
+    }
     if (markdown !== value.content.markdown || document !== value.content.document) {
       return { ...value.content, markdown, document }
     }

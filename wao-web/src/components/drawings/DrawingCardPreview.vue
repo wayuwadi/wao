@@ -201,11 +201,11 @@ function textX(el: PreviewElement): number {
   gap: 6px;
   width: 100%;
   height: 100%;
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
 .drawing-svg-empty i {
   font-size: var(--wao-font-stat);
-  opacity: .55;
+  opacity: .72;
 }
 </style>

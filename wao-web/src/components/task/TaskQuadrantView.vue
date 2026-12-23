@@ -615,6 +615,45 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   .quadrants.expanded header { flex-wrap: nowrap; }
   .quadrants.expanded .quadrant-actions { width: auto; }
 }
+@media (max-width: 640px) {
+  .quadrants {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+    align-content: start;
+    overflow-y: auto;
+    gap: 10px;
+    padding-bottom: var(--wao-space-4);
+  }
+  .quadrant {
+    min-height: 132px;
+    overflow: visible;
+    flex-shrink: 0;
+  }
+  .quadrant > header {
+    padding: 6px 10px;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+  .quadrant-actions {
+    width: auto;
+  }
+  .quadrant-list {
+    padding: 6px 8px;
+    max-height: 360px;
+  }
+  .quadrant-task {
+    gap: 5px;
+    padding: 5px 6px;
+  }
+  .quadrant-meta {
+    display: flex;
+    max-width: 44%;
+  }
+  .quadrant-due {
+    display: inline;
+  }
+}
 @container quadrant-view (min-width: 640px) {
   .quadrant-actions { width: auto; }
 }

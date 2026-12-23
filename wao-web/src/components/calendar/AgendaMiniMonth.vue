@@ -141,11 +141,11 @@ const cells = computed(() => {
   font-weight: 600;
 }
 .mini-grid button.today {
-  background: var(--wao-danger);
-  color: var(--wao-on-primary);
+  background: var(--wao-cal-today-bg, var(--wao-danger-strong));
+  color: var(--wao-cal-today-fg, var(--wao-on-primary));
   font-weight: 600;
 }
 .mini-grid button.today.busy::after {
-  background: var(--wao-on-primary);
+  background: var(--wao-cal-today-fg, var(--wao-on-primary));
 }
 </style>

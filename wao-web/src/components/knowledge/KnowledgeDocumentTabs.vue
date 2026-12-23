@@ -8,9 +8,11 @@ import { usePageVisibility } from '@/composables/pageVisibility'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { forgetKnowledgeResume } from '@/utils/knowledgeResume'
+import { useIsMobile } from '@/composables/viewport'
 import DrawingWorkspaceTabs from '@/components/drawings/DrawingWorkspaceTabs.vue'
 
-defineProps<{ panelId: string; hidden?: boolean }>()
+const props = defineProps<{ panelId: string; hidden?: boolean }>()
+const isMobile = useIsMobile()
 const data = useDataStore(), session = useSessionStore()
 const router = useRouter(), route = useRoute(), visible = usePageVisibility()
 const docTabs = useDocumentTabs()
@@ -68,9 +70,10 @@ useContentTabClose(() => {
   void close(active.value)
   return true
 })
+const showTabs = computed(() => !props.hidden && tabs.value.length >= (isMobile.value ? 2 : 1))
 </script>
 
 <template>
-  <DrawingWorkspaceTabs v-if="tabs.length && !hidden" class="knowledge-tabs" label="知识库文档页签" :panel-id="panelId"
+  <DrawingWorkspaceTabs v-if="showTabs" class="knowledge-tabs" label="知识库文档页签" :panel-id="panelId"
     :tabs="tabs" :active-id="active" :busy="busy" @select="navigate" @close="close" />
 </template>

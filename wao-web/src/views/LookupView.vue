@@ -653,33 +653,32 @@ input::placeholder {
   padding: 0;
 }
 .toolbar {
-  padding: 0 20px;
+  padding: 10px 20px;
   gap: 12px;
   border-bottom: 1px solid var(--wao-line);
 }
 .states {
-  gap: 24px;
+  gap: 6px;
   margin-right: auto;
 }
 .states button {
-  min-height: 60px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--wao-radius-pill);
   position: relative;
   font-weight: 500;
   color: var(--wao-text-3);
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
-.states button[aria-pressed='true'],
 .states button:hover {
+  background: var(--wao-bg-hover);
   color: var(--wao-primary-text);
 }
 .states button[aria-pressed='true'] {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
   font-weight: 600;
-}
-.states button[aria-pressed='true']::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 -1px;
-  height: 2px;
-  background: var(--wao-primary);
 }
 .search {
   flex: 0 1 248px;
@@ -859,18 +858,20 @@ time::before {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 12px 8px;
-    padding: 0 14px 14px;
+    padding: 12px 14px 14px;
   }
   .states {
     grid-column: 1/-1;
-    gap: 22px;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .states button {
-    min-height: 44px;
+    min-height: 40px;
+    padding: 0 14px;
   }
   .search,
   .sort {
-    height: 38px;
+    height: 40px;
   }
   .query {
     padding: 14px;
@@ -888,8 +889,19 @@ time::before {
   .entry {
     padding: 14px;
   }
+  .refresh.wao-button {
+    min-height: 42px;
+    padding: 0 12px;
+  }
   .entry-actions .wao-button {
-    padding: 5px 8px;
+    min-height: 42px;
+    padding: 6px 12px;
+  }
+  .icon-action.remove {
+    width: 42px;
+    height: 42px;
+    min-width: 42px;
+    min-height: 42px;
   }
   .book {
     margin-top: 24px;

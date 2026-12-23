@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { vScrollIndicator } from '@/utils/scrollbar'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useIsMobile } from '@/composables/viewport'
+import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import type { ContextAction } from '@/types/contextAction'
 import '@/styles/todo-palettes.css'
@@ -60,12 +62,17 @@ watch(navigationKey, () => { recoveryJob.value = undefined })
 const folders = ref<InstanceType<typeof TodoFolderNavigation>>()
 const listVisibility = useSmartListVisibility()
 const memory = useTaskViewMemory('todo', () => ({ navigationCollapsed: typeof window !== 'undefined' && window.innerWidth <= 600, selection: 'all' }))
+const isMobile = useIsMobile()
+const mobileNavOpen = ref(false)
+useOverlayDismiss(() => isMobile.value && mobileNavOpen.value, () => { mobileNavOpen.value = false })
+watch(isMobile, () => { mobileNavOpen.value = false })
 const routeLayout = ref<TodoLayout>()
 const selection = computed({
  get:()=>memory.value.selection === 'legacy' ? 'all' : memory.value.selection,
  set:value=>{
   if(value!==memory.value.selection)routeLayout.value=undefined
   memory.value.selection=value
+  mobileNavOpen.value=false
   if(route.query.task || route.query.list || route.query.layout || route.query.scope || route.query.date) {
    // 从日期链接离开回顾后，地址也要指向新选择；刷新和历史导航不能再打开旧日期。
    void router.replace({hash:route.hash,query:{...withoutTaskLocation(route.query),layout:undefined,date:value==='review' ? route.query.date : undefined,
@@ -74,7 +81,13 @@ const selection = computed({
   }
  },
 })
-const navigationCollapsed = computed({get:()=>!!memory.value.navigationCollapsed,set:v=>{memory.value.navigationCollapsed=v}})
+const navigationCollapsed = computed({
+ get:()=>isMobile.value ? !mobileNavOpen.value : !!memory.value.navigationCollapsed,
+ set:v=>{
+  if(isMobile.value) mobileNavOpen.value = !v
+  else memory.value.navigationCollapsed = v
+ },
+})
 const { view, layoutFor, display, ready: preferencesReady, changeView, changeDisplay, error: preferenceError, retry: retryPreferences } = useTodoViewPreferences(selection)
 watch(() => route.query.layout, value => { routeLayout.value = value === 'table' ? 'list' : TODO_VIEWS.find(item => item.id === value)?.id }, { immediate:true })
 const layout = computed(() => {
@@ -329,8 +342,9 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
 }
 </script>
 <template>
- <div data-todo-palette="default" :style="{'--todo-nav-width':navigationWidth+'px'}" class="task-workspace" :class="{'navigation-collapsed':navigationCollapsed,'bounded-workspace':selection!=='review','matrix-workspace':layout==='quadrant' && selection!=='review'}" @dragend="clearSidebarDrag">
-  <div v-show="!navigationCollapsed" class="navigation-pane">
+ <div data-todo-palette="default" :style="{'--todo-nav-width':navigationWidth+'px'}" class="task-workspace" :class="{'navigation-collapsed':navigationCollapsed,'is-mobile-nav':isMobile,'bounded-workspace':selection!=='review','matrix-workspace':layout==='quadrant' && selection!=='review'}" @dragend="clearSidebarDrag">
+  <button v-if="isMobile && !navigationCollapsed" type="button" class="mobile-nav-backdrop" aria-label="收起待办导航" @click="navigationCollapsed=true" />
+  <div v-show="!navigationCollapsed" class="navigation-pane" :class="{'is-mobile-drawer':isMobile}" :role="isMobile ? 'dialog' : undefined" :aria-modal="isMobile ? true : undefined" :aria-label="isMobile ? '智能清单与待办目录' : undefined">
    <nav v-scroll-indicator id="todo-navigation" class="task-navigation" aria-label="任务导航"
      @contextmenu="openDirectoryMenu($event)" @keydown="openDirectoryMenu($event)"
      @dragover="overSidebar" @dragleave="leaveSidebar" @drop="dropOnSidebar">
@@ -364,15 +378,15 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
    <PaneResizeHandle label="调整待办目录宽度" :storage-key="navigationKey" :default-width="210" :min="150" :max="480" @resize="navigationWidth=$event" />
   </div>
   <main class="workspace-main">
-   <button v-if="selection==='review' && navigationCollapsed" aria-controls="todo-navigation" @click="navigationCollapsed=false">展开待办导航</button>
+   <button v-if="selection==='review' && navigationCollapsed" class="mobile-review-nav-btn" aria-controls="todo-navigation" @click="navigationCollapsed=false"><i class="ri-layout-left-line" aria-hidden="true" />展开待办导航</button>
    <TodoDayView v-if="selection==='review'" v-model:date="selectedDay" @all="selection='all'" />
    <template v-else>
     <TodoListHeader v-if="layout==='quadrant' || data.taskLoadState==='error'" v-bind="headerProps" v-model:query="query" v-model:quick="quick" v-model:tags="quickFields.tags"
       @view="updateView" @display="changeDisplay" @retry="retryPreferences" @navigation="navigationCollapsed=false" @add="add" @protect="protect" />
-    <p v-if="preferenceError" class="move-error" role="status">{{preferenceError}} <button @click="retryPreferences()">重试同步视图</button></p>
-    <p v-if="isSmartList && listVisibility.error" class="move-error" role="status">{{listVisibility.error}} <button @click="listVisibility.retry()">重新读取</button></p>
-    <p v-if="isSmartList && hiddenPendingProjects.length" class="move-error" role="status">已隐藏的清单中有任务正在保存或保存失败：<button v-for="project in hiddenPendingProjects" :key="project.id" @click="selection='project:'+project.id">打开{{project.name}}</button></p>
-    <p v-if="moving.error.value || order.state(orderScope).error || order.state(orderScope).dirty" class="move-error" role="alert">{{moving.error.value || order.state(orderScope).error || '顺序尚未保存'}}<button v-if="order.state(orderScope).error || order.state(orderScope).dirty" @click="order.retry(orderScope)">重试保存顺序</button></p>
+    <p v-if="preferenceError" class="move-error" role="status"><span>{{preferenceError}}</span><button type="button" @click="retryPreferences()">重试同步视图</button></p>
+    <p v-if="isSmartList && listVisibility.error" class="move-error" role="status"><span>{{listVisibility.error}}</span><button type="button" @click="listVisibility.retry()">重新读取</button></p>
+    <p v-if="isSmartList && hiddenPendingProjects.length" class="move-error" role="status"><span>已隐藏的清单中有任务正在保存或保存失败：</span><button v-for="project in hiddenPendingProjects" :key="project.id" type="button" @click="selection='project:'+project.id">打开{{project.name}}</button></p>
+    <p v-if="moving.error.value || order.state(orderScope).error || order.state(orderScope).dirty" class="move-error" role="alert"><span>{{moving.error.value || order.state(orderScope).error || '顺序尚未保存'}}</span><button v-if="order.state(orderScope).error || order.state(orderScope).dirty" type="button" @click="order.retry(orderScope)">重试保存顺序</button></p>
     <p v-if="data.taskLoadState==='error'" role="alert">任务读取失败<button @click="data.hydrate()">重试</button></p>
     <ProjectChecklistView palette="default" :allow-sidebar-drop="!navigationCollapsed" @sidebar-drag="startSidebarDrag" :selection-mode="batchMode" :selected-ids="batchSelected" @select="toggleBatch" :hide-list-name="hideListName" hide-groups keep-scope-on-child-add :group-overdue="selection==='today'" v-else-if="layout!=='quadrant' && (!isSmartList || listVisibility.ready)" :key="selection" :state-key="`todo:${selection}:list`" :busy="moving.busy.value" @move="move" :items="filtered" :show-abandoned="selection==='abandoned'" :context-items="contextItems" :item-refs="projection.refs" :show-done="showDone" :collapsed="collapsed" :todo-view="activeView" :todo-display="display" :todo-tags="tagsFor" :query="query" @toggle="toggle" @reveal="selection='all'">
      <template #list-header><TodoListHeader v-bind="headerProps" v-model:query="query" v-model:quick="quick" v-model:tags="quickFields.tags"
@@ -435,7 +449,73 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
 .directory-heading button { font-size:var(--wao-font-body); }
 .touch-menu { display:none; }
 @media(pointer:coarse) { .touch-menu { display:block; } .directory-heading button { min-width:44px; min-height:44px; } }
-.task-workspace { display:grid; grid-template-columns:min(var(--todo-nav-width),40cqi) minmax(0,1fr); min-height:calc(100dvh - 110px); color:var(--wao-text); font-family:var(--wao-font); font-size:var(--wao-font-body); }
+.task-workspace { position:relative; display:grid; grid-template-columns:min(var(--todo-nav-width),40cqi) minmax(0,1fr); min-height:calc(100dvh - 110px); color:var(--wao-text); font-family:var(--wao-font); font-size:var(--wao-font-body); }
+.mobile-nav-backdrop {
+  position:fixed;
+  inset:0;
+  z-index:calc(var(--wao-z-panel) - 1);
+  padding:0;
+  border:0;
+  border-radius:0;
+  background:var(--wao-mask-bg);
+}
+.mobile-nav-backdrop:hover { background:var(--wao-mask-bg); }
+.navigation-pane.is-mobile-drawer {
+  position:fixed;
+  inset:0 auto 0 0;
+  z-index:var(--wao-z-panel);
+  width:min(296px, calc(100vw - 44px));
+  height:100dvh;
+  background:var(--wao-bg-card);
+  border-right:1px solid var(--wao-line);
+  box-shadow:var(--wao-shadow-modal);
+}
+.navigation-pane.is-mobile-drawer .pane-resize-handle { display:none; }
+.navigation-pane.is-mobile-drawer .task-navigation {
+  height:100%;
+  max-height:none;
+  border-right:0;
+  padding-bottom:calc(var(--wao-space-4) + env(safe-area-inset-bottom));
+}
+.mobile-review-nav-btn { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:4px 10px; color:var(--wao-text-2); }
+.move-error {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:var(--wao-space-1);
+  margin:0 0 var(--wao-space-1);
+  padding:var(--wao-space-1) 12px;
+  border:1px solid var(--wao-warning-line);
+  border-radius:var(--wao-radius-control);
+  background:var(--wao-warning-bg);
+  color:var(--wao-warning-strong);
+  font-size:var(--wao-font-help);
+  line-height:1.5;
+}
+.move-error > span { flex:1 1 180px; min-width:0; }
+.move-error button {
+  flex-shrink:0;
+  white-space:nowrap;
+  min-height:28px;
+  padding:3px 10px;
+  border:1px solid var(--wao-warning-line);
+  border-radius:var(--wao-radius-control);
+  background:var(--wao-bg-card);
+  color:var(--wao-warning-strong);
+  font-size:var(--wao-font-caption);
+  font-weight:var(--wao-weight-heading);
+}
+.move-error button:hover { background:var(--wao-bg-hover); }
+.move-error[role='alert'] {
+  border-color:var(--wao-danger-line);
+  background:var(--wao-danger-bg);
+  color:var(--wao-danger-strong);
+}
+.move-error[role='alert'] button {
+  border-color:var(--wao-danger-line);
+  color:var(--wao-danger-strong);
+}
 .task-navigation { padding:var(--wao-space-2); border-right:1px solid var(--wao-line); overflow:auto; max-height:calc(100dvh - 110px); }
 button { font:inherit; color:inherit; border:0; border-radius:var(--wao-radius-control); background:transparent; cursor:pointer; }
 .task-navigation>button,.nav-footer>button { display:flex; gap:var(--wao-space-1); align-items:center; text-align:left; width:100%; min-height:38px; padding:var(--wao-space-1); overflow-wrap:anywhere; }
@@ -486,21 +566,17 @@ button:focus-visible,input:focus-visible { outline:2px solid var(--wao-primary);
 .bounded-workspace :deep(.checklist-tasks),.bounded-workspace :deep(.checklist-detail) { min-height:0; max-height:none; overflow:auto; overscroll-behavior:contain; }
 .bounded-workspace :deep(.checklist-detail) { position:static; overflow:hidden; }
 .bounded-workspace :deep(.checklist-divider) { min-height:0; }
-.bounded-workspace :deep(.checklist-layout.is-compact) { display:flex; flex-direction:column; overflow:auto; }
-.bounded-workspace :deep(.is-compact .checklist-list-pane) { flex:0 0 auto; min-height:320px; height:50dvh; }
-.bounded-workspace :deep(.is-compact .checklist-detail) { flex:1 0 320px; }
-@container app-main (max-width:760px) { .bounded-workspace :deep(.checklist-layout) {display:flex;flex-direction:column;overflow:auto;} .bounded-workspace :deep(.checklist-list-pane) {flex:0 0 auto;min-height:320px;height:50dvh;} .bounded-workspace :deep(.checklist-detail) {flex:1 0 320px;} }
+.bounded-workspace :deep(.checklist-layout.is-compact) { display:flex; flex-direction:column; overflow:hidden; }
+.bounded-workspace :deep(.is-compact .checklist-list-pane) { flex:1; min-height:0; height:auto; }
+@container app-main (max-width:760px) { .bounded-workspace :deep(.checklist-layout) {display:flex;flex-direction:column;overflow:hidden;} .bounded-workspace :deep(.checklist-list-pane) {flex:1;min-height:0;height:auto;padding-right:0;} }
 @container app-main (max-width:1000px) { .workspace-main {padding:var(--wao-space-2);} }
 @container app-main (max-width:600px) {
- .task-workspace {display:block;}
- .navigation-pane {flex:none;}
+ .task-workspace {display:flex;flex-direction:column;}
  .directory-heading {position:sticky; top:0; z-index:1; background:var(--wao-bg-card);}
  .navigation-pane .pane-resize-handle {display:none;}
- .task-navigation {max-height:200px; border-right:0; border-bottom:1px solid var(--wao-line);}
  .bounded-workspace {display:flex;flex-direction:column;}
- .bounded-workspace .task-navigation {max-height:min(36dvh,220px);flex-shrink:0;padding-top:0;}
- .bounded-workspace .workspace-main {flex:1;}
- button {min-height:44px;}
+ .bounded-workspace .workspace-main {flex:1;padding:var(--wao-space-1) 12px;}
+ .task-navigation button {min-height:44px;}
 }
 .bounded-workspace :deep(.checklist-layout.popup-detail) { display:grid; overflow:hidden; }
 .bounded-workspace :deep(.popup-detail .checklist-list-pane) { height:auto; min-height:0; }

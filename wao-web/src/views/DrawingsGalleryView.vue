@@ -2391,7 +2391,7 @@ onBeforeUnmount(() => {
 }
 .rail-empty {
   margin: 2px 0 4px 2px;
-  color: var(--wao-text-faint);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
 

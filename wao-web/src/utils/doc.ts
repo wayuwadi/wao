@@ -54,22 +54,44 @@ export function blocksToText(blocks: DocBlock[]): string {
 /** Markdown 文本 → 块数组。支持一至六级标题 / 列表 / 提示 / 引用。 */
 export function textToBlocks(t: string): DocBlock[] {
   const out: DocBlock[] = []
-  String(t || '')
-    .split(/\n/)
-    .forEach((line) => {
-      const s = line.trim()
-      if (!s) return
-      const heading = /^(#{1,6})\s+(.+)$/.exec(s)
-      if (heading) out.push({ h: heading[2]!, hLevel: heading[1]!.length })
-      else if (s.startsWith('- ')) {
-        const last = out[out.length - 1]
-        if (last && last.ul) last.ul.push(s.slice(2))
-        else out.push({ ul: [s.slice(2)] })
-      } else if (s.startsWith('!> ')) out.push({ call: s.slice(3) })
-      else if (s.startsWith('> ')) {
-        const q = s.slice(2).split(' —— ')
-        out.push({ q: [q[0] ?? '', q[1] ?? ''] })
-      } else out.push({ p: s })
-    })
+  const lines = String(t || '').split(/\n/)
+  let pendingCallout = false
+  for (const line of lines) {
+    const s = line.trim()
+    if (!s) {
+      pendingCallout = false
+      continue
+    }
+    const heading = /^(#{1,6})\s+(.+)$/.exec(s)
+    if (heading) {
+      pendingCallout = false
+      out.push({ h: heading[2]!, hLevel: heading[1]!.length })
+    } else if (s.startsWith('- ')) {
+      pendingCallout = false
+      const last = out[out.length - 1]
+      if (last && last.ul) last.ul.push(s.slice(2))
+      else out.push({ ul: [s.slice(2)] })
+    } else if (/^!>(?:\s|$)/.test(s)) {
+      pendingCallout = false
+      const text = s.replace(/^!>[ \t]?/, '')
+      const last = out[out.length - 1]
+      if (last && typeof last.call === 'string') last.call = `${last.call}\n${text}`
+      else out.push({ call: text })
+    } else if (/^>[ \t]*\[!(?:INFO|SUCCESS|WARNING|DANGER|NOTE|TIP|CAUTION)\]$/i.test(s)) {
+      pendingCallout = true
+    } else if (pendingCallout && /^>(?:\s|$)/.test(s)) {
+      const text = s.replace(/^>[ \t]?/, '')
+      const last = out[out.length - 1]
+      if (last && typeof last.call === 'string') last.call = `${last.call}\n${text}`
+      else out.push({ call: text })
+    } else if (s.startsWith('> ')) {
+      pendingCallout = false
+      const q = s.slice(2).split(' —— ')
+      out.push({ q: [q[0] ?? '', q[1] ?? ''] })
+    } else {
+      pendingCallout = false
+      out.push({ p: s })
+    }
+  }
   return out
 }

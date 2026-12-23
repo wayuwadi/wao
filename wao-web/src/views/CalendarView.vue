@@ -23,6 +23,7 @@ import {
 import { isTaskFinished } from '@/utils/projectCompletion'
 import { moveTaskSchedule, sameSchedule, scheduleSnapshot, taskCalendarEntries, type TaskSchedule } from '@/utils/taskSchedule'
 import { useTaskViewMemory, useTaskScrollMemory } from '@/composables/taskViewMemory'
+import { useNarrowWorkspace } from '@/composables/viewport'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -750,11 +751,14 @@ const month = computed(() => {
 })
 
 /** 根据实际可用高度预留「还有 N 项」入口，并自适应 07:00–23:00 的 17 小时行高以消除常见桌面窗口纵向滚动条。 */
+const calendarRoot = ref<HTMLElement|null>(null)
 const MIN_HOUR_PX = 28
+const MOBILE_MIN_HOUR_PX = 52
 const MAX_HOUR_PX = 80
 const ALL_DAY_COLLAPSED_LIMIT = 2
 const monthLimit=ref(4)
 const hourPx = ref(46)
+const isCompactCalendar = useNarrowWorkspace(calendarRoot, 760)
 const hasManualTimelineScroll = ref(false)
 const allDayExpanded = ref(false)
 let monthObserver:ResizeObserver|undefined
@@ -770,7 +774,9 @@ function recalcHourPx(cardOverride?: HTMLElement | null, explicitHeight?: number
   const allDayHeight = card.querySelector<HTMLElement>('.all-day-row')?.offsetHeight ?? 0
   const avail = Math.floor(cardHeight - headerHeight - allDayHeight - 2)
   if (avail <= 0) return
-  const nextPx = Math.max(MIN_HOUR_PX, Math.min(MAX_HOUR_PX, Math.floor(avail / TIMELINE_HOURS)))
+  const compact = isCompactCalendar.value || (card.clientWidth > 0 && card.clientWidth <= 760)
+  const minHourPx = compact ? MOBILE_MIN_HOUR_PX : MIN_HOUR_PX
+  const nextPx = Math.max(minHourPx, Math.min(MAX_HOUR_PX, Math.floor(avail / TIMELINE_HOURS)))
   if (nextPx !== hourPx.value) {
     hourPx.value = nextPx
     if (!hasManualTimelineScroll.value) {
@@ -781,6 +787,9 @@ function recalcHourPx(cardOverride?: HTMLElement | null, explicitHeight?: number
     }
   }
 }
+watch(isCompactCalendar, () => {
+  void nextTick(() => recalcHourPx())
+})
 
 onMounted(()=>{
   closeNarrowSidebar()
@@ -872,7 +881,7 @@ const dayView = computed(() => {
     workWeek: showWorkWeek.value ? workWeekForDate(day, workSchedule.value) : null,
   }]
 })
-const rangeTitle = computed(() => {
+const fullRangeTitle = computed(() => {
   if (viewMode.value === 'year') return `${calY.value}年`
   if (viewMode.value === 'month') return `${calY.value}年${calM.value + 1}月`
   if (viewMode.value === 'day') return `${calY.value}年${calM.value + 1}月${calD.value}日`
@@ -883,6 +892,18 @@ const rangeTitle = computed(() => {
   const [, m2, d2] = last.iso.split('-').map(Number)
   return m1 === m2 ? `${y1}年${m1}月${d1}日 - ${d2}日` : `${y1}年${m1}月${d1}日 - ${m2}月${d2}日`
 })
+const compactRangeTitle = computed(() => {
+  if (viewMode.value === 'year') return `${calY.value}年`
+  if (viewMode.value === 'month') return `${calY.value}/${calM.value + 1}`
+  if (viewMode.value === 'day') return `${calM.value + 1}/${calD.value}`
+  const first = weekDays.value[0]
+  const last = weekDays.value[6]
+  if (!first || !last) return `${calY.value}/${calM.value + 1}`
+  const [, m1, d1] = first.iso.split('-').map(Number)
+  const [, m2, d2] = last.iso.split('-').map(Number)
+  return m1 === m2 ? `${m1}/${d1}–${d2}` : `${m1}/${d1}–${m2}/${d2}`
+})
+const rangeTitle = computed(() => (isCompactCalendar.value ? compactRangeTitle.value : fullRangeTitle.value))
 const toolbarLunarLabel = computed(() => {
   const full = lunarFullLabel(selectedDate.value)
   if (!full) return ''
@@ -1239,7 +1260,8 @@ function displayEventEnd(event: CalEvt): string {
 }
 function isShortTimelineEvent(event: CalEvt): boolean {
   const range = visibleEventRange(event)
-  return range.end - range.start < 50
+  const duration = range.end - range.start
+  return duration < 50 || durationToPx(duration) < 42
 }
 function eventStyle(event: CalEvt) {
   const { start, end } = visibleEventRange(event)
@@ -1539,7 +1561,6 @@ async function saveAgenda(change:Mutation){
   selectedDate.value=change.entry.start.slice(0,10)
   if(hiddenSources.value.hidden.includes('personal'))toggleSource('personal')
 }
-const calendarRoot = ref<HTMLElement|null>(null)
 function timelinePosition(element:HTMLElement, minute:number) {
   const day=element.querySelector<HTMLElement>('.time-day')
   if(!day)return 0
@@ -1999,6 +2020,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           <button
             type="button"
             class="sidebar-group-head"
+            aria-label="展开或收起我的日历"
             :class="{ collapsed: !myCalendarOpen }"
             :aria-expanded="myCalendarOpen"
             @click="myCalendarOpen = !myCalendarOpen"
@@ -2024,7 +2046,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <span class="feishu-check-box" :class="{ checked: showCompletedTasks }" aria-hidden="true"><i class="ri-check-line" /></span>
               <span class="source-label">显示已完成</span>
             </button>
-            <button v-if="unavailable && agendaOwner" type="button" class="local-sync-hint" title="服务端日程接口尚未发布，当前日程保存在本机；点击可重试连接" @click="refresh">
+            <button v-if="unavailable && agendaOwner" type="button" class="local-sync-hint" aria-label="本机日程模式，点击重试同步" title="服务端日程接口尚未发布，当前日程保存在本机；点击可重试连接" @click="refresh">
               <i class="ri-computer-line" aria-hidden="true" />
               <span>本机日程模式 · 点击重试同步</span>
             </button>
@@ -2035,6 +2057,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             <button
               type="button"
               class="sidebar-group-head"
+              aria-label="展开或收起外部日历"
               :class="{ collapsed: !externalCalendarOpen }"
               :aria-expanded="externalCalendarOpen"
               @click="externalCalendarOpen = !externalCalendarOpen"
@@ -2079,6 +2102,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               v-if="!externalAccountGroups.length"
               type="button"
               class="external-empty-entry"
+              :aria-label="hasMacCalendar ? '接入 Mac 系统日历或订阅' : '添加外部日历订阅'"
               @click="manageFeeds = true"
             >
               <i class="ri-links-line" aria-hidden="true" />
@@ -2106,8 +2130,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             </label>
             <small v-if="rhythmError">{{ rhythmError }}</small>
             <div class="aux-links">
-              <WaoButton class="moka-entry" variant="ghost" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" />Moka 考勤 · 工时统计</WaoButton>
-              <WaoButton v-if="canManageExternalFeeds" variant="ghost" @click="manageFeeds=true"><i class="ri-links-line" />管理外部日程</WaoButton>
+              <WaoButton class="moka-entry" variant="ghost" aria-label="Moka 考勤与工时统计" :aria-expanded="showAttendance" @click="openAttendance"><i class="ri-time-line" aria-hidden="true" />Moka 考勤 · 工时统计</WaoButton>
+              <WaoButton v-if="canManageExternalFeeds" variant="ghost" aria-label="管理外部日程" @click="manageFeeds=true"><i class="ri-links-line" aria-hidden="true" />管理外部日程</WaoButton>
             </div>
           </div>
         </details>
@@ -2150,14 +2174,15 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           <div class="cal-heading-row">
             <WaoButton variant="ghost" class="sidebar-btn" aria-label="日程侧栏" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen"><i class="ri-menu-line" /></WaoButton>
             <div class="date-navigation" aria-label="日期导航">
-              <button class="today-btn" @click="goToday">今天</button>
+              <button class="today-btn" aria-label="回到今天" @click="goToday">今天</button>
               <button class="nav-btn" aria-label="上一时间段" @click="shift(-1)"><i class="ri-arrow-left-s-line"></i></button>
               <button class="nav-btn" aria-label="下一时间段" @click="shift(1)"><i class="ri-arrow-right-s-line"></i></button>
               <div ref="rangePickerWrap" class="range-picker-wrap">
                 <button
                   type="button"
                   class="range-picker"
-                  title="点击快速跳转日期"
+                  :title="`${fullRangeTitle} · 点击快速跳转日期`"
+                  :aria-label="`切换日期范围：${fullRangeTitle}`"
                   :aria-expanded="rangePickerOpen"
                   @click="rangePickerOpen = !rangePickerOpen"
                 >
@@ -2176,9 +2201,9 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 </div>
               </div>
             </div>
-            <span v-if="toolbarLunarLabel" class="toolbar-lunar">{{ toolbarLunarLabel }}</span>
+            <span v-if="toolbarLunarLabel" class="toolbar-lunar" :title="toolbarLunarLabel">{{ toolbarLunarLabel }}</span>
             <div v-if="viewMode==='week' || viewMode==='day'" class="timeline-locate">
-              <button type="button" class="locate-chip" @click="locateCalendarTime('now')">当前时间</button>
+              <button type="button" class="locate-chip" aria-label="定位到当前时间" @click="locateCalendarTime('now')">当前时间</button>
             </div>
             <div class="spacer"></div>
             <button v-if="!weather.loaded && weather.error" class="weather-visibility-retry" type="button" @click="weather.load()">天气设置读取失败 · 重试</button>
@@ -2186,17 +2211,17 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             <button v-if="agendaError" type="button" class="toolbar-status-icon is-error" :title="`${agendaError} · 点击重试`" :aria-label="`${agendaError} · 重试`" @click="refresh"><i class="ri-refresh-line" aria-hidden="true" /></button>
             <button v-if="hasExternalFeedIssue" type="button" class="toolbar-status-icon" title="外部日程不完整 · 点击查看来源" aria-label="外部日程不完整 · 查看来源" @click="manageFeeds=true"><i class="ri-error-warning-line" aria-hidden="true" /></button>
             <button v-if="readingsError" type="button" class="toolbar-status-icon is-error" role="alert" :title="`${readingsError} · 点击重试读取卦名`" aria-label="重试读取卦名" @click="loadCalendarReadings"><i class="ri-refresh-line" aria-hidden="true" /></button>
-            <div class="view-switch"><button :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
-            <WaoButton v-if="agendaOwner" variant="primary" class="new-agenda" @click="createAt(selectedDate)"><i class="ri-add-line" />创建日程</WaoButton>
+            <div class="view-switch" role="group" aria-label="日程视图切换"><button type="button" aria-label="年视图" :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button type="button" aria-label="月视图" :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button type="button" aria-label="周视图" :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button type="button" aria-label="日视图" :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
+            <WaoButton v-if="agendaOwner" variant="primary" class="new-agenda" aria-label="创建日程" @click="createAt(selectedDate)"><i class="ri-add-line" aria-hidden="true" />创建日程</WaoButton>
             <WaoButton v-else class="calendar-create" variant="primary" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>创建</span></WaoButton>
             <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日程设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日程设置</span></summary><div class="calendar-menu-popover">
-              <button type="button" @click="quickCreate(selectedDate)"><i class="ri-task-line"></i><span><b>新建任务</b><small>{{ selectedDate }}</small></span></button>
-              <button class="mobile-day-records" type="button" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
-              <button type="button" @click="plannerOpen = true"><i class="ri-calendar-todo-line"></i><span><b>任务排期</b><small>将待办安排到日程时段</small></span></button>
-              <button type="button" @click="weatherPanel?.openSettings()"><i class="ri-sun-line"></i><span><b>天气位置</b><small>选择或更换天气城市</small></span></button>
-              <button class="holiday-settings-entry" type="button" @click="openHolidaySettings"><i class="ri-earth-line"></i><span><b>节日设置</b><small v-if="holidaySettings">{{ holidaySettings.selectedInternationalCategories.length }} 类国际节日</small></span></button>
-              <button type="button" @click="legacyDateManager = true"><i class="ri-calendar-event-line"></i><span><b>日期记录</b><small>倒数日、纪念日与生日</small></span></button>
-              <button class="work-schedule" type="button" @click="openWorkScheduleConfig"><span class="cd-dot" :style="{ background: workScheduleState.dot }"></span><span><b>大小周配置</b><small>{{ workScheduleState.label }}</small></span></button>
+              <button type="button" aria-label="新建任务" @click="quickCreate(selectedDate)"><i class="ri-task-line" aria-hidden="true"></i><span><b>新建任务</b><small>{{ selectedDate }}</small></span></button>
+              <button class="mobile-day-records" type="button" aria-label="查看当天记录" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line" aria-hidden="true"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
+              <button type="button" aria-label="任务排期" @click="plannerOpen = true"><i class="ri-calendar-todo-line" aria-hidden="true"></i><span><b>任务排期</b><small>将待办安排到日程时段</small></span></button>
+              <button type="button" aria-label="天气位置设置" @click="weatherPanel?.openSettings()"><i class="ri-sun-line" aria-hidden="true"></i><span><b>天气位置</b><small>选择或更换天气城市</small></span></button>
+              <button class="holiday-settings-entry" type="button" aria-label="节日设置" @click="openHolidaySettings"><i class="ri-earth-line" aria-hidden="true"></i><span><b>节日设置</b><small v-if="holidaySettings">{{ holidaySettings.selectedInternationalCategories.length }} 类国际节日</small></span></button>
+              <button type="button" aria-label="日期记录管理" @click="legacyDateManager = true"><i class="ri-calendar-event-line" aria-hidden="true"></i><span><b>日期记录</b><small>倒数日、纪念日与生日</small></span></button>
+              <button class="work-schedule" type="button" aria-label="大小周工作制配置" @click="openWorkScheduleConfig"><span class="cd-dot" :style="{ background: workScheduleState.dot }"></span><span><b>大小周配置</b><small>{{ workScheduleState.label }}</small></span></button>
             </div></details>
           </div>
         </div>
@@ -3365,12 +3390,12 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   color: var(--wao-cal-text);
 }
 .week-date.today .week-dow {
-  color: var(--wao-primary);
+  color: var(--wao-primary-text);
   font-weight: 500;
 }
 .week-day-num.today {
   background: transparent;
-  color: var(--wao-primary);
+  color: var(--wao-primary-text);
 }
 .head-pill {
   max-width: 100%;
@@ -4370,21 +4395,49 @@ button.holiday-status { cursor: pointer; }
   .timeline-locate { gap:0; }
 }
 .calendar-menu-popover .mobile-day-records { display: none; }
-@container app-main (max-width: 640px) {
-  /* 三行保留主要操作；次要入口收进原有菜单，给日程内容留出高度。 */
-  .cal-top { gap: var(--wao-space-1); padding: var(--wao-space-1); }
-  .cal-heading-row { display: grid; grid-template-columns: 88px minmax(0, 1fr) 44px 44px; gap: calc(var(--wao-space-1) / 2); }
+@container app-main (max-width: 760px) {
+  /* 三行保留主要操作；紧凑日期区间与农历不右溢裁切。 */
+  .cal-top { gap: var(--wao-space-1); padding: var(--wao-space-1); overflow: hidden; }
+  .cal-heading-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 44px 44px; gap: calc(var(--wao-space-1) / 2); align-items: center; }
   .cal-heading-row > .spacer { display: none; }
   .cal-heading-row > .holiday-status,
   .cal-heading-row > .weather-visibility-retry { grid-column: 1 / -1; min-height: 44px; }
   .view-switch { grid-row: 1; grid-column: 1 / 3; min-width: 0; padding: 0; }
-  .view-switch button { flex: 1; min-width: 0; min-height: 44px; padding: 0; }
+  .view-switch button { flex: 1; min-width: 0; min-height: 44px; padding: 0; font-size: var(--wao-font-body); }
   .planner-toggle { grid-row: 1; grid-column: 3; min-height: 44px; padding-inline: 0; }
-  .calendar-create { grid-row: 1; grid-column: 4; min-height: 44px; padding-inline: 0; }
-  .calendar-create > span { display: none; }
-  .date-navigation { grid-row: 2; grid-column: 1 / -1; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px 44px; width: 100%; min-width: 0; box-sizing: border-box; }
-  .date-navigation .nav-btn, .date-navigation .today-btn { width: 44px; height: 44px; padding: 0; }
-  .date-picker { min-width: 0; width: 100%; height: 44px; box-sizing: border-box; font-size: var(--wao-font-reading); }
+  .calendar-create { grid-row: 3; grid-column: 1 / 3; min-height: 44px; padding-inline: var(--wao-space-2); }
+  .cal-heading-row > [aria-label="日程侧栏"] { grid-row: 1; grid-column: 3; padding: 0; min-height: 44px; width: 44px; }
+  .calendar-settings-menu { grid-row: 1; grid-column: 4; }
+  .calendar-settings-menu > summary { width: 44px; height: 44px; justify-content: center; padding: 0; box-sizing: border-box; }
+  .calendar-settings-menu > summary span { display: none; }
+  .date-navigation {
+    grid-row: 2;
+    grid-column: 1 / 3;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+  .date-navigation .today-btn { flex: 0 0 auto; min-width: 44px; height: 40px; padding: 0 var(--wao-space-1); white-space: nowrap; font-size: var(--wao-font-body); }
+  .date-navigation .nav-btn { flex: 0 0 34px; width: 34px; height: 40px; padding: 0; }
+  .date-navigation .range-picker-wrap { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+  .date-navigation .range-picker { width: 100%; min-width: 0; height: 40px; padding: 0 6px; overflow: hidden; font-size: var(--wao-font-body); }
+  .date-navigation .range-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toolbar-lunar {
+    grid-row: 2;
+    grid-column: 3 / 5;
+    justify-self: end;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-left: 0;
+    text-align: right;
+  }
+  .date-picker { min-width: 0; width: 100%; height: 40px; box-sizing: border-box; font-size: var(--wao-font-reading); }
   .date-navigation .day-records-btn { display: none; }
   .completed-toggle { min-height: 44px; }
   .member-calendar { min-width: 0; max-width: 100%; height: 44px; padding-inline: calc(var(--wao-space-1) / 2); box-sizing: border-box; }
@@ -4393,14 +4446,30 @@ button.holiday-status { cursor: pointer; }
   .search-toggle { width: 44px; height: 44px; }
   .calendar-search > input { height: 44px; font-size: var(--wao-font-reading); }
   .calendar-search-results { top: calc(100% + 54px); }
-  .cal-heading-row > [aria-label="日程侧栏"] { grid-row:1; grid-column:3; padding:0; min-height:44px; }
-  .cal-heading-row .new-agenda { grid-row:3; grid-column:1 / 4; min-height:44px; white-space:nowrap; }
-  .calendar-settings-menu { grid-row: 3; grid-column: 4; }
-  .calendar-settings-menu > summary { width: 44px; height: 44px; justify-content: center; padding: 0; box-sizing: border-box; }
-  .calendar-settings-menu > summary span { display: none; }
+  .cal-heading-row .new-agenda { grid-row: 3; grid-column: 1 / 3; min-height: 44px; white-space: nowrap; }
+  .timeline-locate { grid-row: 3; grid-column: 3 / 5; justify-self: end; margin-left: 0; }
+  .timeline-locate .locate-chip { min-height: 40px; white-space: nowrap; font-size: var(--wao-font-caption); }
   .calendar-menu-popover .mobile-day-records { display: grid; }
   .calendar-auxiliary { margin-top: 0; }
   .calendar-auxiliary > summary { min-height: 44px; width: 100%; flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
+  .cal-top .range-picker { min-width: 0; overflow: hidden; }
+  .cal-top .range-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cal-top .toolbar-lunar { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .timeline-event {
+    font-size: var(--wao-cal-event-title-size);
+    line-height: 1.25;
+    padding: 3px 5px;
+  }
+  .timeline-event .ev-card-title {
+    font-size: var(--wao-cal-event-title-size);
+    line-height: 1.3;
+  }
+  .timeline-event b {
+    font-size: var(--wao-cal-event-time-size);
+    line-height: 1.25;
+  }
 }
 
 .agenda-sidebar-pane { position:relative; flex:none; display:flex; min-height:0; border-right:1px solid var(--wao-line); background:var(--wao-bg-sub); }

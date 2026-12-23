@@ -3353,33 +3353,38 @@ const toolbarCoreEl = ref<HTMLElement | null>(null)
 const toolbarOverflowEl = ref<HTMLElement | null>(null)
 const toolbarVisibleCount = ref(Number.POSITIVE_INFINITY)
 const toolbarOverflowOpen = ref(false)
+const toolbarCompactWrap = ref(false)
 let toolbarResizeObserver: ResizeObserver | null = null
+let toolbarMeasureFrame = 0
 
 const toolbarTrailingItems = computed<ToolbarTrailingItem[]>(() => {
   const e = editor.value
   if (!e) return []
   const items: ToolbarTrailingItem[] = [
-    { id: 'align-left', title: '左对齐', ariaLabel: '左对齐', icon: 'ri-align-left', active: e.isActive({ textAlign: 'left' }), ariaPressed: e.isActive({ textAlign: 'left' }), width: 34, run: () => e.chain().focus().setTextAlign('left').run() },
-    { id: 'align-center', title: '居中', ariaLabel: '居中', icon: 'ri-align-center', active: e.isActive({ textAlign: 'center' }), ariaPressed: e.isActive({ textAlign: 'center' }), width: 34, run: () => e.chain().focus().setTextAlign('center').run() },
-    { id: 'align-right', title: '右对齐', ariaLabel: '右对齐', icon: 'ri-align-right', active: e.isActive({ textAlign: 'right' }), ariaPressed: e.isActive({ textAlign: 'right' }), width: 34, run: () => e.chain().focus().setTextAlign('right').run() },
-    { id: 'bullet-list', title: '无序列表', ariaLabel: '无序列表', icon: 'ri-list-unordered', active: e.isActive('bulletList'), ariaPressed: e.isActive('bulletList'), width: 34, run: () => e.chain().focus().toggleBulletList().run() },
-    { id: 'ordered-list', title: '有序列表', ariaLabel: '有序列表', icon: 'ri-list-ordered-2', active: e.isActive('orderedList'), ariaPressed: e.isActive('orderedList'), width: 34, run: () => e.chain().focus().toggleOrderedList().run() },
-    { id: 'task-list', title: '任务列表', ariaLabel: '任务列表', icon: 'ri-list-check-3', active: e.isActive('taskList'), ariaPressed: e.isActive('taskList'), width: 34, run: () => toggleTaskList() },
-    { id: 'link', title: '链接', ariaLabel: '链接', icon: 'ri-link', width: 34, run: () => toggleLinkFromToolbar() },
-    { id: 'screenshot', title: '截图并插入', ariaLabel: '截图并插入', icon: 'ri-scissors-cut-line', width: 34, run: () => { void insertScreenshot() } },
-    { id: 'image', title: '图片', ariaLabel: '图片', icon: 'ri-image-add-line', width: 34, run: () => chooseImage() },
+    { id: 'underline', title: '下划线', ariaLabel: '下划线', icon: 'ri-underline', active: e.isActive('underline'), ariaPressed: e.isActive('underline'), width: 36, run: () => e.chain().focus().toggleUnderline().run() },
+    { id: 'strike', title: '删除线', ariaLabel: '删除线', icon: 'ri-strikethrough', active: e.isActive('strike'), ariaPressed: e.isActive('strike'), width: 36, run: () => e.chain().focus().toggleStrike().run() },
+    { id: 'code', title: '行内代码', ariaLabel: '行内代码', icon: 'ri-code-line', active: e.isActive('code'), ariaPressed: e.isActive('code'), width: 36, run: () => e.chain().focus().toggleCode().run() },
+    { id: 'align-left', title: '左对齐', ariaLabel: '左对齐', icon: 'ri-align-left', active: e.isActive({ textAlign: 'left' }), ariaPressed: e.isActive({ textAlign: 'left' }), width: 36, run: () => e.chain().focus().setTextAlign('left').run() },
+    { id: 'align-center', title: '居中', ariaLabel: '居中', icon: 'ri-align-center', active: e.isActive({ textAlign: 'center' }), ariaPressed: e.isActive({ textAlign: 'center' }), width: 36, run: () => e.chain().focus().setTextAlign('center').run() },
+    { id: 'align-right', title: '右对齐', ariaLabel: '右对齐', icon: 'ri-align-right', active: e.isActive({ textAlign: 'right' }), ariaPressed: e.isActive({ textAlign: 'right' }), width: 36, run: () => e.chain().focus().setTextAlign('right').run() },
+    { id: 'bullet-list', title: '无序列表', ariaLabel: '无序列表', icon: 'ri-list-unordered', active: e.isActive('bulletList'), ariaPressed: e.isActive('bulletList'), width: 36, run: () => e.chain().focus().toggleBulletList().run() },
+    { id: 'ordered-list', title: '有序列表', ariaLabel: '有序列表', icon: 'ri-list-ordered-2', active: e.isActive('orderedList'), ariaPressed: e.isActive('orderedList'), width: 36, run: () => e.chain().focus().toggleOrderedList().run() },
+    { id: 'task-list', title: '任务列表', ariaLabel: '任务列表', icon: 'ri-list-check-3', active: e.isActive('taskList'), ariaPressed: e.isActive('taskList'), width: 36, run: () => toggleTaskList() },
+    { id: 'link', title: '链接', ariaLabel: '链接', icon: 'ri-link', width: 36, run: () => toggleLinkFromToolbar() },
+    { id: 'screenshot', title: '截图并插入', ariaLabel: '截图并插入', icon: 'ri-scissors-cut-line', width: 36, run: () => { void insertScreenshot() } },
+    { id: 'image', title: '图片', ariaLabel: '图片', icon: 'ri-image-add-line', width: 36, run: () => chooseImage() },
   ]
   if (!props.compact) {
-    items.push({ id: 'table', title: '表格', ariaLabel: '表格', icon: 'ri-table-2', width: 34, run: () => insertTable() })
+    items.push({ id: 'table', title: '表格', ariaLabel: '表格', icon: 'ri-table-2', width: 36, run: () => insertTable() })
   }
   if (e.isActive('table')) {
-    items.push({ id: 'delete-table', title: '删除整个表格（可撤销）', ariaLabel: '删除当前表格', icon: 'ri-delete-bin-line', label: '删除表格', preventMouseDown: true, width: 92, run: () => runTableAction('deleteTable') })
+    items.push({ id: 'delete-table', title: '删除整个表格（可撤销）', ariaLabel: '删除当前表格', icon: 'ri-delete-bin-line', label: '删除表格', preventMouseDown: true, width: 96, run: () => runTableAction('deleteTable') })
   }
   items.push(
-    { id: 'insert-more', title: '更多内容块（输入 / 也可打开）', ariaLabel: '更多内容块（输入 / 也可打开）', icon: 'ri-add-circle-line', ariaExpanded: slashOpen.value && !slashFromInput.value, ariaControls: slashMenuId, width: 34, run: () => toggleInsertMenu() },
-    { id: 'find', title: '查找替换（Ctrl/⌘+F）', ariaLabel: '查找替换', icon: 'ri-search-line', ariaExpanded: findOpen.value, width: 34, run: () => (findOpen.value ? closeSearch() : openSearch()) },
-    { id: 'clear-format', title: '清除格式', ariaLabel: '清除格式', icon: 'ri-format-clear', width: 34, run: () => clearFormatting() },
-    { id: 'help', title: '快捷键帮助（Ctrl/⌘+/）', ariaLabel: '快捷键帮助（Ctrl/⌘+/）', icon: 'ri-question-line', width: 34, run: () => { helpOpen.value = true } },
+    { id: 'insert-more', title: '更多内容块（输入 / 也可打开）', ariaLabel: '更多内容块（输入 / 也可打开）', icon: 'ri-add-circle-line', ariaExpanded: slashOpen.value && !slashFromInput.value, ariaControls: slashMenuId, width: 36, run: () => toggleInsertMenu() },
+    { id: 'find', title: '查找替换（Ctrl/⌘+F）', ariaLabel: '查找替换', icon: 'ri-search-line', ariaExpanded: findOpen.value, width: 36, run: () => (findOpen.value ? closeSearch() : openSearch()) },
+    { id: 'clear-format', title: '清除格式', ariaLabel: '清除格式', icon: 'ri-format-clear', width: 36, run: () => clearFormatting() },
+    { id: 'help', title: '快捷键帮助（Ctrl/⌘+/）', ariaLabel: '快捷键帮助（Ctrl/⌘+/）', icon: 'ri-question-line', width: 36, run: () => { helpOpen.value = true } },
   )
   return items
 })
@@ -3397,20 +3402,23 @@ function measureToolbarOverflow() {
   if (!props.toolbarTarget || !toolbarEl.value) {
     toolbarVisibleCount.value = Number.POSITIVE_INFINITY
     toolbarOverflowOpen.value = false
+    toolbarCompactWrap.value = false
     return
   }
-  const totalWidth = toolbarEl.value.clientWidth
+  const hostWidth = props.toolbarTarget.clientWidth || toolbarEl.value.parentElement?.clientWidth || 0
+  const totalWidth = hostWidth > 0 ? Math.min(hostWidth, toolbarEl.value.clientWidth || hostWidth) : toolbarEl.value.clientWidth
   if (totalWidth <= 0) return
-  const coreWidth = toolbarCoreEl.value?.offsetWidth ?? 0
-  const available = Math.max(0, totalWidth - 24 - coreWidth - 6)
+  const coreWidth = toolbarCoreEl.value?.scrollWidth ?? toolbarCoreEl.value?.offsetWidth ?? 0
+  const available = Math.max(0, totalWidth - 24 - coreWidth - 8)
   const items = toolbarTrailingItems.value
   const needed = items.reduce((sum, item) => sum + item.width, 0)
+  toolbarCompactWrap.value = coreWidth + 40 + 24 > totalWidth
   if (needed <= available) {
     toolbarVisibleCount.value = items.length
     toolbarOverflowOpen.value = false
     return
   }
-  const budget = Math.max(0, available - 38)
+  const budget = Math.max(0, available - 42)
   let used = 0
   let count = 0
   for (const item of items) {
@@ -3419,6 +3427,14 @@ function measureToolbarOverflow() {
     count++
   }
   toolbarVisibleCount.value = count
+}
+
+function scheduleToolbarMeasure() {
+  if (toolbarMeasureFrame) cancelAnimationFrame(toolbarMeasureFrame)
+  toolbarMeasureFrame = requestAnimationFrame(() => {
+    toolbarMeasureFrame = 0
+    measureToolbarOverflow()
+  })
 }
 
 function dismissToolbarOverflow(event: Event) {
@@ -3436,20 +3452,27 @@ function runOverflowTool(item: ToolbarTrailingItem) {
 watch([toolbarEl, () => props.toolbarTarget], ([el, target]) => {
   toolbarResizeObserver?.disconnect()
   toolbarResizeObserver = null
+  if (toolbarMeasureFrame) {
+    cancelAnimationFrame(toolbarMeasureFrame)
+    toolbarMeasureFrame = 0
+  }
   if (!el || !target) {
     toolbarVisibleCount.value = Number.POSITIVE_INFINITY
     toolbarOverflowOpen.value = false
+    toolbarCompactWrap.value = false
     return
   }
   if (typeof ResizeObserver !== 'undefined') {
-    toolbarResizeObserver = new ResizeObserver(measureToolbarOverflow)
+    toolbarResizeObserver = new ResizeObserver(scheduleToolbarMeasure)
     toolbarResizeObserver.observe(el)
+    toolbarResizeObserver.observe(target)
   }
-  void nextTick(measureToolbarOverflow)
+  void nextTick(scheduleToolbarMeasure)
+  document.fonts?.ready?.then(() => scheduleToolbarMeasure()).catch(() => undefined)
 }, { flush: 'post' })
 
 watch(() => toolbarTrailingItems.value.length, () => {
-  if (props.toolbarTarget) void nextTick(measureToolbarOverflow)
+  if (props.toolbarTarget) void nextTick(scheduleToolbarMeasure)
 })
 
 watch(() => props.peers, scheduleMeasure, { deep: true })
@@ -3848,6 +3871,10 @@ onBeforeUnmount(() => {
   clearUploadedLocalImagePreviews()
   toolbarResizeObserver?.disconnect()
   toolbarResizeObserver = null
+  if (toolbarMeasureFrame) {
+    cancelAnimationFrame(toolbarMeasureFrame)
+    toolbarMeasureFrame = 0
+  }
   clearTimeout(findTimer)
   searchCache = null
   window.removeEventListener('resize', scheduleMeasure)
@@ -3913,7 +3940,7 @@ onBeforeUnmount(() => {
         <span>编辑工具</span>
         <i :class="toolbarOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true"></i>
       </button>
-    <div v-show="toolbarTarget || toolbarOpen" ref="toolbarEl" class="advanced-toolbar" role="toolbar" aria-label="文档格式工具栏" @mousedown="preserveToolbarSelection" @keydown="onToolbarKeydown">
+    <div v-show="toolbarTarget || toolbarOpen" ref="toolbarEl" class="advanced-toolbar" :class="{ 'is-compact-wrap': toolbarCompactWrap }" role="toolbar" aria-label="文档格式工具栏" @mousedown="preserveToolbarSelection" @keydown="onToolbarKeydown">
       <div ref="toolbarCoreEl" class="toolbar-core">
         <button type="button" title="撤销" :disabled="!editor.can().undo()" @click="editor.chain().focus().undo().run()" aria-label="撤销"><i class="ri-arrow-go-back-line" aria-hidden="true"></i></button>
         <button type="button" title="重做" :disabled="!editor.can().redo()" @click="editor.chain().focus().redo().run()" aria-label="重做"><i class="ri-arrow-go-forward-line" aria-hidden="true"></i></button>
@@ -3930,9 +3957,6 @@ onBeforeUnmount(() => {
         />
         <button type="button" title="粗体" :class="{ active: editor.isActive('bold') }" :aria-pressed="editor.isActive('bold')" @click="editor.chain().focus().toggleBold().run()" aria-label="粗体"><i class="ri-bold" aria-hidden="true"></i></button>
         <button type="button" title="斜体" :class="{ active: editor.isActive('italic') }" :aria-pressed="editor.isActive('italic')" @click="editor.chain().focus().toggleItalic().run()" aria-label="斜体"><i class="ri-italic" aria-hidden="true"></i></button>
-        <button type="button" title="下划线" :class="{ active: editor.isActive('underline') }" :aria-pressed="editor.isActive('underline')" @click="editor.chain().focus().toggleUnderline().run()" aria-label="下划线"><i class="ri-underline" aria-hidden="true"></i></button>
-        <button type="button" title="删除线" :class="{ active: editor.isActive('strike') }" :aria-pressed="editor.isActive('strike')" @click="editor.chain().focus().toggleStrike().run()" aria-label="删除线"><i class="ri-strikethrough" aria-hidden="true"></i></button>
-        <button type="button" title="行内代码" :class="{ active: editor.isActive('code') }" :aria-pressed="editor.isActive('code')" @click="editor.chain().focus().toggleCode().run()" aria-label="行内代码"><i class="ri-code-line" aria-hidden="true"></i></button>
         <details class="tool-palette"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div><button v-for="color in COLOR_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`文字颜色 ${color}`" @click="editor.chain().focus().setColor(color).run()"></button></div></details>
         <details class="tool-palette"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div><button v-for="color in HIGHLIGHT_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`高亮颜色 ${color}`" @click="editor.chain().focus().toggleHighlight({ color }).run()"></button></div></details>
         <span v-if="visibleTrailingTools.length" class="tool-sep"></span>
@@ -4559,8 +4583,10 @@ onBeforeUnmount(() => {
   width: min(100%, 640px); max-height: 46dvh; overflow: auto; overscroll-behavior: contain;
   box-shadow: var(--wao-shadow-pop);
 }
-.editor-tools.docked { position: relative; margin: 0; }
-.docked .advanced-toolbar { position: relative; flex-wrap: nowrap; margin: 0; border: 0; border-bottom: 1px solid var(--wao-divider); border-radius: 0; box-shadow: none; padding: 5px 12px; }
+.editor-tools.docked { position: relative; margin: 0; max-width: 100%; min-width: 0; }
+.docked .advanced-toolbar { position: relative; flex-wrap: nowrap; max-width: 100%; min-width: 0; box-sizing: border-box; margin: 0; border: 0; border-bottom: 1px solid var(--wao-divider); border-radius: 0; box-shadow: none; padding: 5px 12px; }
+.docked .advanced-toolbar.is-compact-wrap { flex-wrap: wrap; }
+.docked .advanced-toolbar.is-compact-wrap .toolbar-core { flex-wrap: wrap; max-width: 100%; }
 .toolbar-core { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 .editor-tools:not(.docked) .toolbar-core { display: contents; }
 .toolbar-overflow { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; margin-left: auto; }
@@ -5508,7 +5534,9 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--wao-line);
   margin: 1.5em 0;
 }
-.md-body :deep(aside[data-callout]) { margin: 12px 0; padding: 10px 13px; border-left: 4px solid var(--wao-primary); border-radius: 8px; background: var(--wao-primary-soft); }
+.md-body :deep(aside[data-callout]) { margin: 12px 0; padding: 10px 14px; border-left: 4px solid var(--wao-primary); border-radius: var(--wao-radius-control); background: var(--wao-primary-soft); color: var(--wao-text); }
+.md-body :deep(aside[data-callout] > :first-child) { margin-top: 0; }
+.md-body :deep(aside[data-callout] > :last-child) { margin-bottom: 0; }
 .md-body :deep(aside[data-callout='success']) { border-color:var(--wao-success); background:var(--wao-success-bg); }.md-body :deep(aside[data-callout='warning']) { border-color:var(--wao-warning); background:var(--wao-warning-bg); }.md-body :deep(aside[data-callout='danger']) { border-color:var(--wao-danger); background:var(--wao-danger-bg); }
 .md-body :deep(div[data-columns]:not(.editor-columns)) { display:grid; grid-template-columns:repeat(var(--columns, 2),minmax(0,1fr)); gap:14px; margin:12px 0; }
 .md-body :deep(div[data-columns='2']:not(.editor-columns)) { grid-template-columns:repeat(2,minmax(0,1fr)); }.md-body :deep(div[data-columns='3']:not(.editor-columns)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
