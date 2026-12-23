@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
           <span class="divider" />
           <button v-if="current?.seq" class="locate" type="button" aria-label="定位到原消息" title="定位到原消息" @click="locate"><i class="ri-focus-3-line" /></button>
           <button class="copy" type="button" aria-label="复制图片" title="复制图片 (⌘C / Ctrl+C)" :disabled="!canCopy" @click="copyPhoto"><i class="ri-file-copy-line" /></button>
-          <ChatMaterialButton v-if="current && typeof current.source === 'string'" :url="current.source" />
+          <ChatMaterialButton v-if="current && typeof current.source === 'string'" class="material" :url="current.source" />
           <ChatFileDownload v-if="nativeDownload && current && typeof current.source === 'string'"
             class="save" :url="current.source" :name="current.fileName" aria-label="保存图片" title="保存图片">
             <i class="ri-download-2-line" />
@@ -381,23 +381,34 @@ footer {
   display: grid; justify-items: center; gap: var(--wao-space-1);
   max-width: calc(100% - var(--wao-space-2));
 }
-.tools { display: flex; padding: 4px; align-items: center; justify-content: center; }
+.tools { display: flex; padding: 4px; align-items: center; justify-content: center; max-width: 100%; }
 .divider { width: 1px; height: 18px; margin-inline: 6px; background: var(--wao-line-control); }
 .count, .ratio { font-size: var(--wao-font-help); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .count { min-width: 54px; text-align: center; }
 .ratio { width: 60px; color: var(--wao-primary-text); font-weight: 550; }
 .notice, p { padding: var(--wao-space-1) var(--wao-space-2); font-size: var(--wao-font-help); }
-@media (max-width: 420px) {
-  .tools { flex-wrap: wrap; border-radius: var(--wao-radius-modal); }
-  .tools .save, .tools .locate, .tools .copy {
+@media (max-width: 600px) {
+  .tools {
+    flex-wrap: wrap;
+    max-width: 100%;
+    overflow-x: auto;
+    border-radius: var(--wao-radius-modal);
+  }
+  .tools .save,
+  .tools .locate,
+  .tools .copy,
+  .tools :deep(.material) {
     position: fixed;
     top: var(--wao-space-2);
+    z-index: 1;
     background: var(--wao-bg-card);
     border: 1px solid var(--wao-line-control);
+    box-shadow: var(--wao-shadow-pop);
   }
   .save { right: calc(var(--wao-space-2) + 52px); }
   .copy { right: calc(var(--wao-space-2) + 104px); }
   .locate { right: calc(var(--wao-space-2) + 156px); }
+  .tools :deep(.material) { right: calc(var(--wao-space-2) + 208px); }
   .divider { display: none; }
   .count { min-width: 42px; }
   .ratio { width: 50px; }

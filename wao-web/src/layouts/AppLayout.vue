@@ -883,6 +883,8 @@ onBeforeUnmount(() => {
   }
   .mobile-keyboard-open .mobile-main-nav, .mobile-keyboard-open .fab { display: none; }
   .shell.mobile-keyboard-open .main { padding-bottom: 0; }
+  .shell:has(.tab-visible .im:not(.im-list)) .mobile-main-nav { display: none; }
+  .shell:has(.tab-visible .im:not(.im-list)) .main { padding-bottom: 0; }
   .mobile-main-nav > * {
     position: relative;
     flex: 1;

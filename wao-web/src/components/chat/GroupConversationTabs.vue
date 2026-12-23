@@ -137,7 +137,13 @@ onMounted(() => {
     >
       <WaoActionIcon :icon="icon" v-bind="artwork ?? {}" :tone="tone" :selected="active === name" /> {{ name }}
     </button>
-    <button v-if="canManage" aria-label="管理群页签" title="管理群页签" @click="select('管理群页签')">
+    <button
+      v-if="canManage"
+      class="im-group-tabs-add"
+      aria-label="管理群页签"
+      title="管理群页签"
+      @click="select('管理群页签')"
+    >
       <WaoActionIcon icon="ri-add-circle-line" tone="accent" />
     </button>
   </nav>

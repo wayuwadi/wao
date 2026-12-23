@@ -4,6 +4,7 @@ import { messages, type Room, type Participant, type Message, type Page } from '
 import { useConversations } from '@/stores/conversations'
 import { chatImageType } from '@/utils/chatImage'
 import { isPlayableVideo } from '@/utils/chatFilePreview'
+import { plainPreview } from '@/utils/plainPreview'
 
 const props = defineProps<{ room: Room; people: Participant[]; rows: Message[]; member: string }>()
 const emit = defineEmits<{ close: []; locate: [seq: number] }>()
@@ -53,7 +54,8 @@ function currentHits(items: Hit[]) {
 }
 watch(() => props.rows, () => { hits.value = currentHits(hits.value) })
 function excerpt(hit: Hit) {
-  const text = [hit.message.body, ...hit.files.map(f => f.name)].filter(Boolean).join(' · ')
+  const cleanBody = plainPreview(hit.message.body)
+  const text = [cleanBody, ...hit.files.map(f => f.name)].filter(Boolean).join(' · ')
   const term = query.value.trim()
   const at = term ? text.toLowerCase().indexOf(term.toLowerCase()) : -1
   if (at < 0) return [text.slice(0, 200)]
@@ -181,7 +183,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
         :aria-current="selected === hit.message.seq" @click="selected = hit.message.seq; emit('locate', selected)">
         <small><span class="im-clip" :class="{ mine: hit.message.senderId === member }">{{ hit.message.author }}</span>
           <time :datetime="hit.message.createdAt">{{ hit.message.createdAt.slice(0, 16).replace('T', ' ') }}</time></small>
-        <span v-if="hit.message.quote" class="quote">{{ hit.message.quoteAuthor }} {{ hit.message.quote }}</span>
+        <span v-if="hit.message.quote" class="quote">{{ hit.message.quoteAuthor }} {{ plainPreview(hit.message.quote) }}</span>
         <span class="snippet"><i v-if="hit.files.length" :class="hit.files[0]?.media ? 'ri-image-line' : 'ri-attachment-line'" />
           <template v-for="(part, index) in excerpt(hit)" :key="index"><mark v-if="index === 1">{{ part }}</mark><template v-else>{{ part }}</template></template>
         </span>
@@ -252,8 +254,13 @@ form:focus-within { border-color: var(--wao-primary); }
   color: var(--wao-text-2);
   padding: 4px 8px;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub);
+  background-color: var(--wao-bg-sub);
   cursor: pointer;
+}
+.filters select {
+  padding-right: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .filters label { display: flex; align-items: center; max-width: 100%; }
 .filters input { color: inherit; background: transparent; border: none; font: inherit; cursor: pointer; }
