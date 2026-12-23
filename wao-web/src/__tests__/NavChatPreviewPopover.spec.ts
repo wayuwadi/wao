@@ -331,7 +331,7 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
       expect(document.querySelector('.nav-quick-popover[data-active]')).toBeNull()
       await button.trigger('click')
       await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/notes')
+      expect(router.currentRoute.value.path).toBe('/knowledge')
       await flushPromises()
       expect(button.attributes('aria-current')).toBe('page')
       await button.trigger('mouseenter')
