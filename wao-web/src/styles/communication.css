@@ -382,58 +382,19 @@
   padding: 6px 10px;
   cursor: pointer;
 }
-/* 私聊中双方的喝水与就位记录并列对齐，空间不足时整组移至下一行。 */
+/* 私聊顶栏：3 枚日常状态胶囊（喝水 / 冥想 / 就位）单行自适应收敛，永不折行撑高顶栏。 */
 .im-top:has(.im-direct-statuses),
 .im-top:has(.im-water) {
   flex: none;
   container: water-heading / inline-size;
-  flex-wrap: wrap;
-  row-gap: 0;
+  flex-wrap: nowrap;
 }
 .im-direct-statuses {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  margin-inline-end: auto;
+  flex: none;
   min-width: 0;
   max-width: 100%;
-}
-.im-direct-status-sep {
-  flex: none;
-  width: 1px;
-  height: 28px;
-  background: var(--wao-divider);
-}
-:root[data-wao-time='cyber'] .im-direct-status-sep {
-  background: var(--wao-line);
-}
-@container water-heading (min-width: 860px) {
-  .im-title-wrap:has(+ .im-direct-statuses),
-  .im-title-wrap:has(+ .im-water) {
-    container-type: normal;
-    flex: 0 1 auto;
-    max-width: calc(100% - 640px);
-  }
-}
-@container water-heading (width < 860px) {
-  .im-direct-statuses {
-    flex-basis: 100%;
-    order: 1;
-    justify-content: center;
-    margin-inline-end: 0;
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px solid var(--wao-divider);
-  }
-}
-@container water-heading (max-width: 500px) {
-  .im-direct-statuses {
-    flex-wrap: wrap;
-    row-gap: 6px;
-  }
-  .im-direct-status-sep {
-    display: none;
-  }
 }
 @container water-heading (max-width: 385px) {
   .im-heading-avatar { display: none; }

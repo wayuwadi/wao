@@ -12,8 +12,7 @@ import PresenceBadge from './PresenceBadge.vue'
 import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
-import DirectWaterStatus from './DirectWaterStatus.vue'
-import DirectReadyStatus from './DirectReadyStatus.vue'
+import DirectRhythmBar from './DirectRhythmBar.vue'
 import WaoTimeStatusPill from '@/components/waoTime/WaoTimeStatusPill.vue'
 import { roomReadTarget, useConversations, type RoomViewportSnapshot } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
@@ -3959,9 +3958,7 @@ onBeforeUnmount(() => {
         </WaoPopover>
       </div>
       <div v-if="peer" class="im-direct-statuses">
-        <DirectWaterStatus :key="'water:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
-        <span class="im-direct-status-sep" aria-hidden="true" />
-        <DirectReadyStatus :key="'ready:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
+        <DirectRhythmBar :key="'rhythm:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
       </div>
       <WaoTimeStatusPill placement="chat-header" />
       <button class="im-icon" aria-label="会话设置" @click="panel('info')">

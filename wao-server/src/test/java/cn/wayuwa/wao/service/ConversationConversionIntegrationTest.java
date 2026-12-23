@@ -78,6 +78,9 @@ class ConversationConversionIntegrationTest {
                     group_admin BOOLEAN NOT NULL DEFAULT FALSE, last_water_at BIGINT NOT NULL DEFAULT 0,
                     last_ready_at BIGINT NULL DEFAULT NULL,
                     last_offline_at BIGINT NULL DEFAULT NULL,
+                    last_meditate_at BIGINT NULL DEFAULT NULL,
+                    meditate_day VARCHAR(10) NULL DEFAULT NULL,
+                    meditate_count INT NOT NULL DEFAULT 0,
                     PRIMARY KEY (room_id, member_id)
                 )
                 """);

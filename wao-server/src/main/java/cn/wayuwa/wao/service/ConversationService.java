@@ -50,6 +50,13 @@ public class ConversationService {
                 .toEpochMilli();
     }
 
+    public static String shanghaiDayKey(long nowMillis) {
+        return Instant.ofEpochMilli(nowMillis)
+                .atZone(BUSINESS_ZONE)
+                .toLocalDate()
+                .toString();
+    }
+
     /**
      * 按 Asia/Shanghai 自然日零点计算私聊成员当前就位/下线互斥状态：
      * - OFFLINE: 存在有效下线记录且 lastOfflineAt >= lastReadyAt（或无就位记录）；
@@ -218,6 +225,8 @@ public class ConversationService {
         public Create(List<String> members, String title, String nonce) { this(members,title,nonce,false); }
     }
     public record WaterRecord(String member) {}
+    public record MeditateRecord(String member) {}
+    public record MeditateCheckInResult(long lastMeditateAt, int todayCount) {}
     public record ReadyRecord(String member) {}
     public record OfflineRecord(String member) {}
     public record Settings(Boolean pinned, Boolean muted, String title, List<String> invite, String remove) {}
@@ -257,7 +266,8 @@ public class ConversationService {
         List<String> directPeers = db.directPeers(me);
         List<CallMapper.Ring> rings = calls == null ? List.of() : calls.rings(me);
         String globalLatest = releaseVersions == null ? "" : Objects.toString(releaseVersions.latestVersion(), "");
-        String token = inboxMutationSeq.get() + "|" + globalLatest + "|" + roomStamp + "|"
+        String today = shanghaiDayKey(System.currentTimeMillis());
+        String token = inboxMutationSeq.get() + "|" + today + "|" + globalLatest + "|" + roomStamp + "|"
                 + peerStamp + "|" + urgentStamp + "|" + rings;
         return new InboxStamp(token, directPeers == null ? List.of() : directPeers);
     }
@@ -275,12 +285,23 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public Inbox inbox(String me) {
+        return inboxAt(me, System.currentTimeMillis());
+    }
+
+    @Transactional(readOnly = true)
+    public Inbox inboxAt(String me, long nowMillis) {
         String globalLatest = releaseVersions == null ? null : releaseVersions.latestVersion();
+        String today = shanghaiDayKey(nowMillis);
         List<Person> people = db.people(me).stream().map(person -> {
-            if (person.clientVersion() == null || releaseVersions == null) return person;
-            String targetLatest = releaseVersions.latestVersion(person.clientPlatform());
-            if (targetLatest == null) targetLatest = globalLatest;
-            boolean outdated = DesktopReleaseVersionService.isOutdated(person.clientVersion(), targetLatest);
+            boolean outdated = person.clientOutdated();
+            if (person.clientVersion() != null && releaseVersions != null) {
+                String targetLatest = releaseVersions.latestVersion(person.clientPlatform());
+                if (targetLatest == null) targetLatest = globalLatest;
+                outdated = DesktopReleaseVersionService.isOutdated(person.clientVersion(), targetLatest);
+            }
+            int todayCount = today.equals(person.meditateDay()) && person.meditateTodayCount() != null
+                    ? Math.max(0, person.meditateTodayCount())
+                    : 0;
             return new Person(
                     person.roomId(),
                     person.memberId(),
@@ -294,7 +315,10 @@ public class ConversationService {
                     outdated,
                     person.lastWaterAt(),
                     person.lastReadyAt(),
-                    person.lastOfflineAt());
+                    person.lastOfflineAt(),
+                    person.lastMeditateAt(),
+                    person.meditateDay(),
+                    todayCount);
         }).toList();
         List<Room> rooms = db.rooms(me);
         return new Inbox(rooms, people, calls.rings(me), globalLatest, db.pendingUrgent(me), Map.of(), Map.of());
@@ -312,6 +336,29 @@ public class ConversationService {
         }
         touchInbox();
         return at;
+    }
+
+    @Transactional
+    public MeditateCheckInResult recordMeditate(String me, String room, MeditateRecord input) {
+        return recordMeditateAt(me, room, input, System.currentTimeMillis());
+    }
+
+    @Transactional
+    public MeditateCheckInResult recordMeditateAt(String me, String room, MeditateRecord input, long nowMillis) {
+        if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
+        Access a = access(me, room, true);
+        if (!a.direct()) throw new BadRequestException("仅私聊可记录冥想");
+        if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        String today = shanghaiDayKey(nowMillis);
+        if (db.recordMeditate(room, me, nowMillis, nowMillis - 5 * 60_000L, today) == 0) {
+            throw new ConflictException("本次私聊已记录冥想，满 5 分钟后可再次记录");
+        }
+        MeditateCheckIn current = db.meditateCheckIn(room, me);
+        int todayCount = current != null && today.equals(current.meditateDay())
+                ? Math.max(1, current.meditateCount())
+                : 1;
+        touchInbox();
+        return new MeditateCheckInResult(nowMillis, todayCount);
     }
 
     @Transactional

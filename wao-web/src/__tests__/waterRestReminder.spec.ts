@@ -38,6 +38,8 @@ function seedInbox(params: {
   lastReadyAt: number | null
   lastOfflineAt?: number | null
   lastWaterAt?: number
+  lastMeditateAt?: number | null
+  meditateTodayCount?: number
 }) {
   const inbox = useConversations()
   inbox.ready = true
@@ -53,6 +55,8 @@ function seedInbox(params: {
         lastReadyAt: params.lastReadyAt,
         lastOfflineAt: params.lastOfflineAt ?? null,
         lastWaterAt: params.lastWaterAt ?? 0,
+        lastMeditateAt: params.lastMeditateAt !== undefined ? params.lastMeditateAt : null,
+        meditateTodayCount: params.meditateTodayCount ?? 0,
       },
       {
         roomId: directRoom.id,
@@ -63,6 +67,8 @@ function seedInbox(params: {
         lastReadyAt: params.lastReadyAt,
         lastOfflineAt: null,
         lastWaterAt: 0,
+        lastMeditateAt: null,
+        meditateTodayCount: 0,
       },
     ],
     calls: [],
@@ -356,5 +362,77 @@ describe('waterRestReminder 全局喝水与 5 分钟闭眼静息提醒闭环', (
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
       wrapper.unmount()
     }
+  })
+
+  it('未就位主动启动冥想：绑定 restRoomId，满 1 分钟可提前完成记冥想，00:00 完成态支持「记冥想并喝水 / 仅记冥想」并在喝水冷却时降级文案', async () => {
+    const now = Date.parse('2026-12-23T11:00:00+08:00')
+    vi.setSystemTime(now)
+    // 当前处于 idle（未就位）态
+    seedInbox({
+      lastReadyAt: null,
+      lastOfflineAt: null,
+      lastWaterAt: now - 30 * 60_000,
+      lastMeditateAt: null,
+    })
+    const recordMeditateSpy = vi
+      .spyOn(im, 'recordMeditate')
+      .mockResolvedValue({ lastMeditateAt: now + REST_MEDITATION_DURATION_MS, todayCount: 1 })
+    const recordWaterSpy = vi
+      .spyOn(im, 'recordWater')
+      .mockResolvedValue(now + REST_MEDITATION_DURATION_MS)
+    vi.spyOn(im, 'send').mockResolvedValue(10)
+    vi.spyOn(useConversations(), 'refresh').mockResolvedValue()
+
+    const wrapper = mount(WaterRestReminderHost, {
+      global: {
+        stubs: {
+          Teleport: { template: '<div data-teleport-stub><slot /></div>' },
+        },
+      },
+    })
+    const store = useWaterRestReminder()
+    store.startMeditationRest(now, directRoom)
+    await flushPromises()
+
+    expect(store.activeContext).toBeNull()
+    expect(store.shared.restRoomId).toBe(directRoom.id)
+    // 未满 1 分钟不显示「完成并记冥想」
+    expect(wrapper.find('[data-testid="water-rest-meditate-finish"]').exists()).toBe(false)
+
+    // 推进 61 秒 -> 出现「完成并记冥想」
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(wrapper.find('[data-testid="water-rest-meditate-finish"]').exists()).toBe(true)
+
+    // 自然归零 -> 出现「记冥想并喝水」「仅记冥想」「关闭」
+    await vi.advanceTimersByTimeAsync(REST_MEDITATION_DURATION_MS)
+    expect(store.mode).toBe('rest-complete')
+    expect(wrapper.find('[data-testid="water-rest-complete-drink"]').text()).toContain('记冥想并喝水')
+    expect(wrapper.find('[data-testid="water-rest-complete-meditate-only"]').text()).toContain('仅记冥想')
+
+    // 点击「记冥想并喝水」-> 即使无 activeContext，也回落到 restRoomId 真实调用两个接口
+    await wrapper.find('[data-testid="water-rest-complete-drink"]').trigger('click')
+    await flushPromises()
+    expect(recordMeditateSpy).toHaveBeenCalledTimes(1)
+    expect(recordWaterSpy).toHaveBeenCalledTimes(1)
+    expect(store.mode).toBe('hidden')
+
+    // 当喝水仍在 5 分钟冷却内时，完成态主按钮自动降级为「记录本次冥想」并隐藏「仅记冥想」
+    const later = now + REST_MEDITATION_DURATION_MS + 60_000
+    vi.setSystemTime(later)
+    store.startMeditationRest(later, directRoom)
+    // 模拟静息快结束前（距完成仅 1 分钟）刚喝过水 -> 完成时喝水仍在 5 分钟冷却内
+    seedInbox({
+      lastReadyAt: null,
+      lastOfflineAt: null,
+      lastWaterAt: later + REST_MEDITATION_DURATION_MS - 60_000,
+      lastMeditateAt: null,
+    })
+    await vi.advanceTimersByTimeAsync(REST_MEDITATION_DURATION_MS)
+    await flushPromises()
+    expect(store.waterCoolingForTarget).toBe(true)
+    expect(wrapper.find('[data-testid="water-rest-complete-drink"]').text()).toContain('记录本次冥想')
+    expect(wrapper.find('[data-testid="water-rest-complete-meditate-only"]').exists()).toBe(false)
+
+    wrapper.unmount()
   })
 })

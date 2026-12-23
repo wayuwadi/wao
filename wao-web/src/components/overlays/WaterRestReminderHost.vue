@@ -300,11 +300,25 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <footer class="water-rest-rest-actions">
+        <footer
+          class="water-rest-rest-actions"
+          :class="{ 'water-rest-rest-actions--triple': reminder.canFinishAndRecordMeditate }"
+        >
+          <button
+            v-if="reminder.canFinishAndRecordMeditate"
+            type="button"
+            class="water-rest-btn water-rest-btn--breeze water-rest-btn--span-full"
+            :disabled="reminder.drinking || reminder.meditating"
+            data-testid="water-rest-meditate-finish"
+            @click="reminder.recordMeditateOnlyNow()"
+          >
+            <i class="ri-windy-line" aria-hidden="true" />
+            <span>{{ reminder.meditating ? '记录中…' : '完成并记冥想' }}</span>
+          </button>
           <button
             type="button"
             class="water-rest-btn water-rest-btn--primary"
-            :disabled="reminder.drinking"
+            :disabled="reminder.drinking || reminder.meditating"
             data-testid="water-rest-drink-finish"
             @click="reminder.drinkNow()"
           >
@@ -314,7 +328,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="water-rest-btn water-rest-btn--ghost"
-            :disabled="reminder.drinking"
+            :disabled="reminder.drinking || reminder.meditating"
             data-testid="water-rest-end-early"
             @click="reminder.endRestEarly()"
           >
@@ -391,26 +405,48 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <footer class="water-rest-rest-actions">
+        <footer class="water-rest-actions">
           <button
             type="button"
             class="water-rest-btn water-rest-btn--primary"
-            :disabled="reminder.drinking"
+            :disabled="reminder.drinking || reminder.meditating"
             data-testid="water-rest-complete-drink"
-            @click="reminder.drinkNow()"
+            @click="reminder.recordMeditateAndDrinkNow()"
           >
-            <i class="ri-drop-fill" aria-hidden="true" />
-            <span>{{ reminder.drinking ? '记录中…' : '我喝水了' }}</span>
+            <i :class="reminder.waterCoolingForTarget ? 'ri-windy-line' : 'ri-drop-fill'" aria-hidden="true" />
+            <span>{{
+              reminder.meditating || reminder.drinking
+                ? '记录中…'
+                : reminder.waterCoolingForTarget
+                  ? '记录本次冥想'
+                  : '记冥想并喝水'
+            }}</span>
           </button>
-          <button
-            type="button"
-            class="water-rest-btn water-rest-btn--ghost"
-            :disabled="reminder.drinking"
-            data-testid="water-rest-complete-close"
-            @click="reminder.snooze()"
+          <div
+            class="water-rest-complete-subactions"
+            :class="{ 'is-single': reminder.waterCoolingForTarget }"
           >
-            关闭
-          </button>
+            <button
+              v-if="!reminder.waterCoolingForTarget"
+              type="button"
+              class="water-rest-btn water-rest-btn--breeze"
+              :disabled="reminder.drinking || reminder.meditating"
+              data-testid="water-rest-complete-meditate-only"
+              @click="reminder.recordMeditateOnlyNow()"
+            >
+              <i class="ri-windy-line" aria-hidden="true" />
+              <span>仅记冥想</span>
+            </button>
+            <button
+              type="button"
+              class="water-rest-btn water-rest-btn--ghost"
+              :disabled="reminder.drinking || reminder.meditating"
+              data-testid="water-rest-complete-close"
+              @click="reminder.snooze()"
+            >
+              关闭
+            </button>
+          </div>
         </footer>
       </section>
     </div>
@@ -574,6 +610,20 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: var(--wao-space-1);
+}
+
+.water-rest-btn--span-full {
+  grid-column: 1 / -1;
+}
+
+.water-rest-complete-subactions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--wao-space-1);
+}
+
+.water-rest-complete-subactions.is-single {
+  grid-template-columns: 1fr;
 }
 
 .water-rest-btn {
