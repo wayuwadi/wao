@@ -10,6 +10,8 @@ import cn.wayuwa.wao.dto.CreateNoteRequest;
 import cn.wayuwa.wao.dto.DocDto;
 import cn.wayuwa.wao.dto.DocPresenceDto;
 import cn.wayuwa.wao.dto.DocPresenceRequest;
+import cn.wayuwa.wao.dto.MoveDocRequest;
+import cn.wayuwa.wao.dto.MoveDocResponse;
 import cn.wayuwa.wao.dto.PatchDocRequest;
 import cn.wayuwa.wao.service.DocPresenceService;
 import cn.wayuwa.wao.service.KnowledgeService;
@@ -116,6 +118,12 @@ public class DocController {
         try { noteAi.refreshAfterSave(currentMember.id(http), saved.id()); }
         catch (RuntimeException ex) { log.warn("小记已保存但最新正文整理未能入队：{}", saved.id(), ex); }
         return ApiResponse.ok(saved);
+    }
+
+    /** 将文档（及其全部后代子文档）在同知识库或跨知识库移动到指定目录位置。 */
+    @PostMapping("/{id}/move")
+    public ApiResponse<MoveDocResponse> move(@PathVariable String id, @RequestBody MoveDocRequest request) {
+        return ApiResponse.ok(knowledge.moveDoc(id, request));
     }
 
     /** 把一次性文档移出日常文档树并长期保留。 */

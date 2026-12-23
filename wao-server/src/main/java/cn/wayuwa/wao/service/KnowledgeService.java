@@ -41,6 +41,8 @@ import cn.wayuwa.wao.dto.DocTemplateDto;
 import cn.wayuwa.wao.dto.FolderDto;
 import cn.wayuwa.wao.dto.KbDto;
 import cn.wayuwa.wao.dto.KbGroupDto;
+import cn.wayuwa.wao.dto.MoveDocRequest;
+import cn.wayuwa.wao.dto.MoveDocResponse;
 import cn.wayuwa.wao.dto.PatchDocRequest;
 import cn.wayuwa.wao.dto.PatchDocTemplateRequest;
 import cn.wayuwa.wao.dto.PatchFolderRequest;
@@ -2068,6 +2070,384 @@ public class KnowledgeService {
         return getKb(kbId);
     }
 
+    /**
+     * 原子移动文档（及其全部后代子文档与嵌套子分组），支持同知识库重排与跨知识库移动。
+     *
+     * <p>跨库移动按知识库 id 字典序加行锁避免死锁；在同一事务内同步更新所有受影响文档的
+     * {@code kb_id / folder_id / ord / rev / updated_at}、嵌套子分组的 {@code kb_id} 以及源/目标知识库的
+     * {@code directory_json}。关联画板通过 {@code drawing_file.knowledge_doc_id -> doc.id} 实时继承新库归属。
+     */
+    @Transactional
+    public MoveDocResponse moveDoc(String docId, MoveDocRequest request) {
+        if (docId == null || docId.isBlank()) {
+            throw new BadRequestException("文档标识不能为空");
+        }
+        if (request == null) {
+            throw new BadRequestException("移动参数不能为空");
+        }
+        if (request.sortOrder() != null && request.sortOrder() < 0) {
+            throw new BadRequestException("排序位置不能为负数");
+        }
+        DocEntity initialDoc = docMapper.selectById(docId);
+        if (initialDoc == null || initialDoc.getDeletedAt() != null) {
+            throw new NotFoundException("文档不存在：" + docId);
+        }
+        if (access != null) {
+            access.requireDocument(initialDoc);
+        }
+        String sourceKbId = initialDoc.getKbId();
+        String targetKbId = StringUtils.hasText(request.targetKbId()) ? request.targetKbId().trim() : sourceKbId;
+        if (NOTES_KB_ID.equals(sourceKbId)) {
+            throw new BadRequestException("小记文档不支持移动");
+        }
+        if (NOTES_KB_ID.equals(targetKbId)) {
+            throw new BadRequestException("不能将文档移动到小记知识库");
+        }
+
+        boolean crossKb = !sourceKbId.equals(targetKbId);
+        KbEntity sourceKb;
+        KbEntity targetKb;
+        if (!crossKb) {
+            sourceKb = kbMapper.selectByIdForUpdate(sourceKbId);
+            targetKb = sourceKb;
+        } else if (sourceKbId.compareTo(targetKbId) < 0) {
+            sourceKb = kbMapper.selectByIdForUpdate(sourceKbId);
+            targetKb = kbMapper.selectByIdForUpdate(targetKbId);
+        } else {
+            targetKb = kbMapper.selectByIdForUpdate(targetKbId);
+            sourceKb = kbMapper.selectByIdForUpdate(sourceKbId);
+        }
+
+        DocEntity doc = docMapper.selectById(docId);
+        if (doc == null || doc.getDeletedAt() != null) {
+            throw new NotFoundException("文档不存在：" + docId);
+        }
+        if (!sourceKbId.equals(doc.getKbId())) {
+            throw new ConflictException("文档所属知识库已变化，请刷新后重试");
+        }
+        if (doc.getArchivedAt() != null) {
+            throw new BadRequestException("已归档文档不支持移动，请先取消归档");
+        }
+        if (sourceKb == null || sourceKb.getDeletedAt() != null) {
+            throw new NotFoundException("源知识库不存在或已删除");
+        }
+        if (KnowledgeAccessService.isNotes(sourceKb)) {
+            throw new BadRequestException("小记文档不支持移动");
+        }
+        if (access != null) {
+            access.requireDocument(doc);
+            access.requireEditable(sourceKb, "没有源知识库的移动文档权限");
+        }
+        if (targetKb == null || targetKb.getDeletedAt() != null) {
+            throw new NotFoundException("目标知识库不存在或已删除");
+        }
+        if (KnowledgeAccessService.isNotes(targetKb)) {
+            throw new BadRequestException("不能将文档移动到小记知识库");
+        }
+        if (access != null) {
+            access.requireEditable(targetKb, "没有目标知识库的创建文档权限");
+        }
+
+        List<KbFolderEntity> sourceFolders = new ArrayList<>(
+                folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, sourceKbId).orderByAsc(KbFolderEntity::getOrd)));
+        List<DocEntity> sourceDocs = new ArrayList<>(
+                docMapper.selectList(aliveDocs().eq(DocEntity::getKbId, sourceKbId).orderByAsc(DocEntity::getOrd)));
+        Map<String, DocEntity> sourceDocMap = sourceDocs.stream()
+                .collect(Collectors.toMap(DocEntity::getId, d -> d, (a, b) -> a, java.util.LinkedHashMap::new));
+        Map<String, KbFolderEntity> sourceFolderMap = sourceFolders.stream()
+                .collect(Collectors.toMap(KbFolderEntity::getId, f -> f, (a, b) -> a, java.util.LinkedHashMap::new));
+        Map<String, String> sourceParents = directoryParents(sourceKb, sourceFolders, sourceDocs);
+        String rootKey = "d:" + docId;
+        if (!sourceParents.containsKey(rootKey)) {
+            throw new ConflictException("文档不在源知识库目录中，请刷新后重试");
+        }
+
+        java.util.LinkedHashSet<String> subtreeKeys = collectDirectorySubtree(sourceParents, rootKey);
+        List<String> movedDocIds = new ArrayList<>();
+        List<String> movedFolderIds = new ArrayList<>();
+        for (String key : subtreeKeys) {
+            if (key.startsWith("d:")) movedDocIds.add(key.substring(2));
+            else if (key.startsWith("f:")) movedFolderIds.add(key.substring(2));
+        }
+
+        List<KbFolderEntity> targetFolders;
+        List<DocEntity> targetDocs;
+        Map<String, DocEntity> targetDocMap;
+        Map<String, String> targetParents;
+        if (!crossKb) {
+            targetFolders = sourceFolders;
+            targetDocs = sourceDocs;
+            targetDocMap = sourceDocMap;
+            targetParents = new java.util.LinkedHashMap<>(sourceParents);
+        } else {
+            targetFolders = new ArrayList<>(
+                    folderMapper.selectList(aliveFolders().eq(KbFolderEntity::getKbId, targetKbId).orderByAsc(KbFolderEntity::getOrd)));
+            targetDocs = new ArrayList<>(
+                    docMapper.selectList(aliveDocs().eq(DocEntity::getKbId, targetKbId).orderByAsc(DocEntity::getOrd)));
+            targetDocMap = targetDocs.stream()
+                    .collect(Collectors.toMap(DocEntity::getId, d -> d, (a, b) -> a, java.util.LinkedHashMap::new));
+            targetParents = directoryParents(targetKb, targetFolders, targetDocs);
+        }
+
+        String rawParent = request.resolvedTargetParent() == null ? "" : request.resolvedTargetParent().trim();
+        String targetParentNode;
+        if (rawParent.isEmpty()) {
+            targetParentNode = resolveRootLandingFolder(targetKbId, targetFolders, targetParents);
+        } else if (rawParent.startsWith("f:")) {
+            if (!targetParents.containsKey(rawParent)) {
+                throw new NotFoundException("目标目录分组不存在或已删除");
+            }
+            targetParentNode = rawParent;
+        } else if (rawParent.startsWith("d:")) {
+            String parentDocId = rawParent.substring(2);
+            if (!targetParents.containsKey(rawParent)) {
+                throw new NotFoundException("目标父文档不存在或已删除");
+            }
+            DocEntity parentDoc = targetDocMap.get(parentDocId);
+            if (parentDoc != null && parentDoc.getArchivedAt() != null) {
+                throw new BadRequestException("目标父文档已归档，无法移入");
+            }
+            targetParentNode = rawParent;
+        } else if (targetParents.containsKey("f:" + rawParent)) {
+            targetParentNode = "f:" + rawParent;
+        } else if (targetParents.containsKey("d:" + rawParent)) {
+            DocEntity parentDoc = targetDocMap.get(rawParent);
+            if (parentDoc != null && parentDoc.getArchivedAt() != null) {
+                throw new BadRequestException("目标父文档已归档，无法移入");
+            }
+            targetParentNode = "d:" + rawParent;
+        } else {
+            throw new NotFoundException("目标父目录不存在或已删除");
+        }
+
+        if (subtreeKeys.contains(targetParentNode)) {
+            throw new BadRequestException("不能移动到自身或后代节点中");
+        }
+
+        String beforeKey = resolveMoveBeforeSibling(request.beforeSibling(), request.sortOrder(),
+                targetParentNode, targetParents, targetDocMap, subtreeKeys);
+
+        Map<String, String> nextTargetParents = new java.util.LinkedHashMap<>();
+        boolean insertedRoot = false;
+        for (Map.Entry<String, String> entry : targetParents.entrySet()) {
+            String key = entry.getKey();
+            if (!crossKb && key.equals(rootKey)) continue;
+            if (beforeKey != null && key.equals(beforeKey)) {
+                nextTargetParents.put(rootKey, targetParentNode);
+                insertedRoot = true;
+            }
+            nextTargetParents.put(key, entry.getValue());
+        }
+        if (!insertedRoot) {
+            nextTargetParents.put(rootKey, targetParentNode);
+        }
+        if (crossKb) {
+            for (String key : subtreeKeys) {
+                if (key.equals(rootKey)) continue;
+                nextTargetParents.put(key, sourceParents.get(key));
+            }
+        }
+        KnowledgeDirectory.validate(nextTargetParents);
+
+        Map<String, String> nextSourceParents = null;
+        if (crossKb) {
+            nextSourceParents = new java.util.LinkedHashMap<>();
+            for (Map.Entry<String, String> entry : sourceParents.entrySet()) {
+                if (!subtreeKeys.contains(entry.getKey())) {
+                    nextSourceParents.put(entry.getKey(), entry.getValue());
+                }
+            }
+            KnowledgeDirectory.validate(nextSourceParents);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        if (crossKb) {
+            for (String folderId : movedFolderIds) {
+                if (folderMapper.moveToKb(folderId, sourceKbId, targetKbId) != 1) {
+                    throw new ConflictException("目录分组已在其他窗口变化，请刷新后重试");
+                }
+                KbFolderEntity movedFolder = sourceFolderMap.get(folderId);
+                if (movedFolder != null) {
+                    movedFolder.setKbId(targetKbId);
+                    targetFolders.add(movedFolder);
+                }
+            }
+        }
+
+        Map<String, Integer> folderCounters = new java.util.HashMap<>();
+        Map<String, Integer> docOrdById = new java.util.HashMap<>();
+        for (String key : nextTargetParents.keySet()) {
+            if (!key.startsWith("d:")) continue;
+            String id = key.substring(2);
+            String folderId = KnowledgeDirectory.folderOf(key, nextTargetParents);
+            docOrdById.put(id, folderCounters.merge(folderId, 1, Integer::sum));
+        }
+
+        for (String movedId : movedDocIds) {
+            String newFolderId = KnowledgeDirectory.folderOf("d:" + movedId, nextTargetParents);
+            int newOrd = docOrdById.getOrDefault(movedId, 1);
+            if (docMapper.moveToKb(movedId, sourceKbId, targetKbId, newFolderId, newOrd, now) != 1) {
+                throw new ConflictException("文档已在其他窗口变化，请刷新后重试");
+            }
+            DocEntity entity = sourceDocMap.get(movedId);
+            if (entity != null) {
+                entity.setKbId(targetKbId);
+                entity.setFolderId(newFolderId);
+                entity.setOrd(newOrd);
+                entity.setRev(rev(entity) + 1);
+                entity.setUpdatedAt(now);
+                if (crossKb) {
+                    targetDocs.add(entity);
+                }
+            }
+        }
+
+        String targetDirectory = serializeDirectory(nextTargetParents);
+        if (kbMapper.updateDirectory(targetKbId, targetDirectory) != 1) {
+            throw new ConflictException("目标知识库已变化，请刷新后重试");
+        }
+        targetKb.setDirectoryJson(targetDirectory);
+
+        if (crossKb) {
+            String sourceDirectory = serializeDirectory(nextSourceParents);
+            if (kbMapper.updateDirectory(sourceKbId, sourceDirectory) != 1) {
+                throw new ConflictException("源知识库已变化，请刷新后重试");
+            }
+            sourceKb.setDirectoryJson(sourceDirectory);
+            if (conversationConversions != null) {
+                conversationConversions.notifyNotesChanged(movedDocIds);
+            }
+        }
+
+        DocEntity updatedRoot = sourceDocMap.get(docId);
+        if (updatedRoot != null) {
+            doc.setKbId(updatedRoot.getKbId());
+            doc.setFolderId(updatedRoot.getFolderId());
+            doc.setOrd(updatedRoot.getOrd());
+            doc.setRev(updatedRoot.getRev());
+            doc.setUpdatedAt(updatedRoot.getUpdatedAt());
+        }
+        DocDto movedDocDto = toDto(updatedRoot != null ? updatedRoot : doc);
+
+        List<DocEntity> activeTargetDocs = targetDocs.stream()
+                .filter(d -> d.getArchivedAt() == null)
+                .sorted(Comparator.comparingInt(d -> docOrdById.getOrDefault(d.getId(),
+                        d.getOrd() == null ? Integer.MAX_VALUE : d.getOrd())))
+                .toList();
+        KbDto targetKbDto = toDto(targetKb, targetFolders, docIdsByFolder(visibleDocs(activeTargetDocs)));
+
+        KbDto sourceKbDto;
+        if (!crossKb) {
+            sourceKbDto = targetKbDto;
+        } else {
+            Set<String> movedFolderSet = new HashSet<>(movedFolderIds);
+            Set<String> movedDocSet = new HashSet<>(movedDocIds);
+            List<KbFolderEntity> remainingSourceFolders = sourceFolders.stream()
+                    .filter(f -> !movedFolderSet.contains(f.getId()))
+                    .toList();
+            List<DocEntity> remainingSourceDocs = sourceDocs.stream()
+                    .filter(d -> !movedDocSet.contains(d.getId()) && d.getArchivedAt() == null)
+                    .toList();
+            sourceKbDto = toDto(sourceKb, remainingSourceFolders, docIdsByFolder(visibleDocs(remainingSourceDocs)));
+        }
+
+        return new MoveDocResponse(movedDocDto, sourceKbDto, targetKbDto, List.copyOf(movedDocIds));
+    }
+
+    private String resolveRootLandingFolder(String targetKbId, List<KbFolderEntity> targetFolders,
+            Map<String, String> targetParents) {
+        for (Map.Entry<String, String> entry : targetParents.entrySet()) {
+            if (entry.getKey().startsWith("f:") && entry.getValue().isEmpty()) {
+                return entry.getKey();
+            }
+        }
+        if (!targetFolders.isEmpty()) {
+            return "f:" + targetFolders.get(0).getId();
+        }
+        KbFolderEntity defaultFolder = new KbFolderEntity();
+        defaultFolder.setId("f" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        defaultFolder.setKbId(targetKbId);
+        defaultFolder.setName("文档");
+        defaultFolder.setOrd(1);
+        defaultFolder.setCascadeDel(false);
+        folderMapper.insert(defaultFolder);
+        targetFolders.add(defaultFolder);
+        String key = "f:" + defaultFolder.getId();
+        targetParents.put(key, "");
+        return key;
+    }
+
+    private String resolveMoveBeforeSibling(String rawBefore, Integer sortOrder, String targetParentNode,
+            Map<String, String> targetParents, Map<String, DocEntity> targetDocMap, Set<String> subtreeKeys) {
+        if (StringUtils.hasText(rawBefore)) {
+            String trimmed = rawBefore.trim();
+            String beforeKey;
+            if (trimmed.startsWith("f:") || trimmed.startsWith("d:")) {
+                beforeKey = trimmed;
+            } else if (targetParents.containsKey("d:" + trimmed)) {
+                beforeKey = "d:" + trimmed;
+            } else if (targetParents.containsKey("f:" + trimmed)) {
+                beforeKey = "f:" + trimmed;
+            } else {
+                throw new BadRequestException("目标位置参考节点不存在");
+            }
+            if (!targetParents.containsKey(beforeKey) || subtreeKeys.contains(beforeKey)
+                    || !Objects.equals(targetParents.get(beforeKey), targetParentNode)) {
+                throw new BadRequestException("目标位置不在同一层目录中");
+            }
+            if (beforeKey.startsWith("d:")) {
+                DocEntity siblingDoc = targetDocMap.get(beforeKey.substring(2));
+                if (siblingDoc != null && siblingDoc.getArchivedAt() != null) {
+                    throw new BadRequestException("目标参考文档已归档，请刷新目录后重试");
+                }
+            }
+            return beforeKey;
+        }
+        if (sortOrder != null) {
+            List<String> siblings = new ArrayList<>();
+            for (Map.Entry<String, String> entry : targetParents.entrySet()) {
+                String key = entry.getKey();
+                if (!Objects.equals(entry.getValue(), targetParentNode) || subtreeKeys.contains(key)) continue;
+                if (key.startsWith("d:")) {
+                    DocEntity siblingDoc = targetDocMap.get(key.substring(2));
+                    if (siblingDoc != null && siblingDoc.getArchivedAt() != null) continue;
+                }
+                siblings.add(key);
+            }
+            if (sortOrder < siblings.size()) {
+                return siblings.get(sortOrder);
+            }
+        }
+        return null;
+    }
+
+    private static java.util.LinkedHashSet<String> collectDirectorySubtree(Map<String, String> parents, String rootKey) {
+        Map<String, List<String>> childrenByParent = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : parents.entrySet()) {
+            childrenByParent.computeIfAbsent(entry.getValue(), ignored -> new ArrayList<>()).add(entry.getKey());
+        }
+        java.util.LinkedHashSet<String> subtree = new java.util.LinkedHashSet<>();
+        java.util.Deque<String> stack = new java.util.ArrayDeque<>();
+        stack.push(rootKey);
+        while (!stack.isEmpty()) {
+            String current = stack.pop();
+            if (!subtree.add(current)) continue;
+            List<String> children = childrenByParent.get(current);
+            if (children != null) {
+                for (int i = children.size() - 1; i >= 0; i--) {
+                    stack.push(children.get(i));
+                }
+            }
+        }
+        return subtree;
+    }
+
+    private String serializeDirectory(Map<String, String> parents) {
+        Map<String, String> snapshot = new java.util.LinkedHashMap<>(parents);
+        snapshot.put("__order", String.join(",", parents.keySet()));
+        return write(snapshot);
+    }
+
     private void requireNoNestedChildren(String kbId, String node) {
         KbEntity kb = requireKb(kbId);
         Map<String, String> parents = directoryParents(kb,
@@ -2078,6 +2458,8 @@ public class KnowledgeService {
 
     private KbDto toDto(KbEntity kb, List<KbFolderEntity> folders, Map<String, List<String>> docIdsByFolder) {
         boolean personal = KnowledgeAccessService.isNotes(kb) && access != null && !access.systemCall();
+        boolean canCreateDoc = !KnowledgeAccessService.isNotes(kb) && kb.getDeletedAt() == null
+                && (access == null || access.canEdit(kb));
         List<FolderDto> folderDtos = folders.stream()
                 .filter(f -> !personal || docIdsByFolder.containsKey(f.getId()))
                 .map(f -> new FolderDto(f.getId(), personal ? "小记" : f.getName(), docIdsByFolder.getOrDefault(f.getId(), List.of())))
@@ -2085,7 +2467,7 @@ public class KnowledgeService {
         return new KbDto(kb.getId(), kb.getName(), kb.getIcon(), kb.getColor(), null,
                 kb.getAuto(), kb.getDescription(), folderDtos, kb.getGroupId(), kb.getPerm(),
                 Boolean.TRUE.equals(kb.getNotes()), personal ? Map.of() : directoryOverrides(kb),
-                personal ? List.of() : directoryOrder(kb), kb.getOwnerId());
+                personal ? List.of() : directoryOrder(kb), kb.getOwnerId(), canCreateDoc);
     }
 
     private DocDto toDto(DocEntity e) {

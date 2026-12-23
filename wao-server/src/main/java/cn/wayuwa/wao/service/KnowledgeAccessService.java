@@ -111,6 +111,31 @@ public class KnowledgeAccessService {
     public boolean visible(KbEntity kb) { return systemCall() || visible(kb, actor()); }
     public boolean visible(String kbId) { return systemCall() || visible(kbId, actor()); }
 
+    /** 校验成员是否具备在指定知识库创建/编辑/移动文档的权限（排除小记与已删除知识库）。 */
+    public boolean canEdit(KbEntity kb, String member) {
+        if (kb == null || kb.getDeletedAt() != null || isNotes(kb) || member == null || member.isBlank()) return false;
+        var workspace = WORKSPACE.get();
+        if (workspace != null && workspace.excludes(kb.getId(), kbs)) return false;
+        return Objects.equals(member, kb.getOwnerId())
+                || "成员可编辑".equals(kb.getPerm())
+                || ("双人:" + member).equals(kb.getPerm());
+    }
+
+    public boolean canEdit(KbEntity kb) {
+        if (kb == null || kb.getDeletedAt() != null || isNotes(kb)) return false;
+        return systemCall() || canEdit(kb, actor());
+    }
+
+    public void requireEditable(KbEntity kb, String forbiddenMessage) {
+        if (systemCall()) return;
+        if (kb == null || kb.getDeletedAt() != null || !visible(kb)) {
+            throw new NotFoundException("知识库不存在或无权访问");
+        }
+        if (!canEdit(kb)) {
+            throw new cn.wayuwa.wao.common.ForbiddenException(forbiddenMessage);
+        }
+    }
+
     public void require(String kbId) {
         if (!visible(kbId)) throw new NotFoundException("知识库不存在或无权访问");
     }

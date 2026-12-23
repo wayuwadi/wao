@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import { savePeerWindowsBestEffort, withSavedWindows } from "./uiWindows";
-import { localPreview, upsertRemoteDocRow, upsertRemoteTaskRow } from "./transport";
+import { applyRemoteDocMove, localPreview, upsertRemoteDocRow, upsertRemoteTaskRow } from "./transport";
 import { drawingCache } from "./drawingCache";
 import { formatUpdateChangeAuthor, formatUpdateChangeTime, type BuildStage } from "../../../wao-web/src/utils/updateProgress";
 import type { DrawingGroupIndex } from "../../../wao-web/src/types/drawingDirectory";
@@ -1133,6 +1133,7 @@ async function sync(trigger: SyncTrigger = "write") {
     if (domainStore.outboxCount() > 0) {
       message.value = "提交本地更改";
       const replayedDocUpdates: Array<Record<string, unknown>> = [];
+      const replayedDocMoves: Array<Record<string, unknown>> = [];
       const replayedTaskUpdates: Array<Record<string, unknown>> = [];
       const replayedKbDirMoves = new Set<string>();
       const summary = await domainStore.replay(async (req) => {
@@ -1143,6 +1144,15 @@ async function sync(trigger: SyncTrigger = "write") {
             const pathOnly = req.url.split("?")[0] || "";
             const method = req.method.toLowerCase();
             if (
+              method === "post" &&
+              /^\/api\/docs\/[^/]+\/move$/.test(pathOnly) &&
+              envelope.data &&
+              typeof envelope.data === "object" &&
+              envelope.data.doc &&
+              typeof (envelope.data.doc as Record<string, unknown>).id === "string"
+            ) {
+              replayedDocMoves.push(envelope.data);
+            } else if (
               ((method === "patch" && /^\/api\/docs\/[^/]+$/.test(pathOnly)) ||
                 (method === "put" && /^\/api\/docs\/notes\/[^/]+$/.test(pathOnly))) &&
               envelope.data &&
@@ -1280,6 +1290,29 @@ async function sync(trigger: SyncTrigger = "write") {
         for (const taskPayload of replayedTaskUpdates) {
           replayHost.rows = rows.value;
           await upsertRemoteTaskRow(replayHost, taskPayload);
+        }
+      }
+      if (replayedDocMoves.length) {
+        const movedDocRevisions: Record<string, { rev: number; syncedFromRev?: number }> = {};
+        for (const movePayload of replayedDocMoves) {
+          replayHost.rows = rows.value;
+          const { docRow } = await applyRemoteDocMove(replayHost, movePayload);
+          if (docRow && !docRow.dirty) {
+            const nextRev = Number(
+              docRow.web?.rev || Number(docRow.value.version?.split(":")[0]) || 0,
+            );
+            if (Number.isSafeInteger(nextRev) && nextRev > 0) {
+              movedDocRevisions[docRow.value.id] = {
+                rev: nextRev,
+                ...(docRow.syncedFromRev !== undefined
+                  ? { syncedFromRev: docRow.syncedFromRev }
+                  : {}),
+              };
+            }
+          }
+        }
+        if (Object.keys(movedDocRevisions).length) {
+          notifyDocRevisions(movedDocRevisions);
         }
       }
       if (replayedKbDirMoves.size) {

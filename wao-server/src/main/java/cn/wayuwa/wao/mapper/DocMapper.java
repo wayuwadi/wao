@@ -95,6 +95,20 @@ public interface DocMapper extends BaseMapper<DocEntity> {
     @Update("UPDATE doc SET folder_id = #{folderId}, rev = COALESCE(rev, 0) + 1 WHERE id = #{id} AND kb_id = #{kbId} AND deleted_at IS NULL")
     int moveDirectoryFolder(@Param("kbId") String kbId, @Param("id") String id, @Param("folderId") String folderId);
 
+    /** 同库或跨库移动文档（含后代子文档）时原子更新归属、序号、版本号与更新时间。 */
+    @Update("""
+            UPDATE doc
+               SET kb_id = #{targetKbId},
+                   folder_id = #{folderId},
+                   ord = #{ord},
+                   rev = COALESCE(rev, 0) + 1,
+                   updated_at = #{updatedAt}
+             WHERE id = #{id} AND kb_id = #{sourceKbId} AND deleted_at IS NULL
+            """)
+    int moveToKb(@Param("id") String id, @Param("sourceKbId") String sourceKbId,
+            @Param("targetKbId") String targetKbId, @Param("folderId") String folderId,
+            @Param("ord") int ord, @Param("updatedAt") LocalDateTime updatedAt);
+
     /** 新客户端按正文 revision 原子保存；显式写 NULL，避免高级正文与旧块投影发生漂移。 */
     @Update("""
             UPDATE doc

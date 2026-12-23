@@ -16,4 +16,12 @@ public interface KbFolderMapper extends BaseMapper<KbFolderEntity> {
              WHERE id = #{id} AND deleted_at IS NOT NULL
             """)
     int clearDeleted(@Param("id") String id);
+
+    /** 随父文档跨知识库移动时更新嵌套子分组所属知识库。 */
+    @Update("""
+            UPDATE kb_folder SET kb_id = #{targetKbId}
+             WHERE id = #{id} AND kb_id = #{sourceKbId} AND deleted_at IS NULL
+            """)
+    int moveToKb(@Param("id") String id, @Param("sourceKbId") String sourceKbId,
+            @Param("targetKbId") String targetKbId);
 }

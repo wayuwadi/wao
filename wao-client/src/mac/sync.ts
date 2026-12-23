@@ -403,6 +403,18 @@ export function cascadeAliasesInRows(
           patchedWeb.directory = nextDir;
           webMutated = true;
         }
+        if (Array.isArray(row.web.directoryOrder)) {
+          let orderMutated = false;
+          const nextOrder = row.web.directoryOrder.map((entry: unknown) => {
+            const rewritten = rewriteNode(entry);
+            if (rewritten !== entry) orderMutated = true;
+            return rewritten;
+          });
+          if (orderMutated) {
+            patchedWeb.directoryOrder = nextOrder;
+            webMutated = true;
+          }
+        }
       }
       if (webMutated) {
         nextWeb = patchedWeb;

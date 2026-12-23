@@ -14,7 +14,13 @@ import {
   taskSaved,
   type Row,
 } from "./sync";
-import { installTransport, upsertRemoteDocRow, type Host } from "./transport";
+import {
+  applyRemoteDocMove,
+  installTransport,
+  readLocal,
+  upsertRemoteDocRow,
+  type Host,
+} from "./transport";
 
 function makeHost(localFirst = true) {
   const rows: Row[] = [];
@@ -1535,5 +1541,226 @@ describe("transport localFirst", () => {
     expect(afterOverwrite.dirty).toBe(false);
     expect(afterOverwrite.web?.revision).toBe(6);
     expect(afterOverwrite.value.body).toBe(edit3);
+  });
+
+  it("localFirst 跨知识库移动文档（含多级子文档与画板文档）：源库零幽灵副本、目标库立即可见、outbox 回放收敛", async () => {
+    const { host } = makeHost(true);
+    const domainStore = host.domainStore!;
+    host.rows.length = 0;
+    const kb1 = create("kb");
+    kb1.value.id = "kb1";
+    kb1.value.title = "源知识库";
+    kb1.value.folder = "f1";
+    kb1.value.version = "kbv1";
+    kb1.base = clone(kb1.value);
+    kb1.dirty = false;
+    kb1.web = {
+      id: "kb1",
+      name: "源知识库",
+      ownerId: "m1",
+      perm: "仅自己",
+      canCreateDoc: true,
+      folders: [{ id: "f1", name: "主目录", docs: ["doc-root", "doc-child", "doc-draw", "doc-stay"] }],
+      directory: {
+        "f:f1": "",
+        "d:doc-root": "f:f1",
+        "d:doc-child": "d:doc-root",
+        "d:doc-draw": "d:doc-root",
+        "d:doc-stay": "f:f1",
+      },
+      directoryOrder: ["f:f1", "d:doc-root", "d:doc-child", "d:doc-draw", "d:doc-stay"],
+    };
+
+    const kb2 = create("kb");
+    kb2.value.id = "kb2";
+    kb2.value.title = "目标共享库";
+    kb2.value.folder = "tf1";
+    kb2.value.shared = true;
+    kb2.value.version = "kbv2";
+    kb2.deadline = Math.floor(Date.now() / 1000) + 604800;
+    kb2.base = clone(kb2.value);
+    kb2.dirty = false;
+    kb2.web = {
+      id: "kb2",
+      name: "目标共享库",
+      ownerId: "m2",
+      perm: "成员可编辑",
+      canCreateDoc: true,
+      folders: [{ id: "tf1", name: "目标分组", docs: ["doc-existing"] }],
+      directory: { "f:tf1": "", "d:doc-existing": "f:tf1" },
+      directoryOrder: ["f:tf1", "d:doc-existing"],
+    };
+
+    const makeDoc = (id: string, kb: string, folder: string, title: string, rev: number) => {
+      const d = create("doc");
+      d.value.id = id;
+      d.value.title = title;
+      d.value.parent = kb;
+      d.value.folder = folder;
+      d.value.version = `${rev}:false:${folder}`;
+      d.base = clone(d.value);
+      d.dirty = false;
+      d.web = { id, title, kbId: kb, folderId: folder, rev, pageType: "document" };
+      return d;
+    };
+    const docRoot = makeDoc("doc-root", "kb1", "f1", "父文档", 2);
+    const docChild = makeDoc("doc-child", "kb1", "f1", "子文档", 1);
+    const docStay = makeDoc("doc-stay", "kb1", "f1", "留守文档", 1);
+    const docExisting = makeDoc("doc-existing", "kb2", "tf1", "目标已有", 1);
+    docExisting.value.shared = true;
+    docExisting.deadline = Math.floor(Date.now() / 1000) + 604800;
+
+    // 关联画板行（MacSync 跳过 doc 拉取，仅保留 drawing 行 + kb 目录项）
+    const drawing = create("drawing", undefined, { engine: "drawio", sceneJson: EMPTY_DRAWIO_SCENE });
+    drawing.value.id = "dr-1";
+    drawing.value.title = "子画板";
+    drawing.value.parent = "kb1";
+    drawing.value.shared = true;
+    drawing.deadline = Math.floor(Date.now() / 1000) + 604800;
+    drawing.value.version = "dv1";
+    drawing.base = clone(drawing.value);
+    drawing.dirty = false;
+    drawing.web = {
+      id: "dr-1",
+      title: "子画板",
+      engine: "drawio",
+      revision: 3,
+      kbId: "kb1",
+      docId: "doc-draw",
+      sceneJson: EMPTY_DRAWIO_SCENE,
+    };
+
+    host.rows.push(kb1, kb2, docRoot, docChild, docStay, docExisting, drawing);
+    await domainStore.set("favorites", [
+      { type: "doc", targetId: "doc-root", label: "父文档", parentId: "kb1" },
+      { type: "doc", targetId: "doc-stay", label: "留守文档", parentId: "kb1" },
+    ]);
+
+    const network = vi.fn();
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    // 1. 拒绝移入自身/后代与 kb-notes
+    await expect(
+      http.post("/api/docs/doc-root/move", { targetKbId: "kb1", targetParent: "d:doc-child" }),
+    ).rejects.toThrow("后代");
+    await expect(
+      http.post("/api/docs/doc-root/move", { targetKbId: "kb-notes", targetParent: null }),
+    ).rejects.toThrow("小记");
+
+    // 2. 执行跨知识库移动（插入到目标库 d:doc-existing 之前）
+    const moveRes = await http.post("/api/docs/doc-root/move", {
+      targetKbId: "kb2",
+      targetParent: "f:tf1",
+      beforeSibling: "d:doc-existing",
+    });
+    expect(network).not.toHaveBeenCalled();
+    const body = moveRes.data.data;
+    expect(body.doc.kbId).toBe("kb2");
+    expect(body.doc.folderId).toBe("tf1");
+    expect(body.movedDocIds).toEqual(["doc-root", "doc-child", "doc-draw"]);
+    expect(body.sourceKb.folders[0].docs).toEqual(["doc-stay"]);
+    expect(body.targetKb.directory["d:doc-root"]).toBe("f:tf1");
+    expect(body.targetKb.directory["d:doc-child"]).toBe("d:doc-root");
+    expect(body.targetKb.directory["d:doc-draw"]).toBe("d:doc-root");
+    expect(body.targetKb.directoryOrder.indexOf("d:doc-root")).toBeLessThan(
+      body.targetKb.directoryOrder.indexOf("d:doc-existing"),
+    );
+
+    // 3. 本地读路径验证：源库不留幽灵副本、目标库立即可见、子文档与画板 kbId 全部同步、收藏同步
+    const kbsAfter = readLocal(host, "/api/kbs") as Array<Record<string, any>>;
+    const localKb1 = kbsAfter.find((k) => k.id === "kb1")!;
+    const localKb2 = kbsAfter.find((k) => k.id === "kb2")!;
+    expect(localKb1.folders[0].docs).toEqual(["doc-stay"]);
+    expect(localKb2.folders[0].docs).toEqual(
+      expect.arrayContaining(["doc-root", "doc-child", "doc-draw", "doc-existing"]),
+    );
+
+    const docsAfter = readLocal(host, "/api/docs") as Array<Record<string, any>>;
+    expect(docsAfter.find((d) => d.id === "doc-root")?.kbId).toBe("kb2");
+    expect(docsAfter.find((d) => d.id === "doc-child")?.kbId).toBe("kb2");
+    expect(docsAfter.find((d) => d.id === "doc-child")?.folderId).toBe("tf1");
+    expect(docsAfter.find((d) => d.id === "doc-stay")?.kbId).toBe("kb1");
+    expect(host.rows.find((r) => r.value.id === "dr-1")?.value.parent).toBe("kb2");
+    expect(host.rows.find((r) => r.value.id === "dr-1")?.web?.kbId).toBe("kb2");
+
+    const favsAfter = domainStore.get<Array<Record<string, any>>>("favorites")!;
+    expect(favsAfter.find((f) => f.targetId === "doc-root")?.parentId).toBe("kb2");
+    expect(favsAfter.find((f) => f.targetId === "doc-stay")?.parentId).toBe("kb1");
+
+    // 4. outbox 正确入队并回放，applyRemoteDocMove 收敛且标记 refresh 供后续 pull 对齐
+    const outbox = domainStore.getOutbox();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]!.method).toBe("post");
+    expect(outbox[0]!.path).toBe("/api/docs/doc-root/move");
+
+    const replayedMoves: Array<Record<string, any>> = [];
+    const summary = await domainStore.replay(async (req) => {
+      expect(req.method).toBe("post");
+      expect(req.url).toBe("/api/docs/doc-root/move");
+      const serverData = {
+        doc: { ...body.doc, rev: 3 },
+        sourceKb: body.sourceKb,
+        targetKb: body.targetKb,
+        movedDocIds: ["doc-root", "doc-child", "doc-draw"],
+      };
+      replayedMoves.push(serverData);
+      return { status: 200, data: { code: 0, message: "success", data: serverData } };
+    });
+    expect(summary.synced).toBe(1);
+    expect(domainStore.outboxCount()).toBe(0);
+
+    await applyRemoteDocMove(host, replayedMoves[0]!);
+    expect(host.rows.find((r) => r.value.id === "doc-root")?.base?.version).toBe("3:true:tf1");
+    expect(host.rows.find((r) => r.value.id === "doc-child")?.refresh).toBe(true);
+    expect(host.rows.find((r) => r.value.id === "dr-1")?.refresh).toBe(true);
+    expect(host.rows.find((r) => r.value.id === "kb1")?.refresh).toBe(true);
+    expect(host.rows.find((r) => r.value.id === "kb2")?.refresh).toBe(true);
+
+    // 5. cascadeAliasesInRows 同步改写 directoryOrder 中的本地节点别名
+    const aliased = cascadeAliasesInRows(
+      [
+        {
+          ...kb1,
+          web: {
+            ...kb1.web,
+            directory: { "f:local-f": "", "d:local-d": "f:local-f" },
+            directoryOrder: ["f:local-f", "d:local-d"],
+          },
+        },
+      ],
+      { "local-f": "f-real", "local-d": "d-real" },
+    );
+    expect(aliased).toHaveLength(1);
+    expect(aliased[0]!.web?.directoryOrder).toEqual(["f:f-real", "d:d-real"]);
+  });
+
+  it("localFirst 跨库移动到空白目标知识库根目录时自动建立兜底分组", async () => {
+    const { host } = makeHost(true);
+    host.rows.length = 0;
+    const kb1 = create("kb");
+    kb1.value.id = "kb1";
+    kb1.value.folder = "f1";
+    kb1.dirty = false;
+    kb1.web = { id: "kb1", name: "源库", ownerId: "m1", folders: [{ id: "f1", name: "默认", docs: ["d1"] }] };
+    const kbEmpty = create("kb");
+    kbEmpty.value.id = "kb-empty";
+    kbEmpty.value.folder = null;
+    kbEmpty.dirty = false;
+    kbEmpty.web = { id: "kb-empty", name: "空库", ownerId: "m1", folders: [] };
+    const doc1 = create("doc");
+    doc1.value.id = "d1";
+    doc1.value.parent = "kb1";
+    doc1.value.folder = "f1";
+    doc1.dirty = false;
+    doc1.web = { id: "d1", title: "单篇", kbId: "kb1", folderId: "f1", rev: 1 };
+    host.rows.push(kb1, kbEmpty, doc1);
+
+    const http = axios.create();
+    installTransport(http, host, vi.fn() as any);
+    const res = await http.post("/api/docs/d1/move", { targetKbId: "kb-empty", targetParent: null });
+    expect(res.data.data.doc.kbId).toBe("kb-empty");
+    expect(res.data.data.targetKb.folders).toHaveLength(1);
+    expect(res.data.data.targetKb.folders[0].docs).toEqual(["d1"]);
   });
 });

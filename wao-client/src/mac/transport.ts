@@ -199,6 +199,186 @@ export async function upsertRemoteDocRow(
   return nextRow;
 }
 
+function directoryParentsFromKbWeb(kbWeb: Data): Record<string, string> {
+  const parents: Record<string, string> = {};
+  const folders: Data[] = Array.isArray(kbWeb?.folders) ? kbWeb.folders : [];
+  for (const folder of folders) {
+    if (!folder?.id) continue;
+    parents[`f:${folder.id}`] = "";
+    const docs: string[] = Array.isArray(folder.docs) ? folder.docs : [];
+    for (const docId of docs) {
+      if (docId) parents[`d:${docId}`] = `f:${folder.id}`;
+    }
+  }
+  const overrides: Record<string, string> =
+    kbWeb?.directory && typeof kbWeb.directory === "object" ? kbWeb.directory : {};
+  const order: string[] = Array.isArray(kbWeb?.directoryOrder) ? kbWeb.directoryOrder : [];
+  if (order.length) {
+    const ordered: Record<string, string> = {};
+    for (const node of new Set([...order, ...Object.keys(parents)])) {
+      if (!(node in parents)) continue;
+      const parent = overrides[node];
+      ordered[node] = parent !== undefined && (!parent || parent in parents) ? parent : parents[node]!;
+    }
+    return ordered;
+  }
+  for (const [node, parent] of Object.entries(overrides)) {
+    if (node in parents && (!parent || parent in parents)) parents[node] = parent;
+  }
+  return parents;
+}
+
+function collectDirectorySubtreeKeys(parents: Record<string, string>, rootKey: string): string[] {
+  const childrenByParent = new Map<string, string[]>();
+  for (const [key, parent] of Object.entries(parents)) {
+    const siblings = childrenByParent.get(parent);
+    if (siblings) siblings.push(key);
+    else childrenByParent.set(parent, [key]);
+  }
+  const subtree: string[] = [];
+  const seen = new Set<string>();
+  const stack = [rootKey];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    subtree.push(current);
+    const children = childrenByParent.get(current) ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  }
+  return subtree;
+}
+
+function folderOfDirectoryNode(node: string, parents: Record<string, string>): string | undefined {
+  let cursor: string | undefined = parents[node];
+  const seen = new Set<string>();
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    if (cursor.startsWith("f:")) return cursor.slice(2);
+    cursor = parents[cursor];
+  }
+  return undefined;
+}
+
+async function updateCachedFavoritesKb(
+  host: Host,
+  movedDocIds: string[],
+  targetKbId: string,
+): Promise<void> {
+  if (!host.domainStore || !movedDocIds.length || !host.domainStore.has("favorites")) return;
+  const movedSet = new Set(movedDocIds);
+  const favorites = host.domainStore.get<Array<Record<string, any>>>("favorites") || [];
+  let changed = false;
+  const next = favorites.map((fav) => {
+    if (fav?.type === "doc" && movedSet.has(fav.targetId) && fav.parentId !== targetKbId) {
+      changed = true;
+      return { ...fav, parentId: targetKbId };
+    }
+    return fav;
+  });
+  if (changed) {
+    await host.domainStore.set("favorites", next);
+  }
+}
+
+export async function applyRemoteDocMove(
+  host: Host,
+  payload: Data,
+): Promise<{ docRow: Row | null; movedDocIds: string[] }> {
+  if (!payload || typeof payload !== "object" || !payload.doc?.id) {
+    return { docRow: null, movedDocIds: [] };
+  }
+  const movedDoc: Data = payload.doc;
+  const targetKbData: Data | undefined = payload.targetKb;
+  const sourceKbData: Data | undefined = payload.sourceKb;
+  const targetKbId: string = targetKbData?.id || movedDoc.kbId;
+  const movedDocIds: string[] = Array.isArray(payload.movedDocIds) && payload.movedDocIds.length
+    ? payload.movedDocIds.filter((x: unknown): x is string => typeof x === "string" && !!x)
+    : [movedDoc.id];
+  const member = host.account?.member.id || "";
+  const targetParents = targetKbData ? directoryParentsFromKbWeb(targetKbData) : {};
+  const batch: Row[] = [];
+  const touchedKeys = new Set<string>();
+
+  const updateKbRow = (kbPayload?: Data) => {
+    if (!kbPayload?.id) return;
+    const existing = host.rows.find(
+      (r) => !r.deleted && r.value.kind === "kb" && r.value.id === kbPayload.id,
+    );
+    if (!existing || touchedKeys.has(existing.key)) return;
+    touchedKeys.add(existing.key);
+    const copy = clone(existing);
+    copy.web = {
+      ...(copy.web || {}),
+      ...kbPayload,
+      id: kbPayload.id,
+    };
+    copy.value.folder = kbPayload.folders?.[0]?.id ?? copy.value.folder ?? null;
+    copy.refresh = true;
+    batch.push(copy);
+  };
+  updateKbRow(sourceKbData);
+  updateKbRow(targetKbData);
+
+  const targetOwner = targetKbData?.ownerId;
+  const targetShared = !!targetOwner && !!member && targetOwner !== member;
+  const targetDeadline = targetShared ? seconds() + 604800 : 0;
+
+  for (const id of movedDocIds) {
+    if (id === movedDoc.id) continue;
+    const existing = host.rows.find(
+      (r) => !r.deleted && r.value.kind === "doc" && r.value.id === id,
+    );
+    if (!existing || touchedKeys.has(existing.key)) continue;
+    touchedKeys.add(existing.key);
+    const copy = clone(existing);
+    const newFolderId =
+      folderOfDirectoryNode(`d:${id}`, targetParents) ??
+      copy.value.folder ??
+      movedDoc.folderId ??
+      null;
+    copy.value.parent = targetKbId;
+    copy.value.folder = newFolderId;
+    copy.value.shared = targetShared;
+    copy.deadline = targetDeadline;
+    copy.web = {
+      ...(copy.web || {}),
+      kbId: targetKbId,
+      folderId: newFolderId,
+    };
+    copy.refresh = true;
+    batch.push(copy);
+  }
+
+  const movedSet = new Set(movedDocIds);
+  for (const row of host.rows) {
+    if (row.deleted || row.value.kind !== "drawing" || touchedKeys.has(row.key)) continue;
+    const linkedDocId = typeof row.web?.docId === "string" ? row.web.docId : undefined;
+    const matchesDrawing =
+      (linkedDocId && movedSet.has(linkedDocId)) ||
+      (movedDoc.drawingId && row.value.id === movedDoc.drawingId);
+    if (!matchesDrawing) continue;
+    touchedKeys.add(row.key);
+    const copy = clone(row);
+    copy.value.parent = targetKbId;
+    copy.value.shared = Boolean(targetKbId);
+    copy.deadline = copy.value.shared ? seconds() + 604800 : 0;
+    copy.web = {
+      ...(copy.web || {}),
+      kbId: targetKbId,
+    };
+    copy.refresh = true;
+    batch.push(copy);
+  }
+
+  if (batch.length) {
+    await host.persist(batch);
+  }
+  const docRow = await upsertRemoteDocRow(host, movedDoc, undefined, { selfConverged: true });
+  await updateCachedFavoritesKb(host, movedDocIds, targetKbId);
+  return { docRow, movedDocIds };
+}
+
 export async function upsertRemoteTaskRow(
   host: Host,
   payload: Data,
@@ -392,6 +572,18 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
         r.value.kind === "doc" &&
         !r.web?.archived,
     );
+    const drawingDocSet = new Set(
+      rows
+        .filter(
+          (r) =>
+            visible(r) &&
+            r.value.kind === "drawing" &&
+            r.value.parent === id &&
+            typeof r.web?.docId === "string" &&
+            !r.web?.trashed,
+        )
+        .map((r) => r.web!.docId as string),
+    );
     const rawFolders: Data[] = Array.isArray(raw.folders) ? raw.folders : [];
     const ids = new Set([
       ...rawFolders.map((folder: Data) => folder.id),
@@ -407,6 +599,7 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
       color: raw.color || "#4358d6",
       project: raw.project ?? null,
       perm: v.status || "仅自己",
+      canCreateDoc: raw.canCreateDoc ?? !raw.notes,
       folders: [...ids].map((f, i) => {
         const meta = rawFolders.find((x: Data) => x.id === f);
         const existingOrder: string[] = Array.isArray(meta?.docs) ? meta.docs : [];
@@ -415,7 +608,7 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
           .map((r) => r.value.id);
         const docSet = new Set(docIds);
         const ordered = [
-          ...existingOrder.filter((did) => docSet.has(did)),
+          ...existingOrder.filter((did) => docSet.has(did) || drawingDocSet.has(did)),
           ...docIds.filter((did) => !existingOrder.includes(did)),
         ];
         return {
@@ -720,6 +913,12 @@ export async function writeLocal(
     id &&
     extra === "archive" &&
     (m === "post" || m === "delete");
+  const docMove =
+    (host.account!.accountId === "local" || isLocalFirstReal) &&
+    domain === "docs" &&
+    !!id &&
+    extra === "move" &&
+    m === "post";
   const drawingTrash =
     isLocalFirstReal &&
     domain === "drawings" &&
@@ -742,6 +941,7 @@ export async function writeLocal(
       !kbOrder &&
       !kbDirMove &&
       !docArchive &&
+      !docMove &&
       !drawingTrash &&
       !drawingCopy)
   )
@@ -876,6 +1076,312 @@ export async function writeLocal(
       await host.domainStore.enqueue({ domain: "knowledge", method: "put", path, body: data });
     }
     return webRow(row, host.rows, user.id);
+  }
+
+  // ---- 文档同库 / 跨知识库移动 ----
+  if (docMove) {
+    const movedDocId = resolveAliasId(host, id)!;
+    const movedDocRow = host.rows.find(
+      (r) => visible(r) && r.value.kind === "doc" && r.value.id === movedDocId,
+    );
+    const linkedDrawingRow = host.rows.find(
+      (r) =>
+        visible(r) &&
+        r.value.kind === "drawing" &&
+        (r.web?.docId === movedDocId ||
+          (movedDocRow?.web?.drawingId && r.value.id === movedDocRow.web.drawingId)),
+    );
+    if (!movedDocRow && !linkedDrawingRow) {
+      throw Error("请先联网下载此内容");
+    }
+    if (movedDocRow?.web?.archived) {
+      throw Error("已归档文档不支持移动，请先取消归档");
+    }
+    const sourceKbId = movedDocRow?.value.parent || linkedDrawingRow?.value.parent || "";
+    if (sourceKbId === "kb-notes") {
+      throw Error("小记文档不支持移动");
+    }
+    const targetKbId = resolveAliasId(host, data.targetKbId || sourceKbId) || sourceKbId;
+    if (targetKbId === "kb-notes") {
+      throw Error("不能将文档移动到小记知识库");
+    }
+    const sourceKbRow = host.rows.find(
+      (r) => visible(r) && r.value.kind === "kb" && r.value.id === sourceKbId,
+    );
+    const targetKbRow =
+      targetKbId === sourceKbId
+        ? sourceKbRow
+        : host.rows.find(
+            (r) => visible(r) && r.value.kind === "kb" && r.value.id === targetKbId,
+          );
+    if (!sourceKbRow || !targetKbRow) {
+      throw Error("请先联网下载此内容");
+    }
+    const crossKb = sourceKbId !== targetKbId;
+    const sourceKbWeb = webRow(sourceKbRow, host.rows, user.id);
+    const targetKbWeb = crossKb ? webRow(targetKbRow, host.rows, user.id) : sourceKbWeb;
+    const sourceParents = directoryParentsFromKbWeb(sourceKbWeb);
+    const rootKey = `d:${movedDocId}`;
+    if (!(rootKey in sourceParents)) {
+      const fallbackFolderId =
+        movedDocRow?.value.folder || sourceKbWeb.folders?.[0]?.id || "";
+      if (fallbackFolderId) {
+        sourceParents[rootKey] = `f:${fallbackFolderId}`;
+      }
+    }
+    const subtreeKeys = collectDirectorySubtreeKeys(sourceParents, rootKey);
+    const subtreeSet = new Set(subtreeKeys);
+    const movedDocIds = subtreeKeys
+      .filter((k) => k.startsWith("d:"))
+      .map((k) => k.slice(2));
+    const movedFolderIds = subtreeKeys
+      .filter((k) => k.startsWith("f:"))
+      .map((k) => k.slice(2));
+
+    const targetParents = crossKb ? directoryParentsFromKbWeb(targetKbWeb) : { ...sourceParents };
+    const targetFolders: Data[] = clone(targetKbWeb.folders || []);
+    const rawTargetParent = String(data.targetParent ?? data.targetParentId ?? "").trim();
+    const resolveNodeRef = (raw: string): string => {
+      if (raw.startsWith("f:")) return `f:${resolveAliasId(host, raw.slice(2))}`;
+      if (raw.startsWith("d:")) return `d:${resolveAliasId(host, raw.slice(2))}`;
+      const resolved = resolveAliasId(host, raw) || raw;
+      if (`f:${resolved}` in targetParents) return `f:${resolved}`;
+      if (`d:${resolved}` in targetParents) return `d:${resolved}`;
+      return resolved;
+    };
+
+    let targetParentNode: string;
+    if (!rawTargetParent) {
+      const firstRootFolder = Object.entries(targetParents).find(
+        ([k, p]) => k.startsWith("f:") && p === "",
+      )?.[0];
+      if (firstRootFolder) {
+        targetParentNode = firstRootFolder;
+      } else if (targetFolders.length) {
+        targetParentNode = `f:${targetFolders[0].id}`;
+      } else {
+        const autoFolder = {
+          id: isRealAccount ? `local-${uid()}` : uid(),
+          name: "文档",
+          docs: [] as string[],
+        };
+        targetFolders.push(autoFolder);
+        targetParentNode = `f:${autoFolder.id}`;
+        targetParents[targetParentNode] = "";
+      }
+    } else {
+      targetParentNode = resolveNodeRef(rawTargetParent);
+      if (!(targetParentNode in targetParents)) {
+        throw Error("目标父目录不存在或已删除");
+      }
+      if (targetParentNode.startsWith("d:")) {
+        const parentDocId = targetParentNode.slice(2);
+        const parentDocRow = host.rows.find(
+          (r) => visible(r) && r.value.kind === "doc" && r.value.id === parentDocId,
+        );
+        if (parentDocRow?.web?.archived) {
+          throw Error("目标父文档已归档，无法移入");
+        }
+      }
+    }
+    if (subtreeSet.has(targetParentNode)) {
+      throw Error("不能移动到自身或后代节点中");
+    }
+
+    let beforeKey: string | undefined;
+    if (typeof data.beforeSibling === "string" && data.beforeSibling.trim()) {
+      beforeKey = resolveNodeRef(data.beforeSibling.trim());
+      if (!(beforeKey in targetParents) || subtreeSet.has(beforeKey) || targetParents[beforeKey] !== targetParentNode) {
+        throw Error("目标位置不在同一层目录中");
+      }
+    } else if (typeof data.sortOrder === "number" && data.sortOrder >= 0) {
+      const siblings = Object.entries(targetParents)
+        .filter(([k, p]) => p === targetParentNode && !subtreeSet.has(k))
+        .map(([k]) => k);
+      if (data.sortOrder < siblings.length) {
+        beforeKey = siblings[data.sortOrder];
+      }
+    }
+
+    const nextTargetParents: Record<string, string> = {};
+    let insertedRoot = false;
+    for (const [key, parent] of Object.entries(targetParents)) {
+      if (!crossKb && key === rootKey) continue;
+      if (beforeKey && key === beforeKey) {
+        nextTargetParents[rootKey] = targetParentNode;
+        insertedRoot = true;
+      }
+      nextTargetParents[key] = parent;
+    }
+    if (!insertedRoot) {
+      nextTargetParents[rootKey] = targetParentNode;
+    }
+    if (crossKb) {
+      for (const key of subtreeKeys) {
+        if (key === rootKey) continue;
+        nextTargetParents[key] = sourceParents[key]!;
+      }
+    }
+
+    const nextSourceParents: Record<string, string> = {};
+    if (crossKb) {
+      for (const [key, parent] of Object.entries(sourceParents)) {
+        if (!subtreeSet.has(key)) nextSourceParents[key] = parent;
+      }
+    }
+
+    const movedDocSet = new Set(movedDocIds);
+    const movedFolderSet = new Set(movedFolderIds);
+    const sourceFolders: Data[] = clone(sourceKbWeb.folders || []);
+    const movedFolderObjects = crossKb
+      ? sourceFolders.filter((f) => movedFolderSet.has(f.id))
+      : [];
+    const remainingSourceFolders: Data[] = crossKb
+      ? sourceFolders
+          .filter((f) => !movedFolderSet.has(f.id))
+          .map((f) => ({
+            ...f,
+            docs: (Array.isArray(f.docs) ? f.docs : []).filter((did: string) => !movedDocSet.has(did)),
+          }))
+      : [];
+
+    const nextTargetFolders: Data[] = [
+      ...targetFolders.map((f) => ({
+        ...f,
+        docs: (Array.isArray(f.docs) ? f.docs : []).filter((did: string) => !movedDocSet.has(did)),
+      })),
+      ...movedFolderObjects.map((f) => ({
+        ...f,
+        docs: (Array.isArray(f.docs) ? f.docs : []).filter((did: string) => !movedDocSet.has(did)),
+      })),
+    ];
+    for (const mid of movedDocIds) {
+      const destFolderId = folderOfDirectoryNode(`d:${mid}`, nextTargetParents);
+      const destFolder = nextTargetFolders.find((f) => f.id === destFolderId);
+      if (destFolder) {
+        destFolder.docs = [...(Array.isArray(destFolder.docs) ? destFolder.docs : []), mid];
+      }
+    }
+
+    const batch: Row[] = [];
+    const nextSourceKbRow = clone(sourceKbRow);
+    const nextTargetKbRow = crossKb ? clone(targetKbRow) : nextSourceKbRow;
+    if (crossKb) {
+      nextSourceKbRow.web = {
+        ...(nextSourceKbRow.web || {}),
+        folders: remainingSourceFolders,
+        directory: nextSourceParents,
+        directoryOrder: Object.keys(nextSourceParents),
+      };
+      nextSourceKbRow.value.folder = remainingSourceFolders[0]?.id ?? null;
+      if (!isRealAccount) nextSourceKbRow.dirty = true;
+      batch.push(nextSourceKbRow);
+    }
+    nextTargetKbRow.web = {
+      ...(nextTargetKbRow.web || {}),
+      folders: nextTargetFolders,
+      directory: nextTargetParents,
+      directoryOrder: Object.keys(nextTargetParents),
+    };
+    nextTargetKbRow.value.folder = nextTargetFolders[0]?.id ?? null;
+    if (!isRealAccount) nextTargetKbRow.dirty = true;
+    batch.push(nextTargetKbRow);
+
+    const targetShared = Boolean(nextTargetKbRow.value.shared);
+    const targetDeadline = targetShared ? seconds() + 604800 : 0;
+    const nowIso = new Date().toISOString();
+    const updatedDocRows = new Map<string, Row>();
+    for (const mid of movedDocIds) {
+      const existingDoc = host.rows.find(
+        (r) => visible(r) && r.value.kind === "doc" && r.value.id === mid,
+      );
+      if (!existingDoc) continue;
+      const docCopy = clone(existingDoc);
+      const docBefore = webRow(docCopy, host.rows, user.id);
+      const newFolderId = folderOfDirectoryNode(`d:${mid}`, nextTargetParents) || docCopy.value.folder;
+      docCopy.value.parent = targetKbId;
+      docCopy.value.folder = newFolderId;
+      docCopy.value.shared = targetShared;
+      docCopy.deadline = targetDeadline;
+      docCopy.web = {
+        ...(docCopy.web || {}),
+        kbId: targetKbId,
+        folderId: newFolderId,
+        rev: docBefore.rev + 1,
+        updated: nowIso,
+      };
+      delete docCopy.syncedFromRev;
+      if (!isRealAccount) docCopy.dirty = true;
+      updatedDocRows.set(mid, docCopy);
+      batch.push(docCopy);
+    }
+
+    for (const row of host.rows) {
+      if (!visible(row) || row.value.kind !== "drawing") continue;
+      const linkedDocId = typeof row.web?.docId === "string" ? row.web.docId : undefined;
+      const matches =
+        (linkedDocId && movedDocSet.has(linkedDocId)) ||
+        (movedDocRow?.web?.drawingId && row.value.id === movedDocRow.web.drawingId);
+      if (!matches) continue;
+      const drawingCopy = clone(row);
+      drawingCopy.value.parent = targetKbId;
+      drawingCopy.value.shared = Boolean(targetKbId);
+      drawingCopy.deadline = drawingCopy.value.shared ? seconds() + 604800 : 0;
+      drawingCopy.web = {
+        ...(drawingCopy.web || {}),
+        kbId: targetKbId,
+      };
+      if (!isRealAccount) drawingCopy.dirty = true;
+      batch.push(drawingCopy);
+    }
+
+    await host.persist(batch);
+    await updateCachedFavoritesKb(host, movedDocIds, targetKbId);
+    if (isRealAccount && host.domainStore) {
+      await host.domainStore.enqueue({
+        domain: "knowledge",
+        method: "post",
+        path: `/api/docs/${movedDocId}/move`,
+        body: data,
+      });
+    }
+
+    const byKey = new Map(batch.map((r) => [r.key, r]));
+    const nextRows = host.rows.map((r) => byKey.get(r.key) ?? r);
+    const updatedRootDoc = updatedDocRows.get(movedDocId);
+    const rootFolderId =
+      folderOfDirectoryNode(rootKey, nextTargetParents) ||
+      updatedRootDoc?.value.folder ||
+      nextTargetFolders[0]?.id ||
+      "";
+    const docPayload = updatedRootDoc
+      ? webRow(updatedRootDoc, nextRows, user.id)
+      : {
+          id: movedDocId,
+          title: linkedDrawingRow?.value.title || "",
+          author: user.id,
+          created: linkedDrawingRow?.web?.createdAt || nowIso,
+          updated: nowIso,
+          auto: false,
+          links: [],
+          blocks: [],
+          content: null,
+          backlinks: [],
+          kbId: targetKbId,
+          folderId: rootFolderId,
+          rev: 1,
+          tags: [],
+          bodyLoaded: true,
+          systemGenerated: false,
+          pageType: "drawing",
+          drawingId: linkedDrawingRow?.value.id ?? null,
+        };
+    return {
+      doc: docPayload,
+      sourceKb: webRow(nextSourceKbRow, nextRows, user.id),
+      targetKb: webRow(nextTargetKbRow, nextRows, user.id),
+      movedDocIds,
+    };
   }
 
   // ---- 文档归档 / 取消归档 ----
@@ -1674,7 +2180,9 @@ export function installTransport(
                   })()
                 : result.data;
             if (envelope?.code === 0) {
-              if (/^\/api\/docs(?:\/[^/]+)?$/.test(path) && envelope.data?.id) {
+              if (method === "post" && /^\/api\/docs\/[^/]+\/move$/.test(path) && envelope.data?.doc?.id) {
+                await applyRemoteDocMove(host, envelope.data);
+              } else if (/^\/api\/docs(?:\/[^/]+)?$/.test(path) && envelope.data?.id) {
                 await upsertRemoteDocRow(host, envelope.data);
               } else if (/^\/api\/(?:tasks|todo)\b/.test(path)) {
                 let upsertedTask = false;
