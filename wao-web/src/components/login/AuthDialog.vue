@@ -113,7 +113,7 @@ function friendlyQrError(reason: unknown) {
   const raw = reason instanceof Error ? reason.message.trim() : ''
   if (raw && /[\u4e00-\u9fff]/.test(raw)) return { message: raw, detail: '' }
   return {
-    message: '飞书二维码暂时无法生成，请重新加载，或使用飞书授权登录。',
+    message: '飞书二维码暂不可用，请重试或改用授权登录。',
     detail: raw,
   }
 }
@@ -420,10 +420,16 @@ onBeforeUnmount(() => {
               <i class="ri-qr-code-line"></i><span>二维码暂不可用</span>
             </div>
             <div v-if="qrError" class="qr-error" role="alert">
-              {{ qrError
-              }}<details v-if="qrErrorDetail" class="qr-error-detail"><summary>技术详情</summary>{{ qrErrorDetail }}</details><button class="switch" type="button" @click="loadQr">重新加载二维码</button>
+              <p class="qr-error-text">{{ qrError }}</p>
+              <details v-if="qrErrorDetail" class="qr-error-detail">
+                <summary>技术详情</summary>
+                <code>{{ qrErrorDetail }}</code>
+              </details>
             </div>
-            <div v-if="inAppError" class="qr-error" role="alert">{{ inAppError }}</div>
+            <button v-if="qrError" class="switch qr-retry" type="button" @click="loadQr">重新加载二维码</button>
+            <div v-if="inAppError" class="qr-error" role="alert">
+              <p class="qr-error-text">{{ inAppError }}</p>
+            </div>
             <WaoButton
               class="authorization-cta"
               variant="primary"
@@ -679,17 +685,32 @@ onBeforeUnmount(() => {
 }
 .qr-error {
   margin-top: var(--wao-space-1);
+  padding: var(--wao-space-1) var(--wao-space-2);
+  border: 1px solid var(--wao-danger-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  text-align: left;
 }
-.qr-error .switch {
-  display: block;
+.qr-error-text {
+  margin: 0;
 }
 .qr-error-detail {
-  margin-top: 4px;
+  margin-top: 6px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
 .qr-error-detail summary {
   cursor: pointer;
+}
+.qr-error-detail code {
+  display: block;
+  margin-top: 4px;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.qr-retry {
+  margin-top: 6px;
 }
 .card:focus {
   outline: none;

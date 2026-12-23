@@ -144,13 +144,14 @@ describe('confirmDialog 承诺式确认', () => {
 })
 
 describe('首页、浮层与弹窗外壳收口', () => {
-  it('HomeOverviewCard：危险色令牌、标题栏刷新、AGY 大小写与手机胶囊横滑', () => {
+  it('HomeOverviewCard：危险色令牌、标题栏刷新、AGY 大小写与手机胶囊出血横滑渐隐', () => {
     const source = read('src/components/home/HomeOverviewCard.vue')
     expect(source).not.toContain('--wao-warning-text')
     expect(source).toContain('--wao-danger-strong')
     expect(source).not.toMatch(/Agy 额度|刷新 Agy|关闭 Agy/)
     expect(template(source)).toContain('AGY 额度')
-    expect(style(source)).toMatch(/@media \(max-width: 760px\)\s*\{\s*\.overview-card\s*\{[^}]*overflow-x:\s*auto/s)
+    expect(style(source)).toMatch(/@media \(max-width: 760px\)\s*\{\s*\.overview-card\s*\{[^}]*overflow-x:\s*auto[^}]*margin-inline:\s*calc\(var\(--wao-space-2\) \* -1\)/s)
+    expect(style(source)).toContain('.overview-card.fade-right')
   })
 
   it('HomeView：仅预览中显示「退出预览」，时段内暂回日间才显示「恢复自动」', () => {
@@ -208,11 +209,12 @@ describe('手机底栏、设置、登录与仪表盘', () => {
     expect(style(source)).toMatch(/\.settings \.mobile-logout\s*\{[^}]*width:\s*100%/s)
   })
 
-  it('AuthDialog：邮箱按钮使用 WaoButton，居中提示，英文二维码报错映射为中文并折叠详情', () => {
+  it('AuthDialog：邮箱按钮使用 WaoButton，居中提示，英文二维码报错精炼中文并用危险色语义提示条包裹', () => {
     const source = read('src/components/login/AuthDialog.vue')
     expect(template(source)).toMatch(/<WaoButton[^>]*@click="switchMethod\('email'\)"/s)
     expect(template(source)).toContain('技术详情')
-    expect(source).toContain('飞书二维码暂时无法生成')
+    expect(source).toContain('飞书二维码暂不可用，请重试或改用授权登录。')
+    expect(style(source)).toMatch(/\.qr-error\s*\{[^}]*--wao-danger-bg/s)
     expect(style(source)).toMatch(/\.auth-method-content > \.switch[\s\S]*margin-inline:\s*auto/)
   })
 

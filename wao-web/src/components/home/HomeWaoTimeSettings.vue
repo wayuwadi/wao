@@ -93,7 +93,7 @@ async function submit() {
     v-if="open"
     title="娃与娃Time"
     icon="ri-sparkling-2-line"
-    width="450px"
+    width="480px"
     height="auto"
     description="定时切入夜间仪式氛围，并配置首页展示寄语。"
     :close-disabled="saving"

@@ -5,6 +5,7 @@ const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
+const guideOpen = ref(false)
 const standalone = window.matchMedia?.('(display-mode: standalone)').matches
   || (navigator as Navigator & { standalone?: boolean }).standalone === true
 useOverlayDismiss(() => props.open, () => emit('close'))
@@ -29,8 +30,8 @@ function trapTab(event: KeyboardEvent) {
         <button ref="closeButton" aria-label="关闭完整菜单" @click="emit('close')"><i class="ri-close-line" aria-hidden="true"></i></button>
       </div>
       <div id="mobile-tools-slot"></div>
-      <details v-if="!standalone" class="home-screen-guide">
-        <summary>把 WAO 放到手机主屏幕<i class="ri-arrow-down-s-line guide-arrow" aria-hidden="true"></i></summary>
+      <details v-if="!standalone" class="home-screen-guide" @toggle="guideOpen = ($event.target as HTMLDetailsElement).open">
+        <summary>把 WAO 放到手机主屏幕<i :class="guideOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" class="guide-arrow" aria-hidden="true"></i></summary>
         <p>在 Safari 打开小记页，点分享 → 添加到主屏幕；若有“作为 Web App 打开”，保持开启。以后点图标就能进入小记。</p>
         <p>若仍显示桌面布局，在 Safari 的页面菜单中选择“请求移动网站”。升级后重新打开即可，正在写的内容请先保存。</p>
       </details>
@@ -50,8 +51,7 @@ function trapTab(event: KeyboardEvent) {
 #mobile-navigation-slot { flex: 1; min-height: 0; }
 .home-screen-guide { flex-shrink: 0; padding: 0 12px; border-bottom: 1px solid var(--wao-line); font-size: 13px; }
 .home-screen-guide summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--wao-primary-text); }
-.home-screen-guide .guide-arrow { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; line-height: 1; font-size: var(--wao-font-section); color: var(--wao-text-3); transition: transform 0.15s; }
-.home-screen-guide[open] .guide-arrow { transform: rotate(180deg); }
+.home-screen-guide .guide-arrow { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; line-height: 1; font-size: var(--wao-font-section); color: var(--wao-text-3); }
 .home-screen-guide summary:focus-visible { outline: 2px solid var(--wao-primary); }
 .home-screen-guide p { margin: 0 0 10px; line-height: 1.6; color: var(--wao-text-3); }
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useNavStore } from '@/stores/nav'
 import { matchesFunction } from '@/config/navigationCatalog'
 import type { NavigationLayoutItem } from '@/config/navigationLayout'
@@ -12,6 +12,8 @@ const props = defineProps<{ groupId: string }>()
 const emit = defineEmits<{ close: [] }>()
 const nav = useNavStore()
 const dialog = ref<HTMLElement | null>(null)
+const listEl = ref<HTMLElement | null>(null)
+const listFadeBottom = ref(false)
 const searchInput = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const filter = ref<'all' | 'hidden' | 'added'>('all')
@@ -121,13 +123,32 @@ async function refreshLayout() {
   }
 }
 
+function syncListFade() {
+  const el = listEl.value
+  if (!el) return
+  listFadeBottom.value = el.scrollHeight - el.clientHeight - el.scrollTop > 4
+}
+let listResizeObserver: ResizeObserver | null = null
+watch([() => visibleMenus.value.length, error], () => {
+  void nextTick(syncListFade)
+})
+
 onMounted(() => {
   previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
-  void nextTick(() => searchInput.value?.focus())
+  void nextTick(() => {
+    searchInput.value?.focus()
+    syncListFade()
+  })
+  if (typeof ResizeObserver !== 'undefined' && listEl.value) {
+    listResizeObserver = new ResizeObserver(syncListFade)
+    listResizeObserver.observe(listEl.value)
+  }
 })
 onBeforeUnmount(() => {
   disposed = true
+  listResizeObserver?.disconnect()
+  listResizeObserver = null
   document.body.style.overflow = previousOverflow
 })
 </script>
@@ -138,7 +159,7 @@ onBeforeUnmount(() => {
     :description="`添加到「${groupLabel}」，让常用功能更容易找到。`"
     icon="ri-menu-add-line"
     width="600px"
-    height="min(680px, calc(100dvh - 48px))"
+    height="min(716px, calc(100dvh - 48px))"
     :close-disabled="busy"
     @close="close"
   >
@@ -158,7 +179,7 @@ onBeforeUnmount(() => {
         <span>{{ query.trim() ? `找到 ${visibleMenus.length} 个菜单` : '选择要添加的菜单' }}</span>
         <button v-if="selectableMenus.length" type="button" :disabled="busy" @click="toggleVisible">{{ allVisibleSelected ? '取消当前选择' : '选择当前结果' }}</button>
       </div>
-      <div class="group-picker-list">
+      <div ref="listEl" class="group-picker-list" :class="{ 'fade-bottom': listFadeBottom }" @scroll.passive="syncListFade">
         <label v-for="item in visibleMenus" :key="item.id" class="picker-option" :class="{ selected: selected.includes(item.id) && !item.added, added: item.added, busy }">
           <input type="checkbox" :checked="selected.includes(item.id) && !item.added" :disabled="busy || item.added" :aria-label="item.label" @change="toggle(item.id)" />
           <span class="picker-option-icon"><i :class="item.icon" aria-hidden="true"></i></span>
@@ -206,6 +227,7 @@ onBeforeUnmount(() => {
 .picker-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px var(--wao-space-3) 8px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .picker-list-heading button, .picker-empty button, .picker-error button { padding: 3px 0; border: 0; background: transparent; color: var(--wao-primary-text); font: inherit; font-size: var(--wao-font-caption); cursor: pointer; }
 .group-picker-list { display: flex; flex: 1; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 4px 16px 16px var(--wao-space-3); }
+.group-picker-list.fade-bottom { -webkit-mask-image: linear-gradient(to bottom, var(--wao-text) calc(100% - 28px), transparent 100%); mask-image: linear-gradient(to bottom, var(--wao-text) calc(100% - 28px), transparent 100%); }
 .picker-option { display: grid; grid-template-columns: 18px 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; flex: none; min-height: 68px; padding: 11px 12px; box-sizing: border-box; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-nav); background: var(--wao-bg-card); cursor: pointer; transition: background .12s, border-color .12s; }
 .picker-option:hover:not(.added):not(.busy) { border-color: var(--wao-line-control); background: var(--wao-bg-hover); }
 .picker-option.selected { border-color: var(--wao-primary); background: var(--wao-primary-soft); }

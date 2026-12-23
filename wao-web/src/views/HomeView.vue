@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { clockTime } from '@/utils/time'
@@ -32,6 +32,9 @@ const living = computed(() =>
 )
 
 const waoTimeStage = ref<InstanceType<typeof HomeWaoTimeStage>>()
+const dayAside = ref<HTMLElement>()
+const asideFadeLeft = ref(false)
+const asideFadeRight = ref(false)
 const waoTimeDialogOpen = ref(false)
 const waoTime = useWaoTimeGlobal()
 const now = waoTime.now
@@ -104,6 +107,32 @@ function move(event: PointerEvent) {
 function leaveStage() {
   waoTimeStage.value?.leaveCursor()
 }
+
+function syncAsideFade() {
+  const el = dayAside.value
+  if (!el) return
+  const overflow = el.scrollWidth - el.clientWidth
+  asideFadeLeft.value = overflow > 2 && el.scrollLeft > 2
+  asideFadeRight.value = overflow > 2 && el.scrollLeft < overflow - 2
+}
+
+let asideResizeObserver: ResizeObserver | null = null
+watch([previewControlLabel, () => weather.loaded, () => weather.prefs.location], () => {
+  void nextTick(syncAsideFade)
+})
+onMounted(() => {
+  window.addEventListener('resize', syncAsideFade)
+  if (typeof ResizeObserver !== 'undefined' && dayAside.value) {
+    asideResizeObserver = new ResizeObserver(syncAsideFade)
+    asideResizeObserver.observe(dayAside.value)
+  }
+  void nextTick(syncAsideFade)
+})
+onBeforeUnmount(() => {
+  asideResizeObserver?.disconnect()
+  asideResizeObserver = null
+  window.removeEventListener('resize', syncAsideFade)
+})
 </script>
 
 <template>
@@ -122,7 +151,12 @@ function leaveStage() {
       />
       <header class="home-day">
         <HomeOverviewCard />
-        <div class="home-day-aside">
+        <div
+          ref="dayAside"
+          class="home-day-aside"
+          :class="{ 'fade-left': asideFadeLeft, 'fade-right': asideFadeRight }"
+          @scroll.passive="syncAsideFade"
+        >
           <div class="home-weather-glance" title="今日天气预报，非实时天气">
             <WeatherPanel surface="calendar" :date="data.today" toolbar glance />
           </div>
@@ -443,6 +477,20 @@ function leaveStage() {
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
+    margin-inline: calc(var(--wao-space-2) * -1);
+    padding-inline: var(--wao-space-2);
+  }
+  .home-day-aside.fade-right {
+    -webkit-mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 32px), transparent 100%);
+  }
+  .home-day-aside.fade-left {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) 100%);
+    mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) 100%);
+  }
+  .home-day-aside.fade-left.fade-right {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) calc(100% - 32px), transparent 100%);
   }
   .home-day-aside::-webkit-scrollbar {
     display: none;

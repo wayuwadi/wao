@@ -19,6 +19,9 @@ const agyReady = ref(false)
 const cachedCodex = ref<Record<string, string>>({})
 const cachedAgy = ref<Record<string, string>>({})
 const region = ref<HTMLElement>()
+const overviewStrip = ref<HTMLElement>()
+const stripFadeLeft = ref(false)
+const stripFadeRight = ref(false)
 const codexPanel = ref<HTMLElement>()
 const agyPanel = ref<HTMLElement>()
 const orcaPanel = ref<HTMLElement>()
@@ -433,42 +436,65 @@ watch(() => open.value || agyOpen.value || orcaOpen.value, (visible, _, onCleanu
     anchor.style.removeProperty('--overview-room')
   })
 }, { flush: 'post' })
+function syncStripFade() {
+  const el = overviewStrip.value
+  if (!el) return
+  const overflow = el.scrollWidth - el.clientWidth
+  stripFadeLeft.value = overflow > 2 && el.scrollLeft > 2
+  stripFadeRight.value = overflow > 2 && el.scrollLeft < overflow - 2
+}
+let stripResizeObserver: ResizeObserver | null = null
+let pendingStripScrollLeft: number | null = null
+function rememberStripScroll() {
+  pendingStripScrollLeft = overviewStrip.value?.scrollLeft ?? null
+}
+function preserveStripScroll(byKeyboard: boolean) {
+  const el = overviewStrip.value
+  const saved = pendingStripScrollLeft
+  pendingStripScrollLeft = null
+  if (byKeyboard || !el || saved === null) return
+  if (el.scrollLeft !== saved) el.scrollLeft = saved
+  syncStripFade()
+}
 async function showDetails(event: MouseEvent) {
   tianren.value?.close()
   agyOpen.value = false
   orcaOpen.value = false
-  if (open.value) { close(); return }
-  opener = event.currentTarget as HTMLElement
   const byKeyboard = event.detail === 0
+  if (open.value) { close(); preserveStripScroll(byKeyboard); return }
+  opener = event.currentTarget as HTMLElement
   open.value = true
   await nextTick()
   if (byKeyboard) closeButton.value?.focus()
   else codexPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
 }
 async function showAgyDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   orcaOpen.value = false
-  if (agyOpen.value) { closeAgy(); return }
-  agyOpener = event.currentTarget as HTMLElement
   const byKeyboard = event.detail === 0
+  if (agyOpen.value) { closeAgy(); preserveStripScroll(byKeyboard); return }
+  agyOpener = event.currentTarget as HTMLElement
   agyOpen.value = true
   await nextTick()
   if (byKeyboard) agyCloseButton.value?.focus()
   else agyPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
 }
 async function showOrcaDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   agyOpen.value = false
-  if (orcaOpen.value) { closeOrca(); return }
-  orcaOpener = event.currentTarget as HTMLElement
   const byKeyboard = event.detail === 0
+  if (orcaOpen.value) { closeOrca(); preserveStripScroll(byKeyboard); return }
+  orcaOpener = event.currentTarget as HTMLElement
   orcaOpen.value = true
   void loadOrca(false, true)
   await nextTick()
   if (byKeyboard) orcaCloseButton.value?.focus()
   else orcaPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
 }
 function close(restoreFocus = true) {
   open.value = false
@@ -504,6 +530,9 @@ function resetTime(seconds: number | null, remaining?: number) {
 function onAgySynced() {
   void loadAgy()
 }
+watch([codexReady, agyReady, error, agyError, hasOrcaMonitor, orcaSnapshot], () => {
+  void nextTick(syncStripFade)
+})
 let clock: ReturnType<typeof setInterval>
 onMounted(() => {
   poller.start(false)
@@ -512,22 +541,37 @@ onMounted(() => {
   document.addEventListener('keydown', onKey, true)
   window.addEventListener('wao-agy-quota-synced', onAgySynced)
   window.addEventListener('wao-orca-needs-you-updated', onOrcaUpdated)
+  window.addEventListener('resize', syncStripFade)
+  if (typeof ResizeObserver !== 'undefined' && overviewStrip.value) {
+    stripResizeObserver = new ResizeObserver(syncStripFade)
+    stripResizeObserver.observe(overviewStrip.value)
+  }
+  void nextTick(syncStripFade)
 })
 onBeforeUnmount(() => {
   version++
   agyVersion++
   poller.stop()
   clearInterval(clock)
+  stripResizeObserver?.disconnect()
+  stripResizeObserver = null
   document.removeEventListener('pointerdown', onPointer)
   document.removeEventListener('keydown', onKey, true)
   window.removeEventListener('wao-agy-quota-synced', onAgySynced)
   window.removeEventListener('wao-orca-needs-you-updated', onOrcaUpdated)
+  window.removeEventListener('resize', syncStripFade)
 })
 </script>
 
 <template>
   <div ref="region" class="home-overview">
-    <section class="overview-card" aria-label="今日卦象与 AI 额度统计">
+    <section
+      ref="overviewStrip"
+      class="overview-card"
+      :class="{ 'fade-left': stripFadeLeft, 'fade-right': stripFadeRight }"
+      aria-label="今日卦象与 AI 额度统计"
+      @scroll.passive="syncStripFade"
+    >
       <HomeTianrenGlance :key="owner" ref="tianren" integrated @preview="closeAll(false)" />
       <div class="overview-quota-group" role="group" aria-label="AI 额度统计">
         <button
@@ -536,6 +580,7 @@ onBeforeUnmount(() => {
           :aria-expanded="agyOpen"
           aria-controls="home-agy-details"
           :title="agyTooltip"
+          @pointerdown="rememberStripScroll"
           @click="showAgyDetails"
         >
           <i class="ri-sparkling-2-line pill-icon" aria-hidden="true"></i>
@@ -562,6 +607,7 @@ onBeforeUnmount(() => {
           :aria-expanded="open"
           aria-controls="home-codex-details"
           :title="`Codex 周剩余：${codexRemaining}${codexHintText ? `（${codexHintText}）` : ''}`"
+          @pointerdown="rememberStripScroll"
           @click="showDetails"
         >
           <i class="ri-pie-chart-2-line pill-icon" aria-hidden="true"></i>
@@ -578,6 +624,7 @@ onBeforeUnmount(() => {
         :aria-expanded="orcaOpen"
         aria-controls="home-orca-details"
         :title="orcaTooltip"
+        @pointerdown="rememberStripScroll"
         @click="showOrcaDetails"
       >
         <i class="ri-robot-2-line pill-icon" aria-hidden="true"></i>
@@ -828,6 +875,20 @@ onBeforeUnmount(() => {
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
+    margin-inline: calc(var(--wao-space-2) * -1);
+    padding-inline: var(--wao-space-2);
+  }
+  .overview-card.fade-right {
+    -webkit-mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 32px), transparent 100%);
+  }
+  .overview-card.fade-left {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) 100%);
+    mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) 100%);
+  }
+  .overview-card.fade-left.fade-right {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) calc(100% - 32px), transparent 100%);
   }
   .overview-card::-webkit-scrollbar {
     display: none;
