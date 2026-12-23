@@ -33,6 +33,14 @@ function renderChildren(
   return helpers.renderChildren(node.content ?? [])
 }
 
+function normalizeCalloutKind(raw?: string): 'info' | 'success' | 'warning' | 'danger' {
+  const upper = String(raw || 'INFO').trim().toUpperCase()
+  if (upper === 'SUCCESS' || upper === 'TIP') return 'success'
+  if (upper === 'WARNING') return 'warning'
+  if (upper === 'DANGER' || upper === 'CAUTION') return 'danger'
+  return 'info'
+}
+
 export const Callout = Node.create({
   name: 'callout',
   group: 'block',
@@ -48,6 +56,60 @@ export const Callout = Node.create({
   parseHTML() { return [{ tag: 'aside[data-callout]' }] },
   renderHTML({ HTMLAttributes }) {
     return ['aside', mergeAttributes(HTMLAttributes, { 'data-callout': HTMLAttributes.kind }), 0]
+  },
+  markdownTokenName: 'callout',
+  markdownTokenizer: {
+    name: 'callout',
+    level: 'block',
+    start(source: string) {
+      const match = /(?:^|\n)(?:!>[ \t]|>[ \t]*\[!(?:INFO|SUCCESS|WARNING|DANGER|NOTE|TIP|CAUTION)\])/i.exec(source)
+      if (!match) return -1
+      return match[0].startsWith('\n') ? match.index + 1 : match.index
+    },
+    tokenize(source: string, _tokens, lexer) {
+      const legacy = /^(?:!>[ \t]?[^\n]*(?:\n|$))+/.exec(source)
+      if (legacy) {
+        const raw = legacy[0]
+        const lines = raw.replace(/\n$/, '').split('\n').map(line => line.replace(/^!>[ \t]?/, ''))
+        let kind: 'info' | 'success' | 'warning' | 'danger' = 'info'
+        const firstKind = /^\[!(INFO|SUCCESS|WARNING|DANGER|NOTE|TIP|CAUTION)\][ \t]*$/i.exec(lines[0] ?? '')
+        if (firstKind) {
+          kind = normalizeCalloutKind(firstKind[1])
+          lines.shift()
+        }
+        const body = lines.join('\n').trim()
+        return {
+          type: 'callout',
+          raw,
+          kind,
+          tokens: body ? lexer.blockTokens(body) : [],
+        }
+      }
+      const alert = /^>[ \t]*\[!(INFO|SUCCESS|WARNING|DANGER|NOTE|TIP|CAUTION)\][ \t]*(?:\n|$)((?:>[ \t]?[^\n]*(?:\n|$))*)/i.exec(source)
+      if (!alert) return undefined
+      const raw = alert[0]
+      const kind = normalizeCalloutKind(alert[1])
+      const body = (alert[2] ?? '')
+        .replace(/\n$/, '')
+        .split('\n')
+        .map(line => line.replace(/^>[ \t]?/, ''))
+        .join('\n')
+        .trim()
+      return {
+        type: 'callout',
+        raw,
+        kind,
+        tokens: body ? lexer.blockTokens(body) : [],
+      }
+    },
+  },
+  parseMarkdown(token, helpers) {
+    const children = helpers.parseChildren(token.tokens ?? [])
+    return helpers.createNode(
+      'callout',
+      { kind: normalizeCalloutKind(typeof token.kind === 'string' ? token.kind : 'info') },
+      children.length ? children : [{ type: 'paragraph' }],
+    )
   },
   renderMarkdown(node, helpers) {
     const label = String(node.attrs?.kind ?? 'info').toUpperCase()

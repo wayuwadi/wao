@@ -1177,7 +1177,15 @@ onBeforeUnmount(() => {
       <div v-else-if="fileSettingsError" class="note">上传限制读取失败，上传时将自动校验。</div>
       <div class="file-drop" @dragover.prevent @drop.prevent="onDrop">
         <div
-          v-if="!data.files.length && (data.fileLoadState === 'loading' || data.fileLoadState === 'idle')" class="wao-read-placeholder" aria-busy="true"></div>
+          v-if="!data.files.length && (data.fileLoadState === 'loading' || data.fileLoadState === 'idle')" class="wao-read-placeholder files-skeleton" role="status" aria-busy="true" aria-label="正在读取文件">
+          <div v-for="n in 4" :key="n" class="files-skeleton-row" aria-hidden="true">
+            <span class="files-skeleton-icon" />
+            <span class="files-skeleton-copy">
+              <span class="files-skeleton-bar is-title" />
+              <span class="files-skeleton-bar is-meta" />
+            </span>
+          </div>
+        </div>
         <WaoEmptyState
           v-else-if="data.fileLoadState === 'error'"
           title="文件读取失败"
@@ -1316,7 +1324,15 @@ onBeforeUnmount(() => {
       <div v-else-if="fileSettingsError" class="note">图床上限读取失败，上传时由服务端校验。</div>
       <div class="img-drop" @dragover.prevent @drop.prevent="onDrop">
         <div
-          v-if="!data.imgs.length && data.loadStates.images === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
+          v-if="!data.imgs.length && data.loadStates.images === 'loading'" class="wao-read-placeholder files-skeleton" role="status" aria-busy="true" aria-label="正在读取图片">
+          <div v-for="n in 4" :key="n" class="files-skeleton-row" aria-hidden="true">
+            <span class="files-skeleton-icon" />
+            <span class="files-skeleton-copy">
+              <span class="files-skeleton-bar is-title" />
+              <span class="files-skeleton-bar is-meta" />
+            </span>
+          </div>
+        </div>
         <WaoEmptyState
           v-else-if="data.loadStates.images === 'error'"
           title="图片读取失败"
@@ -1434,7 +1450,15 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div
-        v-if="!data.hostedPages.length && data.hostedPageLoadState === 'loading'" class="wao-read-placeholder" aria-busy="true"></div>
+        v-if="!data.hostedPages.length && data.hostedPageLoadState === 'loading'" class="wao-read-placeholder files-skeleton" role="status" aria-busy="true" aria-label="正在读取托管网页">
+        <div v-for="n in 4" :key="n" class="files-skeleton-row" aria-hidden="true">
+          <span class="files-skeleton-icon" />
+          <span class="files-skeleton-copy">
+            <span class="files-skeleton-bar is-title" />
+            <span class="files-skeleton-bar is-meta" />
+          </span>
+        </div>
+      </div>
       <WaoEmptyState
         v-else-if="data.hostedPageLoadState === 'error'"
         title="托管网页读取失败"
@@ -2491,6 +2515,53 @@ select:focus-visible,
   }
   .unified-action {
     margin-left: auto;
+  }
+}
+.files-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+.files-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+.files-skeleton-icon,
+.files-skeleton-bar {
+  display: block;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  animation: waoPulse 1.6s ease-in-out infinite;
+}
+.files-skeleton-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+}
+.files-skeleton-copy {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.files-skeleton-bar.is-title {
+  width: 60%;
+  height: 14px;
+}
+.files-skeleton-bar.is-meta {
+  width: 34%;
+  height: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .files-skeleton-icon,
+  .files-skeleton-bar {
+    animation: none;
   }
 }
 </style>

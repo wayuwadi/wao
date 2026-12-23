@@ -14,6 +14,7 @@ import { useTaskViewMemory, useTaskScrollMemory } from '@/composables/taskViewMe
 import { useInputComposition } from '@/composables/inputComposition'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { usePageVisibility } from '@/composables/pageVisibility'
+import { useIsMobile } from '@/composables/viewport'
 import type { TodoPalette } from '@/utils/todoAppearance'
 import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useMemberPreference } from '@/composables/memberPreference'
@@ -168,7 +169,18 @@ const split = embedded ? null : useMemberPreference('project-checklist-split-v1'
 const previewSplit = ref<number | null>(null)
 const splitPointer = ref<number | null>(null)
 const splitTarget = ref<HTMLElement | null>(null)
-const compact = computed(() => layoutWidth.value > 0 && layoutWidth.value < 600)
+const isMobileViewport = useIsMobile()
+const compact = computed(() => isMobileViewport.value || (layoutWidth.value > 0 && layoutWidth.value < 600))
+const board = computed(() => props.todoView?.layout === 'board')
+const popupDetail = computed(() => props.todoDisplay?.detail === 'popup')
+const detailFullscreen = ref(false)
+const mobileDetailOpen = ref(false)
+const boardDetailOpen = ref(false)
+const overlayDetailMode = computed(() => !embedded && !popupDetail.value && (compact.value || board.value))
+const overlayDetailOpen = computed(() => overlayDetailMode.value && (compact.value ? mobileDetailOpen.value : boardDetailOpen.value))
+const mobileDetailDrawer = computed(() => overlayDetailOpen.value && compact.value && !detailFullscreen.value)
+const showRowSelection = computed(() => !popupDetail.value && (!overlayDetailMode.value || overlayDetailOpen.value))
+const detailOverlayActive = computed(() => detailFullscreen.value || overlayDetailOpen.value)
 function boundSplit(value: number) {
   const width = Math.max(1, (layoutWidth.value || 1000) - 9)
   const min = Math.min(.45, Math.max(.25, 220 / width))
@@ -176,8 +188,7 @@ function boundSplit(value: number) {
   return Math.min(max, Math.max(min, value))
 }
 const splitRatio = computed(() => boundSplit(previewSplit.value ?? split?.value.value ?? .55))
-const popupDetail = computed(() => props.todoDisplay?.detail === 'popup')
-const splitStyle = computed(() => (popupDetail.value || detailCollapsed.value) ? { gridTemplateColumns: 'minmax(0, 1fr)' } : compact.value ? {} : { gridTemplateColumns: `minmax(0, ${splitRatio.value}fr) 9px minmax(0, ${1 - splitRatio.value}fr)` })
+const splitStyle = computed(() => (popupDetail.value || detailCollapsed.value || overlayDetailMode.value) ? { gridTemplateColumns: 'minmax(0, 1fr)' } : { gridTemplateColumns: `minmax(0, ${splitRatio.value}fr) 9px minmax(0, ${1 - splitRatio.value}fr)` })
 function startSplit(event: PointerEvent) {
   if (event.button !== 0 || compact.value) return
   event.preventDefault()
@@ -239,7 +250,6 @@ const selectedId = computed({
   },
 })
 const detailCollapsed = computed({ get: () => viewMemory.value.detailCollapsed, set: value => { viewMemory.value.detailCollapsed = value } })
-const detailFullscreen = ref(false)
 const detailHost = ref<HTMLElement | null>(null)
 const pageVisible = usePageVisibility()
 function focusDetailControl(label: string) {
@@ -249,14 +259,30 @@ function exitDetailFullscreen() {
   detailFullscreen.value = false
   focusDetailControl('全屏任务详情')
 }
+function closeOverlayDetail() {
+  const wasMobile = compact.value
+  mobileDetailOpen.value = false
+  boardDetailOpen.value = false
+  detailFullscreen.value = false
+  if (selectedId.value && !wasMobile) void nextTick(() => focusRow(selectedId.value))
+}
 function collapseDetail() {
   endSplit(false)
   detailFullscreen.value = false
+  if (overlayDetailMode.value) {
+    closeOverlayDetail()
+    return
+  }
   detailCollapsed.value = true
   focusDetailControl('展开任务详情')
 }
 function expandDetail() {
   detailCollapsed.value = false
+  if (overlayDetailMode.value) {
+    if (compact.value) mobileDetailOpen.value = true
+    else boardDetailOpen.value = true
+    return
+  }
   focusDetailControl('收起任务详情')
 }
 function enterDetailFullscreen() {
@@ -267,15 +293,20 @@ function enterDetailFullscreen() {
   void nextTick(() => detailHost.value?.querySelector<HTMLButtonElement>('[aria-label="退出任务详情全屏"]')?.focus({ preventScroll: true }))
 }
 const fullscreenDismiss = useOverlayDismiss(() => detailFullscreen.value, exitDetailFullscreen)
-watch(detailFullscreen, (active, _, onCleanup) => {
+const drawerDismiss = useOverlayDismiss(() => overlayDetailOpen.value && !detailFullscreen.value, closeOverlayDetail)
+watch(detailOverlayActive, (active, _, onCleanup) => {
   if (!active) return
   const previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   onCleanup(() => { document.body.style.overflow = previousOverflow })
 })
-watch([() => useSessionStore().account?.accountId, () => useSessionStore().userId, () => props.stateKey, popupDetail, pageVisible], () => { detailFullscreen.value = false })
+watch([() => useSessionStore().account?.accountId, () => useSessionStore().userId, () => props.stateKey, popupDetail, pageVisible, board, compact], () => {
+  detailFullscreen.value = false
+  mobileDetailOpen.value = false
+  boardDetailOpen.value = false
+})
 function trapDetailFocus(event: KeyboardEvent) {
-  if (!detailFullscreen.value || !fullscreenDismiss.isTopmost() || event.defaultPrevented || event.key !== 'Tab') return
+  if (!detailOverlayActive.value || !(detailFullscreen.value ? fullscreenDismiss.isTopmost() : drawerDismiss.isTopmost()) || event.defaultPrevented || event.key !== 'Tab') return
   const controls = Array.from(detailHost.value?.querySelectorAll<HTMLElement>('a[href], button, input, textarea, select, [contenteditable="true"], [tabindex]') ?? [])
     .filter(element => element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length > 0)
   const first = controls[0], last = controls[controls.length - 1]
@@ -312,7 +343,6 @@ function ordered(tasks: Task[]) {
   const view = props.todoView
   return pins.sort(view ? sortTodoTasks(tasks, view.sort, view.direction, todoMeta.value) : tasks)
 }
-const board = computed(() => props.todoView?.layout === 'board')
 const timeline = computed(() => props.todoView?.layout === 'timeline')
 const grouping = computed(() => {
   const group = props.todoView?.group ?? 'auto'
@@ -488,6 +518,10 @@ function openRow(id: string) {
   detailCollapsed.value = false
   detailOnlySelection.value = false; selectedId.value = id
   if (popupDetail.value) actions.open(id)
+  else if (overlayDetailMode.value) {
+    if (compact.value) mobileDetailOpen.value = true
+    else boardDetailOpen.value = true
+  }
 }
 if (!embedded) watch(displayedRows, (value, previous) => {
   if (!value.length && data.taskLoadState !== 'loaded') return
@@ -666,6 +700,10 @@ watch(saveState, state => {
 async function startChild(id: string) {
   if (childBlocked.value || !props.contextItems.some(t => t.id === id)) return
   detailCollapsed.value = false
+  if (overlayDetailMode.value) {
+    if (compact.value) mobileDetailOpen.value = true
+    else boardDetailOpen.value = true
+  }
   const member = useSessionStore().userId
   if (selectedId.value !== id) await selectChild(id, !props.keepScopeOnChildAdd)
   if (member !== useSessionStore().userId || selectedId.value !== id) return
@@ -778,9 +816,9 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 
 <template>
   <div v-if="split?.error.value && !popupDetail" class="split-sync" role="status">{{ split.error.value }}<button @click="split.retry()">重试布局同步</button></div>
-  <div v-scroll-indicator ref="layout" @scroll.capture="rememberScroll" :class="{ 'embedded-detail': embedded, 'checklist-layout': !embedded, 'is-resizing': splitPointer !== null, 'is-compact': compact && !popupDetail, 'todo-checklist': hideGroups, 'popup-detail':popupDetail, 'detail-collapsed':detailCollapsed }" :style="embedded ? undefined : splitStyle">
+  <div v-scroll-indicator ref="layout" @scroll.capture="rememberScroll" :class="{ 'embedded-detail': embedded, 'checklist-layout': !embedded, 'is-resizing': splitPointer !== null, 'is-compact': compact && !popupDetail, 'board-layout': board && !embedded, 'todo-checklist': hideGroups, 'popup-detail':popupDetail, 'detail-collapsed':detailCollapsed }" :style="embedded ? undefined : splitStyle">
     <div v-if="!embedded" class="checklist-list-pane"><slot name="list-header" />
-    <div v-if="detailCollapsed && !popupDetail && !timeline" class="detail-reopen">
+    <div v-if="detailCollapsed && !popupDetail && !timeline && !overlayDetailMode" class="detail-reopen">
       <WaoButton variant="ghost" aria-label="展开任务详情" @click="expandDetail"><i class="ri-layout-right-line" aria-hidden="true" />展开详情</WaoButton>
     </div>
     <div v-if="timeline" class="timeline-controls" aria-label="时间线日期范围">
@@ -816,7 +854,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       <div v-show="!section.collapsed">
       <slot name="group-add" :section="section" />
       <div v-for="{ task, depth, hasVisibleChildren, isLastInFamily, guides } in section.rows" :key="task.id" :class="{ 'timeline-line':timeline }">
-      <div class="checklist-row" :tabindex="selectedId===task.id?0:-1" :aria-label="task.title" :data-task-id="task.id" @click.self="openRow(task.id)" @contextmenu.capture="openChecklistMenu($event, task.id)" @keydown="rowKey($event, task.id)" :draggable="!busy && (hierarchyDrag || canDragStatus(task) || canDragSidebar(task.id))" @dragstart="startDrag(task, $event)" @dragend="dragging = null; over = null; boardDrop = undefined" @dragover="hierarchyDrag && dragging && ($event.preventDefault(), over = { id: task.id, side: taskHierarchyDrop($event) })" @drop="hierarchyDrag && ($event.preventDefault(), $event.stopPropagation(), drop(task.id, $event))" :class="{ selected: selectedId === task.id && !popupDetail, 'is-subtask': !board && depth > 0, 'is-expanded-parent': !board && hasVisibleChildren, 'is-last-in-family': !board && isLastInFamily, 'is-parent-selected': !board && isAncestorSelected(task.id, depth), 'timeline-task-cell':timeline, 'row-detailed':todoView?.showDetails || board, 'drop-inside': dragging && over?.id === task.id && over.side === 'inside', 'drop-before': dragging && over?.id === task.id && over.side === 'before', 'drop-after': dragging && over?.id === task.id && over.side === 'after' }" :style="{ paddingInlineStart: `${Math.min(depth, 6) * 16 + 8}px`, '--sub-depth': Math.min(depth, 6) }">
+      <div class="checklist-row" :tabindex="selectedId===task.id?0:-1" :aria-label="task.title" :data-task-id="task.id" @click.self="openRow(task.id)" @contextmenu.capture="openChecklistMenu($event, task.id)" @keydown="rowKey($event, task.id)" :draggable="!busy && (hierarchyDrag || canDragStatus(task) || canDragSidebar(task.id))" @dragstart="startDrag(task, $event)" @dragend="dragging = null; over = null; boardDrop = undefined" @dragover="hierarchyDrag && dragging && ($event.preventDefault(), over = { id: task.id, side: taskHierarchyDrop($event) })" @drop="hierarchyDrag && ($event.preventDefault(), $event.stopPropagation(), drop(task.id, $event))" :class="{ selected: selectedId === task.id && showRowSelection, 'is-subtask': !board && depth > 0, 'is-expanded-parent': !board && hasVisibleChildren, 'is-last-in-family': !board && isLastInFamily, 'is-parent-selected': !board && showRowSelection && isAncestorSelected(task.id, depth), 'timeline-task-cell':timeline, 'row-detailed':todoView?.showDetails || board, 'drop-inside': dragging && over?.id === task.id && over.side === 'inside', 'drop-before': dragging && over?.id === task.id && over.side === 'before', 'drop-after': dragging && over?.id === task.id && over.side === 'after' }" :style="{ paddingInlineStart: `${Math.min(depth, 6) * 16 + 8}px`, '--sub-depth': Math.min(depth, 6) }">
         <span v-if="!board && hasVisibleChildren" class="parent-tree-stem" :style="{ left: `${Math.min(depth, 6) * 16 + 16.5}px` }" aria-hidden="true" />
         <span v-if="!board && guides.length" class="subtask-guides" aria-hidden="true">
           <span v-for="guide in guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`" :style="{ left: `${guide.level * 16 + 16.5}px` }" />
@@ -828,7 +866,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         </span>
         <div class="checklist-main" @click.self="openRow(task.id)">
           <div class="checklist-title-line" @click.self="openRow(task.id)">
-            <button class="task-select" :aria-pressed="popupDetail ? undefined : selectedId === task.id" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
+            <button class="task-select" :aria-pressed="showRowSelection ? selectedId === task.id : undefined" :aria-haspopup="popupDetail ? 'dialog' : undefined" @click="openRow(task.id)">
               <i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" /><span class="task-title" :class="{ finished: isComplete(task) }">{{ task.title || '未命名任务' }}</span>
             </button>
             <TaskBranchToggle v-if="section.expandable.has(task.id) && !(timeline && (focusedDay || query))" class="tree-toggle"
@@ -838,8 +876,10 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
               :done-count="section.branchStats.get(task.id)?.done ?? 0"
               @toggle="$emit('toggle', task.id)" />
             <TaskRowLabels v-if="todoTags && !timeline" :tags="todoTags(task.id)" />
-            <span v-if="hideGroups && !hideListName && depth === 0" class="task-meta task-list-name" :title="listName(task)">{{ listName(task) }}</span>
-            <i v-if="task.desc && !todoView?.showDetails && todoView?.layout !== 'list'" class="ri-file-text-line task-meta" aria-label="含描述" />
+            <span v-if="(hideGroups && !hideListName && depth === 0) || (task.desc && !todoView?.showDetails && todoView?.layout !== 'list')" class="task-list-trail">
+              <span v-if="hideGroups && !hideListName && depth === 0" class="task-meta task-list-name" :title="listName(task)">{{ listName(task) }}</span>
+              <i v-if="task.desc && !todoView?.showDetails && todoView?.layout !== 'list'" class="ri-file-text-line task-meta" aria-label="含描述" />
+            </span>
           </div>
           <span v-if="todoView?.showDetails && (task.start || task.startAt)" class="row-execution task-meta" @click="openRow(task.id)">{{ taskExecutionLabel(task,today) }}<template v-if="task.startAt && task.endAt"> → {{ task.endAt.replace('T',' ').slice(0,16) }}</template></span>
           <TaskRowLabels v-if="timeline && todoView?.showDetails && todoTags" :tags="todoTags(task.id)" />
@@ -866,23 +906,43 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       <p v-if="board && !section.rows.length" class="board-empty">暂无任务</p>
       </div></section></div>
     </WaoCard></div>
-    <div v-if="split && !popupDetail" v-show="!detailCollapsed" class="checklist-divider" role="separator" tabindex="0" aria-label="调整任务清单和详情宽度" aria-orientation="vertical" :aria-valuenow="Math.round(splitRatio * 100)" :aria-valuemin="Math.round(boundSplit(.25) * 100)" :aria-valuemax="Math.round(boundSplit(.75) * 100)" title="拖动调整宽度；方向键微调，双击恢复默认" @pointerdown="startSplit" @pointermove="moveSplit" @pointerup="endSplit()" @pointercancel="endSplit(false)" @lostpointercapture="splitPointer !== null && endSplit(false)" @keydown="keySplit" @dblclick="split.set(.55)"></div>
-    <Teleport to="body" :disabled="!detailFullscreen">
+    <div v-if="split && !popupDetail && !overlayDetailMode" v-show="!detailCollapsed" class="checklist-divider" role="separator" tabindex="0" aria-label="调整任务清单和详情宽度" aria-orientation="vertical" :aria-valuenow="Math.round(splitRatio * 100)" :aria-valuemin="Math.round(boundSplit(.25) * 100)" :aria-valuemax="Math.round(boundSplit(.75) * 100)" title="拖动调整宽度；方向键微调，双击恢复默认" @pointerdown="startSplit" @pointermove="moveSplit" @pointerup="endSplit()" @pointercancel="endSplit(false)" @lostpointercapture="splitPointer !== null && endSplit(false)" @keydown="keySplit" @dblclick="split.set(.55)"></div>
+    <Teleport to="body" :disabled="!detailOverlayActive">
+    <button
+      v-if="overlayDetailOpen && !detailFullscreen && !compact"
+      type="button"
+      class="detail-drawer-backdrop"
+      aria-label="关闭任务详情抽屉"
+      @click="closeOverlayDetail"
+    />
     <div
       v-if="!popupDetail"
-      v-show="!detailCollapsed"
+      v-show="overlayDetailMode ? overlayDetailOpen : !detailCollapsed"
       ref="detailHost"
       class="task-detail-host"
-      :class="{ 'detail-fullscreen': detailFullscreen }"
-      :data-todo-palette="detailFullscreen ? palette : undefined"
-      :role="detailFullscreen ? 'dialog' : undefined"
-      :aria-modal="detailFullscreen ? true : undefined"
-      :aria-label="detailFullscreen ? '任务详情全屏' : undefined"
+      :class="{
+        'detail-fullscreen': detailFullscreen,
+        'detail-mobile-drawer': overlayDetailOpen && compact && !detailFullscreen,
+        'detail-board-drawer': overlayDetailOpen && !compact && !detailFullscreen,
+      }"
+      :data-todo-palette="detailOverlayActive ? palette : undefined"
+      :role="detailOverlayActive ? 'dialog' : undefined"
+      :aria-modal="detailOverlayActive ? true : undefined"
+      :aria-label="detailFullscreen ? '任务详情全屏' : overlayDetailOpen ? '任务详情' : undefined"
       @keydown="trapDetailFocus"
-      @scroll.capture="detailFullscreen && rememberScroll($event)"
+      @scroll.capture="detailOverlayActive && rememberScroll($event)"
     >
     <WaoCard class="checklist-detail" @keydown="returnToRow" padding="roomy" aria-label="任务详情卡片">
       <div class="detail-header">
+        <WaoButton
+          v-if="overlayDetailOpen && compact && !detailFullscreen"
+          variant="ghost"
+          class="mobile-detail-back"
+          aria-label="返回任务列表"
+          @click="closeOverlayDetail"
+        >
+          <i class="ri-arrow-left-s-line" aria-hidden="true" /><span>返回</span>
+        </WaoButton>
         <div v-if="selected" class="detail-caption">
           <span v-if="selected.workItemType==='note'"><i class="ri-sticky-note-line" /> 笔记</span>
           <span v-else-if="selected.status==='已放弃'">已放弃</span>
@@ -903,7 +963,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <button class="priority-flag" aria-label="任务优先级" :title="props.itemRefs[selected.id]?.priorityUnset ? '设置优先级' : selected.pr + ' · ' + PROJECT_PRIORITY_LABELS[selected.pr]" aria-haspopup="menu" :aria-expanded="propertyMenu === 'priority'" :style="{ color: priorityColor(selected) }" :disabled="actions.busy(selected.id)" @click="propertyMenu = propertyMenu === 'priority' ? null : 'priority'"><i :class="props.itemRefs[selected.id]?.priorityUnset ? 'ri-flag-line' : 'ri-flag-fill'"></i></button>
             <CellMenu v-if="propertyMenu === 'priority'" :anchor="priorityAnchor" @close="propertyMenu = null"><button v-if="props.itemRefs[selected.id]?.subId" role="menuitemradio" :aria-checked="!!props.itemRefs[selected.id]?.priorityUnset" @click="changePriority(undefined)">跟随父任务</button><button v-for="priority in priorities" :key="priority" class="priority-option" role="menuitemradio" :aria-checked="!props.itemRefs[selected.id]?.priorityUnset && selected.pr === priority" @click="changePriority(priority)"><i class="ri-flag-fill" :style="{ color: PROJECT_PRIORITY_COLORS[priority] }"></i><span class="priority-code">{{ priority }}</span><span class="priority-label">{{ PROJECT_PRIORITY_LABELS[priority] }}</span></button></CellMenu>
           </span><WaoButton class="more-actions" variant="ghost" aria-label="更多操作" title="更多操作" @click="openChecklistMenu($event,selected.id,true)"><i class="ri-more-line"></i></WaoButton></div>
-        <div class="detail-view-actions">
+        <div v-if="!mobileDetailDrawer || outline.length" class="detail-view-actions">
           <div v-if="outline.length" ref="outlineAnchor" class="description-outline-anchor" @mouseleave="closeOutline">
             <button class="outline-trigger" aria-label="任务描述目录" title="大纲" :aria-expanded="outlineOpen"
               @mouseenter="outlineOpen = true" @click="outlineOpen = true">
@@ -914,7 +974,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             </nav>
           </div>
           <WaoButton
-            v-if="selected"
+            v-if="selected && !mobileDetailDrawer"
             class="detail-expand"
             variant="ghost"
             :aria-label="detailFullscreen ? '退出任务详情全屏' : '全屏任务详情'"
@@ -926,7 +986,10 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           <WaoButton v-if="embedded && !detailFullscreen" variant="ghost" aria-label="关闭任务详情" title="关闭任务详情（Esc）" @click="emit('closeDetail')">
             <i class="ri-close-line" aria-hidden="true" />
           </WaoButton>
-          <WaoButton v-else-if="!embedded" variant="ghost" aria-label="收起任务详情" title="收起任务详情" @click="collapseDetail">
+          <WaoButton v-else-if="overlayDetailOpen && !detailFullscreen && !mobileDetailDrawer" variant="ghost" aria-label="关闭任务详情" title="关闭任务详情（Esc）" @click="closeOverlayDetail">
+            <i class="ri-close-line" aria-hidden="true" />
+          </WaoButton>
+          <WaoButton v-else-if="!embedded && !mobileDetailDrawer" variant="ghost" aria-label="收起任务详情" title="收起任务详情" @click="collapseDetail">
             <i class="ri-arrow-right-double-line" aria-hidden="true" />
           </WaoButton>
         </div>
@@ -1057,8 +1120,10 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .is-resizing { user-select:none; cursor:col-resize; }
 .checklist-layout.is-compact { grid-template-columns:minmax(0,1fr); }
 .is-compact .checklist-divider { display:none; }
-.is-compact .checklist-tasks { max-height:260px; padding:0; }
-.is-compact .checklist-detail { position:static; max-height:none; min-height:300px; border-top:1px solid var(--wao-line); padding:0; }
+.is-compact .checklist-list-pane { padding-right:0; }
+.is-compact .checklist-tasks { max-height:none; padding:0; }
+.checklist-layout.board-layout .checklist-list-pane { padding-right:0; }
+.checklist-layout.board-layout .checklist-tasks { padding-right:0; }
 .checklist-list-pane { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; padding-right:var(--wao-space-2); container-type:inline-size; }
 .checklist-list-pane .checklist-tasks { flex:1; min-height:0; }
 .row-more { border:0; background:transparent; color:var(--wao-text-3); cursor:pointer; width:28px; min-height:38px; opacity:0; flex-shrink:0; }
@@ -1163,9 +1228,11 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .drop-after::after { bottom:0; }
 .checklist-main { display:flex; flex-direction:column; justify-content:center; flex:1; min-width:0; }
 .checklist-title-line { display:flex; align-items:center; gap:6px; min-width:0; width:100%; }
-.checklist-title-line :deep(.row-labels) { flex:0 0 auto; }
-.checklist-title-line .task-list-name { margin-inline-start:auto; }
-.task-select { display:inline-flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0; max-width:100%; overflow:hidden; min-height:38px; padding:0; text-align:left; font-size:var(--wao-font-body); }
+.checklist-title-line :deep(.row-labels) { flex:0 0 auto; max-width:176px; overflow:hidden; }
+.checklist-title-line :deep(.label-chip) { flex-shrink:0; max-width:72px; }
+.checklist-title-line .task-list-trail { display:inline-flex; align-items:center; flex-wrap:nowrap; gap:4px; margin-inline-start:auto; min-width:0; flex:0 1 auto; }
+.checklist-title-line .task-list-name { margin-inline-start:0; flex:0 1 auto; max-width:88px; }
+.task-select { display:inline-flex; align-items:center; gap:4px; flex:1 1 156px; min-width:min(156px, 52%); max-width:100%; overflow:hidden; min-height:38px; padding:0; text-align:left; font-size:var(--wao-font-body); }
 .checklist-row.is-subtask .task-select { min-height:32px; font-size:var(--wao-font-help); }
 .task-title { font-family:var(--wao-font); font-weight:450; color:var(--wao-text); min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:1.5; }
 .checklist-row.is-expanded-parent .task-title { font-weight:500; }
@@ -1175,16 +1242,17 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .checklist-row .task-select:hover .task-title,
 .checklist-row.is-subtask .task-select:hover .task-title { color:var(--wao-primary-text); }
 .task-meta.overdue { color:var(--wao-danger-strong); }
-.task-meta { flex-shrink:0; color:var(--wao-text-weak); font-size:var(--wao-font-caption); }
+.task-meta { flex-shrink:0; color:var(--wao-text-3); font-size:var(--wao-font-caption); }
 .row-detailed .checklist-main { gap:2px; padding-block:var(--wao-space-1); }
 .row-detailed .checklist-title-line { flex-wrap:wrap; gap:4px var(--wao-space-1); }
-.row-detailed .task-select { min-height:24px; }
-.row-detailed .row-labels { max-width:100%; }
+.row-detailed .task-select { flex:1 1 100%; min-width:0; min-height:24px; }
+.row-detailed .checklist-title-line :deep(.row-labels) { max-width:100%; }
+.row-detailed .checklist-title-line :deep(.label-chip) { max-width:120px; }
 .row-detailed .task-title { white-space:normal; overflow-wrap:anywhere; }
 .row-preview,.row-execution { min-width:0; overflow-wrap:anywhere; color:var(--wao-text-3); font-size:var(--wao-font-help); cursor:pointer; }
 .row-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-.board-columns { display:flex; align-items:stretch; gap:var(--wao-space-2); min-height:100%; width:max-content; max-width:none; padding:var(--wao-space-1) var(--wao-space-1) var(--wao-space-2) 0; }
-.board-column { flex:0 0 clamp(232px, 40cqw, 296px); width:clamp(232px, 40cqw, 296px); min-height:180px; padding:0 var(--wao-space-1) var(--wao-space-1); border:1px solid var(--wao-line); border-radius:var(--wao-radius-card); background:var(--wao-bg-sub); }
+.board-columns { display:flex; align-items:stretch; gap:var(--wao-space-2); min-height:100%; min-width:100%; width:100%; max-width:none; padding:var(--wao-space-1) var(--wao-space-1) var(--wao-space-3) 0; box-sizing:border-box; }
+.board-column { flex:1 1 clamp(240px, 30cqw, 360px); min-width:240px; min-height:180px; padding:0 var(--wao-space-1) var(--wao-space-3); border:1px solid var(--wao-line); border-radius:var(--wao-radius-card); background:var(--wao-bg-sub); box-sizing:border-box; }
 .board-column.board-drop { border-color:var(--wao-primary); background:var(--wao-primary-soft); }
 .board-column .group-header { margin:0; }
 .board-column .board-heading { margin:0; padding:var(--wao-space-1); font-size:var(--wao-font-card-title); }
@@ -1261,8 +1329,7 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:2px soli
   .group-add-button { width:44px; height:44px; }
   .checklist-layout { grid-template-columns:minmax(0,1fr) !important; }
   .checklist-divider { display:none; }
-  .checklist-tasks { max-height:260px; padding:0; }
-  .checklist-detail { position:static; max-height:none; min-height:300px; border-left:0; border-top:1px solid var(--wao-line); padding:0; }
+  .checklist-tasks { max-height:none; padding:0; }
   .task-select { min-height:44px; }
 }
 @container (max-width:420px) {
@@ -1293,10 +1360,96 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:2px soli
   .detail-view-actions .wao-button,.detail-caption .more-actions,.priority-flag,.outline-trigger,.child-composer input,.child-title { min-width:44px; min-height:44px; }
 }
 .detail-reopen { display:flex; justify-content:flex-end; }
+.detail-drawer-backdrop {
+  position:fixed;
+  inset:0;
+  z-index:var(--wao-z-panel);
+  padding:0;
+  border:0;
+  background:var(--wao-mask-bg);
+  cursor:pointer;
+}
+.detail-mobile-drawer {
+  position:fixed;
+  inset:0;
+  z-index:var(--wao-z-panel);
+  display:flex;
+  min-width:0;
+  background:var(--wao-todo-detail-bg,var(--wao-bg-card));
+  color:var(--wao-text);
+  font-family:var(--wao-font);
+  font-size:var(--wao-font-body);
+}
+.detail-mobile-drawer .checklist-detail {
+  position:static;
+  flex:1;
+  height:100%;
+  min-height:0;
+  max-height:none;
+  box-sizing:border-box;
+  border:0;
+  --detail-left:var(--wao-space-2);
+  --detail-right:var(--wao-space-2);
+}
+.detail-mobile-drawer .detail-header {
+  align-items:center;
+  flex-wrap:nowrap;
+  min-height:46px;
+  padding-block:4px;
+}
+.detail-mobile-drawer .detail-caption {
+  flex-wrap:nowrap;
+  gap:4px;
+  overflow:hidden;
+}
+.detail-mobile-drawer .detail-caption .more-actions,
+.detail-mobile-drawer .priority-flag {
+  min-width:34px;
+  width:34px;
+  min-height:36px;
+  height:36px;
+}
+.detail-mobile-drawer .detail-scroll {
+  padding-bottom:calc(var(--wao-space-4) + env(safe-area-inset-bottom));
+}
+.detail-board-drawer {
+  position:fixed;
+  top:0;
+  right:0;
+  bottom:0;
+  width:min(560px, 92vw);
+  z-index:var(--wao-z-panel);
+  display:flex;
+  min-width:0;
+  background:var(--wao-todo-detail-bg,var(--wao-bg-card));
+  border-left:1px solid var(--wao-line);
+  box-shadow:var(--wao-shadow-modal);
+  color:var(--wao-text);
+  font-family:var(--wao-font);
+  font-size:var(--wao-font-body);
+}
+.detail-board-drawer .checklist-detail {
+  position:static;
+  flex:1;
+  height:100%;
+  min-height:0;
+  max-height:none;
+  box-sizing:border-box;
+  border:0;
+  --detail-left:var(--wao-space-3);
+  --detail-right:var(--wao-space-3);
+}
+.mobile-detail-back {
+  flex:none;
+  min-height:36px;
+  padding:0 var(--wao-space-1);
+  color:var(--wao-text-2);
+  gap:2px;
+}
 .detail-fullscreen {
   position:fixed;
   inset:0;
-  z-index:900;
+  z-index:var(--wao-z-panel);
   display:flex;
   min-width:0;
   background:var(--wao-todo-detail-bg,var(--wao-bg-card));

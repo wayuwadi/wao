@@ -51,7 +51,7 @@ const label = computed(() => taskFollowUpLabel(props.task, props.today))
 }
 @media (pointer:coarse) { .quick-comment { width:44px; height:44px; } }
 .follow-up {
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   white-space: nowrap;
 }

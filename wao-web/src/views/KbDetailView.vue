@@ -259,13 +259,28 @@ const documentPanelId = useId()
 const documentPane = ref<HTMLElement | null>(null)
 const outlineVisible = computed(() => tocOpen.value && !focused.value)
 let paneObserver: ResizeObserver | undefined
+let titleObserver: ResizeObserver | undefined
+let titleFitFrame = 0
+let titleUnmounted = false
+function scheduleFitTitle() {
+  if (titleFitFrame) cancelAnimationFrame(titleFitFrame)
+  titleFitFrame = requestAnimationFrame(() => {
+    titleFitFrame = 0
+    if (!titleUnmounted) fitTitle()
+  })
+}
 watch(documentPane, element => {
   paneObserver?.disconnect()
   if (!element) return
   fitTitle()
-  if (typeof ResizeObserver !== 'undefined') { paneObserver = new ResizeObserver(() => fitTitle()); paneObserver.observe(element) }
+  if (typeof ResizeObserver !== 'undefined') { paneObserver = new ResizeObserver(() => scheduleFitTitle()); paneObserver.observe(element) }
 }, { flush: 'post' })
-onBeforeUnmount(() => paneObserver?.disconnect())
+onBeforeUnmount(() => {
+  titleUnmounted = true
+  paneObserver?.disconnect()
+  titleObserver?.disconnect()
+  if (titleFitFrame) cancelAnimationFrame(titleFitFrame)
+})
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const emit = defineEmits<{ 'focus-change': [focused: boolean] }>()
 const reading = ref(false)
@@ -407,6 +422,20 @@ function fitTitle() {
   input.style.height = 'auto'
   input.style.height = `${Math.max(input.scrollHeight, 42)}px`
 }
+watch(titleEl, element => {
+  titleObserver?.disconnect()
+  titleObserver = undefined
+  if (!element) return
+  fitTitle()
+  scheduleFitTitle()
+  if (typeof ResizeObserver !== 'undefined') {
+    titleObserver = new ResizeObserver(() => scheduleFitTitle())
+    titleObserver.observe(element)
+  }
+  document.fonts?.ready?.then(() => {
+    if (!titleUnmounted) scheduleFitTitle()
+  }).catch(() => undefined)
+}, { flush: 'post' })
 function onTitleKeydown(event: KeyboardEvent) {
   if (event.key !== 'Enter' || event.isComposing) return
   event.preventDefault()
@@ -466,7 +495,7 @@ const doc = computed(() => (docId.value && data.docById(docId.value)
   && data.docById(docId.value)?.bodyLoaded !== false ? data.docOf(docId.value) : null))
 const base = computed(() => doc.value?.base ?? null)
 const pageType = computed(() => base.value?.pageType ?? 'document')
-watch([titleEl, () => doc.value?.title, contentWidth, directoryCollapsed, focused], async () => { await nextTick(); fitTitle() }, { flush: 'post' })
+watch([titleEl, () => doc.value?.title, contentWidth, directoryCollapsed, focused, reading, isMobile], async () => { await nextTick(); fitTitle(); scheduleFitTitle() }, { flush: 'post' })
 function pageIcon(id: string) { return ({ spreadsheet: 'ri-table-line', drawing: 'ri-artboard-line', document: 'ri-file-text-line' })[data.docById(id)?.pageType ?? 'document'] }
 const editingPrivateNote = computed(() => kbId.value === 'kb-notes' || base.value?.kbId === 'kb-notes')
 // 工作区路由只记录活动文档，文档页签单独保存在当前窗口。
@@ -557,13 +586,6 @@ function goLink(l: DocLink) {
   if (l.type === 'task') ui.openTask(l.id)
   else openDoc(l.id)
 }
-const docLinks = computed(() =>
-  (base.value?.links ?? []).filter(l => l.type !== 'project').map((l) => ({ icon: TYPE_ICON[l.type]!, label: linkName(l), link: l })),
-)
-/**
- * 任务把文档 id 保存在自己的 docs 中，因此这里按当前成员可见任务动态反查。
- * 不向文档再写一份任务关系，避免一端解除关联后另一端留下过期入口。
- */
 const linkedTasks = computed(() => {
   if (!docId.value) return []
   return data.tasks
@@ -573,6 +595,12 @@ const linkedTasks = computed(() => {
       title: task.title || '未命名任务',
     }))
 })
+const linkedTaskIds = computed(() => new Set(linkedTasks.value.map((task) => task.id)))
+const docLinks = computed(() =>
+  (base.value?.links ?? [])
+    .filter((l) => l.type !== 'project' && !(l.type === 'task' && linkedTaskIds.value.has(l.id)))
+    .map((l) => ({ icon: TYPE_ICON[l.type]!, label: linkName(l), link: l })),
+)
 function openLinkedTask(id: string) {
   ui.openTask(id)
 }
@@ -3253,7 +3281,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 @media (hover: hover) and (min-width: 601px) {
   .doc-scroll:not(.library-home-scroll) .doc-wrap:has(.doc-body) { padding-inline: clamp(68px, 7.5cqi, 104px); }
 }
-.document-toolbar { max-height: 35dvh; overflow: auto; }
+.document-toolbar { max-width: 100%; overflow: visible; }
 .document-toolbar:empty { display: none; }
 .doc-body :deep(.md-body .tiptap) {
   font-family: var(--wao-font);
@@ -3708,13 +3736,14 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 @container document-pane (max-width: 520px) {
   .home-directory-index :deep(.node-title), .home-folder .home-document-name { flex: 1; }
   .home-documents time, .home-document-leader { display: none; }
-  .doc-bar { gap: 4px; }
-  .doc-bar:has(.document-name) { flex-wrap: wrap; justify-content: flex-end; }
-  .directory-collapsed > .document-pane > .doc-bar:has(.document-name) { padding-inline: var(--wao-space-1); }
-  .doc-bar:has(.document-name) .doc-location { flex-basis: 100%; min-height: 36px; flex-wrap: wrap; row-gap: 2px; white-space: normal; }
-  .doc-bar:has(.document-name) .doc-location :is(.library-name, .breadcrumb-ancestor) { max-width: 100%; }
-  .doc-bar:has(.document-name) .doc-location .document-name { flex: 0 1 auto; max-width: 100%; }
-  .directory-collapsed:not(.document-focused) .doc-bar:has(.document-name) .doc-location { padding-left: 48px; }
+  .doc-bar { gap: 4px; flex-wrap: nowrap; min-height: 44px; }
+  .directory-collapsed > .document-pane > .doc-bar:has(.document-name) { padding: 4px var(--wao-space-1) 4px 52px; }
+  .doc-bar:has(.document-name) .doc-location { flex: 1 1 auto; min-width: 0; min-height: 36px; flex-wrap: nowrap; white-space: nowrap; }
+  .doc-bar:has(.document-name) .doc-location :is(.library-name, .breadcrumb-ancestor, .b-sep) { display: none; }
+  .doc-bar:has(.document-name) .doc-location .document-name { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  .doc-bar .focus-toggle { display: none; }
+  .doc-bar .document-mode span { display: none; }
+  .doc-bar .document-mode { width: 36px; min-width: 36px; padding: 0; justify-content: center; }
   .home-directory-index { --knowledge-tree-indent: 12px; }
   .home-directory-index :deep(.tree-node) { gap: 4px; font-size: var(--wao-font-body); }
   .doc-wrap { padding: 10px var(--wao-space-2) var(--wao-space-4); }

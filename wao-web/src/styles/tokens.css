@@ -229,9 +229,11 @@
     'Microsoft YaHei', sans-serif;
   --wao-cal-text: #1f2329;
   --wao-cal-text-muted: #646a73;
-  --wao-cal-time-text: #8f959e;
+  --wao-cal-time-text: #5a5e6b;
+  --wao-cal-today-bg: #c63a3a;
+  --wao-cal-today-fg: #ffffff;
   --wao-cal-date-size: 19px;
-  --wao-cal-time-size: 11px;
+  --wao-cal-time-size: 12px;
   --wao-cal-event-title-size: 12px;
   --wao-cal-event-time-size: 11px;
   --wao-cal-toast-bg: #eefaf2;
@@ -529,7 +531,9 @@
   --wao-note-save-hover: #0a7346;
   --wao-cal-text: #e8e8e8;
   --wao-cal-text-muted: #9e9e9e;
-  --wao-cal-time-text: #7c818c;
+  --wao-cal-time-text: #9e9e9e;
+  --wao-cal-today-bg: #c93b4b;
+  --wao-cal-today-fg: #ffffff;
   --wao-cal-toast-bg: #143425;
   --wao-cal-toast-border: #2d6a49;
   --wao-cal-toast-text: #e8f5ee;
@@ -1043,7 +1047,9 @@
   /* 日历与 Toast */
   --wao-cal-text: #edf4ff;
   --wao-cal-text-muted: #839bc0;
-  --wao-cal-time-text: #6c84ab;
+  --wao-cal-time-text: #839bc0;
+  --wao-cal-today-bg: #c42d4c;
+  --wao-cal-today-fg: #ffffff;
   --wao-cal-toast-bg: #101d3a;
   --wao-cal-toast-border: rgba(60, 230, 255, 0.42);
   --wao-cal-toast-text: #edf4ff;

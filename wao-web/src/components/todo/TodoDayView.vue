@@ -415,7 +415,7 @@ onBeforeUnmount(() => { unsubscribe(); clearTimeout(refreshTimer) })
 </template>
 
 <style scoped>
-.day-workspace { container: todo-day / inline-size; width: 100%; min-width: 0; margin: var(--wao-space-2) auto var(--wao-space-3); }
+.day-workspace { container: todo-day / inline-size; width: 100%; min-width: 0; margin: var(--wao-space-2) auto var(--wao-space-3); padding-bottom: var(--wao-space-3); }
 .day-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--wao-space-2); flex-wrap: wrap; margin-bottom: var(--wao-space-3); }
 h2 { margin: 0; color: var(--wao-text); font-size: var(--wao-font-title); font-weight: 700; }
 .day-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; margin-top: var(--wao-space-1); color: var(--wao-text-3); font-size: var(--wao-font-caption); }
@@ -535,6 +535,7 @@ h3 { margin: 0; font-size: var(--wao-font-body); font-weight: 650; color: var(--
 }
 .task-trace, .past-schedule { margin: 0; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .task-error button { min-height: 28px; padding: 3px 0; border: 0; background: transparent; color: var(--wao-primary-text); font-size: var(--wao-font-help); }
+.day-add-task { padding-bottom: var(--wao-space-2); }
 .day-create { display: flex; flex-wrap: wrap; gap: var(--wao-space-1); margin: 0; padding: 12px 0 var(--wao-space-2); border-top: 1px solid var(--wao-line); }
 .day-create input { flex: 1; min-width: 130px; padding: 10px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); }
 .day-create select { min-width: 0; max-width: 180px; min-height: var(--wao-control-height); padding: 5px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); }

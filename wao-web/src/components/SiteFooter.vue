@@ -16,7 +16,7 @@ const props = defineProps<{
 // Both packaged clients install the bridge before the shared app starts.
 const showSiteFooter = !desktopHost()
 const isMobile = useIsMobile()
-const compact = computed(() => props.compactMobile && isMobile.value)
+const compact = computed(() => isMobile.value)
 
 const site = ref<SiteInfo | null>(null)
 
@@ -85,22 +85,40 @@ onMounted(async () => {
 }
 @media (max-width: 760px) {
   .site-footer {
-    padding: 12px 8px calc(12px + env(safe-area-inset-bottom));
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding: var(--wao-space-1) 12px calc(var(--wao-space-1) + env(safe-area-inset-bottom));
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    color: var(--wao-text-3);
     font-size: var(--wao-font-caption);
   }
-  .site-footer.reserve-mobile-actions {
-    padding: 12px 52px calc(58px + env(safe-area-inset-bottom)) 8px;
+  .site-footer .footer-info {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow: hidden;
+    white-space: nowrap;
   }
-  .site-footer.has-brand { gap: 8px; }
-  .footer-brand .brand-tagline { display: none; }
+  .site-footer .footer-info a,
+  .site-footer .footer-info span {
+    white-space: nowrap;
+  }
+  .site-footer.reserve-mobile-actions {
+    padding: var(--wao-space-1) 72px var(--wao-space-1) 12px;
+  }
+  .site-footer.has-brand {
+    display: flex;
+    gap: 8px;
+  }
+  .footer-brand { display: none; }
   .site-footer.compact-mobile {
     flex: 0 0 auto;
-    min-height: 44px;
-    padding: 0 var(--wao-space-1);
+    min-height: 40px;
+    padding: 0 12px;
     color: var(--wao-text-3);
   }
   .site-footer.compact-mobile.reserve-mobile-actions {
-    padding-right: calc(var(--wao-space-1) * 7);
+    padding-right: 72px;
   }
 }
 </style>

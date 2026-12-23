@@ -945,7 +945,19 @@ function refreshAll() {
           ><span v-if="!effectiveGrid" class="from">来源</span
           ><span v-if="!effectiveGrid" class="date">时间</span>
         </div>
+        <div v-if="!ready && !results.length && !failures" class="material-skeleton" role="status" aria-busy="true" aria-label="正在读取资料">
+          <div v-for="n in 4" :key="n" class="material-skeleton-row" aria-hidden="true">
+            <span class="material-skeleton-icon" />
+            <span class="material-skeleton-copy">
+              <span class="material-skeleton-bar is-title" />
+              <span class="material-skeleton-bar is-meta" />
+            </span>
+            <span class="material-skeleton-bar is-source" />
+            <span class="material-skeleton-bar is-date" />
+          </div>
+        </div>
         <div
+          v-else
           :class="[
             effectiveGrid ? 'grid' : 'list',
             { 'image-gallery': effectiveGrid && isImageGallery, 'page-gallery': effectiveGrid && isPageGallery },
@@ -1779,6 +1791,62 @@ kbd {
 .push {
   flex: 1;
 }
+.material-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+.material-skeleton-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1.9fr) minmax(0, 1fr) 92px;
+  gap: 12px;
+  align-items: center;
+  min-height: 58px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+.material-skeleton-icon,
+.material-skeleton-bar {
+  display: block;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  animation: waoPulse 1.6s ease-in-out infinite;
+}
+.material-skeleton-icon {
+  width: 34px;
+  height: 34px;
+}
+.material-skeleton-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.material-skeleton-bar.is-title {
+  width: 68%;
+  height: 14px;
+}
+.material-skeleton-bar.is-meta {
+  width: 38%;
+  height: 11px;
+}
+.material-skeleton-bar.is-source {
+  width: 72%;
+  height: 20px;
+  border-radius: var(--wao-radius-pill);
+}
+.material-skeleton-bar.is-date {
+  width: 68px;
+  height: 12px;
+  justify-self: end;
+}
+@media (prefers-reduced-motion: reduce) {
+  .material-skeleton-icon,
+  .material-skeleton-bar {
+    animation: none;
+  }
+}
 .row {
   display: grid;
   grid-template-columns: 22px minmax(0, 1.9fr) minmax(0, 1fr) 110px 34px;
@@ -2258,6 +2326,24 @@ p[role='alert'] {
     padding: 4px;
   }
   .bar small {
+    display: none;
+  }
+  .desk .view-switch button:not(.wao-button) {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    min-height: 38px;
+  }
+  .desk .type-pill:not(.wao-button) {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 12px;
+  }
+  .material-skeleton-row {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+  .material-skeleton-bar.is-source,
+  .material-skeleton-bar.is-date {
     display: none;
   }
   .covers {

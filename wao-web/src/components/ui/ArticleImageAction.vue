@@ -475,17 +475,17 @@ onBeforeUnmount(() => {
 }
 .generate-image,
 .prompt-settings {
-  height: 26px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 1px solid var(--wao-divider);
-  border-radius: 6px;
+  border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
-  color: var(--wao-text-weak);
-  font-size: 11px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
   cursor: pointer;
 }
 .generate-image:hover,
