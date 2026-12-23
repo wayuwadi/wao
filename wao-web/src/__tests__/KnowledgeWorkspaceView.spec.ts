@@ -7,6 +7,7 @@ import { installKnowledgeResume } from '@/utils/knowledgeResume'
 import Workspace from '@/views/KnowledgeWorkspaceView.vue'
 import { seedDataStore } from './helpers/seedDataStore'
 import { useNavStore } from '@/stores/nav'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { useSessionStore } from '@/stores/session'
 import KbDetailView from '@/views/KbDetailView.vue'
 import KnowledgeDirectoryTree from '@/components/knowledge/KnowledgeDirectoryTree.vue'
@@ -479,6 +480,8 @@ describe('知识库工作区', () => {
   it('窄屏默认让出正文，两种目录互斥，Escape 与遮罩关闭后恢复入口焦点', async () => {
     mobile = true
     const { wrapper } = await setup()
+    useKnowledgeTabsStore().openNotesTab()
+    await flushPromises()
     expect(wrapper.get('.libraries').isVisible()).toBe(false)
     expect(wrapper.get('.home-directory').isVisible()).toBe(false)
     expect(wrapper.find('.navigation-mask').exists()).toBe(false)
@@ -487,7 +490,9 @@ describe('知识库工作区', () => {
     await libraries.trigger('click'); await flushPromises()
     expect(wrapper.get('.libraries').isVisible()).toBe(true)
     expect(wrapper.get('.home-directory').isVisible()).toBe(false)
+    expect(wrapper.get('.knowledge-unified-bar').attributes('inert')).toBeDefined()
     expect(wrapper.get('.workspace-content').attributes('inert')).toBeDefined()
+    expect(wrapper.get('.libraries').element.closest('[inert]')).toBeNull()
     expect(document.activeElement).toBe(wrapper.get('.libraries .pane-toggle').element)
     await wrapper.get('.libraries .pane-toggle').trigger('keydown', { key: 'Tab', shiftKey: true })
     const libraryButtons = wrapper.findAll('.library-list button')
@@ -495,6 +500,10 @@ describe('知识库工作区', () => {
     await directory.trigger('click'); await flushPromises()
     expect(wrapper.get('.libraries').isVisible()).toBe(false)
     expect(wrapper.get('.home-directory').isVisible()).toBe(true)
+    expect(wrapper.get('.home-directory').element.closest('[inert]')).toBeNull()
+    expect(wrapper.get('.knowledge-unified-bar').attributes('inert')).toBeDefined()
+    expect(wrapper.get('.workspace-content').attributes('inert')).toBeDefined()
+    expect(document.activeElement).toBe(wrapper.get('.home-directory .pane-toggle').element)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushPromises()
     expect(wrapper.get('.home-directory').isVisible()).toBe(false)
@@ -559,8 +568,8 @@ describe('知识库工作区', () => {
     installKnowledgeResume(router, () => 'account:reader')
     await router.push('/knowledge?kb=deleted-kb')
     await router.push('/notes')
-    sessionStorage.setItem(
-      'wao-knowledge-session-location-v1:account:reader',
+    localStorage.setItem(
+      'wao-knowledge-last-location-v1:account:reader',
       JSON.stringify({ kind: 'kb', kb: 'deleted-kb' }),
     )
     await router.push('/knowledge')

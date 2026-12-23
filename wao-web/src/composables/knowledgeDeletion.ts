@@ -5,6 +5,7 @@ import { toast } from '@/composables/toast'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useTabsStore } from '@/stores/tabs'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import type { KnowledgeBase } from '@/types'
 import { forgetKnowledgeResume } from '@/utils/knowledgeResume'
 
@@ -32,6 +33,7 @@ export function useKnowledgeDeletion(confirmAction: (action: ConfirmAction) => v
         catch { throw new Error('知识库删除失败，内容仍然保留，请重试。') }
         if (current !== generation) return
         forgetKnowledgeResume([session.account?.accountId, session.userId].join(':'), new Set([id]))
+        useKnowledgeTabsStore().removeKbDocTabs(id)
         const next = tabs.close(`kb:${id}`)
         if ((route.params.id || route.query.kb) === id) {
           onDeleted?.()

@@ -2,7 +2,7 @@
 import { usePreferenceStore } from '@/stores/preferences'
 import { computed, provide, ref, watch } from 'vue'
 import { pageKey as contentPageKey } from '@/composables/contentTabClose'
-import { pageVisibleKey } from '@/composables/pageVisibility'
+import { pageFloatingKey, pageVisibleKey } from '@/composables/pageVisibility'
 import { useFloatingDrag } from '@/composables/floatingDrag'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
@@ -10,6 +10,7 @@ import { useFloatingTabsStore } from '@/stores/floatingTabs'
 const props = defineProps<{ pageKey: string; label: string; floating: boolean; visible: boolean }>()
 provide(contentPageKey, props.pageKey)
 provide(pageVisibleKey, computed(() => props.visible))
+provide(pageFloatingKey, computed(() => props.floating))
 defineEmits<{ dock: [] }>()
 const windows = useFloatingTabsStore()
 const drawings = useDrawingWindow()

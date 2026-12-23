@@ -9,6 +9,7 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useTabsStore } from '@/stores/tabs'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { moduleTab } from '@/config/nav'
 
 defineProps<{ shortcuts: readonly { id: 'notes' | 'drawings'; label: string; icon: string }[] }>()
@@ -16,8 +17,23 @@ const emit = defineEmits<{ navigate: [] }>()
 const session = useSessionStore(), router = useRouter(), route = useRoute()
 const libraryMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 watch([usePageVisibility(), () => route.fullPath], () => libraryMenu.value?.close())
-function openSection(id: 'notes' | 'drawings') {
+async function openSection(id: 'notes' | 'drawings') {
   emit('navigate')
+  if (id === 'notes') {
+    if (route.name === 'notes') {
+      useKnowledgeTabsStore().openNotesTab()
+      return
+    }
+    if (useFloatingTabsStore().keys.includes(id)) {
+      useFloatingTabsStore().float(id)
+      return
+    }
+    const failure = await router.push({ name: 'notes' })
+    if (!failure && router.currentRoute.value.name === 'notes') {
+      useKnowledgeTabsStore().openNotesTab()
+    }
+    return
+  }
   if (id === 'drawings' && useDrawingWindow().detached) return void useDrawingWindow().show()
   if (useFloatingTabsStore().keys.includes(id)) return useFloatingTabsStore().float(id)
   void router.push({ name: id })

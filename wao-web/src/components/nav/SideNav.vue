@@ -70,6 +70,7 @@ function go(id: NavItemId) {
   if (!meta?.path) return
   if (windows.keys.includes(id)) return windows.float(id)
   emit('navigate')
+  if (id === 'knowledge' && activeItem.value === 'knowledge') return
   const target = id === 'communication' ? conversations.unreadTarget : undefined
   const path = mainNavigationPath(id, meta.path)
   void router.push(target ? { path, query: target } : path)

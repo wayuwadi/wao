@@ -39,7 +39,13 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
 import { useDocumentTabs } from '@/stores/documentTabs'
-import { forgetKnowledgeDocument, forgetKnowledgeResume } from '@/utils/knowledgeResume'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
+import {
+  forgetKnowledgeDocument,
+  forgetLastKnowledgeDocument,
+  rememberKnowledgeSessionLocation,
+  updateKnowledgeDocumentKb,
+} from '@/utils/knowledgeResume'
 import { useDocPresence } from '@/composables/docPresence'
 import { openEditorSelectionTask } from '@/composables/editorSelectionTask'
 import { dismissToast, toast } from '@/composables/toast'
@@ -73,8 +79,8 @@ const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/Markdo
 
 const sheetEditor = ref<InstanceType<typeof KnowledgeSheet> | null>(null)
 const drawingEditor = ref<InstanceType<typeof KnowledgeDrawing> | null>(null)
-const props = withDefaults(defineProps<{ navigationHidden?: boolean; narrow?: boolean }>(), {
-  navigationHidden: false, narrow: undefined,
+const props = withDefaults(defineProps<{ navigationHidden?: boolean; narrow?: boolean; unifiedTabs?: boolean }>(), {
+  navigationHidden: false, narrow: undefined, unifiedTabs: false,
 })
 interface UnsavedLeavePrompt {
   docId: string
@@ -123,6 +129,7 @@ function openUnsavedLeavePrompt(
 }
 async function executeUnsavedLeave(prompt: UnsavedLeavePrompt) {
   const docTabs = useDocumentTabs()
+  const knowledgeTabs = useKnowledgeTabsStore()
   unsavedLeavePrompt.value = null
   unsavedLeaveError.value = ''
   bypassGuardDocId = prompt.docId
@@ -130,8 +137,15 @@ async function executeUnsavedLeave(prompt: UnsavedLeavePrompt) {
     await prompt.proceed()
     if (prompt.closingTab) {
       docTabs.removeTab(prompt.docId)
-      if (!docTabs.memory.ids.length && prompt.closingKbId) {
-        forgetKnowledgeResume([session.account?.accountId, session.userId].join(':'), new Set([prompt.closingKbId]))
+      const memberKey = session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+      if (memberKey) {
+        forgetLastKnowledgeDocument(memberKey, prompt.docId)
+        const hasRemainingTabs = props.unifiedTabs
+          ? knowledgeTabs.tabs.length > 0
+          : docTabs.memory.ids.length > 0
+        if (!hasRemainingTabs && prompt.closingKbId && prompt.closingKbId !== 'kb-notes') {
+          rememberKnowledgeSessionLocation(memberKey, { kind: 'kb', kb: prompt.closingKbId })
+        }
       }
     }
   } finally {
@@ -355,12 +369,13 @@ const docId = ref<string | null>((route.query.doc as string) || null)
 let documentNavigationRequest = 0
 watch(docId, () => { tocOpen.value = false; focused.value = false; characterCount.value = 0; unsavedLeavePrompt.value = null; closeDirectory() })
 watch(
-  [() => unsavedLeavePrompt.value?.docId, () => unsavedLeavePrompt.value?.docId ? data.docConflicts[unsavedLeavePrompt.value.docId] : undefined, () => unsavedLeavePrompt.value?.docId ? data.docPending(unsavedLeavePrompt.value.docId) : false],
-  ([id, conflict, pending]) => {
-    if (id && !conflict && !pending && !unsavedLeaveBusy.value && pageType.value !== 'drawing') {
+  [() => unsavedLeavePrompt.value?.docId, () => unsavedLeavePrompt.value?.docId ? data.docConflicts[unsavedLeavePrompt.value.docId] : undefined, () => unsavedLeavePrompt.value?.docId ? data.docPending(unsavedLeavePrompt.value.docId) : false, () => data.apiLive],
+  ([id, conflict, pending, apiLive]) => {
+    if (id && (!apiLive || (!conflict && !pending)) && !unsavedLeaveBusy.value && pageType.value !== 'drawing') {
       unsavedLeavePrompt.value = null
     }
   },
+  { flush: 'sync' },
 )
 watch(isMobile, () => { mobileTocOpen.value = false; mobileDirectoryOpen.value = false })
 watch([() => session.account?.accountId, () => session.userId, pageVisible], () => { mobileTocOpen.value = false; mobileDirectoryOpen.value = false })
@@ -1506,7 +1521,10 @@ function removeFolder(folderId: string) {
       try { await data.deleteFolder(targetKb, folderId) }
       catch { throw new Error('删除失败，请先移出子分组后重试。目录和文档仍然保留。') }
       if (identity !== currentIdentity()) return
-      for (const removedId of folder.docs) forgetKnowledgeDocument(memberKey, removedId)
+      for (const removedId of folder.docs) {
+        forgetKnowledgeDocument(memberKey, removedId)
+        useKnowledgeTabsStore().removeDocTab(removedId)
+      }
       if (removedDoc && docId.value === removedDoc && kbId.value === targetKb) await goHome()
       toast(`已删除「${folder.name}」`, 'ri-delete-bin-line')
     },
@@ -1533,6 +1551,7 @@ function removeDoc(id: string) {
       catch { throw new Error('删除失败，请先移出子节点后重试。文档仍然保留。') }
       if (identity !== currentIdentity()) return
       forgetKnowledgeDocument(memberKey, id)
+      useKnowledgeTabsStore().removeDocTab(id)
       if (docId.value === id) await goHome()
       toast(`已删除「${title}」`, 'ri-delete-bin-line')
     },
@@ -1553,6 +1572,7 @@ function archiveDoc(id: string) {
     if (!await data.archiveDoc(id)) throw new Error('文档归档失败，内容和目录未改变，请重试。')
     if (identity !== currentIdentity()) return
     forgetKnowledgeDocument(memberKey, id)
+    useKnowledgeTabsStore().removeDocTab(id)
     if (targetKb === kbId.value) archivedOpen.value = true
     toast(`已归档「${title}」`, 'ri-archive-line')
   } })
@@ -1780,7 +1800,10 @@ async function createFromLibrary(id: string, action: string, parent?: string) {
   if (!parent) await createAction(action)
   else if (parentMap.value[parent] !== undefined) await createNested(action, parent)
 }
-defineExpose({ createFromLibrary, showDirectory, openKbSettings })
+function hasUnsavedPrompt() {
+  return Boolean(unsavedLeavePrompt.value || unsavedLeaveBusy.value)
+}
+defineExpose({ createFromLibrary, showDirectory, openKbSettings, hasUnsavedPrompt })
 
 const emptyLibrary = computed(() => !!kb.value && !kb.value.notes && !kb.value.folders.length)
 const createItems = computed(() => knowledgeCreateItems.filter(item =>
@@ -1935,6 +1958,9 @@ async function prepareDocForMove(id: string): Promise<boolean> {
 }
 async function onDocMoved(payload: { docId: string; sourceKbId: string; targetKbId: string; targetParent: string | null }) {
   moveDocId.value = null
+  const memberKey = session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+  useKnowledgeTabsStore().syncDocKb(payload.docId, payload.targetKbId)
+  if (memberKey) updateKnowledgeDocumentKb(memberKey, payload.docId, payload.targetKbId)
   const targetKbName = data.kbById(payload.targetKbId)?.name || '目标知识库'
   if (payload.targetKbId === kbId.value && payload.targetParent) {
     folderOpen[payload.targetParent] = true
@@ -2107,7 +2133,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
     <!-- 文档区 -->
     <div ref="documentPane" class="document-pane" :inert="isMobile && mobileDirectoryOpen ? true : undefined" :class="{ 'content-narrow': contentWidth === 'narrow' && pageType === 'document', 'editor-workspace': pageType === 'spreadsheet' || pageType === 'drawing' }">
-          <KnowledgeDocumentTabs v-if="!editingPrivateNote" :hidden="focused" :panel-id="documentPanelId" />
+          <KnowledgeDocumentTabs v-if="!unifiedTabs && !editingPrivateNote" :hidden="focused" :panel-id="documentPanelId" />
           <div v-if="!docId" class="directory-home-bar">
             <button class="icon-act" title="复制知识库链接，仅有权限的成员可打开" aria-label="复制知识库链接" @click="copyLibraryLink"><i class="ri-links-line" /></button>
           </div>

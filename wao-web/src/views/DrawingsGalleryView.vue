@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch, type Ref } from 'vue'
-import { onBeforeRouteLeave, routerKey, routeLocationKey } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, routerKey, routeLocationKey } from 'vue-router'
 import {
   copyDrawing,
   createDrawing,
@@ -32,11 +32,19 @@ import { vScrollIndicator } from '@/utils/scrollbar'
 import { absoluteTime, relativeTime } from '@/utils/time'
 import { useNow } from '@/composables/now'
 import { useContentTabClose } from '@/composables/contentTabClose'
+import { usePageVisibility } from '@/composables/pageVisibility'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useTabsStore } from '@/stores/tabs'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
+import {
+  clearResumedKnowledgeTarget,
+  forgetKnowledgeDrawing,
+  isResumedKnowledgeDrawing,
+  replaceKnowledgeDrawingId,
+} from '@/utils/knowledgeResume'
 import { moduleTab } from '@/config/nav'
 import { desktopHost } from '@/utils/desktopHost'
 import { drawingWorkspace } from '@/utils/drawingWorkspace'
@@ -59,13 +67,16 @@ const DrawingPhotoDialog = defineAsyncComponent(() => import('@/components/drawi
 const props = withDefaults(defineProps<{
   detachedWindow?: boolean
   initialDrawingId?: string
+  unifiedTabs?: boolean
 }>(), {
   detachedWindow: false,
   initialDrawingId: '',
+  unifiedTabs: false,
 })
 
 const session = useSessionStore()
 const data = useDataStore()
+const knowledgeTabs = useKnowledgeTabsStore()
 const now = useNow(60_000)
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 const tabPanelId = `drawings-gallery-panel-${useId()}`
@@ -73,7 +84,28 @@ const drawingWindow = !props.detachedWindow && desktopHost()?.drawingWindow ? us
 const localRoute = inject(routeLocationKey, null)
 const localRouter = inject(routerKey, null)
 const quickDrawing = inject<Ref<boolean> | null>('wao-quick-drawing', null)
+const pageVisible = usePageVisibility()
 const workspaceState = computed(() => drawingWorkspace(session.account?.accountId, session.userId))
+const memberIdentity = () => session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+let syncingRouteQuery = false
+
+async function syncDrawingRouteQuery(drawingId: string | null) {
+  if (!props.unifiedTabs || props.detachedWindow || !localRouter || !localRoute) return
+  if (!pageVisible.value) return
+  if (localRoute.path !== '/drawings') return
+  const current = typeof localRoute.query.drawing === 'string' ? localRoute.query.drawing : ''
+  const desired = drawingId || ''
+  if (current === desired) return
+  const nextQuery = { ...localRoute.query }
+  if (desired) nextQuery.drawing = desired
+  else delete nextQuery.drawing
+  syncingRouteQuery = true
+  try {
+    await localRouter.replace({ path: '/drawings', query: nextQuery })
+  } finally {
+    syncingRouteQuery = false
+  }
+}
 
 const files = ref<DrawingFileSummary[]>([])
 const groups = ref<DrawingGroup[]>([])
@@ -157,7 +189,11 @@ function activeEditor() {
 function touchMountedEditor(id: string) {
   const next = mountedEditorIds.value.filter(item => item !== id)
   next.push(id)
-  while (next.length > MAX_ALIVE_EDITORS) next.shift()
+  while (next.length > MAX_ALIVE_EDITORS) {
+    const cleanIndex = next.findIndex(item => item !== id && !editorRefs.get(item)?.inspectUnsaved?.()?.dirty)
+    if (cleanIndex >= 0) next.splice(cleanIndex, 1)
+    else break
+  }
   mountedEditorIds.value = next
 }
 
@@ -256,16 +292,26 @@ async function fetchSinglePreview(file: DrawingFileSummary) {
   try {
     const fetched = await fetchDrawing(file.id, previewAbort.signal)
     if (disposed) return
+    const current = files.value.find(item => item.id === fetched.id) ?? file
+    if (fetched.revision < current.revision) return
     const updatedFile: DrawingFileSummary = {
-      ...file,
+      ...current,
       title: fetched.title,
-      engine: fetched.engine ?? file.engine,
+      engine: fetched.engine ?? current.engine,
       revision: fetched.revision,
       updatedAt: fetched.updatedAt,
-      kbId: fetched.kbId ?? file.kbId,
-      docId: fetched.docId ?? file.docId,
+      kbId: fetched.kbId ?? current.kbId,
+      docId: fetched.docId ?? current.docId,
     }
-    files.value = files.value.map(item => item.id === fetched.id && fetched.revision >= item.revision ? updatedFile : item)
+    const shouldUpdateFile = fetched.revision > current.revision
+      || fetched.title !== current.title
+      || fetched.updatedAt !== current.updatedAt
+      || (fetched.engine ?? current.engine) !== current.engine
+      || (fetched.kbId ?? current.kbId) !== current.kbId
+      || (fetched.docId ?? current.docId) !== current.docId
+    if (shouldUpdateFile) {
+      files.value = files.value.map(item => item.id === fetched.id && fetched.revision >= item.revision ? updatedFile : item)
+    }
     storePreview(updatedFile, fetched.sceneJson)
     // 持久化写入本地 IndexedDB 快照，下次进入或重启应用直接命中本地缓存，不再重复拉取。
     void writeDrawingSnapshot(scope, fetched).catch(() => undefined)
@@ -288,6 +334,12 @@ function handleEditorSynced(file: DrawingFile) {
       }
     : item)
   storePreview(file, file.sceneJson)
+  if (props.unifiedTabs && !props.detachedWindow) {
+    knowledgeTabs.updateDrawingMeta(file.id, {
+      title: file.title || '未命名草图',
+      engine: isDrawioFile(file) ? 'drawio' : 'excalidraw',
+    })
+  }
   void writeDrawingSnapshot(snapshotScope.value, file).catch(() => undefined)
 }
 
@@ -667,17 +719,36 @@ async function loadAll() {
     assignments.value = Object.fromEntries(groupIndex.assignments.map(item => [item.fileId, item.groupId]))
     order.value = groupIndex.order?.slice() ?? []
     orderRevision.value = groupIndex.revision ?? 0
+    if (props.unifiedTabs && !props.detachedWindow) {
+      knowledgeTabs.reconcileDrawings(list)
+    }
     const savedWorkspace = workspaceState.value.read()
+    const unifiedDrawingIds = props.unifiedTabs && !props.detachedWindow ? knowledgeTabs.drawingIds : []
     // 恢复上次未关闭的画板页签（首次加载时过滤已删除项）
     if (!openIds.value.length) {
-      const restored = savedWorkspace.ids.filter(id => list.some(item => item.id === id))
+      const seedIds = [...new Set([...unifiedDrawingIds, ...savedWorkspace.ids])]
+      const restored = seedIds.filter(id => list.some(item => item.id === id))
       if (restored.length) openIds.value = restored
     } else {
       openIds.value = openIds.value.filter(id => list.some(item => item.id === id))
     }
+    const routeDrawing = typeof localRoute?.query.drawing === 'string' ? localRoute.query.drawing : ''
+    if (props.unifiedTabs && !props.detachedWindow && routeDrawing) {
+      const idKey = memberIdentity()
+      const exists = list.some(item => item.id === routeDrawing)
+      if (!exists && idKey && isResumedKnowledgeDrawing(idKey, routeDrawing)) {
+        forgetKnowledgeDrawing(idKey, routeDrawing)
+        knowledgeTabs.removeDrawingTab(routeDrawing)
+        await localRouter?.replace('/notes')
+        return
+      }
+      if (exists && idKey && isResumedKnowledgeDrawing(idKey, routeDrawing)) {
+        clearResumedKnowledgeTarget(idKey)
+      }
+    }
     const requested = props.initialDrawingId
-      || (typeof localRoute?.query.drawing === 'string' ? localRoute.query.drawing : '')
-      || (!props.detachedWindow && !savedWorkspace.explicitEmpty ? savedWorkspace.active : '')
+      || routeDrawing
+      || (!props.detachedWindow && !props.unifiedTabs && !savedWorkspace.explicitEmpty ? savedWorkspace.active : '')
     if (!initialDrawingConsumed && requested && !activeId.value) {
       initialDrawingConsumed = true
       const match = list.find(item => item.id === requested)
@@ -685,6 +756,13 @@ async function loadAll() {
         if (!openIds.value.includes(match.id)) openIds.value = [...openIds.value, match.id]
         touchMountedEditor(match.id)
         activeId.value = match.id
+        if (props.unifiedTabs && !props.detachedWindow) {
+          knowledgeTabs.openDrawingTab({
+            id: match.id,
+            title: match.title || '未命名草图',
+            engine: isDrawioFile(match) ? 'drawio' : 'excalidraw',
+          })
+        }
         if (props.detachedWindow) persistOpenTabs()
       }
     }
@@ -710,6 +788,14 @@ async function finishOpenDrawing(file: DrawingFileSummary, leavingId: string | n
   touchMountedEditor(file.id)
   activeId.value = file.id
   persistOpenTabs()
+  if (props.unifiedTabs && !props.detachedWindow) {
+    knowledgeTabs.openDrawingTab({
+      id: file.id,
+      title: file.title || '未命名草图',
+      engine: isDrawioFile(file) ? 'drawio' : 'excalidraw',
+    })
+    await syncDrawingRouteQuery(file.id)
+  }
   if (leavingId) void refreshDrawingPreviewAfterLeave(leavingId)
 }
 
@@ -740,11 +826,33 @@ async function selectTab(id: string) {
   if (target) await openDrawing(target)
 }
 
-function finishCloseTab(id: string, index: number, closingActive: boolean) {
+async function finishCloseTab(
+  id: string,
+  index: number,
+  closingActive: boolean,
+  onAfterClose?: () => Promise<void> | void,
+) {
   const nextIds = openIds.value.filter(item => item !== id)
   openIds.value = nextIds
   mountedEditorIds.value = mountedEditorIds.value.filter(item => item !== id)
   editorRefs.delete(id)
+  if (props.unifiedTabs && !props.detachedWindow) {
+    knowledgeTabs.removeDrawingTab(id)
+    if (closingActive) {
+      activeId.value = null
+      persistOpenTabs()
+      void refreshDrawingPreviewAfterLeave(id)
+      if (onAfterClose) {
+        await onAfterClose()
+      } else {
+        await syncDrawingRouteQuery(null)
+      }
+      return
+    }
+    persistOpenTabs()
+    if (onAfterClose) await onAfterClose()
+    return
+  }
   if (closingActive) {
     const neighborId = nextIds[Math.min(index, nextIds.length - 1)] ?? null
     if (neighborId) touchMountedEditor(neighborId)
@@ -754,31 +862,50 @@ function finishCloseTab(id: string, index: number, closingActive: boolean) {
   persistOpenTabs()
 }
 
-async function closeTab(id: string) {
-  if (tabBusy.value) return
+async function closeTab(id: string, onAfterClose?: () => Promise<void> | void): Promise<boolean> {
+  if (tabBusy.value) return false
   const index = openIds.value.indexOf(id)
-  if (index < 0) return
   const closingActive = activeId.value === id
-  if (closingActive) {
+  if (index < 0 && !closingActive) {
+    if (props.unifiedTabs && !props.detachedWindow) {
+      knowledgeTabs.removeDrawingTab(id)
+      if (onAfterClose) await onAfterClose()
+      return true
+    }
+    return false
+  }
+  const targetEditor = editorRefs.get(id)
+  const needsFlush = closingActive || Boolean(targetEditor?.inspectUnsaved?.()?.dirty)
+  if (needsFlush && targetEditor?.flush) {
     tabBusy.value = true
-    let result: { ok: boolean; error?: string }
+    let ok = true
+    let error = ''
     try {
-      result = await flushCurrentEditor()
+      await targetEditor.flush()
+      lastFlushError = ''
+    } catch (cause) {
+      ok = false
+      error = cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试'
+      lastFlushError = error
     } finally {
       tabBusy.value = false
     }
-    if (!result.ok) {
-      openUnsavedPrompt('close-tab', result.error || '', () => finishCloseTab(id, index, true))
-      return
+    if (!ok) {
+      openUnsavedPrompt('close-tab', error, () => finishCloseTab(id, Math.max(0, index), closingActive, onAfterClose), id)
+      return false
     }
     unsavedPrompt.value = null
   }
-  finishCloseTab(id, index, closingActive)
+  await finishCloseTab(id, Math.max(0, index), closingActive, onAfterClose)
+  return true
 }
 
 function finishBackToGallery(leavingId: string) {
   activeId.value = null
   persistOpenTabs()
+  if (props.unifiedTabs && !props.detachedWindow) {
+    void syncDrawingRouteQuery(null)
+  }
   void refreshDrawingPreviewAfterLeave(leavingId)
 }
 
@@ -843,9 +970,37 @@ function closeActiveDrawing(): boolean {
   return true
 }
 
-if (!props.detachedWindow) useContentTabClose(closeActiveDrawing)
+if (!props.detachedWindow && !props.unifiedTabs) useContentTabClose(closeActiveDrawing)
 
 let bypassRouteLeave = false
+let bypassRouteUpdate = false
+if (!props.detachedWindow && props.unifiedTabs && localRouter) {
+  onBeforeRouteUpdate(async to => {
+    if (syncingRouteQuery || bypassRouteUpdate || to.path !== '/drawings') return true
+    const currentId = activeId.value
+    const nextId = typeof to.query.drawing === 'string' ? to.query.drawing : ''
+    if (!currentId || currentId === nextId) return true
+    const result = await flushCurrentEditor()
+    if (result.ok) {
+      unsavedPrompt.value = null
+      return true
+    }
+    openUnsavedPrompt(
+      nextId ? 'switch' : 'gallery',
+      result.error || '',
+      async () => {
+        bypassRouteUpdate = true
+        try {
+          await localRouter.push(to.fullPath)
+        } finally {
+          bypassRouteUpdate = false
+        }
+      },
+      currentId,
+    )
+    return false
+  })
+}
 if (!props.detachedWindow && localRouter) {
   onBeforeRouteLeave(async to => {
     if (bypassRouteLeave) return true
@@ -962,6 +1117,9 @@ async function handleRenameTab(id: string, nextTitle: string) {
   try {
     const updated = await renameDrawing(id, nextTitle)
     files.value = files.value.map(item => item.id === id ? { ...item, ...updated } : item)
+    if (props.unifiedTabs && !props.detachedWindow) {
+      knowledgeTabs.updateDrawingMeta(id, { title: updated.title || nextTitle })
+    }
   } catch {
     toast('重命名失败，请重试', 'ri-error-warning-line')
   }
@@ -1052,13 +1210,39 @@ function confirmDelete(file: DrawingFileSummary) {
     description: `「${file.title || '未命名草图'}」将移入回收站，7 天内可恢复。`,
     run: async () => {
       await deleteDrawing(file.id)
+      const wasActive = activeId.value === file.id
       files.value = files.value.filter(item => item.id !== file.id)
       openIds.value = openIds.value.filter(id => id !== file.id)
       mountedEditorIds.value = mountedEditorIds.value.filter(id => id !== file.id)
       editorRefs.delete(file.id)
-      if (activeId.value === file.id) activeId.value = openIds.value[0] ?? null
+      const idKey = memberIdentity()
+      if (idKey) forgetKnowledgeDrawing(idKey, file.id)
       if (lightboxFile.value?.id === file.id) lightboxFile.value = null
-      persistOpenTabs()
+      if (props.unifiedTabs && !props.detachedWindow) {
+        const neighbor = knowledgeTabs.removeDrawingTab(file.id)
+        if (wasActive) {
+          activeId.value = null
+          persistOpenTabs()
+          if (neighbor?.kind === 'drawing') {
+            const target = files.value.find(item => item.id === neighbor.entityId)
+            if (target) await finishOpenDrawing(target, null)
+            else await syncDrawingRouteQuery(null)
+          } else if (neighbor?.kind === 'doc') {
+            const kb = data.docById(neighbor.entityId)?.kbId || neighbor.kbId
+            if (kb) await localRouter?.push({ path: '/knowledge', query: { kb, doc: neighbor.entityId } })
+            else await syncDrawingRouteQuery(null)
+          } else if (neighbor?.kind === 'notes') {
+            await localRouter?.push('/notes')
+          } else {
+            await syncDrawingRouteQuery(null)
+          }
+        } else {
+          persistOpenTabs()
+        }
+      } else {
+        if (wasActive) activeId.value = openIds.value[0] ?? null
+        persistOpenTabs()
+      }
       toast('已移入回收站', 'ri-delete-bin-line')
     },
   })
@@ -1089,6 +1273,9 @@ async function submitDialog() {
     } else if (dialogMode.value === 'rename-file') {
       const updated = await renameDrawing(dialogTargetId.value, name)
       files.value = files.value.map(f => f.id === dialogTargetId.value ? { ...f, ...updated } : f)
+      if (props.unifiedTabs && !props.detachedWindow) {
+        knowledgeTabs.updateDrawingMeta(dialogTargetId.value, { title: updated.title || name })
+      }
       toast('草图名称已更新', 'ri-check-line')
     }
     dialogMode.value = null
@@ -1123,7 +1310,7 @@ function openCardMenu(event: MouseEvent | KeyboardEvent, file: DrawingFileSummar
   void contextMenu.value?.openAt(event, file.title || '未命名草图', actions, anchor)
 }
 
-function openTabMenu(event: MouseEvent, id: string) {
+function openTabMenu(event: MouseEvent, id: string, onClose?: () => void) {
   const file = files.value.find(item => item.id === id)
   if (!file) return
   const actions: ContextAction[] = [
@@ -1137,7 +1324,17 @@ function openTabMenu(event: MouseEvent, id: string) {
         }]
       : []),
     { id: 'rename', label: '重命名', icon: 'ri-input-cursor-move', run: () => openDialog('rename-file', file.id, file.title) },
-    { id: 'close', label: '关闭页签', icon: 'ri-close-line', separatorBefore: true, disabled: tabBusy.value, run: () => { void closeTab(file.id) } },
+    {
+      id: 'close',
+      label: '关闭页签',
+      icon: 'ri-close-line',
+      separatorBefore: true,
+      disabled: tabBusy.value,
+      run: () => {
+        if (onClose) onClose()
+        else void closeTab(file.id)
+      },
+    },
   ]
   void contextMenu.value?.openAt(event, file.title || '未命名草图', actions)
 }
@@ -1270,9 +1467,39 @@ watch(filteredFiles, list => {
 })
 
 watch(() => localRoute?.query.drawing, requested => {
-  if (typeof requested !== 'string' || !requested || requested === activeId.value) return
-  const match = files.value.find(item => item.id === requested)
-  if (match) void openDrawing(match)
+  if (syncingRouteQuery) return
+  const nextId = typeof requested === 'string' ? requested : ''
+  if (!nextId) {
+    if (props.unifiedTabs && activeId.value) {
+      const leavingId = activeId.value
+      const leavingEditor = editorRefs.get(leavingId)
+      activeId.value = null
+      persistOpenTabs()
+      void Promise.resolve(leavingEditor?.ensureLocalDraft?.())
+        .catch(() => undefined)
+        .then(() => leavingEditor?.flush?.().catch(() => undefined))
+        .finally(() => {
+          void refreshDrawingPreviewAfterLeave(leavingId)
+        })
+    }
+    return
+  }
+  if (nextId === activeId.value) return
+  const match = files.value.find(item => item.id === nextId)
+  if (match) {
+    if (props.unifiedTabs) {
+      const leavingId = activeId.value
+      const leavingEditor = leavingId ? editorRefs.get(leavingId) : undefined
+      if (leavingEditor) {
+        void Promise.resolve(leavingEditor.ensureLocalDraft?.())
+          .catch(() => undefined)
+          .then(() => leavingEditor.flush?.().catch(() => undefined))
+      }
+      void finishOpenDrawing(match, leavingId)
+    } else {
+      void openDrawing(match)
+    }
+  }
 })
 
 function onDrawingRevisions(event: Event) {
@@ -1350,11 +1577,46 @@ function onIdAliases(event: Event) {
       activeId.value = remoteId
       changedTabs = true
     }
+    if (props.unifiedTabs && !props.detachedWindow) {
+      knowledgeTabs.replaceDrawingId(localId, remoteId)
+      const idKey = memberIdentity()
+      if (idKey) replaceKnowledgeDrawingId(idKey, localId, remoteId)
+    }
   }
-  if (changedTabs) persistOpenTabs()
+  if (changedTabs) {
+    persistOpenTabs()
+    if (props.unifiedTabs && !props.detachedWindow && activeId.value) {
+      void syncDrawingRouteQuery(activeId.value)
+    }
+  }
 }
 
+let unregisterUnifiedBridge: (() => void) | undefined
+
 onMounted(() => {
+  if (props.unifiedTabs && !props.detachedWindow) {
+    unregisterUnifiedBridge = knowledgeTabs.registerDrawingBridge({
+      getActiveId: () => activeId.value,
+      isTabBusy: () => tabBusy.value,
+      isUnsavedPromptOpen: () => Boolean(unsavedPrompt.value || unsavedPromptBusy.value),
+      canDetach: () => !!drawingWindow,
+      isDetachMoving: () => !!drawingWindow?.moving,
+      selectDrawing: async (id: string) => {
+        const target = files.value.find(item => item.id === id)
+        if (target) await openDrawing(target)
+      },
+      backToGallery: () => backToGallery(),
+      closeDrawingTab: (id: string, onAfterClose?: () => Promise<void> | void) => closeTab(id, onAfterClose),
+      renameDrawing: (id: string, title: string) => handleRenameTab(id, title),
+      openTabMenu: (event: MouseEvent, id: string, onClose?: () => void) => openTabMenu(event, id, onClose),
+      detachDrawing: (id?: string, options?: { floating?: boolean }) => detachDrawing(id, options),
+      openShareMenu: (event: MouseEvent) => activeEditor()?.openShareMenu?.(event),
+      openExportMenu: (event: MouseEvent) => activeEditor()?.openExportMenu?.(event),
+      toggleFullscreen: () => activeEditor()?.toggleFullscreen?.(),
+      openMoreMenu: (event: MouseEvent) => activeEditor()?.openMoreMenu?.(event),
+      hasDirtyDrawing: (id: string) => Boolean(editorRefs.get(id)?.inspectUnsaved?.()?.dirty),
+    })
+  }
   window.addEventListener('wao-id-aliases', onIdAliases)
   window.addEventListener('wao-drawing-revisions', onDrawingRevisions)
   window.addEventListener('keydown', onGlobalKeydown, true)
@@ -1367,6 +1629,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  unregisterUnifiedBridge?.()
   unbindDrawingWindow?.()
   previewAbort.abort()
   observer?.disconnect()
@@ -1396,7 +1659,7 @@ onBeforeUnmount(() => {
     <template v-else>
       <!-- 顶部 Tab 栏：独立窗口与 macOS 红黄绿标题栏合并成一行，空白处可拖拽移动窗口 -->
       <div
-        v-if="detachedWindow || openTabs.length"
+        v-if="!unifiedTabs && (detachedWindow || openTabs.length)"
         class="gallery-tab-strip"
         :class="{ detached: detachedWindow }"
         :data-tauri-drag-region="detachedWindow ? '' : undefined"

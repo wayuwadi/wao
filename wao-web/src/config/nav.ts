@@ -315,11 +315,10 @@ export const FIXED_NAV_IDS = [
   'calendar', 'navigation', 'lookup',
 ] as const satisfies readonly ModuleId[]
 /**
- * 左侧主导航「知识库」图标的落点是「小记」（/notes），而不是上次阅读的知识库或文档。
- * 仅用于主导航图标；聊天转存标识、分享卡片、命令面板、第二栏目录等仍直达各自的知识库或文档，
- * 刷新、前进后退及悬浮窗口恢复也沿用既有路由，不经过这里。
+ * 左侧主导航「知识库」图标进入 `/knowledge`，由 `installKnowledgeResume` 精准恢复该账号上次打开的位置
+ * （具体文档、具体画板、画板墙、知识库首页或小记），仅在首次全新使用或目标失效时安全回退到「小记」。
  */
-export const KNOWLEDGE_NAV_ENTRY_PATH = '/notes'
+export const KNOWLEDGE_NAV_ENTRY_PATH = '/knowledge'
 export function mainNavigationPath(id: NavItemId, path: string): string {
   return id === 'knowledge' ? KNOWLEDGE_NAV_ENTRY_PATH : path
 }

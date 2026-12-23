@@ -43,6 +43,12 @@ import { personalNavigationIcon } from '@/config/navigationIcons'
 import { useNavStore } from '@/stores/nav'
 import { useTabsStore } from '@/stores/tabs'
 import { useDocumentTabs } from '@/stores/documentTabs'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
+import {
+  replaceKnowledgeDocId,
+  replaceKnowledgeDrawingId,
+  replaceKnowledgeKbId,
+} from '@/utils/knowledgeResume'
 import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useFloatingModuleWindow } from '@/stores/floatingModuleWindow'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
@@ -198,8 +204,11 @@ async function migrateDesktopAliases(event: Event) {
     projects?: Record<string, string>
     kbs?: Record<string, string>
     folders?: Record<string, string>
+    drawings?: Record<string, string>
   }>).detail
   if (!detail || typeof detail !== 'object') return
+  const memberKey = session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+  const knowledgeTabs = useKnowledgeTabsStore()
   const projectAliases = detail.projects
   if (projectAliases && typeof projectAliases === 'object') {
     for (const [localId, remoteId] of Object.entries(projectAliases)) {
@@ -212,6 +221,8 @@ async function migrateDesktopAliases(event: Event) {
     for (const [localId, remoteId] of Object.entries(kbAliases)) {
       if (!localId || !remoteId || localId === remoteId) continue
       data.migrateLocalKbId(localId, remoteId)
+      knowledgeTabs.replaceKbId(localId, remoteId)
+      if (memberKey) replaceKnowledgeKbId(memberKey, localId, remoteId)
     }
   }
   const folderAliases = detail.folders
@@ -221,6 +232,14 @@ async function migrateDesktopAliases(event: Event) {
       data.migrateLocalFolderId(localId, remoteId)
     }
   }
+  const drawingAliases = detail.drawings
+  if (drawingAliases && typeof drawingAliases === 'object') {
+    for (const [localId, remoteId] of Object.entries(drawingAliases)) {
+      if (!localId || !remoteId || localId === remoteId) continue
+      knowledgeTabs.replaceDrawingId(localId, remoteId)
+      if (memberKey) replaceKnowledgeDrawingId(memberKey, localId, remoteId)
+    }
+  }
   const docAliases = detail.docs
   if (!docAliases || typeof docAliases !== 'object') return
   const docTabs = useDocumentTabs()
@@ -228,6 +247,7 @@ async function migrateDesktopAliases(event: Event) {
     if (!localId || !remoteId || localId === remoteId) continue
     data.migrateLocalDocId(localId, remoteId)
     docTabs.replaceId(localId, remoteId)
+    if (memberKey) replaceKnowledgeDocId(memberKey, localId, remoteId)
     if (route.query.doc === localId) {
       docTabs.migratingDocFrom = localId
       try {

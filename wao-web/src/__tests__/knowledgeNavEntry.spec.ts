@@ -29,7 +29,6 @@ const shortcuts = [
   { id: 'drawings', label: '草图', icon: 'ri-artboard-line' },
 ] as const
 const identity = 'account:member'
-const memoryKey = `wao-knowledge-last-document-v1:${identity}`
 
 function buildRouter() {
   const router = createRouter({
@@ -70,15 +69,16 @@ async function clickKnowledge(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
 }
 
-describe('主导航「知识库」图标默认打开小记', () => {
+describe('主导航「知识库」图标精准恢复上次打开位置', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     setActivePinia(createPinia())
   })
 
-  it('只有知识库图标改道到小记，其他入口路径保持不变', () => {
-    expect(KNOWLEDGE_NAV_ENTRY_PATH).toBe('/notes')
-    expect(mainNavigationPath('knowledge', '/knowledge')).toBe('/notes')
+  it('主导航知识库入口走 /knowledge，由 knowledgeResume 决定落点', () => {
+    expect(KNOWLEDGE_NAV_ENTRY_PATH).toBe('/knowledge')
+    expect(mainNavigationPath('knowledge', '/knowledge')).toBe('/knowledge')
     expect(mainNavigationPath('todo', '/todo')).toBe('/todo')
     expect(mainNavigationPath('communication', '/communication')).toBe('/communication')
   })
@@ -88,7 +88,7 @@ describe('主导航「知识库」图标默认打开小记', () => {
     ['消息', '/communication'],
     ['日程', '/calendar'],
     ['首页', '/'],
-  ])('从「%s」切入点击知识库图标，落到小记', async (_name, path) => {
+  ])('首次全新使用从「%s」切入点击知识库图标，安全回退到小记', async (_name, path) => {
     const { router, wrapper } = await mountNavigation(path)
     await clickKnowledge(wrapper)
     expect(router.currentRoute.value.path).toBe('/notes')
@@ -96,15 +96,27 @@ describe('主导航「知识库」图标默认打开小记', () => {
     wrapper.unmount()
   })
 
-  it('曾阅读过某个知识库文档时，图标仍落到小记且不覆盖上次阅读记忆', async () => {
-    const router = buildRouter()
-    await router.push('/knowledge?kb=kb1&doc=doc1')
-    await router.push('/todo')
-    const { wrapper } = await mountNavigation('/todo', router)
-    await clickKnowledge(wrapper)
-    expect(router.currentRoute.value.path).toBe('/notes')
-    expect(JSON.parse(localStorage.getItem(memoryKey)!)).toEqual({ kb: 'kb1', doc: 'doc1' })
-    wrapper.unmount()
+  it.each([
+    ['具体文档', '/knowledge?kb=kb1&doc=doc1', '/knowledge', { kb: 'kb1', doc: 'doc1' }],
+    ['具体画板', '/drawings?drawing=dr1', '/drawings', { drawing: 'dr1' }],
+    ['画板墙', '/drawings', '/drawings', {}],
+    ['具体知识库首页', '/knowledge?kb=kb1', '/knowledge', { kb: 'kb1' }],
+    ['小记', '/notes', '/notes', {}],
+  ])('切去待办后再点知识库图标，精准恢复上次打开的%s（含冷重启）', async (_label, visited, expectedPath, expectedQuery) => {
+    const first = await mountNavigation(visited)
+    await first.router.push('/todo')
+    await clickKnowledge(first.wrapper)
+    expect(first.router.currentRoute.value.path).toBe(expectedPath)
+    expect(first.router.currentRoute.value.query).toEqual(expectedQuery)
+    first.wrapper.unmount()
+
+    // 模拟冷重启（清空 sessionStorage，重新创建 router）
+    sessionStorage.clear()
+    const restarted = await mountNavigation('/todo')
+    await clickKnowledge(restarted.wrapper)
+    expect(restarted.router.currentRoute.value.path).toBe(expectedPath)
+    expect(restarted.router.currentRoute.value.query).toEqual(expectedQuery)
+    restarted.wrapper.unmount()
   })
 
   it.each([
@@ -112,20 +124,14 @@ describe('主导航「知识库」图标默认打开小记', () => {
     '/knowledge?kb=kb1',
     '/knowledge?home=1',
     '/kb/legacy?doc=old',
-  ])('已停留在 %s 再点知识库图标，同样默认打开小记', async (path) => {
+    '/drawings?drawing=dr1',
+    '/drawings',
+    '/notes',
+  ])('已身处知识库页面 %s 时再次点击知识库图标，保持当前页面不变，绝不强跳小记', async (path) => {
     const { router, wrapper } = await mountNavigation(path)
+    const before = router.currentRoute.value.fullPath
     await clickKnowledge(wrapper)
-    expect(router.currentRoute.value.path).toBe('/notes')
-    wrapper.unmount()
-  })
-
-  it('已在小记时再点图标保持稳定，不新增历史记录', async () => {
-    const { router, wrapper } = await mountNavigation('/notes')
-    const before = window.history.length
-    await clickKnowledge(wrapper)
-    await clickKnowledge(wrapper)
-    expect(router.currentRoute.value.path).toBe('/notes')
-    expect(window.history.length).toBe(before)
+    expect(router.currentRoute.value.fullPath).toBe(before)
     wrapper.unmount()
   })
 
@@ -139,7 +145,7 @@ describe('主导航「知识库」图标默认打开小记', () => {
     wrapper.unmount()
   })
 
-  it('进入具体知识库后，图标保持高亮且「小记」不再高亮', async () => {
+  it('进入具体知识库或草图后，知识库图标保持高亮且二级入口同步切换', async () => {
     const { router, wrapper } = await mountNavigation('/notes')
     await router.push({ path: '/knowledge', query: { kb: 'kb-chat' } })
     await flushPromises()
@@ -161,9 +167,10 @@ describe('主导航「知识库」图标默认打开小记', () => {
   })
 })
 
-describe('知识库深链、二级目录与路由恢复不受「默认打开小记」影响', () => {
+describe('知识库深链、二级目录与快捷跳转不受影响', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     setActivePinia(createPinia())
   })
 
@@ -171,7 +178,7 @@ describe('知识库深链、二级目录与路由恢复不受「默认打开小�
     ['聊天转存标识 / 分享卡片 / 命令面板直达文档', '/knowledge?kb=kb1&doc=doc1', { kb: 'kb1', doc: 'doc1' }],
     ['直达具体知识库', '/knowledge?kb=kb1', { kb: 'kb1' }],
     ['旧版知识库链接', '/kb/kb2?doc=d2', { doc: 'd2' }],
-    ['手动点二级目录「群聊沉淀」等', '/knowledge?kb=kb-chat', { kb: 'kb-chat' }],
+    ['直达具体画板', '/drawings?drawing=dr9', { drawing: 'dr9' }],
   ])('%s：目标路由原样保留', async (_name, path, query) => {
     const { router, wrapper } = await mountNavigation('/todo')
     await router.push(path)
@@ -194,33 +201,11 @@ describe('知识库深链、二级目录与路由恢复不受「默认打开小�
     wrapper.unmount()
   })
 
-  it('刷新或窗口恢复到具体路由时保持原路由，不被改写成小记', async () => {
-    for (const path of ['/knowledge?kb=kb1&doc=doc1', '/kb/kb1?doc=doc1', '/knowledge?home=1', '/drawings']) {
+  it('刷新或窗口恢复到具体路由时保持原路由，不被改写', async () => {
+    for (const path of ['/knowledge?kb=kb1&doc=doc1', '/kb/kb1?doc=doc1', '/knowledge?home=1', '/drawings', '/drawings?drawing=dr1']) {
       const { router, wrapper } = await mountNavigation(path)
       expect(router.currentRoute.value.fullPath).toBe(path)
       wrapper.unmount()
     }
-  })
-
-  it('无具体目标的裸 /knowledge（刷新、命令面板、快捷键）仍沿用上次阅读位置', async () => {
-    const first = await mountNavigation('/knowledge?kb=kb1&doc=doc1')
-    await first.router.push('/todo')
-    first.wrapper.unmount()
-    const restored = await mountNavigation('/knowledge')
-    expect(restored.router.currentRoute.value.query).toEqual({ kb: 'kb1', doc: 'doc1' })
-    restored.wrapper.unmount()
-  })
-
-  it('从小记后退回到之前的知识库文档，不被覆盖', async () => {
-    const { router, wrapper } = await mountNavigation('/knowledge?kb=kb1&doc=doc1')
-    await clickKnowledge(wrapper)
-    expect(router.currentRoute.value.path).toBe('/notes')
-    router.back()
-    await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/knowledge?kb=kb1&doc=doc1')
-    router.forward()
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/notes')
-    wrapper.unmount()
   })
 })

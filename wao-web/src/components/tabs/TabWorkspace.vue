@@ -44,7 +44,13 @@ watch(
   () => {
     if (!windows.keys.includes(active.value) || !pages.has(active.value))
       pages.set(active.value, snapshot(route))
-    if (active.value.startsWith('kb:') || active.value === 'drawings' || active.value === 'communication') retained.add(active.value)
+    if (
+      active.value.startsWith('kb:') ||
+      active.value === 'knowledge' ||
+      active.value === 'notes' ||
+      active.value === 'drawings' ||
+      active.value === 'communication'
+    ) retained.add(active.value)
     for (const key of pages.keys()) {
       if (key !== active.value && !retained.has(key) && !windows.keys.includes(key))
         pages.delete(key)
@@ -144,7 +150,11 @@ function rememberLocation(key: string, location: RouteLocationNormalizedLoaded) 
 <template>
   <TabWindow
     v-for="key in entries"
-    :key="key === 'drawings' || key === 'communication' ? JSON.stringify([key, session.account?.accountId, session.userId]) : key"
+    :key="
+      key === 'drawings' || key === 'communication' || key === 'knowledge' || key === 'notes'
+        ? JSON.stringify([key, session.account?.accountId, session.userId])
+        : key
+    "
     :page-key="key"
     :label="tabs.tabs.find((tab) => tab.key === key)?.label || '页面'"
     :floating="windows.keys.includes(key)"

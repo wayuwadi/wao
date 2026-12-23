@@ -52,6 +52,7 @@ import NoteTagContextMenu from '@/components/notes/NoteTagContextMenu.vue'
 import NoteDiscoverySavedList from '@/components/notes/NoteDiscoverySavedList.vue'
 import { fetchDiscoverySource, clearDiscoveryLegacyCache } from '@/api/noteDiscoveries'
 import { useDataStore } from '@/stores/data'
+import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { useSessionStore } from '@/stores/session'
 import { resolvedRichContent } from '@/utils/richDoc'
 import { notePreviewImages, notePreviewSource, type NotePreviewImage } from '@/utils/notePreviewImages'
@@ -83,7 +84,26 @@ const noteDisplay = useNoteDisplayPreferences()
 function openMediaCopy(note: Doc) {
   mediaCopyContent.value = JSON.parse(JSON.stringify(displayedContent(note))) as RichDocContent
 }
-const props = defineProps<{ gallery?: boolean }>()
+const props = defineProps<{ gallery?: boolean; unifiedTabs?: boolean }>()
+const knowledgeTabs = useKnowledgeTabsStore()
+let unregisterNotesBridge: (() => void) | undefined
+onMounted(() => {
+  if (!props.gallery) return
+  unregisterNotesBridge = knowledgeTabs.registerNotesBridge({
+    getTodayCharacters: () => todayCharacters.value,
+    isTodayCountLoading: () => todayCountLoading.value,
+    isTodayCountError: () => Boolean(todayCountError.value),
+    isLoading: () => loading.value,
+    isRefreshing: () => refreshing.value,
+    canRead: () => matching.value.length > 0,
+    openQuickCreate: () => ui.openModal('note'),
+    startReading: () => { void startReading() },
+    reload: () => { void reload() },
+    openSettings: () => { noteSettingsOpen.value = true },
+    openTrash: () => { trashOpen.value = true },
+  })
+})
+onBeforeUnmount(() => unregisterNotesBridge?.())
 const ui = useUiStore()
 const writingOpen = ref(!props.gallery)
 const collectNote = ref<Doc>()
@@ -1505,7 +1525,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
 </script>
 
 <template>
-  <main class="notes-page" :class="{ gallery, 'wao-page-frame': !gallery }" @contextmenu="openImageMenu">
+  <main class="notes-page" :class="{ gallery, 'unified-tabs': unifiedTabs, 'wao-page-frame': !gallery }" @contextmenu="openImageMenu">
     <NoteVisualRecap v-if="visualRecapNote" :key="`${session.currentUser.id}:${visualRecapNote.id}`" :note-id="visualRecapNote.id" :rev="visualRecapNote.rev ?? 0" :blocked="hasPendingNoteDraft(visualRecapNote)" @close="visualRecapId = ''" />
     <ImageCopyMenu v-if="imageMenu" v-bind="imageMenu" @close="imageMenu = null" />
     <NoteMediaCopyDialog v-if="mediaCopyContent" :content="mediaCopyContent" @close="mediaCopyContent = null" />
@@ -1518,7 +1538,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
         @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="writingOpen = false; onCreated($event)" @close="writingOpen = false" />
     </SettingsDialogShell>
     <div ref="workspace" class="notes-workspace" :inert="readerCompanionOpen ? true : undefined" :style="writingStyle" :class="{ 'writing-collapsed': !writingOpen, resizing }">
-      <header class="page-heading"><div class="heading-title"><h1>小记</h1><span v-if="todayCountError" class="daily-note-count error" role="alert"><i class="ri-error-warning-line" aria-hidden="true"></i>今日统计读取失败 <button type="button" @click="reload">重试</button></span><span v-else-if="!todayCountLoading" class="daily-note-count" title="今日新建小记的正文字符数，不含空白、格式标记和图片"><i class="ri-quill-pen-line" aria-hidden="true"></i><span class="daily-count-label">今日写字 </span>{{ todayCharacters.toLocaleString('zh-CN') }} 字</span><button v-if="gallery" class="writing-toggle" type="button" aria-label="新建小记" title="新建小记" @click="ui.openModal('note')"><i class="ri-quill-pen-line" aria-hidden="true" /></button><button v-else class="writing-toggle writing-region-toggle" type="button" :aria-label="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :title="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :aria-expanded="writingOpen" aria-controls="notes-writing-pane" @click="writingOpen = !writingOpen"><i :class="writingOpen ? 'ri-layout-left-line' : 'ri-quill-pen-line'" aria-hidden="true"></i></button><div ref="pageActionsControl" class="notes-page-actions"><button ref="pageActionsButton" type="button" aria-label="小记更多操作" aria-haspopup="true" :aria-expanded="pageActionsOpen" aria-controls="notes-page-actions" @click="pageActionsOpen = !pageActionsOpen"><i class="ri-more-line" aria-hidden="true"></i></button><div v-show="pageActionsOpen" id="notes-page-actions" class="notes-page-actions-panel" role="group" aria-label="小记更多操作"><button class="reader-toggle" type="button" aria-label="阅读模式" :disabled="!matching.length" @click="closePageActions(); startReading()"><i class="ri-book-open-line"></i>阅读模式</button>
+      <header v-if="!unifiedTabs" class="page-heading"><div class="heading-title"><h1>小记</h1><span v-if="todayCountError" class="daily-note-count error" role="alert"><i class="ri-error-warning-line" aria-hidden="true"></i>今日统计读取失败 <button type="button" @click="reload">重试</button></span><span v-else-if="!todayCountLoading" class="daily-note-count" title="今日新建小记的正文字符数，不含空白、格式标记和图片"><i class="ri-quill-pen-line" aria-hidden="true"></i><span class="daily-count-label">今日写字 </span>{{ todayCharacters.toLocaleString('zh-CN') }} 字</span><button v-if="gallery" class="writing-toggle" type="button" aria-label="新建小记" title="新建小记" @click="ui.openModal('note')"><i class="ri-quill-pen-line" aria-hidden="true" /></button><button v-else class="writing-toggle writing-region-toggle" type="button" :aria-label="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :title="writingOpen ? '收起记录区' : '展开记录区 · 继续写'" :aria-expanded="writingOpen" aria-controls="notes-writing-pane" @click="writingOpen = !writingOpen"><i :class="writingOpen ? 'ri-layout-left-line' : 'ri-quill-pen-line'" aria-hidden="true"></i></button><div ref="pageActionsControl" class="notes-page-actions"><button ref="pageActionsButton" type="button" aria-label="小记更多操作" aria-haspopup="true" :aria-expanded="pageActionsOpen" aria-controls="notes-page-actions" @click="pageActionsOpen = !pageActionsOpen"><i class="ri-more-line" aria-hidden="true"></i></button><div v-show="pageActionsOpen" id="notes-page-actions" class="notes-page-actions-panel" role="group" aria-label="小记更多操作"><button class="reader-toggle" type="button" aria-label="阅读模式" :disabled="!matching.length" @click="closePageActions(); startReading()"><i class="ri-book-open-line"></i>阅读模式</button>
           <button class="refresh" :disabled="loading || refreshing" :aria-busy="loading || refreshing" aria-label="刷新小记清单" @click="reload"><i :class="loading || refreshing ? 'ri-loader-4-line spin' : 'ri-refresh-line'"></i>{{ refreshing ? '刷新中…' : '刷新清单' }}</button>
           <button type="button" aria-label="小记设置" @click="choosePageAction('settings')"><i class="ri-settings-3-line" aria-hidden="true"></i>小记设置</button><button type="button" aria-label="小记回收站" @click="choosePageAction('trash')"><i class="ri-delete-bin-line" aria-hidden="true"></i>回收站</button></div></div></div></header>
       <aside v-if="!gallery" v-show="writingOpen" id="notes-writing-pane" class="writing-pane" aria-label="新建小记区">
@@ -2201,6 +2221,7 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
 .notes-list-controls { display: contents; }
 .note-stack { display: contents; }
 .notes-page.gallery { height: 100%; padding: 0; overflow: hidden; background: var(--wao-bg-sub); }
+.notes-page.gallery.unified-tabs .notes-workspace { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .gallery .notes-workspace { height: 100%; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); gap: 0; }
 .gallery .page-heading { width: 100%; max-width: 1200px; box-sizing: border-box; margin: 0 auto; padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-1); }
 .gallery .notes-workspace .notes-list { min-height: 0; overflow-y: auto; padding: 0 var(--wao-space-3) var(--wao-space-4); border: 0; }

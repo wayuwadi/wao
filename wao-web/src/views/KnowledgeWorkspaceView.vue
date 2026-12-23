@@ -8,18 +8,32 @@ import {
   clearKnowledgeSessionLocation,
   clearResumedKnowledgeTarget,
   forgetKnowledgeResume,
+  forgetLastKnowledgeDocument,
   isResumedKnowledgeTarget,
   lastKnowledgeDocument,
+  rememberKnowledgeSessionLocation,
+  updateKnowledgeDocumentKb,
 } from '@/utils/knowledgeResume'
 import { useKnowledgeVisibility } from '@/composables/knowledgeVisibility'
 import { toast } from '@/composables/toast'
 import type { ContextAction } from '@/types/contextAction'
 import { useDataStore } from '@/stores/data'
+import { useDocumentTabs } from '@/stores/documentTabs'
+import {
+  docTabKey,
+  drawingTabKey,
+  NOTES_TAB_KEY,
+  useKnowledgeTabsStore,
+  type KnowledgeUnifiedTab,
+} from '@/stores/knowledgeTabs'
 import { useTaskViewMemory } from '@/composables/taskViewMemory'
 import { useBrowsingState, oneOf, validSearch } from '@/composables/browsingState'
 import { useSessionStore } from '@/stores/session'
+import { useDrawingWindow } from '@/stores/drawingWindow'
 import { useNow } from '@/composables/now'
 import { absoluteTime, relativeTime } from '@/utils/time'
+import { fetchDrawings, renameDrawing } from '@/api/drawings'
+import { desktopHost } from '@/utils/desktopHost'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import { vScrollIndicator } from '@/utils/scrollbar'
 import type { KnowledgeBase } from '@/types'
@@ -35,10 +49,12 @@ import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import DocumentTagSummary from '@/components/knowledge/DocumentTagSummary.vue'
 import KnowledgeDirectoryTree from '@/components/knowledge/KnowledgeDirectoryTree.vue'
 import KnowledgeTrashDialog from '@/components/knowledge/KnowledgeTrashDialog.vue'
+import KnowledgeUnifiedTabBar, { type UnifiedTabItem } from '@/components/knowledge/KnowledgeUnifiedTabBar.vue'
 import MoveDocDialog from '@/components/knowledge/MoveDocDialog.vue'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
+import { useContentTabClose } from '@/composables/contentTabClose'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
-import { usePageVisibility } from '@/composables/pageVisibility'
+import { usePageFloating, usePageVisibility } from '@/composables/pageVisibility'
 import { useNarrowWorkspace } from '@/composables/viewport'
 
 import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
@@ -131,7 +147,383 @@ const workspace = ref<HTMLElement | null>(null)
 const narrow = useNarrowWorkspace(workspace, 900)
 const mobileLibrary = ref(false), mobileDirectory = ref(false)
 const pageVisible = usePageVisibility()
+const pageFloating = usePageFloating()
+const standaloneFloatingDrawing = computed(() => pageFloating.value && section.value?.id === 'drawings')
 const paneId = useId()
+const unifiedPanelId = `${paneId}-panel`
+const knowledgeTabs = useKnowledgeTabsStore()
+const docTabs = useDocumentTabs()
+const unifiedTabBusy = ref(false)
+const notesBarActions = computed(() => {
+  if (section.value?.id !== 'notes' || !knowledgeTabs.notesBridge) return null
+  return {
+    todayCharacters: knowledgeTabs.notesBridge.getTodayCharacters(),
+    todayCountLoading: knowledgeTabs.notesBridge.isTodayCountLoading(),
+    todayCountError: knowledgeTabs.notesBridge.isTodayCountError(),
+    loading: knowledgeTabs.notesBridge.isLoading(),
+    refreshing: knowledgeTabs.notesBridge.isRefreshing(),
+    canRead: knowledgeTabs.notesBridge.canRead(),
+  }
+})
+const notesMounted = ref(section.value?.id === 'notes')
+const drawingsMounted = ref(section.value?.id === 'drawings')
+watch(section, value => {
+  if (value?.id === 'notes') notesMounted.value = true
+  if (value?.id === 'drawings') drawingsMounted.value = true
+}, { immediate: true })
+
+const docsResolved = computed(() => data.loadStates.docs === 'loaded' && data.loadStates.knowledge === 'loaded')
+function isDocTabAvailable(docId: string) {
+  const doc = data.docById(docId)
+  return !!doc?.kbId && doc.kbId !== 'kb-notes' && !!data.kbById(doc.kbId) && !data.isDocArchived(docId)
+}
+
+const activeDrawingId = computed(() => {
+  if (section.value?.id !== 'drawings') return ''
+  if (typeof route.query.drawing === 'string' && route.query.drawing) return route.query.drawing
+  return knowledgeTabs.drawingBridge?.getActiveId() || ''
+})
+
+const unifiedTabItems = computed<UnifiedTabItem[]>(() => {
+  const items: UnifiedTabItem[] = []
+  const canDetach = Boolean(desktopHost()?.drawingWindow)
+  for (const tab of knowledgeTabs.tabs) {
+    if (tab.kind === 'doc') {
+      if (docsResolved.value && !isDocTabAvailable(tab.entityId)) continue
+      const doc = data.docById(tab.entityId)
+      const pageType = doc?.pageType ?? (tab.subType === 'spreadsheet' || tab.subType === 'drawing' ? tab.subType : 'document')
+      items.push({
+        key: tab.key,
+        kind: 'doc',
+        entityId: tab.entityId,
+        title: (data.docEdits[tab.entityId]?.title ?? doc?.title) || tab.title || '未命名文档',
+        icon: { drawing: 'ri-artboard-line', spreadsheet: 'ri-table-line', document: 'ri-file-text-line' }[pageType],
+      })
+    } else if (tab.kind === 'notes') {
+      items.push({
+        key: tab.key,
+        kind: 'notes',
+        entityId: tab.entityId,
+        title: '小记',
+        icon: 'ri-quill-pen-fill',
+      })
+    } else if (tab.kind === 'drawing') {
+      items.push({
+        key: tab.key,
+        kind: 'drawing',
+        entityId: tab.entityId,
+        title: tab.title || '未命名草图',
+        icon: tab.subType === 'drawio' ? 'ri-flow-chart' : 'ri-artboard-line',
+        renamable: true,
+        detachable: canDetach,
+        mutedIcon: true,
+      })
+    }
+  }
+  return items
+})
+
+const activeUnifiedTabKey = computed(() => {
+  if (section.value?.id === 'notes') {
+    return unifiedTabItems.value.some(tab => tab.key === NOTES_TAB_KEY) ? NOTES_TAB_KEY : ''
+  }
+  if (section.value?.id === 'drawings') {
+    const id = activeDrawingId.value
+    const key = id ? drawingTabKey(id) : ''
+    return key && unifiedTabItems.value.some(tab => tab.key === key) ? key : ''
+  }
+  if (selected.value && typeof route.query.doc === 'string' && route.query.doc) {
+    const key = docTabKey(route.query.doc)
+    return unifiedTabItems.value.some(tab => tab.key === key) ? key : ''
+  }
+  return ''
+})
+
+const showUnifiedTabBar = computed(() => !standaloneFloatingDrawing.value && !documentFocus.value && unifiedTabItems.value.length > 0)
+const showDrawingBarActions = computed(() => section.value?.id === 'drawings' && Boolean(activeDrawingId.value) && Boolean(knowledgeTabs.drawingBridge))
+const unifiedBarBusy = computed(() => unifiedTabBusy.value || Boolean(knowledgeTabs.drawingBridge?.isTabBusy()))
+
+watch(
+  [
+    pageVisible,
+    standaloneFloatingDrawing,
+    () => route.name,
+    selected,
+    () => (typeof route.query.doc === 'string' ? route.query.doc : ''),
+    () => (typeof route.query.drawing === 'string' ? route.query.drawing : ''),
+    docsResolved,
+    () => (typeof route.query.doc === 'string' ? data.docById(route.query.doc)?.kbId : undefined),
+  ],
+  ([visible, floating, , kbId, docId, drawingId, resolved]) => {
+    if (!visible || floating) return
+    if (section.value?.id === 'notes') {
+      if (!knowledgeTabs.suppressAutoNotes) knowledgeTabs.openNotesTab(true)
+      return
+    }
+    knowledgeTabs.suppressAutoNotes = false
+    if (section.value?.id === 'drawings') {
+      if (drawingId) {
+        if (knowledgeTabs.tabs.some(tab => tab.key === drawingTabKey(drawingId))) {
+          knowledgeTabs.setActiveKey(drawingTabKey(drawingId))
+        } else {
+          knowledgeTabs.openDrawingTab({ id: drawingId }, true)
+        }
+      } else {
+        knowledgeTabs.setActiveKey('')
+      }
+      return
+    }
+    if (kbId && docId) {
+      if (resolved && !isDocTabAvailable(docId)) return
+      const doc = data.docById(docId)
+      const resolvedKb = doc?.kbId && doc.kbId !== 'kb-notes' ? doc.kbId : kbId
+      if (resolvedKb && resolvedKb !== 'kb-notes') {
+        knowledgeTabs.openDocTab({
+          docId,
+          kbId: resolvedKb,
+          title: (data.docEdits[docId]?.title ?? doc?.title) || undefined,
+          pageType: doc?.pageType,
+        }, true)
+      }
+      return
+    }
+    knowledgeTabs.setActiveKey('')
+  },
+  { immediate: true },
+)
+
+watch(
+  [
+    docsResolved,
+    () => knowledgeTabs.tabs
+      .filter(tab => tab.kind === 'doc')
+      .map(tab => {
+        const doc = data.docById(tab.entityId)
+        return `${tab.entityId}:${doc?.kbId ?? ''}:${data.docEdits[tab.entityId]?.title ?? doc?.title ?? ''}:${doc?.pageType ?? ''}:${data.isDocArchived(tab.entityId)}`
+      })
+      .join('\n'),
+  ],
+  ([resolved]) => {
+    if (!resolved) return
+    knowledgeTabs.reconcileDocs(docId => {
+      if (!isDocTabAvailable(docId)) return null
+      const doc = data.docById(docId)!
+      return {
+        kbId: doc.kbId!,
+        title: (data.docEdits[docId]?.title ?? doc.title) || '未命名文档',
+        pageType: doc.pageType,
+      }
+    })
+  },
+  { immediate: true },
+)
+
+let drawingReconcileGeneration = 0
+watch(
+  [
+    pageVisible,
+    standaloneFloatingDrawing,
+    () => session.userId,
+    () => knowledgeTabs.ownerKey,
+    () => knowledgeTabs.drawingIds.length,
+    () => knowledgeTabs.reconciledDrawingsOwner,
+    () => section.value?.id,
+  ],
+  async ([visible, floating, userId, owner, count, reconciledOwner, currentSection]) => {
+    if (!visible || floating || !userId || !count || reconciledOwner === owner || currentSection === 'drawings') return
+    const generation = ++drawingReconcileGeneration
+    try {
+      const list = await fetchDrawings()
+      if (generation !== drawingReconcileGeneration || knowledgeTabs.ownerKey !== owner) return
+      if (Array.isArray(list)) knowledgeTabs.reconcileDrawings(list)
+    } catch { /* Offline or test mocks without drawing list keep cached tabs. */ }
+  },
+  { immediate: true },
+)
+
+async function navigateToUnifiedTab(target: KnowledgeUnifiedTab | null, closedTab?: KnowledgeUnifiedTab) {
+  if (target?.kind === 'doc') {
+    const targetKb = data.docById(target.entityId)?.kbId || target.kbId
+    if (targetKb) return router.push({ path: '/knowledge', query: { kb: targetKb, doc: target.entityId } })
+    return router.push({ path: '/knowledge', query: { home: '1' } })
+  }
+  if (target?.kind === 'notes') {
+    return router.push('/notes')
+  }
+  if (target?.kind === 'drawing') {
+    return router.push({ path: '/drawings', query: { drawing: target.entityId } })
+  }
+  if (closedTab?.kind === 'doc') {
+    const fallbackKb = data.docById(closedTab.entityId)?.kbId || closedTab.kbId || selected.value
+    if (fallbackKb) return router.push({ path: '/knowledge', query: { kb: fallbackKb } })
+    return router.push({ path: '/knowledge', query: { home: '1' } })
+  }
+  if (closedTab?.kind === 'drawing') {
+    return router.push('/drawings')
+  }
+  return undefined
+}
+
+async function selectUnifiedTab(key: string) {
+  if (unifiedBarBusy.value || key === activeUnifiedTabKey.value) return
+  const tab = knowledgeTabs.tabs.find(item => item.key === key)
+  if (!tab) return
+  if (tab.kind === 'drawing' && section.value?.id === 'drawings' && knowledgeTabs.drawingBridge) {
+    await knowledgeTabs.drawingBridge.selectDrawing(tab.entityId)
+    return
+  }
+  unifiedTabBusy.value = true
+  try {
+    await navigateToUnifiedTab(tab)
+  } finally {
+    unifiedTabBusy.value = false
+  }
+}
+
+function isAnyUnsavedPromptOpen() {
+  return Boolean(detail.value?.hasUnsavedPrompt?.() || knowledgeTabs.drawingBridge?.isUnsavedPromptOpen())
+}
+
+async function closeUnifiedTab(key: string) {
+  if (unifiedBarBusy.value || isAnyUnsavedPromptOpen()) return
+  const tab = knowledgeTabs.tabs.find(item => item.key === key)
+  if (!tab) return
+  const closingActive = key === activeUnifiedTabKey.value
+  const neighbor = knowledgeTabs.neighborAfterClose(key)
+
+  if (tab.kind === 'drawing') {
+    const bridge = knowledgeTabs.drawingBridge
+    if (bridge) {
+      if (!closingActive && section.value?.id !== 'drawings' && bridge.hasDirtyDrawing(tab.entityId)) {
+        const returnPath = route.fullPath
+        unifiedTabBusy.value = true
+        let failure: unknown
+        try {
+          failure = await router.push({ path: '/drawings', query: { drawing: tab.entityId } })
+        } finally {
+          unifiedTabBusy.value = false
+        }
+        if (failure) return
+        await bridge.closeDrawingTab(tab.entityId, async () => {
+          if (returnPath) await router.push(returnPath)
+          else await navigateToUnifiedTab(neighbor, tab)
+        })
+        return
+      }
+      await bridge.closeDrawingTab(
+        tab.entityId,
+        closingActive ? async () => { await navigateToUnifiedTab(neighbor, tab) } : undefined,
+      )
+      return
+    }
+    knowledgeTabs.removeDrawingTab(tab.entityId)
+    if (closingActive) {
+      unifiedTabBusy.value = true
+      try {
+        await navigateToUnifiedTab(neighbor, tab)
+      } finally {
+        unifiedTabBusy.value = false
+      }
+    }
+    return
+  }
+
+  if (tab.kind === 'doc') {
+    if (closingActive) {
+      const memberKey = session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+      const fallbackKb = data.docById(tab.entityId)?.kbId || tab.kbId || selected.value
+      unifiedTabBusy.value = true
+      docTabs.closingTabId = tab.entityId
+      try {
+        const failure = await navigateToUnifiedTab(neighbor, tab)
+        if (failure) return
+      } finally {
+        unifiedTabBusy.value = false
+        if (docTabs.closingTabId === tab.entityId) docTabs.closingTabId = null
+      }
+      docTabs.removeTab(tab.entityId)
+      if (memberKey) {
+        forgetLastKnowledgeDocument(memberKey, tab.entityId)
+        if (!neighbor && fallbackKb && fallbackKb !== 'kb-notes') {
+          rememberKnowledgeSessionLocation(memberKey, { kind: 'kb', kb: fallbackKb })
+        }
+      }
+      return
+    }
+    docTabs.removeTab(tab.entityId)
+    return
+  }
+
+  if (tab.kind === 'notes') {
+    if (closingActive && !neighbor) {
+      knowledgeTabs.suppressAutoNotes = true
+      knowledgeTabs.removeTab(NOTES_TAB_KEY)
+      return
+    }
+    knowledgeTabs.removeTab(NOTES_TAB_KEY)
+    if (closingActive) {
+      unifiedTabBusy.value = true
+      try {
+        await navigateToUnifiedTab(neighbor, tab)
+      } finally {
+        unifiedTabBusy.value = false
+      }
+    }
+  }
+}
+
+async function renameUnifiedTab(key: string, nextTitle: string) {
+  const tab = knowledgeTabs.tabs.find(item => item.key === key)
+  if (!tab || tab.kind !== 'drawing') return
+  if (knowledgeTabs.drawingBridge) {
+    await knowledgeTabs.drawingBridge.renameDrawing(tab.entityId, nextTitle)
+    return
+  }
+  try {
+    const updated = await renameDrawing(tab.entityId, nextTitle)
+    knowledgeTabs.updateDrawingMeta(tab.entityId, { title: updated.title || nextTitle })
+  } catch {
+    toast('重命名失败，请重试', 'ri-error-warning-line')
+  }
+}
+
+function openUnifiedTabContextMenu(event: MouseEvent, key: string) {
+  const tab = knowledgeTabs.tabs.find(item => item.key === key)
+  if (!tab || tab.kind !== 'drawing') return
+  knowledgeTabs.drawingBridge?.openTabMenu(event, tab.entityId, () => {
+    void closeUnifiedTab(key)
+  })
+}
+
+async function detachUnifiedTab(key: string) {
+  const tab = knowledgeTabs.tabs.find(item => item.key === key)
+  if (!tab || tab.kind !== 'drawing') return
+  if (knowledgeTabs.drawingBridge) {
+    await knowledgeTabs.drawingBridge.detachDrawing(tab.entityId, { floating: true })
+    return
+  }
+  if (desktopHost()?.drawingWindow) {
+    await useDrawingWindow().open(tab.entityId, { floating: true, revealOnFailure: true }).catch(() => {})
+  }
+}
+
+async function goDrawingsGalleryHome() {
+  if (section.value?.id === 'drawings' && knowledgeTabs.drawingBridge) {
+    await knowledgeTabs.drawingBridge.backToGallery()
+    return
+  }
+  await router.push('/drawings')
+}
+
+useContentTabClose(() => {
+  if (standaloneFloatingDrawing.value) return false
+  if (isAnyUnsavedPromptOpen()) return true
+  const key = activeUnifiedTabKey.value
+  if (!key) return false
+  if (unifiedBarBusy.value) return true
+  void closeUnifiedTab(key)
+  return true
+})
 let navigationTrigger: HTMLElement | null = null
 const mobileLibraryButton = ref<HTMLButtonElement | null>(null), mobileDirectoryButton = ref<HTMLButtonElement | null>(null)
 const librariesPanel = ref<HTMLElement | null>(null), directoryPanel = ref<HTMLElement | null>(null)
@@ -280,6 +672,9 @@ function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeB
 watch([pageVisible, () => route.fullPath], () => { libraryMenu.value?.close(); chatDocument.value = ''; movingDoc.value = null })
 function onWorkspaceDocMoved(payload: { docId: string; sourceKbId: string; targetKbId: string; targetParent: string | null }) {
   movingDoc.value = null
+  const memberKey = session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+  knowledgeTabs.syncDocKb(payload.docId, payload.targetKbId)
+  if (memberKey) updateKnowledgeDocumentKb(memberKey, payload.docId, payload.targetKbId)
   const targetKbName = data.kbById(payload.targetKbId)?.name || '目标知识库'
   toast(`已移动到「${targetKbName}」`, 'ri-folder-transfer-line')
 }
@@ -329,6 +724,7 @@ function onShortcut(event: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onShortcut))
 onBeforeUnmount(() => {
   createGeneration++
+  drawingReconcileGeneration++
   window.removeEventListener('keydown', onShortcut)
 })
 watch(narrow, () => closeMobile())
@@ -342,7 +738,10 @@ watch(() => `${session.account?.accountId ?? ''}:${session.userId}`, () => {
   libraryMenu.value?.close()
   trashOpen.value = false; showRemoved.value = false
   folderOpen.value = {}; indexOpen.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
+  notesMounted.value = section.value?.id === 'notes'
+  drawingsMounted.value = section.value?.id === 'drawings'
   createGeneration++
+  drawingReconcileGeneration++
   creating.value = false; saving.value = false; name.value = ''; description.value = ''; icon.value = 'wao-kb-icon-notebook'; error.value = ''
 }, { flush: 'sync' })
 
@@ -368,7 +767,8 @@ async function create() {
 </script>
 
 <template>
-  <div ref="workspace" class="knowledge-workspace bounded-workspace" :class="{ 'document-focused': documentFocus }">
+  <DrawingsGalleryView v-if="standaloneFloatingDrawing" />
+  <div v-else ref="workspace" class="knowledge-workspace bounded-workspace" :class="{ 'document-focused': documentFocus }">
     <div v-if="narrow && !documentFocus" class="mobile-workspace-bar mobile-toolbar" role="navigation" aria-label="知识库浏览">
       <button ref="mobileLibraryButton" type="button" aria-label="选择知识库" :aria-controls="`${paneId}-libraries`" :aria-expanded="mobileLibrary" @click="toggleLibraries"><i class="ri-book-2-line" aria-hidden="true" /><span>{{ section?.label || selectedName }}</span><i class="ri-arrow-down-s-line" aria-hidden="true" /></button>
       <button v-if="!selected && !section" ref="mobileDirectoryButton" type="button" aria-label="查看全部目录" :aria-controls="`${paneId}-directory`" :aria-expanded="mobileDirectory" @click="toggleDirectory"><i class="ri-list-check" aria-hidden="true" />目录</button>
@@ -415,24 +815,71 @@ async function create() {
       </nav>
       <PaneResizeHandle v-if="!narrow && librariesExpanded && !documentFocus" :storage-key="`wao:knowledge-list-width:${session.account?.accountId ?? ''}:${session.userId}`" label="知识库清单宽度" :default-width="defaultLibraryWidth" :max="520" @resize="libraryWidth = $event" />
     </aside>
-    <aside v-if="!selected && !section" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
-      <header class="directory-header"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
-      <div v-show="directoryExpanded" v-scroll-indicator class="all-tree" @contextmenu="showLibraryMenu($event)">
-        <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
-        <p v-if="keyword" class="tree-search-hint">“{{ query.trim() }}” 的匹配目录</p>
-        <section v-for="item in treeGroups" :key="item.kb.id" v-on="libraryMenuEvents(item.kb)" class="tree-library">
-          <button type="button" class="tree-library-title" :title="item.kb.name" @click="open(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button>
-          <KnowledgeDirectoryTree :nodes="item.rows" :expanded="item.expanded" :label="`${item.kb.name}的目录`" :searching="!!keyword" :icon-of="documentIcon" @context="(event, node) => showLibraryMenu(event, item.kb, node)" @toggle="(key, expanded) => toggleNode(item.kb.id, key, expanded)" @open="open(item.kb.id, $event)" />
-        </section>
-        <p v-if="!treeGroups.length && keyword" class="navigation-empty">没有匹配的目录</p>
-      </div>
-    </aside>
-    <main class="workspace-content" :inert="mobileNavigationOpen || undefined">
-      <NotesView v-if="section?.id === 'notes'" gallery />
-      <DrawingsGalleryView v-else-if="section?.id === 'drawings'" />
-      <KbDetailView ref="detail" v-else-if="selected" :narrow="narrow"
-        :navigation-hidden="mobileNavigationOpen" @focus-change="documentFocus = $event" />
-      <section v-else v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
+    <div class="workspace-main">
+      <KnowledgeUnifiedTabBar
+        v-if="showUnifiedTabBar"
+        :inert="mobileNavigationOpen || undefined"
+        :tabs="unifiedTabItems"
+        :active-key="activeUnifiedTabKey"
+        :panel-id="unifiedPanelId"
+        :busy="unifiedBarBusy"
+        :show-gallery-home="section?.id === 'drawings'"
+        :gallery-home-active="section?.id === 'drawings' && !activeDrawingId"
+        :show-drawing-actions="showDrawingBarActions"
+        :can-detach-drawing="Boolean(knowledgeTabs.drawingBridge?.canDetach())"
+        :detach-disabled="Boolean(knowledgeTabs.drawingBridge?.isDetachMoving())"
+        :notes-actions="notesBarActions"
+        @select="selectUnifiedTab"
+        @close="closeUnifiedTab"
+        @rename="renameUnifiedTab"
+        @detach="detachUnifiedTab"
+        @contextmenu="openUnifiedTabContextMenu"
+        @gallery-home="goDrawingsGalleryHome"
+        @drawing-share="knowledgeTabs.drawingBridge?.openShareMenu($event)"
+        @drawing-export="knowledgeTabs.drawingBridge?.openExportMenu($event)"
+        @drawing-fullscreen="knowledgeTabs.drawingBridge?.toggleFullscreen()"
+        @drawing-more="knowledgeTabs.drawingBridge?.openMoreMenu($event)"
+        @drawing-detach="activeDrawingId && knowledgeTabs.drawingBridge?.detachDrawing(activeDrawingId)"
+        @notes-create="knowledgeTabs.notesBridge?.openQuickCreate()"
+        @notes-read="knowledgeTabs.notesBridge?.startReading()"
+        @notes-reload="knowledgeTabs.notesBridge?.reload()"
+        @notes-settings="knowledgeTabs.notesBridge?.openSettings()"
+        @notes-trash="knowledgeTabs.notesBridge?.openTrash()"
+      />
+      <div class="workspace-body">
+        <aside v-if="!selected && !section" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
+          <header class="directory-header"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
+          <div v-show="directoryExpanded" v-scroll-indicator class="all-tree" @contextmenu="showLibraryMenu($event)">
+            <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
+            <p v-if="keyword" class="tree-search-hint">“{{ query.trim() }}” 的匹配目录</p>
+            <section v-for="item in treeGroups" :key="item.kb.id" v-on="libraryMenuEvents(item.kb)" class="tree-library">
+              <button type="button" class="tree-library-title" :title="item.kb.name" @click="open(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i class="ri-arrow-right-s-line" aria-hidden="true" /></button>
+              <KnowledgeDirectoryTree :nodes="item.rows" :expanded="item.expanded" :label="`${item.kb.name}的目录`" :searching="!!keyword" :icon-of="documentIcon" @context="(event, node) => showLibraryMenu(event, item.kb, node)" @toggle="(key, expanded) => toggleNode(item.kb.id, key, expanded)" @open="open(item.kb.id, $event)" />
+            </section>
+            <p v-if="!treeGroups.length && keyword" class="navigation-empty">没有匹配的目录</p>
+          </div>
+        </aside>
+        <main :id="unifiedPanelId" class="workspace-content" :inert="mobileNavigationOpen || undefined">
+          <NotesView
+            v-if="notesMounted"
+            v-show="section?.id === 'notes'"
+            gallery
+            :unified-tabs="showUnifiedTabBar"
+          />
+          <DrawingsGalleryView
+            v-if="drawingsMounted"
+            v-show="section?.id === 'drawings'"
+            unified-tabs
+          />
+          <KbDetailView
+            v-if="selected"
+            ref="detail"
+            unified-tabs
+            :narrow="narrow"
+            :navigation-hidden="mobileNavigationOpen"
+            @focus-change="documentFocus = $event"
+          />
+          <section v-else-if="!section" v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
         <div class="home-inner">
           <header class="home-header">
             <div class="home-title"><span class="home-title-icon" aria-hidden="true"><i class="ri-book-open-line" /></span><div><h1>知识库</h1><p>{{ libraries.length }} 个知识库<span aria-hidden="true"> · </span>{{ totalDocuments }} 篇文档</p></div><WaoButton class="home-create" @click="startCreate"><i class="ri-add-line" aria-hidden="true" />新增知识库</WaoButton></div>
@@ -472,7 +919,9 @@ async function create() {
           </section>
         </div>
       </section>
-    </main>
+        </main>
+      </div>
+    </div>
     <ContextActionMenu ref="libraryMenu" />
     <ChatShareDialog v-if="chatDocument" :key="chatDocument" :source="{ kind: 'document', id: chatDocument }" @close="chatDocument = ''" />
     <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
@@ -541,6 +990,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .tree-library-title { display: flex; align-items: center; gap: var(--wao-space-1); width: 100%; min-height: 36px; padding: 6px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; text-align: left; font-weight: var(--wao-weight-heading); }
 .tree-library-title:hover { background: var(--wao-bg-hover); }
 .tree-library-title span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.workspace-body { flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .workspace-content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; container: kb-workspace / inline-size; }
 .workspace-content :deep(.kb-detail) { height: 100%; }
 .knowledge-home { height: 100%; overflow: auto; padding: var(--wao-space-2); background: var(--wao-bg-sub); }
@@ -586,7 +1037,7 @@ time { color: var(--wao-text-3); font-size: var(--wao-font-caption); flex-shrink
 .create-form { padding: var(--wao-space-3); display: grid; gap: var(--wao-space-2); }
 .create-form > [role='alert'] { color: var(--wao-danger-strong); margin: 0; font-size: var(--wao-font-help); }
 .mobile-workspace-bar { display: none; }
-.mobile-backdrop { position: absolute; inset: 44px 0 0; z-index: 5; padding: 0; border: 0; background: var(--wao-mask-bg); }
+.mobile-backdrop { position: absolute; inset: 44px 0 0; z-index: 25; padding: 0; border: 0; background: var(--wao-mask-bg); }
 @container app-main (max-width: 1200px) { .knowledge-home { padding-inline: var(--wao-space-3); } .home-search kbd { display: none; } }
 @container app-main (max-width: 900px) {
   .knowledge-workspace { flex-direction: column; }
@@ -594,7 +1045,7 @@ time { color: var(--wao-text-3); font-size: var(--wao-font-caption); flex-shrink
   .mobile-workspace-bar button { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 44px; padding: 0 var(--wao-space-1); border: 0; background: transparent; }
   .mobile-workspace-bar button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-workspace-bar .mobile-add { min-width: 44px; margin-left: auto; flex-shrink: 0; }
-  .libraries, .home-directory { position: absolute; inset: 44px auto 0 0; width: min(300px, calc(100% - 32px)) !important; max-width: none; z-index: 6; box-shadow: var(--wao-shadow-pop); }
+  .libraries, .home-directory { position: absolute; inset: 44px auto 0 0; width: min(300px, calc(100% - 32px)) !important; max-width: none; z-index: 26; box-shadow: var(--wao-shadow-pop); }
   .libraries.collapsed, .home-directory.collapsed { display: none; }
   .home-directory :deep(.pane-resize-handle) { display: none; }
   .knowledge-home { padding: var(--wao-space-3) var(--wao-space-2); }
