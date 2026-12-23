@@ -12,7 +12,21 @@ import { nowIso } from '@/utils/time'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
 import CountdownsView from '@/views/CountdownsView.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import WaoSwitch from '@/components/ui/WaoSwitch.vue'
+import TimeAnchorSettingsModal from '@/components/calendar/TimeAnchorSettingsModal.vue'
+import { useTimeAnchorsStore } from '@/stores/timeAnchors'
+import {
+  activeAnchorsForDate,
+  anchorRelativeDescription,
+  anchorScheduleSummary,
+  anchorToneCssVars,
+  computeTimelineAnchorLayout,
+  dismissedAnchorsForDate,
+  parseTimeMinutes,
+  summarizeTimeAnchorsMenuCaption,
+  type TimeAnchor,
+} from '@/utils/timeAnchors'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import { vScrollIndicator } from '@/utils/scrollbar'
 import {
@@ -95,6 +109,115 @@ const preferences = usePreferenceStore()
 const router = useRouter()
 const route = useRoute()
 const weather = useWeatherStore()
+const timeAnchors = useTimeAnchorsStore()
+const showTimeAnchorsConfig = ref(false)
+const timeAnchorEditId = ref<string | null>(null)
+const activeAnchorPopover = ref<{ anchor: TimeAnchor; dayIso: string; anchorEl: HTMLElement } | null>(null)
+const hoveredEventRange = ref<{ dayIso: string; startMin: number; endMin: number } | null>(null)
+
+const timeAnchorsMenuCaption = computed(() =>
+  summarizeTimeAnchorsMenuCaption(timeAnchors.config, timeAnchors.loadError, timeAnchors.loading),
+)
+const dismissedTodayAnchors = computed(() =>
+  agendaOwner.value ? dismissedAnchorsForDate(timeAnchors.config, data.today) : [],
+)
+
+function openTimeAnchorsConfig(expandId: string | null = null, event?: Event) {
+  ;(event?.currentTarget as HTMLElement | null)?.closest('details')?.removeAttribute('open')
+  activeAnchorPopover.value = null
+  timeAnchorEditId.value = expandId
+  showTimeAnchorsConfig.value = true
+}
+
+function openAnchorPopover(anchor: TimeAnchor, dayIso: string, event: Event) {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  if (
+    activeAnchorPopover.value &&
+    activeAnchorPopover.value.anchor.id === anchor.id &&
+    activeAnchorPopover.value.dayIso === dayIso
+  ) {
+    activeAnchorPopover.value = null
+    return
+  }
+  activeAnchorPopover.value = { anchor, dayIso, anchorEl: el }
+}
+
+async function dismissAnchorToday(anchorId: string) {
+  activeAnchorPopover.value = null
+  await timeAnchors.dismissForDate(anchorId, data.today)
+}
+
+async function restoreDismissedTodayAnchors() {
+  await timeAnchors.restoreDismissedForDate(data.today)
+}
+
+function dayAnchorList(dateIso: string): TimeAnchor[] {
+  if (!agendaOwner.value) return []
+  return activeAnchorsForDate(timeAnchors.config, {
+    dateIso,
+    todayIso: data.today,
+    holidays: holidayEvents.value,
+    workSchedule: workSchedule.value,
+    attendanceStatus: dayAttendance(dateIso).status,
+    isOwner: Boolean(agendaOwner.value),
+    localVisible: timeAnchors.localVisible,
+  })
+}
+
+const timelineAnchorLayouts = computed(() => {
+  const map = new Map<string, ReturnType<typeof computeTimelineAnchorLayout>>()
+  if (!agendaOwner.value || (viewMode.value !== 'day' && viewMode.value !== 'week')) return map
+  for (const day of timelineDays.value) {
+    const anchors = dayAnchorList(day.iso)
+    map.set(
+      day.iso,
+      computeTimelineAnchorLayout(anchors, {
+        hourPx: hourPx.value,
+        timelineStartMin: TIMELINE_START_MIN,
+        timelineEndMin: TIMELINE_END_MIN,
+        isToday: day.isToday,
+        nowMinutes: nowMinutes.value,
+        showNowLine: showNowLine.value,
+      }),
+    )
+  }
+  return map
+})
+
+function isAnchorOverlappedByHoveredEvent(dayIso: string, anchorMin: number): boolean {
+  const hovered = hoveredEventRange.value
+  if (!hovered || hovered.dayIso !== dayIso) return false
+  return anchorMin >= hovered.startMin - 20 && anchorMin <= hovered.endMin + 20
+}
+
+function onTimelineEventMouseEnter(event: CalEvt) {
+  const range = visibleEventRange(event)
+  hoveredEventRange.value = { dayIso: event.date, startMin: range.start, endMin: range.end }
+}
+
+function onTimelineEventMouseLeave() {
+  hoveredEventRange.value = null
+}
+
+const dayInspectorAnchors = computed(() => {
+  const day = dayInspectorDay.value
+  if (!day || !agendaOwner.value) return []
+  return dayAnchorList(day.iso)
+})
+
+async function scrollToAnchorTime(hhmm: string) {
+  const mins = parseTimeMinutes(hhmm)
+  if (mins === null) return
+  if (viewMode.value !== 'week' && viewMode.value !== 'day') viewMode.value = 'day'
+  await nextTick()
+  const card = calendarRoot.value?.querySelector<HTMLElement>('[data-task-scroll="calendar-content"]')
+  if (!card) return
+  const targetMin = Math.max(TIMELINE_START_MIN, mins - 60)
+  const fitsWithoutScroll = card.clientHeight > 0 && card.scrollHeight <= card.clientHeight + 1
+  card.scrollTop = fitsWithoutScroll ? 0 : timelinePosition(card, targetMin)
+  rememberCalendarScroll.rememberElement(card)
+}
 const weatherPanel = ref<InstanceType<typeof WeatherPanel> | null>(null)
 const attendancePanel = ref<InstanceType<typeof AttendancePanel> | null>(null)
 const sources = useCalendarSources()
@@ -308,6 +431,7 @@ const calendarPoller = createVisibilityPoller(() => Promise.all([
 onMounted(() => {
   void loadWorkSchedule()
   void loadHolidaySettings()
+  void timeAnchors.load()
   calendarPoller.start(false)
 })
 onBeforeUnmount(calendarPoller.stop)
@@ -319,8 +443,13 @@ watch(() => sources.owner, () => {
   holidaySettings.value = null
   workSchedule.value = defaultAlternateWorkWeek(data.today)
   showWorkScheduleConfig.value = false
+  showTimeAnchorsConfig.value = false
+  timeAnchorEditId.value = null
+  activeAnchorPopover.value = null
+  hoveredEventRange.value = null
   void loadWorkSchedule()
   void loadHolidaySettings()
+  void timeAnchors.load(true)
 })
 
 // ---------- 图例：固定来源 ----------
@@ -1855,6 +1984,8 @@ watch([viewMode, selectedDate], () => {
   cancelResize()
   selecting.value = null
   selectedDayEventKey.value = null
+  activeAnchorPopover.value = null
+  hoveredEventRange.value = null
 })
 watch(plannerIdentity,()=>{
   draggingAgenda.value=undefined
@@ -2125,6 +2256,18 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <button class="calendar-visibility-toggle work-week-visibility dot-workweek" type="button" role="switch" aria-label="显示大小周标记" :aria-checked="showWorkWeek" title="只控制日程标记，不关闭大小周配置" @click="showWorkWeek = !showWorkWeek"><span class="feishu-check-box" :class="{ checked: showWorkWeek }" aria-hidden="true"><i class="ri-check-line" /></span><span class="source-label">大小周</span></button>
               <button class="calendar-visibility-toggle attendance-toggle dot-attendance" type="button" role="switch" aria-label="显示我的考勤" :aria-checked="attendanceMode" title="显示或隐藏我的考勤" @click="toggleAttendanceMode"><span class="feishu-check-box" :class="{ checked: attendanceMode }" aria-hidden="true"><i class="ri-check-line" /></span><span class="source-label">考勤</span></button>
             </div>
+            <label v-if="agendaOwner" class="source-check anchor-sidebar-toggle">
+              <span class="source-label">时间锚点</span>
+              <WaoSwitch
+                :model-value="timeAnchors.localVisible"
+                aria-label="显示时间锚点"
+                @update:model-value="timeAnchors.setLocalVisible($event)"
+              />
+            </label>
+            <div v-if="dismissedTodayAnchors.length > 0" class="anchor-sidebar-dismissed">
+              <span>今天已忽略 {{ dismissedTodayAnchors.length }} 项</span>
+              <button type="button" class="anchor-sidebar-restore" @click="restoreDismissedTodayAnchors">恢复显示</button>
+            </div>
             <label v-if="agendaOwner && !unavailable" class="source-check rhythm-check dot-personal">
               <input v-model="showRhythm" class="feishu-check-input" type="checkbox" />
               <span class="feishu-check-box" :class="{ checked: showRhythm }" aria-hidden="true"><i class="ri-check-line" /></span>
@@ -2224,6 +2367,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <button class="holiday-settings-entry" type="button" aria-label="节日设置" @click="openHolidaySettings"><i class="ri-earth-line" aria-hidden="true"></i><span><b>节日设置</b><small v-if="holidaySettings">{{ holidaySettings.selectedInternationalCategories.length }} 类国际节日</small></span></button>
               <button type="button" aria-label="日期记录管理" @click="legacyDateManager = true"><i class="ri-calendar-event-line" aria-hidden="true"></i><span><b>日期记录</b><small>倒数日、纪念日与生日</small></span></button>
               <button class="work-schedule" type="button" aria-label="大小周工作制配置" @click="openWorkScheduleConfig"><span class="cd-dot" :style="{ background: workScheduleState.dot }"></span><span><b>大小周配置</b><small>{{ workScheduleState.label }}</small></span></button>
+              <button v-if="agendaOwner" class="time-anchors-menu-entry" type="button" aria-label="时间锚点配置" @click="openTimeAnchorsConfig(null, $event)"><i class="ri-compass-3-line" aria-hidden="true"></i><span><b>时间锚点</b><small>{{ timeAnchorsMenuCaption }}</small></span></button>
             </div></details>
           </div>
         </div>
@@ -2427,6 +2571,90 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
               <div v-for="block in visibleRhythmBlocks" :key="block.id" class="rhythm-bg" :style="rhythmStyle(block)">
                 <button type="button" :title="block.start+'–'+block.end+' · 创建日程'" @click="useBlock(day.iso,block)">＋ {{ block.title }}</button>
               </div>
+              <template v-if="timelineAnchorLayouts.get(day.iso)">
+                <div
+                  v-if="timelineAnchorLayouts.get(day.iso)!.twilight"
+                  class="anchor-twilight"
+                  :class="{ 'is-arrived': timelineAnchorLayouts.get(day.iso)!.twilight!.arrived }"
+                  :style="{
+                    top: `${timelineAnchorLayouts.get(day.iso)!.twilight!.topPx}px`,
+                    ...anchorToneCssVars(timelineAnchorLayouts.get(day.iso)!.twilight!.tone),
+                  }"
+                  aria-hidden="true"
+                />
+                <div
+                  v-for="item in timelineAnchorLayouts.get(day.iso)!.items"
+                  :key="`anchor-line-${day.iso}-${item.anchor.id}`"
+                  class="anchor-line"
+                  :class="[`phase-${item.phase.phase}`, { 'is-solid': item.phase.isSolid }]"
+                  :style="{
+                    top: `${item.topPx}px`,
+                    '--anchor-line-opacity': String(item.phase.lineOpacity),
+                    ...anchorToneCssVars(item.anchor.tone),
+                  }"
+                  aria-hidden="true"
+                />
+                <div
+                  v-if="timelineAnchorLayouts.get(day.iso)!.earlyAnchors.length && (viewMode === 'day' || day.isToday)"
+                  class="anchor-early-rail"
+                >
+                  <button
+                    v-for="early in timelineAnchorLayouts.get(day.iso)!.earlyAnchors"
+                    :key="`anchor-early-${day.iso}-${early.id}`"
+                    type="button"
+                    class="anchor-early-chip"
+                    :data-anchor-id="early.id"
+                    :style="anchorToneCssVars(early.tone)"
+                    :title="`${early.time} ${early.title} · 早于 07:00 时间轴起点，点击管理`"
+                    @mousedown.stop
+                    @click.stop="openAnchorPopover(early, day.iso, $event)"
+                  >
+                    <span class="anchor-early-arrow" aria-hidden="true">↑</span>
+                    <span class="wao-tabular">{{ early.time }}</span>
+                    <span class="anchor-pill-title">{{ early.title }}</span>
+                  </button>
+                </div>
+                <template v-for="item in timelineAnchorLayouts.get(day.iso)!.items" :key="`anchor-pill-${day.iso}-${item.anchor.id}`">
+                  <button
+                    v-if="viewMode === 'day' || day.isToday"
+                    type="button"
+                    class="anchor-pill"
+                    :class="[
+                      `phase-${item.phase.phase}`,
+                      {
+                        'has-surface': item.phase.hasSurface,
+                        'is-event-hovered': isAnchorOverlappedByHoveredEvent(day.iso, item.minutes),
+                      },
+                    ]"
+                    :data-anchor-id="item.anchor.id"
+                    :data-anchor-phase="item.phase.phase"
+                    :aria-expanded="activeAnchorPopover?.anchor.id === item.anchor.id && activeAnchorPopover?.dayIso === day.iso"
+                    :title="`${item.anchor.time} ${item.anchor.title} · ${anchorScheduleSummary(item.anchor)} · ${anchorRelativeDescription(item.anchor, nowMinutes, day.isToday)}`"
+                    :style="{
+                      top: `${item.pillTopPx}px`,
+                      right: `calc(var(--anchor-pill-right, 8px) + ${-item.offsetX}px)`,
+                      '--anchor-pill-opacity': String(item.phase.pillOpacity),
+                      ...anchorToneCssVars(item.anchor.tone),
+                    }"
+                    @mousedown.stop
+                    @click.stop="openAnchorPopover(item.anchor, day.iso, $event)"
+                  >
+                    <span class="anchor-pill-dot" aria-hidden="true" />
+                    <span class="anchor-pill-time wao-tabular">{{ item.anchor.time }}</span>
+                    <span class="anchor-pill-title">{{ item.anchor.title }}</span>
+                    <span v-if="item.phase.suffix" class="anchor-pill-suffix wao-tabular">{{ item.phase.suffix }}</span>
+                  </button>
+                  <span
+                    v-else
+                    class="anchor-week-tick"
+                    :style="{
+                      top: `${item.topPx}px`,
+                      ...anchorToneCssVars(item.anchor.tone),
+                    }"
+                    :title="`${item.anchor.time} ${item.anchor.title}（${anchorScheduleSummary(item.anchor)}）`"
+                  />
+                </template>
+              </template>
               <div v-if="day.iso===nowClock.slice(0,10) && showNowLine" class="now-line" :style="{top:minuteToTopPx(nowMinutes)+'px'}"><time>{{ nowClock.slice(11,16) }}</time></div>
               <div v-if="selectionStyle(day.iso)" class="time-selection" :style="selectionStyle(day.iso)!">
                 <span class="sel-title">添加日程</span>
@@ -2456,6 +2684,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                 :style="eventStyle(event)"
                 :title="event.taskId ? '拖动调整执行时间；右键精确安排；点击打开任务' : `${event.title}（${displayEventStart(event)} - ${displayEventEnd(event)}）`"
                 @contextmenu="event.taskId && ($event.preventDefault(),editCalendarTask(event.taskId))"
+                @mouseenter="onTimelineEventMouseEnter(event)"
+                @mouseleave="onTimelineEventMouseLeave"
                 @mousedown.stop
                 @pointerdown.stop="beginEventPointerDrag(event, $event)"
                 @click="onTimelineEventClick(event)"
@@ -2515,6 +2745,17 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             <span>{{ dayInspectorTimedEvents.length }} 项时间日程</span>
             <span v-if="dayInspectorAllDayEvents.length">· {{ dayInspectorAllDayEvents.length }} 项全天事项</span>
             <span v-if="dayInspectorWeather">· {{ dayInspectorWeather.title }}</span>
+            <button
+              v-for="anchor in dayInspectorAnchors"
+              :key="`ins-anchor-${anchor.id}`"
+              type="button"
+              class="day-inspector-anchor-note"
+              :style="anchorToneCssVars(anchor.tone)"
+              :title="`定位到 ${anchor.time} ${anchor.title}`"
+              @click="scrollToAnchorTime(anchor.time)"
+            >
+              · {{ anchor.title }} <span class="wao-tabular">{{ anchor.time }}</span>
+            </button>
           </div>
         </div>
 
@@ -2821,6 +3062,63 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
     <SettingsDialogShell v-if="legacyDateManager" title="日期记录" @close="legacyDateManager = false; loadRoutineDates()">
       <CountdownsView />
     </SettingsDialogShell>
+
+    <WaoPopover
+      v-if="activeAnchorPopover"
+      :anchor="activeAnchorPopover.anchorEl"
+      width="220px"
+      aria-label="时间锚点操作"
+      @close="activeAnchorPopover = null"
+    >
+      <div class="anchor-popover-card" :style="anchorToneCssVars(activeAnchorPopover.anchor.tone)">
+        <div class="anchor-popover-head">
+          <span class="anchor-popover-title">
+            <span class="anchor-pill-dot" aria-hidden="true" />
+            <span class="wao-tabular">{{ activeAnchorPopover.anchor.time }}</span>
+            <span>{{ activeAnchorPopover.anchor.title }}</span>
+          </span>
+          <span class="anchor-popover-badge">
+            {{ activeAnchorPopover.anchor.kind === 'deadline' ? '底线型' : '节点型' }}
+          </span>
+        </div>
+        <p class="anchor-popover-meta">
+          {{ anchorScheduleSummary(activeAnchorPopover.anchor) }} ·
+          {{ anchorRelativeDescription(activeAnchorPopover.anchor, nowMinutes, activeAnchorPopover.dayIso === data.today) }}
+        </p>
+        <div class="anchor-popover-actions">
+          <button
+            v-if="activeAnchorPopover.dayIso === data.today"
+            type="button"
+            class="anchor-pop-btn"
+            @click="dismissAnchorToday(activeAnchorPopover.anchor.id)"
+          >
+            <i class="ri-eye-off-line" aria-hidden="true" />今天先忽略
+          </button>
+          <button
+            type="button"
+            class="anchor-pop-btn"
+            @click="openTimeAnchorsConfig(activeAnchorPopover.anchor.id)"
+          >
+            <i class="ri-edit-line" aria-hidden="true" />编辑此锚点
+          </button>
+          <button
+            type="button"
+            class="anchor-pop-btn"
+            @click="openTimeAnchorsConfig(null)"
+          >
+            <i class="ri-settings-3-line" aria-hidden="true" />管理全部锚点
+          </button>
+        </div>
+      </div>
+    </WaoPopover>
+
+    <TimeAnchorSettingsModal
+      v-if="showTimeAnchorsConfig"
+      :initial-expand-id="timeAnchorEditId"
+      :work-schedule-enabled="workSchedule.enabled"
+      :today="data.today"
+      @close="showTimeAnchorsConfig = false; timeAnchorEditId = null"
+    />
 
     <!-- 国际节日范围配置 -->
     <template v-if="showHolidaySettings">
@@ -3440,6 +3738,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
 }
 .time-day {
   position: relative;
+  z-index: 1;
   height: 782px;
   box-sizing: border-box;
   border-left: 1px solid var(--wao-divider);
@@ -3497,7 +3796,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   position: absolute;
   left: 4px;
   right: 4px;
-  z-index: var(--ev-z, 3);
+  z-index: calc(var(--ev-z, 3) + 2);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -5184,5 +5483,297 @@ button.holiday-status { cursor: pointer; }
   .agenda-sidebar .planner-toggle { padding-inline:var(--wao-space-2); }
   .agenda-sidebar :deep(.mini-grid button) { width:100%; min-height:36px; }
   .agenda-sidebar :deep(.mini-head button) { min-width:44px; min-height:44px; }
+}
+
+/* ---------- 个人时间锚点与底线轻暮区（纯画布弱感知，全部复用 tokens.css 语义变量） ---------- */
+.anchor-sidebar-toggle {
+  justify-content: space-between;
+  margin-top: 4px;
+  padding-right: 8px;
+}
+.anchor-sidebar-dismissed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  padding: 4px 8px 4px 18px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.anchor-sidebar-restore {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+.anchor-sidebar-restore:hover {
+  background: var(--wao-primary-soft);
+}
+.anchor-twilight {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--anchor-twilight);
+  transition: opacity 0.25s ease, background-color 0.25s ease;
+}
+.anchor-twilight.is-arrived::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 12px;
+  background: linear-gradient(180deg, var(--anchor-twilight-edge), transparent);
+}
+.anchor-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  pointer-events: none;
+  border-top: 1px dashed var(--anchor-line);
+  opacity: var(--anchor-line-opacity, 0.42);
+  transition: opacity 0.25s ease, border-color 0.25s ease;
+}
+.anchor-line.phase-approaching,
+.anchor-line.phase-arrived {
+  border-top-color: var(--anchor-line-active);
+}
+.anchor-line.is-solid {
+  border-top-style: solid;
+  border-top-width: 1.5px;
+}
+.anchor-early-rail {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  z-index: 16;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+  pointer-events: none;
+}
+.anchor-early-chip {
+  pointer-events: auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 8px;
+  border: 1px solid var(--anchor-pill-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--anchor-pill-bg);
+  color: var(--anchor-text);
+  font-size: var(--wao-cal-event-time-size);
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.anchor-early-chip:hover,
+.anchor-early-chip:focus-visible {
+  border-color: var(--anchor-line-active);
+  outline: none;
+}
+.anchor-early-arrow {
+  font-weight: var(--wao-weight-heading);
+}
+.anchor-pill {
+  --anchor-pill-right: 8px;
+  position: absolute;
+  right: var(--anchor-pill-right);
+  z-index: 16;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--anchor-text);
+  font-size: var(--wao-cal-event-time-size);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: var(--anchor-pill-opacity, 0.65);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition: opacity 0.22s ease, right 0.22s ease, top 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
+}
+.timeline:not(.single) .anchor-pill {
+  --anchor-pill-right: 4px;
+  gap: 3px;
+  max-width: calc(100% - 6px);
+  padding: 2px 6px;
+}
+.anchor-pill.has-surface {
+  background: var(--anchor-pill-bg);
+  border-color: var(--anchor-pill-border);
+}
+.anchor-pill.is-event-hovered {
+  opacity: 0.25;
+}
+.anchor-pill:hover,
+.anchor-pill:focus-visible {
+  opacity: 1;
+  background: var(--anchor-pill-bg);
+  border-color: var(--anchor-pill-border);
+  outline: none;
+}
+.anchor-pill:focus-visible {
+  box-shadow: var(--wao-focus-ring);
+}
+.anchor-pill-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--anchor-line-active);
+  flex-shrink: 0;
+}
+.anchor-pill-time {
+  font-weight: var(--wao-weight-heading);
+  flex-shrink: 0;
+}
+.anchor-pill-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.anchor-pill-suffix {
+  flex-shrink: 0;
+  opacity: 0.92;
+}
+.anchor-week-tick {
+  position: absolute;
+  right: 2px;
+  z-index: 6;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.anchor-week-tick::after {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--anchor-line-active);
+  opacity: 0.6;
+}
+.day-inspector-anchor-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: var(--wao-radius-checkbox);
+  background: transparent;
+  color: var(--anchor-text);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+  opacity: 0.85;
+}
+.day-inspector-anchor-note:hover {
+  opacity: 1;
+  background: var(--anchor-pill-bg);
+}
+.anchor-popover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.anchor-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.anchor-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+.anchor-popover-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--anchor-pill-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--anchor-pill-bg);
+  color: var(--anchor-text);
+  font-size: var(--wao-font-caption);
+}
+.anchor-popover-meta {
+  margin: 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.45;
+}
+.anchor-popover-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--wao-divider);
+}
+.anchor-pop-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  text-align: left;
+  cursor: pointer;
+}
+.anchor-pop-btn:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+@media (max-width: 760px) {
+  .anchor-pill {
+    max-width: min(176px, calc(100% - 16px));
+    padding: 2px 7px;
+  }
+  .anchor-pill::after,
+  .anchor-early-chip::after {
+    content: '';
+    position: absolute;
+    inset: -11px -4px;
+  }
+  .anchor-pill-title {
+    max-width: 6em;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .anchor-twilight,
+  .anchor-line,
+  .anchor-pill {
+    transition: none;
+  }
 }
 </style>

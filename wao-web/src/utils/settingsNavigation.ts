@@ -83,6 +83,7 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['quiet', 'appearance', '安静陪伴', '暂停 互动 关闭伙伴'],
   ['celebration', 'appearance', '庆祝动画', '纸屑 完成任务 创建项目'],
   ['week-start', 'calendar', '每周起始日', '一周开始 星期一 星期日 周一 周日 本周 周起始日 日历'],
+  ['time-anchors', 'calendar', '个人时间锚点', '时间锚点 下班 DDL 出门时间 作息 边界 刻度线'],
   ['home-dates', 'reminders', '首页日期提醒', '首页轻提醒 生日 纪念日 二十四节气 日历'],
   ['discovery', 'notes', '小记顺手发现', '自动发现 小记发现'],
   ['display', 'notes', '显示与图片', '系统文章颜色'],

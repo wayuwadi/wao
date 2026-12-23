@@ -17,6 +17,9 @@ import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSett
 import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
+import TimeAnchorSettingsModal from '@/components/calendar/TimeAnchorSettingsModal.vue'
+import { useTimeAnchorsStore } from '@/stores/timeAnchors'
+import { summarizeTimeAnchorsMenuCaption } from '@/utils/timeAnchors'
 import NoteAiSettingsForm from '@/components/notes/NoteAiSettingsForm.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -53,6 +56,14 @@ const session = useSessionStore()
 const theme = useTheme()
 const waoTime = useWaoTimeGlobal()
 const waoTimeSettingsOpen = ref(false)
+const timeAnchors = useTimeAnchorsStore()
+const timeAnchorsModalOpen = ref(false)
+const timeAnchorsSummary = computed(() =>
+  summarizeTimeAnchorsMenuCaption(timeAnchors.config, timeAnchors.loadError, timeAnchors.loading),
+)
+onMounted(() => {
+  void timeAnchors.load()
+})
 const preferences = usePreferenceStore()
 const ui = useUiStore()
 const router = useRouter()
@@ -771,6 +782,13 @@ async function bindFeishu() {
                 />
                 <span v-if="personalPreferenceSaving === 'weekStart'" class="row-saving">保存中…</span>
               </div>
+              <div class="pref-row" data-field="time-anchors">
+                <div class="pref-main">
+                  <div class="pref-name">个人时间锚点</div>
+                  <div class="pref-desc">在日程日/周时间轴叠加弱感知时刻标尺（如最晚出门、下班 DDL），仅本人可见。{{ timeAnchorsSummary ? `当前：${timeAnchorsSummary}` : '' }}</div>
+                </div>
+                <WaoButton variant="secondary" size="small" @click="timeAnchorsModalOpen = true">管理时间锚点</WaoButton>
+              </div>
             </template>
             <template v-else-if="section.id === 'shortcuts'">
               <GlobalQuickShortcutsPanel data-field="global-quick-shortcuts" />
@@ -811,6 +829,7 @@ async function bindFeishu() {
 
       </div>
     </div>
+    <TimeAnchorSettingsModal v-if="timeAnchorsModalOpen" @close="timeAnchorsModalOpen = false" />
   </div>
 </template>
 

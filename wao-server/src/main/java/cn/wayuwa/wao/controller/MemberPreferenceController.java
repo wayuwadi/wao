@@ -23,7 +23,7 @@ public class MemberPreferenceController {
     private static final String FALLBACK_OWNER = "wg";
     private static final int MAX_VALUE_LENGTH = 4000;
     private static final java.util.Set<String> VERSIONED_KEYS = java.util.Set.of(
-            "todo-named-filters-v1", "todo-list-folders-v1", "material-library-v1");
+            "todo-named-filters-v1", "todo-list-folders-v1", "material-library-v1", "calendar-time-anchors-v1");
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private cn.wayuwa.wao.service.NoteAiSettingsService noteSettings;
