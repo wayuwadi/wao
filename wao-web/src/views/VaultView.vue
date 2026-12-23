@@ -785,27 +785,29 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     <i class="ri-check-line" aria-hidden="true" />已保存
                   </span>
                   <span v-else class="vc-updated">{{ it.updated }}</span>
-                  <button
-                    v-if="!textField(ensureDraft(it).site).trim() && !expandedSiteIds[it.id]"
-                    type="button"
-                    class="vc-add-site-btn"
-                    title="补充网址"
-                    aria-label="补充网址"
-                    @click="openSiteField(it.id)"
-                  >
-                    <i class="ri-link" aria-hidden="true" />补充网址
-                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                class="vc-del-btn"
-                title="删除条目"
-                aria-label="删除条目"
-                @click="deleteItem(it)"
-              >
-                <i class="ri-delete-bin-line" aria-hidden="true" />
-              </button>
+              <div class="vc-head-actions">
+                <button
+                  v-if="!textField(ensureDraft(it).site).trim() && !expandedSiteIds[it.id]"
+                  type="button"
+                  class="vc-add-site-btn"
+                  title="补充网址"
+                  aria-label="补充网址"
+                  @click="openSiteField(it.id)"
+                >
+                  <i class="ri-link" aria-hidden="true" /><span>补充网址</span>
+                </button>
+                <button
+                  type="button"
+                  class="vc-del-btn"
+                  title="删除条目"
+                  aria-label="删除条目"
+                  @click="deleteItem(it)"
+                >
+                  <i class="ri-delete-bin-line" aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             <div v-if="ensureDraft(it).error" class="inline-error" role="alert">
@@ -1355,6 +1357,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   opacity: 0.5;
 }
 .vc-head {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -1459,22 +1462,33 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   white-space: nowrap;
   color: var(--wao-text-3);
 }
+.vc-head-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
 .vc-add-site-btn {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
-  border: 0;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-checkbox);
-  background: transparent;
-  color: var(--wao-text-3);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
   font: inherit;
   font-size: var(--wao-font-caption);
   white-space: nowrap;
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 .vault-card:is(:hover, :focus-within) .vc-add-site-btn,
 .vc-add-site-btn:focus-visible {
@@ -1482,10 +1496,11 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
   pointer-events: auto;
 }
 .vc-add-site-btn:hover {
-  background: var(--wao-bg-hover);
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
 }
-@media (hover: none), (pointer: coarse) {
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
   .vc-add-site-btn {
     opacity: 1;
     pointer-events: auto;

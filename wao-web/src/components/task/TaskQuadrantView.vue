@@ -648,10 +648,20 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   }
   .quadrant-meta {
     display: flex;
-    max-width: 44%;
+    max-width: 54%;
+  }
+  .quadrant-meta :deep(.row-labels) {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+  .quadrant-meta :deep(.label-chip) {
+    max-width: 60px;
+    flex: 0 1 auto;
   }
   .quadrant-due {
     display: inline;
+    flex-shrink: 0;
   }
 }
 @container quadrant-view (min-width: 640px) {

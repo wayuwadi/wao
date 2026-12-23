@@ -222,11 +222,17 @@ describe('Batch 4 全站 UI 窄屏与模块一致性回归校验', () => {
     w.unmount()
   })
 
-  it('B-03 / B-06 / B-08 / B-09 / B-21 / B-22 / B-23 / B-24 / B-25 静态样式与防回退契约', () => {
+  it('B-03 / B-06 / B-08 / B-09 / B-14 / B-21 / B-22 / B-23 / B-24 / B-25 静态样式与防回退契约', () => {
     const quadrantSfc = readSfc('src/components/task/TaskQuadrantView.vue')
     expect(quadrantSfc).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\)/)
+    expect(quadrantSfc).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.quadrant-meta\s*:deep\(\.row-labels\)\s*\{[^}]*flex:\s*0\s+1\s+auto/)
+    expect(quadrantSfc).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.quadrant-due\s*\{[^}]*flex-shrink:\s*0/)
     expect(quadrantSfc).toMatch(/\.quadrant-meta\s*:deep\(\.row-labels\)\s*\{[^}]*flex-shrink:\s*0/)
     expect(quadrantSfc).toMatch(/\.quadrant-execution\s*\{[^}]*flex-shrink:\s*0/)
+
+    const calSfc = readSfc('src/views/CalendarView.vue')
+    expect(calSfc).toMatch(/durationToPx\(duration\)\s*<\s*36/)
+    expect(calSfc).toContain('MOBILE_MIN_HOUR_PX = 52')
 
     const followUpSfc = readSfc('src/components/task/TaskFollowUpLabel.vue')
     expect(followUpSfc).toMatch(/\.follow-up\s*\{[^}]*color:\s*var\(--wao-text-3\)/)
@@ -235,6 +241,15 @@ describe('Batch 4 全站 UI 窄屏与模块一致性回归校验', () => {
     expect(checklistSfc).toMatch(/\.task-meta\s*\{[^}]*color:\s*var\(--wao-text-3\)/)
     expect(checklistSfc).toContain('aria-label="返回任务列表"')
     expect(checklistSfc).toContain('detail-board-drawer')
+    expect(checklistSfc).toContain('mobileDetailDrawer')
+    expect(checklistSfc).toContain('showRowSelection')
+    expect(checklistSfc).toMatch(/\.detail-mobile-drawer\s+\.detail-header\s*\{[^}]*flex-wrap:\s*nowrap/)
+    expect(checklistSfc).toMatch(/\.task-list-trail\s*\{[^}]*flex-wrap:\s*nowrap/)
+
+    const vaultSfc = readSfc('src/views/VaultView.vue')
+    expect(vaultSfc).toContain('vc-head-actions')
+    expect(vaultSfc).toMatch(/<div class="vc-head-actions">[\s\S]*class="vc-add-site-btn"/)
+    expect(vaultSfc).not.toMatch(/<div class="vc-meta">[\s\S]*class="vc-add-site-btn"[\s\S]*<\/div>\s*<\/div>\s*<div class="vc-head-actions">/)
 
     const todoSfc = readSfc('src/views/TodoView.vue')
     expect(todoSfc).toMatch(/\.move-error\s*\{[^}]*background:\s*var\(--wao-warning-bg\)/)

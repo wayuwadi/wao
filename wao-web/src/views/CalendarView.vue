@@ -1261,7 +1261,7 @@ function displayEventEnd(event: CalEvt): string {
 function isShortTimelineEvent(event: CalEvt): boolean {
   const range = visibleEventRange(event)
   const duration = range.end - range.start
-  return duration < 50 || durationToPx(duration) < 42
+  return duration < 50 || durationToPx(duration) < 36
 }
 function eventStyle(event: CalEvt) {
   const { start, end } = visibleEventRange(event)
@@ -3502,7 +3502,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   align-items: stretch;
   min-height: 20px;
   overflow: hidden;
-  padding: 3px 6px;
+  padding: 2px 6px;
   border: 0;
   border-left: 3px solid;
   border-radius: var(--wao-radius-checkbox);
@@ -3555,7 +3555,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
   gap: 4px;
   font-size: var(--wao-cal-event-title-size);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.25;
   min-width: 0;
 }
 .ev-card-title-text {
