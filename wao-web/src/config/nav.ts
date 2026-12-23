@@ -314,6 +314,15 @@ export const FIXED_NAV_IDS = [
   'communication', 'todo', 'knowledge', 'files', 'vault',
   'calendar', 'navigation', 'lookup',
 ] as const satisfies readonly ModuleId[]
+/**
+ * 左侧主导航「知识库」图标的落点是「小记」（/notes），而不是上次阅读的知识库或文档。
+ * 仅用于主导航图标；聊天转存标识、分享卡片、命令面板、第二栏目录等仍直达各自的知识库或文档，
+ * 刷新、前进后退及悬浮窗口恢复也沿用既有路由，不经过这里。
+ */
+export const KNOWLEDGE_NAV_ENTRY_PATH = '/notes'
+export function mainNavigationPath(id: NavItemId, path: string): string {
+  return id === 'knowledge' ? KNOWLEDGE_NAV_ENTRY_PATH : path
+}
 export const FIXED_BUILTIN_MENUS: BuiltinMenuConfig[] = FIXED_NAV_IDS.map((id, index) => ({
   id, label: MODULES[id].label, icon: MODULES[id].icon,
   group: 'ROOT', order: (index + 1) * 10, visible: true, openMode: 'TAB', placement: 'MENU',
