@@ -7,7 +7,7 @@ import { useFavoritesStore } from '@/stores/favorites'
 import { useKnowledgeFavoritesStore } from '@/stores/knowledgeFavorites'
 import { seedDataStore } from './helpers/seedDataStore'
 import SideNav from '@/components/nav/SideNav.vue'
-import { FIXED_NAV_IDS } from '@/config/nav'
+import { FIXED_NAV_IDS, mainNavigationPath } from '@/config/nav'
 import { useNavStore } from '@/stores/nav'
 import { useSessionStore } from '@/stores/session'
 import type { AuthSession } from '@/api/auth'
@@ -190,7 +190,7 @@ describe('统一主菜单', () => {
     for (const id of FIXED_NAV_IDS) {
       const item = nav.itemMeta(id)!
       await w.get(`[aria-label="${item.label}"]`).trigger('click'); await flushPromises()
-      expect(router.currentRoute.value.path).toBe(item.path)
+      expect(router.currentRoute.value.path).toBe(mainNavigationPath(id, item.path))
     }
     useSessionStore().account = { member: { id: 'another-member' } } as AuthSession
     await flushPromises()

@@ -20,7 +20,7 @@ import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useConversations } from '@/stores/conversations'
 import { avatarUrl } from '@/api/conversations'
 import type { ContextAction } from '@/types/contextAction'
-import { FIXED_NAV_IDS, moduleTab, type NavItemId } from '@/config/nav'
+import { FIXED_NAV_IDS, mainNavigationPath, moduleTab, type NavItemId } from '@/config/nav'
 import { personalNavigationIcon } from '@/config/navigationIcons'
 import { chatLinkTabKey, useChatLinkTabs, type ChatLinkTab } from '@/stores/chatLinkTabs'
 import { useTabsStore } from '@/stores/tabs'
@@ -71,7 +71,8 @@ function go(id: NavItemId) {
   if (windows.keys.includes(id)) return windows.float(id)
   emit('navigate')
   const target = id === 'communication' ? conversations.unreadTarget : undefined
-  void router.push(target ? { path: meta.path, query: target } : meta.path)
+  const path = mainNavigationPath(id, meta.path)
+  void router.push(target ? { path, query: target } : path)
 }
 type QuickItem = 'communication' | 'todo'
 const preview = ref<QuickItem>()
