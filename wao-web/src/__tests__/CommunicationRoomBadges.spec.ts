@@ -144,12 +144,16 @@ describe('会话列表行右侧元信息：置顶与免打扰同时展示', () =
     expect(mute.classes()).toContain('ri-notification-off-line')
   })
 
-  it('置顶 + 免打扰：图钉与免打扰图标同时并排展示，时间在状态槽之外', async () => {
+  const kids = (el: { element: Element }) => [...el.element.children].map((c) => c.className.split(' ')[0])
+
+  it('置顶 + 免打扰：上下两行结构，图钉与免打扰图标并排在下行，时间在上行', async () => {
     const row = rowOf(await mountList(), '置顶免打扰群')
     expect(slotOf(row)).toEqual(['pin', 'mute'])
-    const end = row.get('.im-end')
-    expect([...end.element.children].map((el) => el.className.split(' ')[0])).toEqual(['im-time', 'im-status'])
-    expect(end.get('.im-time').text()).toBe('10:02')
+    expect(kids(row.get('.im-contact-head'))).toEqual(['im-clip', 'im-time'])
+    expect(kids(row.get('.im-contact-foot'))).toEqual(['im-clip', 'im-status'])
+    expect(row.get('.im-contact-head .im-time').text()).toBe('10:02')
+    expect(row.find('.im-contact-head .im-status').exists()).toBe(false)
+    expect(row.find('.im-end').exists()).toBe(false)
     expect(row.find('.im-badge').exists()).toBe(false)
   })
 
@@ -162,12 +166,13 @@ describe('会话列表行右侧元信息：置顶与免打扰同时展示', () =
     expect(badge.attributes('aria-label')).toBe('3 条未读')
   })
 
-  it('置顶 + 免打扰 + 手动未读：灰点与两个图标并排', async () => {
+  it('置顶 + 免打扰 + 手动未读：灰色实心小圆点与两个图标并排，不再渲染文字圆点', async () => {
     const row = rowOf(await mountList(), '置顶免打扰手动未读群')
     expect(slotOf(row)).toEqual(['pin', 'mute', 'badge'])
     const badge = row.get('.im-badge')
-    expect(badge.text()).toBe('•')
-    expect(badge.classes()).toContain('im-badge-muted')
+    expect(badge.classes()).toEqual(expect.arrayContaining(['im-badge-dot', 'im-badge-muted']))
+    expect(badge.text()).toBe('')
+    expect(badge.attributes('role')).toBe('img')
     expect(badge.attributes('aria-label')).toBe('标记为未读')
   })
 
@@ -175,6 +180,7 @@ describe('会话列表行右侧元信息：置顶与免打扰同时展示', () =
     const row = rowOf(await mountList(), '置顶未读群')
     expect(slotOf(row)).toEqual(['pin', 'badge'])
     expect(row.get('.im-badge').classes()).not.toContain('im-badge-muted')
+    expect(row.get('.im-badge').classes()).not.toContain('im-badge-dot')
     expect(row.get('.im-badge').text()).toBe('5')
   })
 
@@ -196,11 +202,14 @@ describe('会话列表行右侧元信息：置顶与免打扰同时展示', () =
     expect(hovered.attributes('aria-pressed')).toBe('false')
   })
 
-  it('长预览文案截断：预览留在可收缩列，右侧元信息槽不参与收缩且完整保留', async () => {
+  it('长标题与长预览截断：标题只与时间同行，预览只与状态槽同行，状态槽不挤压标题', async () => {
     const row = rowOf(await mountList(), '跨部门季度复盘')
-    const grow = row.get('.im-grow')
-    expect(grow.findAll('.im-clip').some((el) => el.text() === LONG_PREVIEW)).toBe(true)
-    expect(grow.find('.im-status').exists()).toBe(false)
+    const head = row.get('.im-contact-head')
+    const foot = row.get('.im-contact-foot')
+    expect(head.get('.im-row-title').text()).toContain('跨部门季度复盘与年度预算评审工作组')
+    expect(head.find('.im-status').exists()).toBe(false)
+    expect(foot.get('.im-preview').text()).toBe(LONG_PREVIEW)
+    expect(foot.find('.im-time').exists()).toBe(false)
     expect(slotOf(row)).toEqual(['pin', 'mute', 'badge'])
     expect(row.get('.im-badge').text()).toBe('128')
   })
@@ -212,14 +221,29 @@ describe('会话列表行右侧元信息：置顶与免打扰同时展示', () =
       expect(start, selector).toBeGreaterThanOrEqual(0)
       return css.slice(start, css.indexOf('}', start))
     }
-    expect(block('.im-end')).toMatch(/flex:\s*none/)
+    const rows = block('.im-contact-head,\n.im-contact-foot')
+    expect(rows).toMatch(/justify-content:\s*space-between/)
+    expect(rows).toMatch(/min-width:\s*0/)
+    expect(block('.im-time')).toMatch(/flex:\s*none/)
+    expect(block('.im-status')).toMatch(/flex:\s*none/)
     expect(block('.im-status')).toMatch(/gap:\s*4px/)
+    expect(block('.im-status')).toMatch(/min-height:\s*18px/)
+    const badge = block('.im-badge')
+    for (const rule of [/min-width:\s*18px/, /height:\s*18px/, /line-height:\s*1;/, /box-sizing:\s*border-box/, /tabular-nums/]) {
+      expect(badge).toMatch(rule)
+    }
+    const dot = block('.im-badge.im-badge-dot,\n.im-badge.im-badge-dot.im-badge-muted')
+    expect(dot).toMatch(/width:\s*8px/)
+    expect(dot).toMatch(/height:\s*8px/)
+    expect(dot).toContain('var(--wao-primary)')
+    expect(block('.im-badge.im-badge-dot.im-badge-muted,\n.im .im-contact:hover .im-badge.im-badge-dot.im-badge-muted')).toContain('var(--wao-text-3)')
+    expect(block('.im .im-contact:hover .im-badge.im-badge-muted')).toContain('var(--wao-bg-card)')
     const flag = block('.im-flag')
     expect(flag).toContain('var(--wao-text-3)')
     expect(flag).toContain('var(--wao-font-body)')
     const muted = block('.im-badge.im-badge-muted')
     for (const token of ['--wao-bg-hover', '--wao-line-control', '--wao-text-2']) expect(muted).toContain(token)
-    for (const part of [flag, muted, block('.im-status')]) {
+    for (const part of [flag, muted, badge, dot, block('.im-status'), block('.im .im-contact:hover .im-badge.im-badge-muted')]) {
       expect(part).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/)
       expect(part).not.toMatch(/font-size:\s*[\d.]+px/)
     }

@@ -194,21 +194,42 @@
 .im-contact small {
   margin-top: 3px;
 }
-/* 会话行右侧元信息：第一行时间；第二行状态槽「置顶 · 免打扰 · 未读」并排，互不覆盖。 */
-.im-end {
-  flex: none;
-  align-self: stretch;
+/* 会话行右侧为上下两行：上行「标题 · 时间」，下行「预览 · 状态槽」。
+   时间与状态槽均不收缩且右缘对齐；标题和预览各自吃掉剩余宽度并省略，互不为对方买单。 */
+.im-contact-body {
   display: flex;
   flex-direction: column;
-  align-items: end;
-  gap: 4px;
+  min-width: 0;
+}
+.im-contact-head,
+.im-contact-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  min-width: 0;
+}
+.im-contact-head { align-items: baseline; }
+.im-contact-foot { align-items: center; margin-top: 3px; }
+.im-contact-head > .im-row-title,
+.im-contact-foot > .im-preview {
+  flex: 1;
+  min-width: 0;
+}
+.im-contact-head .im-row-title > .im-clip { min-width: 0; }
+.im .im-contact .im-time,
+.im .im-contact .im-preview { margin-top: 0; }
+.im-time {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .im-status {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
+  flex: none;
   gap: 4px;
-  min-height: 20px;
+  min-height: 18px;
   white-space: nowrap;
 }
 .im-flag {
@@ -219,20 +240,44 @@
   font-size: var(--wao-font-body);
   line-height: 1;
 }
+/* 数字角标：单数字 18×18 正圆，多位数为 18px 高的紧凑胶囊。 */
 .im-badge {
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   background: var(--wao-primary);
   color: var(--wao-on-primary);
   border-radius: var(--wao-radius-pill);
   font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
-/* 免打扰会话的未读按「弱化」展示：灰底描边 + 次级文字色，保持可读但不抢眼。 */
+/* 免打扰会话的未读按「弱化」展示：灰底描边 + 次级文字色；border-box 保证总高仍为 18px。 */
 .im-badge.im-badge-muted {
   background: var(--wao-bg-hover);
   border: 1px solid var(--wao-line-control);
-  padding: 0 5px;
+  padding: 0 4px;
   color: var(--wao-text-2);
 }
+/* 悬停行底色与弱化角标同为 hover 令牌，改用卡片底色保持层次。 */
+.im .im-contact:hover .im-badge.im-badge-muted { background: var(--wao-bg-card); }
+/* 手动未读（无数字）：8px 实心圆点；免打扰时改为灰色。 */
+.im-badge.im-badge-dot,
+.im-badge.im-badge-dot.im-badge-muted {
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: 0;
+  background: var(--wao-primary);
+}
+.im-badge.im-badge-dot.im-badge-muted,
+.im .im-contact:hover .im-badge.im-badge-dot.im-badge-muted { background: var(--wao-text-3); }
 .im button.im-legacy {
   padding: 14px 0 0;
   border-top: 1px solid var(--rim);
