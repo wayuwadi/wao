@@ -1171,6 +1171,7 @@ watch(
           <WaoButton
             v-if="installed && running"
             variant="primary"
+            class="orca-submit-btn"
             :disabled="!canSend"
             :loading="sending"
             @click="submit"
@@ -2127,8 +2128,13 @@ watch(
   flex-wrap: wrap;
 }
 
+.orca-submit-btn {
+  padding-inline: 14px 12px;
+}
+
 .orca-kbd {
-  padding: 1px 6px;
+  margin-inline-start: 4px;
+  padding: 1px 5px;
   border-radius: var(--wao-radius-checkbox);
   border: 1px solid var(--wao-kbd-border);
   background: var(--wao-kbd-bg);

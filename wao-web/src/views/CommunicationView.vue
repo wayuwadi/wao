@@ -532,12 +532,18 @@ onBeforeUnmount(() => {
         <p v-if="problem" role="alert">{{ problem }}</p>
         <div class="im-scroll im-grow">
           <div v-if="findingRooms || (!store.ready && !store.error)" aria-busy="true"></div>
-          <p v-else-if="store.ready && !shown.length" class="im-caption">
-            {{ store.state.rooms.length ? '没有匹配的会话' : '和通讯录里的成员开始聊天' }}
-          </p>
-          <WaoButton v-if="store.ready && !store.state.rooms.length" @click="start()"
-            >发起会话</WaoButton
-          >
+          <div v-else-if="store.ready && !shown.length" class="im-inbox-empty">
+            <p class="im-caption">
+              {{ store.state.rooms.length ? '没有匹配的会话' : '暂无会话' }}
+            </p>
+            <WaoButton
+              v-if="!store.state.rooms.length"
+              class="im-inbox-empty-cta"
+              variant="primary"
+              @click="start()"
+              >发起会话</WaoButton
+            >
+          </div>
           <button
             v-for="r in shown"
             :key="r.id"
@@ -630,7 +636,7 @@ onBeforeUnmount(() => {
         icon="ri-chat-smile-3-line"
         description="选择一位成员，或邀请多人发起群聊"
         ><template #actions
-          ><WaoButton @click="start()">发起会话</WaoButton></template
+          ><WaoButton variant="primary" @click="start()">发起会话</WaoButton></template
         ></WaoEmptyState
       >
     </div>

@@ -19,6 +19,7 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoField from '@/components/ui/WaoField.vue'
 const props = defineProps<{ roomId: string; canManage: boolean }>()
 const store = useConversations()
 const bots = ref<GroupBot[]>([]),
@@ -192,91 +193,111 @@ async function copy() {
   <SettingsDialogShell
     v-if="form"
     :title="current ? '机器人详情' : '添加机器人'"
-    width="800px"
+    icon="ri-robot-2-line"
+    width="680px"
     height="auto"
     :close-disabled="busy"
     @close="close"
   >
-    <div class="im-profile-fields" :inert="busy">
-      <b>机器人头像</b>
-      <div v-if="canManage" class="im-swatch-row">
-        <label
-          ><input
-            type="radio"
-            :checked="!uploadMode"
-            @change="() => {
-              if (!form) return
-              uploadMode = false
-              form.avatarImage = ''
-            }"
-          />
-          使用默认头像</label
-        ><label
-          ><input
-            type="radio"
-            :checked="uploadMode"
-            @change="() => {
+    <div class="group-bot-fields" :inert="busy">
+      <div class="group-bot-section">
+        <span class="group-bot-label">机器人头像</span>
+        <div v-if="canManage" class="group-bot-mode-row">
+          <label class="group-bot-radio">
+            <input
+              type="radio"
+              :checked="!uploadMode"
+              @change="() => {
+                if (!form) return
+                uploadMode = false
+                form.avatarImage = ''
+              }"
+            />
+            <span>使用默认头像</span>
+          </label>
+          <label class="group-bot-radio">
+            <input
+              type="radio"
+              :checked="uploadMode"
+              @change="() => {
+                uploadMode = true
+                input?.click()
+              }"
+            />
+            <span>上传头像</span>
+          </label>
+        </div>
+        <div class="group-bot-swatch-row">
+          <button
+            type="button"
+            class="group-bot-avatar"
+            :style="{ background: form.avatarColor }"
+            :disabled="!canManage"
+            aria-label="上传机器人头像"
+            @click="() => {
               uploadMode = true
               input?.click()
             }"
-          />
-          上传头像</label
-        >
+          >
+            <img v-if="image" :src="image" alt="" />
+            <i v-else class="ri-robot-2-fill" aria-hidden="true" />
+          </button>
+          <input ref="input" type="file" hidden accept="image/*" @change="upload" />
+          <template v-if="canManage && !uploadMode">
+            <button
+              v-for="color in avatarColors"
+              :key="color"
+              type="button"
+              class="group-bot-color-dot"
+              :aria-label="'机器人颜色 ' + color"
+              :aria-pressed="color === form.avatarColor"
+              :style="{ background: color }"
+              @click="form.avatarColor = color"
+            />
+          </template>
+        </div>
       </div>
-      <div class="im-swatch-row">
-        <button
-          class="im-avatar-preview bot"
-          :style="{ background: form.avatarColor }"
-          :disabled="!canManage"
-          aria-label="上传机器人头像"
-          @click="() => {
-            uploadMode = true
-            input?.click()
-          }"
-        >
-          <img v-if="image" :src="image" alt="" /><i v-else class="ri-robot-2-fill" /></button
-        ><input ref="input" type="file" hidden accept="image/*" @change="upload" /><template
-          v-if="canManage && !uploadMode"
-          ><button
-            v-for="color in avatarColors"
-            :key="color"
-            :aria-label="'机器人颜色 ' + color"
-            :aria-pressed="color === form.avatarColor"
-            :style="{ background: color }"
-            @click="form.avatarColor = color"
-        /></template>
-      </div>
-      <label>机器人名称<input v-model="form.name" maxlength="60" :readonly="!canManage" /></label>
-      <label>描述<textarea v-model="form.description" maxlength="256" :readonly="!canManage" /></label>
-      <template v-if="canManage && current"
-        ><b>Webhook 地址</b>
-        <div v-if="webhook" class="im-url-row">
+      <WaoField label="机器人名称" required>
+        <template #default="{ id }">
+          <input :id="id" v-model="form.name" maxlength="60" :readonly="!canManage" />
+        </template>
+      </WaoField>
+      <WaoField label="描述">
+        <template #default="{ id }">
+          <textarea :id="id" v-model="form.description" rows="3" maxlength="256" :readonly="!canManage" />
+        </template>
+      </WaoField>
+      <div v-if="canManage && current" class="group-bot-section">
+        <span class="group-bot-label">Webhook 地址</span>
+        <div v-if="webhook" class="group-bot-url-row">
           <input
             readonly
+            class="group-bot-url-input"
             :value="webhook"
             aria-label="Webhook 地址"
             @focus="($event.target as HTMLInputElement).select()"
-          /><WaoButton @click="copy">{{ copied ? '已复制' : '复制' }}</WaoButton>
+          />
+          <WaoButton @click="copy">{{ copied ? '已复制' : '复制' }}</WaoButton>
         </div>
-        <div v-else-if="loaded">
-          <small>此机器人创建于旧版本，原地址仍有效。</small>
+        <div v-else-if="loaded" class="group-bot-legacy">
+          <small class="group-bot-hint">此机器人创建于旧版本，原地址仍有效。</small>
           <WaoButton @click="rotate(current)">重新生成地址</WaoButton>
         </div>
-        </template
-      >
-      <p v-if="error" role="alert">{{ error }}</p>
+      </div>
+      <p v-if="error" class="group-dialog-error" role="alert">{{ error }}</p>
     </div>
-    <template #footer
-      ><div class="im-dialog-actions">
+    <template #footer>
+      <div class="group-dialog-actions">
         <WaoButton
           v-if="current && canManage"
           :disabled="busy"
           variant="danger"
-          class="im-push-start"
+          class="group-push-start"
           @click="remove(current)"
           >从群组中移除</WaoButton
-        ><WaoButton :disabled="busy" @click="close">{{ canManage ? '取消' : '关闭' }}</WaoButton
-        ><WaoButton
+        >
+        <WaoButton :disabled="busy" @click="close">{{ canManage ? '取消' : '关闭' }}</WaoButton>
+        <WaoButton
           v-if="canManage"
           variant="primary"
           :disabled="!form.name.trim()"
@@ -284,8 +305,135 @@ async function copy() {
           @click="save"
           >保存</WaoButton
         >
-      </div></template
-    >
+      </div>
+    </template>
   </SettingsDialogShell>
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
 </template>
+
+<style scoped>
+.group-bot-fields {
+  display: grid;
+  gap: var(--wao-space-2);
+  padding: var(--wao-space-2) var(--wao-space-3) var(--wao-space-3);
+  color: var(--wao-text);
+}
+
+.group-bot-section {
+  display: grid;
+  gap: var(--wao-space-1);
+}
+
+.group-bot-label {
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
+.group-bot-mode-row,
+.group-bot-swatch-row,
+.group-bot-url-row,
+.group-bot-legacy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.group-bot-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  cursor: pointer;
+}
+
+.group-bot-radio input {
+  accent-color: var(--wao-primary);
+}
+
+.group-bot-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-title);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.group-bot-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.group-bot-color-dot {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--wao-line);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.group-bot-color-dot[aria-pressed='true'] {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.group-bot-url-input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--wao-control-height);
+  padding: 8px 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-help);
+}
+
+.group-bot-hint {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+}
+
+.group-dialog-error {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--wao-danger-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+  font-size: var(--wao-font-help);
+  overflow-wrap: anywhere;
+}
+
+.group-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+  width: 100%;
+}
+
+.group-push-start {
+  margin-inline-end: auto;
+}
+
+@media (max-width: 650px) {
+  .group-bot-fields {
+    padding: var(--wao-space-2);
+  }
+}
+</style>

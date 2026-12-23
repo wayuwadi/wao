@@ -402,7 +402,13 @@ function showMessageLinkMenu(event: MouseEvent | KeyboardEvent) {
   if (!messageMenu.value) return false
   event.stopPropagation()
   event.preventDefault()
-  void messageMenu.value.openAt(event, '链接', items, trigger ?? (event.type === 'contextmenu' && event instanceof MouseEvent && event.button === 2 ? undefined : anchor))
+  trackMessageMenuOpen('link')
+  void messageMenu.value.openAt(
+    event,
+    '链接',
+    items.map((item) => ({ ...item, run: () => { clearContextMenuState(); return item.run() } })),
+    trigger ?? (event.type === 'contextmenu' && event instanceof MouseEvent && event.button === 2 ? undefined : anchor),
+  )
   return true
 }
 const stream = ref<HTMLElement>(),
@@ -917,6 +923,12 @@ function startForward(m: im.Message) {
   forwardKey.value = crypto.randomUUID()
   panel('forward')
 }
+const FORWARD_PREVIEW_MAX = 160
+function truncateForwardPreview(text: string, maxLength = FORWARD_PREVIEW_MAX) {
+  const chars = Array.from(text)
+  if (chars.length <= maxLength) return text
+  return `${chars.slice(0, maxLength).join('').trimEnd()}…`
+}
 function forward(target: im.Room) {
   const item = forwarding.value
   if (!item || !item.body || item.recalled) return
@@ -927,12 +939,13 @@ function forward(target: im.Room) {
     item,
     imageAttachmentsFor(item).map((att) => att.idx),
   )
+  const preview = truncateForwardPreview(forwardData.body)
   const suffix = forwardData.omittedImageCount
     ? `\n（已省略 ${forwardData.omittedImageCount} 张图片，仅转发文字）`
     : ''
   confirmAction({
     title: '转发文字',
-    description: '将以下内容发送到「' + name + '」？\\n' + forwardData.body + suffix,
+    description: '将以下内容发送到「' + name + '」？\n' + preview + suffix,
     confirmLabel: '转发',
     danger: false,
     run: async () => {
@@ -1172,6 +1185,34 @@ const time = (s: string) =>
     ? s.slice(11, 16)
     : s.slice(5, 16).replace('T', ' ')
 const messageMenu = ref<InstanceType<typeof ContextActionMenu>>()
+const contextMenuSeq = ref<number | string | null>(null)
+function onContextMenuPointerDown(event: PointerEvent) {
+  if (event.target instanceof Element && event.target.closest('.wao-context-menu')) return
+  clearContextMenuState()
+}
+function onContextMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' || event.key === 'Tab') clearContextMenuState()
+}
+function onContextMenuScroll(event: Event) {
+  if (event.target instanceof Element && event.target.closest('.wao-context-menu')) return
+  clearContextMenuState()
+}
+function clearContextMenuState() {
+  if (contextMenuSeq.value === null) return
+  contextMenuSeq.value = null
+  window.removeEventListener('pointerdown', onContextMenuPointerDown, true)
+  window.removeEventListener('keydown', onContextMenuKeydown, true)
+  window.removeEventListener('scroll', onContextMenuScroll, true)
+  window.removeEventListener('resize', clearContextMenuState)
+}
+function trackMessageMenuOpen(key: number | string) {
+  clearContextMenuState()
+  contextMenuSeq.value = key
+  window.addEventListener('pointerdown', onContextMenuPointerDown, true)
+  window.addEventListener('keydown', onContextMenuKeydown, true)
+  window.addEventListener('scroll', onContextMenuScroll, true)
+  window.addEventListener('resize', clearContextMenuState)
+}
 const isFailedPending = (pending?: Outgoing) => pending?.status === 'failed'
 const canQuote = (m: im.Message, pending?: Outgoing) =>
   !m.recalled && !isFailedPending(pending) && ((pending?.seq || m.seq) > 0 || Boolean(pending))
@@ -1303,7 +1344,16 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     items.push({ id: 'recall', label: '撤回消息', icon: 'ri-arrow-go-back-line', danger: true, separatorBefore: !canEdit, disabled: seq ? busy.value : false, run: () => recallMessage({ ...m, seq }, pending) })
   }
   const anchor = event.type !== 'contextmenu' && event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
-  void messageMenu.value?.openAt(event, '消息', items, anchor, { hideHeader: true })
+  closeReactions()
+  trackMessageMenuOpen(pending ? pending.draft.nonce : m.seq)
+  const wrappedItems = items.map((item) => ({
+    ...item,
+    run: () => {
+      clearContextMenuState()
+      return item.run()
+    },
+  }))
+  void messageMenu.value?.openAt(event, '消息', wrappedItems, anchor, { hideHeader: true })
 }
 const chosen = computed(() =>
   rows.value
@@ -3894,13 +3944,14 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown)
   draftFilePool.clear()
   draftOrderHint.clear()
+  clearContextMenuState()
   stopComposeResize()
   leaveMedia()
   poll.stop()
 })
 </script>
 <template>
-  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':isGroupRoom, 'im-writing-expanded':expanded }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
+  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':isGroupRoom, 'im-writing-expanded':expanded, 'im-context-menu-open': contextMenuSeq !== null }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
     <header class="im-row im-top">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
@@ -4435,10 +4486,10 @@ onBeforeUnmount(() => {
       </div>
       <ChatEmojiPicker v-if="emoji" :id="emojiId" :history-scope="emojiHistoryScope" @select="selectEmoji" @close="dismissEmoji" />
       <div class="im-row im-compose-tools">
-        <button class="im-icon" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><WaoActionIcon icon="ri-font-size" /></button>
+        <button class="im-icon im-tool-desktop" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><WaoActionIcon icon="ri-font-size" /></button>
         <button class="im-icon" title="表情" aria-label="表情" :aria-expanded="emoji" :aria-controls="emojiId" @mousedown.prevent @click="toggleEmoji"><WaoActionIcon icon="ri-emotion-happy-line" tone="warning" /></button>
         <button class="im-icon" title="提及成员" aria-label="提及成员" @mousedown.prevent @click="mentions"><WaoActionIcon icon="ri-at-line" /></button>
-        <span class="im-capture-split" :class="{ 'with-menu': nativeCapture, open: captureMenu }">
+        <span class="im-capture-split im-tool-desktop" :class="{ 'with-menu': nativeCapture, open: captureMenu }">
           <button class="im-icon" title="截图" aria-label="截图" :disabled="capturing" @click="capture()"><WaoActionIcon icon="ri-scissors-cut-line" /></button>
           <button v-if="nativeCapture" ref="captureAnchor" type="button" class="im-capture-toggle" aria-label="更多截图方式"
             title="更多截图方式" :disabled="capturing" :aria-expanded="captureMenu" @click="captureMenu = !captureMenu">
@@ -4451,14 +4502,13 @@ onBeforeUnmount(() => {
             <i :class="option.icon" aria-hidden="true"></i>{{ option.label }}
           </button>
         </WaoPopover>
-        <button class="im-icon" title="添加文件" aria-label="添加文件" @click="pick('')"><WaoActionIcon icon="ri-attachment-2" /></button>
         <button class="im-icon" title="添加图片、文件或语音" aria-label="添加附件" @click="extras"><WaoActionIcon icon="ri-add-circle-line" tone="accent" /></button>
         <button type="button" class="im-icon" title="查找聊天记录" aria-label="查找聊天记录"
           :aria-pressed="drawer === 'find'" @click="panel('find')">
           <WaoActionIcon icon="ri-chat-search-line" />
         </button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
-        <button v-if="!expanded" class="im-icon" title="展开编辑器" aria-label="展开编辑器" @click="expand"><WaoActionIcon icon="ri-expand-diagonal-line" /></button>
+        <button v-if="!expanded" class="im-icon im-tool-desktop" title="展开编辑器" aria-label="展开编辑器" @click="expand"><WaoActionIcon icon="ri-expand-diagonal-line" /></button>
         <input ref="picker" type="file" hidden multiple @change="choose" />
         <span class="im-send-group" :class="{ ready: canSend }"><button class="im-icon im-send" aria-label="发送" title="发送"
           :disabled="!canSend" @click="send()"><WaoActionIcon icon="ri-send-plane-2-fill" /></button><span class="im-send-divider" aria-hidden="true" /><button class="im-icon im-send-options" aria-label="发送选项" title="发送选项" @click="sendOptions"><WaoActionIcon icon="ri-arrow-down-s-line" /></button></span>
