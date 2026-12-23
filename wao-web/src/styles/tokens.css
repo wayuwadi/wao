@@ -153,6 +153,7 @@
   --wao-radius-card: 12px;
   --wao-radius-nav: 10px;
   --wao-radius-control: 8px;
+  --wao-radius-control-inner: calc(var(--wao-radius-control) - 2px);
   --wao-radius-checkbox: 4px;
   --wao-radius-pill: 999px;
   --wao-radius-modal: 16px;

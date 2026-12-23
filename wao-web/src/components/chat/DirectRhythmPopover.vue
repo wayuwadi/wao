@@ -129,10 +129,12 @@ function formatLastTime(at?: number | null) {
   if (!at || !Number.isFinite(at) || at <= 0 || !Number.isFinite(new Date(at).getTime())) {
     return { primary: '尚未记录', secondary: '—', title: '尚未记录' }
   }
+  const date = new Date(at)
+  const isToday = date.toDateString() === now.value.toDateString()
   return {
-    primary: `上次 ${formatShortClock(at)}`,
+    primary: isToday ? `上次 ${clockTime(date)}` : `${date.getMonth() + 1}/${date.getDate()} ${clockTime(date)}`,
     secondary: formatElapsedCaption(at),
-    title: absoluteTime(new Date(at).toISOString()),
+    title: absoluteTime(date.toISOString()),
   }
 }
 
@@ -218,10 +220,7 @@ function formatPresenceRow(mutex: ReturnType<typeof resolveDirectPresenceMutex>)
 const ownPresenceRow = computed(() => formatPresenceRow(ownMutex.value))
 const peerPresenceRow = computed(() => formatPresenceRow(peerMutex.value))
 
-const peerShortName = computed(() => {
-  const name = props.peer.name.trim()
-  return name.length > 6 ? `${name.slice(0, 6)}…` : name
-})
+const peerDisplayName = computed(() => props.peer.name.trim() || '对方')
 
 const waterCountdown = computed(() => formatCountdown(waterRemaining.value))
 const meditateCountdown = computed(() => formatCountdown(meditateRemaining.value))
@@ -304,7 +303,7 @@ function onRemindReady() {
 <template>
   <WaoPopover
     :anchor="anchor"
-    width="min(308px, calc(100vw - 16px))"
+    width="min(324px, calc(100vw - 16px))"
     class="rhythm-popover"
     aria-label="日常节律与互相提醒"
     @close="emit('close')"
@@ -357,7 +356,7 @@ function onRemindReady() {
           <span class="rhythm-secondary wao-tabular">{{ ownWater.secondary }}</span>
         </div>
         <div class="rhythm-compare-row" :title="peer.name + ' · ' + peerWater.title">
-          <span class="rhythm-who im-clip">{{ peerShortName }}</span>
+          <span class="rhythm-who im-clip">{{ peerDisplayName }}</span>
           <span class="rhythm-primary wao-tabular">{{ peerWater.primary }}</span>
           <span class="rhythm-secondary wao-tabular">{{ peerWater.secondary }}</span>
         </div>
@@ -372,6 +371,7 @@ function onRemindReady() {
           v-if="mine?.lastWaterAt != null"
           type="button"
           class="rhythm-btn rhythm-btn--water"
+          :class="{ 'is-cooling': waterCooling }"
           :disabled="waterSaving || waterCooling"
           :title="waterCooling ? `${waterCountdown} 后可再次记录喝水` : '记录喝水时间，并在本次私聊发送打卡消息'"
           data-testid="rhythm-action-drink"
@@ -402,12 +402,13 @@ function onRemindReady() {
           type="button"
           class="rhythm-btn rhythm-btn--secondary"
           :disabled="!!waterReminderText"
-          :title="'给' + peer.name + '发送喝水提醒'"
+          :aria-label="'提醒' + peerDisplayName + '喝水'"
+          :title="'给' + peerDisplayName + '发送喝水提醒'"
           data-testid="rhythm-action-remind-water"
           @click="onRemindWater"
         >
           <i class="ri-notification-3-line" aria-hidden="true" />
-          <span>{{ waterReminderText || `提醒${peerShortName}喝水` }}</span>
+          <span>{{ waterReminderText || '提醒喝水' }}</span>
         </button>
       </div>
     </div>
@@ -423,7 +424,7 @@ function onRemindReady() {
           <span class="rhythm-secondary wao-tabular">{{ ownMeditateRow.secondary }}</span>
         </div>
         <div class="rhythm-compare-row" :title="peer.name + ' · ' + peerMeditateRow.title">
-          <span class="rhythm-who im-clip">{{ peerShortName }}</span>
+          <span class="rhythm-who im-clip">{{ peerDisplayName }}</span>
           <span class="rhythm-primary wao-tabular" :class="{ 'is-breeze': peerMeditateToday > 0 }">
             {{ peerMeditateRow.primary }}
           </span>
@@ -433,7 +434,7 @@ function onRemindReady() {
 
       <template v-if="restReminder.isResting">
         <div class="rhythm-resting-banner" data-testid="rhythm-meditate-live-banner">
-          <span class="rhythm-breath-dot" aria-hidden="true" />
+          <i class="ri-windy-line rhythm-breeze-icon" aria-hidden="true" />
           <span>闭眼静息中</span>
           <strong class="rhythm-resting-clock wao-tabular">{{ restReminder.restClock }}</strong>
         </div>
@@ -487,6 +488,7 @@ function onRemindReady() {
             <button
               type="button"
               class="rhythm-btn rhythm-btn--secondary"
+              :class="{ 'is-cooling': meditateCooling }"
               :disabled="!supportsMeditateCheckIn || meditateSaving || meditateCooling"
               :title="
                 !supportsMeditateCheckIn
@@ -521,11 +523,13 @@ function onRemindReady() {
               type="button"
               class="rhythm-btn rhythm-btn--secondary"
               :disabled="!!meditateReminderText"
-              :title="'给' + peer.name + '发送冥想提醒'"
+              :aria-label="'提醒' + peerDisplayName + '冥想'"
+              :title="'给' + peerDisplayName + '发送冥想提醒'"
               data-testid="rhythm-action-remind-meditate"
               @click="onRemindMeditate"
             >
-              <span>{{ meditateReminderText || `提醒${peerShortName}冥想` }}</span>
+              <i class="ri-notification-3-line" aria-hidden="true" />
+              <span>{{ meditateReminderText || '提醒冥想' }}</span>
             </button>
           </div>
         </div>
@@ -542,15 +546,15 @@ function onRemindReady() {
           <span class="rhythm-who">我</span>
           <span class="rhythm-primary" :class="'is-' + ownPresenceRow.tone">
             <span class="rhythm-state-dot" :class="'is-' + ownPresenceRow.tone" aria-hidden="true" />
-            {{ ownPresenceRow.primary }}
+            <span class="rhythm-primary-text">{{ ownPresenceRow.primary }}</span>
           </span>
           <span class="rhythm-secondary wao-tabular">{{ ownPresenceRow.secondary }}</span>
         </div>
         <div class="rhythm-compare-row" :title="peer.name + ' · ' + peerPresenceRow.title">
-          <span class="rhythm-who im-clip">{{ peerShortName }}</span>
+          <span class="rhythm-who im-clip">{{ peerDisplayName }}</span>
           <span class="rhythm-primary" :class="'is-' + peerPresenceRow.tone">
             <span class="rhythm-state-dot" :class="'is-' + peerPresenceRow.tone" aria-hidden="true" />
-            {{ peerPresenceRow.primary }}
+            <span class="rhythm-primary-text">{{ peerPresenceRow.primary }}</span>
           </span>
           <span class="rhythm-secondary wao-tabular">{{ peerPresenceRow.secondary }}</span>
         </div>
@@ -587,20 +591,21 @@ function onRemindReady() {
           type="button"
           class="rhythm-btn rhythm-btn--secondary"
           :disabled="!!readyReminderText"
-          :title="'给' + peer.name + '发送就位提醒'"
+          :aria-label="'提醒' + peerDisplayName + '就位'"
+          :title="'给' + peerDisplayName + '发送就位提醒'"
           data-testid="rhythm-action-remind-ready"
           @click="onRemindReady"
         >
           <i class="ri-notification-3-line" aria-hidden="true" />
-          <span>{{ readyReminderText || `提醒${peerShortName}就位` }}</span>
+          <span>{{ readyReminderText || '提醒就位' }}</span>
         </button>
       </div>
 
       <p class="rhythm-hint">
         {{
           ownMutex.state === 'ready'
-            ? '今日已就位，满 1 小时未喝水将温和提醒静息；收工时可切换下线。'
-            : '就位后进入专注状态，每日 00:00（上海时间）自动重置。'
+            ? '已就位，满 1 小时未喝水将温和提醒；收工可切下线。'
+            : '就位即进入专注态，每日 00:00（上海）重置。'
         }}
       </p>
     </div>
@@ -631,7 +636,7 @@ function onRemindReady() {
   min-height: 28px;
   padding: 0 6px;
   border: 1px solid transparent;
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-control-inner);
   background: transparent;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
@@ -683,14 +688,15 @@ function onRemindReady() {
 
 .rhythm-compare-row {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(40px, 68px) minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: var(--wao-font-help);
   line-height: 1.4;
 }
 
 .rhythm-who {
+  min-width: 0;
   color: var(--wao-text-3);
   font-weight: 500;
 }
@@ -699,9 +705,18 @@ function onRemindReady() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--wao-text);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.rhythm-primary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rhythm-primary.is-breeze {
@@ -760,11 +775,9 @@ function onRemindReady() {
   font-weight: 500;
 }
 
-.rhythm-breath-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--wao-water-rest-breeze);
+.rhythm-breeze-icon {
+  flex: none;
+  color: var(--wao-water-rest-breeze);
   animation: waoPulse 3.2s ease-in-out infinite;
 }
 
@@ -792,8 +805,10 @@ function onRemindReady() {
   align-items: center;
   justify-content: center;
   gap: 5px;
+  min-width: 0;
   min-height: 34px;
   padding: 0 10px;
+  overflow: hidden;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
@@ -803,6 +818,24 @@ function onRemindReady() {
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.rhythm-pop-actions > button.rhythm-btn[type='button'] > i,
+.rhythm-pop-actions--stack > button.rhythm-btn[type='button'] > i {
+  flex: none;
+}
+
+.rhythm-pop-actions > button.rhythm-btn[type='button'] > span,
+.rhythm-pop-actions--stack > button.rhythm-btn[type='button'] > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rhythm-pop-actions > button.rhythm-btn[type='button']:disabled,
+.rhythm-pop-actions--stack > button.rhythm-btn[type='button']:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .rhythm-pop-actions > button.rhythm-btn.rhythm-btn--full[type='button'],
@@ -823,11 +856,19 @@ function onRemindReady() {
   color: var(--wao-water-rest-primary-fg);
 }
 
-.rhythm-pop-actions > button.rhythm-btn--water[type='button']:disabled {
+.rhythm-pop-actions > button.rhythm-btn--water.is-cooling[type='button']:disabled {
   opacity: 0.9;
   background: var(--wao-water-rest-accent-soft);
   border-color: var(--wao-water-rest-accent-line);
   color: var(--wao-water-rest-accent);
+  cursor: default;
+}
+
+.rhythm-pop-actions > button.rhythm-btn--secondary.is-cooling[type='button']:disabled {
+  opacity: 0.9;
+  background: var(--wao-water-rest-breeze-soft);
+  border-color: var(--wao-water-rest-breeze-line);
+  color: var(--wao-water-rest-breeze);
   cursor: default;
 }
 
@@ -887,11 +928,6 @@ function onRemindReady() {
   color: var(--wao-text);
 }
 
-.rhythm-pop-actions > button.rhythm-btn[type='button']:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
 .rhythm-ring {
   width: 1.05em;
   height: 1.05em;
@@ -903,6 +939,7 @@ function onRemindReady() {
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   line-height: 1.5;
+  text-wrap: pretty;
 }
 
 .rhythm-hint.is-water {
@@ -925,7 +962,7 @@ function onRemindReady() {
   .rhythm-pop-actions--stack > button.rhythm-btn[type='button'] {
     transition: none;
   }
-  .rhythm-breath-dot {
+  .rhythm-breeze-icon {
     animation: none;
   }
 }

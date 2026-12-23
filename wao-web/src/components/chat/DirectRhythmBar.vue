@@ -26,12 +26,9 @@ const restReminder = useWaterRestReminder()
 const now = ref(new Date())
 const popoverOpen = ref(false)
 const activeTab = ref<DirectRhythmTab>('water')
-const activeAnchor = ref<HTMLElement>()
+const openedFromSummary = ref(false)
 
-const waterAnchor = ref<HTMLButtonElement>()
-const meditateAnchor = ref<HTMLButtonElement>()
-const readyAnchor = ref<HTMLButtonElement>()
-const summaryAnchor = ref<HTMLButtonElement>()
+const barRef = ref<HTMLElement>()
 
 const lastDrink = computed(() => water.lastDrink(props.room, props.mine?.lastWaterAt))
 const waterRemaining = computed(() =>
@@ -171,14 +168,13 @@ const summaryTitle = computed(
   () => `${waterTitle.value}\n${meditateTitle.value}\n${readyTitle.value}`,
 )
 
-function openTab(tab: DirectRhythmTab, el?: HTMLElement) {
-  if (!el) return
-  if (popoverOpen.value && activeTab.value === tab && activeAnchor.value === el) {
+function openTab(tab: DirectRhythmTab) {
+  if (popoverOpen.value && !openedFromSummary.value && activeTab.value === tab) {
     popoverOpen.value = false
     return
   }
   activeTab.value = tab
-  activeAnchor.value = el
+  openedFromSummary.value = false
   popoverOpen.value = true
 }
 
@@ -188,21 +184,20 @@ function openSummary() {
     : waterOverdue.value
       ? 'water'
       : 'ready'
-  if (popoverOpen.value && activeAnchor.value === summaryAnchor.value) {
+  if (popoverOpen.value && openedFromSummary.value) {
     popoverOpen.value = false
     return
   }
   activeTab.value = defaultTab
-  activeAnchor.value = summaryAnchor.value
+  openedFromSummary.value = true
   popoverOpen.value = true
 }
 </script>
 
 <template>
-  <div class="im-rhythm-bar" role="group" aria-label="本次私聊的喝水、冥想与就位状态">
+  <div ref="barRef" class="im-rhythm-bar" role="group" aria-label="本次私聊的喝水、冥想与就位状态">
     <!-- 宽屏 / 中窄屏：3 枚单行紧凑胶囊 -->
     <button
-      ref="waterAnchor"
       type="button"
       class="im-rhythm-pill im-rhythm-pill--water"
       :class="{
@@ -215,7 +210,7 @@ function openSummary() {
       aria-haspopup="dialog"
       :aria-expanded="popoverOpen && activeTab === 'water'"
       data-testid="rhythm-pill-water"
-      @click.stop="openTab('water', waterAnchor)"
+      @click.stop="openTab('water')"
     >
       <svg
         v-if="waterCooling"
@@ -243,7 +238,6 @@ function openSummary() {
     </button>
 
     <button
-      ref="meditateAnchor"
       type="button"
       class="im-rhythm-pill im-rhythm-pill--meditate"
       :class="{
@@ -256,16 +250,18 @@ function openSummary() {
       aria-haspopup="dialog"
       :aria-expanded="popoverOpen && activeTab === 'meditate'"
       data-testid="rhythm-pill-meditate"
-      @click.stop="openTab('meditate', meditateAnchor)"
+      @click.stop="openTab('meditate')"
     >
-      <span v-if="restReminder.isResting" class="im-rhythm-breath-dot" aria-hidden="true" />
-      <i class="ri-windy-line" aria-hidden="true" />
+      <i
+        class="ri-windy-line"
+        :class="{ 'is-breathing': restReminder.isResting }"
+        aria-hidden="true"
+      />
       <span class="im-rhythm-label" :class="{ 'im-rhythm-label--keep': !meditateValue }">冥想</span>
       <span v-if="meditateValue" class="im-rhythm-value wao-tabular">{{ meditateValue }}</span>
     </button>
 
     <button
-      ref="readyAnchor"
       type="button"
       class="im-rhythm-pill im-rhythm-pill--ready"
       :class="[
@@ -277,7 +273,7 @@ function openSummary() {
       aria-haspopup="dialog"
       :aria-expanded="popoverOpen && activeTab === 'ready'"
       data-testid="rhythm-pill-ready"
-      @click.stop="openTab('ready', readyAnchor)"
+      @click.stop="openTab('ready')"
     >
       <i v-if="ownMutex.state === 'offline'" class="ri-moon-clear-fill" aria-hidden="true" />
       <span v-else class="im-rhythm-dot" :class="`is-${ownMutex.state}`" aria-hidden="true" />
@@ -287,23 +283,21 @@ function openSummary() {
 
     <!-- 极窄屏（< 520px）：单枚聚合胶囊 -->
     <button
-      ref="summaryAnchor"
       type="button"
       class="im-rhythm-pill im-rhythm-pill--summary"
       :class="[
         restReminder.isResting ? 'is-resting' : `is-${ownMutex.state}`,
-        { 'is-open': popoverOpen && activeAnchor === summaryAnchor },
+        { 'is-open': popoverOpen && openedFromSummary },
       ]"
       :title="summaryTitle"
       :aria-label="restReminder.isResting ? meditateTitle : `日常节律：${readyLabel}`"
       aria-haspopup="dialog"
-      :aria-expanded="popoverOpen && activeAnchor === summaryAnchor"
+      :aria-expanded="popoverOpen && openedFromSummary"
       data-testid="rhythm-pill-summary"
       @click.stop="openSummary"
     >
       <template v-if="restReminder.isResting">
-        <span class="im-rhythm-breath-dot" aria-hidden="true" />
-        <i class="ri-windy-line" aria-hidden="true" />
+        <i class="ri-windy-line is-breathing" aria-hidden="true" />
         <span class="im-rhythm-value wao-tabular">{{ restReminder.restClock }}</span>
       </template>
       <template v-else>
@@ -316,8 +310,8 @@ function openSummary() {
     </button>
 
     <DirectRhythmPopover
-      v-if="popoverOpen && activeAnchor"
-      :anchor="activeAnchor"
+      v-if="popoverOpen && barRef"
+      :anchor="barRef"
       :room="room"
       :peer="peer"
       :mine="mine"
@@ -367,11 +361,6 @@ function openSummary() {
   color: var(--wao-text);
 }
 
-.im-rhythm-bar > button.im-rhythm-pill[type='button'].is-open {
-  border-color: var(--wao-line-strong);
-  box-shadow: var(--wao-cyber-pill-glow);
-}
-
 .im-rhythm-bar > button.im-rhythm-pill--water[type='button'] i {
   color: var(--wao-water-rest-accent);
 }
@@ -387,9 +376,14 @@ function openSummary() {
   color: var(--wao-water-rest-breeze);
 }
 
+/* 稳态当日已完成冥想保持中性底色，仅微强调图标与计数，避免与已就位绿形成双绿竞争 */
 .im-rhythm-bar > button.im-rhythm-pill--meditate[type='button'].is-active-today {
-  background: var(--wao-water-rest-breeze-soft);
-  border-color: var(--wao-water-rest-breeze-line);
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text-2);
+}
+
+.im-rhythm-bar > button.im-rhythm-pill--meditate[type='button'].is-active-today .im-rhythm-value {
   color: var(--wao-water-rest-breeze);
 }
 
@@ -424,6 +418,13 @@ function openSummary() {
   color: var(--wao-offline-accent);
 }
 
+/* 展开态高亮置于状态规则之后并提升优先级，在三套主题下清晰指示当前活跃页签 */
+.im-rhythm-bar > button.im-rhythm-pill[type='button'].is-open,
+.im-rhythm-bar > button.im-rhythm-pill[type='button'].is-open:hover {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+}
+
 .im-rhythm-bar > button.im-rhythm-pill--summary[type='button'] {
   display: none;
 }
@@ -444,13 +445,20 @@ function openSummary() {
   border: 1.5px solid var(--wao-text-3);
 }
 
-.im-rhythm-breath-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--wao-water-rest-breeze);
-  animation: waoPulse 3.2s ease-in-out infinite;
+.im-rhythm-pill i.is-breathing {
+  animation: rhythmBreezeBreath 3.2s ease-in-out infinite;
+}
+
+@keyframes rhythmBreezeBreath {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
 }
 
 .im-rhythm-ring {
@@ -470,8 +478,8 @@ function openSummary() {
   opacity: 0.78;
 }
 
-/* 520px - 759px（如 1000px 侧栏展开 / 640px 独立聊天窗）：隐藏冗余词与就位时间，保持单行不折行 */
-@container water-heading (max-width: 759px) {
+/* 第 1 级收敛（≤ 740px，如 1000×820 展开侧栏）：仅隐藏就位时间，保留全部中文动作标签 */
+@container water-heading (max-width: 740px) {
   .im-rhythm-bar {
     gap: 5px;
   }
@@ -479,13 +487,19 @@ function openSummary() {
     padding: 0 8px;
     gap: 4px;
   }
-  .im-rhythm-label:not(.im-rhythm-label--keep),
   .im-rhythm-time {
     display: none;
   }
 }
 
-/* < 520px（480px 独立小窗 / 390px 手机）：收敛为单枚聚合胶囊，永不折行 */
+/* 第 2 级收敛（≤ 590px，如 640px 以下独立聊天窗）：再隐藏可省略的中文标签，仅留图标与数值 */
+@container water-heading (max-width: 590px) {
+  .im-rhythm-label:not(.im-rhythm-label--keep) {
+    display: none;
+  }
+}
+
+/* 第 3 级收敛（< 520px，如 480px 独立小窗 / 390px 手机）：收纳为单枚聚合胶囊，永不折行 */
 @container water-heading (max-width: 519px) {
   .im-rhythm-bar > button.im-rhythm-pill--water[type='button'],
   .im-rhythm-bar > button.im-rhythm-pill--meditate[type='button'],
@@ -514,7 +528,7 @@ function openSummary() {
   .im-rhythm-bar > button.im-rhythm-pill[type='button'] {
     transition: none;
   }
-  .im-rhythm-breath-dot {
+  .im-rhythm-pill i.is-breathing {
     animation: none;
   }
 }
