@@ -548,13 +548,12 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   }
 }
 .quadrant-meta { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 52%; overflow: hidden; font-size: var(--wao-font-caption); line-height: 18px; color: var(--wao-text-3); }
-.quadrant-meta :deep(.row-labels) { max-width: none; flex-shrink: 1; min-width: 0; }
+.quadrant-meta :deep(.row-labels) { max-width: none; flex-shrink: 0; }
 .quadrant-meta :deep(.label-chip) { max-width: 72px; }
 .quadrant-task-body > .save-hint { max-width: 20%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--wao-font-help); color: var(--wao-primary-text); }
 .quadrant-execution {
   white-space: nowrap;
-  flex: 0 1 auto;
-  min-width: 0;
+  flex-shrink: 0;
   max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -571,9 +570,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
 .quadrant-empty { margin:0; display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; padding: 12px 0; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .quadrant-empty > i { color: color-mix(in srgb, var(--quadrant-color) 35%, var(--wao-bg-card)); font-size: 26px; }
 @container (max-width: 620px) {
-  .quadrant-meta:has(.row-labels) .quadrant-project { display: none; }
-}
-@container (max-width: 520px) {
+  .quadrant-meta:has(.row-labels) .quadrant-project,
   .quadrant-meta:has(.row-labels) .quadrant-execution { display: none; }
 }
 @container (max-width: 460px) {

@@ -166,7 +166,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
 <style scoped>
 .draft-status { margin: 10px 16px; font-size: var(--wao-font-help); color: var(--wao-warning-strong); }
 [id^="notification-"] { scroll-margin-top: 20px; }
-.notification-settings { max-width: 820px; display: grid; gap: 14px; padding-bottom: var(--wao-space-2); }
+.notification-settings { max-width: 820px; display: grid; gap: 14px; padding-bottom: var(--wao-space-3); }
 header { display: flex; align-items: center; gap: 16px; }
 header > div { flex: 1; }
 h1, h2, p { margin: 0; }
@@ -199,7 +199,41 @@ header p, .policy-head p { margin-top: 5px; color: var(--wao-text-weak); font-si
 .quiet-times { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
 .quiet-times.disabled { opacity: .55; }
 .quiet-times input { padding: 6px 8px; border: 1px solid var(--wao-line); border-radius: 7px; color: var(--wao-text); background: var(--wao-bg-card); }
-footer { position: sticky; bottom: 12px; z-index: var(--wao-z-sticky, 20); padding: 10px 12px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-nav); background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); display: flex; align-items: center; gap: 12px; }
+footer {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--wao-z-sticky, 20);
+  padding: 12px 16px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-nav);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background: var(--wao-bg-card);
+  box-shadow: var(--wao-shadow-pop);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+footer::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  bottom: calc(100% + 1px);
+  height: 12px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--wao-bg-page), transparent);
+}
+footer::after {
+  content: '';
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: 100%;
+  height: 6px;
+  pointer-events: none;
+  background: var(--wao-bg-page);
+}
 footer span { flex: 1; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 footer button, .panel-state button, .inline-error button { padding: 7px 12px; border: 0; border-radius: var(--wao-radius-control); background: var(--wao-primary); color: var(--wao-on-primary); cursor: pointer; }
 footer button:disabled { opacity: .5; cursor: default; }

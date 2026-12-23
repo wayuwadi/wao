@@ -112,7 +112,7 @@ function reset() {
     icon="ri-keyboard-line"
     appearance="compact"
     width="640px"
-    height="min(680px, calc(100dvh - 48px))"
+    height="min(760px, calc(100dvh - 48px))"
     @close="ui.closeHelp()"
   >
     <div class="shortcuts-body">
@@ -211,7 +211,7 @@ function reset() {
     <template #footer>
       <div class="shortcuts-footer">
         <span class="foot-hint">按 <kbd>?</kbd> 或 <kbd>Esc</kbd> 关闭</span>
-        <WaoButton variant="ghost" size="small" @click="ui.closeHelp()">关闭</WaoButton>
+        <WaoButton variant="secondary" size="small" @click="ui.closeHelp()">关闭</WaoButton>
       </div>
     </template>
   </SettingsDialogShell>
@@ -219,18 +219,18 @@ function reset() {
 
 <style scoped>
 .shortcuts-body {
-  padding: var(--wao-space-2) var(--wao-space-3);
+  padding: 12px var(--wao-space-3);
 }
 .groups {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--wao-space-2) var(--wao-space-3);
+  gap: 12px var(--wao-space-3);
 }
 .configurable {
   grid-column: 1 / -1;
 }
 .hint {
-  margin: 0 0 var(--wao-space-1);
+  margin: 0 0 6px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   line-height: 1.5;
@@ -240,7 +240,7 @@ function reset() {
   grid-template-columns: minmax(140px, 1fr) 150px 150px;
   gap: 10px;
   align-items: center;
-  padding: var(--wao-space-1) 0;
+  padding: 6px 0;
   border-bottom: 1px solid var(--wao-divider);
 }
 .config-row .desc {
@@ -345,7 +345,7 @@ function reset() {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 0;
+  padding: 4px 0;
 }
 .desc {
   flex: 1;

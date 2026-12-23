@@ -159,7 +159,26 @@ describe('Batch 2 公共基线与对比度止血', () => {
     expect(dialog?.getAttribute('aria-label')).toBe('键盘快捷键')
     expect(dialog?.querySelector('.dialog-footer')).not.toBeNull()
     expect(dialog?.querySelectorAll('.wao-button').length).toBeGreaterThanOrEqual(3)
+    const closeBtn = dialog?.querySelector('.dialog-footer .wao-button')
+    expect(closeBtn?.classList.contains('wao-button--secondary')).toBe(true)
     w.unmount()
+  })
+
+  it('B-01 / B-05: 四象限防截断挤压与通知设置底栏贴底零漏缝', () => {
+    const quadrantSfc = readFileSync(
+      resolve(process.cwd(), 'src/components/task/TaskQuadrantView.vue'),
+      'utf8',
+    )
+    expect(quadrantSfc).toMatch(/\.quadrant-meta\s*:deep\(\.row-labels\)\s*\{[^}]*flex-shrink:\s*0/)
+    expect(quadrantSfc).toMatch(/\.quadrant-execution\s*\{[^}]*flex-shrink:\s*0/)
+    expect(quadrantSfc).toMatch(/@container\s*\(max-width:\s*620px\)/)
+
+    const notifSfc = readFileSync(
+      resolve(process.cwd(), 'src/components/settings/NotificationSettingsPanel.vue'),
+      'utf8',
+    )
+    expect(notifSfc).toMatch(/footer\s*\{[^}]*position:\s*sticky;[^}]*bottom:\s*0;/)
+    expect(notifSfc).not.toMatch(/footer\s*\{[^}]*bottom:\s*12px;/)
   })
 
   it('A-23: DataLoadStatus 使用卡片提示条与小号重试按钮', async () => {

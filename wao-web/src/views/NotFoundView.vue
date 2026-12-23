@@ -24,7 +24,7 @@ const canGoBack = typeof previous === 'string' && previous.startsWith('/') && !p
 
 <style scoped>
 .missing-page { min-height: 100dvh; display: grid; place-items: center; padding: var(--wao-space-3); background: var(--wao-bg-page); color: var(--wao-text); }
-section { width: min(100%, 520px); padding: 28px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); }
+section { width: min(100%, 560px); padding: 28px; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-card); background: var(--wao-bg-card); }
 .eyebrow { margin: 0; font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 h1 { font-size: var(--wao-font-title); font-weight: var(--wao-weight-heading); line-height: var(--wao-line-heading); margin: 12px 0; color: var(--wao-text); }
 p { margin: 0; line-height: var(--wao-line-body); font-size: var(--wao-font-body); color: var(--wao-text-3); }
