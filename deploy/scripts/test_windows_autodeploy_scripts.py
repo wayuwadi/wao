@@ -177,6 +177,8 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
         # Ensure daemon never sets global HTTP_PROXY / HTTPS_PROXY env vars.
         self.assertNotRegex(text, r'\$env:HTTP_PROXY\s*=')
         self.assertNotRegex(text, r'\$env:HTTPS_PROXY\s*=')
+        self.assertIn('Format-ShortSha', text)
+        self.assertNotIn('迁移数：', text)
 
     def test_installer_registers_non_interactive_task(self):
         text = self.read_utf8(INSTALLER)
@@ -210,8 +212,10 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
             '(?i)(mysql|mariadb|db)',
             'lastRestarts',
             'self-heal.events.jsonl',
+            'Format-ShortSha',
         ):
             self.assertIn(required, text)
+        self.assertNotIn('监控不会强制重启数据库或覆盖部署', text)
 
     def test_windows_build_deploy_hardening_contracts(self):
         text = self.read_utf8(BUILD_DEPLOY)
