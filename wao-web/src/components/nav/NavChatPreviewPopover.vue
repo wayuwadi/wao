@@ -391,7 +391,7 @@ watch(
           v-for="room in roomsToShow"
           :key="room.id"
           class="nav-chat-room"
-          :class="{ expanded: expandedRoomId === room.id }"
+          :class="{ expanded: expandedRoomId === room.id, 'is-unread': !quickSend }"
         >
           <div class="nav-chat-room-head">
             <GroupAvatar v-if="!room.direct" :room="room" class="nav-chat-avatar" />
@@ -509,10 +509,12 @@ watch(
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px;
+  padding: 10px 10px 12px;
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-1);
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
 }
 .nav-chat-room {
   padding: 10px;
@@ -531,13 +533,13 @@ watch(
   container-type: inline-size;
   display: flex;
   align-items: center;
-  gap: var(--wao-space-1);
+  gap: 6px;
   min-width: 0;
 }
 .nav-chat-avatar,
 :deep(.im-avatar.nav-chat-avatar) {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   flex-shrink: 0;
   overflow: hidden;
@@ -551,6 +553,9 @@ watch(
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+}
+:deep(.nav-chat-avatar .im-group-monogram) {
+  letter-spacing: -0.04em;
 }
 .nav-chat-avatar img,
 :deep(.im-avatar.nav-chat-avatar img) {
@@ -598,7 +603,7 @@ watch(
 .nav-chat-room-tools {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 .nav-chat-tool,
@@ -615,7 +620,7 @@ watch(
 .nav-chat-tool {
   border: 0;
   background: transparent;
-  padding: 0 8px;
+  padding: 0 6px;
   border-radius: var(--wao-radius-control);
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
@@ -640,6 +645,12 @@ watch(
   white-space: nowrap;
 }
 .nav-chat-water i { font-size: var(--wao-font-body); }
+.nav-chat-room.is-unread .nav-chat-water {
+  min-width: 32px;
+}
+@container (max-width: 376px) {
+  .nav-chat-room.is-unread .nav-chat-water:not(:disabled) span { display: none; }
+}
 @container (max-width: 312px) {
   .nav-chat-water:not(:disabled) span { display: none; }
 }
@@ -674,6 +685,7 @@ watch(
   color: var(--wao-text);
 }
 .nav-chat-reply {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -682,7 +694,7 @@ watch(
 .nav-chat-reply-foot {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   margin-top: 6px;
   gap: 2px;
 }
@@ -738,7 +750,8 @@ watch(
   position: relative;
   display: grid;
   place-items: center;
-  width: 32px;
+  flex-shrink: 0;
+  width: 28px;
   height: 32px;
   color: var(--wao-text-2);
   border-radius: var(--wao-radius-control);
@@ -759,11 +772,11 @@ watch(
 /* 次级入口：细边框 + 图标，与左侧图标组、右侧主按钮形成层级 */
 .nav-chat-link {
   gap: 2px;
-  margin-left: 4px;
+  margin-left: 2px;
   margin-right: auto;
   border: 1px solid var(--wao-line-control);
   background: transparent;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: var(--wao-radius-control);
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
@@ -782,10 +795,15 @@ watch(
   border-radius: var(--wao-radius-control);
   background: var(--wao-primary);
   color: var(--wao-on-primary);
-  padding: 0 16px;
+  padding: 0 12px;
   font-size: var(--wao-font-caption);
   font-weight: 600;
   cursor: pointer;
+}
+@container (max-width: 316px) {
+  .nav-chat-attach { width: 26px; }
+  .nav-chat-link { padding: 0 6px; }
+  .nav-chat-send { padding: 0 10px; }
 }
 .nav-chat-send:hover:not(:disabled) {
   background: var(--wao-primary-hover);

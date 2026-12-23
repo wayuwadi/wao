@@ -92,6 +92,9 @@ export function plainPreview(input: string | null | undefined, maxLength?: numbe
     .filter(line => line.trim())
   const text = cleanInline(lines.join('\n'))
     .replace(/\s+/g, ' ')
+    // 收紧因剥离反引号/链接语法而残留在中文括号/引号与汉字之间的孤立空格
+    .replace(/([\u4e00-\u9fffA-Za-z0-9）】」』》”’])\s+([（【「『《“‘])/g, '$1$2')
+    .replace(/([）】」』》”’])\s+([\u4e00-\u9fff])/g, '$1$2')
     .trim()
   return maxLength && maxLength > 0 ? truncate(text, maxLength) : text
 }

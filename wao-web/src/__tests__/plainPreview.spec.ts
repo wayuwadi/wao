@@ -4,7 +4,7 @@ import { plainPreview } from '@/utils/plainPreview'
 describe('plainPreview：把 Markdown 摘要清洗成纯文本预览', () => {
   it('去掉行内代码反引号但保留代码文字，包括被截断末尾的孤立反引号', () => {
     expect(plainPreview('已由 `WAO-研发负责人（24h）` 完成并合入 `origin/main`，提交 `')).toBe(
-      '已由 WAO-研发负责人（24h） 完成并合入 origin/main，提交',
+      '已由 WAO-研发负责人（24h）完成并合入 origin/main，提交',
     )
   })
 
@@ -20,7 +20,7 @@ describe('plainPreview：把 Markdown 摘要清洗成纯文本预览', () => {
 
   it('被截断未闭合的链接、括号、加粗和 HTML 标签不会露出半截语法', () => {
     expect(plainPreview('挂在 [【小狮达-REQ26120321】POS购买套餐（商品查询与透出）](it')).toBe(
-      '挂在 【小狮达-REQ26120321】POS购买套餐（商品查询与透出）',
+      '挂在【小狮达-REQ26120321】POS购买套餐（商品查询与透出）',
     )
     expect(plainPreview('详情见 [GitHub PR](https://github.com/wayuwadi/wa')).toBe('详情见 GitHub PR')
     expect(plainPreview('详情见 [GitHub PR')).toBe('详情见 GitHub PR')
@@ -63,9 +63,16 @@ describe('plainPreview：把 Markdown 摘要清洗成纯文本预览', () => {
     expect(plainPreview('一二三', 5)).toBe('一二三')
   })
 
-  it('还原老板示例中的三段原始摘要', () => {
+  it('还原老板示例中的三段原始摘要，并收紧中文括号/引号与汉字之间的多余空格', () => {
     expect(
       plainPreview('这个路线**非常可行，而且比 WAO 迁移收益更大**——我刚把当前 `能良研发主管` 的全部依赖逐一摸了一遍。\n---\n### 一、目标三机算'),
     ).toBe('这个路线非常可行，而且比 WAO 迁移收益更大——我刚把当前 能良研发主管 的全部依赖逐一摸了一遍。 一、目标三机算')
+    expect(
+      plainPreview('点击左侧主导航「知识库」图标默认打开「小记」已由 `WAO-研发负责人（24h）` 完成并合入 `origin/main` （[GitHub PR](https://github.com/wayuwadi/wao/pull/290)，提交 `'),
+    ).toBe('点击左侧主导航「知识库」图标默认打开「小记」已由 WAO-研发负责人（24h）完成并合入 origin/main（GitHub PR，提交')
+    expect(
+      plainPreview('均已作为附件挂在 [【小狮达-REQ26120321】POS购买套餐（商品查询与透出）](it'),
+    ).toBe('均已作为附件挂在【小狮达-REQ26120321】POS购买套餐（商品查询与透出）')
+    expect(plainPreview('打开 `「小记」` 面板与 `『草图』` 目录')).toBe('打开「小记」面板与『草图』目录')
   })
 })

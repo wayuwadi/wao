@@ -76,7 +76,7 @@ useOverlayDismiss(() => props.open, () => {
 .nav-quick-popover {
   position: fixed;
   z-index: 1200;
-  width: min(376px, calc(100vw - 92px));
+  width: min(416px, calc(100vw - 24px));
   max-height: min(480px, calc(100dvh - 24px));
   display: flex;
   flex-direction: column;

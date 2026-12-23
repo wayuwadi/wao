@@ -160,7 +160,7 @@ describe('快捷发送 · 最近会话弹层行结构', () => {
     expect(enterAll).toMatch(/flex-shrink:\s*0/)
   })
 
-  it('未读消息预览回退到 room.preview 时同样清洗 Markdown', async () => {
+  it('未读消息模式（quickSend=false）：保留 99+、提醒喝水、快捷回复、标为已读与单行展开底栏，且回退 room.preview 清洗 Markdown', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -172,16 +172,36 @@ describe('快捷发送 · 最近会话弹层行结构', () => {
     await router.push('/todo')
     seed()
     const store = useConversations()
-    store.state.rooms[0]!.unread = 1
+    store.state.rooms[0]!.unread = 128
     store.state.rooms[0]!.preview = '已合入 `origin/main`（[GitHub PR](https://github.com/wayuwadi/wao/pull/290)）**完成**'
+    store.state.rooms[2]!.unread = 105
+    store.state.rooms[2]!.preview = '挂在 [【小狮达-REQ26120321】POS购买套餐](it'
     vi.spyOn(im, 'messages').mockRejectedValue(new Error('offline'))
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
     await wrapper.get('[aria-label^="消息"]').trigger('mouseenter')
     await vi.advanceTimersByTimeAsync(160)
     await flushPromises()
     const dialog = document.body.querySelector<HTMLElement>('[aria-label="未读消息预览与快捷回复"]')!
-    const text = dialog.querySelector('.nav-chat-text')!.textContent!.trim()
-    expect(text).toBe('已合入 origin/main（GitHub PR）完成')
+    const unreadRows = [...dialog.querySelectorAll<HTMLElement>('.nav-chat-room.is-unread')]
+    expect(unreadRows).toHaveLength(2)
+    expect(unreadRows[0]!.querySelector('.nav-chat-room-badge')!.textContent!.trim()).toBe('99+')
+    expect(unreadRows[0]!.querySelector('.nav-chat-text')!.textContent!.trim()).toBe('已合入 origin/main（GitHub PR）完成')
+    expect(unreadRows[1]!.querySelector('.nav-chat-text')!.textContent!.trim()).toBe('挂在【小狮达-REQ26120321】POS购买套餐')
+    expect([...unreadRows[1]!.querySelectorAll('.nav-chat-room-tools button')].map(b => b.textContent!.trim())).toEqual(['提醒喝水', '快捷回复', '标为已读'])
+    const foot = unreadRows[0]!.querySelector('.nav-chat-reply-foot')!
+    expect(foot.querySelector('.nav-chat-link')!.textContent!.trim()).toBe('进入会话')
+    expect(foot.querySelector('.nav-chat-send')!.textContent!.trim()).toBe('发送并标已读')
+
+    // 布局与空间预算 CSS 断言：416px 宽面板、底栏不折行、未读态 <=360px 折叠喝水文字、28px 头像与双大写微距
+    const panelCss = readFileSync(resolve(process.cwd(), 'src/components/nav/NavQuickPanel.vue'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(panelCss).toMatch(/width:\s*min\(416px/)
+    expect(cssDeclarations('.nav-chat-reply-foot')).toMatch(/flex-wrap:\s*nowrap/)
+    expect(cssDeclarations('.nav-chat-tool')).toMatch(/padding:\s*0 6px/)
+    expect(css).toMatch(/@container \(max-width: 376px\)\s*\{[^}]*\.nav-chat-room\.is-unread\s+\.nav-chat-water:not\(:disabled\)\s+span/s)
+    expect(css).toMatch(/@container \(max-width: 316px\)\s*\{[\s\S]*?\.nav-chat-send/)
+    expect(cssDeclarations('.nav-chat-avatar')).toMatch(/width:\s*28px/)
+    expect(css).toMatch(/\.nav-chat-avatar\s+\.im-group-monogram[\s\S]*letter-spacing:\s*-0\.04em/)
     wrapper.unmount()
   })
 })
