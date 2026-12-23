@@ -168,8 +168,15 @@ function dayAnchorList(dateIso: string): TimeAnchor[] {
 const timelineAnchorLayouts = computed(() => {
   const map = new Map<string, ReturnType<typeof computeTimelineAnchorLayout>>()
   if (!agendaOwner.value || (viewMode.value !== 'day' && viewMode.value !== 'week')) return map
+  const compactColumn = viewMode.value === 'week'
   for (const day of timelineDays.value) {
     const anchors = dayAnchorList(day.iso)
+    const occupiedRanges = compactColumn
+      ? day.items.filter(isTimelineEventVisible).map((ev) => {
+          const r = visibleEventRange(ev)
+          return { startMin: r.start, endMin: r.end }
+        })
+      : undefined
     map.set(
       day.iso,
       computeTimelineAnchorLayout(anchors, {
@@ -179,6 +186,8 @@ const timelineAnchorLayouts = computed(() => {
         isToday: day.isToday,
         nowMinutes: nowMinutes.value,
         showNowLine: showNowLine.value,
+        compactColumn,
+        occupiedRanges,
       }),
     )
   }
@@ -2624,6 +2633,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                       {
                         'has-surface': item.phase.hasSurface,
                         'is-event-hovered': isAnchorOverlappedByHoveredEvent(day.iso, item.minutes),
+                        'is-compact-col': viewMode === 'week',
+                        'is-event-yielded': viewMode === 'week' && item.overlapsEvent,
                       },
                     ]"
                     :data-anchor-id="item.anchor.id"
@@ -2632,7 +2643,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                     :title="`${item.anchor.time} ${item.anchor.title} · ${anchorScheduleSummary(item.anchor)} · ${anchorRelativeDescription(item.anchor, nowMinutes, day.isToday)}`"
                     :style="{
                       top: `${item.pillTopPx}px`,
-                      right: `calc(var(--anchor-pill-right, 8px) + ${-item.offsetX}px)`,
+                      '--anchor-shift-x': `${-item.offsetX}px`,
                       '--anchor-pill-opacity': String(item.phase.pillOpacity),
                       ...anchorToneCssVars(item.anchor.tone),
                     }"
@@ -2640,9 +2651,12 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                     @click.stop="openAnchorPopover(item.anchor, day.iso, $event)"
                   >
                     <span class="anchor-pill-dot" aria-hidden="true" />
-                    <span class="anchor-pill-time wao-tabular">{{ item.anchor.time }}</span>
+                    <span v-if="viewMode === 'day'" class="anchor-pill-time wao-tabular">{{ item.anchor.time }}</span>
                     <span class="anchor-pill-title">{{ item.anchor.title }}</span>
-                    <span v-if="item.phase.suffix" class="anchor-pill-suffix wao-tabular">{{ item.phase.suffix }}</span>
+                    <span
+                      v-if="viewMode === 'day' ? item.phase.suffix : item.phase.compactSuffix"
+                      class="anchor-pill-suffix wao-tabular"
+                    >{{ viewMode === 'day' ? item.phase.suffix : item.phase.compactSuffix }}</span>
                   </button>
                   <span
                     v-else
@@ -3074,8 +3088,8 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
         <div class="anchor-popover-head">
           <span class="anchor-popover-title">
             <span class="anchor-pill-dot" aria-hidden="true" />
-            <span class="wao-tabular">{{ activeAnchorPopover.anchor.time }}</span>
-            <span>{{ activeAnchorPopover.anchor.title }}</span>
+            <span class="anchor-popover-time wao-tabular">{{ activeAnchorPopover.anchor.time }}</span>
+            <span class="anchor-popover-name" :title="activeAnchorPopover.anchor.title">{{ activeAnchorPopover.anchor.title }}</span>
           </span>
           <span class="anchor-popover-badge">
             {{ activeAnchorPopover.anchor.kind === 'deadline' ? '底线型' : '节点型' }}
@@ -5590,14 +5604,15 @@ button.holiday-status { cursor: pointer; }
 }
 .anchor-pill {
   --anchor-pill-right: 8px;
+  --anchor-shift-x: 0px;
   position: absolute;
-  right: var(--anchor-pill-right);
+  right: calc(var(--anchor-pill-right) + var(--anchor-shift-x));
   z-index: 16;
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: calc(100% - 16px);
+  max-width: calc(100% - var(--anchor-pill-right) - var(--anchor-shift-x) - 4px);
   padding: 2px 8px;
   border: 1px solid transparent;
   border-radius: var(--wao-radius-pill);
@@ -5616,8 +5631,8 @@ button.holiday-status { cursor: pointer; }
 .timeline:not(.single) .anchor-pill {
   --anchor-pill-right: 4px;
   gap: 3px;
-  max-width: calc(100% - 6px);
-  padding: 2px 6px;
+  max-width: calc(100% - var(--anchor-pill-right) - var(--anchor-shift-x) - 4px);
+  padding: 1px 6px;
 }
 .anchor-pill.has-surface {
   background: var(--anchor-pill-bg);
@@ -5705,6 +5720,7 @@ button.holiday-status { cursor: pointer; }
   gap: 6px;
 }
 .anchor-popover-title {
+  flex: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5712,6 +5728,15 @@ button.holiday-status { cursor: pointer; }
   font-size: var(--wao-font-help);
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
+}
+.anchor-popover-time {
+  flex-shrink: 0;
+}
+.anchor-popover-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .anchor-popover-badge {
   flex-shrink: 0;

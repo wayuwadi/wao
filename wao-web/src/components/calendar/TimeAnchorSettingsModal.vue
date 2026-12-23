@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 import WaoSwitch from '@/components/ui/WaoSwitch.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
+import { vScrollIndicator } from '@/utils/scrollbar'
 import { useTimeAnchorsStore } from '@/stores/timeAnchors'
 import {
   clearTimeAnchorsDraft,
@@ -64,6 +65,18 @@ const saveError = ref('')
 const validationAttempted = ref(false)
 const conflictState = ref<{ remoteConfig: TimeAnchorsConfig; remoteRaw: string } | null>(null)
 const initialized = ref(false)
+const scrollBodyEl = ref<HTMLElement | null>(null)
+const hasMoreBelow = ref(false)
+let scrollResizeObserver: ResizeObserver | undefined
+
+function updateScrollCue() {
+  const el = scrollBodyEl.value
+  if (!el) {
+    hasMoreBelow.value = false
+    return
+  }
+  hasMoreBelow.value = el.scrollHeight - el.clientHeight - el.scrollTop > 8
+}
 
 const recommendedTemplates = recommendedTimeAnchors()
 const quickSuggestions = quickSuggestionTimeAnchors()
@@ -109,6 +122,20 @@ onMounted(async () => {
     await store.load()
   }
   hydrateDraft()
+  await nextTick()
+  updateScrollCue()
+  if (typeof ResizeObserver !== 'undefined' && scrollBodyEl.value) {
+    scrollResizeObserver = new ResizeObserver(() => updateScrollCue())
+    scrollResizeObserver.observe(scrollBodyEl.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  scrollResizeObserver?.disconnect()
+})
+
+watch([expandedId, () => draft.value.anchors.length, () => conflictState.value], () => {
+  void nextTick(updateScrollCue)
 })
 
 watch(
@@ -305,12 +332,13 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   <SettingsDialogShell
     title="个人时间锚点"
     description="弱感知时间轴标尺，仅本人可见，不占日程格子、不触发会议冲突"
-    width="560px"
+    width="580px"
     height="auto"
     appearance="compact"
     :close-disabled="saving"
     @close="onShellClose"
   >
+    <div ref="scrollBodyEl" v-scroll-indicator class="ta-modal-scroll" @scroll="updateScrollCue">
     <div class="ta-modal-body">
       <div v-if="store.loading && !initialized" class="ta-state-box" aria-busy="true">
         正在读取个人时间锚点配置…
@@ -419,7 +447,7 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
                 <span class="ta-template-time wao-tabular">{{ tpl.time }}</span>
               </span>
               <span class="ta-template-meta">
-                {{ tpl.kind === 'deadline' ? '底线型 · 之后呈现轻暮色区' : '节点型 · 过了自动淡出' }} · 跟随工作日
+                {{ tpl.kind === 'deadline' ? '底线型 · 呈现轻暮色区 · 工作日' : '节点型 · 过了自动淡出 · 工作日' }}
               </span>
             </button>
           </div>
@@ -526,7 +554,7 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
                 </WaoField>
 
                 <WaoField
-                  label="时刻（北京时间）"
+                  label="时刻（北京）"
                   required
                   :error="anchorFieldError(anchor.id, 'time')"
                 >
@@ -535,7 +563,7 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
                       <input
                         :id="id"
                         v-model="anchor.time"
-                        class="wao-tabular"
+                        class="ta-time-input wao-tabular"
                         type="time"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid || undefined"
@@ -648,7 +676,12 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
               </div>
 
               <div class="ta-inline-block">
-                <span class="ta-inline-label">色调</span>
+                <div class="ta-inline-tone-head">
+                  <span class="ta-inline-label">色调</span>
+                  <WaoButton variant="ghost" size="small" @click="toggleExpand(anchor.id)">
+                    完成此条编辑
+                  </WaoButton>
+                </div>
                 <div class="ta-tone-row" role="group" aria-label="锚点色调">
                   <button
                     v-for="tone in TIME_ANCHOR_TONES"
@@ -665,12 +698,6 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
                     <span>{{ tone.label }}</span>
                   </button>
                 </div>
-              </div>
-
-              <div class="ta-inline-foot">
-                <WaoButton variant="ghost" size="small" @click="toggleExpand(anchor.id)">
-                  完成此条编辑
-                </WaoButton>
               </div>
             </div>
           </div>
@@ -734,6 +761,8 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
         </WaoButton>
       </div>
     </div>
+    <div v-if="hasMoreBelow" class="ta-scroll-fade" aria-hidden="true" />
+    </div>
 
     <template #footer>
       <div class="ta-footer">
@@ -766,11 +795,28 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
 </template>
 
 <style scoped>
+.ta-modal-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .ta-modal-body {
   display: flex;
   flex-direction: column;
-  gap: var(--wao-space-2);
-  padding: var(--wao-space-1) var(--wao-space-3) var(--wao-space-3);
+  gap: 12px;
+  padding: var(--wao-space-1) var(--wao-space-3) 20px;
+}
+.ta-scroll-fade {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 24px;
+  margin-top: -24px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--wao-bg-card));
 }
 .ta-state-box {
   padding: var(--wao-space-3);
@@ -825,7 +871,7 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-2);
-  padding: 12px 14px;
+  padding: 10px 12px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
@@ -923,7 +969,7 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 10px 12px;
+  padding: 10px 11px;
   border: 1px solid var(--anchor-pill-border);
   border-radius: var(--wao-radius-control);
   background: var(--anchor-pill-bg);
@@ -958,6 +1004,9 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
 .ta-template-meta {
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ta-quick-row {
   display: flex;
@@ -1106,17 +1155,28 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
 .ta-inline-editor {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 10px 12px;
   border-top: 1px solid var(--wao-divider);
   background: var(--wao-bg-sub);
   border-bottom-left-radius: var(--wao-radius-control);
   border-bottom-right-radius: var(--wao-radius-control);
 }
+.ta-inline-editor :deep(.wao-field) {
+  gap: 4px;
+}
+.ta-inline-editor :deep(.wao-field label) {
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+}
+.ta-inline-editor :deep(.wao-field input) {
+  min-height: 36px;
+  padding: 6px 10px;
+}
 .ta-inline-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
+  gap: 10px;
 }
 .ta-time-input-row {
   display: flex;
@@ -1127,9 +1187,19 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   flex: 1;
   min-width: 0;
 }
+.ta-time-input {
+  color-scheme: inherit;
+}
+.ta-time-input::-webkit-calendar-picker-indicator {
+  opacity: 0.78;
+  cursor: pointer;
+}
+.ta-time-input::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
 .ta-step-btn {
   flex-shrink: 0;
-  min-height: var(--wao-control-height);
+  min-height: 36px;
   padding: 0 8px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
@@ -1227,14 +1297,16 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   color: var(--anchor-text);
   font-weight: var(--wao-weight-heading);
 }
-.ta-inline-foot {
+.ta-inline-tone-head {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
 }
 .ta-exemptions {
   border-top: 1px solid var(--wao-divider);
-  padding-top: 12px;
-  gap: 10px;
+  padding-top: 10px;
+  gap: 8px;
 }
 .ta-toggle-row {
   display: flex;
@@ -1278,7 +1350,7 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
 }
 @media (max-width: 650px) {
   .ta-modal-body {
-    padding: var(--wao-space-1) var(--wao-space-2) var(--wao-space-2);
+    padding: var(--wao-space-1) var(--wao-space-2) 20px;
   }
   .ta-template-grid,
   .ta-inline-grid {
@@ -1289,8 +1361,8 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   }
   .ta-icon-btn,
   .ta-weekday-chip {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

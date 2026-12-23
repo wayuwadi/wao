@@ -33,6 +33,8 @@ export type TimeAnchorPhase = 'static' | 'calm' | 'approaching' | 'arrived' | 'p
 export interface TimeAnchorPhaseResult {
   phase: TimeAnchorPhase
   suffix: string
+  /** 周视图等窄列模式使用的更紧凑尾缀（如「· 到线」「· 到点」）。 */
+  compactSuffix: string
   lineOpacity: number
   pillOpacity: number
   isSolid: boolean
@@ -64,6 +66,7 @@ export interface TimelineAnchorLayoutItem {
   pillTopPx: number
   offsetX: number
   offsetY: number
+  overlapsEvent: boolean
   phase: TimeAnchorPhaseResult
 }
 
@@ -538,6 +541,7 @@ export function evaluateAnchorPhase(
     return {
       phase: 'static',
       suffix: '',
+      compactSuffix: '',
       lineOpacity: 0.42,
       pillOpacity: 0.56,
       isSolid: false,
@@ -555,6 +559,7 @@ export function evaluateAnchorPhase(
     return {
       phase: 'calm',
       suffix: '',
+      compactSuffix: '',
       lineOpacity: anchor.kind === 'deadline' ? 0.42 : 0.38,
       pillOpacity: anchor.kind === 'deadline' ? 0.65 : 0.62,
       isSolid: false,
@@ -570,6 +575,7 @@ export function evaluateAnchorPhase(
     return {
       phase: 'approaching',
       suffix: `· ${left}m`,
+      compactSuffix: `· ${left}m`,
       lineOpacity: anchor.kind === 'deadline' ? 0.82 : 0.75,
       pillOpacity: 1,
       isSolid: false,
@@ -592,6 +598,7 @@ export function evaluateAnchorPhase(
     return {
       phase: 'arrived',
       suffix,
+      compactSuffix: anchor.kind === 'deadline' ? '· 到线' : '· 到点',
       lineOpacity: 0.92,
       pillOpacity: 1,
       isSolid: true,
@@ -606,6 +613,7 @@ export function evaluateAnchorPhase(
     return {
       phase: 'passed-node',
       suffix: '',
+      compactSuffix: '',
       lineOpacity: 0.28,
       pillOpacity: 0.42,
       isSolid: false,
@@ -619,6 +627,7 @@ export function evaluateAnchorPhase(
   return {
     phase: 'overtime',
     suffix: `· ${over}`,
+    compactSuffix: `· ${over}`,
     lineOpacity: 0.65,
     pillOpacity: 0.92,
     isSolid: false,
@@ -640,6 +649,10 @@ export interface TimelineAnchorLayoutOptions {
   isToday: boolean
   nowMinutes: number
   showNowLine: boolean
+  /** 周视图等窄列模式：禁止横向左移穿入邻列，改为垂直安全避让并让位重叠日程文字。 */
+  compactColumn?: boolean
+  /** 当日可见时间日程的分钟区间，用于窄列让位避免压盖日程标题与时间文字。 */
+  occupiedRanges?: ReadonlyArray<{ startMin: number; endMin: number }>
 }
 
 const NOW_LINE_AVOID_MINUTES = 12
@@ -703,9 +716,36 @@ export function computeTimelineAnchorLayout(
 
     let offsetX = 0
     let pillTopPx = topPx
+    const overlappingEvent = (options.occupiedRanges ?? []).find(
+      (range) => entry.minutes >= range.startMin - 8 && entry.minutes <= range.endMin + 4,
+    )
 
-    // 与 .now-line 避让（±12 分钟）
-    if (options.isToday && options.showNowLine) {
+    if (options.compactColumn) {
+      // 周视图窄列：绝不向左偏移（offsetX 恒为 0，杜绝穿入左侧邻列）；优先垂直错位避让日程文字与红线
+      const nearNowLine =
+        options.isToday &&
+        options.showNowLine &&
+        Math.abs(options.nowMinutes - entry.minutes) <= NOW_LINE_AVOID_MINUTES
+
+      if (overlappingEvent) {
+        const cardTopPx = minuteToTop(Math.max(options.timelineStartMin, overlappingEvent.startMin))
+        const cardBottomPx = minuteToTop(Math.min(options.timelineEndMin, overlappingEvent.endMin))
+        const belowCardPx = cardBottomPx + 10
+        if (cardBottomPx - topPx <= 32 && belowCardPx <= totalHeightPx - 12) {
+          // 日程卡刚好跨过锚点（如 21:30–22:30 跨 22:00）：让位到卡片底缘下方，零遮挡标题与时间文字
+          pillTopPx = Math.max(topPx + 16, belowCardPx)
+        } else if (topPx < cardTopPx + 34 && topPx + 18 <= totalHeightPx - 12) {
+          // 超长日程的顶部标题/时间安全区内：向下轻移避让文字
+          pillTopPx = Math.min(totalHeightPx - 12, Math.max(topPx + 16, cardTopPx + 38))
+        } else if (nearNowLine) {
+          pillTopPx = topPx + 16 <= totalHeightPx - 12 ? topPx + 16 : Math.max(12, topPx - 16)
+        }
+      } else if (nearNowLine) {
+        // .now-line 的时间戳位于红线上方，向下错位 16px 即可同时避开红线与时间戳
+        pillTopPx = topPx + 16 <= totalHeightPx - 12 ? topPx + 16 : Math.max(12, topPx - 16)
+      }
+    } else if (options.isToday && options.showNowLine) {
+      // 日视图宽列：与 .now-line 距 ±12m 平滑左移避让，正中重合附加垂直错位
       const dist = Math.abs(options.nowMinutes - entry.minutes)
       if (dist <= NOW_LINE_AVOID_MINUTES) {
         offsetX = NOW_LINE_SHIFT_X
@@ -732,6 +772,7 @@ export function computeTimelineAnchorLayout(
       pillTopPx,
       offsetX,
       offsetY: pillTopPx - topPx,
+      overlapsEvent: Boolean(overlappingEvent),
       phase,
     })
 

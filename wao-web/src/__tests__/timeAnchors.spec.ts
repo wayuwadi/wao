@@ -353,10 +353,32 @@ describe('timeAnchors 7 大状态豁免优先级与 4 阶段状态机', () => {
     const itemB = layout.items.find((i) => i.anchor.id === 'near-b')!
     expect(itemB.pillTopPx - itemA.pillTopPx).toBeGreaterThanOrEqual(22)
 
-    // 与 now-line (21:58) 距 2m -> ddl-1 左移且垂直错位
+    // 与 now-line (21:58) 距 2m -> 日视图 ddl-1 左移且垂直错位
     const itemDDL = layout.items.find((i) => i.anchor.id === 'ddl-1')!
     expect(itemDDL.offsetX).toBeLessThan(0)
     expect(itemDDL.offsetY).not.toBe(0)
+
+    // 周视图窄列模式（compactColumn: true）：严禁向左漂移（offsetX === 0），且遇到跨 22:00 日程或 ±12m 红线时改为垂直让位
+    const weekLayoutNear = computeTimelineAnchorLayout(anchors, {
+      hourPx: 40,
+      timelineStartMin: 7 * 60,
+      timelineEndMin: 24 * 60,
+      isToday: true,
+      nowMinutes: 21 * 60 + 58,
+      showNowLine: true,
+      compactColumn: true,
+      occupiedRanges: [{ startMin: 21 * 60 + 30, endMin: 22 * 60 + 30 }],
+    })
+    const weekDDL = weekLayoutNear.items.find((i) => i.anchor.id === 'ddl-1')!
+    expect(weekDDL.offsetX).toBe(0)
+    expect(weekDDL.overlapsEvent).toBe(true)
+    expect(weekDDL.offsetY).toBeGreaterThan(0)
+    expect(weekDDL.pillTopPx).toBeGreaterThan(weekDDL.topPx)
+
+    // 到达态紧凑尾缀（周视图）
+    const arrivedPhase = evaluateAnchorPhase(anchors[3]!, 22 * 60 + 2, true)
+    expect(arrivedPhase.suffix).toBe('· 已到下班线')
+    expect(arrivedPhase.compactSuffix).toBe('· 到线')
   })
 })
 
@@ -516,24 +538,30 @@ describe('timeAnchors API、CAS 409、草稿隔离与组件集成', () => {
     })
     await flushPromises()
 
-    // 默认周视图：7 列中仅「今天」列展示完整微胶囊（2 个），其余工作日列仅细线与暮色区
+    // 默认周视图：7 列中仅「今天」列展示完整微胶囊（2 个），省略重复 HH:mm 前缀且不左移穿列
     expect(w.get('.view-switch .on').text()).toBe('周')
-    expect(w.findAll('.anchor-pill')).toHaveLength(2)
+    const weekPills = w.findAll('.anchor-pill')
+    expect(weekPills).toHaveLength(2)
+    expect(weekPills[1]!.find('.anchor-pill-time').exists()).toBe(false)
+    expect(weekPills[1]!.text()).toContain('下班 DDL')
+    expect(weekPills[1]!.attributes('style')).toContain('--anchor-shift-x: 0px')
     expect(w.findAll('.anchor-twilight').length).toBeGreaterThanOrEqual(5)
     expect(w.findAll('.anchor-week-tick').length).toBeGreaterThanOrEqual(8)
 
-    // 切日视图：展示 2 个微胶囊、1 层暮色区、day-inspector 轻附注且不混入今日日程列表
+    // 切日视图：展示 2 个微胶囊（含 HH:mm）、1 层暮色区、day-inspector 轻附注且不混入今日日程列表
     await w.find('.view-switch button:last-child').trigger('click')
     await flushPromises()
     expect(w.findAll('.anchor-pill')).toHaveLength(2)
+    expect(w.findAll('.anchor-pill')[1]!.find('.anchor-pill-time').text()).toBe('22:00')
     expect(w.findAll('.anchor-twilight')).toHaveLength(1)
     expect(w.findAll('.day-inspector-anchor-note')).toHaveLength(2)
     expect(w.findAll('.day-inspector-item')).toHaveLength(0)
 
-    // 点击微胶囊展开 220px WaoPopover，点「今天先忽略」立即隐身
+    // 点击微胶囊展开 220px WaoPopover，包含长标题省略容器 .anchor-popover-name；点「今天先忽略」立即隐身
     await w.find('.anchor-pill[data-anchor-id="off-work-ddl"]').trigger('click')
     await flushPromises()
     expect(w.find('.anchor-popover-card').exists()).toBe(true)
+    expect(w.find('.anchor-popover-name').exists()).toBe(true)
     await w.findAll('.anchor-pop-btn').find((b) => b.text().includes('今天先忽略'))!.trigger('click')
     await flushPromises()
     expect(w.findAll('.anchor-pill')).toHaveLength(1)
