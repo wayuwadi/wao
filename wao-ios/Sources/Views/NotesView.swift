@@ -29,7 +29,6 @@ struct NotesView: View {
                     LoadProblem(message: error, retry: space.refreshNotes)
                 }
                 if let error = space.draftError { ErrorBanner(message: error) }
-                if let notice { Label(notice, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
                 if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("本机草稿").font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -90,6 +89,10 @@ struct NotesView: View {
                 .preferredColorScheme(.light)
         }
         .navigationTitle("小记")
+        .overlay(alignment: .top) {
+            if let notice { NoteNoticeToast(message: notice) }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: notice)
         .overlay(alignment: .bottomTrailing) {
             Button(action: compose) {
                 Image(systemName: "plus").font(.title2.weight(.semibold))
@@ -135,6 +138,37 @@ struct NotesView: View {
     }
 }
 
+private struct NoteNoticeToast: View {
+    let message: String
+
+    private static let green = Color(red: 0.08, green: 0.50, blue: 0.24)      // #15803D
+    private static let textGreen = Color(red: 0.086, green: 0.396, blue: 0.204) // #166534
+    private static let surface = Color(red: 0.941, green: 0.992, blue: 0.957) // #F0FDF4
+    private static let border = Color(red: 0.733, green: 0.969, blue: 0.816)  // #BBF7D0
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Self.green)
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Self.textGreen)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Self.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(Self.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .allowsHitTesting(false)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .accessibilityIdentifier("noteNoticeToast")
+    }
+}
+
 private struct NoteCard: View {
     let note: Note
     var pending = false
@@ -161,7 +195,7 @@ private struct NoteCard: View {
                                 .background(Color.orange.opacity(0.12), in: Capsule())
                         }
                         Spacer()
-                        if !note.plain { Image(systemName: "doc.richtext").foregroundStyle(.secondary) }
+                        if !note.plain { Image(systemName: "doc.richtext").font(.subheadline).foregroundStyle(.secondary) }
                         // 给右上角的分享按钮留位置，避免与富文本标记重叠。
                         if onShare != nil { Color.clear.frame(width: 30, height: 1) }
                     }
@@ -187,7 +221,7 @@ private struct NoteCard: View {
                  Button(action: onShare) {
                      Image(systemName: "arrowshape.turn.up.right").font(.subheadline)
                          .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
-                 }.buttonStyle(.plain).padding(.top, 4).padding(.trailing, 4)
+                 }.buttonStyle(.plain).padding(.top, 5.5).padding(.trailing, 4)
                   .accessibilityLabel("分享到聊天").accessibilityIdentifier("shareNote-" + note.id)
              }
          }
@@ -221,7 +255,6 @@ struct NoteReader: View {
                 if let problem, (space.network.isOnline || note == nil) {
                     LoadProblem(message: problem, retry: reload)
                 }
-                if let notice { Label(notice, systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
                 if let note {
                     Text(note.heading).font(.title2.bold())
                     Text([note.updated.map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }, note.tags?.map { "#" + $0 }.joined(separator: "  ")]
@@ -245,6 +278,10 @@ struct NoteReader: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
         }
         .navigationTitle("小记").navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .top) {
+            if let notice { NoteNoticeToast(message: notice) }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: notice)
         .toolbar {
             if let note, note.kbId == "kb-notes", note.author == space.me {
                 ToolbarItem(placement: .topBarTrailing) {

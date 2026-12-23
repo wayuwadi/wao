@@ -25,6 +25,13 @@ struct NoteChatShareSheet: View {
     @State private var sending = false
     @FocusState private var messageFocused: Bool
 
+    private static let sentGreen = Color(red: 0.08, green: 0.50, blue: 0.24) // #15803D
+
+    private var sendButtonTitle: String {
+        let base = failures.isEmpty ? "发送" : "重试发送"
+        return selected.isEmpty ? base : "\(base) (\(selected.count))"
+    }
+
     private var rooms: [Room] {
         let term = query.trimmed
         return space.inbox.rooms.filter { room in
@@ -57,7 +64,10 @@ struct NoteChatShareSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     if sending { ProgressView() }
                     else {
-                        Button(failures.isEmpty ? "发送" : "重试发送") { Task { await send() } }
+                        Button(sendButtonTitle) { Task { await send() } }
+                            .fontWeight(.semibold)
+                            .buttonStyle(.borderedProminent)
+                            .tint(Color.wao)
                             .disabled(delivery == nil || selected.isEmpty)
                             .accessibilityIdentifier("shareNoteSend")
                     }
@@ -77,7 +87,9 @@ struct NoteChatShareSheet: View {
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                     Text("以文字副本发送，不含图片，不同步后续修改。")
                         .font(.caption).foregroundStyle(.secondary)
-                }.padding(.vertical, 2)
+                }
+                .padding(.vertical, 2)
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                 TextField("留言（可选）", text: $message, axis: .vertical)
                     .lineLimit(1...4).disabled(sending)
                     .focused($messageFocused)
@@ -85,10 +97,16 @@ struct NoteChatShareSheet: View {
             }
             if let sendError {
                 Section {
-                    Label(sendError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .listRowBackground(Color.red.opacity(0.08))
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Text(sendError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .listRowBackground(Color.red.opacity(0.08))
                 }
             }
             Section("选择会话") {
@@ -121,16 +139,18 @@ struct NoteChatShareSheet: View {
                        source: room.direct ? peer?.memberId : room.id,
                        version: room.direct ? peer?.avatarVersion : room.avatarVersion)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(name).foregroundStyle(.primary).lineLimit(1)
-                    if done { Text("已发送").font(.caption).foregroundStyle(.green) }
+                    Text(name).foregroundStyle(done ? .secondary : .primary).lineLimit(1)
+                    if done { Text("已发送").font(.caption).foregroundStyle(Self.sentGreen) }
                     else if failures[room.id] != nil { Text("发送失败").font(.caption).foregroundStyle(.red) }
                 }
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                 Spacer()
                 Image(systemName: done ? "checkmark.circle.fill" : picked ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(done ? Color.green : picked ? Color.wao : Color.secondary)
+                    .foregroundStyle(done ? Self.sentGreen : picked ? Color.wao : Color.secondary)
             }.frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(done)
+        .buttonStyle(.plain)
+        .allowsHitTesting(!done)
         .accessibilityIdentifier("shareNoteRoom-" + room.id)
     }
 
@@ -179,14 +199,18 @@ struct NoteChatShareSheet: View {
             dismiss()
             return
         }
-        let names = outcome.failed.keys.compactMap { space.room(id: $0) }.map { space.roomTitle(for: $0) }.sorted()
+        let names = outcome.failed.keys
+            .compactMap { space.room(id: $0) }
+            .map { "「\(space.roomTitle(for: $0))」" }
+            .sorted()
+            .joined(separator: "、")
         let cardAlreadySent = outcome.failed.values.allSatisfy(\.cardSent)
         if cardAlreadySent {
-            sendError = "小记已发送，但附带留言发给 " + names.joined(separator: "、") + " 失败，可重试补发"
+            sendError = "小记已发送，\(names)的附带留言失败，可点击重试"
         } else if sent.isEmpty {
-            sendError = "未能发送给 " + names.joined(separator: "、") + "，请检查网络后重试"
+            sendError = "发送至\(names)失败，请检查网络后重试"
         } else {
-            sendError = "已发送给 \(sent.count) 个聊天，发给 " + names.joined(separator: "、") + " 失败，可重试"
+            sendError = "已发送 \(sent.count) 个聊天，\(names)失败，可点击重试"
         }
     }
 }
