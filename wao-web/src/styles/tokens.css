@@ -247,6 +247,36 @@
   --wao-cal-event-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 1px 3px rgba(16, 18, 28, 0.08);
   --wao-cal-event-hover-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 6px 18px rgba(16, 18, 28, 0.14);
 
+  /* 日历个人时间锚点与底线收束暮色区语义 Token（浅色主题） */
+  --wao-anchor-ddl-line: rgba(185, 130, 31, 0.52);
+  --wao-anchor-ddl-line-active: #b9821f;
+  --wao-anchor-ddl-text: #8f5c10;
+  --wao-anchor-ddl-pill-bg: rgba(251, 243, 228, 0.9);
+  --wao-anchor-ddl-pill-border: rgba(217, 161, 59, 0.36);
+  --wao-anchor-ddl-twilight: rgba(185, 130, 31, 0.042);
+  --wao-anchor-ddl-twilight-edge: rgba(217, 161, 59, 0.14);
+  --wao-anchor-node-line: rgba(67, 88, 214, 0.42);
+  --wao-anchor-node-line-active: #4358d6;
+  --wao-anchor-node-text: #3a4cc2;
+  --wao-anchor-node-pill-bg: rgba(231, 235, 250, 0.9);
+  --wao-anchor-node-pill-border: rgba(67, 88, 214, 0.28);
+  --wao-anchor-node-twilight: rgba(67, 88, 214, 0.036);
+  --wao-anchor-node-twilight-edge: rgba(67, 88, 214, 0.12);
+  --wao-anchor-mint-line: rgba(44, 138, 91, 0.44);
+  --wao-anchor-mint-line-active: #2c8a5b;
+  --wao-anchor-mint-text: #1f6943;
+  --wao-anchor-mint-pill-bg: rgba(232, 245, 238, 0.9);
+  --wao-anchor-mint-pill-border: rgba(44, 138, 91, 0.3);
+  --wao-anchor-mint-twilight: rgba(44, 138, 91, 0.038);
+  --wao-anchor-mint-twilight-edge: rgba(44, 138, 91, 0.12);
+  --wao-anchor-violet-line: rgba(122, 92, 198, 0.44);
+  --wao-anchor-violet-line-active: #7a5cc6;
+  --wao-anchor-violet-text: #5b3fa6;
+  --wao-anchor-violet-pill-bg: rgba(243, 239, 252, 0.9);
+  --wao-anchor-violet-pill-border: rgba(122, 92, 198, 0.3);
+  --wao-anchor-violet-twilight: rgba(122, 92, 198, 0.038);
+  --wao-anchor-violet-twilight-edge: rgba(122, 92, 198, 0.12);
+
   /* 侧栏交互表面与双色立体图标 Token */
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.72);
   --wao-nav-hover-border: rgba(67, 88, 214, 0.08);
@@ -544,6 +574,36 @@
   --wao-cal-checkbox-check: #ffffff;
   --wao-cal-event-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 1px 4px rgba(0, 0, 0, 0.32);
   --wao-cal-event-hover-shadow: 0 0 0 1.5px var(--wao-bg-card), 0 6px 18px rgba(0, 0, 0, 0.45);
+
+  /* 日历个人时间锚点与底线收束暮色区语义 Token（标准深色主题） */
+  --wao-anchor-ddl-line: rgba(224, 172, 82, 0.52);
+  --wao-anchor-ddl-line-active: #ecc476;
+  --wao-anchor-ddl-text: #e6be72;
+  --wao-anchor-ddl-pill-bg: rgba(51, 39, 14, 0.88);
+  --wao-anchor-ddl-pill-border: rgba(224, 172, 82, 0.36);
+  --wao-anchor-ddl-twilight: rgba(224, 172, 82, 0.055);
+  --wao-anchor-ddl-twilight-edge: rgba(224, 172, 82, 0.16);
+  --wao-anchor-node-line: rgba(140, 155, 255, 0.42);
+  --wao-anchor-node-line-active: #a4b0ff;
+  --wao-anchor-node-text: #b3beff;
+  --wao-anchor-node-pill-bg: rgba(30, 36, 66, 0.88);
+  --wao-anchor-node-pill-border: rgba(130, 152, 255, 0.32);
+  --wao-anchor-node-twilight: rgba(140, 155, 255, 0.048);
+  --wao-anchor-node-twilight-edge: rgba(140, 155, 255, 0.15);
+  --wao-anchor-mint-line: rgba(76, 175, 124, 0.46);
+  --wao-anchor-mint-line-active: #6ac295;
+  --wao-anchor-mint-text: #7bd4a5;
+  --wao-anchor-mint-pill-bg: rgba(20, 52, 37, 0.88);
+  --wao-anchor-mint-pill-border: rgba(76, 175, 124, 0.34);
+  --wao-anchor-mint-twilight: rgba(76, 175, 124, 0.05);
+  --wao-anchor-mint-twilight-edge: rgba(76, 175, 124, 0.15);
+  --wao-anchor-violet-line: rgba(150, 120, 224, 0.46);
+  --wao-anchor-violet-line-active: #b79ff2;
+  --wao-anchor-violet-text: #c4aff7;
+  --wao-anchor-violet-pill-bg: rgba(40, 33, 61, 0.88);
+  --wao-anchor-violet-pill-border: rgba(150, 120, 224, 0.34);
+  --wao-anchor-violet-twilight: rgba(150, 120, 224, 0.05);
+  --wao-anchor-violet-twilight-edge: rgba(150, 120, 224, 0.15);
   --wao-warning: #e0ac52;
   --wao-warning-strong: #ecc476;
   --wao-warning-bg: #33270e;
@@ -1057,6 +1117,36 @@
   --wao-cal-toast-shadow: 0 10px 30px rgba(3, 8, 22, 0.56), 0 0 20px rgba(60, 230, 255, 0.16);
   --wao-cal-sidebar-hover: rgba(60, 230, 255, 0.08);
   --wao-cal-checkbox-border: #496088;
+
+  /* 日历个人时间锚点与底线收束暮色区语义 Token（夜幕赛博主题） */
+  --wao-anchor-ddl-line: rgba(246, 196, 83, 0.58);
+  --wao-anchor-ddl-line-active: #ffd67a;
+  --wao-anchor-ddl-text: #ffd67a;
+  --wao-anchor-ddl-pill-bg: rgba(45, 36, 16, 0.88);
+  --wao-anchor-ddl-pill-border: rgba(246, 196, 83, 0.44);
+  --wao-anchor-ddl-twilight: rgba(246, 196, 83, 0.068);
+  --wao-anchor-ddl-twilight-edge: rgba(246, 196, 83, 0.2);
+  --wao-anchor-node-line: rgba(60, 230, 255, 0.44);
+  --wao-anchor-node-line-active: #7cecff;
+  --wao-anchor-node-text: #7cecff;
+  --wao-anchor-node-pill-bg: rgba(16, 29, 58, 0.9);
+  --wao-anchor-node-pill-border: rgba(60, 230, 255, 0.36);
+  --wao-anchor-node-twilight: rgba(60, 230, 255, 0.055);
+  --wao-anchor-node-twilight-edge: rgba(60, 230, 255, 0.18);
+  --wao-anchor-mint-line: rgba(59, 227, 168, 0.48);
+  --wao-anchor-mint-line-active: #67f0c0;
+  --wao-anchor-mint-text: #67f0c0;
+  --wao-anchor-mint-pill-bg: rgba(13, 45, 40, 0.88);
+  --wao-anchor-mint-pill-border: rgba(59, 227, 168, 0.36);
+  --wao-anchor-mint-twilight: rgba(59, 227, 168, 0.055);
+  --wao-anchor-mint-twilight-edge: rgba(59, 227, 168, 0.18);
+  --wao-anchor-violet-line: rgba(167, 139, 250, 0.48);
+  --wao-anchor-violet-line-active: #c4b5fd;
+  --wao-anchor-violet-text: #c4b5fd;
+  --wao-anchor-violet-pill-bg: rgba(41, 29, 77, 0.88);
+  --wao-anchor-violet-pill-border: rgba(167, 139, 250, 0.38);
+  --wao-anchor-violet-twilight: rgba(167, 139, 250, 0.055);
+  --wao-anchor-violet-twilight-edge: rgba(167, 139, 250, 0.18);
 
   /* 聊天核心色 */
   --wao-im-selected: rgba(60, 230, 255, 0.13);
