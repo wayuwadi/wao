@@ -302,6 +302,7 @@ describe('RoomThread ask-ai integration', () => {
           GroupBots: true,
           ConversationDailyArchiveSettings: true,
           WaterMessageEffect: true,
+          DirectRhythmBar: true,
           DirectWaterStatus: true,
           DirectReadyStatus: true,
           WaoTimeStatusPill: true,

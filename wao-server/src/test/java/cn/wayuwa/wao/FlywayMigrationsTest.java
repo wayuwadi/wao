@@ -719,4 +719,20 @@ class FlywayMigrationsTest {
                 .contains("ADD COLUMN engine VARCHAR(16) NOT NULL DEFAULT 'excalidraw' AFTER title")
                 .doesNotContain("DROP TABLE", "DELETE FROM drawing_file");
     }
+
+    @Test
+    void directChatMeditateMigrationAddsMeditateColumnsWithoutDestructiveStatements() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V256__direct_chat_meditate.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE im_participant")
+                .contains("ADD COLUMN last_meditate_at BIGINT NULL DEFAULT NULL")
+                .contains("ADD COLUMN meditate_day VARCHAR(10) NULL DEFAULT NULL")
+                .contains("ADD COLUMN meditate_count INT NOT NULL DEFAULT 0")
+                .doesNotContain("DROP TABLE", "DELETE FROM im_participant");
+    }
 }

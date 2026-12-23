@@ -90,7 +90,8 @@ class ConversationOfflineIntegrationTest {
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V238__direct_chat_water.sql"),
                 new ClassPathResource("db/migration/V249__direct_chat_ready.sql"),
-                new ClassPathResource("db/migration/V253__direct_chat_offline.sql"))
+                new ClassPathResource("db/migration/V253__direct_chat_offline.sql"),
+                new ClassPathResource("db/migration/V256__direct_chat_meditate.sql"))
                 .execute(sql.getDataSource());
 
         var current = mock(CurrentMember.class);

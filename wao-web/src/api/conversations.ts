@@ -43,6 +43,8 @@ export interface Participant {
   lastWaterAt?: number
   lastReadyAt?: number | null
   lastOfflineAt?: number | null
+  lastMeditateAt?: number | null
+  meditateTodayCount?: number
 }
 export interface Inbox {
   onlineByMember?: Record<string, boolean>
@@ -261,8 +263,14 @@ export async function inbox(): Promise<Inbox> {
   if (response.status === 304) return NOT_MODIFIED as unknown as Inbox
   return response.data.data
 }
+export interface MeditateCheckInResult {
+  lastMeditateAt: number
+  todayCount: number
+}
 export const recordWater = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/water', { member }))
+export const recordMeditate = (id: string, member: string) =>
+  data<MeditateCheckInResult>(http.post(path + '/' + id + '/meditate', { member }))
 export const recordReady = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/ready', { member }))
 export const recordOffline = (id: string, member: string) =>

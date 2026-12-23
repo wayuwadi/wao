@@ -3,13 +3,15 @@ import { computed, ref, watch } from 'vue'
 import type { Participant, Room } from '@/api/conversations'
 import { toast } from '@/composables/toast'
 import { useConversations } from './conversations'
+import { meditateCooldownMs, useMeditateStatus } from './meditateStatus'
 import { resolveDirectPresenceMutex, useReadyStatus } from './readyStatus'
 import { useSessionStore } from './session'
-import { useWaterReminder } from './waterReminder'
+import { useWaterReminder, waterCooldownMs } from './waterReminder'
 
 export const WATER_REMINDER_THRESHOLD_MS = 60 * 60_000
 export const WATER_REMINDER_SNOOZE_MS = 15 * 60_000
 export const REST_MEDITATION_DURATION_MS = 5 * 60_000
+export const MEDITATION_MIN_RECORD_ELAPSED_MS = 60_000
 const PROMPT_OWNER_STALE_MS = 2 * 60_000
 const STORAGE_PREFIX = 'wao.water-rest-reminder.v1.'
 
@@ -29,6 +31,7 @@ export interface SharedWaterRestState {
   restStartedAt: number | null
   restOwnerId: string | null
   restCompletedAt: number | null
+  restRoomId: string | null
   updatedAt: number
 }
 
@@ -51,6 +54,7 @@ function emptySharedState(): SharedWaterRestState {
     restStartedAt: null,
     restOwnerId: null,
     restCompletedAt: null,
+    restRoomId: null,
     updatedAt: 0,
   }
 }
@@ -88,6 +92,7 @@ function parseSharedState(raw: string | null): SharedWaterRestState {
       restStartedAt: typeof parsed.restStartedAt === 'number' && Number.isFinite(parsed.restStartedAt) ? parsed.restStartedAt : null,
       restOwnerId: typeof parsed.restOwnerId === 'string' && parsed.restOwnerId ? parsed.restOwnerId : null,
       restCompletedAt: typeof parsed.restCompletedAt === 'number' && Number.isFinite(parsed.restCompletedAt) ? parsed.restCompletedAt : null,
+      restRoomId: typeof parsed.restRoomId === 'string' && parsed.restRoomId ? parsed.restRoomId : null,
       updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
     }
   } catch {
@@ -147,6 +152,7 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
   const inbox = useConversations()
   const ready = useReadyStatus()
   const water = useWaterReminder()
+  const meditate = useMeditateStatus()
 
   const tabId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -157,6 +163,7 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
   const shared = ref<SharedWaterRestState>(emptySharedState())
   const mode = ref<WaterRestPanelMode>('hidden')
   const drinking = ref(false)
+  const meditating = ref(false)
   const drinkError = ref('')
   const initialCheckedScope = ref('')
   const initialFreshCheckedScope = ref('')
@@ -187,6 +194,7 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
       a.restStartedAt === b.restStartedAt &&
       a.restOwnerId === b.restOwnerId &&
       a.restCompletedAt === b.restCompletedAt &&
+      a.restRoomId === b.restRoomId &&
       a.updatedAt === b.updatedAt
     )
   }
@@ -246,6 +254,54 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
   })
 
   const restClock = computed(() => formatRestClock(restRemainingMs.value))
+
+  const isResting = computed(
+    () => shared.value.restEndsAt != null && shared.value.restEndsAt > nowMs.value,
+  )
+
+  const restElapsedMs = computed(() => {
+    if (shared.value.restStartedAt == null) return 0
+    return Math.max(0, nowMs.value - shared.value.restStartedAt)
+  })
+
+  const canFinishAndRecordMeditate = computed(
+    () => isResting.value && restElapsedMs.value >= MEDITATION_MIN_RECORD_ELAPSED_MS,
+  )
+
+  const targetRestDirectRoom = computed<{ room: Room; participant?: Participant } | null>(() => {
+    if (!scopeKey.value) return null
+    const directRooms = inbox.visibleRooms.filter((room) => room.direct)
+    if (!directRooms.length) return null
+    const people = inbox.state.people ?? []
+    const byId = shared.value.restRoomId
+      ? directRooms.find((room) => room.id === shared.value.restRoomId)
+      : undefined
+    const chosenRoom = byId ?? activeContext.value?.room ?? directRooms[0]
+    if (!chosenRoom) return null
+    const participant = people.find(
+      (person) => person.roomId === chosenRoom.id && person.memberId === session.userId,
+    )
+    return { room: chosenRoom, participant }
+  })
+
+  const waterCoolingForTarget = computed(() => {
+    const target = targetRestDirectRoom.value
+    if (!target) return false
+    const last = water.lastDrink(target.room, target.participant?.lastWaterAt ?? 0)
+    return last > 0 && last + waterCooldownMs > nowMs.value
+  })
+
+  const meditateSupportedForTarget = computed(() => {
+    const target = targetRestDirectRoom.value
+    return target?.participant !== undefined && target.participant.lastMeditateAt !== undefined
+  })
+
+  const meditateCoolingForTarget = computed(() => {
+    const target = targetRestDirectRoom.value
+    if (!target) return false
+    const last = meditate.lastMeditate(target.room, target.participant?.lastMeditateAt)
+    return last > 0 && last + meditateCooldownMs > nowMs.value
+  })
 
   function isVisibleDocument(): boolean {
     if (typeof document === 'undefined') return true
@@ -379,15 +435,22 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
         restStartedAt: null,
         restOwnerId: null,
         restCompletedAt: null,
+        restRoomId: null,
       },
       now,
     )
   }
 
-  function startMeditationRest(now = Date.now()) {
+  function startMeditationRest(now = Date.now(), room?: Room | null) {
     nowMs.value = now
     drinkError.value = ''
     mode.value = 'resting-expanded'
+    const fallbackDirectRoom = inbox.visibleRooms.find((item) => item.direct)
+    const restRoomId =
+      (room?.direct ? room.id : null) ??
+      activeContext.value?.room.id ??
+      fallbackDirectRoom?.id ??
+      null
     updateShared(
       {
         snoozeUntil: 0,
@@ -397,9 +460,27 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
         restEndsAt: now + REST_MEDITATION_DURATION_MS,
         restOwnerId: tabId,
         restCompletedAt: null,
+        restRoomId,
       },
       now,
     )
+  }
+
+  function openActiveRestPanel(now = Date.now()) {
+    nowMs.value = now
+    const latest = readStorage()
+    syncSharedRef(latest)
+    if (latest.restEndsAt != null && latest.restEndsAt > now) {
+      updateShared({ restOwnerId: tabId }, now)
+      mode.value = 'resting-expanded'
+      return true
+    }
+    if (latest.restCompletedAt != null) {
+      updateShared({ restOwnerId: tabId }, now)
+      mode.value = 'rest-complete'
+      return true
+    }
+    return false
   }
 
   function collapseRest() {
@@ -433,22 +514,43 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
         restStartedAt: null,
         restOwnerId: null,
         restCompletedAt: null,
+        restRoomId: null,
+      },
+      at,
+    )
+  }
+
+  function clearRestOnly(at: number = Date.now()) {
+    nowMs.value = Math.max(nowMs.value, at)
+    drinkError.value = ''
+    mode.value = 'hidden'
+    updateShared(
+      {
+        promptOwnerId: null,
+        promptShownAt: 0,
+        restEndsAt: null,
+        restStartedAt: null,
+        restOwnerId: null,
+        restCompletedAt: null,
+        restRoomId: null,
       },
       at,
     )
   }
 
   async function drinkNow() {
-    if (drinking.value) return false
-    const ctx = activeContext.value
-    if (!ctx) {
+    if (drinking.value || meditating.value) return false
+    const target = activeContext.value
+      ? { room: activeContext.value.room, participant: activeContext.value.participant }
+      : targetRestDirectRoom.value
+    if (!target) {
       notifyWaterRecorded(Date.now())
       return true
     }
     drinking.value = true
     drinkError.value = ''
     try {
-      const recorded = await water.drink(ctx.room, ctx.participant?.lastWaterAt ?? 0)
+      const recorded = await water.drink(target.room, target.participant?.lastWaterAt ?? 0)
       const confirmedAt = recorded && recorded > 0 ? recorded : Date.now()
       notifyWaterRecorded(confirmedAt)
       toast('已记录喝水，接下来 1 小时安心专注', 'ri-drop-fill', { tone: 'status' })
@@ -457,6 +559,77 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
       drinkError.value = '喝水记录未能确认，请稍后重试'
       return false
     } finally {
+      drinking.value = false
+    }
+  }
+
+  async function recordMeditateOnlyNow() {
+    if (drinking.value || meditating.value) return false
+    const target = targetRestDirectRoom.value
+    if (!target || !meditateSupportedForTarget.value || meditateCoolingForTarget.value) {
+      clearRestOnly(Date.now())
+      toast('本次 5 分钟闭眼冥想已完成', 'ri-windy-line', { tone: 'status' })
+      return true
+    }
+    meditating.value = true
+    drinkError.value = ''
+    try {
+      const res = await meditate.record(target.room, target.participant?.lastMeditateAt)
+      const confirmedAt = res?.lastMeditateAt && res.lastMeditateAt > 0 ? res.lastMeditateAt : Date.now()
+      clearRestOnly(confirmedAt)
+      toast('已记录本次冥想，带着清澈继续吧', 'ri-windy-line', { tone: 'status' })
+      return true
+    } catch {
+      drinkError.value = '冥想记录未能确认，请稍后重试'
+      return false
+    } finally {
+      meditating.value = false
+    }
+  }
+
+  async function recordMeditateAndDrinkNow() {
+    if (drinking.value || meditating.value) return false
+    const target = targetRestDirectRoom.value
+    if (!target) {
+      notifyWaterRecorded(Date.now())
+      return true
+    }
+    const shouldMeditate = meditateSupportedForTarget.value && !meditateCoolingForTarget.value
+    const shouldDrink = !waterCoolingForTarget.value
+    if (!shouldMeditate && !shouldDrink) {
+      clearRestOnly(Date.now())
+      return true
+    }
+    meditating.value = true
+    drinking.value = shouldDrink
+    drinkError.value = ''
+    let meditateDone = !shouldMeditate
+    try {
+      if (shouldMeditate) {
+        await meditate.record(target.room, target.participant?.lastMeditateAt)
+        meditateDone = true
+      }
+      if (shouldDrink) {
+        const recordedWater = await water.drink(target.room, target.participant?.lastWaterAt ?? 0)
+        const confirmedAt = recordedWater && recordedWater > 0 ? recordedWater : Date.now()
+        notifyWaterRecorded(confirmedAt)
+        toast(
+          shouldMeditate ? '已记录冥想与喝水，接下来安心专注' : '已记录喝水，接下来 1 小时安心专注',
+          'ri-drop-fill',
+          { tone: 'status' },
+        )
+      } else {
+        clearRestOnly(Date.now())
+        toast('已记录本次冥想，带着清澈继续吧', 'ri-windy-line', { tone: 'status' })
+      }
+      return true
+    } catch {
+      drinkError.value = meditateDone
+        ? '冥想已记录，但喝水未能确认，请稍后重试'
+        : '冥想记录未能确认，请稍后重试'
+      return false
+    } finally {
+      meditating.value = false
       drinking.value = false
     }
   }
@@ -515,6 +688,7 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
     (key) => {
       mode.value = 'hidden'
       drinking.value = false
+      meditating.value = false
       drinkError.value = ''
       initialCheckedScope.value = ''
       initialFreshCheckedScope.value = ''
@@ -548,21 +722,32 @@ export const useWaterRestReminder = defineStore('water-rest-reminder', () => {
     shared,
     mode,
     drinking,
+    meditating,
     drinkError,
     activeContext,
+    targetRestDirectRoom,
     overdueLabel,
     restRemainingMs,
+    restElapsedMs,
     restProgress,
     restClock,
+    isResting,
+    canFinishAndRecordMeditate,
+    waterCoolingForTarget,
+    meditateSupportedForTarget,
+    meditateCoolingForTarget,
     evaluateTrigger,
     reconcileFromShared,
     snooze,
     startMeditationRest,
+    openActiveRestPanel,
     collapseRest,
     expandRest,
     endRestEarly,
     notifyWaterRecorded,
     drinkNow,
+    recordMeditateOnlyNow,
+    recordMeditateAndDrinkNow,
     tickRest,
     handleStorageEvent,
     releasePromptOwnership,

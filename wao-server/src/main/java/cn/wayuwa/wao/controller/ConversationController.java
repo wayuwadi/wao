@@ -188,6 +188,12 @@ public class ConversationController {
         return ApiResponse.ok(service.recordWater(authenticatedMember(request), id, input));
     }
 
+    @PostMapping("/{id}/meditate")
+    public ApiResponse<MeditateCheckInResult> recordMeditate(HttpServletRequest request, @PathVariable String id,
+            @RequestBody MeditateRecord input) {
+        return ApiResponse.ok(service.recordMeditate(authenticatedMember(request), id, input));
+    }
+
     @PostMapping("/{id}/ready")
     public ApiResponse<Long> recordReady(HttpServletRequest request, @PathVariable String id, @RequestBody ReadyRecord input) {
         return ApiResponse.ok(service.recordReady(authenticatedMember(request), id, input));

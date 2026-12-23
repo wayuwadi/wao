@@ -81,11 +81,14 @@ public interface ConversationMapper {
 
     record Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                   boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
-                  long lastWaterAt, Long lastReadyAt, Long lastOfflineAt) {
+                  long lastWaterAt, Long lastReadyAt, Long lastOfflineAt,
+                  Long lastMeditateAt, @com.fasterxml.jackson.annotation.JsonIgnore String meditateDay,
+                  Integer meditateTodayCount) {
         @AutomapConstructor
         public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                       boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
-                      long lastWaterAt, Long lastReadyAt, Long lastOfflineAt) {
+                      long lastWaterAt, Long lastReadyAt, Long lastOfflineAt,
+                      Long lastMeditateAt, String meditateDay, Integer meditateTodayCount) {
             this.roomId = roomId;
             this.memberId = memberId;
             this.name = name;
@@ -99,20 +102,30 @@ public interface ConversationMapper {
             this.lastWaterAt = lastWaterAt;
             this.lastReadyAt = lastReadyAt;
             this.lastOfflineAt = lastOfflineAt;
+            this.lastMeditateAt = lastMeditateAt;
+            this.meditateDay = meditateDay;
+            this.meditateTodayCount = meditateTodayCount;
         }
 
         public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                       boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
                       long lastWaterAt) {
             this(roomId, memberId, name, joinedSeq, readSeq, avatarVersion, groupAdmin, clientVersion, clientPlatform,
-                    clientOutdated, lastWaterAt, null, null);
+                    clientOutdated, lastWaterAt, null, null, null, null, 0);
         }
 
         public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
                       boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
                       long lastWaterAt, Long lastReadyAt) {
             this(roomId, memberId, name, joinedSeq, readSeq, avatarVersion, groupAdmin, clientVersion, clientPlatform,
-                    clientOutdated, lastWaterAt, lastReadyAt, null);
+                    clientOutdated, lastWaterAt, lastReadyAt, null, null, null, 0);
+        }
+
+        public Person(String roomId, String memberId, String name, long joinedSeq, long readSeq, Long avatarVersion,
+                      boolean groupAdmin, String clientVersion, String clientPlatform, boolean clientOutdated,
+                      long lastWaterAt, Long lastReadyAt, Long lastOfflineAt) {
+            this(roomId, memberId, name, joinedSeq, readSeq, avatarVersion, groupAdmin, clientVersion, clientPlatform,
+                    clientOutdated, lastWaterAt, lastReadyAt, lastOfflineAt, null, null, 0);
         }
     }
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
@@ -174,6 +187,7 @@ public interface ConversationMapper {
                           long metaLen, long unreadCount, long unreadSeqSum) {}
     record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
                           long groupAdminCount, long sumWaterAt, long sumReadyAt, long sumOfflineAt,
+                          long sumMeditateAt, long sumMeditateCount,
                           LocalDateTime maxClientUpdatedAt, long clientMetaLen) {}
     record UrgentStamp(long pendingCount, long seqSum) {}
     record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
@@ -228,6 +242,8 @@ public interface ConversationMapper {
                COALESCE(SUM(p.last_water_at), 0) AS sum_water_at,
                COALESCE(SUM(COALESCE(p.last_ready_at, 0)), 0) AS sum_ready_at,
                COALESCE(SUM(COALESCE(p.last_offline_at, 0)), 0) AS sum_offline_at,
+               COALESCE(SUM(COALESCE(p.last_meditate_at, 0)), 0) AS sum_meditate_at,
+               COALESCE(SUM(COALESCE(p.meditate_count, 0)), 0) AS sum_meditate_count,
                MAX(c.updated_at) AS max_client_updated_at,
                COALESCE(SUM(CHAR_LENGTH(m.name) + CHAR_LENGTH(COALESCE(c.client_version, ''))
                  + CHAR_LENGTH(COALESCE(c.client_platform, ''))), 0) AS client_meta_len
@@ -357,7 +373,9 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
-               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,p.last_water_at,p.last_ready_at,p.last_offline_at
+               p.group_admin,c.client_version,c.client_platform,FALSE AS client_outdated,
+               p.last_water_at,p.last_ready_at,p.last_offline_at,
+               p.last_meditate_at,p.meditate_day,p.meditate_count AS meditate_today_count
         FROM im_participant a
         JOIN im_room r ON r.id=a.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON a.room_id=p.room_id JOIN member m ON m.id=p.member_id
@@ -368,15 +386,29 @@ public interface ConversationMapper {
     List<Person> people(String me);
 
     record PresenceCheckIn(Long lastReadyAt, Long lastOfflineAt) {}
+    record MeditateCheckIn(Long lastMeditateAt, String meditateDay, int meditateCount) {}
 
     @Select("SELECT last_ready_at, last_offline_at FROM im_participant WHERE room_id=#{room} AND member_id=#{me}")
     PresenceCheckIn presenceCheckIn(String room, String me);
+
+    @Select("SELECT last_meditate_at, meditate_day, meditate_count FROM im_participant WHERE room_id=#{room} AND member_id=#{me}")
+    MeditateCheckIn meditateCheckIn(String room, String me);
 
     @Update("""
         UPDATE im_participant SET last_water_at=#{at}
         WHERE room_id=#{room} AND member_id=#{me} AND last_water_at <= #{cutoff}
         """)
     int recordWater(String room, String me, long at, long cutoff);
+
+    @Update("""
+        UPDATE im_participant
+        SET meditate_count = CASE WHEN meditate_day = #{today} THEN meditate_count + 1 ELSE 1 END,
+            meditate_day = #{today},
+            last_meditate_at = #{at}
+        WHERE room_id=#{room} AND member_id=#{me}
+          AND (last_meditate_at IS NULL OR last_meditate_at <= #{cutoff})
+        """)
+    int recordMeditate(String room, String me, long at, long cutoff, String today);
 
     @Update("""
         UPDATE im_participant SET last_ready_at=#{at}
