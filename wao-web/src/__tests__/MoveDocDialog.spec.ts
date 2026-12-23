@@ -223,4 +223,33 @@ describe('MoveDocDialog 跨知识库文档移动弹窗', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain('目标知识库无权限')
     expect(wrapper.emitted('close')).toBeUndefined()
   })
+
+  it('优先采纳服务端下发的 canCreateDoc 权限标识过滤目标知识库', async () => {
+    const data = useDataStore()
+    data.kbs.push({
+      id: 'kb-server-blocked',
+      name: '受限共享库',
+      icon: 'ri-book-2-line',
+      color: '#4358d6',
+      project: null,
+      desc: '',
+      perm: '成员可编辑',
+      ownerId: 'u1',
+      canCreateDoc: false,
+      folders: [{ id: 'f-blocked', name: '目录', docs: [] }],
+    })
+    data.kbById('kb-notes')!.canCreateDoc = true
+
+    const wrapper = mount(MoveDocDialog, {
+      attachTo: document.body,
+      props: { docId: 'd-parent', sourceKbId: 'kb-src' },
+      global: { stubs: { teleport: true } },
+    })
+
+    await wrapper.get('.kb-picker-trigger').trigger('click')
+    const optionNames = wrapper.findAll('[role="option"]').map(item => item.text())
+    expect(optionNames).toEqual(['工作笔记', '团队共享库'])
+    expect(optionNames).not.toContain('受限共享库')
+    expect(optionNames).not.toContain('小记')
+  })
 })

@@ -33,6 +33,7 @@ const current = () => !disposed && identity() === owner
 
 function canCreateInKb(kb: KnowledgeBase, userId: string): boolean {
   if (kb.notes || kb.id === 'kb-notes') return false
+  if (typeof kb.canCreateDoc === 'boolean') return kb.canCreateDoc
   if (!userId) return true
   if (!kb.ownerId || kb.ownerId === userId) return true
   return kb.perm === '成员可编辑' || kb.perm === `双人:${userId}`

@@ -1671,6 +1671,10 @@ describe("transport localFirst", () => {
     const kbsAfter = readLocal(host, "/api/kbs") as Array<Record<string, any>>;
     const localKb1 = kbsAfter.find((k) => k.id === "kb1")!;
     const localKb2 = kbsAfter.find((k) => k.id === "kb2")!;
+    const localNotesKb = kbsAfter.find((k) => k.id === "kb-notes")!;
+    expect(localKb1.canCreateDoc).toBe(true);
+    expect(localKb2.canCreateDoc).toBe(true);
+    expect(localNotesKb.canCreateDoc).toBe(false);
     expect(localKb1.folders[0].docs).toEqual(["doc-stay"]);
     expect(localKb2.folders[0].docs).toEqual(
       expect.arrayContaining(["doc-root", "doc-child", "doc-draw", "doc-existing"]),

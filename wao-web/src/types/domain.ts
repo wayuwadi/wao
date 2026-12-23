@@ -493,6 +493,8 @@ export interface KnowledgeBase {
   perm?: string
   /** 是否为小记知识库：全局「新建小记」的默认落点，不可删除。 */
   notes?: boolean
+  /** 当前成员是否具备在该知识库创建/移入文档的权限（由服务端计算下发）。 */
+  canCreateDoc?: boolean
 }
 
 export interface KbGroup {

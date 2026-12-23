@@ -599,7 +599,15 @@ export function webRow(row: Row, rows: Row[], member: string): Data {
       color: raw.color || "#4358d6",
       project: raw.project ?? null,
       perm: v.status || "仅自己",
-      canCreateDoc: raw.canCreateDoc ?? !raw.notes,
+      canCreateDoc:
+        typeof raw.canCreateDoc === "boolean"
+          ? raw.canCreateDoc && !raw.notes && id !== "kb-notes"
+          : !raw.notes &&
+            id !== "kb-notes" &&
+            (!owner ||
+              owner === member ||
+              (v.status || raw.perm) === "成员可编辑" ||
+              (v.status || raw.perm) === `双人:${member}`),
       folders: [...ids].map((f, i) => {
         const meta = rawFolders.find((x: Data) => x.id === f);
         const existingOrder: string[] = Array.isArray(meta?.docs) ? meta.docs : [];
@@ -841,6 +849,7 @@ export function readLocal(host: Host, path: string, queryString = "") {
       desc: "",
       perm: "仅自己",
       ownerId: user.id,
+      canCreateDoc: false,
       folders: [
         {
           id: "kb-notes-f",
