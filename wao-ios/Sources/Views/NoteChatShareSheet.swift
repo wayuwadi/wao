@@ -23,6 +23,7 @@ struct NoteChatShareSheet: View {
     @State private var failures: [String: NoteChatShareOutcome.Failure] = [:]
     @State private var sendError: String?
     @State private var sending = false
+    @FocusState private var messageFocused: Bool
 
     private var rooms: [Room] {
         let term = query.trimmed
@@ -36,11 +37,15 @@ struct NoteChatShareSheet: View {
             Group {
                 if let delivery { content(delivery.snapshot) }
                 else if let loadError {
-                    VStack(spacing: 14) {
-                        ContentUnavailableView("无法分享", systemImage: "exclamationmark.triangle",
-                                               description: Text(loadError))
+                    ContentUnavailableView {
+                        Label("无法分享", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(loadError)
+                    } actions: {
                         Button("重新加载") { Task { await load() } }
-                            .disabled(loading).accessibilityIdentifier("shareNoteReload")
+                            .buttonStyle(.bordered)
+                            .disabled(loading)
+                            .accessibilityIdentifier("shareNoteReload")
                     }
                 } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
@@ -75,10 +80,16 @@ struct NoteChatShareSheet: View {
                 }.padding(.vertical, 2)
                 TextField("留言（可选）", text: $message, axis: .vertical)
                     .lineLimit(1...4).disabled(sending)
+                    .focused($messageFocused)
                     .accessibilityIdentifier("shareNoteMessage")
             }
             if let sendError {
-                Section { ErrorBanner(message: sendError).listRowInsets(EdgeInsets()) }
+                Section {
+                    Label(sendError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .listRowBackground(Color.red.opacity(0.08))
+                }
             }
             Section("选择会话") {
                 if rooms.isEmpty {
@@ -88,6 +99,7 @@ struct NoteChatShareSheet: View {
                 ForEach(rooms) { room in row(room) }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .searchable(text: $query, prompt: "搜索会话")
         .disabled(sending)
     }
@@ -99,6 +111,7 @@ struct NoteChatShareSheet: View {
         let done = sent.contains(room.id)
         return Button {
             guard !done else { return }
+            messageFocused = false
             if picked { selected.removeAll { $0 == room.id } } else { selected.append(room.id) }
             failures[room.id] = nil
             if failures.isEmpty { sendError = nil }
@@ -144,6 +157,7 @@ struct NoteChatShareSheet: View {
 
     private func send() async {
         guard let delivery, !sending, !selected.isEmpty else { return }
+        messageFocused = false
         sending = true
         sendError = nil
         defer { sending = false }
@@ -158,10 +172,10 @@ struct NoteChatShareSheet: View {
         failures = outcome.failed
         if !outcome.delivered.isEmpty { Task { await space.refreshInbox() } }
         if outcome.failed.isEmpty {
-            let name = targets.count == 1
-                ? targets.first.flatMap { space.room(id: $0) }.map { space.roomTitle(for: $0) }
+            let name = sent.count == 1
+                ? sent.first.flatMap { space.room(id: $0) }.map { space.roomTitle(for: $0) }
                 : nil
-            onFinished(name.map { "已分享给 \($0)" } ?? "已发送给 \(targets.count) 个聊天")
+            onFinished(name.map { "已分享给 \($0)" } ?? "已发送给 \(sent.count) 个聊天")
             dismiss()
             return
         }
@@ -169,10 +183,10 @@ struct NoteChatShareSheet: View {
         let cardAlreadySent = outcome.failed.values.allSatisfy(\.cardSent)
         if cardAlreadySent {
             sendError = "小记已发送，但附带留言发给 " + names.joined(separator: "、") + " 失败，可重试补发"
-        } else if outcome.delivered.isEmpty {
+        } else if sent.isEmpty {
             sendError = "未能发送给 " + names.joined(separator: "、") + "，请检查网络后重试"
         } else {
-            sendError = "已发送给 \(outcome.delivered.count) 个聊天，发给 " + names.joined(separator: "、") + " 失败，可重试"
+            sendError = "已发送给 \(sent.count) 个聊天，发给 " + names.joined(separator: "、") + " 失败，可重试"
         }
     }
 }
