@@ -275,11 +275,13 @@ private enum ChatInlineBadgeRenderer {
         number: Int,
         tone: LinkTextTone,
         bodyFont: UIFont,
-        scale: CGFloat
+        scale: CGFloat,
+        trailingTight: Bool = false
     ) -> UIImage {
         let roundedPoint = Int((bodyFont.pointSize * 10).rounded())
         let roundedScale = Int((max(scale, 2) * 10).rounded())
-        let key = "\(number)-\(tone.cacheKey)-\(roundedPoint)-\(roundedScale)" as NSString
+        let tightKey = trailingTight ? "t" : "n"
+        let key = "\(number)-\(tone.cacheKey)-\(roundedPoint)-\(roundedScale)-\(tightKey)" as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -300,10 +302,11 @@ private enum ChatInlineBadgeRenderer {
 
         let horizontalPad: CGFloat = 5
         let iconTextGap: CGFloat = iconImage == nil ? 0 : 2
-        let outerMargin: CGFloat = 1
+        let leftMargin: CGFloat = 1
+        let rightMargin: CGFloat = trailingTight ? 0 : 1
         let pillHeight = max(18, ceil(bodyFont.pointSize * 1.15))
         let pillWidth = ceil(horizontalPad + iconSize.width + iconTextGap + textSize.width + horizontalPad)
-        let canvasSize = CGSize(width: pillWidth + outerMargin * 2, height: pillHeight)
+        let canvasSize = CGSize(width: pillWidth + leftMargin + rightMargin, height: pillHeight)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(scale, 2)
@@ -312,7 +315,7 @@ private enum ChatInlineBadgeRenderer {
         let rendered = UIGraphicsImageRenderer(size: canvasSize, format: format).image { ctx in
             let borderWidth: CGFloat = 0.75
             let pillRect = CGRect(
-                x: outerMargin + borderWidth / 2,
+                x: leftMargin + borderWidth / 2,
                 y: borderWidth / 2,
                 width: pillWidth - borderWidth,
                 height: pillHeight - borderWidth
@@ -324,7 +327,7 @@ private enum ChatInlineBadgeRenderer {
             path.lineWidth = borderWidth
             path.stroke()
 
-            let contentX = outerMargin + horizontalPad
+            let contentX = leftMargin + horizontalPad
             if let iconImage {
                 let iconY = (pillHeight - iconSize.height) / 2
                 iconImage.draw(in: CGRect(origin: CGPoint(x: contentX, y: iconY), size: iconSize))
@@ -424,9 +427,13 @@ struct ChatRichParagraphTextView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: RichParagraphContainerView, context: Context) -> CGSize? {
-        let proposedWidth = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 258
-        let maxWidth = min(proposedWidth, 268)
-        return uiView.measureSize(maxWidth: maxWidth)
+        let targetWidth: CGFloat
+        if let proposed = proposal.width, proposed.isFinite {
+            targetWidth = proposed <= 0 ? 1 : proposed
+        } else {
+            targetWidth = 10_000
+        }
+        return uiView.measureSize(maxWidth: targetWidth)
     }
 
     private func buildAttributedString(bodyFont: UIFont, scale: CGFloat) -> NSAttributedString {
@@ -480,7 +487,8 @@ struct ChatRichParagraphTextView: UIViewRepresentable {
             result.append(NSAttributedString(string: display, attributes: linkAttrs))
         }
 
-        for token in tokens {
+        for index in tokens.indices {
+            let token = tokens[index]
             switch token {
             case .text(let value):
                 let linkSegments = TextLinkParser.segments(from: value, parseMarkdown: false, allowMailto: true)
@@ -504,24 +512,37 @@ struct ChatRichParagraphTextView: UIViewRepresentable {
             case .link(let display, let url):
                 appendLink(display: display, url: url)
             case .imageBadge(let idx, let number, let fileName):
+                let followedByCJKPunct: Bool = {
+                    guard index + 1 < tokens.count,
+                          case .text(let next) = tokens[index + 1],
+                          let first = next.first else {
+                        return false
+                    }
+                    return ChatRichMedia.cjkClosingPunctuation.contains(first)
+                }()
                 let badgeImage = ChatInlineBadgeRenderer.image(
                     number: number,
                     tone: tone,
                     bodyFont: bodyFont,
-                    scale: scale
+                    scale: scale,
+                    trailingTight: followedByCJKPunct
                 )
                 let attachment = NSTextAttachment()
                 attachment.image = badgeImage
                 let yOffset = (bodyFont.capHeight - badgeImage.size.height) / 2
                 attachment.bounds = CGRect(origin: CGPoint(x: 0, y: yOffset), size: badgeImage.size)
                 let attr = NSMutableAttributedString(attachment: attachment)
-                attr.addAttributes([
+                var badgeAttrs: [NSAttributedString.Key: Any] = [
                     .font: bodyFont,
                     .paragraphStyle: paragraphStyle,
                     .waoChatAttachmentIdx: idx,
                     .waoChatAttachmentNumber: number,
                     .waoChatAttachmentLabel: fileName
-                ], range: NSRange(location: 0, length: attr.length))
+                ]
+                if followedByCJKPunct {
+                    badgeAttrs[.kern] = -2.0
+                }
+                attr.addAttributes(badgeAttrs, range: NSRange(location: 0, length: attr.length))
                 result.append(attr)
             }
         }
@@ -606,10 +627,22 @@ final class RichParagraphContainerView: UIView {
 
     func measureSize(maxWidth: CGFloat) -> CGSize {
         guard let attributed = textView.attributedText, attributed.length > 0 else { return .zero }
-        textView.textContainer.size = CGSize(width: maxWidth, height: .greatestFiniteMagnitude)
+        let targetWidth = max(maxWidth, 1)
+        textView.textContainer.size = CGSize(width: targetWidth, height: .greatestFiniteMagnitude)
         textView.layoutManager.ensureLayout(for: textView.textContainer)
         let used = textView.layoutManager.usedRect(for: textView.textContainer)
-        return CGSize(width: min(ceil(used.width) + 1, maxWidth), height: ceil(used.height) + 1)
+        let measuredWidth: CGFloat
+        if maxWidth >= 10_000 || maxWidth <= 1 {
+            measuredWidth = ceil(used.width) + 1
+        } else {
+            measuredWidth = min(ceil(used.width) + 1, maxWidth)
+        }
+        let measuredHeight = ceil(used.height) + 1
+        if bounds.width > 0 {
+            textView.textContainer.size = CGSize(width: bounds.width, height: .greatestFiniteMagnitude)
+            textView.layoutManager.ensureLayout(for: textView.textContainer)
+        }
+        return CGSize(width: measuredWidth, height: measuredHeight)
     }
 
     override func layoutSubviews() {

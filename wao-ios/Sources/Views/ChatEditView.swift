@@ -40,9 +40,10 @@ struct ChatEditView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(Color.wao)
                                 .padding(.top, 1)
-                            Text("包含 \(message.inlineImages.count) 张原图 · 保留 [图片 #1] 等占位可维持段落位置，删去占位时原图仍保留在文字下方")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                            Text("包含 \(message.inlineImages.count) 张原图 · 保留 [图片 #1] 占位可维持段落位置\n删除占位后，原图仍保留在文字下方")
+                                .font(.system(size: 12.5))
+                                .lineSpacing(2)
+                                .foregroundStyle(Color(red: 68/255, green: 75/255, blue: 102/255))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.horizontal, 12)
@@ -55,7 +56,9 @@ struct ChatEditView: View {
                         }
                         .accessibilityIdentifier("editInlineMediaHint")
                     } else if let rich = message.richBody, !rich.isEmpty && rich != ChatEmoji.outgoing(initialDraftText).html {
-                        Text("将按纯文字保存，原附件保留。").font(.footnote).foregroundStyle(.secondary)
+                        Text("将按纯文字保存，原附件保留。")
+                            .font(.footnote)
+                            .foregroundStyle(Color(red: 68/255, green: 75/255, blue: 102/255))
                     }
                     TextEditor(text: $text)
                         .onChange(of: text) { persist() }

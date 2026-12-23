@@ -925,6 +925,13 @@ struct ConversationView: View {
             draft.quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))
             draft.revise()
         }
+        if atEnd || message.seq == timeline.messages.last?.seq {
+            jump += 1
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                jump += 1
+            }
+        }
         Task { await space.refreshInbox() }
     }
 

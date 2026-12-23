@@ -259,7 +259,110 @@ struct ChatRichMediaTests {
         #expect(ChatRichMedia.stripImagePlaceholders("前 [图片 #1] 后\n  [图片 #2]   末尾") == "前 后\n末尾")
     }
 
+    @Test func cjkPunctuationSpacingAfterInlineBadge() {
+        let rich = "<p>检查 <span data-chat-attachment=\"0\" aria-label=\"a.png\"></span> ，请确认；细节 <span data-chat-attachment=\"1\" aria-label=\"b.png\"></span>\t。</p>"
+        let msg = makeMessage(body: "检查 [图片 #1] ，请确认；细节 [图片 #2]。", richBody: rich)
+        let files = [
+            Attachment(seq: 10, idx: 0, fileName: "a.png", mediaType: "image/png"),
+            Attachment(seq: 10, idx: 1, fileName: "b.png", mediaType: "image/png")
+        ]
+        let segments = ChatRichMedia.buildBubbleSegments(message: msg, files: files)
+        #expect(segments.first == .richText([
+            .text("检查 "),
+            .imageBadge(idx: 0, number: 1, fileName: "a.png"),
+            .text("，请确认；细节 "),
+            .imageBadge(idx: 1, number: 2, fileName: "b.png"),
+            .text("。")
+        ]))
+
+        // Draft/plain serialization must not insert space before CJK/ASCII closing punctuation or after opening bracket.
+        let tightRich = #"<p>汇总（<span data-chat-attachment="0"></span>），细节<span data-chat-attachment="1"></span>。</p>"#
+        let tightMsg = makeMessage(body: "", richBody: tightRich)
+        let draft = ChatRichMedia.editableDraftText(for: tightMsg, files: files)
+        #expect(draft == "汇总（[图片 #1]），细节 [图片 #2]。")
+        let plain = ChatRichMedia.buildPlainBodyWithImagePlaceholders(
+            richBody: tightRich,
+            numberByIdx: [0: 1, 1: 2]
+        )
+        #expect(plain == "汇总（[图片 #1]），细节 [图片 #2]。")
+    }
+
     #if os(iOS)
+    @MainActor @Test func richParagraphSizeThatFitsRespondsToWidthWithoutNarrowLockIn() throws {
+        var nineTokens: [ChatRichInlineToken] = [.text("九宫格多图巡检记录 ")]
+        for i in 0..<9 {
+            if i > 0 { nineTokens.append(.text(" ")) }
+            nineTokens.append(.imageBadge(idx: i, number: i + 1, fileName: "grid9-\(i + 1).png"))
+        }
+        nineTokens.append(.text(" 全部已核对。"))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        // Emulate outgoing MessageBubble layout with Spacer(minLength: 12) + layoutPriority(1) + 3-col grid.
+        let probeView = HStack(alignment: .top, spacing: 8) {
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ChatRichParagraphSegmentView(
+                        seq: 99,
+                        tokens: nineTokens,
+                        linksEnabled: true,
+                        tone: .outgoingBubble,
+                        onOpenAttachment: { _ in }
+                    )
+                    let columns = Array(repeating: GridItem(.flexible(minimum: 56, maximum: 88), spacing: 6), count: 3)
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+                        ForEach(0..<9, id: \.self) { _ in
+                            Color.gray.aspectRatio(1, contentMode: .fit)
+                        }
+                    }
+                    .frame(maxWidth: 3 * 88 + 12, alignment: .leading)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 10)
+            }
+            .layoutPriority(1)
+            Color.clear.frame(width: 34, height: 34)
+        }
+        .padding(.horizontal, 16)
+
+        let host = UIHostingController(rootView: probeView)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+
+        func findContainer(in root: UIView) -> RichParagraphContainerView? {
+            if let found = root as? RichParagraphContainerView { return found }
+            for sub in root.subviews {
+                if let found = findContainer(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let mounted = try #require(findContainer(in: host.view))
+        // Must expand with proposed outgoing bubble width (~276-290pt), never collapse to ~139pt / 6 rows.
+        #expect(mounted.bounds.width >= 220)
+        #expect(mounted.bounds.height <= 110)
+
+        // Probe narrow -> wide -> ideal -> wide and verify no lock-in or live container pollution.
+        let liveWidthBefore = mounted.textView.textContainer.size.width
+        _ = mounted.measureSize(maxWidth: 1)
+        let narrowSize = mounted.measureSize(maxWidth: 134)
+        let wideSize = mounted.measureSize(maxWidth: 276)
+        let idealSize = mounted.measureSize(maxWidth: 10_000)
+        let wideAgain = mounted.measureSize(maxWidth: 276)
+
+        #expect(wideSize.width > 220)
+        #expect(wideSize.height < narrowSize.height)
+        #expect(idealSize.width > wideSize.width)
+        #expect(wideAgain == wideSize)
+        #expect(abs(mounted.textView.textContainer.size.width - liveWidthBefore) < 0.5)
+    }
+
     @MainActor @Test func richParagraphTextViewInitUpdateAndLayoutDoesNotCrash() throws {
         // 1. Verify TextKit 1 container factory initializes all Swift stored properties cleanly.
         let container = RichParagraphContainerView()

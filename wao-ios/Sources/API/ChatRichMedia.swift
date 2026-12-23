@@ -34,6 +34,18 @@ enum ChatExportSegment: Equatable, Sendable {
 enum ChatRichMedia {
     private static let maxRichBodyUTF16Length = 96_000
 
+    static let cjkClosingPunctuation: Set<Character> = [
+        "，", "。", "！", "？", "；", "：", "、", "）", "】", "》", "」", "』", "”", "’"
+    ]
+
+    private static let cjkOpeningPunctuation: Set<Character> = [
+        "（", "【", "《", "「", "『", "“", "‘"
+    ]
+
+    private static let asciiClosingPunctuation: Set<Character> = [
+        ",", ".", "!", "?", ";", ":", ")", "]"
+    ]
+
     private static let namedEntities: [String: String] = [
         "amp": "&",
         "lt": "<",
@@ -711,8 +723,14 @@ enum ChatRichMedia {
             let beforeScalar = range.location > 0 ? ns.character(at: range.location - 1) : 0
             let afterPos = range.location + range.length
             let afterScalar = afterPos < ns.length ? ns.character(at: afterPos) : 0
-            let needSpaceBefore = range.location > 0 && !isHorizontalOrSentinel(beforeScalar)
-            let needSpaceAfter = afterPos < ns.length && !isHorizontalOrSentinel(afterScalar)
+            let beforeChar = UnicodeScalar(beforeScalar).map(Character.init)
+            let afterChar = UnicodeScalar(afterScalar).map(Character.init)
+            let isAfterClosingPunct = afterChar.map {
+                cjkClosingPunctuation.contains($0) || asciiClosingPunctuation.contains($0)
+            } ?? false
+            let isBeforeOpeningPunct = beforeChar.map { cjkOpeningPunctuation.contains($0) } ?? false
+            let needSpaceBefore = range.location > 0 && !isHorizontalOrSentinel(beforeScalar) && !isBeforeOpeningPunct
+            let needSpaceAfter = afterPos < ns.length && !isHorizontalOrSentinel(afterScalar) && !isAfterClosingPunct
             out += (needSpaceBefore ? " " : "") + token + (needSpaceAfter ? " " : "")
             lastEnd = afterPos
         }
@@ -772,6 +790,24 @@ enum ChatRichMedia {
             } else {
                 break
             }
+        }
+        // Strip stray horizontal whitespace between an inline [#N] badge and CJK closing punctuation.
+        if merged.count >= 2 {
+            var tightened: [ChatRichInlineToken] = []
+            tightened.reserveCapacity(merged.count)
+            for index in merged.indices {
+                let current = merged[index]
+                if case .text(let text) = current,
+                   case .imageBadge? = tightened.last {
+                    let stripped = text.replacing(#/^[ \t]+/#, with: "")
+                    if let first = stripped.first, cjkClosingPunctuation.contains(first) {
+                        tightened.append(.text(stripped))
+                        continue
+                    }
+                }
+                tightened.append(current)
+            }
+            return tightened
         }
         return merged
     }

@@ -986,11 +986,16 @@ final class WAOFlowTests: XCTestCase {
         let field = app.textViews["editMessageText"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "包含 2 张原图")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
         Thread.sleep(forTimeInterval: 0.6)
         snapshot("08-after-P0编辑Web混排编辑态")
 
         field.tap()
         field.typeText(" v2")
+        XCTAssertTrue(app.buttons["保存"].isEnabled)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("08b-after-P0编辑修改后保存启用态")
+
         tap(app.buttons["保存"])
         let updated = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "v2")).firstMatch
         XCTAssertTrue(updated.waitForExistence(timeout: 6))
@@ -998,8 +1003,46 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["inlineImageBadge-2-1"].exists)
         XCTAssertFalse(updated.label.contains("[图片 #1]"))
         XCTAssertFalse(updated.label.contains("[图片 #2]"))
-        waitForMediaIdle(app, delay: 0.8)
+        _ = app.buttons["回到最新消息"].waitForNonExistence(timeout: 3)
+        XCTAssertFalse(app.buttons["回到最新消息"].exists)
+        XCTAssertTrue(app.buttons["converted-todo-2"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["converted-note-2"].exists)
+        waitForMediaIdle(app, delay: 0.9)
         snapshot("09-after-P0编辑保存后零重复占位")
+    }
+
+    func testInlineMediaEditDeletePlaceholderFallback() {
+        let app = launch("-inlineMediaBasic")
+        tap(app.buttons["room-chat"])
+        let ownParagraph = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到，第一处顶栏已按图修改")).firstMatch
+        XCTAssertTrue(ownParagraph.waitForExistence(timeout: 8))
+        ownParagraph.press(forDuration: 1.0)
+        tap(app.buttons["编辑消息"])
+        let field = app.textViews["editMessageText"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.92)).tap()
+        let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 64)
+        field.typeText(deletes)
+        if let remaining = field.value as? String, !remaining.isEmpty {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.count + 10))
+        }
+        field.typeText("收到，第一处顶栏已按图修改，请看效果\n第二处圆角同步对齐 [图片 #2]")
+        XCTAssertTrue(app.buttons["保存"].isEnabled)
+        tap(app.buttons["保存"])
+
+        let updated = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "第一处顶栏已按图修改，请看效果")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 6))
+        XCTAssertFalse(updated.label.contains("[图片 #1]"))
+        XCTAssertFalse(updated.label.contains("[图片 #2]"))
+        XCTAssertFalse(app.buttons["inlineImageBadge-2-0"].exists)
+        XCTAssertTrue(app.buttons["inlineImageBadge-2-1"].exists)
+        XCTAssertTrue(app.buttons["compactThumb-2-0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["compactThumb-2-1"].exists)
+        _ = app.buttons["回到最新消息"].waitForNonExistence(timeout: 3)
+        XCTAssertTrue(app.buttons["converted-todo-2"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["converted-note-2"].exists)
+        waitForMediaIdle(app, delay: 0.9)
+        snapshot("10-after-P0删去占位原图兜底态")
     }
 
     func testInlineMediaStressAndCompatSnapshots() {

@@ -119,9 +119,17 @@ struct MessageBubble: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if let quote = message.quotePreview {
                             Text(quote)
-                                .font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                                .font(.footnote)
+                                .foregroundStyle(
+                                    mine
+                                        ? Color(red: 68/255, green: 75/255, blue: 102/255)
+                                        : Color(red: 82/255, green: 88/255, blue: 102/255)
+                                )
+                                .lineLimit(3)
                                 .padding(.leading, 8)
-                                .overlay(alignment: .leading) { Capsule().fill(Color.wao.opacity(0.5)).frame(width: 3) }
+                                .overlay(alignment: .leading) {
+                                    Capsule().fill(Color.wao.opacity(mine ? 0.62 : 0.5)).frame(width: 3)
+                                }
                         }
                         if files.isEmpty, let notice = GroupNotice(message) {
                             VStack(alignment: .leading, spacing: 10) {
@@ -247,6 +255,7 @@ struct MessageBubble: View {
                          .allowsHitTesting(!selecting)
                     }
                 }
+                .layoutPriority(1)
                 if mine { avatar } else { Spacer(minLength: 12) }
             }
             .contentShape(Rectangle())
@@ -420,14 +429,13 @@ struct CompactImageStripView: View {
                 item: single,
                 room: room,
                 nonce: nonce,
-                fixedSquareSize: nil,
+                layout: .single,
                 openPhoto: openPhoto
             )
-        } else {
-            let columnsCount = (items.count == 2 || items.count == 4) ? 2 : 3
-            let cellSize: CGFloat = columnsCount == 2 ? 84 : 76
-            let columns = Array(repeating: GridItem(.fixed(cellSize), spacing: spacing), count: columnsCount)
-            let gridWidth = CGFloat(columnsCount) * cellSize + CGFloat(columnsCount - 1) * spacing
+        } else if items.count == 2 || items.count == 4 {
+            let cellSize: CGFloat = 84
+            let columns = Array(repeating: GridItem(.fixed(cellSize), spacing: spacing), count: 2)
+            let gridWidth = 2 * cellSize + spacing
 
             LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
                 ForEach(items) { item in
@@ -436,14 +444,38 @@ struct CompactImageStripView: View {
                         item: item,
                         room: room,
                         nonce: nonce,
-                        fixedSquareSize: cellSize,
+                        layout: .fixedSquare(cellSize),
                         openPhoto: openPhoto
                     )
                 }
             }
             .frame(width: gridWidth, alignment: .leading)
+        } else {
+            let maxCellSize: CGFloat = 88
+            let columns = Array(repeating: GridItem(.flexible(minimum: 56, maximum: maxCellSize), spacing: spacing), count: 3)
+            let maxGridWidth = 3 * maxCellSize + 2 * spacing
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+                ForEach(items) { item in
+                    CompactThumbnailTile(
+                        seq: seq,
+                        item: item,
+                        room: room,
+                        nonce: nonce,
+                        layout: .flexibleSquare,
+                        openPhoto: openPhoto
+                    )
+                }
+            }
+            .frame(maxWidth: maxGridWidth, alignment: .leading)
         }
     }
+}
+
+private enum CompactTileLayout {
+    case single
+    case fixedSquare(CGFloat)
+    case flexibleSquare
 }
 
 private struct CompactThumbnailTile: View {
@@ -451,7 +483,7 @@ private struct CompactThumbnailTile: View {
     let item: ChatNumberedAttachment
     let room: String
     let nonce: String?
-    let fixedSquareSize: CGFloat?
+    let layout: CompactTileLayout
     let openPhoto: (Attachment) -> Void
 
     @EnvironmentObject private var space: Workspace
@@ -471,16 +503,26 @@ private struct CompactThumbnailTile: View {
         } label: {
             Group {
                 if let loaded = image ?? pictures.cached(imageKey) {
-                    if let fixedSquareSize {
+                    switch layout {
+                    case .fixedSquare(let size):
                         Color.clear
-                            .frame(width: fixedSquareSize, height: fixedSquareSize)
+                            .frame(width: size, height: size)
                             .overlay {
                                 Image(uiImage: loaded)
                                     .resizable()
                                     .scaledToFill()
                             }
                             .clipped()
-                    } else {
+                    case .flexibleSquare:
+                        Color.clear
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay {
+                                Image(uiImage: loaded)
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                            .clipped()
+                    case .single:
                         let rawW = max(loaded.size.width, 1)
                         let rawH = max(loaded.size.height, 1)
                         let scale = min(210 / rawW, 120 / rawH)
@@ -493,7 +535,7 @@ private struct CompactThumbnailTile: View {
                             .clipped()
                     }
                 } else {
-                    ZStack {
+                    let placeholder = ZStack {
                         Color.black.opacity(0.05)
                         if failed {
                             Image(systemName: "arrow.clockwise")
@@ -503,10 +545,14 @@ private struct CompactThumbnailTile: View {
                             ProgressView().controlSize(.small)
                         }
                     }
-                    .frame(
-                        width: fixedSquareSize ?? 152,
-                        height: fixedSquareSize ?? 100
-                    )
+                    switch layout {
+                    case .fixedSquare(let size):
+                        placeholder.frame(width: size, height: size)
+                    case .flexibleSquare:
+                        placeholder.aspectRatio(1, contentMode: .fit)
+                    case .single:
+                        placeholder.frame(width: 152, height: 100)
+                    }
                 }
             }
             .contentShape(shape)

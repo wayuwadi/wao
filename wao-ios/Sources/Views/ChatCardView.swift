@@ -136,7 +136,9 @@ struct FileLabel: View {
             Image(systemName: format.1).font(.title2).foregroundStyle(format.2)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name).lineLimit(2).multilineTextAlignment(.leading).foregroundStyle(.primary)
-                Text(format.0 + " · 点按预览").font(.caption).foregroundStyle(.secondary)
+                Text(format.0 + " · 点按预览")
+                    .font(.caption)
+                    .foregroundStyle(Color(red: 82/255, green: 88/255, blue: 102/255))
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption)
