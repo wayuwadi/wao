@@ -80,7 +80,7 @@ async function begin(item: SharedEntry, view: boolean) {
     if (!controller.signal.aborted) busy.value = false
   }
 }
-async function confirm() {
+async function submitChallenge() {
   const item = entry.value,
     controller = action,
     q = question.value
@@ -155,7 +155,7 @@ async function confirm() {
           blob,
         }"
       />
-      <form v-else @submit.prevent="confirm">
+      <form v-else @submit.prevent="submitChallenge">
         <p>v{{ entry.revision }} · {{ formatResourceBytes(entry.byteSize) }}</p>
         <template v-if="failure"
           ><p role="alert">{{ failure }}</p>

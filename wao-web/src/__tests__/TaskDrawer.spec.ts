@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { autoConfirm } from './helpers/confirmDialog'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
@@ -745,16 +746,15 @@ describe('TaskDrawer', () => {
 
   it('运行中提供停止入口，并在确认后请求停止当前运行', async () => {
     const { pauseAiRun } = await import('@/api/ai')
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = autoConfirm(true)
     ui.openTask(taskId)
     const w = mountDrawer()
     await flushPromises()
 
     await w.find('.pause-ai-btn').trigger('click')
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('未提交结果可能丢失'))
+    expect(confirm.includes('未提交结果可能丢失')).toBe(true)
     expect(pauseAiRun).toHaveBeenCalledWith('ar1')
-    confirm.mockRestore()
     w.unmount()
   })
 

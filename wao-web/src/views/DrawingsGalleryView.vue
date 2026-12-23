@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { describeError, friendlyErrorMessage } from '@/utils/friendlyError'
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch, type Ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, routerKey, routeLocationKey } from 'vue-router'
 import {
@@ -662,7 +663,7 @@ async function retryUnsavedPrompt() {
     unsavedPrompt.value = null
     await prompt.proceed()
   } catch (cause) {
-    const msg = cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试'
+    const msg = friendlyErrorMessage(cause, '当前画板尚未完成保存，请稍后重试')
     const inspected = editorRefs.get(prompt.drawingId)?.inspectUnsaved?.()
     if (unsavedPrompt.value) {
       unsavedPrompt.value = {
@@ -686,7 +687,7 @@ async function flushCurrentEditor(): Promise<{ ok: boolean; error?: string }> {
     lastFlushError = ''
     return { ok: true }
   } catch (cause) {
-    const msg = cause instanceof Error ? cause.message : '当前画板尚未完成保存，请稍后重试'
+    const msg = friendlyErrorMessage(cause, '当前画板尚未完成保存，请稍后重试')
     lastFlushError = msg
     return { ok: false, error: msg }
   }
@@ -770,7 +771,7 @@ async function loadAll() {
     // 预热首屏 9 张可见卡片缩略图（优先命中本地缓存）。
     for (const file of list.slice(0, 9)) enqueuePreview(file)
   } catch (cause) {
-    if (!disposed) loadError.value = cause instanceof Error ? cause.message : '加载草图列表失败，请重试'
+    if (!disposed) loadError.value = friendlyErrorMessage(cause, '加载草图列表失败，请重试')
   } finally {
     if (!disposed) loading.value = false
   }
@@ -1054,7 +1055,7 @@ if (!props.detachedWindow && localRouter) {
           await entry.editor.flush()
         } catch (cause) {
           blockingEntry = entry
-          blockingError = cause instanceof Error ? cause.message : '当前画板尚未保存'
+          blockingError = friendlyErrorMessage(cause, '当前画板尚未保存')
           break
         }
       }
@@ -1076,7 +1077,7 @@ async function prepareWindowMove() {
       await currentEditor.flush()
       lastFlushError = ''
     } catch (cause) {
-      lastFlushError = cause instanceof Error ? cause.message : '当前画板尚未保存'
+      lastFlushError = friendlyErrorMessage(cause, '当前画板尚未保存')
       throw cause
     }
   }
@@ -1280,7 +1281,7 @@ async function submitDialog() {
     }
     dialogMode.value = null
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '操作失败，请重试'
+    dialogError.value = friendlyErrorMessage(cause, '操作失败，请重试')
   } finally {
     dialogSaving.value = false
   }

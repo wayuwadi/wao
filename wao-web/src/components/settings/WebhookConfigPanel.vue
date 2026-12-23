@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog, confirmDiscard } from '@/composables/confirmAction'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   onBeforeRouteLeave,
@@ -47,7 +48,7 @@ const activity = ref<FeishuWebhookActivity | null>(null),
   activityLoading = ref(false),
   activityError = ref('')
 const itemErrors = reactive<Record<string, string>>({}),
-  receiverEditor = ref<{ confirmLeave: () => boolean } | null>(null)
+  receiverEditor = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
 let listGeneration = 0,
   activityGeneration = 0,
   disposed = false
@@ -152,15 +153,15 @@ watch(
   },
   { deep: true, flush: 'post' },
 )
-function confirmLeave() {
+async function confirmLeave() {
   if (saving.value || testingId.value || deletingId.value) {
     toast('操作正在进行，请稍后再离开')
     return false
   }
-  if (receiverEditor.value && !receiverEditor.value.confirmLeave()) return false
+  if (receiverEditor.value && !(await receiverEditor.value.confirmLeave())) return false
   return (
     !(dirty.value && (form.url?.trim() || storageError.value)) ||
-    window.confirm(
+    confirmDiscard(
       'Webhook 密钥只保留在当前页面；确认离开并放弃未保存的密钥吗？其他配置草稿会保留。',
     )
   )
@@ -175,13 +176,13 @@ function selectForm(item?: FeishuWebhookEndpoint) {
   pane.value = 'settings'
 }
 async function edit(item: FeishuWebhookEndpoint) {
-  if (!confirmLeave()) return
+  if (!(await confirmLeave())) return
   selectForm(item)
   if (route.query.bot !== item.id) void router.replace({ query: { ...route.query, bot: item.id } })
   await loadActivity()
 }
-function startCreate() {
-  if (!confirmLeave()) return
+async function startCreate() {
+  if (!(await confirmLeave())) return
   activityGeneration++
   activity.value = null
   activityError.value = ''
@@ -189,8 +190,8 @@ function startCreate() {
   selectForm()
   void router.replace({ query: { ...route.query, bot: undefined } })
 }
-function restoreServer() {
-  if (selected.value && confirmLeave()) {
+async function restoreServer() {
+  if (selected.value && (await confirmLeave())) {
     rememberBotDraft(owner, selectedId.value, null)
     Object.assign(form, fromItem(selected.value))
     restored.value = false
@@ -204,16 +205,16 @@ function rebaseDraft() {
     restored.value = true
   }
 }
-function showReceiver() {
-  if (confirmLeave()) pane.value = 'receiver'
+async function showReceiver() {
+  if (await confirmLeave()) pane.value = 'receiver'
 }
 function attachReceiver() {
   if (!activity.value) return
   form.appId = activity.value.receiver.appId
   form.chatId = activity.value.receiver.chatId
 }
-function changePane(next: 'intro' | 'settings' | 'records') {
-  if (!receiverEditor.value || receiverEditor.value.confirmLeave()) pane.value = next
+async function changePane(next: 'intro' | 'settings' | 'records') {
+  if (!receiverEditor.value || (await receiverEditor.value.confirmLeave())) pane.value = next
 }
 async function loadActivity() {
   const id = selectedId.value,
@@ -233,7 +234,7 @@ async function loadActivity() {
   }
 }
 async function load(force = false) {
-  if (force && !confirmLeave()) return
+  if (force && !(await confirmLeave())) return
   const generation = ++listGeneration
   loading.value = true
   loadError.value = ''
@@ -304,7 +305,12 @@ async function save() {
       if (!alive()) return false
       if (
         meta.usages.length &&
-        !window.confirm(impactText(meta, !form.enabled ? '停用' : '变更接入规则', selected.value))
+        !(await confirmDialog({
+          title: !form.enabled ? '停用机器人' : '变更接入规则',
+          description: impactText(meta, !form.enabled ? '停用' : '变更接入规则', selected.value),
+          confirmLabel: !form.enabled ? '确认停用' : '确认变更',
+          minimal: false,
+        }))
       )
         return false
       impactConfirmed = true
@@ -313,7 +319,7 @@ async function save() {
       const old = endpoints.value.find((row) => row.systemDefault && row.id !== id)
       if (old) {
         const meta = await fetchWebhookActivity(old.id)
-        if (!alive() || !window.confirm(impactText(meta, '切换系统默认通知', old))) return false
+        if (!alive() || !(await confirmDialog({ title: '切换系统默认通知', description: impactText(meta, '切换系统默认通知', old), confirmLabel: '确认切换', minimal: false }))) return false
         impactConfirmed = true
       }
     }
@@ -354,12 +360,12 @@ async function save() {
   }
 }
 async function remove(item: FeishuWebhookEndpoint) {
-  if (!confirmLeave()) return
+  if (!(await confirmLeave())) return
   deletingId.value = item.id
   itemErrors[item.id] = ''
   try {
     const meta = await fetchWebhookActivity(item.id)
-    if (!alive() || !window.confirm(impactText(meta, '删除', item))) return
+    if (!alive() || !(await confirmDialog({ title: '删除机器人配置', description: impactText(meta, '删除', item), confirmLabel: '确认删除', minimal: false }))) return
     await deleteWebhookEndpoint(item.id, { revision: item.revision, impactConfirmed: true })
     if (!alive()) return
     rememberBotDraft(owner, item.id, null)

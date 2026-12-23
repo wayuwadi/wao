@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
@@ -69,17 +70,18 @@ watch(
   },
   { deep: true },
 )
-function confirmLeave() {
+async function confirmLeave() {
   if (busy.value) {
     toast('接收配置正在保存，请稍后再离开')
     return false
   }
-  return (
+  if (
     !dirty.value ||
-    !(appSecret.value || verificationToken.value || encryptKey.value || storageError.value) ||
-    window.confirm(
-      '应用密钥与事件认证密钥只保留在当前页面；确认离开并放弃未保存的密钥吗？其他配置草稿会保留。',
-    )
+    !(appSecret.value || verificationToken.value || encryptKey.value || storageError.value)
+  )
+    return true
+  return confirmDiscard(
+    '应用密钥与事件认证密钥只保留在当前页面；确认离开并放弃未保存的密钥吗？其他配置草稿会保留。',
   )
 }
 function beforeUnload(event: BeforeUnloadEvent) {

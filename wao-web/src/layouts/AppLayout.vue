@@ -852,7 +852,8 @@ onBeforeUnmount(() => {
     <nav class="mobile-main-nav" aria-label="手机主入口" :inert="isMobile && mobileMenuOpen">
       <RouterLink v-for="id in mobileEntries" :key="id" v-slot="{ isExactActive }" :to="MODULES[id].path">
         <NavIcon class="mobile-entry-icon" :name="id" :artwork="personalNavigationIcon(id)" :active="isExactActive" />
-        <span>{{ MODULES[id].label }}{{ id === 'communication' && conversations.unread ? ' · ' + (conversations.unread > 99 ? '99+' : conversations.unread) : '' }}</span>
+        <span>{{ MODULES[id].label }}</span>
+        <b v-if="id === 'communication' && conversations.unread" class="mobile-unread wao-tabular" :aria-label="`${conversations.unread} 条未读消息`" role="img">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</b>
       </RouterLink>
       <button ref="mobileMenuButton" aria-label="打开完整菜单" aria-haspopup="dialog" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = true">
         <NavIcon class="mobile-entry-icon" name="navigation" :artwork="personalNavigationIcon('navigation')" :active="mobileMenuOpen" />
@@ -929,13 +930,19 @@ onBeforeUnmount(() => {
   }
   .mobile-unread {
     position: absolute;
-    top: 2px;
-    left: 55%;
-    border-radius: 10px;
-    background: var(--wao-danger);
-    color: white;
-    padding: 1px 4px;
+    top: 3px;
+    left: calc(50% + 6px);
+    min-width: 18px;
+    box-sizing: border-box;
+    border: 1px solid var(--wao-danger-line);
+    border-radius: var(--wao-radius-pill);
+    background: var(--wao-danger-bg);
+    color: var(--wao-danger-strong);
+    padding: 0 5px;
     font-size: var(--wao-font-caption);
+    font-weight: var(--wao-weight-heading);
+    line-height: 16px;
+    text-align: center;
   }
   .shell .main {
     padding-bottom: calc(54px + env(safe-area-inset-bottom));

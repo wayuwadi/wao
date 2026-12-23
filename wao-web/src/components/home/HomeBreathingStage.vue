@@ -1288,13 +1288,13 @@ button:disabled {
   background: transparent;
   color: var(--muted);
   padding: 10px 13px;
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
 }
 .text-button:hover {
   color: var(--text);
 }
 .bottom-note {
-  font-size: 9px;
+  font-size: var(--wao-font-caption);
   letter-spacing: 1px;
   color: var(--muted);
   margin: 0;
@@ -1777,7 +1777,7 @@ input[type='range'] {
     top: 75px;
   }
   .top-right .text-button {
-    font-size: 9px;
+    font-size: var(--wao-font-caption);
     padding: 6px;
   }
   .brand {
@@ -2093,14 +2093,14 @@ input[type='range'] {
   }
   .scene-actions .text-button {
     padding: 10px 7px;
-    font-size: 10px;
+    font-size: var(--wao-font-caption);
   }
   .panel {
     top: 72px;
     bottom: 20px;
   }
   .bottom-note {
-    font-size: 10px;
+    font-size: var(--wao-font-caption);
   }
 }
 @media (max-width: 380px) {
@@ -2202,13 +2202,13 @@ input[type='range'] {
   background: transparent;
   min-height: calc(100dvh - 82px);
   --text: #424740;
-  --muted: #898d85;
+  --muted: color-mix(in srgb, var(--text) 82%, var(--bg));
   --line: #dcded6;
   --selected: #e8e9df;
 }
 .minimal:not(.day) {
   --text: #e8e8df;
-  --muted: #979b95;
+  --muted: color-mix(in srgb, var(--text) 82%, var(--bg));
   --line: #454942;
   --selected: #34382f;
 }

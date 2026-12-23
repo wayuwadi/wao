@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import { vDialogFocus } from '@/utils/dialogFocus'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -176,7 +177,7 @@ async function save() {
 }
 
 async function remove(memory: ProjectMemory) {
-  if (!deleteErrors[memory.id] && !window.confirm(`删除工程记忆「${memory.title}」？`)) return
+  if (!deleteErrors[memory.id] && !(await confirmDialog({ title: '删除工程记忆', description: `删除工程记忆「${memory.title}」？`, confirmLabel: '确认删除' }))) return
   deleteErrors[memory.id] = ''
   try {
     await deleteProjectMemory(props.projectId, memory.id)

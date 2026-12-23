@@ -5,6 +5,7 @@ import { useTheme } from '@/composables/theme'
 import { useUiStore } from '@/stores/ui'
 import { useDataStore } from '@/stores/data'
 import ToastHost from '@/components/ui/ToastHost.vue'
+import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
 import type { FloatingModuleId } from './floatingModuleBridge'
 
 const TodoView = defineAsyncComponent(() => import('@/views/TodoView.vue'))
@@ -127,6 +128,7 @@ onBeforeUnmount(() => {
       <NewTaskModal v-if="ui.modal === 'task'" />
       <NewProjectModal v-if="ui.modal === 'project'" />
       <ToastHost />
+      <ConfirmActionHost />
     </div>
   </ConfigProvider>
 </template>

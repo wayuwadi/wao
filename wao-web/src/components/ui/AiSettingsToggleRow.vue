@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WaoSwitch from './WaoSwitch.vue'
 defineProps<{
   modelValue: boolean
   title: string
@@ -17,17 +18,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
       ><small>{{ description }}</small></span
     >
     <slot />
-    <span class="auto-toggle"
-      ><input
-        type="checkbox"
-        :checked="modelValue"
-        :disabled="disabled"
-        :aria-label="controlLabel"
-        @change="emit('update:modelValue', ($event.target as HTMLInputElement).checked)" /><span
-        class="switch-track"
-        aria-hidden="true"
-      ></span
-    ></span>
+    <WaoSwitch class="auto-toggle" :model-value="modelValue" :disabled="disabled" :aria-label="controlLabel" @update:model-value="emit('update:modelValue', $event)" />
   </label>
 </template>
 <style scoped>
@@ -69,60 +60,5 @@ small {
 }
 .auto-toggle {
   margin-left: auto;
-  position: relative;
-  width: 36px;
-  height: 21px;
-  flex-shrink: 0;
-}
-input {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  opacity: 0;
-  width: 100%;
-  height: 100%;
-  cursor: pointer;
-}
-.switch-track {
-  display: block;
-  width: 36px;
-  height: 21px;
-  background: var(--wao-text-weak);
-  border-radius: 30px;
-  pointer-events: none;
-}
-.switch-track::after {
-  content: '';
-  display: block;
-  position: absolute;
-  left: 3px;
-  top: 3px;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--wao-bg-card);
-  transition: transform 0.15s;
-}
-input:checked + .switch-track {
-  background: var(--wao-primary);
-}
-input:checked + .switch-track::after {
-  transform: translateX(15px);
-  background: white;
-}
-input:focus-visible + .switch-track {
-  outline: 2px solid var(--wao-primary);
-  outline-offset: 3px;
-}
-input:disabled {
-  cursor: default;
-}
-input:disabled + .switch-track {
-  opacity: 0.5;
-}
-@media (prefers-reduced-motion: reduce) {
-  .switch-track::after {
-    transition: none;
-  }
 }
 </style>

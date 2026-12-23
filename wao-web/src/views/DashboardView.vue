@@ -829,7 +829,7 @@ function goHome() { router.push('/') }
   margin-bottom: 24px;
 }
 .eyebrow {
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
   letter-spacing: 0.12em;
   color: var(--wao-text-weak);
   text-transform: uppercase;
@@ -991,7 +991,7 @@ function goHome() { router.push('/') }
 .insight-disclaimer {
   margin: -4px 0 0;
   color: var(--wao-text-weak);
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
   line-height: 1.6;
 }
 .refresh-list {
@@ -1017,7 +1017,7 @@ function goHome() { router.push('/') }
 }
 .refresh-title span { color: var(--wao-success); font-weight: 600; }
 .refresh-item p { margin: 5px 0 3px; color: var(--wao-text-2); font-size: 12px; }
-.refresh-item small { color: var(--wao-text-weak); font-size: 10px; }
+.refresh-item small { color: var(--wao-text-weak); font-size: var(--wao-font-caption); }
 .empty-panel {
   min-height: 260px;
   display: flex;
@@ -1030,7 +1030,7 @@ function goHome() { router.push('/') }
 }
 .empty-panel i { font-size: 24px; }
 .empty-panel strong { color: var(--wao-text-2); font-size: 13px; }
-.empty-panel span { max-width: 260px; font-size: 11px; line-height: 1.6; }
+.empty-panel span { max-width: 260px; font-size: var(--wao-font-caption); line-height: 1.6; }
 .insight-card { margin-bottom: 16px; }
 .outcome-metrics {
   display: grid;
@@ -1059,7 +1059,7 @@ function goHome() { router.push('/') }
 .outcome-metrics small {
   margin-top: 5px;
   color: var(--wao-text-weak);
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
   line-height: 1.45;
 }
 .advice-grid {
@@ -1080,7 +1080,7 @@ function goHome() { router.push('/') }
 .advice-item > i { color: var(--wao-primary-text); font-size: 17px; flex: 0 0 auto; }
 .advice-item strong { color: var(--wao-text); font-size: 12px; }
 .advice-item p { margin: 5px 0; color: var(--wao-text-2); font-size: 12px; line-height: 1.5; }
-.advice-item small { color: var(--wao-text-weak); font-size: 10px; line-height: 1.5; }
+.advice-item small { color: var(--wao-text-weak); font-size: var(--wao-font-caption); line-height: 1.5; }
 .advice-item.insufficient { border-style: dashed; }
 .advice-item.insufficient > i { color: var(--wao-text-weak); }
 
@@ -1121,7 +1121,7 @@ function goHome() { router.push('/') }
 .usage-overview p {
   margin: 0;
   color: var(--wao-text-weak);
-  font-size: 11px;
+  font-size: var(--wao-font-caption);
   line-height: 1.6;
 }
 

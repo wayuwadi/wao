@@ -153,6 +153,29 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['服务端误标 direct 的群聊/话题会话', (store: ReturnType<typeof useConversations>) => { store.state.rooms.find(room => room.id === 'room-latest')!.roomKind = 'group' }],
+    ['对方是 Bot 的会话', (store: ReturnType<typeof useConversations>) => { store.state.people.find(person => person.memberId === 'wadi')!.memberId = 'bot:orca-main' }],
+  ])('提醒喝水入口加固：%s 不显示也不可触发', async (_name, mutate) => {
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    mutate(store)
+    vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
+    const send = vi.spyOn(im, 'send').mockResolvedValue(6)
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(180)
+      await flushPromises()
+      expect(document.querySelector('[data-reply-input="room-latest"]')).not.toBeNull()
+      expect(document.querySelectorAll('.nav-chat-water')).toHaveLength(0)
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('已在消息页或没有会话时悬停不弹出预览浮层', async () => {
     const router = createTestRouter()
     await router.push('/communication')

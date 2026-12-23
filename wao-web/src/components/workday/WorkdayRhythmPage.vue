@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import WeatherPanel from '@/components/calendar/WeatherPanel.vue'
@@ -726,11 +727,12 @@ function energyResult(item: WorkdayRhythmHistoryDay['energyItems'][number]) {
   return item.mode === 'DAILY_ONCE' ? (item.count > 0 ? '已完成' : '未执行') : `${item.count} 次`
 }
 
-function resetEditor() {
+async function resetEditor() {
   if (
-    !window.confirm(
+    !(await confirmDiscard(
       '恢复任务中给出的原始工作日模板？当前编辑草稿会被替换，保存前不会影响线上配置。',
-    )
+      '恢复原始模板',
+    ))
   )
     return
   editorDraft.value = {

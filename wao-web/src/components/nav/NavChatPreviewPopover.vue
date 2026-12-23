@@ -118,6 +118,16 @@ function roomName(room: im.Room) {
   return room.title || '群聊'
 }
 
+/** 仅真实的人与人私聊可以提醒喝水：排除群聊/话题误标 direct 以及 Bot 会话。 */
+function waterPeer(room: im.Room) {
+  if (!room.direct || room.roomKind === 'group') return undefined
+  const peer = roomPeople(room.id).find((person) => person.memberId !== session.userId)
+  return peer && !peer.memberId.startsWith('bot:') ? peer : undefined
+}
+function canRemindWater(room: im.Room) {
+  return Boolean(waterPeer(room))
+}
+
 function directAvatar(room: im.Room) {
   if (!room.direct) return undefined
   const peer = roomPeople(room.id).find((person) => person.memberId !== session.userId)
@@ -412,10 +422,10 @@ watch(
             </button>
 
             <div class="nav-chat-room-tools">
-              <button v-if="room.direct" :key="JSON.stringify([currentScope(), room.joinedSeq])" type="button" class="nav-chat-tool nav-chat-water"
+              <button v-if="canRemindWater(room)" :key="JSON.stringify([currentScope(), room.joinedSeq])" type="button" class="nav-chat-tool nav-chat-water"
                 :aria-label="'提醒' + roomName(room) + '喝水'" :title="'给' + roomName(room) + '发送喝水提醒'"
                 :disabled="!!water.waterReminderStatus(room) || session.recoveryRequired"
-                @mousedown.prevent @click="open && water.remindWater(room)">
+                @mousedown.prevent @click="open && canRemindWater(room) && water.remindWater(room)">
                 <i class="ri-drop-line" aria-hidden="true" />
                 <span aria-live="polite">{{ water.waterReminderStatus(room) || '提醒喝水' }}</span>
               </button>

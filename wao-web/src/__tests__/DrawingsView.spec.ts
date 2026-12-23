@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { autoConfirm } from './helpers/confirmDialog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -1041,7 +1042,7 @@ describe('个人草图优化', () => {
   })
 
   it('恢复历史场景时携带当前乐观锁版本并刷新为新版本', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    autoConfirm(true)
     vi.mocked(restoreDrawingVersion).mockResolvedValue(
       drawing({ revision: 6, sceneJson: '{"elements":[{"id":"old"}],"appState":{}}' }),
     )
@@ -1208,7 +1209,7 @@ describe('个人草图优化', () => {
     vi.mocked(readDrawingDraft).mockImplementation(async (_member, id) => id === 'dr1'
       ? { id: 'dr1', memberId: 'member-a', revision: 2, sceneJson: '{"elements":[{"id":"stale-local"}],"appState":{}}', updatedAt: 1 }
       : null)
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirmSpy = autoConfirm(true)
     const urlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:standalone-draft')
     const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -1254,13 +1255,12 @@ describe('个人草图优化', () => {
       await flushPromises()
       await wrapper.findAll('.error-banner button').find(b => b.text() === '重新读取云端')!.trigger('click')
       await flushPromises()
-      expect(confirmSpy).toHaveBeenCalled()
+      expect(confirmSpy.count).toBeGreaterThan(0)
       expect(removeDrawingDraft).toHaveBeenCalledWith('member-a', 'dr1')
       expect(wrapper.find('.error-banner.conflict').exists()).toBe(false)
     } finally {
       wrapper.unmount()
-      confirmSpy.mockRestore()
-      urlSpy.mockRestore()
+        urlSpy.mockRestore()
       revokeSpy.mockRestore()
       clickSpy.mockRestore()
     }

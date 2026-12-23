@@ -1,3 +1,4 @@
+import { describeError, friendlyErrorMessage } from '@/utils/friendlyError'
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -90,6 +91,7 @@ export const useNavStore = defineStore('nav', () => {
   const layoutLoaded = ref(false)
   const layoutLoading = ref(false)
   const layoutError = ref('')
+const layoutErrorDetail = ref('')
   const layoutConflict = ref(false)
   const pendingLayout = ref<NavigationLayout | null>(null)
   const layoutGroups = computed(() => [{ id: 'ROOT', label: '' }])
@@ -186,12 +188,14 @@ export const useNavStore = defineStore('nav', () => {
     const token = generation
     layoutLoading.value = true
     layoutError.value = ''
+    layoutErrorDetail.value = ''
     builtinMenusState.value = 'loading'
     externalAppsState.value = 'loading'
     const operation = (async () => {
       try {
         const external = await fetchExternalAppRegistry()
         if (token !== generation) return
+        if (!Array.isArray(external?.apps)) throw new Error('导航布局数据格式异常，请重试读取')
         globalExternal.value = external.apps.map(normalizeExternalApp)
         layoutLoaded.value = true
         builtinMenusState.value = 'loaded'
@@ -201,7 +205,9 @@ export const useNavStore = defineStore('nav', () => {
         rebuildLayout()
       } catch (error) {
         if (token !== generation) return
-        layoutError.value = error instanceof Error ? error.message : '外部应用读取失败，请重试'
+        const friendly = describeError(error, '导航布局读取失败，请重试')
+        layoutError.value = friendly.message
+        layoutErrorDetail.value = friendly.detail
         builtinMenusError.value = layoutError.value
         externalAppsError.value = layoutError.value
         builtinMenusState.value = 'error'
@@ -273,8 +279,7 @@ export const useNavStore = defineStore('nav', () => {
       rebuildLayout()
       layoutConflict.value = (error as { status?: number })?.status === 409
       menuMutationState.value = 'error'
-      menuMutationError.value =
-        error instanceof Error ? error.message : '个人导航保存失败，原位置已恢复'
+      menuMutationError.value = friendlyErrorMessage(error, '个人导航保存失败，原位置已恢复')
       throw error
     }
   }
@@ -530,6 +535,7 @@ export const useNavStore = defineStore('nav', () => {
     layoutLoaded,
     layoutLoading,
     layoutError,
+    layoutErrorDetail,
     layoutConflict,
     pendingLayout,
     currentLayout,

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
+import WaoSwitch from '@/components/ui/WaoSwitch.vue'
 import { computed, onMounted, ref } from 'vue'
 import {
   createNotificationReminder,
@@ -114,7 +116,7 @@ async function remove(item: ReminderDraft) {
     drafts.value = drafts.value.filter((entry) => entry.id !== item.id)
     return
   }
-  if (!window.confirm(`确认删除每日提醒“${item.title}”吗？`)) return
+  if (!(await confirmDialog({ title: '删除每日提醒', description: `确认删除每日提醒“${item.title}”吗？`, confirmLabel: '确认删除' }))) return
   busyId.value = item.id
   error.value = ''
   success.value = ''
@@ -224,9 +226,9 @@ onMounted(() => {
         </div>
         <div class="reminder-controls">
           <label class="enable-switch"
-            ><input
+            ><WaoSwitch
               v-model="item.enabled"
-              type="checkbox"
+              :aria-label="`${item.title || '新提醒'}启用状态`"
               :disabled="!canManage || busyId === item.id"
             /><span>{{ item.enabled ? '启用' : '暂停' }}</span></label
           >
@@ -375,11 +377,7 @@ p {
   color: var(--wao-text-weak);
   font-size: var(--wao-font-caption);
 }
-.enable-switch input {
-  width: 34px;
-  height: 19px;
-  accent-color: var(--wao-primary);
-}
+
 .actions {
   display: flex;
   gap: 5px;

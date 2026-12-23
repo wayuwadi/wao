@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useOverlayDismiss } from '@/composables/overlayDismiss'
-import { Popover } from 'ant-design-vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { fetchSharedTodayTianrenReading, type TianrenReading } from '@/api/tianren'
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
@@ -13,8 +12,6 @@ defineProps<{ integrated?: boolean }>()
 const emit = defineEmits<{ preview: [] }>()
 const open = ref(false)
 const trigger = ref<HTMLButtonElement>()
-const closeButton = ref<HTMLButtonElement>()
-watch(closeButton, element => { if (open.value) element?.focus() }, { flush: 'post' })
 const session = useSessionStore()
 const owner = computed(() => session.readOwner)
 const lines = computed(() => [...(reading.value?.lines ?? [])].reverse())
@@ -26,19 +23,14 @@ const summary = computed(() => {
     ? `本卦为${primary}，变化后为${value.relating.name}卦，共 ${value.changingLines.length} 个变爻。`
     : `本卦为${primary}，今日没有变爻。`
 })
-async function onOpen(value: boolean) {
-  if (!value && !isTopmost()) return
-  open.value = value
-  if (!value) return
-  emit('preview')
-  await nextTick()
-  closeButton.value?.focus()
+function toggle() {
+  open.value = !open.value
+  if (open.value) emit('preview')
 }
 function close(restoreFocus = false) {
   open.value = false
   if (restoreFocus) trigger.value?.focus()
 }
-const { isTopmost } = useOverlayDismiss(() => open.value, () => close(true))
 defineExpose({ close })
 
 const reading = ref<TianrenReading | null>(null)
@@ -103,7 +95,6 @@ onBeforeUnmount(() => { request++; poller.stop() })
 
 <template>
   <div class="home-tianren" :class="{ integrated }">
-    <Popover :open="open" trigger="click" placement="bottomLeft" overlay-class-name="home-tianren-preview" @open-change="onOpen">
     <button
       ref="trigger"
       class="tianren-link"
@@ -111,6 +102,7 @@ onBeforeUnmount(() => { request++; poller.stop() })
       :aria-expanded="open"
       aria-label="预览今日卦象"
       :title="primaryName ? `今日卦象：${primaryName}卦${relatedName ? ` · 之${relatedName}` : ''}` : '预览今日卦象'"
+      @click="toggle"
     >
       <span v-if="!integrated" class="tianren-icon" aria-hidden="true">☯</span>
       <span class="tianren-copy">
@@ -126,9 +118,9 @@ onBeforeUnmount(() => { request++; poller.stop() })
       </span>
       <span v-if="!integrated" class="tianren-symbol" aria-hidden="true">{{ reading?.primary.symbol || '☰' }}</span>
     </button>
-    <template #content>
+    <WaoPopover v-if="open && trigger" :anchor="trigger" width="min(370px, calc(100vw - 32px))" align-start class="home-tianren-preview" aria-label="今日卦象预览" @close="close()">
       <section class="preview-content" aria-label="今日卦象预览">
-        <header><span>今日卦象<span v-if="reading"> · {{ reading.date }}</span></span><button ref="closeButton" type="button" aria-label="关闭卦象预览" @click="close(true)"><i class="ri-close-line" aria-hidden="true"></i></button></header>
+        <header><span>今日卦象<span v-if="reading"> · {{ reading.date }}</span></span><button type="button" class="preview-close" aria-label="关闭卦象预览" title="关闭" @click="close(true)"><i class="ri-close-line" aria-hidden="true"></i></button></header>
         <div v-if="error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新读取</button></div>
         <template v-if="reading">
           <div class="preview-title"><span class="preview-symbol" aria-hidden="true">{{ reading.primary.symbol }}</span><div><h2>{{ reading.primary.name }}卦</h2><p>第 {{ reading.primary.number }} 卦 · 上{{ reading.primary.upper.name }}下{{ reading.primary.lower.name }} · {{ reading.changingLines.length ? `${reading.changingLines.length} 个变爻` : '无变爻' }}</p></div></div>
@@ -138,10 +130,8 @@ onBeforeUnmount(() => { request++; poller.stop() })
         </template>
         <p v-else-if="loaded && !error">每天 8 点生成今日共享卦象。</p>
         <p v-else-if="primaryName">{{ primaryName }}卦</p>
-        <footer><button type="button" @click="close(true)">关闭</button></footer>
       </section>
-    </template>
-    </Popover>
+    </WaoPopover>
     <button v-if="error" class="tianren-retry" type="button" :disabled="loading" @click="load">重试</button>
   </div>
 </template>
@@ -149,11 +139,13 @@ onBeforeUnmount(() => { request++; poller.stop() })
 <style scoped>
 .home-tianren { position: relative; display: inline-flex; align-items: center; gap: 6px; }
 .tianren-link { font: inherit; text-align: left; cursor: pointer; }
-.preview-content { width: min(370px, calc(100vw - 56px)); max-height: min(680px, 75dvh); overflow: auto; color: var(--wao-text); font-size: var(--wao-font-help); line-height: 1.65; overflow-wrap: anywhere; }
-.preview-content header, .preview-content footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.preview-content { color: var(--wao-text); font-size: var(--wao-font-help); line-height: 1.65; overflow-wrap: anywhere; }
+.preview-content header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .preview-content header, .preview-content small { color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .preview-content button { border: 0; background: transparent; color: var(--wao-primary-text); cursor: pointer; font: inherit; padding: 6px; }
-.preview-content footer { border-top: 1px solid var(--wao-line); margin-top: 18px; padding-top: 14px; }
+.preview-content .preview-close { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--wao-radius-control); color: var(--wao-text-2); font-size: var(--wao-font-section); }
+.preview-content .preview-close:hover { background: var(--wao-bg-hover); color: var(--wao-primary-text); }
+.preview-content .preview-close:focus-visible, .preview-content button:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: 2px; }
 .preview-content summary { color: var(--wao-primary-text); cursor: pointer; }
 .preview-title { display: flex; align-items: center; gap: 16px; margin: 18px 0; }
 .preview-title h2 { font-size: var(--wao-font-title); margin: 0; }

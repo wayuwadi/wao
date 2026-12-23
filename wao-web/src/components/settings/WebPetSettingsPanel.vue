@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
@@ -84,8 +85,8 @@ function save(): Promise<void> {
   })
   return request
 }
-function confirmLeave() {
-  return (!dirty.value && !pendingSave) || window.confirm('宠物设置还有未保存的修改，确认离开吗？')
+async function confirmLeave() {
+  return (!dirty.value && !pendingSave) || confirmDiscard('宠物设置还有未保存的修改，确认离开吗？')
 }
 function beforeUnload(event: BeforeUnloadEvent) {
   if (!dirty.value && !pendingSave) return

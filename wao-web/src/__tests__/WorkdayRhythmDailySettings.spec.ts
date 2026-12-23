@@ -1,4 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
+import { autoConfirm } from './helpers/confirmDialog'
 import { useSessionStore } from '@/stores/session'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -78,11 +79,12 @@ async function mountSettings() {
   return wrapper
 }
 
+let confirm: ReturnType<typeof autoConfirm>
 describe('WorkdayRhythmDailySettings', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    confirm = autoConfirm(true)
     vi.mocked(fetchRhythmSettings).mockResolvedValue({
       followAlternateWeek: true,
       documentKbId: null,
@@ -126,7 +128,7 @@ describe('WorkdayRhythmDailySettings', () => {
     await wrapper.get('[aria-label="移除制定今日计划"]').trigger('click')
     await flushPromises()
 
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('系统联动和历史记录会保留'))
+    expect(confirm.includes('系统联动和历史记录会保留')).toBe(true)
     expect(updateRhythmChecklistItem).toHaveBeenCalledWith(
       'plan',
       expect.objectContaining({ active: false }),

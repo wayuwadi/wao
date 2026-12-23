@@ -13,6 +13,7 @@ import { RouterView, useRoute, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
 import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
+import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
 import LookupHost from '@/components/lookup/LookupHost.vue'
 import WebScreenshotHost from '@/components/screenshot/WebScreenshotHost.vue'
 import SessionRecovery from '@/components/login/SessionRecovery.vue'
@@ -145,6 +146,7 @@ onBeforeUnmount(() => {
       <FileReferences :key="useSessionStore().readOwner + '-refs'" />
     </template>
     <ToastHost />
+    <ConfirmActionHost />
     <WebScreenshotHost />
     <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />
     <ConversationUrgentAlert />

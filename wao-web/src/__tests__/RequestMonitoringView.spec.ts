@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { autoConfirm } from './helpers/confirmDialog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearRequestMetricHistory,
@@ -194,7 +195,7 @@ describe('RequestMonitoringView', () => {
   })
 
   it('确认后清空当前账号的全部历史并重新读取真实空状态', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = autoConfirm(true)
     vi.mocked(fetchRequestMetricOverview)
       .mockResolvedValueOnce(overview)
       .mockResolvedValueOnce({
@@ -209,15 +210,14 @@ describe('RequestMonitoringView', () => {
     await wrapper.find('.clear-button').trigger('click')
     await flushPromises()
 
-    expect(confirm).toHaveBeenCalledWith('清空当前账号的全部 HTTP 请求历史？此操作不可恢复。')
+    expect(confirm.includes('清空当前账号的全部 HTTP 请求历史？此操作不可恢复。')).toBe(true)
     expect(clearRequestMetricHistory).toHaveBeenCalledOnce()
     expect(fetchRequestMetricOverview).toHaveBeenLastCalledWith(24)
     expect(wrapper.text()).toContain('还没有请求记录')
-    confirm.mockRestore()
   })
 
   it('取消确认时保留历史记录', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = autoConfirm(false)
     const wrapper = mount(RequestMonitoringView)
     await flushPromises()
 
@@ -225,7 +225,6 @@ describe('RequestMonitoringView', () => {
 
     expect(clearRequestMetricHistory).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('/api/projects')
-    confirm.mockRestore()
   })
 
   it('两块列表左右布局且各自默认只展示20条并可翻页', async () => {

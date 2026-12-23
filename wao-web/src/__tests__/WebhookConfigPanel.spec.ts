@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { autoConfirm } from './helpers/confirmDialog'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -58,7 +59,7 @@ const meta: FeishuWebhookActivity = {
   },
 }
 let wrapper: VueWrapper | undefined
-const originalConfirm = window.confirm
+let confirm: ReturnType<typeof autoConfirm>
 async function render(member = 'wg', role = '管理员') {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -88,7 +89,7 @@ describe('能力中心机器人真实引用与草稿', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    window.confirm = vi.fn(() => true)
+    confirm = autoConfirm(true)
     vi.mocked(fetchWebhookEndpoints).mockResolvedValue([existing])
     vi.mocked(fetchWebhookActivity).mockResolvedValue(structuredClone(meta))
     vi.mocked(updateWebhookEndpoint).mockResolvedValue({ ...existing, revision: 4 })
@@ -96,7 +97,6 @@ describe('能力中心机器人真实引用与草稿', () => {
   afterEach(() => {
     wrapper?.unmount()
     wrapper = undefined
-    window.confirm = originalConfirm
   })
   it('展示真实引用和脱敏地址，发送测试不冒充群收集成功', async () => {
     await render()
@@ -135,11 +135,12 @@ describe('能力中心机器人真实引用与草稿', () => {
   })
   it('停用前显示实际影响，取消不写服务端', async () => {
     await render()
-    window.confirm = vi.fn(() => false)
+    confirm.restore()
+    confirm = autoConfirm(false)
     await wrapper!.findAll('input[type=checkbox]')[0]!.setValue(false)
     await wrapper!.get('form.editor').trigger('submit')
     await flushPromises()
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('群消息创建个人待办'))
+    expect(confirm.includes('群消息创建个人待办')).toBe(true)
     expect(updateWebhookEndpoint).not.toHaveBeenCalled()
   })
   it('影响信息读取失败时不删除，错误归到该机器人', async () => {
@@ -167,10 +168,11 @@ describe('能力中心机器人真实引用与草稿', () => {
     await wrapper!.findAll('.config-select')[1]!.trigger('click')
     await flushPromises()
     await wrapper!.findAll('input[type=checkbox]')[1]!.setValue(true)
-    window.confirm = vi.fn(() => false)
+    confirm.restore()
+    confirm = autoConfirm(false)
     await wrapper!.get('form.editor').trigger('submit')
     await flushPromises()
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('原默认通知引用'))
+    expect(confirm.includes('原默认通知引用')).toBe(true)
     expect(updateWebhookEndpoint).not.toHaveBeenCalled()
   })
   it('确认删除时提交版本和显式影响确认', async () => {
@@ -182,7 +184,7 @@ describe('能力中心机器人真实引用与草稿', () => {
       revision: 3,
       impactConfirmed: true,
     })
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('群消息创建个人待办'))
+    expect(confirm.includes('群消息创建个人待办')).toBe(true)
   })
   it('刷新恢复非密钥草稿并保持成员隔离', async () => {
     await render()
@@ -227,7 +229,8 @@ describe('能力中心机器人真实引用与草稿', () => {
   it('路由切换保护尚未保存的密钥输入', async () => {
     const { router } = await render()
     await wrapper!.get('input[type=password]').setValue('private-secret')
-    window.confirm = vi.fn(() => false)
+    confirm.restore()
+    confirm = autoConfirm(false)
     await router.push('/other')
     expect(router.currentRoute.value.path).toBe('/capabilities')
   })

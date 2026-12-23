@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import { useUiStore } from '@/stores/ui'
 import KnowledgeCollectDialog from '@/components/knowledge/KnowledgeCollectDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -466,7 +467,7 @@ useNoteTagChanges(change => {
 async function manageTag(merge: boolean) {
   if (tagSaving.value || !sourceTag.value || (merge && (!targetTag.value || targetTag.value === sourceTag.value))) return
   const source = sourceTag.value, target = targetTag.value, member = session.userId
-  if (!window.confirm(merge ? `将“${source}”合并到“${target}”？文章保留，重复标签会去重。` : `删除标签“${source}”？只移除标签，不删除文章。`)) return
+  if (!(await confirmDialog({ title: merge ? '合并标签' : '删除标签', description: merge ? `将“${source}”合并到“${target}”？文章保留，重复标签会去重。` : `删除标签“${source}”？只移除标签，不删除文章。`, confirmLabel: merge ? '确认合并' : '确认删除', danger: merge ? false : undefined }))) return
   tagSaving.value = true
   tagManagementError.value = ''
   try {

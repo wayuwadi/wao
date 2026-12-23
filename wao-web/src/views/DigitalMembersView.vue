@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoField from '@/components/ui/WaoField.vue'
@@ -315,7 +316,7 @@ function dropFiles(event: DragEvent) {
   if (files.length) void upload(files)
 }
 async function removeAsset(asset: DigitalAsset) {
-  if (!window.confirm(`移除“${asset.name}”？已被形象引用的照片需先解除引用。`)) return
+  if (!(await confirmDialog({ title: '移除照片', description: `移除“${asset.name}”？已被形象引用的照片需先解除引用。`, confirmLabel: '确认移除' }))) return
   const current = epoch
   await act(async () => {
     await deleteDigitalAsset(asset.id)
@@ -422,7 +423,7 @@ function cancelLookDraft() {
   newVersionLook.value = null
   if (draft.value) draft.value.look = blank().look
 }
-async function confirm(version: DigitalVersion) {
+async function confirmCandidate(version: DigitalVersion) {
   const current = epoch
   await act(async () => {
     const value = await confirmDigitalVersion(version.id)
@@ -911,7 +912,7 @@ onBeforeUnmount(() => {
                       }}</span>
                     </p>
                     <div class="actions">
-                      <WaoButton v-if="version.state === 'candidate'" @click="confirm(version)">
+                      <WaoButton v-if="version.state === 'candidate'" @click="confirmCandidate(version)">
                         确认此形象</WaoButton
                       ><WaoButton
                         v-else-if="version.state === 'confirmed' && canDefault"

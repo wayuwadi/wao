@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import { computed, reactive, ref, watch } from 'vue'
 import AttendanceTrend from './AttendanceTrend.vue'
 import { leaveDescription } from '@/utils/attendancePresentation'
@@ -98,7 +99,7 @@ async function sync() {
   if (!canSync.value) return
   const needsConfirmation = view.value?.config.status === 'NEEDS_CONFIRMATION'
     || (view.value?.config.status === 'NEEDS_LOGIN' && Boolean(view.value.config.lastError?.includes('其他会话')))
-  if (needsConfirmation && !window.confirm('Moka 检测到其他登录会话。确认由 WAO 重新连接并同步考勤？这可能使其他设备上的 Moka 登录失效。本次确认不会用于以后的自动登录。')) return
+  if (needsConfirmation && !(await confirmDialog({ title: '重新连接 Moka', description: 'Moka 检测到其他登录会话。确认由 WAO 重新连接并同步考勤？这可能使其他设备上的 Moka 登录失效。本次确认不会用于以后的自动登录。', confirmLabel: '确认重新连接', danger: false }))) return
   syncing.value = true
   syncError.value = ''
   const owner = sources.owner

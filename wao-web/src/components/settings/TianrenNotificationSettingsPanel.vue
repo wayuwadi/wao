@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchTianrenPreference, saveTianrenPreference } from '@/api/tianren'
 import { useSessionStore } from '@/stores/session'
@@ -52,16 +53,17 @@ watch(
   },
   { deep: true, flush: 'sync' },
 )
-function confirmLeave() {
+async function confirmLeave() {
   return (
     !saving.value &&
-    (!dirty.value || window.confirm('卦象通知尚未保存，本机草稿会保留。仍要离开？'))
+    (!dirty.value || (await confirmDiscard('卦象通知尚未保存，本机草稿会保留。仍要离开？')))
   )
 }
 async function load() {
   if (
     saving.value ||
-    (dirty.value && !window.confirm('重新读取将以服务端设置为准，放弃当前修改？'))
+    (dirty.value &&
+      !(await confirmDiscard('重新读取将以服务端设置为准，放弃当前修改？', '放弃并重新读取')))
   )
     return
   const restoreDraft = !loaded.value

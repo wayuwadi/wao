@@ -154,17 +154,27 @@ describe('娃与娃Time 仪式感模式与寄语配置', () => {
     await flushPromises()
     expect(wrapper.get('.home-rest-welcome').classes()).toContain('is-wao-time')
 
+    expect(wrapper.get('.wao-time-exit-preview').text()).toBe('退出预览')
     await wrapper.get('.wao-time-exit-preview').trigger('click')
+    // 日间非时段不存在 force-off 覆盖：不再误显示「退出预览」。
+    expect(wrapper.find('.wao-time-exit-preview').exists()).toBe(false)
     expect(wrapper.get('.home-rest-welcome').classes()).not.toContain('is-wao-time')
 
     await wrapper.get('[aria-label="自定义首页寄语"]').trigger('click')
     await flushPromises()
     dialog = document.body.querySelector('[aria-label="娃与娃Time"]')!
-    const selects = dialog.querySelectorAll('select')
-    selects[0]!.value = String(19 * 60)
-    selects[0]!.dispatchEvent(new Event('change'))
-    selects[1]!.value = String(23 * 60)
-    selects[1]!.dispatchEvent(new Event('change'))
+    // 起止时间使用 WaoSelect（带 28px 下拉箭头留白），开关为 role=switch 的滑动开关。
+    expect(dialog.querySelectorAll('input[role="switch"]')).toHaveLength(2)
+    expect(dialog.querySelectorAll('select')).toHaveLength(0)
+    const triggers = dialog.querySelectorAll<HTMLButtonElement>('.wao-select-trigger')
+    async function pick(trigger: HTMLButtonElement, label: string) {
+      trigger.click()
+      await flushPromises()
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('.wao-select-option')).find(option => option.textContent?.includes(label))!.click()
+      await flushPromises()
+    }
+    await pick(triggers[0]!, '19:00')
+    await pick(triggers[1]!, '23:00')
 
     const customModeBtn = Array.from(dialog.querySelectorAll('[role="radio"]')).find(
       (btn) => btn.textContent?.trim() === '自定义文字',
@@ -186,7 +196,7 @@ describe('娃与娃Time 仪式感模式与寄语配置', () => {
 
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('保存超时')
     expect(document.body.contains(dialog)).toBe(true)
-    expect(selects[0]!.value).toBe(String(19 * 60))
+    expect(triggers[0]!.textContent).toContain('19:00')
     expect(input.value).toBe('慢慢写，不赶路。')
 
     saveBtn.click()

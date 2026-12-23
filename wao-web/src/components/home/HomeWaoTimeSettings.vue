@@ -2,6 +2,8 @@
 import { computed, reactive, ref, useId, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoSelect from '@/components/ui/WaoSelect.vue'
+import WaoSwitch from '@/components/ui/WaoSwitch.vue'
 import { usePreferenceStore } from '@/stores/preferences'
 import {
   DEFAULT_HOME_WAO_TIME,
@@ -109,12 +111,7 @@ async function submit() {
             }}
           </small>
         </span>
-        <input
-          v-model="form.enabled"
-          class="wao-time-checkbox"
-          type="checkbox"
-          :disabled="saving"
-        />
+        <WaoSwitch v-model="form.enabled" aria-label="每日定时自动开启" :disabled="saving" />
       </label>
 
       <label class="wao-time-switch-row" :class="{ disabled: !form.enabled }">
@@ -128,38 +125,29 @@ async function submit() {
             }}
           </small>
         </span>
-        <input
-          v-model="form.globalCyber"
-          class="wao-time-checkbox"
-          type="checkbox"
-          :disabled="saving || !form.enabled"
-        />
+        <WaoSwitch v-model="form.globalCyber" aria-label="全站启用夜幕赛博风格" :disabled="saving || !form.enabled" />
       </label>
 
       <div class="wao-time-range-grid" :class="{ disabled: !form.enabled }">
         <div class="wao-time-field">
           <label :for="startSelectId">开始时间</label>
-          <select
+          <WaoSelect
             :id="startSelectId"
-            v-model.number="form.startMinute"
+            v-model="form.startMinute"
+            :options="WAO_TIME_START_OPTIONS"
+            aria-label="开始时间"
             :disabled="saving || !form.enabled"
-          >
-            <option v-for="item in WAO_TIME_START_OPTIONS" :key="item.value" :value="item.value">
-              {{ item.label }}
-            </option>
-          </select>
+          />
         </div>
         <div class="wao-time-field">
           <label :for="endSelectId">结束时间</label>
-          <select
+          <WaoSelect
             :id="endSelectId"
-            v-model.number="form.endMinute"
+            v-model="form.endMinute"
+            :options="WAO_TIME_END_OPTIONS"
+            aria-label="结束时间"
             :disabled="saving || !form.enabled"
-          >
-            <option v-for="item in WAO_TIME_END_OPTIONS" :key="item.value" :value="item.value">
-              {{ item.label }}
-            </option>
-          </select>
+          />
         </div>
       </div>
 
@@ -284,14 +272,6 @@ async function submit() {
   font-size: var(--wao-font-help);
   color: var(--wao-text-3);
 }
-.wao-time-checkbox {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  flex-shrink: 0;
-  accent-color: var(--wao-primary);
-  cursor: pointer;
-}
 .wao-time-range-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -313,7 +293,6 @@ async function submit() {
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text-2);
 }
-.wao-time-field select,
 .wao-time-custom-field input {
   width: 100%;
   height: var(--wao-control-height);
@@ -324,7 +303,6 @@ async function submit() {
   color: var(--wao-text);
   font-size: var(--wao-font-body);
 }
-.wao-time-field select:focus-visible,
 .wao-time-custom-field input:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 1px;

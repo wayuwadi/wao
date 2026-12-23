@@ -20,7 +20,7 @@ export function useIsMobile() {
   return useViewportQuery(MOBILE_QUERY)
 }
 
-function useViewportQuery(query: string) {
+export function useViewportQuery(query: string) {
   const mobile = ref(false)
   // SSR / 老浏览器没有 matchMedia 时按桌面处理，至少不会崩
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {

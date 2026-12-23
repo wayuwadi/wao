@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { autoConfirm } from './helpers/confirmDialog'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -54,34 +55,34 @@ describe('Moka 会话确认恢复', () => {
 
   it.each(['NEEDS_CONFIRMATION', 'NEEDS_LOGIN'] as const)('取消 %s 的接管确认不会发送同步请求', async status => {
     vi.mocked(fetchAttendance).mockResolvedValue(view(status, 'Moka 检测到其他会话'))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = autoConfirm(false)
     const wrapper = await panel()
     await wrapper.vm.sync()
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('其他设备上的 Moka 登录失效'))
+    expect(confirm.includes('其他设备上的 Moka 登录失效')).toBe(true)
     expect(syncAttendance).not.toHaveBeenCalled()
   })
 
   it('单次确认恢复后普通同步不携带接管授权', async () => {
     vi.mocked(fetchAttendance).mockResolvedValueOnce(view('NEEDS_CONFIRMATION')).mockResolvedValue(view('OK'))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = autoConfirm(true)
     const wrapper = await panel()
     await wrapper.vm.sync()
     expect(syncAttendance).toHaveBeenNthCalledWith(1, '2026-10-01', '2026-10-29', true)
     await wrapper.vm.sync()
     expect(syncAttendance).toHaveBeenNthCalledWith(2, '2026-10-01', '2026-10-29', false)
-    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.count).toBe(1)
   })
 
   it('普通失败刷新确认状态，下次重试才允许接管', async () => {
     vi.mocked(fetchAttendance).mockResolvedValueOnce(view('READY')).mockResolvedValue(view('NEEDS_CONFIRMATION'))
     vi.mocked(syncAttendance).mockRejectedValueOnce(new Error('Moka 检测到其他会话'))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = autoConfirm(false)
     const wrapper = await panel()
     await wrapper.vm.sync()
     expect(wrapper.text()).toContain('其他会话')
-    expect(confirm).not.toHaveBeenCalled()
+    expect(confirm.count).toBe(0)
     await wrapper.vm.sync()
-    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.count).toBe(1)
     expect(syncAttendance).toHaveBeenCalledTimes(1)
   })
 })

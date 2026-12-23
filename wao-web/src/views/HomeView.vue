@@ -77,6 +77,13 @@ function toggleWaoTimePreview() {
   waoTimeDialogOpen.value = false
 }
 
+/** 仅预览中显示「退出预览」；日间非时段的 force-off 覆盖不再误显；时段内暂回日间才提供「恢复自动」。 */
+const previewControlLabel = computed(() => {
+  if (manualPreview.value === 'on') return '退出预览'
+  if (manualPreview.value === 'off' && waoTime.scheduledActive.value) return '恢复自动'
+  return ''
+})
+
 function clearManualPreview() {
   waoTime.clearOverride()
 }
@@ -132,12 +139,12 @@ function leaveStage() {
               <span>娃与娃Time</span>
             </button>
             <button
-              v-if="manualPreview !== null"
+              v-if="previewControlLabel"
               type="button"
               class="wao-time-exit-preview"
               @click.stop="clearManualPreview"
             >
-              退出预览
+              {{ previewControlLabel }}
             </button>
           </div>
         </div>
@@ -421,6 +428,28 @@ function leaveStage() {
   }
   .home-companion-space {
     min-height: 260px;
+  }
+}
+@media (max-width: 760px) {
+  /* 手机顶栏：额度/卦象胶囊与天气/娃与娃Time 各收为一条可横向滑动的紧凑行，首屏不再被 3-4 行胶囊占满。 */
+  .home-day {
+    flex-direction: column;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    gap: var(--wao-space-1);
+  }
+  .home-day-aside {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .home-day-aside::-webkit-scrollbar {
+    display: none;
+  }
+  .home-day-aside > *,
+  .home-weather-glance {
+    flex: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
