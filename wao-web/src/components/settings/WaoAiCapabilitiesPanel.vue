@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { fetchAvailableAiSkills, fetchWaoApplicationSkills, saveWaoApplicationSkills } from '@/api/ai'
@@ -59,8 +60,8 @@ async function save() {
   }
 }
 
-function confirmLeave() {
-  return !dirty.value || window.confirm('WAO 默认 Skill 还有未保存的修改，确定离开吗？')
+async function confirmLeave() {
+  return !dirty.value || confirmDiscard('WAO 默认 Skill 还有未保存的修改，确定离开吗？')
 }
 
 function beforeUnload(event: BeforeUnloadEvent) {

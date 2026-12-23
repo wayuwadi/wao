@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { autoConfirm } from './helpers/confirmDialog'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ProjectMemoryPanel from '@/components/ai/ProjectMemoryPanel.vue'
@@ -75,7 +76,7 @@ describe('项目工程记忆', () => {
     memoryApi.deleteProjectMemory
       .mockRejectedValueOnce(new Error('服务暂不可用'))
       .mockResolvedValueOnce(undefined)
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    autoConfirm(true)
     const { wrapper } = await mountPanel()
     const remove = wrapper.find('button[aria-label="删除记忆"]')
 

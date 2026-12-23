@@ -264,16 +264,21 @@ onMounted(async () => {
 }
 .entry-footer {
   padding: 8px 0 0;
-  font-size: 10px;
-  opacity: 0.8;
+  font-size: var(--wao-font-caption);
+  opacity: 1;
+}
+/* 页脚在呼吸舞台内继承舞台的可读前景（--muted），舞台外回退到正文次级色；不再用 text-faint。 */
+.entry-footer.site-footer,
+.entry-footer.site-footer a {
+  color: var(--muted, var(--wao-text-3));
 }
 @media (max-width: 600px) {
   .header-login {
     padding: 9px 12px;
-    font-size: 11px;
+    font-size:var(--wao-font-caption);
   }
   .entry-footer {
-    font-size: 9px;
+    font-size:var(--wao-font-caption);
   }
 }
 .rift-page { --game-accent: #d97a35; background: #fff4df; }
@@ -288,8 +293,8 @@ onMounted(async () => {
 .home-link { display:inline-flex;align-items:center;gap:10px;white-space:nowrap; }
 .home-link :deep(.wao-logo-symbol) { width:28px;height:28px; }
 .home-link :deep(.wao-logo-name) { font-size:17px; }
-.home-link .rest-brand-title { font-family:inherit;font-size:11px;font-weight:400;letter-spacing:.08em; }
-@media(max-width:380px) { .home-link { gap:5px; }.home-link :deep(.wao-logo-symbol) { width:24px;height:24px; }.home-link :deep(.wao-logo-name) { font-size:15px; }.home-link .rest-brand-title { font-size:10px;letter-spacing:0; } }
+.home-link .rest-brand-title { font-family:inherit;font-size:var(--wao-font-caption);font-weight:400;letter-spacing:.08em; }
+@media(max-width:380px) { .home-link { gap:5px; }.home-link :deep(.wao-logo-symbol) { width:24px;height:24px; }.home-link :deep(.wao-logo-name) { font-size:15px; }.home-link .rest-brand-title { font-size:var(--wao-font-caption);letter-spacing:0; } }
 </style>
 
 <style scoped>
@@ -321,7 +326,7 @@ onMounted(async () => {
   font-weight: 750 !important;
 }
 .home-link small {
-  font-size: 11px;
+  font-size:var(--wao-font-caption);
   font-weight: 400;
   letter-spacing: 0;
 }
@@ -333,7 +338,7 @@ onMounted(async () => {
   justify-content: center;
 }
 .rainbow-tabs button {
-  font-size: 11px;
+  font-size:var(--wao-font-caption);
   padding: 8px 10px;
   border-radius: 10px;
   white-space: nowrap;
@@ -387,7 +392,7 @@ onMounted(async () => {
   box-shadow: 0 15px 40px #0002;
 }
 .page-more small {
-  font-size: 10px;
+  font-size:var(--wao-font-caption);
   line-height: 1.7;
   opacity: 0.65;
   padding: 6px;
@@ -399,7 +404,7 @@ onMounted(async () => {
 }
 .style-picker {
   margin-bottom: 14px;
-  font-size: 11px;
+  font-size:var(--wao-font-caption);
 }
 .style-picker summary {
   cursor: pointer;
@@ -426,7 +431,7 @@ onMounted(async () => {
   background: #b5745820;
 }
 .legacy-status {
-  font-size: 11px;
+  font-size:var(--wao-font-caption);
   text-align: center;
   margin: 14px;
 }

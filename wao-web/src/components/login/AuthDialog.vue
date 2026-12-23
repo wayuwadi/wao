@@ -82,6 +82,7 @@ async function forgetLogin() {
 const busy = ref(false),
   error = ref(''),
   qrError = ref(''),
+  qrErrorDetail = ref(''),
   inAppError = ref('')
 const inAppTrying = ref(false),
   authorizationBusy = ref(false)
@@ -107,6 +108,15 @@ function stopQr() {
   unmountQr?.()
   unmountQr = undefined
 }
+/** 飞书二维码上游偶尔返回英文参数错误（如 The param "goto" is not valid.）：只展示中文提示，原文放进可折叠详情。 */
+function friendlyQrError(reason: unknown) {
+  const raw = reason instanceof Error ? reason.message.trim() : ''
+  if (raw && /[\u4e00-\u9fff]/.test(raw)) return { message: raw, detail: '' }
+  return {
+    message: '飞书二维码暂不可用，请重试或改用授权登录。',
+    detail: raw,
+  }
+}
 async function loadQr() {
   stopQr()
   const generation = qrGeneration
@@ -117,6 +127,7 @@ async function loadQr() {
     !authorizationFirst.value &&
     generation === qrGeneration
   qrError.value = ''
+  qrErrorDetail.value = ''
   await nextTick()
   if (!active()) return
   try {
@@ -142,10 +153,9 @@ async function loadQr() {
     else cleanup()
   } catch (reason) {
     if (active()) {
-      qrError.value =
-        reason instanceof Error && reason.message
-          ? reason.message
-          : '飞书二维码暂时加载失败，请重试或使用下方授权登录。'
+      const friendly = friendlyQrError(reason)
+      qrError.value = friendly.message
+      qrErrorDetail.value = friendly.detail
     }
   }
 }
@@ -158,6 +168,7 @@ async function openAuth() {
   authorizationFirst.value = !!props.recovery || !!prefersFeishuAuthorization()
   error.value = ''
   qrError.value = ''
+  qrErrorDetail.value = ''
   inAppError.value = ''
   welcome.value = false
   if (!desktop && !props.recovery && !welcomed) {
@@ -357,7 +368,7 @@ onBeforeUnmount(() => {
     @close="onClose"
     @cancel="(working || recovery) && $event.preventDefault()"
   >
-    <section class="card" :class="{ 'local-only': localDevelopment }">
+    <section class="card" :class="{ 'local-only': localDevelopment }" tabindex="-1" :autofocus="method === 'feishu' ? true : undefined">
       <header class="auth-welcome">
         <CompanionAvatar v-if="recovery" :identity="recoveryCompanion" :size="36" />
         <WaoLogo v-else tone="current" class="auth-logo" aria-hidden="true" />
@@ -409,10 +420,16 @@ onBeforeUnmount(() => {
               <i class="ri-qr-code-line"></i><span>二维码暂不可用</span>
             </div>
             <div v-if="qrError" class="qr-error" role="alert">
-              {{ qrError
-              }}<button class="switch" type="button" @click="loadQr">重新加载二维码</button>
+              <p class="qr-error-text">{{ qrError }}</p>
+              <details v-if="qrErrorDetail" class="qr-error-detail">
+                <summary>技术详情</summary>
+                <code>{{ qrErrorDetail }}</code>
+              </details>
             </div>
-            <div v-if="inAppError" class="qr-error" role="alert">{{ inAppError }}</div>
+            <button v-if="qrError" class="switch qr-retry" type="button" @click="loadQr">重新加载二维码</button>
+            <div v-if="inAppError" class="qr-error" role="alert">
+              <p class="qr-error-text">{{ inAppError }}</p>
+            </div>
             <WaoButton
               class="authorization-cta"
               variant="primary"
@@ -516,22 +533,22 @@ onBeforeUnmount(() => {
         </div>
         <div v-else-if="!desktop" class="other-methods">
           <span>其他登录方式</span>
-          <button
-            :disabled="working"
+          <WaoButton
             v-if="method !== 'feishu'"
-            type="button"
+            size="small"
+            :disabled="working"
             @click="switchMethod('feishu')"
           >
-            <i class="ri-feishu-line"></i>飞书
-          </button>
-          <button
-            :disabled="working"
+            <i class="ri-feishu-line" aria-hidden="true"></i>飞书
+          </WaoButton>
+          <WaoButton
             v-if="method !== 'email'"
-            type="button"
+            size="small"
+            :disabled="working"
             @click="switchMethod('email')"
           >
-            <i class="ri-mail-line"></i>邮箱
-          </button>
+            <i class="ri-mail-line" aria-hidden="true"></i>邮箱
+          </WaoButton>
         </div>
         <p v-if="desktop && !recovery && !localDevelopment" class="foot">{{ sessionOnly ? '开发版只在本机保留登录会话，不保存密码。' : '独立本地空间的数据仅保存在此设备。' }}</p>
         <p v-else-if="!desktop && !recovery" class="foot">请选择已绑定的登录方式。首次使用飞书时，按提示确认成员身份。</p>
@@ -668,9 +685,46 @@ onBeforeUnmount(() => {
 }
 .qr-error {
   margin-top: var(--wao-space-1);
+  padding: var(--wao-space-1) var(--wao-space-2);
+  border: 1px solid var(--wao-danger-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+  text-align: left;
 }
+.qr-error-text {
+  margin: 0;
+}
+.qr-error-detail {
+  margin-top: 6px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+.qr-error-detail summary {
+  cursor: pointer;
+}
+.qr-error-detail code {
+  display: block;
+  margin-top: 4px;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.qr-retry {
+  margin-top: 6px;
+}
+.card:focus {
+  outline: none;
+}
+.close:focus-visible,
+.password-toggle:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+.auth-method-content > .switch,
 .qr-error .switch {
   display: block;
+  margin-inline: auto;
+  text-align: center;
 }
 .authorization-cta {
   width: 100%;

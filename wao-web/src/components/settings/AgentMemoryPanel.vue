@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog, confirmDiscard } from '@/composables/confirmAction'
 import { computed, nextTick, ref, watch } from 'vue'
 import {
   agentMemoryHistory, listAgentMemories, proposeAgentMemory, reviewAgentMemory,
@@ -116,9 +117,9 @@ function resetEditorFeedback() {
   latestTarget.value = undefined
 }
 
-function edit(row?: AgentMemory) {
+async function edit(row?: AgentMemory) {
   if (saving.value || (row && row.id === base.value?.id)) return
-  if (dirty.value && !window.confirm('要放弃当前草稿并打开另一条记忆吗？')) return
+  if (dirty.value && !(await confirmDiscard('要放弃当前草稿并打开另一条记忆吗？', '放弃草稿并打开'))) return
   resetEditorFeedback()
   const input: MemoryInput = row ? {
     title: row.title, content: row.content, project: row.project, kind: row.kind,
@@ -128,8 +129,8 @@ function edit(row?: AgentMemory) {
   void nextTick(() => editor.value?.focus())
 }
 
-function closeEditor() {
-  if (saving.value || (dirty.value && !window.confirm('要丢弃当前草稿吗？'))) return
+async function closeEditor() {
+  if (saving.value || (dirty.value && !(await confirmDiscard('要丢弃当前草稿吗？', '丢弃草稿')))) return
   draft.value = undefined
   resetEditorFeedback()
 }
@@ -196,8 +197,8 @@ async function save(action?: MemoryReview['action']) {
   if (!current || saving.value || conflict.value) return
   const row = current.base
   const chosen = action ?? (current.target ? 'merge' : row?.state === 'draft' ? 'publish' : 'revise')
-  if (chosen === 'archive' && !window.confirm('归档后，Agent 将无法继续查到这条记忆。确定归档吗？')) return
-  if (chosen === 'reject' && !window.confirm('确定驳回这条候选吗？')) return
+  if (chosen === 'archive' && !(await confirmDialog({ title: '归档记忆', description: '归档后，Agent 将无法继续查到这条记忆。确定归档吗？', confirmLabel: '确认归档' }))) return
+  if (chosen === 'reject' && !(await confirmDialog({ title: '驳回候选', description: '确定驳回这条候选吗？', confirmLabel: '确认驳回' }))) return
   saving.value = true
   saveError.value = ''
   notice.value = ''
@@ -221,7 +222,9 @@ async function save(action?: MemoryReview['action']) {
   } finally { saving.value = false }
 }
 
-defineExpose({ confirmLeave: () => !saving.value && (!draftStorageError.value || !dirty.value || window.confirm('浏览器无法保留草稿，确认离开吗？')) })
+defineExpose({
+  confirmLeave: async () => !saving.value && (!draftStorageError.value || !dirty.value || (await confirmDiscard('浏览器无法保留草稿，确认离开吗？'))),
+})
 </script>
 
 <template>

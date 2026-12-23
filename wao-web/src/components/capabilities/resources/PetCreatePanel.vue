@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { onMounted, onUnmounted, reactive, ref, shallowRef, toRaw, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
@@ -199,7 +200,7 @@ onBeforeRouteLeave(async () => {
   if (saving.value && dirty.value) return false
   await flushDraftQueue()
   if (dirty.value && draftFailed.value)
-    return window.confirm('本地草稿未保存，离开将丢失输入。仍要离开吗？')
+    return confirmDiscard('本地草稿未保存，离开将丢失输入。仍要离开吗？')
 })
 onMounted(() => {
   void initialize()

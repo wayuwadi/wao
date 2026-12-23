@@ -30,7 +30,7 @@ import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useDrawingLibraryStore } from '@/stores/drawingLibrary'
-import { useConfirmAction } from '@/composables/confirmAction'
+import { useConfirmAction, confirmDialog, confirmDiscard } from '@/composables/confirmAction'
 import { loadOfficialDrawingLibrary, officialDrawingLibraryUrl } from '@/utils/drawingLibraryCatalog'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import type { Doc } from '@/types'
@@ -1560,7 +1560,7 @@ async function restoreVersion(version: DrawingFileVersion) {
     error.value = '请先保存当前修改，再恢复历史版本'
     return
   }
-  if (!window.confirm(`恢复版本 ${version.revision} 吗？当前内容会作为历史版本保留。`)) return
+  if (!(await confirmDialog({ title: '恢复历史版本', description: `恢复版本 ${version.revision} 吗？当前内容会作为历史版本保留。`, confirmLabel: '确认恢复', danger: false }))) return
   restoringVersion.value = version.revision
   error.value = ''
   try {
@@ -1673,7 +1673,7 @@ async function useCloudVersion() {
     overwritingCloud.value
   )
     return
-  if (!window.confirm('确定放弃当前本机草稿，重新读取云端版本吗？建议先下载草稿备份。')) return
+  if (!(await confirmDiscard('确定放弃当前本机草稿，重新读取云端版本吗？建议先下载草稿备份。', '放弃草稿并读取'))) return
   transitioning.value = true
   reloadingCloud.value = true
   try {

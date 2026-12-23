@@ -1,4 +1,5 @@
 import { searchSettings } from '@/utils/settingsNavigation'
+import { autoConfirm } from './helpers/confirmDialog'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
@@ -131,12 +132,12 @@ describe('设置连续分区与独立表单', () => {
   it('离开被取消时保留搜索和未保存表单', async () => {
     await flushPromises()
     await wrapper.get('[aria-label="首页轻提醒"]').setValue(false)
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = autoConfirm(false)
     const input = wrapper.get<HTMLInputElement>('[aria-label="查找设置"]')
     await input.setValue('查词与翻译')
     await input.trigger('keydown', { key: 'Enter' })
     await flushPromises()
-    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm.count).toBe(1)
     expect(input.element.value).toBe('查词与翻译')
     expect(wrapper.get<HTMLInputElement>('[aria-label="首页轻提醒"]').element.checked).toBe(false)
   })
@@ -145,13 +146,13 @@ describe('设置连续分区与独立表单', () => {
     await flushPromises()
     const toggle = wrapper.get<HTMLInputElement>('[aria-label="首页轻提醒"]')
     await toggle.setValue(false)
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = autoConfirm(false)
     await router.replace('/settings?tab=calendar')
-    expect(confirm).not.toHaveBeenCalled()
+    expect(confirm.count).toBe(0)
     expect(wrapper.get('[aria-label="首页轻提醒"]').element).toBe(toggle.element)
     expect(toggle.element.checked).toBe(false)
     await router.replace('/settings?tab=lookup')
-    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm.count).toBe(1)
     expect(router.currentRoute.value.query.tab).toBe('calendar')
   })
 

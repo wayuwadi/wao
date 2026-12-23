@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
@@ -9,6 +10,7 @@ import {
   type SystemNotificationPolicy,
 } from '@/api/notificationSettings'
 import { isQuietTime } from '@/utils/notificationDiagnosis'
+import WaoSwitch from '@/components/ui/WaoSwitch.vue'
 import DailyReminderSettingsPanel from './DailyReminderSettingsPanel.vue'
 
 const snapshot = ref<NotificationSettings | null>(null)
@@ -84,9 +86,9 @@ async function save() {
   }
 }
 
-function confirmLeave() {
+async function confirmLeave() {
   return (!dirty.value && !reminderPanel.value?.hasDirty)
-    || window.confirm('通知设置还有未保存的修改，确认离开吗？')
+    || confirmDiscard('通知设置还有未保存的修改，确认离开吗？')
 }
 
 function beforeUnload(event: BeforeUnloadEvent) {
@@ -131,10 +133,10 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
         <p v-if="dirty" class="draft-status" role="status">下方有未保存修改，当前生效状态不会随草稿改变。</p>
         <label class="policy-row" id="notification-system-enabled">
           <span><b>系统通知总开关</b><small>控制 WAO 业务通知；已保存的记录仍保留</small></span>
-          <input v-model="system.enabled" type="checkbox" :disabled="!snapshot.canManageSystem || saving" />
+          <WaoSwitch v-model="system.enabled" aria-label="系统通知总开关" :disabled="!snapshot.canManageSystem || saving" />
         </label>
         <div class="quiet-row" id="notification-quiet-hours">
-          <label><span><b>每日沉默时段</b><small>受此策略控制的通知在时段内直接跳过，不积压到次日补发</small></span><input v-model="system.quietHoursEnabled" type="checkbox" :disabled="!snapshot.canManageSystem || saving" /></label>
+          <label><span><b>每日沉默时段</b><small>受此策略控制的通知在时段内直接跳过，不积压到次日补发</small></span><WaoSwitch v-model="system.quietHoursEnabled" aria-label="每日沉默时段" :disabled="!snapshot.canManageSystem || saving" /></label>
           <div class="quiet-times" :class="{ disabled: !system.quietHoursEnabled }">
             <input v-model="system.quietStart" type="time" aria-label="沉默开始时间" :disabled="!snapshot.canManageSystem || saving || !system.quietHoursEnabled" />
             <span>至</span>
@@ -144,7 +146,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
         </div>
         <label v-for="row in systemRows" :key="row.key" :id="`notification-system-${row.key}`" class="policy-row">
           <span><b>{{ row.title }}</b><small>{{ row.detail }}</small></span>
-          <input v-model="system[row.key]" type="checkbox" :disabled="!snapshot.canManageSystem || saving" />
+          <WaoSwitch v-model="system[row.key]" :aria-label="row.title" :disabled="!snapshot.canManageSystem || saving" />
         </label>
       </section>
 
@@ -152,7 +154,7 @@ useSaveBeforeRefresh(async () => { if (dirty.value) await save() })
         <div class="policy-head"><div><h2>个人 · 站内通知中心</h2><p>按当前登录成员隔离，不改变其他成员看到的动态。</p></div><span>仅自己</span></div>
         <label v-for="row in personalRows" :key="row.key" class="policy-row">
           <span><b>{{ row.title }}</b><small>{{ row.detail }}</small></span>
-          <input v-model="personal[row.key]" type="checkbox" :disabled="saving" />
+          <WaoSwitch v-model="personal[row.key]" :aria-label="row.title" :disabled="saving" />
         </label>
       </section>
 
@@ -180,11 +182,9 @@ header p, .policy-head p { margin-top: 5px; color: var(--wao-text-weak); font-si
 .policy-head h2 { font-size: var(--wao-font-body); }
 .policy-head > span { color: var(--wao-primary-text); font-size: var(--wao-font-caption); }
 .policy-row { min-height: 58px; padding: 8px 16px; border-top: 1px solid var(--wao-divider); display: flex; align-items: center; gap: 12px; }
-.policy-row > span { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.policy-row > span:first-child { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .policy-row b { font-size: var(--wao-font-body); }
 .policy-row small { color: var(--wao-text-3); font-size: var(--wao-font-help); line-height: 1.5; }
-.policy-row input { width: 36px; height: 20px; accent-color: var(--wao-primary); cursor: pointer; }
-.policy-row input:disabled { cursor: default; opacity: .55; }
 .effective-state { margin: 12px 16px 4px; padding: 10px 12px; border-radius: 9px; display: flex; align-items: center; gap: 9px; color: var(--wao-success); background: color-mix(in srgb, var(--wao-success) 9%, transparent); }
 .effective-state.quiet { color: var(--wao-warning-strong); background: var(--wao-warning-bg); }
 .effective-state.off { color: var(--wao-text-weak); background: var(--wao-bg-sub); }
@@ -192,10 +192,9 @@ header p, .policy-head p { margin-top: 5px; color: var(--wao-text-weak); font-si
 .effective-state small { font-size: var(--wao-font-caption); color: var(--wao-text-3); }
 .quiet-row { padding: 10px 16px 14px; border-top: 1px solid var(--wao-divider); display: grid; gap: 10px; }
 .quiet-row > label { display: flex; align-items: center; gap: 12px; }
-.quiet-row > label > span { flex: 1; display: grid; gap: 3px; }
+.quiet-row > label > span:first-child { flex: 1; display: grid; gap: 3px; }
 .quiet-row b { font-size: var(--wao-font-body); }
 .quiet-row small { color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.quiet-row > label > input { width: 36px; height: 20px; accent-color: var(--wao-primary); }
 .quiet-times { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
 .quiet-times.disabled { opacity: .55; }
 .quiet-times input { padding: 6px 8px; border: 1px solid var(--wao-line); border-radius: 7px; color: var(--wao-text); background: var(--wao-bg-card); }

@@ -43,7 +43,7 @@ function target(item: UrgentNotice) {
   return { path, query: { room: item.roomId, message: String(item.seq) } }
 }
 
-async function confirm(open: boolean) {
+async function acknowledge(open: boolean) {
   const item = notice.value
   const account = scope.value
   if (!item || busy.value) return
@@ -128,8 +128,8 @@ watch([notice, inFront], ([item, foreground]) => {
       </div>
       <template #footer>
         <div class="urgent-actions">
-          <WaoButton :disabled="busy" @click="confirm(false)">确认收到</WaoButton>
-          <WaoButton variant="primary" :disabled="busy" @click="confirm(true)">确认并查看消息</WaoButton>
+          <WaoButton :disabled="busy" @click="acknowledge(false)">确认收到</WaoButton>
+          <WaoButton variant="primary" :disabled="busy" @click="acknowledge(true)">确认并查看消息</WaoButton>
         </div>
       </template>
     </SettingsDialogShell>

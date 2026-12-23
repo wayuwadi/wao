@@ -25,8 +25,8 @@ watch([() => session.readOwner, () => props.kbId], async ([, kbId], _, cleanup) 
     if (current) target.value = state.kbId
   } catch { /* 读取失败时不猜测目标库，仍可从自动化页进入设置重试。 */ }
 }, { immediate: true })
-function close() {
-  if (settings.value?.confirmLeave()) open.value = false
+async function close() {
+  if (await settings.value?.confirmLeave()) open.value = false
 }
 </script>
 

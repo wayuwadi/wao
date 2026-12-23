@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import {
@@ -176,7 +177,7 @@ async function removeItem(item: RhythmChecklistItem & { fresh?: boolean }) {
   const prompt = systemItem
     ? `从每日必做中移除“${item.title}”？系统联动和历史记录会保留，之后仍可恢复。`
     : `删除“${item.title}”？历史完成记录会继续保留。`
-  if (!window.confirm(prompt)) return
+  if (!(await confirmDialog({ title: systemItem ? '移除每日必做' : '删除每日事项', description: prompt, confirmLabel: systemItem ? '确认移除' : '确认删除' }))) return
   mutatingId.value = item.id
   error.value = ''
   try {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import {
@@ -51,8 +52,8 @@ function resolve(keep: boolean) {
   error.value = ''
   remember()
 }
-function confirmLeave() {
-  return (!dirty.value && !saving.value) || window.confirm('小记顺手发现设置尚未保存，确认离开吗？')
+async function confirmLeave() {
+  return (!dirty.value && !saving.value) || confirmDiscard('小记顺手发现设置尚未保存，确认离开吗？')
 }
 defineExpose({ confirmLeave })
 async function load(preserve = false) {

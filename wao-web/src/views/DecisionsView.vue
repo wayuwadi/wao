@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   archiveMemory,
@@ -230,9 +231,9 @@ function openEdit(item: MemoryDocument) {
   editorOpen.value = true
 }
 
-function closeEditor() {
+async function closeEditor() {
   if (saving.value) return
-  if (draftError.value && !window.confirm('本机草稿可能未保存，请先复制备份。仍要关闭吗？')) return
+  if (draftError.value && !(await confirmDiscard('本机草稿可能未保存，请先复制备份。仍要关闭吗？', '仍要关闭'))) return
   clearConflict()
   editorOpen.value = false
 }

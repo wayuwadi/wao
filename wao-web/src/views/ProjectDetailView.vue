@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import TaskBatchActions from '@/components/task/TaskBatchActions.vue'
 import ProjectChecklistView from '@/components/task/ProjectChecklistView.vue'
 import ProjectSubtaskControls from '@/components/ui/ProjectSubtaskControls.vue'
@@ -628,7 +629,7 @@ async function commitRename() {
 async function removeGroup(id: string) {
   if (groups.value.length <= 1) return toast('至少保留一个分组', 'ri-information-line')
   const group = groups.value.find((item) => item.id === id)
-  if (!group || !window.confirm(`删除分组“${group.name}”？其中任务会归入第一个分组。`)) return
+  if (!group || !(await confirmDialog({ title: '删除分组', description: `删除分组“${group.name}”？其中任务会归入第一个分组。`, confirmLabel: '确认删除' }))) return
   const rest = groups.value.filter((g) => g.id !== id)
   if (!(await persistGroups(rest, '分组删除失败，请重试'))) return
   ptasks.value.filter((t) => t.groupId === id).forEach((t) => data.patchTask(t.id, { groupId: rest[0]!.id }))

@@ -1,3 +1,4 @@
+import { describeError, friendlyErrorMessage } from '@/utils/friendlyError'
 import { computed, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import { fetchPreference, savePreference } from '@/api/favorites'
@@ -115,7 +116,7 @@ async function load(force = false) {
   } catch (error) {
     if (token !== generation) return
     links.value = cloneDefaults()
-    loadError.value = error instanceof Error ? error.message : '快捷链接读取失败'
+    loadError.value = friendlyErrorMessage(error, '快捷链接读取失败，请重试')
   } finally {
     if (token === generation) {
       loaded.value = true

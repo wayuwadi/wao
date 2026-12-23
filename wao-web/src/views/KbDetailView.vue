@@ -22,7 +22,7 @@ import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import MoveDocDialog from '@/components/knowledge/MoveDocDialog.vue'
 import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
-import { useConfirmAction } from '@/composables/confirmAction'
+import { useConfirmAction, confirmDiscard } from '@/composables/confirmAction'
 import { vScrollIndicator } from '@/utils/scrollbar'
 import { knowledgeCreateItems, directoryParents, directoryRows, groupLevelExpansion, type DirectoryNode } from '@/utils/knowledgeDirectory'
 import { isColoredKnowledgeIcon } from '@/utils/knowledgeIcons'
@@ -1022,26 +1022,26 @@ async function saveAsTemplate() {
     if (generation === templateGeneration && request === templateSaveRequest) savingTemplate.value = false
   }
 }
-function mayLeaveTemplateEdit() {
+async function mayLeaveTemplateEdit() {
   if (!editingTemplateId.value) return true
   if (editingTemplateSaving.value) return false
   persistTemplateDraft()
   if (!templateDraftStorageError.value || templateEditState.value === 'saved') return true
-  return window.confirm('本机草稿无法保存，离开编辑会丢失未保存内容。仍要离开吗？')
+  return confirmDiscard('本机草稿无法保存，离开编辑会丢失未保存内容。仍要离开吗？')
 }
-function closeTemplateManager() {
-  if (!mayLeaveTemplateEdit()) return
+async function closeTemplateManager() {
+  if (!(await mayLeaveTemplateEdit())) return
   editingTemplateId.value = null
   templateManagerOpen.value = false
 }
-function finishTemplateEdit() {
+async function finishTemplateEdit() {
   flushActiveEditors()
-  if (!mayLeaveTemplateEdit()) return
+  if (!(await mayLeaveTemplateEdit())) return
   editingTemplateId.value = null
 }
-function beginEditTemplate(template: DocTemplate) {
+async function beginEditTemplate(template: DocTemplate) {
   if (editingTemplateId.value === template.id) return
-  if (editingTemplateId.value && !mayLeaveTemplateEdit()) return
+  if (editingTemplateId.value && !(await mayLeaveTemplateEdit())) return
   const draft = readTemplateDraft(template)
   hydratingTemplateEdit = true
   editingTemplateId.value = null

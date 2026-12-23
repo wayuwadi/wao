@@ -182,8 +182,12 @@ onMounted(() => {
         </nav>
         <p v-if="term" class="hint">搜索覆盖所有分类，清空搜索后返回「{{ selectedLabel }}」。</p>
         <div v-if="nav.layoutError || links.loadError.value" role="alert" class="status">
-          {{ nav.layoutError || links.loadError.value }}。当前展示已知入口。
+          <span class="status-copy">{{ nav.layoutError || links.loadError.value }}。当前展示已知入口。</span>
           <WaoButton @click="retry">重试读取</WaoButton>
+          <details v-if="nav.layoutErrorDetail" class="status-detail">
+            <summary>技术详情</summary>
+            <code>{{ nav.layoutErrorDetail }}</code>
+          </details>
         </div>
         <div class="tiles" :aria-busy="!catalogReady">
           <article v-for="item in visible" :key="item.id" class="function-row">
@@ -296,7 +300,15 @@ small { font-size: var(--wao-font-caption); color: var(--wao-text-3); margin-top
   font-weight: 600; color: var(--wao-primary-text); border-color: currentColor;
 }
 .domains button:hover { color: var(--wao-primary-text); }
-.status { color: var(--wao-danger-strong); flex-wrap: wrap; margin-block: var(--wao-space-1); }
+.status {
+  color: var(--wao-danger-strong); flex-wrap: wrap; align-items: center; gap: var(--wao-space-1) var(--wao-space-2);
+  margin-block: var(--wao-space-1); padding: var(--wao-space-1) var(--wao-space-2);
+  border: 1px solid var(--wao-danger-line); border-radius: var(--wao-radius-control); background: var(--wao-danger-bg);
+}
+.status-copy { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.status-detail { flex: 1 1 100%; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.status-detail summary { cursor: pointer; }
+.status-detail code { display: block; margin-top: 4px; overflow-wrap: anywhere; white-space: pre-wrap; font-family: inherit; }
 .empty { padding: var(--wao-space-4) 0; text-align: center; color: var(--wao-text-3); }
 .empty h2 { margin-bottom: var(--wao-space-2); }
 @container workbench (min-width: 1580px) {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { autoConfirm } from './helpers/confirmDialog'
 import { flushPromises, mount } from '@vue/test-utils'
 import NotificationSettingsPanel from '@/components/settings/NotificationSettingsPanel.vue'
 import type { NotificationSettings } from '@/api/notificationSettings'
@@ -65,9 +66,10 @@ describe('通知设置', () => {
     await wrapper.get('input[aria-label="沉默开始时间"]').setValue('21:30')
     expect(wrapper.text()).toContain('有未保存修改')
     await wrapper.get('#notification-system-taskSuccess input').setValue(true)
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    expect((wrapper.vm as unknown as { confirmLeave: () => boolean }).confirmLeave()).toBe(false)
-    confirm.mockRestore()
+    const confirm = autoConfirm(false)
+    expect(await (wrapper.vm as unknown as { confirmLeave: () => Promise<boolean> }).confirmLeave()).toBe(false)
+    expect(confirm.count).toBe(1)
+    confirm.restore()
 
     await wrapper.get('footer button').trigger('click')
     await flushPromises()

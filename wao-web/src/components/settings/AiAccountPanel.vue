@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { describeError, friendlyErrorMessage } from '@/utils/friendlyError'
 import DeepSeekPolicyPanel from './DeepSeekPolicyPanel.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { toast } from '@/composables/toast'
@@ -213,7 +214,7 @@ async function beginLogin(provider: OAuthProvider) {
     window.open(login.value.authorizeUrl, '_blank', 'noopener')
     scheduleLoginPoll()
   } catch (error) {
-    toast(error instanceof Error ? error.message : '发起登录失败')
+    toast(friendlyErrorMessage(error, '发起登录失败'))
   } finally {
     loginStarting.value = null
   }
@@ -256,7 +257,7 @@ async function pollCodexLogin() {
     }
   } catch (error) {
     if (login.value?.state !== current.state) return
-    loginStatusMessage.value = error instanceof Error ? error.message : '暂时无法查询登录状态，正在重试…'
+    loginStatusMessage.value = friendlyErrorMessage(error, '暂时无法查询登录状态，正在重试…')
   } finally {
     loginPolling.value = false
   }
@@ -284,7 +285,7 @@ async function finishLogin() {
     cancelLogin()
     await load()
   } catch (error) {
-    toast(error instanceof Error ? error.message : '登录失败')
+    toast(friendlyErrorMessage(error, '登录失败'))
   } finally {
     loginFinishing.value = false
   }
@@ -298,7 +299,7 @@ async function load() {
     accounts.value = await fetchAiAccounts()
     loaded.value = true
   } catch (error) {
-    toast(error instanceof Error ? error.message : '读取 AI 账号失败')
+    toast(friendlyErrorMessage(error, '读取 AI 账号失败'))
   } finally {
     busy.value = false
   }
@@ -383,7 +384,7 @@ async function save() {
     clearForm()
     await load()
   } catch (error) {
-    toast(error instanceof Error ? error.message : '保存失败')
+    toast(friendlyErrorMessage(error, '保存失败'))
   } finally {
     saving.value = false
   }
@@ -397,7 +398,7 @@ async function remove(id: string) {
     pendingDelete.value = null
     await load()
   } catch (error) {
-    toast(error instanceof Error ? error.message : '删除失败')
+    toast(friendlyErrorMessage(error, '删除失败'))
   } finally { deletingId.value = null }
 }
 
@@ -408,7 +409,7 @@ async function sync(account: AiAccount) {
     toast(account.authMethod === 'api_key' ? '连接状态已刷新' : '额度已刷新', 'ri-check-line')
     await load()
   } catch (error) {
-    toast(error instanceof Error ? error.message : account.authMethod === 'api_key' ? '连接检测失败' : '额度刷新失败')
+    toast(friendlyErrorMessage(error, account.authMethod === 'api_key' ? '连接检测失败' : '额度刷新失败'))
   } finally { syncingId.value = null }
 }
 
@@ -421,7 +422,7 @@ async function toggle(account: AiAccount) {
     })
     toast(account.enabled ? '已停用' : '已启用', 'ri-check-line')
     await load()
-  } catch (error) { toast(error instanceof Error ? error.message : '切换失败') }
+  } catch (error) { toast(friendlyErrorMessage(error, '切换失败')) }
 }
 
 watch(form, () => {

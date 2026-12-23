@@ -66,7 +66,7 @@ function download(v: PrivateFile) {
     if (!controller.signal.aborted) saveMaterial(blob, v.name)
   })
 }
-function confirm() {
+function submitVersionAction() {
   void run(async () => {
     if (props.trash) await trashPrivate(current)
     else if (selected.value) await restoreVersion(current, selected.value)
@@ -147,7 +147,7 @@ function confirm() {
           v-if="trash || replacement || selected"
           :loading="busy"
           :variant="trash ? 'danger' : 'primary'"
-          @click="confirm"
+          @click="submitVersionAction"
           >{{
             trash
               ? '确认移入回收站'

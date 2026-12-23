@@ -19,6 +19,9 @@ const agyReady = ref(false)
 const cachedCodex = ref<Record<string, string>>({})
 const cachedAgy = ref<Record<string, string>>({})
 const region = ref<HTMLElement>()
+const overviewStrip = ref<HTMLElement>()
+const stripFadeLeft = ref(false)
+const stripFadeRight = ref(false)
 const codexPanel = ref<HTMLElement>()
 const agyPanel = ref<HTMLElement>()
 const orcaPanel = ref<HTMLElement>()
@@ -78,11 +81,15 @@ function fresh(account: CodexQuotaAccount) {
 function freshAgy(account: AgyQuotaAccount) {
   return isRecentSync(account.lastSyncedAt, account.fresh, Boolean(agyError.value))
 }
+/** 品牌统一大写为 AGY，兼容服务端历史 `Agy` 标签。 */
+function brandLabel(label: string) {
+  return label.replace(/\bAgy\b/g, 'AGY')
+}
 function agyGroupLabel(name: string) {
   const lower = name.trim().toLowerCase()
   if (lower === 'gemini models') return 'Gemini'
   if (lower.includes('claude') && lower.includes('gpt')) return 'Claude / GPT'
-  return name.trim() || 'Agy'
+  return name.trim() || 'AGY'
 }
 function agyWindowLabel(window: string | null, name: string | null) {
   if (window === 'weekly') return '周额度'
@@ -135,7 +142,7 @@ const quotaHint = computed(() => {
 })
 const quotaDetails = computed(() => accounts.value.map(account => ({ account, current: fresh(account),
   windows: account.limits.flatMap(limit => limit.windows.map(window => ({ ...window,
-    label: `${limit.id === 'codex' ? 'Codex' : limit.label} · ${window.windowDurationMinutes === 10080 ? '周额度' : window.windowDurationMinutes === 300 ? '5 小时' : window.windowDurationMinutes ? `${window.windowDurationMinutes} 分钟` : '额度'}`,
+    label: `${limit.id === 'codex' ? 'Codex' : (limit.label || limit.id || 'Codex')} · ${window.windowDurationMinutes === 10080 ? '周额度' : window.windowDurationMinutes === 300 ? '5 小时' : window.windowDurationMinutes ? `${window.windowDurationMinutes} 分钟` : '额度'}`,
     remaining: Math.max(0, Math.min(100, Math.round(100 - window.usedPercent))),
     current: fresh(account) && (window.resetsAt === null || window.resetsAt * 1000 > now.value),
   }))),
@@ -315,7 +322,7 @@ async function loadAgy(localCollect = false) {
         try {
           await syncAgyQuota()
         } catch (cause) {
-          localSyncError = cause instanceof Error ? cause.message : String(cause || '本机 Agy 采集失败')
+          localSyncError = cause instanceof Error ? cause.message : String(cause || '本机 AGY 采集失败')
         }
       }
     }
@@ -341,7 +348,7 @@ async function loadAgy(localCollect = false) {
       cachedAgy.value = {}
       clearHomeSummaries('agy')
     }
-    agyError.value = cause instanceof Error ? cause.message : (localSyncError || 'Agy 额度读取失败，请重试')
+    agyError.value = cause instanceof Error ? cause.message : (localSyncError || 'AGY 额度读取失败，请重试')
   } finally {
     if (request === agyVersion) agyLoading.value = false
   }
@@ -429,42 +436,65 @@ watch(() => open.value || agyOpen.value || orcaOpen.value, (visible, _, onCleanu
     anchor.style.removeProperty('--overview-room')
   })
 }, { flush: 'post' })
+function syncStripFade() {
+  const el = overviewStrip.value
+  if (!el) return
+  const overflow = el.scrollWidth - el.clientWidth
+  stripFadeLeft.value = overflow > 2 && el.scrollLeft > 2
+  stripFadeRight.value = overflow > 2 && el.scrollLeft < overflow - 2
+}
+let stripResizeObserver: ResizeObserver | null = null
+let pendingStripScrollLeft: number | null = null
+function rememberStripScroll() {
+  pendingStripScrollLeft = overviewStrip.value?.scrollLeft ?? null
+}
+function preserveStripScroll(byKeyboard: boolean) {
+  const el = overviewStrip.value
+  const saved = pendingStripScrollLeft
+  pendingStripScrollLeft = null
+  if (byKeyboard || !el || saved === null) return
+  if (el.scrollLeft !== saved) el.scrollLeft = saved
+  syncStripFade()
+}
 async function showDetails(event: MouseEvent) {
   tianren.value?.close()
   agyOpen.value = false
   orcaOpen.value = false
-  if (open.value) { close(); return }
-  opener = event.currentTarget as HTMLElement
   const byKeyboard = event.detail === 0
+  if (open.value) { close(); preserveStripScroll(byKeyboard); return }
+  opener = event.currentTarget as HTMLElement
   open.value = true
   await nextTick()
   if (byKeyboard) closeButton.value?.focus()
   else codexPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
 }
 async function showAgyDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   orcaOpen.value = false
-  if (agyOpen.value) { closeAgy(); return }
-  agyOpener = event.currentTarget as HTMLElement
   const byKeyboard = event.detail === 0
+  if (agyOpen.value) { closeAgy(); preserveStripScroll(byKeyboard); return }
+  agyOpener = event.currentTarget as HTMLElement
   agyOpen.value = true
   await nextTick()
   if (byKeyboard) agyCloseButton.value?.focus()
   else agyPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
 }
 async function showOrcaDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   agyOpen.value = false
-  if (orcaOpen.value) { closeOrca(); return }
-  orcaOpener = event.currentTarget as HTMLElement
   const byKeyboard = event.detail === 0
+  if (orcaOpen.value) { closeOrca(); preserveStripScroll(byKeyboard); return }
+  orcaOpener = event.currentTarget as HTMLElement
   orcaOpen.value = true
   void loadOrca(false, true)
   await nextTick()
   if (byKeyboard) orcaCloseButton.value?.focus()
   else orcaPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
 }
 function close(restoreFocus = true) {
   open.value = false
@@ -500,6 +530,9 @@ function resetTime(seconds: number | null, remaining?: number) {
 function onAgySynced() {
   void loadAgy()
 }
+watch([codexReady, agyReady, error, agyError, hasOrcaMonitor, orcaSnapshot], () => {
+  void nextTick(syncStripFade)
+})
 let clock: ReturnType<typeof setInterval>
 onMounted(() => {
   poller.start(false)
@@ -508,22 +541,37 @@ onMounted(() => {
   document.addEventListener('keydown', onKey, true)
   window.addEventListener('wao-agy-quota-synced', onAgySynced)
   window.addEventListener('wao-orca-needs-you-updated', onOrcaUpdated)
+  window.addEventListener('resize', syncStripFade)
+  if (typeof ResizeObserver !== 'undefined' && overviewStrip.value) {
+    stripResizeObserver = new ResizeObserver(syncStripFade)
+    stripResizeObserver.observe(overviewStrip.value)
+  }
+  void nextTick(syncStripFade)
 })
 onBeforeUnmount(() => {
   version++
   agyVersion++
   poller.stop()
   clearInterval(clock)
+  stripResizeObserver?.disconnect()
+  stripResizeObserver = null
   document.removeEventListener('pointerdown', onPointer)
   document.removeEventListener('keydown', onKey, true)
   window.removeEventListener('wao-agy-quota-synced', onAgySynced)
   window.removeEventListener('wao-orca-needs-you-updated', onOrcaUpdated)
+  window.removeEventListener('resize', syncStripFade)
 })
 </script>
 
 <template>
   <div ref="region" class="home-overview">
-    <section class="overview-card" aria-label="今日卦象与 AI 额度统计">
+    <section
+      ref="overviewStrip"
+      class="overview-card"
+      :class="{ 'fade-left': stripFadeLeft, 'fade-right': stripFadeRight }"
+      aria-label="今日卦象与 AI 额度统计"
+      @scroll.passive="syncStripFade"
+    >
       <HomeTianrenGlance :key="owner" ref="tianren" integrated @preview="closeAll(false)" />
       <div class="overview-quota-group" role="group" aria-label="AI 额度统计">
         <button
@@ -532,6 +580,7 @@ onBeforeUnmount(() => {
           :aria-expanded="agyOpen"
           aria-controls="home-agy-details"
           :title="agyTooltip"
+          @pointerdown="rememberStripScroll"
           @click="showAgyDetails"
         >
           <i class="ri-sparkling-2-line pill-icon" aria-hidden="true"></i>
@@ -558,6 +607,7 @@ onBeforeUnmount(() => {
           :aria-expanded="open"
           aria-controls="home-codex-details"
           :title="`Codex 周剩余：${codexRemaining}${codexHintText ? `（${codexHintText}）` : ''}`"
+          @pointerdown="rememberStripScroll"
           @click="showDetails"
         >
           <i class="ri-pie-chart-2-line pill-icon" aria-hidden="true"></i>
@@ -574,6 +624,7 @@ onBeforeUnmount(() => {
         :aria-expanded="orcaOpen"
         aria-controls="home-orca-details"
         :title="orcaTooltip"
+        @pointerdown="rememberStripScroll"
         @click="showOrcaDetails"
       >
         <i class="ri-robot-2-line pill-icon" aria-hidden="true"></i>
@@ -584,10 +635,18 @@ onBeforeUnmount(() => {
       </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
-    <section ref="codexPanel" v-show="open" id="home-codex-details" tabindex="-1" class="overview-details" aria-label="Codex 额度与权益详情">
-      <header><strong>Codex 额度与权益</strong><button ref="closeButton" type="button" aria-label="关闭额度详情" @click="close()"><i class="ri-close-line" aria-hidden="true"></i></button></header>
-      <p v-if="error" class="attention" role="alert">{{ error }}；已有快照仅供参考。</p>
-      <button type="button" :disabled="loading" :aria-busy="loading" @click="load">{{ error ? '重试读取额度' : '刷新额度快照' }}</button>
+    <section ref="codexPanel" v-show="open" id="home-codex-details" tabindex="-1" class="overview-details orca-details" aria-label="Codex 额度与权益详情">
+      <header class="orca-head">
+        <strong class="orca-title">Codex 额度与权益</strong>
+        <div class="orca-head-actions">
+          <button type="button" class="orca-icon-btn" :disabled="loading" :aria-busy="loading" :aria-label="error ? '重试读取额度' : '刷新额度快照'" :title="error ? '重试读取额度' : '刷新额度快照'" @click="load">
+            <i class="ri-refresh-line" :class="{ 'is-spinning': loading }" aria-hidden="true"></i>
+          </button>
+          <button ref="closeButton" type="button" class="orca-icon-btn" aria-label="关闭额度详情" title="关闭" @click="close()"><i class="ri-close-line" aria-hidden="true"></i></button>
+        </div>
+      </header>
+      <div class="orca-body">
+      <p v-if="error" class="attention overview-alert" role="alert">{{ error }}；已有快照仅供参考。</p>
       <p v-if="codexReady && !accounts.length && !error">暂无可用的 Codex 额度快照。</p>
       <article v-for="item in quotaDetails" :key="item.account.key" class="quota-account">
         <strong>{{ item.account.accountEmail || item.account.key }} · {{ item.account.plan }}</strong>
@@ -602,14 +661,23 @@ onBeforeUnmount(() => {
       <details class="manual-benefits"><summary>手工补充记录（不参与上方统计）</summary>
         <CodexBenefitsPanel neutral @attention="attention = $event" />
       </details>
+      </div>
     </section>
-    <section ref="agyPanel" v-show="agyOpen" id="home-agy-details" tabindex="-1" class="overview-details" aria-label="Agy 额度详情">
-      <header><strong>Agy 额度</strong><button ref="agyCloseButton" type="button" aria-label="关闭 Agy 额度详情" @click="closeAgy()"><i class="ri-close-line" aria-hidden="true"></i></button></header>
-      <p v-if="agyError" class="attention" role="alert">{{ agyError }}；已有快照仅供参考。</p>
-      <button type="button" :disabled="agyLoading" :aria-busy="agyLoading" @click="refreshAgy">{{ agyError ? '重试读取额度' : '刷新 Agy 快照' }}</button>
-      <p v-if="agyReady && !agyAccounts.length && !agyError">暂无可用的 Agy 额度快照。</p>
+    <section ref="agyPanel" v-show="agyOpen" id="home-agy-details" tabindex="-1" class="overview-details orca-details" aria-label="AGY 额度详情">
+      <header class="orca-head">
+        <strong class="orca-title">AGY 额度</strong>
+        <div class="orca-head-actions">
+          <button type="button" class="orca-icon-btn" :disabled="agyLoading" :aria-busy="agyLoading" :aria-label="agyError ? '重试读取额度' : '刷新 AGY 快照'" :title="agyError ? '重试读取额度' : '刷新 AGY 快照'" @click="refreshAgy">
+            <i class="ri-refresh-line" :class="{ 'is-spinning': agyLoading }" aria-hidden="true"></i>
+          </button>
+          <button ref="agyCloseButton" type="button" class="orca-icon-btn" aria-label="关闭 AGY 额度详情" title="关闭" @click="closeAgy()"><i class="ri-close-line" aria-hidden="true"></i></button>
+        </div>
+      </header>
+      <div class="orca-body">
+      <p v-if="agyError" class="attention overview-alert" role="alert">{{ brandLabel(agyError) }}；已有快照仅供参考。</p>
+      <p v-if="agyReady && !agyAccounts.length && !agyError">暂无可用的 AGY 额度快照。</p>
       <article v-for="item in agyDetails" :key="item.account.key" class="agy-quota-account">
-        <strong>{{ item.account.accountLabel }}</strong>
+        <strong>{{ brandLabel(item.account.accountLabel) }}</strong>
         <p>{{ item.current ? '最近同步' : '历史快照' }} · {{ formatSyncedAt(item.account.lastSyncedAt) }}</p>
         <p v-if="item.account.sources.length">采集来源：{{ item.account.sources.join('、') }} · 同账号取最新</p>
         <div v-for="(bucket, index) in item.buckets" :key="index" class="quota-window">
@@ -617,6 +685,7 @@ onBeforeUnmount(() => {
           <p>{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
         </div>
       </article>
+      </div>
     </section>
     <section v-if="hasOrcaMonitor" ref="orcaPanel" v-show="orcaOpen" id="home-orca-details" tabindex="-1" class="overview-details orca-details" aria-label="Orca 待我决定与 Bot 状态">
       <header class="orca-head">
@@ -799,7 +868,42 @@ onBeforeUnmount(() => {
 .pill-dot.muted {
   background: var(--wao-home-muted-dot);
 }
-.attention, .overview-attention { color: var(--wao-warning-text, var(--wao-primary-text)); }
+.attention, .overview-attention { color: var(--wao-danger-strong); }
+@media (max-width: 760px) {
+  .overview-card {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    margin-inline: calc(var(--wao-space-2) * -1);
+    padding-inline: var(--wao-space-2);
+  }
+  .overview-card.fade-right {
+    -webkit-mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 32px), transparent 100%);
+  }
+  .overview-card.fade-left {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) 100%);
+    mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) 100%);
+  }
+  .overview-card.fade-left.fade-right {
+    -webkit-mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) calc(100% - 32px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0, var(--wao-text) 24px, var(--wao-text) calc(100% - 32px), transparent 100%);
+  }
+  .overview-card::-webkit-scrollbar {
+    display: none;
+  }
+  .overview-card > * {
+    flex: none;
+  }
+}
+.overview-details .overview-alert {
+  margin: 0 0 var(--wao-space-1);
+  padding: 6px 10px;
+  border: 1px solid var(--wao-danger-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-danger-bg);
+}
 .overview-attention { font-size: var(--wao-font-caption); margin: 6px 0 0; }
 .overview-details {
   --room: var(--overview-room, 100dvh);

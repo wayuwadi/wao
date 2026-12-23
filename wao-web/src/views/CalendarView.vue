@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import AgendaEditor from '@/components/calendar/AgendaEditor.vue'
 import AgendaSources from '@/components/calendar/AgendaSources.vue'
 import AgendaMiniMonth from '@/components/calendar/AgendaMiniMonth.vue'
@@ -11,6 +12,7 @@ import { nowIso } from '@/utils/time'
 import CalendarTaskPlanner from '@/components/calendar/CalendarTaskPlanner.vue'
 import CountdownsView from '@/views/CountdownsView.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
+import WaoSwitch from '@/components/ui/WaoSwitch.vue'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import { vScrollIndicator } from '@/utils/scrollbar'
 import {
@@ -1648,7 +1650,7 @@ async function applyTaskSchedule(
   if (sameSchedule(task, after)) return true
   if (!options?.skipOverlapConfirm && after.startAt && after.endAt) {
     const overlap=overlaps(occupied.value,after.startAt,after.endAt,id)
-    if (overlap.length && !window.confirm('与 '+overlap.map(e=>e.title).join('、')+' 重叠，仍要安排吗？')) return false
+    if (overlap.length && !(await confirmDialog({ title: '日程时间重叠', description: '与 '+overlap.map(e=>e.title).join('、')+' 重叠，仍要安排吗？', confirmLabel: '仍要安排', danger: false }))) return false
   }
   const identity = plannerIdentity.value
   scheduleChange.value = { identity, id, before: scheduleSnapshot(task), after }
@@ -2786,7 +2788,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           <form v-else :inert="workScheduleSaving" @submit.prevent="submitWorkSchedule">
             <label class="work-schedule-toggle">
               <span><b>启用大小周</b><small>大周周日上班，小周周六、周日双休</small></span>
-              <input v-model="workScheduleDraft.enabled" type="checkbox" />
+              <WaoSwitch v-model="workScheduleDraft.enabled" aria-label="启用大小周" />
             </label>
             <fieldset :disabled="!workScheduleDraft.enabled || workScheduleSaving">
               <legend>选择一个已知周作为轮换参照</legend>
@@ -2879,7 +2881,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
           <form v-if="activeHoliday.remindable" class="holiday-reminder-form" :inert="holidayReminderSaving" @submit.prevent="submitHolidayReminder">
             <label class="work-schedule-toggle">
               <span><b>每年提醒我</b><small>{{ holidaySettings?.reminderChannelHint || '提醒将通过当前账号的飞书身份发送' }}</small></span>
-              <input v-model="holidayReminderEnabled" type="checkbox" :disabled="holidayReminderSaving || (!holidaySettings?.reminderChannelAvailable && !activeHoliday.reminderEnabled)" />
+              <WaoSwitch v-model="holidayReminderEnabled" aria-label="每年提醒我" :disabled="holidayReminderSaving || (!holidaySettings?.reminderChannelAvailable && !activeHoliday.reminderEnabled)" />
             </label>
             <label class="work-schedule-field">
               <span>节日当天提醒时间</span>
@@ -3980,7 +3982,6 @@ button.holiday-status { cursor: pointer; }
 .work-schedule-toggle span, .work-schedule-toggle small { display: block; }
 .work-schedule-toggle b { font-size: var(--wao-font-body); }
 .work-schedule-toggle small { margin-top: 3px; color: var(--wao-text-3); font-size: var(--wao-font-help); }
-.work-schedule-toggle input { width: 18px; height: 18px; accent-color: var(--wao-primary); }
 .work-schedule-body fieldset { margin: 16px 0 0; padding: 12px; border: 1px solid var(--wao-line); border-radius: 10px; }
 .work-schedule-body fieldset:disabled { opacity: .48; }
 .work-schedule-body legend { padding: 0 5px; color: var(--wao-text-3); font-size: var(--wao-font-help); }

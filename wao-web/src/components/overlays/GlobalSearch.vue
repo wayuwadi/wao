@@ -10,6 +10,7 @@ import { useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { useNavStore } from '@/stores/nav'
+import { useViewportQuery } from '@/composables/viewport'
 import {
   NAVIGATION_CATALOG,
   functionDescription,
@@ -61,6 +62,8 @@ const ui = useUiStore()
 const router = useRouter()
 
 const q = ref('')
+// 手机宽度下输入框放不下长占位符，缩短后避免被硬裁成半个汉字。
+const compactViewport = useViewportQuery('(max-width: 650px)')
 const composing = ref(false)
 const filtersOpen = ref(false)
 const scope = ref<SearchScope>('all')
@@ -532,7 +535,7 @@ async function searchAll() {
             aria-expanded="true"
             aria-autocomplete="list"
             :aria-activedescendant="results.length ? `search-result-${activeResult}` : undefined"
-            placeholder="搜索功能、项目、任务、小记、文档正文…"
+            :placeholder="compactViewport ? '搜索功能与内容…' : '搜索功能、项目、任务、小记、文档正文…'"
             @compositionstart="composing = true"
             @compositionend="composing = false"
             @keydown="searchKeydown"

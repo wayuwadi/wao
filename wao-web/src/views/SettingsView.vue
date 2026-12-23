@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PersonalAvatar from '@/components/chat/PersonalAvatar.vue'
+import WaoButton from '@/components/ui/WaoButton.vue'
 import LookupSettingsPanel from '@/components/settings/LookupSettingsPanel.vue'
 import GlobalQuickShortcutsPanel from '@/components/settings/GlobalQuickShortcutsPanel.vue'
 import MacAccountPanel from "@/components/settings/MacAccountPanel.vue"
@@ -56,12 +57,12 @@ const preferences = usePreferenceStore()
 const ui = useUiStore()
 const router = useRouter()
 const route = useRoute()
-const webPetPanel = ref<{ confirmLeave: () => boolean } | null>(null)
-const tianrenNotificationPanel = ref<{ confirmLeave: () => boolean } | null>(null)
-const notificationSettingsPanel = ref<{ confirmLeave: () => boolean } | null>(null)
-const discoveryPanel = ref<{ confirmLeave: () => boolean } | null>(null)
-const agentMemoryPanel = ref<{ confirmLeave: () => boolean } | null>(null)
-const homeDateSettings = ref<{ confirmLeave: () => boolean } | null>(null)
+const webPetPanel = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
+const tianrenNotificationPanel = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
+const notificationSettingsPanel = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
+const discoveryPanel = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
+const agentMemoryPanel = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
+const homeDateSettings = ref<{ confirmLeave: () => boolean | Promise<boolean> } | null>(null)
 
 const desktop = desktopHost()
 const hasDesktopSettings = !!desktop?.details
@@ -110,9 +111,29 @@ function locate(target?: string) {
   }
 }
 
+// 直达链接定位完成前，布局回流导致的 scrollTop=0 滚动事件不得把目录高亮改回第一个分区。
+let userScrolled = false
+function markUserScroll() { userScrolled = true }
+function nextFrames(count = 2) {
+  return new Promise<void>(resolve => {
+    const step = (left: number) => requestAnimationFrame(() => (left <= 1 ? resolve() : step(left - 1)))
+    step(count)
+  })
+}
+async function locateAfterLayout(target?: string) {
+  userScrolled = false
+  await nextTick()
+  await nextFrames(2)
+  locate(target)
+  // 子面板异步撑开高度后再对齐一次；用户已操作则不抢滚动。
+  await new Promise(resolve => setTimeout(resolve, 350))
+  if (!userScrolled && pane.value) locate(target)
+}
+
 function syncSection() {
   const container = pane.value
   if (!overview.value || !container?.clientHeight) return
+  if (!userScrolled && container.scrollTop <= 0) return
   // 页面末端可能有多个分区同时可见，保留点击选择，直到用户再次滚动。
   if (positionedAt === container.scrollTop) return
   positionedAt = undefined
@@ -127,7 +148,7 @@ watch(activeItem, () => {
   pane.value?.parentElement?.querySelector<HTMLElement>('.snav-item.on')?.scrollIntoView?.({ block: 'nearest' })
 }, { flush: 'post' })
 
-onMounted(() => locate())
+onMounted(() => { void locateAfterLayout() })
 watch(tab, () => locate(), { flush: 'post' })
 
 async function selectTab(id: string) {
@@ -172,14 +193,14 @@ const removeWebhookRouteGuard = router.beforeEach((to, from) => {
   if (to.path === from.path && overview.value && isSettingsSection(resolveTab(to.query.tab, to.hash))) return true
   return confirmCurrentSettings()
 })
-function confirmCurrentSettings(): boolean {
-  if (tab.value === 'agent-memories' && agentMemoryPanel.value && !agentMemoryPanel.value.confirmLeave()) return false
-  if (overview.value && homeDateSettings.value && !homeDateSettings.value.confirmLeave()) return false
-  if (tab.value === 'tianren-notifications' && tianrenNotificationPanel.value && !tianrenNotificationPanel.value.confirmLeave()) return false
+async function confirmCurrentSettings(): Promise<boolean> {
+  if (tab.value === 'agent-memories' && agentMemoryPanel.value && !(await agentMemoryPanel.value.confirmLeave())) return false
+  if (overview.value && homeDateSettings.value && !(await homeDateSettings.value.confirmLeave())) return false
+  if (tab.value === 'tianren-notifications' && tianrenNotificationPanel.value && !(await tianrenNotificationPanel.value.confirmLeave())) return false
   if (tab.value === 'notification-policy' && notificationSettingsPanel.value
-      && !notificationSettingsPanel.value.confirmLeave()) return false
-  if (tab.value === 'pet' && webPetPanel.value && !webPetPanel.value.confirmLeave()) return false
-  if (tab.value === 'notes' && discoveryPanel.value && !discoveryPanel.value.confirmLeave()) return false
+      && !(await notificationSettingsPanel.value.confirmLeave())) return false
+  if (tab.value === 'pet' && webPetPanel.value && !(await webPetPanel.value.confirmLeave())) return false
+  if (tab.value === 'notes' && discoveryPanel.value && !(await discoveryPanel.value.confirmLeave())) return false
   return true
 }
 onUnmounted(removeWebhookRouteGuard)
@@ -367,7 +388,7 @@ watch(tab, (t) => {
 
 }, { immediate: true })
 async function logout() {
-  if (!confirmCurrentSettings()) return
+  if (!(await confirmCurrentSettings())) return
   try { await session.logout() }
   catch (cause) {
     toast(cause instanceof Error ? cause.message : '退出失败，请先保存当前修改', 'ri-error-warning-line')
@@ -426,7 +447,7 @@ async function bindFeishu() {
       <button type="button" class="logout" @click="logout"><i class="ri-logout-box-r-line"></i>退出登录</button>
     </nav>
 
-    <div ref="pane" class="spane" @scroll.passive="syncSection">
+    <div ref="pane" class="spane" @scroll.passive="syncSection" @wheel.passive="markUserScroll" @touchstart.passive="markUserScroll" @pointerdown="markUserScroll" @keydown="markUserScroll">
       <div class="scontent" :class="{ 'content-wide': overview || ['members', 'ai-accounts'].includes(tab) }">
         <button v-if="tab !== category" class="settings-back" @click="selectTab(category)"><i class="ri-arrow-left-line"></i>返回{{ categoryInfo.label }}</button>
         <!-- 组织与成员 -->
@@ -777,7 +798,7 @@ async function bindFeishu() {
               <i class="entry-icon" :class="entry[3]"></i><span><strong>{{ entry[1] }}</strong><small>{{ entry[2] }}</small></span>
               <i :class="entry[0] === 'jenkins' ? 'ri-external-link-line' : 'ri-arrow-right-s-line'"></i>
             </button>
-            <button v-if="section.id === 'personal'" type="button" class="mobile-logout" @click="logout">退出登录</button>
+            <WaoButton v-if="section.id === 'personal'" class="mobile-logout" @click="logout"><i class="ri-logout-box-r-line" aria-hidden="true"></i>退出登录</WaoButton>
             <HomeDateReminderSettings v-if="section.id === 'reminders'" :key="session.userId" data-field="home-dates"
               :ref="el => homeDateSettings = el as InstanceType<typeof HomeDateReminderSettings> | null" />
           </section>
@@ -835,7 +856,7 @@ async function bindFeishu() {
 .snav-item.divider::before { content: ''; position: absolute; inset: -9px var(--wao-space-1) auto; border-top: 1px solid var(--wao-divider); }
 .snav:has(.settings-search-results) .snav-items { display: none; }
 .snav:has(.settings-search-results) .settings-search { min-height: 0; overflow-y: auto; flex: 1; }
-.mobile-directory, .mobile-logout { display: none; }
+.mobile-directory, .settings .mobile-logout { display: none; }
 .snav-item:hover {
   background: var(--wao-bg-hover-2);
 }
@@ -1090,8 +1111,6 @@ async function bindFeishu() {
 .site-form select { height: 36px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--wao-line-control); border-radius: 8px; outline: none; background: var(--wao-bg-card); color: var(--wao-text); }
 .site-form select:focus { border-color: var(--wao-primary); box-shadow: 0 0 0 3px var(--wao-primary-soft); }
 .site-form small { color: var(--wao-text-faint); line-height: 1.5; }
-.site-form .outage-switch { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; padding: 11px 12px; border-radius: 8px; background: var(--wao-bg-sub); }
-.site-form .outage-switch input { width: 18px; height: 18px; padding: 0; accent-color: var(--wao-primary); }
 .site-form > .hint, .site-form > .form-error { grid-column: 1 / -1; }
 .site-form > .form-error { margin: 0; color: var(--wao-danger); font-size: var(--wao-font-help); }
 .site-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 10px; }
@@ -1561,7 +1580,9 @@ async function bindFeishu() {
   .snav:has(.settings-search-results) .settings-search { position: static; overflow: visible; }
   .snav :deep(.settings-search-results) { position: absolute; z-index: 2; inset: 100% 0 auto; max-height: 65dvh; background: var(--wao-bg-card); margin: 0; padding: var(--wao-space-1); box-shadow: var(--wao-shadow-pop); }
   .snav .mobile-directory { display: block; width: 44%; height: var(--wao-control-height); }
-  .mobile-logout { display: block; color: var(--wao-text-3); background: transparent; border: none; min-height: 44px; }
+  .settings .mobile-logout { display: flex; width: 100%; min-height: 44px; margin-top: var(--wao-space-1); color: var(--wao-danger-strong); border-color: var(--wao-danger-line); }
+  .settings .mobile-logout:hover:not(:disabled) { background: var(--wao-danger-bg); }
+  .settings .mobile-logout:active:not(:disabled) { border-color: var(--wao-danger-strong); }
   .theme-options { gap: var(--wao-space-1); }
   .theme-caption { gap: 2px; font-size: var(--wao-font-help); }
   .theme-preview { height: 48px; }

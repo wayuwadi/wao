@@ -10,6 +10,7 @@ import { http } from '@/api/http'
 import { useSessionStore } from '@/stores/session'
 import { toast } from '@/composables/toast'
 import ToastHost from '@/components/ui/ToastHost.vue'
+import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
 import DrawingsGalleryView from '@/views/DrawingsGalleryView.vue'
 import { connectDrawingWindow } from './drawingWindowBridge'
 
@@ -79,6 +80,7 @@ export async function mountDrawingWindow(token: string, protect: (save: (upgrade
         cloneVNode(Component, { ref: editor, detachedWindow: true, initialDrawingId: context.drawing || '' }, true),
     }),
     h(ToastHost),
+    h(ConfirmActionHost),
   ])
   app.use(pinia)
   useSessionStore(pinia).accept({ accountId: context.accountId, member: context.member, identities: [], createdAt: '' })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, reactive, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import {
@@ -107,10 +108,10 @@ function keepDraft() {
   error.value = ''
   remember()
 }
-function confirmLeave() {
+async function confirmLeave() {
   return (
     (!saving.value && !dirty.value) ||
-    window.confirm('首页提醒设置尚未保存，草稿会保留，确认离开吗？')
+    confirmDiscard('首页提醒设置尚未保存，草稿会保留，确认离开吗？')
   )
 }
 defineExpose({ confirmLeave })

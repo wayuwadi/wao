@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { useRouter } from 'vue-router'
@@ -372,7 +373,7 @@ function applyAssistantDraft() {
 async function removeConversation(event: MouseEvent, conversation: AssistantConversation) {
   event.stopPropagation()
   if (sending.value) return
-  if (!window.confirm(`删除“${conversation.title}”及其聊天记录？`)) return
+  if (!(await confirmDialog({ title: '删除对话', description: `删除“${conversation.title}”及其聊天记录？`, confirmLabel: '确认删除' }))) return
   try {
     await deleteAssistantConversation(conversation.id)
     const wasActive = activeConversationId.value === conversation.id

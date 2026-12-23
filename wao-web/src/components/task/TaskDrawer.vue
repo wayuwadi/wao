@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog, confirmDiscard } from '@/composables/confirmAction'
 import CommentComposerBox from './CommentComposerBox.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import type { ShareSource } from '@/utils/chatSnapshot'
@@ -80,7 +81,7 @@ async function viewServerTask() {
   } catch { toast('服务器版本读取失败，请重试', 'ri-error-warning-line') }
 }
 async function loadServerTask() {
-  if (!task.value || !window.confirm('放弃本机修改并载入服务器版？请先复制需要保留的本机内容。')) return
+  if (!task.value || !(await confirmDiscard('放弃本机修改并载入服务器版？请先复制需要保留的本机内容。', '放弃本机修改'))) return
   if (!await data.useServerTask(task.value.id)) toast('读取失败或期间有新输入，本机内容已保留，请重试')
 }
 watch(() => ui.openTaskId, (id) => {
@@ -253,7 +254,7 @@ const openSubAiRuns = computed(() => openSubId.value
 
 async function pauseRun(runId: string) {
   if (pausingRunId.value) return
-  if (!window.confirm('停止当前 AI 任务？执行电脑会终止当前进程，已产生的未提交结果可能丢失。')) return
+  if (!(await confirmDialog({ title: '停止 AI 任务', description: '停止当前 AI 任务？执行电脑会终止当前进程，已产生的未提交结果可能丢失。', confirmLabel: '确认停止' }))) return
   pausingRunId.value = runId
   try {
     await pauseAiRun(runId)
@@ -348,7 +349,7 @@ async function saveComment() {
 async function removeComment(index: number) {
   const t = task.value
   if (!t) return
-  if (!window.confirm('删除这条评论？此操作不可恢复。')) return
+  if (!(await confirmDialog({ title: '删除评论', description: '删除这条评论？此操作不可恢复。', confirmLabel: '确认删除' }))) return
   const target = commentSource.value[index]
   if (target && isEditing(target, index)) cancelEditComment()
   if (openSub.value) {
@@ -969,11 +970,11 @@ function updateCustom(index: number, field: 'name' | 'value', event: Event) {
   const custom = t.custom.map((item, i) => i === index ? { ...item, [field]: value } : item)
   data.patchTask(t.id, { custom }, '修改了自定义属性')
 }
-function removeCustom(index: number) {
+async function removeCustom(index: number) {
   const t = task.value
   const item = t?.custom[index]
   if (!t || !item) return
-  if (!window.confirm(`删除自定义属性「${item.name}」？`)) return
+  if (!(await confirmDialog({ title: '删除自定义属性', description: `删除自定义属性「${item.name}」？`, confirmLabel: '确认删除' }))) return
   data.patchTask(t.id, { custom: t.custom.filter((_, i) => i !== index) }, '删除了自定义属性')
 }
 function gotoProject() {

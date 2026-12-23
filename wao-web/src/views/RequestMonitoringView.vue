@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDialog } from '@/composables/confirmAction'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   clearRequestMetricHistory,
@@ -128,7 +129,7 @@ function sortEndpoints(field: EndpointSort) {
 }
 
 async function clearHistory() {
-  if (!window.confirm('清空当前账号的全部 HTTP 请求历史？此操作不可恢复。')) return
+  if (!(await confirmDialog({ title: '清空请求历史', description: '清空当前账号的全部 HTTP 请求历史？此操作不可恢复。', confirmLabel: '确认清空' }))) return
   clearing.value = true
   try {
     await pauseRequestMetricReporter()

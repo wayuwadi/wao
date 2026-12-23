@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmDiscard } from '@/composables/confirmAction'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   fetchConversationDailyArchive,
@@ -82,13 +83,10 @@ async function save() {
     if (alive()) saving.value = false
   }
 }
-function confirmLeave() {
-  return (
-    !saving.value &&
-    (!storageError.value ||
-      !dirty.value ||
-      window.confirm('归档草稿未能保存在本机，确认放弃未保存修改吗？'))
-  )
+async function confirmLeave() {
+  if (saving.value) return false
+  if (!storageError.value || !dirty.value) return true
+  return confirmDiscard('归档草稿未能保存在本机，确认放弃未保存修改吗？')
 }
 function beforeUnload(e: BeforeUnloadEvent) {
   if (saving.value || (dirty.value && storageError.value)) {

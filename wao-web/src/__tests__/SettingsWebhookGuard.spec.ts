@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { autoConfirm } from './helpers/confirmDialog'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
@@ -42,7 +43,7 @@ vi.mock('@/api/system', () => ({
 }))
 
 describe('设置页 Webhook 草稿路由保护', () => {
-  const originalConfirm = window.confirm
+  let confirm: ReturnType<typeof autoConfirm>
   let wrapper: VueWrapper
   let router: Router
 
@@ -90,7 +91,6 @@ describe('设置页 Webhook 草稿路由保护', () => {
 
   afterEach(() => {
     wrapper.unmount()
-    window.confirm = originalConfirm
   })
 
   it('Webhook 设置入口直接前往能力中心，不挂载第二份表单', async () => {
@@ -147,14 +147,14 @@ describe('设置页 Webhook 草稿路由保护', () => {
     expect(notificationEntry!.classes()).toContain('on')
 
     await wrapper.get('.quiet-row > label input').setValue(true)
-    window.confirm = vi.fn<(message?: string) => boolean>(() => false)
+    confirm = autoConfirm(false)
     const navigationEntry = wrapper
       .findAll('.snav-item')
       .find((button) => button.text() === '账号与安全')
     await navigationEntry!.trigger('click')
     await flushPromises()
 
-    expect(window.confirm).toHaveBeenCalledOnce()
+    expect(confirm.count).toBe(1)
     expect(router.currentRoute.value.fullPath).toBe('/settings?tab=notification-policy')
     expect((wrapper.get('.quiet-row > label input').element as HTMLInputElement).checked).toBe(true)
   })
@@ -165,27 +165,28 @@ describe('设置页 Webhook 草稿路由保护', () => {
       'wao-web-pet-settings-draft-v1:pet-guard',
       JSON.stringify({ showTaskNotices: false }),
     )
-    window.confirm = vi.fn(() => false)
+    confirm = autoConfirm(false)
     expect(wrapper.findAll('.snav-item').some((button) => button.text() === '宠物设置')).toBe(false)
     await router.push('/settings?tab=pet')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/settings?tab=pet')
-    expect(window.confirm).not.toHaveBeenCalled()
+    expect(confirm.count).toBe(0)
     expect(wrapper.text()).toContain('已恢复未保存的宠物设置')
     await wrapper
       .findAll('.snav-item')
       .find((button) => button.text() === '伙伴与动效')!
       .trigger('click')
     await flushPromises()
-    expect(window.confirm).toHaveBeenCalledOnce()
+    expect(confirm.count).toBe(1)
     expect(router.currentRoute.value.fullPath).toBe('/settings?tab=pet')
-    window.confirm = vi.fn(() => true)
+    confirm.restore()
+    confirm = autoConfirm(true)
     await wrapper
       .findAll('.snav-item')
       .find((button) => button.text() === '管理与连接')!
       .trigger('click')
     await flushPromises()
-    expect(window.confirm).toHaveBeenCalledOnce()
+    expect(confirm.count).toBe(1)
     expect(router.currentRoute.value.fullPath).toBe('/settings?tab=management')
     expect(
       wrapper

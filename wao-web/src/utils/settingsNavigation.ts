@@ -57,7 +57,7 @@ for (const [category, entries] of Object.entries(SETTINGS_ENTRIES)) {
 
 export function normalizeSettingsTab(value: unknown, hash = ''): string {
   if (['network-outage', 'version', 'wao-ai-capabilities'].includes(value as string)) return 'members'
-  if (value === 'prefs') return 'common'
+  if (value === 'prefs' || value === 'general') return 'common'
   if (['quick-links', 'navigation', 'capabilities', 'jenkins'].includes(value as string)) return 'management'
   if (value === 'notifications') return hash === '#tianren-notifications' ? 'tianren-notifications' : 'notification-policy'
   if (typeof value === 'string' && (SETTINGS_CATEGORIES.some(item => item.id === value) || entryCategories.has(value))) return value
