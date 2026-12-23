@@ -356,7 +356,9 @@ private final class TimeAnchorStubURLProtocol: URLProtocol {
         let nodeArr = CalendarTimeAnchorEngine.evaluatePhase(anchor: node, nowMinute: 9 * 60 + 15 + 30, isToday: true)
         #expect(nodeArr == .arrived)
         #expect(nodeArr.isSolid && nodeArr.lineWidth == 1.5)
-        #expect(nodeArr.suffix(for: node) == "· 该出门了")
+        #expect(nodeArr.suffix(for: node) == "· 该出发了")
+        let otherNode = CalendarTimeAnchor(id: "other-node", title: "午休结束", time: "13:30", kind: .node)
+        #expect(nodeArr.suffix(for: otherNode) == "· 已到点")
         let nodePassed = CalendarTimeAnchorEngine.evaluatePhase(anchor: node, nowMinute: 9 * 60 + 46, isToday: true)
         #expect(nodePassed == .passedNode)
         #expect(nodePassed.lineOpacity < 0.35 && nodePassed.suffix(for: node) == nil)
@@ -367,7 +369,7 @@ private final class TimeAnchorStubURLProtocol: URLProtocol {
         #expect(ddlApp.suffix(for: ddl) == "· 1m")
         let ddlArr = CalendarTimeAnchorEngine.evaluatePhase(anchor: ddl, nowMinute: 22 * 60, isToday: true)
         #expect(ddlArr == .arrived && ddlArr.isSolid && ddlArr.lineWidth == 1.5)
-        #expect(ddlArr.suffix(for: ddl) == "· 已到下班线")
+        #expect(ddlArr.suffix(for: ddl) == "· 已到达")
         let ddlOver24 = CalendarTimeAnchorEngine.evaluatePhase(anchor: ddl, nowMinute: 22 * 60 + 24, isToday: true)
         #expect(ddlOver24 == .overtime(minutesOver: 24))
         #expect(ddlOver24.suffix(for: ddl) == "· +24m")
@@ -445,6 +447,27 @@ private final class TimeAnchorStubURLProtocol: URLProtocol {
         )
         let merged = CalendarDayListEngine.merge(timedItems: [ev1], anchors: [anchor])
         #expect(merged.map(\.id) == ["anchor-row:leave-home", "timed-row:e1"])
+
+        let ev2 = AgendaTimedEntry(
+            id: "e2", title: "设计评审", startMinute: 14 * 60, endMinute: 15 * 60,
+            timeRangeLabel: "14:00 – 15:00", location: nil, sourceLabel: "我的日程",
+            colorHex: "#0EA5E9", isReadOnly: false, isPendingSync: false, isDone: false,
+            kind: .personal(AgendaItem(
+                id: "p2", revision: 1, part: 0, occurrence: "2026-12-23",
+                entry: AgendaEntry(title: "设计评审", start: "2026-12-23T14:00", end: "2026-12-23T15:00", allDay: false, frequency: "NONE")
+            ), pendingSync: false)
+        )
+        let ddlAnchor = RenderedCalendarTimeAnchor(
+            anchor: CalendarTimeAnchor.offWorkDDLTemplate,
+            minuteOfDay: 22 * 60, phase: .approaching(minutesLeft: 10), isEarliestDeadline: true
+        )
+        let segments = CalendarDayListEngine.segments(timedItems: [ev1, ev2], anchors: [anchor, ddlAnchor])
+        #expect(segments.map(\.id) == ["anchor-seg:leave-home", "events-seg:e1", "anchor-seg:off-work-ddl"])
+        if case .events(_, let items) = segments[1] {
+            #expect(items.map(\.id) == ["e1", "e2"])
+        } else {
+            Issue.record("Expected grouped events segment between anchors")
+        }
 
         // Verify all 4 tones in both Light and Dark modes meet WCAG AA (>= 4.5:1)
         for tone in CalendarTimeAnchorTone.allCases {

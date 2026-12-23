@@ -1,5 +1,12 @@
 import SwiftUI
 
+private struct AnchorPillWidthKey: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct CalendarTimelineView: View {
     let snapshot: AgendaDaySnapshot
     let day: String
@@ -19,10 +26,12 @@ struct CalendarTimelineView: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var didInitialScroll = false
+    @State private var pillWidths: [String: CGFloat] = [:]
 
     private let hourHeight: CGFloat = 64
     private let gutterWidth: CGFloat = 54
     private let trailingPadding: CGFloat = 8
+    private let pillBaseTrailingInset: CGFloat = 15
     private let topPadding: CGFloat = 14
     private let bottomPadding: CGFloat = 44
 
@@ -61,7 +70,7 @@ struct CalendarTimelineView: View {
                     ZStack(alignment: .topLeading) {
                         hourGrid
                             .zIndex(0)
-                        anchorBackdropOverlay(evaluation: evaluation)
+                        anchorBackdropOverlay(evaluation: evaluation, placements: anchorPlacements)
                             .zIndex(1)
                         eventsOverlay
                             .zIndex(10)
@@ -76,6 +85,11 @@ struct CalendarTimelineView: View {
                     }
                     .frame(height: topPadding + hourHeight * 24 + bottomPadding)
                     .frame(maxWidth: .infinity)
+                    .onPreferenceChange(AnchorPillWidthKey.self) { widths in
+                        if widths != pillWidths {
+                            pillWidths = widths
+                        }
+                    }
                 }
             }
             .background(Color(.systemBackground))
@@ -180,7 +194,10 @@ struct CalendarTimelineView: View {
         }
     }
 
-    private func anchorBackdropOverlay(evaluation: CalendarDayAnchorsEvaluation) -> some View {
+    private func anchorBackdropOverlay(
+        evaluation: CalendarDayAnchorsEvaluation,
+        placements: [String: CalendarTimeAnchorLayout.Placement]
+    ) -> some View {
         GeometryReader { geo in
             let trackWidth = max(80, geo.size.width - gutterWidth - trailingPadding)
             ZStack(alignment: .topLeading) {
@@ -222,13 +239,26 @@ struct CalendarTimelineView: View {
                     let style = rendered.phase.isSolid
                         ? StrokeStyle(lineWidth: CGFloat(rendered.phase.lineWidth), lineCap: .butt)
                         : StrokeStyle(lineWidth: CGFloat(rendered.phase.lineWidth), lineCap: .butt, dash: [4, 3])
+                    let lineEndX: CGFloat = {
+                        let defaultEndX = gutterWidth + trackWidth
+                        guard let placement = placements[rendered.id],
+                              abs(placement.pillCenterY - placement.lineY) <= 6,
+                              let measuredWidth = pillWidths[rendered.id],
+                              measuredWidth > 0 else {
+                            return defaultEndX
+                        }
+                        let pillRightInset = pillBaseTrailingInset + CGFloat(placement.trailingOffset)
+                        return max(gutterWidth, min(defaultEndX, geo.size.width - pillRightInset - measuredWidth - 7))
+                    }()
 
-                    Path { path in
-                        path.move(to: CGPoint(x: gutterWidth, y: lineY))
-                        path.addLine(to: CGPoint(x: gutterWidth + trackWidth, y: lineY))
+                    if lineEndX > gutterWidth {
+                        Path { path in
+                            path.move(to: CGPoint(x: gutterWidth, y: lineY))
+                            path.addLine(to: CGPoint(x: lineEndX, y: lineY))
+                        }
+                        .stroke(strokeColor, style: style)
+                        .accessibilityHidden(true)
                     }
-                    .stroke(strokeColor, style: style)
-                    .accessibilityHidden(true)
                 }
             }
         }
@@ -241,18 +271,18 @@ struct CalendarTimelineView: View {
     ) -> some View {
         GeometryReader { geo in
             let containerWidth = geo.size.width
+            let trackWidth = max(80, containerWidth - gutterWidth - trailingPadding)
+            let maxPillWidth = min(176, max(132, trackWidth * 0.52))
             ZStack(alignment: .topTrailing) {
                 ForEach(evaluation.activeItems) { rendered in
                     if let placement = placements[rendered.id] {
                         let centerY = topPadding + CGFloat(placement.pillCenterY)
-                        let maxPillWidth = max(120, containerWidth - gutterWidth - trailingPadding - CGFloat(placement.trailingOffset) - 8)
                         anchorPillMenu(
                             rendered: rendered,
                             isToday: evaluation.isToday
                         )
-                        .fixedSize(horizontal: true, vertical: true)
                         .frame(maxWidth: maxPillWidth, alignment: .trailing)
-                        .padding(.trailing, trailingPadding + CGFloat(placement.trailingOffset))
+                        .padding(.trailing, pillBaseTrailingInset + CGFloat(placement.trailingOffset))
                         .offset(y: centerY - 14)
                     }
                 }
@@ -265,8 +295,9 @@ struct CalendarTimelineView: View {
         let palette = CalendarPalette.anchorPalette(tone: rendered.anchor.tone, scheme: scheme)
         let hasSurface = rendered.phase.hasPillSurface
         let dotColor = palette.active
-        let bgColor = hasSurface ? palette.pillBackground : Color(.systemBackground).opacity(scheme == .dark ? 0.88 : 0.94)
+        let bgColor = hasSurface ? palette.pillBackground : Color(.systemBackground).opacity(scheme == .dark ? 0.90 : 0.96)
         let borderColor = hasSurface ? palette.pillBorder : Color.clear
+        let horizontalPadding: CGFloat = hasSurface ? 7 : 6
 
         return Menu {
             Text("\(rendered.anchor.time) \(rendered.anchor.title)")
@@ -295,25 +326,33 @@ struct CalendarTimelineView: View {
                 Text(rendered.anchor.time)
                     .font(.system(size: 10.5, weight: .semibold))
                     .monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
                 Text(rendered.anchor.title)
                     .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if let suffix = rendered.suffix {
                     Text(suffix)
                         .font(.system(size: 10.5, weight: .medium))
                         .monospacedDigit()
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .foregroundStyle(palette.text)
-            .padding(.horizontal, 7)
+            .opacity(rendered.phase.pillOpacity)
+            .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 3)
             .background(bgColor, in: Capsule())
             .overlay(
                 Capsule()
                     .stroke(borderColor, lineWidth: 0.75)
             )
-            .opacity(rendered.phase.pillOpacity)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: AnchorPillWidthKey.self, value: [rendered.id: proxy.size.width])
+                }
+            )
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
@@ -486,8 +525,8 @@ struct CalendarDayListView: View {
 
     @Environment(\.colorScheme) private var scheme
 
-    private var mergedRows: [CalendarDayListRow] {
-        CalendarDayListEngine.merge(
+    private var dayListSegments: [CalendarDayListSegment] {
+        CalendarDayListEngine.segments(
             timedItems: snapshot.timedItems,
             anchors: anchorEvaluation.activeItems
         )
@@ -523,13 +562,37 @@ struct CalendarDayListView: View {
             }
 
             if !snapshot.timedItems.isEmpty {
-                Section("日程安排") {
-                    ForEach(mergedRows) { row in
-                        switch row {
-                        case .anchor(let rendered):
-                            anchorDividerRow(rendered)
-                        case .timed(let entry):
-                            timedRow(entry)
+                ForEach(Array(dayListSegments.enumerated()), id: \.element.id) { index, segment in
+                    switch segment {
+                    case .anchor(let rendered):
+                        if index == 0 {
+                            Section {
+                                anchorDividerRow(rendered)
+                            } header: {
+                                Text("日程安排")
+                            }
+                            .environment(\.defaultMinListRowHeight, 26)
+                        } else {
+                            Section {
+                                anchorDividerRow(rendered)
+                            }
+                            .environment(\.defaultMinListRowHeight, 26)
+                        }
+                    case .events(_, let entries):
+                        if index == 0 {
+                            Section {
+                                ForEach(entries) { entry in
+                                    timedRow(entry)
+                                }
+                            } header: {
+                                Text("日程安排")
+                            }
+                        } else {
+                            Section {
+                                ForEach(entries) { entry in
+                                    timedRow(entry)
+                                }
+                            }
                         }
                     }
                 }
@@ -571,6 +634,7 @@ struct CalendarDayListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(8)
         .refreshable { await onRefresh() }
     }
 
@@ -581,6 +645,7 @@ struct CalendarDayListView: View {
             : StrokeStyle(lineWidth: 1.0, lineCap: .butt, dash: [4, 3])
         let lineColor = (rendered.phase.hasPillSurface ? palette.active : palette.line)
             .opacity(rendered.phase.lineOpacity)
+        let horizontalPadding: CGFloat = rendered.phase.hasPillSurface ? 7 : 0
 
         return Menu {
             Text("\(rendered.anchor.time) \(rendered.anchor.title)")
@@ -610,6 +675,7 @@ struct CalendarDayListView: View {
                     }
                     .stroke(lineColor, style: strokeStyle)
                 }
+                .frame(minWidth: 24, maxWidth: .infinity)
                 .frame(height: 12)
 
                 HStack(spacing: 4) {
@@ -619,18 +685,22 @@ struct CalendarDayListView: View {
                     Text(rendered.anchor.time)
                         .font(.caption2.weight(.semibold))
                         .monospacedDigit()
+                        .fixedSize(horizontal: true, vertical: false)
                     Text(rendered.anchor.title)
                         .font(.caption2.weight(.medium))
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if let suffix = rendered.suffix {
                         Text(suffix)
                             .font(.caption2.weight(.medium))
                             .monospacedDigit()
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .foregroundStyle(palette.text)
-                .padding(.horizontal, 7)
+                .opacity(rendered.phase.pillOpacity)
+                .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, 2)
                 .background(
                     rendered.phase.hasPillSurface ? palette.pillBackground : Color.clear,
@@ -640,24 +710,14 @@ struct CalendarDayListView: View {
                     Capsule()
                         .stroke(rendered.phase.hasPillSurface ? palette.pillBorder : Color.clear, lineWidth: 0.75)
                 )
-                .opacity(rendered.phase.pillOpacity)
-                .fixedSize(horizontal: true, vertical: false)
-
-                GeometryReader { geo in
-                    Path { path in
-                        path.move(to: CGPoint(x: 0, y: geo.size.height / 2))
-                        path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height / 2))
-                    }
-                    .stroke(lineColor, style: strokeStyle)
-                }
-                .frame(width: 16, height: 12)
+                .layoutPriority(1)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .accessibilityLabel("时间锚点分隔线 \(rendered.pillAccessibilityText)")
         .accessibilityIdentifier("calendarListAnchorRow-\(rendered.anchor.id)")
     }

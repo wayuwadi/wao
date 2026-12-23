@@ -556,9 +556,9 @@ enum CalendarTimeAnchorPhase: Equatable, Sendable {
             return "· \(minutesLeft)m"
         case .arrived:
             if anchor.kind == .deadline {
-                return anchor.title.contains("下班") ? "· 已到下班线" : "· 已到线"
+                return "· 已到达"
             }
-            return anchor.title.contains("出门") ? "· 该出门了" : "· 该出发了"
+            return anchor.title.contains("出门") ? "· 该出发了" : "· 已到点"
         case .overtime(let minutesOver):
             if minutesOver >= 120 {
                 return "· +\(minutesOver / 60)h"
@@ -1041,6 +1041,18 @@ enum CalendarDayListRow: Identifiable, Equatable {
     }
 }
 
+enum CalendarDayListSegment: Identifiable, Equatable {
+    case anchor(RenderedCalendarTimeAnchor)
+    case events(id: String, items: [AgendaTimedEntry])
+
+    var id: String {
+        switch self {
+        case .anchor(let rendered): return "anchor-seg:\(rendered.id)"
+        case .events(let id, _): return "events-seg:\(id)"
+        }
+    }
+}
+
 enum CalendarDayListEngine {
     static func merge(
         timedItems: [AgendaTimedEntry],
@@ -1063,6 +1075,33 @@ enum CalendarDayListEngine {
             default: return lhs.id < rhs.id
             }
         }
+    }
+
+    static func segments(
+        timedItems: [AgendaTimedEntry],
+        anchors: [RenderedCalendarTimeAnchor]
+    ) -> [CalendarDayListSegment] {
+        let merged = merge(timedItems: timedItems, anchors: anchors)
+        var result: [CalendarDayListSegment] = []
+        var buffer: [AgendaTimedEntry] = []
+
+        func flushBuffer() {
+            guard let first = buffer.first else { return }
+            result.append(.events(id: first.id, items: buffer))
+            buffer.removeAll(keepingCapacity: true)
+        }
+
+        for row in merged {
+            switch row {
+            case .anchor(let rendered):
+                flushBuffer()
+                result.append(.anchor(rendered))
+            case .timed(let entry):
+                buffer.append(entry)
+            }
+        }
+        flushBuffer()
+        return result
     }
 }
 

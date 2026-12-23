@@ -273,7 +273,8 @@ struct CalendarFilterSheet: View {
             .accessibilityIdentifier("anchorLocalVisibilityToggle")
 
             if anchorStore.config.anchors.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
+                let indigoPalette = CalendarPalette.anchorPalette(tone: .indigo, scheme: scheme)
+                VStack(alignment: .leading, spacing: 10) {
                     Text("一键推荐模板")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -314,30 +315,29 @@ struct CalendarFilterSheet: View {
                     Button {
                         Task { await anchorStore.applyRecommendedTemplates(today: todayKey) }
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
-                            Text("一键启用全部 2 条推荐")
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                        Text("一键启用全部 2 条推荐")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(indigoPalette.text)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(indigoPalette.active.opacity(0.12), in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.wao)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("anchorApplyBothTemplates")
-
-                    Button {
-                        editingAnchor = EditingAnchorContext(anchor: nil)
-                    } label: {
-                        Label("自定义新增锚点", systemImage: "plus.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.wao)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    .buttonStyle(.plain)
                     .padding(.top, 2)
-                    .accessibilityIdentifier("anchorAddButton")
+                    .accessibilityIdentifier("anchorApplyBothTemplates")
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
+
+                Button {
+                    editingAnchor = EditingAnchorContext(anchor: nil)
+                } label: {
+                    Label("自定义新增锚点", systemImage: "plus.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.wao)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 2)
+                }
+                .accessibilityIdentifier("anchorAddButton")
             } else {
                 ForEach(anchorStore.config.anchors) { anchor in
                     anchorRow(anchor)
@@ -443,32 +443,44 @@ struct CalendarFilterSheet: View {
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(anchor.enabled ? .primary : .secondary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
                             Text(anchor.kind.shortLabel)
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(palette.text)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(palette.pillBackground, in: Capsule())
-                            if isDismissedToday {
-                                Text("今日已忽略")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Text(anchor.time)
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
                             Text("·")
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                             Text(anchor.scheduleSummary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if isDismissedToday {
+                                Text("·")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                Text("今日已忽略")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
                     Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary.opacity(0.65))
                 }
                 .contentShape(Rectangle())
             }
@@ -923,21 +935,23 @@ struct CalendarTimeAnchorEditorSheet: View {
                 }
 
                 Section {
-                    Picker("类型", selection: $kind) {
-                        Text("节点型").tag(CalendarTimeAnchorKind.node)
-                        Text("底线型").tag(CalendarTimeAnchorKind.deadline)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("anchorEditorKindPicker")
-                    .onChange(of: kind) { oldKind, newKind in
-                        if tone == oldKind.defaultTone {
-                            tone = newKind.defaultTone
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("类型", selection: $kind) {
+                            Text("节点型").tag(CalendarTimeAnchorKind.node)
+                            Text("底线型").tag(CalendarTimeAnchorKind.deadline)
                         }
-                    }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("anchorEditorKindPicker")
+                        .onChange(of: kind) { oldKind, newKind in
+                            if tone == oldKind.defaultTone {
+                                tone = newKind.defaultTone
+                            }
+                        }
 
-                    Text(kind.description)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        Text(kind.description)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
 
                     HStack(spacing: 10) {
                         ForEach(CalendarTimeAnchorTone.allCases, id: \.self) { item in
@@ -987,26 +1001,30 @@ struct CalendarTimeAnchorEditorSheet: View {
                     .onChange(of: schedule) { validationError = nil }
 
                     if schedule == .custom {
-                        HStack(spacing: 6) {
-                            ForEach(Self.isoWeekdayItems, id: \.day) { item in
-                                let active = customDays.contains(item.day)
-                                Button {
-                                    if active { customDays.remove(item.day) }
-                                    else { customDays.insert(item.day) }
-                                    validationError = nil
-                                } label: {
-                                    Text(item.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(active ? .white : .primary)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 36)
-                                        .background(active ? Color.wao : Color(.tertiarySystemFill), in: Circle())
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                ForEach(Self.isoWeekdayItems, id: \.day) { item in
+                                    let active = customDays.contains(item.day)
+                                    Button {
+                                        if active { customDays.remove(item.day) }
+                                        else { customDays.insert(item.day) }
+                                        validationError = nil
+                                    } label: {
+                                        Text(item.label)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 34)
+                                            .background(active ? Color.wao : Color(.tertiarySystemFill), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("anchorEditorDay-\(item.day)")
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("anchorEditorDay-\(item.day)")
                             }
+                            Text(customDaysSummary)
+                                .font(.caption)
+                                .foregroundStyle(customDays.isEmpty ? .red : .secondary)
                         }
-                        .padding(.vertical, 4)
                     }
 
                     Toggle("启用此锚点", isOn: $enabled)
@@ -1030,6 +1048,8 @@ struct CalendarTimeAnchorEditorSheet: View {
                     }
                 }
             }
+            .listSectionSpacing(6)
+            .contentMargins(.top, 2, for: .scrollContent)
             .disabled(saving)
             .navigationTitle(editing == nil ? "新增时间锚点" : "编辑时间锚点")
             .navigationBarTitleDisplayMode(.inline)
@@ -1048,6 +1068,15 @@ struct CalendarTimeAnchorEditorSheet: View {
             }
         }
         .environment(\.timeZone, WorkDate.zone)
+    }
+
+    private var customDaysSummary: String {
+        let sorted = customDays.sorted()
+        guard !sorted.isEmpty else { return "请至少选择一天" }
+        let labels = sorted.compactMap { day in
+            Self.isoWeekdayItems.first(where: { $0.day == day })?.label
+        }
+        return "已选：周\(labels.joined(separator: "、"))"
     }
 
     private func applyQuickTime(_ hhmm: String) {

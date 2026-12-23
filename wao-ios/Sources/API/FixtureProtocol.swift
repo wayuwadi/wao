@@ -220,6 +220,46 @@ final class FixtureProtocol: URLProtocol {
                 ],
                 dismissed: ["lunch-end": "2026-12-23"]
             ))
+        case "longTitleStress":
+            return encode(CalendarTimeAnchorConfig(
+                version: 1,
+                enabled: true,
+                respectHolidayAndWorkWeek: true,
+                silenceOnLeave: true,
+                anchors: [
+                    CalendarTimeAnchor(
+                        id: "stress-morning",
+                        title: "跨端研发复盘与收尾检查",
+                        time: "09:30",
+                        kind: .node,
+                        tone: .indigo,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    ),
+                    CalendarTimeAnchor(
+                        id: "stress-noon",
+                        title: "每日核心事项午间同步线",
+                        time: "13:30",
+                        kind: .node,
+                        tone: .mint,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    ),
+                    CalendarTimeAnchor(
+                        id: "stress-ddl",
+                        title: "每日核心事项收尾确认线",
+                        time: "22:00",
+                        kind: .deadline,
+                        tone: .amber,
+                        schedule: .workday,
+                        customDays: [1, 2, 3, 4, 5],
+                        enabled: true
+                    )
+                ],
+                dismissed: ["stress-noon": "2026-12-23"]
+            ))
         default:
             return ""
         }
@@ -260,7 +300,7 @@ final class FixtureProtocol: URLProtocol {
             [
                 "id": "ag-night", "revision": 1, "part": 0, "occurrence": "2026-12-23",
                 "entry": [
-                    "title": "收尾发布联调 & 跨端验收",
+                    "title": anchorScenario == "longTitleStress" ? "WAO 全端发布联调与设计走查验收会议" : "收尾发布联调 & 跨端验收",
                     "start": "2026-12-23T21:30",
                     "end": "2026-12-23T22:30",
                     "allDay": false,

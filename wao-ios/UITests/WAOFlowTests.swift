@@ -1109,15 +1109,42 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["anchorAddButton"])
         XCTAssertTrue(app.textFields["anchorEditorTitle"].waitForExistence(timeout: 5))
         tap(app.buttons["anchorEditorSave"])
-        XCTAssertTrue(app.descendants(matching: .any)["anchorEditorValidationError"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["anchorEditorValidationError"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["anchorEditorSchedulePicker"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.alerts.count, 0)
         Thread.sleep(forTimeInterval: 0.4)
         snapshot("12-after-AnchorEditor-新增编辑与行内校验")
+
+        // Expand custom 7-day selector
+        let schedulePicker = app.segmentedControls["anchorEditorSchedulePicker"]
+        let customSegment = schedulePicker.buttons["自定义"].exists
+            ? schedulePicker.buttons["自定义"]
+            : app.buttons["自定义"]
+        tap(customSegment)
+        for day in 1...7 {
+            XCTAssertTrue(app.buttons["anchorEditorDay-\(day)"].waitForExistence(timeout: 3))
+        }
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("16-after-AnchorEditor-自定义星期7天多选")
 
         tap(app.buttons["取消"])
         tap(app.buttons["anchorApplyBothTemplates"])
         XCTAssertTrue(app.buttons["anchorRow-leave-home"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["anchorRow-off-work-ddl"].exists)
+
+        // Open existing anchor editor, verify delete affordance and same-minute overlap conflict inline error
+        tap(app.buttons["anchorRow-leave-home"])
+        XCTAssertTrue(app.buttons["anchorEditorDelete"].waitForExistence(timeout: 5))
+        tap(app.buttons["anchorQuickTime-22:00"])
+        tap(app.buttons["anchorEditorSave"])
+        let overlapError = app.staticTexts["anchorEditorValidationError"]
+        XCTAssertTrue(overlapError.waitForExistence(timeout: 4))
+        XCTAssertTrue(overlapError.label.contains("22:00"))
+        XCTAssertEqual(app.alerts.count, 0)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("17-after-AnchorEditor-编辑删除与冲突报错")
+
+        tap(app.buttons["取消"])
         tap(app.buttons["完成"])
         XCTAssertTrue(app.descendants(matching: .any)["calendarAnchorPill-leave-home"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.descendants(matching: .any)["calendarAnchorPill-off-work-ddl"].waitForExistence(timeout: 6))
@@ -1153,7 +1180,7 @@ final class WAOFlowTests: XCTestCase {
         let c2 = crowded.descendants(matching: .any)["calendarAnchorPill-night-stop"]
         XCTAssertTrue(c1.waitForExistence(timeout: 6))
         XCTAssertTrue(c2.waitForExistence(timeout: 6))
-        XCTAssertTrue(c1.label.contains("已到下班线"))
+        XCTAssertTrue(c1.label.contains("已到达"))
         XCTAssertGreaterThan(c2.frame.minY - c1.frame.minY, 20)
         Thread.sleep(forTimeInterval: 0.5)
         snapshot("06-after-Timeline-到达实线避让与错位")
@@ -1248,6 +1275,39 @@ final class WAOFlowTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         snapshot("15-after-Boundary-他人日程零渲染")
         other.terminate()
+    }
+
+    func testCalendarTimeAnchorsLongTitleStress() {
+        let app = launch("-anchorScenario", "longTitleStress", "-anchorNow", "2026-12-23T21:42")
+        waitForAgendaLoaded(app)
+        let ddlPill = app.descendants(matching: .any)["calendarAnchorPill-stress-ddl"]
+        XCTAssertTrue(ddlPill.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "全端发布联调")).firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("18-after-Stress-时间轴长标题与跨越会议")
+
+        // Day list with long anchor titles & rounded event card block
+        tap(app.buttons["calendarViewModeToggle"])
+        XCTAssertTrue(app.descendants(matching: .any)["calendarListAnchorRow-stress-morning"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["calendarListAnchorRow-stress-ddl"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("19-after-Stress-日程列表长标题")
+
+        // Filter sheet with 11-char titles + kind badge + dismissed today + edit chevron + toggle
+        tap(app.buttons["calendarFilterButton"])
+        XCTAssertTrue(app.navigationBars["日历来源"].waitForExistence(timeout: 6))
+        let sheetTable = app.collectionViews.allElementsBoundByIndex.last ?? app.collectionViews.firstMatch
+        XCTAssertTrue(sheetTable.waitForExistence(timeout: 5))
+        let startDrag = sheetTable.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        let endDrag = sheetTable.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+        startDrag.press(forDuration: 0.05, thenDragTo: endDrag)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(app.buttons["anchorRow-stress-morning"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["anchorRow-stress-noon"].exists)
+        XCTAssertTrue(app.buttons["anchorRow-stress-ddl"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("20-after-Stress-设置页长标题与编辑线索")
+        app.terminate()
     }
 }
 #endif
