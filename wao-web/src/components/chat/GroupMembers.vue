@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import { computed, ref } from 'vue'
 import {
   configure,
@@ -141,7 +142,7 @@ async function save() {
           v-if="p.avatarVersion"
           :src="store.resolveAvatar(avatarUrl(p.memberId, p.avatarVersion))"
           alt=""
-        /><template v-else>{{ p.name.slice(0, 1) }}</template></span
+        /><template v-else>{{ avatarMonogram(p.name) }}</template></span
       >
       <button
         v-if="canManage"

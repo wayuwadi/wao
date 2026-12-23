@@ -263,3 +263,25 @@ describe('OrcaNeedsYouPicker', () => {
     expect(hide).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('OrcaNeedsYouPicker 预览清洗', () => {
+  it('高亮项的问题摘要与标题不露出 Markdown 语法', async () => {
+    const snapshot = sampleSnapshot()
+    snapshot.items[0]!.title = '确认 **快捷键** 默认值'
+    snapshot.items[0]!.decisions = []
+    snapshot.items[0]!.questionGist = '是否使用 `⌘ ⇧ ?`？见 [说明](https://x.test/doc'
+    const wrapper = mount(OrcaNeedsYouPicker, {
+      attachTo: document.body,
+      props: {
+        getSnapshot: vi.fn().mockResolvedValue(snapshot),
+        refresh: vi.fn().mockResolvedValue(snapshot),
+        openItem: vi.fn().mockResolvedValue(true),
+        hide: vi.fn().mockResolvedValue(true),
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.get('.row-title').text()).toBe('确认 快捷键 默认值')
+    expect(wrapper.get('.preview-text').text()).toBe('是否使用 ⌘ ⇧ ?？见 说明')
+  })
+})

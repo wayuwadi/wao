@@ -76,7 +76,7 @@ useOverlayDismiss(() => props.open, () => {
 .nav-quick-popover {
   position: fixed;
   z-index: 1200;
-  width: min(376px, calc(100vw - 92px));
+  width: min(416px, calc(100vw - 24px));
   max-height: min(480px, calc(100dvh - 24px));
   display: flex;
   flex-direction: column;
@@ -108,6 +108,7 @@ useOverlayDismiss(() => props.open, () => {
   border-bottom: 1px solid var(--wao-divider);
 }
 .nav-quick-heading {
+  min-width: 0;
   display: flex;
   align-items: baseline;
   gap: var(--wao-space-1);
@@ -124,6 +125,7 @@ useOverlayDismiss(() => props.open, () => {
 .nav-quick-enter-all {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 2px;
   border: 0;
   background: transparent;
@@ -132,6 +134,7 @@ useOverlayDismiss(() => props.open, () => {
   color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .nav-quick-enter-all:hover {

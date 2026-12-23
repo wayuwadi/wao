@@ -7,6 +7,7 @@ import CodexBenefitsPanel from '@/components/ai/CodexBenefitsPanel.vue'
 import HomeTianrenGlance from './HomeTianrenGlance.vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import { desktopHost, type OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
+import { plainPreview } from '@/utils/plainPreview'
 import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/homeReadSummary'
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
@@ -18,6 +19,9 @@ const agyReady = ref(false)
 const cachedCodex = ref<Record<string, string>>({})
 const cachedAgy = ref<Record<string, string>>({})
 const region = ref<HTMLElement>()
+const codexPanel = ref<HTMLElement>()
+const agyPanel = ref<HTMLElement>()
+const orcaPanel = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
 const agyCloseButton = ref<HTMLButtonElement>()
 const orcaCloseButton = ref<HTMLButtonElement>()
@@ -368,6 +372,9 @@ async function openOrcaItem(botId: string, botItem?: number) {
     orcaError.value = cause instanceof Error ? cause.message : '打开 Orca 失败'
   }
 }
+function orcaPlain(text?: string | null) {
+  return plainPreview(text)
+}
 function orcaBotStateLabel(state: string) {
   if (state === 'working') return '工作中'
   if (state === 'paused') return '已暂停'
@@ -428,9 +435,11 @@ async function showDetails(event: MouseEvent) {
   orcaOpen.value = false
   if (open.value) { close(); return }
   opener = event.currentTarget as HTMLElement
+  const byKeyboard = event.detail === 0
   open.value = true
   await nextTick()
-  closeButton.value?.focus()
+  if (byKeyboard) closeButton.value?.focus()
+  else codexPanel.value?.focus({ preventScroll: true })
 }
 async function showAgyDetails(event: MouseEvent) {
   tianren.value?.close()
@@ -438,9 +447,11 @@ async function showAgyDetails(event: MouseEvent) {
   orcaOpen.value = false
   if (agyOpen.value) { closeAgy(); return }
   agyOpener = event.currentTarget as HTMLElement
+  const byKeyboard = event.detail === 0
   agyOpen.value = true
   await nextTick()
-  agyCloseButton.value?.focus()
+  if (byKeyboard) agyCloseButton.value?.focus()
+  else agyPanel.value?.focus({ preventScroll: true })
 }
 async function showOrcaDetails(event: MouseEvent) {
   tianren.value?.close()
@@ -448,10 +459,12 @@ async function showOrcaDetails(event: MouseEvent) {
   agyOpen.value = false
   if (orcaOpen.value) { closeOrca(); return }
   orcaOpener = event.currentTarget as HTMLElement
+  const byKeyboard = event.detail === 0
   orcaOpen.value = true
   void loadOrca(false, true)
   await nextTick()
-  orcaCloseButton.value?.focus()
+  if (byKeyboard) orcaCloseButton.value?.focus()
+  else orcaPanel.value?.focus({ preventScroll: true })
 }
 function close(restoreFocus = true) {
   open.value = false
@@ -571,7 +584,7 @@ onBeforeUnmount(() => {
       </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
-    <section v-show="open" id="home-codex-details" class="overview-details" aria-label="Codex 额度与权益详情">
+    <section ref="codexPanel" v-show="open" id="home-codex-details" tabindex="-1" class="overview-details" aria-label="Codex 额度与权益详情">
       <header><strong>Codex 额度与权益</strong><button ref="closeButton" type="button" aria-label="关闭额度详情" @click="close()"><i class="ri-close-line" aria-hidden="true"></i></button></header>
       <p v-if="error" class="attention" role="alert">{{ error }}；已有快照仅供参考。</p>
       <button type="button" :disabled="loading" :aria-busy="loading" @click="load">{{ error ? '重试读取额度' : '刷新额度快照' }}</button>
@@ -590,7 +603,7 @@ onBeforeUnmount(() => {
         <CodexBenefitsPanel neutral @attention="attention = $event" />
       </details>
     </section>
-    <section v-show="agyOpen" id="home-agy-details" class="overview-details" aria-label="Agy 额度详情">
+    <section ref="agyPanel" v-show="agyOpen" id="home-agy-details" tabindex="-1" class="overview-details" aria-label="Agy 额度详情">
       <header><strong>Agy 额度</strong><button ref="agyCloseButton" type="button" aria-label="关闭 Agy 额度详情" @click="closeAgy()"><i class="ri-close-line" aria-hidden="true"></i></button></header>
       <p v-if="agyError" class="attention" role="alert">{{ agyError }}；已有快照仅供参考。</p>
       <button type="button" :disabled="agyLoading" :aria-busy="agyLoading" @click="refreshAgy">{{ agyError ? '重试读取额度' : '刷新 Agy 快照' }}</button>
@@ -605,48 +618,60 @@ onBeforeUnmount(() => {
         </div>
       </article>
     </section>
-    <section v-if="hasOrcaMonitor" v-show="orcaOpen" id="home-orca-details" class="overview-details" aria-label="Orca 待我决定与 Bot 状态">
-      <header>
-        <strong>Orca · 待我决定</strong>
-        <button ref="orcaCloseButton" type="button" aria-label="关闭 Orca 详情" @click="closeOrca()"><i class="ri-close-line" aria-hidden="true"></i></button>
+    <section v-if="hasOrcaMonitor" ref="orcaPanel" v-show="orcaOpen" id="home-orca-details" tabindex="-1" class="overview-details orca-details" aria-label="Orca 待我决定与 Bot 状态">
+      <header class="orca-head">
+        <strong class="orca-title">Orca · 待我决定</strong>
+        <div class="orca-head-actions">
+          <button type="button" class="orca-icon-btn" :disabled="orcaLoading" :aria-busy="orcaLoading" aria-label="刷新 Orca 状态" title="刷新 Orca 状态" @click="loadOrca(true, true)">
+            <i class="ri-refresh-line" :class="{ 'is-spinning': orcaLoading }" aria-hidden="true"></i>
+          </button>
+          <button ref="orcaCloseButton" type="button" class="orca-icon-btn" aria-label="关闭 Orca 详情" title="关闭" @click="closeOrca()"><i class="ri-close-line" aria-hidden="true"></i></button>
+        </div>
       </header>
-      <p v-if="orcaError" class="attention" role="alert">{{ orcaError }}</p>
-      <button type="button" :disabled="orcaLoading" :aria-busy="orcaLoading" @click="loadOrca(true, true)">刷新 Orca 状态</button>
-      <template v-if="orcaSnapshot && orcaSnapshot.running">
-        <div v-if="orcaSnapshot.items.length" class="orca-section">
-          <p class="orca-section-title">待决定（{{ orcaSnapshot.items.length }}）</p>
-          <article v-for="item in orcaSnapshot.items" :key="item.uid" class="orca-item-card">
-            <div class="orca-item-head">
-              <strong>{{ item.botName }} · #{{ item.number }}</strong>
-              <button type="button" @click="openOrcaItem(item.botId, item.number)">去 Orca 处理</button>
-            </div>
-            <p class="orca-item-title">{{ item.title }}</p>
-            <p v-if="item.questionGist" class="orca-item-gist">{{ item.questionGist }}</p>
-            <div v-if="item.decisions[0]?.replies.length" class="orca-item-options">
-              <span
-                v-for="opt in item.decisions[0].replies.slice(0, 4)"
-                :key="opt.label"
-                class="orca-option-chip"
-                :class="{ recommended: opt.recommended }"
-              >{{ opt.label }}{{ opt.recommended ? ' · 推荐' : '' }}</span>
-            </div>
-          </article>
-        </div>
-        <p v-else>当前没有待决定问题。</p>
-        <div v-if="orcaSnapshot.bots.length" class="orca-section">
-          <p class="orca-section-title">Bot 运行状态</p>
-          <article v-for="bot in orcaSnapshot.bots" :key="bot.id" class="orca-bot-row">
-            <div>
-              <strong>{{ bot.name }}</strong>
-              <small>{{ orcaBotStateLabel(bot.state) }}{{ bot.needsYouCount ? ` · 待决 ${bot.needsYouCount}` : '' }}{{ bot.unread ? ' · 未读' : '' }}</small>
-              <p v-if="bot.lastSummary">{{ bot.lastSummary }}</p>
-            </div>
-            <button type="button" @click="openOrcaItem(bot.id)">打开对话</button>
-          </article>
-        </div>
-      </template>
-      <p v-else-if="orcaSnapshot && !orcaSnapshot.installed">未检测到本机 Orca 桌面端。</p>
-      <p v-else>Orca 当前未运行。</p>
+      <div class="orca-body">
+        <p v-if="orcaError" class="attention" role="alert">{{ orcaError }}</p>
+        <template v-if="orcaSnapshot && orcaSnapshot.running">
+          <div v-if="orcaSnapshot.items.length" class="orca-section">
+            <p class="orca-section-title">待决定（{{ orcaSnapshot.items.length }}）</p>
+            <article v-for="item in orcaSnapshot.items" :key="item.uid" class="orca-item-card">
+              <div class="orca-item-head">
+                <strong class="orca-item-name">{{ item.botName }} · #{{ item.number }}</strong>
+                <button type="button" class="orca-action-btn" @click="openOrcaItem(item.botId, item.number)">去 Orca 处理</button>
+              </div>
+              <p class="orca-item-title">{{ orcaPlain(item.title) }}</p>
+              <p v-if="orcaPlain(item.questionGist)" class="orca-item-gist">{{ orcaPlain(item.questionGist) }}</p>
+              <div v-if="item.decisions[0]?.replies.length" class="orca-item-options">
+                <span
+                  v-for="opt in item.decisions[0].replies.slice(0, 4)"
+                  :key="opt.label"
+                  class="orca-option-chip"
+                  :class="{ recommended: opt.recommended }"
+                >{{ opt.label }}{{ opt.recommended ? ' · 推荐' : '' }}</span>
+              </div>
+            </article>
+          </div>
+          <p v-else class="orca-empty-hint">当前没有待决定问题。</p>
+          <div v-if="orcaSnapshot.bots.length" class="orca-section">
+            <p class="orca-section-title">Bot 运行状态</p>
+            <article v-for="bot in orcaSnapshot.bots" :key="bot.id" class="orca-bot-row">
+              <div class="orca-bot-main">
+                <div class="orca-bot-line">
+                  <strong class="orca-bot-name">{{ bot.name }}</strong>
+                  <span class="orca-state" :class="`is-${bot.state}`"><i class="orca-state-dot" aria-hidden="true"></i>{{ orcaBotStateLabel(bot.state) }}</span>
+                  <span v-if="bot.needsYouCount" class="orca-badge is-need">待决 {{ bot.needsYouCount }}</span>
+                  <span v-if="bot.unread" class="orca-badge is-unread">未读</span>
+                </div>
+                <p v-if="orcaPlain(bot.lastSummary)" class="orca-bot-summary">{{ orcaPlain(bot.lastSummary) }}</p>
+              </div>
+              <button type="button" class="orca-action-btn orca-open-btn" :aria-label="`打开 ${bot.name} 对话`" :title="`打开 ${bot.name} 对话`" @click="openOrcaItem(bot.id)">
+                <i class="ri-chat-3-line" aria-hidden="true"></i><span class="orca-action-label">打开对话</span>
+              </button>
+            </article>
+          </div>
+        </template>
+        <p v-else-if="orcaSnapshot && !orcaSnapshot.installed" class="orca-empty-hint">未检测到本机 Orca 桌面端。</p>
+        <p v-else class="orca-empty-hint">Orca 当前未运行。</p>
+      </div>
     </section>
   </div>
 </template>
@@ -783,7 +808,7 @@ onBeforeUnmount(() => {
   z-index: 6;
   top: var(--offset);
   left: 0;
-  width: min(460px, calc(100vw - 32px));
+  width: min(460px, 100%, calc(100vw - 32px));
   box-sizing: border-box;
   max-height: min(60dvh, 520px, calc(var(--room) - var(--offset)));
   overflow: auto;
@@ -797,7 +822,7 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-pop);
 }
 .overview-details header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
-.overview-details button { border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); padding: 5px 8px; background: var(--wao-bg-card); color: var(--wao-primary-text); font: inherit; font-size: var(--wao-font-caption); cursor: pointer; }
+.overview-details button { flex-shrink: 0; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); padding: 5px 8px; background: var(--wao-bg-card); color: var(--wao-primary-text); font: inherit; font-size: var(--wao-font-caption); white-space: nowrap; cursor: pointer; }
 .overview-details button:disabled { opacity: .6; cursor: default; }
 .overview-details p { font-size: var(--wao-font-caption); line-height: 1.6; }
 .quota-account, .agy-quota-account { border-top: 1px solid var(--wao-line); margin-top: 12px; padding-top: 12px; font-size: var(--wao-font-help); }
@@ -805,17 +830,104 @@ onBeforeUnmount(() => {
 .quota-window { padding-top: 8px; }
 .manual-benefits { margin-top: 12px; font-size: var(--wao-font-caption); }
 .manual-benefits summary { cursor: pointer; color: var(--wao-text-3); }
+.overview-details:focus {
+  outline: none;
+}
 .orca-section { border-top: 1px solid var(--wao-line); margin-top: 12px; padding-top: 12px; }
 .orca-section-title { margin: 0 0 8px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
+.orca-empty-hint { margin: 4px 0 2px; color: var(--wao-text-3); }
+/* Orca 面板：标题栏固定，内容区独立滚动；操作按钮永不换行、永不被正文挤压 */
+.orca-details {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.orca-details .orca-head {
+  flex-shrink: 0;
+  margin: 0;
+  padding: var(--wao-space-1) var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-line);
+}
+.orca-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orca-head-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.orca-details .orca-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-section);
+}
+.orca-details .orca-icon-btn:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
+.orca-details .orca-icon-btn:hover:not(:disabled) { border-color: var(--wao-line-control); background: var(--wao-bg-hover); color: var(--wao-primary-text); }
+.orca-details .orca-icon-btn:active:not(:disabled) { background: var(--wao-bg-hover-2); }
+.orca-icon-btn .is-spinning { animation: orcaSpin 0.9s linear infinite; }
+@keyframes orcaSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .orca-icon-btn .is-spinning { animation: none; opacity: 0.6; } }
+.orca-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--wao-space-1) var(--wao-space-2) var(--wao-space-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+.orca-details .orca-section:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.orca-details .orca-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 var(--wao-space-1);
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.orca-details .orca-action-btn:hover:not(:disabled) { border-color: var(--wao-primary-line); background: var(--wao-primary-soft); }
+.orca-details .orca-action-btn:active:not(:disabled) { background: var(--wao-bg-hover-2); }
+@container (max-width: 340px) {
+  .orca-open-btn { width: 32px; padding: 0; }
+  .orca-open-btn .orca-action-label { display: none; }
+}
 .orca-item-card { padding: 8px 0; }
 .orca-item-card + .orca-item-card { border-top: 1px solid var(--wao-divider); }
-.orca-item-head, .orca-bot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.orca-item-title { margin: 4px 0 0; color: var(--wao-text); font-weight: var(--wao-weight-heading); }
-.orca-item-gist { margin: 4px 0 0; color: var(--wao-text-3); }
+.orca-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.orca-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orca-item-title { margin: 4px 0 0; color: var(--wao-text); font-weight: var(--wao-weight-heading); overflow-wrap: anywhere; }
+.orca-item-gist, .orca-bot-summary {
+  margin: 4px 0 0;
+  color: var(--wao-text-3);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 .orca-item-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .orca-option-chip { padding: 2px 6px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-pill); background: var(--wao-bg-sub); color: var(--wao-text-2); font-size: var(--wao-font-caption); }
 .orca-option-chip.recommended { border-color: var(--wao-success-line); background: var(--wao-success-bg); color: var(--wao-success-strong); }
-.orca-bot-row { padding: 6px 0; }
-.orca-bot-row small { margin-left: 6px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
-.orca-bot-row p { margin: 2px 0 0; color: var(--wao-text-3); }
+.orca-bot-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--wao-space-1); padding: 10px 0; }
+.orca-bot-row + .orca-bot-row { border-top: 1px solid var(--wao-divider); }
+.orca-bot-main { flex: 1 1 auto; min-width: 0; }
+.orca-bot-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.orca-bot-name { min-width: 0; overflow-wrap: anywhere; }
+.orca-state { display: inline-flex; align-items: center; gap: 5px; color: var(--wao-text-2); font-size: var(--wao-font-caption); white-space: nowrap; }
+.orca-state-dot { flex-shrink: 0; box-sizing: border-box; width: 8px; height: 8px; border: 2px solid var(--wao-text-3); border-radius: var(--wao-radius-pill); background: transparent; }
+.orca-state.is-working { color: var(--wao-primary-text); }
+.orca-state.is-working .orca-state-dot { border-color: var(--wao-primary-text); background: var(--wao-primary-text); }
+.orca-state.is-paused .orca-state-dot { border-color: var(--wao-warning-strong); background: var(--wao-warning-strong); }
+.orca-state.is-offline { color: var(--wao-text-3); }
+.orca-state.is-offline .orca-state-dot { border-style: dotted; }
+.orca-badge { display: inline-flex; align-items: center; flex-shrink: 0; padding: 0 6px; border-radius: var(--wao-radius-pill); font-size: var(--wao-font-caption); font-weight: var(--wao-weight-heading); line-height: 1.6; white-space: nowrap; }
+.orca-badge.is-unread { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
+.orca-badge.is-need { background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
 </style>

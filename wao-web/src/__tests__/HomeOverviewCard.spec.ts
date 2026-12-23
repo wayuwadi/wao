@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import HomeOverviewCard from '@/components/home/HomeOverviewCard.vue'
@@ -432,5 +434,170 @@ describe('首页概览胶囊', () => {
     } finally {
       delete window.waoOrcaBridge
     }
+  })
+})
+
+/** 取出样式表中包含指定选择器的所有规则声明（只支持扁平规则，足够做结构断言）。 */
+function cssDeclarations(css: string, selector: string) {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  return [...clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selectors]) => selectors!.split(',').some(item => item.trim() === selector))
+    .map(([, , body]) => body!)
+    .join(';')
+}
+
+describe('首页 Orca · 待我决定弹层结构', () => {
+  const source = readFileSync(resolve(process.cwd(), 'src/components/home/HomeOverviewCard.vue'), 'utf8')
+  const css = source.slice(source.indexOf('<style scoped>'))
+  const now = Date.now()
+  const snapshot = (overrides: Record<string, unknown> = {}) => ({
+    installed: true,
+    running: true,
+    updatedAt: now,
+    worktreesUpdatedAt: now,
+    needsYouCount: 0,
+    workingCount: 1,
+    items: [],
+    bots: [
+      { id: 'b1', name: 'WAO-研发负责人（Mac）', agent: 'antigravity', paused: false, specialty: '', needsYouCount: 0, working: false, state: 'idle', unread: true, lastActivityAt: now,
+        lastSummary: '已由 `WAO-研发负责人（24h）` 完成并合入 `origin/main`（[GitHub PR](https://github.com/wayuwadi/wao/pull/290)，提交 `' },
+      { id: 'b2', name: '娃哥', agent: 'codex', paused: false, specialty: '', needsYouCount: 0, working: false, state: 'idle', unread: false, lastActivityAt: now,
+        lastSummary: '这个路线**非常可行**\n---\n### 一、目标' },
+      { id: 'b3', name: '能良研发主管', agent: 'codex', paused: false, specialty: '', needsYouCount: 2, working: true, state: 'working', unread: true, lastActivityAt: now,
+        lastSummary: '挂在 [【小狮达-REQ26120321】POS购买套餐](it' },
+    ],
+    ...overrides,
+  })
+  async function openPanel(getNeedsYouSnapshot = vi.fn().mockResolvedValue(snapshot())) {
+    respondAgy([])
+    window.waoOrcaBridge = { listBots: vi.fn(), send: vi.fn(), openBot: vi.fn().mockResolvedValue(true), getNeedsYouSnapshot }
+    const { wrapper } = setup()
+    await flushPromises()
+    await wrapper.get('[aria-controls="home-orca-details"]').trigger('click')
+    await flushPromises()
+    return { wrapper, getNeedsYouSnapshot, panel: wrapper.get('#home-orca-details') }
+  }
+  afterEach(() => { delete window.waoOrcaBridge })
+
+  it('刷新与关闭并入标题栏，不再单独占一整行，并带无障碍名称', async () => {
+    const { panel } = await openPanel()
+    const head = panel.get('header.orca-head')
+    expect(head.get('.orca-title').text()).toBe('Orca · 待我决定')
+    const refresh = head.get('button[aria-label="刷新 Orca 状态"]')
+    expect(refresh.attributes('title')).toBe('刷新 Orca 状态')
+    expect(refresh.text()).toBe('')
+    expect(head.find('button[aria-label="关闭 Orca 详情"]').exists()).toBe(true)
+    expect(panel.get('.orca-body').text()).not.toContain('刷新 Orca 状态')
+    expect(panel.findAll('button').filter(button => button.text() === '刷新 Orca 状态')).toHaveLength(0)
+  })
+
+  it('点击刷新强制拉取并在加载期间显示 loading 态，完成后恢复', async () => {
+    let finish!: (value: unknown) => void
+    const getNeedsYouSnapshot = vi.fn().mockResolvedValue(snapshot())
+    const { panel } = await openPanel(getNeedsYouSnapshot)
+    getNeedsYouSnapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await panel.get('button[aria-label="刷新 Orca 状态"]').trigger('click')
+    expect(getNeedsYouSnapshot).toHaveBeenLastCalledWith({ forceRefresh: true, includeWorktrees: true })
+    const refresh = panel.get('button[aria-label="刷新 Orca 状态"]')
+    expect(refresh.attributes('aria-busy')).toBe('true')
+    expect(refresh.attributes('disabled')).toBeDefined()
+    expect(refresh.get('i').classes()).toContain('is-spinning')
+    finish(snapshot())
+    await flushPromises()
+    expect(panel.get('button[aria-label="刷新 Orca 状态"]').attributes('disabled')).toBeUndefined()
+    expect(panel.get('button[aria-label="刷新 Orca 状态"] i').classes()).not.toContain('is-spinning')
+  })
+
+  it('Bot 摘要经过 Markdown 清洗，不再露出反引号、加粗、半截链接和分隔线', async () => {
+    const { panel } = await openPanel()
+    const summaries = panel.findAll('.orca-bot-summary').map(node => node.text())
+    expect(summaries).toEqual([
+      '已由 WAO-研发负责人（24h）完成并合入 origin/main（GitHub PR，提交',
+      '这个路线非常可行 一、目标',
+      '挂在【小狮达-REQ26120321】POS购买套餐',
+    ])
+    expect(panel.text()).not.toMatch(/[`]|\*\*|\]\(|---|###/)
+  })
+
+  it('「打开对话」每个 Bot 一个按钮，带可读名称，点击打开对应 Bot', async () => {
+    const { panel, wrapper } = await openPanel()
+    const buttons = panel.findAll('.orca-open-btn')
+    expect(buttons).toHaveLength(3)
+    expect(buttons[0]!.attributes('aria-label')).toBe('打开 WAO-研发负责人（Mac） 对话')
+    expect(buttons[0]!.get('.orca-action-label').text()).toBe('打开对话')
+    await buttons[1]!.trigger('click')
+    expect(window.waoOrcaBridge!.openBot).toHaveBeenCalledWith({ botId: 'b2' })
+    expect(wrapper.exists()).toBe(true)
+  })
+
+  it('状态用「语义点 + 文字」，未读与待决是独立徽标', async () => {
+    const { panel } = await openPanel()
+    const rows = panel.findAll('.orca-bot-row')
+    expect(rows[0]!.get('.orca-state').classes()).toContain('is-idle')
+    expect(rows[0]!.get('.orca-state').text()).toBe('空闲')
+    expect(rows[0]!.find('.orca-state .orca-state-dot').exists()).toBe(true)
+    expect(rows[0]!.get('.orca-badge.is-unread').text()).toBe('未读')
+    expect(rows[1]!.find('.orca-badge').exists()).toBe(false)
+    expect(rows[2]!.get('.orca-state').classes()).toContain('is-working')
+    expect(rows[2]!.get('.orca-state').text()).toBe('工作中')
+    expect(rows[2]!.get('.orca-badge.is-need').text()).toBe('待决 2')
+  })
+
+  it('样式约束：按钮单行且不被挤压、文本区可收缩、标题栏与内容区右缘对齐、空态弱化与内收焦点环', () => {
+    const action = cssDeclarations(css, '.orca-details .orca-action-btn')
+    expect(action).toMatch(/white-space:\s*nowrap/)
+    expect(action).toMatch(/flex-shrink:\s*0/)
+    expect(action).toMatch(/min-height:\s*32px/)
+    expect(cssDeclarations(css, '.orca-bot-main')).toMatch(/min-width:\s*0/)
+    expect(cssDeclarations(css, '.orca-bot-summary')).toMatch(/-webkit-line-clamp:\s*3/)
+    const head = cssDeclarations(css, '.orca-details .orca-head')
+    expect(head).toMatch(/flex-shrink:\s*0/)
+    expect(head).toMatch(/padding:\s*var\(--wao-space-1\)\s+var\(--wao-space-2\)/)
+    const body = cssDeclarations(css, '.orca-body')
+    expect(body).toMatch(/overflow-y:\s*auto/)
+    expect(body).toMatch(/padding:\s*var\(--wao-space-1\)\s+var\(--wao-space-2\)\s+var\(--wao-space-2\)/)
+    expect(body).not.toMatch(/margin-inline-end/)
+    expect(cssDeclarations(css, '.orca-empty-hint')).toMatch(/color:\s*var\(--wao-text-3\)/)
+    expect(cssDeclarations(css, '.overview-details:focus')).toMatch(/outline:\s*none/)
+    expect(cssDeclarations(css, '.orca-details .orca-icon-btn:focus-visible')).toMatch(/outline-offset:\s*-2px/)
+    expect(cssDeclarations(css, '.orca-details')).toMatch(/overflow:\s*hidden/)
+    expect(css).toMatch(/@container \(max-width: \d+px\)\s*\{[^}]*\.orca-open-btn/s)
+    // 状态点只用语义令牌，不写死颜色
+    expect(css.slice(css.indexOf('.orca-state-dot'))).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/)
+  })
+
+  it('鼠标点击打开 Orca 弹层聚焦容器而非关闭按钮，键盘触发打开才聚焦关闭按钮；空态使用弱化样式类', async () => {
+    respondAgy([])
+    window.waoOrcaBridge = { listBots: vi.fn(), send: vi.fn(), openBot: vi.fn().mockResolvedValue(true), getNeedsYouSnapshot: vi.fn().mockResolvedValue(snapshot()) }
+    const { wrapper } = setup()
+    await flushPromises()
+    const trigger = wrapper.get('[aria-controls="home-orca-details"]')
+    trigger.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flushPromises()
+    const panel = wrapper.get('#home-orca-details')
+    expect(panel.attributes('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(panel.element)
+    expect(panel.get('.orca-empty-hint').text()).toBe('当前没有待决定问题。')
+
+    trigger.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await flushPromises()
+    trigger.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+    await flushPromises()
+    expect(document.activeElement).toBe(panel.get('button[aria-label="关闭 Orca 详情"]').element)
+  })
+
+  it('待决定条目的标题与摘要同样清洗，「去 Orca 处理」按钮单行不收缩', async () => {
+    const withItem = snapshot({
+      needsYouCount: 1,
+      items: [{
+        uid: 'u1', number: 7, botId: 'b1', botName: 'WAO-研发负责人', title: '确认 **发布节奏**', status: 'needs_you',
+        lastEventId: 'e1', questionGist: '是否合入 `main`？详见 [PR](https://x.test/1', questionText: '', decisions: [],
+        lastActivityAt: now, createdAt: now, updatedAt: now, dedupeKey: 'k',
+      }],
+    })
+    const { panel } = await openPanel(vi.fn().mockResolvedValue(withItem))
+    expect(panel.get('.orca-item-title').text()).toBe('确认 发布节奏')
+    expect(panel.get('.orca-item-gist').text()).toBe('是否合入 main？详见 PR')
+    expect(panel.get('.orca-item-head button').classes()).toContain('orca-action-btn')
   })
 })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -194,7 +195,7 @@ onMounted(load)
   <template v-else-if="detail && selectedVersion">
     <section class="detail-hero market-card">
       <div class="detail-icon">
-        {{ (selectedVersion.displayName || detail.skill.displayName).slice(0, 1) }}
+        {{ avatarMonogram(selectedVersion.displayName || detail.skill.displayName) }}
       </div>
       <div class="detail-main">
         <div class="detail-title">

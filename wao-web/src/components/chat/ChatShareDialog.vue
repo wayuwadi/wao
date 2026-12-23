@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { avatarUrl, contacts, createRoom, inbox, send, type Room } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
@@ -177,7 +178,7 @@ async function load() {
           room: room.id,
           member: other.memberId,
           name: displayName,
-          initial: displayName.slice(0, 1),
+          initial: avatarMonogram(displayName),
           avatarVersion:
             (other.avatarVersion && other.avatarVersion > 0 ? other.avatarVersion : undefined) ??
             memberAvatarVersions.get(other.memberId),
@@ -191,7 +192,7 @@ async function load() {
           key: 'room:' + room.id,
           room: room.id,
           name: title,
-          initial: title.slice(0, 1),
+          initial: avatarMonogram(title),
           kind: '群聊',
           isGroup: true,
           memberCount: allParticipants.length || undefined,
@@ -207,7 +208,7 @@ async function load() {
           key: 'member:' + member.id,
           member: member.id,
           name: displayName,
-          initial: member.initial || displayName.slice(0, 1),
+          initial: avatarMonogram(member.initial) || avatarMonogram(displayName),
           avatarVersion: memberAvatarVersions.get(member.id),
           kind: '新私聊',
           isGroup: false,
@@ -894,7 +895,7 @@ function onNoteKeydown(event: KeyboardEvent) {
   font-size: var(--wao-font-caption);
   line-height: 1;
   text-align: center;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .share-avatar--sm,
