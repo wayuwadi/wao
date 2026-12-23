@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
+import { plainPreview } from '@/utils/plainPreview'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import NavQuickPanel from './NavQuickPanel.vue'
 import NavChatInput from './NavChatInput.vue'
@@ -125,7 +127,7 @@ function directAvatar(room: im.Room) {
 }
 
 function formatMessageText(message: im.Message): string {
-  const body = message.body?.trim() || ''
+  const body = plainPreview(message.body)
   if (message.fileName) {
     if (chatImageType(message.fileName, message.mediaType)) {
       return body ? `${body} [图片]` : '[图片]'
@@ -150,7 +152,7 @@ function previewItems(room: im.Room): PreviewItem[] {
       text: formatMessageText(message),
     }))
   }
-  const fallback = conversations.roomPreview(room)?.trim()
+  const fallback = plainPreview(conversations.roomPreview(room))
   return [{ key: `${room.id}:preview`, author: '', text: fallback || '新消息' }]
 }
 
@@ -394,7 +396,7 @@ watch(
           <div class="nav-chat-room-head">
             <GroupAvatar v-if="!room.direct" :room="room" class="nav-chat-avatar" />
             <span v-else class="nav-chat-avatar" aria-hidden="true">
-              <ChatAvatarImage :src="directAvatar(room)">{{ roomName(room).slice(0, 1) }}</ChatAvatarImage>
+              <ChatAvatarImage :src="directAvatar(room)">{{ avatarMonogram(roomName(room)) }}</ChatAvatarImage>
             </span>
 
             <button
@@ -482,7 +484,7 @@ watch(
                   class="nav-chat-link"
                   @click="emit('open-room', room.id)"
                 >
-                  进入会话
+                  进入会话<i class="ri-arrow-right-up-line" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -547,6 +549,8 @@ watch(
   color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 .nav-chat-avatar img,
 :deep(.im-avatar.nav-chat-avatar img) {
@@ -558,6 +562,7 @@ watch(
 .nav-chat-room-trigger {
   flex: 1;
   min-width: 0;
+  min-height: 32px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -596,14 +601,36 @@ watch(
   gap: 4px;
   flex-shrink: 0;
 }
+.nav-chat-tool,
+.nav-chat-link,
+.nav-chat-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 32px;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
 .nav-chat-tool {
   border: 0;
   background: transparent;
-  padding: 3px 6px;
+  padding: 0 8px;
   border-radius: var(--wao-radius-control);
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   cursor: pointer;
+}
+.nav-chat-tool:focus-visible,
+.nav-chat-link:focus-visible,
+.nav-chat-send:focus-visible,
+.nav-chat-room-trigger:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -2px;
+}
+.nav-chat-tool:active:not(:disabled) {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
 }
 .nav-chat-water {
   display: inline-flex;
@@ -729,32 +756,43 @@ watch(
   color: var(--wao-primary-text);
   background: var(--wao-primary-soft);
 }
+/* 次级入口：细边框 + 图标，与左侧图标组、右侧主按钮形成层级 */
 .nav-chat-link {
+  gap: 2px;
+  margin-left: 4px;
   margin-right: auto;
-  border: 0;
+  border: 1px solid var(--wao-line-control);
   background: transparent;
-  padding: 3px 6px;
+  padding: 0 10px;
   border-radius: var(--wao-radius-control);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   cursor: pointer;
 }
 .nav-chat-link:hover {
-  background: var(--wao-bg-hover);
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
+}
+.nav-chat-link:active {
+  background: var(--wao-bg-hover-2);
 }
 .nav-chat-send {
   border: 0;
   border-radius: var(--wao-radius-control);
   background: var(--wao-primary);
   color: var(--wao-on-primary);
-  padding: 5px 12px;
+  padding: 0 16px;
   font-size: var(--wao-font-caption);
   font-weight: 600;
   cursor: pointer;
 }
 .nav-chat-send:hover:not(:disabled) {
   background: var(--wao-primary-hover);
+}
+.nav-chat-send:active:not(:disabled) {
+  background: var(--wao-primary-hover);
+  filter: brightness(0.94);
 }
 .nav-chat-send:disabled {
   opacity: 0.5;

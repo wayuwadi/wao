@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import { computed, ref } from 'vue'
 import { profileAvatar, saveProfile, type Room, type GroupProfile } from '@/api/conversations'
 import { useConversations } from '@/stores/conversations'
@@ -109,8 +110,8 @@ async function save(value: GroupProfile) {
           color: avatar.avatarOutline ? avatar.avatarColor : 'white',
         }"
       >
-        <img v-if="image" :src="image" alt="群头像预览" /><template v-else-if="avatar.avatarText">{{
-          avatar.avatarText
+        <img v-if="image" :src="image" alt="群头像预览" /><template v-else-if="avatarMonogram(avatar.avatarText)">{{
+          avatarMonogram(avatar.avatarText)
         }}</template
         ><i v-else class="ri-group-fill" /><i class="ri-camera-fill" />
       </button>
@@ -121,7 +122,7 @@ async function save(value: GroupProfile) {
             v-model="avatar.avatarText"
             maxlength="12"
             @input="avatar.avatarImage = ''"
-            placeholder="输入头像文字"
+            placeholder="输入头像文字（显示首字）"
         /></label>
         <b>风格</b>
         <div class="im-swatch-row">

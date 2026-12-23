@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
@@ -3628,7 +3629,7 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         >{{ otherUnreadBadge }}</span>
       </button>
-      <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ title.slice(0, 1) }}</ChatAvatarImage></span>
+      <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ avatarMonogram(title) }}</ChatAvatarImage></span>
       <div class="im-grow im-title-wrap">
         <template v-if="isGroupRoom && canManage">
           <input
@@ -3766,7 +3767,7 @@ onBeforeUnmount(() => {
           </div>
           <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m) }">
             <i v-if="isAiAnswerMessage(m)" class="ri-sparkling-2-line" aria-hidden="true" />
-            <ChatAvatarImage v-else :src="avatarFor(m.senderId)"><i v-if="m.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" /><template v-else>{{ m.author.slice(0, 1) }}</template></ChatAvatarImage>
+            <ChatAvatarImage v-else :src="avatarFor(m.senderId)"><i v-if="m.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" /><template v-else>{{ avatarMonogram(m.author) }}</template></ChatAvatarImage>
           </span>
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
@@ -4144,7 +4145,7 @@ onBeforeUnmount(() => {
             <input v-model="urgentRecipients" class="im-urgent-check" type="checkbox"
               :value="person.memberId" :disabled="urgentBusy" />
             <span class="im-urgent-avatar" aria-hidden="true">
-              <ChatAvatarImage :src="avatarFor(person.memberId)">{{ person.name.slice(0, 1) }}</ChatAvatarImage>
+              <ChatAvatarImage :src="avatarFor(person.memberId)">{{ avatarMonogram(person.name) }}</ChatAvatarImage>
             </span>
             <span class="im-urgent-name">{{ person.name }}</span>
           </label>
@@ -4217,7 +4218,7 @@ onBeforeUnmount(() => {
         <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
         <button aria-label="群机器人" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">群机器人</b><i class="ri-arrow-right-s-line"/></button>
       </template>
-      <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{p.name.slice(0,1)}}</ChatAvatarImage></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
+      <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
       <div class="im-setting-options">
         <button role="switch" :aria-checked="room.pinned" :disabled="busy" @click="settings({ pinned: !room.pinned })">置顶会话<span /></button>
         <button role="switch" :aria-checked="room.muted" :disabled="busy" @click="settings({ muted: !room.muted })">消息免打扰<span /></button>

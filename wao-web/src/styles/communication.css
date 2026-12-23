@@ -1758,7 +1758,7 @@
 .im-dialog-actions { width:100%; justify-content:flex-end }
 .im-push-start { margin-inline-end:auto }
 .im-avatar-edit { display:grid; grid-template-columns:auto 1fr; align-items:start; padding:16px; gap:18px }
-.im-avatar-preview { width:84px; height:84px; position:relative; overflow:hidden; border:1px solid var(--wao-line); border-radius:50%; font-size:var(--wao-font-title); cursor:pointer; overflow-wrap:anywhere }
+.im-avatar-preview { width:84px; height:84px; position:relative; overflow:hidden; border:1px solid var(--wao-line); border-radius:50%; font-size:var(--wao-font-title); cursor:pointer; white-space:nowrap }
 .im-avatar-preview.bot { width:54px; height:54px; color:var(--wao-on-primary); border-radius:var(--wao-radius-control) }
 .im-avatar-preview img { width:100%; height:100%; object-fit:cover }
 .im-avatar-preview .ri-camera-fill { position:absolute; bottom:4px; right:12px; font-size:var(--wao-font-body) }
@@ -1771,7 +1771,6 @@
 .im-bot-row>span:nth-child(2) { flex:1 }
 .im-member-strip .im-avatar,.im-group { overflow:hidden }
 .im-rich .tiptap:has(> p:only-child > br.ProseMirror-trailingBreak:only-child)::before { content:attr(data-placeholder); float:left; height:0; pointer-events:none; color:var(--wao-text-3); user-select:none }
-.im-group-monogram { font-size:var(--wao-font-caption); line-height:1; overflow-wrap:anywhere; text-align:center; white-space:pre-line; max-height:2em }
 .im-formatted pre, .im-rich pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .im-group-tabs > * { max-width: 100%; overflow-wrap: anywhere; }
 .im-groups {

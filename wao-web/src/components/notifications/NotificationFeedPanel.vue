@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import { computed, ref } from 'vue'
 import type { NotificationCenterSnapshot, NotificationEvent } from '@/api/notificationCenter'
 import {
@@ -184,7 +185,7 @@ function toggleUsageView() {
       <div v-else class="feed-scroll usage-list">
         <article v-for="member in snapshot.loginUsage" :key="member.memberId" class="usage-row">
           <span class="member-avatar" :style="{ background: member.color }">
-            {{ member.memberName.slice(0, 1) }}
+            {{ avatarMonogram(member.memberName) }}
           </span>
           <span class="member-copy">
             <b>{{ member.memberName }}</b>

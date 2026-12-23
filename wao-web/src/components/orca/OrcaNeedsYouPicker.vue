@@ -6,6 +6,7 @@ import type {
   OrcaPickerDisplayState,
   OrcaPickerTipKind,
 } from '@/utils/desktopHost'
+import { plainPreview } from '@/utils/plainPreview'
 
 const props = defineProps<{
   getSnapshot: () => Promise<OrcaNeedsYouSnapshot>
@@ -58,7 +59,7 @@ function relativeAge(timestamp: number) {
 }
 
 function previewPrompt(item: OrcaNeedsYouItem) {
-  return item.decisions[0]?.question || item.questionGist || item.questionText
+  return plainPreview(item.decisions[0]?.question || item.questionGist || item.questionText)
 }
 
 function applySnapshot(next: OrcaNeedsYouSnapshot | null | undefined) {
@@ -282,7 +283,7 @@ onBeforeUnmount(() => {
           <kbd v-if="index < 9" class="row-key wao-tabular">{{ index + 1 }}</kbd>
           <span v-else class="row-key muted wao-tabular">·</span>
           <span class="row-bot">{{ item.botName }}</span>
-          <span class="row-title">{{ item.title }}</span>
+          <span class="row-title">{{ plainPreview(item.title) }}</span>
           <span class="row-num wao-tabular">#{{ item.number }}</span>
           <span v-if="item.lastActivityAt" class="row-age">{{ relativeAge(item.lastActivityAt) }}</span>
         </div>

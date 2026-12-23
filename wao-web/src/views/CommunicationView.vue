@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
+import { plainPreview } from '@/utils/plainPreview'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
@@ -504,7 +506,7 @@ onBeforeUnmount(() => {
         <div class="im-scroll">
           <label v-for="m in contacts" :key="m.id" class="im-contact im-row">
             <input v-model="selected" type="checkbox" :value="m.id" :disabled="loading" />
-            <span class="im-avatar">{{ m.initial || m.name.slice(0, 1) }}</span
+            <span class="im-avatar">{{ avatarMonogram(m.initial) || avatarMonogram(m.name) }}</span
             >{{ m.name }}
           </label>
           <p v-if="!contacts.length" class="im-caption">暂无其他可联系的成员</p>
@@ -545,7 +547,7 @@ onBeforeUnmount(() => {
             @click="open(r.id)"
           >
             <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar">
-              <ChatAvatarImage :src="directAvatar(r)">{{ name(r).slice(0, 1) }}</ChatAvatarImage>
+              <ChatAvatarImage :src="directAvatar(r)">{{ avatarMonogram(name(r)) }}</ChatAvatarImage>
               <PresenceBadge dot :state="store.presenceFor(directPeer(r)?.memberId)" />
             </span>
             <span class="im-grow im-contact-body">
@@ -557,7 +559,7 @@ onBeforeUnmount(() => {
                 ><small class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
               </span>
               <span class="im-contact-foot">
-                <small class="im-clip im-preview">{{ store.roomPreview(r) || '开始聊天吧' }}</small>
+                <small class="im-clip im-preview">{{ plainPreview(store.roomPreview(r)) || '开始聊天吧' }}</small>
                 <span v-if="r.pinned || r.muted || r.unread || r.manualUnread" class="im-status"
                   ><i
                     v-if="r.pinned"

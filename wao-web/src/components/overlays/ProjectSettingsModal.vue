@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { avatarMonogram } from '@/utils/avatarMonogram'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ProjectSettingsLayout, { type ProjectSettingsTab } from '@/components/ui/ProjectSettingsLayout.vue'
 import ProjectSettingsPreview from '@/components/ui/ProjectSettingsPreview.vue'
@@ -431,7 +432,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', dismissIcon))
             <p v-if="membersError" class="save-error" role="alert">{{ membersError }} <WaoButton variant="ghost" @click="loadMembers">重新读取</WaoButton></p>
             <ul class="member-list">
               <li v-for="id in selectedMembers" :key="id">
-                <span class="member-avatar" aria-hidden="true">{{ memberName(id).slice(0, 1) }}</span>
+                <span class="member-avatar" aria-hidden="true">{{ avatarMonogram(memberName(id)) }}</span>
                 <div class="member-info"><span>{{ memberName(id) }}</span><small>{{ id === project.owner ? '负责人' : '清单成员' }}</small></div>
                 <WaoButton v-if="canManageMembers && id !== project.owner" variant="ghost" :aria-label="`移除成员：${memberName(id)}`" @click="removeMember(id)">移除</WaoButton>
               </li>
