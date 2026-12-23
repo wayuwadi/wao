@@ -33,6 +33,9 @@ const bots = ref<GroupBot[]>([]),
   copied = ref(false)
 const input = ref<HTMLInputElement>(),
   uploadMode = ref(false)
+function isSelectedColor(color: string, current?: string | null) {
+  return (current ?? '').trim().toLowerCase() === color.toLowerCase()
+}
 const webhook = computed(() =>
   token.value ? absoluteUrl('/api/public/group-hook/' + token.value) : '',
 )
@@ -250,10 +253,16 @@ async function copy() {
               type="button"
               class="group-bot-color-dot"
               :aria-label="'机器人颜色 ' + color"
-              :aria-pressed="color === form.avatarColor"
+              :aria-pressed="isSelectedColor(color, form.avatarColor)"
               :style="{ background: color }"
               @click="form.avatarColor = color"
-            />
+            >
+              <i
+                v-if="isSelectedColor(color, form.avatarColor)"
+                class="ri-check-line group-bot-color-check"
+                aria-hidden="true"
+              />
+            </button>
           </template>
         </div>
       </div>
@@ -331,13 +340,20 @@ async function copy() {
 }
 
 .group-bot-mode-row,
-.group-bot-swatch-row,
 .group-bot-url-row,
 .group-bot-legacy {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+.group-bot-swatch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 2px;
 }
 
 .group-bot-radio {
@@ -376,17 +392,39 @@ async function copy() {
 }
 
 .group-bot-color-dot {
+  display: inline-grid;
+  place-items: center;
   width: 28px;
   height: 28px;
   padding: 0;
   border: 1px solid var(--wao-line);
   border-radius: 50%;
   cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.group-bot-color-dot:hover {
+  transform: scale(1.06);
 }
 
 .group-bot-color-dot[aria-pressed='true'] {
+  --swatch-ring: 0 0 0 2px var(--wao-bg-card), 0 0 0 4px var(--wao-primary);
+  border-color: transparent;
+  outline: none;
+  box-shadow: var(--swatch-ring);
+}
+
+.group-bot-color-dot:focus-visible {
   outline: 2px solid var(--wao-primary);
-  outline-offset: 2px;
+  outline-offset: 4px;
+}
+
+.group-bot-color-check {
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-body);
+  font-weight: 700;
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px var(--wao-mask-bg));
 }
 
 .group-bot-url-input {

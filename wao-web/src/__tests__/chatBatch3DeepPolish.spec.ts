@@ -18,6 +18,7 @@ const communicationCss = readFileSync(resolve(rootDir, 'styles/communication.css
 const chatImageViewerSource = readFileSync(resolve(rootDir, 'components/chat/ChatImageViewer.vue'), 'utf8')
 const chatHistoryPanelSource = readFileSync(resolve(rootDir, 'components/chat/ChatHistoryPanel.vue'), 'utf8')
 const groupBotsSource = readFileSync(resolve(rootDir, 'components/chat/GroupBots.vue'), 'utf8')
+const groupProfileSource = readFileSync(resolve(rootDir, 'components/chat/GroupProfile.vue'), 'utf8')
 const orcaHandoffDialogSource = readFileSync(resolve(rootDir, 'components/chat/OrcaHandoffDialog.vue'), 'utf8')
 const appLayoutSource = readFileSync(resolve(rootDir, 'layouts/AppLayout.vue'), 'utf8')
 
@@ -117,9 +118,9 @@ describe('Batch 3 聊天模块深度修复回归守护', () => {
     expect(addDialog.querySelectorAll('button.group-nav-btn')).toHaveLength(2)
   })
 
-  it('A-02: 修改群头像弹窗使用单字 avatarMonogram、独立相机底托与分段风格按钮，机器人弹窗带专属图标', async () => {
+  it('A-02 & P1-1: 修改群头像弹窗使用单字 avatarMonogram、独立相机底托、分段风格按钮与 10 色单行色板选中勾选归一', async () => {
     wrapper = mount(GroupProfile, {
-      props: { room: groupRoom, canManage: true },
+      props: { room: { ...groupRoom, avatarColor: '#EF9810' }, canManage: true },
       global: { stubs: { Teleport: true } },
     })
     await wrapper.get('button[aria-label="群头像"]').trigger('click')
@@ -130,8 +131,17 @@ describe('Batch 3 聊天模块深度修复回归守护', () => {
     expect(dialog.get('.group-avatar-monogram').text()).toBe('消')
     expect(dialog.find('.group-avatar-camera').exists()).toBe(true)
     expect(dialog.findAll('.group-style-segment .group-style-btn')).toHaveLength(2)
+    // 大小写归一化命中预设色点并展示居中勾选图标
+    const activeDot = dialog.get('.group-color-dot[aria-pressed="true"]')
+    expect(activeDot.attributes('aria-label')).toBe('选择颜色 #ef9810')
+    expect(activeDot.find('.group-color-check.ri-check-line').exists()).toBe(true)
+    expect(groupProfileSource).toContain('width: 28px;')
+    expect(groupProfileSource).toContain('gap: 8px;')
+    expect(groupProfileSource).toContain('0 0 0 2px var(--wao-bg-card), 0 0 0 4px var(--wao-primary)')
     expect(groupBotsSource).toContain('icon="ri-robot-2-line"')
     expect(groupBotsSource).toContain('<style scoped>')
+    expect(groupBotsSource).toContain('group-bot-color-check')
+    expect(groupBotsSource).toContain('0 0 0 2px var(--wao-bg-card), 0 0 0 4px var(--wao-primary)')
   })
 
   it('A-03: ChatImageViewer 移动端断点放宽至 600px 且防溢出', () => {
@@ -249,9 +259,10 @@ describe('Batch 3 聊天模块深度修复回归守护', () => {
     // A-10
     expect(communicationCss).not.toContain('--wao-font-meta')
     expect(communicationCss).toMatch(/\.im \.im-ai-btn\s*\{[^}]*min-height:\s*28px;[^}]*white-space:\s*nowrap;/s)
-    // A-12
-    expect(communicationCss).toMatch(/\.im-row-title > span\.im-clip\s*\{[^}]*min-width:\s*4em;/s)
-    expect(communicationCss).toMatch(/\.im-row-title > small\s*\{[^}]*max-width:\s*72px;/s)
+    // A-12 & P1-2
+    expect(communicationCss).toMatch(/\.im-row-title > span\.im-clip\s*\{[^}]*flex:\s*0 1 auto;/s)
+    expect(communicationCss).toMatch(/\.im-row-title > small\s*\{[^}]*min-width:\s*3\.8em;[^}]*max-width:\s*84px;/s)
+    expect(communicationCss).toMatch(/\.im \.im-contact\[aria-pressed='true'\] \.im-row-title > small\s*\{[^}]*color-mix\(in srgb,\s*var\(--wao-bg-card\)\s*55%,\s*transparent\)/s)
     // A-13
     expect(communicationCss).toMatch(/\.im-top\s*\{[^}]*container:\s*water-heading \/ inline-size;/s)
     // A-14
@@ -261,8 +272,10 @@ describe('Batch 3 聊天模块深度修复回归守护', () => {
     expect(communicationCss).toContain('body:has(.wao-context-menu) .im .im-message .im-hover-tools')
     // A-20
     expect(communicationCss).toContain('.im-inbox-empty-cta')
-    // A-21
+    // A-21 & P2-1
     expect(communicationCss).toMatch(/\.im-group-tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;[^}]*scrollbar-width:\s*none;/s)
+    expect(communicationCss).toMatch(/\.im \.im-group-tabs button\.im-group-tabs-add\s*\{[^}]*margin-inline-start:\s*8px;/s)
+    expect(communicationCss).toMatch(/\.im \.im-group-tabs button\.im-group-tabs-add::before\s*\{[^}]*width:\s*16px;[^}]*linear-gradient\(to right,\s*transparent,\s*var\(--wao-bg-card\)\)/s)
     // A-24
     expect(orcaHandoffDialogSource).toMatch(/\.orca-kbd\s*\{[^}]*margin-inline-start:\s*4px;[^}]*padding:\s*1px 5px;/s)
   })

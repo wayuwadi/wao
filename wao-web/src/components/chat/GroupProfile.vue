@@ -22,6 +22,9 @@ const avatar = ref<GroupProfile>(),
   busy = ref(false),
   error = ref(''),
   file = ref<HTMLInputElement>()
+function isSelectedColor(color: string, current?: string | null) {
+  return (current ?? '').trim().toLowerCase() === color.toLowerCase()
+}
 const image = computed(() =>
   avatar.value?.avatarImage
     ? 'data:image/png;base64,' + avatar.value.avatarImage
@@ -97,7 +100,7 @@ async function save(value: GroupProfile) {
     v-if="avatar"
     title="修改群头像"
     icon="ri-image-edit-line"
-    width="540px"
+    width="560px"
     height="auto"
     :close-disabled="busy"
     @close="avatar = undefined"
@@ -177,13 +180,19 @@ async function save(value: GroupProfile) {
               class="group-color-dot"
               :style="{ background: color }"
               :aria-label="'选择颜色 ' + color"
-              :aria-pressed="avatar.avatarColor === color"
+              :aria-pressed="isSelectedColor(color, avatar.avatarColor)"
               @click="() => {
                 if (!avatar) return
                 avatar.avatarColor = color
                 avatar.avatarImage = ''
               }"
-            />
+            >
+              <i
+                v-if="isSelectedColor(color, avatar.avatarColor)"
+                class="ri-check-line group-color-check"
+                aria-hidden="true"
+              />
+            </button>
           </div>
         </div>
         <p v-if="error" class="group-dialog-error" role="alert">{{ error }}</p>
@@ -327,12 +336,15 @@ async function save(value: GroupProfile) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  padding: 4px 2px;
 }
 
 .group-color-dot {
-  width: 30px;
-  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 1px solid var(--wao-line);
   border-radius: 50%;
@@ -345,8 +357,23 @@ async function save(value: GroupProfile) {
 }
 
 .group-color-dot[aria-pressed='true'] {
+  --swatch-ring: 0 0 0 2px var(--wao-bg-card), 0 0 0 4px var(--wao-primary);
+  border-color: transparent;
+  outline: none;
+  box-shadow: var(--swatch-ring);
+}
+
+.group-color-dot:focus-visible {
   outline: 2px solid var(--wao-primary);
-  outline-offset: 2px;
+  outline-offset: 4px;
+}
+
+.group-color-check {
+  color: var(--wao-on-primary);
+  font-size: var(--wao-font-body);
+  font-weight: 700;
+  line-height: 1;
+  filter: drop-shadow(0 1px 1px var(--wao-mask-bg));
 }
 
 .group-dialog-error {

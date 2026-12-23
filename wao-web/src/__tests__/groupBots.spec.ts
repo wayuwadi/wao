@@ -74,4 +74,16 @@ describe('群机器人保存', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(wrapper.get('.im-bot-row').text()).toContain('部署通知')
   })
+
+  it('机器人色板大小写归一化选中并渲染居中勾选图标', async () => {
+    vi.spyOn(api, 'groupBots').mockResolvedValue([{ ...bot, avatarColor: '#7957ED' }])
+    vi.spyOn(api, 'botDetail').mockResolvedValue({ token: 'tok-upper' })
+    await start()
+    await wrapper.get('.im-bot-row').trigger('click')
+    await flushPromises()
+
+    const activeDot = dialog().get('.group-bot-color-dot[aria-pressed="true"]')
+    expect(activeDot.attributes('aria-label')).toBe('机器人颜色 #7957ed')
+    expect(activeDot.find('.group-bot-color-check.ri-check-line').exists()).toBe(true)
+  })
 })
