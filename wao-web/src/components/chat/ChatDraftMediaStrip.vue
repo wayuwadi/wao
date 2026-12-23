@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 export interface DraftMediaItem {
   id: string
@@ -75,8 +75,39 @@ onBeforeUnmount(() => {
   fileMap.clear()
 })
 
+const stripRef = ref<HTMLElement>()
 const draggingId = ref<string | null>(null)
 const dropTarget = ref<{ id: string; position: 'before' | 'after' } | null>(null)
+let suppressNextClick = false
+let previousFocusedEl: HTMLElement | null = null
+
+function onThumbMouseDown() {
+  suppressNextClick = false
+  const active = document.activeElement
+  previousFocusedEl =
+    active instanceof HTMLElement && !stripRef.value?.contains(active) ? active : null
+}
+
+function onThumbClick(id: string) {
+  previousFocusedEl = null
+  if (draggingId.value || suppressNextClick) {
+    suppressNextClick = false
+    return
+  }
+  emit('preview', id)
+}
+
+function restoreFocusAfterDrag() {
+  const target = previousFocusedEl
+  previousFocusedEl = null
+  const active = document.activeElement
+  const focusInStrip = active instanceof HTMLElement && Boolean(stripRef.value?.contains(active))
+  if (target && target.isConnected && (focusInStrip || active === document.body)) {
+    target.focus({ preventScroll: true })
+  } else if (focusInStrip && active instanceof HTMLElement) {
+    active.blur()
+  }
+}
 
 function isInternalDrag(event: DragEvent): boolean {
   const types = Array.from(event.dataTransfer?.types ?? [])
@@ -90,6 +121,7 @@ function onDragStart(event: DragEvent, id: string) {
   }
   draggingId.value = id
   dropTarget.value = null
+  suppressNextClick = true
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData(DRAG_MIME, id)
@@ -130,20 +162,29 @@ function onDrop(event: DragEvent, targetId: string) {
   const position = dropTarget.value?.id === targetId ? dropTarget.value.position : 'before'
   draggingId.value = null
   dropTarget.value = null
+  queueMicrotask(() => {
+    suppressNextClick = false
+  })
   if (fromId && fromId !== targetId) {
     emit('reorder', fromId, targetId, position)
   }
+  void nextTick(restoreFocusAfterDrag)
 }
 
 function onDragEnd() {
   draggingId.value = null
   dropTarget.value = null
+  queueMicrotask(() => {
+    suppressNextClick = false
+  })
+  restoreFocusAfterDrag()
 }
 </script>
 
 <template>
   <div
     v-if="items.length"
+    ref="stripRef"
     class="im-draft-media-strip"
     role="list"
     aria-label="待发送图片"
@@ -176,8 +217,8 @@ function onDragEnd() {
         :aria-label="`预览图片 #${item.number} ${item.name}`"
         :title="`点击预览图片 #${item.number}（${item.name}）`"
         :disabled="disabled"
-        @mousedown.prevent
-        @click="emit('preview', item.id)"
+        @mousedown="onThumbMouseDown"
+        @click="onThumbClick(item.id)"
       >
         <img
           v-if="objectUrls[item.id]"
