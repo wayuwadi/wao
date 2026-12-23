@@ -2,7 +2,7 @@ import { fileUrl, type MaterializeChatImageRef, type Message } from '@/api/conve
 import { nativeEmoji } from '@/utils/chatEmoji'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import { chatImageType } from '@/utils/chatImage'
-import { savedImageIndices, type MessageSegment } from '@/utils/chatMessageSegments'
+import { savedImageIndices, stripImagePlaceholders, type MessageSegment } from '@/utils/chatMessageSegments'
 
 export interface ChatNoteAttachment {
   idx: number
@@ -218,7 +218,8 @@ function buildMessageContent(
 }
 
 function messageTextLine(m: Message): string {
-  const bodyLine = firstNonEmptyLine(m.body)
+  const hasInlineRich = Boolean(m.richBody && savedImageIndices(m.richBody).length > 0)
+  const bodyLine = firstNonEmptyLine(hasInlineRich ? stripImagePlaceholders(m.body) : m.body)
   if (bodyLine) return bodyLine
   if (m.richBody) return firstNonEmptyLine(extractHtmlSegmentText(m.richBody))
   return ''
