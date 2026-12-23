@@ -533,5 +533,47 @@ describe('知识库工作区', () => {
     expect(wrapper.find('.navigation-mask').exists()).toBe(false)
     expect(document.activeElement).toBe(wrapper.get('.mobile-toolbar button:first-child').element)
   })
+  it('右键菜单中「新增知识库」展示有效前置图标，与同级项对齐一致', async () => {
+    const { wrapper } = await setup()
+    await wrapper.get('.library-list').trigger('contextmenu')
+    await flushPromises()
+    const item = wrapper.get('[role="menuitem"][aria-label="新增知识库"]')
+    const icon = item.find('i')
+    expect(icon.exists()).toBe(true)
+    expect(icon.classes()).toContain('ri-book-2-line')
+    expect(icon.classes()).not.toContain('ri-book-add-line')
+    const trashIcon = wrapper.get('[role="menuitem"][aria-label="知识库回收站"]').find('i')
+    expect(trashIcon.exists()).toBe(true)
+  })
+  it('通过会话恢复进入已删除或无权限知识库时，加载完成后安全兜底回到小记', async () => {
+    useSessionStore().account = { accountId: 'account', member: { id: 'reader' } } as never
+    const data = seedDataStore()
+    data.loadStates.knowledge = 'loading'
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/knowledge', component: Workspace },
+        { path: '/notes', name: 'notes', component: Workspace },
+      ],
+    })
+    installKnowledgeResume(router, () => 'account:reader')
+    await router.push('/knowledge?kb=deleted-kb')
+    await router.push('/notes')
+    sessionStorage.setItem(
+      'wao-knowledge-session-location-v1:account:reader',
+      JSON.stringify({ kind: 'kb', kb: 'deleted-kb' }),
+    )
+    await router.push('/knowledge')
+    expect(router.currentRoute.value.query).toEqual({ kb: 'deleted-kb' })
+
+    const wrapper = mount(Workspace, {
+      attachTo: document.body,
+      global: { plugins: [router], stubs: { KnowledgeIconPicker: true, NotesView: true, teleport: true } },
+    })
+    data.loadStates.knowledge = 'loaded'
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/notes')
+    wrapper.unmount()
+  })
 })
 

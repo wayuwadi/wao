@@ -6,6 +6,8 @@ export interface ConfirmAction {
   description: string
   confirmLabel?: string
   danger?: boolean
+  confirmVariant?: 'primary' | 'danger' | 'success'
+  minimal?: boolean
   run: () => void | Promise<void>
 }
 

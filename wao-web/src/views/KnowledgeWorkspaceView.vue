@@ -4,7 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
-import { lastKnowledgeDocument } from '@/utils/knowledgeResume'
+import {
+  clearKnowledgeSessionLocation,
+  clearResumedKnowledgeTarget,
+  forgetKnowledgeResume,
+  isResumedKnowledgeTarget,
+  lastKnowledgeDocument,
+} from '@/utils/knowledgeResume'
 import { useKnowledgeVisibility } from '@/composables/knowledgeVisibility'
 import { toast } from '@/composables/toast'
 import type { ContextAction } from '@/types/contextAction'
@@ -29,6 +35,7 @@ import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import DocumentTagSummary from '@/components/knowledge/DocumentTagSummary.vue'
 import KnowledgeDirectoryTree from '@/components/knowledge/KnowledgeDirectoryTree.vue'
 import KnowledgeTrashDialog from '@/components/knowledge/KnowledgeTrashDialog.vue'
+import MoveDocDialog from '@/components/knowledge/MoveDocDialog.vue'
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { usePageVisibility } from '@/composables/pageVisibility'
@@ -188,6 +195,7 @@ async function open(kb = '', doc = '') {
 }
 const detail = ref<InstanceType<typeof KbDetailView> | null>(null)
 const chatDocument = ref('')
+const movingDoc = ref<{ docId: string; sourceKbId: string } | null>(null)
 const libraryMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 async function createInLibrary(id: string, action: string, parent?: string) {
   const generation = createGeneration
@@ -260,13 +268,57 @@ function showLibraryMenu(event: MouseEvent | KeyboardEvent, library?: KnowledgeB
     ...(node?.kind === 'doc' && (data.docById(node.id)?.pageType ?? 'document') === 'document'
       ? [{ id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line', run: () => { closeMobile(); chatDocument.value = node.id } }]
       : []),
+    ...(node?.kind === 'doc' && library && !library.notes && library.id !== 'kb-notes'
+      ? [{ id: 'move', label: '移动到...', icon: 'ri-folder-transfer-line', run: () => { closeMobile(); movingDoc.value = { docId: node.id, sourceKbId: library.id } } }]
+      : []),
     ...items,
-    { id: 'library', label: '新增知识库', icon: 'ri-book-add-line', separatorBefore: !!library, run: startCreate },
+    { id: 'library', label: '新增知识库', icon: 'ri-book-2-line', separatorBefore: !!library, run: startCreate },
     { id: 'trash', label: '知识库回收站', icon: 'ri-delete-bin-line', run: () => { closeMobile(); trashOpen.value = true } },
     ...(allowManagement && library && !node ? libraryActions(library) : []),
   ], anchor)
 }
-watch([pageVisible, () => route.fullPath], () => { libraryMenu.value?.close(); chatDocument.value = '' })
+watch([pageVisible, () => route.fullPath], () => { libraryMenu.value?.close(); chatDocument.value = ''; movingDoc.value = null })
+function onWorkspaceDocMoved(payload: { docId: string; sourceKbId: string; targetKbId: string; targetParent: string | null }) {
+  movingDoc.value = null
+  const targetKbName = data.kbById(payload.targetKbId)?.name || '目标知识库'
+  toast(`已移动到「${targetKbName}」`, 'ri-folder-transfer-line')
+}
+watch(
+  [
+    () => data.loadStates.knowledge,
+    () => data.loadStates.docs,
+    selected,
+    () => (typeof route.query.doc === 'string' ? route.query.doc : ''),
+    libraries,
+  ],
+  ([kbState, docState, kbId, docId]) => {
+    if (!kbId || !session.userId) return
+    const memberKey = `${session.account?.accountId ?? ''}:${session.userId}`
+    if (!isResumedKnowledgeTarget(memberKey, kbId, docId || undefined)) return
+    if (kbState === 'loaded') {
+      const visible = libraries.value.some(kb => kb.id === kbId)
+      if (!visible) {
+        forgetKnowledgeResume(memberKey, new Set([kbId]))
+        void router.replace('/notes')
+        return
+      }
+      if (!docId) {
+        clearResumedKnowledgeTarget(memberKey)
+        return
+      }
+    }
+    if (docId && docState === 'loaded') {
+      const doc = data.docById(docId)
+      if (!doc || doc.kbId !== kbId || data.isDocArchived(docId)) {
+        clearKnowledgeSessionLocation(memberKey)
+        void router.replace('/notes')
+        return
+      }
+      if (kbState === 'loaded') clearResumedKnowledgeTarget(memberKey)
+    }
+  },
+  { immediate: true },
+)
 function onShortcut(event: KeyboardEvent) {
   if (!pageVisible.value || section.value || selected.value || creating.value || confirmation.value || event.isComposing || event.altKey || event.shiftKey) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'j') {
@@ -424,6 +476,13 @@ async function create() {
     <ContextActionMenu ref="libraryMenu" />
     <ChatShareDialog v-if="chatDocument" :key="chatDocument" :source="{ kind: 'document', id: chatDocument }" @close="chatDocument = ''" />
     <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
+    <MoveDocDialog
+      v-if="movingDoc"
+      :doc-id="movingDoc.docId"
+      :source-kb-id="movingDoc.sourceKbId"
+      @moved="onWorkspaceDocMoved"
+      @close="movingDoc = null"
+    />
     <KnowledgeTrashDialog v-if="trashOpen" @close="trashOpen = false" @restored="data.refreshKnowledge()" />
     <SettingsDialogShell v-if="creating" title="新增知识库" width="520px" height="auto" :close-disabled="saving" @close="creating = false">
       <form class="create-form" @submit.prevent="create"><WaoField label="名称" required v-slot="field"><input :id="field.id" v-model="name" :disabled="saving" required autofocus /></WaoField><WaoField label="简介" v-slot="field"><textarea :id="field.id" v-model="description" :disabled="saving" rows="2" /></WaoField><KnowledgeIconPicker v-model="icon" :disabled="saving" /><p v-if="error" role="alert">{{ error }}</p><WaoButton type="submit" :loading="saving" :disabled="!name.trim()">{{ saving ? '创建中…' : '创建' }}</WaoButton></form>

@@ -723,10 +723,15 @@ describe('DrawingsGalleryView', () => {
     })
     try {
       await flushPromises()
-      // 卡片展示 Draw.io 徽标与安全 <img> 预览；目录树展示淡色 ri-flow-chart 图标
+      // 卡片展示 Draw.io 徽标与安全 <img> 预览；目录树为 Draw.io 与 Excalidraw 统一展示对齐的灰色小图标
       expect(wrapper.find('.engine-chip').text()).toContain('Draw.io')
       expect(wrapper.find('.drawio-preview-img').attributes('src')?.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true)
-      expect(wrapper.find('.rail-item-engine-icon.ri-flow-chart').exists()).toBe(true)
+      const railItems = wrapper.findAll('.rail-item')
+      expect(railItems).toHaveLength(2)
+      const drawioItem = railItems.find(item => item.text().includes('支付流程图'))!
+      const excalidrawItem = railItems.find(item => item.text().includes('20261201 ELC runtime'))!
+      expect(drawioItem.find('.rail-item-engine-icon.ri-flow-chart').exists()).toBe(true)
+      expect(excalidrawItem.find('.rail-item-engine-icon.ri-artboard-line').exists()).toBe(true)
 
       // 搜索第 5 条深层文字（超出前 4 条 keywords），依赖 searchableText 命中
       await wrapper.get('.search-box input').setValue('深层补偿对账')

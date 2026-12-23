@@ -20,6 +20,7 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
+import MoveDocDialog from '@/components/knowledge/MoveDocDialog.vue'
 import { useKnowledgeDeletion } from '@/composables/knowledgeDeletion'
 import { useConfirmAction } from '@/composables/confirmAction'
 import { vScrollIndicator } from '@/utils/scrollbar'
@@ -38,7 +39,7 @@ import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
 import { useDocumentTabs } from '@/stores/documentTabs'
-import { forgetKnowledgeResume } from '@/utils/knowledgeResume'
+import { forgetKnowledgeDocument, forgetKnowledgeResume } from '@/utils/knowledgeResume'
 import { useDocPresence } from '@/composables/docPresence'
 import { openEditorSelectionTask } from '@/composables/editorSelectionTask'
 import { dismissToast, toast } from '@/composables/toast'
@@ -1427,9 +1428,6 @@ async function locateCurrentDoc() {
   await nextTick()
   await focusTreeNode(`d:${docId.value}`)
 }
-async function moveCurrentDoc(folderId: string) {
-  if (docId.value && folderId) await moveNode(`f:${folderId}`, `d:${docId.value}`)
-}
 
 const treeSaveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 async function addFolder() {
@@ -1467,15 +1465,24 @@ function removeFolder(folderId: string) {
   if (!folder) return
   const targetKb = kbId.value
   const identity = currentIdentity()
-  confirmAction({ title: '删除文件夹', description: `将「${folder.name}」及其中全部文档（包括已归档）放入回收站？7 天内可恢复。`, confirmLabel: '移入回收站', run: async () => {
-    if (identity !== currentIdentity()) return
-    const removedDoc = base.value?.folderId === folderId || folder.docs.includes(docId.value ?? '') ? docId.value : null
-    try { await data.deleteFolder(targetKb, folderId) }
-    catch { throw new Error('删除失败，请先移出子分组后重试。目录和文档仍然保留。') }
-    if (identity !== currentIdentity()) return
-    if (removedDoc && docId.value === removedDoc && kbId.value === targetKb) await goHome()
-    toast(`已把「${folder.name}」放进回收站，7 天内可恢复`, 'ri-delete-bin-line')
-  } })
+  const memberKey = [session.account?.accountId, session.userId].join(':')
+  confirmAction({
+    title: '删除文件夹',
+    description: `确认删除 ${folder.name} 吗？`,
+    confirmLabel: '确认',
+    confirmVariant: 'success',
+    minimal: true,
+    run: async () => {
+      if (identity !== currentIdentity()) return
+      const removedDoc = base.value?.folderId === folderId || folder.docs.includes(docId.value ?? '') ? docId.value : null
+      try { await data.deleteFolder(targetKb, folderId) }
+      catch { throw new Error('删除失败，请先移出子分组后重试。目录和文档仍然保留。') }
+      if (identity !== currentIdentity()) return
+      for (const removedId of folder.docs) forgetKnowledgeDocument(memberKey, removedId)
+      if (removedDoc && docId.value === removedDoc && kbId.value === targetKb) await goHome()
+      toast(`已删除「${folder.name}」`, 'ri-delete-bin-line')
+    },
+  })
 }
 const confirmDeleteKb = useKnowledgeDeletion(confirmAction)
 function removeKb() {
@@ -1485,19 +1492,29 @@ function removeKb() {
 function removeDoc(id: string) {
   const title = data.docOf(id).title || '未命名文档'
   const identity = currentIdentity()
-  confirmAction({ title: '删除文档', description: `将「${title}」放入回收站？7 天内可恢复。`, confirmLabel: '移入回收站', run: async () => {
-    if (identity !== currentIdentity()) return
-    try { await data.deleteDoc(id) }
-    catch { throw new Error('删除失败，请先移出子节点后重试。文档仍然保留。') }
-    if (identity !== currentIdentity()) return
-    if (docId.value === id) await goHome()
-    toast(`已把「${title}」放进回收站，7 天内可恢复`, 'ri-delete-bin-line')
-  } })
+  const memberKey = [session.account?.accountId, session.userId].join(':')
+  confirmAction({
+    title: '删除文档',
+    description: `确认删除 ${title} 吗？`,
+    confirmLabel: '确认',
+    confirmVariant: 'success',
+    minimal: true,
+    run: async () => {
+      if (identity !== currentIdentity()) return
+      try { await data.deleteDoc(id) }
+      catch { throw new Error('删除失败，请先移出子节点后重试。文档仍然保留。') }
+      if (identity !== currentIdentity()) return
+      forgetKnowledgeDocument(memberKey, id)
+      if (docId.value === id) await goHome()
+      toast(`已删除「${title}」`, 'ri-delete-bin-line')
+    },
+  })
 }
 function archiveDoc(id: string) {
   const title = data.docOf(id).title || '未命名文档'
   const identity = currentIdentity()
   const targetKb = kbId.value
+  const memberKey = [session.account?.accountId, session.userId].join(':')
   confirmAction({ title: '归档文档', danger: false, confirmLabel: '归档', description: `归档「${title}」后正文会长期保留，可随时从“已归档”恢复。`, run: async () => {
     if (identity !== currentIdentity()) return
     await flushEmbeddedEditor()
@@ -1507,6 +1524,7 @@ function archiveDoc(id: string) {
     if (data.docPending(id) || data.saveState(`doc:${id}`).failed) throw new Error('请先保存文档再归档，当前草稿仍然保留。')
     if (!await data.archiveDoc(id)) throw new Error('文档归档失败，内容和目录未改变，请重试。')
     if (identity !== currentIdentity()) return
+    forgetKnowledgeDocument(memberKey, id)
     if (targetKb === kbId.value) archivedOpen.value = true
     toast(`已归档「${title}」`, 'ri-archive-line')
   } })
@@ -1727,7 +1745,6 @@ const kbSettings = reactive({ name: '', desc: '', icon: '', perm: '仅自己' })
 const kbSettingsBusy = ref(false)
 const kbSettingsError = ref('')
 const moveDocId = ref<string | null>(null)
-const moveFolderId = ref('')
 const directoryContext = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 const drawingShare = ref<{ id: string; title: string }>()
 async function createFromLibrary(id: string, action: string, parent?: string) {
@@ -1760,19 +1777,22 @@ function openDirectoryContext(event: MouseEvent | KeyboardEvent, node?: Director
 }
 const folderItems = [
   { id: 'rename', label: '重命名', icon: 'ri-edit-line' },
-  { id: 'delete', label: '移入回收站', icon: 'ri-delete-bin-line', danger: true },
+  { id: 'delete', label: '删除', icon: 'ri-delete-bin-line', danger: true },
 ]
 const docItems = [
   { id: 'rename', label: '重命名', icon: 'ri-edit-line' },
-  { id: 'move', label: '移动…', icon: 'ri-folder-transfer-line' },
+  { id: 'move', label: '移动到...', icon: 'ri-folder-transfer-line' },
   { id: 'template', label: '另存为模板…', icon: 'ri-file-copy-2-line' },
   { id: 'archive', label: '归档', icon: 'ri-archive-line' },
-  { id: 'delete', label: '移入回收站', icon: 'ri-delete-bin-line', danger: true },
+  { id: 'delete', label: '删除', icon: 'ri-delete-bin-line', danger: true },
 ]
 function directoryNodeItems(node: DirectoryNode) {
   if (node.kind === 'folder') return folderItems
   const document = data.docById(node.id)
-  const items = docItems.filter(item => item.id !== 'template' || (document?.pageType ?? 'document') === 'document')
+  const items = docItems.filter(item =>
+    (item.id !== 'template' || (document?.pageType ?? 'document') === 'document')
+    && (item.id !== 'move' || (!kb.value?.notes && kbId.value !== 'kb-notes')),
+  )
   if ((document?.pageType ?? 'document') === 'document') items.splice(1, 0, { id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line' })
   if (shareableDrawing(document)) items.splice(1, 0,
     { id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line' },
@@ -1813,7 +1833,6 @@ const homeOrderOptions = [
   { value: 'updated', label: '最近更新' },
   { value: 'title', label: '按名称' },
 ] as const
-const folderSelectOptions = computed(() => (kb.value?.folders ?? []).map(folder => ({ value: folder.id, label: folder.name })))
 const kbPermissionOptions = computed(() => [
   ...(kbSettings.perm.startsWith('双人:')
     ? [{ value: kbSettings.perm, title: kbSettings.perm, description: '仅当前双人共享成员可查看和编辑', icon: 'ri-user-shared-line' }]
@@ -1867,8 +1886,7 @@ async function docAction(action: string, id: string) {
   if (action === 'delete') { await removeDoc(id); return }
   if (action === 'archive') { await archiveDoc(id); return }
   if (action === 'move') {
-    moveDocId.value = id
-    moveFolderId.value = kb.value?.folders.find((folder) => folder.docs.includes(id))?.id || ''
+    if (!kb.value?.notes && kbId.value !== 'kb-notes') moveDocId.value = id
     return
   }
   await selectDoc(id)
@@ -1877,12 +1895,31 @@ async function docAction(action: string, id: string) {
   if (action === 'rename') { reading.value = false; await nextTick(); titleEl.value?.focus(); titleEl.value?.select() }
   if (action === 'template') openSaveTemplate()
 }
-async function confirmMove() {
-  if (!moveDocId.value || !moveFolderId.value) return
-  const generation = workspaceGeneration
-  await moveNode(`f:${moveFolderId.value}`, `d:${moveDocId.value}`)
-  if (generation !== workspaceGeneration) return
-  if (treeSaveState.value === 'saved') { folderOpen[`f:${moveFolderId.value}`] = true; moveDocId.value = null }
+async function prepareDocForMove(id: string): Promise<boolean> {
+  if (id === docId.value) {
+    await flushEmbeddedEditor()
+  }
+  if (data.docPending(id)) {
+    const ok = await data.persistDocNow(id)
+    if (!ok || data.docPending(id)) return false
+  }
+  return true
+}
+async function onDocMoved(payload: { docId: string; sourceKbId: string; targetKbId: string; targetParent: string | null }) {
+  moveDocId.value = null
+  const targetKbName = data.kbById(payload.targetKbId)?.name || '目标知识库'
+  if (payload.targetKbId === kbId.value && payload.targetParent) {
+    folderOpen[payload.targetParent] = true
+  }
+  if (docId.value === payload.docId && payload.targetKbId !== kbId.value) {
+    bypassGuardDocId = payload.docId
+    try {
+      await router.replace({ path: '/knowledge', query: { kb: payload.targetKbId, doc: payload.docId } })
+    } finally {
+      if (bypassGuardDocId === payload.docId) bypassGuardDocId = null
+    }
+  }
+  toast(`已移动到「${targetKbName}」`, 'ri-folder-transfer-line')
 }
 function openKbIconSettings() {
   openKbSettings()
@@ -1920,7 +1957,7 @@ watch([kbId, currentIdentity], () => {
   treePrefix = ''; lastTreeKeyAt = 0
   kbSettingsOpen.value = false; kbSettingsBusy.value = false; kbSettingsError.value = ''
   Object.assign(kbSettings, { name: '', desc: '', icon: '', perm: '仅自己' })
-  moveDocId.value = null; moveFolderId.value = ''; pendingMove = null
+  moveDocId.value = null; pendingMove = null
   endNodeDrag()
   treeSaveState.value = 'idle'; directoryError.value = ''
   renamingFolder.value = null; folderNameDraft.value = ''; folderRenameSaving.value = false; folderRenameError.value = ''
@@ -2126,7 +2163,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
                   {{ author.name }} · {{ characterCount.toLocaleString('zh-CN') }} 字<span v-if="characterCount"> · 约 {{ Math.max(1, Math.ceil(characterCount / 500)) }} 分钟阅读</span>
                 </div>
                 <div v-if="pageType === 'document'" class="more-width">文档宽度<NoteWidthSwitch v-model="contentWidth" label="文档宽度" /></div>
-                <div v-if="docId && !currentArchived" class="move-document more-move"><span>移动到</span><WaoSelect :model-value="currentFolderId" :options="folderSelectOptions" size="compact" align="end" :disabled="treeSaveState === 'saving'" aria-label="在更多菜单中移动当前文档到文件夹" @change="moveCurrentDoc($event); moreMenuOpen = false" /></div>
+                <button v-if="docId && !currentArchived && !kb.notes" @click="moreMenuOpen = false; moveDocId = docId"><i class="ri-folder-transfer-line"></i>移动到...</button>
                 <button v-if="pageType === 'document'" @click="moreMenuOpen = false; documentEditor?.openSearch()"><i class="ri-search-line"></i>查找文档内容</button>
                 <button v-if="pageType === 'document'" @click="copyMarkdown"><i class="ri-markdown-line"></i>复制 Markdown</button>
                 <button v-if="pageType === 'document'" @click="exportMarkdown"><i class="ri-download-2-line"></i>导出 Markdown</button>
@@ -2136,7 +2173,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
                 <button v-if="docId && pageType === 'document'" class="more-share" @click="moreMenuOpen = false; chatSource = { kind: 'document', id: docId }"><i class="ri-chat-forward-line"></i>分享到聊天</button>
                 <button v-if="pageType !== 'drawing'" class="more-share" @click="moreMenuOpen = false; openDocumentShare()"><i class="ri-links-line"></i>限时分享设置</button>
                 <button v-if="docId" @click="moreMenuOpen = false; currentArchived ? unarchiveDoc(docId) : archiveDoc(docId)"><i :class="currentArchived ? 'ri-inbox-unarchive-line' : 'ri-archive-line'"></i>{{ currentArchived ? '恢复到原文件夹' : '归档文档' }}</button>
-                <button class="danger" @click="moreMenuOpen = false; removeDoc(docId!)"><i class="ri-delete-bin-line"></i>删除这篇文档</button>
+                <button class="danger" @click="moreMenuOpen = false; removeDoc(docId!)"><i class="ri-delete-bin-line"></i>删除</button>
               </div>
             </div>
           </div>
@@ -2395,10 +2432,14 @@ onBeforeUnmount(() => { workspaceGeneration++ })
       </form>
       <template #footer><div class="knowledge-dialog-actions"><WaoButton v-if="!kb.notes" variant="danger" :disabled="kbSettingsBusy" @click="removeKb">删除知识库</WaoButton><span></span><WaoButton :disabled="kbSettingsBusy" @click="kbSettingsOpen = false">取消</WaoButton><WaoButton type="submit" form="knowledge-settings-form" variant="primary" :loading="kbSettingsBusy" :disabled="!kbSettings.name.trim()">保存</WaoButton></div></template>
     </SettingsDialogShell>
-    <SettingsDialogShell v-if="moveDocId" title="移动文档" icon="ri-folder-transfer-line" width="480px" height="auto" appearance="compact" :close-disabled="treeSaveState === 'saving'" @close="moveDocId = null">
-      <form id="knowledge-move-form" class="knowledge-dialog-form" @submit.prevent="confirmMove"><div class="knowledge-field-group"><span class="kb-perm-label">目标分组</span><WaoSelect v-model="moveFolderId" :options="folderSelectOptions" :disabled="treeSaveState === 'saving'" aria-label="目标分组" /></div><p v-if="treeSaveState === 'error'" class="dialog-error" role="alert">{{ directoryError || '移动失败，请重试。' }}</p></form>
-      <template #footer><div class="knowledge-dialog-actions"><WaoButton :disabled="treeSaveState === 'saving'" @click="moveDocId = null">取消</WaoButton><WaoButton type="submit" form="knowledge-move-form" variant="primary" :loading="treeSaveState === 'saving'" :disabled="!moveFolderId">移动</WaoButton></div></template>
-    </SettingsDialogShell>
+    <MoveDocDialog
+      v-if="moveDocId"
+      :doc-id="moveDocId"
+      :source-kb-id="kbId"
+      :before-move="() => prepareDocForMove(moveDocId!)"
+      @moved="onDocMoved"
+      @close="moveDocId = null"
+    />
     <SettingsDialogShell v-if="newDocFolderId && templatePickerOpen" title="新建文档" description="选择空白文档，或复用已有模板的正文结构。" icon="ri-file-add-line" width="680px" height="auto" appearance="compact" :close-disabled="creatingDoc" @close="newDocFolderId = null; templatePickerOpen = false">
       <section class="template-modal template-shell-body">
         <div v-if="templateLoading" class="template-state" aria-busy="true"></div>

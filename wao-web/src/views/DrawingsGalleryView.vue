@@ -1630,7 +1630,10 @@ onBeforeUnmount(() => {
                 @click="openDrawing(file)"
                 @contextmenu="openCardMenu($event, file)"
               >
-                <i v-if="isDrawioFile(file)" class="ri-flow-chart rail-item-engine-icon" aria-hidden="true" />
+                <i
+                  :class="[isDrawioFile(file) ? 'ri-flow-chart' : 'ri-artboard-line', 'rail-item-engine-icon']"
+                  aria-hidden="true"
+                />
                 <span>{{ file.title || '未命名草图' }}</span>
               </button>
               <p v-if="!group.files.length" class="rail-empty">暂无画板</p>
@@ -2369,10 +2372,15 @@ onBeforeUnmount(() => {
 .rail-group-head.drop-after::after,
 .rail-item.drop-after::after { bottom: 0; }
 .rail-item-engine-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
-  margin-right: 5px;
+  width: 14px;
+  margin-right: 6px;
   color: var(--wao-text-weak);
   font-size: var(--wao-font-caption);
+  line-height: 1;
 }
 .rail-item span {
   flex: 1;

@@ -20,12 +20,13 @@ import { useUiStore } from '@/stores/ui'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import DrawingShareDialog from '@/components/drawings/DrawingShareDialog.vue'
 import { listDrawingShares } from '@/api/drawingShare'
-import { apiCreateDocTemplate, apiMoveKnowledgeNode, apiPatchDocTemplate, fetchDocTemplates, fetchDoc } from '@/api/board'
+import { apiCreateDocTemplate, apiMoveDoc, apiMoveKnowledgeNode, apiPatchDocTemplate, fetchDocTemplates, fetchDoc } from '@/api/board'
 
 vi.mock('@/api/board', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/board')>()
   return {
     ...actual,
+    apiMoveDoc: vi.fn<typeof actual.apiMoveDoc>(),
     apiMoveKnowledgeNode: vi.fn<typeof actual.apiMoveKnowledgeNode>(),
     fetchDoc: vi.fn<typeof actual.fetchDoc>(),
     fetchDocTemplates: vi.fn<typeof actual.fetchDocTemplates>(),
@@ -342,20 +343,24 @@ describe('知识库详情目录体验', () => {
   })
 
   it('目录移动回执晚于账号切换时不回填原账号数据', async () => {
-    const wrapper = await mountView('/kb/k3?doc=d7')
+    const wrapper = await mountView('/kb/k3?doc=d7', false, true)
     const data = useDataStore(pinia)
     const original = JSON.parse(JSON.stringify(data.kbById('k3')))
-    let finishMove!: (value: typeof original) => void
-    vi.mocked(apiMoveKnowledgeNode).mockReturnValueOnce(new Promise(resolve => { finishMove = resolve }))
+    let finishMove!: (value: { doc: typeof data.docs.d7; sourceKb: typeof original; targetKb: typeof original; movedDocIds: string[] }) => void
+    vi.mocked(apiMoveDoc).mockReturnValueOnce(new Promise(resolve => { finishMove = resolve as typeof finishMove }))
     await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
-    await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').trigger('click')
-    const moveOption = [...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      .find(el => el.textContent?.trim() === original.folders[1].name)!
-    moveOption.click()
+    await [...wrapper.findAll('.doc-more-menu button')].find(btn => btn.text().includes('移动到...'))!.trigger('click')
+    await flushPromises()
+    const targetNode = document.body.querySelector<HTMLButtonElement>(`[data-move-target="f:${original.folders[1].id}"]`)!
+    targetNode.click()
+    await flushPromises()
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('.move-dialog-actions .wao-button--success')!
+    confirmBtn.click()
     await flushPromises()
     useSessionStore(pinia).account!.accountId = 'another-account'
     await flushPromises()
-    finishMove({ ...original, name: '旧账号的延迟目录回执' })
+    const staleKb = { ...original, name: '旧账号的延迟目录回执' }
+    finishMove({ doc: data.docs.d7!, sourceKb: staleKb, targetKb: staleKb, movedDocIds: ['d7'] })
     await flushPromises()
     expect(data.kbById('k3')!.name).not.toBe('旧账号的延迟目录回执')
     expect(wrapper.text()).not.toContain('目录移动未完成')
@@ -497,11 +502,13 @@ describe('知识库详情目录体验', () => {
     ;(row.querySelector('[aria-label="空分组的更多操作"]') as HTMLButtonElement).click()
     await flushPromises()
     const folderMenu = document.querySelector('[role="menu"][aria-label="空分组的更多操作"]')!
-    const remove = [...folderMenu.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === '移入回收站')!
+    const remove = [...folderMenu.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === '删除')!
     remove.click()
     await flushPromises()
     const dialog = wrapper.findComponent(ConfirmActionDialog)
     expect(deleteFolder).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('确认删除 空分组 吗？')
+    expect(document.body.textContent).not.toContain('7 天内可恢复')
     await dialog.props('action').run()
     await flushPromises()
     expect(deleteFolder).toHaveBeenCalledWith('k3', 'empty')
@@ -529,8 +536,10 @@ describe('知识库详情目录体验', () => {
     await flushPromises()
     const menu = document.querySelector('.wao-context-menu')!
     expect(menu.textContent).toContain('分享到聊天')
-    expect(menu.textContent).toEqual(expect.stringContaining('移动…'))
+    expect(menu.textContent).toEqual(expect.stringContaining('移动到...'))
     expect(menu.textContent).toEqual(expect.stringContaining('归档'))
+    expect(menu.textContent).toEqual(expect.stringContaining('删除'))
+    expect(menu.textContent).not.toContain('移入回收站')
     expect(menu.textContent).toEqual(expect.stringContaining('新建分组'))
     menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushPromises()
@@ -540,7 +549,8 @@ describe('知识库详情目录体验', () => {
     await flushPromises()
     const folderMenu = document.querySelector('.wao-context-menu')!
     expect(folderMenu.textContent).toEqual(expect.stringContaining('重命名'))
-    expect(folderMenu.textContent).toEqual(expect.stringContaining('移入回收站'))
+    expect(folderMenu.textContent).toEqual(expect.stringContaining('删除'))
+    expect(folderMenu.textContent).not.toContain('移入回收站')
     folderMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flushPromises()
     const source = tree.get('.doc-row.selected')
@@ -798,12 +808,18 @@ describe('知识库详情目录体验', () => {
     const target = data.kbById('k3')!.folders.find(folder => !folder.docs.includes('d7'))!
     const scrolling = HTMLElement.prototype.scrollIntoView
     HTMLElement.prototype.scrollIntoView = vi.fn()
-    const order = vi.mocked(apiMoveKnowledgeNode).mockImplementation(async (_kb, node, parent) => {
+    const move = vi.mocked(apiMoveDoc).mockImplementation(async (id, payload) => {
       const saved = JSON.parse(JSON.stringify(data.kbById('k3')!))
-      for (const folder of saved.folders) folder.docs = folder.docs.filter((id: string) => id !== node.slice(2))
-      saved.folders.find((f: { id: string }) => f.id === parent.slice(2)).docs.push(node.slice(2))
-      saved.directory = { [node]: parent }
-      return saved
+      for (const folder of saved.folders) folder.docs = folder.docs.filter((docId: string) => docId !== id)
+      const folderId = payload.targetParent!.slice(2)
+      saved.folders.find((f: { id: string }) => f.id === folderId).docs.push(id)
+      saved.directory = { [`d:${id}`]: payload.targetParent! }
+      return {
+        doc: { ...data.docs[id]!, kbId: payload.targetKbId, folderId },
+        sourceKb: saved,
+        targetKb: saved,
+        movedDocIds: [id],
+      }
     })
     try {
       await wrapper.get('[aria-label="搜索目录"]').trigger('click')
@@ -815,15 +831,21 @@ describe('知识库详情目录体验', () => {
       expect(wrapper.find('.doc-node.on').exists()).toBe(true)
       const original = (wrapper.get('.markdown-editor-stub').element as HTMLTextAreaElement).value
       await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
-      await wrapper.get('[aria-label="在更多菜单中移动当前文档到文件夹"]').trigger('click')
-      ;[...wrapper.findAll('[role="option"]').map(n => n.element as HTMLButtonElement), ...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-        .find(el => el.textContent?.trim() === target.name)!.click()
+      await [...wrapper.findAll('.doc-more-menu button')].find(btn => btn.text().includes('移动到...'))!.trigger('click')
       await flushPromises()
-      expect(order).toHaveBeenCalledWith('k3', 'd:d7', `f:${target.id}`, expect.any(String), undefined)
+      document.body.querySelector<HTMLButtonElement>(`[data-move-target="f:${target.id}"]`)!.click()
+      await flushPromises()
+      document.body.querySelector<HTMLButtonElement>('.move-dialog-actions .wao-button--success')!.click()
+      await flushPromises()
+      expect(move).toHaveBeenCalledWith('d7', {
+        targetKbId: 'k3',
+        targetParent: `f:${target.id}`,
+        beforeSibling: null,
+      })
       expect(data.kbById('k3')!.folders.find(folder => folder.id === target.id)?.docs).toContain('d7')
       expect((wrapper.get('.markdown-editor-stub').element as HTMLTextAreaElement).value).toBe(original)
       expect(wrapper.find('.doc-node.on').exists()).toBe(true)
-    } finally { HTMLElement.prototype.scrollIntoView = scrolling; order.mockReset() }
+    } finally { HTMLElement.prototype.scrollIntoView = scrolling; move.mockReset() }
   })
 
   it('从文档选区创建待办时不继承知识库项目并保留完整原文，并隔离不同选区草稿', async () => {
@@ -994,7 +1016,9 @@ describe('知识库详情目录体验', () => {
     await flushPromises()
     expect(remove).not.toHaveBeenCalled()
     let dialog = wrapper.findComponent(ConfirmActionDialog)
-    expect(dialog.props('action').description).toContain('7 天内可恢复')
+    expect(dialog.props('action').description).toBe('确认删除 健康重启：训练与恢复笔记 吗？')
+    expect(dialog.props('action').description).not.toContain('7 天内可恢复')
+    expect(dialog.props('action').minimal).toBe(true)
     dialog.vm.$emit('close')
     await flushPromises()
     expect(wrapper.findComponent(ConfirmActionDialog).exists()).toBe(false)
@@ -1715,6 +1739,91 @@ describe('知识库详情目录体验', () => {
 
     persistSpy.mockRestore()
     wrapper.unmount()
+  })
+
+  it('文档顶部更多菜单支持「移动到...」跨知识库移动并同步当前路由与目录', async () => {
+    const data = useDataStore(pinia)
+    const sourceKb = data.kbById('k3')!
+    const targetKb = data.kbById('k4')!
+    const updatedSource = {
+      ...sourceKb,
+      folders: sourceKb.folders.map(folder => ({ ...folder, docs: folder.docs.filter(id => id !== 'd7') })),
+    }
+    const targetFolder = targetKb.folders[0]!
+    const updatedTarget = {
+      ...targetKb,
+      folders: targetKb.folders.map(folder =>
+        folder.id === targetFolder.id ? { ...folder, docs: [...folder.docs, 'd7'] } : folder,
+      ),
+    }
+    vi.mocked(apiMoveDoc).mockResolvedValueOnce({
+      doc: { ...data.docs.d7!, kbId: 'k4', folderId: targetFolder.id },
+      sourceKb: updatedSource,
+      targetKb: updatedTarget,
+      movedDocIds: ['d7'],
+    })
+
+    const wrapper = await mountView('/kb/k3?doc=d7', false, true)
+    await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
+    await flushPromises()
+    const moveButton = [...wrapper.findAll('.doc-more-menu button')].find(btn => btn.text().includes('移动到...'))!
+    expect(moveButton).toBeTruthy()
+    await moveButton.trigger('click')
+    await flushPromises()
+
+    const picker = document.body.querySelector<HTMLButtonElement>('.kb-picker-trigger')!
+    expect(picker).toBeTruthy()
+    picker.click()
+    await flushPromises()
+    const targetOption = [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(opt => opt.textContent?.includes(targetKb.name))!
+    expect(targetOption).toBeTruthy()
+    targetOption.click()
+    await flushPromises()
+
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('.move-dialog-actions .wao-button--success')!
+    expect(confirmBtn.textContent?.trim()).toBe('确认')
+    confirmBtn.click()
+    await flushPromises()
+
+    expect(apiMoveDoc).toHaveBeenCalledWith('d7', {
+      targetKbId: 'k4',
+      targetParent: null,
+      beforeSibling: null,
+    })
+    expect(wrapper.vm.$router.currentRoute.value.path).toBe('/knowledge')
+    expect(wrapper.vm.$router.currentRoute.value.query).toEqual({ kb: 'k4', doc: 'd7' })
+    expect(data.docs.d7!.kbId).toBe('k4')
+  })
+
+  it('文档删除弹窗采用极简语雀风：黄色感叹号、确认删除文案与语义绿色确认按钮', async () => {
+    const data = useDataStore(pinia)
+    const deleteSpy = vi.spyOn(data, 'deleteDoc').mockResolvedValue(undefined)
+    const wrapper = await mountView('/kb/k3?doc=d7', false, true)
+    const title = data.docs.d7!.title
+
+    await wrapper.get('[aria-label="更多文档操作"]').trigger('click')
+    await flushPromises()
+    const deleteButton = [...wrapper.findAll('.doc-more-menu button')].find(btn => btn.text().trim() === '删除')!
+    expect(deleteButton).toBeTruthy()
+    await deleteButton.trigger('click')
+    await flushPromises()
+
+    const minimal = document.body.querySelector('.minimal-confirm')!
+    expect(minimal).toBeTruthy()
+    expect(minimal.querySelector('.minimal-confirm-icon.ri-error-warning-line')).toBeTruthy()
+    expect(minimal.textContent).toContain(`确认删除 ${title} 吗？`)
+    expect(minimal.textContent).not.toContain('放入回收站')
+    expect(minimal.textContent).not.toContain('7 天内可恢复')
+    expect(minimal.textContent).not.toContain('7 天后自动删除')
+
+    const buttons = [...minimal.querySelectorAll<HTMLButtonElement>('.confirmation-actions button')]
+    expect(buttons.map(btn => btn.textContent?.trim())).toEqual(['取消', '确认'])
+    expect(buttons[1]!.classList.contains('wao-button--success')).toBe(true)
+
+    buttons[1]!.click()
+    await flushPromises()
+    expect(deleteSpy).toHaveBeenCalledWith('d7')
   })
 
 })

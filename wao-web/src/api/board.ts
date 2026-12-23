@@ -450,6 +450,21 @@ export async function apiUnarchiveDoc(id: string): Promise<Doc> {
 /** 删除文档 —— 后端移入回收站，7 天内可恢复。 */
 export const apiDeleteDoc = (id: string) => del(`/api/docs/${id}`)
 
+export interface MoveDocPayload {
+  targetKbId: string
+  targetParent: string | null
+  beforeSibling?: string | null
+}
+export interface MoveDocResponse {
+  doc: Doc
+  sourceKb: KnowledgeBase
+  targetKb: KnowledgeBase
+  movedDocIds: string[]
+}
+/** 跨知识库或同知识库移动文档（含子树），返回最新文档与源/目标知识库目录快照。 */
+export const apiMoveDoc = (docId: string, payload: MoveDocPayload) =>
+  post<MoveDocResponse>(`/api/docs/${encodeURIComponent(docId)}/move`, payload)
+
 // ---------------- 文档模板与文档树排序 ----------------
 
 export const fetchDocTemplates = () => get<DocTemplate[]>('/api/doc-templates')

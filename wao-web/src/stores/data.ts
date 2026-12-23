@@ -52,7 +52,9 @@ import {
   apiMoveSubtask,
   apiPromoteSubtask,
   apiMoveTask,
+  apiMoveDoc,
   apiMoveKnowledgeNode,
+  type MoveDocResponse,
   apiReauthJob,
   apiUploadImage,
   apiUploadFile,
@@ -1583,6 +1585,77 @@ export const useDataStore = defineStore('data', () => {
     }
     folder.docs.push(id)
     return id
+  }
+
+  /** 跨知识库或同知识库移动文档（含子树），支持放到目标库根目录、分组或父文档下。 */
+  async function moveDoc(
+    docId: string,
+    targetKbId: string,
+    targetParent: string | null,
+    beforeSibling?: string | null,
+  ): Promise<MoveDocResponse | null> {
+    const existing = docs[docId]
+    const sourceKbId = existing?.kbId || kbs.value.find(kb => kb.folders.some(folder => folder.docs.includes(docId)))?.id
+    if (!sourceKbId || !targetKbId || sourceKbId === 'kb-notes' || targetKbId === 'kb-notes') return null
+    const generation = docMemberGeneration
+    const normalizedParent = targetParent && targetParent.trim() ? targetParent.trim() : null
+    const saved = await apiMoveDoc(docId, {
+      targetKbId,
+      targetParent: normalizedParent,
+      beforeSibling: beforeSibling ?? null,
+    })
+    if (generation !== docMemberGeneration) return null
+    const applyKbSnapshot = (snapshot: KnowledgeBase | undefined) => {
+      if (!snapshot?.id) return
+      const existingKb = kbById(snapshot.id)
+      const normalized: KnowledgeBase = {
+        ...snapshot,
+        folders: snapshot.folders.map(folder => ({ ...folder, docs: [...folder.docs] })),
+        directory: snapshot.directory ? { ...snapshot.directory } : {},
+        directoryOrder: snapshot.directoryOrder ? [...snapshot.directoryOrder] : undefined,
+      }
+      if (existingKb) Object.assign(existingKb, normalized)
+      else kbs.value.push(normalized)
+      kbLifecycleVersions[snapshot.id] = (kbLifecycleVersions[snapshot.id] ?? 0) + 1
+    }
+    applyKbSnapshot(saved.sourceKb)
+    if (saved.targetKb?.id && saved.targetKb.id !== saved.sourceKb?.id) {
+      applyKbSnapshot(saved.targetKb)
+    } else if (saved.targetKb?.id && !saved.sourceKb?.id) {
+      applyKbSnapshot(saved.targetKb)
+    }
+    knowledgeCatalogVersion++
+    const folderByDocId = new Map<string, string>()
+    for (const folder of saved.targetKb?.folders ?? []) {
+      for (const id of folder.docs) folderByDocId.set(id, folder.id)
+    }
+    const movedIds = new Set<string>([docId, ...(saved.movedDocIds ?? [])])
+    for (const id of movedIds) {
+      const current = docs[id]
+      const nextFolderId = folderByDocId.get(id) ?? (id === docId ? saved.doc?.folderId : current?.folderId)
+      if (id === docId && saved.doc) {
+        docs[id] = current
+          ? {
+              ...current,
+              ...saved.doc,
+              kbId: saved.doc.kbId || targetKbId,
+              folderId: nextFolderId ?? saved.doc.folderId,
+              bodyLoaded: saved.doc.bodyLoaded ?? current.bodyLoaded,
+              detailLoaded: saved.doc.detailLoaded ?? current.detailLoaded,
+              blocks: saved.doc.blocks?.length || current.bodyLoaded === false ? saved.doc.blocks : current.blocks,
+              content: saved.doc.content !== undefined ? saved.doc.content : current.content,
+            }
+          : { ...saved.doc, kbId: saved.doc.kbId || targetKbId, folderId: nextFolderId ?? saved.doc.folderId }
+      } else if (current) {
+        docs[id] = {
+          ...current,
+          kbId: targetKbId,
+          folderId: nextFolderId ?? current.folderId,
+        }
+      }
+      docLifecycleVersions[id] = (docLifecycleVersions[id] ?? 0) + 1
+    }
+    return saved
   }
 
   /** 服务端确认后合并目录；过期身份/已删除节点返回 false，接口失败原样抛出供界面重试。 */
@@ -3737,7 +3810,7 @@ export const useDataStore = defineStore('data', () => {
     docEdits, docConflicts, docDraftErrors, setDocEdit, flushLocalDocDraft, persistDocNow, restoreDocumentDraft, docOf, docPending, saveState, markSaving, markSaved,
     hasActualDocChanges, discardDocDraft, convergeDocRev, refreshDocRevForRetry, migrateLocalDocId, migrateLocalProjectId, migrateLocalKbId, migrateLocalFolderId, inspectUnsavedForUpgrade,
     useServerDoc, saveDocConflictCopy,
-    applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveKnowledgeNode,
+    applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveDoc, moveKnowledgeNode,
     addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc,
     archiveDoc, unarchiveDoc, refreshArchivedDocs,
     addKb, updateKb, deleteKb, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,

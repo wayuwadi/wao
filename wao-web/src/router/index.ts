@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { legacyCapabilityRedirect } from '@/utils/capabilityRoutes'
 import { desktopHost } from '@/utils/desktopHost'
 import { useSessionStore } from '@/stores/session'
+import { useDataStore } from '@/stores/data'
 
 export function legacyNotificationSettingsRedirect() {
   return { path: '/settings', query: { tab: 'notifications' }, replace: true } as const
@@ -360,10 +361,26 @@ router.beforeEach(async (to) => {
   return true
 })
 
-installKnowledgeResume(router, () => {
-  const session = useSessionStore()
-  return session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
-})
+installKnowledgeResume(
+  router,
+  () => {
+    const session = useSessionStore()
+    return session.userId ? `${session.account?.accountId ?? ''}:${session.userId}` : ''
+  },
+  (location) => {
+    if (location.kind !== 'kb') return true
+    const data = useDataStore()
+    if (data.loadStates.knowledge === 'loaded') {
+      const kb = data.kbById(location.kb)
+      if (!kb || kb.notes) return false
+    }
+    if (location.doc && data.loadStates.docs === 'loaded') {
+      const doc = data.docById(location.doc)
+      if (!doc || doc.kbId !== location.kb || data.isDocArchived(location.doc)) return false
+    }
+    return true
+  },
+)
 
 function syncDesktopActiveRoute(route: { path: string; meta?: Record<string, unknown> }) {
   const moduleName = typeof route.meta?.module === 'string' ? route.meta.module : null

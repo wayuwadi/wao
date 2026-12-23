@@ -1,7 +1,7 @@
 <script setup lang="ts">
 withDefaults(
   defineProps<{
-    variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
+    variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'success'
     type?: 'button' | 'submit' | 'reset'
     disabled?: boolean
     loading?: boolean
@@ -60,6 +60,15 @@ withDefaults(
 .wao-button--danger:hover:not(:disabled) {
   background: var(--wao-danger-bg);
   border-color: var(--wao-danger-strong);
+}
+.wao-button--success {
+  color: var(--wao-on-primary);
+  background: var(--wao-note-save);
+  border-color: var(--wao-note-save);
+}
+.wao-button--success:hover:not(:disabled) {
+  background: var(--wao-note-save-hover);
+  border-color: var(--wao-note-save-hover);
 }
 .wao-button i {
   font-size: 16px;
