@@ -3003,6 +3003,8 @@ describe('聊天发送与阅读', () => {
 
       expect(materializeSpy).toHaveBeenCalledWith('r', { target: 'note', attachments: [{ seq: 1, idx: 0 }] })
       expect(w.find('aside.im-drawer').exists()).toBe(false)
+      // 不出现二次确认、编辑或预览弹框，与转任务一致直接创建
+      expect(document.body.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')).toBeNull()
       expect(addNote).toHaveBeenCalledTimes(1)
       expect(addNote.mock.calls[0]?.[0]).toBe('图文说明\n\n![design.png](/api/images/img-note-1/raw)')
       expect(addNote.mock.calls[0]?.[1]).toBe('图文说明')

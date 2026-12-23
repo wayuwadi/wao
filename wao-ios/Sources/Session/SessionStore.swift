@@ -190,6 +190,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var syncingLocal = false
     @Published private(set) var lastSyncedAt: Date?
     @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
+    /// 聊天转小记失败后重试沿用同一 noteId（room + seqs 为键），弱网/超时重试不会重复创建；成功或排入本机队列后清除。
+    private var pendingChatNoteIDs: [String: String] = [:]
     struct ConversionUpdate: Equatable {
         let roomId: String
         let seqs: [Int]
@@ -616,6 +618,11 @@ final class Workspace: ObservableObject {
         return synced ? "已合并 \(seqs.count) 条消息并创建 1 条任务" : "已保存本机待办（\(seqs.count) 条消息），联网后自动同步"
     }
 
+    nonisolated static func chatNoteRetryKey(room: String, seqs: [Int]) -> String {
+        room + "|" + seqs.sorted().map(String.init).joined(separator: ",")
+    }
+
+    /// 聊天转小记：单条与多选共用，不弹编辑器、不二次确认，直接按规则生成并保存（离线则本机排队）。
     func collectMessagesToNote(
         _ messages: [Message],
         in room: String,
@@ -661,7 +668,11 @@ final class Workspace: ObservableObject {
             throw APIError.server("选中的消息没有可保存内容")
         }
         let seqs = actionable.map(\.seq)
+        let retryKey = Self.chatNoteRetryKey(room: room, seqs: seqs)
+        let noteId = pendingChatNoteIDs[retryKey] ?? String.requestID
+        pendingChatNoteIDs[retryKey] = noteId
         let draft = NoteDraft(
+            id: noteId,
             title: built.title,
             text: built.markdown,
             sourceRoom: room,
@@ -670,6 +681,7 @@ final class Workspace: ObservableObject {
             disableAutoAi: true
         )
         let (_, synced) = try await saveNoteLocalFirst(draft)
+        pendingChatNoteIDs[retryKey] = nil
         if seqs.count > 1 {
             return synced ? "已合并 \(seqs.count) 条消息并存为 1 条小记" : "已保存本机小记（\(seqs.count) 条消息），联网后自动同步"
         }

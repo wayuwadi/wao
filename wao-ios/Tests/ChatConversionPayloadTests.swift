@@ -271,6 +271,11 @@ import Testing
         #expect(singleJson["autoPolish"] as? Bool == false)
         #expect(singleJson["autoImage"] == nil)
 
+        // 直接创建的重试键与 seq 顺序/重复无关，保证弱网重试沿用同一 noteId
+        #expect(Workspace.chatNoteRetryKey(room: "room1", seqs: [30, 10, 20]) == "room1|10,20,30")
+        #expect(Workspace.chatNoteRetryKey(room: "room1", seqs: [12]) == "room1|12")
+        #expect(Workspace.chatNoteRetryKey(room: "room1", seqs: [12]) != Workspace.chatNoteRetryKey(room: "room2", seqs: [12]))
+
         // Over 50 images chunk into 50 + 5 requests
         final class ChunkMockProtocol: URLProtocol, @unchecked Sendable {
             static var batchSizes: [Int] = []

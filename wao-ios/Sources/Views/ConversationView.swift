@@ -10,7 +10,6 @@ struct ConversationView: View {
     @Environment(\.scenePhase) private var phase
     @State private var searching = false
     @State private var editing: Message?
-    @State private var noteDraft: NoteDraft?
     @State private var recalling: Message?
     @State private var conversionDetail: [MessageConversionItem]?
     @State private var openingNoteID: String?
@@ -202,10 +201,6 @@ struct ConversationView: View {
         }
         .sheet(isPresented: $searching) {
             ChatHistory(room: chat.id, live: timeline.messages)
-                .preferredColorScheme(.light)
-        }
-        .sheet(item: $noteDraft, onDismiss: space.refreshDrafts) { draft in
-            NoteEditor(draft: draft) {}
                 .preferredColorScheme(.light)
         }
         .sheet(isPresented: Binding(get: { conversionDetail != nil }, set: { if !$0 { conversionDetail = nil } })) {
@@ -563,7 +558,7 @@ struct ConversationView: View {
         case .recall: recalling = message
         case .collect: Task { await perform(.collect, on: message) }
         case .note:
-            Task { await prepareNote(for: message) }
+            Task { await saveMessageToNote(message) }
         case .restore:
             guard let text = recovered[message.seq] else { return }
             guard draft.voice == nil else { notice = "请先处理输入框里的语音"; return }
@@ -851,41 +846,26 @@ struct ConversationView: View {
         }
     }
 
-    private func prepareNote(for message: Message) async {
+    /// 单条转小记：与多选转小记、转任务一致，直接创建并以轻量 toast 反馈，不再弹出 NoteEditor。
+    /// 失败时给出可重试的提示；重试沿用同一 noteId（见 Workspace.collectMessagesToNote），不会重复建。
+    private func saveMessageToNote(_ message: Message) async {
         guard processing.insert(message.seq).inserted else { return }
         defer { processing.remove(message.seq) }
         guard let current = timeline.messages.first(where: { $0.seq == message.seq }),
               !current.recalled else { return }
         let files = ChatConversionPayload.attachments(for: current, in: timeline.files)
         guard !current.body.trimmed.isEmpty || !files.isEmpty else { return }
-        let imageFiles = files.filter(\.isImage)
-        var imageUrls: [String: String] = [:]
-        if !imageFiles.isEmpty {
-            guard space.network.isOnline else {
-                notice = "转存包含图片的消息需要联网"
-                return
-            }
-            do {
-                imageUrls = try await space.api.materializeChatImages(room: chat.id, target: "note", attachments: imageFiles)
-            } catch {
-                notice = "转小记失败：" + error.localizedDescription
-                return
-            }
+        do {
+            let msg = try await space.collectMessagesToNote(
+                [current],
+                in: chat.id,
+                roomTitle: chat.name,
+                attachmentsBySeq: timeline.files
+            )
+            showToast(msg)
+        } catch {
+            notice = "转小记失败：" + error.localizedDescription + "，请稍后重试"
         }
-        let built = ChatConversionPayload.buildNote(
-            messages: [current],
-            room: chat.id,
-            roomTitle: chat.name,
-            filesBySeq: [current.seq: files],
-            imageUrls: imageUrls
-        )
-        noteDraft = NoteDraft(
-            title: built.title,
-            text: built.markdown,
-            sourceRoom: chat.id,
-            sourceSeq: message.seq,
-            disableAutoAi: true
-        )
     }
 
     private func perform(_ action: MessageBubble.Action, on message: Message) async {

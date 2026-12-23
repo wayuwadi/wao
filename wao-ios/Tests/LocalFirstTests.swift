@@ -710,5 +710,88 @@ private final class StubURLProtocol: URLProtocol {
         #expect(batchCalls.contains(where: { $0.kind == "note" && $0.seqs == [20, 21] }))
         #expect(batchCalls.contains(where: { $0.kind == "todo" && $0.seqs == [20, 21] }))
     }
+
+    /// 单条聊天转小记不再弹 NoteEditor：直接创建并带 sourceConversation；
+    /// 失败后重试沿用同一 noteId，成功后再次转小记才使用新 id。
+    @MainActor @Test func chatSingleNoteCreatesDirectlyAndRetriesWithSameNoteId() async throws {
+        func readBody(_ req: URLRequest) -> Data {
+            if let body = req.httpBody, !body.isEmpty { return body }
+            guard let stream = req.httpBodyStream else { return Data() }
+            stream.open()
+            defer { stream.close() }
+            var data = Data()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buf, maxLength: buf.count)
+                if count <= 0 { break }
+                data.append(buf, count: count)
+            }
+            return data
+        }
+
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: true)
+        var putIds: [String] = []
+        var putSourceSeqs: [[Int]] = []
+        var failNext = true
+
+        let api = makeClient { req in
+            let path = req.url?.path ?? ""
+            if req.httpMethod == "PUT", path.hasPrefix("/api/docs/notes/") {
+                let id = String(path.dropFirst("/api/docs/notes/".count))
+                putIds.append(id)
+                if failNext {
+                    failNext = false
+                    return (500, self.envelope("null", code: 50000, message: "服务暂时不可用"))
+                }
+                let obj = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+                if let source = obj["sourceConversation"] as? [String: Any] {
+                    putSourceSeqs.append(source["seqs"] as? [Int] ?? [])
+                }
+                let markdown = (obj["content"] as? [String: Any])?["markdown"] as? String ?? ""
+                let resp: [String: Any] = [
+                    "code": 0,
+                    "data": [
+                        "id": id,
+                        "kbId": "kb-notes",
+                        "folderId": "kb-notes-f",
+                        "title": obj["title"] as? String ?? "",
+                        "author": "demo",
+                        "rev": 1,
+                        "content": ["version": 1, "markdown": markdown],
+                    ],
+                ]
+                return (200, try! JSONSerialization.data(withJSONObject: resp))
+            }
+            return (200, self.envelope("[]"))
+        }
+
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: net)
+        let message = Message(seq: 31, senderId: "peer", author: "小雨", body: "下午两点河边见", createdAt: "2026-12-22T09:00:00", recalled: false, revision: 0)
+        var timeline = Timeline()
+        timeline.merge(MessagePage(reactions: [], messages: [message], attachments: [], conversions: []))
+        space.storeTimeline(timeline, in: "chat")
+
+        // 第一次失败：抛出可重试错误，不落地小记
+        do {
+            _ = try await space.collectMessagesToNote([message], in: "chat", roomTitle: "小雨")
+            Issue.record("首次服务端失败应抛出错误")
+        } catch {
+            #expect(!error.localizedDescription.isEmpty)
+        }
+        // 重试：直接成功，toast 文案与多选一致，并沿用同一 noteId、携带 sourceConversation
+        let retryMsg = try await space.collectMessagesToNote([message], in: "chat", roomTitle: "小雨")
+        #expect(retryMsg == "已存为小记")
+        #expect(putIds.count == 2)
+        #expect(Set(putIds).count == 1)
+        #expect(putSourceSeqs == [[31]])
+
+        // 成功后再次转小记（菜单为「再次转小记」）使用新的 noteId
+        let again = try await space.collectMessagesToNote([message], in: "chat", roomTitle: "小雨")
+        #expect(again == "已存为小记")
+        #expect(putIds.count == 3)
+        #expect(putIds[2] != putIds[0])
+    }
 }
 #endif
