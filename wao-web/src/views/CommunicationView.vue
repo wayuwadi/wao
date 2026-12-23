@@ -548,22 +548,45 @@ onBeforeUnmount(() => {
               <ChatAvatarImage :src="directAvatar(r)">{{ name(r).slice(0, 1) }}</ChatAvatarImage>
               <PresenceBadge dot :state="store.presenceFor(directPeer(r)?.memberId)" />
             </span>
-            <span class="im-grow"
-              ><b class="im-clip im-row-title"
-                ><span class="im-clip">{{ name(r) }}</span>
-                <i v-if="r.flagged" class="ri-flag-line" />
-                <small v-if="r.label">{{ r.label }}</small></b
-              ><small class="im-clip">{{
-                store.roomPreview(r) || '开始聊天吧'
-              }}</small></span
-            >
-            <span class="im-end"
-              ><small>{{ r.updatedAt.slice(11, 16) }}</small
-              ><strong v-if="r.unread || r.manualUnread" class="im-badge">{{ r.unread || '•' }}</strong
-              ><i
-                v-else-if="r.pinned || r.muted"
-                :class="r.pinned ? 'ri-pushpin-line' : 'ri-notification-off-line'"
-            /></span>
+            <span class="im-grow im-contact-body">
+              <span class="im-contact-head">
+                <b class="im-clip im-row-title"
+                  ><span class="im-clip">{{ name(r) }}</span>
+                  <i v-if="r.flagged" class="ri-flag-line" />
+                  <small v-if="r.label">{{ r.label }}</small></b
+                ><small class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
+              </span>
+              <span class="im-contact-foot">
+                <small class="im-clip im-preview">{{ store.roomPreview(r) || '开始聊天吧' }}</small>
+                <span v-if="r.pinned || r.muted || r.unread || r.manualUnread" class="im-status"
+                  ><i
+                    v-if="r.pinned"
+                    class="im-flag im-flag-pin ri-pushpin-line"
+                    role="img"
+                    aria-label="已置顶"
+                    title="已置顶"
+                  /><i
+                    v-if="r.muted"
+                    class="im-flag im-flag-mute ri-notification-off-line"
+                    role="img"
+                    aria-label="消息免打扰"
+                    title="消息免打扰"
+                  /><strong
+                    v-if="r.unread"
+                    class="im-badge"
+                    :class="{ 'im-badge-muted': r.muted }"
+                    :aria-label="r.unread + ' 条未读'"
+                    >{{ r.unread }}</strong
+                  ><strong
+                    v-else-if="r.manualUnread"
+                    class="im-badge im-badge-dot"
+                    :class="{ 'im-badge-muted': r.muted }"
+                    role="img"
+                    aria-label="标记为未读"
+                  ></strong
+                ></span>
+              </span>
+            </span>
           </button>
         </div>
 
