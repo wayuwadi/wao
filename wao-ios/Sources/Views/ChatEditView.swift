@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatEditView: View {
     let room: String
     let message: Message
+    var files: [Attachment] = []
     let refreshMessage: () async -> Void
     let confirmed: (MessageChange) -> Void
     @EnvironmentObject private var space: Workspace
@@ -13,6 +14,10 @@ struct ChatEditView: View {
     @State private var saving = false
     @State private var problem: String?
     @State private var storageProblem = false
+
+    private var initialDraftText: String {
+        ChatRichMedia.editableDraftText(for: message, files: files)
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,13 +35,39 @@ struct ChatEditView: View {
                         }
                     }
                     if !message.inlineImages.isEmpty {
-                        Text("保存后原图片将按顺序显示在文字下方。").font(.footnote)
-                    } else if let rich = message.richBody, !rich.isEmpty && rich != ChatEmoji.outgoing(message.draftText).html {
-                        Text("将按纯文字保存，原附件保留。").font(.footnote)
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.wao)
+                                .padding(.top, 1)
+                            Text("包含 \(message.inlineImages.count) 张原图 · 保留 [图片 #1] 等占位可维持段落位置，删去占位时原图仍保留在文字下方")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.wao.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.wao.opacity(0.22), lineWidth: 0.75)
+                        }
+                        .accessibilityIdentifier("editInlineMediaHint")
+                    } else if let rich = message.richBody, !rich.isEmpty && rich != ChatEmoji.outgoing(initialDraftText).html {
+                        Text("将按纯文字保存，原附件保留。").font(.footnote).foregroundStyle(.secondary)
                     }
                     TextEditor(text: $text)
                         .onChange(of: text) { persist() }
-                        .focused($focused).disabled(saving).accessibilityIdentifier("editMessageText")
+                        .focused($focused)
+                        .disabled(saving)
+                        .padding(6)
+                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(FeishuSheetPalette.divider, lineWidth: 1)
+                        }
+                        .accessibilityIdentifier("editMessageText")
                     Button("放弃修改", role: .destructive) {
                         do { try space.drafts.storeEdit(nil, room: room, seq: message.seq); dismiss() }
                         catch { storageProblem = true }
@@ -45,12 +76,13 @@ struct ChatEditView: View {
                 if let problem { ErrorBanner(message: problem) }
                 if storageProblem { ErrorBanner(message: "无法保护本机草稿，请先复制文字") }
             }.padding()
+             .background(FeishuSheetPalette.background.ignoresSafeArea())
              .navigationTitle("编辑消息").navigationBarTitleDisplayMode(.inline)
              .toolbar {
                  ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(saving || storageProblem) }
                  ToolbarItem(placement: .confirmationAction) {
                      Button(saving ? "保存中…" : "保存") { Task { await save() } }
-                         .disabled(saving || revision != message.revision || text.trimmed.isEmpty || text == message.draftText || message.recalled)
+                         .disabled(saving || revision != message.revision || text.trimmed.isEmpty || text == initialDraftText || message.recalled)
                  }
              }
         }
@@ -58,7 +90,7 @@ struct ChatEditView: View {
         .onAppear {
             do {
                 let saved = try space.drafts.edit(room, seq: message.seq)
-                text = saved?.text ?? message.draftText
+                text = saved?.text ?? initialDraftText
                 revision = saved?.revision ?? message.revision
                 focused = true
             } catch { problem = "无法读取编辑草稿，请重新打开" }
@@ -67,7 +99,7 @@ struct ChatEditView: View {
 
     private func persist() {
         guard let revision else { return }
-        let edit = text == message.draftText ? nil : ChatEdit(revision: revision, text: text)
+        let edit = text == initialDraftText ? nil : ChatEdit(revision: revision, text: text)
         do { try space.drafts.storeEdit(edit, room: room, seq: message.seq); storageProblem = false }
         catch { storageProblem = true }
     }
@@ -78,8 +110,8 @@ struct ChatEditView: View {
         saving = true
         defer { saving = false }
         do {
-            try await space.api.change(room, message: message, edit: edit)
-            confirmed(MessageChange(message, edit: edit))
+            try await space.api.change(room, message: message, edit: edit, files: files)
+            confirmed(MessageChange(message, edit: edit, files: files))
             try? space.drafts.storeEdit(nil, room: room, seq: message.seq)
             dismiss()
         } catch {

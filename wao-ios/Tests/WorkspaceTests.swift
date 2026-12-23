@@ -172,10 +172,11 @@ import UIKit
         var first = page.messages[0]
         first.richBody = #"<span data-chat-attachment="2"></span>"#
         let change = MessageChange(first, edit: ChatEdit(revision: first.revision, text: "新文字<"))
+        #expect(change.body == "新文字<\n[图片 #1]")
         #expect(change.richBody?.contains("新文字&lt;") == true)
         #expect(change.richBody?.contains(#"data-chat-attachment="2""#) == true)
         timeline.confirm(change, seq: 1)
-        #expect(timeline.messages[1].quote == "新文字<")
+        #expect(timeline.messages[1].quote == "新文字<\n[图片 #1]")
         timeline.confirm(MessageChange(timeline.messages[0], edit: nil), seq: 1)
         timeline.merge(page)
         #expect(timeline.messages[0].recalled)

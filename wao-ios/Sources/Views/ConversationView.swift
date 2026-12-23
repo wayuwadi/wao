@@ -269,7 +269,8 @@ struct ConversationView: View {
         }
         .sheet(item: $editing) { message in
             let current = timeline.messages.first { $0.seq == message.seq } ?? message
-            ChatEditView(room: chat.id, message: current, refreshMessage: { await reloadMessage(message.seq) }) { change in
+            let currentFiles = timeline.files[current.seq] ?? []
+            ChatEditView(room: chat.id, message: current, files: currentFiles, refreshMessage: { await reloadMessage(message.seq) }) { change in
                 confirm(change, message: message)
             }
             .preferredColorScheme(.light)
@@ -542,6 +543,15 @@ struct ConversationView: View {
                 }
             }
             .onChange(of: jump) { proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: ready) {
+                guard ready else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo("end", anchor: .bottom)
+                    try? await Task.sleep(for: .milliseconds(250))
+                    proxy.scrollTo("end", anchor: .bottom)
+                }
+            }
             .onChange(of: scrollID) {
                 if let scrollID { proxy.scrollTo(scrollID, anchor: .top); self.scrollID = nil }
             }

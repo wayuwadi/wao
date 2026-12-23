@@ -394,8 +394,7 @@ struct TodoDraft: Codable, Identifiable, Equatable {
             draft.title = built.title
             draft.desc = built.desc
         } else {
-            let bodyLine = message.body.split(whereSeparator: \.isNewline)
-                .map { String($0).trimmed }.first { !$0.isEmpty } ?? ""
+            let bodyLine = ChatRichMedia.cleanTitleLine(for: message)
             if !bodyLine.isEmpty {
                 draft.title = String(bodyLine.prefix(80))
             } else if let name = message.fileName?.trimmed, !name.isEmpty,
@@ -404,7 +403,10 @@ struct TodoDraft: Codable, Identifiable, Equatable {
             } else {
                 draft.title = "图片待办"
             }
-            draft.desc = [message.author + " · " + message.createdAt, message.body]
+            let cleanBody = message.hasInlineAttachments
+                ? ChatRichMedia.stripImagePlaceholders(message.body)
+                : message.body
+            draft.desc = [message.author + " · " + message.createdAt, cleanBody]
                 .filter { !$0.trimmed.isEmpty }.joined(separator: "\n\n")
         }
         draft.sourceRoom = room

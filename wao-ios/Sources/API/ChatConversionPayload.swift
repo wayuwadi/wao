@@ -94,11 +94,20 @@ enum ChatConversionPayload {
         attachments: [Attachment],
         imageUrls: [String: String]
     ) -> String {
+        let segments = ChatRichMedia.buildExportSegments(message: message, files: attachments)
         var parts: [String] = []
-        let body = message.body.trimmed
-        if !body.isEmpty { parts.append(body) }
-        for att in attachments {
-            parts.append(formatAttachmentMarkdown(room: room, seq: message.seq, att: att, imageUrls: imageUrls))
+        for segment in segments {
+            switch segment {
+            case .text(let text):
+                let clean = text.trimmed
+                if !clean.isEmpty { parts.append(clean) }
+            case .images(let items):
+                for att in items {
+                    parts.append(formatAttachmentMarkdown(room: room, seq: message.seq, att: att, imageUrls: imageUrls))
+                }
+            case .file(let att):
+                parts.append(formatAttachmentMarkdown(room: room, seq: message.seq, att: att, imageUrls: imageUrls))
+            }
         }
         return parts.joined(separator: "\n\n").trimmed
     }
@@ -142,7 +151,7 @@ enum ChatConversionPayload {
 
         var title = ""
         for message in valid {
-            let line = firstNonEmptyLine(message.body)
+            let line = ChatRichMedia.cleanTitleLine(for: message)
             if !line.isEmpty {
                 title = String(line.prefix(maxTitleLength))
                 break
@@ -193,7 +202,7 @@ enum ChatConversionPayload {
             let imageCount = atts.filter(\.isImage).count
             let fallback = String((roomName.isEmpty ? "未命名小记" : "\(roomName) · 讨论记录").prefix(maxTitleLength))
             let title: String
-            let bodyLine = firstNonEmptyLine(only.body)
+            let bodyLine = ChatRichMedia.cleanTitleLine(for: only)
             let meaningfulAtt = pickAttachmentTitle(atts)
             if !bodyLine.isEmpty {
                 title = truncateNoteTitle(bodyLine)
@@ -220,7 +229,7 @@ enum ChatConversionPayload {
             }
             return "[\(message.seq)] \(message.author) · \(content)"
         }
-        let hasAnyText = valid.contains { !firstNonEmptyLine($0.body).isEmpty }
+        let hasAnyText = valid.contains { !ChatRichMedia.cleanTitleLine(for: $0).isEmpty }
         let allAttachments = valid.flatMap { attachments(for: $0, in: filesBySeq) }
         let meaningfulAtt = pickAttachmentTitle(allAttachments)
         let imageCount = allAttachments.filter(\.isImage).count

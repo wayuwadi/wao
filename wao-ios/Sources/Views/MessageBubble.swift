@@ -141,18 +141,49 @@ struct MessageBubble: View {
                         } else if let card = ChatCard(body: message.body, rich: message.richBody, files: files) {
                             ChatCardView(card: card, room: room).id(message.revision)
                         } else {
-                            if !message.body.isEmpty {
-                                LinkableMessageText(
-                                    body: message.body,
-                                    richBody: message.richBody,
-                                    linksEnabled: !selecting,
-                                    tone: mine ? .outgoingBubble : .standard
-                                )
-                                .lineSpacing(3)
-                            }
-                            ForEach(files) { file in
-                                FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
-                                    .id("\(file.idx)-\(message.revision)")
+                            let segments = ChatRichMedia.buildBubbleSegments(message: message, files: files)
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                                    switch segment {
+                                    case .plainText(let body, let rich):
+                                        LinkableMessageText(
+                                            body: body,
+                                            richBody: rich,
+                                            linksEnabled: !selecting,
+                                            tone: mine ? .outgoingBubble : .standard
+                                        )
+                                        .lineSpacing(3)
+                                    case .richText(let tokens):
+                                        let needsExtraTop = index > 0 && {
+                                            if case .richText = segments[index - 1] { return false }
+                                            return true
+                                        }()
+                                        ChatRichParagraphSegmentView(
+                                            seq: message.seq,
+                                            tokens: tokens,
+                                            linksEnabled: !selecting,
+                                            tone: mine ? .outgoingBubble : .standard,
+                                            onOpenAttachment: { idx in
+                                                if let file = files.first(where: { $0.idx == idx && $0.isImage }) {
+                                                    openPhoto(file)
+                                                }
+                                            }
+                                        )
+                                        .padding(.top, needsExtraTop ? 4 : 0)
+                                    case .compactImages(let items):
+                                        CompactImageStripView(
+                                            seq: message.seq,
+                                            items: items,
+                                            room: room,
+                                            nonce: message.nonce,
+                                            openPhoto: openPhoto
+                                        )
+                                        .id("\(message.seq)-\(message.revision)-compact-\(index)")
+                                    case .classicFile(let file):
+                                        FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
+                                            .id("\(file.idx)-\(message.revision)")
+                                    }
+                                }
                             }
                         }
                     }
@@ -272,7 +303,8 @@ struct FileView: View {
                 else { Label("播放视频", systemImage: "play.circle.fill").padding(8) }
             } else if let image = image ?? pictures.cached(imageKey) {
                 Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: 218, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(maxWidth: 218, maxHeight: 240)
             } else if isImage {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10).fill(.secondary.opacity(0.08))
@@ -368,6 +400,166 @@ struct FileView: View {
         } catch {
             cleanup()
             if !Task.isCancelled { problem = "附件加载失败，点按重试" }
+        }
+    }
+}
+
+struct CompactImageStripView: View {
+    let seq: Int
+    let items: [ChatNumberedAttachment]
+    let room: String
+    let nonce: String?
+    let openPhoto: (Attachment) -> Void
+
+    private let spacing: CGFloat = 6
+
+    var body: some View {
+        if items.count == 1, let single = items.first {
+            CompactThumbnailTile(
+                seq: seq,
+                item: single,
+                room: room,
+                nonce: nonce,
+                fixedSquareSize: nil,
+                openPhoto: openPhoto
+            )
+        } else {
+            let columnsCount = (items.count == 2 || items.count == 4) ? 2 : 3
+            let cellSize: CGFloat = columnsCount == 2 ? 84 : 76
+            let columns = Array(repeating: GridItem(.fixed(cellSize), spacing: spacing), count: columnsCount)
+            let gridWidth = CGFloat(columnsCount) * cellSize + CGFloat(columnsCount - 1) * spacing
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+                ForEach(items) { item in
+                    CompactThumbnailTile(
+                        seq: seq,
+                        item: item,
+                        room: room,
+                        nonce: nonce,
+                        fixedSquareSize: cellSize,
+                        openPhoto: openPhoto
+                    )
+                }
+            }
+            .frame(width: gridWidth, alignment: .leading)
+        }
+    }
+}
+
+private struct CompactThumbnailTile: View {
+    let seq: Int
+    let item: ChatNumberedAttachment
+    let room: String
+    let nonce: String?
+    let fixedSquareSize: CGFloat?
+    let openPhoto: (Attachment) -> Void
+
+    @EnvironmentObject private var space: Workspace
+    @EnvironmentObject private var pictures: ChatPictures
+    @State private var image: UIImage?
+    @State private var loading = false
+    @State private var failed = false
+
+    private var imageKey: String {
+        item.attachment.previewKey(room: room, nonce: nonce)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button {
+            openPhoto(item.attachment)
+        } label: {
+            Group {
+                if let loaded = image ?? pictures.cached(imageKey) {
+                    if let fixedSquareSize {
+                        Color.clear
+                            .frame(width: fixedSquareSize, height: fixedSquareSize)
+                            .overlay {
+                                Image(uiImage: loaded)
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                            .clipped()
+                    } else {
+                        let rawW = max(loaded.size.width, 1)
+                        let rawH = max(loaded.size.height, 1)
+                        let scale = min(210 / rawW, 120 / rawH)
+                        let fitW = max(44, (rawW * scale).rounded())
+                        let fitH = max(44, (rawH * scale).rounded())
+                        Image(uiImage: loaded)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: fitW, height: fitH)
+                            .clipped()
+                    }
+                } else {
+                    ZStack {
+                        Color.black.opacity(0.05)
+                        if failed {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .frame(
+                        width: fixedSquareSize ?? 152,
+                        height: fixedSquareSize ?? 100
+                    )
+                }
+            }
+            .contentShape(shape)
+            .clipShape(shape)
+            .overlay {
+                shape.stroke(Color.black.opacity(0.08), lineWidth: 0.5)
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text("#\(item.number)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .stroke(Color.white.opacity(0.20), lineWidth: 0.5)
+                    }
+                    .padding(5)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看图片 #\(item.number) \(item.attachment.fileName)")
+        .accessibilityIdentifier("compactThumb-\(seq)-\(item.attachment.idx)")
+        .task(id: imageKey) {
+            guard image == nil else { return }
+            if let cached = pictures.cached(imageKey) {
+                image = cached
+                return
+            }
+            await fetch()
+        }
+        .onDisappear {
+            image = nil
+        }
+    }
+
+    private func fetch() async {
+        guard !loading else { return }
+        loading = true
+        failed = false
+        defer { loading = false }
+        do {
+            let api = space.api
+            let file = item.attachment
+            let result = try await pictures.load(imageKey, edge: 480) {
+                try await api.file(room, attachment: file, preview: true)
+            }
+            try Task.checkCancellation()
+            image = result
+        } catch {
+            if !Task.isCancelled { failed = true }
         }
     }
 }

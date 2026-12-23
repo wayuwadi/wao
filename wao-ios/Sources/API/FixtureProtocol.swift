@@ -20,7 +20,133 @@ final class FixtureProtocol: URLProtocol {
         "id":"illustrated", "title":"周末设计笔记", "updated":"2026-11-21T09:30:00", "author":"demo",
         "kbId":"kb-notes", "rev":1, "tags":["设计"],
         "content":["markdown":"![标志](/api/images/mark/raw \"wao-image-size:50%xauto\")\n\n把标志和配色放在一起，看看它们搭不搭。\n\n![配色](/api/images/colors/raw)"]]
-    private static var messages: [Object] = [
+    private static let inlineMediaBasic = ProcessInfo.processInfo.arguments.contains("-inlineMediaBasic")
+    private static let inlineMediaLong = ProcessInfo.processInfo.arguments.contains("-inlineMediaLong")
+    private static let inlineMediaFour = ProcessInfo.processInfo.arguments.contains("-inlineMediaFour")
+    private static let inlineMediaNine = ProcessInfo.processInfo.arguments.contains("-inlineMediaNine")
+    private static let inlineMediaCompat = ProcessInfo.processInfo.arguments.contains("-inlineMediaCompat")
+    private static var hasInlineMediaFixture: Bool {
+        inlineMediaBasic || inlineMediaLong || inlineMediaFour || inlineMediaNine || inlineMediaCompat
+    }
+    private static let inlineMediaData: (messages: [Object], attachments: [Object], conversions: [Object]) = {
+        if inlineMediaBasic {
+            let msgs: [Object] = [
+                [
+                    "seq": 1, "senderId": "peer", "author": "小雨",
+                    "body": "1. 首页导航留白调整 [图片 #1] 重点看顶栏间距\n2. 细节卡片圆角对比 [图片 #2]",
+                    "richBody": #"<p>1. 首页导航留白调整 <span data-chat-attachment="0" aria-label="header-spec.png"></span> 重点看顶栏间距</p><p>2. 细节卡片圆角对比 <span data-chat-attachment="1" aria-label="card-radius.png"></span></p>"#,
+                    "fileName": "header-spec.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:12:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 2, "senderId": "demo", "author": "阿林",
+                    "body": "收到，第一处顶栏已按图修改 [图片 #1] 请看效果\n第二处圆角同步对齐 [图片 #2]",
+                    "richBody": #"<p>收到，第一处顶栏已按图修改 <span data-chat-attachment="0" aria-label="after-header.png"></span> 请看效果</p><p>第二处圆角同步对齐 <span data-chat-attachment="1" aria-label="after-card.png"></span></p>"#,
+                    "replySeq": 1, "quoteAuthor": "小雨",
+                    "quote": "1. 首页导航留白调整 [图片 #1] 重点看顶栏间距",
+                    "fileName": "after-header.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:15:00", "revision": 1, "recalled": false
+                ]
+            ]
+            let atts: [Object] = [
+                ["seq": 1, "idx": 1, "fileName": "card-radius.png", "mediaType": "image/png"],
+                ["seq": 2, "idx": 1, "fileName": "after-card.png", "mediaType": "image/png"]
+            ]
+            let convs: [Object] = [
+                [
+                    "id": "conv-todo-2", "seq": 2, "kind": "todo", "status": "active",
+                    "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": true,
+                    "targetId": "tdemo", "targetTitle": "整理阅读笔记", "targetRoute": "/todo?task=tdemo"
+                ],
+                [
+                    "id": "conv-note-2", "seq": 2, "kind": "note", "status": "active",
+                    "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": true,
+                    "targetId": "sample", "targetTitle": "周末散步路线", "targetRoute": "/notes?note=sample"
+                ]
+            ]
+            return (msgs, atts, convs)
+        }
+        if inlineMediaLong {
+            let url = "https://wao.wayuwa.cn/docs/inline-media-alignment?tab=spec&version=2"
+            let msgs: [Object] = [
+                [
+                    "seq": 1, "senderId": "peer", "author": "小雨",
+                    "body": "@小雨 请协助复核 PR #294 iOS 端 Scheme-A 段落聚合混排布局，包括超长中文英文 Mixed Typography、行内链接 \(url) 以及多个编号徽章 [图片 #1] 在同一段内的折行节奏 [图片 #2] 和对比度一致性 [图片 #3]，确保 390pt 与大字号均无裁切或重叠。",
+                    "richBody": "<p>@小雨 请协助复核 PR #294 iOS 端 Scheme-A 段落聚合混排布局，包括超长中文英文 Mixed Typography、行内链接 <a href=\"\(url)\">\(url)</a> 以及多个编号徽章 <span data-chat-attachment=\"0\" aria-label=\"long-1.png\"></span> 在同一段内的折行节奏 <span data-chat-attachment=\"1\" aria-label=\"long-2.png\"></span> 和对比度一致性 <span data-chat-attachment=\"2\" aria-label=\"long-3.png\"></span>，确保 390pt 与大字号均无裁切或重叠。</p>",
+                    "fileName": "long-1.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:20:00", "revision": 0, "recalled": false
+                ]
+            ]
+            let atts: [Object] = [
+                ["seq": 1, "idx": 1, "fileName": "long-2.png", "mediaType": "image/png"],
+                ["seq": 1, "idx": 2, "fileName": "long-3.png", "mediaType": "image/png"]
+            ]
+            return (msgs, atts, [])
+        }
+        if inlineMediaFour {
+            let msgs: [Object] = [
+                [
+                    "seq": 1, "senderId": "peer", "author": "小雨",
+                    "body": "四张方案草图汇总 [图片 #1] [图片 #2] [图片 #3] [图片 #4]，请确认主视觉方向。",
+                    "richBody": #"<p>四张方案草图汇总 <span data-chat-attachment="0" aria-label="grid4-1.png"></span> <span data-chat-attachment="1" aria-label="grid4-2.png"></span> <span data-chat-attachment="2" aria-label="grid4-3.png"></span> <span data-chat-attachment="3" aria-label="grid4-4.png"></span>，请确认主视觉方向。</p>"#,
+                    "fileName": "grid4-1.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:25:00", "revision": 0, "recalled": false
+                ]
+            ]
+            let atts: [Object] = (1..<4).map { idx in
+                ["seq": 1, "idx": idx, "fileName": "grid4-\(idx + 1).png", "mediaType": "image/png"]
+            }
+            return (msgs, atts, [])
+        }
+        if inlineMediaNine {
+            let tokens = (1...9).map { "[图片 #\($0)]" }.joined(separator: " ")
+            let spans = (0..<9).map { "<span data-chat-attachment=\"\($0)\" aria-label=\"grid9-\($0 + 1).png\"></span>" }.joined(separator: " ")
+            let msgs: [Object] = [
+                [
+                    "seq": 1, "senderId": "demo", "author": "阿林",
+                    "body": "九宫格多图巡检记录 \(tokens) 全部已核对。",
+                    "richBody": "<p>九宫格多图巡检记录 \(spans) 全部已核对。</p>",
+                    "fileName": "grid9-1.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:30:00", "revision": 0, "recalled": false
+                ]
+            ]
+            let atts: [Object] = (1..<9).map { idx in
+                ["seq": 1, "idx": idx, "fileName": "grid9-\(idx + 1).png", "mediaType": "image/png"]
+            }
+            return (msgs, atts, [])
+        }
+        if inlineMediaCompat {
+            let msgs: [Object] = [
+                [
+                    "seq": 1, "senderId": "peer", "author": "小雨",
+                    "body": "",
+                    "fileName": "legacy-shot.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:02:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 2, "senderId": "demo", "author": "阿林",
+                    "body": "",
+                    "richBody": #"<p><span data-chat-attachment="0" aria-label="web-pure-1.png"></span><span data-chat-attachment="1" aria-label="web-pure-2.png"></span></p>"#,
+                    "fileName": "web-pure-1.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:05:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 3, "senderId": "peer", "author": "小雨",
+                    "body": "规范图已确认 [图片 #1] 附件 PDF 请查收",
+                    "richBody": #"<p>规范图已确认 <span data-chat-attachment="0" aria-label="spec-preview.png"></span> 附件 PDF 请查收</p>"#,
+                    "fileName": "spec-preview.png", "mediaType": "image/png",
+                    "createdAt": "2026-12-23T10:08:00", "revision": 0, "recalled": false
+                ]
+            ]
+            let atts: [Object] = [
+                ["seq": 2, "idx": 1, "fileName": "web-pure-2.png", "mediaType": "image/png"],
+                ["seq": 3, "idx": 1, "fileName": "设计规范.pdf", "mediaType": "application/pdf"]
+            ]
+            return (msgs, atts, [])
+        }
+        return ([], [], [])
+    }()
+    private static var messages: [Object] = hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
@@ -40,11 +166,11 @@ final class FixtureProtocol: URLProtocol {
     private static var operations: [String: Object] = [:]
     private static var agenda: [Object] = []
     private static var orcaDispatches: [Object] = []
-    private static var orcaConversions: [Object] = []
+    private static var orcaConversions: [Object] = hasInlineMediaFixture ? inlineMediaData.conversions : []
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = hasInlineMediaFixture ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
@@ -97,6 +223,27 @@ final class FixtureProtocol: URLProtocol {
             return
         }
         #if os(iOS)
+        if Self.hasInlineMediaFixture, let url = request.url,
+           let match = url.path.wholeMatch(of: #/\/api\/conversations\/chat\/files\/(\d+)(?:\/(\d+))?/#),
+           let seq = Int(match.1) {
+            let idx = match.2.flatMap { Int($0) } ?? 0
+            if Self.inlineMediaCompat && seq == 3 && idx == 1 {
+                let pdf = Data("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF".utf8)
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                               headerFields: ["Content-Type":"application/pdf"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: pdf)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            let image = Self.syntheticFixtureImage(seq: seq, idx: idx)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type":"image/png"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: image.pngData()!)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         if let url = request.url, ["/api/conversations/chat/files/2", "/api/conversations/chat/files/3",
                                   "/api/conversations/chat/files/3/1", "/api/conversations/avatars/peer",
                                   "/api/images/mark/preview", "/api/images/mark/raw",
@@ -311,19 +458,15 @@ final class FixtureProtocol: URLProtocol {
                 "targetId": targetId, "targetTitle": kind == "note" ? "小记" : "待办",
                 "targetRoute": kind == "note" ? "/notes?note=\(targetId)" : "/todo?task=\(targetId)"
             ] as Object])
-        case ("PATCH", "/api/conversations/chat/messages/2"):
-            if ProcessInfo.processInfo.arguments.contains("-editConflict"), messages[1]["revision"] as? Int == 1 {
-                messages[1]["body"] = "电脑上的更新"
-                messages[1]["revision"] = 2
-                return (409, NSNull())
-            }
-            guard let rev = json["revision"] as? Int, rev == messages[1]["revision"] as? Int,
-                  let recall = json["recall"] as? Bool else { return (409, NSNull()) }
-            messages[1]["body"] = recall ? "" : json["body"]
-            messages[1]["revision"] = rev + 1
-            messages[1]["recalled"] = recall
-            return (200, NSNull())
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            if path.contains("/chat/"), hasInlineMediaFixture {
+                return (200, [
+                    "messages": messages,
+                    "attachments": inlineMediaData.attachments,
+                    "reactions": reactions,
+                    "conversions": orcaConversions
+                ])
+            }
             if path.contains("/group/"), ProcessInfo.processInfo.arguments.contains("-groupNotice") {
                 let notice: Object = ["seq":1,"senderId":"bot:demo","author":"读书助手","body":"新书推荐\n周末共读",
                     "richBody":#"<p><strong>新书推荐</strong></p><p>周末共读</p><p><a href="https://example.test/book">查看书单</a> </p>"#,
@@ -402,6 +545,41 @@ final class FixtureProtocol: URLProtocol {
                 return cid.hasPrefix("conv-orca-\(id)-") && seqs.contains(cseq)
             }
             return (200, job)
+        }
+        if method == "PATCH", path.hasPrefix("/api/conversations/chat/messages/"),
+           let seq = Int(path.split(separator: "/").last ?? ""),
+           let index = messages.firstIndex(where: { ($0["seq"] as? Int) == seq }) {
+            if seq == 2, ProcessInfo.processInfo.arguments.contains("-editConflict"), messages[index]["revision"] as? Int == 1 {
+                messages[index]["body"] = "电脑上的更新"
+                messages[index]["revision"] = 2
+                return (409, NSNull())
+            }
+            guard let rev = json["revision"] as? Int, rev == messages[index]["revision"] as? Int,
+                  let recall = json["recall"] as? Bool else { return (409, NSNull()) }
+            if !recall {
+                let existingRich = (messages[index]["richBody"] as? String) ?? ""
+                let incomingRich = (json["richBody"] as? String) ?? ""
+                let required = existingRich.matches(of: #/\sdata-chat-attachment="([0-9]+)"/#).compactMap { Int($0.1) }
+                if !required.isEmpty {
+                    let submitted = incomingRich.matches(of: #/\sdata-chat-attachment="([0-9]+)"/#).compactMap { Int($0.1) }
+                    let submittedSet = Set(submitted)
+                    guard submitted.count == submittedSet.count,
+                          submittedSet.isSuperset(of: Set(required)) else {
+                        return (409, NSNull())
+                    }
+                }
+                messages[index]["body"] = json["body"] ?? ""
+                if let incomingRichObj = json["richBody"], !(incomingRichObj is NSNull) {
+                    messages[index]["richBody"] = incomingRich
+                } else {
+                    messages[index].removeValue(forKey: "richBody")
+                }
+            } else {
+                messages[index]["body"] = ""
+            }
+            messages[index]["revision"] = rev + 1
+            messages[index]["recalled"] = recall
+            return (200, NSNull())
         }
         if path.hasPrefix("/api/tasks/") {
             if method == "DELETE" {
@@ -493,5 +671,82 @@ final class FixtureProtocol: URLProtocol {
         }
         return (404, NSNull())
     }
+
+    #if os(iOS)
+    private static func syntheticFixtureImage(seq: Int, idx: Int) -> UIImage {
+        let palettes: [(UIColor, UIColor, UIColor, CGSize, Int)] = [
+            // (bgStart, bgEnd, accent, size, motif)
+            (UIColor(red: 0.24, green: 0.34, blue: 0.84, alpha: 1), UIColor(red: 0.39, green: 0.49, blue: 0.96, alpha: 1), UIColor(red: 0.84, green: 0.90, blue: 1.0, alpha: 1), CGSize(width: 960, height: 640), 0),
+            (UIColor(red: 0.94, green: 0.42, blue: 0.35, alpha: 1), UIColor(red: 0.98, green: 0.65, blue: 0.44, alpha: 1), UIColor(red: 1.0, green: 0.93, blue: 0.86, alpha: 1), CGSize(width: 720, height: 720), 1),
+            (UIColor(red: 0.09, green: 0.56, blue: 0.47, alpha: 1), UIColor(red: 0.20, green: 0.76, blue: 0.64, alpha: 1), UIColor(red: 0.86, green: 0.99, blue: 0.95, alpha: 1), CGSize(width: 900, height: 600), 2),
+            (UIColor(red: 0.44, green: 0.26, blue: 0.78, alpha: 1), UIColor(red: 0.68, green: 0.43, blue: 0.92, alpha: 1), UIColor(red: 0.95, green: 0.89, blue: 1.0, alpha: 1), CGSize(width: 760, height: 920), 3),
+            (UIColor(red: 0.85, green: 0.55, blue: 0.14, alpha: 1), UIColor(red: 0.97, green: 0.76, blue: 0.28, alpha: 1), UIColor(red: 1.0, green: 0.96, blue: 0.84, alpha: 1), CGSize(width: 840, height: 630), 0),
+            (UIColor(red: 0.16, green: 0.44, blue: 0.72, alpha: 1), UIColor(red: 0.31, green: 0.67, blue: 0.88, alpha: 1), UIColor(red: 0.86, green: 0.96, blue: 1.0, alpha: 1), CGSize(width: 800, height: 800), 1),
+            (UIColor(red: 0.78, green: 0.23, blue: 0.44, alpha: 1), UIColor(red: 0.95, green: 0.45, blue: 0.62, alpha: 1), UIColor(red: 1.0, green: 0.89, blue: 0.93, alpha: 1), CGSize(width: 920, height: 620), 2),
+            (UIColor(red: 0.24, green: 0.47, blue: 0.36, alpha: 1), UIColor(red: 0.42, green: 0.69, blue: 0.48, alpha: 1), UIColor(red: 0.89, green: 0.97, blue: 0.90, alpha: 1), CGSize(width: 720, height: 860), 3),
+            (UIColor(red: 0.23, green: 0.27, blue: 0.36, alpha: 1), UIColor(red: 0.39, green: 0.46, blue: 0.60, alpha: 1), UIColor(red: 0.88, green: 0.92, blue: 0.98, alpha: 1), CGSize(width: 880, height: 660), 0)
+        ]
+        let slot = abs((seq - 1) * 3 + idx) % palettes.count
+        let (startColor, endColor, accent, size, motif) = palettes[slot]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [startColor.cgColor, endColor.cgColor] as CFArray,
+                locations: [0, 1]
+            )!
+            cg.drawLinearGradient(
+                grad,
+                start: .zero,
+                end: CGPoint(x: size.width, y: size.height),
+                options: []
+            )
+            let w = size.width
+            let h = size.height
+            accent.withAlphaComponent(0.24).setFill()
+            cg.fillEllipse(in: CGRect(x: w * 0.62, y: -h * 0.14, width: w * 0.56, height: w * 0.56))
+            accent.withAlphaComponent(0.16).setFill()
+            cg.fillEllipse(in: CGRect(x: -w * 0.18, y: h * 0.56, width: w * 0.52, height: w * 0.52))
+
+            // Clean geometric motif with zero fake UI copy
+            accent.withAlphaComponent(0.92).setFill()
+            switch motif {
+            case 0:
+                let bar = UIBezierPath(roundedRect: CGRect(x: w * 0.12, y: h * 0.22, width: w * 0.76, height: h * 0.16), cornerRadius: 24)
+                bar.fill()
+                accent.withAlphaComponent(0.55).setFill()
+                UIBezierPath(roundedRect: CGRect(x: w * 0.12, y: h * 0.46, width: w * 0.36, height: h * 0.30), cornerRadius: 24).fill()
+                UIBezierPath(roundedRect: CGRect(x: w * 0.52, y: h * 0.46, width: w * 0.36, height: h * 0.30), cornerRadius: 24).fill()
+            case 1:
+                cg.fillEllipse(in: CGRect(x: w * 0.18, y: h * 0.22, width: min(w, h) * 0.42, height: min(w, h) * 0.42))
+                accent.withAlphaComponent(0.52).setFill()
+                UIBezierPath(roundedRect: CGRect(x: w * 0.46, y: h * 0.42, width: w * 0.36, height: h * 0.36), cornerRadius: 28).fill()
+            case 2:
+                for i in 0..<4 {
+                    let frac = [0.28, 0.54, 0.40, 0.70][i]
+                    let bw = w * 0.13
+                    let x = w * 0.14 + CGFloat(i) * (bw + w * 0.065)
+                    let bh = h * CGFloat(frac)
+                    accent.withAlphaComponent(0.45 + 0.12 * CGFloat(i)).setFill()
+                    UIBezierPath(roundedRect: CGRect(x: x, y: h * 0.82 - bh, width: bw, height: bh), cornerRadius: 16).fill()
+                }
+            default:
+                let diamond = UIBezierPath()
+                diamond.move(to: CGPoint(x: w * 0.5, y: h * 0.16))
+                diamond.addLine(to: CGPoint(x: w * 0.82, y: h * 0.5))
+                diamond.addLine(to: CGPoint(x: w * 0.5, y: h * 0.84))
+                diamond.addLine(to: CGPoint(x: w * 0.18, y: h * 0.5))
+                diamond.close()
+                accent.withAlphaComponent(0.48).setFill()
+                diamond.fill()
+                accent.withAlphaComponent(0.88).setFill()
+                cg.fillEllipse(in: CGRect(x: w * 0.38, y: h * 0.5 - w * 0.12, width: w * 0.24, height: w * 0.24))
+            }
+        }
+    }
+    #endif
 }
 #endif

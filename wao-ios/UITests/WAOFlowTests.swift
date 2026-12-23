@@ -947,5 +947,101 @@ final class WAOFlowTests: XCTestCase {
         tap(app.buttons["orcaLocalPrimaryAction"])
         XCTAssertTrue(app.staticTexts["orcaLocalFeedback"].waitForExistence(timeout: 4))
     }
+
+    private func waitForMediaIdle(_ app: XCUIApplication, delay: TimeInterval = 0.8) {
+        let spin = app.activityIndicators.firstMatch
+        if spin.exists {
+            _ = spin.waitForNonExistence(timeout: 6)
+        }
+        Thread.sleep(forTimeInterval: delay)
+    }
+
+    func testInlineMediaReadingGalleryAndEditFlow() {
+        let app = launch("-inlineMediaBasic")
+        tap(app.buttons["room-chat"])
+        XCTAssertTrue(app.buttons["inlineImageBadge-1-0"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["inlineImageBadge-2-1"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["compactThumb-1-0"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["compactThumb-2-1"].waitForExistence(timeout: 6))
+        waitForMediaIdle(app, delay: 1.0)
+        snapshot("02-after-收发图文混排对齐")
+
+        // Tap [#2] badge on received message (seq 1, idx 1 -> 2nd photo out of 4 total)
+        app.buttons["inlineImageBadge-1-1"].tap()
+        XCTAssertTrue(app.staticTexts["2 / 4"].waitForExistence(timeout: 5))
+        waitForMediaIdle(app, delay: 0.8)
+        snapshot("03-after-点击徽章直达第2张图")
+        tap(app.buttons["closePreview"])
+
+        // Verify tapping the 2nd compact thumbnail also jumps directly to 2 / 4
+        tap(app.buttons["compactThumb-1-1"])
+        XCTAssertTrue(app.staticTexts["2 / 4"].waitForExistence(timeout: 5))
+        tap(app.buttons["closePreview"])
+
+        // P0 edit flow on outgoing Web mixed message (seq 2)
+        let ownParagraph = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "收到，第一处顶栏已按图修改")).firstMatch
+        XCTAssertTrue(ownParagraph.waitForExistence(timeout: 6))
+        ownParagraph.press(forDuration: 1.0)
+        tap(app.buttons["编辑消息"])
+        let field = app.textViews["editMessageText"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "包含 2 张原图")).firstMatch.waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.6)
+        snapshot("08-after-P0编辑Web混排编辑态")
+
+        field.tap()
+        field.typeText(" v2")
+        tap(app.buttons["保存"])
+        let updated = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "v2")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["inlineImageBadge-2-0"].exists)
+        XCTAssertTrue(app.buttons["inlineImageBadge-2-1"].exists)
+        XCTAssertFalse(updated.label.contains("[图片 #1]"))
+        XCTAssertFalse(updated.label.contains("[图片 #2]"))
+        waitForMediaIdle(app, delay: 0.8)
+        snapshot("09-after-P0编辑保存后零重复占位")
+    }
+
+    func testInlineMediaStressAndCompatSnapshots() {
+        let longApp = launch("-inlineMediaLong")
+        tap(longApp.buttons["room-chat"])
+        XCTAssertTrue(longApp.buttons["inlineImageBadge-1-0"].waitForExistence(timeout: 8))
+        XCTAssertTrue(longApp.buttons["inlineImageBadge-1-1"].exists)
+        XCTAssertTrue(longApp.buttons["inlineImageBadge-1-2"].exists)
+        XCTAssertTrue(longApp.links.matching(NSPredicate(format: "label CONTAINS %@", "inline-media-alignment")).firstMatch.exists)
+        for idx in 0..<3 {
+            XCTAssertTrue(longApp.buttons["compactThumb-1-\(idx)"].waitForExistence(timeout: 6))
+        }
+        waitForMediaIdle(longApp, delay: 0.9)
+        snapshot("04-after-长文本URL与多徽章压力态")
+        longApp.terminate()
+
+        let fourApp = launch("-inlineMediaFour")
+        tap(fourApp.buttons["room-chat"])
+        for idx in 0..<4 {
+            XCTAssertTrue(fourApp.buttons["compactThumb-1-\(idx)"].waitForExistence(timeout: 6))
+        }
+        waitForMediaIdle(fourApp, delay: 0.9)
+        snapshot("05-after-4张多图2x2网格压力态")
+        fourApp.terminate()
+
+        let nineApp = launch("-inlineMediaNine")
+        tap(nineApp.buttons["room-chat"])
+        for idx in 0..<9 {
+            XCTAssertTrue(nineApp.buttons["compactThumb-1-\(idx)"].waitForExistence(timeout: 6))
+        }
+        waitForMediaIdle(nineApp, delay: 1.0)
+        snapshot("06-after-9张多图3x3网格压力态")
+        nineApp.terminate()
+
+        let compatApp = launch("-inlineMediaCompat")
+        tap(compatApp.buttons["room-chat"])
+        XCTAssertTrue(compatApp.buttons["compactThumb-3-0"].waitForExistence(timeout: 8))
+        XCTAssertTrue(compatApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "设计规范.pdf")).firstMatch.exists)
+        XCTAssertTrue(compatApp.buttons["查看 legacy-shot.png"].exists)
+        waitForMediaIdle(compatApp, delay: 1.0)
+        snapshot("07-after-纯图旧消息与图文混发边界态")
+        compatApp.terminate()
+    }
 }
 #endif
