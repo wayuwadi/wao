@@ -416,5 +416,65 @@ import Testing
         let outsiderTodos = try await api.myTodos("outsider")
         #expect(outsiderTodos.isEmpty)
     }
+
+    @Test func inlineMediaExportsInDocumentOrderWithoutPlaceholderDuplication() {
+        let m = Message(
+            seq: 66,
+            senderId: "wg",
+            author: "娃哥",
+            body: "1. 登录页改版方案 [图片 #1] 请看顶栏留白\n2. 暗色对比 [图片 #2]",
+            createdAt: "2026-12-23T10:15:00",
+            richBody: #"<p>1. 登录页改版方案 <span data-chat-attachment="0" aria-label="a.png"></span> 请看顶栏留白</p><p>2. 暗色对比 <span data-chat-attachment="1" aria-label="b.png"></span></p>"#,
+            quote: nil,
+            quoteAuthor: nil,
+            quoteFileName: nil,
+            fileName: "a.png",
+            mediaType: "image/png",
+            nonce: nil,
+            recalled: false,
+            revision: 0
+        )
+        let files: [Int: [WAO.Attachment]] = [
+            66: [
+                WAO.Attachment(seq: 66, idx: 0, fileName: "a.png", mediaType: "image/png"),
+                WAO.Attachment(seq: 66, idx: 1, fileName: "b.png", mediaType: "image/png")
+            ]
+        ]
+        let urls = [
+            "66:0": "/api/images/i66a/raw",
+            "66:1": "/api/images/i66b/raw"
+        ]
+
+        let note = ChatConversionPayload.buildNote(
+            messages: [m],
+            room: "room1",
+            roomTitle: "研发评审群",
+            filesBySeq: files,
+            imageUrls: urls
+        )
+        #expect(note.title == "1. 登录页改版方案 请看顶栏留白")
+        #expect(!note.title.contains("[图片 #1]"))
+        #expect(!note.markdown.contains("[图片 #1]"))
+        #expect(!note.markdown.contains("[图片 #2]"))
+        let img1Pos = note.markdown.range(of: "![a.png](/api/images/i66a/raw)")!.lowerBound
+        let midPos = note.markdown.range(of: "请看顶栏留白")!.lowerBound
+        let img2Pos = note.markdown.range(of: "![b.png](/api/images/i66b/raw)")!.lowerBound
+        #expect(img1Pos < midPos)
+        #expect(midPos < img2Pos)
+        #expect(NoteBody(note.markdown).images.map(\.key) == ["i66a", "i66b"])
+
+        let todo = ChatConversionPayload.buildTodo(
+            messages: [m],
+            room: "room1",
+            roomTitle: "研发评审群",
+            filesBySeq: files,
+            imageUrls: urls
+        )
+        #expect(todo.title == "1. 登录页改版方案 请看顶栏留白")
+        #expect(!todo.desc.contains("[图片 #1]"))
+        #expect(!todo.desc.contains("[图片 #2]"))
+        #expect(todo.desc.contains("![a.png](/api/images/i66a/raw)"))
+        #expect(todo.desc.contains("![b.png](/api/images/i66b/raw)"))
+    }
 }
 #endif

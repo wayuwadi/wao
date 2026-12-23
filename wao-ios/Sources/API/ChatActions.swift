@@ -56,11 +56,17 @@ struct ChatEdit: Codable {
 }
 
 extension Message {
-    var draftText: String {
-        ChatEmoji.parts(body, rich: richBody).map { $0.1?.draftToken ?? $0.0 }.joined()
+    var inlineImageDescriptors: [InlineAttachmentDescriptor] {
+        ChatRichMedia.inlineAttachmentDescriptors(in: richBody)
     }
     var inlineImages: [String] {
-        (richBody ?? "").matches(of: #/\sdata-chat-attachment="([0-9]+)"/#).map { String($0.1) }
+        inlineImageDescriptors.map { String($0.idx) }
+    }
+    var hasInlineAttachments: Bool {
+        !inlineImageDescriptors.isEmpty
+    }
+    var draftText: String {
+        ChatRichMedia.editableDraftText(for: self)
     }
     var canEdit: Bool {
         guard !recalled, taskCommentMention != true, !body.trimmed.isEmpty else { return false }
@@ -74,26 +80,28 @@ struct MessageChange: Encodable {
     let body: String
     let richBody: String?
 
-    init(_ message: Message, edit: ChatEdit?) {
+    init(_ message: Message, edit: ChatEdit?, files: [Attachment] = []) {
         revision = edit?.revision ?? message.revision
         recall = edit == nil
-        let outgoing = ChatEmoji.outgoing(edit?.text.trimmed ?? "")
-        body = outgoing.text
-        let images = message.inlineImages
-        if recall || images.isEmpty { richBody = outgoing.html }
-        else {
-            let text = outgoing.html ?? "<p>" + body.replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-                .replacingOccurrences(of: "\n", with: "<br>") + "</p>"
-            richBody = text + images.map { "<span data-chat-attachment=\"\($0)\"></span>" }.joined()
+        if recall {
+            body = ""
+            richBody = nil
+            return
         }
+        let payload = ChatRichMedia.buildEditedPayload(
+            for: message,
+            editedText: edit?.text ?? "",
+            files: files
+        )
+        body = payload.body
+        richBody = payload.richBody
     }
 }
 
 extension APIClient {
-    func change(_ room: String, message: Message, edit: ChatEdit?) async throws {
+    func change(_ room: String, message: Message, edit: ChatEdit?, files: [Attachment] = []) async throws {
         _ = try await send("/api/conversations/\(room)/messages/\(message.seq)", method: .patch,
-                           body: MessageChange(message, edit: edit), as: EmptyResponse.self)
+                           body: MessageChange(message, edit: edit, files: files), as: EmptyResponse.self)
     }
 
     func collect(_ message: Message) async throws {
@@ -103,7 +111,10 @@ extension APIClient {
             let pr = "P2"
         }
         struct Created: Decodable { let id, project: String }
-        let title = String((message.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "附件").prefix(80))
+        let titleSource = message.hasInlineAttachments
+            ? ChatRichMedia.cleanTitleLine(for: message)
+            : String(message.summary.trimmed.split(whereSeparator: \.isNewline).first ?? "")
+        let title = String((titleSource.isEmpty ? "附件" : titleSource).prefix(80))
         let description = [message.author + " · " + message.createdAt, message.body, message.fileName ?? ""]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         let result: Created = try await send("/api/tasks", method: .post, body: InboxTask(title: title, desc: description))

@@ -174,10 +174,8 @@ enum OrcaHandoffFormatter {
     ) -> String {
         let valid = normalizeMessages(messages)
         for msg in valid {
-            if let firstLine = msg.body
-                .split(whereSeparator: \.isNewline)
-                .map({ String($0).trimmed })
-                .first(where: { !$0.isEmpty }) {
+            let firstLine = ChatRichMedia.cleanTitleLine(for: msg)
+            if !firstLine.isEmpty {
                 return String(firstLine.prefix(48))
             }
         }
@@ -213,20 +211,27 @@ enum OrcaHandoffFormatter {
 
         var imageCounter = 0
         var fileCounter = 0
+        var markerByKey: [String: String] = [:]
         var imageMarkersBySeq: [Int: [String]] = [:]
         var fileMarkersBySeq: [Int: [String]] = [:]
+        var activeAttachmentsBySeq: [Int: [Attachment]] = [:]
 
         for att in allAttachments {
             let isQuote = !activeSeqs.contains(att.seq)
             if isQuote { continue }
+            activeAttachmentsBySeq[att.seq, default: []].append(att)
             if let selectedAttachmentKeys, !selectedAttachmentKeys.contains(att.orcaKey) { continue }
             guard att.orcaSelectable else { continue }
             if att.isImage {
                 imageCounter += 1
-                imageMarkersBySeq[att.seq, default: []].append("[图\(imageCounter)]")
+                let marker = "[图\(imageCounter)]"
+                markerByKey[att.orcaKey] = marker
+                imageMarkersBySeq[att.seq, default: []].append(marker)
             } else {
                 fileCounter += 1
-                fileMarkersBySeq[att.seq, default: []].append("[文件\(fileCounter)] \(att.fileName)")
+                let marker = "[文件\(fileCounter)] \(att.fileName)"
+                markerByKey[att.orcaKey] = marker
+                fileMarkersBySeq[att.seq, default: []].append(marker)
             }
         }
 
@@ -250,6 +255,8 @@ enum OrcaHandoffFormatter {
         if valid.count == 1, let single = valid.first {
             let content = renderMessageBody(
                 single,
+                msgAttachments: activeAttachmentsBySeq[single.seq] ?? [],
+                markerByKey: markerByKey,
                 imageMarkers: imageMarkersBySeq[single.seq] ?? [],
                 fileMarkers: fileMarkersBySeq[single.seq] ?? []
             )
@@ -261,6 +268,8 @@ enum OrcaHandoffFormatter {
                 lines.append("[\(msg.seq)] \(msg.author)\(suffix)")
                 let content = renderMessageBody(
                     msg,
+                    msgAttachments: activeAttachmentsBySeq[msg.seq] ?? [],
+                    markerByKey: markerByKey,
                     imageMarkers: imageMarkersBySeq[msg.seq] ?? [],
                     fileMarkers: fileMarkersBySeq[msg.seq] ?? []
                 )
@@ -285,7 +294,10 @@ enum OrcaHandoffFormatter {
                 let rawAuthor = (quotedRow?.author.trimmed).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (msg.quoteAuthor?.trimmed).flatMap { $0.isEmpty ? nil : $0 }
                     ?? "原发送人"
-                let rawText = (quotedRow?.body.trimmed).flatMap { $0.isEmpty ? nil : $0 }
+                let quotedBody = quotedRow.map { row in
+                    row.hasInlineAttachments ? ChatRichMedia.stripImagePlaceholders(row.body) : row.body.trimmed
+                }
+                let rawText = quotedBody.flatMap { $0.isEmpty ? nil : $0 }
                     ?? (msg.quote?.trimmed).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (quoteHasImage ? "[引用图片]" : (quoteFileName.isEmpty ? "原消息" : quoteFileName))
                 let imageSuffix = (quoteHasImage && rawText != "[引用图片]") ? " [引用图]" : ""
@@ -317,9 +329,30 @@ enum OrcaHandoffFormatter {
 
     private static func renderMessageBody(
         _ message: Message,
+        msgAttachments: [Attachment],
+        markerByKey: [String: String],
         imageMarkers: [String],
         fileMarkers: [String]
     ) -> String {
+        if message.hasInlineAttachments {
+            let segments = ChatRichMedia.buildExportSegments(message: message, files: msgAttachments)
+            var parts: [String] = []
+            for seg in segments {
+                switch seg {
+                case .text(let text):
+                    let clean = text.trimmed
+                    if !clean.isEmpty { parts.append(clean) }
+                case .images(let items):
+                    let markers = items.compactMap { markerByKey[$0.orcaKey] }
+                    if !markers.isEmpty { parts.append(markers.joined(separator: " ")) }
+                case .file(let att):
+                    if let marker = markerByKey[att.orcaKey] {
+                        parts.append(marker)
+                    }
+                }
+            }
+            return parts.joined(separator: "\n").trimmed
+        }
         var parts: [String] = []
         let body = message.body.trimmed
         if !body.isEmpty {

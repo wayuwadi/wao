@@ -355,5 +355,85 @@ struct OrcaHandoffFormatterTests {
         #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 0, body: "草稿"), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
         #expect(ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: true).isEmpty)
     }
+
+    @Test func inlineMediaOrcaExportStripsPlaceholdersAndFollowsDocumentOrder() {
+        let m1 = Message(
+            seq: 21,
+            senderId: "demo",
+            author: "阿林",
+            body: "1. 顶部栏留白调整 [图片 #1] 参考这里\n附规范文档",
+            createdAt: "2026-12-23T10:15:00",
+            richBody: #"<p>1. 顶部栏留白调整 <span data-chat-attachment="0" aria-label="shot.png"></span> 参考这里</p><p>附规范文档 <span data-chat-attachment="1"></span></p>"#,
+            quote: nil,
+            quoteAuthor: nil,
+            quoteFileName: nil,
+            fileName: "shot.png",
+            mediaType: "image/png",
+            nonce: nil,
+            recalled: false,
+            revision: 1
+        )
+        let m2 = Message(
+            seq: 22,
+            senderId: "peer",
+            author: "小雨",
+            body: "补充第二张 [图片 #1]",
+            createdAt: "2026-12-23T10:16:00",
+            richBody: #"<p>补充第二张 <span data-chat-attachment="0" aria-label="shot2.png"></span></p>"#,
+            quote: nil,
+            quoteAuthor: nil,
+            quoteFileName: nil,
+            fileName: "shot2.png",
+            mediaType: "image/png",
+            nonce: nil,
+            recalled: false,
+            revision: 0
+        )
+        let atts = [
+            Attachment(seq: 21, idx: 0, fileName: "shot.png", mediaType: "image/png"),
+            Attachment(seq: 21, idx: 1, fileName: "spec.pdf", mediaType: "application/pdf"),
+            Attachment(seq: 22, idx: 0, fileName: "shot2.png", mediaType: "image/png")
+        ]
+
+        let subject = OrcaHandoffFormatter.buildSubject(
+            roomTitle: "研发评审群",
+            isDirect: false,
+            messages: [m1],
+            attachments: atts
+        )
+        #expect(subject == "1. 顶部栏留白调整 参考这里")
+        #expect(!subject.contains("[图片 #1]"))
+
+        let md = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "room1",
+            roomTitle: "研发评审群",
+            isDirect: false,
+            messages: [m1, m2],
+            attachments: atts,
+            includeQuotes: false
+        )
+        #expect(!md.contains("[图片 #1]"))
+        let img1Pos = md.range(of: "[图1]")!.lowerBound
+        let refPos = md.range(of: "参考这里")!.lowerBound
+        let filePos = md.range(of: "[文件1] spec.pdf")!.lowerBound
+        let img2Pos = md.range(of: "[图2]")!.lowerBound
+        #expect(img1Pos < refPos)
+        #expect(refPos < filePos)
+        #expect(filePos < img2Pos)
+
+        // Respects deselected attachment keys.
+        let filteredMd = OrcaHandoffFormatter.buildMarkdown(
+            roomId: "room1",
+            roomTitle: "研发评审群",
+            isDirect: false,
+            messages: [m1, m2],
+            attachments: atts,
+            includeQuotes: false,
+            selectedAttachmentKeys: ["22:0"]
+        )
+        #expect(!filteredMd.contains("[图片 #1]"))
+        #expect(!filteredMd.contains("spec.pdf"))
+        #expect(filteredMd.contains("[图1]"))
+    }
 }
 #endif

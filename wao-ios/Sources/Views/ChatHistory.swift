@@ -240,17 +240,61 @@ struct HistoryContext: View {
                             if !message.recalled, let quote = message.quotePreview {
                                 Text(quote).lineLimit(3).font(.footnote).foregroundStyle(.secondary)
                             }
-                            if !message.recalled && !message.body.isEmpty {
-                                LinkableMessageText(body: message.body, richBody: message.richBody)
-                                    .lineSpacing(3)
-                                    .textSelection(.enabled)
-                            } else {
-                                Text(message.summary).textSelection(.enabled)
-                            }
-                            ForEach(timeline.files[message.seq] ?? []) { file in
-                                FileView(file: file, room: room, nonce: message.nonce) {
+                            if !message.recalled {
+                                let files = timeline.files[message.seq] ?? []
+                                let openPhoto: (Attachment) -> Void = {
                                     gallery = ChatGallery(timeline: timeline, opening: $0)
                                 }
+                                if message.hasInlineAttachments {
+                                    let segments = ChatRichMedia.buildBubbleSegments(message: message, files: files)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                                            switch segment {
+                                            case .plainText(let body, let rich):
+                                                LinkableMessageText(body: body, richBody: rich)
+                                                    .lineSpacing(3)
+                                                    .textSelection(.enabled)
+                                            case .richText(let tokens):
+                                                ChatRichParagraphSegmentView(
+                                                    seq: message.seq,
+                                                    tokens: tokens,
+                                                    linksEnabled: true,
+                                                    tone: .standard,
+                                                    selectable: true,
+                                                    onOpenAttachment: { idx in
+                                                        if let file = files.first(where: { $0.idx == idx && $0.isImage }) {
+                                                            openPhoto(file)
+                                                        }
+                                                    }
+                                                )
+                                            case .compactImages(let items):
+                                                CompactImageStripView(
+                                                    seq: message.seq,
+                                                    items: items,
+                                                    room: room,
+                                                    nonce: message.nonce,
+                                                    openPhoto: openPhoto
+                                                )
+                                                .id("\(message.seq)-\(message.revision)-hcompact-\(index)")
+                                            case .classicFile(let file):
+                                                FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if !message.body.isEmpty {
+                                        LinkableMessageText(body: message.body, richBody: message.richBody)
+                                            .lineSpacing(3)
+                                            .textSelection(.enabled)
+                                    } else {
+                                        Text(message.summary).textSelection(.enabled)
+                                    }
+                                    ForEach(files) { file in
+                                        FileView(file: file, room: room, nonce: message.nonce, openPhoto: openPhoto)
+                                    }
+                                }
+                            } else {
+                                Text(message.summary).textSelection(.enabled)
                             }
                             let effectiveConvs = space.effectiveConversions(in: room, seq: message.seq, server: timeline.conversions[message.seq] ?? [])
                             MessageConversionBadges(items: effectiveConvs, seq: message.seq) { items in
