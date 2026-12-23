@@ -4351,10 +4351,12 @@ onBeforeUnmount(() => {
               @click="removeNonInlineAttachment(entry.key)"><i class="ri-close-line" /></button>
           </div>
           <button
+            v-if="attachments.length < 20"
             type="button"
-            class="im-icon im-draft-add"
-            title="继续添加"
-            aria-label="继续添加附件"
+            class="im-draft-add"
+            :class="{ 'is-secondary-pill': draftMediaItems.length > 0 }"
+            :title="draftMediaItems.length ? '继续添加文件' : '继续添加'"
+            :aria-label="draftMediaItems.length ? '继续添加文件' : '继续添加附件'"
             @click="
               () => {
                 if (picker) {
@@ -4364,7 +4366,8 @@ onBeforeUnmount(() => {
               }
             "
           >
-            <i class="ri-add-line" />
+            <i class="ri-add-line" aria-hidden="true" />
+            <span v-if="draftMediaItems.length">添加文件</span>
           </button>
         </div>
         <ChatRichEditor v-if="formatted" ref="rich" :text="draft" :html="richBody" :toolbar="showFormat" :placeholder="composerPlaceholder"
