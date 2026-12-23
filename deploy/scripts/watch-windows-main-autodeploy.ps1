@@ -158,6 +158,14 @@ function Get-SafeErrorText {
     return $compact
 }
 
+function Format-ShortSha {
+    param([string]$Sha)
+    if ([string]::IsNullOrWhiteSpace($Sha)) { return '未知' }
+    $trimmed = $Sha.Trim()
+    if ($trimmed.Length -gt 8) { return $trimmed.Substring(0, 8) }
+    return $trimmed
+}
+
 function Get-DriveFreeGb {
     param([string]$TargetPath)
     $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($TargetPath))
@@ -389,7 +397,7 @@ function Invoke-AutoDeployCycle {
                 $state.lastError = $null
                 $state.lastResult = 'up_to_date'
                 if ($hadFailures -and !$DryRun) {
-                    Write-OperationAlert -InboxDir $operationsInbox -Status 'RECOVERY' -Title '已恢复：WAO 自动部署已与 main 同步' -Body ("当前线上版本：" + $activeSha)
+                    Write-OperationAlert -InboxDir $operationsInbox -Status 'RECOVERY' -Title '已恢复：WAO 自动部署已与 main 同步' -Body ("当前线上版本：" + (Format-ShortSha $activeSha))
                 }
                 Write-AtomicJson -Path $statePath -Value $state
                 Write-Output (([pscustomobject]@{ status = 'up_to_date'; activeSha = $activeSha; remoteMainSha = $remoteMainSha }) | ConvertTo-Json -Compress)
@@ -544,7 +552,11 @@ function Invoke-AutoDeployCycle {
             $state.lastDeployedSha = $remoteMainSha
             Write-AtomicJson -Path $statePath -Value $state
             if ($hadFailures) {
-                Write-OperationAlert -InboxDir $operationsInbox -Status 'RECOVERY' -Title '已恢复：WAO 自动部署成功' -Body ("已上线版本：" + $remoteMainSha + "`n迁移数：" + $migrationFiles.Count)
+                $deployBody = "已上线版本：" + (Format-ShortSha $remoteMainSha)
+                if ($migrationFiles.Count -gt 0) {
+                    $deployBody += "`n含数据库迁移：" + $migrationFiles.Count + " 项"
+                }
+                Write-OperationAlert -InboxDir $operationsInbox -Status 'RECOVERY' -Title '已恢复：WAO 自动部署成功' -Body $deployBody
             }
             Write-Output (([pscustomobject]@{ status = 'succeeded'; deployedSha = $remoteMainSha; migrations = $migrationFiles.Count; backupCreated = [bool]$backupFile }) | ConvertTo-Json -Compress)
             return 0
@@ -556,7 +568,8 @@ function Invoke-AutoDeployCycle {
                 $state.consecutiveFailures = [int]$state.consecutiveFailures + 1
                 $state.lastFailureAt = [DateTimeOffset]::UtcNow.ToString('o')
                 if (-not [string]::IsNullOrWhiteSpace($targetSha)) { $state.failedSha = $targetSha }
-                Write-OperationAlert -InboxDir $operationsInbox -Status 'FAILURE' -Title '异常：WAO 自动部署失败' -Body ("目标版本：" + $targetSha + "`n当前线上：" + $state.activeSha + "`n连续失败：" + $state.consecutiveFailures + "`n原因：" + $safeErr)
+                $failBody = ("目标版本：{0}｜当前线上：{1}｜连续失败：{2} 次`n原因：{3}" -f (Format-ShortSha $targetSha), (Format-ShortSha ([string]$state.activeSha)), $state.consecutiveFailures, $safeErr)
+                Write-OperationAlert -InboxDir $operationsInbox -Status 'FAILURE' -Title '异常：WAO 自动部署失败' -Body $failBody
             }
             Write-AtomicJson -Path $statePath -Value $state
             Write-Error $safeErr

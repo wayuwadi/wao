@@ -202,7 +202,7 @@ public class QuotaRefreshNotificationService {
                 ? List.of(account) : List.of(List.of("额度来源", source), account);
         FeishuWebhookNotifier.Card card = new FeishuWebhookNotifier.Card(
                 title, "green", fields,
-                changes + "\n\n额度来自最新真实采样，可以继续安排需要消耗额度的任务。",
+                changes,
                 homeUrl == null ? null : "查看首页额度", homeUrl);
         boolean delivered = route != DeliveryRoute.STATION && groupWebhook.configured()
                 ? groupWebhook.send(card) : switch (route) {

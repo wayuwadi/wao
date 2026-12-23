@@ -134,7 +134,8 @@ class QuotaRefreshNotificationServiceTest {
         assertThat(card.getValue().title()).isEqualTo("Codex 额度已刷新");
         assertThat(card.getValue().fields()).containsExactly(
                 List.of("额度来源", "Codex"), List.of("账号", "wage@example.com"));
-        assertThat(card.getValue().body()).contains("80% → 100%").contains("周额度");
+        assertThat(card.getValue().body()).contains("80% → 100%").contains("周额度")
+                .doesNotContain("额度来自最新真实采样");
         assertThat(card.getValue().linkUrl()).isEqualTo("https://wao.example");
         verify(mapper).updateById(baseline);
         assertThat(baseline.getSnapshotJson()).contains("\"remainingPercent\":100");

@@ -42,6 +42,12 @@ function Test-Endpoint([string]$Url, [string]$Kind, [string]$Method = 'GET') {
         return $true
     } catch { return $false }
 }
+function Format-ShortSha([string]$Sha) {
+    if ([string]::IsNullOrWhiteSpace($Sha)) { return '未知' }
+    $trimmed = $Sha.Trim()
+    if ($trimmed.Length -gt 8) { return $trimmed.Substring(0, 8) }
+    return $trimmed
+}
 function Add-Event([string]$Status, [string]$Title, [string]$Body) {
     $script:state.pending = @($script:state.pending) + @(@{
         id=[guid]::NewGuid().ToString(); status=$Status; title=$Title; body=($env:COMPUTERNAME+"`n"+$Body);
@@ -137,7 +143,7 @@ try {
                 $failedOk = ($consecutive -lt 2)
                 $checks['自动部署连续失败'] = $failedOk
                 if (-not $failedOk) {
-                    $details['自动部署连续失败'] = ("连续失败 {0} 次；目标 SHA：{1}；原因：{2}" -f $consecutive, [string](Get-Prop $ad 'failedSha' ''), [string](Get-Prop $ad 'lastError' ''))
+                    $details['自动部署连续失败'] = ("连续失败 {0} 次（目标 {1}）；原因：{2}" -f $consecutive, (Format-ShortSha ([string](Get-Prop $ad 'failedSha' ''))), [string](Get-Prop $ad 'lastError' ''))
                 }
 
                 $drift = [bool](Get-Prop $ad 'deployableDrift' $false)
@@ -149,7 +155,7 @@ try {
                         $driftMinutes = ([DateTimeOffset]::UtcNow - $driftSince).TotalMinutes
                         if ($driftMinutes -gt $driftAlertMinutes) {
                             $driftExceeded = $true
-                            $details['线上版本漂移'] = ("线上 SHA：{0}；目标 main SHA：{1}；落后时长：{2:N0} 分钟（阈值 {3} 分钟）" -f [string](Get-Prop $ad 'activeSha' ''), [string](Get-Prop $ad 'remoteMainSha' ''), $driftMinutes, $driftAlertMinutes)
+                            $details['线上版本漂移'] = ("线上 {0} 落后 main {1} 已 {2:N0} 分钟（阈值 {3} 分钟）" -f (Format-ShortSha ([string](Get-Prop $ad 'activeSha' ''))), (Format-ShortSha ([string](Get-Prop $ad 'remoteMainSha' ''))), $driftMinutes, $driftAlertMinutes)
                         }
                     }
                 }
@@ -172,7 +178,7 @@ try {
                 $check.successes=0; $check.failures++
                 if (!$check.alerted -and $check.failures -ge 2) {
                     $extra = if ($details.ContainsKey($key)) { "`n" + $details[$key] } else { '' }
-                    Add-Event 'FAILURE' "异常：$key" ('连续两次检查异常，请查看服务器或日志。监控不会强制重启数据库或覆盖部署。' + $extra)
+                    Add-Event 'FAILURE' "异常：$key" ('连续 2 次检查异常，请查看服务器日志。' + $extra)
                     $check.alerted=$true
                 }
             }
