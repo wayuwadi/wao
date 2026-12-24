@@ -201,6 +201,15 @@ public interface ConversationConversionMapper {
 
     @Select("""
             <script>
+            SELECT COUNT(*) FROM im_message
+            WHERE room_id = #{roomId} AND NOT recalled AND seq IN
+              <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+            </script>
+            """)
+    int countActiveMessages(@Param("roomId") String roomId, @Param("seqs") Collection<Long> seqs);
+
+    @Select("""
+            <script>
             SELECT task_id
             FROM task_member_access
             WHERE member_id = #{memberId}

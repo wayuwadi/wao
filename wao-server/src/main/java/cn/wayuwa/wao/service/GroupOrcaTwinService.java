@@ -29,6 +29,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,6 +37,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -52,6 +55,7 @@ import org.springframework.util.StringUtils;
 @Service
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class GroupOrcaTwinService {
+    private static final Logger log = LoggerFactory.getLogger(GroupOrcaTwinService.class);
     public static final String BOT_KIND_WEBHOOK = "webhook";
     public static final String BOT_KIND_ORCA_TWIN = "orca_twin";
     public static final String DISPATCH_KIND_GROUP_MENTION = "group_mention";
@@ -168,7 +172,24 @@ public class GroupOrcaTwinService {
     public List<Bot> hydrateBots(String viewerId, List<BotRow> rows) {
         if (rows == null || rows.isEmpty()) return List.of();
         LocalDateTime now = LocalDateTime.now();
+        LinkedHashSet<String> ownerIds = new LinkedHashSet<>();
+        for (BotRow row : rows) {
+            if (BOT_KIND_ORCA_TWIN.equals(row.botKind()) && StringUtils.hasText(row.ownerMemberId())) {
+                ownerIds.add(row.ownerMemberId());
+            }
+        }
         Map<String, List<NodeRow>> nodesByOwner = new HashMap<>();
+        if (!ownerIds.isEmpty()) {
+            List<NodeRow> loadedNodes = relayMapper.findNodesByMembers(ownerIds);
+            if (loadedNodes != null) {
+                for (NodeRow node : loadedNodes) {
+                    if (node != null && node.memberId() != null) {
+                        nodesByOwner.computeIfAbsent(node.memberId(), ignored -> new ArrayList<>()).add(node);
+                    }
+                }
+            }
+        }
+        Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode = new IdentityHashMap<>();
         List<Bot> result = new ArrayList<>(rows.size());
         for (BotRow row : rows) {
             if (!BOT_KIND_ORCA_TWIN.equals(row.botKind())) {
@@ -178,8 +199,9 @@ public class GroupOrcaTwinService {
             String ownerId = row.ownerMemberId();
             List<NodeRow> ownerNodes = ownerId == null
                     ? List.of()
-                    : nodesByOwner.computeIfAbsent(ownerId, relayMapper::findNodesByMember);
-            NodeOnlineSummary summary = resolveBotOnlineSummary(ownerNodes, row.orcaBotId(), row.preferredNodeId(), now);
+                    : nodesByOwner.getOrDefault(ownerId, List.of());
+            NodeOnlineSummary summary = resolveBotOnlineSummary(
+                    ownerNodes, row.orcaBotId(), row.preferredNodeId(), now, parsedBotsByNode);
             List<String> allowedIds = readStringList(row.allowedMemberIdsJson());
             boolean isOwner = viewerId != null && viewerId.equals(ownerId);
             boolean canInvoke = !row.paused() && isAuthorized(viewerId, ownerId, row.invokePolicy(), allowedIds);
@@ -646,52 +668,63 @@ public class GroupOrcaTwinService {
         return toDispatchDto(relayMapper.findByIdAndMember(row.id(), row.memberId()));
     }
 
-    /** 30 分钟离线排队超时与租约超时自动温和收敛（防止半夜诈尸）。 */
+    /** 30 分钟离线排队超时与租约超时自动温和收敛（防止半夜诈尸）。单条异常隔离，避免脏数据阻塞整批收敛。 */
     public int reconcileExpiredGroupMentions(LocalDateTime now) {
         LocalDateTime ts = now == null ? LocalDateTime.now() : now;
         List<DispatchRow> expired = relayMapper.findExpiredGroupMentions(ts);
         if (expired == null || expired.isEmpty()) return 0;
         int count = 0;
         for (DispatchRow row : expired) {
-            Map<String, Object> meta = readMetaMap(row.replyCardMetaJson());
-            meta.put("kind", "orca_twin");
-            meta.put("state", "timeout");
-            meta.put("cancellable", false);
-            meta.put("retryable", true);
-            meta.put("errorCode", "TIMEOUT");
-            meta.put("errorMessage", STATUS_TIMEOUT_BODY);
-            String metaJson = writeJson(meta);
-            if (relayMapper.markGroupMentionExpired(row.id(), STATUS_TIMEOUT_BODY, metaJson, ts) == 1) {
-                count++;
-                if (row.statusMessageSeq() != null && StringUtils.hasText(row.groupBotId())) {
-                    conversations.updateBotMessageBodyAndMeta(
-                            row.roomId(), row.statusMessageSeq(), row.groupBotId(), STATUS_TIMEOUT_BODY, metaJson);
-                    events.publishEvent(new ConversationMessageUpdatedEvent(
-                            row.roomId(), List.of(row.statusMessageSeq()), "timeout", System.nanoTime()));
+            if (row == null) continue;
+            try {
+                Map<String, Object> meta = readMetaMap(row.replyCardMetaJson());
+                meta.put("kind", "orca_twin");
+                meta.put("state", "timeout");
+                meta.put("cancellable", false);
+                meta.put("retryable", true);
+                meta.put("errorCode", "TIMEOUT");
+                meta.put("errorMessage", STATUS_TIMEOUT_BODY);
+                String metaJson = writeJson(meta);
+                if (relayMapper.markGroupMentionExpired(row.id(), STATUS_TIMEOUT_BODY, metaJson, ts) == 1) {
+                    count++;
+                    if (row.statusMessageSeq() != null && StringUtils.hasText(row.groupBotId())) {
+                        conversations.updateBotMessageBodyAndMeta(
+                                row.roomId(), row.statusMessageSeq(), row.groupBotId(), STATUS_TIMEOUT_BODY, metaJson);
+                        events.publishEvent(new ConversationMessageUpdatedEvent(
+                                row.roomId(), List.of(row.statusMessageSeq()), "timeout", System.nanoTime()));
+                    }
                 }
+            } catch (RuntimeException ex) {
+                log.warn("Failed to reconcile expired group mention dispatch {}: {}", row.id(), ex.getMessage(), ex);
             }
         }
         return count;
     }
 
-    /** 移出群分身时同步终止该分身在本群尚未完成的排队/执行任务。 */
+    /** 移出群分身时同步终止该分身在本群尚未完成的排队/执行任务。单条异常隔离，确保其余活跃任务仍可收敛。 */
     public void cancelActiveDispatchesForBot(String roomId, String groupBotId) {
         List<DispatchRow> active = relayMapper.findActiveByGroupBot(roomId, groupBotId);
         if (active == null || active.isEmpty()) return;
         LocalDateTime now = LocalDateTime.now();
         for (DispatchRow row : active) {
-            Map<String, Object> meta = readMetaMap(row.replyCardMetaJson());
-            meta.put("kind", "orca_twin");
-            meta.put("state", "cancelled");
-            meta.put("cancellable", false);
-            meta.put("retryable", false);
-            String metaJson = writeJson(meta);
-            if (relayMapper.cancelGroupMention(row.id(), metaJson, now) == 1
-                    && row.statusMessageSeq() != null) {
-                conversations.updateBotMessageBodyAndMeta(
-                        row.roomId(), row.statusMessageSeq(), groupBotId, "该数字分身已从本群移出，本次请求已终止", metaJson);
-                events.publishEvent(new ConversationMessageUpdatedEvent(
-                        row.roomId(), List.of(row.statusMessageSeq()), "cancelled", System.nanoTime()));
+            if (row == null) continue;
+            try {
+                Map<String, Object> meta = readMetaMap(row.replyCardMetaJson());
+                meta.put("kind", "orca_twin");
+                meta.put("state", "cancelled");
+                meta.put("cancellable", false);
+                meta.put("retryable", false);
+                String metaJson = writeJson(meta);
+                if (relayMapper.cancelGroupMention(row.id(), metaJson, now) == 1
+                        && row.statusMessageSeq() != null) {
+                    conversations.updateBotMessageBodyAndMeta(
+                            row.roomId(), row.statusMessageSeq(), groupBotId, "该数字分身已从本群移出，本次请求已终止", metaJson);
+                    events.publishEvent(new ConversationMessageUpdatedEvent(
+                            row.roomId(), List.of(row.statusMessageSeq()), "cancelled", System.nanoTime()));
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Failed to cancel active group mention dispatch {} for removed bot {}: {}",
+                        row.id(), groupBotId, ex.getMessage(), ex);
             }
         }
     }
@@ -808,6 +841,15 @@ public class GroupOrcaTwinService {
 
     private NodeOnlineSummary resolveBotOnlineSummary(
             List<NodeRow> ownerNodes, String orcaBotId, String preferredNodeId, LocalDateTime now) {
+        return resolveBotOnlineSummary(ownerNodes, orcaBotId, preferredNodeId, now, null);
+    }
+
+    private NodeOnlineSummary resolveBotOnlineSummary(
+            List<NodeRow> ownerNodes,
+            String orcaBotId,
+            String preferredNodeId,
+            LocalDateTime now,
+            Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode) {
         if (ownerNodes == null || ownerNodes.isEmpty() || !StringUtils.hasText(orcaBotId)) {
             return new NodeOnlineSummary(false, "offline", preferredNodeId, null);
         }
@@ -818,7 +860,7 @@ public class GroupOrcaTwinService {
             if (StringUtils.hasText(preferredNodeId) && !preferredNodeId.equals(node.deviceId())) {
                 continue;
             }
-            OrcaNodeBotDto bot = findBotInNode(node, orcaBotId);
+            OrcaNodeBotDto bot = findBotInNode(node, orcaBotId, parsedBotsByNode);
             if (bot == null) continue;
             String state = computeOnlineState(node, now);
             int rank = stateRank(state);
@@ -845,12 +887,33 @@ public class GroupOrcaTwinService {
     }
 
     private OrcaNodeBotDto findBotInNode(NodeRow node, String orcaBotId) {
+        return findBotInNode(node, orcaBotId, null);
+    }
+
+    private OrcaNodeBotDto findBotInNode(
+            NodeRow node, String orcaBotId, Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode) {
         if (node == null || !StringUtils.hasText(node.botsJson())) return null;
+        if (parsedBotsByNode != null) {
+            Map<String, OrcaNodeBotDto> byId = parsedBotsByNode.computeIfAbsent(node, this::indexBotsInNode);
+            return byId.get(orcaBotId);
+        }
         List<OrcaNodeBotDto> bots = readJson(node.botsJson(), BOTS_TYPE, List.of());
         for (OrcaNodeBotDto bot : bots) {
             if (bot != null && orcaBotId.equals(bot.id())) return bot;
         }
         return null;
+    }
+
+    private Map<String, OrcaNodeBotDto> indexBotsInNode(NodeRow node) {
+        List<OrcaNodeBotDto> bots = readJson(node.botsJson(), BOTS_TYPE, List.of());
+        if (bots.isEmpty()) return Map.of();
+        Map<String, OrcaNodeBotDto> byId = new HashMap<>(bots.size() * 2);
+        for (OrcaNodeBotDto bot : bots) {
+            if (bot != null && bot.id() != null) {
+                byId.putIfAbsent(bot.id(), bot);
+            }
+        }
+        return byId;
     }
 
     private static String computeOnlineState(NodeRow node, LocalDateTime now) {

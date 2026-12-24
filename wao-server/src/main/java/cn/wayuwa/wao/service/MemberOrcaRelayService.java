@@ -43,6 +43,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
@@ -53,6 +55,7 @@ import org.springframework.util.StringUtils;
 /** 属主个人 Orca 执行节点与远程派发接力队列服务。严格按 member_id 隔离。 */
 @Service
 public class MemberOrcaRelayService {
+    private static final Logger log = LoggerFactory.getLogger(MemberOrcaRelayService.class);
     private static final int MAX_BOTS = 50;
     private static final int MAX_SEQS = 60;
     private static final int MAX_ATTACHMENTS = 60;
@@ -480,18 +483,33 @@ public class MemberOrcaRelayService {
 
     private void reconcileExpired(String actor, LocalDateTime now) {
         if (groupOrcaTwins != null) {
-            groupOrcaTwins.reconcileExpiredGroupMentions(now);
+            try {
+                groupOrcaTwins.reconcileExpiredGroupMentions(now);
+            } catch (RuntimeException ex) {
+                log.warn("Reconciling expired group mentions failed during relay operation for {}: {}",
+                        actor, ex.getMessage(), ex);
+            }
         }
         for (DispatchRow row : mapper.findExpiredQueued(actor, now)) {
-            if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
-            if (mapper.markExpiredQueued(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
-                statusSink.onStatusChanged(row.id(), "expired", row.botName(), "EXPIRED");
+            if (row == null || GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
+            try {
+                if (mapper.markExpiredQueued(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
+                    statusSink.onStatusChanged(row.id(), "expired", row.botName(), "EXPIRED");
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Failed to reconcile expired queued dispatch {} for {}: {}",
+                        row.id(), actor, ex.getMessage(), ex);
             }
         }
         for (DispatchRow row : mapper.findExpiredLeases(actor, now)) {
-            if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
-            if (mapper.markLeaseExpired(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
-                statusSink.onStatusChanged(row.id(), "failed", row.botName(), "LEASE_EXPIRED");
+            if (row == null || GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
+            try {
+                if (mapper.markLeaseExpired(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
+                    statusSink.onStatusChanged(row.id(), "failed", row.botName(), "LEASE_EXPIRED");
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Failed to reconcile expired lease dispatch {} for {}: {}",
+                        row.id(), actor, ex.getMessage(), ex);
             }
         }
     }
@@ -503,7 +521,9 @@ public class MemberOrcaRelayService {
         if (unique.size() > MAX_SEQS) throw new BadRequestException("单次最多打包 " + MAX_SEQS + " 条消息");
         for (Long seq : unique) {
             if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
-            if (!conversionMapper.isMessageActive(roomId, seq)) throw new NotFoundException("消息已撤回或不存在");
+        }
+        if (conversionMapper.countActiveMessages(roomId, unique) != unique.size()) {
+            throw new NotFoundException("消息已撤回或不存在");
         }
         return unique;
     }

@@ -1117,4 +1117,13 @@ public interface ConversationMapper {
 
     @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{room} AND seq = #{seq} AND NOT recalled)")
     boolean isActiveMessage(@Param("room") String room, @Param("seq") long seq);
+
+    @Select("""
+        <script>
+        SELECT COUNT(*) FROM im_message
+        WHERE room_id = #{room} AND NOT recalled AND seq IN
+        <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+        </script>
+        """)
+    int countActiveMessages(@Param("room") String room, @Param("seqs") java.util.Collection<Long> seqs);
 }

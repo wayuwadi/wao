@@ -29,6 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(isolation = Isolation.READ_COMMITTED)
 public class ConversationService {
     private static final Pattern CLIENT_VERSION = Pattern.compile("^[0-9A-Za-z.+-]{1,64}$");
+    private static final Pattern NONCE_PATTERN = Pattern.compile("[a-zA-Z0-9_-]{8,64}");
+    private static final Pattern PROFILE_COLOR_PATTERN = Pattern.compile("#[0-9a-fA-F]{6}");
+    private static final Pattern CUSTOM_REACTION_PATTERN = Pattern.compile("fs\\|[a-zA-Z0-9_-]{1,64}\\|[^\\p{Cntrl}|]{1,48}");
     public static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     public enum DirectPresenceState {
@@ -455,7 +458,7 @@ public class ConversationService {
     }
 
     private static String nonce(String s) {
-        if (s == null || !s.matches("[a-zA-Z0-9_-]{8,64}")) throw new BadRequestException("请求编号无效");
+        if (s == null || !NONCE_PATTERN.matcher(s).matches()) throw new BadRequestException("请求编号无效");
         return s;
     }
 
@@ -611,7 +614,7 @@ public class ConversationService {
         catch (IllegalArgumentException e) { throw new BadRequestException("头像格式错误"); }
     }
     private static String profileColor(String color) {
-        if (color == null || !color.matches("#[0-9a-fA-F]{6}")) throw new BadRequestException("头像颜色无效");
+        if (color == null || !PROFILE_COLOR_PATTERN.matcher(color).matches()) throw new BadRequestException("头像颜色无效");
         return color;
     }
 
@@ -1135,7 +1138,7 @@ public class ConversationService {
             touchRoom(room);
             return;
         }
-        if (!DEFAULT_REACTIONS.contains(emoji) && !emoji.matches("fs\\|[a-zA-Z0-9_-]{1,64}\\|[^\\p{Cntrl}|]{1,48}"))
+        if (!DEFAULT_REACTIONS.contains(emoji) && !CUSTOM_REACTION_PATTERN.matcher(emoji).matches())
             throw new BadRequestException("不支持此表情");
         if (db.hasReaction(room, seq, me, emoji)) return;
         if (db.countOwnReactions(room, seq, me) >= MAX_OWN_REACTIONS)
@@ -1196,9 +1199,9 @@ public class ConversationService {
         if (seqs.size() > 60) throw new BadRequestException("单次最多关联 60 条来源消息");
         for (Long seq : seqs) {
             visible(a, seq);
-            if (!db.isActiveMessage(room, seq)) {
-                throw new NotFoundException("消息已撤回或不存在");
-            }
+        }
+        if (!seqs.isEmpty() && db.countActiveMessages(room, seqs) != seqs.size()) {
+            throw new NotFoundException("消息已撤回或不存在");
         }
         List<String> loaded = seqs.isEmpty()
                 ? db.roomActiveParticipants(room)
