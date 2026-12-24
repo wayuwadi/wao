@@ -44,6 +44,7 @@ import GroupBots from './GroupBots.vue'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
 import { safeChatHtml } from '@/utils/chatFormatting'
+import { plainPreview } from '@/utils/plainPreview'
 import { useMessageLinks } from '@/composables/messageLinks'
 import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
@@ -820,6 +821,7 @@ const mentionCandidates = computed<MentionOption[]>(() => {
 const mentionOption = computed(
   () => mentionCandidates.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value,
 )
+const hasMentionTwins = computed(() => mentionCandidates.value.some((item) => item.isTwin))
 watch([mention, mentionOption, rich], () => {
   rich.value?.mentionAccessibility(mention.value ? mentionMenuId : undefined, mentionOption.value)
 }, { flush: 'post' })
@@ -1259,6 +1261,26 @@ const quoteTarget = computed(() =>
       : undefined,
 )
 const quoteTargetImage = computed(() => quoteTarget.value ? imageAttachmentsFor(quoteTarget.value)[0] : undefined)
+const quoteTargetPreview = computed(() => {
+  const target = quoteTarget.value
+  if (!target) return '原消息'
+  if (target.recalled) return '消息已撤回'
+  if (isOrcaTwinMessage(target)) {
+    const title = plainPreview(target.meta?.cardTitle)
+    const summary = plainPreview(target.meta?.cardSummary)
+    if (title && summary) {
+      return summary.startsWith(title) ? summary : `${title} · ${summary}`
+    }
+    if (title) return title
+    if (summary) return summary
+    const cleaned = plainPreview(target.body)
+    if (cleaned) return cleaned
+  }
+  if (target.body) {
+    return plainPreview(target.body) || body(target)
+  }
+  return body(target)
+})
 const quoteTargetTwin = computed(() => {
   if (!isGroupRoom.value || !quoteTarget.value) return null
   const msg = quoteTarget.value
@@ -4267,7 +4289,7 @@ onBeforeUnmount(() => {
                     />
                     <span class="im-quote-content">
                       <strong v-if="m.quoteAuthor" class="im-clip">{{ m.quoteAuthor }}</strong>
-                      <span class="im-quote-excerpt">{{ m.quote || (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
+                      <span class="im-quote-excerpt">{{ m.quote ? (plainPreview(m.quote) || m.quote) : (quoteIsImage(m) ? '[图片]' : '原消息') }}</span>
                     </span>
                   </button>
                   <TaskCommentMentionCard v-if="m.taskCommentMention" :room="id" :seq="m.seq" :mine="mine(m)" @open="openCommentSource" />
@@ -4525,7 +4547,7 @@ onBeforeUnmount(() => {
             />
             <span class="im-quote-content">
               <strong v-if="quoteTarget" class="im-clip">{{ quoteTarget.author }}</strong>
-              <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
+              <span class="im-quote-excerpt">{{ quoteTargetPreview }}</span>
               <span v-if="quoteTargetTwin" class="im-quote-twin-hint">
                 <i class="ri-sparkling-2-line" aria-hidden="true" />
                 发送即自动免 @ 续聊「{{ quoteTargetTwin.name }}」
@@ -4619,9 +4641,13 @@ onBeforeUnmount(() => {
           >
             <span class="im-mention-name">
               <span
-                v-if="item.isTwin"
+                v-if="hasMentionTwins"
                 class="im-mention-dot"
-                :class="{ 'is-online': !item.paused && item.online, 'is-paused': item.paused }"
+                :class="
+                  item.isTwin
+                    ? { 'is-online': !item.paused && item.online, 'is-paused': item.paused }
+                    : 'is-placeholder'
+                "
                 aria-hidden="true"
               />
               <span class="im-clip">{{ item.name }}</span>

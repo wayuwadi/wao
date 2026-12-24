@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
 import {
   addGroupBot,
   groupBots,
@@ -73,13 +73,46 @@ interface TwinFormState {
 
 const twinForm = ref<TwinFormState | null>(null)
 const twinCurrent = ref<GroupBot | null>(null)
+const twinScrollEl = ref<HTMLElement>()
+const twinScrollTop = ref(false)
+const twinScrollBottom = ref(false)
 const orcaLoading = ref(false)
 const orcaError = ref('')
 const orcaNodes = ref<OrcaNode[]>([])
 const aggregatedBots = computed<OrcaAggregatedBot[]>(() => aggregateOrcaBots(orcaNodes.value))
 
+function syncTwinScrollHints(event?: Event) {
+  const el = event?.currentTarget instanceof HTMLElement ? event.currentTarget : twinScrollEl.value
+  if (!el) {
+    twinScrollTop.value = false
+    twinScrollBottom.value = false
+    return
+  }
+  const overflow = el.scrollHeight - el.clientHeight
+  if (overflow <= 2) {
+    twinScrollTop.value = false
+    twinScrollBottom.value = false
+    return
+  }
+  twinScrollTop.value = el.scrollTop > 2
+  twinScrollBottom.value = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
 const otherMembers = computed(() =>
   props.people.filter((person) => person.memberId && person.memberId !== me.value),
+)
+
+watch(
+  [
+    () => twinForm.value?.mode,
+    () => twinForm.value?.invokePolicy,
+    () => aggregatedBots.value.length,
+    () => orcaLoading.value,
+    () => otherMembers.value.length,
+  ],
+  () => {
+    void nextTick(() => syncTwinScrollHints())
+  },
 )
 
 const existingOwnOrcaBotIds = computed(
@@ -150,7 +183,18 @@ async function refreshList(showError = false) {
   }
 }
 
-onMounted(() => void refreshList(true))
+onMounted(() => {
+  void refreshList(true)
+  window.addEventListener('resize', onTwinViewportResize)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onTwinViewportResize)
+})
+
+function onTwinViewportResize() {
+  syncTwinScrollHints()
+}
 
 function updateList(bot: GroupBot, removed = false, refresh = false) {
   listRequest++
@@ -176,6 +220,8 @@ function close() {
 function closeTwin() {
   twinForm.value = null
   twinCurrent.value = null
+  twinScrollTop.value = false
+  twinScrollBottom.value = false
   orcaError.value = ''
   error.value = ''
 }
@@ -447,13 +493,19 @@ async function copy() {
       <div class="group-bots-entry-actions">
         <WaoButton
           variant="primary"
+          class="group-bots-entry-btn"
           aria-label="添加我的 Orca 数字分身"
           @click="openCreateTwin()"
         >
           <i class="ri-sparkling-2-line" aria-hidden="true" />
           添加我的 Orca 数字分身
         </WaoButton>
-        <WaoButton v-if="canManage" aria-label="添加机器人" @click="open()">
+        <WaoButton
+          v-if="canManage"
+          class="group-bots-entry-btn"
+          aria-label="添加机器人"
+          @click="open()"
+        >
           <i class="ri-robot-2-line" aria-hidden="true" />
           添加通知 Webhook
         </WaoButton>
@@ -517,11 +569,21 @@ async function copy() {
     icon="ri-sparkling-2-line"
     width="680px"
     height="auto"
+    appearance="compact"
+    :show-icon="true"
     description="仅分身主人可配置唤醒白名单与暂停状态，未授权群友无法触碰本机节点。"
     :close-disabled="busy"
     @close="closeTwin"
   >
-    <div class="group-bot-fields" :inert="busy">
+    <div
+      class="group-twin-scroll-wrap"
+      :class="{
+        'has-scroll-top': twinScrollTop,
+        'has-scroll-bottom': twinScrollBottom,
+      }"
+    >
+      <div ref="twinScrollEl" class="group-twin-scroll" @scroll="syncTwinScrollHints">
+        <div class="group-bot-fields group-twin-fields" :inert="busy">
       <!-- 1. 非主人只读视图（群主仅可移出，绝不暴露主人节点/白名单信息） -->
       <template v-if="twinForm.mode === 'edit' && !isEditingOwnTwin && twinCurrent">
         <div class="group-twin-readonly-card">
@@ -563,7 +625,13 @@ async function copy() {
               请先在 Mac 桌面端或运行 <code>wao relay start</code> 连接本机 Orca 节点后重试。
             </p>
           </div>
-          <div v-else class="group-twin-bot-grid" role="radiogroup" aria-label="选择本人 Orca 分身">
+          <div
+            v-else
+            class="group-twin-bot-grid"
+            :class="{ 'is-single': aggregatedBots.length === 1 }"
+            role="radiogroup"
+            aria-label="选择本人 Orca 分身"
+          >
             <button
               v-for="item in aggregatedBots"
               :key="item.bot.id"
@@ -689,6 +757,8 @@ async function copy() {
       </template>
 
       <p v-if="error" class="group-dialog-error" role="alert">{{ error }}</p>
+        </div>
+      </div>
     </div>
 
     <template #footer>
@@ -854,9 +924,14 @@ async function copy() {
 }
 
 .group-bots-entry-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--wao-space-1);
+}
+
+.group-bots-entry-btn {
+  width: 100%;
+  justify-content: center;
 }
 
 .group-bot-row-avatar {
@@ -947,16 +1022,89 @@ async function copy() {
   margin: 0;
 }
 
+.group-twin-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.group-twin-scroll-wrap::before,
+.group-twin-scroll-wrap::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 12px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  z-index: 1;
+}
+
+.group-twin-scroll-wrap::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--wao-line), transparent);
+}
+
+.group-twin-scroll-wrap::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--wao-line), transparent);
+}
+
+.group-twin-scroll-wrap.has-scroll-top::before,
+.group-twin-scroll-wrap.has-scroll-bottom::after {
+  opacity: 1;
+}
+
+.group-twin-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
+}
+
+.group-twin-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.group-twin-scroll::-webkit-scrollbar-thumb {
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-line-strong);
+}
+
+.group-twin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.group-twin-fields {
+  gap: 12px;
+  padding: 12px var(--wao-space-3) 14px;
+}
+
+.group-twin-fields .group-bot-section {
+  gap: 6px;
+}
+
 .group-twin-bot-grid {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--wao-space-1);
+}
+
+.group-twin-bot-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .group-twin-bot-card {
   display: grid;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
-  padding: 10px 12px;
+  min-width: 0;
+  padding: 8px 10px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
@@ -983,11 +1131,23 @@ async function copy() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--wao-space-1);
+  gap: 6px;
+  min-width: 0;
   font-size: var(--wao-font-body);
 }
 
+.group-twin-bot-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .group-twin-bot-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
@@ -1036,14 +1196,14 @@ async function copy() {
 
 .group-twin-policy-list {
   display: grid;
-  gap: var(--wao-space-1);
+  gap: 6px;
 }
 
 .group-twin-policy-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 10px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
@@ -1073,8 +1233,8 @@ async function copy() {
 
 .group-twin-whitelist {
   display: grid;
-  gap: var(--wao-space-1);
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 8px 10px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
@@ -1089,14 +1249,14 @@ async function copy() {
 .group-twin-member-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--wao-space-1);
+  gap: 6px;
 }
 
 .group-twin-member-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-card);
@@ -1266,6 +1426,10 @@ async function copy() {
 @media (max-width: 650px) {
   .group-bot-fields {
     padding: var(--wao-space-2);
+  }
+
+  .group-twin-bot-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

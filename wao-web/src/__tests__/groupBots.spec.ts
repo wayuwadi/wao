@@ -86,4 +86,14 @@ describe('群机器人保存', () => {
     expect(activeDot.attributes('aria-label')).toBe('机器人颜色 #7957ed')
     expect(activeDot.find('.group-bot-color-check.ri-check-line').exists()).toBe(true)
   })
+
+  it('群机器人抽屉双入口按钮统一应用全宽等宽样式类', async () => {
+    vi.spyOn(api, 'groupBots').mockResolvedValue([])
+    await start()
+
+    const twinBtn = wrapper.get('[aria-label="添加我的 Orca 数字分身"]')
+    const webhookBtn = wrapper.get('[aria-label="添加机器人"]')
+    expect(twinBtn.classes()).toContain('group-bots-entry-btn')
+    expect(webhookBtn.classes()).toContain('group-bots-entry-btn')
+  })
 })
