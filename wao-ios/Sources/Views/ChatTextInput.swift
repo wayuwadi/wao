@@ -5,7 +5,25 @@ struct ChatTextInput: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     @Binding var composing: Bool
+    @Binding var caretUTF16: Int
+    @Binding var requestedCaretUTF16: Int?
     let locked: Bool
+
+    init(
+        text: Binding<String>,
+        focused: Binding<Bool>,
+        composing: Binding<Bool>,
+        caretUTF16: Binding<Int> = .constant(0),
+        requestedCaretUTF16: Binding<Int?> = .constant(nil),
+        locked: Bool
+    ) {
+        _text = text
+        _focused = focused
+        _composing = composing
+        _caretUTF16 = caretUTF16
+        _requestedCaretUTF16 = requestedCaretUTF16
+        self.locked = locked
+    }
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ChatTextInput
@@ -77,12 +95,24 @@ struct ChatTextInput: UIViewRepresentable {
             let marked = view.markedTextRange != nil
             if parent.composing != marked { parent.composing = marked }
             if !marked && !parent.locked && parent.text != view.text { parent.text = view.text }
-            if !marked && view.selectedRange.location != NSNotFound { view.scrollRangeToVisible(view.selectedRange) }
+            if !marked && view.selectedRange.location != NSNotFound {
+                if parent.caretUTF16 != view.selectedRange.location {
+                    parent.caretUTF16 = view.selectedRange.location
+                }
+                view.scrollRangeToVisible(view.selectedRange)
+            }
         }
 
         func textViewDidChangeSelection(_ view: UITextView) {
             // Some keyboards only send a selection callback when committing a candidate.
-            if parent.composing && view.markedTextRange == nil { textViewDidChange(view) }
+            if parent.composing && view.markedTextRange == nil {
+                textViewDidChange(view)
+                return
+            }
+            if view.markedTextRange == nil, view.selectedRange.location != NSNotFound,
+               parent.caretUTF16 != view.selectedRange.location {
+                parent.caretUTF16 = view.selectedRange.location
+            }
         }
     }
 
@@ -106,9 +136,20 @@ struct ChatTextInput: UIViewRepresentable {
         context.coordinator.parent = self
         if view.markedTextRange == nil && !composing && view.text != text {
             view.text = text
-            view.selectedRange = NSRange(location: text.utf16.count, length: 0)
+            let targetCaret = requestedCaretUTF16.map { min(max(0, $0), text.utf16.count) } ?? text.utf16.count
+            view.selectedRange = NSRange(location: targetCaret, length: 0)
             view.invalidateIntrinsicContentSize()
             view.scrollRangeToVisible(view.selectedRange)
+            if requestedCaretUTF16 != nil {
+                DispatchQueue.main.async {
+                    if requestedCaretUTF16 != nil {
+                        requestedCaretUTF16 = nil
+                    }
+                    if caretUTF16 != targetCaret {
+                        caretUTF16 = targetCaret
+                    }
+                }
+            }
         }
         context.coordinator.syncFocus(focused, on: view)
     }

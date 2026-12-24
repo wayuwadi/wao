@@ -72,9 +72,11 @@ struct Inbox: Codable, Equatable {
         let joinedSeq, readSeq: Int?
         let lastReadyAt: Int64?
         let lastOfflineAt: Int64?
+        let groupAdmin: Bool?
 
         init(roomId: String, memberId: String, name: String, avatarVersion: Int?,
-             joinedSeq: Int?, readSeq: Int?, lastReadyAt: Int64? = nil, lastOfflineAt: Int64? = nil) {
+             joinedSeq: Int?, readSeq: Int?, lastReadyAt: Int64? = nil, lastOfflineAt: Int64? = nil,
+             groupAdmin: Bool? = nil) {
             self.roomId = roomId
             self.memberId = memberId
             self.name = name
@@ -83,6 +85,7 @@ struct Inbox: Codable, Equatable {
             self.readSeq = readSeq
             self.lastReadyAt = lastReadyAt
             self.lastOfflineAt = lastOfflineAt
+            self.groupAdmin = groupAdmin
         }
     }
     func title(for room: Room, me: String) -> String {
@@ -136,6 +139,7 @@ struct Room: Identifiable, Codable, Equatable {
     let avatarVersion: Int?
     let completed: Bool?
     let roomKind: String?
+    let ownerId: String?
 
     init(
         id: String,
@@ -153,7 +157,8 @@ struct Room: Identifiable, Codable, Equatable {
         manualUnread: Bool?,
         avatarVersion: Int?,
         completed: Bool? = nil,
-        roomKind: String? = nil
+        roomKind: String? = nil,
+        ownerId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -171,6 +176,7 @@ struct Room: Identifiable, Codable, Equatable {
         self.avatarVersion = avatarVersion
         self.completed = completed
         self.roomKind = roomKind
+        self.ownerId = ownerId
     }
 
     var isLegacyTopic: Bool { roomKind == "topic" }
@@ -208,13 +214,17 @@ struct Message: Identifiable, Codable, Equatable {
     var revision: Int
     var taskCommentMention: Bool?
     var replySeq: Int?
+    var meta: MessageMeta? = nil
     var id: Int { seq }
+    var isOrcaTwinMessage: Bool { meta?.kind == "orca_twin" }
+    var isOrcaTwinNotice: Bool { meta?.kind == "orca_twin_notice" }
     var summary: String { recalled ? "消息已撤回" : (body.isEmpty ? fileName ?? "附件" : body) }
     var quotePreview: String? {
         // 普通消息的 quote 可能是空字符串。
-        guard let content = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {
+        guard let rawContent = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {
             return nil
         }
+        let content = OrcaTwinPresentation.cleanEmbeddedQuote(rawContent)
         guard let author = quoteAuthor?.trimmed, !author.isEmpty else { return content }
         return "\(author) · \(content)"
     }

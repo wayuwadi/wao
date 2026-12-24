@@ -23,6 +23,10 @@ struct MessageBubble: View {
     var onToggleSelect: (() -> Void)? = nil
     var isActionHighlighted: Bool = false
     var onOpenMenu: (() -> Void)? = nil
+    var twinActionBusy: Bool = false
+    var onCancelTwin: ((String) -> Void)? = nil
+    var onRetryTwin: ((String) -> Void)? = nil
+    var onCopyTwin: (() -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -46,7 +50,16 @@ struct MessageBubble: View {
         message.senderId.hasPrefix("bot:")
     }
 
+    private var isTwin: Bool {
+        message.isOrcaTwinMessage
+    }
+
+    private var isTwinNotice: Bool {
+        message.isOrcaTwinNotice
+    }
+
     private var botAccentColor: Color {
+        if isTwin { return .wao }
         let palette: [Color] = [.teal, .indigo, .wao, .blue, .purple]
         return palette[message.author.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
     }
@@ -56,7 +69,7 @@ struct MessageBubble: View {
         if isBot && (botVersion == nil || botVersion == 0) {
             ZStack {
                 RoundedRectangle(cornerRadius: 34 * 0.36, style: .continuous)
-                    .fill(botAccentColor.opacity(0.16))
+                    .fill(botAccentColor.opacity(isTwin ? 0.13 : 0.16))
                 Image(systemName: "sparkles")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(botAccentColor)
@@ -80,6 +93,8 @@ struct MessageBubble: View {
                 Text((mine ? "你" : message.author) + "撤回了一条消息").foregroundStyle(.secondary)
                 if mine && canRestore { Button("重新编辑") { action(.restore) } }
             }.font(.footnote)
+        } else if isTwinNotice {
+            OrcaTwinNoticeRow(text: message.body)
         } else {
             HStack(alignment: .top, spacing: 8) {
                 if selecting {
@@ -96,12 +111,12 @@ struct MessageBubble: View {
                         if !mine {
                             Text(message.author).fontWeight(.medium)
                             if isBot {
-                                Text("Bot")
+                                Text(isTwin ? "分身" : "Bot")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(botAccentColor)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(botAccentColor.opacity(0.14), in: Capsule())
+                                    .background(botAccentColor.opacity(0.12), in: Capsule())
                             }
                         }
                         if let receipt {
@@ -110,13 +125,90 @@ struct MessageBubble: View {
                                 .foregroundStyle(receipt.unread > 0 ? Color.wao : Color.secondary)
                                 .accessibilityIdentifier("receipt-\(message.seq)")
                         }
-                        if message.revision > 0 { Text("已编辑") }
+                        if message.revision > 0 && !isTwin { Text("已编辑") }
                         Text(message.createdAt.shortTime)
                         Button(action: showReactions) {
                             Image(systemName: "face.smiling").padding(.horizontal, 5).padding(.vertical, 3)
                         }.accessibilityLabel("表情回应").accessibilityIdentifier("react-" + String(message.seq))
                     }.font(.caption).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 8) {
+                    if isTwin, let meta = message.meta {
+                        OrcaTwinMessageView(
+                            seq: message.seq,
+                            bodyText: message.body,
+                            meta: meta,
+                            canOperate: meta.canOperate(viewerId: space.me),
+                            viewerId: space.me,
+                            busy: twinActionBusy,
+                            linksEnabled: !selecting,
+                            onCancel: { onCancelTwin?($0) },
+                            onRetry: { onRetryTwin?($0) },
+                            onCopy: { onCopyTwin?() },
+                            onSaveNote: { action(.note) },
+                            onFollowup: reply
+                        )
+                        .overlay {
+                            if isActionHighlighted || (selecting && isSelected) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color.wao, lineWidth: 1.5)
+                            }
+                        }
+                        .allowsHitTesting(!selecting)
+                        .environment(\.openURL, OpenURLAction { url in
+                            guard !selecting, TextLinkParser.isSafeOpenableURL(url) else { return .discarded }
+                            return .systemAction
+                        })
+                        .background(
+                            BubbleLongPressTrigger(
+                                enabled: !selecting && !message.recalled && message.seq > 0
+                            ) {
+                                onOpenMenu?()
+                            }
+                        )
+                    } else {
+                        bubbleContentCard
+                    }
+                    MessageConversionBadges(items: conversions, seq: message.seq, onSelect: selecting ? nil : onSelectConversions)
+                        .allowsHitTesting(!selecting)
+                    if !groups.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(groups, id: \.self) { group in
+                                    if let first = group.first {
+                                        let own = group.contains { $0.memberId == space.me }
+                                        Button { toggle(first.emoji) } label: {
+                                            HStack(spacing: 5) {
+                                                if first.emoji.hasPrefix("fs|"),
+                                                   let key = first.emoji.split(separator: "|").dropFirst().first,
+                                                   let image = ChatEmoji.byKey[String(key)]?.image {
+                                                    Image(uiImage: image).accessibilityLabel(first.label)
+                                                } else { Text(first.label) }
+                                                Text(names(group)).font(.caption).lineLimit(1)
+                                            }.padding(.horizontal, 9).frame(minHeight: 32)
+                                             .foregroundStyle(own ? Color.wao : Color.primary)
+                                             .background(own ? Color.wao.opacity(0.12) : Color(.secondarySystemGroupedBackground), in: Capsule())
+                                             .overlay(Capsule().stroke(own ? Color.wao.opacity(0.38) : Color.clear))
+                                        }.accessibilityIdentifier("reaction-\(message.seq)-\(first.emoji)")
+                                    }
+                                }
+                            }
+                        }.defaultScrollAnchor(mine ? .trailing : .leading)
+                         .frame(maxWidth: 248)
+                         .allowsHitTesting(!selecting)
+                    }
+                }
+                .layoutPriority(1)
+                if mine { avatar } else { Spacer(minLength: 12) }
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                TapGesture().onEnded { onToggleSelect?() },
+                including: selecting ? .gesture : .subviews
+            )
+        }
+    }
+
+    private var bubbleContentCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
                         if let quote = message.quotePreview {
                             Text(quote)
                                 .font(.footnote)
@@ -226,44 +318,6 @@ struct MessageBubble: View {
                             onOpenMenu?()
                         }
                     )
-                    MessageConversionBadges(items: conversions, seq: message.seq, onSelect: selecting ? nil : onSelectConversions)
-                        .allowsHitTesting(!selecting)
-                    if !groups.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(groups, id: \.self) { group in
-                                    if let first = group.first {
-                                        let own = group.contains { $0.memberId == space.me }
-                                        Button { toggle(first.emoji) } label: {
-                                            HStack(spacing: 5) {
-                                                if first.emoji.hasPrefix("fs|"),
-                                                   let key = first.emoji.split(separator: "|").dropFirst().first,
-                                                   let image = ChatEmoji.byKey[String(key)]?.image {
-                                                    Image(uiImage: image).accessibilityLabel(first.label)
-                                                } else { Text(first.label) }
-                                                Text(names(group)).font(.caption).lineLimit(1)
-                                            }.padding(.horizontal, 9).frame(minHeight: 32)
-                                             .foregroundStyle(own ? Color.wao : Color.primary)
-                                             .background(own ? Color.wao.opacity(0.12) : Color(.secondarySystemGroupedBackground), in: Capsule())
-                                             .overlay(Capsule().stroke(own ? Color.wao.opacity(0.38) : Color.clear))
-                                        }.accessibilityIdentifier("reaction-\(message.seq)-\(first.emoji)")
-                                    }
-                                }
-                            }
-                        }.defaultScrollAnchor(mine ? .trailing : .leading)
-                         .frame(maxWidth: 248)
-                         .allowsHitTesting(!selecting)
-                    }
-                }
-                .layoutPriority(1)
-                if mine { avatar } else { Spacer(minLength: 12) }
-            }
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                TapGesture().onEnded { onToggleSelect?() },
-                including: selecting ? .gesture : .subviews
-            )
-        }
     }
 }
 

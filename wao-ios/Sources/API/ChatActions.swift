@@ -121,5 +121,3 @@ extension APIClient {
         guard result.project.isEmpty, !result.id.isEmpty else { throw APIError.invalidResponse }
     }
 }
-
-struct ChatBotProfile: Codable, Equatable { let id: String; let avatarVersion: Int }

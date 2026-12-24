@@ -154,6 +154,168 @@ final class FixtureProtocol: URLProtocol {
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
     ]
+    private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
+    private static let groupOrcaTwinScene: String = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-groupOrcaTwinScene"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return "status"
+    }()
+    private static var groupBotsFixture: [Object] = [
+        [
+            "id": "gbot_online",
+            "name": "娃哥·分身",
+            "description": "Orca 数字分身 · 群内 @ 召唤",
+            "avatarColor": "#4358d6",
+            "avatarVersion": 0,
+            "botKind": "orca_twin",
+            "ownerMemberId": "demo",
+            "ownerName": "阿林",
+            "orcaBotId": "bot_dev_1",
+            "preferredNodeId": "mac_home_1111",
+            "preferredNodeLabel": "Home-Mac",
+            "invokePolicy": "whitelist",
+            "allowedMemberIds": ["peer"],
+            "paused": false,
+            "online": true,
+            "onlineState": "online",
+            "canInvoke": true
+        ],
+        [
+            "id": "gbot_paused",
+            "name": "设计·分身",
+            "description": "Orca 数字分身 · 群内 @ 召唤",
+            "avatarColor": "#6b7280",
+            "avatarVersion": 0,
+            "botKind": "orca_twin",
+            "ownerMemberId": "peer",
+            "ownerName": "小雨",
+            "orcaBotId": "bot_design_1",
+            "preferredNodeId": NSNull(),
+            "preferredNodeLabel": NSNull(),
+            "invokePolicy": "owner_only",
+            "allowedMemberIds": NSNull(),
+            "paused": true,
+            "online": false,
+            "onlineState": "offline",
+            "canInvoke": false
+        ]
+    ]
+    private static let groupOrcaTwinStatusMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "m3", "author": "陈默",
+            "body": "@设计·分身 帮我同步一下视觉规范",
+            "createdAt": "2026-12-24T09:12:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "bot:gbot_paused", "author": "设计·分身",
+            "body": "「设计·分身」当前仅对主人及授权成员开放",
+            "createdAt": "2026-12-24T09:12:01", "revision": 0, "recalled": false,
+            "meta": [
+                "kind": "orca_twin_notice",
+                "state": "unauthorized",
+                "groupBotId": "gbot_paused",
+                "botName": "设计·分身",
+                "ownerMemberId": "peer",
+                "requesterId": "m3",
+                "targetSeq": 1
+            ] as Object
+        ],
+        [
+            "seq": 3, "senderId": "demo", "author": "阿林",
+            "body": "@娃哥·分身 汇总一下昨天的接口回归结果",
+            "createdAt": "2026-12-24T09:14:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 4, "senderId": "bot:gbot_online", "author": "娃哥·分身",
+            "body": "目标节点连接中断，请稍后重试",
+            "createdAt": "2026-12-24T09:14:05", "revision": 1, "recalled": false,
+            "meta": [
+                "kind": "orca_twin",
+                "state": "failed",
+                "dispatchId": "disp_fail_1",
+                "groupBotId": "gbot_online",
+                "orcaBotId": "bot_dev_1",
+                "botName": "娃哥·分身",
+                "ownerMemberId": "demo",
+                "requesterId": "demo",
+                "targetSeq": 3,
+                "cancellable": false,
+                "retryable": true,
+                "errorCode": "NODE_DISCONNECTED",
+                "errorMessage": "目标节点连接中断，请稍后重试"
+            ] as Object
+        ],
+        [
+            "seq": 5, "senderId": "demo", "author": "阿林",
+            "body": "@娃哥·分身 继续核对 PR #306 权限隔离边界",
+            "createdAt": "2026-12-24T09:16:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 6, "senderId": "bot:gbot_online", "author": "娃哥·分身",
+            "body": "正在调研整理中…",
+            "createdAt": "2026-12-24T09:16:02", "revision": 1, "recalled": false,
+            "meta": [
+                "kind": "orca_twin",
+                "state": "running",
+                "dispatchId": "disp_run_1",
+                "groupBotId": "gbot_online",
+                "orcaBotId": "bot_dev_1",
+                "botName": "娃哥·分身",
+                "ownerMemberId": "demo",
+                "requesterId": "demo",
+                "targetSeq": 5,
+                "cancellable": true,
+                "retryable": false,
+                "nodeLabel": "Home-Mac"
+            ] as Object
+        ]
+    ]
+    private static let groupOrcaTwinCardBody = """
+    ### PR #306 跨端验收清单与关键风险核对
+
+    已完成群聊原生接入 Orca 数字分身的契约复核，核心要点如下：
+
+    - **权限与属主隔离**：仅分身主人可调整唤醒白名单与暂停开关，非主人拉取机器人列表时节点与白名单字段严格返回 `null`。
+    - **单一原地演化**：排队、离线排队（30 分钟有效）、执行中、失败与最终成果共用同一条消息 `seq`，通过 `message_updated` 原地刷新。
+    - **防死循环硬熔断**：服务端仅在真人发送的消息上检测显式 `@` 与引用续聊，分身与机器人消息绝不触发二次唤醒。
+    - **引用免 @ 续聊**：群友引用分身回复时自动携带上下文续聊，且预览文本剥离原始 Markdown 标记避免噪点符号泄露。
+    - **隐私脱敏兜底**：回群正文在写入前统一过滤本机路径与疑似密钥令牌，确保多人共享群聊安全可控。
+    - **离线超时自动收敛**：超过 30 分钟未被认领的排队任务自动温和收束为超时态，并支持主人或提问者一键重试。
+    - **浅色克制视觉**：iOS 端维持全局浅色锁定，可折叠成果卡使用单层线框，无嵌套套壳。
+    - **验证建议**：合入前在测试群分别走查在线召唤、暂停拒答、长文展开/收起与引用追问四条主路径。
+    """
+    private static let groupOrcaTwinCardMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "demo", "author": "阿林",
+            "body": "@娃哥·分身 输出一份 PR #306 跨端验收清单",
+            "createdAt": "2026-12-24T09:20:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "bot:gbot_online", "author": "娃哥·分身",
+            "body": groupOrcaTwinCardBody,
+            "createdAt": "2026-12-24T09:20:18", "revision": 2, "recalled": false,
+            "meta": [
+                "kind": "orca_twin",
+                "state": "succeeded",
+                "dispatchId": "disp_card_1",
+                "groupBotId": "gbot_online",
+                "orcaBotId": "bot_dev_1",
+                "botName": "娃哥·分身",
+                "ownerMemberId": "demo",
+                "requesterId": "demo",
+                "targetSeq": 1,
+                "autoFollowup": false,
+                "cancellable": false,
+                "retryable": false,
+                "charCount": 428,
+                "collapsible": true,
+                "cardTitle": "PR #306 跨端验收清单与关键风险核对",
+                "cardSummary": "覆盖权限隔离、单一状态演化、可折叠成果卡与引用免 @ 续聊 4 项核心契约"
+            ] as Object
+        ]
+    ]
     private static let gallery = ProcessInfo.processInfo.arguments.contains("-gallery")
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
@@ -436,10 +598,27 @@ final class FixtureProtocol: URLProtocol {
         let profile: Object = ["accountId":account, "member":member]
         var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
                             "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
-        let group: Object = ["id":"group","title":"周末读书会","updatedAt":"2026-11-18T20:35:00","lastSeq":3,
-                             "direct":false,"pinned":false,"muted":false,"readSeq":3,"unread":0,"preview":"提纲已经整理好了。"]
+        let group: Object = [
+            "id": "group",
+            "title": groupOrcaTwin ? "产品研发协同群" : "周末读书会",
+            "ownerId": "demo",
+            "updatedAt": groupOrcaTwin ? "2026-12-24T09:20:18" : "2026-11-18T20:35:00",
+            "lastSeq": groupOrcaTwin ? (groupOrcaTwinScene == "card" ? groupOrcaTwinCardMessages.count : groupOrcaTwinStatusMessages.count) : 3,
+            "direct": false, "pinned": false, "muted": false,
+            "readSeq": groupOrcaTwin ? (groupOrcaTwinScene == "card" ? groupOrcaTwinCardMessages.count : groupOrcaTwinStatusMessages.count) : 3,
+            "unread": 0,
+            "preview": groupOrcaTwin ? "PR #306 跨端验收清单" : "提纲已经整理好了。"
+        ]
         var person: Object = ["memberId":"peer","roomId":"chat","name":"小雨","joinedSeq":0,"readSeq":2]
         if chatPhotos { person["avatarVersion"] = 1 }
+        let inboxPeople: [Object] = groupOrcaTwin
+            ? [
+                person,
+                ["memberId": "demo", "roomId": "group", "name": "阿林", "joinedSeq": 0, "readSeq": 6, "groupAdmin": true],
+                ["memberId": "peer", "roomId": "group", "name": "小雨", "joinedSeq": 0, "readSeq": 6],
+                ["memberId": "m3", "roomId": "group", "name": "陈默", "joinedSeq": 0, "readSeq": 6]
+            ]
+            : [person]
         switch (method, path) {
         case ("GET", "/api/auth/session"):
             #if os(iOS)
@@ -468,7 +647,7 @@ final class FixtureProtocol: URLProtocol {
                 }
             }
             if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
-            var result: Object = ["rooms": [room, group], "people": [person]]
+            var result: Object = ["rooms": [room, group], "people": inboxPeople]
             if !ProcessInfo.processInfo.arguments.contains("-legacyInbox") {
                 result["onlineByMember"] = ["peer": !ProcessInfo.processInfo.arguments.contains("-peerOffline")]
             }
@@ -625,7 +804,36 @@ final class FixtureProtocol: URLProtocol {
                 "targetId": targetId, "targetTitle": kind == "note" ? "小记" : "待办",
                 "targetRoute": kind == "note" ? "/notes?note=\(targetId)" : "/todo?task=\(targetId)"
             ] as Object])
+        case ("GET", "/api/conversations/group/bots"):
+            return (200, groupOrcaTwin ? groupBotsFixture : [])
+        case ("POST", "/api/conversations/group/bots"):
+            let newId = "gbot_new_\(groupBotsFixture.count + 1)"
+            let created: Object = [
+                "id": newId,
+                "name": json["name"] as? String ?? "新分身",
+                "description": json["description"] as? String ?? "Orca 数字分身 · 群内 @ 召唤",
+                "avatarColor": json["avatarColor"] as? String ?? "#4358d6",
+                "avatarVersion": 0,
+                "botKind": json["botKind"] as? String ?? "orca_twin",
+                "ownerMemberId": "demo",
+                "ownerName": "阿林",
+                "orcaBotId": json["orcaBotId"] ?? "bot_dev_1",
+                "preferredNodeId": json["preferredNodeId"] ?? "mac_home_1111",
+                "preferredNodeLabel": "Home-Mac",
+                "invokePolicy": json["invokePolicy"] as? String ?? "owner_only",
+                "allowedMemberIds": json["allowedMemberIds"] ?? [],
+                "paused": json["paused"] as? Bool ?? false,
+                "online": true,
+                "onlineState": "online",
+                "canInvoke": true
+            ]
+            groupBotsFixture.append(created)
+            return (200, ["id": newId, "token": NSNull(), "profile": created] as Object)
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            if path.contains("/group/"), groupOrcaTwin {
+                let items = groupOrcaTwinScene == "card" ? groupOrcaTwinCardMessages : groupOrcaTwinStatusMessages
+                return (200, ["messages": items, "attachments": [] as [Object], "reactions": [] as [Object], "conversions": [] as [Object]])
+            }
             if path.contains("/chat/"), hasInlineMediaFixture {
                 return (200, [
                     "messages": messages,
@@ -695,6 +903,49 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if method == "PUT", path.hasPrefix("/api/conversations/group/bots/") {
+            let botId = String(path.split(separator: "/").last ?? "")
+            guard let idx = groupBotsFixture.firstIndex(where: { ($0["id"] as? String) == botId }) else {
+                return (404, NSNull())
+            }
+            var item = groupBotsFixture[idx]
+            for key in ["name", "description", "avatarColor", "preferredNodeId", "invokePolicy", "allowedMemberIds", "paused"] {
+                if let val = json[key] { item[key] = val }
+            }
+            groupBotsFixture[idx] = item
+            return (200, item)
+        }
+        if method == "DELETE", path.hasPrefix("/api/conversations/group/bots/") {
+            let botId = String(path.split(separator: "/").last ?? "")
+            groupBotsFixture.removeAll { ($0["id"] as? String) == botId }
+            return (200, NSNull())
+        }
+        if method == "POST", path.hasPrefix("/api/conversations/group/orca-twins/dispatches/"),
+           path.hasSuffix("/cancel") || path.hasSuffix("/retry") {
+            let parts = path.split(separator: "/").map(String.init)
+            let dispatchId = parts.count >= 6 ? parts[5] : "disp"
+            let action = parts.last == "cancel" ? "cancelled" : "queued"
+            return (200, [
+                "id": dispatchId,
+                "targetNodeId": "mac_home_1111",
+                "claimedNodeId": NSNull(),
+                "botId": "bot_dev_1",
+                "botName": "娃哥·分身",
+                "mode": "new_chat",
+                "roomId": "group",
+                "seqs": [5],
+                "includeQuotes": true,
+                "selectedAttachments": [],
+                "status": action,
+                "errorCode": NSNull(),
+                "errorMessage": NSNull(),
+                "createdAt": "2026-12-24T09:16:00",
+                "updatedAt": "2026-12-24T09:16:10",
+                "expiresAt": "2026-12-24T09:46:00",
+                "finishedAt": NSNull(),
+                "dispatchKind": "group_mention"
+            ] as Object)
         }
         if method == "POST", path.hasPrefix("/api/orca/dispatches/"), path.hasSuffix("/cancel") {
             let parts = path.split(separator: "/").map(String.init)
