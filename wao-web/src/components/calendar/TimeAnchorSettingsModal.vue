@@ -1359,10 +1359,21 @@ function setAnchorTone(anchor: TimeAnchor, tone: TimeAnchorTone) {
   .ta-row-sched {
     display: none;
   }
-  .ta-icon-btn,
-  .ta-weekday-chip {
+  .ta-icon-btn {
     min-width: 44px;
     min-height: 44px;
+  }
+  .ta-weekday-row {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .ta-weekday-chip {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 44px;
+    padding: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

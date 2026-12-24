@@ -306,22 +306,25 @@ const workScheduleState = computed(() => {
   }
 })
 
+let workScheduleLoadSeq = 0
+
 async function loadWorkSchedule() {
   const owner = sources.owner
   if (!owner) return
+  const seq = ++workScheduleLoadSeq
   workScheduleLoading.value = true
   workScheduleLoadError.value = ''
   try {
     const saved = await fetchAlternateWorkWeek(data.today)
-    if (owner !== sources.owner) return
+    if (seq !== workScheduleLoadSeq || owner !== sources.owner) return
     workSchedule.value = saved
     if (showWorkScheduleConfig.value && !localStorage.getItem(workScheduleDraftKey.value)) {
       copyWorkSchedule(workScheduleDraft, workSchedule.value)
     }
   } catch (error) {
-    if (owner === sources.owner) workScheduleLoadError.value = error instanceof Error ? error.message : '读取大小周配置失败'
+    if (seq === workScheduleLoadSeq && owner === sources.owner) workScheduleLoadError.value = error instanceof Error ? error.message : '读取大小周配置失败'
   } finally {
-    if (owner === sources.owner) workScheduleLoading.value = false
+    if (seq === workScheduleLoadSeq && owner === sources.owner) workScheduleLoading.value = false
   }
 }
 
@@ -356,10 +359,13 @@ async function retryLoadWorkSchedule() {
 }
 
 async function submitWorkSchedule() {
+  if (workScheduleSaving.value) return
+  const owner = sources.owner
   workScheduleSaving.value = true
   workScheduleSaveError.value = ''
   try {
     const saved = await saveAlternateWorkWeek({ ...workScheduleDraft })
+    if (!owner || owner !== sources.owner) return
     workSchedule.value = saved
     copyWorkSchedule(workScheduleDraft, saved)
     localStorage.removeItem(workScheduleDraftKey.value)
@@ -367,7 +373,7 @@ async function submitWorkSchedule() {
     const info = workWeekForDate(data.today, saved)
     toast(info ? `大小周已保存：本周是${info.label}（${info.restLabel}）` : '大小周已关闭', 'ri-calendar-check-line')
   } catch (error) {
-    workScheduleSaveError.value = error instanceof Error ? error.message : '保存大小周配置失败'
+    if (owner === sources.owner) workScheduleSaveError.value = error instanceof Error ? error.message : '保存大小周配置失败'
   } finally {
     workScheduleSaving.value = false
   }
@@ -443,7 +449,11 @@ onMounted(() => {
   void timeAnchors.load()
   calendarPoller.start(false)
 })
-onBeforeUnmount(calendarPoller.stop)
+onBeforeUnmount(() => {
+  workScheduleLoadSeq++
+  holidaySettingsLoadSeq++
+  calendarPoller.stop()
+})
 watch(() => sources.owner, () => {
   selectedAttendanceDate.value = null
   legacyDateManager.value = false
@@ -1484,18 +1494,21 @@ const holidayCategoryDraft = ref<string[]>([])
 const holidaySettingsDraftKey = computed(() => `wao-holiday-settings-draft:${session.currentUser.id || 'anonymous'}`)
 const missingHolidayYears = computed(() => holiday.value?.data?.years.filter(year => !year.officialScheduleAvailable) ?? [])
 
+let holidaySettingsLoadSeq = 0
+
 async function loadHolidaySettings() {
   const owner = sources.owner
   if (!owner) return
+  const seq = ++holidaySettingsLoadSeq
   holidaySettingsLoading.value = true
   holidaySettingsLoadError.value = ''
   try {
     const settings = await fetchHolidaySettings()
-    if (owner === sources.owner) holidaySettings.value = settings
+    if (seq === holidaySettingsLoadSeq && owner === sources.owner) holidaySettings.value = settings
   } catch (error) {
-    if (owner === sources.owner) holidaySettingsLoadError.value = error instanceof Error ? error.message : '读取节日设置失败'
+    if (seq === holidaySettingsLoadSeq && owner === sources.owner) holidaySettingsLoadError.value = error instanceof Error ? error.message : '读取节日设置失败'
   } finally {
-    if (owner === sources.owner) holidaySettingsLoading.value = false
+    if (seq === holidaySettingsLoadSeq && owner === sources.owner) holidaySettingsLoading.value = false
   }
 }
 
@@ -1525,6 +1538,7 @@ watch(holidayCategoryDraft, (value) => {
 }, { deep: true })
 
 async function submitHolidaySettings() {
+  if (holidaySettingsSaving.value) return
   holidaySettingsSaving.value = true
   holidaySettingsSaveError.value = ''
   try {
@@ -1585,7 +1599,7 @@ watch([holidayReminderEnabled, holidayReminderTime], ([enabled, time]) => {
 
 async function submitHolidayReminder() {
   const holiday = activeHoliday.value
-  if (!holiday) return
+  if (!holiday || holidayReminderSaving.value) return
   if (holidayReminderEnabled.value && !holidayReminderTime.value) {
     holidayReminderSaveError.value = '开启提醒后请选择提醒时间'
     return

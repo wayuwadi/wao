@@ -34,6 +34,7 @@ import { taskHierarchyDrop } from '@/utils/taskDrop'
 import { taskTreeRows, annotateTreeRows, countTreeBranchStats } from '@/utils/taskHierarchy'
 import { subItemKey, withProjectAncestors, type ProjectItemRefs } from '@/utils/projectWorkItems'
 import { searchProjectTasks } from '@/utils/projectTaskSearch'
+import { plainPreview } from '@/utils/plainPreview'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -637,6 +638,9 @@ function titleKey(event: KeyboardEvent) {
   if (event.key === 'Enter') { event.preventDefault(); (event.target as HTMLTextAreaElement).blur() }
 }
 const saveState = computed(() => data.taskSaveState(source.value.taskId))
+function taskDescPreview(desc?: string): string {
+  return plainPreview(desc, 200)
+}
 const contextMenu = ref<InstanceType<typeof TaskContextMenu> | null>(null)
 const deleteTarget = ref<{ id: string; taskId: string; subId?: string; title: string } | null>(null)
 const deleting = ref(false)
@@ -883,7 +887,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
           </div>
           <span v-if="todoView?.showDetails && (task.start || task.startAt)" class="row-execution task-meta" @click="openRow(task.id)">{{ taskExecutionLabel(task,today) }}<template v-if="task.startAt && task.endAt"> → {{ task.endAt.replace('T',' ').slice(0,16) }}</template></span>
           <TaskRowLabels v-if="timeline && todoView?.showDetails && todoTags" :tags="todoTags(task.id)" />
-          <span v-if="todoView?.showDetails && task.desc" class="row-preview" @click="openRow(task.id)">{{ task.desc.trim().slice(0, 200) }}</span>
+          <span v-if="todoView?.showDetails && taskDescPreview(task.desc)" class="row-preview" @click="openRow(task.id)">{{ taskDescPreview(task.desc) }}</span>
         </div>
         <TaskFollowUpLabel v-if="!timeline && !pendingCompletion.has(task.id)" :task="task" :today="today"
           :task-id="task.workItemType !== 'note' ? actions.source(task.id).taskId : undefined"

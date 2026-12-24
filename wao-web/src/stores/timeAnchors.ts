@@ -33,6 +33,7 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
   const readonlyFallback = ref(false)
   const savedAt = ref<string | null>(null)
   const localVisible = ref(readTimeAnchorsLocalVisible(memberId.value))
+  const mutating = ref(false)
   let loadEpoch = 0
 
   watch(
@@ -43,6 +44,7 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
       raw.value = ''
       loaded.value = false
       loading.value = false
+      mutating.value = false
       loadError.value = ''
       readonlyFallback.value = false
       savedAt.value = null
@@ -125,7 +127,9 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
 
   /** 将单条锚点记为当日跳过（跨设备同步，自动清理 7 天前记录；遇 409 时自动拉取最新合并重试一次）。 */
   async function dismissForDate(anchorId: string, dateIso: string): Promise<boolean> {
-    if (!ownerKey.value || readonlyFallback.value || loadError.value) return false
+    const currentOwner = ownerKey.value
+    if (!currentOwner || readonlyFallback.value || loadError.value || mutating.value) return false
+    mutating.value = true
     const applyDismiss = (base: TimeAnchorsConfig): TimeAnchorsConfig => {
       const next = cloneTimeAnchorsConfig(base)
       next.dismissed = pruneDismissedDates({ ...next.dismissed, [anchorId]: dateIso }, dateIso)
@@ -135,9 +139,10 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
       await save(applyDismiss(config.value), raw.value)
       return true
     } catch (error) {
-      if (isTimeAnchorsConflictError(error)) {
+      if (isTimeAnchorsConflictError(error) && currentOwner === ownerKey.value) {
         try {
           const latest = await fetchTimeAnchorsPreference(dateIso)
+          if (currentOwner !== ownerKey.value) return false
           await save(applyDismiss(latest.config), latest.raw)
           return true
         } catch {
@@ -145,12 +150,16 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
         }
       }
       return false
+    } finally {
+      if (currentOwner === ownerKey.value) mutating.value = false
     }
   }
 
   /** 恢复指定日期被临时忽略的全部锚点。 */
   async function restoreDismissedForDate(dateIso: string): Promise<boolean> {
-    if (!ownerKey.value || readonlyFallback.value || loadError.value) return false
+    const currentOwner = ownerKey.value
+    if (!currentOwner || readonlyFallback.value || loadError.value || mutating.value) return false
+    mutating.value = true
     const applyRestore = (base: TimeAnchorsConfig): TimeAnchorsConfig => {
       const next = cloneTimeAnchorsConfig(base)
       const cleaned: Record<string, string> = {}
@@ -164,9 +173,10 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
       await save(applyRestore(config.value), raw.value)
       return true
     } catch (error) {
-      if (isTimeAnchorsConflictError(error)) {
+      if (isTimeAnchorsConflictError(error) && currentOwner === ownerKey.value) {
         try {
           const latest = await fetchTimeAnchorsPreference(dateIso)
+          if (currentOwner !== ownerKey.value) return false
           await save(applyRestore(latest.config), latest.raw)
           return true
         } catch {
@@ -174,6 +184,8 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
         }
       }
       return false
+    } finally {
+      if (currentOwner === ownerKey.value) mutating.value = false
     }
   }
 
@@ -182,6 +194,7 @@ export const useTimeAnchorsStore = defineStore('timeAnchors', () => {
     raw,
     loaded,
     loading,
+    mutating,
     loadError,
     readonlyFallback,
     savedAt,
