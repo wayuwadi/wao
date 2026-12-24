@@ -21,6 +21,7 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import MessageConversionBadges from './MessageConversionBadges.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
+import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
 import { copyChatMessageWithToast, extractChatMessageCopyPlan } from '@/utils/chatMessageClipboard'
 import type { ContextAction } from '@/types/contextAction'
@@ -154,6 +155,8 @@ const rows = ref<im.Message[]>([...(initialPageData?.messages ?? [])]),
   pageAiAsks = ref<im.AiAsk[]>([...(initialPageData?.aiAsks ?? [])]),
   askingSeqs = ref<Record<number, boolean>>({}),
   aiActionBusy = ref(false),
+  twinActionBusy = ref(false),
+  roomBots = ref<im.GroupBot[]>([]),
   ready = ref(!!initialPageData),
   issue = ref(''),
   failure = ref('')
@@ -165,8 +168,70 @@ const aiAskByAnswerSeq = computed(() => {
 const hasActiveAiAsk = computed(() =>
   pageAiAsks.value.some((item) => item.status === 'queued' || item.status === 'running'),
 )
+const hasActiveOrcaTwin = computed(() =>
+  rows.value.some(
+    (m) =>
+      !m.recalled &&
+      m.meta?.kind === 'orca_twin' &&
+      (m.meta.state === 'queued' || m.meta.state === 'offline_queued' || m.meta.state === 'running'),
+  ),
+)
+const groupTwins = computed(() =>
+  roomBots.value.filter((bot) => bot.botKind === 'orca_twin'),
+)
+let roomBotsRequest = 0
+async function refreshRoomBots() {
+  if (!isGroupRoom.value || !active()) return
+  const req = ++roomBotsRequest
+  try {
+    const list = await im.groupBots(id)
+    if (active() && req === roomBotsRequest) roomBots.value = list ?? []
+  } catch {
+    /* 群机器人拉取失败不阻塞主聊天流 */
+  }
+}
 function isAiAnswerMessage(m: im.Message): boolean {
   return m.senderId === 'bot:wao-ai'
+}
+function isOrcaTwinMessage(m: im.Message): boolean {
+  return m.meta?.kind === 'orca_twin'
+}
+function isOrcaTwinNotice(m: im.Message): boolean {
+  return m.meta?.kind === 'orca_twin_notice'
+}
+function canOperateTwin(meta?: im.MessageMeta | null): boolean {
+  if (!meta) return false
+  return Boolean((meta.ownerMemberId && meta.ownerMemberId === me) || (meta.requesterId && meta.requesterId === me))
+}
+async function cancelOrcaTwinAction(dispatchId: string) {
+  if (!active() || twinActionBusy.value || !dispatchId) return
+  twinActionBusy.value = true
+  try {
+    await im.cancelGroupOrcaTwinDispatch(id, dispatchId)
+    if (!active()) return
+    clearCurrentRoomEtags()
+    await poll.trigger(true)
+    toast('已取消本次分身请求')
+  } catch (e) {
+    if (active()) toast(reporting(e), 'ri-error-warning-line', { tone: 'error' })
+  } finally {
+    twinActionBusy.value = false
+  }
+}
+async function retryOrcaTwinAction(dispatchId: string) {
+  if (!active() || twinActionBusy.value || !dispatchId) return
+  twinActionBusy.value = true
+  try {
+    await im.retryGroupOrcaTwinDispatch(id, dispatchId)
+    if (!active()) return
+    clearCurrentRoomEtags()
+    await poll.trigger(true)
+    toast('已重新排队等待分身响应')
+  } catch (e) {
+    if (active()) toast(reporting(e), 'ri-error-warning-line', { tone: 'error' })
+  } finally {
+    twinActionBusy.value = false
+  }
 }
 function canAskAi(m: im.Message, pending?: Outgoing): boolean {
   const seq = pending?.seq || m.seq
@@ -713,12 +778,44 @@ function toolActions(event: MouseEvent, label: string, items: ContextAction[]) {
 const mention = ref<ChatMention>()
 const mentionIndex = ref(0)
 const mentionMenuId = useId()
+interface MentionOption {
+  key: string
+  name: string
+  isTwin: boolean
+  online?: boolean
+  onlineState?: string | null
+  paused?: boolean
+  ownerName?: string | null
+  avatarColor?: string
+}
+
 const recipients = computed(() => props.people.filter(person => person.memberId !== me))
-const mentionCandidates = computed(() => {
+const mentionCandidates = computed<MentionOption[]>(() => {
   const query = mention.value?.query
   if (query === undefined) return []
   const q = query.trim().toLowerCase()
-  return recipients.value.filter(person => person.name.toLowerCase().includes(q))
+  const twinItems: MentionOption[] = isGroupRoom.value
+    ? groupTwins.value
+        .filter((bot) => bot.name.toLowerCase().includes(q))
+        .map((bot) => ({
+          key: 'twin:' + bot.id,
+          name: bot.name,
+          isTwin: true,
+          online: Boolean(bot.online),
+          onlineState: bot.onlineState,
+          paused: Boolean(bot.paused),
+          ownerName: bot.ownerName || bot.ownerMemberId || null,
+          avatarColor: bot.avatarColor,
+        }))
+    : []
+  const memberItems: MentionOption[] = recipients.value
+    .filter((person) => person.name.toLowerCase().includes(q))
+    .map((person) => ({
+      key: 'member:' + person.memberId,
+      name: person.name,
+      isTwin: false,
+    }))
+  return [...twinItems, ...memberItems]
 })
 const mentionOption = computed(
   () => mentionCandidates.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value,
@@ -747,7 +844,7 @@ function leaveMention(event: FocusEvent) {
     imeComposing = false
   }
 }
-function mentionCandidate(item: im.Participant) {
+function mentionCandidate(item: MentionOption) {
   const range = mention.value
   if (!range) return
   if (formatted.value) rich.value?.replaceMention(range, item.name)
@@ -1162,6 +1259,21 @@ const quoteTarget = computed(() =>
       : undefined,
 )
 const quoteTargetImage = computed(() => quoteTarget.value ? imageAttachmentsFor(quoteTarget.value)[0] : undefined)
+const quoteTargetTwin = computed(() => {
+  if (!isGroupRoom.value || !quoteTarget.value) return null
+  const msg = quoteTarget.value
+  if (msg.meta?.kind === 'orca_twin' && msg.meta.groupBotId) {
+    const live = groupTwins.value.find((bot) => bot.id === msg.meta?.groupBotId)
+    if (live?.paused) return null
+    return { id: msg.meta.groupBotId, name: live?.name || msg.meta.botName || msg.author }
+  }
+  if (msg.senderId.startsWith('bot:')) {
+    const botId = msg.senderId.slice(4)
+    const live = groupTwins.value.find((bot) => bot.id === botId && !bot.paused)
+    if (live) return { id: live.id, name: live.name }
+  }
+  return null
+})
 watch(
   outgoing,
   (entries) => {
@@ -3686,10 +3798,10 @@ const hiddenTabRefreshMs = 30_000
 const poll = createVisibilityPoller(() => reload(), () => {
   if (!props.visible) return hiddenTabRefreshMs
   if (issue.value) return 5000
-  if (hasActiveAiAsk.value) return aiAskRefreshMs
+  if (hasActiveAiAsk.value || hasActiveOrcaTwin.value) return aiAskRefreshMs
   return hasNewer.value && pageEnd.value === undefined ? 500 : pageRefreshMs
 })
-watch(hasActiveAiAsk, () => {
+watch([hasActiveAiAsk, hasActiveOrcaTwin], () => {
   if (props.visible) poll.reschedule()
 })
 watch(
@@ -3900,6 +4012,7 @@ onMounted(() => {
     streamResize.observe(stream.value)
   }
   void prepareChatEmoji()
+  void refreshRoomBots()
   void focusComposer({ atEnd: true })
   updateReadingLock()
   window.addEventListener('focus', focusWindow)
@@ -4074,14 +4187,15 @@ onBeforeUnmount(() => {
           :data-seq="pending ? undefined : m.seq"
           :data-outgoing="pending?.status"
           :aria-label="m.author + ' · ' + time(m.createdAt)"
-          @contextmenu="!choosing && !isFailedPending(pending) && showMessageMenu($event, m, pending)"
+          @contextmenu="!choosing && !isFailedPending(pending) && !isOrcaTwinNotice(m) && showMessageMenu($event, m, pending)"
           @click="onMessageRowClick($event, m, pending)"
           class="im-message"
           @pointerenter="placeTools" @focusin="placeTools"
           :class="{
             own: mine(m),
             continued,
-            'is-bot-message': m.senderId.startsWith('bot:') && !isAiAnswerMessage(m),
+            'is-bot-message': m.senderId.startsWith('bot:') && !isAiAnswerMessage(m) && !isOrcaTwinNotice(m),
+            'is-twin-notice': isOrcaTwinNotice(m),
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
             'im-message-located': !pending && highlight === m.seq,
@@ -4089,6 +4203,11 @@ onBeforeUnmount(() => {
             'im-message-selected': !pending && choosing && selected.includes(m.seq),
           }"
         >
+          <div v-if="isOrcaTwinNotice(m) && !m.recalled" class="im-twin-notice" role="status">
+            <i class="ri-shield-keyhole-line" aria-hidden="true" />
+            <span>{{ m.body }}</span>
+          </div>
+          <template v-else>
           <button
             v-if="!pending && !m.recalled && choosing && m.seq > 0"
             type="button"
@@ -4108,16 +4227,17 @@ onBeforeUnmount(() => {
                 class="im-reedit" @click="reeditRecalled(m.seq)">重新编辑</button>
             </span>
           </div>
-          <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m) }">
+          <span v-if="!m.recalled && !continued" class="im-avatar" :class="{ 'im-avatar-ai': isAiAnswerMessage(m), 'im-avatar-twin': isOrcaTwinMessage(m) }">
             <i v-if="isAiAnswerMessage(m)" class="ri-sparkling-2-line" aria-hidden="true" />
+            <i v-else-if="isOrcaTwinMessage(m)" class="ri-sparkling-2-fill" aria-hidden="true" />
             <ChatAvatarImage v-else :src="avatarFor(m.senderId)"><i v-if="m.senderId.startsWith('bot:')" class="ri-robot-2-line" aria-hidden="true" /><template v-else>{{ avatarMonogram(m.author) }}</template></ChatAvatarImage>
           </span>
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
-              >{{ m.author }}<span v-if="m.senderId.startsWith('bot:') && !isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
-              {{ m.revision && !isAiAnswerMessage(m) ? ' · 已编辑' : '' }}</small
+              >{{ m.author }}<span v-if="isOrcaTwinMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-fill" aria-hidden="true" />分身</span><span v-else-if="m.senderId.startsWith('bot:') && !isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
+              {{ m.revision && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) ? ' · 已编辑' : '' }}</small
             >
-            <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m)">已编辑</small>
+            <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m)">已编辑</small>
             <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
               :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
               :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
@@ -4160,7 +4280,18 @@ onBeforeUnmount(() => {
                     @cancel="cancelAiAskAction"
                     @followup="quote(m, pending)"
                   />
-                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
+                  <OrcaTwinMessageView
+                    v-else-if="isOrcaTwinMessage(m) && m.meta"
+                    :body="m.body"
+                    :meta="m.meta"
+                    :can-operate="canOperateTwin(m.meta)"
+                    :busy="twinActionBusy"
+                    @cancel="cancelOrcaTwinAction"
+                    @retry="retryOrcaTwinAction"
+                    @save-note="toNote([m])"
+                    @followup="quote(m, pending)"
+                  />
+                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
                     <ChatMessageText
                       v-if="seg.kind === 'html' || seg.kind === 'text'"
                       :segment="seg"
@@ -4275,6 +4406,7 @@ onBeforeUnmount(() => {
           <button v-if="!choosing && !m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
             type="button" class="im-touch-menu" aria-haspopup="menu" aria-label="更多消息操作"
             @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" aria-hidden="true" /></button>
+          </template>
         </article>
       </template>
       <button v-if="canContinueHistory" class="im-more" @click="nextPage">继续阅读后续消息</button>
@@ -4394,6 +4526,10 @@ onBeforeUnmount(() => {
             <span class="im-quote-content">
               <strong v-if="quoteTarget" class="im-clip">{{ quoteTarget.author }}</strong>
               <span class="im-quote-excerpt">{{ quoteTarget ? body(quoteTarget) : '原消息' }}</span>
+              <span v-if="quoteTargetTwin" class="im-quote-twin-hint">
+                <i class="ri-sparkling-2-line" aria-hidden="true" />
+                发送即自动免 @ 续聊「{{ quoteTargetTwin.name }}」
+              </span>
             </span>
           </div>
           <button type="button" class="im-quote-dismiss" aria-label="取消引用" title="取消引用" @click="reply = undefined; pendingReplyNonce = undefined">
@@ -4467,22 +4603,37 @@ onBeforeUnmount(() => {
         {{ failure }} <button type="button" @click="failure = ''">关闭</button>
       </div>
       <div v-if="mention" class="im-mention-picker">
-        <div :id="mentionMenuId" role="listbox" aria-label="提及成员">
+        <div :id="mentionMenuId" role="listbox" aria-label="提及成员与数字分身">
           <button
             v-for="(item, index) in mentionCandidates"
             :id="mentionMenuId + '-' + index"
-            :key="item.memberId"
+            :key="item.key"
             type="button"
             role="option"
+            class="im-mention-option"
+            :class="{ 'is-twin': item.isTwin, 'is-paused': item.paused }"
             :tabindex="-1"
             :aria-selected="index === mentionIndex"
             @mousedown.prevent
             @click="mentionCandidate(item)"
           >
-            {{ item.name }}
+            <span class="im-mention-name">
+              <span
+                v-if="item.isTwin"
+                class="im-mention-dot"
+                :class="{ 'is-online': !item.paused && item.online, 'is-paused': item.paused }"
+                aria-hidden="true"
+              />
+              <span class="im-clip">{{ item.name }}</span>
+              <span v-if="item.isTwin" class="im-mention-twin-badge">分身</span>
+            </span>
+            <span v-if="item.isTwin" class="im-mention-sub">
+              {{ item.paused ? '已暂停' : item.online ? '在线' : '暂离线' }}
+              <template v-if="item.ownerName"> · {{ item.ownerName }}</template>
+            </span>
           </button>
         </div>
-        <p v-if="!mentionCandidates.length" class="im-caption">没有匹配的会话成员</p>
+        <p v-if="!mentionCandidates.length" class="im-caption">没有匹配的会话成员或数字分身</p>
       </div>
       <ChatEmojiPicker v-if="emoji" :id="emojiId" :history-scope="emojiHistoryScope" @select="selectEmoji" @close="dismissEmoji" />
       <div class="im-row im-compose-tools">
@@ -4607,7 +4758,7 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="hasOlder" @click="history">加载更早消息</button>
     </template>
-    <GroupBots :key="String(canManage)" v-else-if="drawer==='bots' && isGroupRoom" :room-id="id" :can-manage="canManage"/>
+    <GroupBots :key="String(canManage)" v-else-if="drawer==='bots' && isGroupRoom" :room-id="id" :can-manage="canManage" :people="people" @changed="refreshRoomBots"/>
     <GroupProfile v-else-if="drawer==='profile' && isGroupRoom" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
     <template v-else-if="drawer === 'info'">
       <template v-if="isGroupRoom">

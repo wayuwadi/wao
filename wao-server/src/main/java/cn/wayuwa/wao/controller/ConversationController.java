@@ -57,6 +57,8 @@ public class ConversationController {
     private cn.wayuwa.wao.service.ConversationImageMaterializeService imageMaterializer;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.wayuwa.wao.service.ChatAskAiService chatAskAi;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.service.GroupOrcaTwinService groupOrcaTwins;
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls, ConversationPresence presence) {
@@ -806,6 +808,23 @@ public class ConversationController {
     public ApiResponse<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> cancelAiAsk(
             HttpServletRequest request, @PathVariable String id, @PathVariable String askId) {
         return ApiResponse.ok(requireChatAskAi().cancel(actor(request), id, askId));
+    }
+
+    private cn.wayuwa.wao.service.GroupOrcaTwinService requireGroupOrcaTwins() {
+        if (groupOrcaTwins == null) throw new IllegalStateException("群聊数字分身服务未初始化");
+        return groupOrcaTwins;
+    }
+
+    @PostMapping("/{id}/orca-twins/dispatches/{dispatchId}/cancel")
+    public ApiResponse<cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto> cancelGroupOrcaTwinDispatch(
+            HttpServletRequest request, @PathVariable String id, @PathVariable String dispatchId) {
+        return ApiResponse.ok(requireGroupOrcaTwins().cancelGroupDispatch(actor(request), id, dispatchId));
+    }
+
+    @PostMapping("/{id}/orca-twins/dispatches/{dispatchId}/retry")
+    public ApiResponse<cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto> retryGroupOrcaTwinDispatch(
+            HttpServletRequest request, @PathVariable String id, @PathVariable String dispatchId) {
+        return ApiResponse.ok(requireGroupOrcaTwins().retryGroupDispatch(actor(request), id, dispatchId));
     }
 
     @PutMapping("/{id}/messages/{seq}/reaction")

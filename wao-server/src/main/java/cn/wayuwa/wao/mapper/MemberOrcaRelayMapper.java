@@ -54,7 +54,11 @@ public interface MemberOrcaRelayMapper {
             LocalDateTime finishedAt,
             String dispatchKind,
             String targetChatId,
-            String resultChatId) {}
+            String resultChatId,
+            String groupBotId,
+            String requesterMemberId,
+            Long statusMessageSeq,
+            String replyCardMetaJson) {}
 
     record RoomHeader(String id, boolean direct, String title) {}
 
@@ -154,6 +158,43 @@ public interface MemberOrcaRelayMapper {
                 id, member_id, client_request_id, target_node_id, bot_id, bot_name,
                 mode, room_id, seqs_json, include_quotes, selected_attachments_json,
                 instruction, status, attempts, max_attempts, expires_at, created_at, updated_at,
+                dispatch_kind, target_chat_id, group_bot_id, requester_member_id,
+                status_message_seq, reply_card_meta_json
+            ) VALUES (
+                #{id}, #{memberId}, #{clientRequestId}, #{targetNodeId}, #{botId}, #{botName},
+                #{mode}, #{roomId}, #{seqsJson}, #{includeQuotes}, #{selectedAttachmentsJson},
+                #{instruction}, 'queued', 0, 1, #{expiresAt}, #{now}, #{now},
+                #{dispatchKind}, #{targetChatId}, #{groupBotId}, #{requesterMemberId},
+                #{statusMessageSeq}, #{replyCardMetaJson}
+            )
+            """)
+    int insertGroupDispatch(
+            @Param("id") String id,
+            @Param("memberId") String memberId,
+            @Param("clientRequestId") String clientRequestId,
+            @Param("targetNodeId") String targetNodeId,
+            @Param("botId") String botId,
+            @Param("botName") String botName,
+            @Param("mode") String mode,
+            @Param("roomId") String roomId,
+            @Param("seqsJson") String seqsJson,
+            @Param("includeQuotes") boolean includeQuotes,
+            @Param("selectedAttachmentsJson") String selectedAttachmentsJson,
+            @Param("instruction") String instruction,
+            @Param("expiresAt") LocalDateTime expiresAt,
+            @Param("now") LocalDateTime now,
+            @Param("dispatchKind") String dispatchKind,
+            @Param("targetChatId") String targetChatId,
+            @Param("groupBotId") String groupBotId,
+            @Param("requesterMemberId") String requesterMemberId,
+            @Param("statusMessageSeq") Long statusMessageSeq,
+            @Param("replyCardMetaJson") String replyCardMetaJson);
+
+    @Insert("""
+            INSERT INTO member_orca_dispatch (
+                id, member_id, client_request_id, target_node_id, bot_id, bot_name,
+                mode, room_id, seqs_json, include_quotes, selected_attachments_json,
+                instruction, status, attempts, max_attempts, expires_at, created_at, updated_at,
                 dispatch_kind, target_chat_id
             ) VALUES (
                 #{id}, #{memberId}, #{clientRequestId}, #{targetNodeId}, #{botId}, #{botName},
@@ -186,7 +227,8 @@ public interface MemberOrcaRelayMapper {
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
                    expires_at, created_at, updated_at, finished_at,
-                   dispatch_kind, target_chat_id, result_chat_id
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
             WHERE id = #{id} AND member_id = #{memberId}
             """)
@@ -198,7 +240,8 @@ public interface MemberOrcaRelayMapper {
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
                    expires_at, created_at, updated_at, finished_at,
-                   dispatch_kind, target_chat_id, result_chat_id
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND client_request_id = #{clientRequestId}
             """)
@@ -212,7 +255,8 @@ public interface MemberOrcaRelayMapper {
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
                    expires_at, created_at, updated_at, finished_at,
-                   dispatch_kind, target_chat_id, result_chat_id
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
               AND dispatch_kind &lt;&gt; 'topic_turn'
@@ -232,7 +276,8 @@ public interface MemberOrcaRelayMapper {
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
                    expires_at, created_at, updated_at, finished_at,
-                   dispatch_kind, target_chat_id, result_chat_id
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND status = 'queued' AND expires_at <= #{now}
             """)
@@ -254,7 +299,8 @@ public interface MemberOrcaRelayMapper {
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
                    expires_at, created_at, updated_at, finished_at,
-                   dispatch_kind, target_chat_id, result_chat_id
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND status = 'running' AND lease_until <= #{now}
             """)
@@ -278,7 +324,8 @@ public interface MemberOrcaRelayMapper {
                    selected_attachments_json, instruction, status, lease_token, lease_until,
                    attempts, max_attempts, error_code, error_message,
                    expires_at, created_at, updated_at, finished_at,
-                   dispatch_kind, target_chat_id, result_chat_id
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
             WHERE member_id = #{memberId}
               AND status = 'queued'
@@ -400,6 +447,195 @@ public interface MemberOrcaRelayMapper {
             @Param("roomId") String roomId,
             @Param("memberId") String memberId,
             @Param("seqs") Collection<Long> seqs);
+
+    @Select("""
+            SELECT id, member_id, client_request_id, target_node_id, claimed_node_id,
+                   bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
+                   selected_attachments_json, instruction, status, lease_token, lease_until,
+                   attempts, max_attempts, error_code, error_message,
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
+            FROM member_orca_dispatch
+            WHERE id = #{id} AND room_id = #{roomId} AND dispatch_kind = 'group_mention'
+            """)
+    DispatchRow findGroupMentionByIdAndRoom(@Param("id") String id, @Param("roomId") String roomId);
+
+    @Select("""
+            SELECT COALESCE(result_chat_id, target_chat_id)
+            FROM member_orca_dispatch
+            WHERE room_id = #{roomId}
+              AND status_message_seq = #{statusMessageSeq}
+              AND group_bot_id = #{groupBotId}
+              AND dispatch_kind = 'group_mention'
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """)
+    String findPreviousChatIdForStatusSeq(
+            @Param("roomId") String roomId,
+            @Param("statusMessageSeq") long statusMessageSeq,
+            @Param("groupBotId") String groupBotId);
+
+    @Select("""
+            SELECT id, member_id, client_request_id, target_node_id, claimed_node_id,
+                   bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
+                   selected_attachments_json, instruction, status, lease_token, lease_until,
+                   attempts, max_attempts, error_code, error_message,
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
+            FROM member_orca_dispatch
+            WHERE dispatch_kind = 'group_mention'
+              AND ((status = 'queued' AND expires_at <= #{now})
+                   OR (status = 'running' AND lease_until <= #{now}))
+            ORDER BY created_at ASC
+            LIMIT 50
+            """)
+    List<DispatchRow> findExpiredGroupMentions(@Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET status = 'expired', error_code = 'TIMEOUT',
+                error_message = #{errorMessage},
+                reply_card_meta_json = #{metaJson},
+                lease_token = NULL, lease_until = NULL,
+                updated_at = #{now}, finished_at = #{now}
+            WHERE id = #{id}
+              AND dispatch_kind = 'group_mention'
+              AND ((status = 'queued' AND expires_at <= #{now})
+                   OR (status = 'running' AND lease_until <= #{now}))
+            """)
+    int markGroupMentionExpired(
+            @Param("id") String id,
+            @Param("errorMessage") String errorMessage,
+            @Param("metaJson") String metaJson,
+            @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET reply_card_meta_json = #{metaJson}, updated_at = #{now}
+            WHERE id = #{id}
+            """)
+    int updateReplyCardMeta(
+            @Param("id") String id,
+            @Param("metaJson") String metaJson,
+            @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET status = #{status}, error_code = #{errorCode}, error_message = #{errorMessage},
+                result_chat_id = COALESCE(#{resultChatId}, result_chat_id),
+                reply_card_meta_json = #{metaJson},
+                lease_token = NULL, lease_until = NULL,
+                updated_at = #{now}, finished_at = #{now}
+            WHERE id = #{id}
+              AND member_id = #{memberId}
+              AND dispatch_kind = 'group_mention'
+              AND status = 'running'
+              AND lease_token = #{leaseToken}
+            """)
+    int completeGroupMentionRunning(
+            @Param("id") String id,
+            @Param("memberId") String memberId,
+            @Param("leaseToken") String leaseToken,
+            @Param("status") String status,
+            @Param("errorCode") String errorCode,
+            @Param("errorMessage") String errorMessage,
+            @Param("resultChatId") String resultChatId,
+            @Param("metaJson") String metaJson,
+            @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET status = 'cancelled',
+                reply_card_meta_json = #{metaJson},
+                lease_token = NULL, lease_until = NULL,
+                updated_at = #{now}, finished_at = #{now}
+            WHERE id = #{id}
+              AND dispatch_kind = 'group_mention'
+              AND status IN ('queued', 'running')
+            """)
+    int cancelGroupMention(
+            @Param("id") String id,
+            @Param("metaJson") String metaJson,
+            @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET status = 'queued',
+                target_node_id = #{targetNodeId},
+                claimed_node_id = NULL,
+                lease_token = NULL,
+                lease_until = NULL,
+                attempts = 0,
+                error_code = NULL,
+                error_message = NULL,
+                reply_card_meta_json = #{metaJson},
+                expires_at = #{expiresAt},
+                updated_at = #{now},
+                finished_at = NULL
+            WHERE id = #{id}
+              AND dispatch_kind = 'group_mention'
+              AND status IN ('failed', 'cancelled', 'expired')
+            """)
+    int requeueGroupMention(
+            @Param("id") String id,
+            @Param("targetNodeId") String targetNodeId,
+            @Param("metaJson") String metaJson,
+            @Param("expiresAt") LocalDateTime expiresAt,
+            @Param("now") LocalDateTime now);
+
+    @Select("""
+            SELECT id, member_id, client_request_id, target_node_id, claimed_node_id,
+                   bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
+                   selected_attachments_json, instruction, status, lease_token, lease_until,
+                   attempts, max_attempts, error_code, error_message,
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
+            FROM member_orca_dispatch
+            WHERE room_id = #{roomId}
+              AND group_bot_id = #{groupBotId}
+              AND dispatch_kind = 'group_mention'
+              AND status IN ('queued', 'running')
+            """)
+    List<DispatchRow> findActiveByGroupBot(
+            @Param("roomId") String roomId,
+            @Param("groupBotId") String groupBotId);
+
+    @Select("""
+            SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
+                   COALESCE(m.bot_name, a.name, '成员') AS author,
+                   m.body, m.rich_body, m.reply_seq,
+                   CASE WHEN q.recalled THEN '消息已撤回' ELSE q.body END AS quote,
+                   COALESCE(q.bot_name, qa.name) AS quote_author,
+                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+                        (SELECT f.file_name FROM im_message_attachment f
+                         WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
+                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+                        (SELECT f.media_type FROM im_message_attachment f
+                         WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
+                   CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+                        WHEN q.file_name IS NOT NULL THEN 0
+                        ELSE (SELECT f.idx FROM im_message_attachment f
+                              WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
+                   m.file_name, m.media_type, m.created_at
+            FROM im_message m
+            JOIN im_participant p ON p.room_id = m.room_id AND p.member_id = #{memberId}
+            LEFT JOIN member a ON a.id = m.sender_id
+            LEFT JOIN im_message q ON q.room_id = m.room_id AND q.seq = m.reply_seq AND q.seq > p.joined_seq
+            LEFT JOIN member qa ON qa.id = q.sender_id
+            WHERE m.room_id = #{roomId}
+              AND m.seq > p.joined_seq
+              AND m.seq < #{beforeSeq}
+              AND NOT m.recalled
+            ORDER BY m.seq DESC
+            LIMIT 6
+            """)
+    List<MessageRow> selectRecentGroupContext(
+            @Param("roomId") String roomId,
+            @Param("memberId") String memberId,
+            @Param("beforeSeq") long beforeSeq);
 
     @Select("""
             <script>

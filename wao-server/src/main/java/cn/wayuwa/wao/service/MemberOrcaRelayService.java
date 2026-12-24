@@ -83,6 +83,8 @@ public class MemberOrcaRelayService {
     private final ObjectMapper json;
     @Autowired(required = false)
     private ApplicationEventPublisher events;
+    @Autowired(required = false)
+    private GroupOrcaTwinService groupOrcaTwins;
 
     public MemberOrcaRelayService(
             MemberOrcaRelayMapper mapper,
@@ -274,6 +276,9 @@ public class MemberOrcaRelayService {
         reconcileExpired(actor, now);
         DispatchRow row = mapper.findByIdAndMember(dispatchId, actor);
         if (row == null) throw new NotFoundException("派发记录不存在");
+        if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind()) && groupOrcaTwins != null) {
+            return groupOrcaTwins.cancelByOwner(actor, row);
+        }
         if ("cancelled".equals(row.status())) return toDispatchDto(row);
         if (!"queued".equals(row.status())) {
             throw new ConflictException("执行节点已开始投递或任务已结束，无法撤回");
@@ -302,12 +307,15 @@ public class MemberOrcaRelayService {
             }
             if (availableBots.isEmpty()) return null;
         }
+        NodeRow claimingNode = mapper.findNode(actor, deviceId);
+        String claimingNodeLabel = claimingNode == null ? null : claimingNode.deviceLabel();
         List<DispatchRow> candidates = mapper.findClaimCandidates(
                 actor, deviceId, now, req.availableBotIds() == null ? null : availableBots);
         for (DispatchRow candidate : candidates) {
             if (req.availableBotIds() != null && !availableBots.contains(candidate.botId())) continue;
+            boolean isGroupMention = GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(candidate.dispatchKind());
             String leaseToken = newId();
-            LocalDateTime leaseUntil = now.plus(LEASE_DURATION);
+            LocalDateTime leaseUntil = now.plus(isGroupMention ? GroupOrcaTwinService.GROUP_MENTION_LEASE : LEASE_DURATION);
             if (mapper.tryClaim(candidate.id(), actor, deviceId, leaseToken, leaseUntil, now) != 1) {
                 continue;
             }
@@ -319,7 +327,11 @@ public class MemberOrcaRelayService {
             if (header == null || messages.isEmpty()) {
                 mapper.completeRunning(candidate.id(), actor, leaseToken, "failed",
                         "MSG_RECALLED", "原消息已撤回或已无法访问", null, now);
-                statusSink.onStatusChanged(candidate.id(), "failed", candidate.botName(), "MSG_RECALLED");
+                if (isGroupMention && groupOrcaTwins != null) {
+                    groupOrcaTwins.onFailedViaComplete(candidate, "MSG_RECALLED", "原消息已撤回或已无法访问", now);
+                } else {
+                    statusSink.onStatusChanged(candidate.id(), "failed", candidate.botName(), "MSG_RECALLED");
+                }
                 continue;
             }
             List<Long> activeSeqs = messages.stream().map(MessageRow::seq).toList();
@@ -340,8 +352,16 @@ public class MemberOrcaRelayService {
                     ? List.of()
                     : mapper.selectAttachmentsBySeqs(candidate.roomId(), attSeqs);
 
-            statusSink.onStatusChanged(candidate.id(), "running", candidate.botName(), null);
+            if (isGroupMention && groupOrcaTwins != null) {
+                groupOrcaTwins.onClaimed(candidate, claimingNodeLabel, now);
+            } else {
+                statusSink.onStatusChanged(candidate.id(), "running", candidate.botName(), null);
+            }
             DispatchRow claimed = mapper.findByIdAndMember(candidate.id(), actor);
+            cn.wayuwa.wao.dto.OrcaRelayDtos.GroupMentionContextDto groupMention =
+                    (isGroupMention && groupOrcaTwins != null)
+                            ? groupOrcaTwins.buildClaimedContext(claimed, activeSeqs)
+                            : null;
             return new ClaimedDispatchDto(
                     toDispatchDto(claimed),
                     leaseToken,
@@ -350,7 +370,8 @@ public class MemberOrcaRelayService {
                     header.direct(),
                     messages.stream().map(this::toClaimedMessage).toList(),
                     attachments.stream().map(a -> new ClaimedAttachmentDto(a.seq(), a.idx(), a.fileName(), a.mediaType())).toList(),
-                    quotedRows.stream().map(this::toClaimedMessage).toList());
+                    quotedRows.stream().map(this::toClaimedMessage).toList(),
+                    groupMention);
         }
         return null;
     }
@@ -372,7 +393,13 @@ public class MemberOrcaRelayService {
         if (mapper.completeRunning(dispatchId, actor, leaseToken, status, errorCode, errorMsg, resultChatId, now) != 1) {
             throw new ConflictException("派发租约已失效或任务已完成");
         }
-        statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
+        if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(existing.dispatchKind())) {
+            if (!req.succeeded() && groupOrcaTwins != null) {
+                groupOrcaTwins.onFailedViaComplete(existing, errorCode, errorMsg, now);
+            }
+        } else {
+            statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
+        }
         return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor));
     }
 
@@ -452,12 +479,17 @@ public class MemberOrcaRelayService {
     }
 
     private void reconcileExpired(String actor, LocalDateTime now) {
+        if (groupOrcaTwins != null) {
+            groupOrcaTwins.reconcileExpiredGroupMentions(now);
+        }
         for (DispatchRow row : mapper.findExpiredQueued(actor, now)) {
+            if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
             if (mapper.markExpiredQueued(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
                 statusSink.onStatusChanged(row.id(), "expired", row.botName(), "EXPIRED");
             }
         }
         for (DispatchRow row : mapper.findExpiredLeases(actor, now)) {
+            if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
             if (mapper.markLeaseExpired(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
                 statusSink.onStatusChanged(row.id(), "failed", row.botName(), "LEASE_EXPIRED");
             }
@@ -544,7 +576,7 @@ public class MemberOrcaRelayService {
                 row.botId(), row.botName(), row.mode(), row.roomId(), seqs, row.includeQuotes(),
                 selected, row.status(), row.errorCode(), row.errorMessage(),
                 row.createdAt(), row.updatedAt(), row.expiresAt(), row.finishedAt(),
-                dispatchKind, row.targetChatId(), row.resultChatId());
+                dispatchKind, row.targetChatId(), row.resultChatId(), row.groupBotId(), row.statusMessageSeq());
     }
 
     private void publishQueued(String memberId, DispatchRow row, List<Long> seqs) {

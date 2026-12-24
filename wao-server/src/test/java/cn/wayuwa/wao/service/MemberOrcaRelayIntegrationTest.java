@@ -104,6 +104,7 @@ class MemberOrcaRelayIntegrationTest {
                     rich_body CLOB NULL, task_comment_task_id VARCHAR(32) NULL,
                     task_comment_sub_id VARCHAR(64) NULL, task_comment_id VARCHAR(64) NULL,
                     next_attachment_idx INT NOT NULL DEFAULT 0,
+                    meta_json TEXT NULL,
                     PRIMARY KEY (room_id, seq)
                 )
                 """);
@@ -166,6 +167,10 @@ class MemberOrcaRelayIntegrationTest {
                     dispatch_kind VARCHAR(24) NOT NULL DEFAULT 'handoff',
                     target_chat_id VARCHAR(128) NULL,
                     result_chat_id VARCHAR(128) NULL,
+                    group_bot_id VARCHAR(32) NULL,
+                    requester_member_id VARCHAR(32) NULL,
+                    status_message_seq BIGINT NULL,
+                    reply_card_meta_json TEXT NULL,
                     UNIQUE (member_id, client_request_id)
                 )
                 """);
