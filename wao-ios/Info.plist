@@ -12,5 +12,9 @@
     <array><string>orca</string></array>
     <key>UIUserInterfaceStyle</key>
     <string>Light</string>
+    <key>WAOBuildCommit</key>
+    <string>$(WAO_BUILD_COMMIT)</string>
+    <key>WAOBuildDate</key>
+    <string>$(WAO_BUILD_DATE)</string>
 </dict>
 </plist>

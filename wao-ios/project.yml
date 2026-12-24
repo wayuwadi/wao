@@ -23,6 +23,9 @@ targets:
         INFOPLIST_FILE: Info.plist
         MARKETING_VERSION: 0.9.2
         CURRENT_PROJECT_VERSION: 23
+        WAO_BUILD_COMMIT: ""
+        WAO_BUILD_DATE: ""
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         INFOPLIST_KEY_NSCameraUsageDescription: 拍摄聊天照片和视频。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制语音消息和视频声音。
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 保存聊天图片到本机相册，方便在 Orca 或其他应用中使用。
@@ -36,6 +39,42 @@ targets:
         INFOPLIST_KEY_UIUserInterfaceStyle: Light
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     postBuildScripts:
+      - name: Inject WAO Build Metadata
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          app="${TARGET_BUILD_DIR}/${WRAPPER_NAME}"
+          plist="${app}/Info.plist"
+          [[ -f "${plist}" ]] || exit 0
+
+          trim() {
+            printf '%s' "$1" | /usr/bin/tr -d '\r\n' | /usr/bin/sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+          }
+
+          commit="$(trim "${WAO_BUILD_COMMIT:-}")"
+          if [[ "${commit}" == '$('*')' ]]; then
+            commit=""
+          fi
+          if [[ -z "${commit}" ]]; then
+            if /usr/bin/git -C "${SRCROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+              commit="$(trim "$(/usr/bin/git -C "${SRCROOT}" rev-parse --short=8 HEAD 2>/dev/null || true)")"
+            fi
+          fi
+          if [[ -n "${commit}" ]]; then
+            if [[ "${commit}" =~ ^[0-9A-Fa-f]{7,40}$ ]]; then
+              commit="$(printf '%s' "${commit}" | /usr/bin/tr '[:upper:]' '[:lower:]' | /usr/bin/cut -c1-8)"
+            else
+              echo "warning: ignoring invalid WAO_BUILD_COMMIT '${commit}'" >&2
+              commit=""
+            fi
+          fi
+          /usr/bin/plutil -replace WAOBuildCommit -string "${commit}" "${plist}"
+
+          build_date="$(trim "${WAO_BUILD_DATE:-}")"
+          if [[ "${build_date}" == '$('*')' ]]; then
+            build_date=""
+          fi
+          /usr/bin/plutil -replace WAOBuildDate -string "${build_date}" "${plist}"
       - name: Verify WAO App Bundle Assets
         basedOnDependencyAnalysis: false
         script: |
@@ -51,6 +90,16 @@ targets:
           }
           [[ "$(/usr/bin/plutil -extract UIUserInterfaceStyle raw "${plist}" 2>/dev/null || true)" == "Light" ]] || {
             echo "error: Info.plist missing UIUserInterfaceStyle=Light" >&2
+            exit 1
+          }
+          short_version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "${plist}" 2>/dev/null || true)"
+          [[ "${short_version}" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]] || {
+            echo "error: Info.plist invalid CFBundleShortVersionString='${short_version}'" >&2
+            exit 1
+          }
+          build_version="$(/usr/bin/plutil -extract CFBundleVersion raw "${plist}" 2>/dev/null || true)"
+          [[ "${build_version}" =~ ^[1-9][0-9]{0,8}$ ]] || {
+            echo "error: Info.plist invalid CFBundleVersion='${build_version}'" >&2
             exit 1
           }
           /usr/bin/xcrun --sdk "${sdk}" assetutil --info "${app}/Assets.car" | /usr/bin/python3 -c '

@@ -51,9 +51,16 @@ struct PhoneSettings: View {
                 } label: {
                     LabeledContent("版本与更新") {
                         if let next = updates.offered {
-                            Text("发现新版 " + next.version).foregroundStyle(Color.wao)
+                            Text("发现新版 " + next.label)
+                                .foregroundStyle(Color.wao)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         } else {
-                            Text(updates.current?.version ?? "未知")
+                            Text(updates.currentVersionLabel)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                     }
                 }.accessibilityIdentifier("showUpdates")
