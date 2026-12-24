@@ -42,6 +42,9 @@ confirmedGuides.sort((a: { sourceSubject: string; publishedOn: string }, b: { so
   b.publishedOn.localeCompare(a.publishedOn) || mergedSubjects.get(a.sourceSubject.trim())! - mergedSubjects.get(b.sourceSubject.trim())!)
 const archive = [...confirmedGuides, ...releaseHistory].filter((item, index, all) => all.findIndex(other => other.id === item.id) === index)
 
+const isTopLevelNodeModule = (id: string, pattern: RegExp) =>
+  pattern.test(id) && !/[\\/]node_modules[\\/].+[\\/]node_modules[\\/]/.test(id)
+
 // https://vite.dev/config/
 export default defineConfig({
   // 网页和 Mac 开发版可同时运行。共用预构建缓存会让懒加载的编辑器与主界面加载不同的 Vue 实例。
@@ -54,33 +57,79 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             {
+              name: 'preload-helper',
+              test: /vite\/preload-helper/,
+              priority: 50,
+            },
+            {
+              name: 'release-history',
+              test: /virtual:wao-release-history/,
+              priority: 40,
+            },
+            {
               name: 'vendor-vue',
               test: /[\\/]node_modules[\\/](vue|@vue|vue-router|pinia)[\\/]/,
-              priority: 30,
+              priority: 38,
             },
             {
-              name: 'vendor-antd',
-              test: /[\\/]node_modules[\\/](ant-design-vue|@ant-design)[\\/]/,
-              priority: 25,
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 36,
             },
             {
-              name: 'vendor-tiptap',
-              test: /[\\/]node_modules[\\/](@tiptap|prosemirror-)[\\/]/,
-              priority: 20,
+              name: 'vendor-ui-helpers',
+              test: /[\\/]node_modules[\\/](@babel[\\/]runtime|resize-observer-polyfill|stylis)[\\/]/,
+              priority: 35,
+            },
+            {
+              name: 'vendor-lazy-helpers',
+              test: /[\\/]node_modules[\\/](tslib|w3c-keyname|uuid)[\\/]/,
+              priority: 35,
+            },
+            {
+              name: 'vendor-floating-ui',
+              test: /[\\/]node_modules[\\/]@floating-ui[\\/]/,
+              priority: 34,
+            },
+            {
+              name: 'vendor-katex',
+              test: (id) => isTopLevelNodeModule(id, /[\\/]node_modules[\\/]katex[\\/]/),
+              priority: 32,
             },
             {
               name: 'vendor-highlight',
               test: /[\\/]node_modules[\\/](lowlight|highlight\.js)[\\/]/,
-              priority: 20,
-            },
-            {
-              name: 'vendor-katex',
-              test: /[\\/]node_modules[\\/]katex[\\/]/,
-              priority: 20,
+              priority: 32,
             },
             {
               name: 'vendor-markdown',
-              test: /[\\/]node_modules[\\/](marked|dompurify)[\\/]/,
+              test: (id) => isTopLevelNodeModule(id, /[\\/]node_modules[\\/](marked|dompurify)[\\/]/),
+              priority: 32,
+            },
+            {
+              name: 'vendor-http',
+              test: /[\\/]node_modules[\\/]axios[\\/]/,
+              priority: 28,
+            },
+            {
+              name: 'vendor-prosemirror',
+              test: /[\\/]node_modules[\\/](prosemirror-[^\\/]+|rope-sequence|orderedmap)[\\/]/,
+              priority: 26,
+            },
+            {
+              name: 'vendor-antd',
+              test: /[\\/]node_modules[\\/](ant-design-vue|@ant-design|dom-align|@ctrl[\\/]tinycolor|vue-types|@emotion)[\\/]/,
+              includeDependenciesRecursively: false,
+              priority: 25,
+            },
+            {
+              name: 'vendor-tiptap',
+              test: /[\\/]node_modules[\\/]@tiptap[\\/]/,
+              priority: 22,
+            },
+            {
+              name: 'vendor-codemirror',
+              test: /[\\/]node_modules[\\/](@codemirror|@lezer|codemirror)[\\/]/,
               priority: 20,
             },
             {
@@ -89,14 +138,19 @@ export default defineConfig({
               priority: 20,
             },
             {
-              name: 'vendor-codemirror',
-              test: /[\\/]node_modules[\\/](@codemirror|@lezer|codemirror)[\\/]/,
+              name: 'vendor-exceljs',
+              test: /[\\/]node_modules[\\/]exceljs[\\/]/,
               priority: 20,
             },
             {
-              name: 'release-history',
-              test: /virtual:wao-release-history/,
-              priority: 35,
+              name: 'vendor-pdfjs',
+              test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-docx',
+              test: /[\\/]node_modules[\\/](mammoth|jszip|@xmldom|xmlbuilder)[\\/]/,
+              priority: 20,
             },
           ],
         },
