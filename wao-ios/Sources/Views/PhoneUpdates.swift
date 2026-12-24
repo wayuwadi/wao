@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import UIKit
 
 // Only a locally configured HTTPS channel may offer installation. Bonjour is advisory.
 @MainActor
@@ -16,6 +17,9 @@ final class PhoneUpdates: ObservableObject {
     private var browser: NWBrowser?
     private var timeout: Task<Void, Never>?
     let current = PhoneBuild.installed
+    let currentVersionLabel = PhoneBuild.installedLabel()
+    let currentBuildDate = PhoneBuild.installedBuildDate()
+    let currentCopyableVersion = PhoneBuild.installedCopyableSummary()
 
     init() {
         if let saved = try? String(contentsOf: Self.file, encoding: .utf8) {
@@ -136,7 +140,19 @@ struct PhoneUpdateSettings: View {
 
     @State private var address = ""
     @State private var configError: String?
+    @State private var copiedVersion = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
     @Environment(\.openURL) private var openURL
+
+    private func copyCurrentVersion() {
+        UIPasteboard.general.string = updates.currentCopyableVersion
+        copiedVersion = true
+        copyFeedbackTask?.cancel()
+        copyFeedbackTask = Task {
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            copiedVersion = false
+        }
+    }
 
     private func configure(_ channel: PhoneChannel?) {
         do {
@@ -149,7 +165,42 @@ struct PhoneUpdateSettings: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("当前版本", value: updates.current?.label ?? "未知")
+                Button {
+                    copyCurrentVersion()
+                } label: {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            Text(updates.currentVersionLabel)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .foregroundStyle(.secondary)
+                            if copiedVersion {
+                                Text("已复制")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.wao)
+                            } else {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    } label: {
+                        Text("当前版本")
+                            .foregroundStyle(.primary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("currentVersionRow")
+                .accessibilityHint("轻点复制完整版本信息")
+                if let buildDate = updates.currentBuildDate {
+                    LabeledContent("构建时间") {
+                        Text(buildDate).monospacedDigit()
+                    }
+                    .accessibilityIdentifier("currentBuildDateRow")
+                }
                 if let next = updates.offered {
                     LabeledContent("可用版本", value: next.label).foregroundStyle(Color.wao)
                 }
@@ -200,5 +251,6 @@ struct PhoneUpdateSettings: View {
             }
         }
         .navigationTitle("版本与更新").navigationBarTitleDisplayMode(.inline)
+        .onDisappear { copyFeedbackTask?.cancel() }
     }
 }
