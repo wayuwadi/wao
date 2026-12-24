@@ -70,6 +70,10 @@ struct ConversationView: View {
     @State private var jump = 0
     @State private var focused = false
     @State private var composing = false
+    @State private var caretUTF16 = 0
+    @State private var requestedCaretUTF16: Int?
+    @State private var showingGroupTwins = false
+    @State private var twinActionBusy = false
 
     init(
         chat: Conversation,
@@ -285,11 +289,21 @@ struct ConversationView: View {
         }
         .task(id: chat.id) {
             guard !chat.direct else { return }
-            let path = "/api/conversations/\(chat.id)/bots"
-            if let fetched = try? await space.api.get(path, as: [ChatBotProfile].self) {
+            if let fetched = try? await space.api.groupBots(chat.id) {
                 bots = fetched
                 space.storeBots(fetched, in: chat.id)
             }
+        }
+        .sheet(isPresented: $showingGroupTwins) {
+            GroupTwinsSheet(
+                roomId: chat.id,
+                roomTitle: chat.name,
+                initialBots: bots,
+                people: space.participants(in: chat.id)
+            ) { updated in
+                bots = updated
+            }
+            .preferredColorScheme(.light)
         }
         .sheet(item: $reactionTarget) { message in
             VStack(spacing: 14) {
@@ -317,6 +331,17 @@ struct ConversationView: View {
                 }
             } else {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !chat.direct {
+                        Button {
+                            focused = false
+                            emojis = false
+                            showingGroupTwins = true
+                        } label: {
+                            Image(systemName: "sparkles")
+                        }
+                        .accessibilityLabel("群数字分身")
+                        .accessibilityIdentifier("groupTwinsButton")
+                    }
                     Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("查找聊天记录").disabled(requesting)
                 }
@@ -354,7 +379,9 @@ struct ConversationView: View {
             while !Task.isCancelled {
                 let changed = await refresh()
                 unchangedRounds = changed ? 0 : unchangedRounds + 1
-                let delay = PollingBackoff.conversationSeconds(unchangedRounds: unchangedRounds)
+                let delay = hasActiveOrcaTwin
+                    ? 2.0
+                    : PollingBackoff.conversationSeconds(unchangedRounds: unchangedRounds)
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
@@ -380,6 +407,12 @@ struct ConversationView: View {
             } else {
                 Task { await refresh() }
             }
+        }
+        .onChange(of: space.messageUpdateTick) {
+            guard visible, phase == .active, let event = space.lastMessageUpdateEvent, event.roomId == chat.id else { return }
+            latestPageEtag = nil
+            if loading { refreshRequested = true }
+            else { Task { await refresh() } }
         }
         .onAppear { visible = true; space.activeChat = chat.id }
         .onChange(of: accepted) {
@@ -468,12 +501,16 @@ struct ConversationView: View {
             isSelected: selectedSeqs.contains(message.seq),
             onToggleSelect: { toggleSelection(message.seq) },
             isActionHighlighted: actionTarget?.seq == message.seq,
-            onOpenMenu: { openActionMenu(for: message) }
+            onOpenMenu: { openActionMenu(for: message) },
+            twinActionBusy: twinActionBusy,
+            onCancelTwin: { dispatchId in Task { await cancelOrcaTwin(dispatchId: dispatchId) } },
+            onRetryTwin: { dispatchId in Task { await retryOrcaTwin(dispatchId: dispatchId) } },
+            onCopyTwin: {
+                ChatMessageClipboard.copyText(message.body)
+                showToast("已复制分身回复")
+            }
         ) {
-            draft.reply = message.seq
-            draft.quote = String(message.summary.prefix(120))
-            draft.revise()
-            focused = true
+            beginReply(to: message)
         }
         .id(message.seq)
     }
@@ -679,10 +716,7 @@ struct ConversationView: View {
             }
         case .reply:
             scheduleAfterActionSheet {
-                draft.reply = message.seq
-                draft.quote = String(message.summary.prefix(120))
-                draft.revise()
-                focused = true
+                beginReply(to: message)
             }
         case .orca:
             scheduleAfterActionSheet {
@@ -922,7 +956,9 @@ struct ConversationView: View {
         }
         space.storeTimeline(timeline, in: chat.id)
         if draft.reply == message.seq {
-            draft.quote = change.recall ? "消息已撤回" : String(change.body.prefix(120))
+            draft.quote = change.recall
+                ? "消息已撤回"
+                : OrcaTwinPresentation.cleanEmbeddedQuote(String(change.body.prefix(120)))
             draft.revise()
         }
         if atEnd || message.seq == timeline.messages.last?.seq {
@@ -935,13 +971,95 @@ struct ConversationView: View {
         Task { await space.refreshInbox() }
     }
 
+    private var hasActiveOrcaTwin: Bool {
+        timeline.messages.contains { msg in
+            !msg.recalled && msg.isOrcaTwinMessage && (msg.meta?.isActiveStatus == true)
+        }
+    }
+
+    private var activeMention: ChatMentionQuery? {
+        guard !composing, !selecting, !restoring else { return nil }
+        return ChatMentionEngine.detect(in: draft.text, caretUTF16: caretUTF16)
+    }
+
+    private var mentionCandidates: [ChatMentionCandidate] {
+        guard let mention = activeMention else { return [] }
+        return ChatMentionEngine.candidates(
+            query: mention.query,
+            isGroup: !chat.direct,
+            bots: bots,
+            participants: space.participants(in: chat.id),
+            me: space.me
+        )
+    }
+
+    private var quotedMessageTarget: Message? {
+        guard let replySeq = draft.reply else { return nil }
+        return timeline.messages.first { $0.seq == replySeq }
+    }
+
+    private var quotedTwinTarget: (id: String, name: String)? {
+        OrcaTwinPresentation.followupTwin(
+            for: quotedMessageTarget,
+            groupBots: bots,
+            isGroup: !chat.direct
+        )
+    }
+
+    private func beginReply(to message: Message) {
+        draft.reply = message.seq
+        draft.quote = OrcaTwinPresentation.cleanQuotePreview(for: message, maxLength: 120)
+        draft.revise()
+        focused = true
+    }
+
+    private func selectMention(_ candidate: ChatMentionCandidate) {
+        guard let mention = activeMention else { return }
+        let applied = ChatMentionEngine.apply(candidateName: candidate.name, to: draft.text, range: mention)
+        draft.text = applied.text
+        requestedCaretUTF16 = applied.nextCaretUTF16
+        caretUTF16 = applied.nextCaretUTF16
+        draft.revise()
+        sendError = nil
+    }
+
+    private func cancelOrcaTwin(dispatchId: String) async {
+        guard !twinActionBusy, !dispatchId.isEmpty else { return }
+        twinActionBusy = true
+        defer { twinActionBusy = false }
+        do {
+            _ = try await space.api.cancelGroupOrcaTwinDispatch(roomId: chat.id, dispatchId: dispatchId)
+            latestPageEtag = nil
+            await refresh()
+            showToast("已取消本次分身请求")
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func retryOrcaTwin(dispatchId: String) async {
+        guard !twinActionBusy, !dispatchId.isEmpty else { return }
+        twinActionBusy = true
+        defer { twinActionBusy = false }
+        do {
+            _ = try await space.api.retryGroupOrcaTwinDispatch(roomId: chat.id, dispatchId: dispatchId)
+            latestPageEtag = nil
+            await refresh()
+            showToast("已重新排队等待分身响应")
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
     private var composer: some View {
-        VStack(spacing: 8) {
+        let candidates = mentionCandidates
+        return VStack(spacing: 8) {
             if let quote = draft.quote {
-                HStack {
-                    Text("回复 · " + quote).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    Button("取消引用") { draft.reply = nil; draft.quote = nil; draft.revise() }.font(.footnote)
+                composerQuoteBar(quote: quote)
+            }
+            if activeMention != nil && !candidates.isEmpty {
+                ChatMentionPickerView(roomId: chat.id, candidates: candidates) { candidate in
+                    selectMention(candidate)
                 }
             }
             if !draft.media.isEmpty {
@@ -988,6 +1106,68 @@ struct ConversationView: View {
         }
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2).background(.background)
         .disabled(restoring)
+    }
+
+    private func composerQuoteBar(quote: String) -> some View {
+        let cleanText = OrcaTwinPresentation.cleanEmbeddedQuote(quote)
+        let author = quotedMessageTarget?.author.trimmed ?? ""
+        return HStack(alignment: .center, spacing: 8) {
+            Capsule()
+                .fill(Color.wao)
+                .frame(width: 3)
+                .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(author.isEmpty ? "引用回复" : "回复 \(author)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(OrcaTwinPalette.ink)
+                        .lineLimit(1)
+                    if quotedTwinTarget != nil {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("引用免 @ 续聊")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.wao)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.wao.opacity(0.10), in: Capsule())
+                        .accessibilityIdentifier("replyTwinAutoFollowupHint")
+                    }
+                }
+                Text(cleanText)
+                    .font(.caption)
+                    .foregroundStyle(OrcaTwinPalette.secondaryInk)
+                    .lineLimit(2)
+                    .accessibilityIdentifier("composerQuotePreview")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                draft.reply = nil
+                draft.quote = nil
+                draft.revise()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.body)
+                    .foregroundStyle(OrcaTwinPalette.mutedInk)
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消引用")
+            .accessibilityIdentifier("dismissQuote")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 7)
+        .background(Color(red: 245/255, green: 247/255, blue: 251/255), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(OrcaTwinPalette.cardBorder.opacity(0.85), lineWidth: 0.75)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var stagedMediaStrip: some View {
@@ -1118,7 +1298,7 @@ struct ConversationView: View {
         VStack(spacing: 3) {
             ChatTextInput(text: Binding(get: { draft.text }, set: {
                 if draft.text != $0 { draft.text = $0; draft.revise(); sendError = nil }
-            }), focused: $focused, composing: $composing, locked: restoring)
+            }), focused: $focused, composing: $composing, caretUTF16: $caretUTF16, requestedCaretUTF16: $requestedCaretUTF16, locked: restoring)
             .padding(.vertical, 10)
             .overlay(alignment: .topLeading) {
                 if draft.text.isEmpty && !composing {

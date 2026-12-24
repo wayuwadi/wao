@@ -204,7 +204,9 @@ enum ChatConversionPayload {
             let title: String
             let bodyLine = ChatRichMedia.cleanTitleLine(for: only)
             let meaningfulAtt = pickAttachmentTitle(atts)
-            if !bodyLine.isEmpty {
+            if let meta = only.meta, meta.kind == "orca_twin", meta.resolvedState == .succeeded {
+                title = truncateNoteTitle(OrcaTwinPresentation.cardTitle(body: only.body, meta: meta))
+            } else if !bodyLine.isEmpty {
                 title = truncateNoteTitle(bodyLine)
             } else if !meaningfulAtt.isEmpty {
                 title = truncateNoteTitle(meaningfulAtt)

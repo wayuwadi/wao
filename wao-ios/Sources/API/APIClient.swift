@@ -306,23 +306,108 @@ actor APIClient {
         return try await send("/api/orca/dispatches/\(trimmed)/cancel", method: .post)
     }
 
+    func groupBots(_ roomId: String) async throws -> [ChatBotProfile] {
+        try await get("/api/conversations/\(roomId)/bots")
+    }
+
+    func addGroupBot(_ roomId: String, input: GroupBotUpsertRequest) async throws -> CreatedGroupBotResponse {
+        try await send("/api/conversations/\(roomId)/bots", method: .post, body: input)
+    }
+
+    func updateGroupBot(_ roomId: String, botId: String, input: GroupBotUpsertRequest) async throws -> ChatBotProfile? {
+        let trimmedBot = botId.trimmed
+        guard trimmedBot.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        let payload = try JSONEncoder().encode(input)
+        let raw = try await load("/api/conversations/\(roomId)/bots/\(trimmedBot)", method: .put, payload: payload)
+        guard let envelope = try? JSONDecoder().decode(Envelope<ChatBotProfile>.self, from: raw) else {
+            throw APIError.invalidResponse
+        }
+        if envelope.code == 40400 { throw APIError.notFound }
+        guard envelope.code == 0 else { throw APIError.server(envelope.message ?? "操作失败") }
+        return envelope.data
+    }
+
+    func removeGroupBot(_ roomId: String, botId: String) async throws {
+        let trimmedBot = botId.trimmed
+        guard trimmedBot.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        _ = try await send("/api/conversations/\(roomId)/bots/\(trimmedBot)", method: .delete, as: EmptyResponse.self)
+    }
+
+    func cancelGroupOrcaTwinDispatch(roomId: String, dispatchId: String) async throws -> OrcaDispatch {
+        let trimmed = dispatchId.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send("/api/conversations/\(roomId)/orca-twins/dispatches/\(trimmed)/cancel", method: .post)
+    }
+
+    func retryGroupOrcaTwinDispatch(roomId: String, dispatchId: String) async throws -> OrcaDispatch {
+        let trimmed = dispatchId.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send("/api/conversations/\(roomId)/orca-twins/dispatches/\(trimmed)/retry", method: .post)
+    }
+
     struct ConversationEvent: Equatable {
         enum Kind: Equatable {
             case conversionChanged
+            case messageUpdated
         }
         let kind: Kind
         let roomId: String
         let seqs: [Int]
+        let action: String?
+        let version: Int64?
 
         init(
             kind: Kind = .conversionChanged,
             roomId: String,
-            seqs: [Int] = []
+            seqs: [Int] = [],
+            action: String? = nil,
+            version: Int64? = nil
         ) {
             self.kind = kind
             self.roomId = roomId
             self.seqs = seqs
+            self.action = action
+            self.version = version
         }
+    }
+
+    static func parseSSEEvent(event: String, data: String) -> ConversationEvent? {
+        let kind: ConversationEvent.Kind
+        switch event {
+        case "conversion_changed": kind = .conversionChanged
+        case "message_updated": kind = .messageUpdated
+        default: return nil
+        }
+        struct RawPayload: Decodable {
+            let roomId: String?
+            let seq: Int?
+            let seqs: [Int]?
+            let action: String?
+            let version: Int64?
+        }
+        guard let bytes = data.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(RawPayload.self, from: bytes),
+              let roomId = decoded.roomId?.trimmed, !roomId.isEmpty else {
+            return nil
+        }
+        let rawSeqs = decoded.seqs ?? decoded.seq.map { [$0] } ?? []
+        let valid = rawSeqs.filter { $0 > 0 }
+        guard !valid.isEmpty else { return nil }
+        return ConversationEvent(
+            kind: kind,
+            roomId: roomId,
+            seqs: valid,
+            action: decoded.action,
+            version: decoded.version
+        )
     }
 
     func conversationEvents() -> AsyncStream<ConversationEvent> {
@@ -356,23 +441,11 @@ actor APIClient {
                     }
                     var currentEvent = ""
                     var currentData = ""
-                    struct RawPayload: Decodable {
-                        let roomId: String?
-                        let seq: Int?
-                        let seqs: [Int]?
-                    }
                     for try await line in bytes.lines {
                         if Task.isCancelled || closed { break }
                         if line.isEmpty {
-                            if currentEvent == "conversion_changed",
-                               let data = currentData.data(using: .utf8),
-                               let decoded = try? JSONDecoder().decode(RawPayload.self, from: data),
-                               let roomId = decoded.roomId, !roomId.isEmpty {
-                                let seqs = decoded.seqs ?? decoded.seq.map { [$0] } ?? []
-                                let valid = seqs.filter { $0 > 0 }
-                                if !valid.isEmpty {
-                                    continuation.yield(ConversationEvent(kind: .conversionChanged, roomId: roomId, seqs: valid))
-                                }
+                            if let parsed = Self.parseSSEEvent(event: currentEvent, data: currentData) {
+                                continuation.yield(parsed)
                             }
                             currentEvent = ""
                             currentData = ""

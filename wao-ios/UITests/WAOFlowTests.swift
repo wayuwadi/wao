@@ -6,10 +6,10 @@ final class WAOFlowTests: XCTestCase {
     // Share drafts across relaunches in this test only.
     private let fixtureAccount = "fixture-" + UUID().uuidString
 
-    private func launch(_ options: String...) -> XCUIApplication {
+    private func launch(_ options: String..., account: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["WAO_FIXTURE_ACCOUNT"] = fixtureAccount
+        app.launchEnvironment["WAO_FIXTURE_ACCOUNT"] = account ?? fixtureAccount
         app.launchArguments = ["-fixture", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + options
         app.launch()
         return app
@@ -1308,6 +1308,58 @@ final class WAOFlowTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.4)
         snapshot("20-after-Stress-设置页长标题与编辑线索")
         app.terminate()
+    }
+
+    // MARK: - PR #306 Group Orca Twin (Single Focused Snapshot Test, <= 4 PNGs)
+
+    func testGroupOrcaTwinSnapshots() {
+        let statusApp = launch("-groupOrcaTwin", "-groupOrcaTwinScene", "status")
+        tap(statusApp.buttons["room-group"])
+        XCTAssertTrue(statusApp.descendants(matching: .any)["orcaTwinUnauthorizedNotice"].waitForExistence(timeout: 8))
+        XCTAssertTrue(statusApp.buttons["twinRetry-disp_fail_1"].waitForExistence(timeout: 6))
+        XCTAssertTrue(statusApp.buttons["twinCancel-disp_run_1"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("02-running-status-and-notice")
+
+        let composer = statusApp.textViews["message"]
+        tap(composer)
+        composer.typeText("@")
+        XCTAssertTrue(statusApp.buttons["mentionOption-twin:gbot_online"].waitForExistence(timeout: 6))
+        XCTAssertTrue(statusApp.buttons["mentionOption-twin:gbot_paused"].exists)
+        XCTAssertTrue(statusApp.buttons["mentionOption-member:peer"].exists)
+        XCTAssertTrue(statusApp.buttons["mentionOption-member:m3"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("01-mention-autocomplete-twin")
+        statusApp.terminate()
+
+        let cardApp = launch("-groupOrcaTwin", "-groupOrcaTwinScene", "card", account: fixtureAccount + "-card")
+        tap(cardApp.buttons["room-group"])
+        let expand = cardApp.buttons["twinExpand-2"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 8))
+        XCTAssertTrue(cardApp.buttons["twinCopy-2"].exists)
+        XCTAssertTrue(cardApp.buttons["twinNote-2"].exists)
+        XCTAssertTrue(cardApp.buttons["twinFollowup-2"].exists)
+        XCTAssertTrue(cardApp.staticTexts["PR #306 跨端验收清单与关键风险核对"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("03-collapsible-result-card")
+
+        expand.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+        XCTAssertTrue(expand.label.contains("收起"))
+        expand.tap()
+        Thread.sleep(forTimeInterval: 0.35)
+
+        cardApp.buttons["twinFollowup-2"].tap()
+        let followupHint = cardApp.descendants(matching: .any)["replyTwinAutoFollowupHint"]
+        let quotePreview = cardApp.staticTexts["composerQuotePreview"]
+        XCTAssertTrue(followupHint.waitForExistence(timeout: 6))
+        XCTAssertTrue(quotePreview.waitForExistence(timeout: 6))
+        XCTAssertFalse(quotePreview.label.contains("###"))
+        XCTAssertFalse(quotePreview.label.contains("**"))
+        XCTAssertFalse(quotePreview.label.contains("- "))
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("04-reply-followup-clean-preview")
+        cardApp.terminate()
     }
 }
 #endif

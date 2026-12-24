@@ -201,6 +201,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var conversionEventTick = 0
     @Published private(set) var lastConversionEvent: APIClient.ConversationEvent?
     @Published private(set) var lastConversionUpdate: ConversionUpdate?
+    @Published private(set) var messageUpdateTick = 0
+    @Published private(set) var lastMessageUpdateEvent: APIClient.ConversationEvent?
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
 
@@ -358,6 +360,11 @@ final class Workspace: ObservableObject {
 
     func room(id: String) -> Room? {
         inbox.rooms.first { $0.id == id }
+    }
+
+    func canManageGroup(_ roomId: String) -> Bool {
+        if room(id: roomId)?.ownerId == me { return true }
+        return person(in: roomId, member: me)?.groupAdmin == true
     }
 
     func roomReadSeq(for room: String) -> Int {
@@ -781,6 +788,9 @@ final class Workspace: ObservableObject {
                 lastConversionEvent = event
                 conversionEventTick += 1
             }
+        case .messageUpdated:
+            lastMessageUpdateEvent = event
+            messageUpdateTick += 1
         }
     }
 
