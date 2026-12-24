@@ -51,6 +51,23 @@ const editingGroupId = ref<string | null>(null)
 const groupDialogError = ref('')
 const notice = ref('')
 let suppressProjectClick = false
+let suppressProjectClickTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearSuppressProjectClickTimer() {
+  if (suppressProjectClickTimer) {
+    clearTimeout(suppressProjectClickTimer)
+    suppressProjectClickTimer = undefined
+  }
+}
+
+function armSuppressProjectClick() {
+  suppressProjectClick = true
+  clearSuppressProjectClickTimer()
+  suppressProjectClickTimer = setTimeout(() => {
+    suppressProjectClick = false
+    suppressProjectClickTimer = undefined
+  }, 500)
+}
 
 watch(showGroupDialog, async (open) => {
   if (!open) return
@@ -127,7 +144,11 @@ function refreshProjectList() {
   void data.hydrate()
 }
 function onProjectCardClick(id: string) {
-  if (suppressProjectClick) { suppressProjectClick = false; return }
+  if (suppressProjectClick) {
+    suppressProjectClick = false
+    clearSuppressProjectClickTimer()
+    return
+  }
   openProject(id)
 }
 
@@ -204,16 +225,14 @@ async function copyProjectLink(projectId: string) {
 
 function reorderProject(dragId: string, overId: string, groupId: string, after: boolean) {
   if (!dragId || !layout.state.loaded || dragId === overId) return
-  suppressProjectClick = true
-  window.setTimeout(() => { suppressProjectClick = false }, 500)
+  armSuppressProjectClick()
   if (groupId === 'all') layout.reorderProjectInList(dragId, overId, after)
   else layout.moveProject(dragId, groupId, overId, after)
 }
 
 function dropProjectOnGroup(groupId: string) {
   if (!dragProjectId.value || !layout.state.loaded) return
-  suppressProjectClick = true
-  window.setTimeout(() => { suppressProjectClick = false }, 500)
+  armSuppressProjectClick()
   moveProjectToGroup(dragProjectId.value, groupId)
   dragProjectId.value = null
   groupHoverId.value = null
@@ -275,6 +294,8 @@ function onGlobalKeydown(event: KeyboardEvent) {
 }
 onMounted(() => { document.addEventListener('pointerdown', closeContextMenu); document.addEventListener('keydown', onGlobalKeydown) })
 onBeforeUnmount(() => {
+  clearSuppressProjectClickTimer()
+  suppressProjectClick = false
   document.removeEventListener('pointerdown', closeContextMenu)
   document.removeEventListener('keydown', onGlobalKeydown)
   layout.clearCreateGroupTarget()

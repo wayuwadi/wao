@@ -183,22 +183,34 @@ const pinnedIds = ref<string[]>([])
 const pinsReady = ref(false)
 const pinSaving = ref(false)
 const pinError = ref('')
+let pinsRequest = 0
 async function loadPins() {
+  const request = ++pinsRequest
+  const member = session.currentUser.id
   pinsReady.value = false
   pinError.value = ''
   try {
     const value: unknown = JSON.parse(await fetchPreference('note-pins-v1') || '[]')
+    if (request !== pinsRequest || member !== session.currentUser.id) return
     pinnedIds.value = Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
     pinsReady.value = true
-  } catch { pinError.value = '置顶设置读取失败，请重试' }
+  } catch {
+    if (request === pinsRequest && member === session.currentUser.id) pinError.value = '置顶设置读取失败，请重试'
+  }
 }
 async function togglePin(id: string) {
   if (!pinsReady.value || pinSaving.value) return
+  const member = session.currentUser.id
   pinSaving.value = true
   pinError.value = ''
   const next = pinnedIds.value.includes(id) ? pinnedIds.value.filter(item => item !== id) : [...pinnedIds.value, id]
-  try { await savePreference('note-pins-v1', JSON.stringify(next)); pinnedIds.value = next }
-  catch { pinError.value = '置顶保存失败，请再次点击重试' }
+  try {
+    await savePreference('note-pins-v1', JSON.stringify(next))
+    if (member === session.currentUser.id) pinnedIds.value = next
+  }
+  catch {
+    if (member === session.currentUser.id) pinError.value = '置顶保存失败，请再次点击重试'
+  }
   finally { pinSaving.value = false }
 }
 
@@ -1489,17 +1501,21 @@ onMounted(() => {
 })
 watch([loadMoreButton, limit], () => void nextTick(syncLoadMoreObserver))
 onMounted(() => { void initializeNoteWorkflow(session.currentUser.id); void loadServerWorkflows(); document.addEventListener('visibilitychange', onWorkflowVisibility); window.addEventListener('pointerdown', onOutsideReaderMore); window.addEventListener('keydown', onReaderKeydown) })
-onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; document.removeEventListener('visibilitychange', onWorkflowVisibility) })
-onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); notesListResizeObserver?.disconnect(); loadMoreObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', updateMasonryColumnCount); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) clearInterval(workflowTimer); window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
+onBeforeUnmount(() => { workflowDisposed = true; workflowGeneration++; pinsRequest++; document.removeEventListener('visibilitychange', onWorkflowVisibility) })
+onBeforeUnmount(() => { if (reading.value) restoreReaderBackground(); clearCardClickTimer(); notePreviewResizeObserver?.disconnect(); notesListResizeObserver?.disconnect(); loadMoreObserver?.disconnect(); if (previewFrame) cancelAnimationFrame(previewFrame); window.removeEventListener('resize', updateMasonryColumnCount); window.removeEventListener('resize', measureAllNotePreviews); window.removeEventListener('resize', onReaderResize); window.removeEventListener('resize', positionDeleteConfirmation); document.removeEventListener('scroll', positionDeleteConfirmation, true); window.removeEventListener('pointerdown', onOutsideDeleteConfirmation); window.removeEventListener('keydown', onDeleteConfirmationKeydown); if (workflowTimer) { clearTimeout(workflowTimer); workflowTimer = undefined } window.removeEventListener('pointerdown', onOutsideReaderMore); window.removeEventListener('keydown', onReaderKeydown); window.removeEventListener('scroll', onNotesScroll) })
 watch(() => session.currentUser.id, memberId => {
   workflowSnapshotLoaded = false
   serverWorkflows.value = {}
+  pinsRequest++
+  pinnedIds.value = []
+  pinsReady.value = false
+  pinError.value = ''
   tagNames.value = []
   shareNoteId.value = chatNoteId.value = ''
   sourceTag.value = targetTag.value = newTag.value = ''
   addingTag.value = managingTags.value = false
   tagError.value = tagsError.value = tagManagementError.value = ''
-  if (memberId) { void data.ensureDocsLoaded(); void loadTags(); void loadTagColors() }
+  if (memberId) { void data.ensureDocsLoaded(); void loadTags(); void loadTagColors(); void loadPins() }
   void initializeNoteWorkflow(memberId)
   void loadServerWorkflows()
 })
