@@ -10,22 +10,29 @@ import {
   buildGroupMentionPromptAndAttachments,
   buildRelayPromptAndAttachments,
   cleanupOldHandoffDirs,
+  computeBackoffDelayMs,
   deliverToOrca,
   discoverLocalOrca,
   executeClaimedDispatch,
   extractLatestAssistantReply,
   filterLocalHostedBots,
+  formatRelayErrorSummary,
   isRemoteBotEntry,
   loadOrCreateDeviceId,
   loadRelayCredentials,
   normalizeRelayPlatform,
   normalizeRelayToken,
   readLocalHostedBotIds,
+  redactRelaySecrets,
   removeRelayCredentials,
   resolveOrcaExecutable,
   resolveRelayEndpoint,
+  resolveRelayHttpTimeoutMs,
   runRelay,
+  runRelayTick,
+  stageDispatchAttachments,
   storeRelayCredentials,
+  verifyRelayToken,
 } from '../src/relay.js'
 
 const VALID_RELAY_TOKEN = 'wao_orca_relay_' + 'R'.repeat(43)
@@ -810,6 +817,300 @@ test('executeClaimedDispatch reports failure cleanly via /reply when Orca fails 
     const payload = JSON.parse(httpCalls[0].body)
     assert.equal(payload.succeeded, false)
     assert.ok(payload.errorMessage.includes('目标 Bot 已暂停'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('computeBackoffDelayMs enforces exponential growth, cap, bounded jitter, and overflow safety', () => {
+  // 无抖动时严格按 2^(n-1) 增长并封顶
+  assert.equal(computeBackoffDelayMs(1, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0 }), 5000)
+  assert.equal(computeBackoffDelayMs(2, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0 }), 10_000)
+  assert.equal(computeBackoffDelayMs(3, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0 }), 20_000)
+  assert.equal(computeBackoffDelayMs(5, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0 }), 60_000)
+  assert.equal(computeBackoffDelayMs(100, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0 }), 60_000)
+
+  // 有抖动时保持在 [exp*(1-jitterRatio), exp] 且严格不超过 maxMs
+  assert.equal(
+    computeBackoffDelayMs(1, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0.2, random: () => 0 }),
+    4000,
+  )
+  assert.equal(
+    computeBackoffDelayMs(1, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0.2, random: () => 1 }),
+    5000,
+  )
+  assert.equal(
+    computeBackoffDelayMs(10, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0.2, random: () => 0 }),
+    48_000,
+  )
+  assert.equal(
+    computeBackoffDelayMs(10, { baseMs: 5000, maxMs: 60_000, jitterRatio: 0.2, random: () => 1 }),
+    60_000,
+  )
+})
+
+test('redactRelaySecrets and formatRelayErrorSummary mask bearer, relay tokens, lease tokens and control chars', () => {
+  const rawLease = 'leaseSecretWithoutPrefix9876543210'
+  const rawWorkspace = 'wao_workspace_' + 'W'.repeat(43)
+  const messy = `Authorization: Bearer ${VALID_RELAY_TOKEN}\nX-Orca-Lease-Token: ${rawLease}\r\nleaseToken="${rawLease}"\t${rawWorkspace} https://user:pass@wao.example.test/api\u0007`
+
+  const redacted = redactRelaySecrets(messy, { secrets: [VALID_RELAY_TOKEN, rawLease] })
+  assert.ok(!redacted.includes(VALID_RELAY_TOKEN))
+  assert.ok(!redacted.includes(rawLease))
+  assert.ok(!redacted.includes(rawWorkspace))
+  assert.ok(!redacted.includes('user:pass'))
+  assert.ok(!/[\r\n\t\u0007]/.test(redacted))
+  assert.ok(redacted.includes('Authorization: ***'))
+  assert.ok(redacted.includes('wao_workspace_***'))
+  assert.equal(redactRelaySecrets('failed with Bearer abcdef123456'), 'failed with Bearer ***')
+
+  const summary = formatRelayErrorSummary(new Error(`网络异常 Bearer ${VALID_RELAY_TOKEN} leaseToken=${rawLease}`), {
+    secrets: [VALID_RELAY_TOKEN, rawLease],
+    maxChars: 80,
+  })
+  assert.ok(!summary.includes(VALID_RELAY_TOKEN))
+  assert.ok(!summary.includes(rawLease))
+  assert.ok(summary.length <= 80)
+})
+
+test('HTTP calls enforce bounded timeout, non-JSON fallback, and secret redaction', async () => {
+  assert.equal(resolveRelayHttpTimeoutMs(undefined), 15_000)
+  assert.equal(resolveRelayHttpTimeoutMs('500'), 1000)
+  assert.equal(resolveRelayHttpTimeoutMs('999999'), 120_000)
+  assert.throws(() => resolveRelayHttpTimeoutMs('abc', 15_000, { strict: true }), /--http-timeout-ms/)
+
+  // 1. 挂起请求在 timeoutMs 到期时触发 AbortSignal 并抛出规范中文超时错误
+  let sawAbort = false
+  const hangingFetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init.signal.addEventListener(
+        'abort',
+        () => {
+          sawAbort = true
+          reject(init.signal.reason || Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        },
+        { once: true },
+      )
+    })
+
+  await assert.rejects(
+    verifyRelayToken({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      timeoutMs: 30,
+      fetchImpl: hangingFetch,
+    }),
+    (err) => {
+      assert.equal(err.code, 'RELAY_HTTP_TIMEOUT')
+      assert.match(err.message, /请求超时.*30ms/)
+      assert.ok(!err.message.includes(VALID_RELAY_TOKEN))
+      return true
+    },
+  )
+  assert.equal(sawAbort, true)
+
+  // 2. 服务端返回非 JSON（如 200 HTML 网关维护页）时平滑兜底
+  await assert.rejects(
+    verifyRelayToken({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      fetchImpl: async () => new Response('<html>Maintenance</html>', { status: 200 }),
+    }),
+    /不是有效 JSON/,
+  )
+
+  // 3. 网络异常携带敏感令牌时自动脱敏
+  await assert.rejects(
+    verifyRelayToken({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      fetchImpl: async () => {
+        throw new Error(`ECONNREFUSED Bearer ${VALID_RELAY_TOKEN}`)
+      },
+    }),
+    (err) => {
+      assert.ok(!err.message.includes(VALID_RELAY_TOKEN))
+      assert.match(err.message, /网络请求失败/)
+      return true
+    },
+  )
+
+  // 4. 附件下载超时同样受有界超时保护且清理临时目录
+  const dir = await mkdtemp(join(tmpdir(), 'wao-relay-dl-timeout-'))
+  try {
+    await assert.rejects(
+      stageDispatchAttachments({
+        origin: 'https://wao.example.test',
+        token: VALID_RELAY_TOKEN,
+        leaseToken: 'L'.repeat(32),
+        handoffId: 'wao_timeout_test',
+        attachments: [{ seq: 1, idx: 0, marker: '[图1]', fileName: 'a.png', path: '/api/orca/dispatches/d1/files/1' }],
+        handoffsRoot: dir,
+        timeoutMs: 30,
+        fetchImpl: hangingFetch,
+      }),
+      /下载派发附件.*超时/,
+    )
+    await assert.rejects(() => stat(join(dir, 'wao_timeout_test')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('runRelay start recovers after consecutive backoff errors, redacts logs, and exits immediately on abort', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-relay-daemon-'))
+  try {
+    const configPath = join(dir, 'orca-relay.json')
+    const deviceIdPath = join(dir, 'orca-relay-device-id')
+    const handoffsRoot = join(dir, 'handoffs')
+    await storeRelayCredentials({
+      token: VALID_RELAY_TOKEN,
+      url: 'https://wao.example.test',
+      platform: 'linux',
+      configPath,
+    })
+
+    const abortController = new AbortController()
+    let heartbeatAttempts = 0
+    let abortedInFlight = false
+    let stdoutText = ''
+    let stderrText = ''
+
+    const fetchImpl = (url, init = {}) => {
+      assert.ok(url.endsWith('/api/orca/nodes/heartbeat'))
+      heartbeatAttempts += 1
+      if (heartbeatAttempts === 1) {
+        return Promise.reject(new Error(`upstream down with Bearer ${VALID_RELAY_TOKEN}`))
+      }
+      if (heartbeatAttempts === 2) {
+        return Promise.resolve(new Response('<html>502 Bad Gateway</html>', { status: 502 }))
+      }
+      if (heartbeatAttempts === 3) {
+        // 恢复成功，应重置连续失败计数
+        return Promise.resolve(
+          new Response(JSON.stringify({ code: 0, data: { pendingDispatchCount: 0 } }), { status: 200 }),
+        )
+      }
+      // 第 4 次模拟网络黑洞，同时触发优雅退出信号，应在毫秒级中止挂起请求并退出
+      setTimeout(() => abortController.abort(), 15)
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener(
+          'abort',
+          () => {
+            abortedInFlight = true
+            reject(init.signal.reason || Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          },
+          { once: true },
+        )
+      })
+    }
+
+    const startedAt = Date.now()
+    await runRelay(['start', '--label', 'Resilient-Node', '--poll-ms', '1000'], {
+      platform: 'linux',
+      home: dir,
+      env: {},
+      configPath,
+      deviceIdPath,
+      handoffsRoot,
+      exists: () => false,
+      fetchImpl,
+      abortSignal: abortController.signal,
+      httpTimeoutMs: 5000,
+      backoffOpts: { baseMs: 10, maxMs: 40, jitterRatio: 0 },
+      stdout: { write: (s) => { stdoutText += s } },
+      stderr: { write: (s) => { stderrText += s } },
+    })
+    const elapsedMs = Date.now() - startedAt
+
+    assert.equal(heartbeatAttempts, 4)
+    assert.equal(abortedInFlight, true)
+    assert.ok(elapsedMs < 3500, `expected prompt exit on abort, took ${elapsedMs}ms`)
+    assert.ok(stdoutText.includes('WAO Orca 接力守护已启动'))
+    assert.ok(stderrText.includes('第 1 次，10ms 后重试'))
+    assert.ok(stderrText.includes('第 2 次，20ms 后重试'))
+    assert.ok(!stderrText.includes('第 3 次'), 'graceful abort must not log spurious backoff error')
+    assert.ok(!stderrText.includes(VALID_RELAY_TOKEN), 'daemon stderr must never leak relay token')
+    assert.ok(!stdoutText.includes(VALID_RELAY_TOKEN), 'daemon stdout must never leak relay token')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('executeClaimedDispatch redacts secrets on failure and settles unexpected cliRunner throws cleanly', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-relay-safe-err-'))
+  try {
+    const leaseToken = 'SecretLeaseValueWithoutPrefix9999'
+    const completeCalls = []
+
+    const res = await executeClaimedDispatch({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      deviceId: 'win_device_02',
+      exe: 'orca.exe',
+      handoffsRoot: join(dir, 'handoffs'),
+      fetchImpl: async (url, init = {}) => {
+        completeCalls.push({ url, body: JSON.parse(init.body) })
+        return new Response(JSON.stringify({ code: 0, data: { status: 'failed' } }), { status: 200 })
+      },
+      cliRunner: async () => {
+        throw new Error(`spawn crashed Bearer ${VALID_RELAY_TOKEN} leaseToken=${leaseToken}`)
+      },
+      claimed: {
+        dispatch: {
+          id: 'disp_throw_1',
+          dispatchKind: 'handoff',
+          botId: 'bot_1',
+          botName: 'Bot',
+          mode: 'new_chat',
+          roomId: 'r1',
+        },
+        leaseToken,
+        roomTitle: '测试',
+        direct: true,
+        messages: [{ seq: 1, author: '娃哥', body: 'hi' }],
+        quotedMessages: [],
+        attachments: [],
+      },
+    })
+
+    assert.equal(res.succeeded, false)
+    assert.equal(completeCalls.length, 1)
+    assert.ok(completeCalls[0].url.endsWith('/complete'))
+    assert.equal(completeCalls[0].body.succeeded, false)
+    assert.ok(!completeCalls[0].body.errorMessage.includes(VALID_RELAY_TOKEN))
+    assert.ok(!completeCalls[0].body.errorMessage.includes(leaseToken))
+    assert.ok(!res.error.includes(VALID_RELAY_TOKEN))
+    assert.ok(!res.error.includes(leaseToken))
+
+    // runRelayTick 遇到畸形 claim 响应（缺少 dispatch.id）时安全跳过不崩溃
+    const cache = {
+      installed: true,
+      running: true,
+      bots: [{ id: 'bot_1', name: 'Bot', paused: false }],
+      filteredRemoteCount: 0,
+      error: null,
+      fetchedAt: Date.now(),
+    }
+    const tick = await runRelayTick({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      deviceId: 'win_device_02',
+      deviceLabel: 'Node',
+      platformName: 'windows',
+      appVersion: 'wao-cli/0.10.0',
+      exe: 'orca.exe',
+      home: dir,
+      handoffsRoot: join(dir, 'handoffs'),
+      cache,
+      fetchImpl: async (url) => {
+        if (url.endsWith('/heartbeat')) {
+          return new Response(JSON.stringify({ code: 0, data: { pendingDispatchCount: 1 } }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })
+      },
+    })
+    assert.equal(tick.execution, null)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

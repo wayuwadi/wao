@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { loginMac, MAC_ENDPOINT, requestMacLogin } from '../src/mac-login.js'
@@ -117,7 +118,7 @@ test('页面授权单独签发并回验，后续不弹窗，登出只删除专�
 
 test('显式 Mac 发布只签发一次，用户拒绝公开不上传，权限漂移时停止', async () => {
   const opts = pageFixture()
-  const dir = await mkdtemp('/tmp/wao-publish-')
+  const dir = await mkdtemp(join(tmpdir(), 'wao-publish-'))
   try {
     const file = join(dir, 'demo.html')
     await writeFile(file, '<h1>示例</h1>')

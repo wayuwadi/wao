@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 
 export const IMPORT_HELP = '用法：wao memories import --directory SKILL_DIR [--entry ID ...] [--kind experience|preference] [--project 仓库名] [--apply 预览编号]。不选条目时只列出索引章节和手记；选中后默认只预览。'
 const INDEX = 'memory-index.md'
@@ -9,7 +9,7 @@ const NOTES = 'ad-hoc-notes'
 async function checkFile(file, root) {
   const info = await lstat(file)
   if (!info.isFile() || info.isSymbolicLink() || info.size > 512 * 1024 || await realpath(file) !== file ||
-    !file.startsWith(root + '/')) throw new Error('只能读取所选 Skill 下的普通 Markdown 文件')
+    !file.startsWith(root + sep)) throw new Error('只能读取所选 Skill 下的普通 Markdown 文件')
   return info
 }
 

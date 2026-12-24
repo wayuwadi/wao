@@ -21,9 +21,13 @@ const LEASE_TOKEN_HEADER = 'X-Orca-Lease-Token'
 
 const ACTIVE_POLL_MS = 5000
 const PENDING_POLL_MS = 2000
-const ERROR_BACKOFF_MS = 15000
+const ERROR_BACKOFF_BASE_MS = 5000
+const ERROR_BACKOFF_MAX_MS = 120_000
+const ERROR_BACKOFF_JITTER_RATIO = 0.2
 const BOT_CACHE_TTL_MS = 300_000
 const HTTP_TIMEOUT_MS = 15_000
+const MIN_HTTP_TIMEOUT_MS = 1000
+const MAX_HTTP_TIMEOUT_MS = 120_000
 const DOWNLOAD_TIMEOUT_MS = 60_000
 const DISCOVERY_TIMEOUT_MS = 8000
 const SEND_TIMEOUT_MS = 20_000
@@ -112,13 +116,14 @@ export const RELAY_HELP = `WAO Orca 远程接力守护进程（跨平台 Windows
       查看登录态、目标地址、本机 deviceId、探测到的 Orca CLI 路径及本机托管 Bot（未登录或 --local-only 不发网络请求）
   wao relay logout
       仅删除本机保存的接力令牌与配置，不影响工作区凭据，也不吊销服务端令牌
-  wao relay start [--url ...] [--label <节点名>] [--once] [--poll-ms 5000] [--output json|table]
+  wao relay start [--url ...] [--label <节点名>] [--once] [--poll-ms 5000] [--http-timeout-ms 15000] [--output json|table]
       启动无头接力守护进程，上报本机 Orca 状态与本机托管 Bot，并认领投递远程派发任务
 
 环境变量：
-  WAO_ORCA_RELAY_TOKEN   覆盖本机保存的接力令牌（可选）
-  WAO_ORCA_RELAY_URL     覆盖 WAO 站点根地址（默认 https://wao.wayuwa.cn）
-  WAO_ORCA_CLI           显式指定本机 orca 可执行文件路径（可选）`
+  WAO_ORCA_RELAY_TOKEN            覆盖本机保存的接力令牌（可选）
+  WAO_ORCA_RELAY_URL              覆盖 WAO 站点根地址（默认 https://wao.wayuwa.cn）
+  WAO_ORCA_RELAY_HTTP_TIMEOUT_MS  覆盖接力 HTTP 请求超时毫秒数（默认 15000，范围 1000-120000）
+  WAO_ORCA_CLI                    显式指定本机 orca 可执行文件路径（可选）`
 
 function dpapiScript(action, tokenPath) {
   const escaped = tokenPath.replaceAll("'", "''")
@@ -173,6 +178,149 @@ function runWindowsDpapi(script, input = '') {
     })
     child.stdin.end(input)
   })
+}
+
+export function redactRelaySecrets(input, { secrets = [], maxChars } = {}) {
+  let text = String(input ?? '')
+  const explicitSecrets = [...new Set(
+    (Array.isArray(secrets) ? secrets : [])
+      .filter((s) => typeof s === 'string' && s.trim().length >= 6)
+      .map((s) => s.trim()),
+  )].sort((a, b) => b.length - a.length)
+
+  for (const secret of explicitSecrets) {
+    if (!text.includes(secret)) continue
+    const mask = secret.startsWith('wao_orca_relay_')
+      ? 'wao_orca_relay_***'
+      : secret.startsWith('wao_workspace_')
+        ? 'wao_workspace_***'
+        : secret.startsWith('wao_orca_')
+          ? 'wao_orca_***'
+          : '[REDACTED]'
+    text = text.replaceAll(secret, mask)
+  }
+
+  text = text
+    .replace(/(?<![A-Za-z0-9_-])wao_orca_relay_[A-Za-z0-9_-]{6,}/g, 'wao_orca_relay_***')
+    .replace(/(?<![A-Za-z0-9_-])wao_workspace_[A-Za-z0-9_-]{6,}/g, 'wao_workspace_***')
+    .replace(/(?<![A-Za-z0-9_-])wao_orca_[A-Za-z0-9_-]{6,}/g, 'wao_orca_***')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1***')
+    .replace(/\b(X-Orca-Lease-Token\s*[:=]\s*["']?)[^\s,;'"}\]]+/gi, '$1***')
+    .replace(
+      /\b((?:leaseToken|lease_token|relayToken|relay_token|access_token|authorization)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[A-Za-z0-9._~+/=*-]{6,}/gi,
+      '$1***',
+    )
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1***:***@')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+
+  if (typeof maxChars === 'number' && maxChars > 0) {
+    text = [...text].slice(0, maxChars).join('').trim()
+  }
+  return text
+}
+
+export function formatRelayErrorSummary(
+  err,
+  { secrets = [], fallback = '未知错误', maxChars = MAX_ERROR_CHARS } = {},
+) {
+  const raw =
+    err instanceof Error
+      ? err.message || err.name || fallback
+      : typeof err === 'string'
+        ? err
+        : fallback
+  const sanitized = redactRelaySecrets(raw, { secrets, maxChars })
+  return sanitized || fallback
+}
+
+export function resolveRelayHttpTimeoutMs(raw, fallback = HTTP_TIMEOUT_MS, { strict = false } = {}) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback
+  }
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    if (strict) throw new Error('--http-timeout-ms 必须是有效正整数毫秒数')
+    return fallback
+  }
+  return Math.max(MIN_HTTP_TIMEOUT_MS, Math.min(MAX_HTTP_TIMEOUT_MS, Math.floor(parsed)))
+}
+
+export function computeBackoffDelayMs(
+  consecutiveFailures,
+  {
+    baseMs = ERROR_BACKOFF_BASE_MS,
+    maxMs = ERROR_BACKOFF_MAX_MS,
+    jitterRatio = ERROR_BACKOFF_JITTER_RATIO,
+    random = Math.random,
+  } = {},
+) {
+  const attempt = Math.max(1, Math.floor(Number(consecutiveFailures) || 1))
+  const safeBase = Math.max(1, Number(baseMs) || ERROR_BACKOFF_BASE_MS)
+  const safeMax = Math.max(safeBase, Number(maxMs) || ERROR_BACKOFF_MAX_MS)
+  const rawJitter = Number(jitterRatio)
+  const safeJitter = Number.isFinite(rawJitter) ? Math.max(0, Math.min(1, rawJitter)) : ERROR_BACKOFF_JITTER_RATIO
+  const exp = Math.min(safeMax, safeBase * 2 ** Math.min(attempt - 1, 30))
+  const rawRand = Number(random())
+  const rand = Number.isFinite(rawRand) ? Math.max(0, Math.min(1, rawRand)) : 0.5
+  const floor = exp * (1 - safeJitter)
+  return Math.max(1, Math.round(floor + rand * (exp - floor)))
+}
+
+function createRelayAbortError(message = 'WAO 接力请求已取消') {
+  return Object.assign(new Error(message), { name: 'AbortError', code: 'RELAY_ABORTED' })
+}
+
+function isRelayAbortError(err, signal) {
+  return Boolean(signal?.aborted || err?.code === 'RELAY_ABORTED' || err?.name === 'AbortError')
+}
+
+function createRequestSignal(timeoutMs, parentSignal) {
+  const controller = new AbortController()
+  let timedOut = false
+  let parentAborted = false
+  let timer = null
+
+  const onParentAbort = () => {
+    parentAborted = true
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (!controller.signal.aborted) {
+      controller.abort(createRelayAbortError())
+    }
+  }
+
+  if (parentSignal?.aborted) {
+    onParentAbort()
+  } else {
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
+    timer = setTimeout(() => {
+      timer = null
+      timedOut = true
+      if (!controller.signal.aborted) {
+        controller.abort(Object.assign(new Error(`请求超时（${timeoutMs}ms）`), { name: 'TimeoutError' }))
+      }
+    }, timeoutMs)
+  }
+
+  const cleanup = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    parentSignal?.removeEventListener('abort', onParentAbort)
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup,
+    isTimedOut: () => timedOut,
+    isParentAborted: () => parentAborted || Boolean(parentSignal?.aborted),
+  }
 }
 
 export function normalizeRelayToken(input) {
@@ -807,8 +955,11 @@ export function filterLocalHostedBots(rawBots, localHostedIds) {
 export async function runOrcaCli(
   exe,
   args,
-  { timeoutMs = DISCOVERY_TIMEOUT_MS, env = process.env, platform = process.platform } = {},
+  { timeoutMs = DISCOVERY_TIMEOUT_MS, env = process.env, platform = process.platform, signal } = {},
 ) {
+  if (signal?.aborted) {
+    return { success: false, stdout: '', stderr: '', timedOut: false, aborted: true, spawnError: null }
+  }
   const cleanEnv = buildCleanOrcaEnv(env, platform)
   try {
     const { stdout, stderr } = await execFileAsync(exe, args, {
@@ -817,15 +968,18 @@ export async function runOrcaCli(
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
       encoding: 'utf8',
+      ...(signal ? { signal } : {}),
     })
-    return { success: true, stdout: stdout || '', stderr: stderr || '', timedOut: false }
+    return { success: true, stdout: stdout || '', stderr: stderr || '', timedOut: false, aborted: false }
   } catch (error) {
-    const timedOut = error?.killed === true || error?.signal === 'SIGTERM' || error?.code === 'ETIMEDOUT'
+    const aborted = Boolean(signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR')
+    const timedOut = !aborted && (error?.killed === true || error?.signal === 'SIGTERM' || error?.code === 'ETIMEDOUT')
     return {
       success: false,
       stdout: typeof error?.stdout === 'string' ? error.stdout : '',
       stderr: typeof error?.stderr === 'string' ? error.stderr : error?.message || '',
       timedOut,
+      aborted,
       spawnError: error?.code === 'ENOENT' ? error.message : null,
     }
   }
@@ -838,6 +992,7 @@ export async function discoverLocalOrca({
   env = process.env,
   cliRunner = runOrcaCli,
   localBotIdsReader = readLocalHostedBotIds,
+  signal,
 } = {}) {
   if (!exe) {
     return {
@@ -854,7 +1009,11 @@ export async function discoverLocalOrca({
     timeoutMs: DISCOVERY_TIMEOUT_MS,
     env,
     platform,
+    signal,
   })
+  if (statusOut.aborted || signal?.aborted) {
+    throw createRelayAbortError()
+  }
   if (statusOut.timedOut) {
     return {
       installed: true,
@@ -887,8 +1046,11 @@ export async function discoverLocalOrca({
   const listOut = await cliRunner(
     exe,
     ['bot', 'list', '--environment', 'local', '--json'],
-    { timeoutMs: DISCOVERY_TIMEOUT_MS, env, platform },
+    { timeoutMs: DISCOVERY_TIMEOUT_MS, env, platform, signal },
   )
+  if (listOut.aborted || signal?.aborted) {
+    throw createRelayAbortError()
+  }
   if (listOut.timedOut) {
     return {
       installed: true,
@@ -912,7 +1074,9 @@ export async function discoverLocalOrca({
       executable: exe,
       bots: [],
       filteredRemoteCount: 0,
-      error: listJson?.error?.message || '读取本机 Orca Bot 列表失败。',
+      error:
+        redactRelaySecrets(listJson?.error?.message, { maxChars: MAX_ERROR_CHARS }) ||
+        '读取本机 Orca Bot 列表失败。',
     }
   }
 
@@ -1201,6 +1365,8 @@ export async function stageDispatchAttachments({
   attachments,
   handoffsRoot,
   fetchImpl = fetch,
+  timeoutMs = DOWNLOAD_TIMEOUT_MS,
+  signal,
 }) {
   if (!attachments.length) return []
   await mkdir(handoffsRoot, { recursive: true, mode: 0o700 })
@@ -1214,25 +1380,59 @@ export async function stageDispatchAttachments({
     /* ignore on Windows */
   }
 
+  const secrets = [token, leaseToken]
   const staged = []
   try {
     for (let i = 0; i < attachments.length; i++) {
       const att = attachments[i]
       const url = origin + att.path
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        redirect: 'error',
-        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-        headers: {
-          Authorization: 'Bearer ' + token,
-          [LEASE_TOKEN_HEADER]: leaseToken,
-          Accept: '*/*',
-        },
-      })
-      if (!response.ok) {
-        throw new Error(`下载派发附件「${att.fileName}」失败（HTTP ${response.status}）`)
+      const reqSignal = createRequestSignal(timeoutMs, signal)
+      let bytes
+      try {
+        let response
+        try {
+          response = await fetchImpl(url, {
+            method: 'GET',
+            redirect: 'error',
+            signal: reqSignal.signal,
+            headers: {
+              Authorization: 'Bearer ' + token,
+              [LEASE_TOKEN_HEADER]: leaseToken,
+              Accept: '*/*',
+            },
+          })
+        } catch (err) {
+          if (reqSignal.isParentAborted()) throw createRelayAbortError()
+          if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
+            throw Object.assign(
+              new Error(`下载派发附件「${att.fileName}」超时（${timeoutMs}ms）`),
+              { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
+            )
+          }
+          throw new Error(
+            `下载派发附件「${att.fileName}」失败：${formatRelayErrorSummary(err, { secrets, fallback: '网络异常' })}`,
+          )
+        }
+        if (!response.ok) {
+          throw new Error(`下载派发附件「${att.fileName}」失败（HTTP ${response.status}）`)
+        }
+        try {
+          bytes = Buffer.from(await response.arrayBuffer())
+        } catch (err) {
+          if (reqSignal.isParentAborted()) throw createRelayAbortError()
+          if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
+            throw Object.assign(
+              new Error(`读取派发附件「${att.fileName}」超时（${timeoutMs}ms）`),
+              { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
+            )
+          }
+          throw new Error(
+            `读取派发附件「${att.fileName}」失败：${formatRelayErrorSummary(err, { secrets, fallback: '读取中断' })}`,
+          )
+        }
+      } finally {
+        reqSignal.cleanup()
       }
-      const bytes = Buffer.from(await response.arrayBuffer())
       if (!bytes.length || bytes.length > MAX_ATTACHMENT_BYTES) {
         throw new Error(`附件「${att.fileName}」为空或超过 20 MB 上限`)
       }
@@ -1257,12 +1457,15 @@ export async function stageDispatchAttachments({
   }
 }
 
-function extractCliError(out) {
+function extractCliError(out, secrets = []) {
   try {
     const parsed = JSON.parse(out.stdout)
     const code = String(parsed?.error?.code || '')
-    const message =
+    const rawMessage =
       parsed?.error?.message || parsed?.result?.message || '发送到 Orca 失败，请重试。'
+    const message =
+      redactRelaySecrets(rawMessage, { secrets, maxChars: MAX_ERROR_CHARS }) ||
+      '发送到 Orca 失败，请重试。'
     const retryRequestId = parsed?.error?.data?.orchestrationRequestId
     const validRetryId = typeof retryRequestId === 'string' && UUID_RE.test(retryRequestId)
     const retryable =
@@ -1275,7 +1478,8 @@ function extractCliError(out) {
       ok: false,
       retryable: false,
       retryRequestId: null,
-      error: raw ? [...raw].slice(0, MAX_ERROR_CHARS).join('') : '发送到 Orca 失败。',
+      error:
+        redactRelaySecrets(raw, { secrets, maxChars: MAX_ERROR_CHARS }) || '发送到 Orca 失败。',
     }
   }
 }
@@ -1424,6 +1628,9 @@ async function sendViaOrchestration(exe, req, runnerOpts, cliRunner = runOrcaCli
       retryRequestId: req.retryRequestId,
     })
     const out = await cliRunner(exe, args, { ...runnerOpts, timeoutMs: SEND_TIMEOUT_MS })
+    if (out.aborted || runnerOpts?.signal?.aborted) {
+      throw createRelayAbortError()
+    }
     if (out.timedOut) {
       return {
         ok: false,
@@ -1465,9 +1672,10 @@ export async function deliverGroupMentionToOrca(
     waitTimeoutSec = GROUP_MENTION_WAIT_TIMEOUT_SEC,
     readPollMs = GROUP_MENTION_READ_POLL_MS,
     maxReadPolls = GROUP_MENTION_MAX_READ_POLLS,
+    signal,
   } = {},
 ) {
-  const runnerOpts = { env, platform }
+  const runnerOpts = { env, platform, signal }
   const previousChatId = normalizeChatId(req.previousChatId)
   let sendResult = null
 
@@ -1483,6 +1691,9 @@ export async function deliverGroupMentionToOrca(
       '--json',
     ]
     const out = await cliRunner(exe, args, { ...runnerOpts, timeoutMs: SEND_TIMEOUT_MS })
+    if (out.aborted || signal?.aborted) {
+      throw createRelayAbortError()
+    }
     if (out.timedOut) {
       return { ok: false, errorCode: 'CLI_TIMEOUT', error: '投递续聊消息到本机 Orca 超时' }
     }
@@ -1520,6 +1731,9 @@ export async function deliverGroupMentionToOrca(
       runnerOpts,
       cliRunner,
     )
+    if (signal?.aborted) {
+      throw createRelayAbortError()
+    }
     if (!sendResult.ok) {
       return {
         ok: false,
@@ -1549,6 +1763,9 @@ export async function deliverGroupMentionToOrca(
       ],
       { ...runnerOpts, timeoutMs: (waitTimeoutSec + 10) * 1000 },
     )
+    if (waitOut.aborted || signal?.aborted) {
+      throw createRelayAbortError()
+    }
     if (waitOut.timedOut) {
       return { ok: false, errorCode: 'CLI_TIMEOUT', error: '等待分身生成回复超时，请稍后重试' }
     }
@@ -1559,6 +1776,9 @@ export async function deliverGroupMentionToOrca(
   }
 
   for (let attempt = 0; attempt < Math.max(1, maxReadPolls); attempt++) {
+    if (signal?.aborted) {
+      throw createRelayAbortError()
+    }
     const readOut = await cliRunner(
       exe,
       [
@@ -1573,6 +1793,9 @@ export async function deliverGroupMentionToOrca(
       ],
       { ...runnerOpts, timeoutMs: DISCOVERY_TIMEOUT_MS },
     )
+    if (readOut.aborted || signal?.aborted) {
+      throw createRelayAbortError()
+    }
     if (readOut.success) {
       try {
         const parsed = JSON.parse(readOut.stdout)
@@ -1588,7 +1811,7 @@ export async function deliverGroupMentionToOrca(
       }
     }
     if (attempt + 1 < Math.max(1, maxReadPolls)) {
-      await sleep(readPollMs)
+      await sleep(readPollMs, signal)
     }
   }
 
@@ -1598,12 +1821,13 @@ export async function deliverGroupMentionToOrca(
 export async function deliverToOrca(
   exe,
   req,
-  { env = process.env, platform = process.platform, cliRunner = runOrcaCli } = {},
+  { env = process.env, platform = process.platform, cliRunner = runOrcaCli, signal } = {},
 ) {
-  const runnerOpts = { env, platform }
+  const runnerOpts = { env, platform, signal }
 
   if (req.mode === 'home' && req.prompt.length <= AGENT_SEND_MAX_PROMPT_CHARS) {
     const homeChatId = await findHomeChatId(exe, req.botName, runnerOpts, cliRunner)
+    if (signal?.aborted) throw createRelayAbortError()
     if (homeChatId) {
       const args = [
         'agent',
@@ -1619,6 +1843,7 @@ export async function deliverToOrca(
         args.push('--retry-request', req.retryRequestId)
       }
       const out = await cliRunner(exe, args, { ...runnerOpts, timeoutMs: SEND_TIMEOUT_MS })
+      if (out.aborted || signal?.aborted) throw createRelayAbortError()
       if (out.timedOut) {
         return {
           ok: false,
@@ -1647,34 +1872,98 @@ export async function deliverToOrca(
   return sendViaOrchestration(exe, req, runnerOpts, cliRunner)
 }
 
-async function apiJson({ origin, token, method, path, body, extraHeaders = {}, fetchImpl = fetch }) {
-  const response = await fetchImpl(origin + path, {
-    method,
-    redirect: 'error',
-    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-    headers: {
-      Authorization: 'Bearer ' + token,
-      Accept: 'application/json',
-      ...extraHeaders,
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  })
-  if (response.status === 401) {
-    throw new Error('Orca 接力令牌无效、已吊销或缺少 relay:node 权限（HTTP 401）')
+async function apiJson({
+  origin,
+  token,
+  method,
+  path,
+  body,
+  extraHeaders = {},
+  timeoutMs = HTTP_TIMEOUT_MS,
+  signal,
+  secrets = [],
+  fetchImpl = fetch,
+}) {
+  const allSecrets = [token, ...secrets]
+  const reqSignal = createRequestSignal(timeoutMs, signal)
+  try {
+    let response
+    try {
+      response = await fetchImpl(origin + path, {
+        method,
+        redirect: 'error',
+        signal: reqSignal.signal,
+        headers: {
+          Authorization: 'Bearer ' + token,
+          Accept: 'application/json',
+          ...extraHeaders,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      })
+    } catch (err) {
+      if (reqSignal.isParentAborted()) throw createRelayAbortError()
+      if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
+        throw Object.assign(
+          new Error(`WAO 接力请求超时（${method} ${path}，${timeoutMs}ms）`),
+          { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
+        )
+      }
+      throw new Error(
+        `WAO 接力网络请求失败（${method} ${path}）：${formatRelayErrorSummary(err, { secrets: allSecrets, fallback: '网络连接失败' })}`,
+      )
+    }
+
+    if (response.status === 401) {
+      throw new Error('Orca 接力令牌无效、已吊销或缺少 relay:node 权限（HTTP 401）')
+    }
+    if (!response.ok) {
+      throw new Error(`WAO 接力请求失败（${method} ${path}，HTTP ${response.status}）`)
+    }
+
+    let payload
+    try {
+      payload = await response.json()
+    } catch (err) {
+      if (reqSignal.isParentAborted()) throw createRelayAbortError()
+      if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
+        throw Object.assign(
+          new Error(`WAO 接力响应读取超时（${method} ${path}，${timeoutMs}ms）`),
+          { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
+        )
+      }
+      throw new Error(`WAO 接力响应不是有效 JSON（${method} ${path}，HTTP ${response.status}）`)
+    }
+
+    if (payload?.code !== 0) {
+      const msg = redactRelaySecrets(payload?.message, {
+        secrets: allSecrets,
+        maxChars: MAX_ERROR_CHARS,
+      })
+      throw new Error(msg || 'WAO 接力接口返回业务错误')
+    }
+    return payload.data
+  } finally {
+    reqSignal.cleanup()
   }
-  if (!response.ok) {
-    throw new Error(`WAO 接力请求失败（${method} ${path}，HTTP ${response.status}）`)
-  }
-  const payload = await response.json()
-  if (payload?.code !== 0) {
-    throw new Error(payload?.message || 'WAO 接力接口返回业务错误')
-  }
-  return payload.data
 }
 
-export async function verifyRelayToken({ origin, token, fetchImpl = fetch }) {
-  return apiJson({ origin, token, method: 'GET', path: '/api/orca/relay/verify', fetchImpl })
+export async function verifyRelayToken({
+  origin,
+  token,
+  timeoutMs = HTTP_TIMEOUT_MS,
+  signal,
+  fetchImpl = fetch,
+}) {
+  return apiJson({
+    origin,
+    token,
+    method: 'GET',
+    path: '/api/orca/relay/verify',
+    timeoutMs,
+    signal,
+    fetchImpl,
+  })
 }
 
 export async function executeClaimedDispatch({
@@ -1689,13 +1978,19 @@ export async function executeClaimedDispatch({
   fetchImpl = fetch,
   cliRunner = runOrcaCli,
   groupMentionOpts = {},
+  httpTimeoutMs = HTTP_TIMEOUT_MS,
+  downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
+  signal,
 }) {
   const dispatchId = claimed.dispatch.id
   const leaseToken = claimed.leaseToken
+  const secrets = [token, leaseToken]
   const isGroupMention = claimed.dispatch?.dispatchKind === 'group_mention'
 
   const complete = async (succeeded, errorCode, errorMessage, resultChatId) => {
-    const safeMsg = errorMessage ? [...String(errorMessage)].slice(0, MAX_ERROR_CHARS).join('') : null
+    const safeMsg = errorMessage
+      ? redactRelaySecrets(errorMessage, { secrets, maxChars: MAX_ERROR_CHARS })
+      : null
     await apiJson({
       origin,
       token,
@@ -1709,12 +2004,17 @@ export async function executeClaimedDispatch({
         errorMessage: safeMsg,
         resultChatId: resultChatId || null,
       },
+      timeoutMs: httpTimeoutMs,
+      signal,
+      secrets,
       fetchImpl,
     })
   }
 
   const replyGroupMention = async ({ succeeded, body, resultChatId, errorCode, errorMessage }) => {
-    const safeMsg = errorMessage ? [...String(errorMessage)].slice(0, MAX_ERROR_CHARS).join('') : null
+    const safeMsg = errorMessage
+      ? redactRelaySecrets(errorMessage, { secrets, maxChars: MAX_ERROR_CHARS })
+      : null
     await apiJson({
       origin,
       token,
@@ -1730,6 +2030,9 @@ export async function executeClaimedDispatch({
         errorCode: succeeded ? null : errorCode || 'EXECUTION_FAILED',
         errorMessage: succeeded ? null : safeMsg,
       },
+      timeoutMs: httpTimeoutMs,
+      signal,
+      secrets,
       fetchImpl,
     })
   }
@@ -1760,28 +2063,41 @@ export async function executeClaimedDispatch({
         attachments,
         handoffsRoot,
         fetchImpl,
+        timeoutMs: downloadTimeoutMs,
+        signal,
       })
     } catch (err) {
+      if (isRelayAbortError(err, signal)) throw createRelayAbortError()
       await replyGroupMention({
         succeeded: false,
         errorCode: 'ATTACHMENT_FAILED',
-        errorMessage: err.message || '下载群消息附件失败',
+        errorMessage: formatRelayErrorSummary(err, { secrets, fallback: '下载群消息附件失败' }),
       })
       return { dispatchId, succeeded: false, errorCode: 'ATTACHMENT_FAILED' }
     }
 
     const prompt = buildFinalPrompt(body, staged, false)
-    const gmResult = await deliverGroupMentionToOrca(
-      exe,
-      {
-        botId: claimed.dispatch.botId,
-        botName: claimed.dispatch.botName,
-        subject,
-        prompt,
-        previousChatId: claimed.groupMention?.previousChatId || claimed.dispatch.targetChatId || null,
-      },
-      { env, platform, cliRunner, ...groupMentionOpts },
-    )
+    let gmResult
+    try {
+      gmResult = await deliverGroupMentionToOrca(
+        exe,
+        {
+          botId: claimed.dispatch.botId,
+          botName: claimed.dispatch.botName,
+          subject,
+          prompt,
+          previousChatId: claimed.groupMention?.previousChatId || claimed.dispatch.targetChatId || null,
+        },
+        { env, platform, cliRunner, signal, ...groupMentionOpts },
+      )
+    } catch (err) {
+      if (isRelayAbortError(err, signal)) throw createRelayAbortError()
+      gmResult = {
+        ok: false,
+        errorCode: 'EXECUTION_FAILED',
+        error: formatRelayErrorSummary(err, { secrets, fallback: '分身执行异常，请稍后重试' }),
+      }
+    }
     if (gmResult.ok) {
       await replyGroupMention({
         succeeded: true,
@@ -1796,16 +2112,20 @@ export async function executeClaimedDispatch({
         dispatchKind: 'group_mention',
       }
     }
+    const safeError = redactRelaySecrets(gmResult.error || '分身执行失败，请稍后重试', {
+      secrets,
+      maxChars: MAX_ERROR_CHARS,
+    })
     await replyGroupMention({
       succeeded: false,
       errorCode: gmResult.errorCode || 'EXECUTION_FAILED',
-      errorMessage: gmResult.error || '分身执行失败，请稍后重试',
+      errorMessage: safeError,
     })
     return {
       dispatchId,
       succeeded: false,
       errorCode: gmResult.errorCode || 'EXECUTION_FAILED',
-      error: gmResult.error,
+      error: safeError,
       dispatchKind: 'group_mention',
     }
   }
@@ -1823,9 +2143,17 @@ export async function executeClaimedDispatch({
       attachments,
       handoffsRoot,
       fetchImpl,
+      timeoutMs: downloadTimeoutMs,
+      signal,
     })
   } catch (err) {
-    await complete(false, 'ATTACHMENT_FAILED', err.message || '下载派发附件失败', null)
+    if (isRelayAbortError(err, signal)) throw createRelayAbortError()
+    await complete(
+      false,
+      'ATTACHMENT_FAILED',
+      formatRelayErrorSummary(err, { secrets, fallback: '下载派发附件失败' }),
+      null,
+    )
     return { dispatchId, succeeded: false, errorCode: 'ATTACHMENT_FAILED' }
   }
 
@@ -1840,10 +2168,19 @@ export async function executeClaimedDispatch({
     retryRequestId: null,
   }
 
-  let result = await deliverToOrca(exe, req, { env, platform, cliRunner })
-  if (!result.ok && result.retryable && result.retryRequestId) {
-    req.retryRequestId = result.retryRequestId
-    result = await deliverToOrca(exe, req, { env, platform, cliRunner })
+  let result
+  try {
+    result = await deliverToOrca(exe, req, { env, platform, cliRunner, signal })
+    if (!result.ok && result.retryable && result.retryRequestId) {
+      req.retryRequestId = result.retryRequestId
+      result = await deliverToOrca(exe, req, { env, platform, cliRunner, signal })
+    }
+  } catch (err) {
+    if (isRelayAbortError(err, signal)) throw createRelayAbortError()
+    result = {
+      ok: false,
+      error: formatRelayErrorSummary(err, { secrets, fallback: '发送到本机 Orca 失败' }),
+    }
   }
 
   if (result.ok) {
@@ -1851,7 +2188,10 @@ export async function executeClaimedDispatch({
     return { dispatchId, succeeded: true, chatId: result.chatId || null, channel: result.channel }
   }
 
-  const msg = result.error || '发送到本机 Orca 失败'
+  const msg = redactRelaySecrets(result.error || '发送到本机 Orca 失败', {
+    secrets,
+    maxChars: MAX_ERROR_CHARS,
+  })
   const code = msg.includes('超时')
     ? 'CLI_TIMEOUT'
     : msg.includes('暂停') || msg.toLowerCase().includes('paused')
@@ -1879,6 +2219,9 @@ export async function runRelayTick({
   cliRunner = runOrcaCli,
   localBotIdsReader = readLocalHostedBotIds,
   nowMs = () => Date.now(),
+  httpTimeoutMs = HTTP_TIMEOUT_MS,
+  downloadTimeoutMs = DOWNLOAD_TIMEOUT_MS,
+  signal,
 }) {
   const needRefresh =
     forceRefresh ||
@@ -1894,6 +2237,7 @@ export async function runRelayTick({
       env,
       cliRunner,
       localBotIdsReader,
+      signal,
     })
     cache.installed = discovered.installed
     cache.running = discovered.running
@@ -1917,6 +2261,8 @@ export async function runRelayTick({
       orcaRunning: cache.running,
       bots: cache.bots,
     },
+    timeoutMs: httpTimeoutMs,
+    signal,
     fetchImpl,
   })
 
@@ -1934,9 +2280,11 @@ export async function runRelayTick({
         orcaRunning: true,
         availableBotIds,
       },
+      timeoutMs: httpTimeoutMs,
+      signal,
       fetchImpl,
     })
-    if (claimed) {
+    if (claimed?.dispatch?.id) {
       execution = await executeClaimedDispatch({
         origin,
         token,
@@ -1948,6 +2296,9 @@ export async function runRelayTick({
         platform,
         fetchImpl,
         cliRunner,
+        httpTimeoutMs,
+        downloadTimeoutMs,
+        signal,
       })
     }
   }
@@ -1971,7 +2322,7 @@ function parseRelayFlags(words) {
       flags.set(word, true)
       continue
     }
-    if (['--url', '--label', '--output', '--poll-ms'].includes(word)) {
+    if (['--url', '--label', '--output', '--poll-ms', '--http-timeout-ms'].includes(word)) {
       const value = words[++i]
       if (!value || value.startsWith('--')) throw new Error(`${word} 缺少值`)
       flags.set(word, value)
@@ -1985,18 +2336,18 @@ function parseRelayFlags(words) {
 
 function sleep(ms, signal) {
   return new Promise((resolvePromise) => {
-    if (signal?.aborted) {
+    if (signal?.aborted || ms <= 0) {
       resolvePromise()
       return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolvePromise()
     }
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolvePromise()
     }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolvePromise()
-    }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
@@ -2025,6 +2376,8 @@ export async function runRelay(
     keychainWriter = writeMacCredential,
     exists = existsSync,
     abortSignal,
+    httpTimeoutMs,
+    backoffOpts = {},
   } = {},
 ) {
   const action = words[0]
@@ -2043,6 +2396,11 @@ export async function runRelay(
   }
   const effectiveUrl = flags.get('--url') || explicitUrl
   const effectiveOutput = flags.get('--output') || output
+  const effectiveHttpTimeoutMs = flags.has('--http-timeout-ms')
+    ? resolveRelayHttpTimeoutMs(flags.get('--http-timeout-ms'), HTTP_TIMEOUT_MS, { strict: true })
+    : httpTimeoutMs !== undefined
+      ? Math.max(1, Math.floor(Number(httpTimeoutMs)))
+      : resolveRelayHttpTimeoutMs(env.WAO_ORCA_RELAY_HTTP_TIMEOUT_MS, HTTP_TIMEOUT_MS)
 
   if (action === 'login') {
     const resolved = resolveRelayEndpoint(effectiveUrl || env.WAO_ORCA_RELAY_URL || DEFAULT_RELAY_URL)
@@ -2052,7 +2410,13 @@ export async function runRelay(
       fromStdin: flags.has('--token-stdin'),
     })
     const token = normalizeRelayToken(raw)
-    const verified = await verifyRelayToken({ origin: resolved.origin, token, fetchImpl })
+    const verified = await verifyRelayToken({
+      origin: resolved.origin,
+      token,
+      timeoutMs: effectiveHttpTimeoutMs,
+      signal: abortSignal,
+      fetchImpl,
+    })
     const stored = await storeRelayCredentials({
       token,
       url: resolved.origin,
@@ -2116,6 +2480,7 @@ export async function runRelay(
       env,
       cliRunner,
       localBotIdsReader,
+      signal: abortSignal,
     })
     let remote = { checked: false, ok: false, error: null }
     if (creds.token && !flags.has('--local-only')) {
@@ -2123,6 +2488,8 @@ export async function runRelay(
         const verified = await verifyRelayToken({
           origin: creds.origin,
           token: creds.token,
+          timeoutMs: effectiveHttpTimeoutMs,
+          signal: abortSignal,
           fetchImpl,
         })
         remote = {
@@ -2133,7 +2500,14 @@ export async function runRelay(
           scopes: verified?.scopes || [],
         }
       } catch (err) {
-        remote = { checked: true, ok: false, error: err.message || '远程校验失败' }
+        remote = {
+          checked: true,
+          ok: false,
+          error: formatRelayErrorSummary(err, {
+            secrets: [creds.token],
+            fallback: '远程校验失败',
+          }),
+        }
       }
     }
     const summary = {
@@ -2227,6 +2601,8 @@ export async function runRelay(
         fetchImpl,
         cliRunner,
         localBotIdsReader,
+        httpTimeoutMs: effectiveHttpTimeoutMs,
+        signal: abortSignal,
       })
       const payload = { deviceId, deviceLabel, platform: platformName, ...tick }
       if (effectiveOutput === 'json') {
@@ -2240,8 +2616,11 @@ export async function runRelay(
     }
 
     const controller = new AbortController()
-    const onStop = () => controller.abort()
-    const externalAbort = () => controller.abort()
+    const onStop = () => controller.abort(createRelayAbortError())
+    const externalAbort = () => controller.abort(createRelayAbortError())
+    if (abortSignal?.aborted) {
+      controller.abort(createRelayAbortError())
+    }
     process.on('SIGINT', onStop)
     process.on('SIGTERM', onStop)
     abortSignal?.addEventListener('abort', externalAbort, { once: true })
@@ -2249,6 +2628,7 @@ export async function runRelay(
     stdout.write(
       `WAO Orca 接力守护已启动：节点=${deviceLabel}（${deviceId} · ${platformName}），服务端=${creds.origin}\n`,
     )
+    let consecutiveFailures = 0
     try {
       while (!controller.signal.aborted) {
         let waitMs = basePollMs
@@ -2269,7 +2649,10 @@ export async function runRelay(
             fetchImpl,
             cliRunner,
             localBotIdsReader,
+            httpTimeoutMs: effectiveHttpTimeoutMs,
+            signal: controller.signal,
           })
+          consecutiveFailures = 0
           if (tick.execution) {
             stdout.write(
               `[${new Date().toISOString()}] 派发 ${tick.execution.dispatchId}：${tick.execution.succeeded ? '投递成功' : `失败(${tick.execution.errorCode})`}\n`,
@@ -2279,8 +2662,18 @@ export async function runRelay(
             waitMs = PENDING_POLL_MS
           }
         } catch (err) {
-          stderr.write(`[${new Date().toISOString()}] 接力心跳异常：${err.message}\n`)
-          waitMs = ERROR_BACKOFF_MS
+          if (isRelayAbortError(err, controller.signal)) {
+            break
+          }
+          consecutiveFailures += 1
+          waitMs = computeBackoffDelayMs(consecutiveFailures, backoffOpts)
+          const summary = formatRelayErrorSummary(err, {
+            secrets: [creds.token],
+            fallback: '网络或服务异常',
+          })
+          stderr.write(
+            `[${new Date().toISOString()}] 接力心跳异常（第 ${consecutiveFailures} 次，${waitMs}ms 后重试）：${summary}\n`,
+          )
         }
         await sleep(waitMs, controller.signal)
       }
