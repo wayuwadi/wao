@@ -4,6 +4,7 @@ import cn.wayuwa.wao.mapper.ConversationConversionMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +13,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -20,6 +24,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /** 会话级轻量事件推送流（复用 TaskChangeStream 模式）：仅推送失效信号，绝不含正文/标题/目标 ID。 */
 @Service
 public class ConversationEventStream {
+    private static final Logger log = LoggerFactory.getLogger(ConversationEventStream.class);
     private static final int MAX_CONNECTIONS_PER_MEMBER = 12;
     private final ConcurrentHashMap<String, Set<SseEmitter>> clients = new ConcurrentHashMap<>();
     private final ConversationConversionMapper conversions;
@@ -39,27 +44,37 @@ public class ConversationEventStream {
     @PreDestroy
     public void close() {
         heartbeat.shutdownNow();
-        clients.values().forEach(group -> group.forEach(SseEmitter::complete));
+        clients.values().forEach(group -> group.forEach(ConversationEventStream::completeQuietly));
         clients.clear();
     }
 
     public SseEmitter subscribe(String member) {
         SseEmitter emitter = new SseEmitter(60_000L);
-        Set<SseEmitter> group = clients.computeIfAbsent(member, ignored -> ConcurrentHashMap.newKeySet());
-        if (group.size() >= MAX_CONNECTIONS_PER_MEMBER) {
-            SseEmitter oldest = group.iterator().next();
-            group.remove(oldest);
-            oldest.complete();
+        AtomicReference<SseEmitter> evicted = new AtomicReference<>();
+        clients.compute(member, (ignored, existing) -> {
+            Set<SseEmitter> group = existing != null ? existing : ConcurrentHashMap.newKeySet();
+            if (group.size() >= MAX_CONNECTIONS_PER_MEMBER) {
+                Iterator<SseEmitter> it = group.iterator();
+                if (it.hasNext()) {
+                    SseEmitter oldest = it.next();
+                    it.remove();
+                    evicted.set(oldest);
+                }
+            }
+            group.add(emitter);
+            return group;
+        });
+        if (evicted.get() != null) {
+            completeQuietly(evicted.get());
         }
-        group.add(emitter);
-        Runnable cleanup = () -> group.remove(emitter);
+        Runnable cleanup = () -> removeEmitter(member, emitter);
         emitter.onCompletion(cleanup);
         emitter.onTimeout(() -> {
             cleanup.run();
-            emitter.complete();
+            completeQuietly(emitter);
         });
         emitter.onError(error -> cleanup.run());
-        send(group, emitter, "ready", "ok");
+        send(member, emitter, "ready", "ok");
         return emitter;
     }
 
@@ -78,7 +93,7 @@ public class ConversationEventStream {
             Set<SseEmitter> group = clients.get(member);
             if (group == null || group.isEmpty()) continue;
             for (SseEmitter emitter : group) {
-                send(group, emitter, "conversion_changed", payload);
+                send(member, emitter, "conversion_changed", payload);
             }
         }
     }
@@ -96,7 +111,7 @@ public class ConversationEventStream {
             Set<SseEmitter> group = clients.get(member);
             if (group == null || group.isEmpty()) continue;
             for (SseEmitter emitter : group) {
-                send(group, emitter, "message_updated", payload);
+                send(member, emitter, "message_updated", payload);
             }
         }
     }
@@ -108,11 +123,24 @@ public class ConversationEventStream {
         if (group == null || group.isEmpty()) return;
         String payload = encodeOrcaDispatchPayload(event);
         for (SseEmitter emitter : group) {
-            send(group, emitter, "orca_dispatch_queued", payload);
+            send(event.memberId(), emitter, "orca_dispatch_queued", payload);
         }
     }
+
     public void heartbeat() {
-        clients.values().forEach(group -> group.forEach(emitter -> send(group, emitter, "heartbeat", "ok")));
+        try {
+            clients.forEach((member, group) -> {
+                for (SseEmitter emitter : group) {
+                    send(member, emitter, "heartbeat", "ok");
+                }
+            });
+        } catch (RuntimeException ex) {
+            log.warn("Conversation SSE heartbeat iteration failed: {}", ex.getMessage(), ex);
+        }
+    }
+
+    int activeMemberCount() {
+        return clients.size();
     }
 
     private String encodeMessageUpdatedPayload(ConversationMessageUpdatedEvent event) {
@@ -163,12 +191,27 @@ public class ConversationEventStream {
         }
     }
 
-    private void send(Set<SseEmitter> group, SseEmitter emitter, String event, String data) {
+    private void send(String member, SseEmitter emitter, String event, String data) {
         try {
             emitter.send(SseEmitter.event().name(event).data(data));
         } catch (IOException | RuntimeException error) {
+            removeEmitter(member, emitter);
+            completeQuietly(emitter);
+        }
+    }
+
+    private void removeEmitter(String member, SseEmitter emitter) {
+        clients.computeIfPresent(member, (ignored, group) -> {
             group.remove(emitter);
+            return group.isEmpty() ? null : group;
+        });
+    }
+
+    private static void completeQuietly(SseEmitter emitter) {
+        try {
             emitter.complete();
+        } catch (RuntimeException ignored) {
+            // Already completed or disconnected by servlet container.
         }
     }
 }

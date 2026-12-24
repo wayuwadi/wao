@@ -126,6 +126,19 @@ public interface MemberOrcaRelayMapper {
     List<NodeRow> findNodesByMember(@Param("memberId") String memberId);
 
     @Select("""
+            <script>
+            SELECT member_id, device_id, device_label, platform, app_version,
+                   orca_installed, orca_running, bots_json, needs_you_snapshot_json,
+                   snapshot_hash, last_seen_at, updated_at
+            FROM member_orca_agent_node
+            WHERE member_id IN
+              <foreach collection="memberIds" item="memberId" open="(" close=")" separator=",">#{memberId}</foreach>
+            ORDER BY last_seen_at DESC, device_id ASC
+            </script>
+            """)
+    List<NodeRow> findNodesByMembers(@Param("memberIds") Collection<String> memberIds);
+
+    @Select("""
             SELECT member_id, device_id, device_label, platform, app_version,
                    orca_installed, orca_running, bots_json, needs_you_snapshot_json,
                    snapshot_hash, last_seen_at, updated_at
