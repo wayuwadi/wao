@@ -62,6 +62,42 @@ export interface UrgentNotice {
   roomTitle: string
   preview: string
 }
+export type OrcaTwinMessageState =
+  | 'queued'
+  | 'offline_queued'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'unauthorized'
+
+export interface MessageMeta {
+  kind?: 'orca_twin' | 'orca_twin_notice' | string
+  state?: OrcaTwinMessageState
+  dispatchId?: string
+  groupBotId?: string
+  orcaBotId?: string
+  botName?: string
+  ownerMemberId?: string
+  requesterId?: string
+  requesterName?: string
+  targetSeq?: number
+  autoFollowup?: boolean
+  cancellable?: boolean
+  retryable?: boolean
+  nodeLabel?: string | null
+  expiresAt?: string | null
+  resultChatId?: string | null
+  charCount?: number
+  collapsible?: boolean
+  cardTitle?: string | null
+  cardSummary?: string | null
+  redacted?: boolean
+  errorCode?: string | null
+  errorMessage?: string | null
+}
+
 export interface Message {
   seq: number
   senderId: string
@@ -83,6 +119,7 @@ export interface Message {
   taskCommentMention?: boolean
   nextAttachmentIdx?: number
   quoteFileIdx?: number | null
+  meta?: MessageMeta | null
 }
 export interface TaskCommentPreview {
   taskId: string
@@ -284,12 +321,27 @@ export const organizeRoom = (
   input: { flagged?: boolean; label?: string; unread?: boolean; completed?: boolean },
 ) => data<void>(http.patch(path + '/' + id + '/organization', input))
 export const dissolveRoom = (id: string) => data<void>(http.delete(path + '/' + id))
+export type GroupBotKind = 'webhook' | 'orca_twin'
+export type GroupBotInvokePolicy = 'owner_only' | 'whitelist' | 'all_members'
+
 export interface GroupBot {
   description: string
   avatarColor: string
   avatarVersion: number
   id: string
   name: string
+  botKind?: GroupBotKind
+  ownerMemberId?: string | null
+  ownerName?: string | null
+  orcaBotId?: string | null
+  preferredNodeId?: string | null
+  preferredNodeLabel?: string | null
+  invokePolicy?: GroupBotInvokePolicy
+  allowedMemberIds?: string[] | null
+  paused?: boolean
+  online?: boolean
+  onlineState?: 'online' | 'sleeping_or_stale' | 'offline' | null
+  canInvoke?: boolean
 }
 export const avatarVersion = () => data<number | null>(http.get(path + '/avatar'))
 export const saveAvatar = (image: ArrayBuffer) =>
@@ -304,6 +356,12 @@ export interface GroupProfile {
   avatarText?: string
   avatarOutline?: boolean
   avatarImage?: string
+  botKind?: GroupBotKind
+  orcaBotId?: string
+  preferredNodeId?: string | null
+  invokePolicy?: GroupBotInvokePolicy
+  allowedMemberIds?: string[]
+  paused?: boolean
 }
 export const profileAvatar = (room: string, version: number, bot?: string) =>
   path + '/' + room + (bot ? '/bots/' + bot : '/profile') + '/avatar?v=' + version
@@ -422,6 +480,14 @@ export const retryAiAsk = (id: string, askId: string) =>
   data<AskAiResponse>(http.post(path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/retry'))
 export const cancelAiAsk = (id: string, askId: string) =>
   data<AiAsk>(http.post(path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/cancel'))
+export const cancelGroupOrcaTwinDispatch = (roomId: string, dispatchId: string) =>
+  data<import('./orcaRelay').OrcaDispatch>(
+    http.post(path + '/' + roomId + '/orca-twins/dispatches/' + encodeURIComponent(dispatchId) + '/cancel'),
+  )
+export const retryGroupOrcaTwinDispatch = (roomId: string, dispatchId: string) =>
+  data<import('./orcaRelay').OrcaDispatch>(
+    http.post(path + '/' + roomId + '/orca-twins/dispatches/' + encodeURIComponent(dispatchId) + '/retry'),
+  )
 export function change(
   id: string,
   m: Message,

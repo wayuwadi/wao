@@ -84,7 +84,35 @@ public final class OrcaRelayDtos {
             LocalDateTime finishedAt,
             String dispatchKind,
             String targetChatId,
-            String resultChatId) {
+            String resultChatId,
+            String groupBotId,
+            Long statusMessageSeq) {
+        public OrcaDispatchDto(
+                String id,
+                String targetNodeId,
+                String claimedNodeId,
+                String botId,
+                String botName,
+                String mode,
+                String roomId,
+                List<Long> seqs,
+                boolean includeQuotes,
+                List<String> selectedAttachments,
+                String status,
+                String errorCode,
+                String errorMessage,
+                LocalDateTime createdAt,
+                LocalDateTime updatedAt,
+                LocalDateTime expiresAt,
+                LocalDateTime finishedAt,
+                String dispatchKind,
+                String targetChatId,
+                String resultChatId) {
+            this(id, targetNodeId, claimedNodeId, botId, botName, mode, roomId, seqs, includeQuotes,
+                    selectedAttachments, status, errorCode, errorMessage, createdAt, updatedAt, expiresAt, finishedAt,
+                    dispatchKind, targetChatId, resultChatId, null, null);
+        }
+
         public OrcaDispatchDto(
                 String id,
                 String targetNodeId,
@@ -105,7 +133,7 @@ public final class OrcaRelayDtos {
                 LocalDateTime finishedAt) {
             this(id, targetNodeId, claimedNodeId, botId, botName, mode, roomId, seqs, includeQuotes,
                     selectedAttachments, status, errorCode, errorMessage, createdAt, updatedAt, expiresAt, finishedAt,
-                    "handoff", null, null);
+                    "handoff", null, null, null, null);
         }
     }
 
@@ -131,6 +159,21 @@ public final class OrcaRelayDtos {
 
     public record ClaimedAttachmentDto(long seq, int idx, String fileName, String mediaType) {}
 
+    public record GroupMentionContextDto(
+            String groupBotId,
+            String botName,
+            String requesterId,
+            String requesterName,
+            String ownerMemberId,
+            boolean isOwner,
+            String visibility,
+            String previousChatId,
+            Long statusMessageSeq,
+            long triggerSeq,
+            boolean autoFollowup,
+            List<ClaimedMessageDto> recentMessages,
+            String guardrail) {}
+
     public record ClaimedDispatchDto(
             OrcaDispatchDto dispatch,
             String leaseToken,
@@ -139,7 +182,31 @@ public final class OrcaRelayDtos {
             boolean direct,
             List<ClaimedMessageDto> messages,
             List<ClaimedAttachmentDto> attachments,
-            List<ClaimedMessageDto> quotedMessages) {}
+            List<ClaimedMessageDto> quotedMessages,
+            GroupMentionContextDto groupMention) {
+        public ClaimedDispatchDto(
+                OrcaDispatchDto dispatch,
+                String leaseToken,
+                String instruction,
+                String roomTitle,
+                boolean direct,
+                List<ClaimedMessageDto> messages,
+                List<ClaimedAttachmentDto> attachments,
+                List<ClaimedMessageDto> quotedMessages) {
+            this(dispatch, leaseToken, instruction, roomTitle, direct, messages, attachments, quotedMessages, null);
+        }
+    }
+
+    public record GroupMentionReplyRequest(
+            String deviceId,
+            String leaseToken,
+            Boolean succeeded,
+            String body,
+            String title,
+            String summary,
+            String resultChatId,
+            String errorCode,
+            String errorMessage) {}
 
     public record CompleteRequest(
             String deviceId,

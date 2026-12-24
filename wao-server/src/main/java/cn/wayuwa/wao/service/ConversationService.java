@@ -90,6 +90,8 @@ public class ConversationService {
     private ConversationConversionService conversions;
     @Autowired(required = false)
     private org.springframework.beans.factory.ObjectProvider<ChatAskAiService> chatAskAi;
+    @Autowired(required = false)
+    private GroupOrcaTwinService groupOrcaTwins;
 
     @org.springframework.transaction.event.TransactionalEventListener(
             phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT,
@@ -576,9 +578,32 @@ public class ConversationService {
     public List<Bot> bots(String me, String room) {
         Access a = access(me, room, false);
         if (a.direct()) throw new BadRequestException("请选择群聊");
+        if (groupOrcaTwins != null) {
+            List<BotRow> rows = db.botRows(room);
+            if (rows != null) {
+                return groupOrcaTwins.hydrateBots(me, rows);
+            }
+        }
         return db.bots(room);
     }
-    public record Profile(String name,String description,String avatarText,String avatarColor,boolean avatarOutline,String avatarImage) {}
+    public record Profile(
+            String name,
+            String description,
+            String avatarText,
+            String avatarColor,
+            boolean avatarOutline,
+            String avatarImage,
+            String botKind,
+            String orcaBotId,
+            String preferredNodeId,
+            String invokePolicy,
+            List<String> allowedMemberIds,
+            Boolean paused) {
+        public Profile(String name, String description, String avatarText, String avatarColor, boolean avatarOutline, String avatarImage) {
+            this(name, description, avatarText, avatarColor, avatarOutline, avatarImage,
+                    null, null, null, null, null, null);
+        }
+    }
     private static byte[] profileImage(String value) {
         if (value == null || value.isEmpty()) return null;
         if (value.length()>430000) throw new BadRequestException("头像太大");
@@ -603,6 +628,39 @@ public class ConversationService {
     }
 
     public Bot updateBot(String me, String room, String bot, Profile input) {
+        groupAccess(me, room, true);
+        BotRow existing = groupOrcaTwins == null ? null : db.botRow(room, bot);
+        if (existing != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(existing.botKind())) {
+            if (!me.equals(existing.ownerMemberId())) {
+                throw new ForbiddenException("仅分身主人可修改该数字分身配置");
+            }
+            String name = input.name() == null ? existing.name() : clean(input.name(), 60);
+            if (name.isEmpty()) throw new BadRequestException("请输入分身名称");
+            for (BotRow sibling : Objects.requireNonNullElse(db.orcaTwinBotRows(room), List.<BotRow>of())) {
+                if (!sibling.id().equals(bot) && sibling.name().equalsIgnoreCase(name)) {
+                    throw new ConflictException("本群已存在同名的数字分身，请更换名称");
+                }
+            }
+            String description = input.description() == null ? existing.description() : clean(input.description(), 256);
+            String color = input.avatarColor() == null ? existing.avatarColor() : profileColor(input.avatarColor());
+            byte[] png = profileImage(input.avatarImage());
+            String preferredNodeId = input.preferredNodeId() == null
+                    ? existing.preferredNodeId()
+                    : (input.preferredNodeId().isBlank() ? null : input.preferredNodeId().trim());
+            groupOrcaTwins.validateOwnedOrcaBot(me, existing.orcaBotId(), preferredNodeId);
+            String policy = input.invokePolicy() == null
+                    ? existing.invokePolicy()
+                    : GroupOrcaTwinService.normalizePolicy(input.invokePolicy());
+            String allowedJson = input.allowedMemberIds() == null
+                    ? existing.allowedMemberIdsJson()
+                    : encodeAllowedRoomMembers(room, me, input.allowedMemberIds());
+            boolean paused = input.paused() == null ? existing.paused() : input.paused();
+            db.updateOrcaTwinBot(room, bot, me, name, description, color,
+                    input.avatarImage() != null, png, preferredNodeId, policy, allowedJson, paused);
+            BotRow saved = db.botRow(room, bot);
+            if (saved == null) throw new NotFoundException("数字分身不存在");
+            return groupOrcaTwins.hydrateBots(me, List.of(saved)).get(0);
+        }
         requireGroupManager(me, room);
         String name = clean(input.name(), 60);
         if (name.isEmpty()) throw new BadRequestException("请输入名称");
@@ -631,6 +689,10 @@ public class ConversationService {
     }
     public NewBot botDetail(String me, String room, String bot) {
         requireGroupManager(me, room);
+        BotRow existing = groupOrcaTwins == null ? null : db.botRow(room, bot);
+        if (existing != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(existing.botKind())) {
+            throw new BadRequestException("Orca 数字分身不使用 Webhook 令牌");
+        }
         BotSecret secret = db.botSecret(room, bot);
         if (secret == null) throw new NotFoundException("机器人不存在");
         String token = secret.ciphertext() == null ? null : crypto.decrypt(secret.ciphertext(), secret.nonce());
@@ -639,6 +701,10 @@ public class ConversationService {
 
     public NewBot resetBot(String me, String room, String bot) {
         requireGroupManager(me, room);
+        BotRow existing = groupOrcaTwins == null ? null : db.botRow(room, bot);
+        if (existing != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(existing.botKind())) {
+            throw new BadRequestException("Orca 数字分身不使用 Webhook 令牌");
+        }
         String token = newToken();
         var encrypted = crypto.encrypt(token);
         if (db.setSecret(room, bot, digest(token), encrypted.ciphertext(), encrypted.nonce()) == 0) {
@@ -657,6 +723,46 @@ public class ConversationService {
     public record CreatedBot(String id, String token, Bot profile) {}
 
     public CreatedBot createBot(String me, String room, Profile input) {
+        if (input != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equalsIgnoreCase(input.botKind())) {
+            if (groupOrcaTwins == null) throw new IllegalStateException("群聊数字分身服务未初始化");
+            groupAccess(me, room, true);
+            String preferredNodeId = input.preferredNodeId() == null || input.preferredNodeId().isBlank()
+                    ? null : input.preferredNodeId().trim();
+            GroupOrcaTwinService.OwnedOrcaBotMatch owned =
+                    groupOrcaTwins.validateOwnedOrcaBot(me, input.orcaBotId(), preferredNodeId);
+            String name = clean(input.name(), 60);
+            if (name.isEmpty()) name = clean(owned.botName(), 60);
+            if (name.isEmpty()) throw new BadRequestException("请填写分身名称");
+            for (BotRow existing : Objects.requireNonNullElse(db.orcaTwinBotRows(room), List.<BotRow>of())) {
+                if (me.equals(existing.ownerMemberId()) && owned.botId().equals(existing.orcaBotId())) {
+                    throw new ConflictException("该数字分身已加入本群");
+                }
+                if (existing.name().equalsIgnoreCase(name)) {
+                    throw new ConflictException("本群已存在同名的数字分身，请更换名称");
+                }
+            }
+            String description = input.description() == null || input.description().isBlank()
+                    ? "Orca 数字分身 · 群内 @ 召唤"
+                    : clean(input.description(), 256);
+            String color = input.avatarColor() == null ? "#14748a" : profileColor(input.avatarColor());
+            byte[] png = profileImage(input.avatarImage());
+            String policy = GroupOrcaTwinService.normalizePolicy(input.invokePolicy());
+            String allowedJson = encodeAllowedRoomMembers(room, me, input.allowedMemberIds());
+            boolean paused = Boolean.TRUE.equals(input.paused());
+            String id = UUID.randomUUID().toString().replace("-", "");
+            String placeholderHash = digest("orca-twin:" + id + ":" + newToken());
+            db.addOrcaTwinBot(
+                    room, id, name, description, color, png == null ? 0 : 1, png, placeholderHash,
+                    me, owned.botId(), preferredNodeId, policy, allowedJson, paused);
+            BotRow saved = db.botRow(room, id);
+            Bot profile = saved != null
+                    ? groupOrcaTwins.hydrateBots(me, List.of(saved)).get(0)
+                    : new Bot(id, name, description, color, png == null ? 0 : 1,
+                            GroupOrcaTwinService.BOT_KIND_ORCA_TWIN, me, null, owned.botId(),
+                            preferredNodeId, owned.nodeLabel(), policy,
+                            groupOrcaTwins.readStringList(allowedJson), paused, false, "offline", !paused);
+            return new CreatedBot(id, null, profile);
+        }
         requireGroupManager(me, room);
         String name = clean(input.name(), 60);
         if (name.isEmpty()) throw new BadRequestException("请填写机器人名称");
@@ -675,8 +781,36 @@ public class ConversationService {
         return new CreatedBot(id, token, profile);
     }
 
+    private String encodeAllowedRoomMembers(String room, String ownerId, List<String> rawIds) {
+        if (rawIds == null || rawIds.isEmpty() || groupOrcaTwins == null) return null;
+        Set<String> roomMembers = new HashSet<>(Objects.requireNonNullElse(db.roomActiveParticipants(room), List.of()));
+        LinkedHashSet<String> clean = new LinkedHashSet<>();
+        for (String id : rawIds) {
+            if (id == null) continue;
+            String trimmed = id.trim();
+            if (trimmed.isEmpty() || trimmed.equals(ownerId)) continue;
+            if (!roomMembers.contains(trimmed)) {
+                throw new BadRequestException("白名单成员必须是当前群聊中的在群成员");
+            }
+            clean.add(trimmed);
+        }
+        return groupOrcaTwins.writeStringList(clean);
+    }
+
     private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     public void removeBot(String me, String room, String bot) {
+        Access a = groupAccess(me, room, true);
+        BotRow existing = groupOrcaTwins == null ? null : db.botRow(room, bot);
+        if (existing != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(existing.botKind())) {
+            boolean isTwinOwner = me.equals(existing.ownerMemberId());
+            boolean isGroupManager = me.equals(a.ownerId()) || a.groupAdmin();
+            if (!isTwinOwner && !isGroupManager) {
+                throw new ForbiddenException("仅分身主人或群主可移出该数字分身");
+            }
+            groupOrcaTwins.cancelActiveDispatchesForBot(room, bot);
+            db.removeBot(room, bot);
+            return;
+        }
         requireGroupManager(me,room);
         db.removeBot(room,bot);
     }
@@ -806,6 +940,9 @@ public class ConversationService {
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         advance(room, seq);
+        if (!a.direct() && !a.topic() && groupOrcaTwins != null) {
+            groupOrcaTwins.onHumanGroupMessage(me, room, seq, body, input.reply(), a.joinedSeq());
+        }
         return seq;
     }
 

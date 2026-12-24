@@ -9,36 +9,110 @@ import {
   profileAvatar,
   removeGroupBot,
   type GroupBot,
+  type GroupBotInvokePolicy,
   type GroupProfile,
+  type Participant,
 } from '@/api/conversations'
+import {
+  aggregateOrcaBots,
+  fetchOrcaNodes,
+  ORCA_NODE_STATE_LABELS,
+  type OrcaAggregatedBot,
+  type OrcaNode,
+} from '@/api/orcaRelay'
 import { absoluteUrl } from '@/utils/share'
 import { copyToClipboard } from '@/utils/clipboard'
 import { avatarPng, avatarColors } from '@/utils/chatAvatar'
 import { useConversations } from '@/stores/conversations'
+import { useSessionStore } from '@/stores/session'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
-const props = defineProps<{ roomId: string; canManage: boolean }>()
+
+const props = withDefaults(
+  defineProps<{ roomId: string; canManage: boolean; people?: Participant[] }>(),
+  { people: () => [] },
+)
+
+const emit = defineEmits<{ changed: [] }>()
+
 const store = useConversations()
-const bots = ref<GroupBot[]>([]),
-  loading = ref(true),
-  busy = ref(false),
-  error = ref(''),
-  form = ref<GroupProfile>(),
-  current = ref<GroupBot>(),
-  token = ref<string | null>(null),
-  loaded = ref(false),
-  copied = ref(false)
-const input = ref<HTMLInputElement>(),
-  uploadMode = ref(false)
+const session = useSessionStore()
+const me = computed(() => session.userId || '')
+
+const bots = ref<GroupBot[]>([])
+const loading = ref(true)
+const busy = ref(false)
+const error = ref('')
+
+// Webhook 弹窗态
+const form = ref<GroupProfile>()
+const current = ref<GroupBot>()
+const token = ref<string | null>(null)
+const loaded = ref(false)
+const copied = ref(false)
+const input = ref<HTMLInputElement>()
+const uploadMode = ref(false)
+
+// Orca 数字分身弹窗态
+interface TwinFormState {
+  mode: 'create' | 'edit'
+  botId?: string
+  orcaBotId: string
+  name: string
+  description: string
+  avatarColor: string
+  preferredNodeId: string
+  invokePolicy: GroupBotInvokePolicy
+  allowedMemberIds: string[]
+  paused: boolean
+  originalPolicy?: GroupBotInvokePolicy
+}
+
+const twinForm = ref<TwinFormState | null>(null)
+const twinCurrent = ref<GroupBot | null>(null)
+const orcaLoading = ref(false)
+const orcaError = ref('')
+const orcaNodes = ref<OrcaNode[]>([])
+const aggregatedBots = computed<OrcaAggregatedBot[]>(() => aggregateOrcaBots(orcaNodes.value))
+
+const otherMembers = computed(() =>
+  props.people.filter((person) => person.memberId && person.memberId !== me.value),
+)
+
+const existingOwnOrcaBotIds = computed(
+  () =>
+    new Set(
+      bots.value
+        .filter((b) => b.botKind === 'orca_twin' && b.ownerMemberId === me.value && b.orcaBotId)
+        .map((b) => b.orcaBotId!),
+    ),
+)
+
+const selectedAggregatedBot = computed(() =>
+  aggregatedBots.value.find((item) => item.bot.id === twinForm.value?.orcaBotId) ?? null,
+)
+
+const isEditingOwnTwin = computed(
+  () =>
+    twinForm.value?.mode === 'create' ||
+    Boolean(twinCurrent.value && twinCurrent.value.ownerMemberId && twinCurrent.value.ownerMemberId === me.value),
+)
+
+const canRemoveCurrentTwin = computed(() =>
+  Boolean(twinCurrent.value && (isEditingOwnTwin.value || props.canManage)),
+)
+
 function isSelectedColor(color: string, current?: string | null) {
   return (current ?? '').trim().toLowerCase() === color.toLowerCase()
 }
+
 const webhook = computed(() =>
   token.value ? absoluteUrl('/api/public/group-hook/' + token.value) : '',
 )
+
 const image = computed(() =>
   form.value?.avatarImage
     ? 'data:image/png;base64,' + form.value.avatarImage
@@ -46,27 +120,48 @@ const image = computed(() =>
       ? store.resolveAvatar(profileAvatar(props.roomId, current.value.avatarVersion, current.value.id))
       : '',
 )
+
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 let detailsRequest = 0
 let listRequest = 0
+
+function policyLabel(policy?: GroupBotInvokePolicy) {
+  if (policy === 'all_members') return '全群可唤醒'
+  if (policy === 'whitelist') return '指定群友白名单'
+  return '仅主人可唤醒'
+}
+
+function twinStatusLabel(bot: GroupBot) {
+  if (bot.paused) return '已暂停'
+  if (bot.online) return '在线'
+  if (bot.onlineState === 'sleeping_or_stale') return '可能休眠'
+  return '暂离线'
+}
+
 async function refreshList(showError = false) {
   const request = ++listRequest
   try {
     const entries = await groupBots(props.roomId)
     if (request === listRequest) bots.value = entries
   } catch (e) {
-    if (request === listRequest && showError && !form.value) error.value = String(e)
+    if (request === listRequest && showError && !form.value && !twinForm.value) error.value = String(e)
   } finally {
     if (request === listRequest) loading.value = false
   }
 }
+
 onMounted(() => void refreshList(true))
 
 function updateList(bot: GroupBot, removed = false, refresh = false) {
   listRequest++
   const updated = bots.value.filter((entry) => entry.id !== bot.id)
   if (!removed) updated.push(bot)
-  bots.value = updated.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  bots.value = updated.sort((a, b) => {
+    const kindDiff = Number(a.botKind !== 'orca_twin') - Number(b.botKind !== 'orca_twin')
+    if (kindDiff !== 0) return kindDiff
+    return a.name.localeCompare(b.name) || a.id.localeCompare(b.id)
+  })
+  emit('changed')
   if (refresh || loading.value) void refreshList()
 }
 
@@ -77,7 +172,176 @@ function close() {
   token.value = null
   error.value = ''
 }
+
+function closeTwin() {
+  twinForm.value = null
+  twinCurrent.value = null
+  orcaError.value = ''
+  error.value = ''
+}
+
+async function loadMyOrcaNodes() {
+  orcaLoading.value = true
+  orcaError.value = ''
+  try {
+    const res = await fetchOrcaNodes()
+    orcaNodes.value = res?.nodes ?? []
+  } catch (e) {
+    orcaError.value = String(e)
+  } finally {
+    orcaLoading.value = false
+  }
+}
+
+async function openCreateTwin() {
+  close()
+  twinCurrent.value = null
+  error.value = ''
+  twinForm.value = {
+    mode: 'create',
+    orcaBotId: '',
+    name: '',
+    description: 'Orca 数字分身 · 群内 @ 召唤',
+    avatarColor: avatarColors[0] ?? '#4358d6',
+    preferredNodeId: '',
+    invokePolicy: 'owner_only',
+    allowedMemberIds: [],
+    paused: false,
+  }
+  await loadMyOrcaNodes()
+  if (twinForm.value && !twinForm.value.orcaBotId) {
+    const firstAvailable = aggregatedBots.value.find(
+      (item) => !existingOwnOrcaBotIds.value.has(item.bot.id),
+    )
+    if (firstAvailable) {
+      selectOrcaBot(firstAvailable)
+    }
+  }
+}
+
+function selectOrcaBot(item: OrcaAggregatedBot) {
+  if (!twinForm.value || existingOwnOrcaBotIds.value.has(item.bot.id)) return
+  twinForm.value.orcaBotId = item.bot.id
+  twinForm.value.name = item.bot.name
+  twinForm.value.preferredNodeId = item.preferredNode.deviceId
+}
+
+async function openTwinDetail(bot: GroupBot) {
+  close()
+  twinCurrent.value = bot
+  error.value = ''
+  const isOwner = Boolean(bot.ownerMemberId && bot.ownerMemberId === me.value)
+  twinForm.value = {
+    mode: 'edit',
+    botId: bot.id,
+    orcaBotId: bot.orcaBotId || '',
+    name: bot.name,
+    description: bot.description || '',
+    avatarColor: bot.avatarColor || avatarColors[0] || '#4358d6',
+    preferredNodeId: bot.preferredNodeId || '',
+    invokePolicy: bot.invokePolicy || 'owner_only',
+    allowedMemberIds: [...(bot.allowedMemberIds ?? [])],
+    paused: Boolean(bot.paused),
+    originalPolicy: bot.invokePolicy || 'owner_only',
+  }
+  if (isOwner) {
+    await loadMyOrcaNodes()
+  }
+}
+
+function toggleAllowedMember(memberId: string) {
+  if (!twinForm.value) return
+  if (twinForm.value.allowedMemberIds.includes(memberId)) {
+    twinForm.value.allowedMemberIds = twinForm.value.allowedMemberIds.filter((id) => id !== memberId)
+  } else {
+    twinForm.value.allowedMemberIds = [...twinForm.value.allowedMemberIds, memberId]
+  }
+}
+
+async function commitTwinSave() {
+  if (!twinForm.value || busy.value) return
+  const draft = twinForm.value
+  const trimmedName = draft.name.trim()
+  if (!trimmedName) return
+  if (draft.mode === 'create' && !draft.orcaBotId) {
+    error.value = '请先选择本人在线 Orca 节点上的数字分身'
+    return
+  }
+  busy.value = true
+  error.value = ''
+  try {
+    const payload: GroupProfile = {
+      name: trimmedName,
+      description: draft.description.trim() || 'Orca 数字分身 · 群内 @ 召唤',
+      avatarColor: draft.avatarColor,
+      botKind: 'orca_twin',
+      orcaBotId: draft.orcaBotId,
+      preferredNodeId: draft.preferredNodeId || '',
+      invokePolicy: draft.invokePolicy,
+      allowedMemberIds: draft.invokePolicy === 'whitelist' ? draft.allowedMemberIds : [],
+      paused: draft.paused,
+    }
+    if (draft.mode === 'create') {
+      const created = await addGroupBot(props.roomId, payload)
+      if (created.profile) updateList(created.profile, false, false)
+      else await refreshList()
+      closeTwin()
+    } else if (draft.botId) {
+      const saved = await saveGroupBot(props.roomId, draft.botId, payload)
+      if (saved) updateList(saved, false, false)
+      else await refreshList()
+      closeTwin()
+    }
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+function saveTwin() {
+  if (!twinForm.value || busy.value) return
+  const switchingToAll =
+    twinForm.value.invokePolicy === 'all_members' &&
+    (twinForm.value.mode === 'create' || twinForm.value.originalPolicy !== 'all_members')
+  if (switchingToAll) {
+    confirmAction({
+      title: '确认对全群开放分身唤醒',
+      confirmLabel: '确认开放全群',
+      description:
+        '开启「本群全部成员可唤醒」后，群内任意成员都可 @ 你的数字分身并发起任务（回复仍受脱敏护栏保护）。建议双人或信任小群使用。',
+      run: async () => {
+        await commitTwinSave()
+      },
+    })
+    return
+  }
+  void commitTwinSave()
+}
+
+function removeTwin(bot: GroupBot) {
+  confirmAction({
+    title: '移出数字分身',
+    confirmLabel: '移出',
+    description: '移出「' + bot.name + '」后，群内将无法继续 @ 该分身，未完成的排队任务也会终止。',
+    run: async () => {
+      await removeGroupBot(props.roomId, bot.id)
+      closeTwin()
+      updateList(bot, true)
+    },
+  })
+}
+
+function openBotRow(bot: GroupBot) {
+  if (bot.botKind === 'orca_twin') {
+    void openTwinDetail(bot)
+    return
+  }
+  void open(bot)
+}
+
 async function open(bot?: GroupBot, createdToken?: string) {
+  closeTwin()
   const request = ++detailsRequest
   current.value = bot
   token.value = createdToken ?? null
@@ -101,6 +365,7 @@ async function open(bot?: GroupBot, createdToken?: string) {
       if (request === detailsRequest) error.value = String(e)
     }
 }
+
 async function upload(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0]
   if (!f || !form.value) return
@@ -110,6 +375,7 @@ async function upload(e: Event) {
     error.value = String(e)
   }
 }
+
 async function save() {
   if (!form.value?.name.trim() || busy.value) return
   const input = { ...form.value, name: form.value.name.trim(), description: form.value.description.trim() }
@@ -157,6 +423,7 @@ function remove(bot: GroupBot) {
     },
   })
 }
+
 function rotate(bot: GroupBot) {
   confirmAction({
     title: '重新生成 Webhook 地址',
@@ -167,32 +434,291 @@ function rotate(bot: GroupBot) {
     },
   })
 }
+
 async function copy() {
   if (webhook.value) copied.value = await copyToClipboard(webhook.value)
 }
 </script>
+
 <template>
   <div class="im-pref-section">
-    <div class="im-row">
-      <b class="im-grow">已添加 {{ bots.length }} 个机器人</b
-      ><WaoButton v-if="canManage" aria-label="添加机器人" @click="open()"
-        ><i class="ri-robot-2-line" /> 添加机器人</WaoButton
-      >
+    <div class="group-bots-head">
+      <b class="im-grow">已添加 {{ bots.length }} 个群机器人</b>
+      <div class="group-bots-entry-actions">
+        <WaoButton
+          variant="primary"
+          aria-label="添加我的 Orca 数字分身"
+          @click="openCreateTwin()"
+        >
+          <i class="ri-sparkling-2-line" aria-hidden="true" />
+          添加我的 Orca 数字分身
+        </WaoButton>
+        <WaoButton v-if="canManage" aria-label="添加机器人" @click="open()">
+          <i class="ri-robot-2-line" aria-hidden="true" />
+          添加通知 Webhook
+        </WaoButton>
+      </div>
     </div>
-    <small v-if="loading && !bots.length" aria-busy="true"></small><small v-else-if="!bots.length">尚未添加机器人</small>
-    <button v-for="bot in bots" :key="bot.id" class="im-bot-row" @click="open(bot)">
-      <span class="im-avatar" :style="{ background: bot.avatarColor, color: 'white' }"
-        ><img
+
+    <small v-if="loading && !bots.length" aria-busy="true"></small>
+    <small v-else-if="!bots.length">尚未添加群机器人或 Orca 数字分身</small>
+
+    <button v-for="bot in bots" :key="bot.id" class="im-bot-row" @click="openBotRow(bot)">
+      <span
+        class="im-avatar group-bot-row-avatar"
+        :style="{ background: bot.avatarColor }"
+      >
+        <img
           v-if="bot.avatarVersion"
           :src="store.resolveAvatar(profileAvatar(roomId, bot.avatarVersion, bot.id))"
-          alt="" /><i v-else class="ri-robot-2-fill" /></span
-      ><span
-        ><b>{{ bot.name }}</b
-        ><small>{{ bot.description }}</small></span
-      ><i class="ri-arrow-right-s-line" />
+          alt=""
+        />
+        <i v-else :class="bot.botKind === 'orca_twin' ? 'ri-sparkling-2-fill' : 'ri-robot-2-fill'" />
+        <span
+          v-if="bot.botKind === 'orca_twin'"
+          class="group-bot-online-dot"
+          :class="{
+            'is-online': !bot.paused && bot.online,
+            'is-paused': bot.paused,
+          }"
+          aria-hidden="true"
+        />
+      </span>
+      <span class="group-bot-row-meta">
+        <span class="group-bot-row-title">
+          <b>{{ bot.name }}</b>
+          <span v-if="bot.botKind === 'orca_twin'" class="group-bot-twin-pill">分身</span>
+          <span
+            v-if="bot.botKind === 'orca_twin'"
+            class="group-bot-status-pill"
+            :class="{
+              'is-online': !bot.paused && bot.online,
+              'is-paused': bot.paused,
+            }"
+          >
+            {{ twinStatusLabel(bot) }}
+          </span>
+        </span>
+        <small v-if="bot.botKind === 'orca_twin'">
+          主人：{{ bot.ownerName || bot.ownerMemberId || '成员' }} · {{ policyLabel(bot.invokePolicy) }}
+        </small>
+        <small v-else>{{ bot.description }}</small>
+      </span>
+      <i class="ri-arrow-right-s-line" />
     </button>
-    <p v-if="error && !form" role="alert">{{ error }}</p>
+
+    <p v-if="error && !form && !twinForm" role="alert">{{ error }}</p>
   </div>
+
+  <!-- 添加 / 编辑 Orca 数字分身弹窗 -->
+  <SettingsDialogShell
+    v-if="twinForm"
+    :title="twinForm.mode === 'create' ? '添加我的 Orca 数字分身' : '数字分身详情与唤醒授权'"
+    icon="ri-sparkling-2-line"
+    width="680px"
+    height="auto"
+    description="仅分身主人可配置唤醒白名单与暂停状态，未授权群友无法触碰本机节点。"
+    :close-disabled="busy"
+    @close="closeTwin"
+  >
+    <div class="group-bot-fields" :inert="busy">
+      <!-- 1. 非主人只读视图（群主仅可移出，绝不暴露主人节点/白名单信息） -->
+      <template v-if="twinForm.mode === 'edit' && !isEditingOwnTwin && twinCurrent">
+        <div class="group-twin-readonly-card">
+          <div class="group-twin-readonly-head">
+            <span class="group-bot-row-title">
+              <strong>{{ twinCurrent.name }}</strong>
+              <span class="group-bot-twin-pill">Orca 数字分身</span>
+              <span
+                class="group-bot-status-pill"
+                :class="{
+                  'is-online': !twinCurrent.paused && twinCurrent.online,
+                  'is-paused': twinCurrent.paused,
+                }"
+              >
+                {{ twinStatusLabel(twinCurrent) }}
+              </span>
+            </span>
+          </div>
+          <p class="group-bot-hint">
+            所属主人：{{ twinCurrent.ownerName || twinCurrent.ownerMemberId || '群成员' }} · 唤醒策略：{{ policyLabel(twinCurrent.invokePolicy) }}
+          </p>
+          <p class="group-bot-hint">
+            为保护主人本机节点与隐私安全，仅分身主人本人可修改白名单、暂停状态或绑定节点。{{
+              canManage ? '作为群管理员，你可按需将该分身移出本群。' : ''
+            }}
+          </p>
+        </div>
+      </template>
+
+      <!-- 2. 主人创建或编辑表单 -->
+      <template v-else>
+        <div v-if="twinForm.mode === 'create'" class="group-bot-section">
+          <span class="group-bot-label">选择本人已连接节点的 Orca 分身</span>
+          <p v-if="orcaLoading" class="group-bot-hint" aria-busy="true">正在读取本人在线 Orca 节点与可用分身…</p>
+          <p v-else-if="orcaError" class="group-dialog-error" role="alert">{{ orcaError }}</p>
+          <div v-else-if="!aggregatedBots.length" class="group-twin-empty">
+            <strong>暂未检测到本人已连接的 Orca 分身</strong>
+            <p class="group-bot-hint">
+              请先在 Mac 桌面端或运行 <code>wao relay start</code> 连接本机 Orca 节点后重试。
+            </p>
+          </div>
+          <div v-else class="group-twin-bot-grid" role="radiogroup" aria-label="选择本人 Orca 分身">
+            <button
+              v-for="item in aggregatedBots"
+              :key="item.bot.id"
+              type="button"
+              class="group-twin-bot-card"
+              :class="{
+                'is-selected': twinForm.orcaBotId === item.bot.id,
+                'is-added': existingOwnOrcaBotIds.has(item.bot.id),
+              }"
+              :disabled="existingOwnOrcaBotIds.has(item.bot.id)"
+              @click="selectOrcaBot(item)"
+            >
+              <span class="group-twin-bot-head">
+                <strong>{{ item.bot.name }}</strong>
+                <span
+                  class="group-bot-status-pill"
+                  :class="{ 'is-online': item.preferredNode.onlineState === 'online' }"
+                >
+                  {{
+                    existingOwnOrcaBotIds.has(item.bot.id)
+                      ? '已在本群'
+                      : ORCA_NODE_STATE_LABELS[item.preferredNode.onlineState]
+                  }}
+                </span>
+              </span>
+              <span class="group-twin-bot-sub">
+                节点：{{ item.preferredNode.deviceLabel }}
+                <template v-if="item.bot.specialty"> · {{ item.bot.specialty }}</template>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <WaoField label="群内显示名称（@ 召唤名）" required>
+          <template #default="{ id }">
+            <input :id="id" v-model="twinForm.name" maxlength="60" placeholder="例如：娃哥·分身" />
+          </template>
+        </WaoField>
+
+        <div v-if="selectedAggregatedBot && selectedAggregatedBot.hostNodes.length > 0" class="group-bot-section">
+          <WaoField label="优先执行节点（可选）" hint="留空时自动路由至本人当前在线且托管该分身的节点">
+            <template #default="{ id }">
+              <select :id="id" v-model="twinForm.preferredNodeId" class="group-twin-select">
+                <option value="">自动选择在线节点</option>
+                <option
+                  v-for="node in selectedAggregatedBot.hostNodes"
+                  :key="node.deviceId"
+                  :value="node.deviceId"
+                >
+                  {{ node.deviceLabel }}（{{ ORCA_NODE_STATE_LABELS[node.onlineState] }}）
+                </option>
+              </select>
+            </template>
+          </WaoField>
+        </div>
+
+        <div v-if="twinForm.mode === 'edit'" class="group-twin-pause-row">
+          <div class="group-twin-pause-text">
+            <strong>暂停本群响应（一键熔断）</strong>
+            <small class="group-bot-hint">开启后，任何人在本群 @ 该分身都不会派发到你的设备</small>
+          </div>
+          <label class="group-twin-switch">
+            <input v-model="twinForm.paused" type="checkbox" aria-label="暂停本群响应" />
+            <span>{{ twinForm.paused ? '已暂停' : '运行中' }}</span>
+          </label>
+        </div>
+
+        <div class="group-bot-section">
+          <span class="group-bot-label">谁可以在本群 @ 唤醒我的分身</span>
+          <div class="group-twin-policy-list" role="radiogroup" aria-label="唤醒白名单策略">
+            <label
+              class="group-twin-policy-card"
+              :class="{ 'is-active': twinForm.invokePolicy === 'owner_only' }"
+            >
+              <input v-model="twinForm.invokePolicy" type="radio" value="owner_only" />
+              <span class="group-twin-policy-body">
+                <strong>仅自己（推荐）</strong>
+                <small>只有本人可以 @ 召唤或引用续聊，群友仅可查看回群成果</small>
+              </span>
+            </label>
+            <label
+              class="group-twin-policy-card"
+              :class="{ 'is-active': twinForm.invokePolicy === 'whitelist' }"
+            >
+              <input v-model="twinForm.invokePolicy" type="radio" value="whitelist" />
+              <span class="group-twin-policy-body">
+                <strong>指定群友白名单</strong>
+                <small>仅本人与下方勾选的指定群友可唤醒，未授权成员 @ 会被服务端直接拦截</small>
+              </span>
+            </label>
+            <label
+              class="group-twin-policy-card"
+              :class="{ 'is-active': twinForm.invokePolicy === 'all_members' }"
+            >
+              <input v-model="twinForm.invokePolicy" type="radio" value="all_members" />
+              <span class="group-twin-policy-body">
+                <strong>本群全部成员</strong>
+                <small>适合完全信任的核心小群；切换需二次确认，回复仍受隐私脱敏护栏保护</small>
+              </span>
+            </label>
+          </div>
+
+          <div v-if="twinForm.invokePolicy === 'whitelist'" class="group-twin-whitelist">
+            <span class="group-twin-whitelist-title">勾选授权群友（分身主人默认拥有权限）</span>
+            <div v-if="!otherMembers.length" class="group-bot-hint">本群暂无其他成员可勾选</div>
+            <div v-else class="group-twin-member-chips">
+              <label
+                v-for="person in otherMembers"
+                :key="person.memberId"
+                class="group-twin-member-chip"
+                :class="{ 'is-checked': twinForm.allowedMemberIds.includes(person.memberId) }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="twinForm.allowedMemberIds.includes(person.memberId)"
+                  @change="toggleAllowedMember(person.memberId)"
+                />
+                <span>{{ person.name }}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <p v-if="error" class="group-dialog-error" role="alert">{{ error }}</p>
+    </div>
+
+    <template #footer>
+      <div class="group-dialog-actions">
+        <WaoButton
+          v-if="twinCurrent && canRemoveCurrentTwin"
+          :disabled="busy"
+          variant="danger"
+          class="group-push-start"
+          @click="removeTwin(twinCurrent)"
+        >
+          从群组中移除
+        </WaoButton>
+        <WaoButton :disabled="busy" @click="closeTwin">
+          {{ isEditingOwnTwin ? '取消' : '关闭' }}
+        </WaoButton>
+        <WaoButton
+          v-if="isEditingOwnTwin"
+          variant="primary"
+          :disabled="!twinForm.name.trim() || (twinForm.mode === 'create' && !twinForm.orcaBotId)"
+          :loading="busy"
+          @click="saveTwin"
+        >
+          {{ twinForm.mode === 'create' ? '添加进群' : '保存授权' }}
+        </WaoButton>
+      </div>
+    </template>
+  </SettingsDialogShell>
+
+  <!-- 既有通知 Webhook 机器人弹窗 -->
   <SettingsDialogShell
     v-if="form"
     :title="current ? '机器人详情' : '添加机器人'"
@@ -317,10 +843,278 @@ async function copy() {
       </div>
     </template>
   </SettingsDialogShell>
+
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
 </template>
 
 <style scoped>
+.group-bots-head {
+  display: grid;
+  gap: var(--wao-space-1);
+}
+
+.group-bots-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+}
+
+.group-bot-row-avatar {
+  position: relative;
+  color: var(--wao-on-primary);
+}
+
+.group-bot-online-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--wao-bg-card);
+  background: var(--wao-text-weak);
+}
+
+.group-bot-online-dot.is-online {
+  background: var(--wao-success);
+}
+
+.group-bot-online-dot.is-paused {
+  background: var(--wao-status-paused-fg);
+}
+
+.group-bot-row-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.group-bot-row-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-bot-twin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-conv-orca-line);
+  background: var(--wao-conv-orca-bg);
+  color: var(--wao-conv-orca-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+}
+
+.group-bot-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+.group-bot-status-pill.is-online {
+  border-color: var(--wao-success-line);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.group-bot-status-pill.is-paused {
+  border-color: var(--wao-line);
+  background: var(--wao-status-paused-bg);
+  color: var(--wao-status-paused-fg);
+}
+
+.group-twin-readonly-card,
+.group-twin-empty {
+  display: grid;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-2);
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-sub);
+}
+
+.group-twin-readonly-card p,
+.group-twin-empty p {
+  margin: 0;
+}
+
+.group-twin-bot-grid {
+  display: grid;
+  gap: var(--wao-space-1);
+}
+
+.group-twin-bot-card {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-twin-bot-card:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+}
+
+.group-twin-bot-card.is-selected {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+}
+
+.group-twin-bot-card.is-added {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.group-twin-bot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  font-size: var(--wao-font-body);
+}
+
+.group-twin-bot-sub {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+
+.group-twin-select {
+  width: 100%;
+  min-height: var(--wao-control-height);
+  padding: 0 12px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+}
+
+.group-twin-pause-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-2);
+  padding: 10px 12px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.group-twin-pause-text {
+  display: grid;
+  gap: 2px;
+  font-size: var(--wao-font-body);
+}
+
+.group-twin-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.group-twin-switch input {
+  accent-color: var(--wao-primary);
+}
+
+.group-twin-policy-list {
+  display: grid;
+  gap: var(--wao-space-1);
+}
+
+.group-twin-policy-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  cursor: pointer;
+}
+
+.group-twin-policy-card.is-active {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+}
+
+.group-twin-policy-card input {
+  margin-top: 3px;
+  accent-color: var(--wao-primary);
+}
+
+.group-twin-policy-body {
+  display: grid;
+  gap: 2px;
+  font-size: var(--wao-font-body);
+}
+
+.group-twin-policy-body small {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+
+.group-twin-whitelist {
+  display: grid;
+  gap: var(--wao-space-1);
+  padding: 10px 12px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.group-twin-whitelist-title {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-2);
+}
+
+.group-twin-member-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wao-space-1);
+}
+
+.group-twin-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+}
+
+.group-twin-member-chip.is-checked {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.group-twin-member-chip input {
+  accent-color: var(--wao-primary);
+}
+
 .group-bot-fields {
   display: grid;
   gap: var(--wao-space-2);

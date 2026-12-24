@@ -10,6 +10,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateRelayTokenRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreatedRelayTokenDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.GroupMentionReplyRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.NodesResponse;
@@ -19,6 +20,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayTokenDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayVerifyResponse;
 import cn.wayuwa.wao.mapper.ConversationMapper.Binary;
 import cn.wayuwa.wao.service.ConversationService;
+import cn.wayuwa.wao.service.GroupOrcaTwinService;
 import cn.wayuwa.wao.service.MemberOrcaRelayService;
 import cn.wayuwa.wao.service.OrcaRelayTokenService;
 import cn.wayuwa.wao.service.OrcaRelayTokenService.AuthenticatedRelay;
@@ -63,6 +65,8 @@ public class MemberOrcaRelayController {
     private final OrcaRelayTokenService relayTokens;
     private final ConversationService conversationService;
     private final CurrentMember current;
+    @Autowired(required = false)
+    private GroupOrcaTwinService groupOrcaTwins;
 
     @Autowired
     public MemberOrcaRelayController(
@@ -190,6 +194,16 @@ public class MemberOrcaRelayController {
     public ApiResponse<OrcaDispatchDto> complete(
             HttpServletRequest request, @PathVariable String id, @RequestBody CompleteRequest req) {
         return ApiResponse.ok(service.complete(relayActor(request), id, req));
+    }
+
+    @PostMapping("/dispatches/{id}/reply")
+    public ApiResponse<OrcaDispatchDto> replyGroupMention(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @RequestHeader(value = LEASE_TOKEN_HEADER, required = false) String leaseToken,
+            @RequestBody GroupMentionReplyRequest req) {
+        if (groupOrcaTwins == null) throw new IllegalStateException("群聊数字分身服务未初始化");
+        return ApiResponse.ok(groupOrcaTwins.submitReply(relayActor(request), id, leaseToken, req));
     }
 
     @GetMapping("/dispatches/{id}/files/{seq}")

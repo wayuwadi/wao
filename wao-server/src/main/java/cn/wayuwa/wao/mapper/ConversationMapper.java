@@ -131,7 +131,53 @@ public interface ConversationMapper {
     record Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                    String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
-                   boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx) {}
+                   boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx,
+                   @com.fasterxml.jackson.annotation.JsonIgnore String metaJson) {
+        @AutomapConstructor
+        public Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
+                       String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
+                       String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
+                       boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx,
+                       String metaJson) {
+            this.seq = seq;
+            this.senderId = senderId;
+            this.author = author;
+            this.body = body;
+            this.replySeq = replySeq;
+            this.quote = quote;
+            this.fileName = fileName;
+            this.mediaType = mediaType;
+            this.createdAt = createdAt;
+            this.revision = revision;
+            this.recalled = recalled;
+            this.nonce = nonce;
+            this.richBody = richBody;
+            this.quoteAuthor = quoteAuthor;
+            this.quoteFileName = quoteFileName;
+            this.quoteMediaType = quoteMediaType;
+            this.urgent = urgent;
+            this.taskCommentMention = taskCommentMention;
+            this.nextAttachmentIdx = nextAttachmentIdx;
+            this.quoteFileIdx = quoteFileIdx;
+            this.metaJson = metaJson;
+        }
+
+        public Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
+                       String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
+                       String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
+                       boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx) {
+            this(seq, senderId, author, body, replySeq, quote, fileName, mediaType, createdAt, revision, recalled,
+                    nonce, richBody, quoteAuthor, quoteFileName, quoteMediaType, urgent, taskCommentMention,
+                    nextAttachmentIdx, quoteFileIdx, null);
+        }
+
+        @com.fasterxml.jackson.annotation.JsonProperty("meta")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        @com.fasterxml.jackson.annotation.JsonRawValue
+        public String meta() {
+            return (metaJson == null || metaJson.isBlank()) ? null : metaJson;
+        }
+    }
     record TaskCommentSource(String taskId, String subId, String commentId, String senderId) {}
     record UrgentNotice(String roomId, long seq, String sender, String roomTitle, String preview) {}
 
@@ -528,7 +574,8 @@ public interface ConversationMapper {
           CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
                WHEN q.file_name IS NOT NULL THEN 0
                ELSE (SELECT f.idx FROM im_message_attachment f
-                     WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx
+                     WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
+          m.meta_json
         FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
@@ -752,7 +799,51 @@ public interface ConversationMapper {
         """)
     void organize(String room, String me, Boolean flagged, String label, Boolean unread, Boolean completed, long seq);
 
-    record Bot(String id, String name, String description, String avatarColor, long avatarVersion) {}
+    record Bot(
+            String id,
+            String name,
+            String description,
+            String avatarColor,
+            long avatarVersion,
+            String botKind,
+            String ownerMemberId,
+            String ownerName,
+            String orcaBotId,
+            String preferredNodeId,
+            String preferredNodeLabel,
+            String invokePolicy,
+            List<String> allowedMemberIds,
+            boolean paused,
+            boolean online,
+            String onlineState,
+            boolean canInvoke) {
+        public Bot(String id, String name, String description, String avatarColor, long avatarVersion) {
+            this(id, name, description, avatarColor, avatarVersion,
+                    "webhook", null, null, null, null, null, "owner_only", null, false, false, null, false);
+        }
+    }
+
+    record BotRow(
+            String id,
+            String name,
+            String description,
+            String avatarColor,
+            long avatarVersion,
+            String botKind,
+            String ownerMemberId,
+            String ownerName,
+            String orcaBotId,
+            String preferredNodeId,
+            String invokePolicy,
+            String allowedMemberIdsJson,
+            boolean paused) {
+        public Bot toWebhookBot() {
+            return new Bot(id, name, description, avatarColor, avatarVersion);
+        }
+    }
+
+    record ReplyOrigin(long seq, String senderId, String botId, String botName, boolean recalled, String metaJson) {}
+
     record BotSecret(String id, byte[] ciphertext, byte[] nonce) {}
     @Select("SELECT id,token_cipher AS ciphertext,token_nonce AS nonce FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
     BotSecret botSecret(String room, String bot);
@@ -771,6 +862,29 @@ public interface ConversationMapper {
         WHERE room_id=#{room} AND id=#{bot}
         """)
     int botProfile(String room,String bot,String name,String description,String color,boolean changed,byte[] png);
+    @Update("""
+        UPDATE im_bot SET name=#{name},description=#{description},avatar_color=#{color},
+        avatar_png=CASE WHEN #{changed} THEN #{png} ELSE avatar_png END,
+        avatar_version=CASE WHEN #{changed} THEN (CASE WHEN #{png} IS NULL THEN 0 ELSE avatar_version+1 END) ELSE avatar_version END,
+        preferred_node_id=#{preferredNodeId},
+        invoke_policy=#{invokePolicy},
+        allowed_member_ids_json=#{allowedMemberIdsJson},
+        paused=#{paused}
+        WHERE room_id=#{room} AND id=#{bot} AND bot_kind='orca_twin' AND owner_member_id=#{ownerMemberId}
+        """)
+    int updateOrcaTwinBot(
+            @Param("room") String room,
+            @Param("bot") String bot,
+            @Param("ownerMemberId") String ownerMemberId,
+            @Param("name") String name,
+            @Param("description") String description,
+            @Param("color") String color,
+            @Param("changed") boolean changed,
+            @Param("png") byte[] png,
+            @Param("preferredNodeId") String preferredNodeId,
+            @Param("invokePolicy") String invokePolicy,
+            @Param("allowedMemberIdsJson") String allowedMemberIdsJson,
+            @Param("paused") boolean paused);
     @Select("SELECT avatar_png AS png FROM im_room WHERE id=#{room}")
     Avatar roomAvatar(String room);
     @Select("SELECT avatar_version FROM im_room WHERE id=#{room} AND avatar_png IS NOT NULL")
@@ -784,6 +898,44 @@ public interface ConversationMapper {
     @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} ORDER BY name,id")
     List<Bot> bots(String room);
 
+    @Select("""
+        SELECT b.id, b.name, b.description, b.avatar_color, b.avatar_version,
+               COALESCE(NULLIF(b.bot_kind, ''), 'webhook') AS bot_kind,
+               b.owner_member_id, m.name AS owner_name, b.orca_bot_id,
+               b.preferred_node_id, COALESCE(NULLIF(b.invoke_policy, ''), 'owner_only') AS invoke_policy,
+               b.allowed_member_ids_json, b.paused
+        FROM im_bot b
+        LEFT JOIN member m ON m.id = b.owner_member_id
+        WHERE b.room_id=#{room}
+        ORDER BY CASE WHEN b.bot_kind='orca_twin' THEN 0 ELSE 1 END, b.name, b.id
+        """)
+    List<BotRow> botRows(String room);
+
+    @Select("""
+        SELECT b.id, b.name, b.description, b.avatar_color, b.avatar_version,
+               COALESCE(NULLIF(b.bot_kind, ''), 'webhook') AS bot_kind,
+               b.owner_member_id, m.name AS owner_name, b.orca_bot_id,
+               b.preferred_node_id, COALESCE(NULLIF(b.invoke_policy, ''), 'owner_only') AS invoke_policy,
+               b.allowed_member_ids_json, b.paused
+        FROM im_bot b
+        LEFT JOIN member m ON m.id = b.owner_member_id
+        WHERE b.room_id=#{room} AND b.id=#{bot}
+        """)
+    BotRow botRow(String room, String bot);
+
+    @Select("""
+        SELECT b.id, b.name, b.description, b.avatar_color, b.avatar_version,
+               COALESCE(NULLIF(b.bot_kind, ''), 'webhook') AS bot_kind,
+               b.owner_member_id, m.name AS owner_name, b.orca_bot_id,
+               b.preferred_node_id, COALESCE(NULLIF(b.invoke_policy, ''), 'owner_only') AS invoke_policy,
+               b.allowed_member_ids_json, b.paused
+        FROM im_bot b
+        LEFT JOIN member m ON m.id = b.owner_member_id
+        WHERE b.room_id=#{room} AND b.bot_kind='orca_twin'
+        ORDER BY b.name, b.id
+        """)
+    List<BotRow> orcaTwinBotRows(String room);
+
     @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
     Bot bot(String room, String bot);
 
@@ -793,17 +945,49 @@ public interface ConversationMapper {
         """)
     void addBot(String room, Bot bot, byte[] png, String hash, byte[] cipher, byte[] nonce);
 
+    @Insert("""
+        INSERT INTO im_bot(id,room_id,name,description,avatar_color,avatar_version,avatar_png,token_hash,token_cipher,token_nonce,
+            bot_kind,owner_member_id,orca_bot_id,preferred_node_id,invoke_policy,allowed_member_ids_json,paused)
+        VALUES(#{id},#{room},#{name},#{description},#{avatarColor},#{avatarVersion},#{png},#{hash},NULL,NULL,
+            'orca_twin',#{ownerMemberId},#{orcaBotId},#{preferredNodeId},#{invokePolicy},#{allowedMemberIdsJson},#{paused})
+        """)
+    void addOrcaTwinBot(
+            @Param("room") String room,
+            @Param("id") String id,
+            @Param("name") String name,
+            @Param("description") String description,
+            @Param("avatarColor") String avatarColor,
+            @Param("avatarVersion") long avatarVersion,
+            @Param("png") byte[] png,
+            @Param("hash") String hash,
+            @Param("ownerMemberId") String ownerMemberId,
+            @Param("orcaBotId") String orcaBotId,
+            @Param("preferredNodeId") String preferredNodeId,
+            @Param("invokePolicy") String invokePolicy,
+            @Param("allowedMemberIdsJson") String allowedMemberIdsJson,
+            @Param("paused") boolean paused);
+
     @Delete("DELETE FROM im_bot WHERE room_id=#{room} AND id=#{id}")
     void removeBot(String room, String id);
 
     @Delete("DELETE FROM im_bot WHERE room_id=#{room}")
     void removeBots(String room);
 
-    @Select("SELECT id,room_id,name FROM im_bot WHERE token_hash=#{hash}")
+    @Select("SELECT id,room_id,name FROM im_bot WHERE token_hash=#{hash} AND COALESCE(NULLIF(bot_kind,''),'webhook')='webhook'")
     Hook hook(String hash);
 
     @Select("SELECT last_seq FROM im_room WHERE id=#{room} AND NOT dissolved")
     Long lastSeq(String room);
+
+    @Select("SELECT name FROM member WHERE id=#{memberId}")
+    String memberName(String memberId);
+
+    @Select("""
+        SELECT seq, sender_id, bot_id, bot_name, recalled, meta_json
+        FROM im_message
+        WHERE room_id=#{room} AND seq=#{seq}
+        """)
+    ReplyOrigin messageReplyOrigin(String room, long seq);
 
     @Insert("""
         INSERT INTO im_message(room_id,seq,bot_id,bot_name,nonce,body,rich_body,created_at)
@@ -817,12 +1001,38 @@ public interface ConversationMapper {
         """)
     void insertBotReply(String room, long seq, String bot, String name, String nonce, String body, Long replySeq);
 
+    @Insert("""
+        INSERT INTO im_message(room_id,seq,bot_id,bot_name,nonce,body,reply_seq,rich_body,meta_json,created_at)
+        VALUES(#{room},#{seq},#{bot},#{name},#{nonce},#{body},#{replySeq},NULL,#{metaJson},NOW(6))
+        """)
+    void insertBotReplyWithMeta(
+            @Param("room") String room,
+            @Param("seq") long seq,
+            @Param("bot") String bot,
+            @Param("name") String name,
+            @Param("nonce") String nonce,
+            @Param("body") String body,
+            @Param("replySeq") Long replySeq,
+            @Param("metaJson") String metaJson);
+
     @Update("""
         UPDATE im_message
         SET body=#{body}, rich_body=NULL, revision=revision+1
         WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled
         """)
     int updateBotMessageBody(String room, long seq, String bot, String body);
+
+    @Update("""
+        UPDATE im_message
+        SET body=#{body}, rich_body=NULL, meta_json=#{metaJson}, revision=revision+1
+        WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled
+        """)
+    int updateBotMessageBodyAndMeta(
+            @Param("room") String room,
+            @Param("seq") long seq,
+            @Param("bot") String bot,
+            @Param("body") String body,
+            @Param("metaJson") String metaJson);
     @Insert("""
         INSERT INTO im_avatar(member_id,version,png) VALUES(#{me},1,#{png})
         ON DUPLICATE KEY UPDATE version=version+1,png=#{png}

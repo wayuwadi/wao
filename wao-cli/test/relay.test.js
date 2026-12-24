@@ -7,10 +7,13 @@ import { join } from 'node:path'
 import {
   buildCleanOrcaEnv,
   buildFinalPrompt,
+  buildGroupMentionPromptAndAttachments,
   buildRelayPromptAndAttachments,
   cleanupOldHandoffDirs,
   deliverToOrca,
   discoverLocalOrca,
+  executeClaimedDispatch,
+  extractLatestAssistantReply,
   filterLocalHostedBots,
   isRemoteBotEntry,
   loadOrCreateDeviceId,
@@ -562,4 +565,252 @@ test('discoverLocalOrca handles missing executable and offline Orca cleanly', as
 
   // cleanupOldHandoffDirs ignores non-existent root safely
   await cleanupOldHandoffDirs(join(tmpdir(), 'non-existent-wao-relay-dir-xyz'))
+})
+
+test('buildGroupMentionPromptAndAttachments includes requester/owner, group_public guardrail, quote and caps recent context to 6', () => {
+  const recent8 = Array.from({ length: 8 }, (_, idx) => ({
+    seq: idx + 1,
+    author: idx % 2 === 0 ? '娃哥' : '娃弟',
+    body: `背景讨论 ${idx + 1}`,
+    createdAt: `2026-12-24T08:0${idx}:00`,
+  }))
+  const claimed = {
+    dispatch: {
+      id: 'gm1234567890abcdef1234567890abcd',
+      dispatchKind: 'group_mention',
+      botId: 'bot_wage_01',
+      botName: '娃哥·分身',
+      roomId: 'group_1',
+      includeQuotes: true,
+      targetChatId: 'chat_prev_01',
+    },
+    leaseToken: 'c'.repeat(32),
+    roomTitle: '娃哥 & 娃弟 · 灵感群',
+    direct: false,
+    messages: [
+      {
+        seq: 10,
+        author: '娃弟',
+        body: '把李飞飞和马斯克两本展开对比一下',
+        replySeq: 9,
+        quote: 'AI 四巨头核心传记与可读书单对比',
+        quoteAuthor: '娃哥·分身',
+        createdAt: '2026-12-24T08:10:00',
+      },
+    ],
+    quotedMessages: [],
+    attachments: [],
+    groupMention: {
+      groupBotId: 'gbot_1',
+      botName: '娃哥·分身',
+      requesterId: 'b',
+      requesterName: '娃弟',
+      ownerMemberId: 'a',
+      isOwner: false,
+      visibility: 'group_public',
+      previousChatId: 'chat_prev_01',
+      statusMessageSeq: 11,
+      triggerSeq: 10,
+      autoFollowup: true,
+      recentMessages: recent8,
+      guardrail: '你的回复将公开发布到多人 WAO 群聊中，严禁泄露主人本机文件路径、本地密钥。',
+    },
+  }
+
+  const built = buildGroupMentionPromptAndAttachments(claimed)
+  assert.ok(built.body.includes('提问人：娃弟（授权群友 · 非主人）'))
+  assert.ok(built.body.includes('可见范围：group_public'))
+  assert.ok(built.body.includes('引用分身消息自动续聊'))
+  assert.ok(built.body.includes('严禁泄露主人本机文件路径、本地密钥'))
+  assert.ok(built.body.includes('> 娃哥·分身：AI 四巨头核心传记与可读书单对比'))
+  assert.ok(!built.body.includes('背景讨论 1'))
+  assert.ok(!built.body.includes('背景讨论 2'))
+  assert.ok(built.body.includes('背景讨论 3'))
+  assert.ok(built.body.includes('背景讨论 8'))
+
+  const extracted = extractLatestAssistantReply({
+    ok: true,
+    result: {
+      state: 'idle',
+      messages: [
+        { role: 'user', text: '旧问题' },
+        { role: 'assistant', content: [{ type: 'text', text: '正式整理回复内容' }] },
+      ],
+    },
+  })
+  assert.equal(extracted.working, false)
+  assert.equal(extracted.reply, '正式整理回复内容')
+})
+
+test('executeClaimedDispatch handles group_mention continuation, wait/read, and /reply callback with lease header', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-relay-gm-'))
+  try {
+    const httpCalls = []
+    const cliCalls = []
+    const leaseToken = 'L'.repeat(32)
+
+    const fetchImpl = async (url, init = {}) => {
+      httpCalls.push({ url, method: init.method, headers: init.headers, body: init.body })
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ code: 0, data: { id: 'gm_dispatch_1', status: 'succeeded' } }),
+      }
+    }
+
+    const cliRunner = async (_exe, args) => {
+      cliCalls.push(args)
+      if (args[0] === 'agent' && args[1] === 'send') {
+        assert.ok(args.includes('orca_session_id:chat_prev_77'))
+        return {
+          success: true,
+          stdout: JSON.stringify({ ok: true, result: { status: 'accepted', requestId: 'req-wait-77' } }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      if (args[0] === 'agent' && args[1] === 'wait') {
+        assert.equal(args[2], 'req-wait-77')
+        return {
+          success: true,
+          stdout: JSON.stringify({ ok: true, result: { status: 'done' } }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      if (args[0] === 'agent' && args[1] === 'read') {
+        assert.equal(args[2], 'orca_session_id:chat_prev_77')
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              state: 'done',
+              messages: [
+                { role: 'user', text: '追问' },
+                { role: 'assistant', text: '李飞飞传记侧重科研与人文，马斯克传侧重第一性原理与硬核制造。' },
+              ],
+            },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      throw new Error('Unexpected CLI invocation: ' + JSON.stringify(args))
+    }
+
+    const res = await executeClaimedDispatch({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      deviceId: 'win_device_01',
+      exe: 'orca.exe',
+      handoffsRoot: join(dir, 'handoffs'),
+      fetchImpl,
+      cliRunner,
+      groupMentionOpts: { readPollMs: 1, maxReadPolls: 2 },
+      claimed: {
+        dispatch: {
+          id: 'gm_dispatch_1',
+          dispatchKind: 'group_mention',
+          botId: 'bot_wage_01',
+          botName: '娃哥·分身',
+          roomId: 'g1',
+          includeQuotes: true,
+          targetChatId: 'chat_prev_77',
+        },
+        leaseToken,
+        roomTitle: '灵感群',
+        direct: false,
+        messages: [{ seq: 12, author: '娃弟', body: '对比这两本传记', replySeq: 11 }],
+        quotedMessages: [],
+        attachments: [],
+        groupMention: {
+          groupBotId: 'gbot_1',
+          botName: '娃哥·分身',
+          requesterId: 'b',
+          requesterName: '娃弟',
+          ownerMemberId: 'a',
+          isOwner: false,
+          visibility: 'group_public',
+          previousChatId: 'chat_prev_77',
+          statusMessageSeq: 13,
+          triggerSeq: 12,
+          autoFollowup: true,
+          recentMessages: [],
+        },
+      },
+    })
+
+    assert.equal(res.succeeded, true)
+    assert.equal(res.chatId, 'chat_prev_77')
+    assert.equal(cliCalls.length, 3)
+    assert.equal(httpCalls.length, 1)
+    assert.ok(httpCalls[0].url.endsWith('/api/orca/dispatches/gm_dispatch_1/reply'))
+    assert.equal(httpCalls[0].headers['X-Orca-Lease-Token'], leaseToken)
+    const replyBody = JSON.parse(httpCalls[0].body)
+    assert.equal(replyBody.succeeded, true)
+    assert.equal(replyBody.resultChatId, 'chat_prev_77')
+    assert.ok(replyBody.body.includes('李飞飞传记侧重科研与人文'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('executeClaimedDispatch reports failure cleanly via /reply when Orca fails on group_mention', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-relay-gm-fail-'))
+  try {
+    const httpCalls = []
+    const res = await executeClaimedDispatch({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      deviceId: 'win_device_01',
+      exe: 'orca.exe',
+      handoffsRoot: join(dir, 'handoffs'),
+      fetchImpl: async (url, init = {}) => {
+        httpCalls.push({ url, body: init.body })
+        return { ok: true, status: 200, json: async () => ({ code: 0, data: { status: 'failed' } }) }
+      },
+      cliRunner: async () => ({
+        success: false,
+        stdout: JSON.stringify({ ok: false, error: { message: '目标 Bot 已暂停' } }),
+        stderr: '',
+        timedOut: false,
+      }),
+      groupMentionOpts: { readPollMs: 1, maxReadPolls: 1 },
+      claimed: {
+        dispatch: {
+          id: 'gm_dispatch_fail',
+          dispatchKind: 'group_mention',
+          botId: 'bot_wage_01',
+          botName: '娃哥·分身',
+          roomId: 'g1',
+        },
+        leaseToken: 'F'.repeat(32),
+        roomTitle: '灵感群',
+        direct: false,
+        messages: [{ seq: 20, author: '娃哥', body: '@娃哥·分身 查一下' }],
+        quotedMessages: [],
+        attachments: [],
+        groupMention: {
+          groupBotId: 'gbot_1',
+          botName: '娃哥·分身',
+          requesterId: 'a',
+          requesterName: '娃哥',
+          ownerMemberId: 'a',
+          isOwner: true,
+          visibility: 'group_public',
+          recentMessages: [],
+        },
+      },
+    })
+
+    assert.equal(res.succeeded, false)
+    assert.equal(httpCalls.length, 1)
+    assert.ok(httpCalls[0].url.endsWith('/api/orca/dispatches/gm_dispatch_fail/reply'))
+    const payload = JSON.parse(httpCalls[0].body)
+    assert.equal(payload.succeeded, false)
+    assert.ok(payload.errorMessage.includes('目标 Bot 已暂停'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
