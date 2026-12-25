@@ -4,6 +4,8 @@ import org.springframework.http.ResponseEntity;
 
 import cn.wayuwa.wao.auth.FeishuLoginException;
 import cn.wayuwa.wao.feishu.FeishuApiException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,14 +38,14 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(NotFoundException.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
-    public ApiResponse<Void> handleNotFound(NotFoundException exception) {
-        return ApiResponse.fail(40400, exception.getMessage());
+    public ApiResponse<Object> handleNotFound(NotFoundException exception) {
+        return structuredFail(40400, exception.getMessage(), exception.errorCode(), exception.details());
     }
 
     @ExceptionHandler(BadRequestException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
-    public ApiResponse<Void> handleBadRequest(BadRequestException exception) {
-        return ApiResponse.fail(40000, exception.getMessage());
+    public ApiResponse<Object> handleBadRequest(BadRequestException exception) {
+        return structuredFail(40000, exception.getMessage(), exception.errorCode(), exception.details());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -75,14 +77,14 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ForbiddenException.class)
     @ResponseStatus(HttpStatus.FORBIDDEN)
-    public ApiResponse<Void> handleForbidden(ForbiddenException exception) {
-        return ApiResponse.fail(40300, exception.getMessage());
+    public ApiResponse<Object> handleForbidden(ForbiddenException exception) {
+        return structuredFail(40300, exception.getMessage(), exception.errorCode(), exception.details());
     }
 
     @ExceptionHandler(ConflictException.class)
     @ResponseStatus(HttpStatus.CONFLICT)
-    public ApiResponse<Void> handleConflict(ConflictException exception) {
-        return ApiResponse.fail(40900, exception.getMessage());
+    public ApiResponse<Object> handleConflict(ConflictException exception) {
+        return structuredFail(40900, exception.getMessage(), exception.errorCode(), exception.details());
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
@@ -126,5 +128,18 @@ public class GlobalExceptionHandler {
     public ApiResponse<Void> handleUnexpected(Exception exception) {
         log.error("Unhandled application error", exception);
         return ApiResponse.fail(50000, "系统繁忙，请稍后重试");
+    }
+
+    private static ApiResponse<Object> structuredFail(
+            int code, String message, String errorCode, Map<String, Object> details) {
+        if (errorCode == null || errorCode.isBlank()) {
+            return ApiResponse.fail(code, message);
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("errorCode", errorCode);
+        if (details != null && !details.isEmpty()) {
+            data.putAll(details);
+        }
+        return ApiResponse.fail(code, message, data);
     }
 }

@@ -191,12 +191,30 @@ function report(config: RetriableRequestConfig | undefined, statusCode: number |
   )
 }
 
+function buildApiError(
+  message: string,
+  status?: number,
+  envelope?: Partial<ApiResponse<unknown>>,
+) {
+  const data = envelope?.data
+  const errorCode =
+    data && typeof data === 'object' && 'errorCode' in data && typeof (data as { errorCode?: unknown }).errorCode === 'string'
+      ? (data as { errorCode: string }).errorCode
+      : undefined
+  return Object.assign(new Error(message), {
+    ...(status !== undefined ? { status } : {}),
+    ...(typeof envelope?.code === 'number' ? { apiCode: envelope.code } : {}),
+    ...(errorCode ? { errorCode } : {}),
+    ...(data && typeof data === 'object' ? { errorData: data } : {}),
+  })
+}
+
 http.interceptors.response.use(
   (response) => {
     report(response.config as RetriableRequestConfig, response.status)
     const envelope = response.data as ApiResponse<unknown>
     if (typeof envelope?.code === 'number' && envelope.code !== 0) {
-      return Promise.reject(new Error(envelope.message || '请求失败'))
+      return Promise.reject(buildApiError(envelope.message || '请求失败', response.status, envelope))
     }
     if (
       !['get', 'head'].includes(response.config.method?.toLowerCase() ?? 'get') &&
@@ -220,7 +238,7 @@ http.interceptors.response.use(
         envelope.message
       ) {
         return Promise.reject(
-          Object.assign(new Error(envelope.message), { status: error.response?.status }),
+          buildApiError(envelope.message, error.response?.status, envelope),
         )
       }
       const config = error.config as RetriableRequestConfig | undefined
@@ -257,7 +275,7 @@ http.interceptors.response.use(
         // Do not fall through to the legacy cloud retry loop for node requests.
         const message = error.response?.data?.message
         return Promise.reject(
-          message ? Object.assign(new Error(message), { status: error.response?.status }) : error,
+          message ? buildApiError(message, error.response?.status, error.response?.data) : error,
         )
       }
       const retry = retryGatewayRequest(
@@ -267,7 +285,7 @@ http.interceptors.response.use(
       if (retry) return retry
       const message = error.response?.data?.message
       if (message)
-        return Promise.reject(Object.assign(new Error(message), { status: error.response?.status }))
+        return Promise.reject(buildApiError(message, error.response?.status, error.response?.data))
     }
     return Promise.reject(error)
   },

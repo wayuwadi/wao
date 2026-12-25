@@ -80,6 +80,8 @@ public interface MemberOrcaRelayMapper {
 
     record AttachmentRow(long seq, int idx, String fileName, String mediaType) {}
 
+    record AttachmentSizeRow(long seq, int idx, long byteSize) {}
+
     @Insert("""
             INSERT INTO member_orca_agent_node (
                 member_id, device_id, device_label, platform, app_version,
@@ -660,5 +662,21 @@ public interface MemberOrcaRelayMapper {
             </script>
             """)
     List<AttachmentRow> selectAttachmentsBySeqs(
+            @Param("roomId") String roomId, @Param("seqs") Collection<Long> seqs);
+
+    @Select("""
+            <script>
+            SELECT seq, 0 AS idx, COALESCE(OCTET_LENGTH(payload), 0) AS byte_size
+            FROM im_attachment
+            WHERE room_id = #{roomId} AND seq IN
+              <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+            UNION ALL
+            SELECT seq, idx, COALESCE(OCTET_LENGTH(payload), 0) AS byte_size
+            FROM im_message_attachment
+            WHERE room_id = #{roomId} AND seq IN
+              <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+            </script>
+            """)
+    List<AttachmentSizeRow> selectAttachmentSizesBySeqs(
             @Param("roomId") String roomId, @Param("seqs") Collection<Long> seqs);
 }

@@ -7,6 +7,8 @@ import orcaHandoffDialogSource from '@/components/chat/OrcaHandoffDialog.vue?raw
 import {
   buildOrcaHandoffMarkdown,
   extractChatOrcaPayload,
+  formatOrcaDispatchError,
+  MAX_ORCA_ATTACHMENTS,
   ORCA_CONVERSION_LABEL_MAX_CHARS,
   ORCA_CONVERSION_TARGET_ID_PATTERN,
   recordOrcaConversion,
@@ -665,5 +667,101 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(orcaHandoffDialogSource).toMatch(/\.orca-picker-option\s*\{[^}]*height:\s*auto/)
     expect(orcaHandoffDialogSource).toMatch(/\.orca-option-desc\s*\{[^}]*-webkit-line-clamp:\s*2/)
     expect(orcaHandoffDialogSource).toMatch(/\.orca-option-desc\s*\{[^}]*overflow:\s*hidden/)
+  })
+
+  it('本机桥接抛出 Tauri 原始字符串错误时原样透出具体原因，绝不吞成笼统报错', async () => {
+    const bridge: WaoOrcaBridge = {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [
+          { id: 'bot-dev', name: '研发负责人', agent: 'codex', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 },
+        ],
+      }),
+      send: vi.fn().mockRejectedValue('单次最多附带 20 个图片或文件'),
+      openBot: vi.fn().mockResolvedValue(true),
+    }
+    vi.stubGlobal('waoOrcaBridge', bridge)
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: basePayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    const submitBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('发送到 Orca'),
+    )!
+    submitBtn.click()
+    await flushPromises()
+
+    const errorEl = document.body.querySelector('.orca-error')
+    expect(errorEl?.textContent).toContain('单次最多附带 20 个图片或文件')
+    expect(errorEl?.textContent).not.toContain('发送到 Orca 失败，请重试。')
+  })
+})
+
+describe('formatOrcaDispatchError 错误原因透出与状态码映射', () => {
+  it('优先透出后端中文原因、Tauri 字符串拒絶与结构化错误码，并将 HTTP 状态码与超时/断网映射为具体可行动中文提示', () => {
+    expect(formatOrcaDispatchError('单次最多附带 20 个图片或文件')).toBe('单次最多附带 20 个图片或文件')
+    expect(
+      formatOrcaDispatchError({
+        response: {
+          status: 400,
+          data: { message: '附件数量超限（最多 60 个，当前 61 个），请减少勾选后重试' },
+        },
+      }),
+    ).toBe('附件数量超限（最多 60 个，当前 61 个），请减少勾选后重试')
+
+    expect(
+      formatOrcaDispatchError({
+        status: 400,
+        message: 'Request failed with status code 400',
+        errorCode: 'ORCA_ATTACHMENTS_LIMIT_EXCEEDED',
+        errorData: { max: 60, current: 65 },
+      }),
+    ).toContain('最多 60 个，当前 65 个')
+
+    expect(
+      formatOrcaDispatchError({
+        status: 400,
+        message: '请求失败',
+        errorCode: 'ORCA_ATTACHMENTS_SIZE_EXCEEDED',
+        errorData: { maxMb: 200, currentMb: 245 },
+      }),
+    ).toContain('200 MB')
+
+    expect(
+      formatOrcaDispatchError({ code: 'ECONNABORTED', message: 'timeout of 10000ms exceeded' }),
+    ).toBe('请求超时，请稍后重试或减少附件数量。')
+
+    expect(formatOrcaDispatchError({ code: 'ERR_NETWORK', message: 'Network Error' })).toBe(
+      '网络连接异常或已断网，请检查网络后重试。',
+    )
+
+    const statusCases: Array<[number, string]> = [
+      [400, '请求参数无效'],
+      [401, '登录状态已过期'],
+      [403, '权限不足'],
+      [404, '不存在'],
+      [413, '总大小超出上限'],
+      [422, '校验未通过'],
+      [429, '过于频繁'],
+      [502, '网关'],
+      [503, '暂不可用'],
+      [504, '响应超时'],
+    ]
+    for (const [status, expectedFragment] of statusCases) {
+      const msg = formatOrcaDispatchError({
+        response: { status },
+        message: `Request failed with status code ${status}`,
+      })
+      expect(msg).toContain(expectedFragment)
+    }
+
+    expect(formatOrcaDispatchError(new TypeError("Cannot read properties of undefined (reading 'id')"), '自定义兜底')).toBe(
+      '自定义兜底',
+    )
+    expect(MAX_ORCA_ATTACHMENTS).toBe(60)
   })
 })

@@ -23,7 +23,10 @@ import { copyText } from '@/utils/clipboard'
 import {
   buildOrcaClipboardFallback,
   buildOrcaHandoffMarkdown,
+  formatOrcaDispatchError,
   loadOrcaPrefs,
+  MAX_ORCA_ATTACHMENTS,
+  ORCA_ATTACHMENT_WARN_THRESHOLD,
   saveOrcaPrefs,
   type ChatOrcaHandoffPayload,
   type OrcaLocalRecord,
@@ -151,6 +154,28 @@ const instructionCount = computed(() => Array.from(instruction.value).length)
 const visibleAttachments = computed(() =>
   props.payload.attachments.filter((att) => !att.isQuote || includeQuotes.value),
 )
+const selectedSelectableAttachmentCount = computed(() => {
+  const selectedSet = new Set(selectedAttachmentIds.value)
+  return visibleAttachments.value.filter((att) => att.selectable && selectedSet.has(att.id)).length
+})
+const isAttachmentOverLimit = computed(
+  () => selectedSelectableAttachmentCount.value > MAX_ORCA_ATTACHMENTS,
+)
+const isAttachmentNearLimit = computed(
+  () =>
+    selectedSelectableAttachmentCount.value >= ORCA_ATTACHMENT_WARN_THRESHOLD &&
+    selectedSelectableAttachmentCount.value <= MAX_ORCA_ATTACHMENTS,
+)
+const attachmentLimitNotice = computed(() => {
+  const count = selectedSelectableAttachmentCount.value
+  if (count > MAX_ORCA_ATTACHMENTS) {
+    return `附件数量超限（最多 ${MAX_ORCA_ATTACHMENTS} 个，当前 ${count} 个），请减少勾选后重试。`
+  }
+  if (count >= ORCA_ATTACHMENT_WARN_THRESHOLD) {
+    return `已接近单次 ${MAX_ORCA_ATTACHMENTS} 个附件上限（当前 ${count} 个），附件较多时传输耗时可能略长。`
+  }
+  return ''
+})
 const singleMessage = computed(() =>
   props.payload.messages.length === 1 ? props.payload.messages[0] : null,
 )
@@ -215,6 +240,7 @@ const selectedBotTriggerPill = computed(() => {
 })
 const canSend = computed(() => {
   if (loading.value || sending.value || !installed.value || !running.value) return false
+  if (isAttachmentOverLimit.value) return false
   if (!isRemoteMode.value && pendingRetry.value) return true
   const bot = selectedBot.value
   if (!bot || bot.paused) return false
@@ -442,8 +468,10 @@ async function fetchRemoteNodes() {
     if (nodesResult.status === 'fulfilled') {
       nodes.value = nodesResult.value.nodes ?? []
     } else {
-      const err = nodesResult.reason as { response?: { data?: { message?: string } }; message?: string }
-      loadError.value = err?.response?.data?.message || err?.message || '读取执行节点失败，请重试。'
+      loadError.value = formatOrcaDispatchError(
+        nodesResult.reason,
+        '读取执行节点失败，请重试。',
+      )
       nodes.value = []
     }
     if (dispatchesResult.status === 'fulfilled') {
@@ -508,7 +536,7 @@ async function fetchBots() {
     const fallback = bots.value.find((bot) => !bot.paused)
     selectedBotId.value = remembered?.id ?? fallback?.id ?? ''
   } catch (error) {
-    loadError.value = error instanceof Error ? error.message : '读取本机 Orca 状态失败，请重试。'
+    loadError.value = formatOrcaDispatchError(error, '读取本机 Orca 状态失败，请重试。')
   } finally {
     loading.value = false
   }
@@ -524,7 +552,7 @@ async function launchOrcaAndRetry() {
     await new Promise((resolve) => window.setTimeout(resolve, 1200))
     await fetchBots()
   } catch (error) {
-    loadError.value = error instanceof Error ? error.message : '无法打开 Orca，请手动启动后重试。'
+    loadError.value = formatOrcaDispatchError(error, '无法打开 Orca，请手动启动后重试。')
   } finally {
     launching.value = false
   }
@@ -539,10 +567,12 @@ async function cancelQueued(dispatch: OrcaDispatch) {
     queuedDispatches.value = queuedDispatches.value.filter((item) => item.id !== dispatch.id)
     emit('cancelled', dispatch.seqs)
   } catch (error) {
-    const err = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
+    const err = error as { status?: number; response?: { status?: number; data?: { message?: string } } }
+    const status = err?.status ?? err?.response?.status
     submitError.value =
-      err?.response?.data?.message ||
-      (err?.response?.status === 409 ? '执行节点已开始投递，无法撤回' : err?.message || '取消排队失败，请重试。')
+      status === 409 && !err?.response?.data?.message
+        ? '执行节点已开始投递，无法撤回'
+        : formatOrcaDispatchError(error, '取消排队失败，请重试。')
   } finally {
     cancellingDispatchId.value = ''
   }
@@ -576,6 +606,10 @@ async function submitRemote() {
   const selectedAtts = visibleAttachments.value
     .filter((att) => att.selectable && selectedIds.has(att.id))
     .map((att) => att.id)
+  if (selectedAtts.length > MAX_ORCA_ATTACHMENTS) {
+    submitError.value = `附件数量超限（最多 ${MAX_ORCA_ATTACHMENTS} 个，当前 ${selectedAtts.length} 个），请减少勾选后重试。`
+    return
+  }
   sending.value = true
   submitError.value = ''
   try {
@@ -594,8 +628,7 @@ async function submitRemote() {
     })
     emit('dispatched', result)
   } catch (error) {
-    const err = error as { response?: { data?: { message?: string } }; message?: string }
-    submitError.value = err?.response?.data?.message || err?.message || '远程派发失败，请重试。'
+    submitError.value = formatOrcaDispatchError(error, '远程派发失败，请重试。')
   } finally {
     sending.value = false
   }
@@ -648,7 +681,7 @@ async function submit() {
       emit('sent', result)
       return
     }
-    submitError.value = result.error || '发送到 Orca 失败，请重试。'
+    submitError.value = formatOrcaDispatchError(result.error, '发送到 Orca 失败，请重试。')
     if (result.retryable && result.retryRequestId) {
       pendingRetry.value = {
         request: {
@@ -665,7 +698,7 @@ async function submit() {
       }
     }
   } catch (error) {
-    submitError.value = error instanceof Error ? error.message : '发送到 Orca 失败，请重试。'
+    submitError.value = formatOrcaDispatchError(error, '发送到 Orca 失败，请重试。')
   } finally {
     sending.value = false
   }
@@ -1089,6 +1122,26 @@ watch(
             </div>
 
             <div v-if="visibleAttachments.length" class="orca-attachments">
+              <div class="orca-att-summary">
+                <span
+                  class="orca-att-count wao-tabular"
+                  :class="{ 'is-warn': isAttachmentNearLimit, 'is-danger': isAttachmentOverLimit }"
+                >
+                  已勾选 {{ selectedSelectableAttachmentCount }} / {{ MAX_ORCA_ATTACHMENTS }} 个附件
+                </span>
+              </div>
+              <p
+                v-if="attachmentLimitNotice"
+                class="orca-att-limit-hint"
+                :class="{ 'is-danger': isAttachmentOverLimit }"
+                :role="isAttachmentOverLimit ? 'alert' : 'status'"
+              >
+                <i
+                  :class="isAttachmentOverLimit ? 'ri-error-warning-line' : 'ri-information-line'"
+                  aria-hidden="true"
+                />
+                <span>{{ attachmentLimitNotice }}</span>
+              </p>
               <label
                 v-for="att in visibleAttachments"
                 :key="att.id"
@@ -1826,6 +1879,55 @@ watch(
   gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--wao-divider);
+}
+
+.orca-att-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+
+.orca-att-count {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.4;
+}
+
+.orca-att-count.is-warn {
+  color: var(--wao-warning-strong);
+  font-weight: var(--wao-weight-heading);
+}
+
+.orca-att-count.is-danger {
+  color: var(--wao-danger-strong);
+  font-weight: var(--wao-weight-heading);
+}
+
+.orca-att-limit-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
+}
+
+.orca-att-limit-hint.is-danger {
+  border-color: var(--wao-danger-line);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+
+.orca-att-limit-hint i {
+  flex-shrink: 0;
+  margin-top: 1px;
+  font-size: var(--wao-font-help);
 }
 
 .orca-att-item {

@@ -24,6 +24,7 @@ import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.AttachmentRow;
+import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.AttachmentSizeRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.DispatchRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.MessageRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.NodeRow;
@@ -57,14 +58,16 @@ import org.springframework.util.StringUtils;
 public class MemberOrcaRelayService {
     private static final Logger log = LoggerFactory.getLogger(MemberOrcaRelayService.class);
     private static final int MAX_BOTS = 50;
-    private static final int MAX_SEQS = 60;
-    private static final int MAX_ATTACHMENTS = 60;
-    private static final int MAX_INSTRUCTION_CHARS = 2000;
+    public static final int MAX_SEQS = 60;
+    public static final int MAX_ATTACHMENTS = 60;
+    public static final long MAX_TOTAL_ATTACHMENT_BYTES = 200L * 1024 * 1024;
+    private static final int MAX_RAW_ATTACHMENTS_SCAN = 500;
+    public static final int MAX_INSTRUCTION_CHARS = 2000;
     private static final int MAX_SNAPSHOT_BYTES = 256 * 1024;
     private static final Duration ONLINE_THRESHOLD = Duration.ofSeconds(90);
     private static final Duration STALE_THRESHOLD = Duration.ofMinutes(5);
     private static final Duration DISPATCH_TTL = Duration.ofHours(12);
-    private static final Duration LEASE_DURATION = Duration.ofSeconds(90);
+    private static final Duration LEASE_DURATION = Duration.ofSeconds(180);
 
     private static final Pattern DEVICE_ID_RE = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
     private static final Pattern CLIENT_REQ_RE = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
@@ -203,7 +206,7 @@ public class MemberOrcaRelayService {
         requireActor(actor);
         String clientReqId = req.clientRequestId() == null ? "" : req.clientRequestId().trim();
         if (!CLIENT_REQ_RE.matcher(clientReqId).matches()) {
-            throw new BadRequestException("派发幂等标识无效");
+            throw new BadRequestException("ORCA_REQUEST_ID_INVALID", "派发幂等标识无效，请重试");
         }
         LocalDateTime now = LocalDateTime.now();
         reconcileExpired(actor, now);
@@ -214,35 +217,47 @@ public class MemberOrcaRelayService {
 
         String roomId = req.roomId() == null ? "" : req.roomId().trim();
         Access access = conversations.access(roomId, actor);
-        if (access == null || access.topic()) throw new NotFoundException("会话不存在或已退出");
+        if (access == null || access.topic()) {
+            throw new NotFoundException("ORCA_ROOM_NOT_FOUND", "会话不存在或已退出");
+        }
 
         List<Long> seqs = validateSeqs(roomId, access, req.seqs());
         String botId = req.botId() == null ? "" : req.botId().trim();
         if (!BOT_ID_RE.matcher(botId).matches() || "access-request".equals(botId)) {
-            throw new BadRequestException("目标 Orca Bot 标识无效");
+            throw new BadRequestException("ORCA_BOT_INVALID", "目标 Orca Bot 标识无效");
         }
         String botName = truncate(req.botName(), 120, "");
-        if (botName.isEmpty()) throw new BadRequestException("请选择目标 Orca Bot");
+        if (botName.isEmpty()) {
+            throw new BadRequestException("ORCA_BOT_REQUIRED", "请选择目标 Orca Bot");
+        }
         String mode = StringUtils.hasText(req.mode()) ? req.mode().trim() : "home";
         if (!"home".equals(mode) && !"new_chat".equals(mode)) {
-            throw new BadRequestException("不支持的投递模式");
+            throw new BadRequestException("ORCA_MODE_INVALID", "不支持的投递模式");
         }
         String targetNodeId = StringUtils.hasText(req.targetNodeId()) ? req.targetNodeId().trim() : null;
         if (targetNodeId != null) {
             if (!DEVICE_ID_RE.matcher(targetNodeId).matches()) {
-                throw new NotFoundException("目标设备不存在");
+                throw new NotFoundException("ORCA_NODE_NOT_FOUND", "目标执行节点不存在或已被移除，请刷新节点列表后重试");
             }
             if (mapper.findNode(actor, targetNodeId) == null) {
-                throw new NotFoundException("目标设备不存在");
+                throw new NotFoundException("ORCA_NODE_NOT_FOUND", "目标执行节点不存在或已被移除，请刷新节点列表后重试");
             }
         }
         String instruction = req.instruction() == null ? null : req.instruction().trim();
         if (instruction != null && instruction.isEmpty()) instruction = null;
-        if (instruction != null && instruction.codePointCount(0, instruction.length()) > MAX_INSTRUCTION_CHARS) {
-            throw new BadRequestException("补充指令最多 " + MAX_INSTRUCTION_CHARS + " 字");
+        if (instruction != null) {
+            int instructionLen = instruction.codePointCount(0, instruction.length());
+            if (instructionLen > MAX_INSTRUCTION_CHARS) {
+                throw new BadRequestException(
+                        "ORCA_INSTRUCTION_TOO_LONG",
+                        "补充指令超出字数上限（最多 " + MAX_INSTRUCTION_CHARS + " 字，当前 " + instructionLen + " 字）",
+                        Map.of("max", MAX_INSTRUCTION_CHARS, "current", instructionLen));
+            }
         }
         boolean includeQuotes = req.includeQuotes() == null || req.includeQuotes();
-        String selectedAttJson = encodeSelectedAttachments(req.selectedAttachments());
+        List<String> selectedAttachments = normalizeSelectedAttachments(req.selectedAttachments());
+        validateSelectedAttachmentBytes(roomId, seqs, selectedAttachments);
+        String selectedAttJson = selectedAttachments == null ? null : writeJson(selectedAttachments);
         String id = newId();
         LocalDateTime expiresAt = now.plus(DISPATCH_TTL);
 
@@ -515,15 +530,26 @@ public class MemberOrcaRelayService {
     }
 
     private List<Long> validateSeqs(String roomId, Access access, List<Long> rawSeqs) {
-        if (rawSeqs == null || rawSeqs.isEmpty()) throw new BadRequestException("请选择至少一条消息");
+        if (rawSeqs == null || rawSeqs.isEmpty()) {
+            throw new BadRequestException("ORCA_MESSAGES_EMPTY", "请选择至少一条消息");
+        }
         List<Long> unique = rawSeqs.stream().filter(s -> s != null && s > 0).distinct().sorted().toList();
-        if (unique.isEmpty()) throw new BadRequestException("请选择至少一条消息");
-        if (unique.size() > MAX_SEQS) throw new BadRequestException("单次最多打包 " + MAX_SEQS + " 条消息");
+        if (unique.isEmpty()) {
+            throw new BadRequestException("ORCA_MESSAGES_EMPTY", "请选择至少一条消息");
+        }
+        if (unique.size() > MAX_SEQS) {
+            throw new BadRequestException(
+                    "ORCA_MESSAGES_LIMIT_EXCEEDED",
+                    "消息条数超限（最多 " + MAX_SEQS + " 条，当前 " + unique.size() + " 条），请减少勾选后重试",
+                    Map.of("max", MAX_SEQS, "current", unique.size()));
+        }
         for (Long seq : unique) {
-            if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
+            if (seq <= access.joinedSeq() || seq > access.lastSeq()) {
+                throw new NotFoundException("ORCA_MESSAGE_NOT_VISIBLE", "所选消息不可见，可能早于入群时间或不存在");
+            }
         }
         if (conversionMapper.countActiveMessages(roomId, unique) != unique.size()) {
-            throw new NotFoundException("消息已撤回或不存在");
+            throw new NotFoundException("ORCA_MESSAGE_RECALLED", "部分所选消息已撤回或不存在，请刷新会话后重试");
         }
         return unique;
     }
@@ -543,17 +569,83 @@ public class MemberOrcaRelayService {
         return writeJson(safe);
     }
 
-    private String encodeSelectedAttachments(List<String> raw) {
+    private List<String> normalizeSelectedAttachments(List<String> raw) {
         if (raw == null) return null;
+        if (raw.size() > MAX_RAW_ATTACHMENTS_SCAN) {
+            throw new BadRequestException(
+                    "ORCA_ATTACHMENTS_LIMIT_EXCEEDED",
+                    "附件数量超限（最多 " + MAX_ATTACHMENTS + " 个，当前 " + raw.size() + " 个），请减少勾选后重试",
+                    Map.of("max", MAX_ATTACHMENTS, "current", raw.size()));
+        }
         List<String> safe = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
         for (String item : raw) {
             if (item == null) continue;
             String trimmed = item.trim();
-            if (!ATT_KEY_RE.matcher(trimmed).matches()) throw new BadRequestException("附件选择格式无效");
-            if (!safe.contains(trimmed)) safe.add(trimmed);
-            if (safe.size() > MAX_ATTACHMENTS) throw new BadRequestException("单次最多附带 " + MAX_ATTACHMENTS + " 个附件");
+            if (!ATT_KEY_RE.matcher(trimmed).matches()) {
+                throw new BadRequestException("ORCA_ATTACHMENT_FORMAT_INVALID", "附件选择格式无效");
+            }
+            if (seen.add(trimmed)) safe.add(trimmed);
         }
-        return writeJson(safe);
+        if (safe.size() > MAX_ATTACHMENTS) {
+            throw new BadRequestException(
+                    "ORCA_ATTACHMENTS_LIMIT_EXCEEDED",
+                    "附件数量超限（最多 " + MAX_ATTACHMENTS + " 个，当前 " + safe.size() + " 个），请减少勾选后重试",
+                    Map.of("max", MAX_ATTACHMENTS, "current", safe.size()));
+        }
+        return safe;
+    }
+
+    private void validateSelectedAttachmentBytes(String roomId, List<Long> seqs, List<String> selectedAttachments) {
+        Set<Long> querySeqs = new LinkedHashSet<>();
+        Set<String> selectedKeys = null;
+        if (selectedAttachments != null) {
+            if (selectedAttachments.isEmpty()) return;
+            selectedKeys = new LinkedHashSet<>(selectedAttachments);
+            for (String key : selectedAttachments) {
+                int colon = key.indexOf(':');
+                if (colon > 0) {
+                    try {
+                        long seq = Long.parseLong(key.substring(0, colon));
+                        if (seq > 0) querySeqs.add(seq);
+                    } catch (NumberFormatException ignored) {
+                        // already validated by ATT_KEY_RE
+                    }
+                }
+            }
+        } else {
+            querySeqs.addAll(seqs);
+        }
+        if (querySeqs.isEmpty()) return;
+        List<AttachmentSizeRow> rows = mapper.selectAttachmentSizesBySeqs(roomId, querySeqs);
+        Map<String, Long> sizeByKey = new LinkedHashMap<>();
+        for (AttachmentSizeRow row : rows) {
+            String key = row.seq() + ":" + row.idx();
+            long bytes = Math.max(0L, row.byteSize());
+            sizeByKey.merge(key, bytes, Math::max);
+        }
+        long totalBytes = 0L;
+        if (selectedKeys != null) {
+            for (String key : selectedKeys) {
+                totalBytes += sizeByKey.getOrDefault(key, 0L);
+            }
+        } else {
+            for (long bytes : sizeByKey.values()) {
+                totalBytes += bytes;
+            }
+        }
+        checkTotalAttachmentBytes(totalBytes, MAX_TOTAL_ATTACHMENT_BYTES);
+    }
+
+    static void checkTotalAttachmentBytes(long totalBytes, long maxTotalBytes) {
+        if (totalBytes > maxTotalBytes) {
+            long maxMb = Math.max(1L, maxTotalBytes / (1024L * 1024L));
+            long currentMb = Math.max(1L, (totalBytes + (1024L * 1024L) - 1L) / (1024L * 1024L));
+            throw new BadRequestException(
+                    "ORCA_ATTACHMENTS_SIZE_EXCEEDED",
+                    "单次附带附件总大小超限（最多 " + maxMb + " MB，当前约 " + currentMb + " MB），请减少勾选后重试",
+                    Map.of("maxBytes", maxTotalBytes, "currentBytes", totalBytes, "maxMb", maxMb, "currentMb", currentMb));
+        }
     }
 
     private static String sanitizeSnapshotJson(String raw) {

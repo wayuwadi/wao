@@ -449,4 +449,123 @@ describe('OrcaHandoffDialog 远程派发模式', () => {
     expect(postSpy).toHaveBeenNthCalledWith(3, `/api/orca/dispatches/${queuedJob.id}/cancel`)
     expect(wrapper.emitted('cancelled')).toEqual([[[5]]])
   })
+
+  it('21 条消息 + 21 张 PNG 远程派发正常提交，接近/超出 60 个附件上限时清晰提示，并准确映射 HTTP 413/504 报错', async () => {
+    const winNode = makeNode({
+      deviceId: 'win_home_24h',
+      deviceLabel: 'Home-Win32G',
+      platform: 'windows',
+      onlineState: 'online',
+    })
+    vi.spyOn(http, 'get').mockImplementation(async (url) => {
+      if (url === '/api/orca/nodes') {
+        return { data: { code: 0, data: { serverNow: 'now', nodes: [winNode] } } }
+      }
+      return { data: { code: 0, data: [] } }
+    })
+
+    const messages21: Message[] = Array.from({ length: 21 }, (_, idx) =>
+      makeMessage({
+        seq: 5179 + idx,
+        body: `截图 ${idx + 1}`,
+        fileName: `shot-${idx + 1}.png`,
+        mediaType: 'image/png',
+      }),
+    )
+    const payload21 = extractChatOrcaPayload({
+      room: { id: ROOM_ID, direct: true },
+      roomTitle: '老板私聊',
+      messages: messages21,
+      pageAttachments: [],
+      allRows: messages21,
+    })
+
+    const postSpy = vi
+      .spyOn(http, 'post')
+      .mockRejectedValueOnce({
+        response: { status: 413 },
+        message: 'Request failed with status code 413',
+      })
+      .mockResolvedValueOnce({
+        data: {
+          code: 0,
+          data: {
+            dispatch: makeDispatch({
+              seqs: messages21.map((m) => m.seq),
+              selectedAttachments: messages21.map((m) => `${m.seq}:0`),
+            }),
+            conversions: [],
+          },
+        },
+      })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: payload21, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('已勾选 21 / 60 个附件')
+    expect(document.body.querySelector('.orca-att-limit-hint')).toBeNull()
+
+    const submitBtn = () =>
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent?.includes('远程发送到 Orca'),
+      )!
+    expect(submitBtn().disabled).toBe(false)
+
+    // 首次提交遇 413（无 JSON 业务消息）-> 透出具体可行动提示而非笼统失败
+    submitBtn().click()
+    await flushPromises()
+    expect(document.body.querySelector('.orca-error')?.textContent).toContain('单次内容或附件总大小超出上限')
+
+    // 二次提交成功，携带全部 21 个附件
+    submitBtn().click()
+    await flushPromises()
+    const sentBody = postSpy.mock.calls[1]![1] as { seqs: number[]; selectedAttachments: string[] }
+    expect(sentBody.seqs).toHaveLength(21)
+    expect(sentBody.selectedAttachments).toHaveLength(21)
+    expect(wrapper.emitted('dispatched')).toHaveLength(1)
+
+    wrapper.unmount()
+    document.body.replaceChildren()
+
+    // 超出 60 个附件上限（61 张图）-> 展示超限告警并禁用发送，取消勾选 1 张后进入接近上限提示并恢复可发送
+    const extraAttachments = Array.from({ length: 61 }, (_, idx) => ({
+      seq: 100,
+      idx: idx + 1,
+      fileName: `img-${idx + 1}.png`,
+      mediaType: 'image/png',
+    }))
+    const payload61 = extractChatOrcaPayload({
+      room: { id: ROOM_ID, direct: true },
+      roomTitle: '老板私聊',
+      messages: [makeMessage({ seq: 100, body: '超多截图' })],
+      pageAttachments: extraAttachments,
+      allRows: [],
+    })
+
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: payload61, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('已勾选 61 / 60 个附件')
+    expect(document.body.querySelector('.orca-att-limit-hint.is-danger')?.textContent).toContain(
+      '附件数量超限（最多 60 个，当前 61 个）',
+    )
+    expect(submitBtn().disabled).toBe(true)
+
+    // 取消勾选第 1 张 -> 变为 60/60，展示接近上限提示且恢复可发送
+    const firstCheck = document.body.querySelector<HTMLInputElement>('.orca-att-check')!
+    firstCheck.checked = false
+    firstCheck.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+
+    expect(document.body.querySelector('.orca-att-count')?.textContent).toContain('已勾选 60 / 60 个附件')
+    expect(document.body.querySelector('.orca-att-limit-hint')?.textContent).toContain('已接近单次 60 个附件上限')
+    expect(document.body.querySelector('.orca-att-limit-hint.is-danger')).toBeNull()
+    expect(submitBtn().disabled).toBe(false)
+  })
 })

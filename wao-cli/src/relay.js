@@ -33,8 +33,11 @@ const DISCOVERY_TIMEOUT_MS = 8000
 const SEND_TIMEOUT_MS = 20_000
 const STAGING_RETENTION_MS = 7 * 24 * 3600 * 1000
 const MAX_BOTS = 50
-const MAX_ATTACHMENTS = 20
+export const MAX_RELAY_ATTACHMENTS = 60
+const MAX_ATTACHMENTS = MAX_RELAY_ATTACHMENTS
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+export const MAX_RELAY_TOTAL_ATTACHMENT_BYTES = 200 * 1024 * 1024
+const ATTACHMENT_DOWNLOAD_CONCURRENCY = 4
 const MAX_TOKEN_INPUT_CHARS = 16_384
 const MAX_ERROR_CHARS = 240
 // Windows CreateProcessW 限制命令行约 32767 字符，超过保守阈值时改用 orchestration send --body-file。
@@ -1366,6 +1369,8 @@ export async function stageDispatchAttachments({
   handoffsRoot,
   fetchImpl = fetch,
   timeoutMs = DOWNLOAD_TIMEOUT_MS,
+  concurrency = ATTACHMENT_DOWNLOAD_CONCURRENCY,
+  maxTotalBytes = MAX_RELAY_TOTAL_ATTACHMENT_BYTES,
   signal,
 }) {
   if (!attachments.length) return []
@@ -1381,79 +1386,126 @@ export async function stageDispatchAttachments({
   }
 
   const secrets = [token, leaseToken]
-  const staged = []
-  try {
-    for (let i = 0; i < attachments.length; i++) {
-      const att = attachments[i]
-      const url = origin + att.path
-      const reqSignal = createRequestSignal(timeoutMs, signal)
-      let bytes
-      try {
-        let response
-        try {
-          response = await fetchImpl(url, {
-            method: 'GET',
-            redirect: 'error',
-            signal: reqSignal.signal,
-            headers: {
-              Authorization: 'Bearer ' + token,
-              [LEASE_TOKEN_HEADER]: leaseToken,
-              Accept: '*/*',
-            },
-          })
-        } catch (err) {
-          if (reqSignal.isParentAborted()) throw createRelayAbortError()
-          if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
-            throw Object.assign(
-              new Error(`下载派发附件「${att.fileName}」超时（${timeoutMs}ms）`),
-              { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
-            )
-          }
-          throw new Error(
-            `下载派发附件「${att.fileName}」失败：${formatRelayErrorSummary(err, { secrets, fallback: '网络异常' })}`,
-          )
-        }
-        if (!response.ok) {
-          throw new Error(`下载派发附件「${att.fileName}」失败（HTTP ${response.status}）`)
-        }
-        try {
-          bytes = Buffer.from(await response.arrayBuffer())
-        } catch (err) {
-          if (reqSignal.isParentAborted()) throw createRelayAbortError()
-          if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
-            throw Object.assign(
-              new Error(`读取派发附件「${att.fileName}」超时（${timeoutMs}ms）`),
-              { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
-            )
-          }
-          throw new Error(
-            `读取派发附件「${att.fileName}」失败：${formatRelayErrorSummary(err, { secrets, fallback: '读取中断' })}`,
-          )
-        }
-      } finally {
-        reqSignal.cleanup()
-      }
-      if (!bytes.length || bytes.length > MAX_ATTACHMENT_BYTES) {
-        throw new Error(`附件「${att.fileName}」为空或超过 20 MB 上限`)
-      }
-      const safeName = sanitizeAttachmentFilename(att.fileName, `attachment-${i + 1}`)
-      const targetPath = join(targetDir, `${String(i + 1).padStart(2, '0')}-${safeName}`)
-      await writeFile(targetPath, bytes, { mode: 0o600 })
-      try {
-        await chmod(targetPath, 0o600)
-      } catch {
-        /* ignore on Windows */
-      }
-      staged.push({
-        marker: att.marker,
-        fileName: safeName,
-        localPath: targetPath,
-      })
+  const staged = new Array(attachments.length)
+  const batchController = new AbortController()
+  const onParentAbort = () => {
+    if (!batchController.signal.aborted) {
+      batchController.abort(createRelayAbortError())
     }
+  }
+  if (signal?.aborted) {
+    onParentAbort()
+  } else {
+    signal?.addEventListener('abort', onParentAbort, { once: true })
+  }
+
+  let nextIndex = 0
+  let totalBytes = 0
+  let firstError = null
+
+  const downloadOne = async (index) => {
+    const att = attachments[index]
+    const url = origin + att.path
+    const reqSignal = createRequestSignal(timeoutMs, batchController.signal)
+    let bytes
+    try {
+      let response
+      try {
+        response = await fetchImpl(url, {
+          method: 'GET',
+          redirect: 'error',
+          signal: reqSignal.signal,
+          headers: {
+            Authorization: 'Bearer ' + token,
+            [LEASE_TOKEN_HEADER]: leaseToken,
+            Accept: '*/*',
+          },
+        })
+      } catch (err) {
+        if (signal?.aborted) throw createRelayAbortError()
+        if (batchController.signal.aborted) throw firstError || createRelayAbortError()
+        if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
+          throw Object.assign(
+            new Error(`下载派发附件「${att.fileName}」超时（${timeoutMs}ms）`),
+            { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
+          )
+        }
+        throw new Error(
+          `下载派发附件「${att.fileName}」失败：${formatRelayErrorSummary(err, { secrets, fallback: '网络异常' })}`,
+        )
+      }
+      if (!response.ok) {
+        throw new Error(`下载派发附件「${att.fileName}」失败（HTTP ${response.status}）`)
+      }
+      try {
+        bytes = Buffer.from(await response.arrayBuffer())
+      } catch (err) {
+        if (signal?.aborted) throw createRelayAbortError()
+        if (batchController.signal.aborted) throw firstError || createRelayAbortError()
+        if (reqSignal.isTimedOut() || err?.name === 'TimeoutError') {
+          throw Object.assign(
+            new Error(`读取派发附件「${att.fileName}」超时（${timeoutMs}ms）`),
+            { name: 'TimeoutError', code: 'RELAY_HTTP_TIMEOUT' },
+          )
+        }
+        throw new Error(
+          `读取派发附件「${att.fileName}」失败：${formatRelayErrorSummary(err, { secrets, fallback: '读取中断' })}`,
+        )
+      }
+    } finally {
+      reqSignal.cleanup()
+    }
+    if (!bytes.length || bytes.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`附件「${att.fileName}」为空或超过 20 MB 上限`)
+    }
+    totalBytes += bytes.length
+    if (totalBytes > maxTotalBytes) {
+      const maxMb = Math.max(1, Math.floor(maxTotalBytes / (1024 * 1024)))
+      throw new Error(`单次附带附件总大小超过 ${maxMb} MB 上限`)
+    }
+    const safeName = sanitizeAttachmentFilename(att.fileName, `attachment-${index + 1}`)
+    const targetPath = join(targetDir, `${String(index + 1).padStart(2, '0')}-${safeName}`)
+    await writeFile(targetPath, bytes, { mode: 0o600 })
+    try {
+      await chmod(targetPath, 0o600)
+    } catch {
+      /* ignore on Windows */
+    }
+    staged[index] = {
+      marker: att.marker,
+      fileName: safeName,
+      localPath: targetPath,
+    }
+  }
+
+  try {
+    const workerCount = Math.max(1, Math.min(attachments.length, Math.floor(Number(concurrency) || 1)))
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!firstError && !batchController.signal.aborted) {
+        const index = nextIndex++
+        if (index >= attachments.length) return
+        try {
+          await downloadOne(index)
+        } catch (err) {
+          if (!firstError) {
+            firstError = err
+            if (!batchController.signal.aborted) {
+              batchController.abort(err)
+            }
+          }
+          return
+        }
+      }
+    })
+    await Promise.all(workers)
+    if (firstError) throw firstError
+    if (signal?.aborted) throw createRelayAbortError()
     return staged
   } catch (err) {
     await rm(targetDir, { recursive: true, force: true }).catch(() => {})
     throw err
+  } finally {
+    signal?.removeEventListener('abort', onParentAbort)
   }
 }
 
@@ -1918,7 +1970,19 @@ async function apiJson({
       throw new Error('Orca 接力令牌无效、已吊销或缺少 relay:node 权限（HTTP 401）')
     }
     if (!response.ok) {
-      throw new Error(`WAO 接力请求失败（${method} ${path}，HTTP ${response.status}）`)
+      let detail = ''
+      try {
+        const errPayload = await response.json()
+        detail = redactRelaySecrets(errPayload?.message, {
+          secrets: allSecrets,
+          maxChars: MAX_ERROR_CHARS,
+        })
+      } catch {
+        /* ignore non-JSON error body */
+      }
+      throw new Error(
+        detail || `WAO 接力请求失败（${method} ${path}，HTTP ${response.status}）`,
+      )
     }
 
     let payload
