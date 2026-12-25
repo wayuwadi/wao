@@ -8,13 +8,17 @@ import {
   buildCleanOrcaEnv,
   buildFinalPrompt,
   buildGroupMentionPromptAndAttachments,
+  buildOrchestrationSendArgs,
   buildRelayPromptAndAttachments,
   cleanupOldHandoffDirs,
   computeBackoffDelayMs,
+  deliverGroupMentionToOrca,
   deliverToOrca,
   discoverLocalOrca,
   executeClaimedDispatch,
   extractLatestAssistantReply,
+  extractOrchestrationChatId,
+  extractOrchestrationMessageId,
   filterLocalHostedBots,
   formatRelayErrorSummary,
   isRemoteBotEntry,
@@ -549,7 +553,9 @@ test('deliverToOrca uses UTF-8 --body-file for long prompts or new_chat mode', a
 
   assert.equal(res.ok, true)
   assert.equal(res.chatId, 'fresh-chat-99')
-  assert.equal(seen.length, 1)
+  const sendCalls = seen.filter((args) => args[0] === 'orchestration' && args[1] === 'send')
+  assert.equal(sendCalls.length, 1)
+  assert.ok(sendCalls[0].includes('--full'))
   assert.ok(readBodyContent.includes('这是一段含 "引号"'))
   assert.ok(readBodyContent.length > 21_000)
 })
@@ -1205,4 +1211,527 @@ test('buildRelayPromptAndAttachments and stageDispatchAttachments support 25+ im
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('Layer 1 extractOrchestrationChatId, extractOrchestrationMessageId, and buildOrchestrationSendArgs support Orca 1.4.321+ fields', () => {
+  const args = buildOrchestrationSendArgs({
+    botId: 'bot_1',
+    subject: 'HI',
+    bodyPath: '/tmp/body.md',
+    mode: 'new_chat',
+    chatId: null,
+    retryRequestId: null,
+  })
+  assert.ok(args.includes('--json'))
+  assert.ok(args.includes('--full'))
+  assert.ok(args.includes('--chat'))
+  assert.ok(args.includes('new'))
+
+  const sessionUuid = 'a413f9f5-2c8e-4bac-ad64-c0e5691c971c'
+  const payloads = [
+    { ok: true, result: { chatId: `orca_session_id:${sessionUuid}` } },
+    { ok: true, result: { chat: { id: sessionUuid } } },
+    { ok: true, result: { sessionId: `chat:${sessionUuid}` } },
+    { ok: true, result: { orcaSessionId: `orca_session_id:${sessionUuid}` } },
+    { ok: true, result: { conversationId: sessionUuid } },
+    { ok: true, result: { targetChatId: sessionUuid } },
+    { ok: true, result: { to: `orca_session_id:${sessionUuid}` } },
+    { ok: true, result: { to_handle: `orca_session_id:${sessionUuid}` } },
+    { ok: true, result: { toHandle: `orca_session_id:${sessionUuid}` } },
+    { ok: true, result: { recipient: `orca_session_id:${sessionUuid}` } },
+    { ok: true, result: { message: { to: `orca_session_id:${sessionUuid}` } } },
+    { ok: true, result: { message: { to_handle: `orca_session_id:${sessionUuid}` } } },
+    { ok: true, result: { message: { toHandle: `orca_session_id:${sessionUuid}` } } },
+    { to_handle: `orca_session_id:${sessionUuid}` },
+  ]
+  for (const p of payloads) {
+    assert.equal(extractOrchestrationChatId(p), sessionUuid)
+  }
+
+  assert.equal(
+    extractOrchestrationChatId({
+      ok: true,
+      result: { messageId: 'msg_70d1c5b24a09', next: 'wait for reply' },
+    }),
+    null,
+  )
+
+  assert.equal(
+    extractOrchestrationMessageId({
+      ok: true,
+      result: { messageId: 'msg_70d1c5b24a09', next: 'wait for reply' },
+    }),
+    'msg_70d1c5b24a09',
+  )
+  assert.equal(
+    extractOrchestrationMessageId({ ok: true, result: { id: 'msg_id_direct' } }),
+    'msg_id_direct',
+  )
+  assert.equal(
+    extractOrchestrationMessageId({ ok: true, result: { message: { id: 'msg_nested_1' } } }),
+    'msg_nested_1',
+  )
+  assert.equal(extractOrchestrationMessageId({ messageId: 'msg_top_level' }), 'msg_top_level')
+  assert.equal(extractOrchestrationMessageId({ id: 'msg_top_id' }), 'msg_top_id')
+})
+
+test('Layer 2 resolves chatId from orchestration inbox with retry on real Orca 1.4.322 JSON output and reads anchored reply', async () => {
+  const sessionUuid = 'a413f9f5-2c8e-4bac-ad64-c0e5691c971c'
+  const msgId = 'msg_70d1c5b24a09'
+  let inboxAttempts = 0
+  let readAttempts = 0
+
+  const cliRunner = async (_exe, args) => {
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      return {
+        success: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: { chats: [{ id: 'home-chat-1', home: true, closed: false }] },
+        }),
+        stderr: '',
+        timedOut: false,
+      }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      assert.ok(args.includes('--full'))
+      return {
+        success: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: { messageId: msgId, next: 'Check inbox for replies' },
+        }),
+        stderr: '',
+        timedOut: false,
+      }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'inbox') {
+      assert.deepEqual(args, [
+        'orchestration',
+        'inbox',
+        '--environment',
+        'local',
+        '--limit',
+        '30',
+        '--full',
+        '--json',
+      ])
+      inboxAttempts += 1
+      if (inboxAttempts === 1) {
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: { messages: [{ id: 'msg_other_0001', to_handle: 'orca_session_id:other-1' }] },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      return {
+        success: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            messages: [
+              { id: 'msg_other_0001', to_handle: 'orca_session_id:other-1' },
+              { id: msgId, to_handle: `orca_session_id:${sessionUuid}` },
+            ],
+          },
+        }),
+        stderr: '',
+        timedOut: false,
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      assert.equal(args[2], `orca_session_id:${sessionUuid}`)
+      readAttempts += 1
+      if (readAttempts === 1) {
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              state: 'STARTING',
+              entries: [
+                {
+                  role: 'user',
+                  text: `[Reply: orca orchestration reply --id ${msgId} --body "..."]\nOrca HI`,
+                },
+              ],
+            },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      if (readAttempts === 2) {
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              state: 'in_progress',
+              entries: [
+                {
+                  role: 'user',
+                  text: `[Reply: orca orchestration reply --id ${msgId} --body "..."]\nOrca HI`,
+                },
+              ],
+            },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      return {
+        success: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            state: 'done',
+            entries: [
+              {
+                role: 'user',
+                text: `[Reply: orca orchestration reply --id ${msgId} --body "..."]\nOrca HI`,
+              },
+              {
+                role: 'assistant',
+                text: 'HI！我在呢，有什么需要帮忙的？',
+              },
+            ],
+          },
+        }),
+        stderr: '',
+        timedOut: false,
+      }
+    }
+    throw new Error('Unexpected CLI args: ' + JSON.stringify(args))
+  }
+
+  const res = await deliverGroupMentionToOrca(
+    'orca.exe',
+    {
+      botId: 'bot_avatar_1',
+      botName: '娃哥的数字分身',
+      subject: 'Orca HI',
+      prompt: 'Orca HI',
+      previousChatId: null,
+    },
+    { cliRunner, readPollMs: 1, maxReadPolls: 5, inboxRetries: 2, inboxRetryDelayMs: 1 },
+  )
+
+  assert.equal(res.ok, true)
+  assert.equal(res.chatId, sessionUuid)
+  assert.equal(res.replyText, 'HI！我在呢，有什么需要帮忙的？')
+  assert.equal(inboxAttempts, 2)
+  assert.equal(readAttempts, 3)
+})
+
+test('Layer 3 resolves --chat new via exact single non-home bot chats diff and rejects 0 or >=2 diffs', async () => {
+  const runCase = async (afterChats) => {
+    let chatsCallCount = 0
+    const cliRunner = async (_exe, args) => {
+      if (args[0] === 'bot' && args[1] === 'chats') {
+        assert.ok(args.includes('--bot'))
+        assert.ok(args.includes('bot_diff_1'))
+        chatsCallCount += 1
+        const chats =
+          chatsCallCount === 1
+            ? [
+                { id: 'home-1', home: true, closed: false },
+                { id: 'existing-non-home', home: false, closed: false },
+              ]
+            : afterChats
+        return {
+          success: true,
+          stdout: JSON.stringify({ ok: true, result: { chats } }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return {
+          success: true,
+          stdout: JSON.stringify({ ok: true, result: { messageId: 'msg_no_inbox_hit' } }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'inbox') {
+        return {
+          success: true,
+          stdout: JSON.stringify({ ok: true, result: { messages: [] } }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      throw new Error('Unexpected CLI args: ' + JSON.stringify(args))
+    }
+
+    return deliverToOrca(
+      'orca.exe',
+      {
+        botId: 'bot_diff_1',
+        botName: 'Bot Diff',
+        mode: 'new_chat',
+        subject: 'diff test',
+        prompt: 'hello',
+      },
+      { cliRunner, inboxRetries: 0, inboxRetryDelayMs: 1 },
+    )
+  }
+
+  // 恰好新增 1 个非 home 对话（附带新增 home 或已关闭对话会被忽略）-> 精确采纳
+  const exactOne = await runCase([
+    { id: 'home-1', home: true, closed: false },
+    { id: 'existing-non-home', home: false, closed: false },
+    { id: 'orca_session_id:brand-new-chat-1', home: false, closed: false },
+    { id: 'ignored-closed-chat', home: false, closed: true },
+  ])
+  assert.equal(exactOne.ok, true)
+  assert.equal(exactOne.chatId, 'brand-new-chat-1')
+
+  // 新增 0 个 -> 返回 null，绝不乱猜
+  const zeroAdded = await runCase([
+    { id: 'home-1', home: true, closed: false },
+    { id: 'existing-non-home', home: false, closed: false },
+  ])
+  assert.equal(zeroAdded.ok, true)
+  assert.equal(zeroAdded.chatId, null)
+
+  // 新增 2 个 -> 返回 null，绝不乱猜
+  const twoAdded = await runCase([
+    { id: 'home-1', home: true, closed: false },
+    { id: 'existing-non-home', home: false, closed: false },
+    { id: 'new-chat-a', home: false, closed: false },
+    { id: 'new-chat-b', home: false, closed: false },
+  ])
+  assert.equal(twoAdded.ok, true)
+  assert.equal(twoAdded.chatId, null)
+})
+
+test('extractLatestAssistantReply supports expanded working states and prevents stale reply leakage with messageId anchor', () => {
+  for (const state of ['working', 'running', 'queued', 'starting', 'busy', 'pending', 'in_progress', 'STARTING', 'In_Progress', 'BUSY']) {
+    const res = extractLatestAssistantReply({
+      ok: true,
+      result: { state, entries: [{ role: 'assistant', text: 'partial' }] },
+    })
+    assert.equal(res.working, true, `state ${state} must be working`)
+  }
+  assert.equal(
+    extractLatestAssistantReply({ ok: true, result: { state: 'done', entries: [] } }).working,
+    false,
+  )
+
+  // 续聊场景：entries 中已有旧回复，新 messageId 尚未出现 -> allowFallbackWithoutAnchor=false 绝不返回旧回复
+  const staleBeforeArrival = extractLatestAssistantReply(
+    {
+      ok: true,
+      result: {
+        state: 'done',
+        reply: '旧顶层回复',
+        entries: [
+          { role: 'user', text: '[Reply: orca orchestration reply --id msg_old_1] 老问题' },
+          { role: 'assistant', text: '旧回复内容' },
+        ],
+      },
+    },
+    { anchorMessageId: 'msg_new_2', allowFallbackWithoutAnchor: false },
+  )
+  assert.equal(staleBeforeArrival.working, false)
+  assert.equal(staleBeforeArrival.reply, '')
+
+  // 续聊场景：新 messageId 的 user 条目已出现，但后面尚无 assistant 回复 -> 绝不回退读前面的旧回复
+  const arrivedNoReplyYet = extractLatestAssistantReply(
+    {
+      ok: true,
+      result: {
+        state: 'done',
+        entries: [
+          { role: 'user', text: '[Reply: orca orchestration reply --id msg_old_1] 老问题' },
+          { role: 'assistant', text: '旧回复内容' },
+          { role: 'user', text: '[Reply: orca orchestration reply --id msg_new_2] 新问题' },
+        ],
+      },
+    },
+    { anchorMessageId: 'msg_new_2', allowFallbackWithoutAnchor: false },
+  )
+  assert.equal(arrivedNoReplyYet.reply, '')
+
+  // 续聊场景：新 messageId 后出现 assistant 回复 -> 精确采纳新回复
+  const arrivedWithNewReply = extractLatestAssistantReply(
+    {
+      ok: true,
+      result: {
+        state: 'done',
+        entries: [
+          { role: 'user', text: '[Reply: orca orchestration reply --id msg_old_1] 老问题' },
+          { role: 'assistant', text: '旧回复内容' },
+          { role: 'user', text: '[Reply: orca orchestration reply --id msg_new_2] 新问题' },
+          { role: 'assistant', text: '本轮最新回复' },
+        ],
+      },
+    },
+    { anchorMessageId: 'msg_new_2', allowFallbackWithoutAnchor: false },
+  )
+  assert.equal(arrivedWithNewReply.reply, '本轮最新回复')
+
+  // 新建会话场景：messageId 滚出 --limit 10 窗口 -> allowFallbackWithoutAnchor=true 回退采纳最新 assistant 回复
+  const newChatScrolledOut = extractLatestAssistantReply(
+    {
+      ok: true,
+      result: {
+        state: 'done',
+        entries: [
+          { role: 'assistant', text: '中间工具总结' },
+          { role: 'assistant', text: '新建会话最终完整回复' },
+        ],
+      },
+    },
+    { anchorMessageId: 'msg_scrolled_out', allowFallbackWithoutAnchor: true },
+  )
+  assert.equal(newChatScrolledOut.reply, '新建会话最终完整回复')
+})
+
+test('deliverGroupMentionToOrca long continuation via orchestration send waits for anchored messageId and never returns stale reply', async () => {
+  const longPrompt = '续聊超长提问：' + '文'.repeat(21_000)
+  const prevChat = 'chat_continue_999'
+  const newMsgId = 'msg_continue_2026'
+  let readPoll = 0
+  let sawBotChats = false
+
+  const cliRunner = async (_exe, args) => {
+    if (args[0] === 'bot' && args[1] === 'chats') {
+      sawBotChats = true
+      throw new Error('continuation must not call bot chats for Layer 3')
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      assert.ok(args.includes('--chat'))
+      assert.ok(args.includes(prevChat))
+      return {
+        success: true,
+        stdout: JSON.stringify({ ok: true, result: { messageId: newMsgId } }),
+        stderr: '',
+        timedOut: false,
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      readPoll += 1
+      if (readPoll === 1) {
+        // 第 1 次轮询：仅见上一轮旧回复，绝不能误读
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              state: 'done',
+              entries: [
+                { role: 'user', text: '[Reply: orca orchestration reply --id msg_prev_1] 上一轮' },
+                { role: 'assistant', text: '上一轮旧回复（禁止串读）' },
+              ],
+            },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      if (readPoll === 2) {
+        // 第 2 次轮询：新 user 条目已落盘且状态为 busy
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              state: 'busy',
+              entries: [
+                { role: 'assistant', text: '上一轮旧回复（禁止串读）' },
+                { role: 'user', text: `[Reply: orca orchestration reply --id ${newMsgId}] 续聊` },
+              ],
+            },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      }
+      // 第 3 次轮询：本轮新回复就绪
+      return {
+        success: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            state: 'done',
+            entries: [
+              { role: 'assistant', text: '上一轮旧回复（禁止串读）' },
+              { role: 'user', text: `[Reply: orca orchestration reply --id ${newMsgId}] 续聊` },
+              { role: 'assistant', text: '这是本轮针对超长续聊的新回复' },
+            ],
+          },
+        }),
+        stderr: '',
+        timedOut: false,
+      }
+    }
+    throw new Error('Unexpected CLI args: ' + JSON.stringify(args))
+  }
+
+  const res = await deliverGroupMentionToOrca(
+    'orca.exe',
+    {
+      botId: 'bot_1',
+      botName: '分身',
+      subject: '超长续聊',
+      prompt: longPrompt,
+      previousChatId: prevChat,
+    },
+    { cliRunner, readPollMs: 1, maxReadPolls: 5, inboxRetries: 0, inboxRetryDelayMs: 1 },
+  )
+
+  assert.equal(sawBotChats, false)
+  assert.equal(res.ok, true)
+  assert.equal(res.chatId, prevChat)
+  assert.equal(res.replyText, '这是本轮针对超长续聊的新回复')
+  assert.equal(readPoll, 3)
+
+  // 续聊若始终未出现新 messageId，必须返回 EMPTY_REPLY 而非旧回复
+  const timedOutRes = await deliverGroupMentionToOrca(
+    'orca.exe',
+    {
+      botId: 'bot_1',
+      botName: '分身',
+      subject: '超长续聊超时',
+      prompt: longPrompt,
+      previousChatId: prevChat,
+    },
+    {
+      cliRunner: async (_exe, args) => {
+        if (args[0] === 'orchestration' && args[1] === 'send') {
+          return {
+            success: true,
+            stdout: JSON.stringify({ ok: true, result: { messageId: 'msg_never_arrives' } }),
+            stderr: '',
+            timedOut: false,
+          }
+        }
+        return {
+          success: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              state: 'done',
+              entries: [{ role: 'assistant', text: '上一轮旧回复（绝不可返回）' }],
+            },
+          }),
+          stderr: '',
+          timedOut: false,
+        }
+      },
+      readPollMs: 1,
+      maxReadPolls: 2,
+      inboxRetries: 0,
+      inboxRetryDelayMs: 1,
+    },
+  )
+  assert.equal(timedOutRes.ok, false)
+  assert.equal(timedOutRes.errorCode, 'EMPTY_REPLY')
 })
