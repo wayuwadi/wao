@@ -641,4 +641,108 @@ class MemberOrcaRelayIntegrationTest {
                 .containsExactly("win_home_24h1");
         mvc.perform(delete("/api/orca/nodes/mac_pro_2222")).andExpect(status().isNotFound());
     }
+
+    @Test
+    void supportsMultiImage25MessagesAndReturnsStructuredErrorCodesOnLimits() throws Exception {
+        relayService.heartbeat("a", sampleHeartbeat("win_home_24h1", true));
+        // 在 r1 中追加 25 条带 PNG 附件的消息（seq 10..34，共 25 条消息 + 25 张 PNG）
+        jdbc.update("UPDATE im_room SET last_seq = 100 WHERE id = 'r1'");
+        List<Long> seqs25 = new java.util.ArrayList<>();
+        List<String> atts25 = new java.util.ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            long seq = 10L + i;
+            seqs25.add(seq);
+            atts25.add(seq + ":0");
+            jdbc.update(
+                    "INSERT INTO im_message(room_id,seq,sender_id,nonce,body,file_name,media_type,created_at,revision,recalled) "
+                            + "VALUES ('r1',?,'a',?,?,?,'image/png',CURRENT_TIMESTAMP,0,FALSE)",
+                    seq, "multi_n_" + seq, "截图消息 " + seq, "shot_" + seq + ".png");
+            jdbc.update(
+                    "INSERT INTO im_attachment(room_id,seq,payload) VALUES ('r1',?,X'89504E470D0A1A0A')",
+                    seq);
+        }
+
+        // 1. 25 条消息 + 25 张 PNG 成功入队、认领并可按租约下载第 21~25 张图
+        actor.set("a");
+        var createdMvc = mvc.perform(post("/api/orca/dispatches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CreateDispatchRequest(
+                                "req_multi_25_png", "win_home_24h1", "bot_dev_1", "研发负责人",
+                                "home", "r1", seqs25, true, atts25, "25 图批量转交"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dispatch.status").value("queued"))
+                .andExpect(jsonPath("$.data.dispatch.seqs.length()").value(25))
+                .andExpect(jsonPath("$.data.dispatch.selectedAttachments.length()").value(25))
+                .andReturn();
+        String dispatchId = json.readTree(createdMvc.getResponse().getContentAsString())
+                .path("data").path("dispatch").path("id").asText();
+
+        var claimed = relayService.claim("a", new ClaimRequest("win_home_24h1", true, List.of("bot_dev_1")));
+        assertThat(claimed).isNotNull();
+        assertThat(claimed.dispatch().id()).isEqualTo(dispatchId);
+        assertThat(claimed.messages()).hasSize(25);
+        assertThat(claimed.dispatch().selectedAttachments()).hasSize(25);
+
+        // 第 21 张与第 25 张图均通过派发作用域租约鉴权成功下载
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/30")
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, claimed.leaseToken()))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/orca/dispatches/" + dispatchId + "/files/34")
+                        .header(MemberOrcaRelayController.LEASE_TOKEN_HEADER, claimed.leaseToken()))
+                .andExpect(status().isOk());
+
+        // 2. 超过 60 个附件返回 400 + 结构化错误码 ORCA_ATTACHMENTS_LIMIT_EXCEEDED 及上限/当前数
+        List<String> overAtts = new java.util.ArrayList<>();
+        for (int i = 1; i <= MemberOrcaRelayService.MAX_ATTACHMENTS + 1; i++) {
+            overAtts.add("10:" + i);
+        }
+        mvc.perform(post("/api/orca/dispatches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CreateDispatchRequest(
+                                "req_over_atts_61", "win_home_24h1", "bot_dev_1", "研发负责人",
+                                "home", "r1", List.of(10L), true, overAtts, null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(40000))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("最多 60 个")))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("当前 61 个")))
+                .andExpect(jsonPath("$.data.errorCode").value("ORCA_ATTACHMENTS_LIMIT_EXCEEDED"))
+                .andExpect(jsonPath("$.data.max").value(60))
+                .andExpect(jsonPath("$.data.current").value(61));
+
+        // 3. 超过 60 条消息返回 400 + 结构化错误码 ORCA_MESSAGES_LIMIT_EXCEEDED
+        List<Long> overSeqs = new java.util.ArrayList<>();
+        for (long i = 1; i <= MemberOrcaRelayService.MAX_SEQS + 1; i++) {
+            overSeqs.add(i);
+        }
+        mvc.perform(post("/api/orca/dispatches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CreateDispatchRequest(
+                                "req_over_seqs_61", "win_home_24h1", "bot_dev_1", "研发负责人",
+                                "home", "r1", overSeqs, true, null, null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.errorCode").value("ORCA_MESSAGES_LIMIT_EXCEEDED"))
+                .andExpect(jsonPath("$.data.max").value(60))
+                .andExpect(jsonPath("$.data.current").value(61));
+
+        // 4. 目标节点不存在返回 404 + 结构化错误码 ORCA_NODE_NOT_FOUND
+        mvc.perform(post("/api/orca/dispatches")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CreateDispatchRequest(
+                                "req_missing_node", "win_missing_9999", "bot_dev_1", "研发负责人",
+                                "home", "r1", List.of(10L), true, List.of("10:0"), null))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.data.errorCode").value("ORCA_NODE_NOT_FOUND"));
+
+        // 5. 附件总字节数超限返回结构化错误码 ORCA_ATTACHMENTS_SIZE_EXCEEDED
+        assertThatThrownBy(() -> MemberOrcaRelayService.checkTotalAttachmentBytes(
+                MemberOrcaRelayService.MAX_TOTAL_ATTACHMENT_BYTES + 1,
+                MemberOrcaRelayService.MAX_TOTAL_ATTACHMENT_BYTES))
+                .isInstanceOf(BadRequestException.class)
+                .satisfies(ex -> {
+                    BadRequestException bre = (BadRequestException) ex;
+                    assertThat(bre.errorCode()).isEqualTo("ORCA_ATTACHMENTS_SIZE_EXCEEDED");
+                    assertThat(bre.getMessage()).contains("200 MB");
+                    assertThat(bre.details()).containsEntry("maxMb", 200L);
+                });
+    }
 }

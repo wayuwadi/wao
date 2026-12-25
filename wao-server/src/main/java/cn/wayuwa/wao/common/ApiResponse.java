@@ -18,4 +18,8 @@ public record ApiResponse<T>(int code, String message, T data, long timestamp) {
     public static <T> ApiResponse<T> fail(int code, String message) {
         return new ApiResponse<>(code, message, null, System.currentTimeMillis());
     }
+
+    public static <T> ApiResponse<T> fail(int code, String message, T data) {
+        return new ApiResponse<>(code, message, data, System.currentTimeMillis());
+    }
 }

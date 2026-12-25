@@ -20,6 +20,7 @@ import {
   isRemoteBotEntry,
   loadOrCreateDeviceId,
   loadRelayCredentials,
+  MAX_RELAY_ATTACHMENTS,
   normalizeRelayPlatform,
   normalizeRelayToken,
   readLocalHostedBotIds,
@@ -1111,6 +1112,96 @@ test('executeClaimedDispatch redacts secrets on failure and settles unexpected c
       },
     })
     assert.equal(tick.execution, null)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildRelayPromptAndAttachments and stageDispatchAttachments support 25+ images with bounded concurrency and total-size guard', async () => {
+  assert.ok(MAX_RELAY_ATTACHMENTS >= 50)
+  const messages = []
+  const selectedAttachments = []
+  for (let i = 1; i <= 25; i++) {
+    messages.push({
+      seq: 5178 + i,
+      author: '老板',
+      body: `第 ${i} 张图`,
+      fileName: `shot-${i}.png`,
+      mediaType: 'image/png',
+      createdAt: '2026-12-25T14:53:00',
+    })
+    selectedAttachments.push(`${5178 + i}:0`)
+  }
+  const built = buildRelayPromptAndAttachments({
+    dispatch: {
+      id: '0123456789abcdef0123456789abcdef',
+      roomId: 'e5f7540dce96dbb58e61593b4a3d050d',
+      includeQuotes: true,
+      selectedAttachments,
+    },
+    roomTitle: '私聊',
+    direct: true,
+    messages,
+    quotedMessages: [],
+    attachments: [],
+  })
+
+  // 确认不会在 20 张处静默截断，25 张图全部保留且标记连续
+  assert.equal(built.attachments.length, 25)
+  assert.equal(built.attachments[20].marker, '[图21]')
+  assert.equal(built.attachments[24].marker, '[图25]')
+  assert.ok(built.body.includes('[图21]'))
+  assert.ok(built.body.includes('[图25]'))
+
+  const dir = await mkdtemp(join(tmpdir(), 'wao-relay-25png-'))
+  try {
+    let active = 0
+    let maxActive = 0
+    const staged = await stageDispatchAttachments({
+      origin: 'https://wao.example.test',
+      token: VALID_RELAY_TOKEN,
+      leaseToken: 'L'.repeat(32),
+      handoffId: 'wao_multi_25',
+      attachments: built.attachments,
+      handoffsRoot: join(dir, 'handoffs'),
+      concurrency: 4,
+      fetchImpl: async (url) => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        await new Promise((r) => setTimeout(r, 5))
+        active -= 1
+        const seq = url.split('/').pop()
+        return new Response(Buffer.from(`PNG-${seq}`), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        })
+      },
+    })
+    assert.equal(staged.length, 25)
+    assert.ok(maxActive >= 2 && maxActive <= 4, `expected bounded concurrency in [2,4], got ${maxActive}`)
+    assert.equal(staged[0].marker, '[图1]')
+    assert.equal(staged[20].marker, '[图21]')
+    assert.equal(staged[24].marker, '[图25]')
+    assert.ok(staged[24].localPath.endsWith('25-shot-25.png'))
+
+    // 超过总字节上限时中止并清理暂存目录
+    await assert.rejects(
+      stageDispatchAttachments({
+        origin: 'https://wao.example.test',
+        token: VALID_RELAY_TOKEN,
+        leaseToken: 'L'.repeat(32),
+        handoffId: 'wao_over_total',
+        attachments: built.attachments.slice(0, 3),
+        handoffsRoot: join(dir, 'handoffs'),
+        maxTotalBytes: 2048,
+        fetchImpl: async () =>
+          new Response(Buffer.alloc(1024, 1), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          }),
+      }),
+      /总大小超过/,
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

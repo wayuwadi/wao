@@ -3,9 +3,12 @@ import { http } from '@/api/http'
 import { chatImageType } from '@/utils/chatImage'
 import { buildMessageSegments, stripImagePlaceholders, type NormalizedAttachment } from '@/utils/chatMessageSegments'
 import type { OrcaSendMode, OrcaStageAttachment } from '@/utils/desktopHost'
+import { isRuntimeFault } from '@/utils/friendlyError'
 
 export const MAX_ORCA_ATTACHMENT_BYTES = 20 * 1024 * 1024
 export const MAX_ORCA_SELECT_MESSAGES = 60
+export const MAX_ORCA_ATTACHMENTS = 60
+export const ORCA_ATTACHMENT_WARN_THRESHOLD = 48
 export const ORCA_CONVERSION_LABEL_MAX_CHARS = 24
 export const ORCA_CONVERSION_TARGET_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -551,6 +554,182 @@ export async function recordOrcaConversion(input: {
 
 const PREFS_KEY_PREFIX = 'wao.orca.prefs.v1.'
 const RECORDS_KEY_PREFIX = 'wao.orca.records.v1.'
+
+const GENERIC_AXIOS_MESSAGE_RE =
+  /^(?:request failed with status code \d+|network error|timeout of \d+ms exceeded|econnaborted|err_network|请求失败)$/i
+const TIMEOUT_MESSAGE_RE = /timeout|timed out|econnaborted|etimedout|请求超时|响应超时/i
+const NETWORK_MESSAGE_RE =
+  /network error|failed to fetch|load failed|networkerror|network request failed|err_network/i
+
+interface OrcaErrorLike {
+  message?: unknown
+  name?: unknown
+  code?: unknown
+  status?: unknown
+  errorCode?: unknown
+  errorData?: Record<string, unknown>
+  response?: {
+    status?: unknown
+    data?: {
+      message?: unknown
+      code?: unknown
+      data?: Record<string, unknown>
+    }
+  }
+}
+
+function cleanErrorText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function formatStructuredOrcaErrorCode(
+  errorCode: string,
+  data?: Record<string, unknown>,
+): string | null {
+  const max = typeof data?.max === 'number' ? data.max : undefined
+  const current = typeof data?.current === 'number' ? data.current : undefined
+  switch (errorCode) {
+    case 'ORCA_ATTACHMENTS_LIMIT_EXCEEDED':
+      if (max !== undefined && current !== undefined) {
+        return `附件数量超限（最多 ${max} 个，当前 ${current} 个），请减少勾选后重试。`
+      }
+      return `附件数量超限（最多 ${max ?? MAX_ORCA_ATTACHMENTS} 个），请减少勾选后重试。`
+    case 'ORCA_ATTACHMENTS_SIZE_EXCEEDED': {
+      const maxMb = typeof data?.maxMb === 'number' ? data.maxMb : 200
+      const currentMb = typeof data?.currentMb === 'number' ? data.currentMb : undefined
+      return currentMb !== undefined
+        ? `单次附带附件总大小超限（最多 ${maxMb} MB，当前约 ${currentMb} MB），请减少勾选后重试。`
+        : `单次内容或附件总大小超出上限（最多 ${maxMb} MB），请减少勾选后重试。`
+    }
+    case 'ORCA_MESSAGES_LIMIT_EXCEEDED':
+      if (max !== undefined && current !== undefined) {
+        return `消息条数超限（最多 ${max} 条，当前 ${current} 条），请减少勾选后重试。`
+      }
+      return `消息条数超限（最多 ${max ?? MAX_ORCA_SELECT_MESSAGES} 条），请减少勾选后重试。`
+    case 'ORCA_NODE_OFFLINE':
+      return '目标节点当前离线，请确认设备在线后重试。'
+    case 'ORCA_NODE_NOT_FOUND':
+      return '目标执行节点不存在或已被移除，请刷新节点列表后重试。'
+    case 'ORCA_INSTRUCTION_TOO_LONG':
+      return `补充指令超出字数上限（最多 ${max ?? 2000} 字），请精简后重试。`
+    case 'ORCA_MESSAGE_RECALLED':
+      return '部分所选消息已撤回或不存在，请刷新会话后重试。'
+    case 'ORCA_ROOM_NOT_FOUND':
+      return '会话不存在或已退出，请刷新后重试。'
+    default:
+      return null
+  }
+}
+
+function formatOrcaHttpStatus(status: number): string | null {
+  switch (status) {
+    case 400:
+      return '请求参数无效，请检查所选消息、附件数量或目标 Bot 后重试。'
+    case 401:
+      return '登录状态已过期，请刷新页面重新登录后重试。'
+    case 403:
+      return '权限不足，无法向该会话或目标节点派发任务。'
+    case 404:
+      return '目标会话、消息或执行节点不存在，请刷新后重试。'
+    case 409:
+      return '任务状态已变更，请刷新后重试。'
+    case 413:
+      return '单次内容或附件总大小超出上限，请减少勾选附件或消息后重试。'
+    case 422:
+      return '提交内容校验未通过，请检查补充指令与附件选择后重试。'
+    case 429:
+      return '发送过于频繁，请稍候片刻后再试。'
+    case 502:
+      return '服务网关暂时无法连接后端，请稍后重试。'
+    case 503:
+      return '服务暂不可用或正在维护，请稍后重试。'
+    case 504:
+      return '服务响应超时，请稍后重试或减少附件数量。'
+    default:
+      return status >= 500 ? '服务端处理异常，请稍后重试。' : null
+  }
+}
+
+/**
+ * 将转交 Orca 过程中出现的后端业务错误、Tauri 字符串拒絶、HTTP 状态码及网络/超时异常
+ * 转换为具体、可行动的中文提示，绝不静默吞错为笼统文案。
+ */
+export function formatOrcaDispatchError(
+  error: unknown,
+  fallback = '发送到 Orca 失败，请重试。',
+): string {
+  if (typeof error === 'string') {
+    const text = error.trim()
+    if (!text) return fallback
+    if (NETWORK_MESSAGE_RE.test(text)) return '网络连接异常或已断网，请检查网络后重试。'
+    if (GENERIC_AXIOS_MESSAGE_RE.test(text) && TIMEOUT_MESSAGE_RE.test(text)) {
+      return '请求超时，请稍后重试或减少附件数量。'
+    }
+    if (isRuntimeFault(text)) return fallback
+    return text
+  }
+
+  const err = (error && typeof error === 'object' ? error : {}) as OrcaErrorLike
+  const statusRaw = err.status ?? err.response?.status
+  const status = typeof statusRaw === 'number' && Number.isFinite(statusRaw) ? statusRaw : undefined
+  const axiosCode = cleanErrorText(err.code)
+  const errName = cleanErrorText(err.name)
+  const responseData = err.response?.data
+  const backendMessage = cleanErrorText(responseData?.message)
+  const rawMessage = cleanErrorText(err.message)
+  const errorData =
+    err.errorData ??
+    (responseData?.data && typeof responseData.data === 'object' ? responseData.data : undefined)
+  const errorCode =
+    cleanErrorText(err.errorCode) ||
+    (errorData && typeof errorData.errorCode === 'string' ? errorData.errorCode.trim() : '')
+
+  // 1. 优先透出后端返回的具体业务中文原因（排除 Axios 英文模板或空值）
+  if (backendMessage && !GENERIC_AXIOS_MESSAGE_RE.test(backendMessage) && !isRuntimeFault(backendMessage)) {
+    return backendMessage
+  }
+  if (
+    rawMessage &&
+    !GENERIC_AXIOS_MESSAGE_RE.test(rawMessage) &&
+    !NETWORK_MESSAGE_RE.test(rawMessage) &&
+    !isRuntimeFault(error)
+  ) {
+    if (!TIMEOUT_MESSAGE_RE.test(rawMessage) || /[\u4e00-\u9fa5]/.test(rawMessage)) {
+      return rawMessage
+    }
+  }
+
+  // 2. 结构化错误码映射
+  if (errorCode) {
+    const mapped = formatStructuredOrcaErrorCode(errorCode, errorData)
+    if (mapped) return mapped
+  }
+
+  // 3. 超时与断网/网络异常
+  if (
+    axiosCode === 'ECONNABORTED' ||
+    axiosCode === 'ETIMEDOUT' ||
+    errName === 'TimeoutError' ||
+    TIMEOUT_MESSAGE_RE.test(rawMessage)
+  ) {
+    return '请求超时，请稍后重试或减少附件数量。'
+  }
+  if (
+    axiosCode === 'ERR_NETWORK' ||
+    NETWORK_MESSAGE_RE.test(rawMessage) ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false && status === undefined)
+  ) {
+    return '网络连接异常或已断网，请检查网络后重试。'
+  }
+
+  // 4. 常见 HTTP 状态码映射（覆盖代理/网关非 JSON 报错）
+  if (status !== undefined) {
+    const statusText = formatOrcaHttpStatus(status)
+    if (statusText) return statusText
+  }
+
+  return fallback
+}
 
 export function loadOrcaPrefs(memberId: string): OrcaHandoffPrefs {
   try {
