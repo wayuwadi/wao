@@ -30,6 +30,9 @@ const MAX_ORCA_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ORCA_TOTAL_ATTACHMENT_BYTES: usize = 200 * 1024 * 1024;
 const ATTACHMENT_DOWNLOAD_CONCURRENCY: usize = 4;
 const AGENT_SEND_MAX_PROMPT_CHARS: usize = 20_000;
+pub(crate) const INBOX_LOOKUP_LIMIT: usize = 30;
+pub(crate) const INBOX_LOOKUP_MAX_ATTEMPTS: usize = 3;
+pub(crate) const INBOX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 const ONE_WAY_NOTE: &str = "> 说明：此消息由 WAO 客户端单向转交，无需调用 orca orchestration reply 回复发件人，直接在当前对话响应并按正常流程推进即可。";
 
@@ -1034,11 +1037,222 @@ pub(crate) fn extract_orchestration_chat_id(parsed: &Value) -> Option<String> {
         result["chatId"].as_str(),
         result["chat"]["id"].as_str(),
         result["sessionId"].as_str(),
+        result["orcaSessionId"].as_str(),
         result["conversationId"].as_str(),
         result["targetChatId"].as_str(),
+        result["to"].as_str(),
+        result["to_handle"].as_str(),
+        result["toHandle"].as_str(),
+        result["recipient"].as_str(),
+        result["message"]["to"].as_str(),
+        result["message"]["to_handle"].as_str(),
+        result["message"]["toHandle"].as_str(),
     ] {
         if let Some(cid) = candidate.and_then(normalize_chat_id) {
             return Some(cid);
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_orchestration_message_id(parsed: &Value) -> Option<String> {
+    let result = &parsed["result"];
+    for candidate in [
+        result["messageId"].as_str(),
+        result["id"].as_str(),
+        result["message"]["id"].as_str(),
+    ] {
+        if let Some(mid) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(mid.to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_chat_id_from_inbox(parsed: &Value, message_id: &str) -> Option<String> {
+    if parsed.get("ok").is_some() && parsed["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let target_id = message_id.trim();
+    if target_id.is_empty() {
+        return None;
+    }
+    let messages = parsed["result"]["messages"]
+        .as_array()
+        .or_else(|| parsed["messages"].as_array())?;
+    for msg in messages {
+        let matched = msg["id"].as_str().map(str::trim) == Some(target_id)
+            || msg["messageId"].as_str().map(str::trim) == Some(target_id);
+        if !matched {
+            continue;
+        }
+        for candidate in [
+            msg["to_handle"].as_str(),
+            msg["to"].as_str(),
+            msg["toHandle"].as_str(),
+            msg["recipient"].as_str(),
+            msg["chatId"].as_str(),
+        ] {
+            if let Some(cid) = candidate.and_then(normalize_chat_id) {
+                return Some(cid);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn lookup_chat_id_from_inbox_with_runner<F>(
+    run_cli: &mut F,
+    message_id: &str,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> Option<String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let target_id = message_id.trim();
+    if target_id.is_empty() {
+        return None;
+    }
+    let limit = INBOX_LOOKUP_LIMIT.to_string();
+    let args_full = vec![
+        "orchestration".to_owned(),
+        "inbox".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--limit".to_owned(),
+        limit.clone(),
+        "--full".to_owned(),
+        "--json".to_owned(),
+    ];
+    let args_compact = vec![
+        "orchestration".to_owned(),
+        "inbox".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--limit".to_owned(),
+        limit,
+        "--json".to_owned(),
+    ];
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        match run_cli(&args_full, DISCOVERY_TIMEOUT) {
+            Ok(out) if out.success => {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
+                    if let Some(cid) = extract_chat_id_from_inbox(&parsed, target_id) {
+                        return Some(cid);
+                    }
+                }
+            }
+            Ok(out)
+                if out.stdout.contains("Unknown flag") || out.stderr.contains("Unknown flag") =>
+            {
+                if let Ok(compact_out) = run_cli(&args_compact, DISCOVERY_TIMEOUT) {
+                    if compact_out.success {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&compact_out.stdout) {
+                            if let Some(cid) = extract_chat_id_from_inbox(&parsed, target_id) {
+                                return Some(cid);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if attempt + 1 < attempts && !retry_delay.is_zero() {
+            thread::sleep(retry_delay);
+        }
+    }
+    None
+}
+
+pub(crate) fn extract_non_home_chat_ids(parsed: &Value) -> Option<HashSet<String>> {
+    if parsed.get("ok").is_some() && parsed["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let chats = parsed["result"]["chats"]
+        .as_array()
+        .or_else(|| parsed["chats"].as_array())?;
+    let mut ids = HashSet::new();
+    for chat in chats {
+        let is_home = chat["home"].as_bool().unwrap_or(false);
+        let is_closed = chat["closed"].as_bool().unwrap_or(false);
+        if is_home || is_closed {
+            continue;
+        }
+        if let Some(cid) = chat["id"].as_str().and_then(normalize_chat_id) {
+            ids.insert(cid);
+        }
+    }
+    Some(ids)
+}
+
+pub(crate) fn diff_single_new_non_home_chat_id(
+    before: &HashSet<String>,
+    after: &HashSet<String>,
+) -> Option<String> {
+    let mut added = after.difference(before);
+    let first = added.next()?.clone();
+    if added.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
+pub(crate) fn fetch_non_home_chat_ids_with_runner<F>(
+    run_cli: &mut F,
+    bot_id: &str,
+) -> Option<HashSet<String>>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    let args = vec![
+        "bot".to_owned(),
+        "chats".to_owned(),
+        "--environment".to_owned(),
+        "local".to_owned(),
+        "--bot".to_owned(),
+        bot_id.to_owned(),
+        "--json".to_owned(),
+    ];
+    let out = run_cli(&args, DISCOVERY_TIMEOUT).ok()?;
+    if !out.success {
+        return None;
+    }
+    let parsed = serde_json::from_str::<Value>(&out.stdout).ok()?;
+    extract_non_home_chat_ids(&parsed)
+}
+
+pub(crate) fn resolve_orchestration_chat_id_with_runner<F>(
+    run_cli: &mut F,
+    parsed_send: &Value,
+    bot_id: &str,
+    is_new_chat: bool,
+    before_non_home_chats: Option<&HashSet<String>>,
+    inbox_max_attempts: usize,
+    inbox_retry_delay: Duration,
+) -> Option<String>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    if let Some(cid) = extract_orchestration_chat_id(parsed_send) {
+        return Some(cid);
+    }
+    if let Some(message_id) = extract_orchestration_message_id(parsed_send) {
+        if let Some(cid) = lookup_chat_id_from_inbox_with_runner(
+            run_cli,
+            &message_id,
+            inbox_max_attempts,
+            inbox_retry_delay,
+        ) {
+            return Some(cid);
+        }
+    }
+    if is_new_chat {
+        if let Some(before) = before_non_home_chats {
+            if let Some(after) = fetch_non_home_chat_ids_with_runner(run_cli, bot_id) {
+                return diff_single_new_non_home_chat_id(before, &after);
+            }
         }
     }
     None
@@ -1082,10 +1296,19 @@ pub(crate) fn build_orchestration_send_args(
 fn send_via_orchestration_with_runner<F>(
     run_cli: &mut F,
     req: &DeliverRequest,
+    inbox_max_attempts: usize,
+    inbox_retry_delay: Duration,
 ) -> Result<Value>
 where
     F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
+    let is_new_chat = req.mode == "new_chat";
+    let before_non_home_chats = if is_new_chat {
+        fetch_non_home_chat_ids_with_runner(run_cli, &req.bot_id)
+    } else {
+        None
+    };
+
     let body_text = if req.prompt.contains(ONE_WAY_NOTE) {
         req.prompt.clone()
     } else {
@@ -1121,7 +1344,16 @@ where
     if out.success {
         if let Ok(parsed) = serde_json::from_str::<Value>(&out.stdout) {
             if parsed["ok"].as_bool() == Some(true) {
-                let resolved_chat_id = extract_orchestration_chat_id(&parsed);
+                let message_id = extract_orchestration_message_id(&parsed);
+                let resolved_chat_id = resolve_orchestration_chat_id_with_runner(
+                    run_cli,
+                    &parsed,
+                    &req.bot_id,
+                    is_new_chat,
+                    before_non_home_chats.as_ref(),
+                    inbox_max_attempts,
+                    inbox_retry_delay,
+                );
                 return Ok(json!({
                     "ok": true,
                     "channel": "orchestration_send",
@@ -1129,7 +1361,7 @@ where
                     "botId": req.bot_id,
                     "botName": req.bot_name,
                     "chatId": resolved_chat_id,
-                    "messageId": parsed["result"]["messageId"].as_str(),
+                    "messageId": message_id,
                 }));
             }
         }
@@ -1137,7 +1369,12 @@ where
     Ok(extract_error_response(&out))
 }
 
-fn deliver_to_orca_with_runner<F>(req: &DeliverRequest, mut run_cli: F) -> Result<Value>
+fn deliver_to_orca_with_options<F>(
+    req: &DeliverRequest,
+    inbox_max_attempts: usize,
+    inbox_retry_delay: Duration,
+    mut run_cli: F,
+) -> Result<Value>
 where
     F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
@@ -1206,7 +1443,19 @@ where
         }
     }
 
-    send_via_orchestration_with_runner(&mut run_cli, req)
+    send_via_orchestration_with_runner(&mut run_cli, req, inbox_max_attempts, inbox_retry_delay)
+}
+
+fn deliver_to_orca_with_runner<F>(req: &DeliverRequest, run_cli: F) -> Result<Value>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    deliver_to_orca_with_options(
+        req,
+        INBOX_LOOKUP_MAX_ATTEMPTS,
+        INBOX_LOOKUP_RETRY_DELAY,
+        run_cli,
+    )
 }
 
 pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
@@ -2618,5 +2867,236 @@ mod tests {
             !timeout_body_path.expect("expected timeout --body-file path").exists(),
             "temp body file must be removed after timeout"
         );
+    }
+
+    #[test]
+    fn extract_orchestration_chat_id_and_message_id_support_all_compat_fields() {
+        let sample_id = "11111111-2222-3333-4444-555555555555";
+        let cases = vec![
+            json!({ "ok": true, "result": { "chatId": format!("orca_session_id:{sample_id}") } }),
+            json!({ "ok": true, "result": { "chat": { "id": format!("chat:{sample_id}") } } }),
+            json!({ "ok": true, "result": { "sessionId": sample_id } }),
+            json!({ "ok": true, "result": { "orcaSessionId": format!("orca_session_id:{sample_id}") } }),
+            json!({ "ok": true, "result": { "conversationId": sample_id } }),
+            json!({ "ok": true, "result": { "targetChatId": sample_id } }),
+            json!({ "ok": true, "result": { "to": format!("orca_session_id:{sample_id}") } }),
+            json!({ "ok": true, "result": { "to_handle": format!("orca_session_id:{sample_id}") } }),
+            json!({ "ok": true, "result": { "toHandle": sample_id } }),
+            json!({ "ok": true, "result": { "recipient": format!("orca_session_id:{sample_id}") } }),
+            json!({ "ok": true, "result": { "message": { "to": format!("orca_session_id:{sample_id}") } } }),
+            json!({ "ok": true, "result": { "message": { "to_handle": format!("orca_session_id:{sample_id}") } } }),
+            json!({ "ok": true, "result": { "message": { "toHandle": sample_id } } }),
+        ];
+        for case in cases {
+            assert_eq!(
+                extract_orchestration_chat_id(&case).as_deref(),
+                Some(sample_id),
+                "failed to extract from {case}"
+            );
+        }
+
+        // Reject non-chat handles such as run: / bot:
+        assert_eq!(
+            extract_orchestration_chat_id(&json!({ "ok": true, "result": { "to_handle": "run:run_demo" } })),
+            None
+        );
+        assert_eq!(
+            extract_orchestration_chat_id(&json!({ "ok": true, "result": { "to": "bot:demo_bot" } })),
+            None
+        );
+
+        assert_eq!(
+            extract_orchestration_message_id(&json!({ "ok": true, "result": { "messageId": " msg_demo_001 " } })).as_deref(),
+            Some("msg_demo_001")
+        );
+        assert_eq!(
+            extract_orchestration_message_id(&json!({ "ok": true, "result": { "id": "msg_demo_002" } })).as_deref(),
+            Some("msg_demo_002")
+        );
+        assert_eq!(
+            extract_orchestration_message_id(&json!({ "ok": true, "result": { "message": { "id": "msg_demo_003" } } })).as_deref(),
+            Some("msg_demo_003")
+        );
+        assert_eq!(
+            extract_orchestration_message_id(&json!({ "ok": true, "result": { "messageId": "   " } })),
+            None
+        );
+
+        let args = build_orchestration_send_args("bot_demo", "测试主题", "/tmp/body.md", "new_chat", None);
+        assert!(!args.iter().any(|a| a == "--full"));
+    }
+
+    #[test]
+    fn extract_chat_id_from_inbox_handles_full_compact_and_concurrent_same_subject() {
+        let full_inbox = json!({
+            "ok": true,
+            "result": {
+                "messages": [
+                    {
+                        "id": "msg_demo_a",
+                        "subject": "@研发分身 HI",
+                        "to_handle": "orca_session_id:aaaaaaaa-1111-2222-3333-444444444444",
+                        "read": 1
+                    },
+                    {
+                        "id": "msg_demo_b",
+                        "subject": "@研发分身 HI",
+                        "to_handle": "orca_session_id:bbbbbbbb-1111-2222-3333-444444444444",
+                        "read": 0
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_chat_id_from_inbox(&full_inbox, "msg_demo_a").as_deref(),
+            Some("aaaaaaaa-1111-2222-3333-444444444444")
+        );
+        assert_eq!(
+            extract_chat_id_from_inbox(&full_inbox, "msg_demo_b").as_deref(),
+            Some("bbbbbbbb-1111-2222-3333-444444444444")
+        );
+        assert_eq!(extract_chat_id_from_inbox(&full_inbox, "msg_missing"), None);
+
+        let compact_inbox = json!({
+            "ok": true,
+            "result": {
+                "messages": [
+                    {
+                        "id": "msg_compact_1",
+                        "subject": "@研发分身 HI",
+                        "to": "orca_session_id:cccccccc-1111-2222-3333-444444444444",
+                        "handled": true
+                    },
+                    {
+                        "id": "msg_camel_2",
+                        "subject": "@研发分身 HI",
+                        "toHandle": "dddddddd-1111-2222-3333-444444444444",
+                        "handled": false
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_chat_id_from_inbox(&compact_inbox, "msg_compact_1").as_deref(),
+            Some("cccccccc-1111-2222-3333-444444444444")
+        );
+        assert_eq!(
+            extract_chat_id_from_inbox(&compact_inbox, "msg_camel_2").as_deref(),
+            Some("dddddddd-1111-2222-3333-444444444444")
+        );
+    }
+
+    #[test]
+    fn deliver_to_orca_resolves_chat_id_via_inbox_retry_and_bot_chats_diff_fallback() {
+        let new_req = DeliverRequest {
+            bot_id: "bot_demo_1".to_owned(),
+            bot_name: "研发分身".to_owned(),
+            mode: "new_chat".to_owned(),
+            subject: "@研发分身 HI".to_owned(),
+            prompt: "你好".to_owned(),
+            retry_request_id: None,
+        };
+
+        // 1. send returns messageId only -> inbox --full misses once, hits on 2nd attempt
+        let mut inbox_attempts = 0usize;
+        let resp = deliver_to_orca_with_options(&new_req, 3, Duration::ZERO, |args, _| {
+            if args.first().map(String::as_str) == Some("bot") {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "chats": [{ "id": "home-chat-1", "home": true, "closed": false }] } }).to_string(),
+                    stderr: String::new(),
+                });
+            }
+            if args.first().map(String::as_str) == Some("orchestration")
+                && args.get(1).map(String::as_str) == Some("send")
+            {
+                assert!(!args.iter().any(|a| a == "--full"));
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "messageId": "msg_demo_retry", "next": "Check inbox" } }).to_string(),
+                    stderr: String::new(),
+                });
+            }
+            if args.first().map(String::as_str) == Some("orchestration")
+                && args.get(1).map(String::as_str) == Some("inbox")
+            {
+                assert!(args.iter().any(|a| a == "--full"));
+                inbox_attempts += 1;
+                let messages = if inbox_attempts == 1 {
+                    json!([])
+                } else {
+                    json!([{ "id": "msg_demo_retry", "to_handle": "orca_session_id:11111111-2222-3333-4444-555555555555" }])
+                };
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "messages": messages } }).to_string(),
+                    stderr: String::new(),
+                });
+            }
+            panic!("unexpected cli args: {args:?}");
+        })
+        .expect("inbox retry delivery should succeed");
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["chatId"], "11111111-2222-3333-4444-555555555555");
+        assert_eq!(resp["messageId"], "msg_demo_retry");
+        assert_eq!(inbox_attempts, 2);
+
+        // 2. Layer 3 bot chats diff fallback: single new non-home accepted; 0 / 2 / home-only rejected
+        let run_diff_case = |after_chats: Value| {
+            let mut chats_calls = 0usize;
+            deliver_to_orca_with_options(&new_req, 2, Duration::ZERO, |args, _| {
+                if args.first().map(String::as_str) == Some("bot") {
+                    chats_calls += 1;
+                    let chats = if chats_calls == 1 {
+                        json!([
+                            { "id": "home-chat-1", "home": true, "closed": false },
+                            { "id": "old-chat-1", "home": false, "closed": false }
+                        ])
+                    } else {
+                        after_chats.clone()
+                    };
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({ "ok": true, "result": { "chats": chats } }).to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                if args.get(1).map(String::as_str) == Some("send") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({ "ok": true, "result": { "messageId": "msg_demo_diff" } }).to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "messages": [] } }).to_string(),
+                    stderr: String::new(),
+                })
+            })
+            .expect("diff fallback should return ok json")
+        };
+
+        let single_hit = run_diff_case(json!([
+            { "id": "home-chat-1", "home": true, "closed": false },
+            { "id": "old-chat-1", "home": false, "closed": false },
+            { "id": "new-chat-only-1", "home": false, "closed": false }
+        ]));
+        assert_eq!(single_hit["chatId"], "new-chat-only-1");
+
+        let zero_new = run_diff_case(json!([
+            { "id": "home-chat-1", "home": true, "closed": false },
+            { "id": "old-chat-1", "home": false, "closed": false },
+            { "id": "home-chat-2", "home": true, "closed": false }
+        ]));
+        assert!(zero_new["chatId"].is_null());
+
+        let two_new = run_diff_case(json!([
+            { "id": "home-chat-1", "home": true, "closed": false },
+            { "id": "old-chat-1", "home": false, "closed": false },
+            { "id": "new-chat-a", "home": false, "closed": false },
+            { "id": "new-chat-b", "home": false, "closed": false }
+        ]));
+        assert!(two_new["chatId"].is_null());
     }
 }
