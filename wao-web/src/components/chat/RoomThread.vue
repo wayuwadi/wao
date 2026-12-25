@@ -2694,7 +2694,7 @@ async function jump(seq: number, imageIndex?: number, keepPanel = false) {
   const el = stream.value?.querySelector('[data-seq="' + seq + '"]')
   if (el) {
     highlight.value = seq
-    highlightTimer = setTimeout(() => { highlight.value = 0 }, 1800)
+    highlightTimer = setTimeout(() => { highlight.value = 0 }, 2400)
     const image = imageIndex === undefined ? null : el.querySelector<HTMLButtonElement>(`[data-attachment-index="${imageIndex}"]`)
     image?.focus({ preventScroll: true })
     const target = image ?? el
@@ -2710,7 +2710,8 @@ function locateMessage(seq: number) {
   }
   focusedMessage = seq
   cancelPendingAnchorRestore()
-  void jump(seq).finally(() => {
+  const runner = rows.value.some(m => m.seq === seq) ? jump(seq) : locateHistory(seq)
+  void runner.finally(() => {
     if (active()) emit('located-message', seq)
   })
 }

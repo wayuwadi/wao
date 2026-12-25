@@ -32,6 +32,24 @@ public interface ConversationConversionMapper {
 
     record RoomSeq(String roomId, long seq) {}
 
+    record SourceRoomAccess(
+            String roomId,
+            boolean direct,
+            String roomTitle,
+            long lastSeq,
+            boolean dissolved,
+            String roomKind,
+            Long joinedSeq) {}
+
+    record SourceMessageSnippet(
+            long seq,
+            String body,
+            String fileName,
+            String mediaType,
+            boolean recalled,
+            String firstAttachmentName,
+            String firstAttachmentMediaType) {}
+
     @Select("""
             <script>
             SELECT c.id, c.room_id, c.seq, c.kind, c.creator_id,
@@ -221,4 +239,63 @@ public interface ConversationConversionMapper {
 
     @Select("SELECT EXISTS(SELECT 1 FROM task_member_access WHERE task_id = #{taskId} AND member_id = #{memberId})")
     boolean hasTaskAccess(@Param("taskId") String taskId, @Param("memberId") String memberId);
+
+    @Select("""
+            <script>
+            SELECT DISTINCT room_id, seq
+            FROM im_message_conversion
+            WHERE kind IN
+              <foreach collection="kinds" item="k" open="(" close=")" separator=",">#{k}</foreach>
+              AND target_id = #{targetId}
+              AND status &lt;&gt; 'revoked'
+            ORDER BY seq ASC
+            </script>
+            """)
+    List<RoomSeq> findOrderedRoomSeqsByKindsAndTarget(
+            @Param("kinds") Collection<String> kinds, @Param("targetId") String targetId);
+
+    @Select("""
+            SELECT r.id AS room_id,
+                   r.direct_key IS NOT NULL AS direct,
+                   r.title AS room_title,
+                   r.last_seq,
+                   r.dissolved,
+                   COALESCE(NULLIF(r.room_kind, ''), CASE WHEN r.direct_key IS NOT NULL THEN 'direct' ELSE 'group' END) AS room_kind,
+                   p.joined_seq
+            FROM im_room r
+            LEFT JOIN im_participant p ON p.room_id = r.id AND p.member_id = #{viewer}
+            WHERE r.id = #{roomId}
+            """)
+    SourceRoomAccess findSourceRoomAccess(@Param("roomId") String roomId, @Param("viewer") String viewer);
+
+    @Select("""
+            SELECT m.name
+            FROM im_participant p
+            JOIN member m ON m.id = p.member_id
+            WHERE p.room_id = #{roomId} AND p.member_id <> #{viewer}
+            ORDER BY p.member_id
+            LIMIT 1
+            """)
+    String findDirectPeerName(@Param("roomId") String roomId, @Param("viewer") String viewer);
+
+    @Select("""
+            SELECT m.seq,
+                   m.body,
+                   m.file_name,
+                   m.media_type,
+                   m.recalled,
+                   (SELECT f.file_name
+                    FROM im_message_attachment f
+                    WHERE f.room_id = m.room_id AND f.seq = m.seq
+                    ORDER BY f.idx
+                    LIMIT 1) AS first_attachment_name,
+                   (SELECT f.media_type
+                    FROM im_message_attachment f
+                    WHERE f.room_id = m.room_id AND f.seq = m.seq
+                    ORDER BY f.idx
+                    LIMIT 1) AS first_attachment_media_type
+            FROM im_message m
+            WHERE m.room_id = #{roomId} AND m.seq = #{seq}
+            """)
+    SourceMessageSnippet findSourceMessageSnippet(@Param("roomId") String roomId, @Param("seq") long seq);
 }

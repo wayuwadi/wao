@@ -5,10 +5,13 @@ import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.KbEntity;
 import cn.wayuwa.wao.dto.MessageConversionDto;
+import cn.wayuwa.wao.dto.TaskSourceMessageDto;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.DocMeta;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.RoomSeq;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.Row;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.SourceMessageSnippet;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.SourceRoomAccess;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
@@ -45,6 +48,7 @@ import org.springframework.util.StringUtils;
 public class ConversationConversionService {
     private static final int MAX_BATCH_SEQS = 60;
     private static final int MAX_TITLE_CHARS = 40;
+    private static final int MAX_SNIPPET_CHARS = 80;
     private static final int MAX_ORCA_LABEL_CHARS = 24;
     private static final String ABANDONED_STATUS = "已放弃";
     private static final String REVOKED_STATUS = "revoked";
@@ -259,6 +263,85 @@ public class ConversationConversionService {
             }
         }
         return result;
+    }
+
+    /**
+     * 按任务/待办 ID 反查来源聊天消息元数据（供待办详情顶部跳回原消息胶囊使用）。
+     *
+     * <p>调用方需先完成当前成员对该任务本身的可见性校验。无关联记录返回 {@code null}；
+     * 若当前成员非该房间活跃成员、会话已解散、消息在入群前或原消息已撤回/删除，
+     * 返回不可跳转状态且绝不泄露房间名、roomId、seq 或正文片段。
+     */
+    @Transactional(readOnly = true)
+    public TaskSourceMessageDto findTaskSourceMessage(String viewer, String taskId) {
+        if (!StringUtils.hasText(viewer) || !StringUtils.hasText(taskId)) {
+            return null;
+        }
+        List<RoomSeq> refs = conversions.findOrderedRoomSeqsByKindsAndTarget(TASK_KINDS, taskId.trim());
+        if (refs == null || refs.isEmpty()) {
+            return null;
+        }
+        String fallbackReason = "no_access";
+        for (RoomSeq ref : refs) {
+            if (ref == null || !StringUtils.hasText(ref.roomId()) || ref.seq() <= 0) {
+                continue;
+            }
+            SourceRoomAccess room = conversions.findSourceRoomAccess(ref.roomId(), viewer);
+            if (room == null
+                    || room.dissolved()
+                    || "topic".equals(room.roomKind())
+                    || room.joinedSeq() == null
+                    || ref.seq() <= room.joinedSeq()
+                    || ref.seq() > room.lastSeq()) {
+                continue;
+            }
+            SourceMessageSnippet msg = conversions.findSourceMessageSnippet(ref.roomId(), ref.seq());
+            if (msg == null || msg.recalled()) {
+                fallbackReason = "recalled";
+                continue;
+            }
+            String roomTitle = resolveSourceRoomTitle(room, viewer);
+            String snippet = buildSourceMessageSnippet(msg);
+            return TaskSourceMessageDto.accessible(room.roomId(), ref.seq(), roomTitle, snippet);
+        }
+        return TaskSourceMessageDto.inaccessible(fallbackReason);
+    }
+
+    private String resolveSourceRoomTitle(SourceRoomAccess room, String viewer) {
+        if (room.direct()) {
+            String peer = conversions.findDirectPeerName(room.roomId(), viewer);
+            if (StringUtils.hasText(peer)) {
+                return truncate(peer, MAX_TITLE_CHARS);
+            }
+            if (StringUtils.hasText(room.roomTitle())) {
+                return truncate(room.roomTitle(), MAX_TITLE_CHARS);
+            }
+            return "私聊";
+        }
+        if (StringUtils.hasText(room.roomTitle())) {
+            return truncate(room.roomTitle(), MAX_TITLE_CHARS);
+        }
+        return "群聊";
+    }
+
+    private static String buildSourceMessageSnippet(SourceMessageSnippet msg) {
+        String body = msg.body() == null ? "" : msg.body().replaceAll("\\s+", " ").trim();
+        if (!body.isEmpty()) {
+            return truncate(body, MAX_SNIPPET_CHARS);
+        }
+        String mediaType = StringUtils.hasText(msg.mediaType())
+                ? msg.mediaType()
+                : msg.firstAttachmentMediaType();
+        if (StringUtils.hasText(mediaType) && mediaType.toLowerCase(Locale.ROOT).startsWith("image/")) {
+            return "[图片]";
+        }
+        String fileName = StringUtils.hasText(msg.fileName())
+                ? msg.fileName()
+                : msg.firstAttachmentName();
+        if (StringUtils.hasText(fileName)) {
+            return truncate("[文件] " + fileName.trim(), MAX_SNIPPET_CHARS);
+        }
+        return "[消息]";
     }
 
     /** 按指定序号列表增量读取当前成员可见的转存标识（用于收到 SSE 事件后局部刷新）。 */

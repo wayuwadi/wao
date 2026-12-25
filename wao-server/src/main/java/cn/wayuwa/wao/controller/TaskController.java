@@ -9,6 +9,8 @@ import cn.wayuwa.wao.dto.CreateCommentRequest;
 import cn.wayuwa.wao.dto.CreateTaskRequest;
 import cn.wayuwa.wao.dto.PatchTaskRequest;
 import cn.wayuwa.wao.dto.TaskDto;
+import cn.wayuwa.wao.dto.TaskSourceMessageDto;
+import cn.wayuwa.wao.service.ConversationConversionService;
 import cn.wayuwa.wao.service.TaskService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -29,10 +31,15 @@ public class TaskController {
 
     private final TaskService taskService;
     private final CurrentMember currentMember;
+    private final ConversationConversionService conversionService;
 
-    public TaskController(TaskService taskService, CurrentMember currentMember) {
+    public TaskController(
+            TaskService taskService,
+            CurrentMember currentMember,
+            ConversationConversionService conversionService) {
         this.taskService = taskService;
         this.currentMember = currentMember;
+        this.conversionService = conversionService;
     }
 
     @GetMapping
@@ -43,6 +50,14 @@ public class TaskController {
     @GetMapping("/{id}")
     public ApiResponse<TaskDto> get(@PathVariable String id, HttpServletRequest http) {
         return ApiResponse.ok(taskService.get(id, currentMember.idOr(http, "wg")));
+    }
+
+    /** 反查该待办/任务的来源聊天消息元数据；无关联记录返回 null，无权或原消息已撤回返回不可跳转态且不泄密。 */
+    @GetMapping("/{id}/source-message")
+    public ApiResponse<TaskSourceMessageDto> sourceMessage(@PathVariable String id, HttpServletRequest http) {
+        String viewer = currentMember.idOr(http, "wg");
+        taskService.get(id, viewer);
+        return ApiResponse.ok(conversionService.findTaskSourceMessage(viewer, id));
     }
 
     @PostMapping

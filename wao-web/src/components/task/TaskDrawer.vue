@@ -22,6 +22,7 @@ const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/Markdo
 import InlineSubtasks from '@/components/task/InlineSubtasks.vue'
 import TaskHashLabels from './TaskHashLabels.vue'
 import TaskLabelEditor from '@/components/task/TaskLabelEditor.vue'
+import TodoSourceMessagePill from '@/components/todo/TodoSourceMessagePill.vue'
 import { commentParts } from '@/utils/taskCommentContent'
 import TaskDetailLayout from '@/components/task/TaskDetailLayout.vue'
 import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
@@ -1200,6 +1201,7 @@ async function uploadAttachment(event: Event) {
         :subtask-count="detailSubtaskCount"
       >
         <template #heading>
+          <TodoSourceMessagePill v-if="!openSub" :task-id="task.id" @navigate="close" />
           <div class="main detail-title">
             <textarea v-if="openSub" ref="subTitleArea" class="title-input" :class="{ done: openSub.done }" rows="1" :value="openSub.text" aria-label="子任务名称" placeholder="子任务名称" @input="editSubTitle" @keydown.enter.prevent></textarea>
             <textarea v-else ref="taskTitleArea" class="title-input" rows="1" :value="task.title" aria-label="任务名称" @input="editTitle"></textarea>
