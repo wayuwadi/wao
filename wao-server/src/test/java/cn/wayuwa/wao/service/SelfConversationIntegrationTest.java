@@ -286,5 +286,21 @@ class SelfConversationIntegrationTest {
         mvc.perform(put("/api/conversations/self"))
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(jsonPath("$.code").value(40500));
+
+        // 5. 仅剩单成员的普通双人私聊（direct_key 非本人单人哈希）不得误判为 selfChat
+        jdbc.update("""
+                INSERT INTO im_room(id,room_kind,direct_key,title,owner_id,last_seq,updated_at) VALUES
+                ('lone0000000000000000000000000001','direct','pairkey000000000000000000000000000000000000000000000000000000002','','wg',0,CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("INSERT INTO im_participant(room_id,member_id,joined_seq,read_seq) VALUES ('lone0000000000000000000000000001','wg',0,0)");
+        Access lonePairAccess = mapper.access("lone0000000000000000000000000001", "wg");
+        assertThat(lonePairAccess).isNotNull();
+        assertThat(lonePairAccess.direct()).isTrue();
+        assertThat(lonePairAccess.selfChat()).isFalse();
+        Room lonePairRoom = mapper.rooms("wg").stream()
+                .filter(r -> r.id().equals("lone0000000000000000000000000001"))
+                .findFirst().orElseThrow();
+        assertThat(lonePairRoom.direct()).isTrue();
+        assertThat(lonePairRoom.isSelfChat()).isFalse();
     }
 }
