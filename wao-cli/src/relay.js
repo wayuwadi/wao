@@ -50,6 +50,17 @@ const DEFAULT_GROUP_MENTION_GUARDRAIL =
 const GROUP_MENTION_WAIT_TIMEOUT_SEC = 300
 const GROUP_MENTION_READ_POLL_MS = 1500
 const GROUP_MENTION_MAX_READ_POLLS = 120
+const INBOX_LOOKUP_RETRIES = 2
+const INBOX_LOOKUP_RETRY_DELAY_MS = 250
+const WORKING_STATES = new Set([
+  'working',
+  'running',
+  'queued',
+  'starting',
+  'busy',
+  'pending',
+  'in_progress',
+])
 
 const ALLOWED_ORCA_ENV_KEYS = new Set([
   'HOME',
@@ -1536,20 +1547,137 @@ function extractCliError(out, secrets = []) {
   }
 }
 
-function extractOrchestrationChatId(parsed) {
-  const result = parsed?.result
-  if (!result || typeof result !== 'object') return null
+export function extractOrchestrationChatId(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null
+  const result = parsed.result && typeof parsed.result === 'object' ? parsed.result : parsed
   for (const candidate of [
     result.chatId,
     result.chat?.id,
     result.sessionId,
+    result.orcaSessionId,
     result.conversationId,
     result.targetChatId,
+    result.to,
+    result.to_handle,
+    result.toHandle,
+    result.recipient,
+    result.message?.to,
+    result.message?.to_handle,
+    result.message?.toHandle,
   ]) {
     const cid = normalizeChatId(candidate)
     if (cid) return cid
   }
   return null
+}
+
+export function extractOrchestrationMessageId(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null
+  const result = parsed.result && typeof parsed.result === 'object' ? parsed.result : parsed
+  for (const candidate of [
+    result.messageId,
+    result.message_id,
+    result.id,
+    result.message?.id,
+    parsed.messageId,
+    parsed.message_id,
+    parsed.id,
+    parsed.message?.id,
+  ]) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim()
+    }
+  }
+  return null
+}
+
+async function lookupChatIdByMessageId(exe, messageId, runnerOpts, cliRunner = runOrcaCli) {
+  if (!messageId) return null
+  const retries = Math.max(
+    0,
+    Math.floor(
+      runnerOpts?.inboxRetries !== undefined && Number.isFinite(Number(runnerOpts.inboxRetries))
+        ? Number(runnerOpts.inboxRetries)
+        : INBOX_LOOKUP_RETRIES,
+    ),
+  )
+  const retryDelayMs = Math.max(
+    0,
+    Math.floor(
+      runnerOpts?.inboxRetryDelayMs !== undefined && Number.isFinite(Number(runnerOpts.inboxRetryDelayMs))
+        ? Number(runnerOpts.inboxRetryDelayMs)
+        : INBOX_LOOKUP_RETRY_DELAY_MS,
+    ),
+  )
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (runnerOpts?.signal?.aborted) {
+      throw createRelayAbortError()
+    }
+    const out = await cliRunner(
+      exe,
+      ['orchestration', 'inbox', '--environment', 'local', '--limit', '30', '--full', '--json'],
+      { ...runnerOpts, timeoutMs: DISCOVERY_TIMEOUT_MS },
+    )
+    if (out.aborted || runnerOpts?.signal?.aborted) {
+      throw createRelayAbortError()
+    }
+    if (out.success) {
+      try {
+        const parsed = JSON.parse(out.stdout)
+        const messages =
+          parsed?.ok === true && Array.isArray(parsed?.result?.messages)
+            ? parsed.result.messages
+            : Array.isArray(parsed?.messages)
+              ? parsed.messages
+              : null
+        if (messages) {
+          for (const msg of messages) {
+            if (String(msg?.id || '').trim() !== messageId) continue
+            for (const candidate of [msg?.to_handle, msg?.to, msg?.toHandle]) {
+              const cid = normalizeChatId(candidate)
+              if (cid) return cid
+            }
+          }
+        }
+      } catch {
+        /* retry or give up */
+      }
+    }
+    if (attempt < retries) {
+      await sleep(retryDelayMs, runnerOpts?.signal)
+    }
+  }
+  return null
+}
+
+async function listBotNonHomeChatIds(exe, botId, runnerOpts, cliRunner = runOrcaCli) {
+  if (!botId) return null
+  if (runnerOpts?.signal?.aborted) {
+    throw createRelayAbortError()
+  }
+  const out = await cliRunner(
+    exe,
+    ['bot', 'chats', '--environment', 'local', '--bot', botId, '--json'],
+    { ...runnerOpts, timeoutMs: DISCOVERY_TIMEOUT_MS },
+  )
+  if (out.aborted || runnerOpts?.signal?.aborted) {
+    throw createRelayAbortError()
+  }
+  if (!out.success) return null
+  try {
+    const parsed = JSON.parse(out.stdout)
+    if (parsed?.ok !== true || !Array.isArray(parsed?.result?.chats)) return null
+    const ids = new Set()
+    for (const chat of parsed.result.chats) {
+      if (chat?.home === true || chat?.closed === true) continue
+      const cid = normalizeChatId(chat?.id)
+      if (cid) ids.add(cid)
+    }
+    return ids
+  } catch {
+    return null
+  }
 }
 
 async function findHomeChatId(exe, botName, runnerOpts, cliRunner = runOrcaCli) {
@@ -1598,6 +1726,7 @@ export function buildOrchestrationSendArgs({
     '--body-file',
     bodyPath,
     '--json',
+    '--full',
   ]
   if (chatId) {
     args.push('--chat', chatId)
@@ -1634,23 +1763,75 @@ function extractTextFromEntry(entry) {
   return ''
 }
 
-export function extractLatestAssistantReply(readPayload) {
+function isAssistantRole(role) {
+  return ['assistant', 'bot', 'model', 'agent'].includes(role)
+}
+
+function isUserRole(role) {
+  return ['user', 'human', 'sender'].includes(role)
+}
+
+function entryMatchesMessageId(entry, messageId) {
+  if (!entry || typeof entry !== 'object' || !messageId) return false
+  for (const field of ['messageId', 'message_id', 'id']) {
+    if (typeof entry[field] === 'string' && entry[field].trim() === messageId) return true
+  }
+  const text = extractTextFromEntry(entry)
+  return Boolean(text && text.includes(messageId))
+}
+
+export function extractLatestAssistantReply(
+  readPayload,
+  { anchorMessageId = null, allowFallbackWithoutAnchor = true } = {},
+) {
   const result = readPayload?.result ?? readPayload
   if (!result || typeof result !== 'object') return { working: false, reply: '' }
-  const state = String(result.state || result.status || '').toLowerCase()
-  const working = state === 'working' || state === 'running' || state === 'queued'
+  const state = String(result.state || result.status || '').trim().toLowerCase()
+  const working = WORKING_STATES.has(state)
+  const anchor =
+    typeof anchorMessageId === 'string' && anchorMessageId.trim() ? anchorMessageId.trim() : null
+
+  const lists = [result.entries, result.messages, result.turns, result.items]
+  if (anchor) {
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue
+      let anchorIdx = -1
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i]
+        const role = String(item?.role || item?.authorRole || item?.type || '').toLowerCase()
+        if (isUserRole(role) && entryMatchesMessageId(item, anchor)) {
+          anchorIdx = i
+          break
+        }
+      }
+      if (anchorIdx >= 0) {
+        for (let i = list.length - 1; i > anchorIdx; i--) {
+          const item = list[i]
+          const role = String(item?.role || item?.authorRole || item?.type || '').toLowerCase()
+          if (isAssistantRole(role)) {
+            const text = extractTextFromEntry(item)
+            if (text) return { working, reply: text }
+          }
+        }
+        return { working, reply: '' }
+      }
+    }
+    if (!allowFallbackWithoutAnchor) {
+      return { working, reply: '' }
+    }
+  }
+
   for (const directField of ['reply', 'lastReply', 'assistantText']) {
     if (typeof result[directField] === 'string' && result[directField].trim()) {
       return { working, reply: result[directField].trim() }
     }
   }
-  const lists = [result.messages, result.entries, result.turns, result.items]
   for (const list of lists) {
     if (!Array.isArray(list)) continue
     for (let i = list.length - 1; i >= 0; i--) {
       const item = list[i]
       const role = String(item?.role || item?.authorRole || item?.type || '').toLowerCase()
-      if (['assistant', 'bot', 'model', 'agent'].includes(role)) {
+      if (isAssistantRole(role)) {
         const text = extractTextFromEntry(item)
         if (text) return { working, reply: text }
       }
@@ -1666,6 +1847,11 @@ async function sendViaOrchestration(exe, req, runnerOpts, cliRunner = runOrcaCli
   const bodyText = req.skipOneWayNote || req.prompt.includes(ONE_WAY_NOTE)
     ? req.prompt
     : `${req.prompt.trimEnd()}\n\n${ONE_WAY_NOTE}`
+  const isNewChat = !req.chatId && req.mode === 'new_chat'
+  const beforeChatIds =
+    isNewChat && req.botId
+      ? await listBotNonHomeChatIds(exe, req.botId, runnerOpts, cliRunner)
+      : null
 
   const tempDir = await mkdtemp(join(tmpdir(), 'wao-relay-body-'))
   const bodyPath = join(tempDir, 'body.md')
@@ -1696,10 +1882,28 @@ async function sendViaOrchestration(exe, req, runnerOpts, cliRunner = runOrcaCli
       try {
         const parsed = JSON.parse(out.stdout)
         if (parsed?.ok === true) {
+          const messageId = extractOrchestrationMessageId(parsed)
+          // Layer 1: 直接从 send 响应提取会话标识
+          let chatId = extractOrchestrationChatId(parsed) || normalizeChatId(req.chatId) || null
+          // Layer 2: Orca 1.4.321+ 仅返回 messageId 时，从 orchestration inbox 反查精确会话
+          if (!chatId && messageId) {
+            chatId = await lookupChatIdByMessageId(exe, messageId, runnerOpts, cliRunner)
+          }
+          // Layer 3: 仅限 --chat new 且前两层均未命中时，通过 bot chats 前后差集精确唯一匹配
+          if (!chatId && isNewChat && req.botId && beforeChatIds !== null) {
+            const afterChatIds = await listBotNonHomeChatIds(exe, req.botId, runnerOpts, cliRunner)
+            if (afterChatIds !== null) {
+              const added = [...afterChatIds].filter((id) => !beforeChatIds.has(id))
+              if (added.length === 1) {
+                chatId = added[0]
+              }
+            }
+          }
           return {
             ok: true,
             channel: 'orchestration_send',
-            chatId: extractOrchestrationChatId(parsed) || req.chatId || null,
+            chatId,
+            messageId,
             requestId: extractRequestId(parsed),
           }
         }
@@ -1724,10 +1928,12 @@ export async function deliverGroupMentionToOrca(
     waitTimeoutSec = GROUP_MENTION_WAIT_TIMEOUT_SEC,
     readPollMs = GROUP_MENTION_READ_POLL_MS,
     maxReadPolls = GROUP_MENTION_MAX_READ_POLLS,
+    inboxRetries,
+    inboxRetryDelayMs,
     signal,
   } = {},
 ) {
-  const runnerOpts = { env, platform, signal }
+  const runnerOpts = { env, platform, signal, inboxRetries, inboxRetryDelayMs }
   const previousChatId = normalizeChatId(req.previousChatId)
   let sendResult = null
 
@@ -1827,6 +2033,10 @@ export async function deliverGroupMentionToOrca(
     }
   }
 
+  const anchorMessageId =
+    sendResult.channel === 'orchestration_send' ? sendResult.messageId || null : null
+  const allowFallbackWithoutAnchor = !previousChatId
+
   for (let attempt = 0; attempt < Math.max(1, maxReadPolls); attempt++) {
     if (signal?.aborted) {
       throw createRelayAbortError()
@@ -1851,11 +2061,14 @@ export async function deliverGroupMentionToOrca(
     if (readOut.success) {
       try {
         const parsed = JSON.parse(readOut.stdout)
-        const extracted = extractLatestAssistantReply(parsed)
+        const extracted = extractLatestAssistantReply(parsed, {
+          anchorMessageId,
+          allowFallbackWithoutAnchor,
+        })
         if (!extracted.working && extracted.reply) {
           return { ok: true, chatId, replyText: extracted.reply, channel: sendResult.channel }
         }
-        if (!extracted.working && !extracted.reply && sendResult.requestId) {
+        if (!extracted.working && !extracted.reply && sendResult.requestId && !anchorMessageId) {
           break
         }
       } catch {
@@ -1873,9 +2086,16 @@ export async function deliverGroupMentionToOrca(
 export async function deliverToOrca(
   exe,
   req,
-  { env = process.env, platform = process.platform, cliRunner = runOrcaCli, signal } = {},
+  {
+    env = process.env,
+    platform = process.platform,
+    cliRunner = runOrcaCli,
+    inboxRetries,
+    inboxRetryDelayMs,
+    signal,
+  } = {},
 ) {
-  const runnerOpts = { env, platform, signal }
+  const runnerOpts = { env, platform, signal, inboxRetries, inboxRetryDelayMs }
 
   if (req.mode === 'home' && req.prompt.length <= AGENT_SEND_MAX_PROMPT_CHARS) {
     const homeChatId = await findHomeChatId(exe, req.botName, runnerOpts, cliRunner)
