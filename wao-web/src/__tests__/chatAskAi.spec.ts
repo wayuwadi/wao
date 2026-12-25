@@ -287,12 +287,21 @@ describe('RoomThread ask-ai integration', () => {
     })
     await router.push('/communication')
 
+    const askMenuItems: Array<{ label: string; run: () => unknown }> = []
     const wrapper = mount(RoomThread, {
       props: { room, people, contacts: [], title: '娃弟', visible: true },
       global: {
         plugins: [pinia, router],
         stubs: {
-          ContextActionMenu: { template: '<div />', methods: { close() {}, openAt() {} } },
+          ContextActionMenu: {
+            template: '<div />',
+            methods: {
+              close() {},
+              openAt(_ev: unknown, _label: string, items: Array<{ label: string; run: () => unknown }>) {
+                askMenuItems.splice(0, askMenuItems.length, ...items)
+              },
+            },
+          },
           ChatAvatarImage: true,
           ChatRichEditor: true,
           GroupConversationTabs: true,
@@ -330,10 +339,14 @@ describe('RoomThread ask-ai integration', () => {
     // 有进行中 AI 任务时轮询周期收紧到 1500ms
     expect(pollerDelayCapture.getDelay?.()).toBe(1500)
 
-    // 一键点击悬浮「问 AI」，防连点：第二次点击不重复发请求
-    const askBtn = wrapper.get('[data-seq="1"] .im-hover-tools button[aria-label="问 AI"]')
-    await askBtn.trigger('click')
-    await askBtn.trigger('click')
+    // 点击悬浮「更多」菜单中的「问 AI」，防连点：第二次点击不重复发请求
+    await wrapper.get('[data-seq="1"] .im-hover-tools button[aria-label="更多操作"]').trigger('click')
+    await flushPromises()
+    const askItem = askMenuItems.find((item) => item.label === '问 AI')
+    expect(askItem).toBeTruthy()
+    void askItem!.run()
+    void askItem!.run()
+    await flushPromises()
     expect(askSpy).toHaveBeenCalledTimes(1)
     expect(askSpy).toHaveBeenCalledWith('r1', 1, expect.objectContaining({ webSearch: true, forceNew: false }))
 

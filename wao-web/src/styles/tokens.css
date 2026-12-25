@@ -1035,9 +1035,9 @@
   --wao-subtask-pill-collapsed-hover-bg: rgba(60, 230, 255, 0.28);
   --wao-subtask-pill-collapsed-hover-border: rgba(60, 230, 255, 0.66);
 
-  /* 品牌电靛主色 + 冰青高光文字 */
-  --wao-primary: #5b6ef8;
-  --wao-primary-hover: #6e80ff;
+  /* 品牌电靛主色 + 冰青高光文字（确保三主题主按钮普通/悬停态均满足 WCAG AA ≥ 4.5:1） */
+  --wao-primary: #4e60e2;
+  --wao-primary-hover: #4253cf;
   --wao-primary-text: #7cecff;
   --wao-link: #5ce1ff;
   --wao-link-hover-bg: rgba(60, 230, 255, 0.14);
@@ -1045,7 +1045,7 @@
   --wao-primary-soft-2: rgba(91, 110, 248, 0.22);
   --wao-primary-tint: #121d38;
   --wao-primary-line: rgba(60, 230, 255, 0.34);
-  --wao-on-primary: #f5f8ff;
+  --wao-on-primary: #ffffff;
 
   /* 语义与转存徽章色 */
   --wao-success: #3be3a8;

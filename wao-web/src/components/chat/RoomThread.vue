@@ -66,7 +66,17 @@ import { plainPreview } from '@/utils/plainPreview'
 import { useMessageLinks } from '@/composables/messageLinks'
 import ChatMessageText from './ChatMessageText.vue'
 import ChatEmojiPicker from './ChatEmojiPicker.vue'
-import { chatToolPlacement } from '@/utils/chatToolPlacement'
+import MessageHoverToolbar from './MessageHoverToolbar.vue'
+import {
+  applySelectToHere,
+  applyShiftClickSelect,
+  computeDragSweepSelection,
+  MAX_MULTI_SELECT_MESSAGES,
+  rangeSelectHint,
+  rangeSelectLabel,
+  type MultiSelectItem,
+} from '@/utils/chatMultiSelect'
+import { useQuickReactions } from '@/utils/chatQuickReactions'
 import { isChatEmoji, prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import ChatImageViewer, { type ChatPhoto } from './ChatImageViewer.vue'
@@ -733,6 +743,7 @@ function previewEditImage(idKey: string) {
 }
 const emojiId = useId()
 const emojiHistoryScope = JSON.stringify([account, me])
+const { quickReactions, remember: rememberQuickReaction } = useQuickReactions(emojiHistoryScope)
 const subject = ref('')
 const expanded = ref(false), formatted = ref(false), showFormat = ref(false), richBody = ref('')
 const rich = ref<InstanceType<typeof ChatRichEditor>>()
@@ -744,7 +755,6 @@ const isReactionOpen = (m: im.Message, pending?: Outgoing) =>
     ? reactionPending.value?.draft.nonce === pending.draft.nonce
     : !reactionPending.value && reactionMessage.value?.seq === m.seq
 let closeReactionTimer: ReturnType<typeof setTimeout>
-function matchTouch() { return matchMedia('(pointer:coarse)').matches }
 function documentFocusReaction() { document.querySelector<HTMLButtonElement>('.im-reaction-palette button')?.focus() }
 function keepReactions() { clearTimeout(closeReactionTimer) }
 function closeReactions() {
@@ -756,6 +766,10 @@ function closeReactions() {
 function leaveReactions() { keepReactions(); closeReactionTimer = setTimeout(closeReactions,240) }
 function openReactions(event: Event, message: im.Message, pending?: Outgoing) {
   keepReactions()
+  if (isReactionOpen(message, pending)) {
+    closeReactions()
+    return
+  }
   reactionMessage.value = message
   reactionPending.value = pending
   reactionAnchor.value = event.currentTarget as HTMLElement
@@ -764,7 +778,27 @@ function chooseReaction(value: string) {
   const message = reactionMessage.value
   const pending = reactionPending.value
   closeReactions()
-  if (message) void reactTo(message, value, pending)
+  if (message) {
+    rememberQuickReaction(value)
+    void reactTo(message, value, pending)
+  }
+}
+function quickReact(message: im.Message, emoji: string, pending?: Outgoing) {
+  closeReactions()
+  rememberQuickReaction(emoji)
+  void reactTo(message, emoji, pending)
+}
+function ownReactionsForItem(m: im.Message, pending?: Outgoing): string[] {
+  if (pending && !pending.seq) {
+    return (pending.pendingReactions ?? [])
+      .filter((r) => r.memberId === me)
+      .map((r) => r.emoji)
+  }
+  const seq = pending?.seq || m.seq
+  if (!(seq > 0)) return []
+  return effectiveReactions.value
+    .filter((r) => r.seq === seq && r.memberId === me)
+    .map((r) => r.emoji)
 }
 const toolsMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const shortcutKey = 'wao.im.sendShortcut.' + me
@@ -1841,19 +1875,193 @@ function normalizeActionMessages(messages: im.Message[]): im.Message[] {
 const orcaPayload = ref<ChatOrcaHandoffPayload>()
 const orcaExistingRecord = ref<OrcaLocalRecord | null>(null)
 const orcaSharedConversions = ref<im.MessageConversion[]>([])
+const lastAnchorSeq = ref<number | null>(null)
+const dragSweeping = ref(false)
+let dragSweep:
+  | {
+      startSeq: number
+      baseSelected: number[]
+      targetChecked: boolean
+      lastSeq: number
+      moved: boolean
+      warnedLimit: boolean
+    }
+  | null = null
+let suppressNextChooseClick = false
+const multiSelectItems = computed<MultiSelectItem[]>(() =>
+  timeline.value
+    .filter((item) => !item.pending && item.message.seq > 0)
+    .map((item) => ({
+      seq: item.message.seq,
+      selectable: !item.message.recalled && !isOrcaTwinNotice(item.message),
+    })),
+)
+function multiSelectLimitToast() {
+  toast(`单次最多选择 ${MAX_MULTI_SELECT_MESSAGES} 条消息`, 'ri-information-line')
+}
+function rangeHintFor(seq: number) {
+  return choosing.value ? rangeSelectHint(selected.value, seq, lastAnchorSeq.value) : null
+}
+function selectToHere(targetSeq: number) {
+  if (!choosing.value || !(targetSeq > 0)) return
+  const res = applySelectToHere(
+    multiSelectItems.value,
+    selected.value,
+    targetSeq,
+    lastAnchorSeq.value,
+    MAX_MULTI_SELECT_MESSAGES,
+  )
+  selected.value = res.next
+  lastAnchorSeq.value = targetSeq
+  if (res.truncated) multiSelectLimitToast()
+}
 function enterMultiSelect(initialSeq?: number) {
   messageMenu.value?.close()
   closeReactions()
   choosing.value = true
   selected.value = initialSeq && initialSeq > 0 ? [initialSeq] : []
+  lastAnchorSeq.value = initialSeq && initialSeq > 0 ? initialSeq : null
 }
 function exitMultiSelect() {
+  stopCheckboxDrag()
   choosing.value = false
   selected.value = []
+  lastAnchorSeq.value = null
 }
-function onMessageRowClick(_event: MouseEvent, m: im.Message, pending?: Outgoing) {
-  if (!choosing.value || pending || m.recalled || !(m.seq > 0)) return
+function onMessageRowClick(event: MouseEvent, m: im.Message, pending?: Outgoing) {
+  if (!choosing.value || pending || m.recalled || isOrcaTwinNotice(m) || !(m.seq > 0)) return
+  if (suppressNextChooseClick) {
+    suppressNextChooseClick = false
+    return
+  }
+  if (event.shiftKey) {
+    window.getSelection?.()?.removeAllRanges?.()
+    const res = applyShiftClickSelect(
+      multiSelectItems.value,
+      selected.value,
+      lastAnchorSeq.value,
+      m.seq,
+      MAX_MULTI_SELECT_MESSAGES,
+    )
+    selected.value = res.next
+    lastAnchorSeq.value = m.seq
+    if (res.truncated) multiSelectLimitToast()
+    return
+  }
   toggle(m.seq)
+}
+function onCheckboxClick(event: MouseEvent, seq: number) {
+  if (suppressNextChooseClick) {
+    suppressNextChooseClick = false
+    return
+  }
+  if (event.shiftKey) {
+    window.getSelection?.()?.removeAllRanges?.()
+    const res = applyShiftClickSelect(
+      multiSelectItems.value,
+      selected.value,
+      lastAnchorSeq.value,
+      seq,
+      MAX_MULTI_SELECT_MESSAGES,
+    )
+    selected.value = res.next
+    lastAnchorSeq.value = seq
+    if (res.truncated) multiSelectLimitToast()
+    return
+  }
+  toggle(seq)
+}
+function seqAtClientY(clientX: number, clientY: number): number | null {
+  if (typeof document.elementsFromPoint === 'function') {
+    for (const el of document.elementsFromPoint(clientX, clientY)) {
+      const article = el.closest<HTMLElement>('article.im-message-choosing[data-seq]')
+      if (article) {
+        const seq = Number(article.dataset.seq)
+        if (seq > 0) return seq
+      }
+    }
+  }
+  const el = stream.value
+  if (!el) return null
+  for (const article of el.querySelectorAll<HTMLElement>('article.im-message-choosing[data-seq]')) {
+    const rect = article.getBoundingClientRect()
+    if (rect.height > 0 && clientY >= rect.top && clientY <= rect.bottom) {
+      const seq = Number(article.dataset.seq)
+      if (seq > 0) return seq
+    }
+  }
+  return null
+}
+function onCheckboxDragMove(event: PointerEvent) {
+  if (!dragSweep) return
+  const hitSeq = seqAtClientY(event.clientX, event.clientY)
+  if (!hitSeq || hitSeq === dragSweep.lastSeq) return
+  dragSweep.moved = true
+  dragSweep.lastSeq = hitSeq
+  const res = computeDragSweepSelection(
+    multiSelectItems.value,
+    dragSweep.baseSelected,
+    dragSweep.startSeq,
+    hitSeq,
+    dragSweep.targetChecked,
+    MAX_MULTI_SELECT_MESSAGES,
+  )
+  selected.value = res.next
+  lastAnchorSeq.value = hitSeq
+  if (res.truncated && !dragSweep.warnedLimit) {
+    dragSweep.warnedLimit = true
+    multiSelectLimitToast()
+  }
+}
+function stopCheckboxDrag() {
+  if (!dragSweep) return
+  dragSweep = null
+  dragSweeping.value = false
+  suppressNextChooseClick = true
+  window.setTimeout(() => {
+    suppressNextChooseClick = false
+  }, 0)
+  window.removeEventListener('pointermove', onCheckboxDragMove)
+  window.removeEventListener('pointerup', stopCheckboxDrag)
+  window.removeEventListener('pointercancel', stopCheckboxDrag)
+  window.removeEventListener('blur', stopCheckboxDrag)
+}
+function startCheckboxDrag(event: PointerEvent, seq: number) {
+  if (!choosing.value || event.button !== 0 || event.shiftKey || !(seq > 0)) return
+  event.preventDefault()
+  const baseSelected = [...selected.value]
+  const targetChecked = !baseSelected.includes(seq)
+  const initial = computeDragSweepSelection(
+    multiSelectItems.value,
+    baseSelected,
+    seq,
+    seq,
+    targetChecked,
+    MAX_MULTI_SELECT_MESSAGES,
+  )
+  selected.value = initial.next
+  lastAnchorSeq.value = seq
+  dragSweep = {
+    startSeq: seq,
+    baseSelected,
+    targetChecked,
+    lastSeq: seq,
+    moved: false,
+    warnedLimit: initial.truncated,
+  }
+  if (initial.truncated) multiSelectLimitToast()
+  dragSweeping.value = true
+  window.addEventListener('pointermove', onCheckboxDragMove)
+  window.addEventListener('pointerup', stopCheckboxDrag)
+  window.addEventListener('pointercancel', stopCheckboxDrag)
+  window.addEventListener('blur', stopCheckboxDrag)
+}
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return Boolean(
+    target.isContentEditable ||
+    target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'),
+  )
 }
 function onWindowKeydown(event: KeyboardEvent) {
   if (
@@ -1866,6 +2074,57 @@ function onWindowKeydown(event: KeyboardEvent) {
   ) {
     event.preventDefault()
     exitMultiSelect()
+    return
+  }
+  if (
+    !props.visible ||
+    choosing.value ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    imeComposing ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    isEditableTarget(event.target) ||
+    reactionAnchor.value ||
+    contextMenuSeq.value !== null ||
+    orcaPayload.value ||
+    confirmation.value ||
+    previewSource.value ||
+    editing.value ||
+    urgentOpen.value
+  ) {
+    return
+  }
+  const key = event.key.toLowerCase()
+  if (!['r', 't', 'f', 'a'].includes(key)) return
+  const activeKey = hoveredRowKey.value
+  let item = activeKey ? timeline.value.find((entry) => entry.key === activeKey) : undefined
+  if (!item && document.activeElement instanceof HTMLElement) {
+    const row = document.activeElement.closest<HTMLElement>('article[data-seq]')
+    const seq = Number(row?.dataset.seq)
+    if (seq > 0) item = timeline.value.find((entry) => !entry.pending && entry.message.seq === seq)
+  }
+  if (!item || item.message.recalled || isFailedPending(item.pending) || isOrcaTwinNotice(item.message)) return
+  if (key === 'r') {
+    const rowEl = item.message.seq > 0
+      ? stream.value?.querySelector<HTMLElement>(`article[data-seq="${item.message.seq}"]`)
+      : activeMessageRow
+    const anchor = rowEl?.querySelector<HTMLElement>('.im-ht-more-reactions')
+    if (anchor) {
+      event.preventDefault()
+      openReactions({ currentTarget: anchor } as unknown as Event, item.message, item.pending)
+      void nextTick(() => documentFocusReaction())
+    }
+  } else if (key === 't' && canQuote(item.message, item.pending)) {
+    event.preventDefault()
+    quote(item.message, item.pending)
+  } else if (key === 'f' && item.message.body) {
+    event.preventDefault()
+    startForward(item.message)
+  } else if (key === 'a' && item.message.seq > 0 && !busy.value) {
+    event.preventDefault()
+    void toInbox([item.message])
   }
 }
 function openOrcaHandoff(messages: im.Message[]) {
@@ -2588,28 +2847,39 @@ function resetIntent() {
   clearTimeout(readTimer)
 }
 let activeMessageRow: HTMLElement | undefined
-function placeTools(event?: Event) {
-  if (event?.currentTarget instanceof HTMLElement) activeMessageRow = event.currentTarget
-  const row = activeMessageRow
+const hoveredRowKey = ref<string | null>(null)
+const insideTopRowKey = ref<string | null>(null)
+function updateToolbarInsideTop(row: HTMLElement | undefined, key: string | null) {
   const list = stream.value
-  if (!row || !list) return
-  if (!event && (!row.isConnected || !row.matches(':hover, :focus-within, :has(.im-hover-tools [aria-expanded="true"])'))) {
+  if (!row || !list || !key) return
+  const listRect = list.getBoundingClientRect()
+  const rowRect = row.getBoundingClientRect()
+  const nearTop = rowRect.height > 0 && listRect.height > 0 && rowRect.top - listRect.top < 26
+  if (nearTop) insideTopRowKey.value = key
+  else if (insideTopRowKey.value === key) insideTopRowKey.value = null
+}
+function onMessageRowEnter(event: Event, key: string) {
+  if (event.currentTarget instanceof HTMLElement) {
+    activeMessageRow = event.currentTarget
+    hoveredRowKey.value = key
+    updateToolbarInsideTop(activeMessageRow, key)
+  }
+}
+function onMessageRowLeave(key: string) {
+  if (hoveredRowKey.value === key) {
+    hoveredRowKey.value = null
+  }
+}
+function placeTools() {
+  const row = activeMessageRow
+  if (!row || !hoveredRowKey.value) return
+  if (!row.isConnected) {
     activeMessageRow = undefined
+    hoveredRowKey.value = null
+    insideTopRowKey.value = null
     return
   }
-  const line = row.querySelector<HTMLElement>('.im-bubble-line')
-  if (!line) return
-  const tools = line.querySelector<HTMLElement>('.im-hover-tools')
-  if (!tools || !tools.offsetWidth) return
-  const rect = list.getBoundingClientRect()
-  const pos = chatToolPlacement(
-    { left: rect.left, right: rect.left + list.clientWidth, top: rect.top, bottom: rect.bottom },
-    line.getBoundingClientRect(), tools.getBoundingClientRect(),
-    !!line.closest('.own'), !!line.querySelector('.im-receipt, .im-send-status'), !!line.querySelector('.chat-message-card'),
-  )
-  tools.style.setProperty('--tools-left', pos.left + 'px')
-  tools.style.setProperty('--tools-top', pos.top + 'px')
-  tools.classList.toggle('beside', pos.beside)
+  updateToolbarInsideTop(row, hoveredRowKey.value)
 }
 function scrolled() {
   placeTools()
@@ -3548,13 +3818,15 @@ function prefillUpgradeReminder() {
 function toggle(seq: number) {
   if (selected.value.includes(seq)) {
     selected.value = selected.value.filter((k) => k !== seq)
+    lastAnchorSeq.value = selected.value.length ? selected.value[selected.value.length - 1]! : null
     return
   }
-  if (selected.value.length >= MAX_ORCA_SELECT_MESSAGES) {
-    toast(`单次最多选择 ${MAX_ORCA_SELECT_MESSAGES} 条消息`, 'ri-information-line')
+  if (selected.value.length >= MAX_MULTI_SELECT_MESSAGES) {
+    multiSelectLimitToast()
     return
   }
   selected.value = [...selected.value, seq]
+  lastAnchorSeq.value = seq
 }
 async function recallMessage(message: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || message.seq
@@ -4479,6 +4751,7 @@ onBeforeUnmount(() => {
   draftFilePool.clear()
   draftOrderHint.clear()
   clearContextMenuState()
+  stopCheckboxDrag()
   stopComposeResize()
   leaveMedia()
   poll.stop()
@@ -4582,6 +4855,7 @@ onBeforeUnmount(() => {
     <div
       ref="stream"
       class="im-scroll im-grow im-stream"
+      :class="{ 'is-drag-sweeping': dragSweeping }"
       role="log"
       aria-label="聊天记录"
       tabindex="0"
@@ -4619,7 +4893,9 @@ onBeforeUnmount(() => {
           @contextmenu="!choosing && !isFailedPending(pending) && !isOrcaTwinNotice(m) && showMessageMenu($event, m, pending)"
           @click="onMessageRowClick($event, m, pending)"
           class="im-message"
-          @pointerenter="placeTools" @focusin="placeTools"
+          @pointerenter="onMessageRowEnter($event, key)"
+          @pointerleave="onMessageRowLeave(key)"
+          @focusin="onMessageRowEnter($event, key)"
           :class="{
             own: mine(m),
             continued,
@@ -4628,7 +4904,7 @@ onBeforeUnmount(() => {
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
             'im-message-located': !pending && highlight === m.seq,
-            'im-message-choosing': !pending && !m.recalled && choosing && m.seq > 0,
+            'im-message-choosing': !pending && !m.recalled && !isOrcaTwinNotice(m) && choosing && m.seq > 0,
             'im-message-selected': !pending && choosing && selected.includes(m.seq),
           }"
         >
@@ -4637,17 +4913,29 @@ onBeforeUnmount(() => {
             <span>{{ m.body }}</span>
           </div>
           <template v-else>
-          <button
-            v-if="!pending && !m.recalled && choosing && m.seq > 0"
-            type="button"
-            class="im-select-check"
-            role="checkbox"
-            :aria-checked="selected.includes(m.seq)"
-            :aria-label="selected.includes(m.seq) ? '取消选择该消息' : '选择该消息'"
-            @click.stop="toggle(m.seq)"
-          >
-            <i v-if="selected.includes(m.seq)" class="ri-check-line" aria-hidden="true" />
-          </button>
+          <div v-if="!pending && !m.recalled && choosing && m.seq > 0" class="im-select-rail">
+            <button
+              v-if="rangeHintFor(m.seq)"
+              type="button"
+              class="im-select-to-here"
+              :aria-label="rangeSelectLabel(rangeHintFor(m.seq)!)"
+              @pointerdown.stop
+              @click.stop="selectToHere(m.seq)"
+            >
+              {{ rangeSelectLabel(rangeHintFor(m.seq)!) }}
+            </button>
+            <button
+              type="button"
+              class="im-select-check"
+              role="checkbox"
+              :aria-checked="selected.includes(m.seq)"
+              :aria-label="selected.includes(m.seq) ? '取消选择该消息' : '选择该消息'"
+              @pointerdown.stop="startCheckboxDrag($event, m.seq)"
+              @click.stop="onCheckboxClick($event, m.seq)"
+            >
+              <i v-if="selected.includes(m.seq)" class="ri-check-line" aria-hidden="true" />
+            </button>
+          </div>
           <div v-if="m.recalled" class="im-recall-note">
             <time :datetime="m.createdAt">{{ time(m.createdAt) }}</time>
             <span>
@@ -4811,19 +5099,6 @@ onBeforeUnmount(() => {
                   :title="pending.status === 'queued' ? '等待发送' : '发送中'">
                   <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
                 </span>
-                <div v-if="!choosing && !isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)" class="im-hover-tools" role="group" aria-label="消息快捷操作">
-                  <button aria-label="点赞" title="点赞 · 选择表情" aria-haspopup="dialog" :aria-expanded="isReactionOpen(m, pending)"
-                    @pointerenter="openReactions($event, m, pending)" @pointerleave="leaveReactions" @keydown.down.prevent="openReactions($event, m, pending); nextTick(() => documentFocusReaction())"
-                    @click="($event.detail === 0 || matchTouch()) ? openReactions($event, m, pending) : (closeReactions(), reactTo(m, '👍', pending))"><i class="ri-thumb-up-fill" /></button>
-                  <button v-if="canQuote(m, pending)" type="button" class="im-quick-reply" title="引用回复" aria-label="引用回复" @click="quote(m, pending)">
-                    <i class="ri-reply-line" aria-hidden="true" /> <span>引用回复</span>
-                  </button>
-                  <button v-if="m.body" aria-label="转发文字" title="转发文字" @click="startForward(m)"><i class="ri-share-forward-line" /></button>
-                  <button v-if="m.seq > 0" aria-label="转任务" title="转任务到我的收集箱" :disabled="busy" @click="toInbox([m])"><i class="ri-task-line" /></button>
-                  <button v-if="m.seq > 0 && canSaveToNote(m)" aria-label="转小记" title="转小记" :disabled="busy" @click="toNote([m])"><i class="ri-sticky-note-line" /></button>
-                  <button v-if="canAskAi(m, pending)" type="button" aria-label="问 AI" title="问 AI（联网查找）" :disabled="!!askingSeqs[pending?.seq || m.seq]" @click="askMessageAi(m, pending)"><i class="ri-sparkling-2-line" aria-hidden="true" /></button>
-                  <button aria-label="消息操作" title="更多操作" aria-haspopup="menu" @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" /></button>
-                </div>
               </div>
             </template>
             <template v-if="pending?.status === 'failed'">
@@ -4832,6 +5107,23 @@ onBeforeUnmount(() => {
               <button @click="outbox.discard(pending)">移除</button>
             </template>
           </div>
+          <MessageHoverToolbar
+            v-if="!choosing && !m.recalled && !isFailedPending(pending) && !(m.seq > 0 && editing?.seq === m.seq)"
+            :quick-reactions="quickReactions"
+            :active-reactions="ownReactionsForItem(m, pending)"
+            :reaction-palette-open="isReactionOpen(m, pending)"
+            :can-quote="canQuote(m, pending)"
+            :can-forward="Boolean(m.body)"
+            :can-convert-todo="m.seq > 0"
+            :busy="busy"
+            :inside-top="insideTopRowKey === key"
+            @react="quickReact(m, $event, pending)"
+            @open-reactions="openReactions($event, m, pending)"
+            @reply="quote(m, pending)"
+            @forward="startForward(m)"
+            @convert-todo="toInbox([m])"
+            @more="showMessageMenu($event, m, pending)"
+          />
           <button v-if="!choosing && !m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
             type="button" class="im-touch-menu" aria-haspopup="menu" aria-label="更多消息操作"
             @click="showMessageMenu($event, m, pending)"><i class="ri-more-line" aria-hidden="true" /></button>
