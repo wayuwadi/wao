@@ -29,6 +29,11 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
+import {
+  applyOrderedListEditToTextarea,
+  computeOrderedListBackspaceForText,
+  computeOrderedListEnterForText,
+} from '@/utils/orderedListContinue'
 import ChatRichEditor from './ChatRichEditor.vue'
 import ChatDraftMediaStrip, { type DraftMediaItem } from './ChatDraftMediaStrip.vue'
 import InlineMessageEditor from './InlineMessageEditor.vue'
@@ -2930,6 +2935,34 @@ function onComposeEnd(e: CompositionEvent) {
   imeComposing = false
   lastCompositionEndAt = Date.now()
 }
+function handleTextareaOrderedListEnter(el: HTMLTextAreaElement): boolean {
+  const edit = computeOrderedListEnterForText(
+    el.value,
+    el.selectionStart ?? el.value.length,
+    el.selectionEnd ?? el.value.length,
+  )
+  if (!edit) return false
+  draft.value = applyOrderedListEditToTextarea(el, edit)
+  void nextTick(() => {
+    syncMentions()
+    syncEditorSize()
+  })
+  return true
+}
+function handleTextareaOrderedListBackspace(el: HTMLTextAreaElement): boolean {
+  const edit = computeOrderedListBackspaceForText(
+    el.value,
+    el.selectionStart ?? el.value.length,
+    el.selectionEnd ?? el.value.length,
+  )
+  if (!edit) return false
+  draft.value = applyOrderedListEditToTextarea(el, edit)
+  void nextTick(() => {
+    syncMentions()
+    syncEditorSize()
+  })
+  return true
+}
 function keydown(e: KeyboardEvent) {
   if (!(e.target instanceof HTMLElement) || !e.target.closest('textarea,[contenteditable="true"]')) return
   const isEnterKey = e.key === 'Enter' || e.keyCode === 13
@@ -2944,15 +2977,42 @@ function keydown(e: KeyboardEvent) {
     return
   }
   if (selectMention(e)) return
-  if (
-    !isEnterKey ||
-    e.shiftKey !== shiftSend.value ||
-    matchMedia('(pointer:coarse)').matches
-  )
+  if (isEnterKey) {
+    const isCoarsePointer = matchMedia('(pointer:coarse)').matches
+    if (!isCoarsePointer && e.shiftKey === shiftSend.value) {
+      e.preventDefault()
+      e.stopPropagation()
+      void send()
+      return
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !emoji.value) {
+      const handled = formatted.value
+        ? Boolean(rich.value?.handleOrderedListEnter())
+        : Boolean(editor.value && handleTextareaOrderedListEnter(editor.value))
+      if (handled) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
     return
-  e.preventDefault()
-  e.stopPropagation()
-  void send()
+  }
+  if (
+    e.key === 'Backspace' &&
+    !e.shiftKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !emoji.value &&
+    !mention.value
+  ) {
+    const handled = formatted.value
+      ? Boolean(rich.value?.handleOrderedListBackspace())
+      : Boolean(editor.value && handleTextareaOrderedListBackspace(editor.value))
+    if (handled) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
 }
 function attachmentError(f: File) {
   if (f.size > 20 * 1024 * 1024 || !f.size) return '附件须非空且不超过 20 MB'
