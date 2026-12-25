@@ -1,20 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount, watch, onActivated } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch, onActivated, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { invalidateWordbook, wordbookCache } from '@/composables/wordbookCache'
 import { readLookupOptions } from '@/composables/lookupPreferences'
 import { openLookup, parseLookupDefinition, shortEnglish } from '@/composables/lookup'
 import { stripLookupMarkdown } from '@/utils/lookupMarkdown'
+import { isSameLookupWord } from '@/utils/lookupTokens'
 import LookupIpa from '@/components/lookup/LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoCard from '@/components/ui/WaoCard.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
+const route = useRoute()
+const router = useRouter()
 const session = useSessionStore()
 const draft = ref(''),
   target = ref<Language | ''>('')
+const highlightedTerm = ref('')
+let lastConsumedRouteQ = ''
 const search = ref(''),
   sort = ref<'recent' | 'frequent'>('recent'),
   state = ref('all'),
@@ -183,18 +189,76 @@ watch(page, () => {
   removing.value = undefined
   void refresh()
 })
+function readRouteQueryTerm(): string {
+  const raw = route?.query?.q
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value.trim() : ''
+}
+function isHighlightedWord(term: string): boolean {
+  return !!highlightedTerm.value && isSameLookupWord(term, highlightedTerm.value)
+}
+function scrollHighlightedIntoView() {
+  if (!highlightedTerm.value) return
+  void nextTick(() => {
+    const targetEl = document.querySelector<HTMLElement>('.lookup-page .entry.is-highlighted')
+    targetEl?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  })
+}
+function applyIncomingTerm(term: string) {
+  const trimmed = term.trim()
+  if (!trimmed) return
+  draft.value = trimmed
+  highlightedTerm.value = trimmed
+  scrollHighlightedIntoView()
+}
+function consumeRouteQuery() {
+  const q = readRouteQueryTerm()
+  if (!q) {
+    lastConsumedRouteQ = ''
+    return
+  }
+  if (q === lastConsumedRouteQ) return
+  lastConsumedRouteQ = q
+  applyIncomingTerm(q)
+  if (router && route?.query && 'q' in route.query) {
+    const rest = { ...route.query }
+    delete rest.q
+    void Promise.resolve(router.replace({ path: route.path, query: rest })).catch(() => {
+      /* 测试环境或未挂载完整路由时保留已消费记录即可 */
+    })
+  }
+}
+function onLocateEvent(event: Event) {
+  const detail = (event as CustomEvent<{ text?: unknown }>).detail
+  if (typeof detail?.text === 'string' && detail.text.trim()) {
+    lastConsumedRouteQ = detail.text.trim()
+    applyIncomingTerm(detail.text)
+  }
+}
 function focusLookupInput() {
   editor.value?.focus()
 }
+watch(
+  () => route?.query?.q,
+  () => {
+    consumeRouteQuery()
+  },
+)
+watch(rows, () => {
+  if (highlightedTerm.value) scrollHighlightedIntoView()
+})
 let firstActivation = true
 onMounted(() => {
   preview()
+  consumeRouteQuery()
   void refresh()
   window.addEventListener('focus', refresh)
   window.addEventListener('wao-wordbook-change', changed)
   window.addEventListener('wao-lookup-focus-input', focusLookupInput)
+  window.addEventListener('wao-lookup-locate', onLocateEvent)
 })
 onActivated(() => {
+  consumeRouteQuery()
   if (!firstActivation) void refresh()
   firstActivation = false
 })
@@ -204,6 +268,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', refresh)
   window.removeEventListener('wao-wordbook-change', changed)
   window.removeEventListener('wao-lookup-focus-input', focusLookupInput)
+  window.removeEventListener('wao-lookup-locate', onLocateEvent)
 })
 </script>
 <template>
@@ -342,6 +407,7 @@ onBeforeUnmount(() => {
             v-for="{ word, ipa, part, meaning, explain, example } in entries"
             :key="word.id"
             class="entry"
+            :class="{ 'is-highlighted': isHighlightedWord(word.term) }"
             :aria-label="word.term"
           >
             <div class="headword">
@@ -703,6 +769,10 @@ input::placeholder {
 }
 .entry + .entry {
   border-top: 1px solid var(--wao-divider);
+}
+.entry.is-highlighted {
+  background: var(--wao-primary-tint);
+  box-shadow: var(--wao-task-selected-shadow);
 }
 .headword {
   grid-area: word;
