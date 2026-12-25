@@ -8,6 +8,7 @@ import { canSplit } from '@tiptap/pm/transform'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import { Node } from '@tiptap/core'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
+import { chatSlashTriggerAt, type ChatSlashTrigger } from '@/utils/chatSlashCommands'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import { matchOrderedListPrefix } from '@/utils/orderedListContinue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
@@ -492,6 +493,35 @@ defineExpose({
   mentionAtCaret() {
     const selection = editor.value?.state.selection
     return selection?.empty ? chatMentionAt(textBeforeCaret(), selection.from) : undefined
+  },
+  slashAtCaret(): ChatSlashTrigger | undefined {
+    const ed = editor.value
+    const selection = ed?.state.selection
+    if (!ed || !selection?.empty) return undefined
+    if (selection.$from.parent.type.name === 'codeBlock' || ed.isActive('code')) return undefined
+    const before = textBeforeCaret()
+    const match = chatSlashTriggerAt(before, before.length)
+    if (!match) return undefined
+    const offsetDelta = before.length - match.from
+    return {
+      from: selection.from - offsetDelta,
+      to: selection.from,
+      query: match.query,
+    }
+  },
+  replaceSlashRange(range: ChatSlashTrigger, text: string) {
+    const chain = editor.value?.chain().focus().deleteRange({ from: range.from, to: range.to })
+    if (!chain) return
+    if (text) chain.insertContent({ type: 'text', text }).run()
+    else chain.run()
+  },
+  insertSlashCodeBlock(range: ChatSlashTrigger) {
+    editor.value
+      ?.chain()
+      .focus()
+      .deleteRange({ from: range.from, to: range.to })
+      .setCodeBlock()
+      .run()
   },
   replaceMention(range: ChatMention, name: string) {
     editor.value?.chain().focus().insertContentAt(range, { type: 'text', text: '@' + name + ' ' }).run()

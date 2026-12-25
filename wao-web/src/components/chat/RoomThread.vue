@@ -30,6 +30,18 @@ import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import {
+  buildSlashCodeBlockEdit,
+  chatSlashTriggerAt,
+  filterChatSlashCommands,
+  parseDirectSlashInvocation,
+  removeSlashRangeFromText,
+  type ChatSlashCommandItem,
+  type ChatSlashContext,
+  type ChatSlashTrigger,
+  type DirectSlashInvocation,
+} from '@/utils/chatSlashCommands'
+import ChatSlashMenu from './ChatSlashMenu.vue'
+import {
   applyOrderedListEditToTextarea,
   computeOrderedListBackspaceForText,
   computeOrderedListEnterForText,
@@ -827,9 +839,307 @@ const mentionOption = computed(
   () => mentionCandidates.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value,
 )
 const hasMentionTwins = computed(() => mentionCandidates.value.some((item) => item.isTwin))
-watch([mention, mentionOption, rich], () => {
-  rich.value?.mentionAccessibility(mention.value ? mentionMenuId : undefined, mentionOption.value)
+
+const slash = ref<ChatSlashTrigger>()
+const slashIndex = ref(0)
+const slashMenuId = useId()
+const slashCaptureMode = ref<'todo' | 'note' | null>(null)
+const slashCaptureValue = ref('')
+const slashCaptureBusy = ref(false)
+const slashCaptureError = ref('')
+const slashCaptureRange = ref<ChatSlashTrigger>()
+
+const slashContext = computed<ChatSlashContext>(() => {
+  const allTwins = isGroupRoom.value ? groupTwins.value : []
+  const activeTwins = allTwins.filter((bot) => !bot.paused)
+  const preferred = activeTwins.find((bot) => bot.online) ?? activeTwins[0] ?? allTwins[0]
+  return {
+    hasTwin: allTwins.length > 0,
+    twinCount: allTwins.length,
+    primaryTwinName: preferred?.name,
+    isGroupRoom: isGroupRoom.value,
+  }
+})
+const slashCandidates = computed<ChatSlashCommandItem[]>(() =>
+  slash.value ? filterChatSlashCommands(slash.value.query, slashContext.value) : [],
+)
+const slashOption = computed(
+  () => slashCandidates.value[slashIndex.value] && slashMenuId + '-' + slashIndex.value,
+)
+
+watch([mention, mentionOption, slash, slashOption, rich], () => {
+  if (mention.value) {
+    rich.value?.mentionAccessibility(mentionMenuId, mentionOption.value)
+  } else if (slash.value) {
+    rich.value?.mentionAccessibility(slashMenuId, slashOption.value)
+  } else {
+    rich.value?.mentionAccessibility(undefined, undefined)
+  }
 }, { flush: 'post' })
+
+function closeSlashCapture(returnFocus = false) {
+  slashCaptureMode.value = null
+  slashCaptureValue.value = ''
+  slashCaptureError.value = ''
+  slashCaptureRange.value = undefined
+  if (returnFocus) void focusComposer()
+}
+
+function dismissSlash(returnFocus = false) {
+  slash.value = undefined
+  if (returnFocus) void focusComposer()
+}
+
+function replaceComposerSlashRange(range: ChatSlashTrigger | undefined, replacement: string) {
+  if (!range) return
+  if (formatted.value) {
+    rich.value?.replaceSlashRange(range, replacement)
+    return
+  }
+  const el = editor.value
+  const current = draft.value
+  if (replacement) {
+    draft.value = current.slice(0, range.from) + replacement + current.slice(range.to)
+    const nextCaret = range.from + replacement.length
+    void nextTick(() => {
+      el?.focus()
+      el?.setSelectionRange(nextCaret, nextCaret)
+      syncEditorSize()
+    })
+  } else {
+    const edited = removeSlashRangeFromText(current, range)
+    draft.value = edited.nextValue
+    void nextTick(() => {
+      el?.focus()
+      el?.setSelectionRange(edited.nextCaret, edited.nextCaret)
+      syncEditorSize()
+    })
+  }
+}
+
+function clearComposerDraft() {
+  pendingInlineQueue.length = 0
+  pendingInlineKeys.clear()
+  draftFilePool.clear()
+  draftOrderHint.clear()
+  draftHoveredImageId.value = null
+  localPreview.value = null
+  draft.value = ''
+  reply.value = undefined
+  pendingReplyNonce.value = undefined
+  attachments.value = []
+  attachmentImageVersion.value++
+  subject.value = ''
+  richBody.value = ''
+  formatted.value = false
+  expanded.value = false
+  showFormat.value = false
+  emoji.value = false
+  mention.value = undefined
+  slash.value = undefined
+  closeSlashCapture(false)
+  failure.value = ''
+  multilineWrapped.value = false
+  void nextTick(() => {
+    editor.value?.focus()
+    syncEditorSize()
+  })
+}
+
+async function createQuickTodoFromSlash(title: string): Promise<void> {
+  const cleanTitle = title.trim()
+  if (!cleanTitle) return
+  const result = await data.addTask({
+    title: cleanTitle,
+    desc: '',
+    owner: me,
+    project: '',
+    pr: 'P2',
+    due: '',
+  })
+  if (!active()) return
+  if (!result.persisted) throw new Error('待办尚未同步，请在收集箱重试')
+}
+
+async function createQuickNoteFromSlash(content: string): Promise<void> {
+  const cleanContent = content.trim()
+  if (!cleanContent) return
+  const savedId = await data.addNote(
+    cleanContent,
+    '',
+    undefined,
+    undefined,
+    undefined,
+    {
+      autoTitle: false,
+      autoPolish: false,
+      autoPolishDisabled: true,
+      requirePersisted: true,
+    },
+  )
+  if (!active()) return
+  if (!savedId) throw new Error('小记保存未确认，请稍后重试')
+}
+
+async function runDirectSlashInvocation(invocation: DirectSlashInvocation) {
+  if (slashCaptureBusy.value || !active()) return
+  slashCaptureBusy.value = true
+  failure.value = ''
+  try {
+    if (invocation.command === 'todo') {
+      await createQuickTodoFromSlash(invocation.arg)
+      if (!active()) return
+      draft.value = ''
+      slash.value = undefined
+      toast('待办已添加到我的收集箱', 'ri-checkbox-circle-line')
+    } else {
+      await createQuickNoteFromSlash(invocation.arg)
+      if (!active()) return
+      draft.value = ''
+      slash.value = undefined
+      toast('已保存到个人小记', 'ri-sticky-note-line')
+    }
+    void nextTick(() => {
+      editor.value?.focus()
+      syncEditorSize()
+    })
+  } catch (error) {
+    if (active()) {
+      const msg = reporting(error)
+      failure.value = msg
+      toast(
+        (invocation.command === 'todo' ? '创建待办失败：' : '保存小记失败：') + msg,
+        'ri-error-warning-line',
+        { tone: 'error', duration: 4000 },
+      )
+    }
+  } finally {
+    slashCaptureBusy.value = false
+  }
+}
+
+async function submitSlashCapture() {
+  const mode = slashCaptureMode.value
+  const value = slashCaptureValue.value.trim()
+  if (!mode || !value || slashCaptureBusy.value || !active()) return
+  slashCaptureBusy.value = true
+  slashCaptureError.value = ''
+  try {
+    if (mode === 'todo') {
+      await createQuickTodoFromSlash(value)
+    } else {
+      await createQuickNoteFromSlash(value)
+    }
+    if (!active()) return
+    const range = slashCaptureRange.value
+    closeSlashCapture(false)
+    replaceComposerSlashRange(range, '')
+    toast(
+      mode === 'todo' ? '待办已添加到我的收集箱' : '已保存到个人小记',
+      mode === 'todo' ? 'ri-checkbox-circle-line' : 'ri-sticky-note-line',
+    )
+    void focusComposer()
+  } catch (error) {
+    if (active()) slashCaptureError.value = reporting(error)
+  } finally {
+    slashCaptureBusy.value = false
+  }
+}
+
+function executeSlashCommand(item: ChatSlashCommandItem) {
+  const range = slash.value
+  slash.value = undefined
+  if (item.id === 'clear') {
+    clearComposerDraft()
+    toast('已清空当前草稿', 'ri-eraser-line')
+    return
+  }
+  if (item.id === 'code') {
+    if (!range) return
+    if (formatted.value) {
+      rich.value?.insertSlashCodeBlock(range)
+    } else {
+      const edit = buildSlashCodeBlockEdit(draft.value, range)
+      draft.value = edit.nextValue
+      void nextTick(() => {
+        const el = editor.value
+        el?.focus()
+        el?.setSelectionRange(edit.nextCaret, edit.nextCaret)
+        syncEditorSize()
+      })
+    }
+    return
+  }
+  if (item.id === 'twin') {
+    if (slashContext.value.hasTwin) {
+      if (slashContext.value.twinCount === 1 && slashContext.value.primaryTwinName) {
+        replaceComposerSlashRange(range, '@' + slashContext.value.primaryTwinName + ' ')
+      } else {
+        replaceComposerSlashRange(range, '@')
+        void nextTick(() => syncMentions())
+      }
+      return
+    }
+    replaceComposerSlashRange(range, '')
+    if (isGroupRoom.value) {
+      drawer.value = 'bots'
+      toast('可在群机器人中为本群添加数字分身', 'ri-sparkling-2-line')
+    } else {
+      toast('当前会话暂无数字分身，可在群聊设置中添加', 'ri-sparkling-2-line')
+    }
+    return
+  }
+  if (item.id === 'todo' || item.id === 'note') {
+    slashCaptureRange.value = range
+    slashCaptureMode.value = item.id
+    slashCaptureValue.value = ''
+    slashCaptureError.value = ''
+  }
+}
+
+function syncSlash(event?: Event) {
+  if ((event as InputEvent | undefined)?.isComposing) return
+  if (mention.value || slashCaptureMode.value) {
+    slash.value = undefined
+    return
+  }
+  const el = editor.value
+  const next = formatted.value
+    ? rich.value?.slashAtCaret()
+    : el && el.selectionStart === el.selectionEnd
+      ? chatSlashTriggerAt(el.value, el.selectionStart)
+      : undefined
+  if (next?.from !== slash.value?.from || next?.to !== slash.value?.to || next?.query !== slash.value?.query) {
+    if (next) {
+      emoji.value = false
+      mention.value = undefined
+    }
+    slash.value = next
+    slashIndex.value = 0
+  }
+}
+
+function selectSlash(event: KeyboardEvent) {
+  if (!slash.value) return false
+  const items = slashCandidates.value
+  if (event.key === 'Escape') {
+    slash.value = undefined
+  } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && items.length) {
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    slashIndex.value = (slashIndex.value + step + items.length) % items.length
+    void nextTick(() => {
+      if (slashOption.value) document.getElementById(slashOption.value)?.scrollIntoView({ block: 'nearest' })
+    })
+  } else if ((event.key === 'Enter' || event.key === 'Tab') && items.length && !event.shiftKey) {
+    executeSlashCommand(items[slashIndex.value] ?? items[0]!)
+  } else {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  return true
+}
+
 function syncMentions(event?: Event) {
   if ((event as InputEvent | undefined)?.isComposing) return
   const el = editor.value
@@ -839,15 +1149,21 @@ function syncMentions(event?: Event) {
       ? chatMentionAt(el.value.slice(0, el.selectionStart), el.selectionStart)
       : undefined
   if (next?.from !== mention.value?.from || next?.to !== mention.value?.to || next?.query !== mention.value?.query) {
-    if (next) emoji.value = false
+    if (next) {
+      emoji.value = false
+      slash.value = undefined
+      closeSlashCapture(false)
+    }
     mention.value = next
     mentionIndex.value = 0
   }
+  syncSlash(event)
 }
 function leaveMention(event: FocusEvent) {
   if (!(event.currentTarget instanceof HTMLElement) || !(event.relatedTarget instanceof Node)
     || !event.currentTarget.contains(event.relatedTarget)) {
     mention.value = undefined
+    slash.value = undefined
     imeComposing = false
   }
 }
@@ -2903,6 +3219,8 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   showFormat.value = false
   emoji.value = false
   mention.value = undefined
+  slash.value = undefined
+  closeSlashCapture(false)
   failure.value = ''
   multilineWrapped.value = false
   imeComposing = false
@@ -2978,9 +3296,19 @@ function keydown(e: KeyboardEvent) {
     return
   }
   if (selectMention(e)) return
+  if (selectSlash(e)) return
   if (isEnterKey) {
     const isCoarsePointer = matchMedia('(pointer:coarse)').matches
     if (!isCoarsePointer && e.shiftKey === shiftSend.value) {
+      if (!formatted.value && !attachments.value.length && !reply.value && !subject.value.trim()) {
+        const direct = parseDirectSlashInvocation(draft.value)
+        if (direct) {
+          e.preventDefault()
+          e.stopPropagation()
+          void runDirectSlashInvocation(direct)
+          return
+        }
+      }
       e.preventDefault()
       e.stopPropagation()
       void send()
@@ -3004,7 +3332,8 @@ function keydown(e: KeyboardEvent) {
     !e.metaKey &&
     !e.altKey &&
     !emoji.value &&
-    !mention.value
+    !mention.value &&
+    !slash.value
   ) {
     const handled = formatted.value
       ? Boolean(rich.value?.handleOrderedListBackspace())
@@ -3117,6 +3446,8 @@ function pasteAttachment(event: ClipboardEvent) {
 }
 async function toggleEmoji() {
   mention.value = undefined
+  slash.value = undefined
+  closeSlashCapture(false)
   emoji.value = !emoji.value
   if (!emoji.value) return
   if (!formatted.value) {
@@ -4580,7 +4911,7 @@ onBeforeUnmount(() => {
       @dragover.prevent="hasDragFiles($event) && (dragging = true)"
       @dragleave="dragLeaveCompose"
       @drop.prevent="dropCompose"
-      @keydown.esc="emoji ? dismissEmoji(true) : expanded && expand()"
+      @keydown.esc="slashCaptureMode ? closeSlashCapture(true) : slash ? dismissSlash(true) : emoji ? dismissEmoji(true) : expanded && expand()"
       @focusout="leaveMention"
     >
       <div
@@ -4675,9 +5006,9 @@ onBeforeUnmount(() => {
         </ChatRichEditor>
         <textarea v-else ref="editor" v-model="draft" maxlength="12000" :placeholder="composerPlaceholder" aria-label="发送消息"
           rows="1" @focus="focusCompose"
-          :aria-controls="mention ? mentionMenuId : undefined"
-          :aria-activedescendant="mentionOption"
-          :aria-autocomplete="mention ? 'list' : undefined"
+          :aria-controls="mention ? mentionMenuId : slash ? slashMenuId : undefined"
+          :aria-activedescendant="mention ? mentionOption : slash ? slashOption : undefined"
+          :aria-autocomplete="mention || slash ? 'list' : undefined"
           @input="syncMentions" @click="syncMentions" @select="syncMentions"
           @keyup.left="syncMentions" @keyup.right="syncMentions" @compositionend="syncMentions" />
       </div>
@@ -4722,6 +5053,23 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="!mentionCandidates.length" class="im-caption">没有匹配的会话成员或数字分身</p>
       </div>
+      <ChatSlashMenu
+        v-if="slash || slashCaptureMode"
+        :id="slashMenuId"
+        :items="slashCandidates"
+        :active-index="slashIndex"
+        :query="slash?.query ?? ''"
+        :capture-mode="slashCaptureMode"
+        :capture-value="slashCaptureValue"
+        :capture-busy="slashCaptureBusy"
+        :capture-error="slashCaptureError"
+        @select="executeSlashCommand"
+        @hover="slashIndex = $event"
+        @close="dismissSlash(true)"
+        @update:capture-value="slashCaptureValue = $event"
+        @submit-capture="submitSlashCapture"
+        @cancel-capture="closeSlashCapture(true)"
+      />
       <ChatEmojiPicker v-if="emoji" :id="emojiId" :history-scope="emojiHistoryScope" @select="selectEmoji" @close="dismissEmoji" />
       <div class="im-row im-compose-tools">
         <button class="im-icon im-tool-desktop" title="文本格式" aria-label="文本格式" :aria-pressed="showFormat" @click="toggleFormat"><WaoActionIcon icon="ri-font-size" /></button>
