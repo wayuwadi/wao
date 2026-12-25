@@ -28,7 +28,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BOTS: usize = 50;
-const MAX_ATTACHMENTS: usize = 20;
+const MAX_ATTACHMENTS: usize = 60;
 const MAX_ERROR_CHARS: usize = 240;
 const MAX_RECENT_GROUP_MESSAGES: usize = 6;
 const AGENT_SEND_MAX_PROMPT_CHARS: usize = 20_000;
@@ -3582,5 +3582,38 @@ mod tests {
         assert!(wakeup.wait_for(Duration::from_secs(5)));
         assert!(started.elapsed() < Duration::from_secs(1));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn builds_relay_prompt_and_attachments_supports_25_and_60_images_without_truncation() {
+        assert_eq!(MAX_ATTACHMENTS, 60);
+
+        let build_for_count = |count: usize| {
+            let messages: Vec<ClaimedMessage> = (1..=count)
+                .map(|i| {
+                    let mut msg = make_msg(5178 + i as u64, "老板", &format!("第 {i} 张图"), None);
+                    msg.file_name = Some(format!("shot-{i}.png"));
+                    msg.media_type = Some("image/png".to_owned());
+                    msg
+                })
+                .collect();
+            let selected: Vec<String> = (1..=count).map(|i| format!("{}:0", 5178 + i)).collect();
+            build_relay_prompt_and_attachments(&make_dispatch(messages, Vec::new(), Some(selected)))
+        };
+
+        let (_, body25, atts25) = build_for_count(25);
+        assert_eq!(atts25.len(), 25);
+        assert_eq!(atts25[20].marker, "[图21]");
+        assert_eq!(atts25[24].marker, "[图25]");
+        assert!(body25.contains("[图21]"));
+        assert!(body25.contains("[图25]"));
+
+        let (_, body60, atts60) = build_for_count(60);
+        assert_eq!(atts60.len(), 60);
+        assert_eq!(atts60[59].marker, "[图60]");
+        assert!(body60.contains("[图60]"));
+
+        let (_, _, atts65) = build_for_count(65);
+        assert_eq!(atts65.len(), 60);
     }
 }
