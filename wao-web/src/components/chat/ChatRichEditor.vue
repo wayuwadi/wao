@@ -2,12 +2,14 @@
 import { onBeforeUnmount, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
-import { Plugin } from '@tiptap/pm/state'
+import { Plugin, type EditorState } from '@tiptap/pm/state'
 import { closeHistory } from '@tiptap/pm/history'
+import { canSplit } from '@tiptap/pm/transform'
 import { safeChatHtml } from '@/utils/chatFormatting'
 import { Node } from '@tiptap/core'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+import { matchOrderedListPrefix } from '@/utils/orderedListContinue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
 
 const props = defineProps<{
@@ -388,7 +390,105 @@ function textBeforeCaret() {
     ? selection.$from.parent.textBetween(0, selection.$from.parentOffset, '', '￼')
     : ''
 }
+
+function inspectCurrentOrderedLine(state: EditorState) {
+  const { selection } = state
+  const { $from, $to } = selection
+  // 仅在顶层普通段落中处理纯文本序号续行，不干扰列表项或代码块
+  if ($from.depth !== 1 || $from.parent.type.name !== 'paragraph') return null
+  if (!$from.sameParent($to)) return null
+
+  const parent = $from.parent
+  const blockStart = $from.start()
+  const caretOffset = $from.parentOffset
+
+  // 按 hardBreak 划分当前逻辑行边界
+  let lineStartOffset = 0
+  let lineEndOffset = parent.content.size
+  parent.forEach((child, offset) => {
+    if (child.type.name !== 'hardBreak') return
+    const breakEnd = offset + child.nodeSize
+    if (breakEnd <= caretOffset) {
+      lineStartOffset = breakEnd
+    } else if (offset >= caretOffset && lineEndOffset === parent.content.size) {
+      lineEndOffset = offset
+    }
+  })
+
+  // 收集行首连续纯文本用于匹配前缀，同时检测本行是否包含图片/表情等非文本原子节点
+  let leadingText = ''
+  let hitNonText = false
+  let hasNonTextNodes = false
+  parent.forEach((child, offset) => {
+    const childEnd = offset + child.nodeSize
+    if (childEnd <= lineStartOffset || offset >= lineEndOffset) return
+    if (child.isText) {
+      if (!hitNonText) leadingText += child.text ?? ''
+    } else {
+      hitNonText = true
+      hasNonTextNodes = true
+    }
+  })
+
+  const match = matchOrderedListPrefix(leadingText)
+  if (!match) return null
+
+  const prefixFrom = blockStart + lineStartOffset
+  const prefixTo = prefixFrom + match.prefixLength
+  const lineSize = lineEndOffset - lineStartOffset
+  const isEmptyPrefixOnly =
+    !hasNonTextNodes &&
+    lineSize === match.prefixLength &&
+    selection.empty &&
+    selection.from === prefixTo
+
+  return {
+    match,
+    prefixFrom,
+    prefixTo,
+    isEmptyPrefixOnly,
+  }
+}
+
 defineExpose({
+  handleOrderedListEnter() {
+    const ed = editor.value
+    if (!ed || ed.view.composing || !ed.isEditable) return false
+    const info = inspectCurrentOrderedLine(ed.state)
+    if (!info) return false
+
+    const { selection } = ed.state
+    if (selection.from < info.prefixTo) return false
+
+    ed.view.dispatch(closeHistory(ed.state.tr))
+    const currentState = ed.state
+    if (info.isEmptyPrefixOnly) {
+      const tr = currentState.tr.delete(info.prefixFrom, info.prefixTo).scrollIntoView()
+      ed.view.dispatch(tr)
+      return true
+    }
+
+    let tr = currentState.tr
+    if (!currentState.selection.empty) {
+      tr = tr.delete(currentState.selection.from, currentState.selection.to)
+    }
+    if (!canSplit(tr.doc, tr.selection.from)) return false
+    tr = tr.split(tr.selection.from)
+    tr = tr.insertText(info.match.nextPrefix, tr.selection.from).scrollIntoView()
+    ed.view.dispatch(tr)
+    return true
+  },
+  handleOrderedListBackspace() {
+    const ed = editor.value
+    if (!ed || ed.view.composing || !ed.isEditable) return false
+    const info = inspectCurrentOrderedLine(ed.state)
+    if (!info || !info.isEmptyPrefixOnly) return false
+
+    ed.view.dispatch(closeHistory(ed.state.tr))
+    const tr = ed.state.tr.delete(info.prefixFrom, info.prefixTo).scrollIntoView()
+    ed.view.dispatch(tr)
+    return true
+  },
   mentionAtCaret() {
     const selection = editor.value?.state.selection
     return selection?.empty ? chatMentionAt(textBeforeCaret(), selection.from) : undefined

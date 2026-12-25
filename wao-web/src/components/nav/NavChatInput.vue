@@ -3,6 +3,11 @@ import { nextTick, ref, shallowRef, useId } from 'vue'
 import type ChatRichEditor from '@/components/chat/ChatRichEditor.vue'
 import ChatEmojiPicker from '@/components/chat/ChatEmojiPicker.vue'
 import { prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
+import {
+  applyOrderedListEditToTextarea,
+  computeOrderedListBackspaceForText,
+  computeOrderedListEnterForText,
+} from '@/utils/orderedListContinue'
 
 defineProps<{ roomId: string; label: string; historyScope: string }>()
 const text = defineModel<string>({ default: '' })
@@ -70,6 +75,62 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault()
     event.stopPropagation()
     emit('send')
+  } else if (
+    event.key === 'Enter' &&
+    event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !picker.value
+  ) {
+    const handled =
+      html.value != null
+        ? Boolean(rich.value?.handleOrderedListEnter())
+        : Boolean(
+            input.value &&
+              (() => {
+                const edit = computeOrderedListEnterForText(
+                  input.value.value,
+                  input.value.selectionStart ?? input.value.value.length,
+                  input.value.selectionEnd ?? input.value.value.length,
+                )
+                if (!edit) return false
+                text.value = applyOrderedListEditToTextarea(input.value, edit)
+                return true
+              })(),
+          )
+    if (handled) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  } else if (
+    event.key === 'Backspace' &&
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !picker.value
+  ) {
+    const handled =
+      html.value != null
+        ? Boolean(rich.value?.handleOrderedListBackspace())
+        : Boolean(
+            input.value &&
+              (() => {
+                const edit = computeOrderedListBackspaceForText(
+                  input.value.value,
+                  input.value.selectionStart ?? input.value.value.length,
+                  input.value.selectionEnd ?? input.value.value.length,
+                )
+                if (!edit) return false
+                text.value = applyOrderedListEditToTextarea(input.value, edit)
+                return true
+              })(),
+          )
+    if (handled) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
   }
 }
 defineExpose({ focus })
