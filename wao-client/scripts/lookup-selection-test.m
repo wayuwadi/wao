@@ -176,6 +176,20 @@ int main(void) {
         assert(!wao_lookup_responder_has_marked_text(parentView));
         assert(!wao_lookup_responder_has_marked_text(nil));
 
+        [dummyWindow.contentView addSubview:parentView];
+        dummyWindow.hasShadow = NO;
+        dummyWindow.opaque = NO;
+        dummyWindow.backgroundColor = NSColor.clearColor;
+        wao_configure_lookup_window((__bridge void *)parentView);
+        assert(dummyWindow.hasShadow == YES);
+        assert(dummyWindow.opaque == YES);
+        assert(dummyWindow.backgroundColor != nil &&
+               ![dummyWindow.backgroundColor isEqual:NSColor.clearColor]);
+        assert((dummyWindow.styleMask & NSWindowStyleMaskTitled) != 0);
+        if (@available(macOS 11.0, *)) {
+            assert(dummyWindow.titlebarSeparatorStyle == NSTitlebarSeparatorStyleLine);
+        }
+
         WaoLookupEscapeContext base = {
             .isKeyDown = YES,
             .keyCode = 53,

@@ -409,4 +409,36 @@ describe('semantic selection hierarchy and hover stabilizer', () => {
     const centered = placeToast({ width: 1200, height: 800 }, { width: 220, height: 32 }, { x: 70, y: 120, width: 460, height: 28 })
     expect(centered.left).toBe(490)
   })
+
+  it('snaps directly to floating WAO lookup window ahead of a larger background window', () => {
+    const stacked = [
+      { x: 240, y: 180, width: 440, height: 410, owner: 'WAO · 查词', title: 'WAO · 查词' },
+      { x: 40, y: 40, width: 1200, height: 740, owner: 'Google Chrome', title: 'Docs' },
+    ]
+    const cursor = { x: 400, y: 360 }
+    // 本进程跳过 AX 时 rawHit 为 null；即使残留了后方更大窗口的 rawHit 也不得穿透浮窗
+    for (const rawHit of [
+      null,
+      { x: 60, y: 60, width: 900, height: 600, role: 'AXScrollArea', parents: [] },
+    ]) {
+      const picked = pickCoarseViewTarget(cursor, viewport, stacked, rawHit, false, 'hover')
+      expect(picked.target).toMatchObject({
+        x: 240,
+        y: 180,
+        width: 440,
+        height: 410,
+        kind: 'window',
+        label: 'WAO · 查词',
+      })
+    }
+    // 本进程命中浮窗时 AX 探测返回 null，扩选链路直接为 浮窗 → 全屏
+    const built = buildSelectionHierarchy(
+      { x: 240, y: 180, width: 440, height: 410 },
+      null,
+      stacked,
+      viewport,
+      { baseKind: 'window', baseLabel: 'WAO · 查词' },
+    )
+    expect(built.chain.map(n => n.label)).toEqual(['WAO · 查词', '全屏'])
+  })
 })

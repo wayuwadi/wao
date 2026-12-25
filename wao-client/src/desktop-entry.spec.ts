@@ -22,6 +22,15 @@ type EntryModule = {
     post?: (focused: boolean) => void;
   }) => () => void;
   ensureCustomUndoFocusTracker: (win?: Window, doc?: Document) => () => void;
+  resolveLookupTheme: (
+    storage?: { getItem?: (key: string) => string | null } | null,
+    prefersDark?: boolean,
+  ) => "light" | "dark";
+  installLookupThemeSync: (options?: {
+    win?: Window;
+    doc?: Document;
+    storage?: { getItem?: (key: string) => string | null } | null;
+  }) => () => void;
 };
 
 let entry: EntryModule;
@@ -291,5 +300,89 @@ describe("macOS custom undo focus tracker", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe("lookup window theme sync", () => {
+  afterEach(() => {
+    localStorage.clear();
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-wao-theme");
+    document.documentElement.style.colorScheme = "";
+  });
+
+  it("resolveLookupTheme 优先读取 wao-theme-mode-v1，其次回退 wao-theme 与系统偏好", () => {
+    const store = (entries: Record<string, string>) => ({
+      getItem: (key: string) => entries[key] ?? null,
+    });
+    expect(entry.resolveLookupTheme(store({ "wao-theme-mode-v1": "dark", "wao-theme": "light" }), false)).toBe("dark");
+    expect(entry.resolveLookupTheme(store({ "wao-theme-mode-v1": "light", "wao-theme": "dark" }), true)).toBe("light");
+    expect(entry.resolveLookupTheme(store({ "wao-theme-mode-v1": "system", "wao-theme": "light" }), true)).toBe("dark");
+    expect(entry.resolveLookupTheme(store({ "wao-theme-mode-v1": "system", "wao-theme": "dark" }), false)).toBe("light");
+    expect(entry.resolveLookupTheme(store({ "wao-theme": "dark" }), false)).toBe("dark");
+    expect(entry.resolveLookupTheme(store({ "wao-theme": "light" }), true)).toBe("light");
+    expect(entry.resolveLookupTheme(store({}), true)).toBe("dark");
+    expect(entry.resolveLookupTheme(store({}), false)).toBe("light");
+    expect(
+      entry.resolveLookupTheme(
+        {
+          getItem: () => {
+            throw new Error("storage blocked");
+          },
+        },
+        true,
+      ),
+    ).toBe("dark");
+  });
+
+  it("installLookupThemeSync 同步主题属性、响应 storage 与 matchMedia 变更并在 dispose 后解绑", () => {
+    let mediaMatches = false;
+    let mediaListener: (() => void) | undefined;
+    const matchMedia = vi.fn(() => ({
+      get matches() {
+        return mediaMatches;
+      },
+      addEventListener: (_type: string, cb: () => void) => {
+        mediaListener = cb;
+      },
+      removeEventListener: (_type: string, cb: () => void) => {
+        if (mediaListener === cb) mediaListener = undefined;
+      },
+    }));
+    vi.stubGlobal("matchMedia", matchMedia);
+
+    const dispose = entry.installLookupThemeSync({ win: window, doc: document, storage: localStorage });
+    try {
+      expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+      expect(document.documentElement.getAttribute("data-wao-theme")).toBe("light");
+      expect(document.documentElement.style.colorScheme).toBe("light");
+
+      // 系统主题切换为暗色
+      mediaMatches = true;
+      mediaListener?.();
+      expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(document.documentElement.getAttribute("data-wao-theme")).toBe("dark");
+      expect(document.documentElement.style.colorScheme).toBe("dark");
+
+      // 显式写入亮色并通过 storage 事件跨窗同步
+      localStorage.setItem("wao-theme-mode-v1", "light");
+      window.dispatchEvent(new StorageEvent("storage", { key: "wao-theme-mode-v1", newValue: "light" }));
+      expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+      expect(document.documentElement.getAttribute("data-wao-theme")).toBe("light");
+      expect(document.documentElement.style.colorScheme).toBe("light");
+
+      // 忽略无关 key
+      localStorage.setItem("wao-theme-mode-v1", "dark");
+      window.dispatchEvent(new StorageEvent("storage", { key: "unrelated", newValue: "dark" }));
+      expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    } finally {
+      dispose();
+    }
+
+    // dispose 后不再响应变更
+    mediaListener?.();
+    window.dispatchEvent(new StorageEvent("storage", { key: "wao-theme-mode-v1", newValue: "dark" }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    vi.unstubAllGlobals();
   });
 });

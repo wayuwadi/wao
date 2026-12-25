@@ -12,6 +12,7 @@
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
+#include <stdbool.h>
 #import <string.h>
 #import <unistd.h>
 
@@ -60,6 +61,8 @@ static CGImageRef wao_capture_display_legacy(CGDirectDisplayID displayId) {
   return fn ? fn(displayId) : NULL;
 }
 
+static NSSet<NSNumber *> *wao_screenshot_overlay_window_numbers_on_main(void);
+
 // All monitors share one inventory taken before any overlay becomes visible.
 static SCShareableContent *wao_shareable_content(void) API_AVAILABLE(macos(14.0)) {
   __block SCShareableContent *snapshot = nil;
@@ -77,7 +80,8 @@ static CGImageRef wao_capture_display_sck(CGDirectDisplayID displayId,
                                           double width,
                                           double height,
                                           double scale,
-                                          id snapshot) {
+                                          id snapshot,
+                                          NSSet<NSNumber *> *overlayWindowNumbers) {
   if (@available(macOS 14.0, *)) {
     SCShareableContent *content = snapshot;
     if (!content) return NULL;
@@ -93,7 +97,8 @@ static CGImageRef wao_capture_display_sck(CGDirectDisplayID displayId,
     NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
     for (SCWindow *win in content.windows) {
       if (win.owningApplication.processID == getpid() &&
-          [win.title isEqualToString:@"WAO · 截图"]) [excluded addObject:win];
+          ([overlayWindowNumbers containsObject:@(win.windowID)] ||
+           [win.title isEqualToString:@"WAO · 截图"])) [excluded addObject:win];
     }
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target
                                                      excludingWindows:excluded];
@@ -170,6 +175,94 @@ int wao_screenshot_request_permission(int kind) {
   }
 }
 
+bool wao_screenshot_should_include_window(int layer,
+                                          double alpha,
+                                          int owner_pid,
+                                          int self_pid,
+                                          const char *title,
+                                          uint32_t window_number,
+                                          const uint32_t *excluded_numbers,
+                                          size_t excluded_count,
+                                          double width,
+                                          double height) {
+  // 包含普通窗口 (0)、AppKit 浮窗 (NSFloatingWindowLevel = 3)、
+  // Tauri/tao always_on_top 窗口 (level 5) 与模态面板 (NSModalPanelWindowLevel = 8)；
+  // 排除桌面层 (<0)、Dock (20)、菜单栏 (24)、状态栏 (25)、截图遮罩层 (26) 与弹出菜单 (101)。
+  if (layer < NSNormalWindowLevel || layer > NSModalPanelWindowLevel) return false;
+  if (!(alpha > 0.01)) return false;
+  if (!(width >= 8.0 && height >= 8.0)) return false;
+  if (owner_pid > 0 && owner_pid == self_pid) {
+    if (title && strcmp(title, "WAO · 截图") == 0) return false;
+    if (window_number > 0 && excluded_numbers && excluded_count > 0) {
+      for (size_t i = 0; i < excluded_count; i++) {
+        if (excluded_numbers[i] == window_number) return false;
+      }
+    }
+  }
+  return true;
+}
+
+static NSMutableArray<NSDictionary *> *wao_screenshot_collect_visible_windows(
+    NSArray<NSDictionary *> *windowList,
+    pid_t selfPid,
+    pid_t frontPid,
+    NSSet<NSNumber *> *overlayWindowNumbers) {
+  NSMutableArray<NSDictionary *> *rawWindows = [NSMutableArray array];
+  if (!windowList.count) return rawWindows;
+
+  size_t excludedCount = overlayWindowNumbers.count;
+  uint32_t *excludedBuf =
+      excludedCount ? (uint32_t *)calloc(excludedCount, sizeof(uint32_t)) : NULL;
+  size_t idx = 0;
+  if (excludedBuf) {
+    for (NSNumber *num in overlayWindowNumbers) {
+      excludedBuf[idx++] = num.unsignedIntValue;
+    }
+  }
+
+  for (NSDictionary *dict in windowList) {
+    NSNumber *layer = dict[(__bridge NSString *)kCGWindowLayer];
+    NSNumber *alpha = dict[(__bridge NSString *)kCGWindowAlpha];
+    NSNumber *ownerPid = dict[(__bridge NSString *)kCGWindowOwnerPID];
+    NSNumber *windowNumber = dict[(__bridge NSString *)kCGWindowNumber];
+    NSDictionary *boundsDict = dict[(__bridge NSString *)kCGWindowBounds];
+    if (!layer || !alpha || !boundsDict) continue;
+    CGRect bounds = CGRectZero;
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds)) {
+      continue;
+    }
+    id rawTitle = dict[(__bridge NSString *)kCGWindowName];
+    NSString *title = [rawTitle isKindOfClass:NSString.class] ? (NSString *)rawTitle : @"";
+    if (!wao_screenshot_should_include_window(layer.intValue,
+                                              alpha.doubleValue,
+                                              ownerPid ? ownerPid.intValue : 0,
+                                              selfPid,
+                                              title.UTF8String,
+                                              windowNumber ? windowNumber.unsignedIntValue : 0,
+                                              excludedBuf,
+                                              idx,
+                                              bounds.size.width,
+                                              bounds.size.height)) {
+      continue;
+    }
+    id rawOwner = dict[(__bridge NSString *)kCGWindowOwnerName];
+    NSString *owner = [rawOwner isKindOfClass:NSString.class] ? (NSString *)rawOwner : @"";
+    [rawWindows addObject:@{
+      @"x" : @(bounds.origin.x),
+      @"y" : @(bounds.origin.y),
+      @"width" : @(bounds.size.width),
+      @"height" : @(bounds.size.height),
+      @"title" : title,
+      @"active" : @(ownerPid && ownerPid.intValue == frontPid),
+      @"pid" : ownerPid ?: @0,
+      @"layer" : layer,
+      @"owner" : owner
+    }];
+  }
+  free(excludedBuf);
+  return rawWindows;
+}
+
 int wao_screenshot_capture_displays(char **out_json,
                                     uint8_t ***out_pngs,
                                     size_t **out_lens,
@@ -187,7 +280,11 @@ int wao_screenshot_capture_displays(char **out_json,
 
     __block NSMutableArray<NSValue *> *screenInfos = [NSMutableArray array];
     __block NSPoint cursorGlobalTopLeft = NSMakePoint(0, 0);
+    __block NSSet<NSNumber *> *overlayWindowNumbers = nil;
+    __block pid_t frontPid = 0;
     wao_run_on_main_sync(^{
+      overlayWindowNumbers = wao_screenshot_overlay_window_numbers_on_main();
+      frontPid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
       NSArray<NSScreen *> *screens = [NSScreen screens];
       if (!screens.count) return;
       CGFloat primaryH = screens.firstObject.frame.size.height;
@@ -218,35 +315,11 @@ int wao_screenshot_capture_displays(char **out_json,
         kCGNullWindowID);
     NSMutableArray<NSDictionary *> *rawWindows = [NSMutableArray array];
     if (windowList) {
-      CFIndex winCount = CFArrayGetCount(windowList);
-      pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-      for (CFIndex i = 0; i < winCount; i++) {
-        NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(windowList, i);
-        NSNumber *layer = dict[(__bridge NSString *)kCGWindowLayer];
-        NSNumber *alpha = dict[(__bridge NSString *)kCGWindowAlpha];
-        NSNumber *ownerPid = dict[(__bridge NSString *)kCGWindowOwnerPID];
-        NSDictionary *boundsDict = dict[(__bridge NSString *)kCGWindowBounds];
-        if (!layer || layer.intValue != 0) continue;
-        if (!alpha || alpha.doubleValue <= 0.01) continue;
-        if (ownerPid.intValue == selfPid &&
-            [dict[(__bridge NSString *)kCGWindowName] isEqualToString:@"WAO · 截图"]) continue;
-        CGRect bounds = CGRectZero;
-        if (!boundsDict || !CGRectMakeWithDictionaryRepresentation(
-                               (__bridge CFDictionaryRef)boundsDict, &bounds)) {
-          continue;
-        }
-        if (bounds.size.width < 8 || bounds.size.height < 8) continue;
-        [rawWindows addObject:@{
-          @"x" : @(bounds.origin.x),
-          @"y" : @(bounds.origin.y),
-          @"width" : @(bounds.size.width),
-          @"height" : @(bounds.size.height),
-          @"title" : dict[(__bridge NSString *)kCGWindowName] ?: @"",
-          @"active": @(ownerPid.intValue == front),
-          @"pid" : ownerPid ?: @0,
-          @"owner" : dict[(__bridge NSString *)kCGWindowOwnerName] ?: @""
-        }];
-      }
+      rawWindows = wao_screenshot_collect_visible_windows(
+          (__bridge NSArray<NSDictionary *> *)windowList,
+          selfPid,
+          frontPid,
+          overlayWindowNumbers);
       CFRelease(windowList);
     }
 
@@ -267,7 +340,7 @@ int wao_screenshot_capture_displays(char **out_json,
       @autoreleasepool {
         WaoScreenSnapshotInfo info;
         [screenInfos[i] getValue:&info];
-        CGImageRef image = wao_capture_display_sck(info.displayId, info.width, info.height, info.scale, snapshot);
+        CGImageRef image = wao_capture_display_sck(info.displayId, info.width, info.height, info.scale, snapshot, overlayWindowNumbers);
         if (!image) image = wao_capture_display_legacy(info.displayId);
         if (!image) return;
         dimensions[i] = CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image));
@@ -309,6 +382,7 @@ int wao_screenshot_capture_displays(char **out_json,
           @"title" : w[@"title"],
           @"active": w[@"active"],
           @"pid" : w[@"pid"],
+          @"layer" : w[@"layer"],
           @"owner" : w[@"owner"]
         }];
       }
@@ -753,6 +827,19 @@ static WaoCapturePanel *wao_overlay(void *owner) {
     if ((__bridge void *)win == owner) return objc_getAssociatedObject(win, &waoOverlayKey);
   }
   return nil;
+}
+
+static NSSet<NSNumber *> *wao_screenshot_overlay_window_numbers_on_main(void) {
+  NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+  for (NSWindow *win in NSApp.windows) {
+    BOOL isOverlay = [win isKindOfClass:WaoCapturePanel.class] ||
+                     objc_getAssociatedObject(win, &waoOverlayKey) != nil ||
+                     [win.title isEqualToString:@"WAO · 截图"];
+    if (isOverlay && win.windowNumber > 0) {
+      [ids addObject:@(win.windowNumber)];
+    }
+  }
+  return ids;
 }
 
 // A capture covers every display above normal application windows. Keep the

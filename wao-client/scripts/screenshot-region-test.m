@@ -250,6 +250,53 @@ static void testAxSelfPidGuard(void) {
   puts("AX self-pid guard (main + background thread, scroll bar) OK");
 }
 
+static void testCaptureVisibleWindows(void) {
+  pid_t selfPid = getpid();
+  pid_t extPid = selfPid + 100;
+  NSDictionary * (^makeWin)(NSNumber *, NSNumber *, NSNumber *, NSNumber *, NSNumber *, NSString *, NSString *, CGRect) =
+      ^NSDictionary *(NSNumber *number, NSNumber *pid, NSNumber *layer, NSNumber *alpha,
+                      NSNumber *unused, NSString *title, NSString *owner, CGRect bounds) {
+        (void)unused;
+        return @{
+          (__bridge NSString *)kCGWindowNumber : number,
+          (__bridge NSString *)kCGWindowOwnerPID : pid,
+          (__bridge NSString *)kCGWindowLayer : layer,
+          (__bridge NSString *)kCGWindowAlpha : alpha,
+          (__bridge NSString *)kCGWindowName : title,
+          (__bridge NSString *)kCGWindowOwnerName : owner,
+          (__bridge NSString *)kCGWindowBounds :
+              CFBridgingRelease(CGRectCreateDictionaryRepresentation(bounds))
+        };
+      };
+
+  NSArray<NSDictionary *> *input = @[
+    makeWin(@901, @(selfPid), @26, @1.0, nil, @"WAO · 截图", @"WAO", CGRectMake(0, 0, 1440, 900)),
+    makeWin(@902, @(selfPid), @5, @1.0, nil, @"", @"WAO", CGRectMake(0, 0, 1440, 900)),
+    makeWin(@903, @(extPid), @20, @1.0, nil, @"Dock", @"程序坞", CGRectMake(0, 0, 1440, 900)),
+    makeWin(@101, @(selfPid), @5, @1.0, nil, @"WAO · 查词", @"WAO", CGRectMake(240, 180, 440, 410)),
+    makeWin(@102, @(selfPid), @3, @1.0, nil, @"快速小记", @"WAO", CGRectMake(120, 120, 600, 330)),
+    makeWin(@103, @(selfPid), @3, @0.0, nil, @"隐藏浮窗", @"WAO", CGRectMake(100, 100, 300, 200)),
+    makeWin(@104, @(selfPid), @3, @1.0, nil, @"极小角标", @"WAO", CGRectMake(100, 100, 6, 30)),
+    makeWin(@201, @(extPid), @0, @1.0, nil, @"文档", @"Safari", CGRectMake(0, 0, 1200, 800)),
+  ];
+  NSSet<NSNumber *> *excluded = [NSSet setWithObject:@902];
+  NSArray<NSDictionary *> *out =
+      wao_screenshot_collect_visible_windows(input, selfPid, selfPid, excluded);
+  assert(out.count == 3);
+  assert([out[0][@"title"] isEqualToString:@"WAO · 查词"]);
+  assert([out[0][@"layer"] intValue] == 5);
+  assert([out[0][@"pid"] intValue] == selfPid);
+  assert([out[0][@"active"] boolValue] == YES);
+  assert([out[1][@"title"] isEqualToString:@"快速小记"]);
+  assert([out[1][@"layer"] intValue] == 3);
+  assert([out[1][@"pid"] intValue] == selfPid);
+  assert([out[2][@"title"] isEqualToString:@"文档"]);
+  assert([out[2][@"layer"] intValue] == 0);
+  assert([out[2][@"pid"] intValue] == extPid);
+  assert([out[2][@"active"] boolValue] == NO);
+  puts("capture visible windows filter and z-order OK");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc == 2 && !strcmp(argv[1], "--overlay")) {
@@ -260,6 +307,7 @@ int main(int argc, char **argv) {
       if (@available(macOS 14.0, *)) testWebScroll();
       return 0;
     }
+    testCaptureVisibleWindows();
     testAxHierarchy();
     testAxSelfPidGuard();
     testScroll();

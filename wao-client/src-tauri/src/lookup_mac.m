@@ -457,6 +457,30 @@ static const void *kWaoLookupEscapeMonitorKey = &kWaoLookupEscapeMonitorKey;
 }
 @end
 
+static void wao_apply_lookup_window_chrome(NSWindow *window) {
+    if (!window) return;
+    window.opaque = YES;
+    window.hasShadow = YES;
+    window.backgroundColor = NSColor.windowBackgroundColor;
+    if (@available(macOS 11.0, *)) {
+        window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleLine;
+    }
+    [window invalidateShadow];
+}
+
+void wao_configure_lookup_window(void *ptr) {
+    if (!ptr) return;
+    dispatch_block_t apply = ^{
+        NSView *view = (__bridge NSView *)ptr;
+        wao_apply_lookup_window_chrome(view.window);
+    };
+    if (NSThread.isMainThread) {
+        apply();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), apply);
+    }
+}
+
 void wao_install_lookup_escape(void *ptr) {
     if (!ptr) return;
     dispatch_block_t install = ^{
