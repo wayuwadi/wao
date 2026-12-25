@@ -45,19 +45,34 @@ withDefaults(
   font-size: var(--wao-font-caption);
   line-height: 1.4;
 }
-.wao-button:hover:not(:disabled) {
+.wao-button:hover:not(:disabled),
+.wao-button:focus-visible:not(:disabled) {
   background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.wao-button:focus-visible:not(:disabled) {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
 }
 .wao-button--primary {
   color: var(--wao-on-primary);
   background: var(--wao-primary);
   border-color: var(--wao-primary);
 }
-.wao-button--primary:hover:not(:disabled) {
+.wao-button--primary:hover:not(:disabled),
+.wao-button--primary:focus-visible:not(:disabled) {
+  color: var(--wao-on-primary);
   background: var(--wao-primary-hover);
+  border-color: var(--wao-primary-hover);
 }
 .wao-button--ghost {
   background: transparent;
+  border-color: transparent;
+  color: var(--wao-primary-text);
+}
+.wao-button--ghost:hover:not(:disabled),
+.wao-button--ghost:focus-visible:not(:disabled) {
+  background: var(--wao-bg-hover);
   border-color: transparent;
   color: var(--wao-primary-text);
 }
@@ -66,8 +81,10 @@ withDefaults(
   color: var(--wao-danger-strong);
   border-color: var(--wao-danger-line);
 }
-.wao-button--danger:hover:not(:disabled) {
+.wao-button--danger:hover:not(:disabled),
+.wao-button--danger:focus-visible:not(:disabled) {
   background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
   border-color: var(--wao-danger-strong);
 }
 .wao-button--success {
@@ -75,7 +92,9 @@ withDefaults(
   background: var(--wao-note-save);
   border-color: var(--wao-note-save);
 }
-.wao-button--success:hover:not(:disabled) {
+.wao-button--success:hover:not(:disabled),
+.wao-button--success:focus-visible:not(:disabled) {
+  color: var(--wao-on-primary);
   background: var(--wao-note-save-hover);
   border-color: var(--wao-note-save-hover);
 }
