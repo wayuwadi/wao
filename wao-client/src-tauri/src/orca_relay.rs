@@ -1578,7 +1578,76 @@ fn extract_text_from_entry(entry: &Value) -> String {
     String::new()
 }
 
-pub(crate) fn extract_latest_assistant_reply(read_payload: &Value) -> (bool, String) {
+fn is_assistant_entry(item: &Value) -> bool {
+    let role = item["role"]
+        .as_str()
+        .or_else(|| item["authorRole"].as_str())
+        .or_else(|| item["type"].as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(role.as_str(), "assistant" | "bot" | "model" | "agent")
+}
+
+fn is_user_entry(item: &Value) -> bool {
+    let role = item["role"]
+        .as_str()
+        .or_else(|| item["authorRole"].as_str())
+        .or_else(|| item["type"].as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(role.as_str(), "user" | "human" | "mail")
+}
+
+fn user_entry_matches_message_id(item: &Value, message_id: &str) -> bool {
+    if !is_user_entry(item) {
+        return false;
+    }
+    if item["id"].as_str().map(str::trim) == Some(message_id)
+        || item["messageId"].as_str().map(str::trim) == Some(message_id)
+    {
+        return true;
+    }
+    extract_text_from_entry(item).contains(message_id)
+}
+
+fn extract_latest_from_unscoped_result(result: &Value) -> String {
+    for direct_field in ["reply", "lastReply", "assistantText"] {
+        if let Some(s) = result[direct_field]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_owned();
+        }
+    }
+    for list_field in ["messages", "entries", "turns", "items"] {
+        let Some(items) = result[list_field].as_array() else {
+            continue;
+        };
+        for item in items.iter().rev() {
+            if is_assistant_entry(item) {
+                let text = extract_text_from_entry(item);
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+    }
+    if let Some(text) = result["text"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return text.to_owned();
+    }
+    String::new()
+}
+
+pub(crate) fn extract_assistant_reply_for_turn(
+    read_payload: &Value,
+    after_message_id: Option<&str>,
+    allow_fallback_without_anchor: bool,
+) -> (bool, String) {
     let result = read_payload
         .get("result")
         .filter(|v| !v.is_null())
@@ -1591,43 +1660,40 @@ pub(crate) fn extract_latest_assistant_reply(read_payload: &Value) -> (bool, Str
         .or_else(|| result["status"].as_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let working = matches!(state.as_str(), "working" | "running" | "queued");
-    for direct_field in ["reply", "lastReply", "assistantText"] {
-        if let Some(s) = result[direct_field]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return (working, s.to_owned());
-        }
-    }
-    for list_field in ["messages", "entries", "turns", "items"] {
-        let Some(items) = result[list_field].as_array() else {
-            continue;
-        };
-        for item in items.iter().rev() {
-            let role = item["role"]
-                .as_str()
-                .or_else(|| item["authorRole"].as_str())
-                .or_else(|| item["type"].as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(role.as_str(), "assistant" | "bot" | "model" | "agent") {
-                let text = extract_text_from_entry(item);
-                if !text.is_empty() {
-                    return (working, text);
+    let working = matches!(
+        state.as_str(),
+        "working" | "running" | "queued" | "starting" | "busy" | "pending" | "in_progress"
+    );
+    if let Some(msg_id) = after_message_id.map(str::trim).filter(|s| !s.is_empty()) {
+        for list_field in ["messages", "entries", "turns", "items"] {
+            let Some(items) = result[list_field].as_array() else {
+                continue;
+            };
+            if let Some(anchor_idx) = items
+                .iter()
+                .rposition(|item| user_entry_matches_message_id(item, msg_id))
+            {
+                for item in items[anchor_idx + 1..].iter().rev() {
+                    if is_assistant_entry(item) {
+                        let text = extract_text_from_entry(item);
+                        if !text.is_empty() {
+                            return (working, text);
+                        }
+                    }
                 }
+                return (working, String::new());
             }
         }
+        if !allow_fallback_without_anchor {
+            return (working, String::new());
+        }
     }
-    if let Some(text) = result["text"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return (working, text.to_owned());
-    }
-    (working, String::new())
+    (working, extract_latest_from_unscoped_result(result))
+}
+
+#[cfg(test)]
+pub(crate) fn extract_latest_assistant_reply(read_payload: &Value) -> (bool, String) {
+    extract_assistant_reply_for_turn(read_payload, None, true)
 }
 
 #[derive(Debug, Clone)]
@@ -1643,6 +1709,8 @@ pub(crate) struct GroupMentionDeliverOptions {
     pub(crate) wait_timeout_secs: u64,
     pub(crate) read_poll_delay: Duration,
     pub(crate) max_read_polls: usize,
+    pub(crate) inbox_lookup_max_attempts: usize,
+    pub(crate) inbox_lookup_retry_delay: Duration,
 }
 
 impl Default for GroupMentionDeliverOptions {
@@ -1651,6 +1719,8 @@ impl Default for GroupMentionDeliverOptions {
             wait_timeout_secs: GROUP_MENTION_WAIT_TIMEOUT_SECS,
             read_poll_delay: Duration::from_millis(GROUP_MENTION_READ_POLL_MS),
             max_read_polls: GROUP_MENTION_MAX_READ_POLLS,
+            inbox_lookup_max_attempts: orca_bridge::INBOX_LOOKUP_MAX_ATTEMPTS,
+            inbox_lookup_retry_delay: orca_bridge::INBOX_LOOKUP_RETRY_DELAY,
         }
     }
 }
@@ -1722,7 +1792,7 @@ where
         .as_deref()
         .and_then(orca_bridge::normalize_chat_id);
 
-    let (channel, chat_id, request_id) = if previous_chat_id
+    let (channel, chat_id, request_id, sent_message_id, is_new_chat) = if previous_chat_id
         .as_ref()
         .is_some_and(|_| req.prompt.chars().count() <= AGENT_SEND_MAX_PROMPT_CHARS)
     {
@@ -1767,8 +1837,16 @@ where
             "agent_send",
             Some(prev_cid),
             extract_request_id(&parsed),
+            None,
+            false,
         )
     } else {
+        let is_new_chat = previous_chat_id.is_none();
+        let before_non_home_chats = if is_new_chat {
+            orca_bridge::fetch_non_home_chat_ids_with_runner(&mut run_cli, &req.bot_id)
+        } else {
+            None
+        };
         let mut body_file =
             tempfile::NamedTempFile::new().map_err(|err| GroupMentionDeliverError {
                 code: "DELIVERY_FAILED",
@@ -1816,12 +1894,26 @@ where
                 extract_cli_error_info(&out, "发送群聊任务到本机 Orca 失败");
             return Err(GroupMentionDeliverError { code, message });
         }
-        let resolved_chat_id =
-            orca_bridge::extract_orchestration_chat_id(&parsed).or(previous_chat_id);
+        let sent_message_id = orca_bridge::extract_orchestration_message_id(&parsed);
+        let resolved_chat_id = orca_bridge::extract_orchestration_chat_id(&parsed)
+            .or_else(|| previous_chat_id.clone())
+            .or_else(|| {
+                orca_bridge::resolve_orchestration_chat_id_with_runner(
+                    &mut run_cli,
+                    &parsed,
+                    &req.bot_id,
+                    is_new_chat,
+                    before_non_home_chats.as_ref(),
+                    opts.inbox_lookup_max_attempts,
+                    opts.inbox_lookup_retry_delay,
+                )
+            });
         (
             "orchestration_send",
             resolved_chat_id,
             extract_request_id(&parsed),
+            sent_message_id,
+            is_new_chat,
         )
     };
 
@@ -1882,7 +1974,11 @@ where
         if let Ok(read_out) = run_cli(&read_args, DISCOVERY_TIMEOUT) {
             if read_out.success {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&read_out.stdout) {
-                    let (working, reply) = extract_latest_assistant_reply(&parsed);
+                    let (working, reply) = extract_assistant_reply_for_turn(
+                        &parsed,
+                        sent_message_id.as_deref(),
+                        is_new_chat,
+                    );
                     if !working && !reply.is_empty() {
                         return Ok(GroupMentionDeliverSuccess {
                             chat_id,
@@ -3310,6 +3406,8 @@ mod tests {
             wait_timeout_secs: 30,
             read_poll_delay: Duration::ZERO,
             max_read_polls: 3,
+            inbox_lookup_max_attempts: 3,
+            inbox_lookup_retry_delay: Duration::ZERO,
         };
         let ok = deliver_group_mention_to_orca_with_runner(&req, fast_opts, |args, _| {
             calls.push(args.to_vec());
@@ -3374,6 +3472,13 @@ mod tests {
             previous_chat_id: None,
         };
         let new_ok = deliver_group_mention_to_orca_with_runner(&new_req, fast_opts, |args, _| {
+            if args.first().map(String::as_str) == Some("bot") {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "chats": [] } }).to_string(),
+                    stderr: String::new(),
+                });
+            }
             if args.first().map(String::as_str) == Some("orchestration") {
                 let chat_pos = args.iter().position(|a| a == "--chat").unwrap();
                 assert_eq!(args[chat_pos + 1], "new");
@@ -3615,5 +3720,490 @@ mod tests {
 
         let (_, _, atts65) = build_for_count(65);
         assert_eq!(atts65.len(), 60);
+    }
+
+    #[test]
+    fn deliver_group_mention_resolves_orca_1_4_322_message_id_via_inbox_full_and_compact() {
+        let fast_opts = GroupMentionDeliverOptions {
+            wait_timeout_secs: 30,
+            read_poll_delay: Duration::ZERO,
+            max_read_polls: 3,
+            inbox_lookup_max_attempts: 3,
+            inbox_lookup_retry_delay: Duration::ZERO,
+        };
+        let req = GroupMentionDeliverRequest {
+            bot_id: "bot_demo_1".to_owned(),
+            subject: "@研发分身 HI".to_owned(),
+            prompt: "【WAO 群聊数字分身召唤】\nHI".to_owned(),
+            previous_chat_id: None,
+        };
+
+        // 1. send returns only messageId -> inbox --full with concurrent same subject matches to_handle
+        let ok_full = deliver_group_mention_to_orca_with_runner(&req, fast_opts, |args, _| {
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("bot"), Some("chats")) => Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "chats": [] } }).to_string(),
+                    stderr: String::new(),
+                }),
+                (Some("orchestration"), Some("send")) => {
+                    assert!(!args.iter().any(|a| a == "--full"));
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": { "messageId": "msg_demo_target", "next": "Check inbox" }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                (Some("orchestration"), Some("inbox")) => {
+                    assert!(args.iter().any(|a| a == "--full"));
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "messages": [
+                                    {
+                                        "id": "msg_demo_other",
+                                        "subject": "@研发分身 HI",
+                                        "to_handle": "orca_session_id:99999999-2222-3333-4444-555555555555"
+                                    },
+                                    {
+                                        "id": "msg_demo_target",
+                                        "subject": "@研发分身 HI",
+                                        "to_handle": "orca_session_id:11111111-2222-3333-4444-555555555555"
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                (Some("agent"), Some("read")) => {
+                    assert_eq!(
+                        args.get(2).map(String::as_str),
+                        Some("orca_session_id:11111111-2222-3333-4444-555555555555")
+                    );
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "orcaSessionId": "11111111-2222-3333-4444-555555555555",
+                                "state": "done",
+                                "limited": false,
+                                "entries": [
+                                    {
+                                        "kind": "message",
+                                        "role": "user",
+                                        "text": "HI\n[Reply: orca orchestration reply --id msg_demo_target --from orca_session_id:11111111-2222-3333-4444-555555555555 --body '...']"
+                                    },
+                                    {
+                                        "kind": "message",
+                                        "role": "assistant",
+                                        "text": "你好，已在线。有什么需要协助的直接说即可。"
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                _ => panic!("unexpected cli args: {args:?}"),
+            }
+        })
+        .expect("full inbox lookup should succeed");
+        assert_eq!(ok_full.chat_id, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(ok_full.reply_text, "你好，已在线。有什么需要协助的直接说即可。");
+        assert_eq!(ok_full.channel, "orchestration_send");
+
+        // 2. Older CLI rejects --full -> falls back to compact inbox --json reading `to`
+        let ok_compact = deliver_group_mention_to_orca_with_runner(&req, fast_opts, |args, _| {
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("bot"), Some("chats")) => Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "chats": [] } }).to_string(),
+                    stderr: String::new(),
+                }),
+                (Some("orchestration"), Some("send")) => Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true, "result": { "messageId": "msg_demo_compact" } }).to_string(),
+                    stderr: String::new(),
+                }),
+                (Some("orchestration"), Some("inbox")) => {
+                    if args.iter().any(|a| a == "--full") {
+                        return Ok(CommandOutput {
+                            success: false,
+                            stdout: String::new(),
+                            stderr: "error: invalid_argument: Unknown flag --full".to_owned(),
+                        });
+                    }
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "messages": [
+                                    {
+                                        "id": "msg_demo_compact",
+                                        "to": "orca_session_id:22222222-3333-4444-5555-666666666666",
+                                        "handled": true
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                (Some("agent"), Some("read")) => {
+                    assert_eq!(
+                        args.get(2).map(String::as_str),
+                        Some("orca_session_id:22222222-3333-4444-5555-666666666666")
+                    );
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "state": "done",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: orca orchestration reply --id msg_demo_compact]" },
+                                    { "role": "assistant", "text": "精简 inbox 路径回复成功" }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                _ => panic!("unexpected cli args: {args:?}"),
+            }
+        })
+        .expect("compact inbox fallback should succeed");
+        assert_eq!(ok_compact.chat_id, "22222222-3333-4444-5555-666666666666");
+        assert_eq!(ok_compact.reply_text, "精简 inbox 路径回复成功");
+    }
+
+    #[test]
+    fn deliver_group_mention_bot_chats_diff_fallback_accepts_only_single_new_non_home_chat() {
+        let fast_opts = GroupMentionDeliverOptions {
+            wait_timeout_secs: 30,
+            read_poll_delay: Duration::ZERO,
+            max_read_polls: 2,
+            inbox_lookup_max_attempts: 2,
+            inbox_lookup_retry_delay: Duration::ZERO,
+        };
+        let req = GroupMentionDeliverRequest {
+            bot_id: "bot_demo_1".to_owned(),
+            subject: "新会话兜底".to_owned(),
+            prompt: "你好".to_owned(),
+            previous_chat_id: None,
+        };
+
+        let run_case = |after_chats: Value| {
+            let mut chats_calls = 0usize;
+            deliver_group_mention_to_orca_with_runner(&req, fast_opts, |args, _| {
+                match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                    (Some("bot"), Some("chats")) => {
+                        chats_calls += 1;
+                        let chats = if chats_calls == 1 {
+                            json!([
+                                { "id": "home-1", "home": true, "closed": false },
+                                { "id": "existing-1", "home": false, "closed": false }
+                            ])
+                        } else {
+                            after_chats.clone()
+                        };
+                        Ok(CommandOutput {
+                            success: true,
+                            stdout: json!({ "ok": true, "result": { "chats": chats } }).to_string(),
+                            stderr: String::new(),
+                        })
+                    }
+                    (Some("orchestration"), Some("send")) => Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({ "ok": true, "result": { "messageId": "msg_demo_miss" } }).to_string(),
+                        stderr: String::new(),
+                    }),
+                    (Some("orchestration"), Some("inbox")) => Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({ "ok": true, "result": { "messages": [] } }).to_string(),
+                        stderr: String::new(),
+                    }),
+                    (Some("agent"), Some("read")) => Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "state": "done",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: --id msg_demo_miss]" },
+                                    { "role": "assistant", "text": "兜底命中回复" }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    }),
+                    _ => panic!("unexpected cli args: {args:?}"),
+                }
+            })
+        };
+
+        let one = run_case(json!([
+            { "id": "home-1", "home": true, "closed": false },
+            { "id": "existing-1", "home": false, "closed": false },
+            { "id": "created-only-1", "home": false, "closed": false }
+        ]))
+        .expect("single new non-home chat should succeed");
+        assert_eq!(one.chat_id, "created-only-1");
+        assert_eq!(one.reply_text, "兜底命中回复");
+
+        let zero = run_case(json!([
+            { "id": "home-1", "home": true, "closed": false },
+            { "id": "existing-1", "home": false, "closed": false }
+        ]))
+        .unwrap_err();
+        assert_eq!(zero.code, "NO_CHAT_ID");
+
+        let two = run_case(json!([
+            { "id": "home-1", "home": true, "closed": false },
+            { "id": "existing-1", "home": false, "closed": false },
+            { "id": "created-a", "home": false, "closed": false },
+            { "id": "created-b", "home": false, "closed": false }
+        ]))
+        .unwrap_err();
+        assert_eq!(two.code, "NO_CHAT_ID");
+    }
+
+    #[test]
+    fn extract_reply_recognizes_extended_working_states_and_prevents_stale_reply_cross_read() {
+        for state in [
+            "working",
+            "running",
+            "queued",
+            "starting",
+            "busy",
+            "pending",
+            "in_progress",
+            "IN_PROGRESS",
+            "Starting",
+        ] {
+            let (working, _) = extract_latest_assistant_reply(&json!({
+                "ok": true,
+                "result": { "state": state, "entries": [] }
+            }));
+            assert!(working, "expected state {state} to be working");
+        }
+        for state in ["done", "idle"] {
+            let (working, _) = extract_latest_assistant_reply(&json!({
+                "ok": true,
+                "result": { "state": state, "entries": [] }
+            }));
+            assert!(!working, "expected state {state} to not be working");
+        }
+
+        // Long continuation routes through orchestration send --chat <prev_cid> without requestId.
+        let long_req = GroupMentionDeliverRequest {
+            bot_id: "bot_demo_1".to_owned(),
+            subject: "超长续聊".to_owned(),
+            prompt: "问".repeat(AGENT_SEND_MAX_PROMPT_CHARS + 10),
+            previous_chat_id: Some("orca_session_id:33333333-4444-5555-6666-777777777777".to_owned()),
+        };
+        let fast_opts = GroupMentionDeliverOptions {
+            wait_timeout_secs: 30,
+            read_poll_delay: Duration::ZERO,
+            max_read_polls: 6,
+            inbox_lookup_max_attempts: 2,
+            inbox_lookup_retry_delay: Duration::ZERO,
+        };
+        let mut read_poll = 0usize;
+        let cont_ok = deliver_group_mention_to_orca_with_runner(&long_req, fast_opts, |args, _| {
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("orchestration"), Some("send")) => {
+                    let chat_pos = args.iter().position(|a| a == "--chat").unwrap();
+                    assert_eq!(args[chat_pos + 1], "33333333-4444-5555-6666-777777777777");
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": { "messageId": "msg_turn_2" }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                (Some("agent"), Some("read")) => {
+                    read_poll += 1;
+                    let payload = match read_poll {
+                        // Turn 2 user entry not visible yet; must NOT return Turn 1 reply.
+                        1 => json!({
+                            "ok": true,
+                            "result": {
+                                "state": "done",
+                                "reply": "上一轮旧回复",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: --id msg_turn_1]" },
+                                    { "role": "assistant", "text": "上一轮旧回复" }
+                                ]
+                            }
+                        }),
+                        2 => json!({
+                            "ok": true,
+                            "result": {
+                                "state": "starting",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: --id msg_turn_1]" },
+                                    { "role": "assistant", "text": "上一轮旧回复" }
+                                ]
+                            }
+                        }),
+                        // Turn 2 user entry arrived, no assistant reply yet.
+                        3 => json!({
+                            "ok": true,
+                            "result": {
+                                "state": "done",
+                                "reply": "上一轮旧回复",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: --id msg_turn_1]" },
+                                    { "role": "assistant", "text": "上一轮旧回复" },
+                                    { "role": "user", "text": "[Reply: --id msg_turn_2]" }
+                                ]
+                            }
+                        }),
+                        4 => json!({
+                            "ok": true,
+                            "result": {
+                                "state": "in_progress",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: --id msg_turn_1]" },
+                                    { "role": "assistant", "text": "上一轮旧回复" },
+                                    { "role": "user", "text": "[Reply: --id msg_turn_2]" },
+                                    { "role": "assistant", "text": "半截输出" }
+                                ]
+                            }
+                        }),
+                        _ => json!({
+                            "ok": true,
+                            "result": {
+                                "state": "done",
+                                "entries": [
+                                    { "role": "user", "text": "[Reply: --id msg_turn_1]" },
+                                    { "role": "assistant", "text": "上一轮旧回复" },
+                                    { "role": "user", "text": "[Reply: --id msg_turn_2]" },
+                                    { "role": "assistant", "text": "本轮真实新回复" }
+                                ]
+                            }
+                        }),
+                    };
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: payload.to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                _ => panic!("unexpected cli args: {args:?}"),
+            }
+        })
+        .expect("long continuation should wait for turn 2 reply");
+        assert_eq!(cont_ok.chat_id, "33333333-4444-5555-6666-777777777777");
+        assert_eq!(cont_ok.reply_text, "本轮真实新回复");
+        assert_eq!(read_poll, 5);
+
+        // New chat fallback when messageId rolled out of truncated window.
+        let truncated_new = json!({
+            "ok": true,
+            "result": {
+                "state": "done",
+                "limited": true,
+                "entries": [
+                    { "role": "assistant", "text": "窗口截断后的最新回复" }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_assistant_reply_for_turn(&truncated_new, Some("msg_rolled_out"), true),
+            (false, "窗口截断后的最新回复".to_owned())
+        );
+
+        // Anchor present without subsequent assistant reply must never fall back to top-level stale reply.
+        let anchor_no_reply = json!({
+            "ok": true,
+            "result": {
+                "state": "done",
+                "reply": "顶层旧字段",
+                "entries": [
+                    { "role": "assistant", "text": "更早回复" },
+                    { "role": "user", "text": "[Reply: --id msg_new_anchor]" }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_assistant_reply_for_turn(&anchor_no_reply, Some("msg_new_anchor"), true),
+            (false, String::new())
+        );
+    }
+
+    #[test]
+    #[ignore = "read-only live check against local Orca inbox and agent read"]
+    fn live_readonly_orca_inbox_and_agent_read() {
+        let message_id = std::env::var("WAO_ORCA_LIVE_MESSAGE_ID")
+            .expect("WAO_ORCA_LIVE_MESSAGE_ID required");
+        let limit = std::env::var("WAO_ORCA_LIVE_INBOX_LIMIT")
+            .unwrap_or_else(|_| "15".to_owned());
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME required"));
+        let exe = orca_bridge::resolve_orca_executable(&home).expect("orca executable");
+
+        let inbox_args = vec![
+            "orchestration".to_owned(),
+            "inbox".to_owned(),
+            "--environment".to_owned(),
+            "local".to_owned(),
+            "--limit".to_owned(),
+            limit.clone(),
+            "--full".to_owned(),
+            "--json".to_owned(),
+        ];
+        let inbox_out = orca_bridge::run_orca_command(&exe, &home, &inbox_args, DISCOVERY_TIMEOUT)
+            .ok()
+            .expect("inbox command failed");
+        assert!(inbox_out.success, "inbox failed: {}", inbox_out.stderr);
+        let inbox_json: Value =
+            serde_json::from_str(&inbox_out.stdout).expect("invalid inbox json");
+        let chat_id = orca_bridge::extract_chat_id_from_inbox(&inbox_json, &message_id)
+            .unwrap_or_else(|| panic!("messageId {message_id} not found in inbox limit={limit}"));
+
+        let read_args = vec![
+            "agent".to_owned(),
+            "read".to_owned(),
+            format!("orca_session_id:{chat_id}"),
+            "--environment".to_owned(),
+            "local".to_owned(),
+            "--limit".to_owned(),
+            "10".to_owned(),
+            "--json".to_owned(),
+        ];
+        let read_out = orca_bridge::run_orca_command(&exe, &home, &read_args, DISCOVERY_TIMEOUT)
+            .ok()
+            .expect("agent read command failed");
+        assert!(read_out.success, "agent read failed: {}", read_out.stderr);
+        let read_json: Value =
+            serde_json::from_str(&read_out.stdout).expect("invalid agent read json");
+        let (working, reply) =
+            extract_assistant_reply_for_turn(&read_json, Some(&message_id), true);
+
+        println!("LIVE_MESSAGE_ID={message_id}");
+        println!("LIVE_INBOX_LIMIT={limit}");
+        println!("LIVE_CHAT_ID={chat_id}");
+        println!("LIVE_WORKING={working}");
+        println!("LIVE_REPLY={reply}");
+        assert!(!working, "expected reply turn to be finished");
+        assert!(!reply.is_empty(), "expected non-empty reply");
     }
 }
