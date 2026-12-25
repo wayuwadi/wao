@@ -31,6 +31,16 @@ type EntryModule = {
     doc?: Document;
     storage?: { getItem?: (key: string) => string | null } | null;
   }) => () => void;
+  createLookupWindowProps: (options?: {
+    win?: { close: () => Promise<void>; setAlwaysOnTop: (value: boolean) => Promise<void> };
+    call?: (...args: unknown[]) => Promise<unknown>;
+  }) => {
+    read: () => Promise<unknown>;
+    close: () => Promise<void>;
+    pin: (value: boolean) => Promise<void>;
+    openPanel: (text: string, closeSelf: boolean) => Promise<unknown>;
+    initialPinned: boolean;
+  };
 };
 
 let entry: EntryModule;
@@ -42,6 +52,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  vi.clearAllMocks();
   document.body.innerHTML = "";
   delete (window as unknown as Record<string, unknown>).webkit;
   delete (window as unknown as Record<string, unknown>).waoCustomUndoFocus;
@@ -384,5 +395,38 @@ describe("lookup window theme sync", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "wao-theme-mode-v1", newValue: "dark" }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
     vi.unstubAllGlobals();
+  });
+});
+
+describe("lookup window IPC props", () => {
+  it("透传 read、close、pin、initialPinned 与 openPanel 到 Tauri invoke 与窗口实例", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const win = {
+      close: vi.fn(async () => {}),
+      setAlwaysOnTop: vi.fn(async () => {}),
+    };
+    const props = entry.createLookupWindowProps({ win });
+    expect(props.initialPinned).toBe(true);
+
+    await props.read();
+    expect(invoke).toHaveBeenLastCalledWith("lookup_input");
+
+    await props.openPanel("take for granted", true);
+    expect(invoke).toHaveBeenLastCalledWith("lookup_open_panel", {
+      text: "take for granted",
+      closeSelf: true,
+    });
+
+    await props.openPanel("pinned phrase", false);
+    expect(invoke).toHaveBeenLastCalledWith("lookup_open_panel", {
+      text: "pinned phrase",
+      closeSelf: false,
+    });
+
+    await props.close();
+    expect(win.close).toHaveBeenCalledOnce();
+
+    await props.pin(false);
+    expect(win.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

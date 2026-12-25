@@ -2459,7 +2459,9 @@ function openSettings(event: KeyboardEvent) {
   if (!event.repeat) void quick("settings");
 }
 const cleanups: (() => void)[] = [];
+let unmounted = false;
 onBeforeUnmount(() => {
+  unmounted = true;
   if (!windows && typeof window !== "undefined") {
     const win = window as Window & { waoOpenQuickNote?: () => Promise<boolean> };
     if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
@@ -2483,6 +2485,19 @@ onMounted(() => {
   if (!isTauri()) return;
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
   void listen<string>("lookup-error", (e) => fail(e.payload));
+  void listen<{ text?: string }>("lookup-open-panel", (event) => {
+    if (!session.value || updating.value) return;
+    window.dispatchEvent(
+      new CustomEvent("wao-lookup-open-panel", {
+        detail: { text: String(event.payload?.text ?? "") },
+      }),
+    );
+  })
+    .then((unlisten) => {
+      if (unmounted) unlisten();
+      else cleanups.push(unlisten);
+    })
+    .catch(() => {});
   void listen<string>("quick", (e) => void quick(e.payload, { fromGlobalShortcut: false }));
   void listen<{ roomId?: string; seqs?: number[] }>("chat-conversions-changed", (e) => {
     if (session.value) {

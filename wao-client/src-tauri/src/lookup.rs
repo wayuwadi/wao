@@ -221,6 +221,84 @@ pub(super) fn lookup_input(
     Err("选区已过期，请重新选择或粘贴".into())
 }
 
+const OPEN_PANEL_EVENT: &str = "lookup-open-panel";
+const MAIN_WINDOW_LABEL: &str = "main";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenPanelPlan {
+    target_window: &'static str,
+    event: &'static str,
+    payload: Value,
+    close_self: bool,
+}
+
+fn verify_lookup_owner(
+    label: &str,
+    active_profile: Option<&str>,
+) -> std::result::Result<(), String> {
+    active_profile
+        .filter(|profile| owns(label, profile))
+        .map(|_| ())
+        .ok_or_else(|| "查词窗口已过期".to_owned())
+}
+
+fn plan_open_panel(
+    window_label: &str,
+    active_profile: Option<&str>,
+    text: String,
+    close_self: bool,
+) -> std::result::Result<OpenPanelPlan, String> {
+    verify_lookup_owner(window_label, active_profile)?;
+    Ok(OpenPanelPlan {
+        target_window: MAIN_WINDOW_LABEL,
+        event: OPEN_PANEL_EVENT,
+        payload: json!({ "text": text }),
+        close_self,
+    })
+}
+
+fn authorize_open_panel(
+    state: &State,
+    window_label: &str,
+    text: String,
+    close_self: bool,
+) -> std::result::Result<OpenPanelPlan, String> {
+    let guard = state.lock_vault().map_err(|_| "工作区已锁定")?;
+    let active_profile = guard.as_ref().map(|v| v.profile.as_str());
+    plan_open_panel(window_label, active_profile, text, close_self)
+}
+
+#[tauri::command]
+pub(super) async fn lookup_open_panel(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    text: String,
+    close_self: bool,
+) -> std::result::Result<(), String> {
+    let state = state.inner().clone();
+    let caller_label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan = authorize_open_panel(&state, &caller_label, text, close_self)?;
+        let Some(main_window) = app.get_webview_window(plan.target_window) else {
+            return Err("主窗口不可用".to_owned());
+        };
+        let _ = main_window.unminimize();
+        let _ = main_window.show();
+        let _ = main_window.set_focus();
+        #[cfg(target_os = "macos")]
+        show_main_window_native(&main_window);
+        app.emit_to(plan.target_window, plan.event, plan.payload)
+            .map_err(|_| "无法通知主查词面板".to_owned())?;
+        if plan.close_self {
+            close_window(&app);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "无法打开主查词面板".to_owned())?
+}
+
 #[cfg(target_os = "macos")]
 pub(super) mod toolbar {
     use super::*;
@@ -380,5 +458,172 @@ mod tests {
         }
         assert!(!check(None, Some("cn.wayuwa.wao.mac"), Some("Google Chrome")));
         assert!(!check(None, Some("cn.wayuwa.wao.mac"), None));
+    }
+
+    #[test]
+    fn open_panel_plan_validates_owner_builds_payload_and_preserves_close_self() {
+        let label_a = format!("{}abc123", label_prefix("profile-a"));
+        let close_plan = plan_open_panel(
+            &label_a,
+            Some("profile-a"),
+            "take for granted".to_owned(),
+            true,
+        )
+        .expect("matching profile should succeed");
+        assert_eq!(close_plan.target_window, "main");
+        assert_eq!(close_plan.event, "lookup-open-panel");
+        assert_eq!(close_plan.payload, json!({ "text": "take for granted" }));
+        assert!(close_plan.close_self);
+
+        for sample in ["", "你好，世界\n第二行", "  keep spaces  "] {
+            let pinned_plan = plan_open_panel(
+                &label_a,
+                Some("profile-a"),
+                sample.to_owned(),
+                false,
+            )
+            .expect("pinned lookup window should succeed");
+            assert_eq!(pinned_plan.target_window, "main");
+            assert_eq!(pinned_plan.event, "lookup-open-panel");
+            assert_eq!(pinned_plan.payload, json!({ "text": sample }));
+            assert!(!pinned_plan.close_self);
+        }
+
+        assert_eq!(
+            plan_open_panel(&label_a, Some("profile-b"), "word".to_owned(), true),
+            Err("查词窗口已过期".to_owned())
+        );
+        assert_eq!(
+            plan_open_panel(&label_a, None, "word".to_owned(), true),
+            Err("查词窗口已过期".to_owned())
+        );
+        for non_lookup in ["main", "floating-todo-abc", "chat-abc", "lookup-"] {
+            assert_eq!(
+                plan_open_panel(non_lookup, Some("profile-a"), "word".to_owned(), false),
+                Err("查词窗口已过期".to_owned()),
+                "expected non-lookup label {non_lookup} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn authorize_open_panel_enforces_state_vault_isolation_across_switch_and_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile_a = "a".repeat(64);
+        let profile_b = "b".repeat(64);
+        let label_a = format!("{}abc", label_prefix(&profile_a));
+        let label_b = format!("{}xyz", label_prefix(&profile_b));
+
+        let state = State::default();
+        assert_eq!(
+            authorize_open_panel(&state, &label_a, "hello".to_owned(), true),
+            Err("查词窗口已过期".to_owned())
+        );
+
+        let cookies_a = Arc::new(reqwest::cookie::Jar::default());
+        let db_a = connect(&root.join("a.db"), &random()?, false)?;
+        state.replace_vault(OpenedVault {
+            vault: Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies_a,
+                prepared: None,
+                profile: profile_a.clone(),
+                db: db_a,
+                screenshot_key: hash(b"key-a"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: None,
+        })?;
+
+        let plan_close = authorize_open_panel(&state, &label_a, "phrase".to_owned(), true)
+            .expect("profile A lookup window should be authorized with close_self=true");
+        assert!(plan_close.close_self);
+        assert_eq!(plan_close.payload, json!({ "text": "phrase" }));
+
+        let plan_pin = authorize_open_panel(&state, &label_a, "pinned".to_owned(), false)
+            .expect("profile A lookup window should be authorized with close_self=false");
+        assert!(!plan_pin.close_self);
+        assert_eq!(plan_pin.payload, json!({ "text": "pinned" }));
+
+        assert_eq!(
+            authorize_open_panel(&state, &label_b, "cross".to_owned(), true),
+            Err("查词窗口已过期".to_owned())
+        );
+        assert_eq!(
+            authorize_open_panel(&state, "main", "spoof".to_owned(), false),
+            Err("查词窗口已过期".to_owned())
+        );
+
+        let cookies_b = Arc::new(reqwest::cookie::Jar::default());
+        let db_b = connect(&root.join("b.db"), &random()?, false)?;
+        state.replace_vault(OpenedVault {
+            vault: Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies_b,
+                prepared: None,
+                profile: profile_b,
+                db: db_b,
+                screenshot_key: hash(b"key-b"),
+                root,
+                preview: None,
+            },
+            client: None,
+        })?;
+
+        assert_eq!(
+            authorize_open_panel(&state, &label_a, "stale".to_owned(), true),
+            Err("查词窗口已过期".to_owned())
+        );
+        let plan_b = authorize_open_panel(&state, &label_b, "fresh".to_owned(), true)
+            .expect("profile B lookup window should be authorized after switch");
+        assert_eq!(plan_b.payload, json!({ "text": "fresh" }));
+
+        {
+            let mut guard = state.lock_vault().unwrap();
+            *guard = None;
+        }
+        assert_eq!(
+            authorize_open_panel(&state, &label_b, "locked".to_owned(), false),
+            Err("查词窗口已过期".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn main_and_lookup_capabilities_support_open_panel_ipc() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let capabilities = config["app"]["security"]["capabilities"]
+            .as_array()
+            .expect("app.security.capabilities must be an array");
+        assert!(capabilities.iter().any(|item| item.as_str() == Some("shell")));
+        assert!(capabilities.iter().any(|item| item.as_str() == Some("lookup")));
+
+        let shell_cap: Value =
+            serde_json::from_str(include_str!("../capabilities/shell.json")).unwrap();
+        assert_eq!(shell_cap["identifier"], json!("shell"));
+        assert_eq!(shell_cap["webviews"], json!(["main"]));
+        let shell_perms = shell_cap["permissions"]
+            .as_array()
+            .expect("shell.json permissions must be an array");
+        for required in [
+            "core:default",
+            "core:window:allow-show",
+            "core:window:allow-unminimize",
+            "core:window:allow-set-focus",
+        ] {
+            assert!(
+                shell_perms.iter().any(|p| p.as_str() == Some(required)),
+                "shell.json must include {required}"
+            );
+        }
+
+        let lookup_cap: Value =
+            serde_json::from_str(include_str!("../capabilities/lookup.json")).unwrap();
+        assert_eq!(lookup_cap["identifier"], json!("lookup"));
+        assert_eq!(lookup_cap["webviews"], json!(["lookup-*"]));
     }
 }
