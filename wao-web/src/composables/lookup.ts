@@ -14,6 +14,125 @@ export interface LookupInput {
 export function openLookup(input: LookupInput) {
   if (input.text.trim()) window.dispatchEvent(new CustomEvent('wao-lookup', { detail: input }))
 }
+
+export interface LookupOpenPanelPayload {
+  text: string
+  closeSelf: boolean
+}
+
+interface TauriInternalsLike {
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>
+  transformCallback?: (callback: (payload: unknown) => void, once?: boolean) => number
+  unregisterCallback?: (id: number) => void
+}
+
+interface TauriGlobalLike {
+  core?: {
+    invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>
+  }
+  event?: {
+    listen?: (
+      event: string,
+      handler: (event: { payload?: unknown }) => void,
+    ) => Promise<() => void>
+  }
+}
+
+export async function invokeLookupOpenPanel(payload: LookupOpenPanelPayload): Promise<void> {
+  const win = window as Window & {
+    __TAURI__?: TauriGlobalLike
+    __TAURI_INTERNALS__?: TauriInternalsLike
+  }
+  const invokeFn = win.__TAURI__?.core?.invoke ?? win.__TAURI_INTERNALS__?.invoke
+  if (typeof invokeFn !== 'function') {
+    throw new Error('当前客户端暂不支持打开主查词面板')
+  }
+  await invokeFn('lookup_open_panel', {
+    text: payload.text,
+    closeSelf: payload.closeSelf,
+  })
+}
+
+function readOpenPanelText(payload: unknown): string {
+  if (payload && typeof payload === 'object' && 'text' in payload) {
+    const text = (payload as { text?: unknown }).text
+    return typeof text === 'string' ? text : ''
+  }
+  return ''
+}
+
+export function listenLookupOpenPanel(
+  handler: (payload: { text: string }) => void,
+): () => void {
+  let disposed = false
+  let unlistenTauri: (() => void) | undefined
+
+  const onDomEvent = (event: Event) => {
+    const detail = (event as CustomEvent<unknown>).detail
+    handler({ text: readOpenPanelText(detail) })
+  }
+  window.addEventListener('wao-lookup-open-panel', onDomEvent)
+  window.addEventListener('lookup-open-panel', onDomEvent)
+
+  const win = window as Window & {
+    __TAURI__?: TauriGlobalLike
+    __TAURI_INTERNALS__?: TauriInternalsLike
+  }
+
+  const tauriListen = win.__TAURI__?.event?.listen
+  const internals = win.__TAURI_INTERNALS__
+  const internalsInvoke = internals?.invoke
+  const transformCallback = internals?.transformCallback
+
+  if (typeof tauriListen === 'function') {
+    void tauriListen('lookup-open-panel', (event) => {
+      if (!disposed) handler({ text: readOpenPanelText(event?.payload) })
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten()
+        else unlistenTauri = unlisten
+      })
+      .catch(() => {
+        /* 浏览器或旧壳无事件通道时静默忽略 */
+      })
+  } else if (typeof internalsInvoke === 'function' && typeof transformCallback === 'function') {
+    const callbackId = transformCallback((event) => {
+      if (disposed) return
+      const payload =
+        event && typeof event === 'object' && 'payload' in event
+          ? (event as { payload?: unknown }).payload
+          : event
+      handler({ text: readOpenPanelText(payload) })
+    })
+    void internalsInvoke<number>('plugin:event|listen', {
+      event: 'lookup-open-panel',
+      target: { kind: 'Any' },
+      handler: callbackId,
+    })
+      .then((eventId) => {
+        const stop = () => {
+          void internalsInvoke('plugin:event|unlisten', {
+            event: 'lookup-open-panel',
+            eventId,
+          })
+          internals?.unregisterCallback?.(callbackId)
+        }
+        if (disposed) stop()
+        else unlistenTauri = stop
+      })
+      .catch(() => {
+        internals?.unregisterCallback?.(callbackId)
+      })
+  }
+
+  return () => {
+    disposed = true
+    window.removeEventListener('wao-lookup-open-panel', onDomEvent)
+    window.removeEventListener('lookup-open-panel', onDomEvent)
+    unlistenTauri?.()
+    unlistenTauri = undefined
+  }
+}
 export function isPlainEscape(event: KeyboardEvent) {
   return (
     event.key === 'Escape' &&

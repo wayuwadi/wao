@@ -17,8 +17,13 @@ import {
 } from '@/composables/lookup'
 
 const session = reactive({ readOwner: 'a' })
+const routerPush = vi.fn()
+const routerReplace = vi.fn()
 vi.mock('@/stores/session', () => ({ useSessionStore: () => session }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/notes', fullPath: '/notes' }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/notes', fullPath: '/notes', query: {} }),
+  useRouter: () => ({ push: routerPush, replace: routerReplace }),
+}))
 vi.mock('@/api/lookup', () => ({
   lookup: vi.fn(),
   bookmarkWord: vi.fn(),

@@ -21,8 +21,10 @@ import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
 import { restJourneyRequested } from '@/composables/restJourney'
 import { writingJourneyRequested } from '@/composables/writingJourney'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
+import { listenLookupOpenPanel } from '@/composables/lookup'
 const presence = usePresence()
 let stopPresence: (() => void) | undefined
+let stopLookupOpenPanel: (() => void) | undefined
 const localFiles = !!window.waoLocalFile
 const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalFiles.vue'))
 const FileReferences = defineAsyncComponent(() => import('@/components/reader/FileReferences.vue'))
@@ -111,11 +113,21 @@ function legacyPetOpen(event: StorageEvent) {
 function openChat() {
   void router.push('/communication')
 }
+function openLookupPanel(payload: { text: string }) {
+  const trimmed = payload.text.trim()
+  const target = trimmed ? { path: '/lookup', query: { q: trimmed } } : { path: '/lookup' }
+  void Promise.resolve(router.push(target)).then(() => {
+    if (trimmed) {
+      window.dispatchEvent(new CustomEvent('wao-lookup-locate', { detail: { text: trimmed } }))
+    }
+  })
+}
 function recoverSession() {
   useSessionStore().requireRecovery()
 }
 onMounted(() => {
   stopPresence = presence.start()
+  stopLookupOpenPanel = listenLookupOpenPanel(openLookupPanel)
   window.waoDesktop?.bindUpdateGuard?.(
     createWorkspaceReloader({ ...saveOptions, saveOnly: true, bestEffort: true }),
     () => useDataStore().inspectUnsavedForUpgrade?.() ?? { docs: [], tasks: [] },
@@ -128,6 +140,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   stopPresence?.()
+  stopLookupOpenPanel?.()
   window.waoDesktop?.bindUpdateGuard?.()
   window.removeEventListener(SESSION_EXPIRED_EVENT, recoverSession)
   window.removeEventListener('wao-workspace-reload', reloadWorkspace)

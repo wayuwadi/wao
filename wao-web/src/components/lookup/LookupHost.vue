@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import {
   isImeComposing,
@@ -13,6 +13,7 @@ import { readLookupOptions } from '@/composables/lookupPreferences'
 import LookupCard from './LookupCard.vue'
 
 const route = useRoute()
+const router = useRouter()
 const session = useSessionStore()
 const key = () => 'wao-lookup-disclosure:' + session.readOwner
 const accepted = ref(false)
@@ -110,11 +111,26 @@ watch(
   },
   { flush: 'sync' },
 )
+function openMainPanel(term: string) {
+  const q = term.trim()
+  close()
+  if (q) {
+    void router.push({ path: '/lookup', query: { q } })
+    window.dispatchEvent(new CustomEvent('wao-lookup-locate', { detail: { text: q } }))
+  } else {
+    void router.push('/lookup')
+  }
+}
 function escape(e: KeyboardEvent) {
   if (!input.value || !isPlainEscape(e)) return
   if (typeof document.hasFocus === 'function' && !document.hasFocus()) return
   if (isImeComposing(e) || (active.value && card.value?.isComposingEvent(e))) return
   if (active.value && card.value?.dismissOpenMenu()) {
+    e.stopPropagation()
+    return
+  }
+  if (active.value && card.value?.popHistory()) {
+    e.preventDefault()
     e.stopPropagation()
     return
   }
@@ -164,6 +180,7 @@ onBeforeUnmount(() => {
         @pin="pinned = !pinned"
         @accept="accept"
         @close="close"
+        @open-panel="openMainPanel"
       />
       <div v-else class="selection-bar" role="group" aria-label="划词工具" @mousedown.prevent>
         <i class="ri-book-open-line brand" aria-hidden="true" />

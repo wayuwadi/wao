@@ -14,7 +14,29 @@ import {
 import LookupIpa from './LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoButton from '@/components/ui/WaoButton.vue'
-import { renderLookupInlineMarkdown } from '@/utils/lookupMarkdown'
+import {
+  renderLookupInlineMarkdown,
+  renderLookupInteractiveMarkdown,
+} from '@/utils/lookupMarkdown'
+import {
+  countEnglishLookupTokens,
+  isSameLookupWord,
+  splitLookupTokens,
+} from '@/utils/lookupTokens'
+
+interface LookupSnapshot {
+  input: LookupInput
+  target: Language
+  action: LookupInput['action']
+  result?: LookupResult
+  reply: string
+  question: string
+  error: string
+  switched: boolean
+  requestId: string
+}
+
+const MAX_HISTORY_DEPTH = 10
 
 const props = defineProps<{
   input: LookupInput
@@ -23,7 +45,9 @@ const props = defineProps<{
   embedded?: boolean
   backLabel?: string
 }>()
-const emit = defineEmits<{ close: []; pin: []; accept: []; back: [] }>()
+const emit = defineEmits<{ close: []; pin: []; accept: []; back: []; openPanel: [term: string] }>()
+const currentInput = ref<LookupInput>(props.input)
+const historyStack = ref<LookupSnapshot[]>([])
 const target = ref<Language>(props.input.target ?? defaultTarget(props.input.text))
 const result = ref<LookupResult>()
 const busy = ref(false),
@@ -37,9 +61,19 @@ const composing = ref(false)
 const confirm = ref(props.confirm && !props.input.word)
 const action = ref(props.input.action)
 const owner = props.input.owner || ''
-const manual = !autoCollect(props.input.text.trim(), owner)
+const manual = computed(() => !autoCollect(currentInput.value.text.trim(), owner))
 const collecting = ref(false)
-const isShortTerm = computed(() => shortEnglish(props.input.text))
+const isShortTerm = computed(() => shortEnglish(currentInput.value.text))
+const headwordTokenCount = computed(() => countEnglishLookupTokens(currentInput.value.text))
+const canDrillHeadword = computed(() => isShortTerm.value && headwordTokenCount.value >= 2)
+const headwordTokens = computed(() =>
+  canDrillHeadword.value ? splitLookupTokens(currentInput.value.text) : [],
+)
+const singleWordSkip = computed(() =>
+  headwordTokenCount.value === 1 ? currentInput.value.text.trim() : undefined,
+)
+const isDrilled = computed(() => historyStack.value.length > 0)
+const parentSnapshot = computed(() => historyStack.value[historyStack.value.length - 1])
 const parsedAnswer = computed(() => {
   const answer = result.value?.answer ?? ''
   if (!result.value) {
@@ -50,6 +84,9 @@ const parsedAnswer = computed(() => {
   }
   return { ipa: undefined, part: undefined, meaning: answer, explain: '', example: '' }
 })
+const renderedCollocation = computed(() =>
+  renderLookupInteractiveMarkdown(parsedAnswer.value.example, singleWordSkip.value),
+)
 function announce() {
   if (owner) invalidateWordbook(owner)
   window.dispatchEvent(new Event('wao-wordbook-change'))
@@ -57,14 +94,16 @@ function announce() {
 async function bookmark() {
   const current = result.value
   if (!current || current.word || current.pending || collecting.value) return
+  const epoch = ++requestEpoch
   collecting.value = busy.value = true
   error.value = ''
   try {
-    const word = await bookmarkWord(requestId, props.input.text.trim(), current.answer)
+    const word = await bookmarkWord(requestId, currentInput.value.text.trim(), current.answer)
+    if (!alive || epoch !== requestEpoch) return
     current.word = word
     announce()
   } catch (e) {
-    if (alive) {
+    if (alive && epoch === requestEpoch) {
       const failure = e as { status?: number; response?: { status?: number } }
       const code = failure?.status ?? failure?.response?.status
       error.value =
@@ -75,10 +114,13 @@ async function bookmark() {
             : '收录失败，请重试'
     }
   } finally {
-    collecting.value = busy.value = false
+    if (epoch === requestEpoch) {
+      collecting.value = busy.value = false
+    }
   }
 }
-let requestId = crypto.randomUUID()
+let requestId: string = crypto.randomUUID()
+let requestEpoch = 0
 let alive = true
 let switched = false
 const { voice, pronounce } = useLookupVoice()
@@ -116,6 +158,102 @@ function dismissOpenMenu() {
   langSelect.value?.blur()
   return true
 }
+function drillDown(word: string) {
+  const nextWord = word.trim()
+  if (!nextWord) return
+  if (headwordTokenCount.value <= 1 && isSameLookupWord(nextWord, currentInput.value.text)) {
+    return
+  }
+  const snapshot: LookupSnapshot = {
+    input: currentInput.value,
+    target: target.value,
+    action: action.value,
+    result: result.value,
+    reply: reply.value,
+    question: question.value,
+    error: error.value,
+    switched,
+    requestId,
+  }
+  if (historyStack.value.length >= MAX_HISTORY_DEPTH - 1) {
+    historyStack.value.shift()
+  }
+  historyStack.value.push(snapshot)
+  requestEpoch++
+  const parentPhrase = currentInput.value.text.trim()
+  currentInput.value = {
+    text: nextWord,
+    context: parentPhrase || undefined,
+    owner,
+  }
+  target.value = defaultTarget(nextWord)
+  action.value = undefined
+  result.value = undefined
+  reply.value = ''
+  question.value = ''
+  copied.value = ''
+  error.value = ''
+  confirm.value = false
+  switched = false
+  collecting.value = false
+  busy.value = false
+  requestId = crypto.randomUUID()
+  void run(false, '', parentPhrase || undefined)
+}
+function popHistory(): boolean {
+  const prev = historyStack.value.pop()
+  if (!prev) return false
+  requestEpoch++
+  currentInput.value = prev.input
+  target.value = prev.target
+  action.value = prev.action
+  result.value = prev.result
+  reply.value = prev.reply
+  question.value = prev.question
+  error.value = prev.error
+  switched = prev.switched
+  requestId = prev.requestId
+  copied.value = ''
+  collecting.value = false
+  busy.value = false
+  return true
+}
+function onWordTokenClick(word: string, event?: MouseEvent) {
+  const selected = window.getSelection()?.toString().trim()
+  if (selected) return
+  event?.stopPropagation()
+  drillDown(word)
+}
+function onCollocationClick(event: MouseEvent) {
+  const tokenEl = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-lookup-word]')
+  const word = tokenEl?.dataset.lookupWord
+  if (!word) return
+  onWordTokenClick(word, event)
+}
+function emitOpenPanel() {
+  const term = (result.value?.word?.term || currentInput.value.text).trim()
+  emit('openPanel', term)
+}
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!isDrilled.value || isComposingEvent(event) || event.defaultPrevented) return
+  const isCmdBracket =
+    event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === '['
+  const isAltLeft =
+    event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === 'ArrowLeft'
+  if (!isCmdBracket && !isAltLeft) return
+  if (isAltLeft) {
+    const active = document.activeElement
+    if (
+      (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+      active.value.length > 0
+    ) {
+      return
+    }
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  popHistory()
+}
 function onCardKeydown(event: KeyboardEvent) {
   if (!isPlainEscape(event)) return
   if (isComposingEvent(event)) {
@@ -126,21 +264,28 @@ function onCardKeydown(event: KeyboardEvent) {
     event.stopPropagation()
     return
   }
+  if (popHistory()) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
   if (props.embedded) return
   event.preventDefault()
   event.stopPropagation()
   emit('close')
 }
-defineExpose({ isComposingEvent, dismissOpenMenu })
+defineExpose({ isComposingEvent, dismissOpenMenu, popHistory })
 onBeforeUnmount(() => {
   alive = false
   window.removeEventListener('wao-native-menu-closed', closeLangMenu)
   window.removeEventListener('blur', closeLangMenu)
+  window.removeEventListener('keydown', onWindowKeydown)
 })
 onMounted(() => {
   window.addEventListener('wao-native-menu-closed', closeLangMenu)
   window.addEventListener('blur', closeLangMenu)
-  const word = props.input.word
+  window.addEventListener('keydown', onWindowKeydown)
+  const word = currentInput.value.word
   if (word) result.value = { word, answer: word.meaning, pending: false }
   else if (!confirm.value) void run()
 })
@@ -153,7 +298,7 @@ function changeTarget() {
   if (!confirm.value) void run(true)
 }
 async function run(
-  translateOnly = !!props.input.translateOnly,
+  translateOnly = !!currentInput.value.translateOnly,
   ask = '',
   context?: string,
   retry = false,
@@ -161,7 +306,7 @@ async function run(
 ) {
   if (busy.value) return
   error.value = ''
-  if (props.input.text.length > 4000) {
+  if (currentInput.value.text.length > 4000) {
     error.value = '一次最多翻译 4000 字，请缩小选区'
     return
   }
@@ -169,17 +314,18 @@ async function run(
     confirm.value = false
     emit('accept')
   }
+  const epoch = ++requestEpoch
   busy.value = true
   try {
     const data = retry
       ? await retryWord(requestId)
       : await lookup({
           requestId: ask ? crypto.randomUUID() : requestId,
-          text: props.input.text.trim(),
+          text: currentInput.value.text.trim(),
           target: target.value,
           translateOnly: refresh
-            ? !!props.input.translateOnly || manual
-            : switched || translateOnly || !!props.input.word || manual,
+            ? !!currentInput.value.translateOnly || manual.value
+            : switched || translateOnly || !!currentInput.value.word || manual.value,
           question:
             ask ||
             (action.value === 'explain'
@@ -189,7 +335,7 @@ async function run(
           ...(refresh ? { refresh: true } : {}),
         })
     if (data.word && !ask) announce()
-    if (!alive) return
+    if (!alive || epoch !== requestEpoch) return
     if (ask) {
       reply.value = data.answer
       question.value = ''
@@ -198,9 +344,13 @@ async function run(
       if (action.value === 'save' && !data.word && !data.pending) await bookmark()
     }
   } catch (e) {
-    if (alive) error.value = e instanceof Error ? e.message : '请求失败，请重试'
+    if (alive && epoch === requestEpoch) {
+      error.value = e instanceof Error ? e.message : '请求失败，请重试'
+    }
   } finally {
-    busy.value = false
+    if (epoch === requestEpoch) {
+      busy.value = false
+    }
   }
 }
 function reinterpret() {
@@ -209,7 +359,7 @@ function reinterpret() {
   switched = false
   requestId = crypto.randomUUID()
   reply.value = copied.value = ''
-  void run(!!props.input.translateOnly, '', undefined, false, true)
+  void run(!!currentInput.value.translateOnly, '', undefined, false, true)
 }
 async function copy() {
   try {
@@ -231,16 +381,39 @@ async function copy() {
   >
     <header class="card-header">
       <div class="header-lead">
-        <button v-if="backLabel" type="button" class="back-btn" @click="emit('back')">
-          <i class="ri-arrow-left-line" aria-hidden="true" /><span>{{ backLabel }}</span>
-        </button>
-        <strong v-else>
-          <i class="ri-translate-2" aria-hidden="true" />
-          {{
-            action === 'explain' ? '解释' : result?.word || result?.pending ? '查词' : '翻译'
-          }}
-        </strong>
-        <span v-if="backLabel && action === 'explain'" class="mode-badge">解释</span>
+        <template v-if="isDrilled && parentSnapshot">
+          <button
+            type="button"
+            class="back-btn is-drill"
+            :title="`返回「${parentSnapshot.input.text}」`"
+            @click="popHistory"
+          >
+            <i class="ri-arrow-left-line" aria-hidden="true" /><span>{{
+              parentSnapshot.input.text
+            }}</span>
+          </button>
+          <button
+            v-if="backLabel"
+            type="button"
+            class="new-query-btn"
+            title="返回输入页继续查词"
+            @click="emit('back')"
+          >
+            新查
+          </button>
+        </template>
+        <template v-else>
+          <button v-if="backLabel" type="button" class="back-btn" @click="emit('back')">
+            <i class="ri-arrow-left-line" aria-hidden="true" /><span>{{ backLabel }}</span>
+          </button>
+          <strong v-else>
+            <i class="ri-translate-2" aria-hidden="true" />
+            {{
+              action === 'explain' ? '解释' : result?.word || result?.pending ? '查词' : '翻译'
+            }}
+          </strong>
+          <span v-if="backLabel && action === 'explain'" class="mode-badge">解释</span>
+        </template>
       </div>
       <div class="header-tools">
         <label v-if="action !== 'explain'" class="lang-choice">
@@ -259,6 +432,15 @@ async function copy() {
           </select>
           <i class="ri-arrow-down-s-line" aria-hidden="true" />
         </label>
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label="在主窗口打开查词面板"
+          title="在主窗口打开查词面板"
+          @click="emitOpenPanel"
+        >
+          <i class="ri-external-link-line" aria-hidden="true" />
+        </button>
         <button
           type="button"
           class="icon-btn"
@@ -281,10 +463,25 @@ async function copy() {
     </header>
     <div class="body" aria-live="polite">
       <div v-if="isShortTerm" class="headword">
-        <div class="source term" lang="en">{{ input.text }}</div>
+        <div class="source term" lang="en">
+          <template v-if="canDrillHeadword">
+            <template v-for="(seg, idx) in headwordTokens" :key="idx">
+              <span
+                v-if="seg.word"
+                class="lookup-tok"
+                :data-lookup-word="seg.word"
+                :title="`点击查「${seg.word}」`"
+                @click="onWordTokenClick(seg.word, $event)"
+                >{{ seg.text }}</span
+              >
+              <template v-else>{{ seg.text }}</template>
+            </template>
+          </template>
+          <template v-else>{{ currentInput.text }}</template>
+        </div>
         <div v-if="result" class="pronunciation">
           <LookupIpa
-            :term="result.word?.term ?? input.text"
+            :term="result.word?.term ?? currentInput.text"
             :fallback="result.ipa || parsedAnswer.ipa"
           />
           <button
@@ -293,13 +490,13 @@ async function copy() {
             class="audio-btn"
             aria-label="朗读英文"
             title="使用本机语音朗读"
-            @click="pronounce(input.text)"
+            @click="pronounce(currentInput.text)"
           >
             <i class="ri-volume-up-line" aria-hidden="true" />
           </button>
         </div>
       </div>
-      <div v-else class="source source-quote">{{ input.text }}</div>
+      <div v-else class="source source-quote">{{ currentInput.text }}</div>
       <template v-if="confirm">
         <p class="confirm-note">
           所选文字将发送至 WAO 已配置的 AI 服务。{{
@@ -325,13 +522,20 @@ async function copy() {
           <p
             v-if="parsedAnswer.example"
             class="collocation rich-inline"
-            v-html="renderLookupInlineMarkdown(parsedAnswer.example)"
+            @click="onCollocationClick"
+            v-html="renderedCollocation"
           />
         </div>
         <div class="meta-bar">
-          <small v-if="result.word" class="saved" title="已收录到我的单词本">
+          <button
+            v-if="result.word"
+            type="button"
+            class="saved"
+            title="在主窗口查词面板中查看"
+            @click="emitOpenPanel"
+          >
             <i class="ri-check-line" aria-hidden="true" /> 已收录 · 查过 {{ result.word.hits }} 次
-          </small>
+          </button>
           <div v-else-if="result.pending" class="pending">
             未收录
             <button
@@ -353,10 +557,10 @@ async function copy() {
               <i class="ri-bookmark-line" aria-hidden="true" /> 加入单词本
             </button>
             <button
-              v-if="input.context"
+              v-if="currentInput.context"
               type="button"
               :disabled="busy"
-              @click="run(true, '解释这个词在原句中的含义', input.context)"
+              @click="run(true, '解释这个词在原句中的含义', currentInput.context)"
             >
               发送原句并解释
             </button>
@@ -386,7 +590,7 @@ async function copy() {
       <p v-if="error" role="alert" class="status-text">
         {{ error }}
         <button
-          v-if="!result && input.text.length <= 4000"
+          v-if="!result && currentInput.text.length <= 4000"
           type="button"
           class="retry-btn"
           @click="run()"
@@ -466,8 +670,10 @@ form,
   border-bottom: 1px solid var(--wao-line);
 }
 .header-lead {
-  gap: 8px;
+  flex: 1;
+  gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 .header-lead strong {
   display: inline-flex;
@@ -489,9 +695,7 @@ form,
   padding: 8px 12px;
   border-top: 1px solid var(--wao-line);
 }
-button:not(.wao-button),
-input,
-select {
+:where(button:not(.wao-button), input, select) {
   font: inherit;
   border: 0;
   color: inherit;
@@ -514,12 +718,39 @@ select:disabled {
   gap: 4px;
   padding: 4px 8px;
   margin-left: -4px;
+  max-width: 100%;
+  min-width: 0;
   font-size: var(--wao-font-help);
   font-weight: 500;
   color: var(--wao-primary-text);
 }
+.back-btn i {
+  flex: none;
+}
+.back-btn span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.back-btn.is-drill {
+  background: var(--wao-primary-soft);
+}
 .back-btn:hover:not(:disabled) {
   background: var(--wao-primary-soft);
+}
+.back-btn.is-drill:hover:not(:disabled) {
+  background: var(--wao-primary-soft-2);
+}
+.new-query-btn {
+  flex: none;
+  padding: 3px 6px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  white-space: nowrap;
+}
+.new-query-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 .mode-badge {
   padding: 1px 6px;
@@ -621,6 +852,25 @@ select:disabled {
   line-height: 1.25;
   font-weight: 600;
   color: var(--wao-text);
+}
+.lookup-tok,
+.rich-inline :deep(.lookup-tok) {
+  display: inline;
+  border-radius: var(--wao-radius-checkbox);
+  padding: 0 2px;
+  margin: 0 -2px;
+  border-bottom: 1.5px dashed transparent;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.lookup-tok:hover,
+.rich-inline :deep(.lookup-tok:hover) {
+  background: var(--wao-primary-soft);
+  border-bottom-color: var(--wao-primary-line);
+  color: var(--wao-primary-text);
 }
 .source-quote {
   max-height: 4.8em;
@@ -734,8 +984,14 @@ select:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 2px 6px;
+  margin-left: -6px;
   color: var(--wao-success-strong);
   font-size: var(--wao-font-caption);
+  transition: background-color 0.14s ease;
+}
+.saved:hover:not(:disabled) {
+  background: var(--wao-success-bg);
 }
 .pending {
   display: inline-flex;
