@@ -216,6 +216,11 @@ public class ConversationController {
         return ApiResponse.ok(service.create(actor(request), input));
     }
 
+    @PostMapping("/self")
+    public ApiResponse<String> ensureSelf(HttpServletRequest request) {
+        return ApiResponse.ok(service.ensureSelfConversation(actor(request)));
+    }
+
     @DeleteMapping("/{id}")
     public ApiResponse<Void> dissolve(HttpServletRequest request, @PathVariable String id) {
         service.dissolve(actor(request), id);

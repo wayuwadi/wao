@@ -32,8 +32,8 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 
 const props = withDefaults(
-  defineProps<{ roomId: string; canManage: boolean; people?: Participant[] }>(),
-  { people: () => [] },
+  defineProps<{ roomId: string; canManage: boolean; selfChat?: boolean; people?: Participant[] }>(),
+  { selfChat: false, people: () => [] },
 )
 
 const emit = defineEmits<{ changed: [] }>()
@@ -489,7 +489,7 @@ async function copy() {
 <template>
   <div class="im-pref-section">
     <div class="group-bots-head">
-      <b class="im-grow">已添加 {{ bots.length }} 个群机器人</b>
+      <b class="im-grow">{{ selfChat ? `已接入 ${bots.length} 个数字分身` : `已添加 ${bots.length} 个群机器人` }}</b>
       <div class="group-bots-entry-actions">
         <WaoButton
           variant="primary"
@@ -513,7 +513,7 @@ async function copy() {
     </div>
 
     <small v-if="loading && !bots.length" aria-busy="true"></small>
-    <small v-else-if="!bots.length">尚未添加群机器人或 Orca 数字分身</small>
+    <small v-else-if="!bots.length">{{ selfChat ? '尚未接入我的 Orca 数字分身' : '尚未添加群机器人或 Orca 数字分身' }}</small>
 
     <button v-for="bot in bots" :key="bot.id" class="im-bot-row" @click="openBotRow(bot)">
       <span
