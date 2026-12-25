@@ -2858,6 +2858,138 @@ mod tests {
         assert!(!should_skip_native_hit_element_pid(over_empty, self_pid));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn capture_window_filter_includes_self_floating_lookup_and_excludes_overlays() {
+        use std::ffi::{c_char, CString};
+
+        extern "C" {
+            fn wao_screenshot_should_include_window(
+                layer: i32,
+                alpha: f64,
+                owner_pid: i32,
+                self_pid: i32,
+                title: *const c_char,
+                window_number: u32,
+                excluded_numbers: *const u32,
+                excluded_count: usize,
+                width: f64,
+                height: f64,
+            ) -> bool;
+        }
+
+        let self_pid = std::process::id() as i32;
+        let other_pid = self_pid.wrapping_add(42);
+        let lookup_title = CString::new("WAO · 查词").unwrap();
+        let main_title = CString::new("WAO · 工作区").unwrap();
+        let overlay_title = CString::new("WAO · 截图").unwrap();
+        let empty_title = CString::new("").unwrap();
+        let excluded: [u32; 2] = [9001, 9002];
+
+        let check = |layer: i32,
+                     alpha: f64,
+                     owner_pid: i32,
+                     title: &CString,
+                     window_number: u32,
+                     width: f64,
+                     height: f64| unsafe {
+            wao_screenshot_should_include_window(
+                layer,
+                alpha,
+                owner_pid,
+                self_pid,
+                title.as_ptr(),
+                window_number,
+                excluded.as_ptr(),
+                excluded.len(),
+                width,
+                height,
+            )
+        };
+
+        // 本进程「WAO · 查词」浮窗在普通层 (0)、AppKit 浮层 (3)、tao always_on_top (5) 与模态面板层 (8) 均可命中
+        for layer in [0, 3, 5, 8] {
+            assert!(
+                check(layer, 1.0, self_pid, &lookup_title, 1001, 440.0, 410.0),
+                "expected self lookup window included at layer {layer}"
+            );
+        }
+        // 本进程主窗与外部窗口保留
+        for layer in [0, 3] {
+            assert!(check(layer, 1.0, self_pid, &main_title, 1002, 1280.0, 800.0));
+            assert!(check(layer, 1.0, other_pid, &empty_title, 2001, 800.0, 600.0));
+        }
+        // 本进程截图遮罩 overlay 按标题或 window_number 精准排除
+        for layer in [0, 3, 5, 26] {
+            assert!(!check(layer, 1.0, self_pid, &overlay_title, 1003, 1440.0, 900.0));
+        }
+        assert!(!check(5, 1.0, self_pid, &empty_title, 9001, 1440.0, 900.0));
+        assert!(!check(0, 1.0, self_pid, &lookup_title, 9002, 440.0, 410.0));
+        // 外部进程即使 window_number 与本地测试值撞号也不受本进程排除表影响
+        assert!(check(0, 1.0, other_pid, &empty_title, 9001, 800.0, 600.0));
+        // 桌面层、Dock、菜单栏、状态栏、截图遮罩层与弹出菜单排除
+        for layer in [-2147483623, -1, 20, 24, 25, 26, 101] {
+            assert!(
+                !check(layer, 1.0, other_pid, &empty_title, 3001, 800.0, 600.0),
+                "expected layer {layer} excluded"
+            );
+        }
+        // 透明、过小或 NaN 参数排除
+        assert!(!check(3, 0.01, self_pid, &lookup_title, 1004, 440.0, 410.0));
+        assert!(!check(3, 0.0, self_pid, &lookup_title, 1004, 440.0, 410.0));
+        assert!(!check(3, f64::NAN, self_pid, &lookup_title, 1004, 440.0, 410.0));
+        assert!(!check(3, 1.0, self_pid, &lookup_title, 1004, 7.9, 410.0));
+        assert!(!check(3, 1.0, self_pid, &lookup_title, 1004, 440.0, 7.9));
+        assert!(!check(3, 1.0, self_pid, &lookup_title, 1004, f64::NAN, 410.0));
+    }
+
+    #[test]
+    fn floating_self_lookup_window_takes_z_order_priority_and_skips_ax_on_background_thread() {
+        let self_pid = std::process::id();
+        let external_pid = self_pid.wrapping_add(50) as i32;
+        let windows = vec![
+            json!({
+                "x": 240.0,
+                "y": 180.0,
+                "width": 440.0,
+                "height": 410.0,
+                "pid": self_pid,
+                "layer": 5,
+                "title": "WAO · 查词",
+                "owner": "WAO"
+            }),
+            json!({
+                "x": 40.0,
+                "y": 40.0,
+                "width": 1200.0,
+                "height": 800.0,
+                "pid": external_pid,
+                "layer": 0,
+                "title": "Browser",
+                "owner": "Google Chrome"
+            }),
+        ];
+
+        // 浮层上的「WAO · 查词」优先于后方更大外部窗口命中，且严格拦截本进程后台 AX 调用
+        let over_lookup = topmost_window_pid_at(&windows, 360.0, 300.0);
+        assert_eq!(over_lookup, self_pid as i32);
+        assert!(should_skip_native_hit_element_pid(over_lookup, self_pid));
+
+        let handle = std::thread::spawn(move || {
+            assert!(platform_hit_element(360.0, 300.0, 2.0, over_lookup).is_none());
+            #[cfg(target_os = "macos")]
+            unsafe {
+                assert!(wao_screenshot_hit_element(360.0, 300.0, over_lookup).is_null());
+            }
+        });
+        handle.join().unwrap();
+
+        // 浮窗外暴露的背景窗口仍命中外部进程并允许 AX 探测
+        let over_external = topmost_window_pid_at(&windows, 100.0, 100.0);
+        assert_eq!(over_external, external_pid);
+        assert!(!should_skip_native_hit_element_pid(over_external, self_pid));
+    }
+
     #[test]
     fn platform_hit_element_and_native_ffi_skip_self_pid_on_background_thread() {
         let self_pid = std::process::id() as i32;

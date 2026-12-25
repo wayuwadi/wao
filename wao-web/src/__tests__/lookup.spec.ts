@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { reactive } from 'vue'
@@ -624,4 +626,26 @@ it('LookupHost 支持置顶划选态 Esc 关闭，并保护失焦、菜单展开
   window.getSelection()?.removeAllRanges()
   hasFocusSpy.mockRestore()
   host.unmount()
+})
+
+it('LookupWindow 外壳容器使用明暗自适应外描边且避免顶部双线', async () => {
+  const sfc = readFileSync(
+    resolve(process.cwd(), 'src/components/lookup/LookupWindow.vue'),
+    'utf8',
+  )
+  const windowRule = sfc.match(/\.window\s*\{[^}]*\}/)?.[0] ?? ''
+  expect(windowRule).toContain('border: 1px solid var(--wao-line-strong);')
+  expect(windowRule).toContain('border-top: 0;')
+  expect(windowRule).toContain('background: var(--wao-bg-card);')
+
+  const win = mount(LookupWindow, {
+    props: {
+      read: async () => ({ text: '', permission: true, owner: 'a' }),
+      pin: vi.fn<() => Promise<void>>(),
+      close: vi.fn<() => Promise<void>>(),
+    },
+  })
+  await flushPromises()
+  expect(win.find('main.window').exists()).toBe(true)
+  win.unmount()
 })

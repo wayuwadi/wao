@@ -142,6 +142,7 @@ pub(super) fn open_with(
             let _ = w.with_webview(move |view| {
                 extern "C" {
                     fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
+                    fn wao_configure_lookup_window(view: *mut std::ffi::c_void);
                     fn wao_activate_window(view: *mut std::ffi::c_void);
                     fn wao_install_lookup_escape(view: *mut std::ffi::c_void);
                 }
@@ -149,6 +150,7 @@ pub(super) fn open_with(
                     if prev_external_pid > 0 {
                         wao_set_window_return_pid(view.inner(), prev_external_pid);
                     }
+                    wao_configure_lookup_window(view.inner());
                     wao_activate_window(view.inner());
                     wao_install_lookup_escape(view.inner());
                 }

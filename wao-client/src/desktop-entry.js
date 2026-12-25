@@ -213,6 +213,60 @@ export function ensureCustomUndoFocusTracker(win = window, doc = document) {
   return wrappedDispose
 }
 
+export function resolveLookupTheme(storage, prefersDark = false) {
+  let mode = null
+  try {
+    mode = storage?.getItem?.('wao-theme-mode-v1') ?? null
+  } catch {
+    mode = null
+  }
+  if (mode === 'dark' || mode === 'light') return mode
+  if (mode === 'system') return prefersDark ? 'dark' : 'light'
+  try {
+    const legacy = storage?.getItem?.('wao-theme') ?? null
+    if (legacy === 'dark' || legacy === 'light') return legacy
+  } catch {
+    /* ignore */
+  }
+  return prefersDark ? 'dark' : 'light'
+}
+
+export function installLookupThemeSync({ win = window, doc = document, storage } = {}) {
+  if (!win || !doc) return () => {}
+  let resolvedStorage = storage
+  if (resolvedStorage === undefined) {
+    try {
+      resolvedStorage = win.localStorage
+    } catch {
+      resolvedStorage = null
+    }
+  }
+  const darkMedia =
+    typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-color-scheme: dark)') : null
+  const apply = () => {
+    const theme = resolveLookupTheme(resolvedStorage, Boolean(darkMedia?.matches))
+    const root = doc.documentElement
+    root?.setAttribute?.('data-wao-theme', theme)
+    root?.setAttribute?.('data-theme', theme)
+    if (root?.style) root.style.colorScheme = theme
+  }
+  const onStorage = (event) => {
+    if (!event?.key || event.key === 'wao-theme-mode-v1' || event.key === 'wao-theme') {
+      apply()
+    }
+  }
+  const dispose = () => {
+    win.removeEventListener('storage', onStorage)
+    darkMedia?.removeEventListener?.('change', apply)
+    win.removeEventListener('pagehide', dispose)
+  }
+  apply()
+  win.addEventListener('storage', onStorage)
+  darkMedia?.addEventListener?.('change', apply)
+  win.addEventListener('pagehide', dispose, { once: true })
+  return dispose
+}
+
 if (!globalThis.__WAO_SKIP_DESKTOP_ENTRY_BOOT__) {
 // Suppress WebKit's menu even when a control stops bubbling. Keep dispatching
 // the event so the workspace and editors can still show their own actions.
@@ -280,6 +334,7 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
       import('../../wao-web/node_modules/remixicon/fonts/remixicon.css'),
       import('../../wao-web/src/components/lookup/LookupWindow.vue'),
     ])
+    installLookupThemeSync()
     const win = getCurrentWindow()
     const lookup = createApp(LookupWindow, {
       read: () => invoke('lookup_input'),

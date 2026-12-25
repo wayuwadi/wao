@@ -156,6 +156,9 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   overflow: hidden;
   color: var(--wao-text);
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line-strong);
+  border-top: 0;
   font: var(--wao-font-body)/1.55 var(--wao-font);
 }
 .compose {
