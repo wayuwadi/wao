@@ -94,6 +94,24 @@ export async function apiGetTask(id: string, options?: ApiGetTaskOptions): Promi
   return res.data.data
 }
 
+/** 待办/任务来源聊天消息反查结果（实时鉴权，不走本地短缓存）。 */
+export interface TaskSourceMessage {
+  accessible: boolean
+  roomId: string | null
+  seq: number | null
+  roomTitle: string | null
+  snippet: string | null
+  reason: 'no_access' | 'recalled' | string | null
+}
+
+/** 反查待办/任务来源聊天消息元数据；无关联记录时返回 null。 */
+export async function fetchTaskSourceMessage(taskId: string): Promise<TaskSourceMessage | null> {
+  const res = await http.get<ApiResponse<TaskSourceMessage | null>>(
+    `/api/tasks/${encodeURIComponent(taskId)}/source-message`,
+  )
+  return res.data.data ?? null
+}
+
 // 内容 / 参考域
 export const fetchKbs = () => get<KnowledgeBase[]>('/api/kbs')
 export const fetchKbGroups = () => get<KbGroup[]>('/api/kb-groups')

@@ -568,6 +568,9 @@
 }
 .im-message-located .im-bubble {
   background: var(--wao-primary-soft);
+  outline: 1px solid var(--wao-primary-line);
+  box-shadow: var(--wao-focus-ring);
+  transition: background-color 0.25s ease, box-shadow 0.25s ease;
 }
 .im-message-located .im-image-open:focus {
   outline: 2px solid var(--wao-primary);

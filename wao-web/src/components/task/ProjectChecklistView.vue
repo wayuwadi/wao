@@ -44,6 +44,7 @@ import TaskDocuments from '@/components/task/TaskDocuments.vue'
 import TaskComments from '@/components/task/TaskComments.vue'
 import TaskDueDate from '@/components/task/TaskDueDate.vue'
 import TaskSchedulePopover from '@/components/todo/TaskSchedulePopover.vue'
+import TodoSourceMessagePill from '@/components/todo/TodoSourceMessagePill.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
 import { useToday } from '@/composables/now'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
@@ -1001,6 +1002,10 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
       <div v-scroll-indicator :data-task-scroll="`detail:${selectedId}`" class="detail-scroll"
         @click.self="embedded && !detailFullscreen && emit('closeDetail')">
       <template v-if="selected">
+        <TodoSourceMessagePill
+          v-if="!props.itemRefs[selected.id]?.subId"
+          :task-id="props.itemRefs[selected.id]?.taskId ?? selected.id"
+        />
         <h2 class="detail-title" :data-title="titleDraft">
           <textarea ref="titleField" rows="1" class="detail-title-input" aria-label="任务标题" :value="titleDraft" placeholder="任务标题"
             @input="editTitle" @blur="finishTitle" @compositionstart="titleComposition.start" @compositionend="titleComposition.end" @keydown="titleKey" />
