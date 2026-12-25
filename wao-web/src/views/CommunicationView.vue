@@ -15,6 +15,7 @@ import {
   configure,
   organizeRoom,
   createRoom,
+  ensureSelfRoom,
   type Room,
 } from '@/api/conversations'
 import { contacts as fetchMembers } from '@/api/conversations'
@@ -140,13 +141,69 @@ function onLocatedMessage(seq: number) {
   }
 }
 const people = (id: string) => store.state.people.filter((p) => p.roomId === id)
-const directPeer = (r: Room) => people(r.id).find(p => p.memberId !== me.value)
+const isSelfRoom = (r: Room) =>
+  Boolean(r.isSelfChat || (r.direct && !people(r.id).some((p) => p.memberId !== me.value)))
+const selfDisplayName = computed(
+  () =>
+    store.state.people.find((p) => p.memberId === me.value)?.name ||
+    session.account?.member?.name ||
+    '我',
+)
+const selfAvatarUrl = computed(() => {
+  const version = store.state.people.find((p) => p.memberId === me.value && p.avatarVersion)?.avatarVersion
+  return version && me.value ? store.resolveAvatar(avatarUrl(me.value, version)) : undefined
+})
+const directPeer = (r: Room) => people(r.id).find((p) => p.memberId !== me.value)
 const directAvatar = (r: Room) => {
-  const p = r.direct && directPeer(r)
-  return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId,p.avatarVersion)) : undefined
+  if (!r.direct) return undefined
+  if (isSelfRoom(r)) {
+    const selfP = people(r.id).find((p) => p.memberId === me.value)
+    return selfP?.avatarVersion ? store.resolveAvatar(avatarUrl(selfP.memberId, selfP.avatarVersion)) : selfAvatarUrl.value
+  }
+  const p = directPeer(r)
+  return p && p.avatarVersion ? store.resolveAvatar(avatarUrl(p.memberId, p.avatarVersion)) : undefined
 }
-const name = (r: Room) =>
-  r.direct ? directPeer(r)?.name || '私聊' : r.title
+const name = (r: Room) => {
+  if (!r.direct) return r.title
+  if (isSelfRoom(r)) return people(r.id).find((p) => p.memberId === me.value)?.name || selfDisplayName.value
+  return directPeer(r)?.name || '私聊'
+}
+const selfRoom = computed(() => store.state.rooms.find((r) => isSelfRoom(r)))
+const openingSelf = ref(false)
+const showVirtualSelfEntry = computed(() => {
+  if (!store.ready || selfRoom.value || findingRooms.value) return false
+  if (filter.value !== '全部' && filter.value !== '单聊') return false
+  const q = query.value.trim().toLowerCase()
+  if (!q) return true
+  return `${selfDisplayName.value} 我 自我空间 备忘`.toLowerCase().includes(q)
+})
+async function openSelfChat() {
+  if (selfRoom.value) {
+    if (selfRoom.value.completed && filter.value !== '已完成') filter.value = '已完成'
+    else if (!selfRoom.value.completed && filter.value !== '全部' && filter.value !== '单聊') filter.value = '全部'
+    query.value = ''
+    open(selfRoom.value.id)
+    return
+  }
+  if (openingSelf.value) return
+  const key = generation
+  openingSelf.value = true
+  problem.value = ''
+  try {
+    const id = await ensureSelfRoom()
+    if (key !== generation) return
+    await store.refresh()
+    if (key === generation) {
+      filter.value = '全部'
+      query.value = ''
+      open(id)
+    }
+  } catch (e) {
+    if (key === generation) problem.value = String(e)
+  } finally {
+    if (key === generation) openingSelf.value = false
+  }
+}
 const shown = computed(() =>
   store.visibleRooms.filter((r) => {
     const matchesCompletion = filter.value === '已完成' ? r.completed : !r.completed
@@ -212,6 +269,7 @@ function openCreateMenu(event: MouseEvent) {
   const items: ContextAction[] = [
     { id: 'new-chat', label: '发起聊天', icon: 'ri-chat-new-line', run: () => start([], false) },
     { id: 'new-group', label: '创建群聊', icon: 'ri-group-line', run: () => start([], true) },
+    { id: 'self-chat', label: `${selfDisplayName.value}（我）`, icon: 'ri-user-smile-line', run: () => void openSelfChat() },
   ]
   void menu.value?.openAt(event, '新建', items, event.currentTarget as HTMLElement)
 }
@@ -532,7 +590,7 @@ onBeforeUnmount(() => {
         <p v-if="problem" role="alert">{{ problem }}</p>
         <div class="im-scroll im-grow">
           <div v-if="findingRooms || (!store.ready && !store.error)" aria-busy="true"></div>
-          <div v-else-if="store.ready && !shown.length" class="im-inbox-empty">
+          <div v-else-if="store.ready && !shown.length && !showVirtualSelfEntry" class="im-inbox-empty">
             <p class="im-caption">
               {{ store.state.rooms.length ? '没有匹配的会话' : '暂无会话' }}
             </p>
@@ -545,27 +603,53 @@ onBeforeUnmount(() => {
             >
           </div>
           <button
+            v-if="showVirtualSelfEntry"
+            type="button"
+            class="im-self-shortcut im-row im-contact-self"
+            :aria-label="`${selfDisplayName}（我）`"
+            :disabled="openingSelf"
+            @click="openSelfChat"
+          >
+            <span class="im-avatar">
+              <ChatAvatarImage :src="selfAvatarUrl">{{ avatarMonogram(selfDisplayName) }}</ChatAvatarImage>
+            </span>
+            <span class="im-grow im-contact-body">
+              <span class="im-contact-head">
+                <b class="im-clip im-row-title"
+                  ><span class="im-clip">{{ selfDisplayName }}</span>
+                  <span class="im-self-badge">我</span></b
+                >
+              </span>
+              <span class="im-contact-foot">
+                <small class="im-clip im-preview">{{ openingSelf ? '正在打开自我空间…' : '起草消息、记灵感或 @ 我的分身' }}</small>
+              </span>
+            </span>
+          </button>
+          <button
             v-for="r in shown"
             :key="r.id"
             class="im-contact im-row"
+            :class="{ 'im-contact-self': isSelfRoom(r) }"
+            :aria-label="isSelfRoom(r) ? `${name(r)}（我）` : undefined"
             :aria-pressed="r.id === active"
             @contextmenu.prevent="roomMenu($event,r)" @keydown.shift.f10.prevent="roomMenu($event,r)" @keydown.context-menu.prevent="roomMenu($event,r)"
             @click="open(r.id)"
           >
             <GroupAvatar v-if="!r.direct" :room="r" /><span v-else class="im-avatar">
               <ChatAvatarImage :src="directAvatar(r)">{{ avatarMonogram(name(r)) }}</ChatAvatarImage>
-              <PresenceBadge dot :state="store.presenceFor(directPeer(r)?.memberId)" />
+              <PresenceBadge v-if="!isSelfRoom(r)" dot :state="store.presenceFor(directPeer(r)?.memberId)" />
             </span>
             <span class="im-grow im-contact-body">
               <span class="im-contact-head">
                 <b class="im-clip im-row-title"
                   ><span class="im-clip">{{ name(r) }}</span>
+                  <span v-if="isSelfRoom(r)" class="im-self-badge">我</span>
                   <i v-if="r.flagged" class="ri-flag-line" />
                   <small v-if="r.label">{{ r.label }}</small></b
                 ><small class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
               </span>
               <span class="im-contact-foot">
-                <small class="im-clip im-preview">{{ plainPreview(store.roomPreview(r)) || '开始聊天吧' }}</small>
+                <small class="im-clip im-preview">{{ plainPreview(store.roomPreview(r)) || (isSelfRoom(r) ? '起草消息、记灵感或 @ 我的分身' : '开始聊天吧') }}</small>
                 <span v-if="r.pinned || r.muted || r.unread || r.manualUnread" class="im-status"
                   ><i
                     v-if="r.pinned"

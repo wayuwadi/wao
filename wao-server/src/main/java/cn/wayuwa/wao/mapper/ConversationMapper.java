@@ -19,13 +19,14 @@ public interface ConversationMapper {
                 LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
                 String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
                 String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
-                String roomKind) {
+                String roomKind,
+                @com.fasterxml.jackson.annotation.JsonProperty("isSelfChat") boolean isSelfChat) {
         @AutomapConstructor
         public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
                     LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
                     String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
                     String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
-                    String roomKind) {
+                    String roomKind, boolean isSelfChat) {
             this.id = id;
             this.direct = direct;
             this.title = title;
@@ -50,6 +51,17 @@ public interface ConversationMapper {
             this.avatarOutline = avatarOutline;
             this.avatarVersion = avatarVersion;
             this.roomKind = roomKind == null || roomKind.isBlank() ? (direct ? "direct" : "group") : roomKind;
+            this.isSelfChat = isSelfChat;
+        }
+
+        public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
+                    LocalDateTime updatedAt, long joinedSeq, long readSeq, boolean pinned, boolean muted,
+                    String preview, long unread, Long firstUnreadSeq, Long latestUnreadSeq, boolean flagged, String label, boolean manualUnread, boolean completed,
+                    String description, String avatarText, String avatarColor, boolean avatarOutline, long avatarVersion,
+                    String roomKind) {
+            this(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
+                    preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
+                    description, avatarText, avatarColor, avatarOutline, avatarVersion, roomKind, false);
         }
 
         public Room(String id, boolean direct, String title, String ownerId, long lastSeq,
@@ -59,7 +71,7 @@ public interface ConversationMapper {
             this(id, direct, title, ownerId, lastSeq, updatedAt, joinedSeq, readSeq, pinned, muted,
                     preview, unread, firstUnreadSeq, latestUnreadSeq, flagged, label, manualUnread, completed,
                     description, avatarText, avatarColor, avatarOutline, avatarVersion,
-                    direct ? "direct" : "group");
+                    direct ? "direct" : "group", false);
         }
     }
     @Select("""
@@ -395,7 +407,10 @@ public interface ConversationMapper {
                u.latest_unread_seq,
                p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
                r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version,
-               COALESCE(NULLIF(r.room_kind,''), CASE WHEN r.direct_key IS NOT NULL THEN 'direct' ELSE 'group' END) AS room_kind
+               COALESCE(NULLIF(r.room_kind,''), CASE WHEN r.direct_key IS NOT NULL THEN 'direct' ELSE 'group' END) AS room_kind,
+               (r.direct_key IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM im_participant op WHERE op.room_id=r.id AND op.member_id<>#{me}
+               )) AS is_self_chat
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
         LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
@@ -486,19 +501,24 @@ public interface ConversationMapper {
     @Select("SELECT id FROM im_room WHERE id=#{room} FOR UPDATE")
     String lock(String room);
 
-    record Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind) {
+    record Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind, boolean selfChat) {
         @AutomapConstructor
-        public Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind) {
+        public Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind, boolean selfChat) {
             this.joinedSeq = joinedSeq;
             this.lastSeq = lastSeq;
             this.ownerId = ownerId;
             this.direct = direct;
             this.groupAdmin = groupAdmin;
             this.roomKind = roomKind == null || roomKind.isBlank() ? (direct ? "direct" : "group") : roomKind;
+            this.selfChat = selfChat;
+        }
+
+        public Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin, String roomKind) {
+            this(joinedSeq, lastSeq, ownerId, direct, groupAdmin, roomKind, false);
         }
 
         public Access(long joinedSeq, long lastSeq, String ownerId, boolean direct, boolean groupAdmin) {
-            this(joinedSeq, lastSeq, ownerId, direct, groupAdmin, direct ? "direct" : "group");
+            this(joinedSeq, lastSeq, ownerId, direct, groupAdmin, direct ? "direct" : "group", false);
         }
 
         public boolean topic() {
@@ -506,7 +526,10 @@ public interface ConversationMapper {
         }
     }
     @Select("""
-        SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct,p.group_admin,r.room_kind
+        SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct,p.group_admin,r.room_kind,
+               (r.direct_key IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM im_participant op WHERE op.room_id=r.id AND op.member_id<>#{me}
+               )) AS self_chat
         FROM im_room r JOIN im_participant p ON r.id=p.room_id
         WHERE r.id=#{room} AND p.member_id=#{me}
         """)

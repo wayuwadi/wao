@@ -10,6 +10,7 @@ export interface Room {
   avatarVersion?: number
   id: string
   direct: boolean
+  isSelfChat?: boolean
   roomKind?: RoomKind
   topic?: unknown | null
   title: string
@@ -314,6 +315,7 @@ export const recordOffline = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/offline', { member }))
 export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
   data<string>(http.post(path, { members, title, nonce, group }))
+export const ensureSelfRoom = () => data<string>(http.post(path + '/self'))
 export const configure = (id: string, input: Settings) =>
   data<void>(http.patch(path + '/' + id, input))
 export const organizeRoom = (

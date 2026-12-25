@@ -333,7 +333,7 @@ public class ConversationService {
     public long recordWater(String me, String room, WaterRecord input) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct()) throw new BadRequestException("仅私聊可记录喝水");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录喝水");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
         long at = System.currentTimeMillis();
         if (db.recordWater(room, me, at, at - 5 * 60_000L) == 0) {
@@ -352,7 +352,7 @@ public class ConversationService {
     public MeditateCheckInResult recordMeditateAt(String me, String room, MeditateRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct()) throw new BadRequestException("仅私聊可记录冥想");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录冥想");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
         String today = shanghaiDayKey(nowMillis);
         if (db.recordMeditate(room, me, nowMillis, nowMillis - 5 * 60_000L, today) == 0) {
@@ -375,7 +375,7 @@ public class ConversationService {
     public long recordReadyAt(String me, String room, ReadyRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct()) throw new BadRequestException("仅私聊可记录就位状态");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录就位状态");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
         PresenceCheckIn current = db.presenceCheckIn(room, me);
         Long lastReadyAt = current == null ? null : current.lastReadyAt();
@@ -406,7 +406,7 @@ public class ConversationService {
     public long recordOfflineAt(String me, String room, OfflineRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct()) throw new BadRequestException("仅私聊可记录下线状态");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录下线状态");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
         PresenceCheckIn current = db.presenceCheckIn(room, me);
         Long lastReadyAt = current == null ? null : current.lastReadyAt();
@@ -473,6 +473,25 @@ public class ConversationService {
         return selected;
     }
 
+    /**
+     * 幂等创建或获取当前成员唯一的自我对话单人房（复用 {@code im_room} 与 {@code directKey([me])}）。
+     *
+     * <p>重复或并发调用始终返回同一房间，不破坏普通双人私聊 {@link #create(String, Create)} 的成员数校验。
+     */
+    public String ensureSelfConversation(String me) {
+        if (me == null || me.isBlank()) throw new BadRequestException("缺少当前成员标识");
+        String key = directKey(Set.of(me));
+        String id = digest("direct:" + key).substring(0, 32);
+        db.create(id, key, "", me);
+        db.lock(id);
+        if (db.dissolved(id)) throw new ConflictException("会话已解散");
+        if (db.access(id, me) == null) {
+            db.join(id, me, 0);
+            touchRoom(id);
+        }
+        return id;
+    }
+
     public String create(String me, Create input) {
         Set<String> ids = input.group() && input.members() != null && input.members().isEmpty()
                 ? new TreeSet<>() : directory(input.members());
@@ -507,6 +526,12 @@ public class ConversationService {
     private Access groupAccess(String me, String room, boolean lock) {
         Access a = access(me,room,lock);
         if (a.direct()) throw new BadRequestException("请选择群组");
+        return a;
+    }
+
+    private Access twinRoomAccess(String me, String room, boolean lock) {
+        Access a = access(me, room, lock);
+        if (a.direct() && !a.selfChat()) throw new BadRequestException("请选择群组");
         return a;
     }
     public GroupInfo groupInfo(String me,String room) {
@@ -580,7 +605,7 @@ public class ConversationService {
     }
     public List<Bot> bots(String me, String room) {
         Access a = access(me, room, false);
-        if (a.direct()) throw new BadRequestException("请选择群聊");
+        if (a.direct() && !a.selfChat()) throw new BadRequestException("请选择群聊");
         if (groupOrcaTwins != null) {
             List<BotRow> rows = db.botRows(room);
             if (rows != null) {
@@ -631,7 +656,7 @@ public class ConversationService {
     }
 
     public Bot updateBot(String me, String room, String bot, Profile input) {
-        groupAccess(me, room, true);
+        twinRoomAccess(me, room, true);
         BotRow existing = groupOrcaTwins == null ? null : db.botRow(room, bot);
         if (existing != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(existing.botKind())) {
             if (!me.equals(existing.ownerMemberId())) {
@@ -678,14 +703,16 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public Long profileAvatarVersion(String me, String room, String bot) {
-        groupAccess(me, room, false);
+        if (bot == null) groupAccess(me, room, false);
+        else twinRoomAccess(me, room, false);
         Long version = bot == null ? db.roomAvatarVersion(room) : db.botAvatarVersion(room, bot);
         if (version == null) throw new NotFoundException("头像不可用");
         return version;
     }
 
     public byte[] profileAvatar(String me,String room,String bot) {
-        groupAccess(me,room,false);
+        if (bot == null) groupAccess(me,room,false);
+        else twinRoomAccess(me, room, false);
         Avatar avatar = bot == null ? db.roomAvatar(room) : db.botAvatar(room,bot);
         if (avatar == null || avatar.png() == null) throw new NotFoundException("头像不可用");
         return avatar.png();
@@ -728,7 +755,7 @@ public class ConversationService {
     public CreatedBot createBot(String me, String room, Profile input) {
         if (input != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equalsIgnoreCase(input.botKind())) {
             if (groupOrcaTwins == null) throw new IllegalStateException("群聊数字分身服务未初始化");
-            groupAccess(me, room, true);
+            twinRoomAccess(me, room, true);
             String preferredNodeId = input.preferredNodeId() == null || input.preferredNodeId().isBlank()
                     ? null : input.preferredNodeId().trim();
             GroupOrcaTwinService.OwnedOrcaBotMatch owned =
@@ -802,11 +829,11 @@ public class ConversationService {
 
     private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     public void removeBot(String me, String room, String bot) {
-        Access a = groupAccess(me, room, true);
+        Access a = twinRoomAccess(me, room, true);
         BotRow existing = groupOrcaTwins == null ? null : db.botRow(room, bot);
         if (existing != null && GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(existing.botKind())) {
             boolean isTwinOwner = me.equals(existing.ownerMemberId());
-            boolean isGroupManager = me.equals(a.ownerId()) || a.groupAdmin();
+            boolean isGroupManager = !a.direct() && (me.equals(a.ownerId()) || a.groupAdmin());
             if (!isTwinOwner && !isGroupManager) {
                 throw new ForbiddenException("仅分身主人或群主可移出该数字分身");
             }
@@ -943,7 +970,7 @@ public class ConversationService {
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         advance(room, seq);
-        if (!a.direct() && !a.topic() && groupOrcaTwins != null) {
+        if ((!a.direct() || a.selfChat()) && !a.topic() && groupOrcaTwins != null) {
             groupOrcaTwins.onHumanGroupMessage(me, room, seq, body, input.reply(), a.joinedSeq());
         }
         return seq;

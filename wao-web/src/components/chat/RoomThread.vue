@@ -13,6 +13,7 @@ import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
 import DirectRhythmBar from './DirectRhythmBar.vue'
+import SelfChatEmptyGuide from './SelfChatEmptyGuide.vue'
 import WaoTimeStatusPill from '@/components/waoTime/WaoTimeStatusPill.vue'
 import { roomReadTarget, useConversations, type RoomViewportSnapshot } from '@/stores/conversations'
 import { useDataStore } from '@/stores/data'
@@ -137,6 +138,10 @@ const account = session.account?.accountId,
 const archivePair = computed(() => props.room.direct && props.people.length === 2 &&
   ['wg', 'wd'].includes(me) && ['wg', 'wd'].every(id => props.people.some(p => p.memberId === id)))
 const isGroupRoom = computed(() => !props.room.direct)
+const isSelfChat = computed(() =>
+  Boolean(props.room.isSelfChat || (props.room.direct && !props.people.some((p) => p.memberId !== me))),
+)
+const supportsOrcaTwins = computed(() => isGroupRoom.value || isSelfChat.value)
 const isOwner = computed(() => me === props.room.ownerId)
 const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
 const outbox = useConversationOutbox()
@@ -187,7 +192,7 @@ const groupTwins = computed(() =>
 )
 let roomBotsRequest = 0
 async function refreshRoomBots() {
-  if (!isGroupRoom.value || !active()) return
+  if (!supportsOrcaTwins.value || !active()) return
   const req = ++roomBotsRequest
   try {
     const list = await im.groupBots(id)
@@ -599,7 +604,9 @@ const peerVersionTooltip = computed(() => {
   }
   return `${platform} v${version}（已是最新版本）`
 })
-const headingAvatar = computed(() => props.room.direct && avatarFor(peer.value?.memberId || ''))
+const headingAvatar = computed(() =>
+  props.room.direct && avatarFor(isSelfChat.value ? me : (peer.value?.memberId || '')),
+)
 const busy = ref(false),
   attachments = ref<StoredAttachmentDraft[]>([]),
   attachmentImageVersion = ref(0),
@@ -800,7 +807,7 @@ const mentionCandidates = computed<MentionOption[]>(() => {
   const query = mention.value?.query
   if (query === undefined) return []
   const q = query.trim().toLowerCase()
-  const twinItems: MentionOption[] = isGroupRoom.value
+  const twinItems: MentionOption[] = supportsOrcaTwins.value
     ? groupTwins.value
         .filter((bot) => bot.name.toLowerCase().includes(q))
         .map((bot) => ({
@@ -1287,7 +1294,7 @@ const quoteTargetPreview = computed(() => {
   return body(target)
 })
 const quoteTargetTwin = computed(() => {
-  if (!isGroupRoom.value || !quoteTarget.value) return null
+  if (!supportsOrcaTwins.value || !quoteTarget.value) return null
   const msg = quoteTarget.value
   if (msg.meta?.kind === 'orca_twin' && msg.meta.groupBotId) {
     const live = groupTwins.value.find((bot) => bot.id === msg.meta?.groupBotId)
@@ -4198,6 +4205,7 @@ onBeforeUnmount(() => {
         <button v-else type="button" class="im-name im-clip" @click="panel('info')">
           {{ title }}
         </button>
+        <span v-if="isSelfChat" class="im-self-badge">我</span>
         <button
           v-if="isGroupRoom"
           type="button"
@@ -4207,14 +4215,14 @@ onBeforeUnmount(() => {
         >
           {{ people.length }} 人
         </button>
-        <button v-else-if="room.direct" ref="deviceAnchor" type="button" class="im-icon im-device"
+        <button v-else-if="room.direct && !isSelfChat" ref="deviceAnchor" type="button" class="im-icon im-device"
           :class="{ outdated: peer?.clientOutdated }" aria-label="在线状态与双方版本" :aria-expanded="deviceOpen"
           aria-haspopup="dialog" :title="[peerVersionTooltip, ownVersion?.label].filter(Boolean).join(' · ') || '在线状态与双方版本'"
           @click="deviceOpen = !deviceOpen">
           <i :class="store.presenceFor(peer?.memberId) === 'MOBILE' ? 'ri-smartphone-line' : 'ri-computer-line'" aria-hidden="true" />
           <PresenceBadge dot :state="store.presenceFor(peer?.memberId)" />
         </button>
-        <WaoPopover v-if="room.direct && deviceOpen && deviceAnchor" :anchor="deviceAnchor" align-start
+        <WaoPopover v-if="room.direct && !isSelfChat && deviceOpen && deviceAnchor" :anchor="deviceAnchor" align-start
           width="min(290px, calc(100vw - 16px))" class="im-device-details" aria-label="在线状态与双方版本"
           @close="deviceOpen = false">
           <div class="im-row">
@@ -4231,7 +4239,7 @@ onBeforeUnmount(() => {
           </button>
         </WaoPopover>
       </div>
-      <div v-if="peer" class="im-direct-statuses">
+      <div v-if="peer && !isSelfChat" class="im-direct-statuses">
         <DirectRhythmBar :key="'rhythm:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
       </div>
       <WaoTimeStatusPill placement="chat-header" />
@@ -4258,6 +4266,13 @@ onBeforeUnmount(() => {
     >
       <p v-if="issue" role="alert">{{ issue }} · 正在重连 <button @click="reload({ force: true })">重试</button></p>
       <p v-else-if="!ready && !timeline.length" class="im-caption" aria-busy="true"></p>
+      <SelfChatEmptyGuide
+        v-else-if="!timeline.length && isSelfChat"
+        :name="title"
+        :avatar-src="headingAvatar || undefined"
+        :twin-count="groupTwins.length"
+        @open-bots="drawer = 'bots'"
+      />
       <p v-else-if="!timeline.length" class="im-caption">还没有消息，打个招呼吧</p>
       <button v-if="hasOlder" class="im-more" :disabled="older" @click="history">
         {{ older ? '加载中…' : '查看更早消息' }}
@@ -4810,7 +4825,7 @@ onBeforeUnmount(() => {
               ? '转发文字'
               : drawer === 'thread'
                 ? '引用讨论'
-                : drawer === 'bots' ? '群机器人' : drawer === 'profile' ? '编辑群信息' : '会话设置'
+                : drawer === 'bots' ? (isSelfChat ? '我的数字分身' : '群机器人') : drawer === 'profile' ? '编辑群信息' : '会话设置'
       }}</b
       ><button class="im-icon" aria-label="收起" @click="drawer = ''">
         <i class="ri-close-line" />
@@ -4827,7 +4842,9 @@ onBeforeUnmount(() => {
       >
         <span class="im-result-text">{{
           target.direct
-            ? store.state.people.find((p) => p.roomId === target.id && p.memberId !== me)?.name
+            ? (target.isSelfChat
+                ? `${store.state.people.find((p) => p.roomId === target.id && p.memberId === me)?.name || '我'}（我）`
+                : store.state.people.find((p) => p.roomId === target.id && p.memberId !== me)?.name)
             : target.title
         }}</span>
       </button>
@@ -4845,13 +4862,18 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="hasOlder" @click="history">加载更早消息</button>
     </template>
-    <GroupBots :key="String(canManage)" v-else-if="drawer==='bots' && isGroupRoom" :room-id="id" :can-manage="canManage" :people="people" @changed="refreshRoomBots"/>
+    <GroupBots :key="String(canManage) + ':' + String(isSelfChat)" v-else-if="drawer==='bots' && supportsOrcaTwins" :room-id="id" :can-manage="isGroupRoom && canManage" :self-chat="isSelfChat" :people="people" @changed="refreshRoomBots"/>
     <GroupProfile v-else-if="drawer==='profile' && isGroupRoom" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
     <template v-else-if="drawer === 'info'">
       <template v-if="isGroupRoom">
         <button class="im-profile-link" @click="drawer='profile'"><GroupAvatar :room="room"/><span class="im-grow"><b>{{title}}</b><small>{{canManage?'编辑群信息':'查看群信息'}}</small></span><i class="ri-arrow-right-s-line"/></button>
         <GroupMembers :room="room" :people="people" :contacts="contacts" :owner="isOwner" :can-manage="canManage" @saved="store.refresh()"/>
         <button aria-label="群机器人" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">群机器人</b><i class="ri-arrow-right-s-line"/></button>
+      </template>
+      <template v-else-if="isSelfChat">
+        <b>{{ title }}（我）</b>
+        <div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div>
+        <button aria-label="我的数字分身" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">我的数字分身</b><i class="ri-arrow-right-s-line"/></button>
       </template>
       <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
       <div class="im-setting-options">
