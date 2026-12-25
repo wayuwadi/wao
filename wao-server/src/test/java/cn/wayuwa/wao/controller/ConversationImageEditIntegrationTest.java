@@ -35,6 +35,7 @@ class ConversationImageEditIntegrationTest {
               rich_body VARCHAR,reply_seq BIGINT,file_name VARCHAR,media_type VARCHAR,task_comment_task_id VARCHAR,
               bot_id VARCHAR,bot_name VARCHAR,nonce VARCHAR,created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
               task_comment_sub_id VARCHAR,task_comment_id VARCHAR,next_attachment_idx INT NOT NULL DEFAULT 0,
+              meta_json TEXT NULL,
               PRIMARY KEY(room_id,seq))
             """);
         sql.execute("CREATE TABLE member(id VARCHAR,name VARCHAR)");

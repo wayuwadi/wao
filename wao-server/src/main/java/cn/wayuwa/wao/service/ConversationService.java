@@ -333,8 +333,8 @@ public class ConversationService {
     public long recordWater(String me, String room, WaterRecord input) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录喝水");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录喝水");
         long at = System.currentTimeMillis();
         if (db.recordWater(room, me, at, at - 5 * 60_000L) == 0) {
             throw new ConflictException("本次私聊已记录喝水，满 5 分钟后可再次记录");
@@ -352,8 +352,8 @@ public class ConversationService {
     public MeditateCheckInResult recordMeditateAt(String me, String room, MeditateRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录冥想");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录冥想");
         String today = shanghaiDayKey(nowMillis);
         if (db.recordMeditate(room, me, nowMillis, nowMillis - 5 * 60_000L, today) == 0) {
             throw new ConflictException("本次私聊已记录冥想，满 5 分钟后可再次记录");
@@ -375,8 +375,8 @@ public class ConversationService {
     public long recordReadyAt(String me, String room, ReadyRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录就位状态");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录就位状态");
         PresenceCheckIn current = db.presenceCheckIn(room, me);
         Long lastReadyAt = current == null ? null : current.lastReadyAt();
         Long lastOfflineAt = current == null ? null : current.lastOfflineAt();
@@ -406,8 +406,8 @@ public class ConversationService {
     public long recordOfflineAt(String me, String room, OfflineRecord input, long nowMillis) {
         if (input == null || !me.equals(input.member())) throw new ForbiddenException("当前账号已切换");
         Access a = access(me, room, true);
-        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录下线状态");
         if (db.dissolved(room)) throw new NotFoundException("会话已结束");
+        if (!a.direct() || a.selfChat()) throw new BadRequestException("仅私聊可记录下线状态");
         PresenceCheckIn current = db.presenceCheckIn(room, me);
         Long lastReadyAt = current == null ? null : current.lastReadyAt();
         Long lastOfflineAt = current == null ? null : current.lastOfflineAt();

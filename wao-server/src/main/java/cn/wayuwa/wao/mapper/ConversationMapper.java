@@ -387,6 +387,21 @@ public interface ConversationMapper {
         """)
     PageStamp pageStamp(String room, long joinedSeq, long before);
 
+    static String selfDirectKey(String me) {
+        if (me == null || me.isBlank()) return "";
+        try {
+            return java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(me.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    default List<Room> rooms(String me) {
+        return roomsWithSelfKey(me, selfDirectKey(me));
+    }
+
     @Select("""
         SELECT r.id, r.direct_key IS NOT NULL, r.title, r.owner_id, r.last_seq, r.updated_at,
                p.joined_seq, p.read_seq, p.pinned, p.muted,
@@ -408,7 +423,7 @@ public interface ConversationMapper {
                p.flagged,p.label,p.manual_unread,COALESCE(p.completed_seq=r.last_seq,FALSE) AS completed,
                r.description,r.avatar_text,r.avatar_color,r.avatar_outline,r.avatar_version,
                COALESCE(NULLIF(r.room_kind,''), CASE WHEN r.direct_key IS NOT NULL THEN 'direct' ELSE 'group' END) AS room_kind,
-               (r.direct_key IS NOT NULL AND NOT EXISTS (
+               (r.direct_key IS NOT NULL AND r.direct_key=#{selfDirectKey} AND NOT EXISTS (
                    SELECT 1 FROM im_participant op WHERE op.room_id=r.id AND op.member_id<>#{me}
                )) AS is_self_chat
         FROM im_participant p
@@ -430,7 +445,7 @@ public interface ConversationMapper {
         ) u ON u.room_id=r.id
         WHERE p.member_id=#{me} AND NOT r.dissolved AND r.room_kind<>'topic' ORDER BY p.pinned DESC, r.updated_at DESC, r.id
         """)
-    List<Room> rooms(String me);
+    List<Room> roomsWithSelfKey(@Param("me") String me, @Param("selfDirectKey") String selfDirectKey);
 
     @Select("""
         SELECT p.room_id,p.member_id,m.name,p.joined_seq,p.read_seq,v.version AS avatar_version,
@@ -525,15 +540,19 @@ public interface ConversationMapper {
             return "topic".equals(roomKind);
         }
     }
+    default Access access(String room, String me) {
+        return accessWithSelfKey(room, me, selfDirectKey(me));
+    }
+
     @Select("""
         SELECT p.joined_seq,r.last_seq,r.owner_id,r.direct_key IS NOT NULL AS direct,p.group_admin,r.room_kind,
-               (r.direct_key IS NOT NULL AND NOT EXISTS (
+               (r.direct_key IS NOT NULL AND r.direct_key=#{selfDirectKey} AND NOT r.dissolved AND NOT EXISTS (
                    SELECT 1 FROM im_participant op WHERE op.room_id=r.id AND op.member_id<>#{me}
                )) AS self_chat
         FROM im_room r JOIN im_participant p ON r.id=p.room_id
         WHERE r.id=#{room} AND p.member_id=#{me}
         """)
-    Access access(String room, String me);
+    Access accessWithSelfKey(@Param("room") String room, @Param("me") String me, @Param("selfDirectKey") String selfDirectKey);
 
     @Insert("""
         INSERT INTO im_room(id,room_kind,direct_key,title,owner_id,updated_at)
