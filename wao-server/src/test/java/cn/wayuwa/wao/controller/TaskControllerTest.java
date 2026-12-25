@@ -13,6 +13,7 @@ import cn.wayuwa.wao.common.GlobalExceptionHandler;
 import cn.wayuwa.wao.auth.CurrentMember;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.dto.TaskDto;
+import cn.wayuwa.wao.service.ConversationConversionService;
 import cn.wayuwa.wao.service.TaskService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +34,9 @@ class TaskControllerTest {
 
     @MockBean
     private CurrentMember currentMember;
+
+    @MockBean
+    private ConversationConversionService conversionService;
 
     @MockBean
     private cn.wayuwa.wao.service.TaskCommentImageService commentImages;
