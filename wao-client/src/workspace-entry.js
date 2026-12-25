@@ -21,6 +21,7 @@ import {
   startDesktopScreenshot,
   startBridgeChatScreenshot,
 } from './mac/screenshotBridge'
+import { orcaBridgeCall as invokeOrcaBridge } from './mac/orcaBridge'
 
 applyPersonalActionIcons(document.documentElement.style)
 ensureCustomUndoFocusTracker()
@@ -115,19 +116,7 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     return response.json()
   }
   async function orcaBridgeCall(action, args = {}) {
-    if (isBridgeChat) {
-      const response = await fetch('/_wao_bridge/' + action, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(args),
-      })
-      const payload = await response.json().catch(() => null)
-      if (!response.ok || payload?.code !== 0) {
-        throw new Error(payload?.message || 'Orca 本机桥接调用失败')
-      }
-      return payload.data
-    }
-    return invoke('workspace', { action, profile: '', args })
+    return invokeOrcaBridge(action, args, { isBridgeChat })
   }
   window.waoOrcaBridge = {
     listBots: () => orcaBridgeCall('orca_bots', {}),

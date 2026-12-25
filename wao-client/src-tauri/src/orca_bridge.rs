@@ -7,6 +7,10 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -21,8 +25,11 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const STAGING_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
-const MAX_ORCA_ATTACHMENTS: usize = 20;
+const MAX_ORCA_ATTACHMENTS: usize = 60;
 const MAX_ORCA_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+const MAX_ORCA_TOTAL_ATTACHMENT_BYTES: usize = 200 * 1024 * 1024;
+const ATTACHMENT_DOWNLOAD_CONCURRENCY: usize = 4;
+const AGENT_SEND_MAX_PROMPT_CHARS: usize = 20_000;
 
 const ONE_WAY_NOTE: &str = "> 说明：此消息由 WAO 客户端单向转交，无需调用 orca orchestration reply 回复发件人，直接在当前对话响应并按正常流程推进即可。";
 
@@ -446,13 +453,36 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn stage_bytes_into_handoff(
+fn format_total_size_exceeded_error(max_total_bytes: usize) -> String {
+    let max_mb = (max_total_bytes / (1024 * 1024)).max(1);
+    format!("单次附带附件总大小超过 {max_mb} MB 上限，已中止发送")
+}
+
+fn record_first_error(
+    cancelled: &AtomicBool,
+    first_error: &Mutex<Option<String>>,
+    msg: String,
+) {
+    cancelled.store(true, Ordering::Release);
+    if let Ok(mut guard) = first_error.lock() {
+        if guard.is_none() {
+            *guard = Some(msg);
+        }
+    }
+}
+
+fn stage_bytes_into_handoff_with_limits(
     root: &Path,
     handoff_id: &str,
     items: Vec<(StageAttachmentMeta, Vec<u8>)>,
+    max_single_bytes: usize,
+    max_total_bytes: usize,
 ) -> Result<Vec<StagedAttachment>> {
     if !is_valid_handoff_id(handoff_id) {
         return Err("暂存目录标识无效".into());
+    }
+    if items.len() > MAX_ORCA_ATTACHMENTS {
+        return Err("单次最多附带 60 个图片或文件".into());
     }
     if items.is_empty() {
         return Ok(Vec::new());
@@ -463,11 +493,17 @@ pub(super) fn stage_bytes_into_handoff(
     let handoff_dir = root.join(handoff_id);
     ensure_private_dir(&handoff_dir)?;
 
+    let mut total_bytes: usize = 0;
     let mut staged = Vec::with_capacity(items.len());
     for (idx, (meta, bytes)) in items.into_iter().enumerate() {
-        if bytes.is_empty() || bytes.len() > MAX_ORCA_ATTACHMENT_BYTES {
+        if bytes.is_empty() || bytes.len() > max_single_bytes {
             let _ = fs::remove_dir_all(&handoff_dir);
             return Err(format!("附件「{}」为空或超过 20 MB 上限", meta.file_name).into());
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > max_total_bytes {
+            let _ = fs::remove_dir_all(&handoff_dir);
+            return Err(format_total_size_exceeded_error(max_total_bytes).into());
         }
         let safe_name = sanitize_filename(&meta.file_name, idx + 1);
         let target_name = format!("{:02}-{safe_name}", idx + 1);
@@ -489,31 +525,126 @@ pub(super) fn stage_bytes_into_handoff(
     Ok(staged)
 }
 
-pub(super) fn stage_chat_files_for_orca(
-    app: &tauri::AppHandle,
-    label: &str,
-    home: &Path,
+pub(super) fn stage_bytes_into_handoff(
+    root: &Path,
+    handoff_id: &str,
+    items: Vec<(StageAttachmentMeta, Vec<u8>)>,
+) -> Result<Vec<StagedAttachment>> {
+    stage_bytes_into_handoff_with_limits(
+        root,
+        handoff_id,
+        items,
+        MAX_ORCA_ATTACHMENT_BYTES,
+        MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+    )
+}
+
+fn stage_chat_files_with_fetcher<F>(
+    root: &Path,
     handoff_id: &str,
     attachments: &[StageAttachmentInput],
-) -> Result<Vec<StagedAttachment>> {
+    concurrency: usize,
+    max_single_bytes: usize,
+    max_total_bytes: usize,
+    fetch_bytes: F,
+) -> Result<Vec<StagedAttachment>>
+where
+    F: Fn(&StageAttachmentInput) -> std::result::Result<Vec<u8>, String> + Sync,
+{
     if attachments.len() > MAX_ORCA_ATTACHMENTS {
-        return Err("单次最多附带 20 个图片或文件".into());
+        return Err("单次最多附带 60 个图片或文件".into());
     }
     if attachments.is_empty() {
         return Ok(Vec::new());
+    }
+    if !is_valid_handoff_id(handoff_id) {
+        return Err("暂存目录标识无效".into());
     }
     for att in attachments {
         if !web_protocol::chat_file_path(&att.path) {
             return Err(format!("附件「{}」地址无效，已中止发送", att.file_name).into());
         }
     }
-    let mut downloaded = Vec::with_capacity(attachments.len());
-    for att in attachments {
-        let bytes = web_protocol::fetch_chat_file_bytes(app, label, &att.path)
-            .map_err(|err| format!("未能读取附件「{}」：{err}", att.file_name))?;
-        if bytes.len() > MAX_ORCA_ATTACHMENT_BYTES {
-            return Err(format!("附件「{}」超过 20 MB 上限，已中止发送", att.file_name).into());
+
+    let worker_count = concurrency.max(1).min(attachments.len());
+    let next_idx = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let total_bytes = AtomicUsize::new(0);
+    let first_error: Mutex<Option<String>> = Mutex::new(None);
+    let slots: Vec<Mutex<Option<Vec<u8>>>> = (0..attachments.len()).map(|_| Mutex::new(None)).collect();
+
+    let run_worker = || loop {
+        if cancelled.load(Ordering::Acquire) {
+            break;
         }
+        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+        if idx >= attachments.len() {
+            break;
+        }
+        let att = &attachments[idx];
+        let bytes = match fetch_bytes(att) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                record_first_error(
+                    &cancelled,
+                    &first_error,
+                    format!("未能读取附件「{}」：{err}", att.file_name),
+                );
+                break;
+            }
+        };
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        if bytes.is_empty() {
+            record_first_error(
+                &cancelled,
+                &first_error,
+                format!("附件「{}」为空或超过 20 MB 上限", att.file_name),
+            );
+            break;
+        }
+        if bytes.len() > max_single_bytes {
+            record_first_error(
+                &cancelled,
+                &first_error,
+                format!("附件「{}」超过 20 MB 上限，已中止发送", att.file_name),
+            );
+            break;
+        }
+        let prev = total_bytes.fetch_add(bytes.len(), Ordering::AcqRel);
+        if prev.saturating_add(bytes.len()) > max_total_bytes {
+            record_first_error(
+                &cancelled,
+                &first_error,
+                format_total_size_exceeded_error(max_total_bytes),
+            );
+            break;
+        }
+        if let Ok(mut slot) = slots[idx].lock() {
+            *slot = Some(bytes);
+        }
+    };
+
+    thread::scope(|scope| {
+        for _ in 0..worker_count.saturating_sub(1) {
+            scope.spawn(run_worker);
+        }
+        run_worker();
+    });
+
+    if let Ok(mut guard) = first_error.lock() {
+        if let Some(err) = guard.take() {
+            return Err(err.into());
+        }
+    }
+
+    let mut downloaded = Vec::with_capacity(attachments.len());
+    for (att, slot) in attachments.iter().zip(slots) {
+        let bytes = slot
+            .into_inner()
+            .map_err(|_| "附件暂存线程状态异常，请重试")?
+            .ok_or("附件下载被中断，请重试")?;
         downloaded.push((
             StageAttachmentMeta {
                 marker: att.marker.clone(),
@@ -522,7 +653,32 @@ pub(super) fn stage_chat_files_for_orca(
             bytes,
         ));
     }
-    stage_bytes_into_handoff(&handoffs_root(home), handoff_id, downloaded)
+
+    stage_bytes_into_handoff_with_limits(
+        root,
+        handoff_id,
+        downloaded,
+        max_single_bytes,
+        max_total_bytes,
+    )
+}
+
+pub(super) fn stage_chat_files_for_orca(
+    app: &tauri::AppHandle,
+    label: &str,
+    home: &Path,
+    handoff_id: &str,
+    attachments: &[StageAttachmentInput],
+) -> Result<Vec<StagedAttachment>> {
+    stage_chat_files_with_fetcher(
+        &handoffs_root(home),
+        handoff_id,
+        attachments,
+        ATTACHMENT_DOWNLOAD_CONCURRENCY,
+        MAX_ORCA_ATTACHMENT_BYTES,
+        MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+        |att| web_protocol::fetch_chat_file_bytes(app, label, &att.path).map_err(|err| err.to_string()),
+    )
 }
 
 pub(super) fn build_final_prompt(
@@ -799,7 +955,10 @@ pub(super) fn list_bots(app: &tauri::AppHandle) -> Result<Value> {
     Ok(orca_status_and_bots(&home))
 }
 
-fn find_home_chat_id(exe: &Path, home: &Path, bot_name: &str) -> Result<Option<String>> {
+fn find_home_chat_id_with_runner<F>(run_cli: &mut F, bot_name: &str) -> Result<Option<String>>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
     let args = vec![
         "bot".to_owned(),
         "chats".to_owned(),
@@ -809,7 +968,7 @@ fn find_home_chat_id(exe: &Path, home: &Path, bot_name: &str) -> Result<Option<S
         bot_name.to_owned(),
         "--json".to_owned(),
     ];
-    let out = match run_orca_command(exe, home, &args, DISCOVERY_TIMEOUT) {
+    let out = match run_cli(&args, DISCOVERY_TIMEOUT) {
         Ok(out) => out,
         Err(RunError::Timeout) => return Err("查询目标 Bot 主对话超时，请重试".into()),
         Err(RunError::Spawn(msg)) => return Err(msg.into()),
@@ -920,13 +1079,20 @@ pub(crate) fn build_orchestration_send_args(
     args
 }
 
-fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
+fn send_via_orchestration_with_runner<F>(
+    run_cli: &mut F,
+    req: &DeliverRequest,
+) -> Result<Value>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
     let body_text = if req.prompt.contains(ONE_WAY_NOTE) {
         req.prompt.clone()
     } else {
         format!("{}\n\n{ONE_WAY_NOTE}", req.prompt.trim_end())
     };
     let mut body_file = tempfile::NamedTempFile::new()?;
+    let _ = fs::set_permissions(body_file.path(), fs::Permissions::from_mode(0o600));
     body_file.write_all(body_text.as_bytes())?;
     body_file.flush()?;
     let body_path = body_file.path().to_string_lossy().into_owned();
@@ -939,7 +1105,7 @@ fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Resu
         req.retry_request_id.as_deref(),
     );
 
-    let out = match run_orca_command(exe, home, &args, SEND_TIMEOUT) {
+    let out = match run_cli(&args, SEND_TIMEOUT) {
         Ok(out) => out,
         Err(RunError::Timeout) => {
             return Ok(json!({
@@ -971,7 +1137,10 @@ fn send_via_orchestration(exe: &Path, home: &Path, req: &DeliverRequest) -> Resu
     Ok(extract_error_response(&out))
 }
 
-pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
+fn deliver_to_orca_with_runner<F>(req: &DeliverRequest, mut run_cli: F) -> Result<Value>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
     if !is_valid_bot_id(&req.bot_id) {
         return Err("Orca Bot 标识无效".into());
     }
@@ -987,8 +1156,8 @@ pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> 
         }
     }
 
-    if req.mode == "home" {
-        if let Some(chat_id) = find_home_chat_id(exe, home, &req.bot_name)? {
+    if req.mode == "home" && req.prompt.chars().count() <= AGENT_SEND_MAX_PROMPT_CHARS {
+        if let Some(chat_id) = find_home_chat_id_with_runner(&mut run_cli, &req.bot_name)? {
             let mut args = vec![
                 "agent".to_owned(),
                 "send".to_owned(),
@@ -1003,7 +1172,7 @@ pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> 
                 args.push("--retry-request".to_owned());
                 args.push(rid.to_owned());
             }
-            let out = match run_orca_command(exe, home, &args, SEND_TIMEOUT) {
+            let out = match run_cli(&args, SEND_TIMEOUT) {
                 Ok(out) => out,
                 Err(RunError::Timeout) => {
                     return Ok(json!({
@@ -1037,7 +1206,11 @@ pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> 
         }
     }
 
-    send_via_orchestration(exe, home, req)
+    send_via_orchestration_with_runner(&mut run_cli, req)
+}
+
+pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
+    deliver_to_orca_with_runner(req, |args, timeout| run_orca_command(exe, home, args, timeout))
 }
 
 fn parse_stage_attachments(raw: &Value) -> Result<Vec<StageAttachmentInput>> {
@@ -2156,5 +2329,294 @@ mod tests {
         println!("E2E_STAGED_PATH={}", staged[0].local_path);
         println!("E2E_RECEIPT={}", serde_json::to_string_pretty(&receipt).unwrap());
         assert_eq!(receipt["ok"], true, "delivery failed: {receipt}");
+    }
+
+    fn make_stage_inputs(count: usize) -> Vec<StageAttachmentInput> {
+        (1..=count)
+            .map(|i| StageAttachmentInput {
+                marker: format!("[图{i}]"),
+                file_name: format!("shot-{i}.png"),
+                path: format!("/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/{i}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stage_chat_files_supports_60_attachments_with_4_way_concurrency_and_preserves_order() {
+        assert_eq!(MAX_ORCA_ATTACHMENTS, 60);
+        assert_eq!(MAX_ORCA_ATTACHMENT_BYTES, 20 * 1024 * 1024);
+        assert_eq!(MAX_ORCA_TOTAL_ATTACHMENT_BYTES, 200 * 1024 * 1024);
+        assert_eq!(ATTACHMENT_DOWNLOAD_CONCURRENCY, 4);
+
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = make_stage_inputs(60);
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+
+        let staged = stage_chat_files_with_fetcher(
+            dir.path(),
+            "wao_batch_60",
+            &inputs,
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            |att| {
+                let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+                max_active.fetch_max(current, Ordering::AcqRel);
+                let idx = att.path.rsplit('/').next().unwrap().parse::<usize>().unwrap();
+                let delay_ms = if idx <= 4 { 20 } else { 8 };
+                thread::sleep(Duration::from_millis(delay_ms));
+                active.fetch_sub(1, Ordering::AcqRel);
+                Ok(format!("PNG-{idx}").into_bytes())
+            },
+        )
+        .expect("60 attachments should stage cleanly");
+
+        let peak = max_active.load(Ordering::Acquire);
+        assert!((2..=4).contains(&peak), "expected bounded concurrency in [2,4], got {peak}");
+        assert_eq!(staged.len(), 60);
+        assert_eq!(staged[0].marker, "[图1]");
+        assert_eq!(staged[20].marker, "[图21]");
+        assert_eq!(staged[59].marker, "[图60]");
+        assert!(staged[0].local_path.ends_with("01-shot-1.png"));
+        assert!(staged[59].local_path.ends_with("60-shot-60.png"));
+
+        for (idx, item) in staged.iter().enumerate() {
+            let expected_idx = idx + 1;
+            assert_eq!(item.marker, format!("[图{expected_idx}]"));
+            assert_eq!(item.file_name, format!("shot-{expected_idx}.png"));
+            assert!(
+                item.local_path
+                    .ends_with(&format!("{expected_idx:02}-shot-{expected_idx}.png"))
+            );
+            assert_eq!(
+                fs::read(&item.local_path).unwrap(),
+                format!("PNG-{expected_idx}").into_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn stage_chat_files_rejects_over_60_attachments_with_clear_chinese_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = make_stage_inputs(61);
+        let fetch_calls = AtomicUsize::new(0);
+
+        let err = stage_chat_files_with_fetcher(
+            dir.path(),
+            "wao_over_60",
+            &inputs,
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            |_| {
+                fetch_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(b"png".to_vec())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "单次最多附带 60 个图片或文件");
+        assert_eq!(fetch_calls.load(Ordering::Relaxed), 0);
+        assert!(!dir.path().join("wao_over_60").exists());
+
+        let byte_items: Vec<(StageAttachmentMeta, Vec<u8>)> = (1..=61)
+            .map(|i| {
+                (
+                    StageAttachmentMeta {
+                        marker: format!("[图{i}]"),
+                        file_name: format!("shot-{i}.png"),
+                    },
+                    b"png".to_vec(),
+                )
+            })
+            .collect();
+        let bytes_err = stage_bytes_into_handoff(dir.path(), "wao_bytes_61", byte_items)
+            .unwrap_err();
+        assert_eq!(bytes_err.to_string(), "单次最多附带 60 个图片或文件");
+        assert!(!dir.path().join("wao_bytes_61").exists());
+    }
+
+    #[test]
+    fn stage_chat_files_enforces_200_mib_total_size_limit_and_cleans_up() {
+        assert_eq!(
+            format_total_size_exceeded_error(MAX_ORCA_TOTAL_ATTACHMENT_BYTES),
+            "单次附带附件总大小超过 200 MB 上限，已中止发送"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = make_stage_inputs(3);
+        let fetch_err = stage_chat_files_with_fetcher(
+            dir.path(),
+            "wao_fetch_over_total",
+            &inputs,
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            2048,
+            |_| Ok(vec![1u8; 1024]),
+        )
+        .unwrap_err();
+        assert!(fetch_err.to_string().contains("单次附带附件总大小超过"));
+        assert!(!dir.path().join("wao_fetch_over_total").exists());
+
+        let byte_items: Vec<(StageAttachmentMeta, Vec<u8>)> = (1..=3)
+            .map(|i| {
+                (
+                    StageAttachmentMeta {
+                        marker: format!("[图{i}]"),
+                        file_name: format!("big-{i}.png"),
+                    },
+                    vec![2u8; 1024],
+                )
+            })
+            .collect();
+        let stage_err = stage_bytes_into_handoff_with_limits(
+            dir.path(),
+            "wao_stage_over_total",
+            byte_items,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            2048,
+        )
+        .unwrap_err();
+        assert!(stage_err.to_string().contains("单次附带附件总大小超过"));
+        assert!(!dir.path().join("wao_stage_over_total").exists());
+    }
+
+    #[test]
+    fn stage_chat_files_aborts_promptly_on_first_error_without_fetching_remaining() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = make_stage_inputs(20);
+        let fetch_calls = AtomicUsize::new(0);
+
+        let err = stage_chat_files_with_fetcher(
+            dir.path(),
+            "wao_abort_fast",
+            &inputs,
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            |att| {
+                fetch_calls.fetch_add(1, Ordering::AcqRel);
+                let idx = att.path.rsplit('/').next().unwrap().parse::<usize>().unwrap();
+                if idx == 1 {
+                    return Err("模拟拉图失败".to_owned());
+                }
+                thread::sleep(Duration::from_millis(30));
+                Ok(vec![1u8; 16])
+            },
+        )
+        .unwrap_err();
+
+        assert!(
+            err.to_string().contains("未能读取附件「shot-1.png」：模拟拉图失败"),
+            "unexpected error: {err}"
+        );
+        let calls = fetch_calls.load(Ordering::Acquire);
+        assert!(
+            calls <= ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            "expected at most {ATTACHMENT_DOWNLOAD_CONCURRENCY} fetch calls, got {calls}"
+        );
+        assert!(!dir.path().join("wao_abort_fast").exists());
+    }
+
+    #[test]
+    fn deliver_to_orca_falls_back_to_orchestration_body_file_for_long_prompt_and_cleans_temp_file() {
+        // 1. 短 prompt 走 home -> bot chats + agent send --text=...
+        let short_req = DeliverRequest {
+            bot_id: "bot_dev_1".to_owned(),
+            bot_name: "研发负责人".to_owned(),
+            mode: "home".to_owned(),
+            subject: "短消息".to_owned(),
+            prompt: "简短需求正文".to_owned(),
+            retry_request_id: None,
+        };
+        let mut short_calls = Vec::new();
+        let short_resp = deliver_to_orca_with_runner(&short_req, |args, _| {
+            short_calls.push(args.to_vec());
+            if args.get(1).map(String::as_str) == Some("chats") {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": {
+                            "chats": [{ "id": "chat-home-1", "home": true, "closed": false }]
+                        }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(CommandOutput {
+                success: true,
+                stdout: json!({
+                    "ok": true,
+                    "result": { "status": "accepted", "receipt": { "requestId": "req-1", "delivery": "queued" } }
+                })
+                .to_string(),
+                stderr: String::new(),
+            })
+        })
+        .expect("short prompt should succeed");
+        assert_eq!(short_resp["ok"], true);
+        assert_eq!(short_resp["channel"], "agent_send");
+        assert_eq!(short_calls.len(), 2);
+        assert!(short_calls[1].iter().any(|a| a == "--text=简短需求正文"));
+
+        // 2. 超长 prompt 跳过 bot chats / agent send，改走 orchestration send --body-file 并在完成后清理临时文件
+        let long_prompt = "测".repeat(AGENT_SEND_MAX_PROMPT_CHARS + 1);
+        let long_req = DeliverRequest {
+            bot_id: "bot_dev_1".to_owned(),
+            bot_name: "研发负责人".to_owned(),
+            mode: "home".to_owned(),
+            subject: "超长消息".to_owned(),
+            prompt: long_prompt.clone(),
+            retry_request_id: None,
+        };
+        let mut seen_body_path: Option<PathBuf> = None;
+        let mut long_calls = Vec::new();
+        let long_resp = deliver_to_orca_with_runner(&long_req, |args, _| {
+            long_calls.push(args.to_vec());
+            assert_eq!(args.first().map(String::as_str), Some("orchestration"));
+            assert_eq!(args.get(1).map(String::as_str), Some("send"));
+            assert!(!args.iter().any(|a| a == "--text-file"));
+            assert!(!args.iter().any(|a| a == "--chat"));
+            let body_pos = args.iter().position(|a| a == "--body-file").unwrap();
+            let path = PathBuf::from(&args[body_pos + 1]);
+            assert!(path.exists(), "temp body file must exist during CLI invocation");
+            let content = fs::read_to_string(&path).unwrap();
+            assert!(content.contains(&long_prompt));
+            assert!(content.contains(ONE_WAY_NOTE));
+            seen_body_path = Some(path);
+            Ok(CommandOutput {
+                success: true,
+                stdout: json!({
+                    "ok": true,
+                    "result": { "chatId": "chat-home-1", "messageId": "msg-long-1" }
+                })
+                .to_string(),
+                stderr: String::new(),
+            })
+        })
+        .expect("long prompt should fall back to orchestration send");
+        assert_eq!(long_resp["ok"], true);
+        assert_eq!(long_resp["channel"], "orchestration_send");
+        assert_eq!(long_calls.len(), 1);
+        let cleaned_path = seen_body_path.expect("expected --body-file path");
+        assert!(!cleaned_path.exists(), "temp body file must be removed after send");
+
+        // 3. 超时失败路径同样必须清理临时文件
+        let mut timeout_body_path: Option<PathBuf> = None;
+        let timeout_resp = deliver_to_orca_with_runner(&long_req, |args, _| {
+            let body_pos = args.iter().position(|a| a == "--body-file").unwrap();
+            let path = PathBuf::from(&args[body_pos + 1]);
+            assert!(path.exists());
+            timeout_body_path = Some(path);
+            Err(RunError::Timeout)
+        })
+        .expect("timeout should return structured error response");
+        assert_eq!(timeout_resp["ok"], false);
+        assert!(
+            !timeout_body_path.expect("expected timeout --body-file path").exists(),
+            "temp body file must be removed after timeout"
+        );
     }
 }
