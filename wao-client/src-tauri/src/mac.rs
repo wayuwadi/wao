@@ -2949,6 +2949,7 @@ pub fn run() {
             orca_picker_control,
             lookup::lookup_input,
             lookup::lookup_save_draft,
+            lookup::lookup_open_panel,
             screenshot::screenshot_start,
             screenshot::screenshot_draft,
             screenshot::region::screenshot_region,

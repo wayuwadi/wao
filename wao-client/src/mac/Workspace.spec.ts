@@ -1000,6 +1000,69 @@ it("独立消息窗口转存变化时仅在登录后转发事件，不激活、�
   }
 });
 
+it("查词浮窗请求唤起主面板时仅在已登录且非更新态转发事件并在卸载时解绑监听", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlistenLookup = vi.fn();
+  vi.mocked(listen).mockImplementation(async (name) =>
+    name === "lookup-open-panel" ? unlistenLookup : () => {},
+  );
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p1", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const onOpenPanel = vi.fn();
+  window.addEventListener("wao-lookup-open-panel", onOpenPanel);
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    await flushPromises();
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "lookup-open-panel")![1];
+
+    // 未登录不转发
+    trigger({ event: "lookup-open-panel", id: 1, payload: { text: "locked" } });
+    expect(onOpenPanel).not.toHaveBeenCalled();
+
+    // 登录后正常转发，缺省 text 归一化为空字符串
+    await view.vm.open({});
+    trigger({ event: "lookup-open-panel", id: 2, payload: { text: "take for granted" } });
+    expect(onOpenPanel).toHaveBeenCalledTimes(1);
+    expect(onOpenPanel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ detail: { text: "take for granted" } }),
+    );
+    trigger({ event: "lookup-open-panel", id: 3, payload: {} });
+    trigger({ event: "lookup-open-panel", id: 4, payload: { text: undefined } });
+    expect(onOpenPanel).toHaveBeenCalledTimes(3);
+    expect(onOpenPanel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ detail: { text: "" } }),
+    );
+
+    // 更新态不转发，退出更新态后恢复
+    Object.assign(view.vm.update, { phase: "installing" });
+    trigger({ event: "lookup-open-panel", id: 5, payload: { text: "updating" } });
+    expect(onOpenPanel).toHaveBeenCalledTimes(3);
+    Object.assign(view.vm.update, { phase: "idle" });
+    trigger({ event: "lookup-open-panel", id: 6, payload: { text: "resumed" } });
+    expect(onOpenPanel).toHaveBeenCalledTimes(4);
+    expect(onOpenPanel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ detail: { text: "resumed" } }),
+    );
+
+    // 锁屏后不再转发
+    await view.vm.lock();
+    trigger({ event: "lookup-open-panel", id: 7, payload: { text: "relocked" } });
+    expect(onOpenPanel).toHaveBeenCalledTimes(4);
+  } finally {
+    window.removeEventListener("wao-lookup-open-panel", onOpenPanel);
+    view.unmount();
+  }
+  expect(unlistenLookup).toHaveBeenCalledOnce();
+});
+
 it("同步进行中调用 sync('conversion') 会排队补跑一轮并在补跑完成后才 resolve", async () => {
   native.mockReturnValue(true);
   let releaseFirstStatus!: (value: { protocol: number; partner: string }) => void;

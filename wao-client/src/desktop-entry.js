@@ -267,6 +267,16 @@ export function installLookupThemeSync({ win = window, doc = document, storage }
   return dispose
 }
 
+export function createLookupWindowProps({ win = getCurrentWindow(), call = invoke } = {}) {
+  return {
+    read: () => call('lookup_input'),
+    close: () => win.close(),
+    pin: value => win.setAlwaysOnTop(value),
+    openPanel: (text, closeSelf) => call('lookup_open_panel', { text, closeSelf }),
+    initialPinned: true,
+  }
+}
+
 if (!globalThis.__WAO_SKIP_DESKTOP_ENTRY_BOOT__) {
 // Suppress WebKit's menu even when a control stops bubbling. Keep dispatching
 // the event so the workspace and editors can still show their own actions.
@@ -336,12 +346,8 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
     ])
     installLookupThemeSync()
     const win = getCurrentWindow()
-    const lookup = createApp(LookupWindow, {
-      read: () => invoke('lookup_input'),
-      close: () => win.close(),
-      pin: value => win.setAlwaysOnTop(value),
-      initialPinned: true,
-    }).mount(document.getElementById('app'))
+    const lookup = createApp(LookupWindow, createLookupWindowProps({ win, call: invoke }))
+      .mount(document.getElementById('app'))
     protectUiWindow(win.label, async () => {
       const draft = lookup.upgradeDraft()
       if (draft) await invoke('lookup_save_draft', { draft })
