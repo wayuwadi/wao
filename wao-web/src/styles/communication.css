@@ -321,6 +321,18 @@
   gap: 8px;
   min-width: 0;
 }
+@container water-heading (max-width: 519px) {
+  .im-title-wrap.is-direct-presence {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 1px;
+    padding-inline: 2px;
+  }
+  .im-title-wrap.is-direct-presence > button.im-name {
+    line-height: 1.25;
+  }
+}
 .im button.im-name {
   font-size: var(--wao-font-section);
   font-weight: 650;
@@ -360,30 +372,7 @@
   background: var(--wao-bg-hover);
   color: var(--wao-text);
 }
-.im button.im-device {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  color: var(--wao-text-3);
-}
-.im .im-device .im-presence-dot { right: 0; bottom: 1px; }
-.im button.im-device.outdated { color: var(--wao-warning-strong); }
-.im-device-details.wao-popover {
-  padding: var(--wao-space-2);
-  line-height: 1.8;
-  overflow-wrap: anywhere;
-}
-.im-device-details .im-row { justify-content: space-between; }
-.im-device-details :is(.im-peer-version, .im-own-version) { color: var(--wao-text-3); }
-.im-device-details.wao-popover button.im-peer-version-outdated {
-  color: var(--wao-primary-text);
-  background: var(--wao-primary-soft);
-  border: 0;
-  border-radius: var(--wao-radius-control);
-  margin-top: var(--wao-space-1);
-  padding: 6px 10px;
-  cursor: pointer;
-}
+/* 私聊在线状态由 DirectPresencePill.vue 独立维护样式；保留基础排版容器。 */
 /* 私聊顶栏：3 枚日常状态胶囊（喝水 / 冥想 / 就位）单行自适应收敛，永不折行撑高顶栏；
    container: water-heading / inline-size 已统一声明在 .im-top，使单聊与群聊窄宽均同步折叠 WaoTimeStatusPill。 */
 .im-direct-statuses {

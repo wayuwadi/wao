@@ -1,4 +1,5 @@
 import { http, type ApiResponse } from './http'
+import { presenceRequestHeaders } from '@/utils/presenceClient'
 
 export type RoomKind = 'direct' | 'group' | string
 
@@ -50,6 +51,7 @@ export interface Participant {
 export interface Inbox {
   onlineByMember?: Record<string, boolean>
   activityByMember?: Record<string, import('./presence').Activity>
+  presenceByMember?: Record<string, import('./presence').MemberPresence>
   rooms: Room[]
   people: Participant[]
   calls: Ring[]
@@ -290,10 +292,11 @@ export const filteredRooms = (group: 'mentions' | 'documents') =>
   data<string[]>(http.get(path + '/filters/' + group))
 export async function inbox(): Promise<Inbox> {
   const ctx = activeEtagContext
-  if (!ctx) return data<Inbox>(http.get(path))
+  const baseHeaders = presenceRequestHeaders()
+  if (!ctx) return data<Inbox>(http.get(path, { headers: baseHeaders }))
   const stored = ctx.mode === 'conditional' ? inboxEtags.get(ctx.scope) : undefined
   const response = await http.get<ApiResponse<Inbox>>(path, {
-    headers: stored ? { 'If-None-Match': stored } : undefined,
+    headers: stored ? { ...baseHeaders, 'If-None-Match': stored } : baseHeaders,
     validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
   })
   const nextEtag = headerValue(response.headers, 'etag') ?? stored

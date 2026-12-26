@@ -1,6 +1,7 @@
 package cn.wayuwa.wao.service;
 
 import cn.wayuwa.wao.mapper.ConversationConversionMapper;
+import cn.wayuwa.wao.mapper.ConversationMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -9,36 +10,69 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-/** 会话级轻量事件推送流（复用 TaskChangeStream 模式）：仅推送失效信号，绝不含正文/标题/目标 ID。 */
+/** 会话级轻量事件推送流（复用 TaskChangeStream 模式）：推送消息失效、转存及私聊在线态变化信号，绝不含正文/标题/目标 ID。 */
 @Service
 public class ConversationEventStream {
     private static final Logger log = LoggerFactory.getLogger(ConversationEventStream.class);
     private static final int MAX_CONNECTIONS_PER_MEMBER = 12;
     private final ConcurrentHashMap<String, Set<SseEmitter>> clients = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<SseEmitter, EmitterMeta> emitterMeta = new ConcurrentHashMap<>();
     private final ConversationConversionMapper conversions;
     private final ObjectMapper json;
+    @Autowired(required = false)
+    private ConversationMapper conversationMapper;
+    @Autowired(required = false)
+    private ObjectProvider<ConversationPresence> presenceProvider;
     private final ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "conversation-event-heartbeat");
         thread.setDaemon(true);
         return thread;
     });
 
+    private record EmitterMeta(String member, String connectionId, AtomicBoolean notified) {}
+
+    @Autowired
     public ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json) {
         this.conversions = conversions;
         this.json = json;
         heartbeat.scheduleWithFixedDelay(this::heartbeat, 15, 15, TimeUnit.SECONDS);
+    }
+
+    ConversationEventStream(ConversationConversionMapper conversions, ObjectMapper json,
+            ConversationMapper conversationMapper, ConversationPresence presence) {
+        this(conversions, json);
+        this.conversationMapper = conversationMapper;
+        this.presenceProvider = presence == null ? null : new SimpleObjectProvider<>(presence);
+    }
+
+    private static final class SimpleObjectProvider<T> implements ObjectProvider<T> {
+        private final T instance;
+
+        SimpleObjectProvider(T instance) {
+            this.instance = instance;
+        }
+
+        @Override public T getObject(Object... args) { return instance; }
+        @Override public T getIfAvailable() { return instance; }
+        @Override public T getIfUnique() { return instance; }
+        @Override public T getObject() { return instance; }
     }
 
     @PreDestroy
@@ -46,10 +80,19 @@ public class ConversationEventStream {
         heartbeat.shutdownNow();
         clients.values().forEach(group -> group.forEach(ConversationEventStream::completeQuietly));
         clients.clear();
+        emitterMeta.clear();
     }
 
     public SseEmitter subscribe(String member) {
+        return subscribe(member, null);
+    }
+
+    public SseEmitter subscribe(String member, ConversationPresence.ClientContext clientContext) {
         SseEmitter emitter = new SseEmitter(60_000L);
+        String connectionId = UUID.randomUUID().toString();
+        EmitterMeta meta = new EmitterMeta(member, connectionId, new AtomicBoolean(false));
+        emitterMeta.put(emitter, meta);
+
         AtomicReference<SseEmitter> evicted = new AtomicReference<>();
         clients.compute(member, (ignored, existing) -> {
             Set<SseEmitter> group = existing != null ? existing : ConcurrentHashMap.newKeySet();
@@ -65,17 +108,43 @@ public class ConversationEventStream {
             return group;
         });
         if (evicted.get() != null) {
+            notifyDisconnected(evicted.get(), true);
             completeQuietly(evicted.get());
         }
-        Runnable cleanup = () -> removeEmitter(member, emitter);
-        emitter.onCompletion(cleanup);
+        emitter.onCompletion(() -> removeEmitter(member, emitter, false));
         emitter.onTimeout(() -> {
-            cleanup.run();
+            removeEmitter(member, emitter, false);
             completeQuietly(emitter);
         });
-        emitter.onError(error -> cleanup.run());
+        emitter.onError(error -> removeEmitter(member, emitter, true));
+
+        ConversationPresence presence = presence();
+        if (presence != null) {
+            try {
+                presence.onSseConnected(member, connectionId, clientContext);
+            } catch (RuntimeException ex) {
+                log.debug("Failed to record SSE presence connect for {}: {}", member, ex.getMessage());
+            }
+        }
         send(member, emitter, "ready", "ok");
         return emitter;
+    }
+
+    @EventListener
+    public void onPresenceChanged(ConversationPresenceChangedEvent event) {
+        if (event == null || event.memberId() == null || clients.isEmpty()) return;
+        if (conversationMapper == null) return;
+        List<String> peers = conversationMapper.directPeers(event.memberId());
+        if (peers == null || peers.isEmpty()) return;
+        String payload = encodePresencePayload(event);
+        for (String peer : peers) {
+            if (event.memberId().equals(peer)) continue;
+            Set<SseEmitter> group = clients.get(peer);
+            if (group == null || group.isEmpty()) continue;
+            for (SseEmitter emitter : group) {
+                send(peer, emitter, "presence_changed", payload);
+            }
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
@@ -143,6 +212,23 @@ public class ConversationEventStream {
         return clients.size();
     }
 
+    private ConversationPresence presence() {
+        return presenceProvider == null ? null : presenceProvider.getIfAvailable();
+    }
+
+    private String encodePresencePayload(ConversationPresenceChangedEvent event) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("memberId", event.memberId());
+        body.put("hidden", event.hidden());
+        body.put("presence", event.hidden() ? null : event.presence());
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"memberId\":\"" + event.memberId() + "\",\"hidden\":" + event.hidden() + "}";
+        }
+    }
+
     private String encodeMessageUpdatedPayload(ConversationMessageUpdatedEvent event) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("roomId", event.roomId());
@@ -195,16 +281,30 @@ public class ConversationEventStream {
         try {
             emitter.send(SseEmitter.event().name(event).data(data));
         } catch (IOException | RuntimeException error) {
-            removeEmitter(member, emitter);
+            removeEmitter(member, emitter, true);
             completeQuietly(emitter);
         }
     }
 
-    private void removeEmitter(String member, SseEmitter emitter) {
+    private void removeEmitter(String member, SseEmitter emitter, boolean broken) {
         clients.computeIfPresent(member, (ignored, group) -> {
             group.remove(emitter);
             return group.isEmpty() ? null : group;
         });
+        notifyDisconnected(emitter, broken);
+    }
+
+    private void notifyDisconnected(SseEmitter emitter, boolean broken) {
+        EmitterMeta meta = emitterMeta.remove(emitter);
+        if (meta == null || !meta.notified().compareAndSet(false, true)) return;
+        ConversationPresence presence = presence();
+        if (presence != null) {
+            try {
+                presence.onSseDisconnected(meta.member(), meta.connectionId(), broken);
+            } catch (RuntimeException ex) {
+                log.debug("Failed to notify SSE presence disconnect for {}: {}", meta.member(), ex.getMessage());
+            }
+        }
     }
 
     private static void completeQuietly(SseEmitter emitter) {

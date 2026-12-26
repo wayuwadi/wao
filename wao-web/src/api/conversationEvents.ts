@@ -1,3 +1,6 @@
+import type { MemberPresence, PresenceChangedEvent } from './presence'
+import { detectClientPlatform, getPresenceDeviceId } from '@/utils/presenceClient'
+
 export interface ConversationConversionBatchEvent {
   roomId: string
   seqs: number[]
@@ -6,6 +9,7 @@ export interface ConversationConversionBatchEvent {
 export interface ConversationEventHandlers {
   onMessageUpdated?: (event: ConversationConversionBatchEvent) => void
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
+  onPresenceChanged?: (event: PresenceChangedEvent) => void
 }
 
 export function isNativeChatProtocol(): boolean {
@@ -49,8 +53,36 @@ function parseGenericJsonEvent(event?: Event): Record<string, unknown> | null {
   }
 }
 
+function parsePresenceEvent(event?: Event): PresenceChangedEvent | null {
+  const payload = parseGenericJsonEvent(event)
+  if (!payload || typeof payload.memberId !== 'string' || !payload.memberId.trim()) return null
+  const hidden = Boolean(payload.hidden)
+  const rawPresence = payload.presence
+  const presence =
+    !hidden && rawPresence && typeof rawPresence === 'object' && !Array.isArray(rawPresence)
+      ? (rawPresence as MemberPresence)
+      : null
+  const version = typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : Date.now()
+  return {
+    memberId: payload.memberId.trim(),
+    hidden,
+    presence,
+    version,
+  }
+}
+
+function buildConversationEventsUrl(): string {
+  const params = new URLSearchParams()
+  const deviceId = getPresenceDeviceId()
+  const platform = detectClientPlatform()
+  if (deviceId) params.set('deviceId', deviceId)
+  if (platform) params.set('platform', platform)
+  const qs = params.toString()
+  return qs ? `/api/conversations/events?${qs}` : '/api/conversations/events'
+}
+
 /**
- * 订阅会话级轻量 SSE 失效事件（150ms 按房间防抖合并 seqs；兼容透传 orca_dispatch_queued）。
+ * 订阅会话级轻量 SSE 失效事件（150ms 按房间防抖合并 seqs；透传 orca_dispatch_queued 与 presence_changed）。
  * Mac 原生自定义协议（tauri:/wao:/waochat:）会缓冲响应体，跳过 SSE 避免阻塞，交由 ETag 轮询兜底。
  */
 export function connectConversationEvents(
@@ -78,7 +110,7 @@ export function connectConversationEvents(
       ? { ...extraHandlers, onMessageUpdated: onMessageUpdatedOrHandlers }
       : { ...onMessageUpdatedOrHandlers, ...extraHandlers }
   const onMessageUpdated = handlers.onMessageUpdated
-  const stream = new EventSource('/api/conversations/events', { withCredentials: true })
+  const stream = new EventSource(buildConversationEventsUrl(), { withCredentials: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   let messageTimer: ReturnType<typeof setTimeout> | undefined
   let readyCount = 0
@@ -139,15 +171,23 @@ export function connectConversationEvents(
     if (payload) handlers.onOrcaDispatchQueued(payload)
   }
 
+  const onPresenceChanged = (event?: Event) => {
+    if (!handlers.onPresenceChanged) return
+    const payload = parsePresenceEvent(event)
+    if (payload) handlers.onPresenceChanged(payload)
+  }
+
   stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
   stream.addEventListener('message_updated', onMsgUpdated)
   stream.addEventListener('orca_dispatch_queued', onOrcaDispatchQueued)
+  stream.addEventListener('presence_changed', onPresenceChanged)
   return () => {
     stream.removeEventListener?.('ready', onReady)
     stream.removeEventListener?.('conversion_changed', onChanged)
     stream.removeEventListener?.('message_updated', onMsgUpdated)
     stream.removeEventListener?.('orca_dispatch_queued', onOrcaDispatchQueued)
+    stream.removeEventListener?.('presence_changed', onPresenceChanged)
     stream.close()
     clearTimeout(timer)
     clearTimeout(messageTimer)

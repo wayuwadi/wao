@@ -5,7 +5,12 @@ import * as api from '@/api/presence'
 import * as chat from '@/api/conversations'
 import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
-import { activity, usePresence } from '@/stores/presence'
+import {
+  activity,
+  BACKGROUND_OFFLINE_MS,
+  PRESENCE_WAKE_EVENT,
+  usePresence,
+} from '@/stores/presence'
 
 const full = { mode: 'FULL', revision: '' } as const
 function login(id: string) {
@@ -18,6 +23,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(api, 'readPresence').mockResolvedValue(full)
   vi.spyOn(api, 'reportPresence').mockResolvedValue(full)
+  vi.spyOn(api, 'reportPresenceOffline').mockResolvedValue(undefined)
 })
 afterEach(() => {
   stop?.()
@@ -39,14 +45,17 @@ it('锁屏优先，准确区分电脑空闲与只知道 WAO 在线', () => {
   expect(activity('ONLINE', true, 1, null)).toBe('ONLINE')
 })
 
-it('状态改变即上报，稳定时每 20 秒续期，关闭后停止读电脑和上报', async () => {
+it('状态改变即上报并携带 deviceId 与 platform，稳定时每 20 秒续期，关闭后停止读电脑和上报', async () => {
   const store = usePresence()
   const read = vi.fn().mockResolvedValue(10)
   window.waoDesktopIdleSeconds = read
   stop = store.start()
   await vi.advanceTimersByTimeAsync(19_999)
   expect(api.reportPresence).toHaveBeenCalledTimes(1)
-  expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'COMPUTER', '')
+  expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'COMPUTER', '', {
+    deviceId: expect.any(String),
+    platform: expect.stringMatching(/^(mac|windows|web)$/),
+  })
   await vi.advanceTimersByTimeAsync(1)
   expect(api.reportPresence).toHaveBeenCalledTimes(2)
   read.mockResolvedValue(-1)
@@ -66,7 +75,9 @@ it('读取偏好失败和跨账号延迟响应都不能启用电脑检测', asyn
   const read = vi.fn()
   window.waoDesktopIdleSeconds = read
   let resolve!: (policy: api.PresencePolicy) => void
-  vi.mocked(api.readPresence).mockReturnValueOnce(new Promise(done => resolve = done)).mockRejectedValueOnce(new Error())
+  vi.mocked(api.readPresence)
+    .mockReturnValueOnce(new Promise((done) => (resolve = done)))
+    .mockRejectedValueOnce(new Error())
   stop = usePresence().start()
   login('b')
   resolve(full)
@@ -79,7 +90,8 @@ it('读取偏好失败和跨账号延迟响应都不能启用电脑检测', asyn
 it('仅 WAO 模式不读取电脑，跨端保存冲突后采用服务端设置', async () => {
   const read = vi.fn()
   window.waoDesktopIdleSeconds = read
-  vi.mocked(api.readPresence).mockResolvedValueOnce({ mode: 'WAO', revision: '1' })
+  vi.mocked(api.readPresence)
+    .mockResolvedValueOnce({ mode: 'WAO', revision: '1' })
     .mockResolvedValue({ mode: 'HIDDEN', revision: '2' })
   vi.mocked(api.reportPresence).mockResolvedValue({ mode: 'WAO', revision: '1' })
   vi.spyOn(api, 'changePresence').mockRejectedValue(new Error('其他窗口已修改'))
@@ -92,10 +104,17 @@ it('仅 WAO 模式不读取电脑，跨端保存冲突后采用服务端设置',
   expect(store.error).toContain('其他窗口')
 })
 
-it('兼容旧在线标记，断网、快照超时与切换账号时隐藏状态', async () => {
+it('兼容旧在线标记与新 presenceByMember，支持 SSE 实时更新并在断网/超时/切换账号时隐藏状态', async () => {
   const store = useConversations()
-  const response: chat.Inbox = { rooms: [], people: [], calls: [], onlineByMember: { b: true, c: false } }
-  vi.spyOn(chat, 'inbox').mockResolvedValueOnce(response).mockRejectedValueOnce(new Error('断网'))
+  const response: chat.Inbox = {
+    rooms: [],
+    people: [],
+    calls: [],
+    onlineByMember: { b: true, c: false },
+  }
+  vi.spyOn(chat, 'inbox')
+    .mockResolvedValueOnce(response)
+    .mockRejectedValueOnce(new Error('断网'))
     .mockResolvedValue({ ...response, activityByMember: { b: 'COMPUTER' } })
   await store.refresh()
   expect(store.presenceFor('b')).toBe('ONLINE')
@@ -105,6 +124,58 @@ it('兼容旧在线标记，断网、快照超时与切换账号时隐藏状态'
   expect(store.presenceFor('b')).toBeUndefined()
   await store.refresh()
   expect(store.presenceFor('b')).toBe('COMPUTER')
+
+  // SSE presence_changed 实时推送多设备上线 -> 离线 -> 隐藏
+  store.applyPresenceEvent({
+    memberId: 'b',
+    hidden: false,
+    version: 1,
+    presence: {
+      memberId: 'b',
+      online: true,
+      activity: 'MOBILE',
+      devices: [
+        {
+          deviceId: 'ios-1',
+          platform: 'ios',
+          label: 'iOS 手机',
+          activity: 'MOBILE',
+          onlineSince: '2026-12-26T17:40:00+08:00',
+          lastSeenAt: '2026-12-26T18:00:00+08:00',
+        },
+      ],
+      onlineSince: '2026-12-26T17:40:00+08:00',
+      previousOnlineAt: '2026-12-26T12:10:00+08:00',
+      lastOnlineAt: '2026-12-26T12:10:00+08:00',
+      lastPlatform: 'mac',
+    },
+  })
+  expect(store.presenceFor('b')).toBe('MOBILE')
+  expect(store.presenceDetailFor('b')?.devices).toHaveLength(1)
+
+  store.applyPresenceEvent({
+    memberId: 'b',
+    hidden: false,
+    version: 2,
+    presence: {
+      memberId: 'b',
+      online: false,
+      activity: 'OFFLINE',
+      devices: [],
+      onlineSince: null,
+      previousOnlineAt: '2026-12-26T12:10:00+08:00',
+      lastOnlineAt: '2026-12-26T18:05:00+08:00',
+      lastPlatform: 'ios',
+    },
+  })
+  expect(store.presenceFor('b')).toBe('OFFLINE')
+  expect(store.presenceDetailFor('b')?.lastPlatform).toBe('ios')
+
+  store.applyPresenceEvent({ memberId: 'b', hidden: true, presence: null, version: 3 })
+  expect(store.presenceFor('b')).toBeUndefined()
+  expect(store.presenceDetailFor('b')).toBeUndefined()
+
+  await store.refresh()
   await vi.advanceTimersByTimeAsync(60_000)
   expect(store.presenceFor('b')).toBeUndefined()
   await store.refresh()
@@ -112,17 +183,69 @@ it('兼容旧在线标记，断网、快照超时与切换账号时隐藏状态'
   expect(store.presenceFor('b')).toBeUndefined()
 })
 
-it('手机浏览器只上报前台连接，退到后台停止续期', async () => {
+it('手机浏览器只上报前台连接，退到后台停止续期并在 45s 后上报离线', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile')
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   stop = usePresence().start()
   await vi.advanceTimersByTimeAsync(1)
-  expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'MOBILE', '')
+  expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'MOBILE', '', {
+    deviceId: expect.any(String),
+    platform: 'web',
+  })
   hidden.mockReturnValue(true)
-  await vi.advanceTimersByTimeAsync(65_000)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(BACKGROUND_OFFLINE_MS - 1)
+  expect(api.reportPresenceOffline).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(api.reportPresenceOffline).toHaveBeenCalledTimes(1)
   expect(api.reportPresence).toHaveBeenCalledTimes(1)
   hidden.mockReturnValue(false)
   document.dispatchEvent(new Event('visibilitychange'))
   await vi.advanceTimersByTimeAsync(1)
   expect(api.reportPresence).toHaveBeenCalledTimes(2)
+})
+
+it('pagehide 发送 keepalive 离线信标，切后台 45s 自动离线，休眠时钟跳变触发唤醒同步', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const wakeSpy = vi.fn()
+  window.addEventListener(PRESENCE_WAKE_EVENT, wakeSpy)
+  try {
+    stop = usePresence().start()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.reportPresence).toHaveBeenCalledTimes(1)
+
+    // 切后台满 45 秒自动上报离线
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(BACKGROUND_OFFLINE_MS)
+    expect(api.reportPresenceOffline).toHaveBeenCalledWith(
+      expect.objectContaining({ member: 'a', reason: 'background_timeout' }),
+    )
+
+    // 切回前台恢复心跳并触发对端刷新
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wakeSpy).toHaveBeenCalledTimes(1)
+
+    // 模拟系统休眠 30s 后的时钟跳变
+    const baseNow = Date.now()
+    vi.setSystemTime(baseNow + 30_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(wakeSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+    // pagehide 发送一次性 beacon 离线信标
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('beforeunload'))
+    expect(api.reportPresenceOffline).toHaveBeenCalledWith(
+      expect.objectContaining({ member: 'a', reason: 'pagehide' }),
+      { beacon: true },
+    )
+    const beaconCalls = vi
+      .mocked(api.reportPresenceOffline)
+      .mock.calls.filter(([, opts]) => opts?.beacon)
+    expect(beaconCalls).toHaveLength(1)
+  } finally {
+    window.removeEventListener(PRESENCE_WAKE_EVENT, wakeSpy)
+  }
 })

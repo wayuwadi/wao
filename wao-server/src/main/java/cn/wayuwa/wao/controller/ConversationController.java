@@ -117,13 +117,48 @@ public class ConversationController {
     @PostMapping("/presence")
     public ApiResponse<ConversationPresence.Policy> heartbeat(HttpServletRequest request,
             @RequestBody ConversationPresence.Heartbeat beat) {
-        return ApiResponse.ok(presence.heartbeat(authenticatedMember(request), beat));
+        String me = authenticatedMember(request);
+        ConversationPresence.ClientContext ctx = extractClientContext(request, false,
+                beat == null ? null : beat.deviceId(),
+                beat == null ? null : beat.platform(),
+                beat == null || beat.window() == null ? null : beat.window().toString());
+        return ApiResponse.ok(presence.heartbeat(me, beat, ctx));
+    }
+
+    @PostMapping("/presence/offline")
+    public ApiResponse<Void> offline(HttpServletRequest request,
+            @RequestBody(required = false) ConversationPresence.OfflineSignal signal) {
+        String me = authenticatedMember(request);
+        ConversationPresence.ClientContext ctx = extractClientContext(request, false,
+                signal == null ? null : signal.deviceId(),
+                signal == null ? null : signal.platform(),
+                signal == null || signal.window() == null ? null : signal.window().toString());
+        presence.offline(me, signal, ctx);
+        return ApiResponse.ok(null);
     }
 
     @PutMapping("/presence")
     public ApiResponse<ConversationPresence.Policy> sharePresence(HttpServletRequest request,
             @RequestBody ConversationPresence.Change change) {
         return ApiResponse.ok(presence.save(authenticatedMember(request), change));
+    }
+
+    private static ConversationPresence.ClientContext extractClientContext(HttpServletRequest request,
+            boolean phone, String bodyDeviceId, String bodyPlatform, String bodyWindowId) {
+        String deviceId = bodyDeviceId != null && !bodyDeviceId.isBlank()
+                ? bodyDeviceId
+                : request.getHeader("X-WAO-Device-Id");
+        String windowId = bodyWindowId != null && !bodyWindowId.isBlank()
+                ? bodyWindowId
+                : request.getHeader("X-WAO-Window-Id");
+        String clientParam = phone ? "ios" : request.getParameter("client");
+        return new ConversationPresence.ClientContext(
+                deviceId,
+                request.getHeader("X-WAO-Client-Platform"),
+                bodyPlatform,
+                clientParam,
+                request.getHeader("User-Agent"),
+                windowId);
     }
 
     @GetMapping("/avatar")
@@ -153,36 +188,72 @@ public class ConversationController {
         boolean phone = "ios".equals(request.getParameter("client"));
         String ifNoneMatch = request.getHeader(HttpHeaders.IF_NONE_MATCH);
         CacheControl cacheControl = CacheControl.noCache().cachePrivate();
-        InboxStamp stamp = service.inboxStamp(me);
-        if (stamp != null) {
-            Map<String, ConversationPresence.Activity> activity = presence.refresh(me, stamp.directPeers(), phone);
-            String etag = quotedHashEtag("inbox-v2:" + me + ":" + stamp.token() + ":" + presenceSignature(activity));
+        ConversationPresence.ClientContext clientCtx = extractClientContext(request, phone, null, null, null);
+        presence.bindClientContext(clientCtx);
+        try {
+            InboxStamp stamp = service.inboxStamp(me);
+            if (stamp != null) {
+                Map<String, ConversationPresence.Activity> activity = presence.refresh(me, stamp.directPeers(), phone);
+                Map<String, ConversationPresence.MemberPresence> details = presence.snapshot(me, stamp.directPeers());
+                String etag = quotedHashEtag("inbox-v2:" + me + ":" + stamp.token() + ":" + presenceSignature(activity, details));
+                if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
+                    ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
+                    applyCacheControl(request, notModified, cacheControl);
+                    return notModified.build();
+                }
+                Inbox inbox = service.inbox(me).withPresence(activity, details);
+                ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
+                applyCacheControl(request, ok, cacheControl);
+                return ok.body(ApiResponse.ok(inbox));
+            }
+            Inbox raw = service.inbox(me);
+            Map<String, ConversationPresence.Activity> activity = presence.refresh(me, raw, phone);
+            List<String> directPeers = directPeerIds(me, raw);
+            Map<String, ConversationPresence.MemberPresence> details = presence.snapshot(me, directPeers);
+            Inbox inbox = raw.withPresence(activity, details);
+            String etag = quotedHashEtag("inbox-v2-fallback:" + me + ":" + inbox.rooms() + ":" + inbox.people()
+                    + ":" + inbox.calls() + ":" + inbox.latestClientVersion() + ":" + inbox.urgent()
+                    + ":" + presenceSignature(activity, details));
             if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
                 ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
                 applyCacheControl(request, notModified, cacheControl);
                 return notModified.build();
             }
-            Inbox inbox = service.inbox(me).withPresence(activity);
             ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
             applyCacheControl(request, ok, cacheControl);
             return ok.body(ApiResponse.ok(inbox));
+        } finally {
+            presence.clearClientContext();
         }
-        Inbox raw = service.inbox(me);
-        Inbox inbox = raw.withPresence(presence.refresh(me, raw, phone));
-        String etag = quotedHashEtag("inbox-v2-fallback:" + me + ":" + inbox);
-        if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
-            ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
-            applyCacheControl(request, notModified, cacheControl);
-            return notModified.build();
-        }
-        ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
-        applyCacheControl(request, ok, cacheControl);
-        return ok.body(ApiResponse.ok(inbox));
     }
 
-    private static String presenceSignature(Map<String, ConversationPresence.Activity> activity) {
-        if (activity == null || activity.isEmpty()) return "";
-        return new TreeMap<>(activity).toString();
+    private static List<String> directPeerIds(String me, Inbox inbox) {
+        if (inbox == null || inbox.rooms() == null || inbox.people() == null) return List.of();
+        Set<String> direct = inbox.rooms().stream()
+                .filter(cn.wayuwa.wao.mapper.ConversationMapper.Room::direct)
+                .map(cn.wayuwa.wao.mapper.ConversationMapper.Room::id)
+                .collect(java.util.stream.Collectors.toSet());
+        return inbox.people().stream()
+                .filter(p -> direct.contains(p.roomId()))
+                .map(cn.wayuwa.wao.mapper.ConversationMapper.Person::memberId)
+                .filter(id -> id != null && !me.equals(id))
+                .distinct()
+                .toList();
+    }
+
+    private static String presenceSignature(Map<String, ConversationPresence.Activity> activity,
+            Map<String, ConversationPresence.MemberPresence> details) {
+        StringBuilder sb = new StringBuilder();
+        if (activity != null && !activity.isEmpty()) {
+            sb.append(new TreeMap<>(activity));
+        }
+        if (details != null && !details.isEmpty()) {
+            sb.append('#');
+            for (var entry : new TreeMap<>(details).entrySet()) {
+                sb.append(entry.getKey()).append('=').append(ConversationPresence.visibleSignature(entry.getValue())).append(';');
+            }
+        }
+        return sb.toString();
     }
 
     @PostMapping("/{id}/water")

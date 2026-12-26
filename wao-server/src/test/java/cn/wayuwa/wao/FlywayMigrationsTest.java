@@ -735,4 +735,24 @@ class FlywayMigrationsTest {
                 .contains("ADD COLUMN meditate_count INT NOT NULL DEFAULT 0")
                 .doesNotContain("DROP TABLE", "DELETE FROM im_participant");
     }
+
+    @Test
+    void memberPresenceMigrationCreatesIsolatedPresenceTableCompatibleWithMysqlAndH2() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V258__im_member_presence.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE im_member_presence")
+                .contains("member_id VARCHAR(32) PRIMARY KEY")
+                .contains("online_since BIGINT NULL DEFAULT NULL")
+                .contains("previous_online_at BIGINT NULL DEFAULT NULL")
+                .contains("last_online_at BIGINT NULL DEFAULT NULL")
+                .contains("last_platform VARCHAR(16) NULL DEFAULT NULL")
+                .contains("last_seen_at BIGINT NULL DEFAULT NULL")
+                .contains("FOREIGN KEY (member_id) REFERENCES member(id) ON DELETE CASCADE")
+                .doesNotContain("DROP TABLE", "ALTER TABLE im_participant", "ALTER TABLE im_member_client");
+    }
 }

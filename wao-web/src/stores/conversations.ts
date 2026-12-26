@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
-import type { Activity } from '@/api/presence'
+import type { Activity, MemberPresence, PresenceChangedEvent } from '@/api/presence'
+import { PRESENCE_WAKE_EVENT } from './presence'
 import { useSessionStore } from './session'
 import { toast } from '@/composables/toast'
 import {
@@ -233,6 +234,7 @@ function inboxFullSignature(value: Inbox): string {
     value.urgent ?? [],
     value.onlineByMember ?? null,
     value.activityByMember ?? null,
+    value.presenceByMember ?? null,
   ])
 }
 
@@ -796,9 +798,43 @@ export const useConversations = defineStore('conversations', () => {
   }
   function presenceFor(id?: string): Activity | undefined {
     if (!id || !presenceFresh.value || error.value) return
+    const detail = state.value.presenceByMember?.[id]
+    if (detail) return detail.activity
     const online = state.value.onlineByMember?.[id]
     return state.value.activityByMember?.[id] ??
       (typeof online === 'boolean' ? (online ? 'ONLINE' : 'OFFLINE') : undefined)
+  }
+
+  function presenceDetailFor(id?: string): MemberPresence | undefined {
+    if (!id || !presenceFresh.value || error.value) return
+    return state.value.presenceByMember?.[id]
+  }
+
+  function applyPresenceEvent(event: PresenceChangedEvent) {
+    if (!event?.memberId || !currentScope()) return
+    const memberId = event.memberId
+    const nextOnline = { ...(state.value.onlineByMember ?? {}) }
+    const nextActivity = { ...(state.value.activityByMember ?? {}) }
+    const nextPresence = { ...(state.value.presenceByMember ?? {}) }
+    if (event.hidden || !event.presence) {
+      delete nextOnline[memberId]
+      delete nextActivity[memberId]
+      delete nextPresence[memberId]
+    } else {
+      nextOnline[memberId] = event.presence.online
+      nextActivity[memberId] = event.presence.activity
+      nextPresence[memberId] = event.presence
+    }
+    state.value = {
+      ...state.value,
+      onlineByMember: nextOnline,
+      activityByMember: nextActivity,
+      presenceByMember: nextPresence,
+    }
+    lastAppliedInboxSignature = inboxFullSignature(state.value)
+    clearTimeout(expiry)
+    presenceFresh.value = true
+    expiry = setTimeout(expirePresence, 60_000)
   }
 
   function updateOptimisticConversions(next: OptimisticConversionRecord[]) {
@@ -1456,11 +1492,18 @@ export const useConversations = defineStore('conversations', () => {
               }
             }
           }
+          const onWakeSync = () => {
+            if (scope !== currentScope()) return
+            clearInboxEtag(scope)
+            void refresh()
+          }
           window.addEventListener('wao-chat-conversions-changed', onBridgeNotice)
           window.addEventListener('storage', onStorageEvent)
+          window.addEventListener(PRESENCE_WAKE_EVENT, onWakeSync)
           stopCrossWindowConversions = () => {
             window.removeEventListener('wao-chat-conversions-changed', onBridgeNotice)
             window.removeEventListener('storage', onStorageEvent)
+            window.removeEventListener(PRESENCE_WAKE_EVENT, onWakeSync)
           }
         }
         void hydrate(scope, request)
@@ -1481,6 +1524,10 @@ export const useConversations = defineStore('conversations', () => {
                 if (scope !== currentScope()) return
                 clearRoomMessageEtags(scope, roomId)
                 messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
+              },
+              onPresenceChanged: (event) => {
+                if (scope !== currentScope()) return
+                applyPresenceEvent(event)
               },
             },
           )
@@ -1700,6 +1747,8 @@ export const useConversations = defineStore('conversations', () => {
     state,
     presenceFresh,
     presenceFor,
+    presenceDetailFor,
+    applyPresenceEvent,
     ready,
     error,
     refresh,

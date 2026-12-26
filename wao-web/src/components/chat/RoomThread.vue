@@ -8,7 +8,7 @@ import type { Member } from '@/types'
 import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbox'
 import { useSessionStore } from '@/stores/session'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
-import PresenceBadge from './PresenceBadge.vue'
+import DirectPresencePill from './DirectPresencePill.vue'
 import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
@@ -591,8 +591,6 @@ const canSaveEdit = computed(() => editChanged.value && !editBlocker.value && ed
 const editingTitle = ref(false),
   titleDraft = ref(''),
   savingTitle = ref(false)
-const deviceAnchor = ref<HTMLButtonElement>()
-const deviceOpen = ref(false)
 const highlight = ref(0)
 const avatarFor = (member: string) => {
   const version = props.people.find(p => p.memberId === member)?.avatarVersion
@@ -4782,7 +4780,7 @@ onBeforeUnmount(() => {
         >{{ otherUnreadBadge }}</span>
       </button>
       <GroupAvatar v-if="!room.direct" :room="room" /><span v-else class="im-avatar im-heading-avatar" aria-hidden="true"><ChatAvatarImage :src="headingAvatar">{{ avatarMonogram(title) }}</ChatAvatarImage></span>
-      <div class="im-grow im-title-wrap">
+      <div class="im-grow im-title-wrap" :class="{ 'is-direct-presence': room.direct && !isSelfChat }">
         <template v-if="isGroupRoom && canManage">
           <input
             v-if="editingTitle"
@@ -4819,29 +4817,17 @@ onBeforeUnmount(() => {
         >
           {{ people.length }} 人
         </button>
-        <button v-else-if="room.direct && !isSelfChat" ref="deviceAnchor" type="button" class="im-icon im-device"
-          :class="{ outdated: peer?.clientOutdated }" aria-label="在线状态与双方版本" :aria-expanded="deviceOpen"
-          aria-haspopup="dialog" :title="[peerVersionTooltip, ownVersion?.label].filter(Boolean).join(' · ') || '在线状态与双方版本'"
-          @click="deviceOpen = !deviceOpen">
-          <i :class="store.presenceFor(peer?.memberId) === 'MOBILE' ? 'ri-smartphone-line' : 'ri-computer-line'" aria-hidden="true" />
-          <PresenceBadge dot :state="store.presenceFor(peer?.memberId)" />
-        </button>
-        <WaoPopover v-if="room.direct && !isSelfChat && deviceOpen && deviceAnchor" :anchor="deviceAnchor" align-start
-          width="min(290px, calc(100vw - 16px))" class="im-device-details" aria-label="在线状态与双方版本"
-          @close="deviceOpen = false">
-          <div class="im-row">
-            <b class="im-clip">{{ title }}</b>
-            <PresenceBadge :state="store.presenceFor(peer?.memberId)" />
-          </div>
-          <div class="im-peer-version" :title="peerVersionTooltip">
-            {{ peer?.clientVersion ? '对方 v' + peer.clientVersion : '对方版本未知' }}
-          </div>
-          <div v-if="ownVersion" class="im-own-version" :title="ownVersion.title">{{ ownVersion.label }}</div>
-          <button v-if="peer?.clientOutdated && peer.clientVersion" class="im-peer-version-outdated"
-            type="button" @click="deviceOpen = false; prefillUpgradeReminder()">
-            <i class="ri-arrow-up-circle-line" aria-hidden="true" /> 未升级 · 填入升级提醒
-          </button>
-        </WaoPopover>
+        <DirectPresencePill
+          v-else-if="room.direct && !isSelfChat"
+          :room-id="room.id"
+          :title="title"
+          :presence="store.presenceDetailFor(peer?.memberId)"
+          :activity="store.presenceFor(peer?.memberId)"
+          :peer="peer"
+          :peer-version-tooltip="peerVersionTooltip"
+          :own-version="ownVersion"
+          @prefill-upgrade="prefillUpgradeReminder"
+        />
       </div>
       <div v-if="peer && !isSelfChat" class="im-direct-statuses">
         <DirectRhythmBar :key="'rhythm:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />

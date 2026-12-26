@@ -202,14 +202,28 @@ public class ConversationService {
 
     public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
                         List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
-                        Map<String, ConversationPresence.Activity> activityByMember) {
+                        Map<String, ConversationPresence.Activity> activityByMember,
+                        Map<String, ConversationPresence.MemberPresence> presenceByMember) {
+        public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
+                     List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
+                     Map<String, ConversationPresence.Activity> activityByMember) {
+            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, Map.of());
+        }
         public Inbox withPresence(Map<String, ConversationPresence.Activity> activity) {
+            return withPresence(activity, Map.of());
+        }
+        public Inbox withPresence(Map<String, ConversationPresence.Activity> activity,
+                                  Map<String, ConversationPresence.MemberPresence> presenceByMember) {
             Map<String, Boolean> online = new HashMap<>();
-            activity.forEach((id, state) -> online.put(id, state != ConversationPresence.Activity.OFFLINE));
-            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, activity);
+            if (activity != null) {
+                activity.forEach((id, state) -> online.put(id, state != ConversationPresence.Activity.OFFLINE));
+            }
+            Map<String, ConversationPresence.Activity> safeActivity = activity == null ? Map.of() : activity;
+            Map<String, ConversationPresence.MemberPresence> safePresence = presenceByMember == null ? Map.of() : presenceByMember;
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, safeActivity, safePresence);
         }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
-            this(rooms, people, calls, null, List.of(), Map.of(), Map.of());
+            this(rooms, people, calls, null, List.of(), Map.of(), Map.of(), Map.of());
         }
     }
     public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments,
