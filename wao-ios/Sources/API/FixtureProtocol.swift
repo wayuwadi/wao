@@ -648,10 +648,73 @@ final class FixtureProtocol: URLProtocol {
             }
             if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
             var result: Object = ["rooms": [room, group], "people": inboxPeople]
-            if !ProcessInfo.processInfo.arguments.contains("-legacyInbox") {
-                result["onlineByMember"] = ["peer": !ProcessInfo.processInfo.arguments.contains("-peerOffline")]
+            let isoFormatter = ISO8601DateFormatter()
+            isoFormatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            isoFormatter.formatOptions = [.withInternetDateTime]
+            if args.contains("-presenceMultiDevice") {
+                let now = Date()
+                let macSince = isoFormatter.string(from: now.addingTimeInterval(-105 * 60))
+                let iosSince = isoFormatter.string(from: now.addingTimeInterval(-18 * 60))
+                let prevOnline = isoFormatter.string(from: now.addingTimeInterval(-340 * 60))
+                let lastSeen = isoFormatter.string(from: now.addingTimeInterval(-8))
+                result["onlineByMember"] = ["peer": true]
+                result["activityByMember"] = ["peer": "MOBILE"]
+                result["presenceByMember"] = [
+                    "peer": [
+                        "memberId": "peer",
+                        "online": true,
+                        "activity": "MOBILE",
+                        "devices": [
+                            [
+                                "deviceId": "ios-7f3a91c2",
+                                "platform": "ios",
+                                "label": "iOS 手机",
+                                "activity": "MOBILE",
+                                "onlineSince": iosSince,
+                                "lastSeenAt": lastSeen
+                            ] as Object,
+                            [
+                                "deviceId": "mac-2b90e4a1",
+                                "platform": "mac",
+                                "label": "Mac 电脑",
+                                "activity": "WAO",
+                                "onlineSince": macSince,
+                                "lastSeenAt": lastSeen
+                            ] as Object
+                        ],
+                        "onlineSince": macSince,
+                        "previousOnlineAt": prevOnline,
+                        "lastOnlineAt": prevOnline,
+                        "lastPlatform": "mac"
+                    ] as Object
+                ]
+            } else if args.contains("-presenceOfflineLast") {
+                let now = Date()
+                let lastOnline = isoFormatter.string(from: now.addingTimeInterval(-12 * 60 - 15))
+                result["onlineByMember"] = ["peer": false]
+                result["activityByMember"] = ["peer": "OFFLINE"]
+                result["presenceByMember"] = [
+                    "peer": [
+                        "memberId": "peer",
+                        "online": false,
+                        "activity": "OFFLINE",
+                        "devices": [] as [Object],
+                        "onlineSince": NSNull(),
+                        "previousOnlineAt": NSNull(),
+                        "lastOnlineAt": lastOnline,
+                        "lastPlatform": "ios"
+                    ] as Object
+                ]
+            } else if !args.contains("-legacyInbox") {
+                result["onlineByMember"] = ["peer": !args.contains("-peerOffline")]
             }
             return (200, result)
+        case ("GET", "/api/conversations/presence"):
+            return (200, ["mode": "FULL", "revision": "rev-1"])
+        case ("POST", "/api/conversations/presence"):
+            return (200, ["mode": "FULL", "revision": "rev-1"])
+        case ("POST", "/api/conversations/presence/offline"):
+            return (200, NSNull())
         case ("GET", "/api/conversations/contacts"):
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")

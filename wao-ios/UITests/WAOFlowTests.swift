@@ -1361,5 +1361,45 @@ final class WAOFlowTests: XCTestCase {
         snapshot("04-reply-followup-clean-preview")
         cardApp.terminate()
     }
+
+    // MARK: - PR #330 Phase 2 Direct Presence (Single Focused Snapshot Test, <= 4 PNGs)
+
+    func testDirectPresenceSnapshots() {
+        let onlineApp = launch("-presenceMultiDevice", account: fixtureAccount + "-presence-online")
+        tap(onlineApp.buttons["room-chat"])
+        let onlineTrigger = onlineApp.buttons["directPresenceTrigger"]
+        XCTAssertTrue(onlineTrigger.waitForExistence(timeout: 8))
+        XCTAssertTrue(onlineApp.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 8))
+        XCTAssertTrue(onlineTrigger.label.contains("手机、电脑在线"))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("01-header-multi-device-online")
+
+        onlineTrigger.tap()
+        XCTAssertTrue(onlineApp.staticTexts["当前在线设备"].waitForExistence(timeout: 6))
+        XCTAssertTrue(onlineApp.staticTexts["本次上线时间"].waitForExistence(timeout: 4))
+        XCTAssertTrue(onlineApp.staticTexts["上一次在线时间"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("02-sheet-multi-device-detail")
+        onlineApp.terminate()
+
+        let offlineApp = launch("-presenceOfflineLast", account: fixtureAccount + "-presence-offline")
+        tap(offlineApp.buttons["room-chat"])
+        let offlineTrigger = offlineApp.buttons["directPresenceTrigger"]
+        XCTAssertTrue(offlineTrigger.waitForExistence(timeout: 8))
+        XCTAssertTrue(offlineApp.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 8))
+        XCTAssertTrue(offlineTrigger.label.contains("离线"))
+        XCTAssertTrue(offlineTrigger.label.contains("上次在线"))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-header-offline-last-online")
+
+        offlineTrigger.tap()
+        XCTAssertTrue(offlineApp.staticTexts["最近在线记录"].waitForExistence(timeout: 6))
+        XCTAssertTrue(offlineApp.staticTexts["上一次在线时间"].waitForExistence(timeout: 4))
+        XCTAssertTrue(offlineApp.staticTexts["上次在线设备"].waitForExistence(timeout: 4))
+        XCTAssertTrue(offlineApp.staticTexts["iOS 手机"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("04-sheet-offline-detail")
+        offlineApp.terminate()
+    }
 }
 #endif

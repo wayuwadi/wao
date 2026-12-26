@@ -135,6 +135,25 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
+        .onChange(of: phase) { _, newPhase in
+            switch newPhase {
+            case .active:
+                workspace.cancelPendingPresenceOffline()
+            case .inactive:
+                workspace.scheduleInactivePresenceOffline()
+            case .background:
+                workspace.reportBackgroundPresenceOffline()
+            @unknown default:
+                break
+            }
+        }
+        .task(id: "\(phase == .active)-\(session.network.isOnline)-presence") {
+            guard phase == .active && session.network.isOnline else { return }
+            while !Task.isCancelled {
+                await workspace.sendPresenceHeartbeat()
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
         .task(id: "\(phase == .active)-\(session.network.isOnline)-events") {
             guard phase == .active && session.network.isOnline else { return }
             var backoff = 2.0

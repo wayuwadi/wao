@@ -39,16 +39,24 @@ struct Inbox: Codable, Equatable {
     let people: [Person]
     var onlineByMember: [String: Bool]?
     var activityByMember: [String: String]?
+    var presenceByMember: [String: MemberPresence]?
 
     private enum CodingKeys: String, CodingKey {
-        case rooms, people, onlineByMember, activityByMember
+        case rooms, people, onlineByMember, activityByMember, presenceByMember
     }
 
-    init(rooms: [Room], people: [Person], onlineByMember: [String: Bool]? = nil, activityByMember: [String: String]? = nil) {
+    init(
+        rooms: [Room],
+        people: [Person],
+        onlineByMember: [String: Bool]? = nil,
+        activityByMember: [String: String]? = nil,
+        presenceByMember: [String: MemberPresence]? = nil
+    ) {
         self.rooms = rooms
         self.people = people
         self.onlineByMember = onlineByMember
         self.activityByMember = activityByMember
+        self.presenceByMember = presenceByMember
     }
 
     // Never persist volatile presence signals to disk cache.
@@ -59,6 +67,7 @@ struct Inbox: Codable, Equatable {
     }
 
     func online(_ id: String) -> Bool? {
+        if let presence = presenceByMember?[id] { return presence.online }
         if let value = onlineByMember?[id] { return value }
         switch activityByMember?[id] {
         case "WAO", "COMPUTER", "MOBILE", "IDLE", "AWAY", "ONLINE": return true
@@ -99,12 +108,26 @@ struct Inbox: Codable, Equatable {
 struct ChatStatus {
     let direct: Bool
     let peers: [Inbox.Person]
+    let peer: Inbox.Person?
     let online: Bool?
+    let activity: String?
+    let presence: MemberPresence?
 
     init(_ chat: Conversation, inbox: Inbox, me: String) {
         direct = chat.direct
         peers = inbox.people.filter { $0.roomId == chat.id && $0.memberId != me }
-        online = chat.direct && peers.count == 1 ? inbox.online(peers[0].memberId) : nil
+        if chat.direct && peers.count == 1 {
+            let single = peers[0]
+            peer = single
+            online = inbox.online(single.memberId)
+            activity = inbox.activityByMember?[single.memberId]
+            presence = inbox.presenceByMember?[single.memberId]
+        } else {
+            peer = nil
+            online = nil
+            activity = nil
+            presence = nil
+        }
     }
 
     struct Receipt: Equatable {
