@@ -74,6 +74,7 @@ struct ConversationView: View {
     @State private var requestedCaretUTF16: Int?
     @State private var showingGroupTwins = false
     @State private var twinActionBusy = false
+    @State private var showingPresenceDetail = false
 
     init(
         chat: Conversation,
@@ -294,6 +295,18 @@ struct ConversationView: View {
                 space.storeBots(fetched, in: chat.id)
             }
         }
+        .sheet(isPresented: $showingPresenceDetail) {
+            if let peer = status.peer {
+                DirectPresenceDetailSheet(
+                    peerName: chat.name,
+                    peerId: peer.memberId,
+                    avatarVersion: peer.avatarVersion,
+                    presence: space.inboxError == nil ? status.presence : nil,
+                    fallbackOnline: space.inboxError == nil ? status.online : nil,
+                    fallbackActivity: space.inboxError == nil ? status.activity : nil
+                )
+            }
+        }
         .sheet(isPresented: $showingGroupTwins) {
             GroupTwinsSheet(
                 roomId: chat.id,
@@ -345,20 +358,19 @@ struct ConversationView: View {
                     Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("查找聊天记录").disabled(requesting)
                 }
-                if chat.direct {
+                if chat.direct, status.peer != nil {
                     ToolbarItem(placement: .principal) {
-                        let online = space.inboxError == nil ? status.online : nil
-                        VStack(spacing: 1) {
-                            Text(chat.name).font(.headline).lineLimit(1)
-                            HStack(spacing: 4) {
-                                if let online {
-                                    Circle().fill(online ? Color.green : Color.secondary).frame(width: 7, height: 7)
-                                }
-                                Text(online.map { $0 ? "在线" : "离线" } ?? "状态未知")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                    .accessibilityIdentifier("peerPresence")
+                        DirectPresenceHeaderTitle(
+                            title: chat.name,
+                            presence: space.inboxError == nil ? status.presence : nil,
+                            fallbackOnline: space.inboxError == nil ? status.online : nil,
+                            fallbackActivity: space.inboxError == nil ? status.activity : nil,
+                            onTap: {
+                                focused = false
+                                emojis = false
+                                showingPresenceDetail = true
                             }
-                        }
+                        )
                     }
                 }
             }

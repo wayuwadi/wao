@@ -138,6 +138,7 @@ final class SessionStore: ObservableObject {
         sessionVerifiedOnline = false
         state = .signedOut
         errorMessage = nil
+        try? await previous.reportPresenceOffline(reason: "logout")
         _ = try? await previous.send("/api/auth/logout", method: .post, as: EmptyResponse.self)
         await previous.invalidate()
         api = APIClient()
@@ -225,6 +226,11 @@ final class Workspace: ObservableObject {
     private var externalFeedsByRange: [String: [ExternalCalendarFeed]] = [:]
     private var persistedInboxRooms: [Room] = []
     private var persistedInboxPeople: [Inbox.Person] = []
+    private var presenceVersionByMember: [String: Int64] = [:]
+    private let presenceWindowID = UUID()
+    private var presencePolicy: PresencePolicy?
+    private var pendingPresenceOfflineTask: Task<Void, Never>?
+    private var offlineReportedForDeparture = false
 
     init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory, network: NetworkMonitor? = nil) {
         self.api = api
@@ -322,7 +328,8 @@ final class Workspace: ObservableObject {
                 rooms: cleanRooms,
                 people: cleanPeople,
                 onlineByMember: source.onlineByMember,
-                activityByMember: source.activityByMember
+                activityByMember: source.activityByMember,
+                presenceByMember: source.presenceByMember
             ),
             true
         )
@@ -777,6 +784,108 @@ final class Workspace: ObservableObject {
         conversionEventTick += 1
     }
 
+    func applyPresenceChanged(_ event: PresenceChangedEvent) {
+        let memberId = event.memberId.trimmed
+        guard !memberId.isEmpty else { return }
+        if let lastVersion = presenceVersionByMember[memberId], event.version < lastVersion {
+            return
+        }
+        presenceVersionByMember[memberId] = event.version
+
+        var nextOnline = inbox.onlineByMember ?? [:]
+        var nextActivity = inbox.activityByMember ?? [:]
+        var nextPresence = inbox.presenceByMember ?? [:]
+
+        if event.hidden || event.presence == nil {
+            nextOnline.removeValue(forKey: memberId)
+            nextActivity.removeValue(forKey: memberId)
+            nextPresence.removeValue(forKey: memberId)
+        } else if let detail = event.presence {
+            nextOnline[memberId] = detail.online
+            nextActivity[memberId] = detail.activity ?? (detail.online ? "ONLINE" : "OFFLINE")
+            nextPresence[memberId] = detail
+        }
+
+        inbox.onlineByMember = nextOnline
+        inbox.activityByMember = nextActivity
+        inbox.presenceByMember = nextPresence
+    }
+
+    func sendPresenceHeartbeat() async {
+        guard network.isOnline else { return }
+        do {
+            let policy: PresencePolicy
+            if let cached = presencePolicy {
+                policy = cached
+            } else {
+                let fetched = try await api.presencePolicy()
+                presencePolicy = fetched
+                policy = fetched
+            }
+            guard policy.mode != "HIDDEN" else { return }
+            let state = policy.mode == "FULL" ? "MOBILE" : "ONLINE"
+            let updated = try await api.reportPresence(
+                member: me,
+                window: presenceWindowID,
+                state: state,
+                revision: policy.revision
+            )
+            presencePolicy = updated
+            offlineReportedForDeparture = false
+        } catch {
+            // Presence heartbeat failures are non-fatal; retry on next tick.
+        }
+    }
+
+    func cancelPendingPresenceOffline() {
+        pendingPresenceOfflineTask?.cancel()
+        pendingPresenceOfflineTask = nil
+        offlineReportedForDeparture = false
+    }
+
+    func scheduleInactivePresenceOffline(debounceMilliseconds: Int = 3_000) {
+        pendingPresenceOfflineTask?.cancel()
+        guard !offlineReportedForDeparture else { return }
+        pendingPresenceOfflineTask = Task { [weak self] in
+            if debounceMilliseconds > 0 {
+                try? await Task.sleep(for: .milliseconds(debounceMilliseconds))
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.sendPresenceOfflineIfNeeded(reason: "inactive")
+        }
+    }
+
+    func reportBackgroundPresenceOffline() {
+        pendingPresenceOfflineTask?.cancel()
+        pendingPresenceOfflineTask = nil
+        guard !offlineReportedForDeparture else { return }
+        Task { [weak self] in
+            await self?.sendPresenceOfflineIfNeeded(reason: "background")
+        }
+    }
+
+    private func sendPresenceOfflineIfNeeded(reason: String) async {
+        guard !offlineReportedForDeparture else { return }
+        offlineReportedForDeparture = true
+        let client = api
+        #if os(iOS)
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "WAOPresenceOffline") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        #endif
+        try? await client.reportPresenceOffline(reason: reason)
+    }
+
     func handleConversationEvent(_ event: APIClient.ConversationEvent) async {
         guard network.isOnline else { return }
         switch event.kind {
@@ -791,6 +900,10 @@ final class Workspace: ObservableObject {
         case .messageUpdated:
             lastMessageUpdateEvent = event
             messageUpdateTick += 1
+        case .presenceChanged:
+            if let presenceEvent = event.presenceEvent {
+                applyPresenceChanged(presenceEvent)
+            }
         }
     }
 
@@ -1261,6 +1374,8 @@ final class Workspace: ObservableObject {
         inboxEtag = nil
         if inbox.onlineByMember != nil { inbox.onlineByMember = nil }
         if inbox.activityByMember != nil { inbox.activityByMember = nil }
+        if inbox.presenceByMember != nil { inbox.presenceByMember = nil }
+        presenceVersionByMember.removeAll()
     }
 
     func refreshInbox() async {

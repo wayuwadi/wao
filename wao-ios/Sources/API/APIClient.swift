@@ -78,13 +78,23 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 actor APIClient {
     static let shared = APIClient()
     let baseURL: URL
+    let deviceId: String
     private let session: URLSession
     private let guardRedirect = NoRedirect()
     private var closed = false
     private var onExpired: (@MainActor () -> Void)?
 
-    init(baseURL: URL = URL(string: "https://wao.wayuwa.cn")!, session: URLSession? = nil) {
+    init(
+        baseURL: URL = URL(string: "https://wao.wayuwa.cn")!,
+        session: URLSession? = nil,
+        deviceId: String? = nil
+    ) {
         self.baseURL = baseURL
+        if let deviceId, PresenceDeviceIdentity.isValid(deviceId) {
+            self.deviceId = deviceId
+        } else {
+            self.deviceId = PresenceDeviceIdentity.current()
+        }
         if let session { self.session = session; return }
         let config = URLSessionConfiguration.default
         config.urlCache = nil
@@ -97,6 +107,12 @@ actor APIClient {
         }
         #endif
         self.session = URLSession(configuration: config)
+    }
+
+    private func applyPresenceHeaders(to request: inout URLRequest, for path: String) {
+        guard path.hasPrefix("/api/conversations") else { return }
+        request.setValue(deviceId, forHTTPHeaderField: "X-WAO-Device-Id")
+        request.setValue(PresenceConstants.clientPlatform, forHTTPHeaderField: "X-WAO-Client-Platform")
     }
 
     func whenExpired(_ callback: @escaping @MainActor () -> Void) { onExpired = callback }
@@ -118,6 +134,7 @@ actor APIClient {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method.rawValue
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        applyPresenceHeaders(to: &request, for: path)
         if payload != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         let data: Data, response: URLResponse
         if let payload, let progress {
@@ -173,6 +190,7 @@ actor APIClient {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = HTTPMethod.get.rawValue
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        applyPresenceHeaders(to: &request, for: path)
         if let etag, !etag.isEmpty {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
@@ -353,33 +371,102 @@ actor APIClient {
         return try await send("/api/conversations/\(roomId)/orca-twins/dispatches/\(trimmed)/retry", method: .post)
     }
 
+    func presencePolicy() async throws -> PresencePolicy {
+        try await get("/api/conversations/presence")
+    }
+
+    func reportPresence(
+        member: String,
+        window: UUID,
+        state: String,
+        revision: String
+    ) async throws -> PresencePolicy {
+        struct HeartbeatPayload: Encodable {
+            let member: String
+            let window: String
+            let state: String
+            let revision: String
+            let deviceId: String
+            let platform: String
+        }
+        return try await send(
+            "/api/conversations/presence",
+            method: .post,
+            body: HeartbeatPayload(
+                member: member,
+                window: window.uuidString.lowercased(),
+                state: state,
+                revision: revision,
+                deviceId: deviceId,
+                platform: PresenceConstants.clientPlatform
+            )
+        )
+    }
+
+    func reportPresenceOffline(reason: String) async throws {
+        struct OfflinePayload: Encodable {
+            let deviceId: String
+            let platform: String
+            let reason: String
+        }
+        _ = try await send(
+            "/api/conversations/presence/offline",
+            method: .post,
+            body: OfflinePayload(
+                deviceId: deviceId,
+                platform: PresenceConstants.clientPlatform,
+                reason: reason
+            ),
+            as: EmptyResponse.self
+        )
+    }
+
     struct ConversationEvent: Equatable {
         enum Kind: Equatable {
             case conversionChanged
             case messageUpdated
+            case presenceChanged
         }
         let kind: Kind
         let roomId: String
         let seqs: [Int]
         let action: String?
         let version: Int64?
+        let presenceEvent: PresenceChangedEvent?
 
         init(
             kind: Kind = .conversionChanged,
             roomId: String,
             seqs: [Int] = [],
             action: String? = nil,
-            version: Int64? = nil
+            version: Int64? = nil,
+            presenceEvent: PresenceChangedEvent? = nil
         ) {
             self.kind = kind
             self.roomId = roomId
             self.seqs = seqs
             self.action = action
             self.version = version
+            self.presenceEvent = presenceEvent
         }
     }
 
     static func parseSSEEvent(event: String, data: String) -> ConversationEvent? {
+        if event == "presence_changed" {
+            guard let bytes = data.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(PresenceChangedEvent.self, from: bytes),
+                  !decoded.memberId.trimmed.isEmpty else {
+                return nil
+            }
+            return ConversationEvent(
+                kind: .presenceChanged,
+                roomId: "",
+                seqs: [],
+                action: nil,
+                version: decoded.version,
+                presenceEvent: decoded
+            )
+        }
         let kind: ConversationEvent.Kind
         switch event {
         case "conversion_changed": kind = .conversionChanged
@@ -413,7 +500,9 @@ actor APIClient {
     func conversationEvents() -> AsyncStream<ConversationEvent> {
         AsyncStream { continuation in
             let task = Task {
-                guard !closed, let url = URL(string: "/api/conversations/events", relativeTo: baseURL),
+                let encodedDeviceId = deviceId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviceId
+                let path = "/api/conversations/events?client=\(PresenceConstants.clientPlatform)&platform=\(PresenceConstants.clientPlatform)&deviceId=\(encodedDeviceId)"
+                guard !closed, let url = URL(string: path, relativeTo: baseURL),
                       url.host == baseURL.host, url.scheme == "https" else {
                     continuation.finish()
                     return
@@ -422,6 +511,7 @@ actor APIClient {
                 request.httpMethod = HTTPMethod.get.rawValue
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+                applyPresenceHeaders(to: &request, for: "/api/conversations/events")
                 do {
                     let (bytes, response) = try await session.bytes(for: request, delegate: guardRedirect)
                     guard let http = response as? HTTPURLResponse else {
