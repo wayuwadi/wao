@@ -1767,4 +1767,45 @@ describe("transport localFirst", () => {
     expect(res.data.data.targetKb.folders).toHaveLength(1);
     expect(res.data.data.targetKb.folders[0].docs).toEqual(["d1"]);
   });
+
+  it("localFirst 下会话在线心跳与显式离线请求直连远端且保留 X-WAO-* 请求头不入本地队列", async () => {
+    const { host } = makeHost(true);
+    const seen: Array<{ url: string; method: string; headers: Record<string, unknown>; data: unknown }> = [];
+    const network = vi.fn(async (config: any) => {
+      seen.push({
+        url: config.url,
+        method: (config.method || "get").toLowerCase(),
+        headers: typeof config.headers?.toJSON === "function" ? config.headers.toJSON() : { ...config.headers },
+        data: config.data,
+      });
+      return {
+        data: { code: 0, message: "ok", data: null },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    });
+    const http = axios.create();
+    installTransport(http, host, network as any);
+
+    await http.post(
+      "/api/conversations/presence",
+      { member: "m1", window: "win-1", state: "WAO", revision: "1", deviceId: "mac-dev-1", platform: "mac" },
+      { headers: { "X-WAO-Device-Id": "mac-dev-1", "X-WAO-Client-Platform": "mac", "X-WAO-Window-Id": "win-1" } },
+    );
+    await http.post(
+      "/api/conversations/presence/offline",
+      { deviceId: "mac-dev-1", platform: "mac", reason: "background_timeout" },
+      { headers: { "X-WAO-Device-Id": "mac-dev-1", "X-WAO-Client-Platform": "mac" } },
+    );
+
+    expect(network).toHaveBeenCalledTimes(2);
+    expect(host.domainStore!.outboxCount()).toBe(0);
+    expect(seen[0]?.url).toBe("/api/conversations/presence");
+    expect(seen[0]?.headers["X-WAO-Device-Id"]).toBe("mac-dev-1");
+    expect(seen[1]?.url).toBe("/api/conversations/presence/offline");
+    expect(seen[1]?.headers["X-WAO-Device-Id"]).toBe("mac-dev-1");
+    expect(seen[1]?.headers["X-WAO-Client-Platform"]).toBe("mac");
+  });
 });

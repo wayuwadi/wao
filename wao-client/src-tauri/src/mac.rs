@@ -42,6 +42,9 @@ mod link_preview;
 #[path = "web_protocol.rs"]
 mod web_protocol;
 
+#[path = "presence_offline.rs"]
+mod presence_offline;
+
 #[path = "screenshot.rs"]
 mod screenshot;
 
@@ -158,6 +161,34 @@ extern "C" {
     );
     fn wao_install_custom_undo(view: *mut std::ffi::c_void);
     fn wao_reset_custom_undo_focus(view: *mut std::ffi::c_void);
+    fn wao_install_presence_power_observer(cb: extern "C" fn(libc::c_int));
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_mac_power_event(event_kind: libc::c_int) {
+    let Some(app) = CHAT_APP.get() else {
+        return;
+    };
+    match event_kind {
+        1 => {
+            app.state::<State>().trigger_presence_offline(
+                presence_offline::OfflineReason::SystemSleep,
+                app.package_info().version.to_string(),
+            );
+        }
+        2 => {
+            app.state::<State>().reset_presence_offline_dedup();
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.eval(
+                    "if (!document.hidden && navigator.onLine) { \
+                        window.dispatchEvent(new Event('online')); \
+                        window.dispatchEvent(new CustomEvent('wao-presence-wake')); \
+                    }",
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1078,6 +1109,7 @@ struct State {
     vault: Arc<Mutex<Option<Vault>>>,
     http: Arc<RwLock<Option<HttpSession>>>,
     avatars: Arc<RwLock<AvatarCache>>,
+    presence: Arc<presence_offline::PresenceOfflineStore>,
 }
 
 impl State {
@@ -1173,6 +1205,7 @@ impl State {
         }
         *http_guard = Some(session);
         *vault_guard = Some(opened.vault);
+        self.presence.clear();
         Ok(())
     }
 
@@ -1197,6 +1230,7 @@ impl State {
             cookies,
             client: Some(client),
         });
+        self.presence.clear();
         info(vault, true)
     }
 
@@ -1206,7 +1240,47 @@ impl State {
         *http_guard = None;
         avatar_guard.entries.clear();
         avatar_guard.profile.clear();
+        self.presence.clear();
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn capture_presence_context(
+        &self,
+        profile: &str,
+        origin: &str,
+        device_id: &str,
+        platform: &'static str,
+        path: &str,
+        method: &str,
+        cookies: Arc<reqwest::cookie::Jar>,
+        client: Client,
+    ) -> bool {
+        self.presence
+            .capture(profile, origin, device_id, platform, path, method, cookies, client)
+    }
+
+    fn clear_presence_context(&self) {
+        self.presence.clear();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reset_presence_offline_dedup(&self) {
+        self.presence.reset_dedup();
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn trigger_presence_offline(
+        &self,
+        reason: presence_offline::OfflineReason,
+        client_version: String,
+    ) -> bool {
+        self.presence.trigger_async(reason, client_version)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_presence_offline_inflight(&self, max_wait: Duration) {
+        self.presence.wait_inflight(max_wait);
     }
 }
 fn request(client: &Client, endpoint: &str, data: &Value) -> Result<Value> {
@@ -2998,6 +3072,7 @@ pub fn run() {
                 unsafe {
                     wao_alarm_setup();
                     wao_install_focus_tracker();
+                    wao_install_presence_power_observer(on_mac_power_event);
                 };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 let menu = app.menu().ok_or("应用菜单不可用")?;
@@ -3175,6 +3250,15 @@ pub fn run() {
                 }
                 api.prevent_close();
                 let _ = w.hide();
+            } else if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                #[cfg(target_os = "macos")]
+                {
+                    let app = w.app_handle();
+                    app.state::<State>().trigger_presence_offline(
+                        presence_offline::OfflineReason::WindowClose,
+                        app.package_info().version.to_string(),
+                    );
+                }
             }
         })
         .build(context)
@@ -3210,9 +3294,19 @@ pub fn run() {
                     if code == Some(tauri::RESTART_EXIT_CODE) {
                         restart_requested = true;
                     }
+                    app.state::<State>().trigger_presence_offline(
+                        presence_offline::OfflineReason::AppExit,
+                        app.package_info().version.to_string(),
+                    );
                 }
                 tauri::RunEvent::Exit => {
+                    app.state::<State>().trigger_presence_offline(
+                        presence_offline::OfflineReason::AppExit,
+                        app.package_info().version.to_string(),
+                    );
                     chat_bridge::close_all();
+                    app.state::<State>()
+                        .wait_presence_offline_inflight(presence_offline::OFFLINE_EXIT_WAIT_CAP);
                     let pending = local_update::take_pending_relaunch_bundle();
                     if restart_requested {
                         restart_requested = false;
@@ -3818,5 +3912,86 @@ mod tests {
         assert_eq!(err_probe.bits, 0);
         assert_eq!(err_probe.snapshot, global_shortcuts::MainWindowSnapshot::default());
         assert!(!err_probe.snapshot.is_foreground_focused());
+    }
+
+    #[test]
+    fn state_presence_context_clears_on_account_switch_and_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let profile_a = "c".repeat(64);
+        let profile_b = "d".repeat(64);
+        let cookies_a = Arc::new(reqwest::cookie::Jar::default());
+        let client_a = Client::builder().cookie_provider(cookies_a.clone()).build()?;
+        let db_a = connect(&root.join("c.db"), &random()?, false)?;
+
+        let state = State::default();
+        state.replace_vault(OpenedVault {
+            vault: Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies_a.clone(),
+                prepared: None,
+                profile: profile_a.clone(),
+                db: db_a,
+                screenshot_key: hash(b"key-c"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: Some(client_a.clone()),
+        })?;
+
+        assert!(state.capture_presence_context(
+            &profile_a,
+            "https://wao.wayuwa.cn",
+            "mac-dev-switch-1",
+            "mac",
+            "/api/conversations/presence",
+            "POST",
+            cookies_a.clone(),
+            client_a.clone(),
+        ));
+        assert_eq!(
+            state.presence.cached_device_id().as_deref(),
+            Some("mac-dev-switch-1")
+        );
+
+        // Switching account via replace_vault clears cached presence context.
+        let cookies_b = Arc::new(reqwest::cookie::Jar::default());
+        let client_b = Client::builder().cookie_provider(cookies_b.clone()).build()?;
+        let db_b = connect(&root.join("d.db"), &random()?, false)?;
+        state.replace_vault(OpenedVault {
+            vault: Vault {
+                #[cfg(target_os = "macos")]
+                files: Default::default(),
+                cookies: cookies_b.clone(),
+                prepared: None,
+                profile: profile_b.clone(),
+                db: db_b,
+                screenshot_key: hash(b"key-d"),
+                root: root.clone(),
+                preview: None,
+            },
+            client: Some(client_b.clone()),
+        })?;
+        assert_eq!(state.presence.cached_device_id(), None);
+
+        // Capturing for profile B then locking clears cached presence context.
+        assert!(state.capture_presence_context(
+            &profile_b,
+            "https://wao.wayuwa.cn",
+            "mac-dev-switch-2",
+            "mac",
+            "/api/conversations",
+            "GET",
+            cookies_b,
+            client_b,
+        ));
+        assert_eq!(
+            state.presence.cached_device_id().as_deref(),
+            Some("mac-dev-switch-2")
+        );
+        state.clear_http_and_avatars()?;
+        assert_eq!(state.presence.cached_device_id(), None);
+        Ok(())
     }
 }

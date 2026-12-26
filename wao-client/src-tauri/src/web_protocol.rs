@@ -999,6 +999,27 @@ fn forward_request(
     let media_epoch = MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     let asset_path = dest.path().to_owned();
     let is_delete = req.method() == "DELETE";
+    if req.method() == "POST" && asset_path == "/api/auth/logout" {
+        state.clear_presence_context();
+    } else if presence_offline::should_capture_presence_path(&asset_path) {
+        if let Some(device_id) = req
+            .headers()
+            .get("x-wao-device-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            let origin = dest.origin().ascii_serialization();
+            state.capture_presence_context(
+                &profile,
+                &origin,
+                device_id,
+                client_platform(),
+                &asset_path,
+                req.method().as_str(),
+                cookies.clone(),
+                client.clone(),
+            );
+        }
+    }
     let mut remote = client.request(req.method().clone(), dest);
     for (name, value) in req.headers() {
         let lower = name.as_str();
