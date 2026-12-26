@@ -3,13 +3,20 @@ import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { useSessionStore } from './session'
 import {
-  changePresence, readPresence, reportPresence,
+  changePresence, readPresence, reportPresence, reportPresenceOffline,
   type Activity, type PresenceMode, type PresencePolicy,
 } from '@/api/presence'
+import { detectClientPlatform, getPresenceDeviceId } from '@/utils/presenceClient'
 
 declare global {
   interface Window { waoDesktopIdleSeconds?: () => Promise<number | null> }
 }
+
+/** 切后台超过 45 秒自动上报离线，防止浏览器/手机挂后台造成假在线。 */
+export const BACKGROUND_OFFLINE_MS = 45_000
+/** 5 秒心跳定时器两次触发间时钟跳变超过 15 秒视为休眠唤醒，立即重同步。 */
+export const WAKE_JUMP_THRESHOLD_MS = 15_000
+export const PRESENCE_WAKE_EVENT = 'wao-presence-wake'
 
 // The browser knows only whether WAO itself has received input. Never infer a
 // computer-wide absence from an unfocused tab or from a failed native reading.
@@ -19,6 +26,12 @@ export function activity(mode: PresenceMode, focused: boolean, sinceInput: numbe
   if (focused && sinceInput >= 0 && sinceInput < 60_000) return 'WAO'
   if (mode !== 'FULL' || idle === null || idle < 0 || !Number.isFinite(idle)) return 'ONLINE'
   return idle < 60 ? 'COMPUTER' : idle < 300 ? 'IDLE' : 'AWAY'
+}
+
+function emitWakeSync() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PRESENCE_WAKE_EVENT))
+  }
 }
 
 export const usePresence = defineStore('presence', () => {
@@ -69,13 +82,46 @@ export const usePresence = defineStore('presence', () => {
       if (!owner || session.account?.accountId === 'local') return
       const member = session.userId
       const id = crypto.randomUUID()
+      const deviceId = getPresenceDeviceId()
+      const platform = detectClientPlatform()
       const mobile = isMobileDevice()
       let lastInput = -Infinity, lastSent = -Infinity, nextRead = 0
+      let lastTickWall = Date.now()
       let busy = false
       let lastPolicy: PresencePolicy | undefined
+      let backgroundOfflineTimer: number | undefined
+      let backgroundOfflineSent = false
+      let unloadOfflineSent = false
       const alive = () => mine === generation
+
+      const clearBackgroundTimer = () => {
+        if (backgroundOfflineTimer !== undefined) {
+          window.clearTimeout(backgroundOfflineTimer)
+          backgroundOfflineTimer = undefined
+        }
+      }
+
+      const scheduleBackgroundOffline = () => {
+        clearBackgroundTimer()
+        if (!document.hidden || !alive()) return
+        backgroundOfflineTimer = window.setTimeout(() => {
+          backgroundOfflineTimer = undefined
+          if (!alive() || !document.hidden || policy.value?.mode === 'HIDDEN') return
+          backgroundOfflineSent = true
+          current.value = undefined
+          void reportPresenceOffline({
+            member,
+            window: id,
+            deviceId,
+            platform,
+            reason: 'background_timeout',
+          })
+        }, BACKGROUND_OFFLINE_MS)
+      }
+
       const tick = async () => {
-        if (!alive() || busy || saving.value || !navigator.onLine || (mobile && document.hidden)) return
+        if (!alive() || busy || saving.value || !navigator.onLine) return
+        if (document.hidden && (mobile || backgroundOfflineSent)) return
         busy = true
         try {
           const now = Date.now()
@@ -101,7 +147,7 @@ export const usePresence = defineStore('presence', () => {
             ? (config.mode === 'FULL' ? 'MOBILE' : 'ONLINE')
             : activity(config.mode, !document.hidden && document.hasFocus(), Date.now() - lastInput, idle)
           if (state === current.value && lastPolicy === config && now >= lastSent && now - lastSent < 20_000) return
-          const next = await reportPresence(member, id, state, config.revision)
+          const next = await reportPresence(member, id, state, config.revision, { deviceId, platform })
           if (!alive() || saving.value || config !== policy.value) return
           if (next.revision !== config.revision) {
             policy.value = next
@@ -112,14 +158,16 @@ export const usePresence = defineStore('presence', () => {
           current.value = state
           lastPolicy = config
           lastSent = now
+          unloadOfflineSent = false
         } catch {
           if (!alive()) return
           if (!policy.value) error.value = '暂时无法读取在线状态设置'
-          if (Date.now() - lastSent >= 60_000) current.value = undefined
+          if (Date.now() - lastSent >= 50_000) current.value = undefined
         } finally {
           busy = false
         }
       }
+
       const input = (event: Event) => {
         if (!event.isTrusted || document.hidden || !document.hasFocus() ||
             !policy.value || ['HIDDEN', 'ONLINE'].includes(policy.value.mode)) return
@@ -127,25 +175,80 @@ export const usePresence = defineStore('presence', () => {
         lastInput = Date.now()
         if (first) void tick()
       }
-      const resume = () => { lastSent = -Infinity; nextRead = 0; void tick() }
+
+      const resume = () => {
+        clearBackgroundTimer()
+        backgroundOfflineSent = false
+        unloadOfflineSent = false
+        lastSent = -Infinity
+        nextRead = 0
+        void tick()
+      }
+
+      const onVisibilityChange = () => {
+        if (document.hidden) {
+          scheduleBackgroundOffline()
+        } else {
+          const wasBackgroundOffline = backgroundOfflineSent
+          clearBackgroundTimer()
+          backgroundOfflineSent = false
+          if (wasBackgroundOffline || mobile) {
+            lastSent = -Infinity
+          }
+          void tick()
+          emitWakeSync()
+        }
+      }
+
+      const onUnload = () => {
+        if (unloadOfflineSent || policy.value?.mode === 'HIDDEN') return
+        unloadOfflineSent = true
+        void reportPresenceOffline(
+          { member, window: id, deviceId, platform, reason: 'pagehide' },
+          { beacon: true },
+        )
+      }
+
+      const onInterval = () => {
+        const now = Date.now()
+        const delta = now - lastTickWall
+        lastTickWall = now
+        if (delta > WAKE_JUMP_THRESHOLD_MS) {
+          // 系统休眠/唤醒时钟跳变：强制立即续期并刷新对端在线状态
+          lastSent = -Infinity
+          if (!document.hidden) {
+            clearBackgroundTimer()
+            backgroundOfflineSent = false
+            emitWakeSync()
+          }
+        }
+        void tick()
+      }
+
       wake = resume
       const events = mobile ? [] : ['pointerdown', 'pointermove', 'keydown', 'wheel', 'input']
       for (const event of events) window.addEventListener(event, input, { passive: true, capture: true })
       window.addEventListener('online', resume)
       window.addEventListener('focus', tick)
       window.addEventListener('blur', tick)
-      document.addEventListener('visibilitychange', tick)
-      const timer = window.setInterval(tick, 5000)
+      window.addEventListener('pagehide', onUnload)
+      window.addEventListener('beforeunload', onUnload)
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      const timer = window.setInterval(onInterval, 5000)
+      if (document.hidden) scheduleBackgroundOffline()
       void tick()
       cleanup(() => {
         generation++
         wake = undefined
+        clearBackgroundTimer()
         window.clearInterval(timer)
         for (const event of events) window.removeEventListener(event, input, true)
         window.removeEventListener('online', resume)
         window.removeEventListener('focus', tick)
         window.removeEventListener('blur', tick)
-        document.removeEventListener('visibilitychange', tick)
+        window.removeEventListener('pagehide', onUnload)
+        window.removeEventListener('beforeunload', onUnload)
+        document.removeEventListener('visibilitychange', onVisibilityChange)
       })
     }, { immediate: true, flush: 'sync' })
   }
