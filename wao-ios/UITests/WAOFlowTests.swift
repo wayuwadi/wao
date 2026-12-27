@@ -1461,5 +1461,64 @@ final class WAOFlowTests: XCTestCase {
         snapshot("04-online-devices-with-rhythm")
         app4.terminate()
     }
+
+    // MARK: - Direct Chat Orca Twin Snapshots (4 Core Light-Mode PNGs)
+
+    func testDirectOrcaTwinSnapshots() {
+        // 01: Direct chat with no twin yet -> type @ -> empty guide "+ 接入我的 Orca 数字分身" + unsqueezed top bar
+        let emptyApp = launch("-presenceMultiDevice", "-directOrcaTwin", "-directOrcaTwinScene", "empty", account: fixtureAccount + "-direct-twin-01")
+        tap(emptyApp.buttons["room-chat"])
+        XCTAssertTrue(emptyApp.buttons["directPresenceTrigger"].waitForExistence(timeout: 8))
+        XCTAssertTrue(emptyApp.buttons["directTwinsButton"].waitForExistence(timeout: 6))
+        let emptyComposer = emptyApp.textViews["message"]
+        tap(emptyComposer)
+        emptyComposer.typeText("@")
+        XCTAssertTrue(emptyApp.buttons["mentionOption-member:peer"].waitForExistence(timeout: 6))
+        XCTAssertTrue(emptyApp.buttons["mentionAddDirectTwinGuide"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("01-direct-mention-empty-guide")
+        emptyApp.terminate()
+
+        // 02 & 03: Direct chat with twins -> management sheet (02) + @ mention with twin & running status bubble (03)
+        let statusApp = launch("-presenceMultiDevice", "-directOrcaTwin", "-directOrcaTwinScene", "status", account: fixtureAccount + "-direct-twin-02")
+        tap(statusApp.buttons["room-chat"])
+        XCTAssertTrue(statusApp.buttons["directPresenceTrigger"].waitForExistence(timeout: 8))
+        XCTAssertTrue(statusApp.buttons["twinCancel-disp_direct_run_1"].waitForExistence(timeout: 8))
+
+        tap(statusApp.buttons["directTwinsButton"])
+        XCTAssertTrue(statusApp.navigationBars["数字分身"].waitForExistence(timeout: 6))
+        XCTAssertTrue(statusApp.buttons["directPolicyOwnerOnly-dbot_mine"].waitForExistence(timeout: 6))
+        XCTAssertTrue(statusApp.buttons["directPolicyAllMembers-dbot_mine"].waitForExistence(timeout: 6))
+        XCTAssertFalse(statusApp.staticTexts["普通通知机器人"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("02-direct-twins-sheet-manage")
+        tap(statusApp.buttons["完成"])
+
+        let statusComposer = statusApp.textViews["message"]
+        tap(statusComposer)
+        statusComposer.typeText("@")
+        XCTAssertTrue(statusApp.buttons["mentionOption-twin:dbot_mine"].waitForExistence(timeout: 6))
+        XCTAssertTrue(statusApp.buttons["mentionOption-member:peer"].waitForExistence(timeout: 6))
+        XCTAssertFalse(statusApp.buttons["mentionAddDirectTwinGuide"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-direct-mention-twin-and-status")
+        statusApp.terminate()
+
+        // 04: Direct chat collapsible result card + authorized reply with clean preview & auto-followup badge
+        let cardApp = launch("-presenceMultiDevice", "-directOrcaTwin", "-directOrcaTwinScene", "card", account: fixtureAccount + "-direct-twin-04")
+        tap(cardApp.buttons["room-chat"])
+        XCTAssertTrue(cardApp.buttons["twinExpand-2"].waitForExistence(timeout: 8))
+        XCTAssertTrue(cardApp.buttons["twinFollowup-2"].waitForExistence(timeout: 6))
+        cardApp.buttons["twinFollowup-2"].tap()
+        let followupHint = cardApp.descendants(matching: .any)["replyTwinAutoFollowupHint"]
+        let quotePreview = cardApp.staticTexts["composerQuotePreview"]
+        XCTAssertTrue(followupHint.waitForExistence(timeout: 6))
+        XCTAssertTrue(quotePreview.waitForExistence(timeout: 6))
+        XCTAssertFalse(quotePreview.label.contains("###"))
+        XCTAssertFalse(quotePreview.label.contains("**"))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("04-direct-twin-result-and-reply")
+        cardApp.terminate()
+    }
 }
 #endif

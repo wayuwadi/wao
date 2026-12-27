@@ -355,5 +355,143 @@ private final class GroupOrcaTwinStubProtocol: URLProtocol {
         #expect(rejected)
         #expect(seen.count == 6)
     }
+
+    // MARK: - 6. Direct Chat Orca Twin Adaptation
+
+    @Test func directChatVisibleBotsFiltersOutWebhooksAndSelfChat() {
+        let bots = [
+            ChatBotProfile(id: "t1", name: "娃哥·分身", botKind: .orcaTwin, ownerMemberId: "m1", online: true, canInvoke: true),
+            ChatBotProfile(id: "wb1", name: "告警机器人", botKind: .webhook)
+        ]
+
+        let directVisible = OrcaTwinPresentation.visibleBots(bots, isDirect: true, isSelfChat: false)
+        #expect(directVisible.map(\.id) == ["t1"])
+
+        let selfChatVisible = OrcaTwinPresentation.visibleBots(bots, isDirect: true, isSelfChat: true)
+        #expect(selfChatVisible.isEmpty)
+
+        let groupVisible = OrcaTwinPresentation.visibleBots(bots, isDirect: false, isSelfChat: false)
+        #expect(groupVisible.map(\.id) == ["t1", "wb1"])
+    }
+
+    @Test func directChatMentionCandidatesAndEmptyGuide() {
+        let people = [
+            Inbox.Person(roomId: "chat", memberId: "me", name: "阿林", avatarVersion: nil, joinedSeq: 0, readSeq: 0),
+            Inbox.Person(roomId: "chat", memberId: "peer", name: "小雨", avatarVersion: nil, joinedSeq: 0, readSeq: 0)
+        ]
+        let webhookOnly = [
+            ChatBotProfile(id: "wb1", name: "通知机器人", botKind: .webhook)
+        ]
+        #expect(ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: false, bots: []))
+        #expect(ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: false, bots: webhookOnly))
+        #expect(!ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: true, bots: []))
+        #expect(!ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: false, isSelfChat: false, bots: []))
+
+        let emptyDirectCandidates = ChatMentionEngine.candidates(
+            query: "", isGroup: false, isDirect: true, isSelfChat: false,
+            bots: webhookOnly, participants: people, me: "me"
+        )
+        #expect(emptyDirectCandidates.map(\.id) == ["member:peer"])
+
+        let twins = [
+            ChatBotProfile(id: "d1", name: "娃哥·分身", botKind: .orcaTwin, ownerMemberId: "me", ownerName: "阿林", paused: false, online: true, canInvoke: true),
+            ChatBotProfile(id: "d2", name: "设计·分身", botKind: .orcaTwin, ownerMemberId: "peer", ownerName: "小雨", paused: true, online: false, canInvoke: false),
+            ChatBotProfile(id: "wb1", name: "通知机器人", botKind: .webhook)
+        ]
+        #expect(!ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: false, bots: twins))
+
+        let directCandidates = ChatMentionEngine.candidates(
+            query: "", isGroup: false, isDirect: true, isSelfChat: false,
+            bots: twins, participants: people, me: "me"
+        )
+        #expect(directCandidates.map(\.id) == ["twin:d1", "twin:d2", "member:peer"])
+
+        let selfChatCandidates = ChatMentionEngine.candidates(
+            query: "", isGroup: false, isDirect: true, isSelfChat: true,
+            bots: twins, participants: people, me: "me"
+        )
+        #expect(selfChatCandidates.allSatisfy { !$0.isTwin })
+    }
+
+    @Test func directChatPolicyCopyOwnerProtectionAndErrorNormalization() {
+        #expect(GroupBotInvokePolicy.directCases == [.ownerOnly, .allMembers])
+        #expect(GroupBotInvokePolicy.ownerOnly.pickerLabel(isDirect: true, peerName: "小雨") == "仅我可唤醒（默认）")
+        #expect(GroupBotInvokePolicy.allMembers.pickerLabel(isDirect: true, peerName: "小雨") == "允许 小雨 一起唤醒")
+        #expect(GroupBotInvokePolicy.ownerOnly.displayLabel(isDirect: true, peerName: "小雨", isOwner: true) == "仅我可唤醒")
+        #expect(GroupBotInvokePolicy.allMembers.displayLabel(isDirect: true, peerName: "小雨", isOwner: true) == "允许 小雨 一起唤醒")
+        #expect(GroupBotInvokePolicy.ownerOnly.displayLabel(isDirect: true, peerName: "小雨", isOwner: false) == "仅主人可唤醒")
+        #expect(GroupBotInvokePolicy.allMembers.displayLabel(isDirect: true, peerName: "小雨", isOwner: false) == "双方均可唤醒")
+        // Group chat copy untouched
+        #expect(GroupBotInvokePolicy.ownerOnly.displayLabel(isDirect: false, peerName: "小雨") == "仅主人可唤醒")
+        #expect(GroupBotInvokePolicy.allMembers.pickerLabel(isDirect: false, peerName: "小雨") == "全群成员")
+
+        // Error message normalization for direct chat
+        #expect(OrcaTwinPresentation.normalizeErrorMessage("该数字分身已加入本群", isDirect: true) == "该数字分身已加入当前会话")
+        #expect(OrcaTwinPresentation.normalizeErrorMessage("该数字分身已加入本群", isDirect: false) == "该数字分身已加入本群")
+
+        // Owner-only remove protection in direct chat
+        let ownTwin = ChatBotProfile(id: "d1", name: "娃哥·分身", botKind: .orcaTwin, ownerMemberId: "m1")
+        #expect(OrcaTwinPresentation.canRemoveTwin(ownTwin, viewerId: "m1", isDirect: true, canManageGroup: false))
+        #expect(!OrcaTwinPresentation.canRemoveTwin(ownTwin, viewerId: "m2", isDirect: true, canManageGroup: true))
+        #expect(OrcaTwinPresentation.canRemoveTwin(ownTwin, viewerId: "m2", isDirect: false, canManageGroup: true))
+    }
+
+    @Test func directChatFollowupTwinRespectsAuthorization() {
+        let twinMsg = Message(
+            seq: 12, senderId: "bot:d1", author: "娃哥·分身",
+            body: "### 双人协作结论\n- **关键动作** 已同步",
+            createdAt: "2026-12-27T10:00:00",
+            quote: nil, quoteAuthor: nil, recalled: false, revision: 1,
+            meta: MessageMeta(
+                kind: "orca_twin", state: .succeeded, groupBotId: "d1",
+                botName: "娃哥·分身", ownerMemberId: "m1",
+                cardTitle: "双人协作结论", cardSummary: "已同步"
+            )
+        )
+
+        let ownerOnlyTwin = ChatBotProfile(
+            id: "d1", name: "娃哥·分身", botKind: .orcaTwin,
+            ownerMemberId: "m1", invokePolicy: .ownerOnly,
+            paused: false, online: true, canInvoke: false
+        )
+        // Owner can auto-followup even if canInvoke wasn't pre-set
+        #expect(OrcaTwinPresentation.followupTwin(
+            for: twinMsg, groupBots: [ownerOnlyTwin],
+            isGroup: false, isDirect: true, isSelfChat: false, viewerId: "m1"
+        )?.name == "娃哥·分身")
+        // Unauthorized peer quotes twin message -> normal reply (nil, no false trigger)
+        #expect(OrcaTwinPresentation.followupTwin(
+            for: twinMsg, groupBots: [ownerOnlyTwin],
+            isGroup: false, isDirect: true, isSelfChat: false, viewerId: "m2"
+        ) == nil)
+
+        // Authorized peer (all_members) can auto-followup
+        let sharedTwin = ChatBotProfile(
+            id: "d1", name: "娃哥·分身", botKind: .orcaTwin,
+            ownerMemberId: "m1", invokePolicy: .allMembers,
+            paused: false, online: true, canInvoke: true
+        )
+        #expect(OrcaTwinPresentation.followupTwin(
+            for: twinMsg, groupBots: [sharedTwin],
+            isGroup: false, isDirect: true, isSelfChat: false, viewerId: "m2"
+        )?.name == "娃哥·分身")
+
+        // Paused twin cannot auto-followup
+        let pausedTwin = ChatBotProfile(
+            id: "d1", name: "娃哥·分身", botKind: .orcaTwin,
+            ownerMemberId: "m1", invokePolicy: .allMembers,
+            paused: true, online: false, canInvoke: true
+        )
+        #expect(OrcaTwinPresentation.followupTwin(
+            for: twinMsg, groupBots: [pausedTwin],
+            isGroup: false, isDirect: true, isSelfChat: false, viewerId: "m1"
+        ) == nil)
+
+        // Self chat never triggers direct twin followup
+        #expect(OrcaTwinPresentation.followupTwin(
+            for: twinMsg, groupBots: [sharedTwin],
+            isGroup: false, isDirect: true, isSelfChat: true, viewerId: "m1"
+        ) == nil)
+    }
 }
 #endif

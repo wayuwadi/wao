@@ -4,8 +4,11 @@ import SwiftUI
 /// 原生 `@` 补全候选列表：严格统一普通群成员行与数字分身行的 32pt 头像槽与 54pt 文本左缘对齐。
 struct ChatMentionPickerView: View {
     let roomId: String
+    var isDirect: Bool = false
     let candidates: [ChatMentionCandidate]
+    var showAddTwinGuide: Bool = false
     let onSelect: (ChatMentionCandidate) -> Void
+    var onAddTwin: (() -> Void)? = nil
 
     private static let leadingPad: CGFloat = 12
     private static let avatarSize: CGFloat = 32
@@ -14,7 +17,7 @@ struct ChatMentionPickerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("提及群成员与数字分身")
+            Text(isDirect ? "提及对方与数字分身" : "提及群成员与数字分身")
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(OrcaTwinPalette.mutedInk)
                 .padding(.horizontal, Self.leadingPad)
@@ -24,26 +27,28 @@ struct ChatMentionPickerView: View {
             Divider()
                 .background(OrcaTwinPalette.bubbleBorder)
 
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
-                        Button {
-                            onSelect(candidate)
-                        } label: {
-                            row(candidate)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("mentionOption-\(candidate.id)")
-
-                        if index < candidates.count - 1 {
-                            Divider()
-                                .background(OrcaTwinPalette.bubbleBorder)
-                                .padding(.leading, Self.textLeading)
-                        }
+            if !candidates.isEmpty {
+                if candidates.count > 4 {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        candidateRows
                     }
+                    .frame(maxHeight: 212)
+                } else {
+                    candidateRows
                 }
             }
-            .frame(maxHeight: 212)
+
+            if showAddTwinGuide, let onAddTwin {
+                if !candidates.isEmpty {
+                    Divider()
+                        .background(OrcaTwinPalette.bubbleBorder)
+                }
+                Button(action: onAddTwin) {
+                    addTwinGuideRow
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mentionAddDirectTwinGuide")
+            }
         }
         .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
@@ -53,6 +58,63 @@ struct ChatMentionPickerView: View {
         .shadow(color: Color.black.opacity(0.06), radius: 10, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mentionPicker")
+    }
+
+    private var candidateRows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
+                Button {
+                    onSelect(candidate)
+                } label: {
+                    row(candidate)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mentionOption-\(candidate.id)")
+
+                if index < candidates.count - 1 {
+                    Divider()
+                        .background(OrcaTwinPalette.bubbleBorder)
+                        .padding(.leading, Self.textLeading)
+                }
+            }
+        }
+    }
+
+    private var addTwinGuideRow: some View {
+        HStack(alignment: .center, spacing: Self.columnGap) {
+            ZStack {
+                RoundedRectangle(cornerRadius: Self.avatarSize * 0.34, style: .continuous)
+                    .fill(Color.wao.opacity(0.10))
+                Image(systemName: "sparkles")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.wao)
+            }
+            .frame(width: Self.avatarSize, height: Self.avatarSize)
+            .overlay {
+                RoundedRectangle(cornerRadius: Self.avatarSize * 0.34, style: .continuous)
+                    .stroke(Color.wao.opacity(0.22), lineWidth: 0.75)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("+ 接入我的 Orca 数字分身")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.wao)
+                    .lineLimit(1)
+                Text("接入后可在当前会话 @ 召唤，结果双方共享可见")
+                    .font(.caption2)
+                    .foregroundStyle(OrcaTwinPalette.mutedInk)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.wao.opacity(0.75))
+        }
+        .padding(.leading, Self.leadingPad)
+        .padding(.trailing, 12)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     private func row(_ candidate: ChatMentionCandidate) -> some View {
@@ -165,7 +227,7 @@ struct ChatMentionPickerView: View {
             }
             return "Orca 数字分身"
         }
-        return "群成员"
+        return isDirect ? "当前会话" : "群成员"
     }
 }
 #endif
