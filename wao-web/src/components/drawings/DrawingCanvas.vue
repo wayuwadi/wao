@@ -977,23 +977,24 @@ function onCanvasPointerMove(event: PointerEvent) {
     return
   }
   const pt = viewportCoordsToSceneCoords(event, state)
-  const pad = 26 / Math.max(0.5, state.zoom.value)
+  const padX = 36 / Math.max(0.5, state.zoom.value)
+  const padBottom = 26 / Math.max(0.5, state.zoom.value)
   for (const entry of maps) {
     const layout = layoutMindMap(entry.doc)
     if (
-      pt.x < layout.bounds.minX - pad ||
-      pt.x > layout.bounds.maxX + pad ||
-      pt.y < layout.bounds.minY - pad ||
-      pt.y > layout.bounds.maxY + pad
+      pt.x < layout.bounds.minX - padX ||
+      pt.x > layout.bounds.maxX + padX ||
+      pt.y < layout.bounds.minY - 8 ||
+      pt.y > layout.bounds.maxY + padBottom
     ) {
       continue
     }
     for (const item of layout.orderedNodes) {
       if (
-        pt.x >= item.x - pad &&
-        pt.x <= item.x + item.width + pad &&
+        pt.x >= item.x - padX &&
+        pt.x <= item.x + item.width + padX &&
         pt.y >= item.y - 6 &&
-        pt.y <= item.y + item.height + 6
+        pt.y <= item.y + item.height + padBottom
       ) {
         hoveredMindMapDoc.value = entry.doc
         hoveredMindMapNodeId.value = item.node.id

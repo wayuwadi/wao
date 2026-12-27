@@ -10,7 +10,7 @@ import {
   markSpacePointerMoved,
   resolveMindMapKeyDown,
 } from '@/utils/mindmap/keyboard'
-import { addChild, createDefaultMindMapDoc, toggleCollapse } from '@/utils/mindmap/commands'
+import { addChild, createDefaultMindMapDoc, setStructure, toggleCollapse } from '@/utils/mindmap/commands'
 import MindMapOverlay from '@/components/drawings/MindMapOverlay.vue'
 import MindMapOutlineDrawer from '@/components/drawings/MindMapOutlineDrawer.vue'
 import DrawingCardPreview from '@/components/drawings/DrawingCardPreview.vue'
@@ -86,19 +86,77 @@ describe('mindmap three-state keyboard, Space pan/edit and 80ms Mac WKWebView IM
     expect(resolveMindMapKeyDown('focus', { key: 'Enter', now: 580 }, ime)).toEqual({ action: 'add-sibling-after' })
   })
 
-  it('MindMapOverlay 展示折叠计数徽章、悬停加子柄、悬浮工具条与旧版升级提示，且拖拽手柄不含 mousedown.prevent', async () => {
-    let doc = createDefaultMindMapDoc(240, 220)
-    const b1 = doc.root.children[0]!
-    doc = addChild(doc, b1.id, '子项 A')!.doc
-    doc = addChild(doc, b1.id, '子项 B')!.doc
-    doc = toggleCollapse(doc, b1.id)!
+  it('MindMapOverlay 严格执行单侧单控件左右分侧防误触、平衡图左分支镜像、折叠态外侧唯一计数徽章及底部居中拖拽柄', async () => {
+    let doc = createDefaultMindMapDoc(360, 260)
+    const b1 = doc.root.children[0]! // idx 0 -> right side
+    const b2 = doc.root.children[1]! // idx 1 -> left side in balanced mode
+    doc = addChild(doc, b1.id, '右支子项 A')!.doc
+    doc = addChild(doc, b1.id, '右支子项 B')!.doc
+    doc = addChild(doc, b2.id, '左支子项 C')!.doc
+    doc = setStructure(doc, 'balanced')
 
-    const wrapper = mount(MindMapOverlay, {
+    // 1. Expanded right-growing branch (b1): '-' on inner LEFT side, '+' on outer RIGHT side, drag bar at BOTTOM
+    const rightWrapper = mount(MindMapOverlay, {
       props: {
         doc,
         viewport: { scrollX: 0, scrollY: 0, zoom: 1 },
-        selectedNodeId: doc.root.id,
-        hoveredNodeId: doc.root.id,
+        selectedNodeId: b1.id,
+        hoveredNodeId: b1.id,
+        editingNodeId: null,
+        editingInitialText: '',
+        editingReplaceAll: true,
+        outlineOpen: false,
+        legacyDetected: false,
+        imeGuard: createImeGuardState(),
+      },
+    })
+
+    const b1Fold = rightWrapper.get(`.mm-fold-pill[data-node-id="${b1.id}"]`)
+    const b1Add = rightWrapper.get(`.mm-add-handle[data-node-id="${b1.id}"]`)
+    const b1Drag = rightWrapper.get(`.mm-drag-handle[data-node-id="${b1.id}"]`)
+    expect(b1Fold.text()).toBe('−')
+    expect(b1Fold.attributes('data-side')).toBe('left')
+    expect(b1Fold.classes()).toContain('side-left')
+    expect(b1Add.attributes('data-side')).toBe('right')
+    expect(b1Add.classes()).toContain('side-right')
+    expect(b1Drag.attributes('data-side')).toBe('bottom')
+    rightWrapper.unmount()
+
+    // 2. Expanded balanced left-growing branch (b2): mirrored -> '-' on inner RIGHT side, '+' on outer LEFT side, drag bar at BOTTOM
+    const leftWrapper = mount(MindMapOverlay, {
+      props: {
+        doc,
+        viewport: { scrollX: 0, scrollY: 0, zoom: 1 },
+        selectedNodeId: b2.id,
+        hoveredNodeId: b2.id,
+        editingNodeId: null,
+        editingInitialText: '',
+        editingReplaceAll: true,
+        outlineOpen: false,
+        legacyDetected: false,
+        imeGuard: createImeGuardState(),
+      },
+    })
+
+    const b2Fold = leftWrapper.get(`.mm-fold-pill[data-node-id="${b2.id}"]`)
+    const b2Add = leftWrapper.get(`.mm-add-handle[data-node-id="${b2.id}"]`)
+    const b2Drag = leftWrapper.get(`.mm-drag-handle[data-node-id="${b2.id}"]`)
+    expect(b2Fold.text()).toBe('−')
+    expect(b2Fold.attributes('data-side')).toBe('right')
+    expect(b2Fold.classes()).toContain('side-right')
+    expect(b2Add.attributes('data-side')).toBe('left')
+    expect(b2Add.classes()).toContain('side-left')
+    expect(b2Drag.attributes('data-side')).toBe('bottom')
+    leftWrapper.unmount()
+
+    // 3. Collapsed state: '+' hidden, ONLY count badge on OUTER side (right for b1, left for b2), zero inner '-'
+    const collapsedDoc = toggleCollapse(toggleCollapse(doc, b1.id)!, b2.id)!
+    const collapsedWrapper = mount(MindMapOverlay, {
+      props: {
+        doc: collapsedDoc,
+        viewport: { scrollX: 0, scrollY: 0, zoom: 1 },
+        selectedNodeId: b1.id,
+        hoveredNodeId: b2.id,
         editingNodeId: null,
         editingInitialText: '',
         editingReplaceAll: true,
@@ -108,17 +166,48 @@ describe('mindmap three-state keyboard, Space pan/edit and 80ms Mac WKWebView IM
       },
     })
 
-    // Collapsed count pill shows '2'
-    expect(wrapper.get('.mm-fold-pill.collapsed').text()).toBe('2')
-    // Legacy upgrade banner visible & emits event
-    await wrapper.get('.mm-legacy-upgrade-btn').trigger('click')
-    expect(wrapper.emitted('upgrade-legacy')).toHaveLength(1)
-    // Add handle emits add-child
-    await wrapper.get('.mm-add-handle').trigger('click')
-    expect(wrapper.emitted('add-child')?.[0]).toEqual([doc.root.id])
-    // Floating toolbar rendered
-    expect(wrapper.find('.mm-floating-toolbar').exists()).toBe(true)
-    wrapper.unmount()
+    const b1Badge = collapsedWrapper.get(`.mm-fold-pill.collapsed[data-node-id="${b1.id}"]`)
+    const b2Badge = collapsedWrapper.get(`.mm-fold-pill.collapsed[data-node-id="${b2.id}"]`)
+    expect(b1Badge.text()).toBe('2')
+    expect(b1Badge.attributes('data-side')).toBe('right')
+    expect(b2Badge.text()).toBe('1')
+    expect(b2Badge.attributes('data-side')).toBe('left')
+    // '+' strictly hidden on collapsed branches
+    expect(collapsedWrapper.find(`.mm-add-handle[data-node-id="${b1.id}"]`).exists()).toBe(false)
+    expect(collapsedWrapper.find(`.mm-add-handle[data-node-id="${b2.id}"]`).exists()).toBe(false)
+    // Legacy upgrade banner still emits cleanly
+    await collapsedWrapper.get('.mm-legacy-upgrade-btn').trigger('click')
+    expect(collapsedWrapper.emitted('upgrade-legacy')).toHaveLength(1)
+    collapsedWrapper.unmount()
+
+    // 4. While activeDrag.moved is true (P1-1), hover micro-interaction handles hide so drag pill is unobstructed
+    const draggingWrapper = mount(MindMapOverlay, {
+      props: {
+        doc,
+        viewport: { scrollX: 0, scrollY: 0, zoom: 1 },
+        selectedNodeId: b1.id,
+        hoveredNodeId: b1.id,
+        editingNodeId: null,
+        editingInitialText: '',
+        editingReplaceAll: true,
+        outlineOpen: false,
+        legacyDetected: false,
+        imeGuard: createImeGuardState(),
+        externalDragPreview: {
+          nodeId: b1.id,
+          nodeText: b1.text,
+          pointerX: 500,
+          pointerY: 320,
+          moved: true,
+          dropTarget: { nodeId: b2.id, position: 'after' },
+        },
+      },
+    })
+    expect(draggingWrapper.find('.mm-add-handle').exists()).toBe(false)
+    expect(draggingWrapper.find('.mm-drag-handle').exists()).toBe(false)
+    expect(draggingWrapper.find('.mm-fold-pill:not(.collapsed)').exists()).toBe(false)
+    expect(draggingWrapper.find('.mm-drag-floating-pill').exists()).toBe(true)
+    draggingWrapper.unmount()
   })
 
   it('MindMapOutlineDrawer 支持节点定位与原地改字双向同步', async () => {

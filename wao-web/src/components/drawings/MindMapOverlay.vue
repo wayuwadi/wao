@@ -88,17 +88,24 @@ const visibleNodes = computed(() => {
       item.depth === 0
         ? ''
         : getBranchPalette(props.doc!.colorMode, item.branchIndex).stroke
-    return {
-      item,
-      x: pos.x,
-      y: pos.y,
-      width,
-      height,
-      branchColor,
-      isSelected: props.selectedNodeId === item.node.id,
-      isHovered: props.hoveredNodeId === item.node.id,
-      isLeft: item.side === 'left',
-    }
+      const isLeft = item.side === 'left'
+      const outerSide: 'left' | 'right' = isLeft ? 'left' : 'right'
+      const innerSide: 'left' | 'right' = isLeft ? 'right' : 'left'
+      const foldSide: 'left' | 'right' = item.collapsed ? outerSide : innerSide
+      return {
+        item,
+        x: pos.x,
+        y: pos.y,
+        width,
+        height,
+        branchColor,
+        isSelected: props.selectedNodeId === item.node.id,
+        isHovered: props.hoveredNodeId === item.node.id,
+        isLeft,
+        outerSide,
+        innerSide,
+        foldSide,
+      }
   })
 })
 
@@ -455,16 +462,20 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <!-- Per-node Micro-interaction Controls (+ handle, fold/count badge, drag grip) -->
+      <!-- Per-node Micro-interaction Controls (strictly 1 control per left/right side; drag bar at bottom-center) -->
       <template v-for="entry in visibleNodes" :key="entry.item.node.id">
-        <!-- Fold / Unfold Count Pill (always shown when collapsed; shown on hover/selected when expanded) -->
+        <!-- Fold / Unfold Count Pill:
+             Expanded -> inner side (left on right-growing, right on balanced left-growing), 8px gap
+             Collapsed -> outer side (with '+' hidden), showing hidden descendant count (8px outer breathing gap) -->
         <button
-          v-if="entry.item.depth > 0 && entry.item.hasChildren && (entry.item.collapsed || entry.isHovered || entry.isSelected)"
+          v-if="entry.item.depth > 0 && entry.item.hasChildren && (entry.item.collapsed || (!activeDrag?.moved && (entry.isHovered || entry.isSelected)))"
           type="button"
           class="mm-fold-pill"
-          :class="{ collapsed: entry.item.collapsed }"
+          :class="[`side-${entry.foldSide}`, { collapsed: entry.item.collapsed }]"
+          :data-node-id="entry.item.node.id"
+          :data-side="entry.foldSide"
           :style="{
-            left: `${Math.round(entry.isLeft ? entry.x - 12 : entry.x + entry.width - 6)}px`,
+            left: `${Math.round(entry.foldSide === 'left' ? entry.x - 8 : entry.x + entry.width + 8)}px`,
             top: `${Math.round(entry.y + entry.height / 2)}px`,
           }"
           :aria-label="entry.item.collapsed ? `展开 ${entry.item.hiddenDescendantCount} 个子节点` : '折叠分支'"
@@ -475,13 +486,16 @@ onBeforeUnmount(() => {
           {{ entry.item.collapsed ? entry.item.hiddenDescendantCount : '−' }}
         </button>
 
-        <!-- Hover/Selected Quick-Add '+' Handle -->
+        <!-- Hover/Selected Quick-Add '+' Handle (always on outer side, 8px gap; hidden when collapsed or dragging) -->
         <button
-          v-if="!entry.item.collapsed && (entry.isHovered || entry.isSelected) && editingNodeId !== entry.item.node.id"
+          v-if="!entry.item.collapsed && !activeDrag?.moved && (entry.isHovered || entry.isSelected) && editingNodeId !== entry.item.node.id"
           type="button"
           class="mm-add-handle"
+          :class="`side-${entry.outerSide}`"
+          :data-node-id="entry.item.node.id"
+          :data-side="entry.outerSide"
           :style="{
-            left: `${Math.round(entry.isLeft ? entry.x - 28 : entry.x + entry.width + (entry.item.depth > 0 && entry.item.hasChildren ? 18 : 8))}px`,
+            left: `${Math.round(entry.outerSide === 'left' ? entry.x - 8 : entry.x + entry.width + 8)}px`,
             top: `${Math.round(entry.y + entry.height / 2)}px`,
           }"
           aria-label="添加子主题"
@@ -492,20 +506,22 @@ onBeforeUnmount(() => {
           <i class="ri-add-line" aria-hidden="true" />
         </button>
 
-        <!-- Drag Reparent Handle for Non-Root Hovered/Selected Nodes (no @mousedown.prevent!) -->
+        <!-- Bottom-center Horizontal Drag Grip for Non-Root Nodes (avoids top rotate handle & left/right controls; hidden while dragging; no @mousedown.prevent!) -->
         <button
-          v-if="entry.item.depth > 0 && (entry.isHovered || entry.isSelected) && editingNodeId !== entry.item.node.id"
+          v-if="entry.item.depth > 0 && !activeDrag?.moved && (entry.isHovered || entry.isSelected) && editingNodeId !== entry.item.node.id"
           type="button"
           class="mm-drag-handle"
+          :data-node-id="entry.item.node.id"
+          data-side="bottom"
           :style="{
-            left: `${Math.round(entry.isLeft ? entry.x + entry.width + 10 : entry.x - 26)}px`,
-            top: `${Math.round(entry.y + entry.height / 2)}px`,
+            left: `${Math.round(entry.x + entry.width / 2)}px`,
+            top: `${Math.round(entry.y + entry.height + 7)}px`,
           }"
           aria-label="拖拽改挂父节点或调序"
           title="拖拽改挂父节点或调整同级顺序"
           @pointerdown="startNodeDrag($event, entry.item)"
         >
-          <i class="ri-draggable" aria-hidden="true" />
+          <i class="ri-more-fill" aria-hidden="true" />
         </button>
       </template>
 
@@ -687,6 +703,7 @@ onBeforeUnmount(() => {
 
 .mm-drag-floating-pill {
   position: absolute;
+  z-index: 9;
   pointer-events: none;
   display: inline-flex;
   align-items: center;
@@ -708,7 +725,6 @@ onBeforeUnmount(() => {
 
 .mm-fold-pill {
   position: absolute;
-  transform: translateY(-50%);
   pointer-events: auto;
   min-width: 20px;
   height: 20px;
@@ -728,6 +744,37 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-sm);
 }
 
+.mm-fold-pill.side-right,
+.mm-add-handle.side-right {
+  transform: translate(0, -50%);
+}
+
+.mm-fold-pill.side-left,
+.mm-add-handle.side-left {
+  transform: translate(-100%, -50%);
+}
+
+/* Transparent hover bridge between node border and side controls so cursor transit never flickers */
+.mm-fold-pill.side-right::after,
+.mm-add-handle.side-right::after {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: -6px;
+  bottom: -6px;
+  width: 12px;
+}
+
+.mm-fold-pill.side-left::after,
+.mm-add-handle.side-left::after {
+  content: '';
+  position: absolute;
+  right: -12px;
+  top: -6px;
+  bottom: -6px;
+  width: 12px;
+}
+
 .mm-fold-pill.collapsed {
   background: var(--wao-primary-soft);
 }
@@ -739,10 +786,9 @@ onBeforeUnmount(() => {
 
 .mm-add-handle {
   position: absolute;
-  transform: translateY(-50%);
   pointer-events: auto;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 1.5px solid var(--wao-primary);
   border-radius: 50%;
@@ -763,21 +809,31 @@ onBeforeUnmount(() => {
 
 .mm-drag-handle {
   position: absolute;
-  transform: translateY(-50%);
+  transform: translateX(-50%);
   pointer-events: auto;
-  width: 18px;
-  height: 22px;
+  width: 28px;
+  height: 12px;
   padding: 0;
   border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-checkbox);
+  border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
   box-shadow: var(--wao-shadow-sm);
+}
+
+.mm-drag-handle::after {
+  content: '';
+  position: absolute;
+  top: -10px;
+  left: -6px;
+  right: -6px;
+  height: 10px;
 }
 
 .mm-drag-handle:hover {
