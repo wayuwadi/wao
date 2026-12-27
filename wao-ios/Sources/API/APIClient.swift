@@ -421,6 +421,45 @@ actor APIClient {
         )
     }
 
+    func recordReady(in room: String, member: String) async throws -> Int64 {
+        struct Payload: Encodable { let member: String }
+        return try await send("/api/conversations/\(room)/ready", method: .post, body: Payload(member: member))
+    }
+
+    func recordOffline(in room: String, member: String) async throws -> Int64 {
+        struct Payload: Encodable { let member: String }
+        return try await send("/api/conversations/\(room)/offline", method: .post, body: Payload(member: member))
+    }
+
+    func recordWater(in room: String, member: String) async throws -> Int64 {
+        struct Payload: Encodable { let member: String }
+        return try await send("/api/conversations/\(room)/water", method: .post, body: Payload(member: member))
+    }
+
+    func recordMeditate(in room: String, member: String) async throws -> MeditateCheckInResult {
+        struct Payload: Encodable { let member: String }
+        return try await send("/api/conversations/\(room)/meditate", method: .post, body: Payload(member: member))
+    }
+
+    func sendPresetMessage(
+        in room: String,
+        body: String,
+        richBody: String? = nil,
+        nonce: String = .requestID
+    ) async throws -> Int {
+        struct Outgoing: Encodable {
+            let nonce: String
+            let body: String
+            let reply: Int?
+            let richBody: String?
+        }
+        return try await send(
+            "/api/conversations/\(room)/messages",
+            method: .post,
+            body: Outgoing(nonce: nonce, body: body, reply: nil, richBody: richBody)
+        )
+    }
+
     struct ConversationEvent: Equatable {
         enum Kind: Equatable {
             case conversionChanged

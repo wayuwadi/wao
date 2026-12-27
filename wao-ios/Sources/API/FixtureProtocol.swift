@@ -486,6 +486,43 @@ final class FixtureProtocol: URLProtocol {
         defer { lock.unlock() }
         return lastBodiesByPath[path] ?? Data()
     }
+    private static var demoRhythmReadyAt: Int64?
+    private static var demoRhythmOfflineAt: Int64?
+    private static var demoRhythmWaterAt: Int64?
+    private static var demoRhythmMeditateAt: Int64?
+    private static var demoRhythmMeditateCount: Int = 0
+    private static var rhythmSeeded = false
+
+    private static func seedRhythmIfNeeded(args: [String], nowMs: Int64) {
+        guard !rhythmSeeded else { return }
+        rhythmSeeded = true
+        if args.contains("-rhythmOfflineIdle") {
+            demoRhythmReadyAt = nil
+            demoRhythmOfflineAt = nil
+            demoRhythmWaterAt = nowMs - 35 * 60_000
+            demoRhythmMeditateAt = nowMs - 120 * 60_000
+            demoRhythmMeditateCount = 1
+        } else if args.contains("-rhythmReadyOverdue") {
+            demoRhythmReadyAt = nowMs - 78 * 60_000
+            demoRhythmOfflineAt = nil
+            demoRhythmWaterAt = nowMs - 78 * 60_000
+            demoRhythmMeditateAt = nowMs - 65 * 60_000
+            demoRhythmMeditateCount = 2
+        } else if args.contains("-rhythmCooldownReminded") {
+            demoRhythmReadyAt = nowMs - 50 * 60_000
+            demoRhythmOfflineAt = nil
+            demoRhythmWaterAt = nowMs - 28_000
+            demoRhythmMeditateAt = nowMs - 95_000
+            demoRhythmMeditateCount = 2
+        } else if args.contains("-rhythmOnlineDevices") {
+            demoRhythmReadyAt = nowMs - 42 * 60_000
+            demoRhythmOfflineAt = nil
+            demoRhythmWaterAt = nowMs - 18 * 60_000
+            demoRhythmMeditateAt = nowMs - 35 * 60_000
+            demoRhythmMeditateCount = 1
+        }
+    }
+
     private static var failNextSend = ProcessInfo.processInfo.arguments.contains("-failSend")
     private static var failNextSave = ProcessInfo.processInfo.arguments.contains("-failFirstSave")
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -636,6 +673,9 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/conversations"):
             inboxLoads += 1
             let args = ProcessInfo.processInfo.arguments
+            let now = Date()
+            let nowMs = DirectRhythmEngine.epochMillis(now)
+            seedRhythmIfNeeded(args: args, nowMs: nowMs)
             if (args.contains("-newMessage") && inboxLoads >= 2) ||
                 (args.contains("-editingMessage") && inboxLoads >= 4) {
                 room["preview"] = "明天见"
@@ -647,12 +687,46 @@ final class FixtureProtocol: URLProtocol {
                 }
             }
             if let simulatedReadAt, Date.now >= simulatedReadAt { person["readSeq"] = messages.count }
-            var result: Object = ["rooms": [room, group], "people": inboxPeople]
+            var peopleList = inboxPeople
+            let isRhythmFixture = args.contains("-rhythmOfflineIdle")
+                || args.contains("-rhythmReadyOverdue")
+                || args.contains("-rhythmCooldownReminded")
+                || args.contains("-rhythmOnlineDevices")
+            if isRhythmFixture {
+                if args.contains("-rhythmOfflineIdle") {
+                    person["lastOfflineAt"] = nowMs - 45 * 60_000
+                    person["lastWaterAt"] = nowMs - 40 * 60_000
+                    person["lastMeditateAt"] = nowMs - 90 * 60_000
+                    person["meditateTodayCount"] = 1
+                } else if args.contains("-rhythmReadyOverdue") {
+                    person["lastReadyAt"] = nowMs - 90 * 60_000
+                    person["lastWaterAt"] = nowMs - 22 * 60_000
+                    person["lastMeditateAt"] = nowMs - 40 * 60_000
+                    person["meditateTodayCount"] = 1
+                } else if args.contains("-rhythmCooldownReminded") {
+                    person["lastReadyAt"] = nowMs - 60 * 60_000
+                    person["lastWaterAt"] = nowMs - 40 * 60_000
+                    person["lastMeditateAt"] = nowMs - 80 * 60_000
+                    person["meditateTodayCount"] = 1
+                } else if args.contains("-rhythmOnlineDevices") {
+                    person["lastReadyAt"] = nowMs - 55 * 60_000
+                    person["lastWaterAt"] = nowMs - 24 * 60_000
+                    person["lastMeditateAt"] = nowMs - 50 * 60_000
+                    person["meditateTodayCount"] = 2
+                }
+                var mePerson: Object = ["memberId": "demo", "roomId": "chat", "name": "阿林", "joinedSeq": 0, "readSeq": 3]
+                if let v = demoRhythmReadyAt { mePerson["lastReadyAt"] = v }
+                if let v = demoRhythmOfflineAt { mePerson["lastOfflineAt"] = v }
+                if let v = demoRhythmWaterAt { mePerson["lastWaterAt"] = v }
+                if let v = demoRhythmMeditateAt { mePerson["lastMeditateAt"] = v }
+                if demoRhythmMeditateCount > 0 { mePerson["meditateTodayCount"] = demoRhythmMeditateCount }
+                peopleList = [person, mePerson]
+            }
+            var result: Object = ["rooms": [room, group], "people": peopleList]
             let isoFormatter = ISO8601DateFormatter()
             isoFormatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
             isoFormatter.formatOptions = [.withInternetDateTime]
-            if args.contains("-presenceMultiDevice") {
-                let now = Date()
+            if args.contains("-presenceMultiDevice") || args.contains("-rhythmOnlineDevices") {
                 let macSince = isoFormatter.string(from: now.addingTimeInterval(-105 * 60))
                 let iosSince = isoFormatter.string(from: now.addingTimeInterval(-18 * 60))
                 let prevOnline = isoFormatter.string(from: now.addingTimeInterval(-340 * 60))
@@ -688,8 +762,10 @@ final class FixtureProtocol: URLProtocol {
                         "lastPlatform": "mac"
                     ] as Object
                 ]
-            } else if args.contains("-presenceOfflineLast") {
-                let now = Date()
+            } else if args.contains("-presenceOfflineLast")
+                || args.contains("-rhythmOfflineIdle")
+                || args.contains("-rhythmReadyOverdue")
+                || args.contains("-rhythmCooldownReminded") {
                 let lastOnline = isoFormatter.string(from: now.addingTimeInterval(-12 * 60 - 15))
                 result["onlineByMember"] = ["peer": false]
                 result["activityByMember"] = ["peer": "OFFLINE"]
@@ -709,6 +785,23 @@ final class FixtureProtocol: URLProtocol {
                 result["onlineByMember"] = ["peer": !args.contains("-peerOffline")]
             }
             return (200, result)
+        case ("POST", "/api/conversations/chat/ready"):
+            let at = DirectRhythmEngine.epochMillis(Date())
+            demoRhythmReadyAt = at
+            return (200, at)
+        case ("POST", "/api/conversations/chat/offline"):
+            let at = DirectRhythmEngine.epochMillis(Date())
+            demoRhythmOfflineAt = at
+            return (200, at)
+        case ("POST", "/api/conversations/chat/water"):
+            let at = DirectRhythmEngine.epochMillis(Date())
+            demoRhythmWaterAt = at
+            return (200, at)
+        case ("POST", "/api/conversations/chat/meditate"):
+            let at = DirectRhythmEngine.epochMillis(Date())
+            demoRhythmMeditateAt = at
+            demoRhythmMeditateCount += 1
+            return (200, ["lastMeditateAt": at, "todayCount": demoRhythmMeditateCount] as Object)
         case ("GET", "/api/conversations/presence"):
             return (200, ["mode": "FULL", "revision": "rev-1"])
         case ("POST", "/api/conversations/presence"):

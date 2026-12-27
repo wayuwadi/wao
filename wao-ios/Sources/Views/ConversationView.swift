@@ -298,13 +298,18 @@ struct ConversationView: View {
         .sheet(isPresented: $showingPresenceDetail) {
             if let peer = status.peer {
                 DirectPresenceDetailSheet(
+                    roomId: chat.id,
                     peerName: chat.name,
                     peerId: peer.memberId,
                     avatarVersion: peer.avatarVersion,
                     presence: space.inboxError == nil ? status.presence : nil,
                     fallbackOnline: space.inboxError == nil ? status.online : nil,
-                    fallbackActivity: space.inboxError == nil ? status.activity : nil
+                    fallbackActivity: space.inboxError == nil ? status.activity : nil,
+                    mine: status.mine,
+                    peer: peer,
+                    canShowRhythm: status.canShowDirectRhythm
                 )
+                .environmentObject(space)
             }
         }
         .sheet(isPresented: $showingGroupTwins) {
