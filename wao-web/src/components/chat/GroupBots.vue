@@ -32,8 +32,15 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoField from '@/components/ui/WaoField.vue'
 
 const props = withDefaults(
-  defineProps<{ roomId: string; canManage: boolean; selfChat?: boolean; people?: Participant[] }>(),
-  { selfChat: false, people: () => [] },
+  defineProps<{
+    roomId: string
+    canManage: boolean
+    selfChat?: boolean
+    directPair?: boolean
+    peerName?: string
+    people?: Participant[]
+  }>(),
+  { selfChat: false, directPair: false, peerName: '', people: () => [] },
 )
 
 const emit = defineEmits<{ changed: [] }>()
@@ -102,6 +109,15 @@ const otherMembers = computed(() =>
   props.people.filter((person) => person.memberId && person.memberId !== me.value),
 )
 
+const isDirectTwinOnly = computed(() => Boolean(props.selfChat || props.directPair))
+const peerDisplayName = computed(
+  () => props.peerName?.trim() || otherMembers.value[0]?.name || '对方',
+)
+const visibleBots = computed(() =>
+  isDirectTwinOnly.value ? bots.value.filter((bot) => bot.botKind === 'orca_twin') : bots.value,
+)
+const showWebhookEntry = computed(() => props.canManage && !isDirectTwinOnly.value)
+
 watch(
   [
     () => twinForm.value?.mode,
@@ -135,7 +151,7 @@ const isEditingOwnTwin = computed(
 )
 
 const canRemoveCurrentTwin = computed(() =>
-  Boolean(twinCurrent.value && (isEditingOwnTwin.value || props.canManage)),
+  Boolean(twinCurrent.value && (isEditingOwnTwin.value || (!isDirectTwinOnly.value && props.canManage))),
 )
 
 function isSelectedColor(color: string, current?: string | null) {
@@ -159,6 +175,12 @@ let detailsRequest = 0
 let listRequest = 0
 
 function policyLabel(policy?: GroupBotInvokePolicy) {
+  if (props.directPair) {
+    if (policy === 'all_members' || policy === 'whitelist') {
+      return `允许 ${peerDisplayName.value} 一起唤醒`
+    }
+    return '仅我可唤醒'
+  }
   if (policy === 'all_members') return '全群可唤醒'
   if (policy === 'whitelist') return '指定群友白名单'
   return '仅主人可唤醒'
@@ -247,7 +269,7 @@ async function openCreateTwin() {
     mode: 'create',
     orcaBotId: '',
     name: '',
-    description: 'Orca 数字分身 · 群内 @ 召唤',
+    description: isDirectTwinOnly.value ? 'Orca 数字分身 · 当前会话 @ 召唤' : 'Orca 数字分身 · 群内 @ 召唤',
     avatarColor: avatarColors[0] ?? '#4358d6',
     preferredNodeId: '',
     invokePolicy: 'owner_only',
@@ -316,15 +338,19 @@ async function commitTwinSave() {
   busy.value = true
   error.value = ''
   try {
+    const effectivePolicy: GroupBotInvokePolicy =
+      props.directPair && draft.invokePolicy === 'whitelist' ? 'all_members' : draft.invokePolicy
     const payload: GroupProfile = {
       name: trimmedName,
-      description: draft.description.trim() || 'Orca 数字分身 · 群内 @ 召唤',
+      description:
+        draft.description.trim() ||
+        (isDirectTwinOnly.value ? 'Orca 数字分身 · 当前会话 @ 召唤' : 'Orca 数字分身 · 群内 @ 召唤'),
       avatarColor: draft.avatarColor,
       botKind: 'orca_twin',
       orcaBotId: draft.orcaBotId,
       preferredNodeId: draft.preferredNodeId || '',
-      invokePolicy: draft.invokePolicy,
-      allowedMemberIds: draft.invokePolicy === 'whitelist' ? draft.allowedMemberIds : [],
+      invokePolicy: effectivePolicy,
+      allowedMemberIds: effectivePolicy === 'whitelist' ? draft.allowedMemberIds : [],
       paused: draft.paused,
     }
     if (draft.mode === 'create') {
@@ -347,6 +373,10 @@ async function commitTwinSave() {
 
 function saveTwin() {
   if (!twinForm.value || busy.value) return
+  if (props.directPair) {
+    void commitTwinSave()
+    return
+  }
   const switchingToAll =
     twinForm.value.invokePolicy === 'all_members' &&
     (twinForm.value.mode === 'create' || twinForm.value.originalPolicy !== 'all_members')
@@ -369,7 +399,9 @@ function removeTwin(bot: GroupBot) {
   confirmAction({
     title: '移出数字分身',
     confirmLabel: '移出',
-    description: '移出「' + bot.name + '」后，群内将无法继续 @ 该分身，未完成的排队任务也会终止。',
+    description: isDirectTwinOnly.value
+      ? '移出「' + bot.name + '」后，当前会话将无法继续 @ 该分身，未完成的排队任务也会终止。'
+      : '移出「' + bot.name + '」后，群内将无法继续 @ 该分身，未完成的排队任务也会终止。',
     run: async () => {
       await removeGroupBot(props.roomId, bot.id)
       closeTwin()
@@ -383,10 +415,12 @@ function openBotRow(bot: GroupBot) {
     void openTwinDetail(bot)
     return
   }
+  if (isDirectTwinOnly.value) return
   void open(bot)
 }
 
 async function open(bot?: GroupBot, createdToken?: string) {
+  if (isDirectTwinOnly.value) return
   closeTwin()
   const request = ++detailsRequest
   current.value = bot
@@ -484,12 +518,19 @@ function rotate(bot: GroupBot) {
 async function copy() {
   if (webhook.value) copied.value = await copyToClipboard(webhook.value)
 }
+
+defineExpose({
+  openCreateTwin,
+  openTwinDetail,
+})
 </script>
 
 <template>
   <div class="im-pref-section">
     <div class="group-bots-head">
-      <b class="im-grow">{{ selfChat ? `已接入 ${bots.length} 个数字分身` : `已添加 ${bots.length} 个群机器人` }}</b>
+      <b class="im-grow">{{
+        isDirectTwinOnly ? `已接入 ${visibleBots.length} 个数字分身` : `已添加 ${visibleBots.length} 个群机器人`
+      }}</b>
       <div class="group-bots-entry-actions">
         <WaoButton
           variant="primary"
@@ -501,7 +542,7 @@ async function copy() {
           添加我的 Orca 数字分身
         </WaoButton>
         <WaoButton
-          v-if="canManage"
+          v-if="showWebhookEntry"
           class="group-bots-entry-btn"
           aria-label="添加机器人"
           @click="open()"
@@ -512,10 +553,16 @@ async function copy() {
       </div>
     </div>
 
-    <small v-if="loading && !bots.length" aria-busy="true"></small>
-    <small v-else-if="!bots.length">{{ selfChat ? '尚未接入我的 Orca 数字分身' : '尚未添加群机器人或 Orca 数字分身' }}</small>
+    <small v-if="loading && !visibleBots.length" aria-busy="true"></small>
+    <small v-else-if="!visibleBots.length">{{
+      selfChat
+        ? '尚未接入我的 Orca 数字分身'
+        : directPair
+          ? '当前会话尚未接入数字分身'
+          : '尚未添加群机器人或 Orca 数字分身'
+    }}</small>
 
-    <button v-for="bot in bots" :key="bot.id" class="im-bot-row" @click="openBotRow(bot)">
+    <button v-for="bot in visibleBots" :key="bot.id" class="im-bot-row" @click="openBotRow(bot)">
       <span
         class="im-avatar group-bot-row-avatar"
         :style="{ background: bot.avatarColor }"
@@ -565,13 +612,25 @@ async function copy() {
   <!-- 添加 / 编辑 Orca 数字分身弹窗 -->
   <SettingsDialogShell
     v-if="twinForm"
-    :title="twinForm.mode === 'create' ? '添加我的 Orca 数字分身' : '数字分身详情与唤醒授权'"
+    :title="
+      twinForm.mode === 'create'
+        ? directPair
+          ? '接入我的 Orca 数字分身'
+          : '添加我的 Orca 数字分身'
+        : directPair
+          ? '数字分身设置'
+          : '数字分身详情与唤醒授权'
+    "
     icon="ri-sparkling-2-line"
     width="680px"
     height="auto"
     appearance="compact"
     :show-icon="true"
-    description="仅分身主人可配置唤醒白名单与暂停状态，未授权群友无法触碰本机节点。"
+    :description="
+      directPair
+        ? '仅分身主人可配置唤醒权限与暂停状态；当前会话回复对双方可见并强制启用隐私脱敏护栏。'
+        : '仅分身主人可配置唤醒白名单与暂停状态，未授权群友无法触碰本机节点。'
+    "
     :close-disabled="busy"
     @close="closeTwin"
   >
@@ -584,7 +643,7 @@ async function copy() {
     >
       <div ref="twinScrollEl" class="group-twin-scroll" @scroll="syncTwinScrollHints">
         <div class="group-bot-fields group-twin-fields" :inert="busy">
-      <!-- 1. 非主人只读视图（群主仅可移出，绝不暴露主人节点/白名单信息） -->
+      <!-- 1. 非主人只读视图（双人私聊纯只读，群主仅可移出，绝不暴露主人节点/白名单信息） -->
       <template v-if="twinForm.mode === 'edit' && !isEditingOwnTwin && twinCurrent">
         <div class="group-twin-readonly-card">
           <div class="group-twin-readonly-head">
@@ -603,12 +662,17 @@ async function copy() {
             </span>
           </div>
           <p class="group-bot-hint">
-            所属主人：{{ twinCurrent.ownerName || twinCurrent.ownerMemberId || '群成员' }} · 唤醒策略：{{ policyLabel(twinCurrent.invokePolicy) }}
+            所属主人：{{ twinCurrent.ownerName || twinCurrent.ownerMemberId || '成员' }} · 唤醒策略：{{ policyLabel(twinCurrent.invokePolicy) }}
           </p>
           <p class="group-bot-hint">
-            为保护主人本机节点与隐私安全，仅分身主人本人可修改白名单、暂停状态或绑定节点。{{
-              canManage ? '作为群管理员，你可按需将该分身移出本群。' : ''
-            }}
+            <template v-if="directPair">
+              为保护主人本机节点与隐私安全，仅分身主人本人可修改唤醒权限、暂停状态或从当前会话移出该数字分身。
+            </template>
+            <template v-else>
+              为保护主人本机节点与隐私安全，仅分身主人本人可修改白名单、暂停状态或绑定节点。{{
+                canManage ? '作为群管理员，你可按需将该分身移出当前会话。' : ''
+              }}
+            </template>
           </p>
         </div>
       </template>
@@ -652,7 +716,7 @@ async function copy() {
                 >
                   {{
                     existingOwnOrcaBotIds.has(item.bot.id)
-                      ? '已在本群'
+                      ? '已在当前会话'
                       : ORCA_NODE_STATE_LABELS[item.preferredNode.onlineState]
                   }}
                 </span>
@@ -665,9 +729,9 @@ async function copy() {
           </div>
         </div>
 
-        <WaoField label="群内显示名称（@ 召唤名）" required>
+        <WaoField :label="isDirectTwinOnly ? '当前会话显示名称（@ 召唤名）' : '群内显示名称（@ 召唤名）'" required>
           <template #default="{ id }">
-            <input :id="id" v-model="twinForm.name" maxlength="60" placeholder="例如：娃哥·分身" />
+            <input :id="id" v-model="twinForm.name" maxlength="60" placeholder="例如：林晨·分身" />
           </template>
         </WaoField>
 
@@ -690,17 +754,51 @@ async function copy() {
 
         <div v-if="twinForm.mode === 'edit'" class="group-twin-pause-row">
           <div class="group-twin-pause-text">
-            <strong>暂停本群响应（一键熔断）</strong>
-            <small class="group-bot-hint">开启后，任何人在本群 @ 该分身都不会派发到你的设备</small>
+            <strong>{{ isDirectTwinOnly ? '暂停当前会话响应（一键熔断）' : '暂停本群响应（一键熔断）' }}</strong>
+            <small class="group-bot-hint">{{
+              isDirectTwinOnly
+                ? '开启后，当前会话中 @ 该分身都不会派发到你的设备'
+                : '开启后，任何人在本群 @ 该分身都不会派发到你的设备'
+            }}</small>
           </div>
           <label class="group-twin-switch">
-            <input v-model="twinForm.paused" type="checkbox" aria-label="暂停本群响应" />
+            <input
+              v-model="twinForm.paused"
+              type="checkbox"
+              :aria-label="isDirectTwinOnly ? '暂停当前会话响应' : '暂停本群响应'"
+            />
             <span>{{ twinForm.paused ? '已暂停' : '运行中' }}</span>
           </label>
         </div>
 
-        <div class="group-bot-section">
-          <span class="group-bot-label">谁可以在本群 @ 唤醒我的分身</span>
+        <div v-if="directPair" class="group-bot-section">
+          <span class="group-bot-label">谁可以在当前会话 @ 唤醒我的分身</span>
+          <div class="group-twin-policy-list" role="radiogroup" aria-label="双人私聊唤醒权限">
+            <label
+              class="group-twin-policy-card"
+              :class="{ 'is-active': twinForm.invokePolicy === 'owner_only' }"
+            >
+              <input v-model="twinForm.invokePolicy" type="radio" value="owner_only" />
+              <span class="group-twin-policy-body">
+                <strong>仅我可唤醒</strong>
+                <small>默认最安全：仅我本人可 @ 召唤或引用续聊；{{ peerDisplayName }} 可查看回复并引用讨论不误触发</small>
+              </span>
+            </label>
+            <label
+              class="group-twin-policy-card"
+              :class="{ 'is-active': twinForm.invokePolicy === 'all_members' }"
+            >
+              <input v-model="twinForm.invokePolicy" type="radio" value="all_members" />
+              <span class="group-twin-policy-body">
+                <strong>允许 {{ peerDisplayName }} 一起唤醒</strong>
+                <small>{{ peerDisplayName }} 也可直接 @ 召唤或引用续聊，回复对私聊双方可见并强制脱敏</small>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div v-else class="group-bot-section">
+          <span class="group-bot-label">{{ selfChat ? '谁可以在当前会话 @ 唤醒我的分身' : '谁可以在本群 @ 唤醒我的分身' }}</span>
           <div class="group-twin-policy-list" role="radiogroup" aria-label="唤醒白名单策略">
             <label
               class="group-twin-policy-card"
@@ -736,7 +834,7 @@ async function copy() {
 
           <div v-if="twinForm.invokePolicy === 'whitelist'" class="group-twin-whitelist">
             <span class="group-twin-whitelist-title">勾选授权群友（分身主人默认拥有权限）</span>
-            <div v-if="!otherMembers.length" class="group-bot-hint">本群暂无其他成员可勾选</div>
+            <div v-if="!otherMembers.length" class="group-bot-hint">当前会话暂无其他成员可勾选</div>
             <div v-else class="group-twin-member-chips">
               <label
                 v-for="person in otherMembers"
@@ -770,7 +868,7 @@ async function copy() {
           class="group-push-start"
           @click="removeTwin(twinCurrent)"
         >
-          从群组中移除
+          {{ isDirectTwinOnly ? '从当前会话移除' : '从群组中移除' }}
         </WaoButton>
         <WaoButton :disabled="busy" @click="closeTwin">
           {{ isEditingOwnTwin ? '取消' : '关闭' }}
@@ -782,15 +880,23 @@ async function copy() {
           :loading="busy"
           @click="saveTwin"
         >
-          {{ twinForm.mode === 'create' ? '添加进群' : '保存授权' }}
+          {{
+            twinForm.mode === 'create'
+              ? directPair
+                ? '接入当前会话'
+                : '添加进群'
+              : directPair
+                ? '保存设置'
+                : '保存授权'
+          }}
         </WaoButton>
       </div>
     </template>
   </SettingsDialogShell>
 
-  <!-- 既有通知 Webhook 机器人弹窗 -->
+  <!-- 既有通知 Webhook 机器人弹窗（双人私聊与自我空间完全隐藏） -->
   <SettingsDialogShell
-    v-if="form"
+    v-if="form && !isDirectTwinOnly"
     :title="current ? '机器人详情' : '添加机器人'"
     icon="ri-robot-2-line"
     width="680px"

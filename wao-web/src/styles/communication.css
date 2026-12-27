@@ -2509,6 +2509,22 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   white-space: nowrap;
   flex: none;
 }
+.im-mention-guide {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--wao-line);
+}
+.im .im-mention-picker .im-mention-guide-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+}
+.im .im-mention-picker .im-mention-guide-btn:hover {
+  background: var(--wao-primary-soft);
+}
 
 .im-quote-twin-hint {
   display: inline-flex;
