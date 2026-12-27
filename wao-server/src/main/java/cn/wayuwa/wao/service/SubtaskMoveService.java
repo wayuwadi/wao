@@ -55,8 +55,16 @@ public class SubtaskMoveService {
         if (sourceId.equals(targetId) && moving.contains(parent)) throw new BadRequestException("不能移到自己或后代下面");
         if (parent != null && to.stream().noneMatch(sub -> parent.equals(sub.id()))) throw new BadRequestException("目标父子任务不存在");
         if (!sourceId.equals(targetId) && to.stream().anyMatch(sub -> moving.contains(sub.id()))) throw new BadRequestException("目标已存在同标识子任务，请刷新");
-        List<Step> moved = from.stream().filter(sub -> moving.contains(sub.id())).map(sub ->
-                sub.id().equals(subId) ? sub.with(sub.id(), null, parent) : sub).toList();
+        List<Step> moved = from.stream().filter(sub -> moving.contains(sub.id())).map(sub -> {
+            if (!sub.id().equals(subId)) return sub;
+            Step reparented = sub.with(sub.id(), null, parent);
+            Integer maxSiblingOrder = to.stream()
+                    .filter(s -> !moving.contains(s.id()) && Objects.equals(blank(s.parentId()), parent) && s.sortOrder() != null)
+                    .map(Step::sortOrder)
+                    .max(Integer::compareTo)
+                    .orElse(null);
+            return reparented.withSortOrder(maxSiblingOrder == null ? null : maxSiblingOrder + 1);
+        }).toList();
         from.removeIf(sub -> moving.contains(sub.id()));
         to.addAll(moved);
         SubtaskTree.validate(from);
@@ -154,6 +162,78 @@ public class SubtaskMoveService {
         return List.of(tasks.get(sourceId, memberId), tasks.get(targetId, memberId));
     }
 
+    /** 在事务内持久化同父级内嵌子任务顺序；未出现在请求中的并发/隐藏兄弟节点按原相对顺序追加保留。 */
+    @Transactional
+    public TaskDto reorder(String taskId, ReorderSubtasksRequest request, String memberId) {
+        if (request == null || request.orderedIds() == null || request.orderedIds().isEmpty()) {
+            throw new BadRequestException("请提供待排序的子任务标识列表");
+        }
+        String parentSubId = blank(request.parentSubId());
+        List<String> requestedIds = new ArrayList<>(request.orderedIds().size());
+        Set<String> seen = new LinkedHashSet<>();
+        for (String rawId : request.orderedIds()) {
+            String normalizedId = blank(rawId);
+            if (normalizedId == null) throw new BadRequestException("子任务标识不能为空");
+            if (!seen.add(normalizedId)) throw new BadRequestException("待排序列表中存在重复的子任务标识");
+            if (Objects.equals(normalizedId, parentSubId)) throw new BadRequestException("不能将父子任务排入自身下级");
+            requestedIds.add(normalizedId);
+        }
+        // 先校验可见性，再加行锁并复核权限。
+        tasks.get(taskId, memberId);
+        TaskEntity entity = mapper.lockById(taskId);
+        if (entity == null) throw new cn.wayuwa.wao.common.NotFoundException("任务不存在：" + taskId);
+        TaskDto visible = tasks.get(taskId, memberId);
+        if ("note".equals(visible.workItemType())) throw new BadRequestException("笔记不包含子任务");
+        TaskEntity before = todoHistory == null ? null : todoHistory.copy(entity);
+        List<Step> current = readSubs(entity);
+        if (parentSubId != null && current.stream().noneMatch(sub -> parentSubId.equals(sub.id()))) {
+            throw new BadRequestException("父子任务不存在");
+        }
+        Map<String, Step> byId = new HashMap<>();
+        for (Step sub : current) byId.put(sub.id(), sub);
+        for (String requestedId : requestedIds) {
+            Step sub = byId.get(requestedId);
+            if (sub == null || !Objects.equals(blank(sub.parentId()), parentSubId)) {
+                throw new BadRequestException("只能在同一父任务下调整子任务顺序");
+            }
+        }
+        List<Integer> siblingSlots = new ArrayList<>();
+        List<Step> siblings = new ArrayList<>();
+        for (int i = 0; i < current.size(); i++) {
+            Step sub = current.get(i);
+            if (Objects.equals(blank(sub.parentId()), parentSubId)) {
+                siblingSlots.add(i);
+                siblings.add(sub);
+            }
+        }
+        // 先按当前持久顺序整理，确保未出现在局部请求里的兄弟保持确定性相对顺序。
+        Map<String, Integer> originalPos = new HashMap<>();
+        for (int i = 0; i < siblings.size(); i++) originalPos.put(siblings.get(i).id(), i);
+        siblings.sort(Comparator
+                .comparing((Step s) -> s.sortOrder() == null ? Integer.MAX_VALUE : s.sortOrder())
+                .thenComparingInt(s -> originalPos.getOrDefault(s.id(), Integer.MAX_VALUE)));
+        List<Step> orderedSiblings = new ArrayList<>(siblings.size());
+        for (String requestedId : requestedIds) {
+            orderedSiblings.add(byId.get(requestedId));
+        }
+        for (Step remaining : siblings) {
+            if (!seen.contains(remaining.id())) {
+                orderedSiblings.add(remaining);
+            }
+        }
+        List<Step> rebuilt = new ArrayList<>(current);
+        for (int i = 0; i < siblingSlots.size(); i++) {
+            rebuilt.set(siblingSlots.get(i), orderedSiblings.get(i).withSortOrder(i));
+        }
+        SubtaskTree.validate(rebuilt);
+        writeSubs(entity, rebuilt);
+        if (todoHistory != null) {
+            todoHistory.record(before, entity, memberId, "STEP_REORDERED", null);
+        }
+        tasks.notifySharedUpsert(taskId, memberId);
+        return tasks.get(taskId, memberId);
+    }
+
     private List<Step> readSubs(TaskEntity task) {
         try { return normalize(task.getId(), json.readValue(task.getDetailJson(), TaskDetail.class).subs()); }
         catch (Exception e) { throw new BadRequestException("任务详情无法读取，未执行移动"); }
@@ -175,7 +255,7 @@ public class SubtaskMoveService {
             result.add(new Step(sub.text(), sub.done(), blank(sub.id()) == null ? taskId + "#" + i : sub.id(),
                     sub.desc() == null ? "" : sub.desc(), sub.images() == null ? List.of() : sub.images(), null,
                     blank(sub.parentId()), blank(sub.owner()), blank(sub.due()), blank(sub.status()),
-                    blank(sub.createdBy()), blank(sub.createdAt()), sub.docs(), sub.comments(), sub.pr(), sub.workItemType(), sub.startAt(), sub.endAt()));
+                    blank(sub.createdBy()), blank(sub.createdAt()), sub.docs(), sub.comments(), sub.pr(), sub.workItemType(), sub.startAt(), sub.endAt(), sub.sortOrder()));
         }
         return result;
     }

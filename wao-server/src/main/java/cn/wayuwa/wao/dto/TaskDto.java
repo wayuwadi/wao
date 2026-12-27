@@ -46,7 +46,35 @@ public record TaskDto(
         /** 聊天创建的共享待办可见成员列表（只读，由服务端 task_member_access 填充）。 */
         @JsonInclude(JsonInclude.Include.NON_NULL) List<String> sharedMembers,
         /** 仅创建时可选携带的来源聊天会话；服务端落库后不再回传该输入字段。 */
-        @JsonInclude(JsonInclude.Include.NON_NULL) CreateNoteRequest.SourceConversation sourceConversation) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) CreateNoteRequest.SourceConversation sourceConversation,
+        /** 同父级独立子任务的持久化排序序号；顶层任务与历史记录缺省为 null。 */
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer sortOrder) {
+    /** 兼容未携带排序序号的历史构造。 */
+    public TaskDto(String id, String title, String project, String status, String pr, String owner,
+            List<String> parts, String start, String due, String waiting, String desc,
+            List<Step> steps, List<Step> subs, List<FileRef> files, List<String> docs,
+            List<TaskLink> linkTasks, List<CommentDto> comments, List<CustomProp> custom,
+            List<Activity> activity, List<ImageRef> images, String createdBy, String completedAt,
+            String groupId, String startAt, String endAt, List<PdcaCycle> pdcaCycles, String createdAt,
+            List<String> hostedPages, Long number, String subtaskVersion, String editVersion,
+            String parentTaskId, String workItemType, String schedulePeriod, String updatedAt,
+            List<String> sharedMembers, CreateNoteRequest.SourceConversation sourceConversation) {
+        this(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs,
+                files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt,
+                groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion,
+                editVersion, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers,
+                sourceConversation, null);
+    }
+
+    /** 返回携带同父级子任务排序序号的副本。 */
+    public TaskDto withSortOrder(Integer order) {
+        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc,
+                steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy,
+                completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages,
+                number, subtaskVersion, editVersion, parentTaskId, workItemType, schedulePeriod,
+                updatedAt, sharedMembers, sourceConversation, order);
+    }
+
     /** 兼容未携带共享成员与来源会话的历史构造。 */
     public TaskDto(String id, String title, String project, String status, String pr, String owner,
             List<String> parts, String start, String due, String waiting, String desc,
@@ -69,7 +97,7 @@ public record TaskDto(
                 steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy,
                 completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages,
                 number, subtaskVersion, editVersion, parentTaskId, workItemType, schedulePeriod,
-                updatedAt, normalized, sourceConversation);
+                updatedAt, normalized, sourceConversation, sortOrder);
     }
 
     /** 兼容未携带粗粒度排时的历史构造。 */
@@ -93,13 +121,13 @@ public record TaskDto(
                 steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy,
                 completedAt, groupId, newStartAt, newEndAt, pdcaCycles, createdAt, hostedPages,
                 number, subtaskVersion, editVersion, parentTaskId, workItemType, period, updatedAt,
-                sharedMembers, sourceConversation);
+                sharedMembers, sourceConversation, sortOrder);
     }
     public TaskDto withUpdatedAt(String time) {
         return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files,
                 docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt,
                 pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parentTaskId, workItemType,
-                schedulePeriod, time, sharedMembers, sourceConversation);
+                schedulePeriod, time, sharedMembers, sourceConversation, sortOrder);
     }
     /** 兼容未携带工作项类型的历史调用。 */
     public TaskDto(String id,
@@ -141,7 +169,7 @@ public record TaskDto(
     }
     /** 返回指定工作项类型的副本。 */
     public TaskDto withWorkItemType(String type) {
-        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parentTaskId, type, schedulePeriod, updatedAt, sharedMembers, sourceConversation);
+        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parentTaskId, type, schedulePeriod, updatedAt, sharedMembers, sourceConversation, sortOrder);
     }
 
 
@@ -158,7 +186,7 @@ public record TaskDto(
 
     /** 父子关系由专用接口维护，普通全文保存不接受覆盖。 */
     public TaskDto withParentTaskId(String parent) {
-        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parent, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation);
+        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parent, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation, sortOrder);
     }
 
     /** 兼容仅携带子任务版本的既有调用。 */
@@ -213,12 +241,12 @@ public record TaskDto(
 
     /** 返回携带完整编辑快照前置条件的副本。 */
     public TaskDto withEditVersion(String version) {
-        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, version, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation);
+        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, version, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation, sortOrder);
     }
 
     /** 返回携带子任务保存前置条件的副本。 */
     public TaskDto withSubtaskVersion(String version) {
-        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, version, editVersion, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation);
+        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, version, editVersion, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation, sortOrder);
     }
 
     /** 兼容尚未引入固定编号的调用；外部编号一律由服务端重算。 */
@@ -234,7 +262,7 @@ public record TaskDto(
 
     /** 返回带服务端编号与规范子任务身份的副本。 */
     public TaskDto withNumbers(Long number, List<Step> subs) {
-        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation);
+        return new TaskDto(id, title, project, status, pr, owner, parts, start, due, waiting, desc, steps, subs, files, docs, linkTasks, comments, custom, activity, images, createdBy, completedAt, groupId, startAt, endAt, pdcaCycles, createdAt, hostedPages, number, subtaskVersion, editVersion, parentTaskId, workItemType, schedulePeriod, updatedAt, sharedMembers, sourceConversation, sortOrder);
     }
 
     /** 兼容尚未引入 HTML 关联的既有调用。 */

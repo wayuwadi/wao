@@ -63,7 +63,11 @@ const { decoTask } = useDeco()
 /** 复用任务已有的持久化自定义属性，不新增一套会漂移的验收数据模型。 */
 const ACCEPTANCE_FIELD_NAMES = ['成功条件', '验收证据', '端到端耗时', '异常与恢复', '通知结果'] as const
 
-const fullChildren = computed(() => data.tasks.filter(t => t.parentTaskId === ui.openTaskId))
+const fullChildren = computed(() => {
+  const list = data.tasks.filter(t => t.parentTaskId === ui.openTaskId)
+  if (list.length < 2 || !list.some(t => typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder))) return list
+  return [...list].sort((a, b) => (a.sortOrder ?? Infinity) - (b.sortOrder ?? Infinity))
+})
 const parentTask = computed(() => task.value?.parentTaskId ? data.taskById(task.value.parentTaskId) : undefined)
 const task = computed(() => (ui.openTaskId ? data.taskById(ui.openTaskId) : undefined))
 const tv = computed(() => (task.value ? decoTask(task.value) : null))

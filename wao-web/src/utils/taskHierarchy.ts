@@ -1,5 +1,5 @@
 /** 筛选隐藏父任务时将匹配的子任务提升显示，避免结果凭空消失。 */
-export function taskTreeRows<T extends { id: string; parentTaskId?: string | null }>(tasks: T[], collapsed: string[]) {
+export function taskTreeRows<T extends { id: string; parentTaskId?: string | null; sortOrder?: number | null }>(tasks: T[], collapsed: string[]) {
   const ids = new Set(tasks.map(t => t.id))
   const children = new Map<string, T[]>()
   const roots: T[] = []
@@ -9,6 +9,17 @@ export function taskTreeRows<T extends { id: string; parentTaskId?: string | nul
       siblings.push(task)
       children.set(task.parentTaskId, siblings)
     } else roots.push(task)
+  }
+  // 同一父级存在显式持久化 sortOrder 时按 sortOrder 稳定升序，避免旧视图偏好覆盖持久化子任务顺序。
+  for (const siblings of children.values()) {
+    if (siblings.length < 2) continue
+    if (!siblings.some(item => typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder))) continue
+    const originalIndex = new Map(siblings.map((item, idx) => [item.id, idx]))
+    siblings.sort((a, b) => {
+      const ao = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Infinity
+      const bo = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Infinity
+      return ao - bo || (originalIndex.get(a.id) ?? 0) - (originalIndex.get(b.id) ?? 0)
+    })
   }
   const rows: { task: T; depth: number }[] = []
   const visited = new Set<string>()

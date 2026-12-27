@@ -10,6 +10,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class TaskHierarchyControllerTest {
@@ -37,5 +38,14 @@ class TaskHierarchyControllerTest {
         mvc.perform(post("/api/tasks/a/parent").contentType("application/json")
                 .content("{\"parentTaskId\":\"b\"}"))
                 .andExpect(status().isConflict());
+    }
+    @Test void reorderChildrenUsesSessionIdentity() throws Exception {
+        when(member.id(any())).thenReturn("member");
+        when(service.reorderChildren("p", java.util.List.of("c2", "c1"), "member")).thenReturn(java.util.List.of());
+        mvc.perform(put("/api/tasks/p/children/order").contentType("application/json")
+                .content("{\"orderedIds\":[\"c2\",\"c1\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+        verify(service).reorderChildren("p", java.util.List.of("c2", "c1"), "member");
     }
 }

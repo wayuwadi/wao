@@ -628,6 +628,19 @@ export const apiMoveTask = (task: Task, parentTaskId: string | null) =>
     parentTaskId, expectedParentTaskId: task.parentTaskId || null,
   })
 
+/** 同父级内嵌子任务持久化重排。 */
+export const apiReorderSubtasks = (taskId: string, orderedIds: string[], parentSubId?: string | null) =>
+  put<Task>(`/api/tasks/${encodeURIComponent(taskId)}/subs/order`, {
+    parentSubId: parentSubId || null,
+    orderedIds,
+  })
+
+/** 同父级独立子任务持久化重排。 */
+export const apiReorderChildTasks = (parentTaskId: string, orderedIds: string[]) =>
+  put<Task[]>(`/api/tasks/${encodeURIComponent(parentTaskId)}/children/order`, {
+    orderedIds,
+  })
+
 /** 以当前父级作为并发前置条件，移动整个目录子树。 */
 export const apiMoveKnowledgeNode = (kbId: string, node: string, parent: string, expectedParent: string, beforeSibling?: string | null) =>
   put<KnowledgeBase>(`/api/kbs/${kbId}/directory-parent`, { node, parent, expectedParent, beforeSibling })

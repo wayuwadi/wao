@@ -14,6 +14,7 @@ import { withProjectAncestors, type ProjectItemRefs } from '@/utils/projectWorkI
 import TaskOrderStatus from './TaskOrderStatus.vue'
 import { useTaskOrderStore } from '@/stores/taskOrder'
 import { taskDropAfter } from '@/utils/taskDrop'
+import { useSubtaskDragReorder } from '@/composables/subtaskDragReorder'
 import ProjectChecklistView from './ProjectChecklistView.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useMemberPreference } from '@/composables/memberPreference'
@@ -193,7 +194,23 @@ async function toggleComplete(id: string) {
 const canDragPriority = (id: string) => !customized.value && !isChild(id)
 const canDrag = (task: { id: string; contextOnly: boolean }) => !busy(task.id) && !props.selectionMode
   && (canDragPriority(task.id) || (props.allowSidebarDrop && !task.contextOnly))
-function startDrag(event: DragEvent, task: { id: string; contextOnly: boolean }) {
+const subtaskDrag = useSubtaskDragReorder({
+  refs: () => props.itemRefs,
+  siblingKeys: (identity) => {
+    const parentKey = identity.kind === 'embedded'
+      ? (identity.parentSubId ? `sub:${identity.taskId}:${identity.parentSubId}` : identity.taskId)
+      : identity.parentTaskId
+    return treeRows.value.filter(row => row.parentTaskId === parentKey).map(row => row.id)
+  },
+  disabled: (id) => props.selectionMode || busy(id) || props.oldestFollowUpFirst || false,
+})
+const canDragRow = (task: { id: string; depth: number; contextOnly: boolean }) =>
+  task.depth > 0 ? subtaskDrag.canDragItem(task.id) : canDrag(task)
+function startDrag(event: DragEvent, task: { id: string; depth: number; contextOnly: boolean }) {
+  if (task.depth > 0) {
+    if (!subtaskDrag.onDragStart(event, task.id)) event.preventDefault()
+    return
+  }
   if (!canDrag(task)) { event.preventDefault(); return }
   const id = task.id
   dragId.value = canDragPriority(id) ? id : null
@@ -203,13 +220,53 @@ function startDrag(event: DragEvent, task: { id: string; contextOnly: boolean })
   }
   if (props.allowSidebarDrop && !task.contextOnly) emit('sidebar-drag', id, event)
 }
-function endDrag() { dragId.value = null; dropTarget.value = null; orderingOver.value = null }
-function drop(priority: Priority) {
+function endDrag(event?: DragEvent) {
+  if (subtaskDrag.dragging.value) {
+    subtaskDrag.onDragEnd(event)
+    return
+  }
+  dragId.value = null; dropTarget.value = null; orderingOver.value = null
+}
+function onQuadrantDragOver(event: DragEvent, priority: Priority) {
+  if (subtaskDrag.isSubtaskDragEvent(event)) return
+  event.preventDefault()
+  dropTarget.value = priority
+}
+function drop(event: DragEvent, priority: Priority) {
+  if (subtaskDrag.isSubtaskDragEvent(event)) {
+    subtaskDrag.onDragEnd(event)
+    return
+  }
+  event.preventDefault()
   const id = dragId.value
   endDrag()
   if (id && props.tasks.some((task) => task.id === id)) void setPriority(id, priority)
 }
+function onTaskDragOver(event: DragEvent, task: { id: string; depth: number }) {
+  if (subtaskDrag.isSubtaskDragEvent(event)) {
+    subtaskDrag.onDragOver(event, task.id)
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  orderingOver.value = !props.oldestFollowUpFirst && dragId.value && dragId.value !== task.id
+    ? { id: task.id, after: taskDropAfter(event) }
+    : null
+}
+function onTaskDragLeave(event: DragEvent, task: { id: string }) {
+  if (subtaskDrag.isSubtaskDragEvent(event)) {
+    subtaskDrag.onDragLeave(event, task.id)
+    return
+  }
+  orderingOver.value = null
+}
 async function dropOnTask(event: DragEvent, target: Task) {
+  if (subtaskDrag.isSubtaskDragEvent(event)) {
+    await subtaskDrag.onDrop(event, target.id)
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
   const id = dragId.value, after = taskDropAfter(event)
   endDrag()
   const source = props.tasks.find(t => t.id === id)
@@ -244,9 +301,9 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
     </div>
     <div v-if="rules.error.value || labels.error" role="alert">{{ rules.error.value || labels.error }}<button @click="rules.retry(); labels.load()">重试</button></div><div class="quadrants" :class="{ expanded, inspecting: detail }">
       <section v-for="(section, index) in sections" v-show="(!expanded || expanded === section.priority) && detail?.column !== index % 2 + 1" :key="section.priority"
-        class="quadrant" :class="{ 'drop-target': dragId && dropTarget === section.priority }"
+        class="quadrant" :class="{ 'drop-target': dragId && !subtaskDrag.dragging.value && dropTarget === section.priority }"
         :aria-label="section.label" :style="{ '--quadrant-color': section.color }"
-        @dragover.prevent="dropTarget = section.priority" @drop.prevent="drop(section.priority)">
+        @dragover="onQuadrantDragOver($event, section.priority)" @drop="drop($event, section.priority)">
         <header>
           <span class="quadrant-dot"></span>
           <h2 :title="`${section.priority} · ${section.hint}`">{{ section.label }}</h2>
@@ -266,23 +323,28 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             :class="{
               'context-only': task.contextOnly,
               done: task.status === '已完成',
-              dragging: dragId === task.id,
+              dragging: dragId === task.id || subtaskDrag.dragging.value?.itemKey === task.id,
               selected: selectedIds.includes(task.id) || detail?.id === task.id,
               'is-subtask': task.depth > 0,
+              'is-subtask-reorderable': task.depth > 0 && subtaskDrag.canDragItem(task.id),
               'is-expanded-parent': task.hasVisibleChildren,
               'is-last-in-family': task.isLastInFamily,
               'is-parent-selected': isFamilySelected(task),
               'order-before': orderingOver?.id === task.id && !orderingOver.after,
               'order-after': orderingOver?.id === task.id && orderingOver.after,
+              'sub-order-before': subtaskDrag.over.value?.itemKey === task.id && !subtaskDrag.over.value.after,
+              'sub-order-after': subtaskDrag.over.value?.itemKey === task.id && subtaskDrag.over.value.after,
             }"
-            :draggable="canDrag(task)" @dragstart="startDrag($event, task)" @dragend="endDrag"
-            @dragover.prevent.stop="orderingOver = !oldestFollowUpFirst && dragId && dragId !== task.id ? { id: task.id, after: taskDropAfter($event) } : null"
-            @dragleave="orderingOver = null" @drop.prevent.stop="dropOnTask($event, task)">
+            :draggable="canDragRow(task)" @dragstart="startDrag($event, task)" @dragend="endDrag($event)"
+            @dragover="onTaskDragOver($event, task)"
+            @dragleave="onTaskDragLeave($event, task)" @drop="dropOnTask($event, task)">
             <span v-if="task.hasVisibleChildren" class="parent-tree-stem" aria-hidden="true" />
             <span v-if="task.guides.length" class="subtask-guides" aria-hidden="true">
               <span v-for="guide in task.guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`"
                 :style="{ '--guide-level': guide.level }" />
             </span>
+            <span v-if="task.depth > 0 && subtaskDrag.canDragItem(task.id)" class="subtask-drag-handle"
+              title="拖拽调整子任务顺序" aria-hidden="true"><i class="ri-draggable"></i></span>
             <button v-if="selectionMode" :disabled="task.contextOnly" class="quadrant-select" :aria-label="`选择任务 ${task.title}`" :aria-pressed="selectedIds.includes(task.id)"
               @click="emit('select', task.id)"><i :class="selectedIds.includes(task.id) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-blank-circle-line'"></i></button>
             <button v-else class="quadrant-complete" :aria-label="`${task.status === '已完成' ? '重新打开' : '完成任务'} ${task.title}`"
@@ -291,7 +353,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
             </button>
             <div class="quadrant-task-body" @click.self="toggleItem($event, task.id, index)" :class="{ 'has-error': data.taskSaveState(sourceId(task.id)) === 'error' }">
               <div class="quadrant-title-group" @click.self="toggleItem($event, task.id, index)">
-                <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="canDrag(task)" @click="toggleItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
+                <button class="quadrant-title" :aria-pressed="detail?.id === task.id" :draggable="task.depth === 0 && canDrag(task)" @click="toggleItem($event, task.id, index)"><i v-if="pins.has(task.id)" class="ri-pushpin-line" aria-label="已置顶" />{{ task.title }}</button>
                 <TaskBranchToggle v-if="task.descendantCount && !searching" :title="task.title" :collapsed="task.collapsed"
                   :count="task.descendantCount" :done-count="task.doneDescendantCount" @toggle="toggleFold(task.id)" />
               </div>
@@ -522,7 +584,58 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   background: transparent;
   border-color: var(--wao-subtask-guide-active);
 }
-.quadrant-task.dragging { opacity: .4; }
+.quadrant-task.dragging { opacity: .45; background: var(--wao-primary-tint); }
+.quadrant-task.sub-order-before::before {
+  content: '';
+  position: absolute;
+  left: calc(10px + var(--sub-indent));
+  right: 6px;
+  top: 0;
+  height: 2px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-primary);
+  pointer-events: none;
+  z-index: 2;
+}
+.quadrant-task.sub-order-after::after {
+  left: calc(10px + var(--sub-indent));
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-primary);
+  opacity: 1;
+  pointer-events: none;
+  z-index: 2;
+}
+.subtask-drag-handle {
+  position: absolute;
+  left: calc(var(--sub-indent) - 17px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 20px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  cursor: grab;
+  opacity: 0;
+  z-index: 1;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.subtask-drag-handle:active { cursor: grabbing; }
+.quadrant-task.is-subtask:is(:hover, :focus-within) .subtask-drag-handle,
+.quadrant-task.is-subtask.dragging .subtask-drag-handle {
+  opacity: 0.78;
+}
+.quadrant-task.is-subtask .subtask-drag-handle:hover {
+  opacity: 1;
+  color: var(--wao-primary-text);
+}
+@media (hover: none), (pointer: coarse) {
+  .subtask-drag-handle { opacity: 0.52; }
+}
 .quadrant-complete, .quadrant-select { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--quadrant-color); }
 .quadrant-select { color: var(--wao-primary-text); font-size: var(--wao-task-check-size); }
 .quadrant-task.is-subtask .quadrant-select { font-size: var(--wao-subtask-check-size); }

@@ -38,6 +38,7 @@ export function projectWorkItems(tasks: readonly Task[]) {
       const status = subtaskState(sub)
       items.push({
         id, workItemType: sub.workItemType ?? undefined, title: sub.text, number: sub.number, project: task.project, parentTaskId: parentKey,
+        sortOrder: sub.sortOrder ?? null,
         status: status === '未开始' ? '待办' : status, pr: sub.pr ?? 'P2', owner: sub.owner ?? '',
         createdBy: sub.createdBy, createdAt: sub.createdAt, updatedAt: task.updatedAt, groupId: task.groupId,
         start: sub.startAt?.slice(0, 10), startAt: sub.startAt, endAt: sub.endAt,

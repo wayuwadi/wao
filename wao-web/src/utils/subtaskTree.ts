@@ -12,7 +12,11 @@ export function subtaskRows(taskId: string, subs: TaskStep[], order: readonly st
     indices.push(idx)
     children.set(parent, indices)
   })
-  // 只排列同级索引，历史无 id 的键和持久化数组不随显示顺序改变。
+  // 持久化 sortOrder 优先；历史未重排数据回落到旧个人顺序、创建时间与编号。
+  const persistedOrder = (index: number) => {
+    const value = subs[index]!.sortOrder
+    return typeof value === 'number' && Number.isFinite(value) ? value : Infinity
+  }
   const ranks = new Map(order.map((key, index) => [key, index]))
   const rank = (index: number) => ranks.get(subs[index]!.id || `${taskId}#${index}`) ?? Infinity
   for (const siblings of children.values()) {
@@ -22,7 +26,7 @@ export function subtaskRows(taskId: string, subs: TaskStep[], order: readonly st
     const dated = times.every(Number.isFinite)
     const numbered = siblings.every(i => (subs[i]!.number ?? 0) > 0)
     const values = new Map(siblings.map((i, pos) => [i, dated ? times[pos]! : numbered ? subs[i]!.number! : 0]))
-    siblings.sort((a, b) => rank(a) - rank(b) || values.get(a)! - values.get(b)!)
+    siblings.sort((a, b) => persistedOrder(a) - persistedOrder(b) || rank(a) - rank(b) || values.get(a)! - values.get(b)! || a - b)
   }
   function visit(parent: string | null, depth: number) {
     for (const idx of children.get(parent) ?? []) {

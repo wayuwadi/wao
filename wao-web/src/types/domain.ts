@@ -147,6 +147,8 @@ export interface TaskStep {
   docs?: string[] | null
   /** 子任务评论，随任务全文保存。 */
   comments?: Comment[] | null
+  /** 同父级子任务持久化排序序号；历史未重排时为空。 */
+  sortOrder?: number | null
 }
 
 /** 子任务在表格与详情里展示的三态。 */
@@ -309,6 +311,8 @@ export interface Task {
   workItemType?: WorkItemType
   /** 完整任务的父任务；仅通过专用关系接口调整。 */
   parentTaskId?: string | null
+  /** 同父级独立子任务持久化排序序号；顶层任务与历史记录为空。 */
+  sortOrder?: number | null
   /** 完整编辑快照版本，原样回传；过期写入返回 409。 */
   editVersion?: string
   subtaskVersion?: string

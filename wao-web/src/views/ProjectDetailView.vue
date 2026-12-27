@@ -5,6 +5,7 @@ import ProjectChecklistView from '@/components/task/ProjectChecklistView.vue'
 import ProjectSubtaskControls from '@/components/ui/ProjectSubtaskControls.vue'
 import SaveHint from '@/components/ui/SaveHint.vue'
 import { projectWorkItems, subItemKey, withProjectAncestors, decodeProjectSubtaskDisplay } from '@/utils/projectWorkItems'
+import { computeReorderedSiblingIds } from '@/composables/subtaskDragReorder'
 import { useProjectItemActions } from '@/composables/projectItemActions'
 import { PROJECT_ACTION_FILTERS, matchesProjectAction, type ProjectActionFilter } from '@/utils/projectActionFilters'
 import TaskOrderStatus from '@/components/task/TaskOrderStatus.vue'
@@ -740,6 +741,36 @@ async function moveChecklistItem(sourceKey: string, targetKey: string | null, si
   }
   operationError.value = ''
   try {
+    const sourceRef = workProjection.value.refs[sourceKey]
+    const targetRef = targetKey ? workProjection.value.refs[targetKey] : undefined
+    const sameParent = sourceRef?.parentKey && sourceRef.parentKey === targetRef?.parentKey
+    if (target && side !== 'inside' && sameParent && source.subId && target.subId && source.taskId === target.taskId) {
+      const sourceSub = data.subById(source.taskId, source.subId)
+      const targetSub = data.subById(target.taskId, target.subId)
+      const parentSubId = sourceSub?.parentId || null
+      if (sourceSub && targetSub && parentSubId === (targetSub.parentId || null)) {
+        const siblingSubIds = workProjection.value.items
+          .map(item => workProjection.value.refs[item.id])
+          .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry?.subId && entry.taskId === source.taskId && entry.parentKey === sourceRef.parentKey))
+          .map(entry => entry.subId!)
+        const nextOrder = computeReorderedSiblingIds(siblingSubIds, source.subId, target.subId, side === 'after')
+        if (nextOrder) await data.reorderSubtasks(source.taskId, nextOrder, parentSubId)
+        return
+      }
+    }
+    if (target && side !== 'inside' && sameParent && !source.subId && !target.subId) {
+      const sourceTask = data.taskById(source.taskId)
+      const targetTask = data.taskById(target.taskId)
+      if (sourceTask?.parentTaskId && sourceTask.parentTaskId === targetTask?.parentTaskId) {
+        const parentId = sourceTask.parentTaskId
+        const siblingChildIds = workProjection.value.items
+          .filter(item => !workProjection.value.refs[item.id]?.subId && item.parentTaskId === parentId)
+          .map(item => item.id)
+        const nextOrder = computeReorderedSiblingIds(siblingChildIds, sourceTask.id, targetTask.id, side === 'after')
+        if (nextOrder) await data.reorderChildTasks(parentId, nextOrder)
+        return
+      }
+    }
     if (!target) {
       if (source.subId) await data.promoteSubtask(source.taskId, source.subId)
       else await data.moveTask(source.taskId, null)

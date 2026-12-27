@@ -755,4 +755,19 @@ class FlywayMigrationsTest {
                 .contains("FOREIGN KEY (member_id) REFERENCES member(id) ON DELETE CASCADE")
                 .doesNotContain("DROP TABLE", "ALTER TABLE im_participant", "ALTER TABLE im_member_client");
     }
+
+    @Test
+    void taskSubtaskSortOrderMigrationAddsNullableSortOrderAndCompositeIndex() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V259__task_subtask_sort_order.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE task")
+                .contains("ADD COLUMN sort_order INT NULL")
+                .contains("CREATE INDEX idx_task_parent_sort ON task (parent_task_id, sort_order)")
+                .doesNotContain("DROP TABLE", "DELETE FROM task", "UPDATE task");
+    }
 }
