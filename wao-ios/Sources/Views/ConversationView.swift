@@ -87,7 +87,7 @@ struct ConversationView: View {
         self.onNavigate = onNavigate
         _timeline = State(initialValue: initial ?? Timeline())
         _ready = State(initialValue: initial != nil)
-        _bots = State(initialValue: initialBots)
+        _bots = State(initialValue: chat.direct ? initialBots.filter(\.isOrcaTwin) : initialBots)
         _lastRead = State(initialValue: initialReadSeq)
     }
 
@@ -288,11 +288,19 @@ struct ConversationView: View {
         .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("好", role: .cancel) {}
         }
-        .task(id: chat.id) {
-            guard !chat.direct else { return }
+        .task(id: "\(chat.id)-\(status.isSelfChat)") {
+            guard !status.isSelfChat else {
+                bots = []
+                return
+            }
             if let fetched = try? await space.api.groupBots(chat.id) {
-                bots = fetched
-                space.storeBots(fetched, in: chat.id)
+                let effective = OrcaTwinPresentation.visibleBots(
+                    fetched,
+                    isDirect: chat.direct,
+                    isSelfChat: status.isSelfChat
+                )
+                bots = effective
+                space.storeBots(effective, in: chat.id)
             }
         }
         .sheet(isPresented: $showingPresenceDetail) {
@@ -316,10 +324,16 @@ struct ConversationView: View {
             GroupTwinsSheet(
                 roomId: chat.id,
                 roomTitle: chat.name,
+                isDirect: chat.direct,
+                peerName: status.peer?.name ?? chat.name,
                 initialBots: bots,
                 people: space.participants(in: chat.id)
             ) { updated in
-                bots = updated
+                bots = OrcaTwinPresentation.visibleBots(
+                    updated,
+                    isDirect: chat.direct,
+                    isSelfChat: status.isSelfChat
+                )
             }
             .preferredColorScheme(.light)
         }
@@ -359,6 +373,16 @@ struct ConversationView: View {
                         }
                         .accessibilityLabel("群数字分身")
                         .accessibilityIdentifier("groupTwinsButton")
+                    } else if !status.isSelfChat {
+                        Button {
+                            focused = false
+                            emojis = false
+                            showingGroupTwins = true
+                        } label: {
+                            Image(systemName: "sparkles")
+                        }
+                        .accessibilityLabel("数字分身")
+                        .accessibilityIdentifier("directTwinsButton")
                     }
                     Button { focused = false; searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("查找聊天记录").disabled(requesting)
@@ -610,6 +634,9 @@ struct ConversationView: View {
                 if let scrollID { proxy.scrollTo(scrollID, anchor: .top); self.scrollID = nil }
             }
             .onChange(of: focused) { if focused && atEnd { jump += 1 } }
+            .onChange(of: activeMention != nil) {
+                if activeMention != nil { jump += 1 }
+            }
         }
     }
 
@@ -1004,6 +1031,8 @@ struct ConversationView: View {
         return ChatMentionEngine.candidates(
             query: mention.query,
             isGroup: !chat.direct,
+            isDirect: chat.direct,
+            isSelfChat: status.isSelfChat,
             bots: bots,
             participants: space.participants(in: chat.id),
             me: space.me
@@ -1019,7 +1048,10 @@ struct ConversationView: View {
         OrcaTwinPresentation.followupTwin(
             for: quotedMessageTarget,
             groupBots: bots,
-            isGroup: !chat.direct
+            isGroup: !chat.direct,
+            isDirect: chat.direct,
+            isSelfChat: status.isSelfChat,
+            viewerId: space.me
         )
     }
 
@@ -1070,14 +1102,30 @@ struct ConversationView: View {
 
     private var composer: some View {
         let candidates = mentionCandidates
+        let showAddDirectTwinGuide = ChatMentionEngine.shouldShowDirectTwinEmptyGuide(
+            isDirect: chat.direct,
+            isSelfChat: status.isSelfChat,
+            bots: bots
+        )
         return VStack(spacing: 8) {
             if let quote = draft.quote {
                 composerQuoteBar(quote: quote)
             }
-            if activeMention != nil && !candidates.isEmpty {
-                ChatMentionPickerView(roomId: chat.id, candidates: candidates) { candidate in
-                    selectMention(candidate)
-                }
+            if activeMention != nil && (!candidates.isEmpty || showAddDirectTwinGuide) {
+                ChatMentionPickerView(
+                    roomId: chat.id,
+                    isDirect: chat.direct,
+                    candidates: candidates,
+                    showAddTwinGuide: showAddDirectTwinGuide,
+                    onSelect: { candidate in
+                        selectMention(candidate)
+                    },
+                    onAddTwin: {
+                        focused = false
+                        emojis = false
+                        showingGroupTwins = true
+                    }
+                )
             }
             if !draft.media.isEmpty {
                 stagedMediaStrip

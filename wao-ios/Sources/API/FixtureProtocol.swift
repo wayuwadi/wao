@@ -316,6 +316,138 @@ final class FixtureProtocol: URLProtocol {
             ] as Object
         ]
     ]
+    private static let directOrcaTwin = ProcessInfo.processInfo.arguments.contains("-directOrcaTwin")
+    private static let directOrcaTwinScene: String = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-directOrcaTwinScene"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return "status"
+    }()
+    private static var directBotsFixture: [Object] = [
+        [
+            "id": "dbot_mine",
+            "name": "娃哥·分身",
+            "description": "Orca 数字分身 · 私聊 @ 召唤",
+            "avatarColor": "#4358d6",
+            "avatarVersion": 0,
+            "botKind": "orca_twin",
+            "ownerMemberId": "demo",
+            "ownerName": "阿林",
+            "orcaBotId": "bot_dev_1",
+            "preferredNodeId": "mac_home_1111",
+            "preferredNodeLabel": "Home-Mac",
+            "invokePolicy": "owner_only",
+            "allowedMemberIds": [],
+            "paused": false,
+            "online": true,
+            "onlineState": "online",
+            "canInvoke": true
+        ],
+        [
+            "id": "dbot_peer",
+            "name": "设计·分身",
+            "description": "Orca 数字分身 · 私聊 @ 召唤",
+            "avatarColor": "#6b7280",
+            "avatarVersion": 0,
+            "botKind": "orca_twin",
+            "ownerMemberId": "peer",
+            "ownerName": "小雨",
+            "orcaBotId": "bot_design_1",
+            "preferredNodeId": NSNull(),
+            "preferredNodeLabel": NSNull(),
+            "invokePolicy": "owner_only",
+            "allowedMemberIds": NSNull(),
+            "paused": false,
+            "online": true,
+            "onlineState": "online",
+            "canInvoke": false
+        ],
+        [
+            "id": "dbot_webhook_hidden",
+            "name": "普通通知机器人",
+            "description": "不应在双人私聊暴露",
+            "avatarColor": "#9ca3af",
+            "avatarVersion": 0,
+            "botKind": "webhook",
+            "paused": false,
+            "online": false,
+            "canInvoke": false
+        ]
+    ]
+    private static let directOrcaTwinStatusMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "peer", "author": "小雨",
+            "body": "下午我们把双人私聊数字分身的联调清单过一遍？",
+            "createdAt": "2026-12-27T14:10:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "demo", "author": "阿林",
+            "body": "@娃哥·分身 帮我整理一下本次双人私聊联调的 4 项验收要点",
+            "createdAt": "2026-12-27T14:11:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 3, "senderId": "bot:dbot_mine", "author": "娃哥·分身",
+            "body": "正在调研整理中…",
+            "createdAt": "2026-12-27T14:11:03", "revision": 1, "recalled": false,
+            "meta": [
+                "kind": "orca_twin",
+                "state": "running",
+                "dispatchId": "disp_direct_run_1",
+                "groupBotId": "dbot_mine",
+                "orcaBotId": "bot_dev_1",
+                "botName": "娃哥·分身",
+                "ownerMemberId": "demo",
+                "requesterId": "demo",
+                "targetSeq": 2,
+                "cancellable": true,
+                "retryable": false,
+                "nodeLabel": "Home-Mac"
+            ] as Object
+        ]
+    ]
+    private static let directOrcaTwinCardBody = """
+    ### 双人私聊接入数字分身联调清单
+
+    已结合服务端与 iOS 端契约核对完毕，双人私聊接入数字分身核心确认项如下：
+
+    - **仅暴露数字分身**：双人私聊加载机器人列表时严格过滤仅保留 `orca_twin`，普通 Webhook 机器人绝不展示。
+    - **顶栏平衡不挤压**：保留 PR #335 居中昵称、状态胶囊与「状态与节奏」弹窗，393pt 窄屏顶栏保持舒展。
+    - **两档唤醒权限**：支持「仅我可唤醒（默认）」与「允许小雨一起唤醒」，仅分身主人可修改权限、暂停或移出。
+    - **首次 @ 快捷引导**：当前会话尚无数字分身时输入 `@`，补全浮层底部直接展示「+ 接入我的 Orca 数字分身」。
+    - **双方共享与免 @ 续聊**：执行状态气泡与 >300 字可折叠成果卡双方共享可见；授权方引用分身消息免 @ 续聊，未授权方引用按普通对话发送。
+    - **隐私与零回归**：群聊数字分身、自我对话空间及状态与节奏弹窗均保持零回归，延续全局浅色锁定。
+    """
+    private static let directOrcaTwinCardMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "demo", "author": "阿林",
+            "body": "@娃哥·分身 输出一份双人私聊数字分身联调清单",
+            "createdAt": "2026-12-27T14:15:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "bot:dbot_mine", "author": "娃哥·分身",
+            "body": directOrcaTwinCardBody,
+            "createdAt": "2026-12-27T14:15:18", "revision": 2, "recalled": false,
+            "meta": [
+                "kind": "orca_twin",
+                "state": "succeeded",
+                "dispatchId": "disp_direct_card_1",
+                "groupBotId": "dbot_mine",
+                "orcaBotId": "bot_dev_1",
+                "botName": "娃哥·分身",
+                "ownerMemberId": "demo",
+                "requesterId": "demo",
+                "targetSeq": 1,
+                "autoFollowup": false,
+                "cancellable": false,
+                "retryable": false,
+                "charCount": 368,
+                "collapsible": true,
+                "cardTitle": "双人私聊接入数字分身联调清单",
+                "cardSummary": "覆盖权限两档、首次引导、共享成果卡与引用免 @ 续聊"
+            ] as Object
+        ]
+    ]
     private static let gallery = ProcessInfo.processInfo.arguments.contains("-gallery")
     private static let chatPhotos = ProcessInfo.processInfo.arguments.contains("-chatPhotos")
     private static var sentPhoto: ChatDraft?
@@ -962,12 +1094,28 @@ final class FixtureProtocol: URLProtocol {
             ] as Object])
         case ("GET", "/api/conversations/group/bots"):
             return (200, groupOrcaTwin ? groupBotsFixture : [])
-        case ("POST", "/api/conversations/group/bots"):
-            let newId = "gbot_new_\(groupBotsFixture.count + 1)"
+        case ("GET", "/api/conversations/chat/bots"):
+            guard directOrcaTwin else { return (200, [] as [Object]) }
+            if directOrcaTwinScene == "empty" {
+                return (200, [
+                    [
+                        "id": "dbot_webhook_only",
+                        "name": "普通通知机器人",
+                        "botKind": "webhook",
+                        "paused": false,
+                        "online": false,
+                        "canInvoke": false
+                    ] as Object
+                ])
+            }
+            return (200, directBotsFixture)
+        case ("POST", "/api/conversations/group/bots"), ("POST", "/api/conversations/chat/bots"):
+            let isDirectPath = path.contains("/chat/")
+            let newId = (isDirectPath ? "dbot_new_" : "gbot_new_") + String((isDirectPath ? directBotsFixture.count : groupBotsFixture.count) + 1)
             let created: Object = [
                 "id": newId,
                 "name": json["name"] as? String ?? "新分身",
-                "description": json["description"] as? String ?? "Orca 数字分身 · 群内 @ 召唤",
+                "description": json["description"] as? String ?? (isDirectPath ? "Orca 数字分身 · 私聊 @ 召唤" : "Orca 数字分身 · 群内 @ 召唤"),
                 "avatarColor": json["avatarColor"] as? String ?? "#4358d6",
                 "avatarVersion": 0,
                 "botKind": json["botKind"] as? String ?? "orca_twin",
@@ -983,9 +1131,17 @@ final class FixtureProtocol: URLProtocol {
                 "onlineState": "online",
                 "canInvoke": true
             ]
-            groupBotsFixture.append(created)
+            if isDirectPath { directBotsFixture.append(created) } else { groupBotsFixture.append(created) }
             return (200, ["id": newId, "token": NSNull(), "profile": created] as Object)
         case ("GET", "/api/conversations/chat/messages"), ("GET", "/api/conversations/group/messages"):
+            if path.contains("/chat/"), directOrcaTwin {
+                if directOrcaTwinScene == "card" {
+                    return (200, ["messages": directOrcaTwinCardMessages, "attachments": [] as [Object], "reactions": [] as [Object], "conversions": [] as [Object]])
+                }
+                if directOrcaTwinScene == "status" {
+                    return (200, ["messages": directOrcaTwinStatusMessages, "attachments": [] as [Object], "reactions": [] as [Object], "conversions": [] as [Object]])
+                }
+            }
             if path.contains("/group/"), groupOrcaTwin {
                 let items = groupOrcaTwinScene == "card" ? groupOrcaTwinCardMessages : groupOrcaTwinStatusMessages
                 return (200, ["messages": items, "attachments": [] as [Object], "reactions": [] as [Object], "conversions": [] as [Object]])
@@ -1060,24 +1216,33 @@ final class FixtureProtocol: URLProtocol {
         case (_, "/api/expired"): return (401, NSNull())
         default: break
         }
-        if method == "PUT", path.hasPrefix("/api/conversations/group/bots/") {
+        if method == "PUT", (path.hasPrefix("/api/conversations/group/bots/") || path.hasPrefix("/api/conversations/chat/bots/")) {
+            let isDirectPath = path.contains("/chat/")
             let botId = String(path.split(separator: "/").last ?? "")
-            guard let idx = groupBotsFixture.firstIndex(where: { ($0["id"] as? String) == botId }) else {
+            var list = isDirectPath ? directBotsFixture : groupBotsFixture
+            guard let idx = list.firstIndex(where: { ($0["id"] as? String) == botId }) else {
                 return (404, NSNull())
             }
-            var item = groupBotsFixture[idx]
+            var item = list[idx]
             for key in ["name", "description", "avatarColor", "preferredNodeId", "invokePolicy", "allowedMemberIds", "paused"] {
                 if let val = json[key] { item[key] = val }
             }
-            groupBotsFixture[idx] = item
+            list[idx] = item
+            if isDirectPath { directBotsFixture = list } else { groupBotsFixture = list }
             return (200, item)
         }
-        if method == "DELETE", path.hasPrefix("/api/conversations/group/bots/") {
+        if method == "DELETE", (path.hasPrefix("/api/conversations/group/bots/") || path.hasPrefix("/api/conversations/chat/bots/")) {
+            let isDirectPath = path.contains("/chat/")
             let botId = String(path.split(separator: "/").last ?? "")
-            groupBotsFixture.removeAll { ($0["id"] as? String) == botId }
+            if isDirectPath {
+                directBotsFixture.removeAll { ($0["id"] as? String) == botId }
+            } else {
+                groupBotsFixture.removeAll { ($0["id"] as? String) == botId }
+            }
             return (200, NSNull())
         }
-        if method == "POST", path.hasPrefix("/api/conversations/group/orca-twins/dispatches/"),
+        if method == "POST",
+           (path.hasPrefix("/api/conversations/group/orca-twins/dispatches/") || path.hasPrefix("/api/conversations/chat/orca-twins/dispatches/")),
            path.hasSuffix("/cancel") || path.hasSuffix("/retry") {
             let parts = path.split(separator: "/").map(String.init)
             let dispatchId = parts.count >= 6 ? parts[5] : "disp"

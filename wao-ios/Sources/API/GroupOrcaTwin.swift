@@ -59,6 +59,50 @@ enum GroupBotInvokePolicy: String, Codable, Equatable, CaseIterable {
             return "适合完全信任的小群；切换需二次确认，回复仍受隐私脱敏保护"
         }
     }
+
+    static var directCases: [GroupBotInvokePolicy] { [.ownerOnly, .allMembers] }
+
+    var normalizedForDirect: GroupBotInvokePolicy {
+        self == .ownerOnly ? .ownerOnly : .allMembers
+    }
+
+    private static func resolvedPeerName(_ peerName: String?) -> String {
+        let trimmed = peerName?.trimmed ?? ""
+        return trimmed.isEmpty ? "对方" : trimmed
+    }
+
+    func displayLabel(isDirect: Bool, peerName: String?, isOwner: Bool = true) -> String {
+        guard isDirect else { return label }
+        let peer = Self.resolvedPeerName(peerName)
+        switch self {
+        case .ownerOnly:
+            return isOwner ? "仅我可唤醒" : "仅主人可唤醒"
+        case .whitelist, .allMembers:
+            return isOwner ? "允许 \(peer) 一起唤醒" : "双方均可唤醒"
+        }
+    }
+
+    func pickerLabel(isDirect: Bool, peerName: String?) -> String {
+        guard isDirect else { return shortLabel }
+        let peer = Self.resolvedPeerName(peerName)
+        switch self {
+        case .ownerOnly:
+            return "仅我可唤醒（默认）"
+        case .whitelist, .allMembers:
+            return "允许 \(peer) 一起唤醒"
+        }
+    }
+
+    func displayDescription(isDirect: Bool, peerName: String?) -> String {
+        guard isDirect else { return description }
+        let peer = Self.resolvedPeerName(peerName)
+        switch self {
+        case .ownerOnly:
+            return "仅本人可 @ 召唤或引用续聊，\(peer)仅可查看共享结果"
+        case .whitelist, .allMembers:
+            return "允许 \(peer) 在当前会话中 @ 召唤或引用续聊，回复仍受隐私脱敏保护"
+        }
+    }
 }
 
 struct ChatBotProfile: Codable, Equatable, Identifiable {
@@ -161,6 +205,16 @@ struct ChatBotProfile: Codable, Equatable, Identifiable {
     func isOwned(by memberId: String) -> Bool {
         guard !memberId.isEmpty, let ownerMemberId else { return false }
         return ownerMemberId == memberId
+    }
+
+    func canBeInvoked(by viewerId: String?) -> Bool {
+        guard isOrcaTwin, !paused else { return false }
+        if canInvoke { return true }
+        guard let viewerId, !viewerId.isEmpty else { return false }
+        if isOwned(by: viewerId) { return true }
+        if invokePolicy == .allMembers { return true }
+        if invokePolicy == .whitelist, let allowed = allowedMemberIds, allowed.contains(viewerId) { return true }
+        return false
     }
 }
 
@@ -450,16 +504,54 @@ enum OrcaTwinPresentation {
         return clean.isEmpty ? raw.trimmed : clean
     }
 
+    static func visibleBots(
+        _ bots: [ChatBotProfile],
+        isDirect: Bool,
+        isSelfChat: Bool
+    ) -> [ChatBotProfile] {
+        guard !isSelfChat else { return [] }
+        return isDirect ? bots.filter(\.isOrcaTwin) : bots
+    }
+
+    static func canRemoveTwin(
+        _ bot: ChatBotProfile,
+        viewerId: String,
+        isDirect: Bool,
+        canManageGroup: Bool
+    ) -> Bool {
+        if isDirect {
+            return bot.isOwned(by: viewerId)
+        }
+        return bot.isOwned(by: viewerId) || canManageGroup
+    }
+
+    static func normalizeErrorMessage(_ raw: String, isDirect: Bool) -> String {
+        guard isDirect else { return raw }
+        return raw
+            .replacingOccurrences(of: "本群", with: "当前会话")
+            .replacingOccurrences(of: "群内", with: "当前会话")
+    }
+
     static func followupTwin(
         for target: Message?,
         groupBots: [ChatBotProfile],
-        isGroup: Bool
+        isGroup: Bool,
+        isDirect: Bool = false,
+        isSelfChat: Bool = false,
+        viewerId: String? = nil
     ) -> (id: String, name: String)? {
-        guard isGroup, let msg = target, !msg.recalled else { return nil }
+        guard !isSelfChat, (isGroup || isDirect), let msg = target, !msg.recalled else { return nil }
         let twins = groupBots.filter(\.isOrcaTwin)
         if let meta = msg.meta, meta.kind == "orca_twin", let botId = meta.groupBotId, !botId.isEmpty {
             let live = twins.first { $0.id == botId }
             if live?.paused == true { return nil }
+            if isDirect {
+                if let live {
+                    guard live.canBeInvoked(by: viewerId) else { return nil }
+                } else {
+                    guard let viewerId, !viewerId.isEmpty, meta.ownerMemberId == viewerId else { return nil }
+                }
+            }
             let rawName = live?.name.trimmed.isEmpty == false
                 ? live?.name
                 : (meta.botName?.trimmed.isEmpty == false ? meta.botName : msg.author)
@@ -468,6 +560,7 @@ enum OrcaTwinPresentation {
         if msg.senderId.hasPrefix("bot:") {
             let botId = String(msg.senderId.dropFirst(4))
             if let live = twins.first(where: { $0.id == botId && !$0.paused }) {
+                if isDirect && !live.canBeInvoked(by: viewerId) { return nil }
                 return (live.id, live.name)
             }
         }
@@ -551,16 +644,27 @@ enum ChatMentionEngine {
         return ChatMentionQuery(from: from, to: clampedCaret, query: query)
     }
 
+    static func shouldShowDirectTwinEmptyGuide(
+        isDirect: Bool,
+        isSelfChat: Bool,
+        bots: [ChatBotProfile]
+    ) -> Bool {
+        isDirect && !isSelfChat && bots.filter(\.isOrcaTwin).isEmpty
+    }
+
     static func candidates(
         query: String,
         isGroup: Bool,
+        isDirect: Bool = false,
+        isSelfChat: Bool = false,
         bots: [ChatBotProfile],
         participants: [Inbox.Person],
         me: String
     ) -> [ChatMentionCandidate] {
         let q = query.trimmed.lowercased()
+        let includeTwins = isGroup || (isDirect && !isSelfChat)
         let twinItems: [ChatMentionCandidate]
-        if isGroup {
+        if includeTwins {
             twinItems = bots
                 .filter { $0.isOrcaTwin && (q.isEmpty || $0.name.lowercased().contains(q)) }
                 .sorted { lhs, rhs in
