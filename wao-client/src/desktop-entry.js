@@ -277,6 +277,13 @@ export function createLookupWindowProps({ win = getCurrentWindow(), call = invok
   }
 }
 
+export function createQuickNoteBridgeProps({ call = invoke } = {}) {
+  return {
+    control: action => call('quick_note_control', { action }),
+    openNotes: closeSelf => call('quick_note_open_notes', { closeSelf: Boolean(closeSelf) }),
+  }
+}
+
 if (!globalThis.__WAO_SKIP_DESKTOP_ENTRY_BOOT__) {
 // Suppress WebKit's menu even when a control stops bubbling. Keep dispatching
 // the event so the workspace and editors can still show their own actions.
@@ -324,12 +331,12 @@ if (params.has('drawingWindow') && location.protocol !== 'waochat:' && getCurren
   }
 } else if (params.has('quickNoteWindow') && location.protocol !== 'waochat:' && getCurrentWindow().label.startsWith('quick-note-')) {
   const label = getCurrentWindow().label
-  const control = action => invoke('quick_note_control', { action })
+  const { control, openNotes } = createQuickNoteBridgeProps({ call: invoke })
   // Even a failed load must acknowledge lock and update requests.
   let prepareNote = async () => true
   protectUiWindow(label, upgrade => prepareNote(upgrade))
   void import('../../wao-web/src/components/notes/quickNoteEntry').then(({ mountQuickNote }) =>
-    mountQuickNote(label.slice(-36), control, save => { prepareNote = save })
+    mountQuickNote(label.slice(-36), control, save => { prepareNote = save }, openNotes)
   ).catch(async () => {
     const retry = document.createElement('button')
     retry.textContent = '暂时无法打开小记，点击重试'

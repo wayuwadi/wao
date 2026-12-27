@@ -113,6 +113,9 @@ function legacyPetOpen(event: StorageEvent) {
 function openChat() {
   void router.push('/communication')
 }
+function openNotes() {
+  void router.push('/notes')
+}
 function openLookupPanel(payload: { text: string }) {
   const trimmed = payload.text.trim()
   const target = trimmed ? { path: '/lookup', query: { q: trimmed } } : { path: '/lookup' }
@@ -135,6 +138,7 @@ onMounted(() => {
   window.addEventListener(SESSION_EXPIRED_EVENT, recoverSession)
   window.addEventListener('wao-workspace-reload', reloadWorkspace)
   window.addEventListener('wao-open-chat', openChat)
+  window.addEventListener('wao-open-notes', openNotes)
   window.addEventListener('wao-open-task', openTask)
   window.addEventListener('storage', legacyPetOpen)
 })
@@ -145,6 +149,7 @@ onBeforeUnmount(() => {
   window.removeEventListener(SESSION_EXPIRED_EVENT, recoverSession)
   window.removeEventListener('wao-workspace-reload', reloadWorkspace)
   window.removeEventListener('wao-open-chat', openChat)
+  window.removeEventListener('wao-open-notes', openNotes)
   window.removeEventListener('wao-open-task', openTask)
   window.removeEventListener('storage', legacyPetOpen)
 })

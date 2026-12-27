@@ -3017,6 +3017,7 @@ pub fn run() {
             desktop_idle_seconds,
             screenshot::screenshot_preferences,
             quick_note::quick_note_control,
+            quick_note::quick_note_open_notes,
             #[cfg(target_os = "macos")]
             orca_picker::orca_picker_control,
             #[cfg(not(target_os = "macos"))]

@@ -94,3 +94,32 @@ it('主窗口拒绝未就绪的内存保存，使用工作区小记接口，传�
     expect(add).toHaveBeenCalledWith('正文', '', 'id-1', request.content, ['想法'], { autoPolishDisabled: true })
   } finally { bridge.close(); close() }
 })
+
+it('收到 wao-note-open-all 时先同步落盘草稿再调用 openNotes，卸载后移除监听并兜底异常', async () => {
+  const bridge = connectQuickNote(crypto.randomUUID())
+  const observedDrafts: Array<string | null> = []
+  const openNotes = vi.fn(async (_closeSelf: boolean) => {
+    observedDrafts.push(readNoteDraft('wao-quick-note-draft-v1:fixture:mac-quick'))
+  })
+  const panel = mount(QuickNoteWindow, {
+    props: { bridge, control: vi.fn().mockResolvedValue(undefined), openNotes },
+    global: { stubs: { MarkdownEditor: Editor } },
+  })
+  try {
+    await flushPromises()
+    await panel.get('textarea').setValue('跳转前尚未保存的小记')
+    window.dispatchEvent(new CustomEvent('wao-note-open-all', { detail: { closeSelf: true } }))
+    expect(openNotes).toHaveBeenNthCalledWith(1, true)
+    expect(observedDrafts[0]).toContain('跳转前尚未保存的小记')
+
+    openNotes.mockRejectedValueOnce(new Error('ipc failed'))
+    window.dispatchEvent(new CustomEvent('wao-note-open-all', { detail: { closeSelf: false } }))
+    await flushPromises()
+    expect(openNotes).toHaveBeenNthCalledWith(2, false)
+  } finally {
+    panel.unmount()
+    bridge.close()
+  }
+  window.dispatchEvent(new CustomEvent('wao-note-open-all', { detail: { closeSelf: true } }))
+  expect(openNotes).toHaveBeenCalledTimes(2)
+})

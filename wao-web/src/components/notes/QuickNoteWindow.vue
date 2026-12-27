@@ -4,7 +4,11 @@ import { usePreferenceStore } from '@/stores/preferences'
 import NoteComposer from './NoteComposer.vue'
 import type { QuickNoteBridge } from './quickNoteBridge'
 
-const props = defineProps<{ bridge: QuickNoteBridge; control: (action: string) => Promise<void> }>()
+const props = defineProps<{
+  bridge: QuickNoteBridge
+  control: (action: string) => Promise<void>
+  openNotes?: (closeSelf: boolean) => Promise<void>
+}>()
 const preferences = usePreferenceStore()
 const composer = ref<InstanceType<typeof NoteComposer>>()
 const focusRequest = ref(0)
@@ -31,13 +35,21 @@ function hide() {
   flushDraft()
   void props.control('hide')
 }
+function openAllNotes(event: Event) {
+  flushDraft()
+  const detail = (event as CustomEvent<{ closeSelf?: boolean } | null>).detail
+  const closeSelf = detail?.closeSelf !== false
+  void Promise.resolve(props.openNotes?.(closeSelf)).catch(() => {})
+}
 onMounted(() => {
   window.addEventListener('wao-note-focus', refresh)
   window.addEventListener('wao-note-hide', flushDraft)
+  window.addEventListener('wao-note-open-all', openAllNotes)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('wao-note-focus', refresh)
   window.removeEventListener('wao-note-hide', flushDraft)
+  window.removeEventListener('wao-note-open-all', openAllNotes)
 })
 defineExpose({ flushDraft, saveForUpgrade })
 </script>

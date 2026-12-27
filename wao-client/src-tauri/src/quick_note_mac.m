@@ -93,6 +93,8 @@ static void wao_note_detach_undo_bridge(WKWebView *editor) {
 // The original Tauri window stays hidden. A nonactivating panel can take keyboard
 // focus over another app's full-screen Space without activating the WAO workspace.
 @interface WAONotePanel : NSPanel <NSWindowDelegate>
+@property(nonatomic, strong) NSView *accessoryBar;
+@property(nonatomic, strong) NSButton *openAll;
 @property(nonatomic, strong) NSButton *pin;
 @property(nonatomic, weak) WKWebView *editor;
 @property(nonatomic) BOOL presenting;
@@ -220,19 +222,59 @@ static void addNoteGrips(NSView *content) {
     editor.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.contentView addSubview:editor];
     addNoteGrips(self.contentView);
+    self.openAll = [NSButton buttonWithTitle:@"全部小记" target:self action:@selector(openAllNotes:)];
+    self.openAll.bordered = NO;
+    self.openAll.image = [NSImage imageWithSystemSymbolName:@"arrow.up.right.square" accessibilityDescription:nil];
+    self.openAll.imagePosition = NSImageLeading;
+    self.openAll.alignment = NSTextAlignmentLeft;
+    self.openAll.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightSemibold];
+    self.openAll.contentTintColor = NSColor.secondaryLabelColor;
+    self.openAll.toolTip = @"打开知识库小记页面，查看全部小记";
+    self.openAll.accessibilityLabel = @"打开全部小记";
+    self.openAll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.openAll setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self.openAll setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+
     self.pin = [NSButton buttonWithTitle:@"" target:self action:@selector(togglePin:)];
     self.pin.bordered = NO;
     [self.pin setButtonType:NSButtonTypePushOnPushOff];
     self.pin.imagePosition = NSImageLeading;
     self.pin.alignment = NSTextAlignmentLeft;
     self.pin.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightSemibold];
-    self.pin.frame = NSMakeRect(0, 0, 72, 24);
+    self.pin.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.pin setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self.pin setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    self.accessoryBar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 160, 24)];
+    [self.accessoryBar addSubview:self.openAll];
+    [self.accessoryBar addSubview:self.pin];
+    NSLayoutConstraint *leading = [self.openAll.leadingAnchor constraintEqualToAnchor:self.accessoryBar.leadingAnchor constant:4.0];
+    leading.priority = NSLayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.openAll.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.accessoryBar.leadingAnchor constant:4.0],
+        leading,
+        [self.pin.leadingAnchor constraintEqualToAnchor:self.openAll.trailingAnchor constant:8.0],
+        [self.pin.trailingAnchor constraintEqualToAnchor:self.accessoryBar.trailingAnchor constant:-8.0],
+        [self.openAll.centerYAnchor constraintEqualToAnchor:self.accessoryBar.centerYAnchor],
+        [self.pin.centerYAnchor constraintEqualToAnchor:self.accessoryBar.centerYAnchor],
+        [self.openAll.heightAnchor constraintEqualToConstant:24.0],
+        [self.pin.heightAnchor constraintEqualToConstant:24.0],
+    ]];
+
     [self updatePinAppearance];
     NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
     accessory.layoutAttribute = NSLayoutAttributeRight;
-    accessory.view = self.pin;
+    accessory.view = self.accessoryBar;
     [self addTitlebarAccessoryViewController:accessory];
     return self;
+}
+
+- (void)updateAccessoryLayout {
+    if (!self.accessoryBar) return;
+    CGFloat openAllWidth = ceil(self.openAll.intrinsicContentSize.width);
+    CGFloat pinWidth = ceil(self.pin.intrinsicContentSize.width);
+    [self.accessoryBar setFrameSize:NSMakeSize(openAllWidth + pinWidth + 20.0, 24.0)];
+    [self.accessoryBar layoutSubtreeIfNeeded];
 }
 
 - (void)updatePinAppearance {
@@ -242,6 +284,18 @@ static void addNoteGrips(NSView *content) {
     self.pin.contentTintColor = pinned ? NSColor.systemBlueColor : NSColor.secondaryLabelColor;
     self.pin.toolTip = pinned ? @"取消置顶" : @"置顶，切换应用时保留小记";
     self.pin.accessibilityLabel = pinned ? @"已置顶，点击取消置顶" : @"置顶快速小记";
+    [self updateAccessoryLayout];
+}
+
+- (void)openAllNotes:(NSButton *)sender {
+    (void)sender;
+    WKWebView *editor = self.editor;
+    if (!editor) return;
+    BOOL closeSelf = self.pin.state != NSControlStateValueOn;
+    NSString *script = closeSelf
+        ? @"window.dispatchEvent(new CustomEvent('wao-note-open-all', { detail: { closeSelf: true } }));void 0"
+        : @"window.dispatchEvent(new CustomEvent('wao-note-open-all', { detail: { closeSelf: false } }));void 0";
+    [editor evaluateJavaScript:script completionHandler:nil];
 }
 
 - (void)togglePin:(NSButton *)sender {

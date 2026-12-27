@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { requireSessionRecovery, resumeSessionRequests } from '@/utils/sessionRecovery'
 
 import { shallowMount } from '@vue/test-utils'
@@ -64,5 +65,33 @@ describe('App', () => {
     session.account = { member: { id: 'second' } } as never
     expect(useToastHost().items).toHaveLength(0)
     wrapper.unmount()
+  })
+  it('收到 wao-open-notes 时跳转至 /notes 并在卸载后移除监听', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/notes', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+    const pushSpy = vi.spyOn(router, 'push')
+    const wrapper = shallowMount(App, {
+      global: {
+        plugins: [createPinia(), router],
+        stubs: ['RouterView'],
+        renderStubDefaultSlot: true,
+      },
+    })
+    try {
+      window.dispatchEvent(new CustomEvent('wao-open-notes'))
+      expect(pushSpy).toHaveBeenCalledTimes(1)
+      expect(pushSpy).toHaveBeenLastCalledWith('/notes')
+    } finally {
+      wrapper.unmount()
+    }
+    window.dispatchEvent(new CustomEvent('wao-open-notes'))
+    expect(pushSpy).toHaveBeenCalledTimes(1)
   })
 })
