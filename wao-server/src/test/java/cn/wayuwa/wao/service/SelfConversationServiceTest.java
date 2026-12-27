@@ -179,7 +179,7 @@ class SelfConversationServiceTest {
     }
 
     @Test
-    void selfChatSupportsOrcaTwinBotsWhileNormalDirectStillRejectsBotsAndSelfChatRejectsWebhook() {
+    void selfChatAndNormalDirectSupportOrcaTwinBotsOnlyAndRejectWebhook() {
         String selfRoom = "self-room-id";
         String normalDirectRoom = "pair-room-id";
         when(db.access(selfRoom, "me")).thenReturn(new Access(0, 1, "me", true, false, "direct", true));
@@ -191,12 +191,16 @@ class SelfConversationServiceTest {
         BotRow twinRow = new BotRow("bot-1", "我的分身", "个人分身", "#14748a", 0,
                 GroupOrcaTwinService.BOT_KIND_ORCA_TWIN, "me", "我", "orca-bot-1",
                 null, GroupOrcaTwinService.POLICY_OWNER_ONLY, null, false);
+        BotRow legacyWebhookRow = new BotRow("hook-1", "遗留通知", "Webhook", "#7957ed", 0,
+                GroupOrcaTwinService.BOT_KIND_WEBHOOK, null, null, null,
+                null, null, null, false);
         when(db.botRows(selfRoom)).thenReturn(List.of(twinRow));
+        when(db.botRows(normalDirectRoom)).thenReturn(List.of(twinRow, legacyWebhookRow));
         when(groupOrcaTwins.hydrateBots("me", List.of(twinRow))).thenReturn(List.of(twinDto));
 
         assertThat(service.bots("me", selfRoom)).containsExactly(twinDto);
-        assertThatThrownBy(() -> service.bots("me", normalDirectRoom))
-                .isInstanceOf(BadRequestException.class);
+        // 双人私聊放开 bots() 但只返回 orca_twin，绝不暴露普通 webhook
+        assertThat(service.bots("me", normalDirectRoom)).containsExactly(twinDto);
 
         when(groupOrcaTwins.validateOwnedOrcaBot("me", "orca-bot-2", null))
                 .thenReturn(new GroupOrcaTwinService.OwnedOrcaBotMatch("orca-bot-2", "分身二号", null, "Mac"));
@@ -210,10 +214,14 @@ class SelfConversationServiceTest {
                 eq("#14748a"), eq(0L), isNull(), anyString(), eq("me"), eq("orca-bot-2"), isNull(),
                 eq(GroupOrcaTwinService.POLICY_OWNER_ONLY), isNull(), eq(false));
 
-        // 自我空间不允许添加普通 Webhook 群机器人
+        // 自我空间与双人私聊均不允许添加普通 Webhook 机器人
         assertThatThrownBy(() -> service.createBot("me", selfRoom,
                 new Profile("通知机器人", "", "", "#7957ed", false, null)))
                 .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.createBot("me", normalDirectRoom,
+                new Profile("通知机器人", "", "", "#7957ed", false, null)))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("双人私聊不支持普通 Webhook 机器人");
 
         // 自我空间允许移除自己的数字分身
         when(db.botRow(selfRoom, "bot-1")).thenReturn(twinRow);

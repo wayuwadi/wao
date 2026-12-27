@@ -163,7 +163,9 @@ const isGroupRoom = computed(() => !props.room.direct)
 const isSelfChat = computed(() =>
   Boolean(props.room.isSelfChat || (props.room.direct && !props.people.some((p) => p.memberId !== me))),
 )
-const supportsOrcaTwins = computed(() => isGroupRoom.value || isSelfChat.value)
+const isDirectPair = computed(() => Boolean(props.room.direct && !isSelfChat.value))
+const supportsOrcaTwins = computed(() => true)
+const groupBotsRef = ref<InstanceType<typeof GroupBots> | null>(null)
 const isOwner = computed(() => me === props.room.ownerId)
 const canManage = computed(() => isOwner.value || props.people.some(p => p.memberId === me && p.groupAdmin))
 const outbox = useConversationOutbox()
@@ -878,6 +880,7 @@ const mentionOption = computed(
   () => mentionCandidates.value[mentionIndex.value] && mentionMenuId + '-' + mentionIndex.value,
 )
 const hasMentionTwins = computed(() => mentionCandidates.value.some((item) => item.isTwin))
+const showDirectTwinQuickGuide = computed(() => isDirectPair.value && groupTwins.value.length === 0)
 
 const slash = ref<ChatSlashTrigger>()
 const slashIndex = ref(0)
@@ -889,7 +892,7 @@ const slashCaptureError = ref('')
 const slashCaptureRange = ref<ChatSlashTrigger>()
 
 const slashContext = computed<ChatSlashContext>(() => {
-  const allTwins = isGroupRoom.value ? groupTwins.value : []
+  const allTwins = supportsOrcaTwins.value ? groupTwins.value : []
   const activeTwins = allTwins.filter((bot) => !bot.paused)
   const preferred = activeTwins.find((bot) => bot.online) ?? activeTwins[0] ?? allTwins[0]
   return {
@@ -1123,8 +1126,11 @@ function executeSlashCommand(item: ChatSlashCommandItem) {
     if (isGroupRoom.value) {
       drawer.value = 'bots'
       toast('可在群机器人中为本群添加数字分身', 'ri-sparkling-2-line')
+    } else if (supportsOrcaTwins.value) {
+      drawer.value = 'bots'
+      toast('可在数字分身中为当前会话接入分身', 'ri-sparkling-2-line')
     } else {
-      toast('当前会话暂无数字分身，可在群聊设置中添加', 'ri-sparkling-2-line')
+      toast('当前会话暂无数字分身，可在会话设置中添加', 'ri-sparkling-2-line')
     }
     return
   }
@@ -1216,6 +1222,13 @@ function mentionCandidate(item: MentionOption) {
     insertText('@' + item.name + ' ')
   }
   mention.value = undefined
+}
+function openDirectTwinGuide() {
+  mention.value = undefined
+  drawer.value = 'bots'
+  void nextTick(() => {
+    groupBotsRef.value?.openCreateTwin()
+  })
 }
 function mentions() {
   const el = editor.value
@@ -1646,12 +1659,12 @@ const quoteTargetTwin = computed(() => {
   const msg = quoteTarget.value
   if (msg.meta?.kind === 'orca_twin' && msg.meta.groupBotId) {
     const live = groupTwins.value.find((bot) => bot.id === msg.meta?.groupBotId)
-    if (live?.paused) return null
+    if (live?.paused || live?.canInvoke === false) return null
     return { id: msg.meta.groupBotId, name: live?.name || msg.meta.botName || msg.author }
   }
   if (msg.senderId.startsWith('bot:')) {
     const botId = msg.senderId.slice(4)
-    const live = groupTwins.value.find((bot) => bot.id === botId && !bot.paused)
+    const live = groupTwins.value.find((bot) => bot.id === botId && !bot.paused && bot.canInvoke !== false)
     if (live) return { id: live.id, name: live.name }
   }
   return null
@@ -5344,7 +5357,18 @@ onBeforeUnmount(() => {
             </span>
           </button>
         </div>
-        <p v-if="!mentionCandidates.length" class="im-caption">没有匹配的会话成员或数字分身</p>
+        <p v-if="!mentionCandidates.length && !showDirectTwinQuickGuide" class="im-caption">没有匹配的会话成员或数字分身</p>
+        <div v-if="showDirectTwinQuickGuide" class="im-mention-guide">
+          <button
+            type="button"
+            class="im-mention-guide-btn"
+            @mousedown.prevent
+            @click="openDirectTwinGuide"
+          >
+            <i class="ri-sparkling-2-line" aria-hidden="true" />
+            <span>+ 接入我的 Orca 数字分身</span>
+          </button>
+        </div>
       </div>
       <ChatSlashMenu
         v-if="slash || slashCaptureMode"
@@ -5451,7 +5475,7 @@ onBeforeUnmount(() => {
               ? '转发文字'
               : drawer === 'thread'
                 ? '引用讨论'
-                : drawer === 'bots' ? (isSelfChat ? '我的数字分身' : '群机器人') : drawer === 'profile' ? '编辑群信息' : '会话设置'
+                : drawer === 'bots' ? (isSelfChat ? '我的数字分身' : isDirectPair ? '数字分身' : '群机器人') : drawer === 'profile' ? '编辑群信息' : '会话设置'
       }}</b
       ><button class="im-icon" aria-label="收起" @click="drawer = ''">
         <i class="ri-close-line" />
@@ -5488,7 +5512,18 @@ onBeforeUnmount(() => {
       </button>
       <button v-if="hasOlder" @click="history">加载更早消息</button>
     </template>
-    <GroupBots :key="String(canManage) + ':' + String(isSelfChat)" v-else-if="drawer==='bots' && supportsOrcaTwins" :room-id="id" :can-manage="isGroupRoom && canManage" :self-chat="isSelfChat" :people="people" @changed="refreshRoomBots"/>
+    <GroupBots
+      ref="groupBotsRef"
+      :key="String(canManage) + ':' + String(isSelfChat) + ':' + String(isDirectPair)"
+      v-else-if="drawer==='bots' && supportsOrcaTwins"
+      :room-id="id"
+      :can-manage="isGroupRoom && canManage"
+      :self-chat="isSelfChat"
+      :direct-pair="isDirectPair"
+      :peer-name="peer?.name || title"
+      :people="people"
+      @changed="refreshRoomBots"
+    />
     <GroupProfile v-else-if="drawer==='profile' && isGroupRoom" :room="room" :can-manage="canManage" @saved="store.refresh()"/>
     <template v-else-if="drawer === 'info'">
       <template v-if="isGroupRoom">
@@ -5501,7 +5536,15 @@ onBeforeUnmount(() => {
         <div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div>
         <button aria-label="我的数字分身" class="im-profile-link im-pref-section" @click="drawer='bots'"><b class="im-grow">我的数字分身</b><i class="ri-arrow-right-s-line"/></button>
       </template>
-      <template v-else><b>{{ title }}</b><div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div><WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton></template>
+      <template v-else>
+        <b>{{ title }}</b>
+        <div v-for="p in people" :key="p.memberId" class="im-row"><span class="im-avatar"><ChatAvatarImage :src="avatarFor(p.memberId)">{{avatarMonogram(p.name)}}</ChatAvatarImage></span>{{p.name}}</div>
+        <button aria-label="数字分身" class="im-profile-link im-pref-section" @click="drawer='bots'">
+          <span class="im-grow"><b>数字分身</b><small>{{ groupTwins.length ? `当前会话已接入 ${groupTwins.length} 个` : '接入我的 Orca 数字分身' }}</small></span>
+          <i class="ri-arrow-right-s-line"/>
+        </button>
+        <WaoButton @click="emit('group');drawer=''">另建群聊</WaoButton>
+      </template>
       <div class="im-setting-options">
         <button role="switch" :aria-checked="room.pinned" :disabled="busy" @click="settings({ pinned: !room.pinned })">置顶会话<span /></button>
         <button role="switch" :aria-checked="room.muted" :disabled="busy" @click="settings({ muted: !room.muted })">消息免打扰<span /></button>
