@@ -225,3 +225,23 @@ patchHooks(targets[0].path, [
 patchHooks(targets[1].path, [
   ['else Fm(e,n);break}default:if(k(e))', 'else if(!r.imageCache.waoPaint?.(e,n))Fm(e,n);break}default:if(k(e))'],
 ])
+
+// Smooth true cubic Bézier + tapered branch rendering for WAO mind map edges (Canvas + SVG export).
+const mindMapImport = 'import {mindMapEdgeShapes} from "./wao-mindmap.mjs";\n'
+for (const [index, { path }] of targets.entries()) {
+  const dev = index === 0
+  const cylinderImport = 'import {databasePath} from "./wao-flow.mjs";\n'
+  patchHooks(path, [
+    [cylinderImport, cylinderImport + mindMapImport],
+    dev
+      ? [
+          'case "line":\n    case "arrow": {\n      let shape;\n      const options = generateRoughOptions(element);',
+          'case "line":\n    case "arrow": {\n      const waoMindMapEdge = mindMapEdgeShapes(element, generator, generateRoughOptions);\n      if (waoMindMapEdge) return waoMindMapEdge;\n      let shape;\n      const options = generateRoughOptions(element);',
+        ]
+      : [
+          'case"line":case"arrow":{let i,a=rt(e),s=e.points.length?e.points:[u(0,0)];',
+          'case"line":case"arrow":{let waoEdge=mindMapEdgeShapes(e,t,rt);if(waoEdge)return waoEdge;let i,a=rt(e),s=e.points.length?e.points:[u(0,0)];',
+        ],
+  ])
+  copyFileSync(new URL('./excalidraw-mindmap.mjs', import.meta.url), new URL('./wao-mindmap.mjs', new URL(path, packageRoot)))
+}
