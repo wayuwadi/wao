@@ -52,6 +52,8 @@ import {
   apiMoveSubtask,
   apiPromoteSubtask,
   apiMoveTask,
+  apiReorderSubtasks,
+  apiReorderChildTasks,
   apiMoveDoc,
   apiMoveKnowledgeNode,
   type MoveDocResponse,
@@ -3129,13 +3131,137 @@ export const useDataStore = defineStore('data', () => {
     if (parentId && !t.subs.some(sub => sub.id === parentId)) return null
     // 与主任务一致：负责人、创建人都不留空，默认就是录入的人。
     const me = useSessionStore().userId
+    const normalizedParent = parentId || null
+    const siblingOrders = t.subs
+      .filter(sub => (sub.parentId || null) === normalizedParent && typeof sub.sortOrder === 'number' && Number.isFinite(sub.sortOrder))
+      .map(sub => sub.sortOrder as number)
+    const nextSortOrder = siblingOrders.length ? Math.max(...siblingOrders) + 1 : undefined
     t.subs.push({
-      id, text: title, done: false, desc: '', images: [], parentId: parentId || null, pr: 'P2', due:'',
+      id, text: title, done: false, desc: '', images: [], parentId: normalizedParent, pr: 'P2', due: '',
       owner: me || null, createdBy: me || null, createdAt: nowIso(),
+      ...(nextSortOrder !== undefined ? { sortOrder: nextSortOrder } : {}),
     })
     logActivity(t, `添加了子任务「${title}」`)
     persistTask(taskId)
     return id
+  }
+
+  /**
+   * 同父级内嵌子任务乐观重排并持久化到服务端；失败自动回滚到重排前顺序并提示错误。
+   */
+  async function reorderSubtasks(taskId: string, orderedSubIds: string[], parentSubId?: string | null): Promise<boolean> {
+    if (lockedSubtaskIds.has(taskId) || movingSubtasks.value || movingTask.value) return false
+    const t = taskById(taskId)
+    if (!t || taskConflicts[taskId]) return false
+    const normalizedParent = parentSubId || null
+    const requested = [...new Set(orderedSubIds.filter(id => !!id))]
+    if (!requested.length) return false
+    const member = useSessionStore().userId
+    // 若该任务仍有待落库草稿，先等待其保存，防止后续回包覆盖新排序。
+    if (apiLive.value && taskSaveState(taskId) === 'saving') {
+      await flushTask(taskId)
+      if (member !== useSessionStore().userId || taskSaveState(taskId) === 'error') return false
+    }
+    const currentTask = taskById(taskId)
+    if (!currentTask) return false
+    const beforeSubs = clone(currentTask.subs)
+    const siblingSlots: number[] = []
+    const siblings: { key: string; sub: TaskStep }[] = []
+    currentTask.subs.forEach((sub, idx) => {
+      if ((sub.parentId || null) === normalizedParent) {
+        siblingSlots.push(idx)
+        siblings.push({ key: subKey(taskId, sub, idx), sub })
+      }
+    })
+    const byKey = new Map(siblings.map(item => [item.key, item.sub]))
+    if (requested.some(id => !byKey.has(id))) return false
+    const requestedSet = new Set(requested)
+    const orderedSiblings: TaskStep[] = [
+      ...requested.map(id => byKey.get(id)!),
+      ...siblings.filter(item => !requestedSet.has(item.key)).map(item => item.sub),
+    ]
+    const nextSubs = [...currentTask.subs]
+    for (let i = 0; i < siblingSlots.length; i++) {
+      nextSubs[siblingSlots[i]!] = { ...orderedSiblings[i]!, sortOrder: i }
+    }
+    // 乐观更新本地顺序
+    currentTask.subs = nextSubs
+    taskTouchedAt[taskId] = Date.now()
+    if (!apiLive.value) return true
+    lockedSubtaskIds.add(taskId)
+    try {
+      const saved = await apiReorderSubtasks(taskId, requested, normalizedParent)
+      if (member !== useSessionStore().userId) return false
+      const local = taskById(taskId)
+      if (local && saved) {
+        local.subs = saved.subs
+        local.subtaskVersion = saved.subtaskVersion
+        local.editVersion = saved.editVersion
+        local.updatedAt = saved.updatedAt
+        taskSubBases[taskId] = clone(saved.subs)
+        taskTouchedAt[taskId] = Date.now()
+      }
+      return true
+    } catch (error) {
+      if (member === useSessionStore().userId) {
+        const local = taskById(taskId)
+        if (local) local.subs = beforeSubs
+        const { toast } = await import('@/composables/toast')
+        toast(error instanceof Error && error.message ? `子任务排序保存失败：${error.message}` : '子任务排序保存失败，已恢复原顺序', 'ri-error-warning-line')
+      }
+      return false
+    } finally {
+      lockedSubtaskIds.delete(taskId)
+    }
+  }
+
+  /**
+   * 同父级独立子任务乐观重排并持久化到服务端；失败自动回滚到重排前顺序并提示错误。
+   */
+  async function reorderChildTasks(parentTaskId: string, orderedChildIds: string[]): Promise<boolean> {
+    if (movingTask.value || movingSubtasks.value) return false
+    const parent = taskById(parentTaskId)
+    if (!parent) return false
+    const requested = [...new Set(orderedChildIds.filter(id => !!id && id !== parentTaskId))]
+    if (!requested.length) return false
+    const children = tasks.value.filter(t => t.parentTaskId === parentTaskId)
+    const byId = new Map(children.map(t => [t.id, t]))
+    if (requested.some(id => !byId.has(id))) return false
+    const member = useSessionStore().userId
+    const beforeSnapshot = children.map(child => ({ id: child.id, sortOrder: child.sortOrder }))
+    const requestedSet = new Set(requested)
+    const orderedChildren: Task[] = [
+      ...requested.map(id => byId.get(id)!),
+      ...children.filter(child => !requestedSet.has(child.id)),
+    ]
+    orderedChildren.forEach((child, idx) => {
+      child.sortOrder = idx
+      taskTouchedAt[child.id] = Date.now()
+    })
+    if (!apiLive.value) return true
+    try {
+      const savedList = await apiReorderChildTasks(parentTaskId, requested)
+      if (member !== useSessionStore().userId) return false
+      for (const saved of savedList ?? []) {
+        const local = taskById(saved.id)
+        if (local) {
+          local.sortOrder = saved.sortOrder
+          local.updatedAt = saved.updatedAt
+          taskTouchedAt[local.id] = Date.now()
+        }
+      }
+      return true
+    } catch (error) {
+      if (member === useSessionStore().userId) {
+        for (const item of beforeSnapshot) {
+          const local = taskById(item.id)
+          if (local) local.sortOrder = item.sortOrder
+        }
+        const { toast } = await import('@/composables/toast')
+        toast(error instanceof Error && error.message ? `子任务排序保存失败：${error.message}` : '子任务排序保存失败，已恢复原顺序', 'ri-error-warning-line')
+      }
+      return false
+    }
   }
 
   /** 把一条子任务移动到另一条之前；稳定 id 保证分享链接不会因排序失效。 */
@@ -3817,7 +3943,7 @@ export const useDataStore = defineStore('data', () => {
     ensureDocsLoaded, refreshDocs, ensureDocLoaded, docLoadErrors,
     patchTask, toggleComplete, toggleStep, reorderTask, addTask, addProject,
     taskMenuOperation, taskRetrying, localSaved, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
-    movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
+    movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, reorderSubtasks, reorderChildTasks, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,
     hostedPages, hostedPageLoadState, hostedPageLoadError, refreshHostedPages, saveHostedPage, replaceHostedPage, deleteHostedPage, setPublication,

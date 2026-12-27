@@ -18,6 +18,13 @@ public class TaskEntity {
     private String parentTaskId;
     public String getParentTaskId() { return parentTaskId; }
     public void setParentTaskId(String value) { parentTaskId = value; }
+    // 同父级子任务持久化顺序由专用排序接口维护，普通全文保存不覆盖。
+    @com.baomidou.mybatisplus.annotation.TableField(
+        insertStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.NEVER,
+        updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.NEVER)
+    private Integer sortOrder;
+    public Integer getSortOrder() { return sortOrder; }
+    public void setSortOrder(Integer value) { sortOrder = value; }
     private String title;
     private String projectId;
     private String status;

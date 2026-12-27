@@ -59,7 +59,7 @@ it('保存期间继续拖动串行保存最新顺序', async () => {
   expect(savePreference).toHaveBeenLastCalledWith('task-order-v1:project:p','["b","c","a"]')
   expect(order.state('project:p').dirty).toBe(false)
 })
-it.each([true,false])('子任务行拖拽只改个人顺序，不改变父子关系（表格=%s）', async table => {
+it.each([true,false])('子任务行拖拽持久化同级顺序，不改变父子关系（表格=%s）', async table => {
   const data = seedDataStore(); const task=data.tasks[0]!
   task.subs=[{id:'a',text:'甲',done:false},{id:'b',text:'乙',done:false}]
   const move=vi.spyOn(data,'moveSubtask'), update=vi.spyOn(data,'reorderSub')
@@ -70,8 +70,8 @@ it.each([true,false])('子任务行拖拽只改个人顺序，不改变父子关
   await flushPromises()
   expect(wrapper.findAll(table?'.inline-sub-row':'.inline-sub')[0]!.text()).toContain('乙')
   expect(wrapper.findAll(table?'.inline-sub-row':'.inline-sub')[1]!.text()).toContain('甲')
-  expect(useTaskOrderStore().state(`subs:${task.id}`).ids).toEqual(['b','a'])
-  expect(task.subs.map(s=>s.id)).toEqual(['a','b'])
+  expect(task.subs.map(s=>s.id)).toEqual(['b','a'])
+  expect(task.subs.map(s=>s.sortOrder)).toEqual([0,1])
   expect(move).not.toHaveBeenCalled();expect(update).not.toHaveBeenCalled()
   wrapper.unmount()
 })

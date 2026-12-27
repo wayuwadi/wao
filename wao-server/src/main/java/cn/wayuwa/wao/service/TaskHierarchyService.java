@@ -43,12 +43,87 @@ public class TaskHierarchyService {
             }
         }
         mapper.updateParent(id, parent);
+        if (!Objects.equals(current.getParentTaskId(), parent)) {
+            if (parent == null) {
+                mapper.updateSortOrder(id, null);
+            } else {
+                Integer maxOrder = rows.values().stream()
+                        .filter(row -> !id.equals(row.getId()) && parent.equals(row.getParentTaskId()) && row.getSortOrder() != null)
+                        .map(TaskEntity::getSortOrder)
+                        .max(Integer::compareTo)
+                        .orElse(null);
+                if (maxOrder != null) {
+                    mapper.updateSortOrder(id, maxOrder + 1);
+                } else if (current.getSortOrder() != null) {
+                    mapper.updateSortOrder(id, null);
+                }
+            }
+        }
         if (todoHistory != null) {
             TaskEntity after = todoHistory.copy(current);
             after.setParentTaskId(parent);
             todoHistory.record(current, after, memberId, "HIERARCHY_CHANGED", null);
         }
         return tasks.get(id, memberId);
+    }
+
+    /** 同父级独立子任务持久化重排；校验归属与可见性，并发新增/隐藏兄弟按原相对顺序追加保留。 */
+    @Transactional
+    public List<TaskDto> reorderChildren(String parentId, List<String> orderedIds, String memberId) {
+        if (orderedIds == null || orderedIds.isEmpty()) {
+            throw new BadRequestException("请提供待排序的子任务标识列表");
+        }
+        List<String> requestedIds = new ArrayList<>(orderedIds.size());
+        Set<String> seen = new LinkedHashSet<>();
+        for (String rawId : orderedIds) {
+            String id = blank(rawId);
+            if (id == null) throw new BadRequestException("子任务标识不能为空");
+            if (!seen.add(id)) throw new BadRequestException("待排序列表中存在重复的子任务标识");
+            if (id.equals(parentId)) throw new BadRequestException("不能将父任务排入自身子任务列表");
+            requestedIds.add(id);
+        }
+        // 先做权限校验，不锁定不可见对象。
+        tasks.get(parentId, memberId);
+        TaskEntity parentRow = mapper.lockById(parentId);
+        if (parentRow == null) throw new cn.wayuwa.wao.common.NotFoundException("任务不存在：" + parentId);
+        List<TaskEntity> lockedChildren = mapper.lockChildrenByParent(parentId);
+        TaskDto parentDto = tasks.get(parentId, memberId);
+        if ("note".equals(parentDto.workItemType())) throw new BadRequestException("笔记不包含子任务");
+        Map<String, TaskEntity> byId = new HashMap<>();
+        for (TaskEntity child : lockedChildren) byId.put(child.getId(), child);
+        for (String id : requestedIds) {
+            TaskEntity child = byId.get(id);
+            if (child == null || !Objects.equals(child.getParentTaskId(), parentId)
+                    || !Objects.equals(child.getProjectId(), parentRow.getProjectId())) {
+                throw new BadRequestException("只能在同一父任务下调整子任务顺序");
+            }
+            tasks.get(id, memberId);
+        }
+        List<TaskEntity> sortedExisting = new ArrayList<>(lockedChildren);
+        sortedExisting.sort(Comparator
+                .comparing((TaskEntity e) -> e.getSortOrder() == null ? Integer.MAX_VALUE : e.getSortOrder())
+                .thenComparing(TaskEntity::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(TaskEntity::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+        List<TaskEntity> finalOrder = new ArrayList<>(sortedExisting.size());
+        for (String id : requestedIds) finalOrder.add(byId.get(id));
+        for (TaskEntity remaining : sortedExisting) {
+            if (!seen.contains(remaining.getId())) finalOrder.add(remaining);
+        }
+        for (int i = 0; i < finalOrder.size(); i++) {
+            TaskEntity child = finalOrder.get(i);
+            mapper.updateSortOrder(child.getId(), i);
+            child.setSortOrder(i);
+            tasks.notifySharedUpsert(child.getId(), memberId);
+        }
+        List<TaskDto> result = new ArrayList<>(finalOrder.size());
+        for (TaskEntity child : finalOrder) {
+            try {
+                result.add(tasks.get(child.getId(), memberId));
+            } catch (cn.wayuwa.wao.common.NotFoundException ignored) {
+                // 不可见的并发子任务仍保留在库中，但不泄露给当前调用方。
+            }
+        }
+        return result;
     }
     private static String blank(String value) { return value == null || value.isBlank() ? null : value; }
 }

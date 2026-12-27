@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { useTaskOrderStore } from '@/stores/taskOrder'
+import { computeReorderedSiblingIds } from '@/composables/subtaskDragReorder'
 import { projectWorkItems, subItemKey, type ProjectItemRefs } from '@/utils/projectWorkItems'
 import type { Task } from '@/types'
 
@@ -26,10 +27,40 @@ export function useTodoTaskMove(projection: () => { items: Task[]; refs: Project
     }
     busy.value = true
     try {
+      const sameParent = source.parentKey === target?.parentKey
+      // 同父级子任务边缘排序直接走持久化子任务排序接口，使四象限/列表/详情保持一致。
+      if (target && side !== 'inside' && sameParent && source.subId && target.subId && source.taskId === target.taskId) {
+        const sourceSub = data.subById(source.taskId, source.subId)
+        const targetSub = data.subById(target.taskId, target.subId)
+        const parentSubId = sourceSub?.parentId || null
+        if (sourceSub && targetSub && parentSubId === (targetSub.parentId || null)) {
+          const siblingSubIds = view.items
+            .map(item => view.refs[item.id])
+            .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry?.subId && entry.taskId === source.taskId && entry.parentKey === source.parentKey))
+            .map(entry => entry.subId!)
+          const nextOrder = computeReorderedSiblingIds(siblingSubIds, source.subId, target.subId, side === 'after')
+          if (nextOrder) {
+            const ok = await data.reorderSubtasks(source.taskId, nextOrder, parentSubId)
+            if (!ok) error.value = '子任务排序保存失败，已恢复原顺序'
+          }
+          return
+        }
+      }
+      if (target && side !== 'inside' && sameParent && !source.subId && !target.subId && sourceTask?.parentTaskId && sourceTask.parentTaskId === targetTask?.parentTaskId) {
+        const parentId = sourceTask.parentTaskId
+        const siblingChildIds = view.items
+          .filter(item => !view.refs[item.id]?.subId && item.parentTaskId === parentId)
+          .map(item => item.id)
+        const nextOrder = computeReorderedSiblingIds(siblingChildIds, sourceTask.id, targetTask.id, side === 'after')
+        if (nextOrder) {
+          const ok = await data.reorderChildTasks(parentId, nextOrder)
+          if (!ok) error.value = '子任务排序保存失败，已恢复原顺序'
+        }
+        return
+      }
       await order.load(orderScope); checkMember()
       if (!order.state(orderScope).loaded) throw new Error('请先重试读取任务顺序')
       let movedKey = sourceKey, anchorKey = targetKey
-      const sameParent = source.parentKey === target?.parentKey
       if (target && side !== 'inside' && sameParent) {
         // Personal ordering does not alter task content or hierarchy.
       } else if (!target) {

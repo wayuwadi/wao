@@ -29,4 +29,11 @@ public class SubtaskController {
             @Valid @RequestBody PromoteSubtaskRequest request, HttpServletRequest http) {
         return ApiResponse.ok(service.promote(id, subId, request, member.id(http)));
     }
+
+    /** 同父级内嵌子任务持久化重排。 */
+    @PutMapping("/{id}/subs/order")
+    public ApiResponse<TaskDto> reorder(@PathVariable String id,
+            @RequestBody ReorderSubtasksRequest request, HttpServletRequest http) {
+        return ApiResponse.ok(service.reorder(id, request, member.id(http)));
+    }
 }

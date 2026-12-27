@@ -95,7 +95,7 @@ public class TaskService {
                 q.or().nested(shared -> shared.eq("project_id", "").in("id", sharedIds));
             }
         });
-        List<TaskEntity> entities = taskMapper.selectList(scope);
+        List<TaskEntity> entities = orderChildEntities(taskMapper.selectList(scope));
         List<String> inboxIds = entities.stream()
                 .filter(e -> !StringUtils.hasText(e.getProjectId()))
                 .map(TaskEntity::getId)
@@ -342,6 +342,7 @@ public class TaskService {
                 throw new cn.wayuwa.wao.common.BadRequestException("请先解除父子任务关系，再移动到其他项目");
         }
         e.setParentTaskId(previous == null ? null : previous.getParentTaskId());
+        e.setSortOrder(previous == null ? null : previous.getSortOrder());
         e.setTitle(dto.title());
         e.setProjectId(dto.project() == null ? "" : dto.project());
         e.setStatus(dto.status());
@@ -371,8 +372,9 @@ public class TaskService {
         String endAt = dateTime(dto.endAt());
         validateRange(startAt, endAt);
         List<PdcaCycle> pdcaCycles = validatePdca(dto.pdcaCycles());
-        SubtaskTree.validate(dto.subs());
-        TaskDetail detail = new TaskDetail(dto.parts(), dto.steps(), dto.subs(), dto.files(),
+        List<Step> normalizedSubs = preserveAndNormalizeSubSortOrder(id, previousDetail == null ? null : previousDetail.subs(), dto.subs());
+        SubtaskTree.validate(normalizedSubs);
+        TaskDetail detail = new TaskDetail(dto.parts(), dto.steps(), normalizedSubs, dto.files(),
                 dto.docs(), dto.linkTasks(), dto.comments(), dto.custom(), dto.activity(), dto.images(),
                 dto.groupId(), startAt, endAt, pdcaCycles, dto.hostedPages(), workItemType(dto.workItemType(), previous),
                 compatiblePeriod(dto, previous, startAt));
@@ -1036,6 +1038,10 @@ public class TaskService {
         jdbc.update("DELETE FROM task_member_access WHERE task_id = ?", taskId);
     }
 
+    void notifySharedUpsert(String taskId, String actor) {
+        notifySharedMembers(sharedMembersOf(taskId), actor, taskId, "upsert");
+    }
+
     private void notifySharedMembers(java.util.Collection<String> members, String actor, String taskId, String action) {
         if (taskChangeStream == null || members == null || members.isEmpty() || !StringUtils.hasText(taskId)) return;
         List<String> recipients = members.stream()
@@ -1097,7 +1103,87 @@ public class TaskService {
                 e.getCreatedBy(), e.getCompletedAt() == null ? null : e.getCompletedAt().toString(),
                 d.groupId(), d.startAt(), d.endAt(), nn(d.pdcaCycles()),
                 e.getCreatedAt() == null ? null : e.getCreatedAt().toString(), nn(d.hostedPages())).withSubtaskVersion(SubtaskTree.version(d.subs())).withEditVersion(editVersion(e)).withParentTaskId(e.getParentTaskId()).withWorkItemType(d.workItemType() == null ? "task" : d.workItemType()).withSchedule(e.getStartDate(), d.startAt(), d.endAt(), d.schedulePeriod())
-                .withUpdatedAt(e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString());
+                .withUpdatedAt(e.getUpdatedAt() == null ? null : e.getUpdatedAt().toString())
+                .withSortOrder(e.getSortOrder());
+    }
+
+    /** 保持顶层任务顺序不变，仅将同父级独立子任务按 sort_order/created_at/id 确定性排序。 */
+    private static List<TaskEntity> orderChildEntities(List<TaskEntity> raw) {
+        if (raw == null || raw.size() < 2) return raw == null ? List.of() : raw;
+        java.util.Map<String, List<Integer>> slotsByParent = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < raw.size(); i++) {
+            String parent = raw.get(i).getParentTaskId();
+            if (StringUtils.hasText(parent)) {
+                slotsByParent.computeIfAbsent(parent, unused -> new ArrayList<>()).add(i);
+            }
+        }
+        if (slotsByParent.isEmpty()) return raw;
+        List<TaskEntity> result = new ArrayList<>(raw);
+        var comparator = java.util.Comparator
+                .comparing((TaskEntity e) -> e.getSortOrder() == null ? Integer.MAX_VALUE : e.getSortOrder())
+                .thenComparing(TaskEntity::getCreatedAt, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                .thenComparing(TaskEntity::getId, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
+        for (List<Integer> slots : slotsByParent.values()) {
+            if (slots.size() < 2) continue;
+            List<TaskEntity> siblings = new ArrayList<>(slots.size());
+            for (int slot : slots) siblings.add(result.get(slot));
+            siblings.sort(comparator);
+            for (int i = 0; i < slots.size(); i++) result.set(slots.get(i), siblings.get(i));
+        }
+        return result;
+    }
+
+    /** 全文保存时保护已排过序的子任务 sortOrder 不被旧客户端抹掉，并将新追加子任务稳定排到同级末尾。 */
+    private static List<Step> preserveAndNormalizeSubSortOrder(String taskId, List<Step> previous, List<Step> incoming) {
+        if (incoming == null || incoming.isEmpty()) return incoming;
+        boolean hasExplicit = incoming.stream().anyMatch(s -> s != null && s.sortOrder() != null)
+                || (previous != null && previous.stream().anyMatch(s -> s != null && s.sortOrder() != null));
+        if (!hasExplicit) return incoming;
+        java.util.Map<String, Step> prevByKey = new java.util.HashMap<>();
+        if (previous != null) {
+            for (int i = 0; i < previous.size(); i++) {
+                Step s = previous.get(i);
+                if (s == null) continue;
+                String key = StringUtils.hasText(s.id()) ? s.id() : taskId + "#" + i;
+                prevByKey.put(key, s);
+            }
+        }
+        List<Step> restored = new ArrayList<>(incoming.size());
+        for (int i = 0; i < incoming.size(); i++) {
+            Step sub = incoming.get(i);
+            if (sub == null) {
+                restored.add(null);
+                continue;
+            }
+            if (sub.sortOrder() == null) {
+                String key = StringUtils.hasText(sub.id()) ? sub.id() : taskId + "#" + i;
+                Step prev = prevByKey.get(key);
+                String curParent = StringUtils.hasText(sub.parentId()) ? sub.parentId() : null;
+                String prevParent = prev != null && StringUtils.hasText(prev.parentId()) ? prev.parentId() : null;
+                if (prev != null && prev.sortOrder() != null && java.util.Objects.equals(curParent, prevParent)) {
+                    sub = sub.withSortOrder(prev.sortOrder());
+                }
+            }
+            restored.add(sub);
+        }
+        java.util.Map<String, Integer> maxByParent = new java.util.HashMap<>();
+        for (Step sub : restored) {
+            if (sub == null || sub.sortOrder() == null) continue;
+            String parentKey = StringUtils.hasText(sub.parentId()) ? sub.parentId() : "";
+            maxByParent.merge(parentKey, sub.sortOrder(), Math::max);
+        }
+        for (int i = 0; i < restored.size(); i++) {
+            Step sub = restored.get(i);
+            if (sub == null || sub.sortOrder() != null) continue;
+            String parentKey = StringUtils.hasText(sub.parentId()) ? sub.parentId() : "";
+            Integer max = maxByParent.get(parentKey);
+            if (max != null) {
+                int next = max + 1;
+                maxByParent.put(parentKey, next);
+                restored.set(i, sub.withSortOrder(next));
+            }
+        }
+        return restored;
     }
 
     /**

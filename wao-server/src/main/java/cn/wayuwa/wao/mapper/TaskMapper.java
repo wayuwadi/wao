@@ -19,6 +19,14 @@ public interface TaskMapper extends BaseMapper<TaskEntity> {
     @Update("UPDATE task SET parent_task_id = #{parentId} WHERE id = #{id}")
     int updateParent(@Param("id") String id, @Param("parentId") String parentId);
 
+    /** 锁定指定父任务下的全部直属子任务，保证同父级重排串行且不丢失并发新增子任务。 */
+    @Select("SELECT * FROM task WHERE parent_task_id = #{parentId} ORDER BY id FOR UPDATE")
+    List<TaskEntity> lockChildrenByParent(@Param("parentId") String parentId);
+
+    /** 窄更新同父级子任务排序号，不触碰正文、状态与父子关系。 */
+    @Update("UPDATE task SET sort_order = #{sortOrder} WHERE id = #{id}")
+    int updateSortOrder(@Param("id") String id, @Param("sortOrder") Integer sortOrder);
+
     /** 有子任务的任务不能直接跨项目移动。 */
     @Select("SELECT COUNT(*) FROM task WHERE parent_task_id = #{id}")
     int countChildTasks(String id);

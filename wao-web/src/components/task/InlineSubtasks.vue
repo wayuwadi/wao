@@ -8,6 +8,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
+import { computeReorderedSiblingIds, isSubtaskInteractiveControl } from '@/composables/subtaskDragReorder'
 import {
   subtaskRows, subtaskState, SUBTASK_DRAG_TYPE, SUBTASK_STATE_COLOR, SUBTASK_STATES, readSubtaskDrag,
 } from '@/utils/subtaskTree'
@@ -156,18 +157,25 @@ watch(() => [props.adding, props.addParentId], () => {
 })
 const doneCount = computed(() => rows.value.filter(row => row.sub.done).length)
 function drag(event: DragEvent, subId: string) {
-  if (data.movingSubtasks || data.movingTask) { event.preventDefault(); return }
+  if (data.movingSubtasks || data.movingTask || isSubtaskInteractiveControl(event.target)) { event.preventDefault(); return }
+  event.stopPropagation()
   draggingSub.value = subId
   emit('sub-drag', { taskId: props.taskId, subId })
-  event.dataTransfer?.setData(SUBTASK_DRAG_TYPE, JSON.stringify({ taskId: props.taskId, subId }))
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    // WKWebView 必须写入 text/plain 才能正常触发拖拽链。
+    event.dataTransfer.setData('text/plain', subId)
+    event.dataTransfer.setData(SUBTASK_DRAG_TYPE, JSON.stringify({ taskId: props.taskId, subId }))
+  }
 }
 function dragOver(event: DragEvent, id: string) {
   orderingOver.value = draggingSub.value && draggingSub.value !== id ? { id, after: taskDropAfter(event) } : null
 }
 function endDrag() { draggingSub.value = null; orderingOver.value = null; emit('sub-drag', null) }
 async function drop(event: DragEvent, targetId?: string | null) {
-  const payload = readSubtaskDrag(event), after = taskDropAfter(event)
+  const payload = readSubtaskDrag(event) ?? (draggingSub.value ? { taskId: props.taskId, subId: draggingSub.value } : null)
+  const currentOver = orderingOver.value
+  const after = currentOver && currentOver.id === targetId ? currentOver.after : taskDropAfter(event)
   endDrag()
   if (!payload || !targetId || payload.subId === targetId) return
   localError.value = ''
@@ -175,7 +183,14 @@ async function drop(event: DragEvent, targetId?: string | null) {
   if (payload.taskId !== props.taskId || !source || !target || (source.parentId || null) !== (target.parentId || null)) {
     localError.value = '请在同一层级内调整顺序；更改归属请使用移动操作'; return
   }
-  await order.move(orderScope.value, rows.value.map(row => row.key), payload.subId, targetId, after)
+  const parentSubId = source.parentId || null
+  const siblingIds = rows.value
+    .filter(row => (row.sub.parentId || null) === parentSubId)
+    .map(row => row.key)
+  const nextOrder = computeReorderedSiblingIds(siblingIds, payload.subId, targetId, after)
+  if (!nextOrder) return
+  const saved = await data.reorderSubtasks(props.taskId, nextOrder, parentSubId)
+  if (!saved) localError.value = '子任务排序保存失败，已恢复原顺序'
 }
 function member(id?: string | null) {
   return id ? session.memberById(id) : null
@@ -442,9 +457,9 @@ function add() {
       @contextmenu.stop="emit('menu', $event, subId)"
       @keydown.shift.f10.prevent.stop="emit('menu', $event, subId)"
       @keydown.context-menu.prevent.stop="emit('menu', $event, subId)"
-      class="inline-sub" :class="{ 'is-done': sub.done, 'order-before': orderingOver?.id === subId && !orderingOver.after, 'order-after': orderingOver?.id === subId && orderingOver.after }" :style="{ paddingLeft: `${8 + depth * 20}px` }" draggable="true" @dragstart.stop="drag($event, subId)" @dragover.prevent.stop="dragOver($event, subId)" @dragleave="orderingOver = null" @dragend="draggingSub = null; orderingOver = null" @drop.prevent.stop="drop($event, subId)"
+      class="inline-sub" :class="{ 'is-done': sub.done, 'is-sub-dragging': draggingSub === subId, 'order-before': orderingOver?.id === subId && !orderingOver.after, 'order-after': orderingOver?.id === subId && orderingOver.after }" :style="{ paddingLeft: `${8 + depth * 20}px` }" draggable="true" @dragstart.stop="drag($event, subId)" @dragover.prevent.stop="dragOver($event, subId)" @dragleave="orderingOver = null" @dragend="draggingSub = null; orderingOver = null" @drop.prevent.stop="drop($event, subId)"
     >
-      <i class="ri-draggable grip" title="拖拽调整个人顺序"></i>
+      <i class="ri-draggable grip" title="拖拽调整子任务顺序"></i>
       <WorkItemIcon v-if="sub.workItemType==='note'" kind="note" />
       <TaskProgressCircle v-else :status="subtaskState(sub)" :priority="sub.pr" />
       <span class="number wao-tabular">{{ sub.number ?? '…' }}</span>
@@ -477,8 +492,14 @@ function add() {
   </section>
 </template>
 <style scoped>
-.order-before { box-shadow: inset 0 2px var(--wao-primary); }
-.order-after { box-shadow: inset 0 -2px var(--wao-primary); }
+.inline-sub.is-sub-dragging { opacity: 0.45; background: var(--wao-primary-tint); }
+.inline-sub { position: relative; }
+.inline-sub.order-before::before,
+.inline-sub.order-after::after { content: ''; position: absolute; left: 0; right: 0; height: 2px; border-radius: var(--wao-radius-checkbox); background: var(--wao-primary); pointer-events: none; z-index: 2; }
+.inline-sub.order-before::before { top: 0; }
+.inline-sub.order-after::after { bottom: 0; }
+.inline-sub-row.order-before { box-shadow: inset 0 2px var(--wao-primary); }
+.inline-sub-row.order-after { box-shadow: inset 0 -2px var(--wao-primary); }
 .sub-priority { border: 0; border-radius: 4px; padding: 3px 6px; font-size: var(--wao-font-caption); cursor: pointer; }
 button {
   border: 0;
@@ -615,6 +636,11 @@ small {
 }
 .inline-sub:hover .grip {
   opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  .grip {
+    display: none;
+  }
 }
 .number {
   font-size: var(--wao-font-caption);

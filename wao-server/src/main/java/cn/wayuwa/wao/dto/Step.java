@@ -39,12 +39,20 @@ public record Step(String text, boolean done, String id, String desc, List<Image
         @JsonInclude(JsonInclude.Include.NON_NULL) String pr,
         @JsonInclude(JsonInclude.Include.NON_NULL) String workItemType,
         @JsonInclude(JsonInclude.Include.NON_NULL) String startAt,
-        @JsonInclude(JsonInclude.Include.NON_NULL) String endAt) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) String endAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer sortOrder) {
+    /** 兼容未携带同父级显式排序号的调用；历史数据缺省为 null，不改变旧快照摘要。 */
+    public Step(String text, boolean done, String id, String desc, List<ImageRef> images, Long number,
+            String parentId, String owner, String due, String status, String createdBy, String createdAt,
+            List<String> docs, List<CommentDto> comments, String pr, String workItemType, String startAt, String endAt) {
+        this(text, done, id, desc, images, number, parentId, owner, due, status, createdBy, createdAt,
+                docs, comments, pr, workItemType, startAt, endAt, null);
+    }
     public Step(String text, boolean done, String id, String desc, List<ImageRef> images, Long number,
             String parentId, String owner, String due, String status, String createdBy, String createdAt,
             List<String> docs, List<CommentDto> comments, String pr, String workItemType) {
         this(text, done, id, desc, images, number, parentId, owner, due, status, createdBy, createdAt,
-                docs, comments, pr, workItemType, null, null);
+                docs, comments, pr, workItemType, null, null, null);
     }
     public Step(String text, boolean done, String id, String desc, List<ImageRef> images, Long number, String parentId, String owner, String due, String status, String createdBy, String createdAt, List<String> docs, List<CommentDto> comments, String pr) {
         this(text,done,id,desc,images,number,parentId,owner,due,status,createdBy,createdAt,docs,comments,pr,null);
@@ -71,7 +79,12 @@ public record Step(String text, boolean done, String id, String desc, List<Image
 
     /** 同一条子任务换一个编号与层级，其余属性原样保留。 */
     public Step with(String id, Long number, String parentId) {
-        return new Step(text, done, id, desc, images, number, parentId, owner, due, status, createdBy, createdAt, docs, comments, pr, workItemType, startAt, endAt);
+        return new Step(text, done, id, desc, images, number, parentId, owner, due, status, createdBy, createdAt, docs, comments, pr, workItemType, startAt, endAt, sortOrder);
+    }
+
+    /** 返回仅更新同父级显式排序号的副本。 */
+    public Step withSortOrder(Integer nextSortOrder) {
+        return new Step(text, done, id, desc, images, number, parentId, owner, due, status, createdBy, createdAt, docs, comments, pr, workItemType, startAt, endAt, nextSortOrder);
     }
 
     /** 展示用状态：已完成 / 待验证 / 进行中 / 未开始。 */

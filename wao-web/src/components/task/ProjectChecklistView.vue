@@ -31,6 +31,7 @@ import { useDataStore } from '@/stores/data'
 import { useProjectItemActions } from '@/composables/projectItemActions'
 import { toast } from '@/composables/toast'
 import { taskHierarchyDrop } from '@/utils/taskDrop'
+import { useSubtaskDragReorder } from '@/composables/subtaskDragReorder'
 import { taskTreeRows, annotateTreeRows, countTreeBranchStats } from '@/utils/taskHierarchy'
 import { subItemKey, withProjectAncestors, type ProjectItemRefs } from '@/utils/projectWorkItems'
 import { searchProjectTasks } from '@/utils/projectTaskSearch'
@@ -547,15 +548,38 @@ const priorityAnchor = ref<HTMLElement | null>(null)
 const priorities: Priority[] = ['P0', 'P1', 'P2', 'P3']
 const priorityColor = (task: Task) => PROJECT_PRIORITY_COLORS[taskPriority(task) ?? 'P3']
 const directChildren = computed(() => {
+  const sortGroup = (group: Task[]) => {
+    if (group.length < 2 || !group.some(t => typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder))) return group
+    return [...group].sort((a, b) => {
+      const ao = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Infinity
+      const bo = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Infinity
+      return ao - bo
+    })
+  }
   const pending: Task[] = [], completed: Task[] = []
   for (const task of props.contextItems) {
     if (task.parentTaskId !== selectedId.value) continue
     if (isComplete(task)) completed.push(task)
     else pending.push(task)
   }
-  return pending.concat(completed)
+  return sortGroup(pending).concat(sortGroup(completed))
 })
 const hasChildren = computed(() => directChildren.value.length > 0)
+const detailSubtaskDrag = useSubtaskDragReorder({
+  refs: () => props.itemRefs,
+  siblingKeys: () => directChildren.value.map(child => child.id),
+  disabled: (id) => !!props.busy || actions.busy(id),
+})
+function isListReorderableSubtask(task: Task, depth: number) {
+  if (board.value || timeline.value || !hierarchyDrag.value || depth <= 0 || props.busy || actions.busy(task.id)) return false
+  const parentId = task.parentTaskId
+  if (!parentId) return false
+  let count = 0
+  for (const row of displayedRows.value) {
+    if (row.task.parentTaskId === parentId && ++count > 1) return true
+  }
+  return false
+}
 async function selectChild(id: string, reveal = true) {
   detailOnlySelection.value = true; selectedId.value = id
   if (embedded) return nextTick()
@@ -864,6 +888,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
         <span v-if="!board && guides.length" class="subtask-guides" aria-hidden="true">
           <span v-for="guide in guides" :key="guide.level" class="subtask-guide" :class="`is-${guide.kind}`" :style="{ left: `${guide.level * 16 + 16.5}px` }" />
         </span>
+        <span v-if="isListReorderableSubtask(task, depth)" class="subtask-drag-handle" title="拖拽调整子任务顺序" aria-hidden="true"><i class="ri-draggable" /></span>
         <span class="checklist-check-slot">
           <input v-if="selectionMode" type="checkbox" :checked="selectedIds?.includes(task.id)" :disabled="!matches.some(item=>item.id===task.id)" :aria-label="`选择任务 ${task.title}`" @change="emit('select', task.id)" />
           <i v-else-if="task.workItemType==='note'" class="ri-sticky-note-line" aria-label="笔记" /><i v-else-if="task.status==='已放弃'" class="ri-close-circle-line" aria-label="已放弃" />
@@ -1027,7 +1052,25 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
             <WaoButton v-if="saveState === 'error'" type="button" variant="ghost" @click="data.flushTask(source.taskId)">重试保存任务</WaoButton>
           </form>
           <WaoButton v-else-if="canAddChild" class="add-child-button" variant="ghost" :disabled="childBlocked" @click="startChild(selected.id)"><i class="ri-add-line" aria-hidden="true"></i>添加子任务</WaoButton>
-          <div v-for="child in directChildren" :key="child.id" class="detail-subtask" @contextmenu.capture="openChecklistMenu($event, child.id)" @keydown="openChecklistMenu($event, child.id)">
+          <div
+            v-for="child in directChildren"
+            :key="child.id"
+            class="detail-subtask"
+            :class="{
+              'is-sub-dragging': detailSubtaskDrag.dragging.value?.itemKey === child.id,
+              'sub-order-before': detailSubtaskDrag.over.value?.itemKey === child.id && !detailSubtaskDrag.over.value.after,
+              'sub-order-after': detailSubtaskDrag.over.value?.itemKey === child.id && detailSubtaskDrag.over.value.after,
+            }"
+            :draggable="detailSubtaskDrag.canDragItem(child.id)"
+            @dragstart="detailSubtaskDrag.onDragStart($event, child.id) || $event.preventDefault()"
+            @dragover="detailSubtaskDrag.onDragOver($event, child.id)"
+            @dragleave="detailSubtaskDrag.onDragLeave($event, child.id)"
+            @dragend="detailSubtaskDrag.onDragEnd($event)"
+            @drop="detailSubtaskDrag.onDrop($event, child.id)"
+            @contextmenu.capture="openChecklistMenu($event, child.id)"
+            @keydown="openChecklistMenu($event, child.id)"
+          >
+            <span v-if="detailSubtaskDrag.canDragItem(child.id)" class="subtask-drag-handle" title="拖拽调整子任务顺序" aria-hidden="true"><i class="ri-draggable" /></span>
             <i v-if="child.workItemType==='note' || child.status==='已放弃'" :class="child.workItemType==='note'?'ri-sticky-note-line':'ri-close-circle-line'" :aria-label="child.workItemType==='note'?'笔记':'已放弃'"></i>
             <TaskProgressCircle v-else :status="progressStatus(child)" :priority="taskPriority(child)" :disabled="!pendingCompletion.has(child.id) && completionLocked(child.id)" :checkbox-label="`完成子任务 ${child.title}`" @toggle="toggleCompletion(child.id)" />
             <button class="child-title" :class="{ finished: isComplete(child) }" @click="selectChild(child.id)">{{ child.title || '未命名任务' }}</button>
@@ -1180,7 +1223,20 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .priority-flag { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border:0; background:transparent; border-radius:var(--wao-radius-control); font-size:var(--wao-font-section); cursor:pointer; }
 .priority-flag:hover { background:var(--wao-bg-sub); }
 .detail-subtasks { margin-top:4px; border-top:1px solid var(--wao-line); }
-.detail-subtask { display:flex; align-items:center; gap:var(--wao-space-1); min-height:32px; border-bottom:1px solid var(--wao-line); }
+.detail-subtask { position:relative; display:flex; align-items:center; gap:var(--wao-space-1); min-height:32px; border-bottom:1px solid var(--wao-line); transition:background-color 0.12s ease, opacity 0.12s ease; }
+.detail-subtask:hover { background:var(--wao-bg-hover); }
+.detail-subtask.is-sub-dragging { opacity:0.45; background:var(--wao-primary-tint); }
+.detail-subtask.sub-order-before::before,
+.detail-subtask.sub-order-after::after { content:""; position:absolute; left:0; right:0; height:2px; border-radius:var(--wao-radius-checkbox); background:var(--wao-primary); pointer-events:none; z-index:2; }
+.detail-subtask.sub-order-before::before { top:0; }
+.detail-subtask.sub-order-after::after { bottom:0; }
+.subtask-drag-handle { display:inline-grid; place-items:center; flex:0 0 14px; width:14px; height:20px; color:var(--wao-text-3); font-size:var(--wao-font-caption); cursor:grab; opacity:0; transition:opacity 0.12s ease, color 0.12s ease; }
+.checklist-row.is-subtask > .subtask-drag-handle { position:absolute; left:calc(var(--sub-depth, 1) * 16px - 15px); top:50%; transform:translateY(-50%); z-index:1; }
+.subtask-drag-handle:active { cursor:grabbing; }
+.detail-subtask:is(:hover, :focus-within, .is-sub-dragging) .subtask-drag-handle,
+.checklist-row.is-subtask:is(:hover, :focus-within) .subtask-drag-handle { opacity:0.78; }
+.subtask-drag-handle:hover { opacity:1; color:var(--wao-primary-text); }
+@media (hover:none), (pointer:coarse) { .subtask-drag-handle { display:none; } }
 .child-title { flex:1; min-width:0; padding:4px 0; border:0; background:transparent; font:inherit; font-weight:400; color:var(--wao-text-2); text-align:left; overflow-wrap:anywhere; cursor:pointer; }
 .child-composer { display:flex; flex-wrap:wrap; align-items:center; gap:var(--wao-space-1); margin-top:2px; font-size:var(--wao-font-help); }
 .child-composer input { flex:1; min-width:120px; min-height:32px; border:0; border-radius:0; padding:4px 0; background:transparent; color:var(--wao-text); font:inherit; }
@@ -1232,7 +1288,11 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .checklist-tasks { padding-bottom: calc(var(--wao-control-height) + var(--wao-space-3)); }
 .root-drop { position:absolute; bottom:0; left:0; right:0; z-index:1; background:var(--wao-bg-card); padding:var(--wao-space-2); border:1px dashed var(--wao-primary); color:var(--wao-primary-text); }
 .drop-inside { outline:1px solid var(--wao-primary); background:var(--wao-primary-soft); }
-.drop-before::before,.drop-after::after { content:""; position:absolute; left:0; right:0; height:2px; background:var(--wao-primary); pointer-events:none; }
+.drop-before::before,
+.drop-after::after,
+.checklist-row.drop-after::after,
+.checklist-row.is-subtask.drop-after::after,
+.checklist-row.is-subtask.is-last-in-family.drop-after::after { content:""; position:absolute; inset-inline:0; height:2px; background:var(--wao-primary); opacity:1; pointer-events:none; z-index:2; }
 .drop-before::before { top:0; }
 .drop-after::after { bottom:0; }
 .checklist-main { display:flex; flex-direction:column; justify-content:center; flex:1; min-width:0; }
