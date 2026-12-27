@@ -20,12 +20,53 @@ import type { ExcalidrawEmbeddableElement, ExcalidrawTextElement, OrderedExcalid
 import { createElement } from 'react'
 import type { UIAppState } from '@excalidraw/excalidraw/types'
 import { createRoot, type Root } from 'react-dom/client'
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
 import { drawingFontPreference } from '@/composables/drawingFontPreference'
 import { canExtendFlow, createFlowNode, extendFlow, flowPresets, type FlowDirection, type FlowPreset } from '@/utils/drawingFlow'
-import { appendMindMapTopic, createMindMap, mindMapTarget } from '@/utils/drawingMindMap'
+import { createMindMap } from '@/utils/drawingMindMap'
+import {
+  addChild,
+  addParent,
+  addSiblingAfter,
+  addSiblingBefore,
+  beginSpacePress,
+  createImeGuardState,
+  createSpacePressState,
+  deleteNodeLiftChildren,
+  deleteSubtree,
+  detectLegacyMindMap,
+  findNodeWithParent,
+  finishSpacePress,
+  insertSubtree,
+  isStructuredMarkdownPaste,
+  layoutMindMap,
+  listMindMapsInScene,
+  markSpacePointerMoved,
+  navigateNode,
+  parseMarkdownToNodes,
+  projectMindMapToScene,
+  readMindMapFromScene,
+  reorderSibling,
+  reparentNode,
+  resolveMindMapKeyDown,
+  serializeNodeToMarkdown,
+  setColorMode,
+  setStructure,
+  syncDraggedRootOrigin,
+  toggleCollapse,
+  toggleCollapseAll,
+  updateNodeText,
+  upgradeLegacyMindMap,
+  type DropPosition,
+  type LegacyMindMapDetection,
+  type MindMapColorMode,
+  type MindMapDocumentV2,
+  type MindMapStructure,
+} from '@/utils/mindmap'
+import MindMapOverlay, { type MindMapViewport } from './MindMapOverlay.vue'
+import MindMapOutlineDrawer from './MindMapOutlineDrawer.vue'
 import { sameJson } from '@/utils/mergeServerList'
 import { drawingViewport } from '@/utils/drawingViewport'
 import { usePageVisibility } from '@/composables/pageVisibility'
@@ -71,6 +112,116 @@ type HitLink = { id: string; offset: number; href: string }
 const linkPreview = ref<(HitLink & { left: number; top: number })>()
 const linkEditor = ref<{ id: string; style: DrawingTextStyle; start: number; end: number }>()
 function dismissLinks() { linkPreview.value = undefined; linkEditor.value = undefined }
+
+// Mind map v2 interactive state (isolated to edit mode; never mounted in read-only/export)
+const mindMapOverlayRef = ref<InstanceType<typeof MindMapOverlay> | null>(null)
+const activeMindMap = ref<MindMapDocumentV2 | null>(null)
+const activeMindMapNodeId = ref<string | null>(null)
+const hoveredMindMapDoc = ref<MindMapDocumentV2 | null>(null)
+const hoveredMindMapNodeId = ref<string | null>(null)
+const editingMindMapNodeId = ref<string | null>(null)
+const editingMindMapText = ref('')
+const editingMindMapReplaceAll = ref(true)
+const mindMapOutlineOpen = ref(false)
+const legacyMindMapTarget = ref<LegacyMindMapDetection | null>(null)
+const mindMapViewport = ref<MindMapViewport>({ scrollX: 0, scrollY: 0, zoom: 1 })
+const mindMapImeGuard = createImeGuardState()
+const mindMapSpacePress = createSpacePressState()
+let syncingRootDrag = false
+
+const overlayMindMapDoc = computed(() => activeMindMap.value ?? hoveredMindMapDoc.value)
+const showMindMapOverlay = computed(
+  () => !props.inactive && pageVisible.value && !focusedPage.value && Boolean(overlayMindMapDoc.value || legacyMindMapTarget.value),
+)
+
+function resetMindMapState() {
+  activeMindMap.value = null
+  activeMindMapNodeId.value = null
+  hoveredMindMapDoc.value = null
+  hoveredMindMapNodeId.value = null
+  editingMindMapNodeId.value = null
+  editingMindMapText.value = ''
+  mindMapOutlineOpen.value = false
+  legacyMindMapTarget.value = null
+}
+
+function updateMindMapViewport(appState?: Partial<AppState>) {
+  if (!appState) return
+  const scrollX = typeof appState.scrollX === 'number' ? appState.scrollX : mindMapViewport.value.scrollX
+  const scrollY = typeof appState.scrollY === 'number' ? appState.scrollY : mindMapViewport.value.scrollY
+  const zoom = typeof appState.zoom?.value === 'number' ? appState.zoom.value : mindMapViewport.value.zoom
+  if (scrollX !== mindMapViewport.value.scrollX || scrollY !== mindMapViewport.value.scrollY || zoom !== mindMapViewport.value.zoom) {
+    mindMapViewport.value = { scrollX, scrollY, zoom }
+  }
+}
+
+function syncMindMapSelection(elements: readonly OrderedExcalidrawElement[], appState: AppState) {
+  if (appState.viewModeEnabled || appState.activeTool?.type !== 'selection') {
+    activeMindMapNodeId.value = null
+    editingMindMapNodeId.value = null
+    legacyMindMapTarget.value = null
+    if (!mindMapOutlineOpen.value) activeMindMap.value = null
+    return
+  }
+  const ids = appState.selectedElementIds ?? {}
+  const selectedKeys = Object.keys(ids).filter((id) => ids[id])
+  if (selectedKeys.length === 1) {
+    const selectedEl = elements.find((el) => el.id === selectedKeys[0] && !el.isDeleted)
+    const resolved = readMindMapFromScene(elements, selectedEl)
+    if (resolved) {
+      const prevNode = activeMindMapNodeId.value
+      activeMindMap.value = resolved.doc
+      activeMindMapNodeId.value = resolved.nodeId
+      legacyMindMapTarget.value = null
+      if (editingMindMapNodeId.value && editingMindMapNodeId.value !== resolved.nodeId) {
+        editingMindMapNodeId.value = null
+      }
+      // Translate the whole mind map when the user drags the root node on canvas
+      if (!appState.selectedElementsAreBeingDragged && !syncingRootDrag && canvasApi) {
+        const fontFamily = fontPreference?.font.value ?? appState.currentItemFontFamily ?? 2
+        const synced = syncDraggedRootOrigin(canvasApi.getSceneElementsIncludingDeleted?.() ?? elements, resolved.doc, fontFamily)
+        if (synced) {
+          syncingRootDrag = true
+          try {
+            activeMindMap.value = synced.doc
+            canvasApi.updateScene({
+              elements: synced.elements,
+              captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+            })
+          } finally {
+            syncingRootDrag = false
+          }
+        }
+      }
+      if (prevNode !== resolved.nodeId && !editingMindMapNodeId.value && host.value?.contains(document.activeElement)) {
+        mindMapOverlayRef.value?.focusProxy()
+      }
+      return
+    }
+    const legacy = detectLegacyMindMap(elements, selectedEl)
+    if (legacy) {
+      legacyMindMapTarget.value = legacy
+      activeMindMap.value = null
+      activeMindMapNodeId.value = null
+      editingMindMapNodeId.value = null
+      return
+    }
+  }
+  legacyMindMapTarget.value = null
+  activeMindMapNodeId.value = null
+  editingMindMapNodeId.value = null
+  if (mindMapOutlineOpen.value && activeMindMap.value) {
+    const stillPresent = listMindMapsInScene(elements).find((m) => m.mapId === activeMindMap.value?.mapId)
+    if (stillPresent) {
+      activeMindMap.value = stillPresent.doc
+    } else {
+      activeMindMap.value = null
+      mindMapOutlineOpen.value = false
+    }
+  } else {
+    activeMindMap.value = null
+  }
+}
 const { effective } = useTheme()
 const pageVisible = usePageVisibility()
 const fontPreference = props.fontScope ? drawingFontPreference(props.fontScope) : undefined
@@ -163,9 +314,11 @@ function changed(
   flush = false,
 ) {
   if (props.inactive) return
+  updateMindMapViewport(appState)
   if (pageVisible.value && !appState.isLoading) viewport?.track(appState)
   if (focusedPage.value && (appState.activeEmbeddable?.state !== 'active' ||
       appState.activeEmbeddable.element.id !== focusedPage.value.id)) focusedPage.value = undefined
+  if (ready) syncMindMapSelection(elements, appState)
   // Coalesce intermediate drag frames. Pointer release always sends the final
   // state synchronously, even if no new scene nonce was issued on release.
   if (!flush && ready && nonce !== undefined && appState.selectedElementsAreBeingDragged) {
@@ -223,6 +376,7 @@ function changed(
     ready = true
     lastSnapMode = mode
     applySnapMode(props.snapMode)
+    syncMindMapSelection(elements, appState)
     if (props.fitOnOpen && !viewport?.initial && canvasApi && elements.length) {
       const api = canvasApi
       requestAnimationFrame(() => {
@@ -368,6 +522,13 @@ function doubleClickCell(event: MouseEvent) {
     const el = elements[i]!
     if (el.isDeleted || (el.type === 'text' && el.containerId) || el.type === 'frame' ||
         x < el.x || y < el.y || x > el.x + el.width || y > el.y + el.height) continue
+    const mindMap = readMindMapFromScene(elements, el)
+    if (mindMap && !el.locked) {
+      event.preventDefault()
+      event.stopPropagation()
+      startMindMapEdit(mindMap.doc, mindMap.nodeId, undefined, true)
+      return
+    }
     const group = tableGroup(el)
     if (!group || el.locked || el.angle) return
     event.preventDefault()
@@ -462,6 +623,11 @@ function placeObject(event: MouseEvent) {
   const object = item === '思维导图' ? createMindMap(x, y, state.currentItemFontFamily)
     : createFlowNode(item, { x, y }, fontPreference?.font.value ?? 2)
   insertNodes(api, [...api.getSceneElementsIncludingDeleted(), ...object.elements], object.selectedId)
+  if (item === '思维导图' && 'doc' in object) {
+    activeMindMap.value = object.doc
+    activeMindMapNodeId.value = object.selectedId
+    void nextTick(() => mindMapOverlayRef.value?.focusProxy())
+  }
 }
 
 function insertNodes(api: ExcalidrawImperativeAPI, elements: readonly OrderedExcalidrawElement[], selectedId: string) {
@@ -472,22 +638,377 @@ function insertNodes(api: ExcalidrawImperativeAPI, elements: readonly OrderedExc
   host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
 }
 
-function addMindMapTopic() {
+function scrollMindMapNodeIntoView(api: ExcalidrawImperativeAPI, elements: readonly OrderedExcalidrawElement[], nodeId: string) {
+  const target = elements.find((el) => el.id === nodeId && !el.isDeleted)
+  if (!target) return
+  const state = api.getAppState()
+  if (!state.width || !state.height || !state.zoom?.value) return
+  const left = -state.scrollX
+  const top = -state.scrollY
+  const right = left + state.width / state.zoom.value
+  const bottom = top + state.height / state.zoom.value
+  const margin = 48 / state.zoom.value
+  if (
+    target.x < left + margin ||
+    target.y < top + margin ||
+    target.x + target.width > right - margin ||
+    target.y + target.height > bottom - margin
+  ) {
+    api.scrollToContent(target, { animate: true })
+  }
+}
+
+function commitMindMapDoc(
+  api: ExcalidrawImperativeAPI,
+  nextDoc: MindMapDocumentV2,
+  focusNodeId: string,
+  options?: { startEdit?: boolean; initialText?: string; replaceAll?: boolean; scrollIntoView?: boolean },
+) {
+  const state = api.getAppState()
+  const fontFamily = fontPreference?.font.value ?? state.currentItemFontFamily ?? 2
+  const { elements } = projectMindMapToScene(api.getSceneElementsIncludingDeleted(), nextDoc, fontFamily)
+  api.setActiveTool({ type: 'selection' })
+  api.updateScene({
+    elements,
+    appState: {
+      selectedElementIds: { [focusNodeId]: true },
+      selectedGroupIds: {},
+      editingGroupId: null,
+    },
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+  })
+  activeMindMap.value = nextDoc
+  activeMindMapNodeId.value = focusNodeId
+  legacyMindMapTarget.value = null
+  if (options?.scrollIntoView !== false) {
+    scrollMindMapNodeIntoView(api, elements, focusNodeId)
+  }
+  if (options?.startEdit) {
+    const found = findNodeWithParent(nextDoc.root, focusNodeId)
+    editingMindMapNodeId.value = focusNodeId
+    editingMindMapText.value = options.initialText !== undefined ? options.initialText : (found?.node.text ?? '')
+    editingMindMapReplaceAll.value = options.replaceAll ?? true
+  } else {
+    editingMindMapNodeId.value = null
+    void nextTick(() => mindMapOverlayRef.value?.focusProxy())
+  }
+}
+
+function startMindMapEdit(doc: MindMapDocumentV2, nodeId: string, initialText?: string, replaceAll = true) {
   const api = editableCanvas()
   if (!api) return
-  const state = api.getAppState()
-  const selected = selectedElements(state.selectedElementIds)
+  const found = findNodeWithParent(doc.root, nodeId)
+  if (!found) return
+  activeMindMap.value = doc
+  activeMindMapNodeId.value = nodeId
+  api.updateScene({
+    appState: { selectedElementIds: { [nodeId]: true }, selectedGroupIds: {}, editingGroupId: null },
+    captureUpdate: CaptureUpdateAction.NEVER,
+  })
+  editingMindMapNodeId.value = nodeId
+  editingMindMapText.value = initialText !== undefined ? initialText : found.node.text
+  editingMindMapReplaceAll.value = replaceAll
+}
+
+function getLiveMindMapDoc(api: ExcalidrawImperativeAPI): { doc: MindMapDocumentV2; nodeId: string } | null {
   const elements = api.getSceneElementsIncludingDeleted()
-  const target = selected.length === 1 && mindMapTarget(elements, selected[0]!)
-  if (!target) return
-  const next = appendMindMapTopic(elements, target, state.currentItemFontFamily)
-  api.updateScene({ elements: next.elements, appState: { selectedElementIds: { [next.selectedId]: true } },
-    captureUpdate: CaptureUpdateAction.IMMEDIATELY })
-  const child = next.elements.find(e => e.id === next.selectedId)!
-  const left = -state.scrollX, top = -state.scrollY
-  if (child.x < left || child.y < top || child.x + child.width > left + state.width / state.zoom.value ||
-      child.y + child.height > top + state.height / state.zoom.value) api.scrollToContent(child)
-  host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+  const nodeId = activeMindMapNodeId.value ?? activeMindMap.value?.root.id
+  if (nodeId) {
+    const resolved = readMindMapFromScene(elements, nodeId)
+    if (resolved) return { doc: resolved.doc, nodeId: resolved.nodeId }
+  }
+  if (activeMindMap.value) {
+    const found = listMindMapsInScene(elements).find((m) => m.mapId === activeMindMap.value?.mapId)
+    if (found) return { doc: found.doc, nodeId: activeMindMapNodeId.value ?? found.doc.root.id }
+  }
+  return null
+}
+
+function handleMindMapAddChild(parentId?: string) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api) ?? (hoveredMindMapDoc.value ? { doc: hoveredMindMapDoc.value, nodeId: parentId ?? hoveredMindMapDoc.value.root.id } : null)
+  if (!live) return
+  const targetId = parentId ?? live.nodeId
+  const result = addChild(live.doc, targetId)
+  if (!result) return
+  commitMindMapDoc(api, result.doc, result.newNodeId, { startEdit: true, replaceAll: true })
+}
+
+function handleMindMapAddSibling(nodeId?: string, before = false) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const targetId = nodeId ?? live.nodeId
+  const result = before ? addSiblingBefore(live.doc, targetId) : addSiblingAfter(live.doc, targetId)
+  if (!result) return
+  commitMindMapDoc(api, result.doc, result.newNodeId, { startEdit: true, replaceAll: true })
+}
+
+function handleMindMapAddParent(nodeId?: string) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const targetId = nodeId ?? live.nodeId
+  const result = addParent(live.doc, targetId)
+  if (!result) {
+    toast('中心主题不能再插入父主题', 'ri-information-line')
+    return
+  }
+  commitMindMapDoc(api, result.doc, result.newNodeId, { startEdit: true, replaceAll: true })
+}
+
+function handleMindMapDelete(liftChildren = false) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const result = liftChildren ? deleteNodeLiftChildren(live.doc, live.nodeId) : deleteSubtree(live.doc, live.nodeId)
+  if (!result) {
+    toast('根节点不可单删，请框选整张导图删除', 'ri-information-line')
+    return
+  }
+  commitMindMapDoc(api, result.doc, result.nextFocusId)
+}
+
+function handleMindMapToggleCollapse(nodeId?: string) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api) ?? (hoveredMindMapDoc.value ? { doc: hoveredMindMapDoc.value, nodeId: nodeId ?? hoveredMindMapDoc.value.root.id } : null)
+  if (!live) return
+  const targetId = nodeId ?? live.nodeId
+  const nextDoc = toggleCollapse(live.doc, targetId)
+  if (!nextDoc) return
+  commitMindMapDoc(api, nextDoc, targetId, { scrollIntoView: false })
+}
+
+function handleMindMapToggleCollapseAll() {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const nextDoc = toggleCollapseAll(live.doc)
+  commitMindMapDoc(api, nextDoc, live.doc.root.id)
+}
+
+function handleMindMapStructure(structure: MindMapStructure) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  commitMindMapDoc(api, setStructure(live.doc, structure), live.nodeId)
+}
+
+function handleMindMapColor(colorMode: MindMapColorMode) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  commitMindMapDoc(api, setColorMode(live.doc, colorMode), live.nodeId, { scrollIntoView: false })
+}
+
+function handleMindMapCenter() {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const mapEls = api
+    .getSceneElements()
+    .filter((el) => !el.isDeleted && el.customData?.waoMindMap?.mapId === live.doc.mapId)
+  if (mapEls.length) {
+    api.scrollToContent(mapEls, { fitToViewport: true, viewportZoomFactor: 0.82, animate: true })
+  }
+}
+
+function handleMindMapReparent(nodeId: string, targetId: string, position: DropPosition) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api) ?? (hoveredMindMapDoc.value ? { doc: hoveredMindMapDoc.value, nodeId } : null)
+  if (!live) return
+  const nextDoc = reparentNode(live.doc, nodeId, targetId, position)
+  if (!nextDoc) return
+  commitMindMapDoc(api, nextDoc, nodeId)
+}
+
+function handleMindMapCommitEdit(nodeId: string, text: string, andAddChild: boolean) {
+  const api = editableCanvas()
+  editingMindMapNodeId.value = null
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const updated = updateNodeText(live.doc, nodeId, text)
+  if (!updated) return
+  if (andAddChild) {
+    const added = addChild(updated, nodeId)
+    if (added) {
+      commitMindMapDoc(api, added.doc, added.newNodeId, { startEdit: true, replaceAll: true })
+      return
+    }
+  }
+  commitMindMapDoc(api, updated, nodeId)
+}
+
+function handleMindMapDirectImeEdit(nodeId: string, initialText: string) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  editingMindMapNodeId.value = nodeId
+  editingMindMapText.value = initialText
+  editingMindMapReplaceAll.value = false
+}
+
+function handleOutlineSelect(nodeId: string) {
+  const api = editableCanvas()
+  if (!api || !activeMindMap.value) return
+  const elements = api.getSceneElementsIncludingDeleted()
+  api.updateScene({
+    appState: { selectedElementIds: { [nodeId]: true }, selectedGroupIds: {}, editingGroupId: null },
+    captureUpdate: CaptureUpdateAction.NEVER,
+  })
+  activeMindMapNodeId.value = nodeId
+  scrollMindMapNodeIntoView(api, elements, nodeId)
+}
+
+function handleOutlineRename(nodeId: string, text: string) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const nextDoc = updateNodeText(live.doc, nodeId, text)
+  if (!nextDoc) return
+  commitMindMapDoc(api, nextDoc, nodeId, { scrollIntoView: false })
+}
+
+function handleMindMapPasteMarkdown(rawText: string) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const parsed = parseMarkdownToNodes(rawText)
+  if (!parsed.length) return
+  const inserted = insertSubtree(live.doc, live.nodeId, parsed)
+  if (!inserted) return
+  commitMindMapDoc(api, inserted.doc, inserted.firstInsertedId)
+  toast(`已解析粘贴 ${parsed.length} 组导图分支`, 'ri-node-tree')
+}
+
+function handleMindMapCopyMarkdown() {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const found = findNodeWithParent(live.doc.root, live.nodeId)
+  if (!found) return
+  const md = serializeNodeToMarkdown(found.node)
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(md).then(
+      () => toast('已复制为 Markdown 缩进清单', 'ri-file-copy-line'),
+      () => toast('复制失败，请检查剪贴板权限', 'ri-error-warning-line'),
+    )
+  }
+}
+
+function handleProxyPaste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData('text/plain') ?? ''
+  if (!isStructuredMarkdownPaste(text)) return
+  event.preventDefault()
+  event.stopPropagation()
+  handleMindMapPasteMarkdown(text)
+}
+
+function handleProxyCopy(event: ClipboardEvent) {
+  const api = editableCanvas()
+  if (!api) return
+  const live = getLiveMindMapDoc(api)
+  if (!live) return
+  const found = findNodeWithParent(live.doc.root, live.nodeId)
+  if (!found) return
+  const md = serializeNodeToMarkdown(found.node)
+  event.clipboardData?.setData('text/plain', md)
+  event.preventDefault()
+  event.stopPropagation()
+  toast('已复制为 Markdown 缩进清单', 'ri-file-copy-line')
+}
+
+function upgradeCurrentLegacyMindMap() {
+  const api = editableCanvas()
+  const legacy = legacyMindMapTarget.value
+  if (!api || !legacy) return
+  const state = api.getAppState()
+  const fontFamily = fontPreference?.font.value ?? state.currentItemFontFamily ?? 2
+  const upgraded = upgradeLegacyMindMap(api.getSceneElementsIncludingDeleted(), legacy, fontFamily)
+  api.setActiveTool({ type: 'selection' })
+  api.updateScene({
+    elements: upgraded.elements,
+    appState: {
+      selectedElementIds: { [upgraded.selectedId]: true },
+      selectedGroupIds: {},
+      editingGroupId: null,
+    },
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+  })
+  legacyMindMapTarget.value = null
+  activeMindMap.value = upgraded.doc
+  activeMindMapNodeId.value = upgraded.selectedId
+  toast('已无损升级为新版导图，支持 Cmd/Ctrl+Z 撤销', 'ri-sparkling-line')
+  void nextTick(() => mindMapOverlayRef.value?.focusProxy())
+}
+
+function onCanvasPointerMove(event: PointerEvent) {
+  if (mindMapSpacePress.active) {
+    markSpacePointerMoved(mindMapSpacePress)
+  }
+  const api = editableCanvas()
+  if (!api || editingMindMapNodeId.value) return
+  const state = api.getAppState()
+  if (state.activeTool?.type !== 'selection') {
+    hoveredMindMapNodeId.value = null
+    hoveredMindMapDoc.value = null
+    return
+  }
+  const elements = api.getSceneElements()
+  const maps = listMindMapsInScene(elements)
+  if (!maps.length) {
+    hoveredMindMapNodeId.value = null
+    hoveredMindMapDoc.value = null
+    return
+  }
+  const pt = viewportCoordsToSceneCoords(event, state)
+  const padX = 36 / Math.max(0.5, state.zoom.value)
+  const padBottom = 26 / Math.max(0.5, state.zoom.value)
+  for (const entry of maps) {
+    const layout = layoutMindMap(entry.doc)
+    if (
+      pt.x < layout.bounds.minX - padX ||
+      pt.x > layout.bounds.maxX + padX ||
+      pt.y < layout.bounds.minY - 8 ||
+      pt.y > layout.bounds.maxY + padBottom
+    ) {
+      continue
+    }
+    for (const item of layout.orderedNodes) {
+      if (
+        pt.x >= item.x - padX &&
+        pt.x <= item.x + item.width + padX &&
+        pt.y >= item.y - 6 &&
+        pt.y <= item.y + item.height + padBottom
+      ) {
+        hoveredMindMapDoc.value = entry.doc
+        hoveredMindMapNodeId.value = item.node.id
+        return
+      }
+    }
+  }
+  hoveredMindMapNodeId.value = null
+  hoveredMindMapDoc.value = null
+}
+
+function onCanvasPointerLeave() {
+  hoveredMindMapNodeId.value = null
+  hoveredMindMapDoc.value = null
 }
 
 const htmlEditor = ref<{ id?: string; initial: HtmlInput; file?: File }>()
@@ -582,11 +1103,17 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
       interactive && button('放大查看', 'ri-expand-diagonal-line', '铺满画布并操作页面', () => interactWithPage(embed, true), mobile),
       button(missing ? '导入 HTML' : '编辑 HTML', 'ri-code-box-line', '更换页面或修改页内定位', () => openHtml(embed), mobile))
   }
-  const target = canvasApi && selection.length === 1 && mindMapTarget(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
-  if (target) return createElement('div', { className: 'wao-drawing-selection-tools' },
-    button('添加子主题', 'ri-node-tree', '为当前主题添加分支', addMindMapTopic, mobile),
-    selectedText(selection) && button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, true),
-    selectedText(selection) && button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
+  const v2Target = canvasApi && selection.length === 1 && readMindMapFromScene(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
+  if (v2Target) return createElement('div', { className: 'wao-drawing-selection-tools' },
+    button('子主题', 'ri-node-tree', '插入子主题 (Tab)', () => handleMindMapAddChild(v2Target.nodeId), mobile),
+    button('同级', 'ri-git-branch-line', '插入同级主题 (Enter)', () => handleMindMapAddSibling(v2Target.nodeId), mobile),
+    button('大纲', 'ri-list-check-2', '打开或收起右侧轻量大纲', () => { mindMapOutlineOpen.value = !mindMapOutlineOpen.value }, mobile))
+  const legacyTarget = canvasApi && selection.length === 1 && detectLegacyMindMap(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
+  if (legacyTarget) return createElement('div', { className: 'wao-drawing-selection-tools wao-page-actions' },
+    button('升级为新版导图', 'ri-sparkling-line', '原地无损升级并移除旧外框（可 Cmd/Ctrl+Z 撤销）', () => {
+      legacyMindMapTarget.value = legacyTarget
+      upgradeCurrentLegacyMindMap()
+    }, mobile))
   const flow = button('流程图', 'ri-flow-chart', '插入流程节点或连接下一步', openFlow, mobile)
   const text = selectedText(selection)
   if (text) return createElement('div', { className: 'wao-drawing-selection-tools' },
@@ -809,6 +1336,7 @@ function render() {
     htmlEditor.value = undefined
     focusedPage.value = undefined
     tableEditor.value = undefined
+    resetMindMapState()
     images.dispose()
     images = drawingImages(bytes => emit('footprint', bytes))
     images.pause(Boolean(props.inactive || !pageVisible.value))
@@ -843,7 +1371,10 @@ function render() {
         }
       },
       onPointerUp: showClickedLink,
-      onScrollChange: () => { linkPreview.value = undefined },
+      onScrollChange: (scrollX: number, scrollY: number, zoom: { value: number }) => {
+        linkPreview.value = undefined
+        mindMapViewport.value = { scrollX, scrollY, zoom: zoom.value }
+      },
       renderTopRightUI: renderSelectionTools,
       onLibraryChange: (items: LibraryItems) => {
         if (canvasApi && mountedKey === key) libraryChanged(items)
@@ -880,7 +1411,9 @@ function syncEmptyCaret({ target }: Event) {
 
 function canvasShortcutTarget(target: EventTarget | null): target is HTMLElement {
   if (!(target instanceof HTMLElement) || props.inactive || !pageVisible.value ||
-      target.closest('[inert]') || !target.closest('.excalidraw')) return false
+      target.closest('[inert]')) return false
+  if (target.matches('.mm-ime-proxy')) return true
+  if (!target.closest('.excalidraw')) return false
   return target.matches('.excalidraw-wysiwyg') ||
     !target.closest('input, textarea, select, iframe, [contenteditable], [role="textbox"], .excalidraw [role="dialog"]')
 }
@@ -901,7 +1434,158 @@ watch([pageVisible, () => props.inactive], () => {
   setCanvasFocus(!!host.value?.contains(active) && canvasShortcutTarget(active))
 })
 
+function handleMindMapFocusKeyDown(event: KeyboardEvent): boolean {
+  if (editingMindMapNodeId.value) return false
+  const api = editableCanvas()
+  if (!api || !activeMindMap.value || !activeMindMapNodeId.value) return false
+  const state = api.getAppState()
+  if (state.activeTool?.type !== 'selection') return false
+
+  // Space short press (<200ms without drag) enters edit; hold/drag stays Excalidraw canvas pan
+  if (event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (!event.repeat) {
+      beginSpacePress(mindMapSpacePress, performance.now())
+      if (event.target instanceof HTMLElement && event.target.matches('.mm-ime-proxy')) {
+        const excalidrawEl = host.value?.querySelector<HTMLElement>('.excalidraw')
+        excalidrawEl?.focus({ preventScroll: true })
+        excalidrawEl?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }),
+        )
+      }
+    }
+    return true
+  }
+
+  const decision = resolveMindMapKeyDown(
+    'focus',
+    {
+      key: event.key,
+      keyCode: event.keyCode,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      repeat: event.repeat,
+      isComposing: event.isComposing,
+      now: performance.now(),
+    },
+    mindMapImeGuard,
+  )
+
+  if (decision.action === 'passthrough') return false
+
+  event.preventDefault()
+  event.stopPropagation()
+
+  switch (decision.action) {
+    case 'exit-focus': {
+      activeMindMapNodeId.value = null
+      editingMindMapNodeId.value = null
+      api.updateScene({
+        appState: { selectedElementIds: {}, selectedGroupIds: {}, editingGroupId: null },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      })
+      host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+      return true
+    }
+    case 'add-child':
+      handleMindMapAddChild(activeMindMapNodeId.value)
+      return true
+    case 'add-sibling-after':
+      handleMindMapAddSibling(activeMindMapNodeId.value, false)
+      return true
+    case 'add-sibling-before':
+      handleMindMapAddSibling(activeMindMapNodeId.value, true)
+      return true
+    case 'add-parent':
+      handleMindMapAddParent(activeMindMapNodeId.value)
+      return true
+    case 'enter-edit':
+      startMindMapEdit(
+        activeMindMap.value,
+        activeMindMapNodeId.value,
+        decision.initialChar !== undefined ? decision.initialChar : undefined,
+        decision.initialChar === undefined,
+      )
+      return true
+    case 'delete-subtree':
+      handleMindMapDelete(false)
+      return true
+    case 'delete-lift-children':
+      handleMindMapDelete(true)
+      return true
+    case 'toggle-collapse':
+      handleMindMapToggleCollapse(activeMindMapNodeId.value)
+      return true
+    case 'toggle-collapse-all':
+      handleMindMapToggleCollapseAll()
+      return true
+    case 'reorder': {
+      const live = getLiveMindMapDoc(api)
+      if (!live) return true
+      const reordered = reorderSibling(live.doc, live.nodeId, decision.delta)
+      if (reordered) commitMindMapDoc(api, reordered, live.nodeId)
+      return true
+    }
+    case 'navigate': {
+      const live = getLiveMindMapDoc(api)
+      if (!live) return true
+      const nextId = navigateNode(live.doc, live.nodeId, decision.direction)
+      if (nextId) {
+        activeMindMapNodeId.value = nextId
+        api.updateScene({
+          appState: { selectedElementIds: { [nextId]: true }, selectedGroupIds: {}, editingGroupId: null },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        })
+        scrollMindMapNodeIntoView(api, api.getSceneElements(), nextId)
+      }
+      return true
+    }
+  }
+  return false
+}
+
+function handleMindMapSpaceKeyUp(event: KeyboardEvent) {
+  if (event.key !== ' ' || !mindMapSpacePress.active) return
+  const shouldEdit = finishSpacePress(mindMapSpacePress, performance.now())
+  if (shouldEdit && activeMindMap.value && activeMindMapNodeId.value && !editingMindMapNodeId.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    startMindMapEdit(activeMindMap.value, activeMindMapNodeId.value, undefined, true)
+  }
+}
+
+function onProxyKeyDown(event: KeyboardEvent) {
+  if (handleMindMapFocusKeyDown(event)) return
+  // Forward Undo/Redo & Select All from hidden IME proxy to Excalidraw
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const key = event.key.toLowerCase()
+    if (key === 'z' || (key === 'a' && !event.shiftKey)) {
+      const excalidrawEl = host.value?.querySelector<HTMLElement>('.excalidraw')
+      if (excalidrawEl) {
+        event.preventDefault()
+        event.stopPropagation()
+        excalidrawEl.focus({ preventScroll: true })
+        excalidrawEl.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: event.key,
+            code: event.code,
+            ctrlKey: true,
+            metaKey: true,
+            shiftKey: event.shiftKey,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      }
+    }
+  }
+}
+
 function canvasShortcut(event: KeyboardEvent) {
+  if (!event.defaultPrevented && canvasShortcutTarget(event.target) && !event.target.matches('.excalidraw-wysiwyg')) {
+    if (handleMindMapFocusKeyDown(event)) return
+  }
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey === event.metaKey) return
   const key = event.key.toLowerCase()
   if (key !== 'z' && !(key === 'a' && !event.shiftKey)) return
@@ -945,6 +1629,7 @@ onMounted(() => {
   window.addEventListener('wao-flush-drawing', flushViewport)
   window.addEventListener('pagehide', flushViewport)
   window.addEventListener('keydown', preventBrowserSave, true)
+  window.addEventListener('keyup', handleMindMapSpaceKeyUp, true)
   render()
 })
 onBeforeUnmount(() => {
@@ -956,6 +1641,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-flush-drawing', flushViewport)
   window.removeEventListener('pagehide', flushViewport)
   window.removeEventListener('keydown', preventBrowserSave, true)
+  window.removeEventListener('keyup', handleMindMapSpaceKeyUp, true)
   root?.unmount()
   root = null
   canvasApi = null
@@ -971,6 +1657,8 @@ onBeforeUnmount(() => {
     :data-wao-font-preference="fontPreference ? '' : undefined"
     @wao-default-font="setDefaultFont"
     @pointerdown.capture="onCanvasPointerDown"
+    @pointermove.passive="onCanvasPointerMove"
+    @pointerleave="onCanvasPointerLeave"
     @pointerup.capture="finishAdditiveSelection"
     @pointercancel.capture="finishAdditiveSelection"
   >
@@ -990,7 +1678,48 @@ onBeforeUnmount(() => {
       @focusin.capture="onCanvasFocus"
       @focusout.capture="setCanvasFocus(false)" @input.capture="syncEmptyCaret" @select.capture="syncEmptyCaret"
       @dblclick.capture="doubleClickCell" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()"
+      @paste.capture="activeMindMap && activeMindMapNodeId && !editingMindMapNodeId && handleProxyPaste($event)"
+      @copy.capture="activeMindMap && activeMindMapNodeId && !editingMindMapNodeId && handleProxyCopy($event)"
       @pointerdown.capture="linkPreview = undefined" />
+    <MindMapOverlay
+      v-if="showMindMapOverlay"
+      ref="mindMapOverlayRef"
+      :doc="overlayMindMapDoc"
+      :viewport="mindMapViewport"
+      :selected-node-id="activeMindMapNodeId"
+      :hovered-node-id="hoveredMindMapNodeId"
+      :editing-node-id="editingMindMapNodeId"
+      :editing-initial-text="editingMindMapText"
+      :editing-replace-all="editingMindMapReplaceAll"
+      :outline-open="mindMapOutlineOpen"
+      :legacy-detected="Boolean(legacyMindMapTarget)"
+      :ime-guard="mindMapImeGuard"
+      @add-child="handleMindMapAddChild"
+      @add-sibling="handleMindMapAddSibling"
+      @toggle-collapse="handleMindMapToggleCollapse"
+      @toggle-structure="handleMindMapStructure"
+      @toggle-color="handleMindMapColor"
+      @center-map="handleMindMapCenter"
+      @toggle-outline="mindMapOutlineOpen = !mindMapOutlineOpen"
+      @upgrade-legacy="upgradeCurrentLegacyMindMap"
+      @reparent="handleMindMapReparent"
+      @commit-edit="handleMindMapCommitEdit"
+      @direct-ime-edit="handleMindMapDirectImeEdit"
+      @editor-keydown="onProxyKeyDown"
+      @proxy-paste="handleProxyPaste"
+      @proxy-copy="handleProxyCopy"
+    />
+    <MindMapOutlineDrawer
+      v-if="mindMapOutlineOpen && activeMindMap && !inactive && pageVisible && !focusedPage"
+      :doc="activeMindMap"
+      :selected-node-id="activeMindMapNodeId"
+      @close="mindMapOutlineOpen = false"
+      @select="handleOutlineSelect"
+      @rename="handleOutlineRename"
+      @toggle-collapse="handleMindMapToggleCollapse"
+      @paste-markdown="handleMindMapPasteMarkdown"
+      @copy-markdown="handleMindMapCopyMarkdown"
+    />
     <div v-if="linkPreview" class="drawing-link-popover" :style="{ left: linkPreview.left + 'px', top: linkPreview.top + 'px' }">
       <a :href="linkPreview.href" :title="linkPreview.href" target="_blank" rel="noopener noreferrer">打开链接 ↗</a>
       <button type="button" @click="openTextLink(linkPreview)">编辑链接</button>

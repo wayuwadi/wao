@@ -106,9 +106,9 @@ function textX(el: PreviewElement): number {
       :key="el.id"
       :transform="elementTransform(el)"
       :opacity="el.opacity != null ? Math.max(0.05, el.opacity / 100) : 1"
-      :stroke="safeColor(el.strokeColor, '#1e293b')"
+      :stroke="el.strokeColor === 'transparent' ? 'none' : safeColor(el.strokeColor, '#1e293b')"
       :fill="safeColor(el.backgroundColor, 'none')"
-      :stroke-width="Math.max(1, el.strokeWidth ?? 1.5)"
+      :stroke-width="el.strokeWidth === 0 ? 0 : Math.max(1, el.strokeWidth ?? 1.5)"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
