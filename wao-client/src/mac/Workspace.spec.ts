@@ -1063,6 +1063,57 @@ it("查词浮窗请求唤起主面板时仅在已登录且非更新态转发事�
   expect(unlistenLookup).toHaveBeenCalledOnce();
 });
 
+it("快速小记请求打开全部小记时仅在已登录且非更新态转发 wao-open-notes 并在卸载时解绑监听", async () => {
+  native.mockReturnValue(true);
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlistenNotes = vi.fn();
+  vi.mocked(listen).mockImplementation(async (name) =>
+    name === "quick-note-open-notes" ? unlistenNotes : () => {},
+  );
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p1", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const onOpenNotes = vi.fn();
+  window.addEventListener("wao-open-notes", onOpenNotes);
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    await flushPromises();
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick-note-open-notes")![1];
+
+    // 未登录不转发
+    trigger({ event: "quick-note-open-notes", id: 1, payload: undefined });
+    expect(onOpenNotes).not.toHaveBeenCalled();
+
+    // 登录后正常转发
+    await view.vm.open({});
+    trigger({ event: "quick-note-open-notes", id: 2, payload: undefined });
+    expect(onOpenNotes).toHaveBeenCalledTimes(1);
+
+    // 更新态不转发，退出更新态后恢复
+    Object.assign(view.vm.update, { phase: "installing" });
+    trigger({ event: "quick-note-open-notes", id: 3, payload: undefined });
+    expect(onOpenNotes).toHaveBeenCalledTimes(1);
+    Object.assign(view.vm.update, { phase: "idle" });
+    trigger({ event: "quick-note-open-notes", id: 4, payload: undefined });
+    expect(onOpenNotes).toHaveBeenCalledTimes(2);
+
+    // 锁屏后不再转发
+    await view.vm.lock();
+    trigger({ event: "quick-note-open-notes", id: 5, payload: undefined });
+    expect(onOpenNotes).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener("wao-open-notes", onOpenNotes);
+    view.unmount();
+  }
+  expect(unlistenNotes).toHaveBeenCalledOnce();
+});
+
 it("同步进行中调用 sync('conversion') 会排队补跑一轮并在补跑完成后才 resolve", async () => {
   native.mockReturnValue(true);
   let releaseFirstStatus!: (value: { protocol: number; partner: string }) => void;

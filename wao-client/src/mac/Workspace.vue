@@ -2498,6 +2498,15 @@ onMounted(() => {
       else cleanups.push(unlisten);
     })
     .catch(() => {});
+  void listen("quick-note-open-notes", () => {
+    if (!session.value || updating.value) return;
+    window.dispatchEvent(new CustomEvent("wao-open-notes"));
+  })
+    .then((unlisten) => {
+      if (unmounted) unlisten();
+      else cleanups.push(unlisten);
+    })
+    .catch(() => {});
   void listen<string>("quick", (e) => void quick(e.payload, { fromGlobalShortcut: false }));
   void listen<{ roomId?: string; seqs?: number[] }>("chat-conversions-changed", (e) => {
     if (session.value) {

@@ -41,6 +41,12 @@ type EntryModule = {
     openPanel: (text: string, closeSelf: boolean) => Promise<unknown>;
     initialPinned: boolean;
   };
+  createQuickNoteBridgeProps: (options?: {
+    call?: (...args: unknown[]) => Promise<unknown>;
+  }) => {
+    control: (action: string) => Promise<unknown>;
+    openNotes: (closeSelf: boolean) => Promise<unknown>;
+  };
 };
 
 let entry: EntryModule;
@@ -428,5 +434,27 @@ describe("lookup window IPC props", () => {
 
     await props.pin(false);
     expect(win.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(false);
+  });
+});
+
+describe("quick note window IPC props", () => {
+  it("透传 control 与 openNotes 到 Tauri invoke", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const props = entry.createQuickNoteBridgeProps();
+
+    await props.control("ready");
+    expect(invoke).toHaveBeenLastCalledWith("quick_note_control", {
+      action: "ready",
+    });
+
+    await props.openNotes(true);
+    expect(invoke).toHaveBeenLastCalledWith("quick_note_open_notes", {
+      closeSelf: true,
+    });
+
+    await props.openNotes(false);
+    expect(invoke).toHaveBeenLastCalledWith("quick_note_open_notes", {
+      closeSelf: false,
+    });
   });
 });
