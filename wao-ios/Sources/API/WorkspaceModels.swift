@@ -36,7 +36,7 @@ extension String {
 
 struct Inbox: Codable, Equatable {
     let rooms: [Room]
-    let people: [Person]
+    var people: [Person]
     var onlineByMember: [String: Bool]?
     var activityByMember: [String: String]?
     var presenceByMember: [String: MemberPresence]?
@@ -79,22 +79,75 @@ struct Inbox: Codable, Equatable {
         let roomId, memberId, name: String
         let avatarVersion: Int?
         let joinedSeq, readSeq: Int?
-        let lastReadyAt: Int64?
-        let lastOfflineAt: Int64?
+        var lastWaterAt: Int64?
+        var lastReadyAt: Int64?
+        var lastOfflineAt: Int64?
+        var lastMeditateAt: Int64?
+        var meditateTodayCount: Int?
         let groupAdmin: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case roomId, memberId, name, avatarVersion, joinedSeq, readSeq
+            case lastWaterAt, lastReadyAt, lastOfflineAt, lastMeditateAt, meditateTodayCount
+            case groupAdmin
+        }
 
         init(roomId: String, memberId: String, name: String, avatarVersion: Int?,
              joinedSeq: Int?, readSeq: Int?, lastReadyAt: Int64? = nil, lastOfflineAt: Int64? = nil,
-             groupAdmin: Bool? = nil) {
+             groupAdmin: Bool? = nil, lastWaterAt: Int64? = nil, lastMeditateAt: Int64? = nil,
+             meditateTodayCount: Int? = nil) {
             self.roomId = roomId
             self.memberId = memberId
             self.name = name
             self.avatarVersion = avatarVersion
             self.joinedSeq = joinedSeq
             self.readSeq = readSeq
-            self.lastReadyAt = lastReadyAt
-            self.lastOfflineAt = lastOfflineAt
+            self.lastWaterAt = lastWaterAt.flatMap { $0 > 0 ? $0 : nil }
+            self.lastReadyAt = lastReadyAt.flatMap { $0 > 0 ? $0 : nil }
+            self.lastOfflineAt = lastOfflineAt.flatMap { $0 > 0 ? $0 : nil }
+            self.lastMeditateAt = lastMeditateAt.flatMap { $0 > 0 ? $0 : nil }
+            self.meditateTodayCount = meditateTodayCount
             self.groupAdmin = groupAdmin
+        }
+
+        private static func decodeOptionalEpochMillis(
+            _ container: KeyedDecodingContainer<CodingKeys>,
+            forKey key: CodingKeys
+        ) -> Int64? {
+            if let intValue = try? container.decodeIfPresent(Int64.self, forKey: key) {
+                return intValue > 0 ? intValue : nil
+            }
+            if let doubleValue = try? container.decodeIfPresent(Double.self, forKey: key),
+               doubleValue.isFinite, doubleValue > 0 {
+                return Int64(doubleValue)
+            }
+            if let stringValue = try? container.decodeIfPresent(String.self, forKey: key) {
+                let trimmed = stringValue.trimmed
+                if let intValue = Int64(trimmed) {
+                    return intValue > 0 ? intValue : nil
+                }
+                if let date = PresencePresentation.parseTimestamp(trimmed) {
+                    let ms = DirectRhythmEngine.epochMillis(date)
+                    return ms > 0 ? ms : nil
+                }
+            }
+            return nil
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            roomId = try container.decode(String.self, forKey: .roomId)
+            memberId = try container.decode(String.self, forKey: .memberId)
+            name = try container.decode(String.self, forKey: .name)
+            avatarVersion = try container.decodeIfPresent(Int.self, forKey: .avatarVersion)
+            joinedSeq = try container.decodeIfPresent(Int.self, forKey: .joinedSeq)
+            readSeq = try container.decodeIfPresent(Int.self, forKey: .readSeq)
+            lastWaterAt = Self.decodeOptionalEpochMillis(container, forKey: .lastWaterAt)
+            lastReadyAt = Self.decodeOptionalEpochMillis(container, forKey: .lastReadyAt)
+            lastOfflineAt = Self.decodeOptionalEpochMillis(container, forKey: .lastOfflineAt)
+            lastMeditateAt = Self.decodeOptionalEpochMillis(container, forKey: .lastMeditateAt)
+            meditateTodayCount = try? container.decodeIfPresent(Int.self, forKey: .meditateTodayCount)
+            groupAdmin = try container.decodeIfPresent(Bool.self, forKey: .groupAdmin)
         }
     }
     func title(for room: Room, me: String) -> String {
@@ -107,15 +160,23 @@ struct Inbox: Codable, Equatable {
 
 struct ChatStatus {
     let direct: Bool
+    let isSelfChat: Bool
+    let mine: Inbox.Person?
     let peers: [Inbox.Person]
     let peer: Inbox.Person?
     let online: Bool?
     let activity: String?
     let presence: MemberPresence?
 
+    var canShowDirectRhythm: Bool {
+        DirectRhythmEngine.shouldShowRhythmSection(isDirect: direct, isSelfChat: isSelfChat) && peer != nil
+    }
+
     init(_ chat: Conversation, inbox: Inbox, me: String) {
         direct = chat.direct
+        mine = inbox.people.first { $0.roomId == chat.id && $0.memberId == me }
         peers = inbox.people.filter { $0.roomId == chat.id && $0.memberId != me }
+        isSelfChat = chat.direct && peers.isEmpty
         if chat.direct && peers.count == 1 {
             let single = peers[0]
             peer = single

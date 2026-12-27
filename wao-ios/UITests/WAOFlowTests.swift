@@ -1375,9 +1375,9 @@ final class WAOFlowTests: XCTestCase {
         snapshot("01-header-multi-device-online")
 
         onlineTrigger.tap()
+        XCTAssertTrue(onlineApp.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
         XCTAssertTrue(onlineApp.staticTexts["当前在线设备"].waitForExistence(timeout: 6))
-        XCTAssertTrue(onlineApp.staticTexts["本次上线时间"].waitForExistence(timeout: 4))
-        XCTAssertTrue(onlineApp.staticTexts["上一次在线时间"].waitForExistence(timeout: 4))
+        XCTAssertTrue(onlineApp.staticTexts["我的今日节奏"].waitForExistence(timeout: 4))
         Thread.sleep(forTimeInterval: 0.4)
         snapshot("02-sheet-multi-device-detail")
         onlineApp.terminate()
@@ -1393,13 +1393,73 @@ final class WAOFlowTests: XCTestCase {
         snapshot("03-header-offline-last-online")
 
         offlineTrigger.tap()
-        XCTAssertTrue(offlineApp.staticTexts["最近在线记录"].waitForExistence(timeout: 6))
-        XCTAssertTrue(offlineApp.staticTexts["上一次在线时间"].waitForExistence(timeout: 4))
-        XCTAssertTrue(offlineApp.staticTexts["上次在线设备"].waitForExistence(timeout: 4))
-        XCTAssertTrue(offlineApp.staticTexts["iOS 手机"].waitForExistence(timeout: 4))
+        XCTAssertTrue(offlineApp.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        XCTAssertTrue(offlineApp.staticTexts["我的今日节奏"].waitForExistence(timeout: 4))
         Thread.sleep(forTimeInterval: 0.4)
         snapshot("04-sheet-offline-detail")
         offlineApp.terminate()
+    }
+
+    // MARK: - Direct Rhythm UI Review Snapshots (4 Core Light-Mode PNGs)
+
+    func testDirectRhythmReviewSnapshots() {
+        // 01: Peer offline + Me idle (green 我就位了 + compact offline row + water/meditate cards)
+        let app1 = launch("-rhythmOfflineIdle", account: fixtureAccount + "-rhythm-01")
+        tap(app1.buttons["room-chat"])
+        let trigger1 = app1.buttons["directPresenceTrigger"]
+        XCTAssertTrue(trigger1.waitForExistence(timeout: 8))
+        trigger1.tap()
+        XCTAssertTrue(app1.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app1.buttons["rhythmReadyButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app1.buttons["rhythmWaterButton"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app1.buttons["rhythmMeditateButton"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("01-offline-sheet-rhythm-closed-p1")
+        app1.terminate()
+
+        // 02: Me ready + water overdue badge + amber 我下线了
+        let app2 = launch("-rhythmReadyOverdue", account: fixtureAccount + "-rhythm-02")
+        tap(app2.buttons["room-chat"])
+        let trigger2 = app2.buttons["directPresenceTrigger"]
+        XCTAssertTrue(trigger2.waitForExistence(timeout: 8))
+        trigger2.tap()
+        XCTAssertTrue(app2.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app2.buttons["rhythmOfflineButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app2.staticTexts["waterOverdueBadge"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("02-ready-water-overdue-amber-offline")
+        app2.terminate()
+
+        // 03: 5-min cooldown + 10s reminded state
+        let app3 = launch("-rhythmCooldownReminded", account: fixtureAccount + "-rhythm-03")
+        tap(app3.buttons["room-chat"])
+        let trigger3 = app3.buttons["directPresenceTrigger"]
+        XCTAssertTrue(trigger3.waitForExistence(timeout: 8))
+        trigger3.tap()
+        XCTAssertTrue(app3.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        let remindWater = app3.buttons["rhythmRemindWaterButton"]
+        XCTAssertTrue(remindWater.waitForExistence(timeout: 6))
+        remindWater.tap()
+        Thread.sleep(forTimeInterval: 1.4)
+        snapshot("03-cooldown-and-reminded-state")
+        app3.terminate()
+
+        // 04: Peer online with multi-device list + rhythm section below
+        let app4 = launch("-rhythmOnlineDevices", account: fixtureAccount + "-rhythm-04")
+        tap(app4.buttons["room-chat"])
+        let trigger4 = app4.buttons["directPresenceTrigger"]
+        XCTAssertTrue(trigger4.waitForExistence(timeout: 8))
+        trigger4.tap()
+        XCTAssertTrue(app4.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app4.staticTexts["当前在线设备"].waitForExistence(timeout: 6))
+        // Expand sheet to .large so both devices list and full rhythm section are visible at once
+        let navBar = app4.navigationBars["状态与节奏"]
+        let start = navBar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app4.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("04-online-devices-with-rhythm")
+        app4.terminate()
     }
 }
 #endif

@@ -192,6 +192,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var syncingLocal = false
     @Published private(set) var lastSyncedAt: Date?
     @Published private(set) var messageConversions: [String: [Int: MessageConversion]] = [:]
+    @Published var waterReminderCooldownUntil: [String: Date] = [:]
+    @Published var meditateReminderCooldownUntil: [String: Date] = [:]
     /// 聊天转小记失败后重试沿用同一 noteId（room + seqs 为键），弱网/超时重试不会重复创建；成功或排入本机队列后清除。
     private var pendingChatNoteIDs: [String: String] = [:]
     struct ConversionUpdate: Equatable {
@@ -809,6 +811,112 @@ final class Workspace: ObservableObject {
         inbox.onlineByMember = nextOnline
         inbox.activityByMember = nextActivity
         inbox.presenceByMember = nextPresence
+    }
+
+    private func updateOwnParticipant(in roomId: String, mutate: (inout Inbox.Person) -> Void) {
+        if let idx = inbox.people.firstIndex(where: { $0.roomId == roomId && $0.memberId == me }) {
+            mutate(&inbox.people[idx])
+        } else {
+            var person = Inbox.Person(
+                roomId: roomId,
+                memberId: me,
+                name: "我",
+                avatarVersion: nil,
+                joinedSeq: nil,
+                readSeq: nil
+            )
+            mutate(&person)
+            inbox.people.append(person)
+        }
+        inboxRevision += 1
+    }
+
+    private func notifyDirectRhythmMessageSent(in roomId: String, seq: Int) {
+        lastMessageUpdateEvent = APIClient.ConversationEvent(
+            kind: .messageUpdated,
+            roomId: roomId,
+            seqs: [seq],
+            version: nil,
+            presenceEvent: nil
+        )
+        messageUpdateTick += 1
+    }
+
+    func recordDirectReady(in roomId: String) async throws -> Int64 {
+        guard network.isOnline else { throw APIError.server(DirectRhythmConstants.offlineActionError) }
+        let at = try await api.recordReady(in: roomId, member: me)
+        updateOwnParticipant(in: roomId) { $0.lastReadyAt = at }
+        if let seq = try? await api.sendPresetMessage(in: roomId, body: DirectRhythmConstants.readyCheckInBody) {
+            notifyDirectRhythmMessageSent(in: roomId, seq: seq)
+        }
+        Task { await refreshInbox() }
+        return at
+    }
+
+    func recordDirectOffline(in roomId: String) async throws -> Int64 {
+        guard network.isOnline else { throw APIError.server(DirectRhythmConstants.offlineActionError) }
+        let at = try await api.recordOffline(in: roomId, member: me)
+        updateOwnParticipant(in: roomId) { $0.lastOfflineAt = at }
+        if let seq = try? await api.sendPresetMessage(in: roomId, body: DirectRhythmConstants.offlineCheckInBody) {
+            notifyDirectRhythmMessageSent(in: roomId, seq: seq)
+        }
+        Task { await refreshInbox() }
+        return at
+    }
+
+    func recordDirectWater(in roomId: String) async throws -> Int64 {
+        guard network.isOnline else { throw APIError.server(DirectRhythmConstants.offlineActionError) }
+        let at = try await api.recordWater(in: roomId, member: me)
+        updateOwnParticipant(in: roomId) { $0.lastWaterAt = at }
+        if let seq = try? await api.sendPresetMessage(
+            in: roomId,
+            body: DirectRhythmConstants.waterCheckInBody,
+            richBody: DirectRhythmConstants.waterCheckInRichBody
+        ) {
+            notifyDirectRhythmMessageSent(in: roomId, seq: seq)
+        }
+        Task { await refreshInbox() }
+        return at
+    }
+
+    func recordDirectMeditate(in roomId: String) async throws -> MeditateCheckInResult {
+        guard network.isOnline else { throw APIError.server(DirectRhythmConstants.offlineActionError) }
+        let result = try await api.recordMeditate(in: roomId, member: me)
+        updateOwnParticipant(in: roomId) {
+            $0.lastMeditateAt = result.lastMeditateAt
+            $0.meditateTodayCount = result.todayCount
+        }
+        if let seq = try? await api.sendPresetMessage(
+            in: roomId,
+            body: DirectRhythmConstants.meditateCheckInBody,
+            richBody: DirectRhythmConstants.meditateCheckInRichBody
+        ) {
+            notifyDirectRhythmMessageSent(in: roomId, seq: seq)
+        }
+        Task { await refreshInbox() }
+        return result
+    }
+
+    func remindPeerWater(in roomId: String, peerLastWaterAt: Int64?, now: Date = .now) async throws {
+        guard network.isOnline else { throw APIError.server(DirectRhythmConstants.offlineActionError) }
+        if DirectRhythmEngine.reminderCooldownRemainingSeconds(until: waterReminderCooldownUntil[roomId], now: now) > 0 {
+            return
+        }
+        let payload = DirectRhythmEngine.buildWaterReminderMessage(peerLastWaterAt: peerLastWaterAt, now: now)
+        let seq = try await api.sendPresetMessage(in: roomId, body: payload.body, richBody: payload.richBody)
+        waterReminderCooldownUntil[roomId] = now.addingTimeInterval(DirectRhythmConstants.reminderCooldownSeconds)
+        notifyDirectRhythmMessageSent(in: roomId, seq: seq)
+    }
+
+    func remindPeerMeditate(in roomId: String, peerLastMeditateAt: Int64?, now: Date = .now) async throws {
+        guard network.isOnline else { throw APIError.server(DirectRhythmConstants.offlineActionError) }
+        if DirectRhythmEngine.reminderCooldownRemainingSeconds(until: meditateReminderCooldownUntil[roomId], now: now) > 0 {
+            return
+        }
+        let payload = DirectRhythmEngine.buildMeditateReminderMessage(peerLastMeditateAt: peerLastMeditateAt, now: now)
+        let seq = try await api.sendPresetMessage(in: roomId, body: payload.body, richBody: payload.richBody)
+        meditateReminderCooldownUntil[roomId] = now.addingTimeInterval(DirectRhythmConstants.reminderCooldownSeconds)
+        notifyDirectRhythmMessageSent(in: roomId, seq: seq)
     }
 
     func sendPresenceHeartbeat() async {
