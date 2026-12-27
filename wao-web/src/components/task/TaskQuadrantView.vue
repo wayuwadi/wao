@@ -597,6 +597,8 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   pointer-events: none;
   z-index: 2;
 }
+.quadrant-task.is-subtask.is-last-in-family.sub-order-after::after,
+.quadrant-task.is-subtask.sub-order-after::after,
 .quadrant-task.sub-order-after::after {
   left: calc(10px + var(--sub-indent));
   right: 6px;
@@ -634,7 +636,7 @@ h2 { margin: 0; font-size: var(--wao-font-body); font-weight: 600; color: var(--
   color: var(--wao-primary-text);
 }
 @media (hover: none), (pointer: coarse) {
-  .subtask-drag-handle { opacity: 0.52; }
+  .subtask-drag-handle { display: none; }
 }
 .quadrant-complete, .quadrant-select { display: grid; place-items: center; flex: 0 0 24px; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--quadrant-color); }
 .quadrant-select { color: var(--wao-primary-text); font-size: var(--wao-task-check-size); }

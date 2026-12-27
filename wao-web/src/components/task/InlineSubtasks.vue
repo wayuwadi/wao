@@ -637,6 +637,11 @@ small {
 .inline-sub:hover .grip {
   opacity: 1;
 }
+@media (hover: none), (pointer: coarse) {
+  .grip {
+    display: none;
+  }
+}
 .number {
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);

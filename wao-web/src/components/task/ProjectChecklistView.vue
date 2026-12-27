@@ -1236,7 +1236,7 @@ async function uploadImage(file: File, done: (url: string | null, name: string) 
 .detail-subtask:is(:hover, :focus-within, .is-sub-dragging) .subtask-drag-handle,
 .checklist-row.is-subtask:is(:hover, :focus-within) .subtask-drag-handle { opacity:0.78; }
 .subtask-drag-handle:hover { opacity:1; color:var(--wao-primary-text); }
-@media (hover:none), (pointer:coarse) { .subtask-drag-handle { opacity:0.52; } }
+@media (hover:none), (pointer:coarse) { .subtask-drag-handle { display:none; } }
 .child-title { flex:1; min-width:0; padding:4px 0; border:0; background:transparent; font:inherit; font-weight:400; color:var(--wao-text-2); text-align:left; overflow-wrap:anywhere; cursor:pointer; }
 .child-composer { display:flex; flex-wrap:wrap; align-items:center; gap:var(--wao-space-1); margin-top:2px; font-size:var(--wao-font-help); }
 .child-composer input { flex:1; min-width:120px; min-height:32px; border:0; border-radius:0; padding:4px 0; background:transparent; color:var(--wao-text); font:inherit; }
@@ -1288,7 +1288,11 @@ input[type=checkbox]:checked::after { content:'✓'; color:var(--wao-on-primary)
 .checklist-tasks { padding-bottom: calc(var(--wao-control-height) + var(--wao-space-3)); }
 .root-drop { position:absolute; bottom:0; left:0; right:0; z-index:1; background:var(--wao-bg-card); padding:var(--wao-space-2); border:1px dashed var(--wao-primary); color:var(--wao-primary-text); }
 .drop-inside { outline:1px solid var(--wao-primary); background:var(--wao-primary-soft); }
-.drop-before::before,.drop-after::after { content:""; position:absolute; left:0; right:0; height:2px; background:var(--wao-primary); pointer-events:none; }
+.drop-before::before,
+.drop-after::after,
+.checklist-row.drop-after::after,
+.checklist-row.is-subtask.drop-after::after,
+.checklist-row.is-subtask.is-last-in-family.drop-after::after { content:""; position:absolute; inset-inline:0; height:2px; background:var(--wao-primary); opacity:1; pointer-events:none; z-index:2; }
 .drop-before::before { top:0; }
 .drop-after::after { bottom:0; }
 .checklist-main { display:flex; flex-direction:column; justify-content:center; flex:1; min-width:0; }
