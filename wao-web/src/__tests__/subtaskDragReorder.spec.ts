@@ -12,6 +12,7 @@ import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
 import { seedDataStore } from './helpers/seedDataStore'
 import { apiReorderChildTasks, apiReorderSubtasks } from '@/api/board'
+import type { Task, TaskStep } from '@/types'
 
 vi.mock('@/api/board', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/board')>(),
@@ -77,9 +78,17 @@ describe('子任务同父级拖拽排序', () => {
     vi.mocked(apiReorderSubtasks).mockReset()
     vi.mocked(apiReorderChildTasks).mockReset()
     vi.mocked(apiReorderSubtasks).mockImplementation(async (taskId, orderedIds) => {
-      const task = JSON.parse(JSON.stringify(data.taskById(taskId)!))
-      const byId = new Map(task.subs.map((s: any) => [s.id, s]))
-      task.subs = orderedIds.map((id, idx) => ({ ...byId.get(id), sortOrder: idx }))
+      const task: Task = JSON.parse(JSON.stringify(data.taskById(taskId)!))
+      const byId = new Map<string, TaskStep>(
+        task.subs
+          .filter((s): s is TaskStep & { id: string } => typeof s.id === 'string')
+          .map(s => [s.id, s]),
+      )
+      task.subs = orderedIds.map((id, idx) => {
+        const existing = byId.get(id)
+        if (!existing) throw new Error(`Unknown subtask id: ${id}`)
+        return { ...existing, sortOrder: idx }
+      })
       return task
     })
     vi.mocked(apiReorderChildTasks).mockImplementation(async (parentId, orderedIds) => {
