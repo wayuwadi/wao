@@ -35,6 +35,7 @@ enum ChatMessageActionKind: String, Equatable, Identifiable {
     case reply
     case orca
     case select
+    case aiExplain
     case collect
     case note
     case copyLink
@@ -172,17 +173,26 @@ enum ChatMessageMenuModel {
 
         var sections: [ChatMessageMenuSection] = []
 
-        // Section 1: Batch selection action (immediately visible in medium detent).
+        // Section 1: Batch selection & AI explain (immediately visible in medium detent).
+        var primaryItems: [ChatMessageMenuItem] = []
         if !promotedSelectToCard {
+            primaryItems.append(ChatMessageMenuItem(
+                kind: .select,
+                title: "多选",
+                systemImage: "checklist"
+            ))
+        }
+        if !message.body.trimmed.isEmpty {
+            primaryItems.append(ChatMessageMenuItem(
+                kind: .aiExplain,
+                title: "AI 解释",
+                systemImage: "lightbulb"
+            ))
+        }
+        if !primaryItems.isEmpty {
             sections.append(ChatMessageMenuSection(
                 id: "primary",
-                items: [
-                    ChatMessageMenuItem(
-                        kind: .select,
-                        title: "多选",
-                        systemImage: "checklist"
-                    )
-                ]
+                items: primaryItems
             ))
         }
 

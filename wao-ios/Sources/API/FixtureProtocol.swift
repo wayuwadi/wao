@@ -606,6 +606,18 @@ final class FixtureProtocol: URLProtocol {
     }()
     private static var orcaDispatches: [Object] = []
     private static var orcaConversions: [Object] = hasInlineMediaFixture ? inlineMediaData.conversions : []
+    private static var wordbook: [Object] = [
+        [
+            "id": "11111111-1111-4111-8111-111111111111",
+            "term": "idempotent",
+            "meaning": "adj. 幂等的\n解释：重复执行多次与执行一次产生相同结果，常用于 API 与重试设计。\n搭配：idempotent request 幂等请求\n音标：/ˌaɪdɛmˈpoʊtənt/",
+            "hits": 3,
+            "revision": 1,
+            "mastered": false,
+            "firstSeen": "2026-12-20T09:00:00+08:00",
+            "lastSeen": "2026-12-26T18:30:00+08:00"
+        ]
+    ]
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
@@ -1213,8 +1225,123 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/docs/catalog"):
             return (200, ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes)
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)
+        case ("POST", "/api/lookup"):
+            let text = (json["text"] as? String ?? "").trimmed
+            let question = (json["question"] as? String ?? "").trimmed
+            let translateOnly = json["translateOnly"] as? Bool ?? false
+            if !question.isEmpty {
+                let context = (json["context"] as? String ?? "").trimmed
+                let suffix = context.isEmpty ? "" : "\n结合原句语境理解更自然。"
+                return (200, [
+                    "answer": "「\(text)」在常见语境中表示核心概念或表达方式，语气自然平实。\(suffix)\n例子：我们在评审中确认了「\(text)」的边界。",
+                    "word": NSNull(),
+                    "pending": false,
+                    "ipa": NSNull()
+                ] as Object)
+            }
+            if LookupDefinitionParser.isShortEnglish(text) {
+                let meaning = "adj. 幂等的\n解释：重复执行多次结果保持一致。\n搭配：idempotent request 幂等请求\n音标：/ˌaɪdɛmˈpoʊtənt/"
+                if translateOnly {
+                    return (200, [
+                        "answer": meaning,
+                        "word": NSNull(),
+                        "pending": false,
+                        "ipa": "/ˌaɪdɛmˈpoʊtənt/"
+                    ] as Object)
+                }
+                let entry: Object = [
+                    "id": "22222222-2222-4222-8222-222222222222",
+                    "term": text,
+                    "meaning": meaning,
+                    "hits": 1,
+                    "revision": 1,
+                    "mastered": false,
+                    "firstSeen": "2026-12-28T09:00:00+08:00",
+                    "lastSeen": "2026-12-28T09:00:00+08:00"
+                ]
+                wordbook.removeAll { ($0["term"] as? String)?.lowercased() == text.lowercased() }
+                wordbook.insert(entry, at: 0)
+                return (200, [
+                    "answer": meaning,
+                    "word": entry,
+                    "pending": false,
+                    "ipa": "/ˌaɪdɛmˈpoʊtənt/"
+                ] as Object)
+            }
+            return (200, [
+                "answer": "Translated: \(text)",
+                "word": NSNull(),
+                "pending": false,
+                "ipa": NSNull()
+            ] as Object)
+        case ("POST", "/api/lookup/bookmark"):
+            let term = (json["text"] as? String ?? "").trimmed
+            let answer = (json["answer"] as? String ?? "").trimmed
+            let id = UUID().uuidString.lowercased()
+            let entry: Object = [
+                "id": id,
+                "term": term,
+                "meaning": answer,
+                "hits": 1,
+                "revision": 1,
+                "mastered": false,
+                "firstSeen": "2026-12-28T09:00:00+08:00",
+                "lastSeen": "2026-12-28T09:00:00+08:00"
+            ]
+            wordbook.removeAll { ($0["term"] as? String)?.lowercased() == term.lowercased() }
+            wordbook.insert(entry, at: 0)
+            return (200, entry)
+        case ("POST", "/api/wordbook/search"):
+            let search = (json["search"] as? String ?? "").trimmed.lowercased()
+            let masteredFilter = json["mastered"] as? Bool
+            let frequent = json["frequent"] as? Bool ?? false
+            var list = wordbook.filter { item in
+                let matchesTerm = search.isEmpty
+                    || (item["term"] as? String ?? "").lowercased().contains(search)
+                    || (item["meaning"] as? String ?? "").lowercased().contains(search)
+                let matchesMastered = masteredFilter.map { (item["mastered"] as? Bool) == $0 } ?? true
+                return matchesTerm && matchesMastered
+            }
+            if frequent {
+                list.sort { ($0["hits"] as? Int ?? 0) > ($1["hits"] as? Int ?? 0) }
+            }
+            return (200, list)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if method == "POST", path.hasPrefix("/api/lookup/"), path.hasSuffix("/retry") {
+            let entry: Object = wordbook.first ?? [
+                "id": "11111111-1111-4111-8111-111111111111",
+                "term": "idempotent",
+                "meaning": "adj. 幂等的",
+                "hits": 1,
+                "revision": 1,
+                "mastered": false
+            ]
+            return (200, [
+                "answer": entry["meaning"] ?? "adj. 幂等的",
+                "word": entry,
+                "pending": false,
+                "ipa": "/ˌaɪdɛmˈpoʊtənt/"
+            ] as Object)
+        }
+        if path.hasPrefix("/api/wordbook/") {
+            let id = String(path.split(separator: "/").last ?? "")
+            guard let index = wordbook.firstIndex(where: { ($0["id"] as? String) == id }) else {
+                return (404, NSNull())
+            }
+            if method == "PATCH", let mastered = json["mastered"] as? Bool {
+                var item = wordbook[index]
+                let rev = (item["revision"] as? Int ?? 1)
+                item["mastered"] = mastered
+                item["revision"] = rev + 1
+                wordbook[index] = item
+                return (200, true)
+            }
+            if method == "DELETE" {
+                wordbook.remove(at: index)
+                return (200, true)
+            }
         }
         if method == "PUT", (path.hasPrefix("/api/conversations/group/bots/") || path.hasPrefix("/api/conversations/chat/bots/")) {
             let isDirectPath = path.contains("/chat/")
@@ -1390,6 +1517,13 @@ final class FixtureProtocol: URLProtocol {
         }
         if path.hasPrefix("/api/docs/"), let id = path.split(separator: "/").last.map(String.init) {
             let old = notes.first { $0["id"] as? String == id }
+            if method == "DELETE" {
+                guard let old, old["kbId"] as? String == "kb-notes", old["author"] as? String == "demo" else {
+                    return (404, NSNull())
+                }
+                notes.removeAll { $0["id"] as? String == id }
+                return (200, NSNull())
+            }
             if method == "GET", let old { return (200, old) }
             if failNextSave {
                 failNextSave = false

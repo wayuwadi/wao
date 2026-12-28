@@ -5,6 +5,7 @@ struct InboxView: View {
     @Binding var path: [Conversation]
     @AppStorage("showInboxPreview") private var showPreview = true
     @State private var creating = false
+    @State private var showingAiLookup = false
     @State private var showCompleted = false
     @State private var search = ""
     private struct HistoryRequest: Identifiable {
@@ -176,6 +177,12 @@ struct InboxView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        showingAiLookup = true
+                    } label: {
+                        Label("AI 解释", systemImage: "lightbulb")
+                    }
+                    .accessibilityIdentifier("openAiLookup")
+                    Button {
                         creating = true
                     } label: {
                         Label("发起聊天", systemImage: "plus")
@@ -199,6 +206,10 @@ struct InboxView: View {
             }
             .sheet(item: $history) { item in
                 InboxHistory(search: InboxHistorySearch(term: item.id, rooms: item.rooms))
+                    .preferredColorScheme(.light)
+            }
+            .sheet(isPresented: $showingAiLookup) {
+                AiLookupSheet()
                     .preferredColorScheme(.light)
             }
             .sheet(isPresented: $creating) {

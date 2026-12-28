@@ -4,7 +4,6 @@ struct NoteEditor: View {
     @EnvironmentObject var space: Workspace
     @Environment(\.dismiss) var dismiss
     @State private var draft: NoteDraft
-    @State private var showTitle = false
     @State private var showTags = false
     @State private var saving = false
     @State private var stored = false
@@ -15,23 +14,27 @@ struct NoteEditor: View {
     @FocusState private var focused: Bool
     let onSave: (Bool) -> Void
 
+    private static func normalizedDraft(_ source: NoteDraft) -> NoteDraft {
+        var normalized = source
+        if normalized.text.trimmed.isEmpty, !normalized.title.trimmed.isEmpty {
+            normalized.text = normalized.title.trimmed
+        }
+        return normalized
+    }
+
     init(draft: NoteDraft, onSave: @escaping (Bool) -> Void) {
-        _draft = State(initialValue: draft)
+        _draft = State(initialValue: Self.normalizedDraft(draft))
         self.onSave = onSave
     }
 
     init(draft: NoteDraft, onSave: @escaping () -> Void) {
-        _draft = State(initialValue: draft)
+        _draft = State(initialValue: Self.normalizedDraft(draft))
         self.onSave = { _ in onSave() }
     }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 9) {
-                if showTitle || !draft.title.isEmpty {
-                    TextField("标题（选填）", text: $draft.title)
-                        .font(.title2.bold()).accessibilityIdentifier("noteTitle")
-                }
                 if showTags || !draft.labels.isEmpty {
                     HStack {
                         Image(systemName: "number").foregroundStyle(Color.wao)
@@ -63,8 +66,6 @@ struct NoteEditor: View {
                 }
                 Divider()
                 HStack {
-                    Button { showTitle = true } label: { Image(systemName: "textformat").frame(width: 42, height: 38) }
-                        .accessibilityLabel("添加标题")
                     Button { showTags = true } label: { Image(systemName: "number").frame(width: 42, height: 38) }
                         .accessibilityLabel("添加标签")
                     Button { appendLine("• ") } label: { Image(systemName: "list.bullet").frame(width: 42, height: 38) }

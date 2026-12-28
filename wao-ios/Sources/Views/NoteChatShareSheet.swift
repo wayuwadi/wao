@@ -82,9 +82,17 @@ struct NoteChatShareSheet: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(snapshot.title, systemImage: "note.text").font(.headline).lineLimit(2)
-                    Text(snapshot.body.components(separatedBy: "\n").last ?? "")
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "note.text")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.wao)
+                            .padding(.top, 2)
+                        Text(verbatim: snapshot.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(4)
+                            .multilineTextAlignment(.leading)
+                    }
                     Text("以文字副本发送，不含图片，不同步后续修改。")
                         .font(.caption).foregroundStyle(.secondary)
                 }

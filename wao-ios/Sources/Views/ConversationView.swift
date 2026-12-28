@@ -17,6 +17,7 @@ struct ConversationView: View {
     @State private var selecting = false
     @State private var selectedSeqs: Set<Int> = []
     @State private var orcaPayload: OrcaDispatchPayload?
+    @State private var aiLookupInput: AiLookupInitialInput?
     private enum BatchAction { case note, todo }
     @State private var batchBusy = false
     @State private var batchAction: BatchAction? = nil
@@ -254,15 +255,22 @@ struct ConversationView: View {
         .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
             if let noteID = openingNoteID {
                 NavigationStack {
-                    NoteReader(id: noteID)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") { openingNoteID = nil }
-                            }
+                    NoteReader(id: noteID) { message in
+                        openingNoteID = nil
+                        showToast(message)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { openingNoteID = nil }
                         }
+                    }
                 }
                 .preferredColorScheme(.light)
             }
+        }
+        .sheet(item: $aiLookupInput) { input in
+            AiLookupSheet(initialInput: input)
+                .preferredColorScheme(.light)
         }
         .sheet(item: $openingTodoDraft) { draft in
             PlannerEditor(title: "编辑任务", draft: draft) { value in
@@ -769,6 +777,10 @@ struct ConversationView: View {
         case .select:
             actionTarget = nil
             handle(.select, message: message)
+        case .aiExplain:
+            scheduleAfterActionSheet {
+                aiLookupInput = AiLookupInitialInput.fromChatMessage(message.body)
+            }
         case .collect:
             actionTarget = nil
             handle(.collect, message: message)

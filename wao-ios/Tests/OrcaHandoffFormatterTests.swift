@@ -291,7 +291,7 @@ struct OrcaHandoffFormatterTests {
         #expect(ownLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
         #expect(ownLayout.quickCards.map(\.shortTitle) == ["回复", "转到 Orca", "转待办", "转小记"])
         #expect(ownLayout.sections.map(\.id) == ["primary", "manage"])
-        #expect(ownLayout.sections[0].items.map(\.kind) == [.select])
+        #expect(ownLayout.sections[0].items.map(\.kind) == [.select, .aiExplain])
         #expect(ownLayout.sections[1].items.map(\.kind) == [.copy, .copyLink, .edit, .recall])
         #expect(ownLayout.sections[1].items.first?.title == "复制文字")
         #expect(ownLayout.sections[1].items.first?.shortTitle == "复制")
@@ -302,7 +302,7 @@ struct OrcaHandoffFormatterTests {
         // Own non-editable (task mention / snapshot card): no edit
         let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
         let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
-        #expect(mentionItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .copy, .copyLink, .recall])
+        #expect(mentionItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .aiExplain, .copy, .copyLink, .recall])
         #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
         #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
         #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
@@ -310,7 +310,7 @@ struct OrcaHandoffFormatterTests {
         // Peer text: no edit, no recall
         let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")
         let peerItems = ChatMessageMenuModel.items(for: peerText, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(peerItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .copy, .copyLink])
+        #expect(peerItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .aiExplain, .copy, .copyLink])
 
         // Image only: copy image in manage section next to copyLink
         let imageAtt = [Attachment(seq: 4, idx: 0, fileName: "pic.png", mediaType: "image/png")]

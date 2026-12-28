@@ -524,6 +524,30 @@ final class Workspace: ObservableObject {
         persistMessageConversions()
     }
 
+    private func clearNoteConversionReferences(noteId: String) {
+        var changed = false
+        for room in Array(messageConversions.keys) {
+            guard var entries = messageConversions[room] else { continue }
+            for seq in Array(entries.keys) {
+                if entries[seq]?.noteId == noteId {
+                    entries[seq]?.noteId = nil
+                    if entries[seq]?.isEmpty == true {
+                        entries.removeValue(forKey: seq)
+                    }
+                    changed = true
+                }
+            }
+            if entries.isEmpty {
+                messageConversions.removeValue(forKey: room)
+            } else {
+                messageConversions[room] = entries
+            }
+        }
+        if changed {
+            persistMessageConversions()
+        }
+    }
+
     private func persistMessageConversions() {
         var encoded: [String: [String: MessageConversion]] = [:]
         for (room, entries) in messageConversions {
@@ -1300,6 +1324,67 @@ final class Workspace: ObservableObject {
             }
             throw error
         }
+    }
+
+    func isUnsyncedLocalNote(_ note: Note) -> Bool {
+        !serverNotes.contains(where: { $0.id == note.id })
+            && note.rev == nil
+            && pendingNoteDraft(id: note.id)?.revision == nil
+    }
+
+    @discardableResult
+    func deleteNote(_ note: Note) async throws -> String {
+        let opKey = "note:" + note.id
+        // Case A: 纯本机新建、从未落库服务端的小记 -> 零网络请求直删。
+        if isUnsyncedLocalNote(note) {
+            removeSyncOp(id: opKey)
+            if let localDraft = localNotes.first(where: { $0.id == note.id }) {
+                try? drafts.discard(localDraft)
+            }
+            notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+            refreshDrafts()
+            clearNoteConversionReferences(noteId: note.id)
+            return "已删除未同步小记"
+        }
+
+        // Case B: 已同步服务端小记 -> 离线守卫 + 乐观更新 + 404 幂等 + 非 404 完整回滚。
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能移入回收站")
+        }
+
+        let prevServerNotes = serverNotes
+        let prevPendingOp = pendingSyncOps.first(where: { $0.id == opKey })
+        let prevLocalDraft = localNotes.first(where: { $0.id == note.id })
+
+        notesRequest += 1
+        serverNotes.removeAll { $0.id == note.id }
+        pendingSyncOps.removeAll { $0.id == opKey }
+        notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+
+        do {
+            try await api.deleteNote(id: note.id)
+        } catch APIError.notFound {
+            // 已在其他设备删除，按幂等成功收尾。
+        } catch {
+            serverNotes = prevServerNotes
+            if let prevPendingOp, !pendingSyncOps.contains(where: { $0.id == prevPendingOp.id }) {
+                pendingSyncOps.append(prevPendingOp)
+            }
+            try? drafts.storeCachedNotes(serverNotes)
+            try? drafts.storePendingSyncOps(pendingSyncOps)
+            notes = PendingSyncOp.applyNotes(ops: pendingSyncOps, to: serverNotes, me: me)
+            throw error
+        }
+
+        try? drafts.storeCachedNotes(serverNotes)
+        try? drafts.storePendingSyncOps(pendingSyncOps)
+        if let prevLocalDraft {
+            try? drafts.discard(prevLocalDraft)
+        }
+        refreshDrafts()
+        clearNoteConversionReferences(noteId: note.id)
+        lastSyncedAt = .now
+        return "小记已移入回收站，7 天内可恢复"
     }
 
     func saveNoteLocalFirst(_ draft: NoteDraft) async throws -> (note: Note, synced: Bool) {

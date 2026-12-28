@@ -125,5 +125,16 @@ extension WorkspaceTests {
         await attempt("第二版")
         #expect(nonces.count == 3 && nonces[0] == nonces[1] && nonces[1] != nonces[2])
     }
+
+    @Test func noteChatSnapshotKeepsWireFormatForTitlelessNotes() throws {
+        let draft = NoteDraft(text: "直接写的正文内容，没有手动填标题。")
+        let derivedTitle = NoteWrite.derivedTitle(from: draft)
+        let note = sharedNote(title: derivedTitle, text: draft.text)
+        let snapshot = try NoteChatSnapshot(note: note, member: "demo")
+        #expect(snapshot.title == derivedTitle)
+        #expect(snapshot.text == draft.text)
+        #expect(snapshot.body == "[小记] \(derivedTitle)\n\(draft.text)")
+        #expect(snapshot.fileName == "wao-note-v1-n1.txt")
+    }
 }
 #endif

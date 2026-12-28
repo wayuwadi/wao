@@ -127,12 +127,15 @@ actor APIClient {
     }
 
     private func load(_ path: String, method: HTTPMethod, payload: Data? = nil,
-                      contentType: String = "application/json", progress: NoRedirect.Progress? = nil) async throws -> Data {
+                      contentType: String = "application/json",
+                      timeout: TimeInterval? = nil,
+                      progress: NoRedirect.Progress? = nil) async throws -> Data {
         guard !closed else { throw CancellationError() }
         guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: baseURL),
               url.host == baseURL.host, url.scheme == "https" else { throw APIError.invalidConfiguration }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method.rawValue
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         applyPresenceHeaders(to: &request, for: path)
         if payload != nil { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
@@ -228,9 +231,10 @@ actor APIClient {
         return .modified(try decode(result.data, as: type), etag: result.etag)
     }
     func send<T: Decodable>(_ path: String, method: HTTPMethod, body: (any Encodable)? = nil,
+                            timeout: TimeInterval? = nil,
                             as type: T.Type = T.self) async throws -> T {
         let data = try body.map { try JSONEncoder().encode($0) }
-        return try decode(await load(path, method: method, payload: data), as: type)
+        return try decode(await load(path, method: method, payload: data, timeout: timeout), as: type)
     }
 
     func openChat(_ people: [String], title: String, nonce: String) async throws -> String {
@@ -792,6 +796,14 @@ actor APIClient {
             .sorted { ($0.updated ?? "") > ($1.updated ?? "") }
     }
 
+    func deleteNote(id: String) async throws {
+        let trimmed = id.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        _ = try await send("/api/docs/" + trimmed, method: .delete, as: EmptyResponse.self)
+    }
+
     func save(_ draft: NoteDraft) async throws -> Note {
         let write = NoteWrite(draft)
         let create = draft.revision == nil
@@ -802,7 +814,8 @@ actor APIClient {
         } catch APIError.conflict {
             // The previous PATCH may have committed before its reply was lost.
             guard !create, let remote = try? await get("/api/docs/" + draft.id, as: Note.self),
-                  remote.text == draft.text, remote.title == write.title,
+                  remote.text == draft.text,
+                  (remote.title == write.title || write.title.isEmpty),
                   remote.tags ?? [] == write.tags else { throw APIError.conflict }
             saved = remote
         } catch APIError.server(let message) where create && message.contains("id 已被占用") {
@@ -811,6 +824,104 @@ actor APIClient {
         guard saved.id == draft.id, saved.kbId == "kb-notes", saved.rev != nil else { throw APIError.invalidResponse }
         if create && saved.text != draft.text { throw APIError.conflict }
         return saved
+    }
+}
+
+extension APIClient {
+    static let lookupTimeout: TimeInterval = 60
+
+    func lookup(_ query: LookupQuery) async throws -> LookupResult {
+        guard !query.text.isEmpty, query.text.count <= LookupQuery.maxTextLength else {
+            throw APIError.server("查询内容请控制在 1～4000 字以内")
+        }
+        let result: LookupResult = try await send(
+            "/api/lookup",
+            method: .post,
+            body: query,
+            timeout: Self.lookupTimeout
+        )
+        guard !result.answer.trimmed.isEmpty else {
+            throw APIError.server("查词服务暂不可用，请稍后重试")
+        }
+        return result
+    }
+
+    func retryLookup(requestId: String) async throws -> LookupResult {
+        let trimmed = requestId.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9-]{8,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send(
+            "/api/lookup/\(trimmed)/retry",
+            method: .post,
+            timeout: Self.lookupTimeout
+        )
+    }
+
+    func bookmarkWord(requestId: String, text: String, answer: String) async throws -> WordbookEntry {
+        struct Payload: Encodable {
+            let requestId: String
+            let text: String
+            let answer: String
+        }
+        let cleanText = text.trimmed
+        let cleanAnswer = answer.trimmed
+        guard !cleanText.isEmpty, !cleanAnswer.isEmpty else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send(
+            "/api/lookup/bookmark",
+            method: .post,
+            body: Payload(requestId: requestId, text: cleanText, answer: cleanAnswer)
+        )
+    }
+
+    func searchWordbook(
+        search: String = "",
+        frequent: Bool = false,
+        mastered: Bool? = nil,
+        page: Int = 0
+    ) async throws -> [WordbookEntry] {
+        struct Filter: Encodable {
+            let search: String
+            let frequent: Bool
+            let mastered: Bool?
+            let page: Int
+        }
+        return try await send(
+            "/api/wordbook/search",
+            method: .post,
+            body: Filter(search: search.trimmed, frequent: frequent, mastered: mastered, page: max(0, page))
+        )
+    }
+
+    @discardableResult
+    func updateWordbook(id: String, revision: Int64, mastered: Bool) async throws -> Bool {
+        let trimmed = id.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9-]{8,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        struct Payload: Encodable {
+            let mastered: Bool
+            let revision: Int64
+        }
+        return try await send(
+            "/api/wordbook/\(trimmed)",
+            method: .patch,
+            body: Payload(mastered: mastered, revision: revision)
+        )
+    }
+
+    @discardableResult
+    func deleteWordbook(id: String, revision: Int64) async throws -> Bool {
+        let trimmed = id.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9-]{8,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send(
+            "/api/wordbook/\(trimmed)?revision=\(revision)",
+            method: .delete
+        )
     }
 }
 

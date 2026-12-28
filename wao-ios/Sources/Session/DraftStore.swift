@@ -254,6 +254,22 @@ struct DraftStore {
         try write(groups, key: "cache-vault")
     }
 
+    static let maxLookupHistoryCount = 50
+
+    func cachedLookupHistory() -> [LocalLookupHistoryItem] {
+        guard let data = try? Data(contentsOf: file("cache-lookup-history")) else { return [] }
+        return (try? JSONDecoder().decode([LocalLookupHistoryItem].self, from: data)) ?? []
+    }
+
+    func storeCachedLookupHistory(_ items: [LocalLookupHistoryItem]) throws {
+        let capped = Array(items.prefix(Self.maxLookupHistoryCount))
+        if capped.isEmpty {
+            try remove("cache-lookup-history")
+        } else {
+            try write(capped, key: "cache-lookup-history")
+        }
+    }
+
     func cachedMessageConversions() -> [String: [String: MessageConversion]] {
         guard let data = try? Data(contentsOf: file("cache-message-conversions")) else { return [:] }
         return (try? JSONDecoder().decode([String: [String: MessageConversion]].self, from: data)) ?? [:]

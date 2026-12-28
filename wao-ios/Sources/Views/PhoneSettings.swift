@@ -24,6 +24,8 @@ struct PhoneSettings: View {
             Section {
                 NavigationLink { PhoneVaultView() } label: { Label("密码本", systemImage: "key") }
                     .accessibilityIdentifier("phoneVault")
+                NavigationLink { AiLookupView() } label: { Label("AI 解释与单词本", systemImage: "lightbulb") }
+                    .accessibilityIdentifier("aiLookupAndWordbook")
                 NavigationLink("通用") { GeneralSettings() }
                     .accessibilityIdentifier("generalSettings")
                 NavigationLink {

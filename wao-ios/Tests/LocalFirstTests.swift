@@ -793,5 +793,102 @@ private final class StubURLProtocol: URLProtocol {
         #expect(putIds.count == 3)
         #expect(putIds[2] != putIds[0])
     }
+
+    @MainActor @Test func deleteNoteCoversLocalUnsyncedOfflineGuard404IdempotentAndRollback() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Pure local unsynced note -> deletes locally with zero network requests & cleans conversion ref.
+        var networkHits = 0
+        let net = NetworkMonitor(initialOnline: false)
+        let spyAPI = makeClient { req in
+            networkHits += 1
+            return (200, self.envelope("null"))
+        }
+        let space = Workspace(profile: demoProfile, api: spyAPI, root: root, network: net)
+        let localDraft = NoteDraft(text: "离线新建小记", sourceRoom: "chat", sourceSeq: 9)
+        let (unsyncedNote, synced) = try await space.saveNoteLocalFirst(localDraft)
+        #expect(!synced)
+        #expect(space.isUnsyncedLocalNote(unsyncedNote))
+        #expect(space.notes.contains { $0.id == unsyncedNote.id })
+        #expect(space.conversion(in: "chat", seq: 9).noteId == unsyncedNote.id)
+
+        let localDeleteMsg = try await space.deleteNote(unsyncedNote)
+        #expect(localDeleteMsg == "已删除未同步小记")
+        #expect(networkHits == 0)
+        #expect(space.notes.allSatisfy { $0.id != unsyncedNote.id })
+        #expect(space.pendingSyncOps.allSatisfy { $0.id != "note:" + unsyncedNote.id })
+        #expect(space.conversion(in: "chat", seq: 9).noteId == nil)
+
+        // 2. Synced server note while offline -> throws offline guard and preserves cache.
+        let syncedNote = Note(
+            id: "srv1", title: "云端小记", author: "demo",
+            updated: "2026-12-28T08:00:00", created: "2026-12-28T08:00:00",
+            kbId: "kb-notes", rev: 2, tags: ["工作"],
+            content: Note.Content(markdown: "重要正文", document: nil),
+            blocks: [Note.Block(p: "重要正文")], bodyLoaded: true
+        )
+        space.accept(syncedNote)
+        space.markConvertedToNote(room: "chat", seq: 10, noteId: syncedNote.id)
+        try space.drafts.store(NoteDraft.editing(syncedNote))
+        space.refreshDrafts()
+        #expect(!space.isUnsyncedLocalNote(syncedNote))
+
+        await #expect(throws: APIError.server("当前离线，联网后才能移入回收站")) {
+            _ = try await space.deleteNote(syncedNote)
+        }
+        #expect(space.notes.contains { $0.id == syncedNote.id })
+
+        // 3. Server non-404 error (e.g. 400 nested children) -> full rollback restores notes, pending op & cache.
+        net.setOnline(true)
+        let failingAPI = makeClient { req in
+            if req.httpMethod == "DELETE", req.url?.path == "/api/docs/srv1" {
+                return (400, self.envelope("null", code: 40000, message: "该文档下存在子文档，无法删除"))
+            }
+            return (200, self.envelope("null"))
+        }
+        let rollbackSpace = Workspace(profile: demoProfile, api: failingAPI, root: root, network: net)
+        #expect(rollbackSpace.notes.contains { $0.id == syncedNote.id })
+        await #expect(throws: APIError.server("该文档下存在子文档，无法删除")) {
+            _ = try await rollbackSpace.deleteNote(syncedNote)
+        }
+        #expect(rollbackSpace.notes.contains { $0.id == syncedNote.id })
+        #expect(rollbackSpace.drafts.cachedNotes()?.contains { $0.id == syncedNote.id } == true)
+
+        // 4. Server 404 -> treated as idempotent success, clears local cache, draft & conversion ref.
+        let notFoundAPI = makeClient { req in
+            if req.httpMethod == "DELETE", req.url?.path == "/api/docs/srv1" {
+                return (404, self.envelope("null", code: 40400, message: "文档不存在或无权访问"))
+            }
+            return (200, self.envelope("null"))
+        }
+        let idempotentSpace = Workspace(profile: demoProfile, api: notFoundAPI, root: root, network: net)
+        let msg404 = try await idempotentSpace.deleteNote(syncedNote)
+        #expect(msg404.contains("回收站"))
+        #expect(idempotentSpace.notes.allSatisfy { $0.id != syncedNote.id })
+        #expect(idempotentSpace.drafts.cachedNotes()?.allSatisfy { $0.id != syncedNote.id } == true)
+        #expect(idempotentSpace.localNotes.allSatisfy { $0.id != syncedNote.id })
+        #expect(idempotentSpace.conversion(in: "chat", seq: 10).noteId == nil)
+    }
+
+    @Test func patch409IdempotentRecoveryAcceptsServerDerivedTitle() async throws {
+        var sawPatch = false
+        let api = makeClient { req in
+            if req.httpMethod == "PATCH", req.url?.path == "/api/docs/n-derive" {
+                sawPatch = true
+                return (409, self.envelope("null", code: 409, message: "conflict"))
+            }
+            if req.httpMethod == "GET", req.url?.path == "/api/docs/n-derive" {
+                let doc = #"{"id":"n-derive","title":"更新后的正文首行","author":"demo","kbId":"kb-notes","rev":3,"tags":["测试"],"content":{"markdown":"更新后的正文首行\n补充说明"}}"#
+                return (200, self.envelope(doc))
+            }
+            return (404, self.envelope("null", code: 404, message: "not found"))
+        }
+        let draft = NoteDraft(id: "n-derive", title: "", text: "更新后的正文首行\n补充说明", labels: "测试", revision: 2)
+        let saved = try await api.save(draft)
+        #expect(sawPatch)
+        #expect(saved.rev == 3)
+        #expect(saved.title == "更新后的正文首行")
+    }
 }
 #endif

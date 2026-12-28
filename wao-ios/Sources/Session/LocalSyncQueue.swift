@@ -213,7 +213,7 @@ extension Note {
         let stamp = WorkDate.time(now) + ":00"
         return Note(
             id: draft.id,
-            title: draft.title.trimmed,
+            title: NoteWrite.derivedTitle(from: draft),
             author: existing?.author ?? me,
             updated: stamp,
             created: existing?.created ?? stamp,

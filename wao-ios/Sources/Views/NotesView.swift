@@ -8,12 +8,17 @@ struct NotesView: View {
     @State private var tag: String?
     @State private var notice: String?
     @State private var shareTarget: NoteShareTarget?
+    @State private var openedNoteID: String?
+    @State private var deleteTarget: Note?
+    @State private var deletingID: String?
+    @State private var deleteError: String?
+    @State private var showingAiLookup = false
 
     private var tags: [String] { Set(space.notes.flatMap { $0.tags ?? [] }).sorted() }
     private var notes: [Note] {
         space.notes.filter { item in
             (tag.map { item.tags?.contains($0) == true } ?? true) &&
-            (search.isEmpty || [item.heading, item.text, (item.tags ?? []).joined(separator: " ")]
+            (search.isEmpty || [item.title ?? "", item.heading, item.text, (item.tags ?? []).joined(separator: " ")]
                 .contains { $0.localizedCaseInsensitiveContains(search) })
         }
     }
@@ -22,71 +27,164 @@ struct NotesView: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+        List {
+            if !space.network.isOnline || !space.pendingSyncOps.isEmpty {
                 SyncStatusBar()
-                if let error = space.notesError, (space.network.isOnline || space.notes.isEmpty) {
-                    LoadProblem(message: error, retry: space.refreshNotes)
-                }
-                if let error = space.draftError { ErrorBanner(message: error) }
-                if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("本机草稿").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        ForEach(space.localNotes) { item in
-                            Button { draft = item } label: {
-                                Label(item.draftHeading, systemImage: "pencil.line")
-                                    .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }.accessibilityIdentifier("localDraft")
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            if let error = space.notesError, (space.network.isOnline || space.notes.isEmpty) {
+                LoadProblem(message: error, retry: space.refreshNotes)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            if let error = deleteError {
+                ErrorBanner(message: error)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            if let error = space.draftError {
+                ErrorBanner(message: error)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            if !space.localNotes.isEmpty && search.isEmpty && tag == nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本机草稿").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    ForEach(space.localNotes) { item in
+                        Button { draft = item } label: {
+                            Label(item.draftHeading, systemImage: "pencil.line")
+                                .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("localDraft")
                     }
                 }
-                if search.isEmpty {
-                    Button(action: compose) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "square.and.pencil").foregroundStyle(Color.wao).font(.title3)
-                            Text("记下此刻的想法…").foregroundStyle(.secondary)
-                            Spacer()
-                            Image(systemName: "arrow.up.right").foregroundStyle(.tertiary).font(.footnote)
-                        }.padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                    }.accessibilityIdentifier("newNote")
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            if search.isEmpty {
+                Button(action: compose) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "square.and.pencil").foregroundStyle(Color.wao).font(.title3)
+                        Text("记下此刻的想法…").foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: "arrow.up.right").foregroundStyle(.tertiary).font(.footnote)
+                    }.padding(16).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                 }
-                if !tags.isEmpty || tag != nil {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
-                            chip(nil)
-                            ForEach(tags, id: \.self) { chip($0) }
-                        }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("newNote")
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 8, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            if !tags.isEmpty || tag != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        chip(nil)
+                        ForEach(tags, id: \.self) { chip($0) }
                     }
                 }
-                if notes.isEmpty && space.notesError == nil {
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            if notes.isEmpty && space.notesError == nil {
+                Group {
                     if space.loadedNotes || !space.network.isOnline {
-                        ContentUnavailableView(search.isEmpty && tag == nil ? "记下第一条小记" : "没有匹配的小记",
-                            systemImage: "note.text", description: Text(search.isEmpty && tag == nil ? "点上方输入框，开始记录。" : "试试其他关键词或标签。"))
-
-                    } else { ProgressView().frame(maxWidth: .infinity) }
-                }
-                ForEach(notes) { note in
-                    NoteCard(note: note, pending: space.hasPendingSync(id: note.id),
-                             onShare: { shareTarget = NoteShareTarget(id: note.id) }).contextMenu {
-                        Button { shareTarget = NoteShareTarget(id: note.id) } label: {
-                            Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
-                        }
-                        Button { UIPasteboard.general.string = note.text } label: {
-                            Label("复制正文", systemImage: "doc.on.doc")
-                        }
-                        Button { draft = NoteDraft.editing(note).copy } label: {
-                            Label("另存文字副本", systemImage: "plus.square.on.square")
-                        }
+                        ContentUnavailableView(
+                            search.isEmpty && tag == nil ? "记下第一条小记" : "没有匹配的小记",
+                            systemImage: "note.text",
+                            description: Text(search.isEmpty && tag == nil ? "点上方输入框，开始记录。" : "试试其他关键词或标签。")
+                        )
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
                     }
                 }
-            }.padding(.horizontal, 16).padding(.bottom, 88)
+                .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            ForEach(notes) { note in
+                NoteCard(
+                    note: note,
+                    pending: space.hasPendingSync(id: note.id),
+                    deleting: deletingID == note.id,
+                    onOpen: { openedNoteID = note.id },
+                    onShare: { shareTarget = NoteShareTarget(id: note.id) }
+                )
+                .contextMenu {
+                    Button { shareTarget = NoteShareTarget(id: note.id) } label: {
+                        Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
+                    }
+                    Button { UIPasteboard.general.string = note.text.trimmed.isEmpty ? note.displayBodyText : note.text } label: {
+                        Label("复制正文", systemImage: "doc.on.doc")
+                    }
+                    Button { draft = NoteDraft.editing(note).copy } label: {
+                        Label("另存文字副本", systemImage: "plus.square.on.square")
+                    }
+                    Divider()
+                    Button(role: .destructive) { deleteTarget = note } label: {
+                        Label(space.isUnsyncedLocalNote(note) ? "删除未同步小记" : "移入回收站", systemImage: "trash")
+                    }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        deleteTarget = note
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            Color.clear
+                .frame(height: 80)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground))
+        .navigationDestination(item: $openedNoteID) { noteID in
+            NoteReader(id: noteID) { message in
+                notice = message
+            }
+        }
         .sheet(item: $shareTarget) { target in
             NoteChatShareSheet(noteID: target.id) { notice = $0 }
                 .preferredColorScheme(.light)
+        }
+        .sheet(isPresented: $showingAiLookup) {
+            AiLookupSheet()
+                .preferredColorScheme(.light)
+        }
+        .confirmationDialog(
+            deleteTarget.map { space.isUnsyncedLocalNote($0) ? "删除未同步小记？" : "移入回收站？" } ?? "",
+            isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+            titleVisibility: .visible,
+            presenting: deleteTarget
+        ) { target in
+            Button(space.isUnsyncedLocalNote(target) ? "确认删除" : "移入回收站", role: .destructive) {
+                Task { await performDelete(target) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { target in
+            Text(
+                space.isUnsyncedLocalNote(target)
+                    ? "该小记尚未上传到服务端，删除后将从本机移除。"
+                    : "小记将移入知识库回收站，7 天内可在网页或 Mac 端恢复。"
+            )
         }
         .navigationTitle("小记")
         .overlay(alignment: .top) {
@@ -101,13 +199,19 @@ struct NotesView: View {
             }.accessibilityLabel("写小记").accessibilityIdentifier("quickNote").padding(20)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if space.loadedNotes {
                     Text("\(space.notes.count) 条").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
+                Button {
+                    showingAiLookup = true
+                } label: {
+                    Label("AI 解释", systemImage: "lightbulb")
+                }
+                .accessibilityIdentifier("notesAiLookup")
             }
         }
-        .searchable(text: $search, prompt: "搜索标题、正文或标签")
+        .searchable(text: $search, prompt: "搜索正文或标签")
         .refreshable { await space.refreshNotes() }
         .task(id: "\(phase == .active)-\(space.network.isOnline)") {
             if phase == .active && space.network.isOnline { await space.refreshNotes() }
@@ -125,6 +229,19 @@ struct NotesView: View {
                 try? await Task.sleep(for: .seconds(2))
                 notice = nil
             }
+        }
+    }
+
+    private func performDelete(_ target: Note) async {
+        guard deletingID == nil else { return }
+        deletingID = target.id
+        deleteError = nil
+        defer { deletingID = nil }
+        do {
+            let message = try await space.deleteNote(target)
+            notice = message
+        } catch {
+            deleteError = error.localizedDescription
         }
     }
 
@@ -172,6 +289,8 @@ private struct NoteNoticeToast: View {
 private struct NoteCard: View {
     let note: Note
     var pending = false
+    var deleting = false
+    var onOpen: () -> Void
     var onShare: (() -> Void)?
 
     private var timestamp: String {
@@ -181,8 +300,9 @@ private struct NoteCard: View {
 
     var body: some View {
         let content = note.renderedBody
+        let bodyText = note.displayBodyText
         VStack(alignment: .leading, spacing: 12) {
-            NavigationLink { NoteReader(id: note.id) } label: {
+            Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 6) {
                         Text(timestamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -194,16 +314,16 @@ private struct NoteCard: View {
                                 .padding(.vertical, 2)
                                 .background(Color.orange.opacity(0.12), in: Capsule())
                         }
+                        if deleting {
+                            ProgressView().controlSize(.mini)
+                        }
                         Spacer()
                         if !note.plain { Image(systemName: "doc.richtext").font(.subheadline).foregroundStyle(.secondary) }
                         // 给右上角的分享按钮留位置，避免与富文本标记重叠。
                         if onShare != nil { Color.clear.frame(width: 30, height: 1) }
                     }
-                    if let title = note.title?.trimmed, !title.isEmpty, !content.summary.trimmed.hasPrefix(title) {
-                        Text(title).font(.headline).lineLimit(2)
-                    }
-                    if !content.summary.isEmpty {
-                        Text(verbatim: content.summary).font(.body).lineSpacing(5).lineLimit(9)
+                    if !bodyText.isEmpty {
+                        Text(verbatim: bodyText).font(.body).lineSpacing(5).lineLimit(9)
                             .multilineTextAlignment(.leading)
                     }
                     if let tags = note.tags, !tags.isEmpty {
@@ -216,6 +336,7 @@ private struct NoteCard: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
          .padding(18)
          .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+         .opacity(deleting ? 0.55 : 1)
          .overlay(alignment: .topTrailing) {
              if let onShare {
                  Button(action: onShare) {
@@ -230,13 +351,17 @@ private struct NoteCard: View {
 
 struct NoteReader: View {
     @EnvironmentObject var space: Workspace
+    @Environment(\.dismiss) private var dismiss
     let id: String
+    var onDeleted: ((String) -> Void)? = nil
     @State private var draft: NoteDraft?
     @State private var latest: Note?
     @State private var problem: String?
     @State private var verified = false
     @State private var shareTarget: NoteShareTarget?
     @State private var notice: String?
+    @State private var confirmDelete = false
+    @State private var deleting = false
     private var note: Note? { latest ?? space.notes.first { $0.id == id } }
 
     private func canEditInPlace(_ note: Note) -> Bool {
@@ -249,6 +374,10 @@ struct NoteReader: View {
         return note.author == space.me && note.kbId == "kb-notes" && note.bodyLoaded != false
     }
 
+    private func canManage(_ note: Note) -> Bool {
+        note.kbId == "kb-notes" && note.author == space.me
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -256,18 +385,33 @@ struct NoteReader: View {
                     LoadProblem(message: problem, retry: reload)
                 }
                 if let note {
-                    Text(note.heading).font(.title2.bold())
-                    Text([note.updated.map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }, note.tags?.map { "#" + $0 }.joined(separator: "  ")]
-                        .compactMap { $0 }.joined(separator: "  "))
-                        .font(.caption).foregroundStyle(.secondary)
+                    let metaText = [
+                        (note.updated ?? note.created).map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") },
+                        note.tags?.filter { !$0.isEmpty }.map { "#" + $0 }.joined(separator: "  ")
+                    ]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: "  ")
+                    if !metaText.isEmpty {
+                        Text(metaText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Divider()
                     let content = note.renderedBody
-                    ForEach(content.parts.indices, id: \.self) { index in
-                        switch content.parts[index] {
-                        case .text(let text):
-                            LinkableText(text).font(.body).lineSpacing(6).textSelection(.enabled)
-                        case .image(let position):
-                            NoteImageButton(images: content.images, index: position)
+                    if content.parts.isEmpty {
+                        let fallback = note.displayBodyText
+                        if !fallback.isEmpty {
+                            LinkableText(fallback).font(.body).lineSpacing(6).textSelection(.enabled)
+                        }
+                    } else {
+                        ForEach(content.parts.indices, id: \.self) { index in
+                            switch content.parts[index] {
+                            case .text(let text):
+                                LinkableText(text).font(.body).lineSpacing(6).textSelection(.enabled)
+                            case .image(let position):
+                                NoteImageButton(images: content.images, index: position)
+                            }
                         }
                     }
                     if !note.plain {
@@ -283,11 +427,21 @@ struct NoteReader: View {
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: notice)
         .toolbar {
-            if let note, note.kbId == "kb-notes", note.author == space.me {
+            if let note, canManage(note) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { shareTarget = NoteShareTarget(id: id) } label: {
                         Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
-                    }.accessibilityIdentifier("shareNote")
+                    }
+                    .disabled(deleting)
+                    .accessibilityIdentifier("shareNote")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .destructive) { confirmDelete = true } label: {
+                        if deleting { ProgressView().controlSize(.small) }
+                        else { Label("移入回收站", systemImage: "trash") }
+                    }
+                    .disabled(deleting)
+                    .accessibilityIdentifier("deleteNote")
                 }
             }
             if let note, canOpenEditor {
@@ -298,8 +452,30 @@ struct NoteReader: View {
                                 ?? space.pendingNoteDraft(id: id)
                                 ?? .editing(note)
                         } else { draft = NoteDraft.editing(note).copy }
-                    }.accessibilityIdentifier("editNote")
+                    }
+                    .disabled(deleting)
+                    .accessibilityIdentifier("editNote")
                 }
+            }
+        }
+        .confirmationDialog(
+            note.map { space.isUnsyncedLocalNote($0) ? "删除未同步小记？" : "移入回收站？" } ?? "",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            if let note {
+                Button(space.isUnsyncedLocalNote(note) ? "确认删除" : "移入回收站", role: .destructive) {
+                    Task { await deleteCurrent(note) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let note {
+                Text(
+                    space.isUnsyncedLocalNote(note)
+                        ? "该小记尚未上传到服务端，删除后将从本机移除。"
+                        : "小记将移入知识库回收站，7 天内可在网页或 Mac 端恢复。"
+                )
             }
         }
         .task { await reload() }
@@ -318,6 +494,21 @@ struct NoteReader: View {
                 .preferredColorScheme(.light)
         }
     }
+
+    private func deleteCurrent(_ current: Note) async {
+        guard !deleting else { return }
+        deleting = true
+        problem = nil
+        defer { deleting = false }
+        do {
+            let message = try await space.deleteNote(current)
+            onDeleted?(message)
+            dismiss()
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
     private func reload() async {
         guard space.network.isOnline else {
             if note == nil { problem = "当前离线，无法读取该小记" }

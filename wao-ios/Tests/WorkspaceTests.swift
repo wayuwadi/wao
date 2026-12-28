@@ -538,6 +538,56 @@ import UIKit
         #expect(copy.revision == nil && copy.id != draft.id && copy.text == draft.text)
     }
 
+    @Test func noteDeleteEndpointAndTitlelessDisplayRules() async throws {
+        let api = makeClient()
+        let draft = NoteDraft(text: "### 今天复盘记录\n第二行详细内容")
+        let created = try await api.save(draft)
+        #expect(created.title == "今天复盘记录")
+
+        // Delete created note succeeds with DELETE /api/docs/{id}.
+        try await api.deleteNote(id: created.id)
+        #expect(FixtureProtocol.lastRequest?.httpMethod == "DELETE")
+        #expect(FixtureProtocol.lastRequest?.url?.path == "/api/docs/" + created.id)
+        let remaining = try await api.notes(member: "demo")
+        #expect(remaining.allSatisfy { $0.id != created.id })
+
+        // Deleting missing/non-owned note returns 404; invalid id rejected locally.
+        await #expect(throws: APIError.notFound) { try await api.deleteNote(id: "other") }
+        await #expect(throws: APIError.invalidConfiguration) { try await api.deleteNote(id: "../bad") }
+
+        // Note.displayBodyText rules: body first, legacy title fallback, pure-image no forced placeholder, empty fallback.
+        func makeNote(title: String?, text: String) -> Note {
+            Note(
+                id: "n", title: title, author: "demo", updated: "2026-12-28T09:00:00",
+                created: "2026-12-28T09:00:00", kbId: "kb-notes", rev: 1, tags: nil,
+                content: Note.Content(markdown: text, document: nil), blocks: nil, bodyLoaded: true
+            )
+        }
+        #expect(makeNote(title: "旧标题", text: "真正正文").displayBodyText == "真正正文")
+        #expect(makeNote(title: "只有标题的历史小记", text: "   ").displayBodyText == "只有标题的历史小记")
+        #expect(makeNote(title: nil, text: "![](/api/images/img1/raw)").displayBodyText == "")
+        #expect(makeNote(title: nil, text: "![封面](/api/images/img1/raw)").displayBodyText == "封面")
+        #expect(makeNote(title: nil, text: "   ").displayBodyText == "（空小记）")
+
+        // Editing legacy title-only note backfills title into text so user can seamlessly edit.
+        let legacyDraft = NoteDraft.editing(makeNote(title: "纯标题小记", text: ""))
+        #expect(legacyDraft.text == "纯标题小记")
+
+        // NoteDraft.draftHeading prioritizes body first line over legacy title.
+        #expect(NoteDraft(title: "旧标题", text: "正文首行\n正文次行").draftHeading == "正文首行")
+        #expect(NoteDraft(title: "仅标题草稿", text: "  ").draftHeading == "仅标题草稿")
+
+        // NoteWrite.derivedTitle strips Markdown prefix, truncates >30 chars, handles images & chat conversion.
+        #expect(NoteWrite.derivedTitle(from: NoteDraft(text: "- [x] 整理需求\n细节")) == "整理需求")
+        let longLine = String(repeating: "测", count: 35)
+        #expect(NoteWrite.derivedTitle(from: NoteDraft(text: longLine)) == String(repeating: "测", count: 30) + "…")
+        #expect(NoteWrite.derivedTitle(from: NoteDraft(text: "![架构图](/api/images/a1/raw)")) == "架构图")
+        #expect(NoteWrite.derivedTitle(from: NoteDraft(text: "![](/api/images/a1/raw)")) == "图片小记")
+        #expect(NoteWrite.derivedTitle(from: NoteDraft(text: "   ")) == "未命名小记")
+        let chatNote = NoteDraft(title: "研发群 · 讨论记录", text: "小雨：方案确定了", disableAutoAi: true)
+        #expect(NoteWrite.derivedTitle(from: chatNote) == "研发群 · 讨论记录")
+    }
+
     @Test func historyRevisionsAndRecall() throws {
         func page(_ seq: Int, _ revision: Int, _ recalled: Bool = false) throws -> MessagePage {
             let row: [String: Any] = ["seq":seq, "senderId":"test", "author":"作者", "body":"例子",

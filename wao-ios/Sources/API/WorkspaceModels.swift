@@ -668,6 +668,15 @@ struct Note: Codable, Equatable, Identifiable {
         if let alt = body.images.first?.alt, !alt.isEmpty { return alt }
         return body.images.isEmpty ? "未命名小记" : "图片小记"
     }
+    /// 列表卡片与无标题阅读的正文展示文本；历史「只有标题没有正文」的小记兜底展示 title，绝不留白。
+    var displayBodyText: String {
+        let body = renderedBody
+        let summary = body.summary.trimmed
+        if !summary.isEmpty { return summary }
+        if let legacyTitle = title?.trimmed, !legacyTitle.isEmpty { return legacyTitle }
+        if let alt = body.images.first?.alt.trimmed, !alt.isEmpty { return alt }
+        return body.images.isEmpty ? "（空小记）" : ""
+    }
     var plain: Bool {
         if let document = content?.document { return document.simple && content?.markdown?.isEmpty == false }
         if content?.markdown != nil { return true }
@@ -748,8 +757,13 @@ struct NoteDraft: Codable, Equatable, Identifiable {
     }
     var isEmpty: Bool { title.isEmpty && text.isEmpty && labels.isEmpty }
     var draftHeading: String {
+        let bodySummary = NoteBody(text).summary
+        if let firstLine = bodySummary.components(separatedBy: .newlines)
+            .map(\.trimmed)
+            .first(where: { !$0.isEmpty }) {
+            return String(firstLine.prefix(60))
+        }
         if !title.trimmed.isEmpty { return title.trimmed }
-        if !text.trimmed.isEmpty { return String(text.trimmed.prefix(60)) }
         return tags.first.map { "#" + $0 } ?? "未命名草稿"
     }
     var copy: NoteDraft {
@@ -764,8 +778,11 @@ struct NoteDraft: Codable, Equatable, Identifiable {
         )
     }
     static func editing(_ note: Note) -> NoteDraft {
-        NoteDraft(id: note.id, title: note.title ?? "", text: note.text,
-                  labels: (note.tags ?? []).joined(separator: "，"), revision: note.rev)
+        let rawText = note.text
+        let legacyTitle = note.title?.trimmed ?? ""
+        let effectiveText = rawText.trimmed.isEmpty && !legacyTitle.isEmpty ? legacyTitle : rawText
+        return NoteDraft(id: note.id, title: note.title ?? "", text: effectiveText,
+                         labels: (note.tags ?? []).joined(separator: "，"), revision: note.rev)
     }
 }
 
@@ -788,8 +805,51 @@ struct NoteWrite: Encodable {
     let autoPolish: Bool?
     let autoPolishDisabled: Bool?
     let sourceConversation: SourceConversation?
+
+    private static let markdownPrefixPattern = try! NSRegularExpression(
+        pattern: #"^(?:#{1,6}\s+|>\s*|[-*+•☐☑]\s+|\d+[.)]\s+|\[[ xX]\]\s+)+"#
+    )
+
+    static func derivedTitle(from draft: NoteDraft) -> String {
+        let isCreate = draft.revision == nil
+        let explicitTitle = draft.title.trimmed
+        if isCreate && draft.disableAutoAi && !explicitTitle.isEmpty {
+            return explicitTitle.count > 30 ? String(explicitTitle.prefix(30)) + "…" : explicitTitle
+        }
+
+        let body = NoteBody(draft.text)
+        let lines = body.summary.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let trimmed = rawLine.trimmed
+            guard !trimmed.isEmpty else { continue }
+            let range = NSRange(trimmed.startIndex..., in: trimmed)
+            let cleaned = markdownPrefixPattern
+                .stringByReplacingMatches(in: trimmed, range: range, withTemplate: "")
+                .trimmed
+            let candidate = cleaned.isEmpty ? trimmed : cleaned
+            if !candidate.isEmpty {
+                return candidate.count > 30 ? String(candidate.prefix(30)) + "…" : candidate
+            }
+        }
+
+        if !body.images.isEmpty {
+            if !explicitTitle.isEmpty {
+                return explicitTitle.count > 30 ? String(explicitTitle.prefix(30)) + "…" : explicitTitle
+            }
+            if let alt = body.images.first?.alt.trimmed, !alt.isEmpty {
+                return alt.count > 30 ? String(alt.prefix(30)) + "…" : alt
+            }
+            return "图片小记"
+        }
+
+        if !explicitTitle.isEmpty {
+            return explicitTitle.count > 30 ? String(explicitTitle.prefix(30)) + "…" : explicitTitle
+        }
+        return "未命名小记"
+    }
+
     init(_ draft: NoteDraft) {
-        title = draft.title.trimmed
+        title = Self.derivedTitle(from: draft)
         tags = draft.tags
         expectedRev = draft.revision
         blocks = [Note.Block(p: draft.text)]
