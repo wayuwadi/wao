@@ -57,7 +57,9 @@ class ConversationPresenceTest {
         Inbox inbox = inbox();
         long ttl = HEARTBEAT_TTL.toMillis();
         when(clock.millis()).thenReturn(0L, ttl - 1, ttl);
+        status.bindClientContext(new ClientContext("mac-b", "mac", null, null, null));
         status.refresh("b", new Inbox(List.of(), List.of(), List.of()), false);
+        status.clearClientContext();
         assertThat(status.refresh("me", inbox, false)).containsOnlyKeys("b", "c")
                 .containsEntry("b", ONLINE).containsEntry("c", OFFLINE);
         assertThat(status.refresh("me", inbox, false)).containsEntry("b", OFFLINE);
@@ -74,10 +76,16 @@ class ConversationPresenceTest {
                 .thenThrow(new RedisConnectionFailureException("unavailable"));
         ConversationPresence status = new ConversationPresence(redis, Clock.systemUTC(), preferences);
         Inbox inbox = inbox();
-        assertThat(status.refresh("me", inbox, false)).containsOnlyKeys("b", "c")
-                .containsEntry("b", OFFLINE).containsEntry("c", ONLINE);
-        verify(values).set("wao:im:online:me", "1", HEARTBEAT_TTL);
-        assertThat(status.refresh("me", inbox, false)).isEmpty();
+        status.bindClientContext(new ClientContext("mac-me", "mac", null, null, null));
+        try {
+            assertThat(status.refresh("me", inbox, false)).containsOnlyKeys("b", "c")
+                    .containsEntry("b", OFFLINE).containsEntry("c", ONLINE);
+            verify(values).set("wao:im:online:me", "1", HEARTBEAT_TTL);
+            assertThat(status.snapshot("me", List.of("b", "c")).get("c").devices()).isEmpty();
+            assertThat(status.refresh("me", inbox, false)).isEmpty();
+        } finally {
+            status.clearClientContext();
+        }
     }
 
     @Test void foregroundPhoneTakesPrecedenceOverAnIdleComputerAndExpiresIndependently() {
@@ -96,15 +104,16 @@ class ConversationPresenceTest {
         Clock clock = mock(Clock.class);
         var presence = new ConversationPresence(null, clock, preferences);
         var desktop = UUID.randomUUID();
-        var tab = UUID.randomUUID();
+        var secondWindow = UUID.randomUUID();
         when(clock.millis()).thenReturn(0L);
         presence.heartbeat("b", new Heartbeat("b", desktop, COMPUTER, "", "mac-1", "mac"));
-        presence.heartbeat("b", new Heartbeat("b", tab, WAO, "", "web-1", "web"));
+        presence.heartbeat("b", new Heartbeat("b", secondWindow, WAO, "", "mac-1", "mac"));
         assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", WAO);
-        presence.heartbeat("b", new Heartbeat("b", tab, ONLINE, "", "web-1", "web"));
+        presence.heartbeat("b", new Heartbeat("b", secondWindow, ONLINE, "", "mac-1", "mac"));
         assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", COMPUTER);
         when(clock.millis()).thenReturn(20_000L);
         presence.heartbeat("b", new Heartbeat("b", desktop, AWAY, "", "mac-1", "mac"));
+        presence.heartbeat("b", new Heartbeat("b", secondWindow, AWAY, "", "mac-1", "mac"));
         assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", AWAY);
         when(clock.millis()).thenReturn(20_000L + HEARTBEAT_TTL.toMillis());
         assertThat(presence.refresh("me", inbox(), false)).containsEntry("b", OFFLINE);
@@ -184,19 +193,19 @@ class ConversationPresenceTest {
         assertThat(p4.lastPlatform()).isEqualTo(Platform.IOS);
         assertThat(p4.devices()).isEmpty();
 
-        // Next session offline -> online: solidifies previousOnlineAt = t4 and sets onlineSince = t5!
+        // Next session offline -> online on Windows desktop: solidifies previousOnlineAt = t4 and sets onlineSince = t5!
         long t5 = t4 + 120_000L;
         when(clock.millis()).thenReturn(t5);
-        UUID webWin = UUID.randomUUID();
-        presence.heartbeat("b", new Heartbeat("b", webWin, ONLINE, "", "chrome-1", "web"));
+        UUID winWin = UUID.randomUUID();
+        presence.heartbeat("b", new Heartbeat("b", winWin, ONLINE, "", "win-workstation", "windows"));
         MemberPresence p5 = presence.memberPresence("b");
         assertThat(p5.online()).isTrue();
         assertThat(p5.onlineSince()).isEqualTo(formatIso(t5));
         assertThat(p5.previousOnlineAt()).isEqualTo(formatIso(t4));
         assertThat(p5.lastPlatform()).isEqualTo(Platform.IOS);
-        assertThat(p5.devices()).extracting(DevicePresence::platform).containsExactly(Platform.WEB);
+        assertThat(p5.devices()).extracting(DevicePresence::platform).containsExactly(Platform.WINDOWS);
 
-        // Timeout expiry transitions online -> offline and records lastOnlineAt & lastPlatform = WEB.
+        // Timeout expiry transitions online -> offline and records lastOnlineAt & lastPlatform = WINDOWS.
         long t6 = t5 + HEARTBEAT_TTL.toMillis();
         when(clock.millis()).thenReturn(t6);
         presence.sweep();
@@ -204,7 +213,7 @@ class ConversationPresenceTest {
         assertThat(p6.online()).isFalse();
         assertThat(p6.onlineSince()).isNull();
         assertThat(p6.lastOnlineAt()).isEqualTo(formatIso(t6));
-        assertThat(p6.lastPlatform()).isEqualTo(Platform.WEB);
+        assertThat(p6.lastPlatform()).isEqualTo(Platform.WINDOWS);
 
         assertThat(published).isNotEmpty();
         assertThat(published.get(published.size() - 1).presence().online()).isFalse();
@@ -213,30 +222,103 @@ class ConversationPresenceTest {
     @Test void multiTabSameDeviceIdAggregatesAndClosingOneTabKeepsOtherAlive() {
         Clock clock = mock(Clock.class);
         var presence = new ConversationPresence(null, clock, preferences);
-        UUID tab1 = UUID.randomUUID();
-        UUID tab2 = UUID.randomUUID();
+        UUID win1 = UUID.randomUUID();
+        UUID win2 = UUID.randomUUID();
         long t0 = 1_766_710_000_000L;
         when(clock.millis()).thenReturn(t0);
-        presence.heartbeat("b", new Heartbeat("b", tab1, WAO, "", "browser-abc", "web"));
-        presence.heartbeat("b", new Heartbeat("b", tab2, ONLINE, "", "browser-abc", "web"));
+        presence.heartbeat("b", new Heartbeat("b", win1, WAO, "", "mac-abc", "mac"));
+        presence.heartbeat("b", new Heartbeat("b", win2, ONLINE, "", "mac-abc", "mac"));
 
         MemberPresence p1 = presence.memberPresence("b");
         assertThat(p1.devices()).hasSize(1);
-        assertThat(p1.devices().get(0).platform()).isEqualTo(Platform.WEB);
+        assertThat(p1.devices().get(0).platform()).isEqualTo(Platform.MAC);
 
-        // Close tab1 -> tab2 keeps browser-abc online!
+        // Close win1 -> win2 keeps mac-abc online!
         long t1 = t0 + 5_000L;
         when(clock.millis()).thenReturn(t1);
-        presence.offline("b", new OfflineSignal("b", tab1, "browser-abc", "web"), null);
+        presence.offline("b", new OfflineSignal("b", win1, "mac-abc", "mac"), null);
         assertThat(presence.memberPresence("b").online()).isTrue();
 
-        // Close tab2 -> now immediately offline!
+        // Close win2 -> now immediately offline!
         long t2 = t1 + 5_000L;
         when(clock.millis()).thenReturn(t2);
-        presence.offline("b", new OfflineSignal("b", tab2, "browser-abc", "web"), null);
+        presence.offline("b", new OfflineSignal("b", win2, "mac-abc", "mac"), null);
         MemberPresence p3 = presence.memberPresence("b");
         assertThat(p3.online()).isFalse();
         assertThat(p3.lastOnlineAt()).isEqualTo(formatIso(t2));
+    }
+
+    @Test void webSignalsAreSilentlyIgnoredAndNeverPullOnlineSinceEarlyOrBreakSse() {
+        Clock clock = mock(Clock.class);
+        List<ConversationPresenceChangedEvent> events = new CopyOnWriteArrayList<>();
+        var presence = new ConversationPresence(null, clock, preferences, null,
+                e -> { if (e instanceof ConversationPresenceChangedEvent ce) events.add(ce); });
+        ConversationConversionMapper conversions = mock(ConversationConversionMapper.class);
+        ConversationMapper conversationMapper = mock(ConversationMapper.class);
+        ConversationEventStream stream = new ConversationEventStream(conversions, new ObjectMapper(), conversationMapper, presence);
+        try {
+            long tWeb = 1_766_750_000_000L; // 08:58 browser open
+            when(clock.millis()).thenReturn(tWeb);
+            ClientContext browserCtx = new ClientContext(
+                    "web-tab-1", "web", "web", null,
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36");
+
+            // Browser SSE connects normally for real-time messages, but does NOT mark user online.
+            stream.subscribe("b", browserCtx);
+            assertThat(stream.activeMemberCount()).isEqualTo(1);
+            assertThat(presence.memberPresence("b").online()).isFalse();
+
+            // Legacy browser heartbeat & poll & offline are silently ignored (return policy, no error, no event).
+            Policy reply = presence.heartbeat("b", new Heartbeat("b", UUID.randomUUID(), WAO, "", "web-tab-1", "web"), browserCtx);
+            assertThat(reply.mode()).isEqualTo(Mode.FULL);
+            presence.bindClientContext(browserCtx);
+            presence.refresh("b", new Inbox(List.of(), List.of(), List.of()), false);
+            presence.clearClientContext();
+            presence.offline("b", new OfflineSignal("b", UUID.randomUUID(), "web-tab-1", "web"), browserCtx);
+            assertThat(presence.memberPresence("b").online()).isFalse();
+            assertThat(presence.memberPresence("b").devices()).isEmpty();
+            assertThat(presence.memberPresence("b").lastPlatform()).isNull();
+            assertThat(events).isEmpty();
+
+            // Mac desktop comes online later at 09:11 -> onlineSince is 09:11, NOT 08:58!
+            long tMac = tWeb + 13 * 60_000L;
+            when(clock.millis()).thenReturn(tMac);
+            presence.heartbeat("b", new Heartbeat("b", UUID.randomUUID(), COMPUTER, "", "mac-1", "mac"));
+            // Another web heartbeat while Mac is active does NOT add a web device or override activity.
+            presence.heartbeat("b", new Heartbeat("b", UUID.randomUUID(), WAO, "", "web-tab-1", "web"), browserCtx);
+
+            MemberPresence snapshot = presence.memberPresence("b");
+            assertThat(snapshot.online()).isTrue();
+            assertThat(snapshot.activity()).isEqualTo(COMPUTER);
+            assertThat(snapshot.onlineSince()).isEqualTo(formatIso(tMac));
+            assertThat(snapshot.devices()).hasSize(1);
+            assertThat(snapshot.devices().get(0).platform()).isEqualTo(Platform.MAC);
+            assertThat(events).hasSize(1);
+        } finally {
+            stream.close();
+        }
+    }
+
+    @Test void legacyWebDbRowSanitizesLastPlatformAndDoesNotRestoreWebOnlineSince() {
+        Clock clock = mock(Clock.class);
+        MemberPresenceMapper mapper = mock(MemberPresenceMapper.class);
+        long tWebSince = 1_766_760_000_000L;
+        long tWebSeen = tWebSince + 5_000L;
+        when(mapper.findByMemberId("legacy-web")).thenReturn(
+                new MemberPresenceRow("legacy-web", tWebSince, null, tWebSince - 60_000L, "web", tWebSeen));
+        var presence = new ConversationPresence(null, clock, preferences, mapper, null);
+        long tMacLogin = tWebSeen + 10_000L;
+        when(clock.millis()).thenReturn(tMacLogin);
+
+        MemberPresence before = presence.memberPresence("legacy-web");
+        assertThat(before.online()).isFalse();
+        assertThat(before.lastPlatform()).isNull();
+
+        presence.heartbeat("legacy-web", new Heartbeat("legacy-web", UUID.randomUUID(), COMPUTER, "", "mac-1", "mac"));
+        MemberPresence after = presence.memberPresence("legacy-web");
+        assertThat(after.online()).isTrue();
+        assertThat(after.onlineSince()).isEqualTo(formatIso(tMacLogin));
+        assertThat(after.lastPlatform()).isNull();
     }
 
     @Test void sseGracePeriodAbsorbsBriefReconnectAndExpiresOnSilence() {

@@ -133,19 +133,25 @@ struct DirectPresenceDetailSheet: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
+            let normalizedPresence = presence?.normalizedForDisplay()
             let summary = PresencePresentation.headerSummary(
-                presence: presence,
+                presence: normalizedPresence,
                 fallbackOnline: fallbackOnline,
                 fallbackActivity: fallbackActivity,
                 now: now
             )
             let isOnline = summary.status == .online
-            let devices = PresencePresentation.sortedDevices(presence?.devices ?? [])
+            let devices = PresencePresentation.sortedDevices(normalizedPresence?.devices ?? [])
 
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        overviewCard(summary: summary, isOnline: isOnline, now: now)
+                        overviewCard(
+                            presence: normalizedPresence,
+                            summary: summary,
+                            isOnline: isOnline,
+                            now: now
+                        )
 
                         if isOnline {
                             onlineDevicesSection(devices: devices, summary: summary, now: now)
@@ -186,7 +192,12 @@ struct DirectPresenceDetailSheet: View {
 
     // MARK: - Top Section: Peer Presence
 
-    private func overviewCard(summary: PresenceHeaderSummary, isOnline: Bool, now: Date) -> some View {
+    private func overviewCard(
+        presence: MemberPresence?,
+        summary: PresenceHeaderSummary,
+        isOnline: Bool,
+        now: Date
+    ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Avatar(name: peerDisplayName, size: 40, source: peerId, version: avatarVersion)
@@ -211,7 +222,7 @@ struct DirectPresenceDetailSheet: View {
                 Divider()
                     .overlay(FeishuSheetPalette.divider)
                     .padding(.horizontal, 14)
-                compactOfflineRecordRow(now: now)
+                compactOfflineRecordRow(presence: presence, now: now)
             }
         }
         .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -221,9 +232,10 @@ struct DirectPresenceDetailSheet: View {
         )
     }
 
-    private func compactOfflineRecordRow(now: Date) -> some View {
+    private func compactOfflineRecordRow(presence: MemberPresence?, now: Date) -> some View {
         let lastTime = PresencePresentation.formatDetailTime(presence?.lastOnlineAt, now: now)
-        let platformLabel = presence?.lastPlatform?.label
+        let supportedPlatform = presence?.lastPlatform.flatMap { $0.isSupported ? $0 : nil }
+        let platformLabel = supportedPlatform?.label
         return HStack(spacing: 8) {
             Text("最近在线")
                 .font(.caption)
@@ -234,7 +246,7 @@ struct DirectPresenceDetailSheet: View {
                     .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(lastTime == "暂无记录" ? PresencePalette.secondaryInk : FeishuSheetPalette.ink)
                     .lineLimit(1)
-                if let platform = presence?.lastPlatform, let platformLabel {
+                if let platform = supportedPlatform, let platformLabel {
                     Text("·")
                         .font(.caption)
                         .foregroundStyle(PresencePalette.tertiaryInk)

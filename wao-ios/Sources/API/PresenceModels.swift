@@ -14,7 +14,6 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
     case android
     case mac
     case windows
-    case web
     case unknown(String)
 
     init(rawPlatform: String) {
@@ -28,8 +27,6 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
             self = .mac
         case "windows", "win", "win32", "win64":
             self = .windows
-        case "web", "browser":
-            self = .web
         default:
             self = .unknown(normalized)
         }
@@ -46,13 +43,21 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
         try container.encode(rawValue)
     }
 
+    var isSupported: Bool {
+        switch self {
+        case .ios, .android, .mac, .windows:
+            return true
+        case .unknown:
+            return false
+        }
+    }
+
     var rawValue: String {
         switch self {
         case .ios: return "ios"
         case .android: return "android"
         case .mac: return "mac"
         case .windows: return "windows"
-        case .web: return "web"
         case .unknown(let value): return value
         }
     }
@@ -63,7 +68,6 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
         case .android: return "Android 手机"
         case .mac: return "Mac 电脑"
         case .windows: return "Windows 电脑"
-        case .web: return "网页"
         case .unknown: return "未知设备"
         }
     }
@@ -72,7 +76,6 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
         switch self {
         case .ios, .android: return "手机"
         case .mac, .windows: return "电脑"
-        case .web: return "网页"
         case .unknown: return ""
         }
     }
@@ -83,7 +86,6 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
         case .android: return 1
         case .mac: return 2
         case .windows: return 3
-        case .web: return 4
         case .unknown: return 99
         }
     }
@@ -93,7 +95,6 @@ enum PresencePlatform: Codable, Equatable, Hashable, Sendable {
         case .ios, .android: return "iphone"
         case .mac: return "laptopcomputer"
         case .windows: return "desktopcomputer"
-        case .web: return "globe"
         case .unknown: return "display"
         }
     }
@@ -192,6 +193,49 @@ struct MemberPresence: Codable, Equatable, Sendable {
         lastOnlineAt = try container.decodeIfPresent(String.self, forKey: .lastOnlineAt)
         lastPlatform = try container.decodeIfPresent(PresencePlatform.self, forKey: .lastPlatform)
     }
+
+    /// 防御性过滤非电脑/手机设备（如旧版服务端返回的 web），仅基于电脑与手机设备重算在线态、活动态与上线时间。
+    func normalizedForDisplay() -> MemberPresence {
+        let supportedDevices = devices.filter { $0.platform.isSupported }
+        let filteredUnsupported = supportedDevices.count != devices.count
+        let sanitizedLastPlatform = lastPlatform.flatMap { $0.isSupported ? $0 : nil }
+
+        if online && filteredUnsupported {
+            if supportedDevices.isEmpty {
+                return MemberPresence(
+                    memberId: memberId,
+                    online: false,
+                    activity: "OFFLINE",
+                    devices: [],
+                    onlineSince: nil,
+                    previousOnlineAt: previousOnlineAt,
+                    lastOnlineAt: lastOnlineAt ?? previousOnlineAt,
+                    lastPlatform: sanitizedLastPlatform
+                )
+            }
+            return MemberPresence(
+                memberId: memberId,
+                online: true,
+                activity: PresencePresentation.pickBestActivity(supportedDevices, fallback: activity),
+                devices: supportedDevices,
+                onlineSince: PresencePresentation.earliestOnlineSince(supportedDevices, fallback: onlineSince),
+                previousOnlineAt: previousOnlineAt,
+                lastOnlineAt: lastOnlineAt,
+                lastPlatform: sanitizedLastPlatform
+            )
+        }
+
+        return MemberPresence(
+            memberId: memberId,
+            online: online,
+            activity: activity,
+            devices: supportedDevices,
+            onlineSince: onlineSince,
+            previousOnlineAt: previousOnlineAt,
+            lastOnlineAt: lastOnlineAt,
+            lastPlatform: sanitizedLastPlatform
+        )
+    }
 }
 
 struct PresenceChangedEvent: Codable, Equatable, Sendable {
@@ -277,8 +321,47 @@ enum PresencePresentation {
         return standard.date(from: value)
     }
 
+    private static func activityRank(_ activity: String?) -> Int {
+        switch activity {
+        case "WAO": return 0
+        case "COMPUTER": return 1
+        case "MOBILE": return 2
+        case "IDLE": return 3
+        case "AWAY": return 4
+        case "ONLINE": return 5
+        default: return 6
+        }
+    }
+
+    static func pickBestActivity(_ devices: [PresenceDevice], fallback: String?) -> String? {
+        var best: String?
+        var bestRank = Int.max
+        for device in devices {
+            guard let act = device.activity, !act.isEmpty, act != "OFFLINE" else { continue }
+            let rank = activityRank(act)
+            if rank < bestRank {
+                bestRank = rank
+                best = act
+            }
+        }
+        return best ?? fallback
+    }
+
+    static func earliestOnlineSince(_ devices: [PresenceDevice], fallback: String?) -> String? {
+        var earliestIso: String?
+        var earliestDate: Date?
+        for device in devices {
+            guard let iso = device.onlineSince, let date = parseTimestamp(iso) else { continue }
+            if earliestDate == nil || date < earliestDate! {
+                earliestDate = date
+                earliestIso = iso
+            }
+        }
+        return earliestIso ?? fallback
+    }
+
     static func sortedDevices(_ devices: [PresenceDevice]) -> [PresenceDevice] {
-        devices.enumerated().sorted { lhs, rhs in
+        devices.filter { $0.platform.isSupported }.enumerated().sorted { lhs, rhs in
             if lhs.element.platform.displayOrder != rhs.element.platform.displayOrder {
                 return lhs.element.platform.displayOrder < rhs.element.platform.displayOrder
             }
@@ -419,11 +502,12 @@ enum PresencePresentation {
         now: Date = .now,
         timeZone: TimeZone = shanghaiTimeZone
     ) -> PresenceHeaderSummary {
+        let normalized = presence?.normalizedForDisplay()
         let isOnline: Bool
         let isOffline: Bool
-        if let presence {
-            isOnline = presence.online
-            isOffline = !presence.online
+        if let normalized {
+            isOnline = normalized.online
+            isOffline = !normalized.online
         } else if let fallbackOnline {
             isOnline = fallbackOnline
             isOffline = !fallbackOnline
@@ -437,10 +521,10 @@ enum PresencePresentation {
 
         if isOnline {
             let primary = summarizeOnlineDevices(
-                presence?.devices,
-                fallbackActivity: presence?.activity ?? fallbackActivity
+                normalized?.devices,
+                fallbackActivity: normalized?.activity ?? fallbackActivity
             )
-            let since = formatDeviceOnlineSince(presence?.onlineSince, now: now, timeZone: timeZone)
+            let since = formatDeviceOnlineSince(normalized?.onlineSince, now: now, timeZone: timeZone)
             return PresenceHeaderSummary(
                 status: .online,
                 primaryText: primary,
@@ -450,7 +534,7 @@ enum PresencePresentation {
         }
 
         if isOffline {
-            let rel = formatRelative(presence?.lastOnlineAt, now: now, timeZone: timeZone)
+            let rel = formatRelative(normalized?.lastOnlineAt, now: now, timeZone: timeZone)
             let secondary = rel.isEmpty ? "" : "上次在线 \(rel)"
             let subtitle = secondary.isEmpty ? "离线" : "离线 · \(secondary)"
             return PresenceHeaderSummary(

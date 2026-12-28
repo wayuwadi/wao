@@ -4,13 +4,13 @@
 
 登录成员请求 `GET /api/conversations` 时，响应中的 `people` 按会话提供成员的 `joinedSeq` 和 `readSeq`。对自己发出的第 `seq` 条消息，只计算同会话中 `joinedSeq < seq` 的其他成员。`readSeq >= seq` 表示已读。撤回的消息不显示回执。
 
-开启共享时，查询会话列表刷新本人 60 秒的在线标记。响应中的 `activityByMember` 和兼容旧客户端的布尔值 `onlineByMember` 仅包含已有私聊的对方。状态按各窗口有效信号取优先级最高的一项，依次为 `WAO`（前台 1 分钟内有操作）、`COMPUTER`（电脑 1 分钟内有操作）、`MOBILE`（手机在线）、`IDLE`（空闲 1 至 5 分钟）、`AWAY`（锁屏、息屏或空闲至少 5 分钟）、`ONLINE`（只确认在线）、`OFFLINE`（无有效信号）。除 `OFFLINE` 外均算在线。iPhone 在前台请求 `GET /api/conversations?client=ios` 续期，只有 `FULL` 模式会显示手机在线，其余模式沿用原有可见范围。隐藏状态或无法读取时省略对应键，客户端按未知处理。状态不表示消息已读。
+开启共享时，仅统计与返回**电脑端**（`mac` / `windows`）和**手机端**（`ios` / `android`）两类原生客户端的在线状态，不再统计、广播或展示网页（`web`）在线。响应中的 `activityByMember`、兼容旧客户端的布尔值 `onlineByMember` 以及详细在线状态 `presenceByMember`（包含 `online`、`activity`、仅含电脑/手机的 `devices`、`onlineSince`、`previousOnlineAt`、`lastOnlineAt`、`lastPlatform`）仅包含已有私聊的对方。状态按各窗口有效信号取优先级最高的一项，依次为 `WAO`（前台 1 分钟内有操作）、`COMPUTER`（电脑 1 分钟内有操作）、`MOBILE`（手机在线）、`IDLE`（空闲 1 至 5 分钟）、`AWAY`（锁屏、息屏或空闲至少 5 分钟）、`ONLINE`（只确认在线）、`OFFLINE`（无有效信号）。除 `OFFLINE` 外均算在线。Mac 端请求自动携带 `X-WAO-Client-Platform: mac`；iPhone 在前台请求 `GET /api/conversations?client=ios`（携带 `X-WAO-Client-Platform: ios`）续期，只有 `FULL` 模式会显示手机在线，其余模式沿用原有可见范围。隐藏状态或无法读取时省略对应键，客户端按未知处理。状态不表示消息已读。
 
 登录成员通过 `/api/conversations/presence` 管理自己的共享范围。以下请求都返回当前的 `{mode, revision}`，不新增 MCP 或 CLI 授权。
 
 - `GET` 读取设置，默认 `FULL`（共享 WAO 和电脑活跃状态），初始版本为空字符串。`WAO` 仅共享 WAO 使用情况，`ONLINE` 仅共享在线与否，`HIDDEN` 关闭共享。
 - `PUT` 提交 `{member, mode, revision}`。成员须与登录身份一致，并发修改冲突后重新读取。变更范围后旧版本的活跃信号失效。
-- `POST` 提交 `{member, window, state, revision}`。窗口使用临时 UUID，状态不含 `OFFLINE`。客户端状态变化时上报，稳定时每 20 秒续期，60 秒过期。版本过期时仅返回新设置。手机浏览器只在前台上报连接，完整共享模式下为 `MOBILE`。桌面浏览器只判断 WAO 内操作，Mac 端在本机将系统空闲时间换算为状态，不上传操作内容或具体空闲时长。
+- `POST` 提交 `{member, window, state, revision}`（可选 `deviceId`、`platform`）。窗口使用临时 UUID，状态不含 `OFFLINE`。桌面端与手机端状态变化时上报，稳定时每 20 秒续期，50 秒过期。版本过期时仅返回新设置。Mac 端在本机将系统空闲时间换算为状态，不上传操作内容或具体空闲时长。纯浏览器会话不再上报在线状态心跳（`/api/conversations/events` SSE 实时消息与数据同步通道保持正常）；服务端对旧版/缓存浏览器仍发来的 `web` 在线心跳与 `/api/conversations/presence/offline` 信号保持向后兼容静默忽略（返回 200 成功响应，不计入在线设备、不影响 `onlineSince` 与 `lastPlatform`）。
 
 ## 私聊喝水状态
 

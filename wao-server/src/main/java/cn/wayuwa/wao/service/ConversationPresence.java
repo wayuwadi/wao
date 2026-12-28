@@ -95,6 +95,10 @@ public class ConversationPresence {
             return this != WEB;
         }
 
+        public static Platform sanitizeVisible(Platform platform) {
+            return platform != null && platform.isNative() ? platform : null;
+        }
+
         @JsonCreator
         public static Platform parse(String raw) {
             if (raw == null || raw.isBlank()) return null;
@@ -379,6 +383,9 @@ public class ConversationPresence {
                 effectiveCtx.clientParam(),
                 effectiveCtx.userAgent(),
                 beat.state());
+        if (platform == null || !platform.isNative()) {
+            return policy;
+        }
         String deviceId = resolveDeviceId(effectiveCtx, platform);
         long now = clock.millis();
         recordWindow(me, policy, beat.window(), state, platform, deviceId, now);
@@ -400,6 +407,9 @@ public class ConversationPresence {
                 effectiveCtx.clientParam(),
                 effectiveCtx.userAgent(),
                 null);
+        if (hintedPlatform == null || !hintedPlatform.isNative()) {
+            return;
+        }
         String targetDeviceId = resolveDeviceId(effectiveCtx, hintedPlatform);
         UUID window = signal == null ? parseUuid(effectiveCtx.windowId()) : signal.window();
         long now = clock.millis();
@@ -483,6 +493,9 @@ public class ConversationPresence {
                 effectiveCtx.clientParam(),
                 effectiveCtx.userAgent(),
                 null);
+        if (platform == null || !platform.isNative()) {
+            return;
+        }
         String deviceId = resolveDeviceId(effectiveCtx, platform);
         long now = clock.millis();
         Activity defaultActivity = platform == Platform.IOS || platform == Platform.ANDROID
@@ -524,10 +537,12 @@ public class ConversationPresence {
             ensureLoaded(state, now);
             String targetSlotId = "sse:" + connectionId;
             Platform departing = null;
+            boolean found = false;
             Iterator<Map.Entry<SlotKey, DeviceSlot>> it = state.slots.entrySet().iterator();
             while (it.hasNext()) {
                 Map.Entry<SlotKey, DeviceSlot> entry = it.next();
                 if (entry.getKey().slotId().equals(targetSlotId)) {
+                    found = true;
                     DeviceSlot slot = entry.getValue();
                     departing = slot.platform;
                     if (broken) {
@@ -541,6 +556,9 @@ public class ConversationPresence {
                     }
                     break;
                 }
+            }
+            if (!found) {
+                return;
             }
             reconcileTransitionsLocked(state, now, policy, departing);
             if (policy.mode() != Mode.HIDDEN) {
@@ -625,6 +643,7 @@ public class ConversationPresence {
                 phone ? "ios" : (ctx == null ? null : ctx.clientParam()),
                 ctx == null ? null : ctx.userAgent(),
                 phone ? Activity.MOBILE : Activity.ONLINE);
+        if (platform == null || !platform.isNative()) return;
         String deviceId = resolveDeviceId(ctx, platform);
         Activity activity = phone && policy.mode() == Mode.FULL ? Activity.MOBILE : Activity.ONLINE;
         long expires = now + HEARTBEAT_TTL.toMillis();
@@ -696,19 +715,27 @@ public class ConversationPresence {
             Policy mine = policies.get(me);
             boolean share = mine.mode() != Mode.HIDDEN;
             long now = clock.millis();
+            ClientContext pollCtx = requestContext.get();
+            Platform pollPlatform = Platform.resolve(
+                    pollCtx == null ? null : pollCtx.headerPlatform(),
+                    pollCtx == null ? null : pollCtx.bodyPlatform(),
+                    phone ? "ios" : (pollCtx == null ? null : pollCtx.clientParam()),
+                    pollCtx == null ? null : pollCtx.userAgent(),
+                    phone ? Activity.MOBILE : Activity.ONLINE);
+            boolean trackSelfOnline = share && pollPlatform != null && pollPlatform.isNative();
 
             // Batch preload DB presence rows for peers not yet in memory (avoids N+1 queries).
             preloadMissingFromDb(visible, now);
 
-            if (share) {
-                recordPoll(me, mine, phone, requestContext.get(), now);
+            if (trackSelfOnline) {
+                recordPoll(me, mine, phone, pollCtx, now);
             }
 
             Map<String, Activity> result = new HashMap<>();
             Map<String, MemberPresence> details = new HashMap<>();
 
             if (redis == null) {
-                if (share) local.put(me, now + HEARTBEAT_TTL.toMillis());
+                if (trackSelfOnline) local.put(me, now + HEARTBEAT_TTL.toMillis());
                 local.values().removeIf(expiry -> expiry <= now);
                 for (String id : visible) {
                     Policy peerPolicy = policies.get(id);
@@ -721,7 +748,7 @@ public class ConversationPresence {
             }
 
             var values = redis.opsForValue();
-            if (share) values.set(PREFIX + me, "1", HEARTBEAT_TTL);
+            if (trackSelfOnline) values.set(PREFIX + me, "1", HEARTBEAT_TTL);
             if (visible.isEmpty()) {
                 lastSnapshot.set(details);
                 return result;
@@ -810,24 +837,26 @@ public class ConversationPresence {
             // Merge remote-node Redis signal if another node owns the active device slots.
             if (!dto.online() && (legacyOnline || (redisBest != null && redisBest != Activity.OFFLINE))) {
                 Activity effective = redisBest != null && redisBest != Activity.OFFLINE ? redisBest : Activity.ONLINE;
-                Platform inferred = Platform.resolve(null, null, null, null, effective);
+                Platform inferred = Platform.sanitizeVisible(Platform.resolve(null, null, null, null, effective));
                 String sinceIso = formatIso(state.onlineSince != null ? state.onlineSince : now);
-                DevicePresence remoteDevice = new DevicePresence(
-                        maskDeviceId("remote:" + inferred.code(), inferred),
-                        inferred,
-                        inferred.label(),
-                        effective,
-                        sinceIso,
-                        formatIso(now));
+                List<DevicePresence> remoteDevices = inferred == null
+                        ? List.of()
+                        : List.of(new DevicePresence(
+                                maskDeviceId("remote:" + inferred.code(), inferred),
+                                inferred,
+                                inferred.label(),
+                                effective,
+                                sinceIso,
+                                formatIso(now)));
                 dto = new MemberPresence(
                         id,
                         true,
                         effective,
-                        List.of(remoteDevice),
+                        remoteDevices,
                         sinceIso,
                         formatIso(state.previousOnlineAt != null ? state.previousOnlineAt : state.lastOnlineAt),
                         formatIso(state.lastOnlineAt),
-                        state.lastPlatform);
+                        Platform.sanitizeVisible(state.lastPlatform));
             } else if (dto.online() && redisBest != null && redisBest.compareTo(dto.activity()) < 0) {
                 dto = new MemberPresence(
                         dto.memberId(),
@@ -899,7 +928,7 @@ public class ConversationPresence {
                 // Transition: online -> offline
                 state.currentlyOnline = false;
                 state.lastOnlineAt = now;
-                if (departingPlatform != null) {
+                if (departingPlatform != null && departingPlatform.isNative()) {
                     state.lastPlatform = departingPlatform;
                 }
                 state.onlineSince = null;
@@ -929,6 +958,7 @@ public class ConversationPresence {
         Activity bestActivity = Activity.OFFLINE;
         for (DeviceSlot slot : state.slots.values()) {
             if (!slot.aliveAt(now) || !Objects.equals(slot.policyRevision, policy.revision())) continue;
+            if (slot.platform == null || !slot.platform.isNative()) continue;
             Activity masked = maskActivity(policy.mode(), slot.activity);
             if (masked.compareTo(bestActivity) < 0) bestActivity = masked;
             DeviceAggregate agg = byDevice.get(slot.deviceId);
@@ -939,6 +969,7 @@ public class ConversationPresence {
                 agg.merge(slot.platform, masked, slot.onlineSince, slot.lastSeenAt);
             }
         }
+        Platform visibleLastPlatform = Platform.sanitizeVisible(state.lastPlatform);
         if (byDevice.isEmpty()) {
             Long effectiveLastOnline = state.lastOnlineAt;
             if (effectiveLastOnline == null && state.restorableOnlineSince != null && state.lastSeenAt != null) {
@@ -952,7 +983,7 @@ public class ConversationPresence {
                     null,
                     formatIso(state.previousOnlineAt),
                     formatIso(effectiveLastOnline),
-                    state.lastPlatform);
+                    visibleLastPlatform);
         }
         List<DevicePresence> devices = byDevice.values().stream()
                 .sorted(Comparator.comparingInt((DeviceAggregate d) -> d.platform.displayOrder())
@@ -974,7 +1005,7 @@ public class ConversationPresence {
                 formatIso(state.onlineSince),
                 formatIso(state.previousOnlineAt),
                 formatIso(state.lastOnlineAt),
-                state.lastPlatform);
+                visibleLastPlatform);
     }
 
     private static final class DeviceAggregate {
@@ -1062,9 +1093,11 @@ public class ConversationPresence {
         if (row == null) return;
         state.previousOnlineAt = row.previousOnlineAt();
         state.lastOnlineAt = row.lastOnlineAt();
-        state.lastPlatform = Platform.parse(row.lastPlatform());
+        Platform rawLastPlatform = Platform.parse(row.lastPlatform());
+        state.lastPlatform = Platform.sanitizeVisible(rawLastPlatform);
         state.lastSeenAt = row.lastSeenAt();
-        if (row.onlineSince() != null && row.lastSeenAt() != null
+        if (rawLastPlatform != Platform.WEB
+                && row.onlineSince() != null && row.lastSeenAt() != null
                 && (row.lastOnlineAt() == null || row.lastSeenAt() > row.lastOnlineAt())) {
             long deadline = row.lastSeenAt() + HEARTBEAT_TTL.toMillis();
             if (now <= deadline) {
@@ -1083,15 +1116,15 @@ public class ConversationPresence {
     private void persistLocked(MemberState state, long now, boolean force) {
         if (presenceMapper == null) return;
         if (!force && now - state.lastDbTouchAt < DB_TOUCH_INTERVAL_MS) return;
-        Platform platformToPersist = state.lastPlatform;
+        Platform platformToPersist = Platform.sanitizeVisible(state.lastPlatform);
         if (state.currentlyOnline) {
             // Remember current primary platform so an unexpected crash still knows the last platform.
             Platform currentPrimary = state.slots.values().stream()
-                    .filter(s -> s.aliveAt(now))
+                    .filter(s -> s.aliveAt(now) && s.platform != null && s.platform.isNative())
                     .map(s -> s.platform)
                     .min(Comparator.comparingInt(Platform::displayOrder))
                     .orElse(platformToPersist);
-            if (currentPrimary != null) platformToPersist = currentPrimary;
+            if (currentPrimary != null && currentPrimary.isNative()) platformToPersist = currentPrimary;
         }
         try {
             presenceMapper.upsert(
@@ -1133,7 +1166,7 @@ public class ConversationPresence {
 
     private static boolean hasAliveSlotLocked(MemberState state, long now) {
         for (DeviceSlot slot : state.slots.values()) {
-            if (slot.aliveAt(now)) return true;
+            if (slot.aliveAt(now) && slot.platform != null && slot.platform.isNative()) return true;
         }
         return false;
     }

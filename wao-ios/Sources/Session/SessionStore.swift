@@ -834,7 +834,8 @@ final class Workspace: ObservableObject {
             nextOnline.removeValue(forKey: memberId)
             nextActivity.removeValue(forKey: memberId)
             nextPresence.removeValue(forKey: memberId)
-        } else if let detail = event.presence {
+        } else if let rawDetail = event.presence {
+            let detail = rawDetail.normalizedForDisplay()
             nextOnline[memberId] = detail.online
             nextActivity[memberId] = detail.activity ?? (detail.online ? "ONLINE" : "OFFLINE")
             nextPresence[memberId] = detail

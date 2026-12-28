@@ -67,7 +67,7 @@ struct Inbox: Codable, Equatable {
     }
 
     func online(_ id: String) -> Bool? {
-        if let presence = presenceByMember?[id] { return presence.online }
+        if let presence = presenceByMember?[id]?.normalizedForDisplay() { return presence.online }
         if let value = onlineByMember?[id] { return value }
         switch activityByMember?[id] {
         case "WAO", "COMPUTER", "MOBILE", "IDLE", "AWAY", "ONLINE": return true
@@ -179,10 +179,11 @@ struct ChatStatus {
         isSelfChat = chat.direct && peers.isEmpty
         if chat.direct && peers.count == 1 {
             let single = peers[0]
+            let normalizedPresence = inbox.presenceByMember?[single.memberId]?.normalizedForDisplay()
             peer = single
-            online = inbox.online(single.memberId)
-            activity = inbox.activityByMember?[single.memberId]
-            presence = inbox.presenceByMember?[single.memberId]
+            online = normalizedPresence?.online ?? inbox.online(single.memberId)
+            activity = normalizedPresence?.activity ?? inbox.activityByMember?[single.memberId]
+            presence = normalizedPresence
         } else {
             peer = nil
             online = nil

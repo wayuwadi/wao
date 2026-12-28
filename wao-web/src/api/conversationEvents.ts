@@ -1,5 +1,5 @@
 import type { MemberPresence, PresenceChangedEvent } from './presence'
-import { detectClientPlatform, getPresenceDeviceId } from '@/utils/presenceClient'
+import { detectClientPlatform, getPresenceDeviceId, isDesktopClientEnvironment } from '@/utils/presenceClient'
 
 export interface ConversationConversionBatchEvent {
   roomId: string
@@ -72,6 +72,9 @@ function parsePresenceEvent(event?: Event): PresenceChangedEvent | null {
 }
 
 function buildConversationEventsUrl(): string {
+  if (!isDesktopClientEnvironment()) {
+    return '/api/conversations/events'
+  }
   const params = new URLSearchParams()
   const deviceId = getPresenceDeviceId()
   const platform = detectClientPlatform()

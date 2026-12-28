@@ -54,8 +54,31 @@ class ConversationPresenceIntegrationTest {
         String path = "/api/conversations/presence";
         mvc.perform(get(path)).andExpect(jsonPath("$.data.mode").value("FULL"));
 
-        // 1. Legacy iOS poll -> online on ios
+        // 0. Legacy browser web heartbeat & browser poll are silently ignored (HTTP 200, member stays offline)
         when(service.inbox(id)).thenReturn(new ConversationService.Inbox(List.of(), List.of(), List.of()));
+        UUID webWindow = UUID.randomUUID();
+        mvc.perform(post(path)
+                .header("X-WAO-Client-Platform", "web")
+                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0")
+                .contentType("application/json")
+                .content("""
+                    {"member":"%s","window":"%s","state":"WAO","revision":"","deviceId":"web-test-1","platform":"web"}
+                    """.formatted(id, webWindow)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.mode").value("FULL"));
+        mvc.perform(get("/api/conversations")
+                .header("X-WAO-Client-Platform", "web")
+                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0"))
+                .andExpect(status().isOk());
+        when(current.id(any())).thenReturn("viewer");
+        mvc.perform(get("/api/conversations"))
+                .andExpect(jsonPath("$.data.activityByMember['" + id + "']").value("OFFLINE"))
+                .andExpect(jsonPath("$.data.onlineByMember['" + id + "']").value(false))
+                .andExpect(jsonPath("$.data.presenceByMember['" + id + "'].online").value(false))
+                .andExpect(jsonPath("$.data.presenceByMember['" + id + "'].devices.length()").value(0));
+
+        // 1. Legacy iOS poll -> online on ios
+        when(current.id(any())).thenReturn(id);
         mvc.perform(get("/api/conversations?client=ios").header("X-WAO-Device-Id", "ios-test-1"))
                 .andExpect(status().isOk());
         when(current.id(any())).thenReturn("viewer");
@@ -67,13 +90,20 @@ class ConversationPresenceIntegrationTest {
                 .andExpect(jsonPath("$.data.presenceByMember['" + id + "'].devices[0].platform").value("ios"))
                 .andExpect(jsonPath("$.data.presenceByMember['" + id + "'].devices[0].label").value("iOS 手机"));
 
-        // 2. Second device (Mac desktop) heartbeat -> both ios & mac visible
+        // 2. Second device (Mac desktop) heartbeat -> both ios & mac visible; concurrent legacy web offline/heartbeat ignored
         when(current.id(any())).thenReturn(id);
         UUID macWindow = UUID.randomUUID();
         String body = """
             {"member":"%s","window":"%s","state":"COMPUTER","revision":"","deviceId":"mac-test-1","platform":"mac"}
             """.formatted(id, macWindow);
         mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isOk());
+        mvc.perform(post(path + "/offline")
+                .header("X-WAO-Client-Platform", "web")
+                .contentType("application/json")
+                .content("""
+                    {"member":"%s","window":"%s","deviceId":"web-test-1","platform":"web"}
+                    """.formatted(id, webWindow)))
+                .andExpect(status().isOk());
         when(current.id(any())).thenReturn("viewer");
         mvc.perform(get("/api/conversations"))
                 .andExpect(jsonPath("$.data.activityByMember['" + id + "']").value("COMPUTER"))

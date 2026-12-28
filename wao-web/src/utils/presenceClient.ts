@@ -62,7 +62,16 @@ export function getPresenceDeviceId(): string {
   return fallbackDeviceId
 }
 
+export function isSupportedPresencePlatform(
+  platform?: PresencePlatform | string | null,
+): platform is 'ios' | 'android' | 'mac' | 'windows' {
+  return platform === 'ios' || platform === 'android' || platform === 'mac' || platform === 'windows'
+}
+
 export function presenceRequestHeaders(windowId?: string): Record<string, string> {
+  if (!isDesktopClientEnvironment()) {
+    return {}
+  }
   const headers: Record<string, string> = {
     'X-WAO-Device-Id': getPresenceDeviceId(),
     'X-WAO-Client-Platform': detectClientPlatform(),
@@ -81,8 +90,6 @@ export function platformShortLabel(platform?: PresencePlatform | null): string {
     case 'mac':
     case 'windows':
       return '电脑'
-    case 'web':
-      return '网页'
     default:
       return ''
   }
@@ -98,8 +105,6 @@ export function platformFullLabel(platform?: PresencePlatform | null): string {
       return 'Mac 电脑'
     case 'windows':
       return 'Windows 电脑'
-    case 'web':
-      return '网页'
     default:
       return '未知设备'
   }
@@ -113,8 +118,6 @@ export function platformIcon(platform?: PresencePlatform | null): string {
     case 'mac':
     case 'windows':
       return 'ri-computer-line'
-    case 'web':
-      return 'ri-global-line'
     default:
       return 'ri-device-line'
   }
@@ -141,6 +144,88 @@ export function activityShortLabel(activity?: Activity | null): string {
   }
 }
 
+const ACTIVITY_PRIORITY: Record<Activity, number> = {
+  WAO: 0,
+  COMPUTER: 1,
+  MOBILE: 2,
+  IDLE: 3,
+  AWAY: 4,
+  ONLINE: 5,
+  OFFLINE: 6,
+}
+
+function pickBestActivity(devices: readonly DevicePresence[], fallback: Activity): Activity {
+  let best: Activity | null = null
+  for (const dev of devices) {
+    if (!dev.activity || dev.activity === 'OFFLINE') continue
+    if (!best || ACTIVITY_PRIORITY[dev.activity] < ACTIVITY_PRIORITY[best]) {
+      best = dev.activity
+    }
+  }
+  return best ?? fallback
+}
+
+function earliestOnlineSince(devices: readonly DevicePresence[], fallback: string | null): string | null {
+  let earliestIso: string | null = null
+  let earliestMs = Infinity
+  for (const dev of devices) {
+    if (!dev.onlineSince) continue
+    const parsed = parseTimestamp(dev.onlineSince)
+    if (!parsed) continue
+    const ms = parsed.getTime()
+    if (ms < earliestMs) {
+      earliestMs = ms
+      earliestIso = dev.onlineSince
+    }
+  }
+  return earliestIso ?? fallback
+}
+
+/**
+ * 防御性归一化服务端返回的成员在线状态：
+ * - 过滤所有非电脑/手机设备（如旧版服务端返回的 web 类型），仅保留 mac/windows/ios/android；
+ * - 若过滤后无剩余在线设备且原始列表非空，则视作离线；
+ * - 若过滤掉了 web 设备且仍有电脑/手机在线，则仅基于剩余设备重算 activity 与 onlineSince，避免被网页拉早；
+ * - 清理非电脑/手机的 lastPlatform。
+ */
+export function normalizeMemberPresence(presence?: MemberPresence | null): MemberPresence | undefined {
+  if (!presence) return undefined
+  const rawDevices = Array.isArray(presence.devices) ? presence.devices : []
+  const supportedDevices = rawDevices.filter((dev) => isSupportedPresencePlatform(dev.platform))
+  const filteredUnsupported = supportedDevices.length !== rawDevices.length
+  const sanitizedLastPlatform = isSupportedPresencePlatform(presence.lastPlatform)
+    ? presence.lastPlatform
+    : null
+
+  if (presence.online && filteredUnsupported) {
+    if (supportedDevices.length === 0) {
+      return {
+        ...presence,
+        online: false,
+        activity: 'OFFLINE',
+        devices: [],
+        onlineSince: null,
+        lastOnlineAt: presence.lastOnlineAt ?? presence.previousOnlineAt ?? null,
+        lastPlatform: sanitizedLastPlatform,
+      }
+    }
+    return {
+      ...presence,
+      online: true,
+      activity: pickBestActivity(supportedDevices, presence.activity),
+      devices: supportedDevices,
+      onlineSince: earliestOnlineSince(supportedDevices, presence.onlineSince),
+      lastPlatform: sanitizedLastPlatform,
+    }
+  }
+
+  return {
+    ...presence,
+    devices: supportedDevices,
+    lastPlatform: sanitizedLastPlatform,
+  }
+}
+
 export function summarizeOnlineDevices(
   devices?: readonly DevicePresence[] | null,
   fallbackActivity?: Activity,
@@ -148,6 +233,7 @@ export function summarizeOnlineDevices(
   const categories: string[] = []
   if (devices && devices.length > 0) {
     for (const dev of devices) {
+      if (!isSupportedPresencePlatform(dev.platform)) continue
       const short = platformShortLabel(dev.platform)
       if (short && !categories.includes(short)) {
         categories.push(short)
@@ -228,16 +314,17 @@ export function formatPresenceHeaderSummary(
   fallbackActivity?: Activity,
   now: Date = new Date(),
 ): PresenceHeaderSummary {
-  const isOnline = presence ? presence.online : Boolean(fallbackActivity && fallbackActivity !== 'OFFLINE')
-  const isOffline = presence ? !presence.online : fallbackActivity === 'OFFLINE'
+  const normalized = normalizeMemberPresence(presence)
+  const isOnline = normalized ? normalized.online : Boolean(fallbackActivity && fallbackActivity !== 'OFFLINE')
+  const isOffline = normalized ? !normalized.online : fallbackActivity === 'OFFLINE'
 
   if (isOnline) {
-    const primaryText = summarizeOnlineDevices(presence?.devices, presence?.activity ?? fallbackActivity)
-    const sinceClock = formatPresenceClock(presence?.onlineSince, now)
+    const primaryText = summarizeOnlineDevices(normalized?.devices, normalized?.activity ?? fallbackActivity)
+    const sinceClock = formatPresenceClock(normalized?.onlineSince, now)
     const secondaryText = sinceClock ? `${sinceClock} 上线` : ''
     const parts = [primaryText]
-    if (presence?.onlineSince) parts.push(`本次上线 ${formatPresenceDetailTime(presence.onlineSince, now)}`)
-    if (presence?.previousOnlineAt) parts.push(`上次在线 ${formatPresenceDetailTime(presence.previousOnlineAt, now)}`)
+    if (normalized?.onlineSince) parts.push(`本次上线 ${formatPresenceDetailTime(normalized.onlineSince, now)}`)
+    if (normalized?.previousOnlineAt) parts.push(`上次在线 ${formatPresenceDetailTime(normalized.previousOnlineAt, now)}`)
     return {
       status: 'online',
       primaryText,
@@ -248,16 +335,16 @@ export function formatPresenceHeaderSummary(
   }
 
   if (isOffline) {
-    const rel = formatPresenceRelative(presence?.lastOnlineAt, now)
-    const lastPlatformShort = platformShortLabel(presence?.lastPlatform)
+    const rel = formatPresenceRelative(normalized?.lastOnlineAt, now)
+    const lastPlatformShort = platformShortLabel(normalized?.lastPlatform)
     const secondaryText = rel ? `上次在线 ${rel}` : ''
     const compactOfflineText = rel ? `离线 · ${rel}` : '离线'
     const parts = ['离线']
-    if (presence?.lastOnlineAt) {
-      parts.push(`最后在线 ${formatPresenceDetailTime(presence.lastOnlineAt, now)}`)
+    if (normalized?.lastOnlineAt) {
+      parts.push(`最后在线 ${formatPresenceDetailTime(normalized.lastOnlineAt, now)}`)
     }
     if (lastPlatformShort) {
-      parts.push(`最后设备 ${platformFullLabel(presence?.lastPlatform)}`)
+      parts.push(`最后设备 ${platformFullLabel(normalized?.lastPlatform)}`)
     }
     return {
       status: 'offline',

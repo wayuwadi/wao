@@ -29,6 +29,7 @@ afterEach(() => {
   stop?.()
   stop = undefined
   delete window.waoDesktopIdleSeconds
+  delete (window as unknown as Record<string, unknown>).waoDesktop
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -54,7 +55,7 @@ it('状态改变即上报并携带 deviceId 与 platform，稳定时每 20 秒�
   expect(api.reportPresence).toHaveBeenCalledTimes(1)
   expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'COMPUTER', '', {
     deviceId: expect.any(String),
-    platform: expect.stringMatching(/^(mac|windows|web)$/),
+    platform: expect.stringMatching(/^(mac|windows)$/),
   })
   await vi.advanceTimersByTimeAsync(1)
   expect(api.reportPresence).toHaveBeenCalledTimes(2)
@@ -171,7 +172,37 @@ it('兼容旧在线标记与新 presenceByMember，支持 SSE 实时更新并在
   expect(store.presenceFor('b')).toBe('OFFLINE')
   expect(store.presenceDetailFor('b')?.lastPlatform).toBe('ios')
 
-  store.applyPresenceEvent({ memberId: 'b', hidden: true, presence: null, version: 3 })
+  // 防御性过滤旧服务端 SSE 推送的仅 web 在线 -> 视作离线
+  store.applyPresenceEvent({
+    memberId: 'b',
+    hidden: false,
+    version: 3,
+    presence: {
+      memberId: 'b',
+      online: true,
+      activity: 'ONLINE',
+      devices: [
+        {
+          deviceId: 'web-1',
+          platform: 'web',
+          label: '网页',
+          activity: 'ONLINE',
+          onlineSince: '2026-12-26T08:58:00+08:00',
+          lastSeenAt: '2026-12-26T09:10:00+08:00',
+        },
+      ],
+      onlineSince: '2026-12-26T08:58:00+08:00',
+      previousOnlineAt: '2026-12-26T08:43:00+08:00',
+      lastOnlineAt: '2026-12-26T08:43:00+08:00',
+      lastPlatform: 'web',
+    },
+  })
+  expect(store.presenceFor('b')).toBe('OFFLINE')
+  expect(store.presenceDetailFor('b')?.online).toBe(false)
+  expect(store.presenceDetailFor('b')?.devices).toEqual([])
+  expect(store.presenceDetailFor('b')?.lastPlatform).toBeNull()
+
+  store.applyPresenceEvent({ memberId: 'b', hidden: true, presence: null, version: 4 })
   expect(store.presenceFor('b')).toBeUndefined()
   expect(store.presenceDetailFor('b')).toBeUndefined()
 
@@ -183,29 +214,40 @@ it('兼容旧在线标记与新 presenceByMember，支持 SSE 实时更新并在
   expect(store.presenceFor('b')).toBeUndefined()
 })
 
-it('手机浏览器只上报前台连接，退到后台停止续期并在 45s 后上报离线', async () => {
+it('纯浏览器（含手机浏览器）不上报在线心跳与离线信标，但保留策略读取与切回前台刷新', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Mobile')
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
-  stop = usePresence().start()
-  await vi.advanceTimersByTimeAsync(1)
-  expect(api.reportPresence).toHaveBeenCalledWith('a', expect.any(String), 'MOBILE', '', {
-    deviceId: expect.any(String),
-    platform: 'web',
-  })
-  hidden.mockReturnValue(true)
-  document.dispatchEvent(new Event('visibilitychange'))
-  await vi.advanceTimersByTimeAsync(BACKGROUND_OFFLINE_MS - 1)
-  expect(api.reportPresenceOffline).not.toHaveBeenCalled()
-  await vi.advanceTimersByTimeAsync(1)
-  expect(api.reportPresenceOffline).toHaveBeenCalledTimes(1)
-  expect(api.reportPresence).toHaveBeenCalledTimes(1)
-  hidden.mockReturnValue(false)
-  document.dispatchEvent(new Event('visibilitychange'))
-  await vi.advanceTimersByTimeAsync(1)
-  expect(api.reportPresence).toHaveBeenCalledTimes(2)
+  const wakeSpy = vi.fn()
+  window.addEventListener(PRESENCE_WAKE_EVENT, wakeSpy)
+  try {
+    const store = usePresence()
+    stop = store.start()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(store.policy).toEqual(full)
+    expect(store.current).toBeUndefined()
+    expect(api.reportPresence).not.toHaveBeenCalled()
+    expect(api.reportPresenceOffline).not.toHaveBeenCalled()
+
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(BACKGROUND_OFFLINE_MS + 5_000)
+    expect(api.reportPresenceOffline).not.toHaveBeenCalled()
+
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(wakeSpy).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('beforeunload'))
+    expect(api.reportPresence).not.toHaveBeenCalled()
+    expect(api.reportPresenceOffline).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener(PRESENCE_WAKE_EVENT, wakeSpy)
+  }
 })
 
-it('pagehide 发送 keepalive 离线信标，切后台 45s 自动离线，休眠时钟跳变触发唤醒同步', async () => {
+it('桌面端 pagehide 发送 keepalive 离线信标，切后台 45s 自动离线，休眠时钟跳变触发唤醒同步', async () => {
+  ;(window as unknown as Record<string, unknown>).waoDesktop = {}
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   const wakeSpy = vi.fn()
   window.addEventListener(PRESENCE_WAKE_EVENT, wakeSpy)

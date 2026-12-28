@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, watch } from 'vue'
 import type { Activity, MemberPresence, PresenceChangedEvent } from '@/api/presence'
 import { PRESENCE_WAKE_EVENT } from './presence'
+import { normalizeMemberPresence } from '@/utils/presenceClient'
 import { useSessionStore } from './session'
 import { toast } from '@/composables/toast'
 import {
@@ -798,7 +799,7 @@ export const useConversations = defineStore('conversations', () => {
   }
   function presenceFor(id?: string): Activity | undefined {
     if (!id || !presenceFresh.value || error.value) return
-    const detail = state.value.presenceByMember?.[id]
+    const detail = presenceDetailFor(id)
     if (detail) return detail.activity
     const online = state.value.onlineByMember?.[id]
     return state.value.activityByMember?.[id] ??
@@ -807,7 +808,7 @@ export const useConversations = defineStore('conversations', () => {
 
   function presenceDetailFor(id?: string): MemberPresence | undefined {
     if (!id || !presenceFresh.value || error.value) return
-    return state.value.presenceByMember?.[id]
+    return normalizeMemberPresence(state.value.presenceByMember?.[id])
   }
 
   function applyPresenceEvent(event: PresenceChangedEvent) {
@@ -816,14 +817,15 @@ export const useConversations = defineStore('conversations', () => {
     const nextOnline = { ...(state.value.onlineByMember ?? {}) }
     const nextActivity = { ...(state.value.activityByMember ?? {}) }
     const nextPresence = { ...(state.value.presenceByMember ?? {}) }
-    if (event.hidden || !event.presence) {
+    const normalized = !event.hidden ? normalizeMemberPresence(event.presence) : undefined
+    if (event.hidden || !normalized) {
       delete nextOnline[memberId]
       delete nextActivity[memberId]
       delete nextPresence[memberId]
     } else {
-      nextOnline[memberId] = event.presence.online
-      nextActivity[memberId] = event.presence.activity
-      nextPresence[memberId] = event.presence
+      nextOnline[memberId] = normalized.online
+      nextActivity[memberId] = normalized.activity
+      nextPresence[memberId] = normalized
     }
     state.value = {
       ...state.value,

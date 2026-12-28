@@ -6,7 +6,11 @@ import {
   changePresence, readPresence, reportPresence, reportPresenceOffline,
   type Activity, type PresenceMode, type PresencePolicy,
 } from '@/api/presence'
-import { detectClientPlatform, getPresenceDeviceId } from '@/utils/presenceClient'
+import {
+  detectClientPlatform,
+  getPresenceDeviceId,
+  isDesktopClientEnvironment,
+} from '@/utils/presenceClient'
 
 declare global {
   interface Window { waoDesktopIdleSeconds?: () => Promise<number | null> }
@@ -81,6 +85,47 @@ export const usePresence = defineStore('presence', () => {
       error.value = ''
       if (!owner || session.account?.accountId === 'local') return
       const member = session.userId
+      const alive = () => mine === generation
+
+      // 纯浏览器会话不再上报在线状态心跳，仅同步共享范围设置与前台唤醒刷新（SSE 通道保持正常）。
+      if (!isDesktopClientEnvironment()) {
+        let busy = false
+        const loadPolicy = async () => {
+          if (!alive() || busy || saving.value || !navigator.onLine) return
+          busy = true
+          try {
+            const before = policy.value
+            const next = await readPresence()
+            if (!alive() || saving.value || policy.value !== before) return
+            if (!next?.mode) throw new Error()
+            policy.value = next
+            error.value = ''
+          } catch {
+            if (!alive()) return
+            if (!policy.value) error.value = '暂时无法读取在线状态设置'
+          } finally {
+            busy = false
+          }
+        }
+        const onOnline = () => {
+          void loadPolicy()
+        }
+        const onVisibilityChange = () => {
+          if (!document.hidden) emitWakeSync()
+        }
+        wake = onOnline
+        window.addEventListener('online', onOnline)
+        document.addEventListener('visibilitychange', onVisibilityChange)
+        void loadPolicy()
+        cleanup(() => {
+          generation++
+          wake = undefined
+          window.removeEventListener('online', onOnline)
+          document.removeEventListener('visibilitychange', onVisibilityChange)
+        })
+        return
+      }
+
       const id = crypto.randomUUID()
       const deviceId = getPresenceDeviceId()
       const platform = detectClientPlatform()
@@ -92,7 +137,6 @@ export const usePresence = defineStore('presence', () => {
       let backgroundOfflineTimer: number | undefined
       let backgroundOfflineSent = false
       let unloadOfflineSent = false
-      const alive = () => mine === generation
 
       const clearBackgroundTimer = () => {
         if (backgroundOfflineTimer !== undefined) {

@@ -10,6 +10,7 @@ import {
   formatPresenceClock,
   formatPresenceDetailTime,
   formatPresenceHeaderSummary,
+  normalizeMemberPresence,
   platformFullLabel,
   platformIcon,
 } from '@/utils/presenceClient'
@@ -40,12 +41,14 @@ watch(
   },
 )
 
-const summary = computed(() => formatPresenceHeaderSummary(props.presence, props.activity, now.value))
+const normalizedPresence = computed(() => normalizeMemberPresence(props.presence))
+
+const summary = computed(() => formatPresenceHeaderSummary(normalizedPresence.value, props.activity, now.value))
 
 const isOnline = computed(() => summary.value.status === 'online')
 const isOffline = computed(() => summary.value.status === 'offline')
 
-const activeDevices = computed(() => props.presence?.devices ?? [])
+const activeDevices = computed(() => normalizedPresence.value?.devices ?? [])
 
 const triggerTooltip = computed(() =>
   [summary.value.tooltip, props.peerVersionTooltip, props.ownVersion?.label].filter(Boolean).join(' · '),
@@ -57,24 +60,28 @@ const triggerAriaLabel = computed(() => {
   return `${parts.join(' · ')}，点击查看在线设备与上下线时间`
 })
 
-const onlineSinceText = computed(() => formatPresenceDetailTime(props.presence?.onlineSince, now.value))
-const onlineSinceTitle = computed(() => (props.presence?.onlineSince ? absoluteTime(props.presence.onlineSince) : ''))
+const onlineSinceText = computed(() => formatPresenceDetailTime(normalizedPresence.value?.onlineSince, now.value))
+const onlineSinceTitle = computed(() =>
+  normalizedPresence.value?.onlineSince ? absoluteTime(normalizedPresence.value.onlineSince) : '',
+)
 
-const previousOnlineText = computed(() => formatPresenceDetailTime(props.presence?.previousOnlineAt, now.value))
+const previousOnlineText = computed(() => formatPresenceDetailTime(normalizedPresence.value?.previousOnlineAt, now.value))
 const previousOnlineTitle = computed(() =>
-  props.presence?.previousOnlineAt ? absoluteTime(props.presence.previousOnlineAt) : '',
+  normalizedPresence.value?.previousOnlineAt ? absoluteTime(normalizedPresence.value.previousOnlineAt) : '',
 )
 
 const lastOnlineText = computed(() => {
-  if (!props.presence?.lastOnlineAt) return '暂无记录'
-  return formatPresenceDetailTime(props.presence.lastOnlineAt, now.value)
+  if (!normalizedPresence.value?.lastOnlineAt) return '暂无记录'
+  return formatPresenceDetailTime(normalizedPresence.value.lastOnlineAt, now.value)
 })
-const lastOnlineTitle = computed(() => (props.presence?.lastOnlineAt ? absoluteTime(props.presence.lastOnlineAt) : ''))
+const lastOnlineTitle = computed(() =>
+  normalizedPresence.value?.lastOnlineAt ? absoluteTime(normalizedPresence.value.lastOnlineAt) : '',
+)
 
 const lastPlatformLabel = computed(() =>
-  props.presence?.lastPlatform ? platformFullLabel(props.presence.lastPlatform) : '',
+  normalizedPresence.value?.lastPlatform ? platformFullLabel(normalizedPresence.value.lastPlatform) : '',
 )
-const lastPlatformIcon = computed(() => platformIcon(props.presence?.lastPlatform))
+const lastPlatformIcon = computed(() => platformIcon(normalizedPresence.value?.lastPlatform))
 
 function deviceSinceText(iso?: string | null): string {
   const clock = formatPresenceClock(iso, now.value)

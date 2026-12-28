@@ -397,15 +397,15 @@ struct DirectPresenceTests {
 
     @Test func platformSummaryDeduplicatesAndSortsByPriority() {
         let devices = [
-            PresenceDevice(deviceId: "web-1", platform: .web),
+            PresenceDevice(deviceId: "web-1", platform: PresencePlatform(rawPlatform: "web")),
             PresenceDevice(deviceId: "win-1", platform: .windows),
             PresenceDevice(deviceId: "mac-1", platform: .mac),
             PresenceDevice(deviceId: "and-1", platform: .android),
             PresenceDevice(deviceId: "ios-1", platform: .ios)
         ]
         let sorted = PresencePresentation.sortedDevices(devices)
-        #expect(sorted.map(\.platform) == [.ios, .android, .mac, .windows, .web])
-        #expect(PresencePresentation.summarizeOnlineDevices(devices) == "手机、电脑、网页在线")
+        #expect(sorted.map(\.platform) == [.ios, .android, .mac, .windows])
+        #expect(PresencePresentation.summarizeOnlineDevices(devices) == "手机、电脑在线")
 
         let mobileAndMac = [
             PresenceDevice(deviceId: "mac-1", platform: .mac),
@@ -417,6 +417,118 @@ struct DirectPresenceTests {
         #expect(PresencePresentation.summarizeOnlineDevices([], fallbackActivity: "MOBILE") == "手机在线")
         #expect(PresencePresentation.summarizeOnlineDevices([], fallbackActivity: "COMPUTER") == "电脑在线")
         #expect(PresencePresentation.summarizeOnlineDevices([], fallbackActivity: nil) == "在线")
+    }
+
+    @Test func defensiveFilteringStripsWebDevicesAndRecomputesOnlineStateAndSince() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        let now = PresencePresentation.parseTimestamp("2026-12-26T09:20:00+08:00")!
+        let webPlatform = PresencePlatform(rawPlatform: "web")
+        #expect(!webPlatform.isSupported)
+        #expect(webPlatform.shortLabel == "")
+        #expect(webPlatform.label == "未知设备")
+        #expect(webPlatform.symbolName != "globe")
+
+        // Mixed Mac(09:11) + Web(08:58): filters web, recomputes onlineSince to 09:11 and activity to COMPUTER
+        let mixed = MemberPresence(
+            memberId: "wg",
+            online: true,
+            activity: "WAO",
+            devices: [
+                PresenceDevice(
+                    deviceId: "mac-1",
+                    platform: .mac,
+                    label: "Mac 电脑",
+                    activity: "COMPUTER",
+                    onlineSince: "2026-12-26T09:11:00+08:00",
+                    lastSeenAt: "2026-12-26T09:20:00+08:00"
+                ),
+                PresenceDevice(
+                    deviceId: "web-1",
+                    platform: webPlatform,
+                    label: "网页",
+                    activity: "ONLINE",
+                    onlineSince: "2026-12-26T08:58:00+08:00",
+                    lastSeenAt: "2026-12-26T09:20:00+08:00"
+                )
+            ],
+            onlineSince: "2026-12-26T08:58:00+08:00",
+            previousOnlineAt: "2026-12-26T08:43:00+08:00",
+            lastOnlineAt: "2026-12-26T08:43:00+08:00",
+            lastPlatform: webPlatform
+        )
+        let normalizedMixed = mixed.normalizedForDisplay()
+        #expect(normalizedMixed.online == true)
+        #expect(normalizedMixed.activity == "COMPUTER")
+        #expect(normalizedMixed.devices.count == 1)
+        #expect(normalizedMixed.devices[0].platform == .mac)
+        #expect(normalizedMixed.onlineSince == "2026-12-26T09:11:00+08:00")
+        #expect(normalizedMixed.lastPlatform == nil)
+
+        let mixedSummary = PresencePresentation.headerSummary(
+            presence: mixed,
+            fallbackOnline: true,
+            fallbackActivity: "WAO",
+            now: now,
+            timeZone: tz
+        )
+        #expect(mixedSummary.status == .online)
+        #expect(mixedSummary.primaryText == "电脑在线")
+        #expect(mixedSummary.secondaryText == "09:11 上线")
+        #expect(mixedSummary.headerSubtitle == "电脑在线")
+
+        // Web-only presence from un-deployed server is treated as offline everywhere
+        let webOnly = MemberPresence(
+            memberId: "wg",
+            online: true,
+            activity: "ONLINE",
+            devices: [
+                PresenceDevice(
+                    deviceId: "web-1",
+                    platform: webPlatform,
+                    label: "网页",
+                    activity: "ONLINE",
+                    onlineSince: "2026-12-26T08:58:00+08:00",
+                    lastSeenAt: "2026-12-26T09:20:00+08:00"
+                )
+            ],
+            onlineSince: "2026-12-26T08:58:00+08:00",
+            previousOnlineAt: "2026-12-26T08:43:00+08:00",
+            lastOnlineAt: "2026-12-26T09:08:00+08:00",
+            lastPlatform: webPlatform
+        )
+        let normalizedWebOnly = webOnly.normalizedForDisplay()
+        #expect(normalizedWebOnly.online == false)
+        #expect(normalizedWebOnly.activity == "OFFLINE")
+        #expect(normalizedWebOnly.devices.isEmpty)
+        #expect(normalizedWebOnly.onlineSince == nil)
+        #expect(normalizedWebOnly.lastPlatform == nil)
+
+        let webOnlySummary = PresencePresentation.headerSummary(
+            presence: webOnly,
+            fallbackOnline: true,
+            fallbackActivity: "ONLINE",
+            now: now,
+            timeZone: tz
+        )
+        #expect(webOnlySummary.status == .offline)
+        #expect(webOnlySummary.primaryText == "离线")
+        #expect(webOnlySummary.headerSubtitle == "离线 · 上次在线 12 分钟前")
+
+        let inbox = Inbox(
+            rooms: [],
+            people: [
+                Inbox.Person(roomId: "direct", memberId: "me", name: "我", avatarVersion: nil, joinedSeq: 0, readSeq: 1),
+                Inbox.Person(roomId: "direct", memberId: "wg", name: "娃哥", avatarVersion: nil, joinedSeq: 0, readSeq: 1)
+            ],
+            onlineByMember: ["wg": true],
+            activityByMember: ["wg": "ONLINE"],
+            presenceByMember: ["wg": webOnly]
+        )
+        #expect(inbox.online("wg") == false)
+        let status = ChatStatus(Conversation(id: "direct", name: "娃哥", direct: true), inbox: inbox, me: "me")
+        #expect(status.online == false)
+        #expect(status.activity == "OFFLINE")
+        #expect(status.presence?.devices.isEmpty == true)
     }
 
     @Test func timeFormattingAndHeaderSummariesMatchSpecWithNoRawISO() {
