@@ -1,4 +1,4 @@
-import { layoutMindMap } from './layout'
+import { layoutMindMap, type MindMapLayoutResult } from './layout'
 import {
   createMindMapId,
   type MindMapColorMode,
@@ -194,6 +194,52 @@ export function reorderSibling(
   const [moved] = siblings.splice(found.index, 1)
   siblings.splice(targetIndex, 0, moved!)
   return next
+}
+
+export function findMindMapDropTarget(
+  doc: MindMapDocumentV2,
+  layout: MindMapLayoutResult,
+  draggedId: string,
+  sceneX: number,
+  sceneY: number,
+  zoom = 1,
+): { nodeId: string; position: DropPosition } | null {
+  const dragged = findNodeWithParent(doc.root, draggedId)
+  if (!dragged) return null
+
+  const safeZoom = Math.max(0.25, zoom)
+  const maxBoxDist = (92 * Math.max(0.75, safeZoom)) / safeZoom
+  let best: { nodeId: string; position: DropPosition } | null = null
+  let bestBoxDist = maxBoxDist
+  let bestCenterDist = Infinity
+
+  for (const cand of layout.orderedNodes) {
+    const cid = cand.node.id
+    if (cid === draggedId) continue
+    if (isDescendantNode(dragged.node, cid)) continue
+
+    const qx = Math.max(cand.x, Math.min(sceneX, cand.x + cand.width))
+    const qy = Math.max(cand.y, Math.min(sceneY, cand.y + cand.height))
+    const boxDist = Math.hypot(sceneX - qx, sceneY - qy)
+    if (boxDist > maxBoxDist) continue
+
+    const cx = cand.x + cand.width / 2
+    const cy = cand.y + cand.height / 2
+    const centerDist = Math.hypot(sceneX - cx, sceneY - cy)
+
+    if (boxDist < bestBoxDist - 0.5 || (Math.abs(boxDist - bestBoxDist) <= 0.5 && centerDist < bestCenterDist)) {
+      bestBoxDist = boxDist
+      bestCenterDist = centerDist
+      let position: DropPosition = 'child'
+      if (cand.depth > 0) {
+        const edgeZone = Math.min(12 / Math.max(0.5, safeZoom), cand.height * 0.28)
+        if (sceneY < cand.y + edgeZone) position = 'before'
+        else if (sceneY > cand.y + cand.height - edgeZone) position = 'after'
+      }
+      best = { nodeId: cid, position }
+    }
+  }
+  return best
 }
 
 export function reparentNode(

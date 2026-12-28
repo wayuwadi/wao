@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { findNodeWithParent, isDescendantNode, type DropPosition } from '@/utils/mindmap/commands'
-import { layoutMindMap, type LayoutNode } from '@/utils/mindmap/layout'
+import { findMindMapDropTarget, findNodeWithParent, type DropPosition } from '@/utils/mindmap/commands'
+import { countNodeDescendants, layoutMindMap, type LayoutNode } from '@/utils/mindmap/layout'
 import {
   isImeProtected,
   markCompositionEnd,
@@ -25,6 +25,7 @@ export interface MindMapViewport {
 export interface DragPreviewState {
   nodeId: string
   nodeText: string
+  descendantCount?: number
   pointerX: number
   pointerY: number
   moved: boolean
@@ -66,6 +67,7 @@ const editorEl = ref<HTMLTextAreaElement | null>(null)
 const draftText = ref('')
 const localDrag = ref<DragPreviewState | null>(null)
 let dragStart = { x: 0, y: 0 }
+let cleanupLocalDrag: (() => void) | null = null
 
 const layout = computed(() => (props.doc ? layoutMindMap(props.doc) : null))
 
@@ -331,37 +333,17 @@ function findClosestDropTarget(
   screenY: number,
 ): { nodeId: string; position: DropPosition } | null {
   if (!props.doc || !layout.value) return null
-  const dragged = findNodeWithParent(props.doc.root, draggedId)
-  if (!dragged) return null
-
-  let best: { nodeId: string; position: DropPosition } | null = null
-  let bestDist = 110 * Math.max(0.75, props.viewport.zoom)
-
-  for (const cand of visibleNodes.value) {
-    const cid = cand.item.node.id
-    if (cid === draggedId) continue
-    if (isDescendantNode(dragged.node, cid)) continue
-    const cx = cand.x + cand.width / 2
-    const cy = cand.y + cand.height / 2
-    const dist = Math.hypot(screenX - cx, screenY - cy)
-    if (dist < bestDist) {
-      bestDist = dist
-      let position: DropPosition = 'child'
-      if (cand.item.depth > 0) {
-        const edgeZone = Math.min(12, cand.height * 0.28)
-        if (screenY < cand.y + edgeZone) position = 'before'
-        else if (screenY > cand.y + cand.height - edgeZone) position = 'after'
-      }
-      best = { nodeId: cid, position }
-    }
-  }
-  return best
+  const zoom = Math.max(0.25, props.viewport.zoom)
+  const sceneX = screenX / zoom - props.viewport.scrollX
+  const sceneY = screenY / zoom - props.viewport.scrollY
+  return findMindMapDropTarget(props.doc, layout.value, draggedId, sceneX, sceneY, zoom)
 }
 
 // Note: NEVER bind @mousedown.prevent on draggable handles for Mac WKWebView compatibility!
 function startNodeDrag(event: PointerEvent, item: LayoutNode) {
   if (event.button !== 0 || item.depth === 0) return
   event.stopPropagation()
+  cleanupLocalDrag?.()
   const overlay = (event.currentTarget as HTMLElement).closest('.mm-overlay-root') as HTMLElement | null
   if (!overlay) return
   const rect = overlay.getBoundingClientRect()
@@ -371,17 +353,26 @@ function startNodeDrag(event: PointerEvent, item: LayoutNode) {
   localDrag.value = {
     nodeId: item.node.id,
     nodeText: item.node.text || '未命名主题',
+    descendantCount: countNodeDescendants(item.node),
     pointerX: px,
     pointerY: py,
     moved: false,
     dropTarget: null,
   }
 
+  const teardown = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    window.removeEventListener('keydown', onKeyDown, true)
+    cleanupLocalDrag = null
+  }
+
   const onMove = (moveEvent: PointerEvent) => {
     if (!localDrag.value) return
     const mx = moveEvent.clientX - rect.left
     const my = moveEvent.clientY - rect.top
-    if (!localDrag.value.moved && Math.hypot(mx - dragStart.x, my - dragStart.y) > 5) {
+    if (!localDrag.value.moved && Math.hypot(mx - dragStart.x, my - dragStart.y) >= 5) {
       localDrag.value.moved = true
     }
     localDrag.value.pointerX = mx
@@ -391,10 +382,20 @@ function startNodeDrag(event: PointerEvent, item: LayoutNode) {
     }
   }
 
+  const onCancel = () => {
+    teardown()
+    localDrag.value = null
+  }
+
+  const onKeyDown = (keyEvent: KeyboardEvent) => {
+    if (keyEvent.key !== 'Escape') return
+    keyEvent.preventDefault()
+    keyEvent.stopPropagation()
+    onCancel()
+  }
+
   const onUp = () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    window.removeEventListener('pointercancel', onUp)
+    teardown()
     const finished = localDrag.value
     localDrag.value = null
     if (finished && finished.moved && finished.dropTarget) {
@@ -402,12 +403,15 @@ function startNodeDrag(event: PointerEvent, item: LayoutNode) {
     }
   }
 
+  cleanupLocalDrag = teardown
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
-  window.addEventListener('pointercancel', onUp)
+  window.addEventListener('pointercancel', onCancel)
+  window.addEventListener('keydown', onKeyDown, true)
 }
 
 onBeforeUnmount(() => {
+  cleanupLocalDrag?.()
   localDrag.value = null
 })
 </script>
@@ -450,7 +454,7 @@ onBeforeUnmount(() => {
         class="mm-drag-floating-pill"
         :style="{ left: `${Math.round(activeDrag.pointerX + 14)}px`, top: `${Math.round(activeDrag.pointerY + 22)}px` }"
       >
-        <span>{{ activeDrag.nodeText }}</span>
+        <span>{{ activeDrag.nodeText }}<template v-if="activeDrag.descendantCount"> (+{{ activeDrag.descendantCount }})</template></span>
         <span class="mm-drag-floating-hint">
           {{
             activeDrag.dropTarget

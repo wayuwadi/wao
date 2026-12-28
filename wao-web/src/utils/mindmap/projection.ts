@@ -645,3 +645,265 @@ export function syncDraggedRootOrigin(
   const { elements } = projectMindMapToScene(sceneElements, movedDoc, fontFamily)
   return { doc: movedDoc, elements }
 }
+
+export interface MindMapNodeHit {
+  mapId: string
+  doc: MindMapDocumentV2
+  node: LayoutNode
+  layout: MindMapLayoutResult
+}
+
+/**
+ * Hit-tests a scene coordinate against all visible projected V2 mind map nodes
+ * (covering L0 capsule, L1 card, L2+ borderless text & underline hot zones).
+ */
+export function hitTestMindMapNode(
+  sceneElements: readonly Element[],
+  sceneX: number,
+  sceneY: number,
+): MindMapNodeHit | null {
+  const maps = listMindMapsInScene(sceneElements)
+  if (maps.length === 0) return null
+
+  const byId = new Map<string, Element>()
+  const labelByNodeId = new Map<string, Element>()
+  for (const el of sceneElements) {
+    if (el.isDeleted) continue
+    byId.set(el.id, el)
+    if (el.type === 'text') {
+      if (el.containerId) {
+        labelByNodeId.set(el.containerId, el)
+      } else {
+        const meta = getElementMindMapMeta(el)
+        if (meta?.role === 'label') {
+          labelByNodeId.set(meta.nodeId, el)
+        }
+      }
+    }
+  }
+
+  // Reverse iteration matches topmost z-order
+  for (let m = maps.length - 1; m >= 0; m--) {
+    const entry = maps[m]!
+    const layout = layoutMindMap(entry.doc)
+    const pad = 48
+    if (
+      sceneX < layout.bounds.minX - pad ||
+      sceneX > layout.bounds.maxX + pad ||
+      sceneY < layout.bounds.minY - pad ||
+      sceneY > layout.bounds.maxY + pad
+    ) {
+      continue
+    }
+    for (let i = layout.orderedNodes.length - 1; i >= 0; i--) {
+      const item = layout.orderedNodes[i]!
+      const rectEl = byId.get(item.node.id)
+      if (rectEl?.locked) continue
+      const labelEl = labelByNodeId.get(item.node.id)
+      if (labelEl?.locked) continue
+
+      let minX = item.x
+      let minY = item.y
+      let maxX = item.x + item.width
+      let maxY = item.y + item.height + (item.depth >= 2 ? 4 : 0)
+
+      if (rectEl) {
+        if (rectEl.x < minX) minX = rectEl.x
+        if (rectEl.y < minY) minY = rectEl.y
+        if (rectEl.x + rectEl.width > maxX) maxX = rectEl.x + rectEl.width
+        if (rectEl.y + rectEl.height > maxY) maxY = rectEl.y + rectEl.height
+      }
+      if (labelEl) {
+        if (labelEl.x < minX) minX = labelEl.x
+        if (labelEl.y < minY) minY = labelEl.y
+        if (labelEl.x + labelEl.width > maxX) maxX = labelEl.x + labelEl.width
+        if (labelEl.y + labelEl.height > maxY) maxY = labelEl.y + labelEl.height
+      }
+
+      if (sceneX >= minX && sceneX <= maxX && sceneY >= minY && sceneY <= maxY) {
+        return { mapId: entry.mapId, doc: entry.doc, node: item, layout }
+      }
+    }
+  }
+  return null
+}
+
+export interface MindMapIntegrityResult {
+  elements: Element[]
+  updatedDocs: Map<string, MindMapDocumentV2>
+  translatedMapIds: string[]
+  restoredMapIds: string[]
+}
+
+/**
+ * Lightweight scene integrity safeguard for onChange:
+ * - If a whole mind map translated uniformly (e.g. Cmd+A / marquee multi-select move) or
+ *   only the L0 root translated cleanly, updates `waoMindMapV2.origin` and re-projects.
+ * - If any individual text label, underline, curve edge, or non-root node drifted away from
+ *   the `waoMindMapV2` SSOT projection, immediately restores it in place so mind map nodes
+ *   can never tear apart or have text dragged away independently.
+ */
+export function reconcileMindMapSceneIntegrity(
+  sceneElements: readonly Element[],
+  fontFamily: number,
+  options?: { isDragging?: boolean },
+): MindMapIntegrityResult | null {
+  const maps = listMindMapsInScene(sceneElements)
+  if (maps.length === 0) return null
+
+  const byId = new Map<string, Element>()
+  for (const el of sceneElements) {
+    if (!el.isDeleted) byId.set(el.id, el)
+  }
+  const labelsByMapNode = new Map<string, Element[]>()
+  for (const el of byId.values()) {
+    if (el.type !== 'text') continue
+    const meta = getElementMindMapMeta(el)
+    if (meta?.role === 'label') {
+      const key = `${meta.mapId}:${meta.nodeId}`
+      const list = labelsByMapNode.get(key)
+      if (list) list.push(el)
+      else labelsByMapNode.set(key, [el])
+    } else if (el.containerId) {
+      const cMeta = getElementMindMapMeta(byId.get(el.containerId))
+      if (cMeta?.role === 'node') {
+        const key = `${cMeta.mapId}:${cMeta.nodeId}`
+        const list = labelsByMapNode.get(key)
+        if (list) list.push(el)
+        else labelsByMapNode.set(key, [el])
+      }
+    }
+  }
+
+  let workingElements: Element[] | null = null
+  const updatedDocs = new Map<string, MindMapDocumentV2>()
+  const translatedMapIds: string[] = []
+  const restoredMapIds: string[] = []
+
+  for (const entry of maps) {
+    const doc = entry.doc
+    const layout = layoutMindMap(doc)
+    const rootEl = byId.get(doc.root.id)
+    const expectedRoot = layout.nodes.get(doc.root.id)
+    if (!rootEl || !expectedRoot) continue
+
+    const rootDx = rootEl.x - expectedRoot.x
+    const rootDy = rootEl.y - expectedRoot.y
+    const rootMoved = Math.abs(rootDx) > 1.5 || Math.abs(rootDy) > 1.5
+
+    if (rootMoved) {
+      let allMovedUniformly = true
+      let onlyRootMoved = true
+
+      for (const item of layout.orderedNodes) {
+        const el = byId.get(item.node.id)
+        if (!el) {
+          allMovedUniformly = false
+          onlyRootMoved = false
+          break
+        }
+        const dx = el.x - item.x
+        const dy = el.y - item.y
+        if (Math.abs(dx - rootDx) > 2.5 || Math.abs(dy - rootDy) > 2.5) {
+          allMovedUniformly = false
+        }
+        if (item.depth > 0 && (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5)) {
+          onlyRootMoved = false
+        }
+      }
+
+      if (allMovedUniformly) {
+        // Also verify labels/edges/underlines moved with the map so a broken partial drag isn't misclassified
+        for (const item of layout.orderedNodes) {
+          const labels = labelsByMapNode.get(`${doc.mapId}:${item.node.id}`) ?? []
+          const label = labels[0]
+          if (!label || label.type !== 'text' || label.containerId !== item.node.id) {
+            allMovedUniformly = false
+            break
+          }
+          const expLX = item.depth === 0 ? item.x + (item.width - label.width) / 2 : item.x + (item.depth === 1 ? 16 : 10)
+          const expLY = item.y + (item.height - label.height) / 2
+          if (Math.abs((label.x - expLX) - rootDx) > 3.5 || Math.abs((label.y - expLY) - rootDy) > 3.5) {
+            allMovedUniformly = false
+            break
+          }
+        }
+      }
+
+      if (allMovedUniformly || onlyRootMoved) {
+        if (options?.isDragging) {
+          // Allow active Excalidraw whole-map multi-select drag to finish smoothly before committing origin
+          continue
+        }
+        const movedDoc = moveMindMapOrigin(doc, Math.round(rootDx), Math.round(rootDy))
+        workingElements = projectMindMapToScene(workingElements ?? sceneElements, movedDoc, fontFamily).elements
+        updatedDocs.set(doc.mapId, movedDoc)
+        translatedMapIds.push(doc.mapId)
+        continue
+      }
+    }
+
+    // Check for any drifted / detached node, text label, underline, or curve edge
+    let drifted = rootMoved
+    if (!drifted) {
+      for (const item of layout.orderedNodes) {
+        const nodeEl = byId.get(item.node.id)
+        if (
+          !nodeEl ||
+          Math.abs(nodeEl.x - item.x) > 1 ||
+          Math.abs(nodeEl.y - item.y) > 1 ||
+          Math.abs(nodeEl.width - item.width) > 2 ||
+          Math.abs(nodeEl.height - item.height) > 2
+        ) {
+          drifted = true
+          break
+        }
+
+        const labels = labelsByMapNode.get(`${doc.mapId}:${item.node.id}`) ?? []
+        const label = labels[0]
+        if (!label || label.type !== 'text' || label.containerId !== item.node.id) {
+          drifted = true
+          break
+        }
+        const expLX = item.depth === 0 ? item.x + (item.width - label.width) / 2 : item.x + (item.depth === 1 ? 16 : 10)
+        const expLY = item.y + (item.height - label.height) / 2
+        if (Math.abs(label.x - expLX) > 2.5 || Math.abs(label.y - expLY) > 2.5) {
+          drifted = true
+          break
+        }
+
+        if (item.depth >= 2) {
+          const ulEl = byId.get(mindMapUnderlineId(doc.mapId, item.node.id))
+          if (!ulEl || Math.abs(ulEl.x - item.x) > 1 || Math.abs(ulEl.y - (item.y + item.height - 1)) > 1) {
+            drifted = true
+            break
+          }
+        }
+      }
+    }
+
+    if (!drifted) {
+      for (const edge of layout.edges) {
+        const edgeEl = byId.get(edge.id)
+        if (!edgeEl || Math.abs(edgeEl.x - edge.x1) > 1 || Math.abs(edgeEl.y - edge.y1) > 1) {
+          drifted = true
+          break
+        }
+      }
+    }
+
+    if (drifted) {
+      workingElements = projectMindMapToScene(workingElements ?? sceneElements, doc, fontFamily).elements
+      updatedDocs.set(doc.mapId, doc)
+      restoredMapIds.push(doc.mapId)
+    }
+  }
+
+  if (!workingElements) return null
+  return {
+    elements: workingElements,
+    updatedDocs,
+    translatedMapIds,
+    restoredMapIds,
+  }
+}
