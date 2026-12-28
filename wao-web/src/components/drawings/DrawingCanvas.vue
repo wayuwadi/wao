@@ -32,29 +32,33 @@ import {
   addSiblingAfter,
   addSiblingBefore,
   beginSpacePress,
+  countNodeDescendants,
   createImeGuardState,
   createSpacePressState,
   deleteNodeLiftChildren,
   deleteSubtree,
   detectLegacyMindMap,
+  findMindMapDropTarget,
   findNodeWithParent,
   finishSpacePress,
+  hitTestMindMapNode,
   insertSubtree,
   isStructuredMarkdownPaste,
   layoutMindMap,
   listMindMapsInScene,
   markSpacePointerMoved,
+  moveMindMapOrigin,
   navigateNode,
   parseMarkdownToNodes,
   projectMindMapToScene,
   readMindMapFromScene,
+  reconcileMindMapSceneIntegrity,
   reorderSibling,
   reparentNode,
   resolveMindMapKeyDown,
   serializeNodeToMarkdown,
   setColorMode,
   setStructure,
-  syncDraggedRootOrigin,
   toggleCollapse,
   toggleCollapseAll,
   updateNodeText,
@@ -65,7 +69,7 @@ import {
   type MindMapDocumentV2,
   type MindMapStructure,
 } from '@/utils/mindmap'
-import MindMapOverlay, { type MindMapViewport } from './MindMapOverlay.vue'
+import MindMapOverlay, { type DragPreviewState, type MindMapViewport } from './MindMapOverlay.vue'
 import MindMapOutlineDrawer from './MindMapOutlineDrawer.vue'
 import { sameJson } from '@/utils/mergeServerList'
 import { drawingViewport } from '@/utils/drawingViewport'
@@ -125,9 +129,14 @@ const editingMindMapReplaceAll = ref(true)
 const mindMapOutlineOpen = ref(false)
 const legacyMindMapTarget = ref<LegacyMindMapDetection | null>(null)
 const mindMapViewport = ref<MindMapViewport>({ scrollX: 0, scrollY: 0, zoom: 1 })
+const mindMapBodyDragPreview = ref<DragPreviewState | null>(null)
 const mindMapImeGuard = createImeGuardState()
 const mindMapSpacePress = createSpacePressState()
-let syncingRootDrag = false
+let cleanupMindMapBodyDrag: (() => void) | null = null
+let isInternalMindMapDrag = false
+let reconcilingMindMap = false
+let spaceKeyHeld = false
+let lastMindMapNodeClick: { nodeId: string; at: number } | null = null
 
 const overlayMindMapDoc = computed(() => activeMindMap.value ?? hoveredMindMapDoc.value)
 const showMindMapOverlay = computed(
@@ -135,6 +144,10 @@ const showMindMapOverlay = computed(
 )
 
 function resetMindMapState() {
+  cleanupMindMapBodyDrag?.()
+  mindMapBodyDragPreview.value = null
+  isInternalMindMapDrag = false
+  lastMindMapNodeClick = null
   activeMindMap.value = null
   activeMindMapNodeId.value = null
   hoveredMindMapDoc.value = null
@@ -175,23 +188,6 @@ function syncMindMapSelection(elements: readonly OrderedExcalidrawElement[], app
       legacyMindMapTarget.value = null
       if (editingMindMapNodeId.value && editingMindMapNodeId.value !== resolved.nodeId) {
         editingMindMapNodeId.value = null
-      }
-      // Translate the whole mind map when the user drags the root node on canvas
-      if (!appState.selectedElementsAreBeingDragged && !syncingRootDrag && canvasApi) {
-        const fontFamily = fontPreference?.font.value ?? appState.currentItemFontFamily ?? 2
-        const synced = syncDraggedRootOrigin(canvasApi.getSceneElementsIncludingDeleted?.() ?? elements, resolved.doc, fontFamily)
-        if (synced) {
-          syncingRootDrag = true
-          try {
-            activeMindMap.value = synced.doc
-            canvasApi.updateScene({
-              elements: synced.elements,
-              captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-            })
-          } finally {
-            syncingRootDrag = false
-          }
-        }
       }
       if (prevNode !== resolved.nodeId && !editingMindMapNodeId.value && host.value?.contains(document.activeElement)) {
         mindMapOverlayRef.value?.focusProxy()
@@ -318,6 +314,42 @@ function changed(
   if (pageVisible.value && !appState.isLoading) viewport?.track(appState)
   if (focusedPage.value && (appState.activeEmbeddable?.state !== 'active' ||
       appState.activeEmbeddable.element.id !== focusedPage.value.id)) focusedPage.value = undefined
+  if (isInternalMindMapDrag) return
+  // Layer 2: Scene integrity safeguard — keep projected V2 mind map nodes, labels, underlines
+  // and curves locked to their `waoMindMapV2` SSOT so individual text/nodes can never tear away.
+  if (ready && !reconcilingMindMap && canvasApi && typeof canvasApi.updateScene === 'function') {
+    const allElements = canvasApi.getSceneElementsIncludingDeleted?.() ?? elements
+    const fontFamily = fontPreference?.font.value ?? appState.currentItemFontFamily ?? 2
+    const integrity = reconcileMindMapSceneIntegrity(allElements, fontFamily, {
+      isDragging: Boolean(appState.selectedElementsAreBeingDragged),
+    })
+    if (integrity) {
+      reconcilingMindMap = true
+      try {
+        if (activeMindMap.value) {
+          const updated = integrity.updatedDocs.get(activeMindMap.value.mapId)
+          if (updated) activeMindMap.value = updated
+        }
+        if (hoveredMindMapDoc.value) {
+          const updated = integrity.updatedDocs.get(hoveredMindMapDoc.value.mapId)
+          if (updated) hoveredMindMapDoc.value = updated
+        }
+        canvasApi.updateScene({
+          elements: integrity.elements,
+          captureUpdate:
+            integrity.restoredMapIds.length > 0
+              ? CaptureUpdateAction.NEVER
+              : CaptureUpdateAction.IMMEDIATELY,
+        })
+      } finally {
+        reconcilingMindMap = false
+      }
+      if (integrity.restoredMapIds.length > 0) {
+        syncMindMapSelection(integrity.elements, appState)
+        return
+      }
+    }
+  }
   if (ready) syncMindMapSelection(elements, appState)
   // Coalesce intermediate drag frames. Pointer release always sends the final
   // state synchronously, even if no new scene nonce was issued on release.
@@ -518,17 +550,19 @@ function doubleClickCell(event: MouseEvent) {
   if (!api || api.getAppState().activeTool.type !== 'selection') return
   const { x, y } = viewportCoordsToSceneCoords(event, api.getAppState())
   const elements = api.getSceneElementsIncludingDeleted()
+  const mindMapHit = hitTestMindMapNode(elements, x, y)
+  if (mindMapHit) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (editingMindMapNodeId.value !== mindMapHit.node.node.id) {
+      startMindMapEdit(mindMapHit.doc, mindMapHit.node.node.id, undefined, true)
+    }
+    return
+  }
   for (let i = elements.length - 1; i >= 0; i--) {
     const el = elements[i]!
     if (el.isDeleted || (el.type === 'text' && el.containerId) || el.type === 'frame' ||
         x < el.x || y < el.y || x > el.x + el.width || y > el.y + el.height) continue
-    const mindMap = readMindMapFromScene(elements, el)
-    if (mindMap && !el.locked) {
-      event.preventDefault()
-      event.stopPropagation()
-      startMindMapEdit(mindMap.doc, mindMap.nodeId, undefined, true)
-      return
-    }
     const group = tableGroup(el)
     if (!group || el.locked || el.angle) return
     event.preventDefault()
@@ -1297,15 +1331,287 @@ function useAdditiveSelection(event: PointerEvent) {
   })
 }
 
+function tryStartMindMapBodyPointer(event: PointerEvent): boolean {
+  if (
+    props.inactive ||
+    !pageVisible.value ||
+    focusedPage.value ||
+    editingMindMapNodeId.value ||
+    spaceKeyHeld ||
+    mindMapSpacePress.active ||
+    event.button !== 0 ||
+    event.shiftKey ||
+    event.metaKey ||
+    event.ctrlKey
+  ) {
+    return false
+  }
+  if (event.target instanceof Element && event.target.closest('.mm-overlay-root, .mm-outline-drawer')) {
+    return false
+  }
+  const api = editableCanvas()
+  if (!api) return false
+  const state = api.getAppState()
+  if (state.activeTool?.type !== 'selection') return false
+
+  const elements = api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements?.() ?? []
+  if (!elements.length || listMindMapsInScene(elements).length === 0) return false
+
+  const pt = viewportCoordsToSceneCoords(event, state)
+  const hit = hitTestMindMapNode(elements, pt.x, pt.y)
+  if (!hit) return false
+
+  // Preserve Excalidraw whole-map multi-selection dragging (e.g. Cmd+A or full-map marquee + shapes)
+  const selectedKeys = Object.keys(state.selectedElementIds ?? {}).filter((id) => state.selectedElementIds[id])
+  if (selectedKeys.length > 1) {
+    const wholeMapSelected = hit.layout.orderedNodes.every((item) => Boolean(state.selectedElementIds[item.node.id]))
+    if (wholeMapSelected) return false
+  }
+
+  // Capture-phase intercept: prevent Excalidraw native single-element drag from pulling text/nodes apart
+  linkPreview.value = undefined
+  event.preventDefault()
+  event.stopPropagation()
+
+  cleanupMindMapBodyDrag?.()
+
+  const startDoc = hit.doc
+  const startLayout = hit.layout
+  const startNode = hit.node
+  const nodeId = startNode.node.id
+  const isRoot = startNode.depth === 0
+  const descendantCount = countNodeDescendants(startNode.node)
+  const pointerId = event.pointerId
+  const startClientX = event.clientX
+  const startClientY = event.clientY
+  const startSceneX = pt.x
+  const startSceneY = pt.y
+  const startSceneElements = elements
+
+  updateMindMapViewport(state)
+  activeMindMap.value = startDoc
+  hoveredMindMapDoc.value = startDoc
+  hoveredMindMapNodeId.value = nodeId
+
+  if (!host.value?.contains(document.activeElement)) {
+    host.value?.querySelector<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
+  }
+
+  let moved = false
+  let lastDx = 0
+  let lastDy = 0
+
+  const teardown = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    window.removeEventListener('keydown', onKeyDown, true)
+    cleanupMindMapBodyDrag = null
+  }
+
+  const cancelDrag = () => {
+    teardown()
+    mindMapBodyDragPreview.value = null
+    if (isRoot && moved && canvasApi === api) {
+      isInternalMindMapDrag = true
+      try {
+        api.updateScene({
+          elements: startSceneElements,
+          appState: {
+            selectedElementIds: { [nodeId]: true },
+            selectedGroupIds: {},
+            editingGroupId: null,
+          },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        })
+        activeMindMap.value = startDoc
+        activeMindMapNodeId.value = nodeId
+      } finally {
+        isInternalMindMapDrag = false
+      }
+    }
+  }
+
+  const onKeyDown = (keyEvent: KeyboardEvent) => {
+    if (keyEvent.key !== 'Escape') return
+    keyEvent.preventDefault()
+    keyEvent.stopPropagation()
+    cancelDrag()
+  }
+
+  const onMove = (moveEvent: PointerEvent) => {
+    if (moveEvent.pointerId !== pointerId) return
+    if (canvasApi !== api || props.inactive) {
+      cancelDrag()
+      return
+    }
+    const dist = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY)
+    if (!moved) {
+      if (dist < 5) return
+      moved = true
+      lastMindMapNodeClick = null
+    }
+    const liveState = api.getAppState()
+    updateMindMapViewport(liveState)
+    const currScene = viewportCoordsToSceneCoords(moveEvent, liveState)
+
+    if (isRoot) {
+      const dx = Math.round(currScene.x - startSceneX)
+      const dy = Math.round(currScene.y - startSceneY)
+      if (dx === lastDx && dy === lastDy) return
+      lastDx = dx
+      lastDy = dy
+      const movedDoc = moveMindMapOrigin(startDoc, dx, dy)
+      const fontFamily = fontPreference?.font.value ?? liveState.currentItemFontFamily ?? 2
+      const { elements: previewElements } = projectMindMapToScene(startSceneElements, movedDoc, fontFamily)
+      isInternalMindMapDrag = true
+      try {
+        activeMindMap.value = movedDoc
+        activeMindMapNodeId.value = nodeId
+        api.updateScene({
+          elements: previewElements,
+          appState: {
+            selectedElementIds: { [nodeId]: true },
+            selectedGroupIds: {},
+            editingGroupId: null,
+          },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        })
+      } finally {
+        isInternalMindMapDrag = false
+      }
+    } else {
+      const rect = host.value?.getBoundingClientRect()
+      const px = rect ? moveEvent.clientX - rect.left : moveEvent.clientX
+      const py = rect ? moveEvent.clientY - rect.top : moveEvent.clientY
+      const dropTarget = findMindMapDropTarget(
+        startDoc,
+        startLayout,
+        nodeId,
+        currScene.x,
+        currScene.y,
+        liveState.zoom?.value ?? 1,
+      )
+      mindMapBodyDragPreview.value = {
+        nodeId,
+        nodeText: startNode.node.text || '未命名主题',
+        descendantCount,
+        pointerX: px,
+        pointerY: py,
+        moved: true,
+        dropTarget,
+      }
+    }
+  }
+
+  const onCancel = (cancelEvent: PointerEvent) => {
+    if (cancelEvent.pointerId !== pointerId) return
+    cancelDrag()
+  }
+
+  const onUp = (upEvent: PointerEvent) => {
+    if (upEvent.pointerId !== pointerId) return
+    teardown()
+    if (canvasApi !== api || props.inactive) {
+      mindMapBodyDragPreview.value = null
+      return
+    }
+
+    if (!moved) {
+      mindMapBodyDragPreview.value = null
+      const now = performance.now()
+      if (lastMindMapNodeClick && lastMindMapNodeClick.nodeId === nodeId && now - lastMindMapNodeClick.at < 320) {
+        lastMindMapNodeClick = null
+        startMindMapEdit(startDoc, nodeId, undefined, true)
+        return
+      }
+      lastMindMapNodeClick = { nodeId, at: now }
+      activeMindMap.value = startDoc
+      activeMindMapNodeId.value = nodeId
+      legacyMindMapTarget.value = null
+      api.updateScene({
+        appState: {
+          selectedElementIds: { [nodeId]: true },
+          selectedGroupIds: {},
+          editingGroupId: null,
+        },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      })
+      void nextTick(() => mindMapOverlayRef.value?.focusProxy())
+      return
+    }
+
+    if (isRoot) {
+      if (lastDx !== 0 || lastDy !== 0) {
+        const liveState = api.getAppState()
+        const finalDoc = moveMindMapOrigin(startDoc, lastDx, lastDy)
+        const fontFamily = fontPreference?.font.value ?? liveState.currentItemFontFamily ?? 2
+        const { elements: finalElements } = projectMindMapToScene(startSceneElements, finalDoc, fontFamily)
+        // Reset Excalidraw snapshot to pre-drag baseline (NEVER) silently, then commit final
+        // position (IMMEDIATELY) so Cmd/Ctrl+Z reverts the entire drag in one single step.
+        isInternalMindMapDrag = true
+        try {
+          api.updateScene({
+            elements: startSceneElements,
+            captureUpdate: CaptureUpdateAction.NEVER,
+          })
+        } finally {
+          isInternalMindMapDrag = false
+        }
+        activeMindMap.value = finalDoc
+        activeMindMapNodeId.value = nodeId
+        api.updateScene({
+          elements: finalElements,
+          appState: {
+            selectedElementIds: { [nodeId]: true },
+            selectedGroupIds: {},
+            editingGroupId: null,
+          },
+          captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+        })
+        void nextTick(() => mindMapOverlayRef.value?.focusProxy())
+      }
+      return
+    }
+
+    const finished = mindMapBodyDragPreview.value
+    mindMapBodyDragPreview.value = null
+    if (finished?.dropTarget) {
+      handleMindMapReparent(nodeId, finished.dropTarget.nodeId, finished.dropTarget.position)
+    } else {
+      activeMindMap.value = startDoc
+      activeMindMapNodeId.value = nodeId
+      api.updateScene({
+        appState: {
+          selectedElementIds: { [nodeId]: true },
+          selectedGroupIds: {},
+          editingGroupId: null,
+        },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      })
+      void nextTick(() => mindMapOverlayRef.value?.focusProxy())
+    }
+  }
+
+  cleanupMindMapBodyDrag = teardown
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onCancel)
+  window.addEventListener('keydown', onKeyDown, true)
+  return true
+}
+
 function onCanvasPointerDown(event: PointerEvent) {
   additiveSelectionPointer = null
   if (event.button !== 0 || !(event.target instanceof HTMLCanvasElement) ||
       !event.target.matches('.excalidraw__canvas.interactive')) return
 
+  const wasEditingMindMap = Boolean(editingMindMapNodeId.value)
   // Touch and pen presses may leave focus in the previous field.
   if (canvasShortcutTarget(event.target) && !host.value?.contains(document.activeElement)) {
     event.target.closest<HTMLElement>('.excalidraw')?.focus({ preventScroll: true })
   }
+  if (!wasEditingMindMap && tryStartMindMapBodyPointer(event)) return
   if (event.pointerType !== 'mouse' || event.altKey || !(event.metaKey || event.ctrlKey)) return
   const state = canvasApi?.getAppState()
   if (state?.activeTool.type !== 'selection' || state.viewModeEnabled) return
@@ -1546,6 +1852,9 @@ function handleMindMapFocusKeyDown(event: KeyboardEvent): boolean {
 }
 
 function handleMindMapSpaceKeyUp(event: KeyboardEvent) {
+  if (event.key === ' ') {
+    spaceKeyHeld = false
+  }
   if (event.key !== ' ' || !mindMapSpacePress.active) return
   const shouldEdit = finishSpacePress(mindMapSpacePress, performance.now())
   if (shouldEdit && activeMindMap.value && activeMindMapNodeId.value && !editingMindMapNodeId.value) {
@@ -1553,6 +1862,22 @@ function handleMindMapSpaceKeyUp(event: KeyboardEvent) {
     event.stopPropagation()
     startMindMapEdit(activeMindMap.value, activeMindMapNodeId.value, undefined, true)
   }
+}
+
+function handleWindowSpaceKeyDown(event: KeyboardEvent) {
+  if (event.key !== ' ' || event.ctrlKey || event.metaKey || event.altKey) return
+  const target = event.target
+  if (
+    target instanceof Element &&
+    target.closest('input, textarea:not(.mm-ime-proxy), select, [contenteditable], .excalidraw-wysiwyg')
+  ) {
+    return
+  }
+  spaceKeyHeld = true
+}
+
+function resetSpaceKeyHeld() {
+  spaceKeyHeld = false
 }
 
 function onProxyKeyDown(event: KeyboardEvent) {
@@ -1629,10 +1954,13 @@ onMounted(() => {
   window.addEventListener('wao-flush-drawing', flushViewport)
   window.addEventListener('pagehide', flushViewport)
   window.addEventListener('keydown', preventBrowserSave, true)
+  window.addEventListener('keydown', handleWindowSpaceKeyDown, true)
   window.addEventListener('keyup', handleMindMapSpaceKeyUp, true)
+  window.addEventListener('blur', resetSpaceKeyHeld)
   render()
 })
 onBeforeUnmount(() => {
+  cleanupMindMapBodyDrag?.()
   setCanvasFocus(false)
   images.dispose()
   disposeZoom?.()
@@ -1641,7 +1969,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-flush-drawing', flushViewport)
   window.removeEventListener('pagehide', flushViewport)
   window.removeEventListener('keydown', preventBrowserSave, true)
+  window.removeEventListener('keydown', handleWindowSpaceKeyDown, true)
   window.removeEventListener('keyup', handleMindMapSpaceKeyUp, true)
+  window.removeEventListener('blur', resetSpaceKeyHeld)
   root?.unmount()
   root = null
   canvasApi = null
@@ -1694,6 +2024,7 @@ onBeforeUnmount(() => {
       :outline-open="mindMapOutlineOpen"
       :legacy-detected="Boolean(legacyMindMapTarget)"
       :ime-guard="mindMapImeGuard"
+      :external-drag-preview="mindMapBodyDragPreview"
       @add-child="handleMindMapAddChild"
       @add-sibling="handleMindMapAddSibling"
       @toggle-collapse="handleMindMapToggleCollapse"

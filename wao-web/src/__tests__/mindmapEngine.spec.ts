@@ -9,13 +9,17 @@ import {
   deleteNodeLiftChildren,
   deleteSubtree,
   detectLegacyMindMap,
+  findMindMapDropTarget,
+  hitTestMindMapNode,
   insertSubtree,
   isStructuredMarkdownPaste,
   layoutMindMap,
+  mindMapUnderlineId,
   navigateNode,
   parseMarkdownToNodes,
   projectMindMapToScene,
   readMindMapFromScene,
+  reconcileMindMapSceneIntegrity,
   reorderSibling,
   reparentNode,
   serializeNodeToMarkdown,
@@ -459,5 +463,148 @@ describe('mindmap layout, commands, projection, markdown and legacy upgrade', ()
     const upgradedRoot = upgraded.elements.find((e) => e.id === 'legacy-root')!
     expect(upgradedRoot.frameId).toBeNull()
     expect(upgradedRoot.boundElements?.some((b) => b.id === 'ext-link-arrow')).toBe(true)
+  })
+
+  it('节点本体命中检测覆盖 L0/L1/L2+ 文字与下划线热区，且共享磁吸落点排除自身及子孙节点', () => {
+    const doc: MindMapDocumentV2 = {
+      version: 2,
+      mapId: 'map-boss',
+      structure: 'logic-right',
+      colorMode: 'rainbow',
+      origin: { x: 200, y: 260 },
+      root: {
+        id: 'root',
+        text: '相关研发人员',
+        children: [
+          {
+            id: 'biz',
+            text: '业务模块',
+            children: [
+              {
+                id: 'mkt',
+                text: '营销中心',
+                children: [
+                  {
+                    id: 'coupon',
+                    text: '优惠券',
+                    children: [{ id: 'tian', text: '田宗浩', children: [] }],
+                  },
+                ],
+              },
+            ],
+          },
+          { id: 'pub', text: '公共模块', children: [] },
+        ],
+      },
+    }
+
+    const { elements, layout } = projectMindMapToScene([], doc, 2)
+    const rootBox = layout.nodes.get('root')!
+    const bizBox = layout.nodes.get('biz')!
+    const mktBox = layout.nodes.get('mkt')!
+    const couponBox = layout.nodes.get('coupon')!
+    const pubBox = layout.nodes.get('pub')!
+
+    // L0 capsule hit
+    expect(hitTestMindMapNode(elements, rootBox.x + 12, rootBox.y + 12)?.node.node.id).toBe('root')
+    // L1 card hit
+    expect(hitTestMindMapNode(elements, bizBox.x + 12, bizBox.y + 12)?.node.node.id).toBe('biz')
+    // L2 borderless text & underline hit (including 3px below box on underline)
+    expect(hitTestMindMapNode(elements, mktBox.x + mktBox.width / 2, mktBox.y + mktBox.height + 2)?.node.node.id).toBe('mkt')
+    // Blank space miss
+    expect(hitTestMindMapNode(elements, 10, 10)).toBeNull()
+
+    // Magnetic drop target on 公共模块 center -> child
+    expect(
+      findMindMapDropTarget(doc, layout, 'mkt', pubBox.x + pubBox.width / 2, pubBox.y + pubBox.height / 2, 1),
+    ).toEqual({ nodeId: 'pub', position: 'child' })
+    // Top/bottom edge of 公共模块 -> before / after
+    expect(findMindMapDropTarget(doc, layout, 'mkt', pubBox.x + pubBox.width / 2, pubBox.y + 2, 1)).toEqual({
+      nodeId: 'pub',
+      position: 'before',
+    })
+    expect(
+      findMindMapDropTarget(doc, layout, 'mkt', pubBox.x + pubBox.width / 2, pubBox.y + pubBox.height - 2, 1),
+    ).toEqual({ nodeId: 'pub', position: 'after' })
+    // Self and descendants cannot be drop targets (cycle prevention)
+    expect(
+      findMindMapDropTarget(doc, layout, 'mkt', couponBox.x + couponBox.width / 2, couponBox.y + couponBox.height / 2, 1)?.nodeId,
+    ).not.toBe('coupon')
+    // Far blank space -> null
+    expect(findMindMapDropTarget(doc, layout, 'mkt', 1800, 1800, 1)).toBeNull()
+  })
+
+  it('Layer 2 场景完整性兜底：单个文字/子节点/下划线/连线漂移立即原位还原，根节点与整图平移正常同步真源', () => {
+    const doc: MindMapDocumentV2 = {
+      version: 2,
+      mapId: 'map-guard',
+      structure: 'logic-right',
+      colorMode: 'rainbow',
+      origin: { x: 240, y: 240 },
+      root: {
+        id: 'root',
+        text: '相关研发人员',
+        children: [
+          {
+            id: 'biz',
+            text: '业务模块',
+            children: [
+              {
+                id: 'mkt',
+                text: '营销中心',
+                children: [{ id: 'coupon', text: '优惠券', children: [] }],
+              },
+            ],
+          },
+          { id: 'pub', text: '公共模块', children: [] },
+        ],
+      },
+    }
+
+    const { elements, layout } = projectMindMapToScene([], doc, 2)
+    // Clean scene needs no reconciliation
+    expect(reconcileMindMapSceneIntegrity(elements, 2)).toBeNull()
+
+    // 1. Single text label dragged away (or detached) -> immediately restored
+    const driftedTextScene = elements.map((el) =>
+      el.type === 'text' && el.containerId === 'mkt'
+        ? ({ ...el, x: el.x + 180, y: el.y + 90, containerId: null } as unknown as Element)
+        : el,
+    )
+    const repairedText = reconcileMindMapSceneIntegrity(driftedTextScene, 2)!
+    expect(repairedText).not.toBeNull()
+    expect(repairedText.restoredMapIds).toEqual(['map-guard'])
+    const mktBox = layout.nodes.get('mkt')!
+    const fixedLabel = repairedText.elements.find(
+      (e): e is Extract<Element, { type: 'text' }> => e.type === 'text' && e.containerId === 'mkt',
+    )!
+    expect(fixedLabel.containerId).toBe('mkt')
+    expect(Math.abs(fixedLabel.x - (mktBox.x + 10))).toBeLessThanOrEqual(1)
+    expect(reconcileMindMapSceneIntegrity(repairedText.elements, 2)).toBeNull()
+
+    // 2. Single L2 node rectangle drifted -> immediately restored
+    const driftedNodeScene = elements.map((el) =>
+      el.id === 'mkt' ? ({ ...el, x: el.x + 140, y: el.y - 60 } as Element) : el,
+    )
+    const repairedNode = reconcileMindMapSceneIntegrity(driftedNodeScene, 2)!
+    expect(repairedNode.restoredMapIds).toEqual(['map-guard'])
+    expect(repairedNode.elements.find((e) => e.id === 'mkt')!.x).toBe(mktBox.x)
+    expect(repairedNode.elements.find((e) => e.id === 'mkt')!.y).toBe(mktBox.y)
+
+    // 3. Single underline or edge drifted -> immediately restored
+    const ulId = mindMapUnderlineId('map-guard', 'mkt')
+    const driftedUnderlineScene = elements.map((el) =>
+      el.id === ulId ? ({ ...el, x: el.x + 50, y: el.y + 30 } as Element) : el,
+    )
+    const repairedUl = reconcileMindMapSceneIntegrity(driftedUnderlineScene, 2)!
+    expect(repairedUl.restoredMapIds).toEqual(['map-guard'])
+    expect(repairedUl.elements.find((e) => e.id === ulId)!.x).toBe(mktBox.x)
+
+    // 4. Whole-map uniform multi-select shift: skipped while isDragging=true, synced on release
+    const shiftedWholeScene = elements.map((el) => ({ ...el, x: el.x + 90, y: el.y + 45 }) as Element)
+    expect(reconcileMindMapSceneIntegrity(shiftedWholeScene, 2, { isDragging: true })).toBeNull()
+    const syncedWhole = reconcileMindMapSceneIntegrity(shiftedWholeScene, 2, { isDragging: false })!
+    expect(syncedWhole.translatedMapIds).toEqual(['map-guard'])
+    expect(syncedWhole.updatedDocs.get('map-guard')?.origin).toEqual({ x: 330, y: 285 })
   })
 })
