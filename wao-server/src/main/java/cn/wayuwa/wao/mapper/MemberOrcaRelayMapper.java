@@ -258,6 +258,21 @@ public interface MemberOrcaRelayMapper {
                    dispatch_kind, target_chat_id, result_chat_id,
                    group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
+            WHERE id = #{id}
+              AND (member_id = #{actor} OR requester_member_id = #{actor})
+              AND dispatch_kind <> 'topic_turn'
+            """)
+    DispatchRow findByIdAndParticipant(@Param("id") String id, @Param("actor") String actor);
+
+    @Select("""
+            SELECT id, member_id, client_request_id, target_node_id, claimed_node_id,
+                   bot_id, bot_name, mode, room_id, seqs_json, include_quotes,
+                   selected_attachments_json, instruction, status, lease_token, lease_until,
+                   attempts, max_attempts, error_code, error_message,
+                   expires_at, created_at, updated_at, finished_at,
+                   dispatch_kind, target_chat_id, result_chat_id,
+                   group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
+            FROM member_orca_dispatch
             WHERE member_id = #{memberId} AND client_request_id = #{clientRequestId}
             """)
     DispatchRow findByClientRequestId(
@@ -273,7 +288,7 @@ public interface MemberOrcaRelayMapper {
                    dispatch_kind, target_chat_id, result_chat_id,
                    group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
-            WHERE member_id = #{memberId}
+            WHERE (member_id = #{memberId} OR requester_member_id = #{memberId})
               AND dispatch_kind &lt;&gt; 'topic_turn'
             <if test="roomId != null and roomId != ''">AND room_id = #{roomId}</if>
             ORDER BY created_at DESC, id DESC
@@ -294,7 +309,9 @@ public interface MemberOrcaRelayMapper {
                    dispatch_kind, target_chat_id, result_chat_id,
                    group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
-            WHERE member_id = #{memberId} AND status = 'queued' AND expires_at <= #{now}
+            WHERE (member_id = #{memberId} OR requester_member_id = #{memberId})
+              AND status = 'queued'
+              AND expires_at <= #{now}
             """)
     List<DispatchRow> findExpiredQueued(@Param("memberId") String memberId, @Param("now") LocalDateTime now);
 
@@ -317,7 +334,9 @@ public interface MemberOrcaRelayMapper {
                    dispatch_kind, target_chat_id, result_chat_id,
                    group_bot_id, requester_member_id, status_message_seq, reply_card_meta_json
             FROM member_orca_dispatch
-            WHERE member_id = #{memberId} AND status = 'running' AND lease_until <= #{now}
+            WHERE (member_id = #{memberId} OR requester_member_id = #{memberId})
+              AND status = 'running'
+              AND lease_until <= #{now}
             """)
     List<DispatchRow> findExpiredLeases(@Param("memberId") String memberId, @Param("now") LocalDateTime now);
 
@@ -385,10 +404,12 @@ public interface MemberOrcaRelayMapper {
     @Update("""
             UPDATE member_orca_dispatch
             SET status = 'cancelled', updated_at = #{now}, finished_at = #{now}
-            WHERE id = #{id} AND member_id = #{memberId} AND status = 'queued'
+            WHERE id = #{id}
+              AND (member_id = #{actor} OR requester_member_id = #{actor})
+              AND status = 'queued'
             """)
     int cancelQueued(
-            @Param("id") String id, @Param("memberId") String memberId, @Param("now") LocalDateTime now);
+            @Param("id") String id, @Param("actor") String actor, @Param("now") LocalDateTime now);
 
     @Update("""
             UPDATE member_orca_dispatch

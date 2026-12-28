@@ -41,6 +41,24 @@ public final class OrcaRelayDtos {
 
     public record NodesResponse(LocalDateTime serverNow, List<OrcaNodeDto> nodes) {}
 
+    public record OrcaSharedTargetDto(
+            String groupBotId,
+            String orcaBotId,
+            String botName,
+            String ownerMemberId,
+            String ownerName,
+            String sourceRoomId,
+            String sourceRoomTitle,
+            boolean inCurrentRoom,
+            boolean paused,
+            boolean online,
+            String onlineState) {}
+
+    public record OrcaTargetsResponse(
+            LocalDateTime serverNow,
+            List<OrcaNodeDto> nodes,
+            List<OrcaSharedTargetDto> sharedTargets) {}
+
     public record OrcaBotDirectoryItemDto(
             String botId,
             String botName,
@@ -62,7 +80,23 @@ public final class OrcaRelayDtos {
             List<Long> seqs,
             Boolean includeQuotes,
             List<String> selectedAttachments,
-            String instruction) {}
+            String instruction,
+            String groupBotId) {
+        public CreateDispatchRequest(
+                String clientRequestId,
+                String targetNodeId,
+                String botId,
+                String botName,
+                String mode,
+                String roomId,
+                List<Long> seqs,
+                Boolean includeQuotes,
+                List<String> selectedAttachments,
+                String instruction) {
+            this(clientRequestId, targetNodeId, botId, botName, mode, roomId, seqs,
+                    includeQuotes, selectedAttachments, instruction, null);
+        }
+    }
 
     public record OrcaDispatchDto(
             String id,

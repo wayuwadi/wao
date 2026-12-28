@@ -42,9 +42,11 @@ class OrcaRelayAuthTest {
         // 管理接口、派发创建/取消、节点列表/删除、非合法 dispatchId 路径、原始聊天附件接口绝不放行 Bearer
         for (String[] forbidden : new String[][] {
             {"GET", "/api/orca/nodes"},
+            {"GET", "/api/orca/targets"},
             {"GET", "/api/orca/bots"},
             {"DELETE", "/api/orca/nodes/mac_home_1111"},
             {"GET", "/api/orca/dispatches"},
+            {"GET", "/api/orca/dispatches/" + VALID_DISPATCH_ID},
             {"POST", "/api/orca/dispatches"},
             {"POST", "/api/orca/dispatches/" + VALID_DISPATCH_ID + "/cancel"},
             {"GET", "/api/orca/relay-tokens"},

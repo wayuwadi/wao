@@ -19,9 +19,12 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaBotDirectoryItemDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeBotDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaSharedTargetDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaTargetsResponse;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
+import cn.wayuwa.wao.mapper.ConversationMapper.SharedOrcaTwinRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.AttachmentRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.AttachmentSizeRow;
@@ -29,14 +32,19 @@ import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.DispatchRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.MessageRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.NodeRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.RoomHeader;
+import cn.wayuwa.wao.service.GroupOrcaTwinService.NodeOnlineSummary;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -133,6 +141,122 @@ public class MemberOrcaRelayService {
         return new NodesResponse(now, nodes);
     }
 
+    /**
+     * 返回「转到 Orca」目标目录：当前成员本人已注册执行节点，以及聊天中已授权给当前成员的他人共享数字分身（脱敏，绝不暴露属主设备标识或宿主机名）。
+     */
+    @Transactional(readOnly = true)
+    public OrcaTargetsResponse listTargets(String actor, String rawRoomId) {
+        requireActor(actor);
+        String roomId = StringUtils.hasText(rawRoomId) ? rawRoomId.trim() : null;
+        if (roomId != null) {
+            Access actorAccess = conversations.access(roomId, actor);
+            if (actorAccess == null || actorAccess.topic()) {
+                throw new NotFoundException("ORCA_ROOM_NOT_FOUND", "会话不存在或已退出");
+            }
+        }
+        LocalDateTime now = LocalDateTime.now();
+        List<OrcaNodeDto> nodes = mapper.findNodesByMember(actor).stream()
+                .map(row -> toNodeDto(row, now))
+                .toList();
+
+        List<SharedOrcaTwinRow> rawTwins = conversations.findSharedOrcaTwinsForMember(actor);
+        if (rawTwins == null || rawTwins.isEmpty()) {
+            return new OrcaTargetsResponse(now, nodes, List.of());
+        }
+
+        Map<String, Boolean> ownerInCurrentRoomCache = new HashMap<>();
+        List<SharedOrcaTwinRow> eligible = new ArrayList<>();
+        LinkedHashSet<String> ownerIds = new LinkedHashSet<>();
+        for (SharedOrcaTwinRow row : rawTwins) {
+            if (row == null
+                    || !GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(row.botKind())
+                    || !StringUtils.hasText(row.ownerMemberId())
+                    || actor.equals(row.ownerMemberId())
+                    || !StringUtils.hasText(row.orcaBotId())) {
+                continue;
+            }
+            List<String> allowedIds = readJson(row.allowedMemberIdsJson(), STRINGS_TYPE, List.of());
+            if (!GroupOrcaTwinService.isAuthorized(actor, row.ownerMemberId(), row.invokePolicy(), allowedIds)) {
+                continue;
+            }
+            if (roomId != null && !roomId.equals(row.sourceRoomId())) {
+                boolean ownerInRoom = ownerInCurrentRoomCache.computeIfAbsent(row.ownerMemberId(), ownerId -> {
+                    Access ownerAccess = conversations.access(roomId, ownerId);
+                    return ownerAccess != null && !ownerAccess.topic();
+                });
+                if (!ownerInRoom) {
+                    continue;
+                }
+            }
+            eligible.add(row);
+            ownerIds.add(row.ownerMemberId());
+        }
+        if (eligible.isEmpty()) {
+            return new OrcaTargetsResponse(now, nodes, List.of());
+        }
+
+        Map<String, List<NodeRow>> nodesByOwner = new HashMap<>();
+        List<NodeRow> loadedNodes = mapper.findNodesByMembers(ownerIds);
+        if (loadedNodes != null) {
+            for (NodeRow node : loadedNodes) {
+                if (node != null && node.memberId() != null) {
+                    nodesByOwner.computeIfAbsent(node.memberId(), ignored -> new ArrayList<>()).add(node);
+                }
+            }
+        }
+        Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode = new IdentityHashMap<>();
+
+        Comparator<OrcaSharedTargetDto> rank = (a, b) -> {
+            if (a.inCurrentRoom() != b.inCurrentRoom()) {
+                return a.inCurrentRoom() ? -1 : 1;
+            }
+            if (a.paused() != b.paused()) {
+                return a.paused() ? 1 : -1;
+            }
+            int stateDiff = onlineStateRank(b.onlineState()) - onlineStateRank(a.onlineState());
+            if (stateDiff != 0) return stateDiff;
+            int nameDiff = a.botName().compareTo(b.botName());
+            if (nameDiff != 0) return nameDiff;
+            return a.groupBotId().compareTo(b.groupBotId());
+        };
+
+        Map<String, OrcaSharedTargetDto> deduped = new LinkedHashMap<>();
+        for (SharedOrcaTwinRow row : eligible) {
+            List<NodeRow> ownerNodes = nodesByOwner.getOrDefault(row.ownerMemberId(), List.of());
+            NodeOnlineSummary summary = GroupOrcaTwinService.resolveBotOnlineSummary(
+                    ownerNodes, row.orcaBotId(), row.preferredNodeId(), now, parsedBotsByNode, json);
+            boolean inCurrentRoom = roomId != null && roomId.equals(row.sourceRoomId());
+            String sourceRoomTitle = StringUtils.hasText(row.sourceRoomTitle())
+                    ? row.sourceRoomTitle().trim()
+                    : (row.sourceDirect() ? "私聊" : "群聊");
+            String ownerName = StringUtils.hasText(row.ownerName())
+                    ? row.ownerName().trim()
+                    : row.ownerMemberId();
+            String botName = StringUtils.hasText(row.name()) ? row.name().trim() : row.orcaBotId();
+            OrcaSharedTargetDto dto = new OrcaSharedTargetDto(
+                    row.id(),
+                    row.orcaBotId(),
+                    botName,
+                    row.ownerMemberId(),
+                    ownerName,
+                    row.sourceRoomId(),
+                    sourceRoomTitle,
+                    inCurrentRoom,
+                    row.paused(),
+                    summary.online(),
+                    summary.onlineState());
+            String key = row.ownerMemberId() + "\0" + row.orcaBotId();
+            OrcaSharedTargetDto existing = deduped.get(key);
+            if (existing == null || rank.compare(dto, existing) < 0) {
+                deduped.put(key, dto);
+            }
+        }
+        List<OrcaSharedTargetDto> sharedTargets = deduped.values().stream()
+                .sorted(rank)
+                .toList();
+        return new OrcaTargetsResponse(now, nodes, sharedTargets);
+    }
+
     /** 聚合当前成员名下多节点注册的可用 Orca Bot 目录（按未暂停、在线状态、最新心跳去重择优）。 */
     @Transactional(readOnly = true)
     public List<OrcaBotDirectoryItemDto> listBots(String actor) {
@@ -208,11 +332,15 @@ public class MemberOrcaRelayService {
         if (!CLIENT_REQ_RE.matcher(clientReqId).matches()) {
             throw new BadRequestException("ORCA_REQUEST_ID_INVALID", "派发幂等标识无效，请重试");
         }
+        String groupBotId = StringUtils.hasText(req.groupBotId()) ? req.groupBotId().trim() : null;
+        if (groupBotId != null) {
+            return createSharedTwinDispatch(actor, req, clientReqId, groupBotId);
+        }
         LocalDateTime now = LocalDateTime.now();
         reconcileExpired(actor, now);
         DispatchRow existing = mapper.findByClientRequestId(actor, clientReqId);
         if (existing != null) {
-            return new CreateDispatchResponse(toDispatchDto(existing), List.of());
+            return new CreateDispatchResponse(toDispatchDto(existing, actor), List.of());
         }
 
         String roomId = req.roomId() == null ? "" : req.roomId().trim();
@@ -230,10 +358,7 @@ public class MemberOrcaRelayService {
         if (botName.isEmpty()) {
             throw new BadRequestException("ORCA_BOT_REQUIRED", "请选择目标 Orca Bot");
         }
-        String mode = StringUtils.hasText(req.mode()) ? req.mode().trim() : "home";
-        if (!"home".equals(mode) && !"new_chat".equals(mode)) {
-            throw new BadRequestException("ORCA_MODE_INVALID", "不支持的投递模式");
-        }
+        String mode = validateDispatchMode(req.mode());
         String targetNodeId = StringUtils.hasText(req.targetNodeId()) ? req.targetNodeId().trim() : null;
         if (targetNodeId != null) {
             if (!DEVICE_ID_RE.matcher(targetNodeId).matches()) {
@@ -243,17 +368,7 @@ public class MemberOrcaRelayService {
                 throw new NotFoundException("ORCA_NODE_NOT_FOUND", "目标执行节点不存在或已被移除，请刷新节点列表后重试");
             }
         }
-        String instruction = req.instruction() == null ? null : req.instruction().trim();
-        if (instruction != null && instruction.isEmpty()) instruction = null;
-        if (instruction != null) {
-            int instructionLen = instruction.codePointCount(0, instruction.length());
-            if (instructionLen > MAX_INSTRUCTION_CHARS) {
-                throw new BadRequestException(
-                        "ORCA_INSTRUCTION_TOO_LONG",
-                        "补充指令超出字数上限（最多 " + MAX_INSTRUCTION_CHARS + " 字，当前 " + instructionLen + " 字）",
-                        Map.of("max", MAX_INSTRUCTION_CHARS, "current", instructionLen));
-            }
-        }
+        String instruction = validateInstruction(req.instruction());
         boolean includeQuotes = req.includeQuotes() == null || req.includeQuotes();
         List<String> selectedAttachments = normalizeSelectedAttachments(req.selectedAttachments());
         validateSelectedAttachmentBytes(roomId, seqs, selectedAttachments);
@@ -267,13 +382,187 @@ public class MemberOrcaRelayService {
                     "handoff", null);
         } catch (DuplicateKeyException dup) {
             DispatchRow raced = mapper.findByClientRequestId(actor, clientReqId);
-            if (raced != null) return new CreateDispatchResponse(toDispatchDto(raced), List.of());
+            if (raced != null) return new CreateDispatchResponse(toDispatchDto(raced, actor), List.of());
             throw dup;
         }
         List<MessageConversionDto> convs = statusSink.onQueued(actor, roomId, seqs, id, botName);
         DispatchRow created = mapper.findByIdAndMember(id, actor);
         publishQueued(actor, created, seqs);
-        return new CreateDispatchResponse(toDispatchDto(created), convs);
+        return new CreateDispatchResponse(toDispatchDto(created, actor), convs);
+    }
+
+    private CreateDispatchResponse createSharedTwinDispatch(
+            String actor, CreateDispatchRequest req, String clientReqId, String groupBotId) {
+        String roomId = req.roomId() == null ? "" : req.roomId().trim();
+        Access actorAccess = conversations.access(roomId, actor);
+        if (actorAccess == null || actorAccess.topic()) {
+            throw new NotFoundException("ORCA_ROOM_NOT_FOUND", "会话不存在或已退出");
+        }
+
+        SharedOrcaTwinRow twin = conversations.findOrcaTwinById(groupBotId);
+        if (twin == null
+                || twin.sourceDissolved()
+                || "topic".equals(twin.sourceRoomKind())
+                || !GroupOrcaTwinService.BOT_KIND_ORCA_TWIN.equals(twin.botKind())
+                || !StringUtils.hasText(twin.ownerMemberId())
+                || !StringUtils.hasText(twin.orcaBotId())) {
+            throw new NotFoundException("ORCA_SHARED_BOT_NOT_FOUND", "共享数字分身不存在或已移出");
+        }
+
+        // 校验发起人与属主均仍是分身所属源会话的有效成员，防止伪造 groupBotId 盗用其他会话的私有分身。
+        Access sourceActorAccess = roomId.equals(twin.sourceRoomId())
+                ? actorAccess
+                : conversations.access(twin.sourceRoomId(), actor);
+        if (sourceActorAccess == null || sourceActorAccess.topic()) {
+            throw new NotFoundException("ORCA_SHARED_BOT_NOT_FOUND", "共享数字分身不存在或已移出");
+        }
+        String ownerMemberId = twin.ownerMemberId();
+        boolean isOwner = actor.equals(ownerMemberId);
+        Access sourceOwnerAccess = isOwner
+                ? sourceActorAccess
+                : conversations.access(twin.sourceRoomId(), ownerMemberId);
+        if (sourceOwnerAccess == null || sourceOwnerAccess.topic()) {
+            throw new NotFoundException("ORCA_SHARED_BOT_NOT_FOUND", "共享数字分身不存在或已移出");
+        }
+
+        List<String> allowedIds = readJson(twin.allowedMemberIdsJson(), STRINGS_TYPE, List.of());
+        if (!GroupOrcaTwinService.isAuthorized(actor, ownerMemberId, twin.invokePolicy(), allowedIds)) {
+            throw new ForbiddenException("ORCA_SHARED_BOT_FORBIDDEN", "你当前无权使用该共享数字分身");
+        }
+        if (twin.paused()) {
+            throw new ConflictException("ORCA_SHARED_BOT_PAUSED", "该数字分身已被主人暂停");
+        }
+
+        String boundBotId = twin.orcaBotId().trim();
+        if (!BOT_ID_RE.matcher(boundBotId).matches() || "access-request".equals(boundBotId)) {
+            throw new BadRequestException("ORCA_BOT_INVALID", "目标 Orca Bot 标识无效");
+        }
+        if (StringUtils.hasText(req.botId()) && !boundBotId.equals(req.botId().trim())) {
+            throw new BadRequestException("ORCA_BOT_MISMATCH", "目标机器人与共享数字分身绑定不一致");
+        }
+        String boundNodeId = StringUtils.hasText(twin.preferredNodeId()) ? twin.preferredNodeId().trim() : null;
+        if (StringUtils.hasText(req.targetNodeId())) {
+            String reqNodeId = req.targetNodeId().trim();
+            if (!isOwner) {
+                throw new BadRequestException("ORCA_TARGET_NODE_FORBIDDEN", "共享数字分身不支持手动指定执行节点");
+            }
+            if (boundNodeId != null && !boundNodeId.equals(reqNodeId)) {
+                throw new BadRequestException("ORCA_TARGET_NODE_MISMATCH", "目标执行节点与数字分身绑定不一致");
+            }
+        }
+
+        // 双成员与消息可见性硬校验：确认分身属主同样在当前会话中，且所有选中消息与附件均晚于属主入群序号。
+        Access ownerAccess = isOwner ? actorAccess : conversations.access(roomId, ownerMemberId);
+        if (ownerAccess == null || ownerAccess.topic()) {
+            throw new ForbiddenException("ORCA_OWNER_NOT_IN_ROOM", "该机器人所属成员不在当前会话中，无法投递消息");
+        }
+        List<Long> seqs = validateSeqs(roomId, actorAccess, req.seqs());
+        for (Long seq : seqs) {
+            if (seq <= ownerAccess.joinedSeq() || seq > ownerAccess.lastSeq()) {
+                throw new ForbiddenException(
+                        "ORCA_MESSAGE_NOT_VISIBLE_TO_OWNER",
+                        "部分所选消息早于该机器人所属成员加入当前会话的时间，无法投递");
+            }
+        }
+
+        String mode = validateDispatchMode(req.mode());
+        String instruction = validateInstruction(req.instruction());
+        boolean includeQuotes = req.includeQuotes() == null || req.includeQuotes();
+        List<String> selectedAttachments = normalizeSelectedAttachments(req.selectedAttachments());
+        if (selectedAttachments != null) {
+            for (String key : selectedAttachments) {
+                long attSeq = Long.parseLong(key.substring(0, key.indexOf(':')));
+                if (attSeq <= actorAccess.joinedSeq() || attSeq > actorAccess.lastSeq()) {
+                    throw new NotFoundException("ORCA_MESSAGE_NOT_VISIBLE", "所选附件对应消息不可见");
+                }
+                if (attSeq <= ownerAccess.joinedSeq() || attSeq > ownerAccess.lastSeq()) {
+                    throw new ForbiddenException(
+                            "ORCA_MESSAGE_NOT_VISIBLE_TO_OWNER",
+                            "部分所选附件早于该机器人所属成员加入当前会话的时间，无法投递");
+                }
+            }
+        }
+        validateSelectedAttachmentBytes(roomId, seqs, selectedAttachments);
+
+        String storedClientReqId = isOwner ? clientReqId : sharedClientRequestId(actor, clientReqId);
+        LocalDateTime now = LocalDateTime.now();
+        reconcileExpired(ownerMemberId, now);
+        DispatchRow existing = mapper.findByClientRequestId(ownerMemberId, storedClientReqId);
+        if (existing != null && (actor.equals(existing.memberId()) || actor.equals(existing.requesterMemberId()))) {
+            return new CreateDispatchResponse(toDispatchDto(existing, actor), List.of());
+        }
+
+        String botName = truncate(twin.name(), 120, boundBotId);
+        String selectedAttJson = selectedAttachments == null ? null : writeJson(selectedAttachments);
+        String id = newId();
+        LocalDateTime expiresAt = now.plus(DISPATCH_TTL);
+
+        try {
+            mapper.insertGroupDispatch(
+                    id,
+                    ownerMemberId,
+                    storedClientReqId,
+                    boundNodeId,
+                    boundBotId,
+                    botName,
+                    mode,
+                    roomId,
+                    writeJson(seqs),
+                    includeQuotes,
+                    selectedAttJson,
+                    instruction,
+                    expiresAt,
+                    now,
+                    "handoff",
+                    null,
+                    twin.id(),
+                    actor,
+                    null,
+                    null);
+        } catch (DuplicateKeyException dup) {
+            DispatchRow raced = mapper.findByClientRequestId(ownerMemberId, storedClientReqId);
+            if (raced != null && (actor.equals(raced.memberId()) || actor.equals(raced.requesterMemberId()))) {
+                return new CreateDispatchResponse(toDispatchDto(raced, actor), List.of());
+            }
+            throw dup;
+        }
+        List<MessageConversionDto> convs = statusSink.onQueued(actor, roomId, seqs, id, botName);
+        DispatchRow created = mapper.findByIdAndMember(id, ownerMemberId);
+        publishQueued(ownerMemberId, created, seqs);
+        return new CreateDispatchResponse(toDispatchDto(created, actor), convs);
+    }
+
+    private static String validateDispatchMode(String rawMode) {
+        String mode = StringUtils.hasText(rawMode) ? rawMode.trim() : "home";
+        if (!"home".equals(mode) && !"new_chat".equals(mode)) {
+            throw new BadRequestException("ORCA_MODE_INVALID", "不支持的投递模式");
+        }
+        return mode;
+    }
+
+    private static String validateInstruction(String rawInstruction) {
+        String instruction = rawInstruction == null ? null : rawInstruction.trim();
+        if (instruction != null && instruction.isEmpty()) instruction = null;
+        if (instruction != null) {
+            int instructionLen = instruction.codePointCount(0, instruction.length());
+            if (instructionLen > MAX_INSTRUCTION_CHARS) {
+                throw new BadRequestException(
+                        "ORCA_INSTRUCTION_TOO_LONG",
+                        "补充指令超出字数上限（最多 " + MAX_INSTRUCTION_CHARS + " 字，当前 " + instructionLen + " 字）",
+                        Map.of("max", MAX_INSTRUCTION_CHARS, "current", instructionLen));
+            }
+        }
+        return instruction;
+    }
+
+    private static String sharedClientRequestId(String requesterId, String clientReqId) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((requesterId + "\0" + clientReqId).getBytes(StandardCharsets.UTF_8));
+            return "sh_" + HexFormat.of().formatHex(digest).substring(0, 61);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 不可用", ex);
+        }
     }
 
     @Transactional
@@ -283,8 +572,17 @@ public class MemberOrcaRelayService {
         int bounded = Math.max(1, Math.min(limit, 50));
         String room = StringUtils.hasText(roomId) ? roomId.trim() : null;
         return mapper.listByMember(actor, room, bounded).stream()
-                .map(this::toDispatchDto)
+                .map(row -> toDispatchDto(row, actor))
                 .toList();
+    }
+
+    @Transactional
+    public OrcaDispatchDto getDispatch(String actor, String dispatchId) {
+        requireActor(actor);
+        reconcileExpired(actor, LocalDateTime.now());
+        DispatchRow row = mapper.findByIdAndParticipant(dispatchId, actor);
+        if (row == null) throw new NotFoundException("派发记录不存在");
+        return toDispatchDto(row, actor);
     }
 
     @Transactional
@@ -292,12 +590,14 @@ public class MemberOrcaRelayService {
         requireActor(actor);
         LocalDateTime now = LocalDateTime.now();
         reconcileExpired(actor, now);
-        DispatchRow row = mapper.findByIdAndMember(dispatchId, actor);
+        DispatchRow row = mapper.findByIdAndParticipant(dispatchId, actor);
         if (row == null) throw new NotFoundException("派发记录不存在");
         if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind()) && groupOrcaTwins != null) {
-            return groupOrcaTwins.cancelByOwner(actor, row);
+            groupOrcaTwins.cancelByOwner(actor, row);
+            DispatchRow updated = mapper.findByIdAndParticipant(dispatchId, actor);
+            return toDispatchDto(updated == null ? row : updated, actor);
         }
-        if ("cancelled".equals(row.status())) return toDispatchDto(row);
+        if ("cancelled".equals(row.status())) return toDispatchDto(row, actor);
         if (!"queued".equals(row.status())) {
             throw new ConflictException("执行节点已开始投递或任务已结束，无法撤回");
         }
@@ -305,7 +605,7 @@ public class MemberOrcaRelayService {
             throw new ConflictException("执行节点已开始投递或任务已结束，无法撤回");
         }
         statusSink.onCancelled(dispatchId);
-        return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor));
+        return toDispatchDto(mapper.findByIdAndParticipant(dispatchId, actor), actor);
     }
 
     @Transactional
@@ -365,7 +665,11 @@ public class MemberOrcaRelayService {
                     ? List.of()
                     : mapper.selectActiveMessagesBySeqs(candidate.roomId(), actor, quoteSeqs);
             Set<Long> attSeqs = new LinkedHashSet<>(activeSeqs);
-            if (candidate.includeQuotes()) attSeqs.addAll(quoteSeqs);
+            if (candidate.includeQuotes()) {
+                for (MessageRow quoted : quotedRows) {
+                    attSeqs.add(quoted.seq());
+                }
+            }
             List<AttachmentRow> attachments = attSeqs.isEmpty()
                     ? List.of()
                     : mapper.selectAttachmentsBySeqs(candidate.roomId(), attSeqs);
@@ -381,7 +685,7 @@ public class MemberOrcaRelayService {
                             ? groupOrcaTwins.buildClaimedContext(claimed, activeSeqs)
                             : null;
             return new ClaimedDispatchDto(
-                    toDispatchDto(claimed),
+                    toDispatchDto(claimed, actor),
                     leaseToken,
                     candidate.instruction(),
                     header.title() == null || header.title().isBlank() ? (header.direct() ? "私聊" : "群聊") : header.title(),
@@ -418,7 +722,7 @@ public class MemberOrcaRelayService {
         } else {
             statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
         }
-        return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor));
+        return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor), actor);
     }
 
     /**
@@ -508,7 +812,7 @@ public class MemberOrcaRelayService {
         for (DispatchRow row : mapper.findExpiredQueued(actor, now)) {
             if (row == null || GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
             try {
-                if (mapper.markExpiredQueued(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
+                if (mapper.markExpiredQueued(row.id(), row.memberId(), now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
                     statusSink.onStatusChanged(row.id(), "expired", row.botName(), "EXPIRED");
                 }
             } catch (RuntimeException ex) {
@@ -519,7 +823,7 @@ public class MemberOrcaRelayService {
         for (DispatchRow row : mapper.findExpiredLeases(actor, now)) {
             if (row == null || GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(row.dispatchKind())) continue;
             try {
-                if (mapper.markLeaseExpired(row.id(), actor, now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
+                if (mapper.markLeaseExpired(row.id(), row.memberId(), now) == 1 && !"topic_turn".equals(row.dispatchKind())) {
                     statusSink.onStatusChanged(row.id(), "failed", row.botName(), "LEASE_EXPIRED");
                 }
             } catch (RuntimeException ex) {
@@ -678,17 +982,32 @@ public class MemberOrcaRelayService {
                 row.orcaInstalled(), row.orcaRunning(), onlineState, row.lastSeenAt(), bots);
     }
 
-    private OrcaDispatchDto toDispatchDto(DispatchRow row) {
+    private OrcaDispatchDto toDispatchDto(DispatchRow row, String viewer) {
         List<Long> seqs = readSeqs(row.seqsJson());
         List<String> selected = row.selectedAttachmentsJson() == null
                 ? null
                 : readJson(row.selectedAttachmentsJson(), STRINGS_TYPE, List.of());
         String dispatchKind = StringUtils.hasText(row.dispatchKind()) ? row.dispatchKind() : "handoff";
-        return new OrcaDispatchDto(row.id(), row.targetNodeId(), row.claimedNodeId(),
+        boolean isOwner = viewer == null || viewer.equals(row.memberId());
+        String targetNodeId = isOwner ? row.targetNodeId() : null;
+        String claimedNodeId = isOwner ? row.claimedNodeId() : null;
+        String targetChatId = isOwner ? row.targetChatId() : null;
+        String resultChatId = isOwner ? row.resultChatId() : null;
+        String errorMessage = isOwner ? row.errorMessage() : sanitizeNonOwnerErrorMessage(row.errorMessage());
+        return new OrcaDispatchDto(row.id(), targetNodeId, claimedNodeId,
                 row.botId(), row.botName(), row.mode(), row.roomId(), seqs, row.includeQuotes(),
-                selected, row.status(), row.errorCode(), row.errorMessage(),
+                selected, row.status(), row.errorCode(), errorMessage,
                 row.createdAt(), row.updatedAt(), row.expiresAt(), row.finishedAt(),
-                dispatchKind, row.targetChatId(), row.resultChatId(), row.groupBotId(), row.statusMessageSeq());
+                dispatchKind, targetChatId, resultChatId, row.groupBotId(), row.statusMessageSeq());
+    }
+
+    private static String sanitizeNonOwnerErrorMessage(String raw) {
+        if (!StringUtils.hasText(raw)) return null;
+        String sanitized = OrcaTwinContentSanitizer.sanitize(raw).text();
+        if (sanitized.isEmpty() || FORBIDDEN_SECRET_RE.matcher(sanitized).find()) {
+            return "执行失败";
+        }
+        return truncate(sanitized, 240, "执行失败");
     }
 
     private void publishQueued(String memberId, DispatchRow row, List<Long> seqs) {

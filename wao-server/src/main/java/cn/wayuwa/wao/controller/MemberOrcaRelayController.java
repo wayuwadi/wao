@@ -16,6 +16,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.NodesResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaBotDirectoryItemDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaTargetsResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayTokenDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayVerifyResponse;
 import cn.wayuwa.wao.mapper.ConversationMapper.Binary;
@@ -155,6 +156,12 @@ public class MemberOrcaRelayController {
         return ApiResponse.ok(service.listNodes(sessionActor(request)));
     }
 
+    @GetMapping("/targets")
+    public ApiResponse<OrcaTargetsResponse> listTargets(
+            HttpServletRequest request, @RequestParam(required = false) String roomId) {
+        return ApiResponse.ok(service.listTargets(sessionActor(request), roomId));
+    }
+
     @GetMapping("/bots")
     public ApiResponse<List<OrcaBotDirectoryItemDto>> listBots(HttpServletRequest request) {
         return ApiResponse.ok(service.listBots(sessionActor(request)));
@@ -178,6 +185,11 @@ public class MemberOrcaRelayController {
             @RequestParam(required = false) String roomId,
             @RequestParam(defaultValue = "20") int limit) {
         return ApiResponse.ok(service.listDispatches(sessionActor(request), roomId, limit));
+    }
+
+    @GetMapping("/dispatches/{id}")
+    public ApiResponse<OrcaDispatchDto> getDispatch(HttpServletRequest request, @PathVariable String id) {
+        return ApiResponse.ok(service.getDispatch(sessionActor(request), id));
     }
 
     @PostMapping("/dispatches/{id}/cancel")

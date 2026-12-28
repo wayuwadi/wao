@@ -884,6 +884,23 @@ public interface ConversationMapper {
         }
     }
 
+    record SharedOrcaTwinRow(
+            String id,
+            String sourceRoomId,
+            String sourceRoomTitle,
+            boolean sourceDirect,
+            boolean sourceDissolved,
+            String sourceRoomKind,
+            String name,
+            String botKind,
+            String ownerMemberId,
+            String ownerName,
+            String orcaBotId,
+            String preferredNodeId,
+            String invokePolicy,
+            String allowedMemberIdsJson,
+            boolean paused) {}
+
     record ReplyOrigin(long seq, String senderId, String botId, String botName, boolean recalled, String metaJson) {}
 
     record BotSecret(String id, byte[] ciphertext, byte[] nonce) {}
@@ -977,6 +994,64 @@ public interface ConversationMapper {
         ORDER BY b.name, b.id
         """)
     List<BotRow> orcaTwinBotRows(String room);
+
+    @Select("""
+        SELECT b.id,
+               b.room_id AS source_room_id,
+               CASE
+                 WHEN r.direct_key IS NOT NULL THEN COALESCE(
+                   (SELECT pm.name FROM im_participant dp
+                    JOIN member pm ON pm.id = dp.member_id
+                    WHERE dp.room_id = r.id AND dp.member_id <> #{actor}
+                    LIMIT 1), r.title)
+                 ELSE r.title
+               END AS source_room_title,
+               r.direct_key IS NOT NULL AS source_direct,
+               r.dissolved AS source_dissolved,
+               r.room_kind AS source_room_kind,
+               b.name,
+               COALESCE(NULLIF(b.bot_kind, ''), 'webhook') AS bot_kind,
+               b.owner_member_id,
+               m.name AS owner_name,
+               b.orca_bot_id,
+               b.preferred_node_id,
+               COALESCE(NULLIF(b.invoke_policy, ''), 'owner_only') AS invoke_policy,
+               b.allowed_member_ids_json,
+               b.paused
+        FROM im_bot b
+        JOIN im_room r ON r.id = b.room_id AND NOT r.dissolved AND r.room_kind <> 'topic'
+        JOIN im_participant p ON p.room_id = b.room_id AND p.member_id = #{actor}
+        JOIN im_participant op ON op.room_id = b.room_id AND op.member_id = b.owner_member_id
+        LEFT JOIN member m ON m.id = b.owner_member_id
+        WHERE b.bot_kind = 'orca_twin'
+          AND b.owner_member_id IS NOT NULL
+          AND b.owner_member_id <> #{actor}
+        ORDER BY b.name, b.id
+        """)
+    List<SharedOrcaTwinRow> findSharedOrcaTwinsForMember(@Param("actor") String actor);
+
+    @Select("""
+        SELECT b.id,
+               b.room_id AS source_room_id,
+               r.title AS source_room_title,
+               r.direct_key IS NOT NULL AS source_direct,
+               r.dissolved AS source_dissolved,
+               r.room_kind AS source_room_kind,
+               b.name,
+               COALESCE(NULLIF(b.bot_kind, ''), 'webhook') AS bot_kind,
+               b.owner_member_id,
+               m.name AS owner_name,
+               b.orca_bot_id,
+               b.preferred_node_id,
+               COALESCE(NULLIF(b.invoke_policy, ''), 'owner_only') AS invoke_policy,
+               b.allowed_member_ids_json,
+               b.paused
+        FROM im_bot b
+        JOIN im_room r ON r.id = b.room_id
+        LEFT JOIN member m ON m.id = b.owner_member_id
+        WHERE b.id = #{groupBotId}
+        """)
+    SharedOrcaTwinRow findOrcaTwinById(@Param("groupBotId") String groupBotId);
 
     @Select("SELECT id,name,description,avatar_color,avatar_version FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
     Bot bot(String room, String bot);

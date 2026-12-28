@@ -870,6 +870,16 @@ public class GroupOrcaTwinService {
             String preferredNodeId,
             LocalDateTime now,
             Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode) {
+        return resolveBotOnlineSummary(ownerNodes, orcaBotId, preferredNodeId, now, parsedBotsByNode, json);
+    }
+
+    static NodeOnlineSummary resolveBotOnlineSummary(
+            List<NodeRow> ownerNodes,
+            String orcaBotId,
+            String preferredNodeId,
+            LocalDateTime now,
+            Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode,
+            ObjectMapper json) {
         if (ownerNodes == null || ownerNodes.isEmpty() || !StringUtils.hasText(orcaBotId)) {
             return new NodeOnlineSummary(false, "offline", preferredNodeId, null);
         }
@@ -880,7 +890,7 @@ public class GroupOrcaTwinService {
             if (StringUtils.hasText(preferredNodeId) && !preferredNodeId.equals(node.deviceId())) {
                 continue;
             }
-            OrcaNodeBotDto bot = findBotInNode(node, orcaBotId, parsedBotsByNode);
+            OrcaNodeBotDto bot = findBotInNode(node, orcaBotId, parsedBotsByNode, json);
             if (bot == null) continue;
             String state = computeOnlineState(node, now);
             int rank = stateRank(state);
@@ -907,25 +917,29 @@ public class GroupOrcaTwinService {
     }
 
     private OrcaNodeBotDto findBotInNode(NodeRow node, String orcaBotId) {
-        return findBotInNode(node, orcaBotId, null);
+        return findBotInNode(node, orcaBotId, null, json);
     }
 
-    private OrcaNodeBotDto findBotInNode(
-            NodeRow node, String orcaBotId, Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode) {
+    private static OrcaNodeBotDto findBotInNode(
+            NodeRow node,
+            String orcaBotId,
+            Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode,
+            ObjectMapper json) {
         if (node == null || !StringUtils.hasText(node.botsJson())) return null;
         if (parsedBotsByNode != null) {
-            Map<String, OrcaNodeBotDto> byId = parsedBotsByNode.computeIfAbsent(node, this::indexBotsInNode);
+            Map<String, OrcaNodeBotDto> byId =
+                    parsedBotsByNode.computeIfAbsent(node, n -> indexBotsInNode(n, json));
             return byId.get(orcaBotId);
         }
-        List<OrcaNodeBotDto> bots = readJson(node.botsJson(), BOTS_TYPE, List.of());
+        List<OrcaNodeBotDto> bots = readJsonStatic(json, node.botsJson(), BOTS_TYPE, List.of());
         for (OrcaNodeBotDto bot : bots) {
             if (bot != null && orcaBotId.equals(bot.id())) return bot;
         }
         return null;
     }
 
-    private Map<String, OrcaNodeBotDto> indexBotsInNode(NodeRow node) {
-        List<OrcaNodeBotDto> bots = readJson(node.botsJson(), BOTS_TYPE, List.of());
+    private static Map<String, OrcaNodeBotDto> indexBotsInNode(NodeRow node, ObjectMapper json) {
+        List<OrcaNodeBotDto> bots = readJsonStatic(json, node.botsJson(), BOTS_TYPE, List.of());
         if (bots.isEmpty()) return Map.of();
         Map<String, OrcaNodeBotDto> byId = new HashMap<>(bots.size() * 2);
         for (OrcaNodeBotDto bot : bots) {
@@ -934,6 +948,16 @@ public class GroupOrcaTwinService {
             }
         }
         return byId;
+    }
+
+    private static <T> T readJsonStatic(ObjectMapper json, String raw, TypeReference<T> type, T fallback) {
+        if (json == null || !StringUtils.hasText(raw)) return fallback;
+        try {
+            T parsed = json.readValue(raw, type);
+            return parsed == null ? fallback : parsed;
+        } catch (Exception ignored) {
+            return fallback;
+        }
     }
 
     private static String computeOnlineState(NodeRow node, LocalDateTime now) {
