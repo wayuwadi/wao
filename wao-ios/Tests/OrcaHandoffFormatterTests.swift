@@ -435,5 +435,205 @@ struct OrcaHandoffFormatterTests {
         #expect(!filteredMd.contains("spec.pdf"))
         #expect(filteredMd.contains("[图1]"))
     }
+
+    @Test func sharedTargetsDecodeSafelyAndAllowRemoteSubmitWithoutOwnNodes() throws {
+        let targetsJSON = #"""
+        {
+          "serverNow": "2026-12-28T09:30:00",
+          "nodes": [],
+          "sharedTargets": [
+            {
+              "groupBotId": "gbot_main_dev",
+              "orcaBotId": "bot_wg_dev",
+              "botName": "WAO-研发负责人（24h）",
+              "ownerMemberId": "wg",
+              "ownerName": "娃哥",
+              "sourceRoomId": "r_main",
+              "sourceRoomTitle": "产品讨论群",
+              "inCurrentRoom": true,
+              "paused": false,
+              "online": true,
+              "onlineState": "online"
+            },
+            {
+              "groupBotId": "gbot_main_paused",
+              "orcaBotId": "bot_wg_paused",
+              "botName": "暂停分身",
+              "ownerMemberId": "wg",
+              "ownerName": "娃哥",
+              "sourceRoomId": "r_main",
+              "sourceRoomTitle": "产品讨论群",
+              "inCurrentRoom": true,
+              "paused": true,
+              "online": false,
+              "onlineState": "offline"
+            }
+          ]
+        }
+        """#
+        let decoded = try JSONDecoder().decode(OrcaTargetsResponse.self, from: Data(targetsJSON.utf8))
+        #expect(decoded.nodes.isEmpty)
+        #expect(decoded.sharedTargets.count == 2)
+        let activeShared = decoded.sharedTargets[0]
+        let pausedShared = decoded.sharedTargets[1]
+
+        // 零节点时自动选中可用共享分身，不卡在无设备降级态
+        let picked = OrcaHandoffFormatter.pickInitialTarget(
+            aggregatedOwned: [],
+            sharedTargets: decoded.sharedTargets,
+            nodes: [],
+            currentSelection: nil,
+            currentNodeId: "",
+            prefs: OrcaPrefs(botId: "", mode: .home)
+        )
+        #expect(picked.selection == .shared(groupBotId: "gbot_main_dev"))
+
+        let readySharedState = OrcaRelayState.evaluate(
+            isOnline: true,
+            loading: false,
+            nodes: [],
+            selectedNode: nil,
+            selectedBot: nil,
+            sharedTargets: decoded.sharedTargets,
+            selectedSharedTarget: activeShared,
+            loadError: nil,
+            isNotFoundError: false
+        )
+        #expect(readySharedState == .remoteSharedReady(target: activeShared))
+        #expect(readySharedState.canSubmitRemote)
+        #expect(readySharedState.isSelectedTargetOnline)
+        #expect(!readySharedState.isLocalFallbackPrimary)
+        #expect(OrcaHandoffFormatter.sharedTargetSubtitle(activeShared) == "来自 娃哥 · 在线")
+        #expect(OrcaHandoffFormatter.sharedTargetSummary(activeShared) == "由「娃哥」共享的 Orca 分身执行，私密投递至对方 Orca 对话，不会回发到当前聊天")
+
+        // 本人 Mac 离线但选中在线未暂停共享分身，同样允许直接派发
+        let offlineMac = makeNode(onlineState: .offline)
+        let pickedWithOfflineMac = OrcaHandoffFormatter.pickInitialTarget(
+            aggregatedOwned: OrcaHandoffFormatter.aggregateBots(from: [offlineMac]),
+            sharedTargets: decoded.sharedTargets,
+            nodes: [offlineMac],
+            currentSelection: nil,
+            currentNodeId: "",
+            prefs: OrcaPrefs(botId: "", mode: .home)
+        )
+        #expect(pickedWithOfflineMac.selection == .shared(groupBotId: "gbot_main_dev"))
+
+        // 离线未暂停共享分身仍允许排队发送
+        let offlineShared = OrcaSharedTarget(
+            groupBotId: "gbot_off",
+            orcaBotId: "bot_off",
+            botName: "离线共享分身",
+            ownerMemberId: "wg",
+            ownerName: "娃哥",
+            sourceRoomId: "r_main",
+            sourceRoomTitle: "产品讨论群",
+            inCurrentRoom: true,
+            paused: false,
+            online: false,
+            onlineState: .offline
+        )
+        let queuedSharedState = OrcaRelayState.evaluate(
+            isOnline: true,
+            loading: false,
+            nodes: [],
+            selectedNode: nil,
+            selectedBot: nil,
+            sharedTargets: [offlineShared],
+            selectedSharedTarget: offlineShared,
+            loadError: nil,
+            isNotFoundError: false
+        )
+        #expect(queuedSharedState == .remoteSharedQueued(target: offlineShared))
+        #expect(queuedSharedState.canSubmitRemote)
+        #expect(!queuedSharedState.isSelectedTargetOnline)
+
+        // 已暂停共享分身禁止提交
+        let pausedState = OrcaRelayState.evaluate(
+            isOnline: true,
+            loading: false,
+            nodes: [],
+            selectedNode: nil,
+            selectedBot: nil,
+            sharedTargets: [pausedShared],
+            selectedSharedTarget: pausedShared,
+            loadError: nil,
+            isNotFoundError: false
+        )
+        #expect(pausedState == .sharedTargetPaused(target: pausedShared))
+        #expect(!pausedState.canSubmitRemote)
+        #expect(pausedState.isLocalFallbackPrimary)
+        #expect(OrcaHandoffFormatter.sharedTargetSubtitle(pausedShared) == "来自 娃哥 · 已暂停")
+
+        // 仅有已暂停共享分身且零节点时，pickInitialTarget 不会误选中已暂停分身
+        let pickedOnlyPaused = OrcaHandoffFormatter.pickInitialTarget(
+            aggregatedOwned: [],
+            sharedTargets: [pausedShared],
+            nodes: [],
+            currentSelection: nil,
+            currentNodeId: "",
+            prefs: OrcaPrefs(botId: "", mode: .home, sharedGroupBotId: "gbot_main_paused")
+        )
+        #expect(pickedOnlyPaused.selection == nil)
+    }
+
+    @Test func sharedDispatchRequestOmitsConflictingTargetNodeAndRedactedDispatchDecodesSafely() throws {
+        // 即使误传 targetNodeId，只要带了 groupBotId 就必须剥离 targetNodeId，避免服务端拒收 ORCA_TARGET_NODE_FORBIDDEN
+        let rawReq = CreateOrcaDispatchRequest(
+            clientRequestId: "ios_shared_req_01",
+            targetNodeId: "mac_local_should_drop",
+            botId: "bot_wg_dev",
+            botName: "WAO-研发负责人（24h）",
+            mode: "home",
+            roomId: "r_main",
+            seqs: [3, 4],
+            includeQuotes: true,
+            selectedAttachments: ["3:0"],
+            instruction: "请协助排查",
+            groupBotId: "gbot_main_dev"
+        )
+        #expect(rawReq.targetNodeId == nil)
+        #expect(rawReq.groupBotId == "gbot_main_dev")
+
+        let encoded = try JSONEncoder().encode(rawReq)
+        let dict = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(dict["groupBotId"] as? String == "gbot_main_dev")
+        #expect(dict["botId"] as? String == "bot_wg_dev")
+        #expect(dict["targetNodeId"] == nil)
+
+        // 非属主脱敏响应（省略或 null 的节点/私密会话字段）安全解码
+        let redactedJSON = #"""
+        {
+          "id": "disp_shared_001",
+          "targetNodeId": null,
+          "claimedNodeId": null,
+          "botId": "bot_wg_dev",
+          "botName": "WAO-研发负责人（24h）",
+          "mode": "home",
+          "roomId": "r_main",
+          "seqs": [3, 4],
+          "includeQuotes": true,
+          "selectedAttachments": ["3:0"],
+          "status": "failed",
+          "errorCode": "EXEC_FAILED",
+          "errorMessage": "执行失败",
+          "createdAt": "2026-12-28T09:31:00",
+          "updatedAt": "2026-12-28T09:32:00",
+          "expiresAt": "2026-12-28T21:31:00",
+          "finishedAt": "2026-12-28T09:32:00",
+          "dispatchKind": "handoff",
+          "groupBotId": "gbot_main_dev"
+        }
+        """#
+        let decodedDispatch = try JSONDecoder().decode(OrcaDispatch.self, from: Data(redactedJSON.utf8))
+        #expect(decodedDispatch.id == "disp_shared_001")
+        #expect(decodedDispatch.targetNodeId == nil)
+        #expect(decodedDispatch.claimedNodeId == nil)
+        #expect(decodedDispatch.targetChatId == nil)
+        #expect(decodedDispatch.resultChatId == nil)
+        #expect(decodedDispatch.groupBotId == "gbot_main_dev")
+        #expect(decodedDispatch.isSharedDispatch)
+        #expect(decodedDispatch.status == "failed")
+        #expect(decodedDispatch.errorMessage == "执行失败")
+    }
 }
 #endif

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PhoneTodosView: View {
     @EnvironmentObject private var space: Workspace
@@ -314,6 +315,9 @@ struct PhoneTodosView: View {
             }
         }
         .task(id: "\(phase == .active)-\(space.network.isOnline)") {
+            if phase == .active {
+                now = .now
+            }
             drafts = (try? space.drafts.planning(TodoDraft.self)) ?? []
             if phase == .active && space.network.isOnline {
                 await load()
@@ -327,6 +331,9 @@ struct PhoneTodosView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            now = .now
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             now = .now
         }
     }

@@ -20,9 +20,11 @@ struct OrcaDispatchSheet: View {
     @State private var submitError: String?
     @State private var sending = false
     @State private var nodes: [OrcaNode] = []
+    @State private var sharedTargets: [OrcaSharedTarget] = []
+    @State private var recentDispatches: [OrcaDispatch] = []
+    @State private var cancellingDispatchId: String?
     @State private var selectedNodeId = ""
-    @State private var selectedBotId = ""
-    @State private var suppressBotAutoNodeForBotId: String? = nil
+    @State private var selectedTarget: OrcaDispatchTargetSelection?
     @State private var mode: OrcaSendMode = .home
     @State private var instruction = ""
     @State private var includeQuotes = true
@@ -73,25 +75,47 @@ struct OrcaDispatchSheet: View {
         nodes.first { $0.deviceId == selectedNodeId }
     }
 
-    private var selectedAggregatedBot: OrcaAggregatedBot? {
-        aggregatedBots.first { $0.id == selectedBotId }
+    private var selectedOwnedBotId: String? {
+        if case .owned(let botId) = selectedTarget { return botId }
+        return nil
     }
 
-    private var selectedBot: OrcaNodeBot? {
-        if let onNode = selectedNode?.bots.first(where: { $0.id == selectedBotId }) {
+    private var selectedSharedTarget: OrcaSharedTarget? {
+        if case .shared(let groupBotId) = selectedTarget {
+            return sharedTargets.first { $0.groupBotId == groupBotId }
+        }
+        return nil
+    }
+
+    private var selectedAggregatedBot: OrcaAggregatedBot? {
+        guard let botId = selectedOwnedBotId else { return nil }
+        return aggregatedBots.first { $0.id == botId }
+    }
+
+    private var selectedOwnedBot: OrcaNodeBot? {
+        guard let botId = selectedOwnedBotId else { return nil }
+        if let onNode = selectedNode?.bots.first(where: { $0.id == botId }) {
             return onNode
         }
         return selectedAggregatedBot?.bot
     }
 
+    private var handoffRecentDispatches: [OrcaDispatch] {
+        recentDispatches.filter { $0.dispatchKind == nil || $0.dispatchKind == "handoff" }
+    }
+
     private var relayState: OrcaRelayState {
-        let hostedBot = selectedNode?.bots.first(where: { $0.id == selectedBotId })
+        let hostedBot = selectedOwnedBotId.flatMap { botId in
+            selectedNode?.bots.first(where: { $0.id == botId })
+        }
         return OrcaRelayState.evaluate(
             isOnline: space.network.isOnline,
             loading: loading,
             nodes: nodes,
             selectedNode: selectedNode,
             selectedBot: hostedBot,
+            sharedTargets: sharedTargets,
+            selectedSharedTarget: selectedSharedTarget,
             loadError: loadError,
             isNotFoundError: loadErrorIsNotFound
         )
@@ -131,36 +155,37 @@ struct OrcaDispatchSheet: View {
         clientRequestId = "ios_" + String.requestID
     }
 
-    private func pickDefaultNode(from list: [OrcaNode]) -> OrcaNode? {
-        list.first { $0.onlineState == .online && $0.bots.contains(where: { !$0.paused }) }
-            ?? list.first { $0.onlineState == .online }
-            ?? list.first { $0.onlineState == .sleepingOrStale }
-            ?? list.first { $0.onlineState == .offline }
-            ?? list.first
-    }
-
     private func syncBotForSelectedNode(_ node: OrcaNode?) {
+        guard case .owned(let currentBotId) = selectedTarget else { return }
         let list = node?.bots ?? []
-        if list.contains(where: { $0.id == selectedBotId && !$0.paused }) {
+        if list.contains(where: { $0.id == currentBotId && !$0.paused }) {
             return
         }
         let prefs = space.orcaPrefs()
-        let nextBotId: String
+        let nextBotId: String?
         if let remembered = list.first(where: { $0.id == prefs.botId && !$0.paused }) {
             nextBotId = remembered.id
         } else {
-            nextBotId = list.first(where: { !$0.paused })?.id ?? ""
+            nextBotId = list.first(where: { !$0.paused })?.id ?? list.first?.id
         }
-        if nextBotId != selectedBotId {
-            suppressBotAutoNodeForBotId = nextBotId
-            selectedBotId = nextBotId
+        if let nextBotId, nextBotId != currentBotId {
+            selectedTarget = .owned(botId: nextBotId)
+        }
+    }
+
+    private func onlineDotColor(_ state: OrcaNodeOnlineState, paused: Bool) -> Color {
+        if paused { return .secondary.opacity(0.45) }
+        switch state {
+        case .online: return .green
+        case .sleepingOrStale: return .orange
+        case .offline: return .secondary
         }
     }
 
     private func statusTint(_ state: OrcaRelayState) -> Color {
         switch state {
-        case .remoteReady: return .green
-        case .remoteQueued: return .orange
+        case .remoteReady, .remoteSharedReady: return .green
+        case .remoteQueued, .remoteSharedQueued, .sharedTargetPaused: return .orange
         case .offline: return .orange
         case .serverUnsupported, .noNodes, .noAvailableBots: return .secondary
         case .loadFailed: return .red
@@ -201,7 +226,7 @@ struct OrcaDispatchSheet: View {
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("orcaRelayStatusBanner")
-            case .remoteReady, .remoteQueued:
+            case .remoteReady, .remoteQueued, .remoteSharedReady, .remoteSharedQueued:
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Circle()
@@ -328,48 +353,168 @@ struct OrcaDispatchSheet: View {
                     }
                 }
 
-                if !nodes.isEmpty {
-                    Section("投递设置") {
-                        if aggregatedBots.isEmpty {
-                            Text("当前执行节点暂无可用 Bot").foregroundStyle(.secondary)
-                        } else {
-                            Picker("目标 Bot", selection: $selectedBotId) {
-                                ForEach(aggregatedBots) { entry in
-                                    Text(OrcaHandoffFormatter.botOptionLabel(entry))
-                                        .tag(entry.id)
+                if !aggregatedBots.isEmpty {
+                    Section("我的机器人") {
+                        ForEach(aggregatedBots) { entry in
+                            let isSelected = selectedTarget == .owned(botId: entry.id)
+                            let host = entry.preferredNode
+                            Button {
+                                guard !entry.bot.paused else { return }
+                                selectedTarget = .owned(botId: entry.id)
+                                if let currentNode = selectedNode,
+                                   currentNode.bots.contains(where: { $0.id == entry.id && !$0.paused }) {
+                                    // Keep current node when it already hosts this active bot.
+                                } else {
+                                    selectedNodeId = host.deviceId
                                 }
+                                resetRequestId()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(onlineDotColor(host.onlineState, paused: entry.bot.paused))
+                                        .frame(width: 8, height: 8)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.bot.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(entry.bot.paused ? .secondary : .primary)
+                                            .lineLimit(1)
+                                        Text(
+                                            entry.bot.paused
+                                                ? "\(host.deviceLabel) · \(host.platformLabel) · 已暂停"
+                                                : "\(host.deviceLabel) · \(host.platformLabel) · \(host.onlineState.label)"
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(entry.bot.paused ? .orange : .secondary)
+                                        .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if entry.bot.paused {
+                                        Text("已暂停")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.orange.opacity(0.12), in: Capsule())
+                                    } else if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.wao)
+                                    }
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .accessibilityIdentifier("orcaBotPicker")
+                            .buttonStyle(.plain)
+                            .disabled(entry.bot.paused)
+                            .accessibilityIdentifier("orcaOwnedTarget-\(entry.id)")
+                        }
 
-                            if let bot = selectedBot, bot.paused {
-                                Text("该 Bot 已暂停，请切换其他可用 Bot")
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                            } else if let node = selectedNode, let bot = selectedBot {
-                                Text(OrcaHandoffFormatter.botHostSummary(node: node, bot: bot))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        if let bot = selectedOwnedBot, bot.paused {
+                            Text("该 Bot 已暂停，请切换其他可用 Bot")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else if let node = selectedNode, let bot = selectedOwnedBot {
+                            Text(OrcaHandoffFormatter.botHostSummary(node: node, bot: bot))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("orcaOwnedTargetsSection")
+                }
+
+                if !sharedTargets.isEmpty {
+                    Section("分享给我的机器人") {
+                        ForEach(sharedTargets) { target in
+                            let isSelected = selectedTarget == .shared(groupBotId: target.groupBotId)
+                            Button {
+                                guard !target.paused else { return }
+                                selectedTarget = .shared(groupBotId: target.groupBotId)
+                                resetRequestId()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(onlineDotColor(target.resolvedOnlineState, paused: target.paused))
+                                        .frame(width: 8, height: 8)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(target.botName)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(target.paused ? .secondary : .primary)
+                                                .lineLimit(1)
+                                            if target.inCurrentRoom {
+                                                Text("当前会话")
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(Color.wao)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color.wao.opacity(0.12), in: Capsule())
+                                            }
+                                        }
+                                        Text(OrcaHandoffFormatter.sharedTargetSubtitle(target))
+                                            .font(.caption)
+                                            .foregroundStyle(target.paused ? .orange : .secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if target.paused {
+                                        Text("已暂停")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.orange.opacity(0.12), in: Capsule())
+                                    } else if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.wao)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(target.paused)
+                            .accessibilityIdentifier("orcaSharedTarget-\(target.groupBotId)")
+                        }
+
+                        if let shared = selectedSharedTarget {
+                            Text(OrcaHandoffFormatter.sharedTargetSummary(shared))
+                                .font(.caption)
+                                .foregroundStyle(shared.paused ? .orange : .secondary)
+                                .accessibilityIdentifier("orcaSharedTargetSummary")
+                        }
+                    }
+                    .accessibilityIdentifier("orcaSharedTargetsSection")
+                }
+
+                if !nodes.isEmpty || !sharedTargets.isEmpty {
+                    Section("投递设置") {
+                        if selectedSharedTarget == nil {
+                            if aggregatedBots.isEmpty && !nodes.isEmpty {
+                                Text("当前执行节点暂无可用 Bot").foregroundStyle(.secondary)
+                            }
+                            if nodes.count > 1 {
+                                Picker("执行节点", selection: $selectedNodeId) {
+                                    ForEach(nodes) { item in
+                                        Text(OrcaHandoffFormatter.nodeOptionLabel(item))
+                                            .tag(item.deviceId)
+                                    }
+                                }
+                                .accessibilityIdentifier("orcaNodePicker")
+                            } else if let onlyNode = selectedNode {
+                                HStack(spacing: 8) {
+                                    Text("执行节点")
+                                    Spacer(minLength: 8)
+                                    Text("\(onlyNode.deviceLabel) · \(onlyNode.platformLabel) · \(onlyNode.onlineState.label)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.trailing)
+                                }
+                                .accessibilityIdentifier("orcaSingleNodeSummary")
                             }
                         }
 
-                        if nodes.count > 1 {
-                            Picker("执行节点", selection: $selectedNodeId) {
-                                ForEach(nodes) { item in
-                                    Text(OrcaHandoffFormatter.nodeOptionLabel(item))
-                                        .tag(item.deviceId)
-                                }
-                            }
-                            .accessibilityIdentifier("orcaNodePicker")
-                        } else if let onlyNode = selectedNode {
-                            HStack(spacing: 8) {
-                                Text("执行节点")
-                                Spacer(minLength: 8)
-                                Text("\(onlyNode.deviceLabel) · \(onlyNode.platformLabel) · \(onlyNode.onlineState.label)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.trailing)
-                            }
-                            .accessibilityIdentifier("orcaSingleNodeSummary")
+                        if nodes.count <= 1 {
+                            Text(OrcaHandoffFormatter.multiDeviceHint)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("orcaMultiDeviceHint")
                         }
 
                         Picker("投递落点", selection: $mode) {
@@ -493,6 +638,68 @@ struct OrcaDispatchSheet: View {
                     }
                 }
 
+                if !handoffRecentDispatches.isEmpty {
+                    Section("最近派发") {
+                        ForEach(handoffRecentDispatches.prefix(5)) { job in
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 6) {
+                                    Text(job.botName.trimmed.isEmpty ? "Orca" : job.botName)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    if job.isSharedDispatch {
+                                        Text("共享分身")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(Color.wao)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.wao.opacity(0.12), in: Capsule())
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(OrcaHandoffFormatter.dispatchStatusLabel(job.status))
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(
+                                            job.status == "succeeded" ? .green
+                                                : (job.status == "failed" || job.status == "expired") ? .red
+                                                : job.status == "queued" || job.status == "running" ? .orange
+                                                : .secondary
+                                        )
+                                }
+                                if (job.status == "failed" || job.status == "expired"),
+                                   let err = job.errorMessage?.trimmed, !err.isEmpty {
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(2)
+                                }
+                                HStack {
+                                    Text(OrcaHandoffFormatter.formatTimestamp(job.updatedAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if job.status == "queued" {
+                                        Button(role: .destructive) {
+                                            Task { await cancelRecentDispatch(job) }
+                                        } label: {
+                                            if cancellingDispatchId == job.id {
+                                                ProgressView().controlSize(.mini)
+                                            } else {
+                                                Text("取消排队")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(cancellingDispatchId != nil || !space.network.isOnline)
+                                        .accessibilityIdentifier("cancelRecentOrcaDispatch-\(job.id)")
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .accessibilityIdentifier("orcaRecentDispatchesSection")
+                }
+
                 if let submitError {
                     Section {
                         Text(submitError)
@@ -510,7 +717,7 @@ struct OrcaDispatchSheet: View {
                 }
                 if relayState.canSubmitRemote {
                     ToolbarItem(placement: .confirmationAction) {
-                        let sendTitle = sending ? "提交中…" : (selectedNode?.onlineState == .online ? "发送" : "排队发送")
+                        let sendTitle = sending ? "提交中…" : (relayState.isSelectedTargetOnline ? "发送" : "排队发送")
                         Button(sendTitle) {
                             Task { await submit() }
                         }
@@ -527,13 +734,7 @@ struct OrcaDispatchSheet: View {
                 syncBotForSelectedNode(selectedNode)
                 resetRequestId()
             }
-            .onChange(of: selectedBotId) {
-                if suppressBotAutoNodeForBotId == selectedBotId {
-                    suppressBotAutoNodeForBotId = nil
-                } else if let entry = aggregatedBots.first(where: { $0.id == selectedBotId }),
-                          selectedNodeId != entry.preferredNode.deviceId {
-                    selectedNodeId = entry.preferredNode.deviceId
-                }
+            .onChange(of: selectedTarget) {
                 resetRequestId()
             }
             .onChange(of: mode) { resetRequestId() }
@@ -680,47 +881,85 @@ struct OrcaDispatchSheet: View {
         loadError = nil
         loadErrorIsNotFound = false
         defer { loading = false }
+        async let recentTask: [OrcaDispatch]? = try? await space.api.orcaDispatches(roomId: roomId, limit: 10)
         do {
-            let response = try await space.loadOrcaNodes()
+            let response = try await space.loadOrcaTargets(roomId: roomId)
             nodes = response.nodes
+            sharedTargets = response.sharedTargets
             let aggregated = OrcaHandoffFormatter.aggregateBots(from: nodes)
-            let prefs = space.orcaPrefs()
-            let currentNode = nodes.first { $0.deviceId == selectedNodeId }
-
-            let nextBotId: String
-            let nextNodeId: String
-            if let kept = aggregated.first(where: { $0.id == selectedBotId && !$0.bot.paused }) {
-                nextBotId = kept.id
-                if let currentNode, currentNode.bots.contains(where: { $0.id == kept.id && !$0.paused }) {
-                    nextNodeId = currentNode.deviceId
-                } else {
-                    nextNodeId = kept.preferredNode.deviceId
-                }
-            } else if let remembered = aggregated.first(where: { $0.id == prefs.botId && !$0.bot.paused }) {
-                nextBotId = remembered.id
-                nextNodeId = remembered.preferredNode.deviceId
-            } else if let firstActive = aggregated.first(where: { !$0.bot.paused }) {
-                nextBotId = firstActive.id
-                nextNodeId = firstActive.preferredNode.deviceId
-            } else {
-                let target = currentNode ?? pickDefaultNode(from: nodes)
-                nextNodeId = target?.deviceId ?? ""
-                nextBotId = target?.bots.first?.id ?? ""
-            }
-            if nextBotId != selectedBotId {
-                suppressBotAutoNodeForBotId = nextBotId
-            }
-            selectedNodeId = nextNodeId
-            selectedBotId = nextBotId
+            let picked = OrcaHandoffFormatter.pickInitialTarget(
+                aggregatedOwned: aggregated,
+                sharedTargets: sharedTargets,
+                nodes: nodes,
+                currentSelection: selectedTarget,
+                currentNodeId: selectedNodeId,
+                prefs: space.orcaPrefs()
+            )
+            selectedNodeId = picked.nodeId
+            selectedTarget = picked.selection
         } catch {
             nodes = []
+            sharedTargets = []
+            selectedTarget = nil
+            selectedNodeId = ""
             loadErrorIsNotFound = error.isNotFoundError
             loadError = error.localizedDescription
+        }
+        if let fetchedRecent = await recentTask {
+            recentDispatches = fetchedRecent
+        }
+    }
+
+    private func cancelRecentDispatch(_ job: OrcaDispatch) async {
+        guard cancellingDispatchId == nil else { return }
+        cancellingDispatchId = job.id
+        submitError = nil
+        defer { cancellingDispatchId = nil }
+        do {
+            let updated = try await space.cancelOrcaDispatch(id: job.id, in: roomId)
+            if let idx = recentDispatches.firstIndex(where: { $0.id == job.id }) {
+                recentDispatches[idx] = updated
+            }
+        } catch {
+            submitError = error.localizedDescription
         }
     }
 
     private func submit() async {
-        guard canSubmit, let bot = selectedBot else { return }
+        guard canSubmit else { return }
+        if let shared = selectedSharedTarget {
+            guard !shared.paused else {
+                submitError = "该共享分身已被主人暂停，无法提交"
+                return
+            }
+            sending = true
+            submitError = nil
+            defer { sending = false }
+            let selectedKeys = activeAttachments
+                .filter { $0.orcaSelectable && selectedAttachmentKeys.contains($0.orcaKey) }
+                .map(\.orcaKey)
+            do {
+                space.saveOrcaPrefs(botId: "", mode: mode, sharedGroupBotId: shared.groupBotId)
+                let req = CreateOrcaDispatchRequest.shared(
+                    clientRequestId: clientRequestId,
+                    target: shared,
+                    mode: mode,
+                    roomId: roomId,
+                    seqs: sortedMessages.map(\.seq),
+                    includeQuotes: includeQuotes,
+                    selectedAttachments: selectedKeys,
+                    instruction: instruction.trimmed.isEmpty ? nil : instruction.trimmed
+                )
+                let response = try await space.dispatchToOrca(req)
+                onDispatched(response)
+                dismiss()
+            } catch {
+                submitError = error.localizedDescription
+            }
+            return
+        }
+
+        guard let bot = selectedOwnedBot, !bot.paused else { return }
         sending = true
         submitError = nil
         defer { sending = false }
@@ -728,7 +967,7 @@ struct OrcaDispatchSheet: View {
             .filter { $0.orcaSelectable && selectedAttachmentKeys.contains($0.orcaKey) }
             .map(\.orcaKey)
         do {
-            space.saveOrcaPrefs(botId: bot.id, mode: mode)
+            space.saveOrcaPrefs(botId: bot.id, mode: mode, sharedGroupBotId: nil)
             let req = CreateOrcaDispatchRequest(
                 clientRequestId: clientRequestId,
                 targetNodeId: selectedNodeId.isEmpty ? nil : selectedNodeId,

@@ -250,6 +250,11 @@ struct ConversionDetailSheet: View {
                         let matched = matchingDispatch(for: item)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(summary(item)).foregroundStyle(.primary)
+                            if let matched, matched.isSharedDispatch {
+                                Text("通过共享数字分身私密投递")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                             if let matched,
                                matched.status == "failed" || matched.status == "expired",
                                let detail = matched.errorMessage, !detail.isEmpty {
@@ -282,7 +287,7 @@ struct ConversionDetailSheet: View {
             }
             .task {
                 guard let roomId, space.network.isOnline,
-                      items.contains(where: { $0.kind == .orca && $0.mine && ($0.status == "queued" || $0.status == "failed") }) else {
+                      items.contains(where: { $0.kind == .orca && $0.mine }) else {
                     return
                 }
                 if let list = try? await space.api.orcaDispatches(roomId: roomId, limit: 20) {

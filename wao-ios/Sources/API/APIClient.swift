@@ -307,6 +307,24 @@ actor APIClient {
         try await get("/api/orca/nodes")
     }
 
+    /// 读取「转到 Orca」目标目录（自有执行节点 + 聊天内已授权的共享数字分身）。
+    /// 旧服务端尚未部署 `/api/orca/targets` 返回 404 时，自动优雅降级回退到 `/api/orca/nodes`。
+    func orcaTargets(roomId: String? = nil) async throws -> OrcaTargetsResponse {
+        let queryAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        var path = "/api/orca/targets"
+        if let roomId, !roomId.trimmed.isEmpty,
+           let encoded = roomId.trimmed.addingPercentEncoding(withAllowedCharacters: queryAllowed) {
+            path += "?roomId=\(encoded)"
+        }
+        do {
+            return try await get(path)
+        } catch {
+            guard error.isNotFoundError else { throw error }
+            let legacy = try await orcaNodes()
+            return OrcaTargetsResponse(serverNow: legacy.serverNow, nodes: legacy.nodes, sharedTargets: [])
+        }
+    }
+
     func createOrcaDispatch(_ request: CreateOrcaDispatchRequest) async throws -> CreateOrcaDispatchResponse {
         try await send("/api/orca/dispatches", method: .post, body: request)
     }
@@ -318,6 +336,14 @@ actor APIClient {
             params.append("roomId=\(encoded)")
         }
         return try await get("/api/orca/dispatches?\(params.joined(separator: "&"))")
+    }
+
+    func orcaDispatch(id: String) async throws -> OrcaDispatch {
+        let trimmed = id.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await get("/api/orca/dispatches/\(trimmed)")
     }
 
     func cancelOrcaDispatch(id: String) async throws -> OrcaDispatch {

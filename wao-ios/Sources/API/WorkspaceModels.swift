@@ -933,17 +933,167 @@ struct OrcaNodesResponse: Codable, Equatable {
     let nodes: [OrcaNode]
 }
 
+struct OrcaSharedTarget: Codable, Equatable, Identifiable {
+    let groupBotId: String
+    let orcaBotId: String
+    let botName: String
+    let ownerMemberId: String
+    let ownerName: String
+    let sourceRoomId: String
+    let sourceRoomTitle: String
+    let inCurrentRoom: Bool
+    let paused: Bool
+    let online: Bool
+    let onlineState: OrcaNodeOnlineState
+
+    var id: String { groupBotId }
+
+    var resolvedOnlineState: OrcaNodeOnlineState {
+        if online && onlineState == .offline { return .online }
+        return onlineState
+    }
+
+    init(
+        groupBotId: String,
+        orcaBotId: String,
+        botName: String,
+        ownerMemberId: String,
+        ownerName: String,
+        sourceRoomId: String,
+        sourceRoomTitle: String,
+        inCurrentRoom: Bool,
+        paused: Bool,
+        online: Bool,
+        onlineState: OrcaNodeOnlineState
+    ) {
+        self.groupBotId = groupBotId
+        self.orcaBotId = orcaBotId
+        self.botName = botName
+        self.ownerMemberId = ownerMemberId
+        self.ownerName = ownerName
+        self.sourceRoomId = sourceRoomId
+        self.sourceRoomTitle = sourceRoomTitle
+        self.inCurrentRoom = inCurrentRoom
+        self.paused = paused
+        self.online = online
+        self.onlineState = onlineState
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        groupBotId = try container.decode(String.self, forKey: .groupBotId)
+        orcaBotId = try container.decode(String.self, forKey: .orcaBotId)
+        let decodedBotName = try container.decodeIfPresent(String.self, forKey: .botName)?.trimmed ?? ""
+        botName = decodedBotName.isEmpty ? orcaBotId : decodedBotName
+        ownerMemberId = try container.decodeIfPresent(String.self, forKey: .ownerMemberId) ?? ""
+        let decodedOwnerName = try container.decodeIfPresent(String.self, forKey: .ownerName)?.trimmed ?? ""
+        ownerName = decodedOwnerName.isEmpty ? ownerMemberId : decodedOwnerName
+        sourceRoomId = try container.decodeIfPresent(String.self, forKey: .sourceRoomId) ?? ""
+        sourceRoomTitle = try container.decodeIfPresent(String.self, forKey: .sourceRoomTitle) ?? ""
+        inCurrentRoom = try container.decodeIfPresent(Bool.self, forKey: .inCurrentRoom) ?? false
+        paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        let decodedOnline = try container.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        online = decodedOnline
+        if let decodedState = try container.decodeIfPresent(OrcaNodeOnlineState.self, forKey: .onlineState) {
+            onlineState = decodedState
+        } else {
+            onlineState = decodedOnline ? .online : .offline
+        }
+    }
+}
+
+struct OrcaTargetsResponse: Codable, Equatable {
+    let serverNow: String
+    let nodes: [OrcaNode]
+    let sharedTargets: [OrcaSharedTarget]
+
+    init(serverNow: String, nodes: [OrcaNode], sharedTargets: [OrcaSharedTarget] = []) {
+        self.serverNow = serverNow
+        self.nodes = nodes
+        self.sharedTargets = sharedTargets
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        serverNow = try container.decodeIfPresent(String.self, forKey: .serverNow) ?? ""
+        nodes = try container.decodeIfPresent([OrcaNode].self, forKey: .nodes) ?? []
+        sharedTargets = try container.decodeIfPresent([OrcaSharedTarget].self, forKey: .sharedTargets) ?? []
+    }
+}
+
 struct CreateOrcaDispatchRequest: Encodable, Equatable {
     let clientRequestId: String
     let targetNodeId: String?
-    let botId: String
-    let botName: String
+    let botId: String?
+    let botName: String?
     let mode: String
     let roomId: String
     let seqs: [Int]
     let includeQuotes: Bool
     let selectedAttachments: [String]?
     let instruction: String?
+    let groupBotId: String?
+
+    init(
+        clientRequestId: String,
+        targetNodeId: String?,
+        botId: String?,
+        botName: String?,
+        mode: String,
+        roomId: String,
+        seqs: [Int],
+        includeQuotes: Bool,
+        selectedAttachments: [String]?,
+        instruction: String?,
+        groupBotId: String? = nil
+    ) {
+        self.clientRequestId = clientRequestId
+        let trimmedGroupBotId = groupBotId?.trimmed
+        let resolvedGroupBotId = (trimmedGroupBotId?.isEmpty == false) ? trimmedGroupBotId : nil
+        self.groupBotId = resolvedGroupBotId
+        // 共享数字分身派发不传 targetNodeId，避免触发服务端 ORCA_TARGET_NODE_FORBIDDEN。
+        if resolvedGroupBotId != nil {
+            self.targetNodeId = nil
+        } else {
+            let trimmedNode = targetNodeId?.trimmed
+            self.targetNodeId = (trimmedNode?.isEmpty == false) ? trimmedNode : nil
+        }
+        let trimmedBotId = botId?.trimmed
+        self.botId = (trimmedBotId?.isEmpty == false) ? trimmedBotId : nil
+        let trimmedBotName = botName?.trimmed
+        self.botName = (trimmedBotName?.isEmpty == false) ? trimmedBotName : nil
+        self.mode = mode
+        self.roomId = roomId
+        self.seqs = seqs
+        self.includeQuotes = includeQuotes
+        self.selectedAttachments = selectedAttachments
+        self.instruction = instruction
+    }
+
+    static func shared(
+        clientRequestId: String,
+        target: OrcaSharedTarget,
+        mode: OrcaSendMode,
+        roomId: String,
+        seqs: [Int],
+        includeQuotes: Bool,
+        selectedAttachments: [String]?,
+        instruction: String?
+    ) -> CreateOrcaDispatchRequest {
+        CreateOrcaDispatchRequest(
+            clientRequestId: clientRequestId,
+            targetNodeId: nil,
+            botId: target.orcaBotId,
+            botName: target.botName,
+            mode: mode.rawValue,
+            roomId: roomId,
+            seqs: seqs,
+            includeQuotes: includeQuotes,
+            selectedAttachments: selectedAttachments,
+            instruction: instruction,
+            groupBotId: target.groupBotId
+        )
+    }
 }
 
 struct OrcaDispatch: Codable, Equatable, Identifiable {
@@ -967,6 +1117,87 @@ struct OrcaDispatch: Codable, Equatable, Identifiable {
     let dispatchKind: String?
     let targetChatId: String?
     let resultChatId: String?
+    let groupBotId: String?
+    let statusMessageSeq: Int?
+
+    var isSharedDispatch: Bool {
+        guard let groupBotId else { return false }
+        return !groupBotId.trimmed.isEmpty
+    }
+
+    init(
+        id: String,
+        targetNodeId: String?,
+        claimedNodeId: String?,
+        botId: String,
+        botName: String,
+        mode: String,
+        roomId: String,
+        seqs: [Int],
+        includeQuotes: Bool,
+        selectedAttachments: [String]?,
+        status: String,
+        errorCode: String?,
+        errorMessage: String?,
+        createdAt: String,
+        updatedAt: String,
+        expiresAt: String,
+        finishedAt: String?,
+        dispatchKind: String? = nil,
+        targetChatId: String? = nil,
+        resultChatId: String? = nil,
+        groupBotId: String? = nil,
+        statusMessageSeq: Int? = nil
+    ) {
+        self.id = id
+        self.targetNodeId = targetNodeId
+        self.claimedNodeId = claimedNodeId
+        self.botId = botId
+        self.botName = botName
+        self.mode = mode
+        self.roomId = roomId
+        self.seqs = seqs
+        self.includeQuotes = includeQuotes
+        self.selectedAttachments = selectedAttachments
+        self.status = status
+        self.errorCode = errorCode
+        self.errorMessage = errorMessage
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.expiresAt = expiresAt
+        self.finishedAt = finishedAt
+        self.dispatchKind = dispatchKind
+        self.targetChatId = targetChatId
+        self.resultChatId = resultChatId
+        self.groupBotId = groupBotId
+        self.statusMessageSeq = statusMessageSeq
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        targetNodeId = try container.decodeIfPresent(String.self, forKey: .targetNodeId)
+        claimedNodeId = try container.decodeIfPresent(String.self, forKey: .claimedNodeId)
+        botId = try container.decodeIfPresent(String.self, forKey: .botId) ?? ""
+        botName = try container.decodeIfPresent(String.self, forKey: .botName) ?? ""
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "home"
+        roomId = try container.decodeIfPresent(String.self, forKey: .roomId) ?? ""
+        seqs = try container.decodeIfPresent([Int].self, forKey: .seqs) ?? []
+        includeQuotes = try container.decodeIfPresent(Bool.self, forKey: .includeQuotes) ?? true
+        selectedAttachments = try container.decodeIfPresent([String].self, forKey: .selectedAttachments)
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "queued"
+        errorCode = try container.decodeIfPresent(String.self, forKey: .errorCode)
+        errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
+        finishedAt = try container.decodeIfPresent(String.self, forKey: .finishedAt)
+        dispatchKind = try container.decodeIfPresent(String.self, forKey: .dispatchKind)
+        targetChatId = try container.decodeIfPresent(String.self, forKey: .targetChatId)
+        resultChatId = try container.decodeIfPresent(String.self, forKey: .resultChatId)
+        groupBotId = try container.decodeIfPresent(String.self, forKey: .groupBotId)
+        statusMessageSeq = try container.decodeIfPresent(Int.self, forKey: .statusMessageSeq)
+    }
 }
 
 struct CreateOrcaDispatchResponse: Codable, Equatable {
@@ -977,6 +1208,13 @@ struct CreateOrcaDispatchResponse: Codable, Equatable {
 struct OrcaPrefs: Codable, Equatable {
     var botId: String
     var mode: OrcaSendMode
+    var sharedGroupBotId: String?
+
+    init(botId: String, mode: OrcaSendMode, sharedGroupBotId: String? = nil) {
+        self.botId = botId
+        self.mode = mode
+        self.sharedGroupBotId = sharedGroupBotId
+    }
 }
 
 enum InboxFilter: String, CaseIterable, Equatable {

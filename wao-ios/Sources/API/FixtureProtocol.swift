@@ -1050,6 +1050,63 @@ final class FixtureProtocol: URLProtocol {
                 ] as Object]
             ]
             return (200, ["serverNow": "2026-12-19T09:38:00", "nodes": [node]])
+        case ("GET", "/api/orca/targets"):
+            if ProcessInfo.processInfo.arguments.contains("-orcaNotFound")
+                || ProcessInfo.processInfo.arguments.contains("-orcaTargetsNotFound") {
+                return (404, NSNull())
+            }
+            let offline = ProcessInfo.processInfo.arguments.contains("-orcaOffline")
+            let emptyNodes = ProcessInfo.processInfo.arguments.contains("-orcaEmptyNodes")
+            let nodesList: [Object] = emptyNodes ? [] : [[
+                "deviceId": "mac_home_1111",
+                "deviceLabel": "家中 Mac",
+                "platform": "macos",
+                "appVersion": "1.1.10",
+                "orcaInstalled": true,
+                "orcaRunning": !offline,
+                "onlineState": offline ? "offline" : "online",
+                "lastSeenAt": "2026-12-19T09:38:00",
+                "bots": [[
+                    "id": "bot_dev_1", "name": "研发负责人", "agent": "antigravity",
+                    "paused": false, "specialty": "负责开发", "hasHomeChat": true
+                ] as Object]
+            ] as Object]
+            let requestedRoomId = lastRequest?.url.flatMap {
+                URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "roomId" })?.value
+            }
+            let sharedTargetsList: [Object] = [
+                [
+                    "groupBotId": "gbot_shared_dev",
+                    "orcaBotId": "bot_peer_24h",
+                    "botName": "WAO-研发负责人（24h）",
+                    "ownerMemberId": "peer",
+                    "ownerName": "小雨",
+                    "sourceRoomId": "chat",
+                    "sourceRoomTitle": "私聊",
+                    "inCurrentRoom": requestedRoomId == "chat",
+                    "paused": false,
+                    "online": true,
+                    "onlineState": "online"
+                ] as Object,
+                [
+                    "groupBotId": "gbot_shared_paused",
+                    "orcaBotId": "bot_peer_paused",
+                    "botName": "暂停中的分身",
+                    "ownerMemberId": "peer",
+                    "ownerName": "小雨",
+                    "sourceRoomId": "group",
+                    "sourceRoomTitle": "产品讨论群",
+                    "inCurrentRoom": requestedRoomId == "group",
+                    "paused": true,
+                    "online": false,
+                    "onlineState": "offline"
+                ] as Object
+            ]
+            return (200, [
+                "serverNow": "2026-12-19T09:38:00",
+                "nodes": nodesList,
+                "sharedTargets": sharedTargetsList
+            ])
         case ("GET", "/api/orca/dispatches"):
             return (200, orcaDispatches)
         case ("POST", "/api/orca/dispatches"):
@@ -1057,15 +1114,25 @@ final class FixtureProtocol: URLProtocol {
             if let existing = orcaDispatches.first(where: { ($0["clientRequestId"] as? String) == reqId && !reqId.isEmpty }) {
                 return (200, ["dispatch": existing, "conversions": [] as [Object]])
             }
+            let groupBotId = (json["groupBotId"] as? String)?.trimmed ?? ""
+            let isShared = !groupBotId.isEmpty
+            if isShared {
+                if groupBotId == "gbot_shared_paused" {
+                    return (409, NSNull())
+                }
+                if let targetNode = json["targetNodeId"] as? String, !targetNode.trimmed.isEmpty {
+                    return (400, NSNull())
+                }
+            }
             let id = "0123456789abcdef0123456789abcde\(orcaDispatches.count)"
             let seqs = json["seqs"] as? [Int] ?? []
-            let botName = json["botName"] as? String ?? "研发负责人"
+            let botName = json["botName"] as? String ?? (isShared ? "WAO-研发负责人（24h）" : "研发负责人")
             let dispatch: Object = [
                 "id": id,
                 "clientRequestId": reqId,
-                "targetNodeId": json["targetNodeId"] ?? "mac_home_1111",
+                "targetNodeId": isShared ? NSNull() : (json["targetNodeId"] ?? "mac_home_1111"),
                 "claimedNodeId": NSNull(),
-                "botId": json["botId"] ?? "bot_dev_1",
+                "botId": json["botId"] ?? (isShared ? "bot_peer_24h" : "bot_dev_1"),
                 "botName": botName,
                 "mode": json["mode"] ?? "home",
                 "roomId": json["roomId"] ?? "chat",
@@ -1078,7 +1145,12 @@ final class FixtureProtocol: URLProtocol {
                 "createdAt": "2026-12-19T09:39:00",
                 "updatedAt": "2026-12-19T09:39:00",
                 "expiresAt": "2026-12-19T21:39:00",
-                "finishedAt": NSNull()
+                "finishedAt": NSNull(),
+                "dispatchKind": "handoff",
+                "targetChatId": NSNull(),
+                "resultChatId": NSNull(),
+                "groupBotId": isShared ? groupBotId : NSNull(),
+                "statusMessageSeq": NSNull()
             ]
             orcaDispatches.insert(dispatch, at: 0)
             let createdConvs: [Object] = seqs.map { seq in
@@ -1394,6 +1466,16 @@ final class FixtureProtocol: URLProtocol {
                 "finishedAt": NSNull(),
                 "dispatchKind": "group_mention"
             ] as Object)
+        }
+        if method == "GET", path.hasPrefix("/api/orca/dispatches/") {
+            let parts = path.split(separator: "/").map(String.init)
+            if parts.count == 4 {
+                let id = parts[3]
+                guard let job = orcaDispatches.first(where: { ($0["id"] as? String) == id }) else {
+                    return (404, NSNull())
+                }
+                return (200, job)
+            }
         }
         if method == "POST", path.hasPrefix("/api/orca/dispatches/"), path.hasSuffix("/cancel") {
             let parts = path.split(separator: "/").map(String.init)

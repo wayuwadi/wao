@@ -494,6 +494,205 @@ private final class StubURLProtocol: URLProtocol {
         #expect(remaining.isEmpty)
     }
 
+    @MainActor @Test func orcaTargetsLoadsSharedTargetsFallsBackOn404AndSupportsSharedDispatchLifecycle() async throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let net = NetworkMonitor(initialOnline: true)
+
+        // 1. 服务端正常返回 /api/orca/targets?roomId=r_main（包含自有节点与共享分身）
+        var seenPaths: [String] = []
+        let targetsJSON = #"""
+        {
+          "serverNow": "2026-12-28T09:35:00",
+          "nodes": [
+            {
+              "deviceId": "mac_wd_1",
+              "deviceLabel": "wadideMacBook-Pro",
+              "platform": "macos",
+              "appVersion": "1.2.0",
+              "orcaInstalled": true,
+              "orcaRunning": false,
+              "onlineState": "offline",
+              "lastSeenAt": "2026-12-28T08:00:00",
+              "bots": [
+                {"id": "bot_wd", "name": "本机助手", "agent": "antigravity", "paused": false, "specialty": "", "hasHomeChat": true}
+              ]
+            }
+          ],
+          "sharedTargets": [
+            {
+              "groupBotId": "gbot_wg_24h",
+              "orcaBotId": "bot_wg_dev",
+              "botName": "WAO-研发负责人（24h）",
+              "ownerMemberId": "wg",
+              "ownerName": "娃哥",
+              "sourceRoomId": "r_main",
+              "sourceRoomTitle": "产品讨论群",
+              "inCurrentRoom": true,
+              "paused": false,
+              "online": true,
+              "onlineState": "online"
+            }
+          ]
+        }
+        """#
+        let sharedDispatchJSON = #"""
+        {
+          "dispatch": {
+            "id": "disp_shared_99",
+            "botId": "bot_wg_dev",
+            "botName": "WAO-研发负责人（24h）",
+            "mode": "home",
+            "roomId": "r_main",
+            "seqs": [3],
+            "includeQuotes": true,
+            "selectedAttachments": [],
+            "status": "queued",
+            "createdAt": "2026-12-28T09:36:00",
+            "updatedAt": "2026-12-28T09:36:00",
+            "expiresAt": "2026-12-28T21:36:00",
+            "dispatchKind": "handoff",
+            "groupBotId": "gbot_wg_24h"
+          },
+          "conversions": [
+            {
+              "id": "conv-orca-disp_shared_99-3",
+              "seq": 3,
+              "kind": "orca",
+              "status": "queued",
+              "creatorId": "demo",
+              "creatorName": "阿林",
+              "mine": true,
+              "accessible": false,
+              "meta": {"label": "WAO-研发负责人（24h）"}
+            }
+          ]
+        }
+        """#
+        let cancelledDispatchJSON = #"""
+        {
+          "id": "disp_shared_99",
+          "botId": "bot_wg_dev",
+          "botName": "WAO-研发负责人（24h）",
+          "mode": "home",
+          "roomId": "r_main",
+          "seqs": [3],
+          "includeQuotes": true,
+          "selectedAttachments": [],
+          "status": "cancelled",
+          "createdAt": "2026-12-28T09:36:00",
+          "updatedAt": "2026-12-28T09:37:00",
+          "expiresAt": "2026-12-28T21:36:00",
+          "dispatchKind": "handoff",
+          "groupBotId": "gbot_wg_24h"
+        }
+        """#
+
+        var capturedCreateBody: [String: Any]?
+        let api = makeClient { req in
+            let fullPath = (req.url?.path ?? "") + (req.url?.query.map { "?\($0)" } ?? "")
+            seenPaths.append("\(req.httpMethod ?? "") \(fullPath)")
+            if req.httpMethod == "GET", req.url?.path == "/api/orca/targets" {
+                return (200, self.envelope(targetsJSON))
+            }
+            if req.httpMethod == "POST", req.url?.path == "/api/orca/dispatches" {
+                var body = req.httpBody ?? Data()
+                if body.isEmpty, let stream = req.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while true {
+                        let count = stream.read(&buffer, maxLength: buffer.count)
+                        if count <= 0 { break }
+                        body.append(buffer, count: count)
+                    }
+                }
+                if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    capturedCreateBody = obj
+                }
+                return (200, self.envelope(sharedDispatchJSON))
+            }
+            if req.httpMethod == "GET", req.url?.path == "/api/orca/dispatches/disp_shared_99" {
+                return (200, self.envelope(cancelledDispatchJSON))
+            }
+            if req.httpMethod == "POST", req.url?.path == "/api/orca/dispatches/disp_shared_99/cancel" {
+                return (200, self.envelope(cancelledDispatchJSON))
+            }
+            if req.httpMethod == "GET", req.url?.path == "/api/conversations/r_main/conversions" {
+                return (200, self.envelope("[]"))
+            }
+            return (404, self.envelope("null", code: 40400))
+        }
+        let space = Workspace(profile: demoProfile, api: api, root: root, network: net)
+        let loaded = try await space.loadOrcaTargets(roomId: "r_main")
+        #expect(seenPaths.contains("GET /api/orca/targets?roomId=r_main"))
+        #expect(loaded.nodes.count == 1)
+        #expect(loaded.sharedTargets.count == 1)
+        #expect(space.orcaSharedTargets.first?.groupBotId == "gbot_wg_24h")
+
+        let sharedTarget = try #require(loaded.sharedTargets.first)
+        let req = CreateOrcaDispatchRequest.shared(
+            clientRequestId: "ios_shared_0001",
+            target: sharedTarget,
+            mode: .home,
+            roomId: "r_main",
+            seqs: [3],
+            includeQuotes: true,
+            selectedAttachments: [],
+            instruction: "请帮忙跟进"
+        )
+        let created = try await space.dispatchToOrca(req)
+        #expect(created.dispatch.id == "disp_shared_99")
+        #expect(created.dispatch.targetNodeId == nil)
+        #expect(created.dispatch.isSharedDispatch)
+        #expect(capturedCreateBody?["groupBotId"] as? String == "gbot_wg_24h")
+        #expect(capturedCreateBody?["targetNodeId"] == nil)
+
+        let cancelled = try await space.cancelOrcaDispatch(id: "disp_shared_99", in: "r_main")
+        #expect(cancelled.status == "cancelled")
+        let detail = try await api.orcaDispatch(id: "disp_shared_99")
+        #expect(detail.status == "cancelled")
+        #expect(detail.targetNodeId == nil)
+
+        // 2. 旧服务端 /api/orca/targets 返回 404 时，优雅降级回退到 /api/orca/nodes 且 sharedTargets 为空
+        var fallbackCalls: [String] = []
+        let legacyNodesJSON = #"""
+        {
+          "serverNow": "2026-12-28T09:40:00",
+          "nodes": [
+            {
+              "deviceId": "mac_legacy_1",
+              "deviceLabel": "Legacy-Mac",
+              "platform": "macos",
+              "appVersion": "1.1.0",
+              "orcaInstalled": true,
+              "orcaRunning": true,
+              "onlineState": "online",
+              "lastSeenAt": "2026-12-28T09:39:50",
+              "bots": [
+                {"id": "bot_legacy", "name": "旧版助手", "agent": "antigravity", "paused": false, "specialty": "", "hasHomeChat": true}
+              ]
+            }
+          ]
+        }
+        """#
+        let legacyApi = makeClient { req in
+            fallbackCalls.append("\(req.httpMethod ?? "") \(req.url?.path ?? "")")
+            if req.url?.path == "/api/orca/targets" {
+                return (404, self.envelope("null", code: 40400))
+            }
+            if req.url?.path == "/api/orca/nodes" {
+                return (200, self.envelope(legacyNodesJSON))
+            }
+            return (404, self.envelope("null", code: 40400))
+        }
+        let fallbackResult = try await legacyApi.orcaTargets(roomId: "r_main")
+        #expect(fallbackCalls == ["GET /api/orca/targets", "GET /api/orca/nodes"])
+        #expect(fallbackResult.nodes.count == 1)
+        #expect(fallbackResult.nodes.first?.deviceId == "mac_legacy_1")
+        #expect(fallbackResult.sharedTargets.isEmpty)
+    }
+
     @MainActor @Test func peerConversionsDisplayAllKindsChunkBy60AndPublishUpdatesWithoutCache() async throws {
         let root = tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }

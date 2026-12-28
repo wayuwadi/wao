@@ -208,6 +208,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var lastMessageUpdateEvent: APIClient.ConversationEvent?
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
+    @Published private(set) var orcaSharedTargets: [OrcaSharedTarget] = []
 
     private var inboxRequest = 0
     private var inboxEtag: String?
@@ -743,8 +744,8 @@ final class Workspace: ObservableObject {
         return saved
     }
 
-    func saveOrcaPrefs(botId: String, mode: OrcaSendMode) {
-        if let data = try? JSONEncoder().encode(OrcaPrefs(botId: botId, mode: mode)) {
+    func saveOrcaPrefs(botId: String, mode: OrcaSendMode, sharedGroupBotId: String? = nil) {
+        if let data = try? JSONEncoder().encode(OrcaPrefs(botId: botId, mode: mode, sharedGroupBotId: sharedGroupBotId)) {
             UserDefaults.standard.set(data, forKey: orcaPrefsKey)
         }
     }
@@ -752,6 +753,13 @@ final class Workspace: ObservableObject {
     func loadOrcaNodes() async throws -> OrcaNodesResponse {
         let response = try await api.orcaNodes()
         orcaNodes = response.nodes
+        return response
+    }
+
+    func loadOrcaTargets(roomId: String? = nil) async throws -> OrcaTargetsResponse {
+        let response = try await api.orcaTargets(roomId: roomId)
+        orcaNodes = response.nodes
+        orcaSharedTargets = response.sharedTargets
         return response
     }
 
