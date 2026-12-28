@@ -494,6 +494,9 @@ fn communication_message(args: &Value) -> Option<u64> {
         .filter(|seq| (1..=9_007_199_254_740_991u64).contains(seq))
 }
 
+const CHAT_JUMP_LATEST_SCRIPT: &str =
+    "window.waoPendingChatJumpLatest = true; window.dispatchEvent(new CustomEvent('wao-chat-jump-latest'));";
+
 fn open_communication_window(
     app: &tauri::AppHandle,
     label: &str,
@@ -587,6 +590,8 @@ fn open_communication_window(
         }
         if room.is_empty() && !toggle {
             notify()?;
+        } else if room.is_empty() && toggle {
+            let _ = window.eval(CHAT_JUMP_LATEST_SCRIPT);
         }
     } else {
         #[cfg(target_os = "macos")]
@@ -2080,6 +2085,7 @@ async fn workspace(
                                 wao_remember_window_return_app(view);
                                 wao_activate_window(view);
                             });
+                            let _ = win.eval(CHAT_JUMP_LATEST_SCRIPT);
                             return Ok(json!({ "action": "detached_shown" }));
                         }
                         if let Some(ref chat_lbl) = chat_label {

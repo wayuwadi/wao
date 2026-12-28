@@ -21,6 +21,10 @@ vi.mock('@/components/ui/MarkdownEditor.vue', () => ({
   __esModule: true,
   default: { name: 'MarkdownEditor', template: '<div class="markdown-editor-stub" />' },
 }))
+vi.mock('@/components/task/TaskDrawer.vue', () => ({
+  __esModule: true,
+  default: { name: 'TaskDrawer', template: '<div class="task-drawer-stub" />' },
+}))
 
 function router() {
   return createRouter({
@@ -240,6 +244,32 @@ describe('右上角新建入口', () => {
       window.dispatchEvent(new CustomEvent('wao-local-quick', { detail: 'drawing' }))
       await flushPromises()
       expect(wrapper.vm.$router.currentRoute.value.path).toBe('/drawings')
+
+      // ⌘⇧L 唤起主窗聊天（jumpLatest: true）时派发一次性 wao-chat-jump-latest；非快捷键不派发
+      const jumpLatestEvents: Event[] = []
+      const onJumpLatest = (event: Event) => jumpLatestEvents.push(event)
+      window.addEventListener('wao-chat-jump-latest', onJumpLatest)
+      try {
+        window.dispatchEvent(
+          new CustomEvent('wao-local-quick', { detail: { kind: 'toggle-chat', floating: false } }),
+        )
+        await flushPromises()
+        expect(wrapper.vm.$router.currentRoute.value.path).toBe('/communication')
+        expect(jumpLatestEvents).toHaveLength(0)
+
+        window.dispatchEvent(
+          new CustomEvent('wao-local-quick', {
+            detail: { kind: 'toggle-chat', floating: false, jumpLatest: true },
+          }),
+        )
+        await flushPromises()
+        expect(wrapper.vm.$router.currentRoute.value.path).toBe('/communication')
+        expect(jumpLatestEvents).toHaveLength(1)
+        expect(window.waoPendingChatJumpLatest).toBe(true)
+        delete window.waoPendingChatJumpLatest
+      } finally {
+        window.removeEventListener('wao-chat-jump-latest', onJumpLatest)
+      }
     } finally {
       for (const channel of channels) channel.close()
       wrapper.unmount()

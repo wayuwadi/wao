@@ -637,6 +637,15 @@ static NSColor *ColorFromHexString(NSString *raw) {
     }
 }
 
+- (void)dispatchJumpLatest {
+    if (!self.webView) {
+        return;
+    }
+    [self.webView evaluateJavaScript:
+        @"window.waoPendingChatJumpLatest = true; window.dispatchEvent(new CustomEvent('wao-chat-jump-latest')); void 0"
+                   completionHandler:nil];
+}
+
 - (void)focusWithRoom:(NSString *)room message:(NSString *)message notifyWhenEmpty:(BOOL)notifyWhenEmpty {
     [self activateChatWindow];
     if (self.webView && (room.length > 0 || notifyWhenEmpty)) {
@@ -707,6 +716,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
                         }
                         [self rememberReturnAppWithHintPid:returnPid];
                         [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+                        [self dispatchJumpLatest];
                         WriteChatReply(seq, @"SHOWN");
                     }
                 });
@@ -717,6 +727,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self rememberReturnAppWithHintPid:returnPid];
                     [self focusWithRoom:@"" message:@"" notifyWhenEmpty:NO];
+                    [self dispatchJumpLatest];
                     WriteChatReply(seq, @"SHOWN");
                 });
             } else if ([line isEqualToString:@"HIDE"] || [line hasPrefix:@"HIDE:"]) {

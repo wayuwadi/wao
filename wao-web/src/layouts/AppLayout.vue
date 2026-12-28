@@ -75,7 +75,15 @@ const chatLinks = useChatLinkTabs()
 const mobileEntries = ['home', 'todo', 'communication', 'notes'] as const
 const quickDrawing = ref(false)
 if (localHost) provide('wao-quick-drawing', quickDrawing)
-async function openQuickModule(kind: import('@/utils/globalQuickShortcuts').QuickOpenShortcutId, floating: boolean) {
+function dispatchChatJumpLatest() {
+  window.waoPendingChatJumpLatest = true
+  window.dispatchEvent(new CustomEvent('wao-chat-jump-latest'))
+}
+async function openQuickModule(
+  kind: import('@/utils/globalQuickShortcuts').QuickOpenShortcutId,
+  floating: boolean,
+  options?: { jumpLatest?: boolean },
+) {
   if (kind === 'vault' && !session.authed && !session.userId) return
 
   if (floating) {
@@ -104,6 +112,10 @@ async function openQuickModule(kind: import('@/utils/globalQuickShortcuts').Quic
       }
       tabs.ensureBackground(moduleTab('communication'))
       floatingTabs.float('communication')
+      if (options?.jumpLatest) {
+        await nextTick()
+        dispatchChatJumpLatest()
+      }
       return
     }
     if (kind === 'note') {
@@ -140,7 +152,10 @@ async function openQuickModule(kind: import('@/utils/globalQuickShortcuts').Quic
       path: route.path,
     })
   }
-  if (kind === 'note') {
+  if (kind === 'toggle-chat' && options?.jumpLatest) {
+    await nextTick()
+    dispatchChatJumpLatest()
+  } else if (kind === 'note') {
     await nextTick()
     window.dispatchEvent(new Event('wao-notes-focus-composer'))
   } else if (kind === 'lookup') {
@@ -155,7 +170,8 @@ async function quickAction(event: Event) {
     const kind = detail.kind
     if (isQuickOpenShortcutId(kind)) {
       const floating = typeof detail.floating === 'boolean' ? detail.floating : readQuickOpenFloating(kind)
-      await openQuickModule(kind, floating)
+      const jumpLatest = detail.jumpLatest === true
+      await openQuickModule(kind, floating, { jumpLatest })
     }
     return
   }

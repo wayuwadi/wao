@@ -180,4 +180,306 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     expect(scrollState.get(logA2)).toBe(19 * rowHeight + 10)
     expect(wrapper.text()).toContain('回到最新')
   })
+
+  it('⌘⇧L 派发 wao-chat-jump-latest 时清除旧 anchor 跳回最新消息，且指令一次性消费不干扰后续主动上翻', async () => {
+    const roomA = makeRoom('room-a', '娃哥', 30)
+    const store = useConversations()
+    store.state = { rooms: [roomA], people: [], calls: [] }
+    store.ready = true
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(api, 'messages').mockResolvedValue(makePage(1, 30))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+        { path: '/todo', name: 'todo', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication' })
+    await router.isReady()
+
+    const visible = ref(true)
+    const rafCallbacks: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        provide: {
+          [pageVisibleKey as symbol]: computed(() => visible.value),
+        },
+      },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let scrollTop = 0
+    let extraHeight = 0
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight + extraHeight,
+        configurable: true,
+      },
+      clientHeight: { value: 300, configurable: true },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight + extraHeight - 300)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, 300)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) return new DOMRect(0, 100 + (seq - 1) * rowHeight - scrollTop, 360, rowHeight)
+      return new DOMRect()
+    })
+
+    // 1. 用户先上滚停在旧消息处（anchor 态），显示「回到最新 ↓」
+    scrollTop = 6 * rowHeight
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
+    expect(wrapper.text()).toContain('回到最新')
+
+    // 2. 模拟切离再以 ⌘⇧L 唤起聊天（先恢复 visible，再派发一次性 wao-chat-jump-latest）
+    visible.value = false
+    await flushPromises()
+    scrollTop = 0
+    visible.value = true
+    window.waoPendingChatJumpLatest = true
+    window.dispatchEvent(new CustomEvent('wao-chat-jump-latest'))
+    await flushPromises()
+
+    // 模拟图片异步撑高后 rAF 补齐一次落底
+    extraHeight = 240
+    while (rafCallbacks.length) {
+      const cb = rafCallbacks.shift()!
+      cb(16)
+    }
+    await flushPromises()
+
+    expect(window.waoPendingChatJumpLatest).toBeUndefined()
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+    expect(scrollTop).toBe(30 * rowHeight + 240 - 300)
+    expect(wrapper.text()).not.toContain('回到最新')
+
+    // 3. 指令已一次性消费：随后用户主动上翻，绝不被拉回底部
+    await wrapper.get('[role="log"]').trigger('wheel')
+    scrollTop = 4 * rowHeight
+    await wrapper.get('[role="log"]').trigger('scroll')
+    await flushPromises()
+    expect(scrollTop).toBe(4 * rowHeight)
+    expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
+    expect(wrapper.text()).toContain('回到最新')
+
+    // 4. 常规切走切回（非快捷键路径）仍保留该 anchor，不被强跳底部
+    visible.value = false
+    await flushPromises()
+    scrollTop = 0
+    visible.value = true
+    await flushPromises()
+    expect(scrollTop).toBe(4 * rowHeight)
+    expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
+    expect(wrapper.text()).toContain('回到最新')
+  })
+
+  it('⌘⇧L 从旧历史分页（hasNewer）与独立悬浮窗切回最新一页并贴底，且加载中排队消费一次', async () => {
+    const longRoom = makeRoom('room-long', '娃哥', 180)
+    const store = useConversations()
+    store.state = { rooms: [longRoom], people: [], calls: [] }
+    store.ready = true
+    // 预置旧历史分页 anchor（仅加载 1..60，pageEnd=60，跨多页落后于 lastSeq=180）
+    store.saveRoomViewport(longRoom, {
+      mode: 'anchor',
+      seq: 25,
+      offsetTop: 0,
+      scrollTop: 1440,
+      pageEnd: 60,
+      snapshot: { page: makePage(1, 60), hasOlder: false, pageEnd: 60 },
+    })
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    const messagesSpy = vi.spyOn(api, 'messages').mockImplementation(async (_id, before) => {
+      if (before && before <= 61) return makePage(1, 60)
+      return makePage(121, 180)
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication/window', name: 'communication-window', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication-window' })
+    await router.isReady()
+
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let scrollTop = 0
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight,
+        configurable: true,
+      },
+      clientHeight: { value: 300, configurable: true },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight - 300)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    expect(wrapper.find('[data-seq="25"]').exists()).toBe(true)
+    expect(wrapper.find('[data-seq="180"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('回到最新')
+
+    // 模拟独立悬浮窗收到 ⌘⇧L 派发的 wao-chat-jump-latest
+    messagesSpy.mockClear()
+    window.waoPendingChatJumpLatest = true
+    window.dispatchEvent(new CustomEvent('wao-chat-jump-latest'))
+    await flushPromises()
+
+    expect(messagesSpy).toHaveBeenCalledWith('room-long')
+    expect(wrapper.find('[data-seq="180"]').exists()).toBe(true)
+    expect(wrapper.find('[data-seq="25"]').exists()).toBe(false)
+    expect(store.getRoomViewport(longRoom)?.mode).toBe('bottom')
+    expect(scrollTop).toBe(60 * rowHeight - 300)
+    expect(wrapper.text()).not.toContain('回到最新')
+
+    // 验证空房间/加载中先收到 wao-chat-jump-latest：加载完成后消费一次，之后用户上滚不被拉回
+    wrapper.unmount()
+    store.state = { rooms: [], people: [], calls: [] }
+    store.ready = false
+    store.saveRoomViewport(longRoom, {
+      mode: 'anchor',
+      seq: 70,
+      offsetTop: 0,
+      scrollTop: 540,
+    })
+    window.waoPendingChatJumpLatest = true
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    expect(window.waoPendingChatJumpLatest).toBeUndefined()
+
+    // 房间加载完成后消费待执行标记，清除旧 anchor 并贴底
+    store.state = { rooms: [longRoom], people: [], calls: [] }
+    store.ready = true
+    await flushPromises()
+    expect(store.getRoomViewport(longRoom)?.mode).toBe('bottom')
+  })
+
+  it('隐藏/后台期间新消息到达或异步图片撑高不误将 bottom 改写为 anchor，切回可见仍贴底', async () => {
+    const roomA = makeRoom('room-a', '娃哥', 30)
+    const store = useConversations()
+    store.state = { rooms: [roomA], people: [], calls: [] }
+    store.ready = true
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    let latestSeq = 30
+    vi.spyOn(api, 'messages').mockImplementation(async () => makePage(1, latestSeq))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication' })
+    await router.isReady()
+
+    const visible = ref(true)
+    let hidden = false
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        provide: {
+          [pageVisibleKey as symbol]: computed(() => visible.value),
+        },
+      },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let scrollTop = 30 * rowHeight - 300
+    let extraImageHeight = 0
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight + extraImageHeight,
+        configurable: true,
+      },
+      clientHeight: { value: 300, configurable: true },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight + extraImageHeight - 300)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, 300)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) return new DOMRect(0, 100 + (seq - 1) * rowHeight - scrollTop, 360, rowHeight)
+      return new DOMRect()
+    })
+
+    // 初始贴底：触发一次 bottom 态滚动，确认 viewport = bottom
+    scrollTop = 30 * rowHeight - 300
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 1. 窗口隐藏期间（document.hidden=true）有新消息到达（unread=0 如自己发喝水），同时图片异步撑高 260px
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    extraImageHeight = 260
+    latestSeq = 35
+    store.state = {
+      ...store.state,
+      rooms: [{ ...roomA, lastSeq: 35, readSeq: 35, unread: 0, preview: '[喝水]我喝水了!' }],
+    }
+    await flushPromises()
+    // 即使隐藏状态下收到 scroll 抖动，也不能改写为 anchor
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 2. 切离主菜单（v-show=false）：即使此时 hasNewer=true 且图片已撑高，也不得误写入 anchor
+    visible.value = false
+    await flushPromises()
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 3. 切回主菜单并取消隐藏：模拟 WebKit 将 scrollTop 归零且在 post flush 前冒出一个 scroll=0 事件
+    hidden = false
+    scrollTop = 0
+    visible.value = true
+    await wrapper.get('[role="log"]').trigger('scroll')
+    await flushPromises()
+
+    expect(wrapper.find('[data-seq="35"]').exists()).toBe(true)
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+    expect(scrollTop).toBe(35 * rowHeight + 260 - 300)
+    expect(wrapper.text()).not.toContain('回到最新')
+  })
 })

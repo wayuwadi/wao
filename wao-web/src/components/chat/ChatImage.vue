@@ -45,8 +45,9 @@ watch(src, async (next) => {
   }
   loaded.value = false
   await nextTick()
-  if (imgRef.value?.complete && imgRef.value.naturalWidth > 0) {
+  if (imgRef.value?.complete && imgRef.value.naturalWidth > 0 && !loaded.value) {
     loaded.value = true
+    emit('load')
   }
 })
 </script>

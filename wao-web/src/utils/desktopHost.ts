@@ -270,6 +270,7 @@ declare global {
     waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number
+    waoPendingChatJumpLatest?: boolean
     waoChatEmojiHistory?: (request: import('@/composables/chatEmojiHistory').EmojiHistoryRequest) => Promise<[string, number][]>
     waoChatConversions?: (request: ChatConversionsBridgeRequest) => Promise<unknown>
     waoChatSetBadge?: (count: number) => void

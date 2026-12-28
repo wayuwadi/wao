@@ -476,8 +476,40 @@ function resume() {
   }
 }
 watch(() => router.currentRoute.value.fullPath, resume)
+const pendingJumpLatest = ref(false)
+function flushPendingJumpLatest() {
+  if (!pendingJumpLatest.value) return
+  if (!detached.value && !pageVisible.value) return
+  if (!current.value || !threadView.value) {
+    if (store.ready && !target.value && !store.state.rooms.length) {
+      pendingJumpLatest.value = false
+    }
+    return
+  }
+  pendingJumpLatest.value = false
+  focusedRouteMessage.value = null
+  creating.value = false
+  list.value = false
+  threadView.value.jumpToLatest()
+  void threadView.value.focusComposer({ showMessages: true })
+}
+function handleShortcutJumpLatest() {
+  if (!detached.value && router.currentRoute.value.name !== 'communication' && !pageVisible.value) return
+  delete window.waoPendingChatJumpLatest
+  focusedRouteMessage.value = null
+  creating.value = false
+  if (current.value) list.value = false
+  pendingJumpLatest.value = true
+  flushPendingJumpLatest()
+}
+watch(
+  [pendingJumpLatest, current, threadView, pageVisible, () => store.ready, () => store.state.rooms.length],
+  () => flushPendingJumpLatest(),
+  { flush: 'post' },
+)
 watch(pageVisible, (v) => {
   if (v) resume()
+  else if (!detached.value) pendingJumpLatest.value = false
 })
 function nativeOpen(event?: Event) {
   const room = window.waoPendingChatRoom ?? (event as CustomEvent<string> | undefined)?.detail
@@ -490,12 +522,15 @@ function nativeOpen(event?: Event) {
 }
 onMounted(() => {
   window.addEventListener('wao-open-room', nativeOpen)
+  window.addEventListener('wao-chat-jump-latest', handleShortcutJumpLatest)
   nativeOpen()
+  if (window.waoPendingChatJumpLatest) handleShortcutJumpLatest()
   poll.start()
   window.addEventListener('online', resume)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('wao-open-room',nativeOpen)
+  window.removeEventListener('wao-chat-jump-latest', handleShortcutJumpLatest)
   stopRepeatOpen()
   generation++
   poll.stop()

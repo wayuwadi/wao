@@ -2452,6 +2452,11 @@ useSaveBeforeRefresh(async () => {
   }
 })
 let pinnedTop: number | undefined
+let pendingBottomRestore = false
+let bottomSettlePending = false
+let pendingBottomSettleToken = 0
+let bottomSettleRaf1: number | undefined
+let bottomSettleRaf2: number | undefined
 interface PendingAnchorRestore {
   seq: number
   offsetTop: number
@@ -2549,7 +2554,7 @@ function buildViewportSnapshot(): RoomViewportSnapshot | undefined {
 }
 
 function saveCurrentViewport(includeSnapshot = false) {
-  if (!sameLogin() || !ready.value || applyingViewportRestore || pendingAnchor) return
+  if (!sameLogin() || !ready.value || applyingViewportRestore || pendingAnchor || pendingBottomRestore) return
   const el = stream.value
   if (!hasUsableStreamLayout(el)) {
     if (includeSnapshot) {
@@ -2567,6 +2572,10 @@ function saveCurrentViewport(includeSnapshot = false) {
     }
     return
   }
+  if (!away.value && pageEnd.value === undefined) {
+    store.saveRoomViewport(props.room, { mode: 'bottom' })
+    return
+  }
   const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
   const atBottom = distanceToBottom <= 72 && !hasNewer.value
   if (atBottom) {
@@ -2582,6 +2591,54 @@ function saveCurrentViewport(includeSnapshot = false) {
     scrollTop: anchor.scrollTop,
     pageEnd: pageEnd.value,
     ...(includeSnapshot ? { snapshot: buildViewportSnapshot() } : {}),
+  })
+}
+
+function cancelPendingBottomSettle() {
+  bottomSettlePending = false
+  ++pendingBottomSettleToken
+  if (bottomSettleRaf1 !== undefined) {
+    cancelAnimationFrame(bottomSettleRaf1)
+    bottomSettleRaf1 = undefined
+  }
+  if (bottomSettleRaf2 !== undefined) {
+    cancelAnimationFrame(bottomSettleRaf2)
+    bottomSettleRaf2 = undefined
+  }
+}
+
+function scheduleBottomSettle() {
+  cancelPendingBottomSettle()
+  bottomSettlePending = true
+  const token = ++pendingBottomSettleToken
+  const trySettle = (finish: boolean) => {
+    if (!active() || token !== pendingBottomSettleToken || away.value || pendingAnchor || pageEnd.value !== undefined) {
+      return
+    }
+    const el = stream.value
+    if (!hasUsableStreamLayout(el)) return
+    bottom()
+    autoReadVisible()
+    if (finish) bottomSettlePending = false
+  }
+  trySettle(false)
+  void nextTick(() => {
+    if (!active() || token !== pendingBottomSettleToken) return
+    if (typeof requestAnimationFrame !== 'function') {
+      trySettle(true)
+      return
+    }
+    trySettle(false)
+    bottomSettleRaf1 = requestAnimationFrame(() => {
+      bottomSettleRaf1 = undefined
+      if (!active() || token !== pendingBottomSettleToken) return
+      trySettle(false)
+      bottomSettleRaf2 = requestAnimationFrame(() => {
+        bottomSettleRaf2 = undefined
+        if (!active() || token !== pendingBottomSettleToken) return
+        trySettle(true)
+      })
+    })
   })
 }
 
@@ -2665,8 +2722,22 @@ async function restoreSavedViewport(): Promise<boolean> {
 function bottom() {
   const el = stream.value
   if (el) {
-    el.scrollTop = el.scrollHeight
-    pinnedTop = el.scrollTop
+    const usable = el.clientHeight > 0 && el.scrollHeight > 0 && el.getClientRects().length > 0
+    if (usable) {
+      applyingViewportRestore = true
+      try {
+        el.scrollTop = el.scrollHeight
+        pinnedTop = el.scrollTop
+      } finally {
+        queueMicrotask(() => {
+          applyingViewportRestore = false
+        })
+      }
+      pendingBottomRestore = false
+    } else {
+      el.scrollTop = el.scrollHeight
+      pinnedTop = undefined
+    }
   }
   away.value = false
   newCount.value = 0
@@ -2676,9 +2747,12 @@ function followLatest() {
 }
 function jumpToBottom() {
   cancelPendingAnchorRestore()
+  pendingBottomRestore = false
   bottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
+  autoReadVisible()
   readVisible(true)
+  scheduleBottomSettle()
 }
 const initialUnread = props.room.unread ? (props.room.firstUnreadSeq ?? props.room.readSeq + 1) : 0
 // Keep each message independently actionable, even when it shares a sender heading.
@@ -2850,6 +2924,8 @@ function readingSurface(interacting = false) {
 }
 function scrollIntent() {
   if (pendingAnchor) cancelPendingAnchorRestore()
+  if (pendingBottomRestore) pendingBottomRestore = false
+  if (bottomSettlePending) cancelPendingBottomSettle()
   if (readingSurface(true)) intentUntil = Date.now() + 2500
 }
 function resetIntent() {
@@ -2895,14 +2971,32 @@ function placeTools() {
 function scrolled() {
   placeTools()
   const el = stream.value
-  if (!el || !props.visible || !hasUsableStreamLayout(el)) return
-  if (applyingViewportRestore || pendingAnchor) return
-  // A queued scroll event can arrive after an image grows, before its load handler.
-  // Only a change in scroll position means the reader has moved away.
-  const stillPinned = el.scrollTop === pinnedTop
+  if (!el || !props.visible || document.hidden || !hasUsableStreamLayout(el)) return
+  if (applyingViewportRestore || pendingAnchor || pendingBottomRestore) return
+  // A queued scroll event can arrive after an image grows, before its load handler,
+  // or with fractional Retina scrollTop rounding. Only an actual scroll movement away
+  // from the pinned bottom position means the reader has moved away.
+  const stillPinned =
+    pinnedTop !== undefined && Math.abs(el.scrollTop - pinnedTop) <= 1.5
+  if (stillPinned) {
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
+      followLatest()
+      return
+    }
+    away.value = false
+    newCount.value = 0
+    saveCurrentViewport(false)
+    if ((Date.now() <= intentUntil && readingSurface(true)) || readingSurface()) {
+      engaged = true
+      clearTimeout(readTimer)
+      readTimer = setTimeout(() => readVisible(true), 100)
+    }
+    return
+  }
   pinnedTop = undefined
-  if (stillPinned && el.scrollHeight - el.scrollTop - el.clientHeight > 4) followLatest()
-  away.value = el.scrollHeight - el.scrollTop - el.clientHeight > 72
+  const nextAway = el.scrollHeight - el.scrollTop - el.clientHeight > 72
+  if (nextAway) cancelPendingBottomSettle()
+  away.value = nextAway
   if (!away.value) newCount.value = 0
   saveCurrentViewport(false)
   if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
@@ -3075,6 +3169,11 @@ async function reload(options?: { force?: boolean }) {
         retryPendingOptimisticConversions()
         refreshStaleLoadedConversions(false)
       }
+      if (bottomSettlePending && !away.value && !pendingAnchor && pageEnd.value === undefined && hasUsableStreamLayout(stream.value)) {
+        bottom()
+        autoReadVisible()
+        bottomSettlePending = false
+      }
       if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
       return
     }
@@ -3149,6 +3248,11 @@ async function reload(options?: { force?: boolean }) {
       outbox.reconcile(id, page.messages)
       if (pageEnd.value !== undefined && pageEnd.value >= props.room.lastSeq) pageEnd.value = undefined
       issue.value = ''
+      if (bottomSettlePending && !away.value && !pendingAnchor && pageEnd.value === undefined && hasUsableStreamLayout(stream.value)) {
+        bottom()
+        autoReadVisible()
+        bottomSettlePending = false
+      }
       if (readPending > Math.max(readTo, props.room.readSeq)) void flushRead()
       if (hasNewer.value && pageEnd.value === undefined) poll.reschedule()
       return
@@ -4531,12 +4635,15 @@ watch(
   () => props.visible,
   (visible) => {
     if (!visible) {
+      pendingBottomRestore = false
+      cancelPendingBottomSettle()
       saveCurrentViewport(true)
       return
     }
     if (props.focusMessage) return
     const saved = store.getRoomViewport(props.room)
     if (saved?.mode === 'anchor') {
+      pendingBottomRestore = false
       pendingAnchor = {
         seq: saved.seq,
         offsetTop: saved.offsetTop,
@@ -4544,6 +4651,8 @@ watch(
         pageEnd: saved.pageEnd,
       }
       away.value = true
+    } else if (!away.value && pageEnd.value === undefined) {
+      pendingBottomRestore = true
     }
   },
   { flush: 'sync' },
@@ -4554,11 +4663,12 @@ watch(
     if (!visible) return
     void focusComposer()
     if (props.focusMessage) {
+      pendingBottomRestore = false
       void poll.trigger()
       return
     }
     const saved = store.getRoomViewport(props.room)
-    if (pendingAnchor || away.value || saved?.mode === 'anchor') {
+    if (!pendingBottomRestore && (pendingAnchor || away.value || saved?.mode === 'anchor')) {
       if (!pendingAnchor && saved?.mode === 'anchor') {
         pendingAnchor = {
           seq: saved.seq,
@@ -4571,7 +4681,8 @@ watch(
       void restoreSavedViewport()
       void poll.trigger()
     } else {
-      void nextTick(openLatest)
+      pendingBottomRestore = false
+      openLatest()
     }
   },
   { flush: 'post' },
@@ -4612,7 +4723,7 @@ watch(
   (name) => {
     if (!['communication', 'communication-window'].includes(String(name)) || props.focusMessage) return
     const saved = store.getRoomViewport(props.room)
-    if (pendingAnchor || away.value || saved?.mode === 'anchor') {
+    if (!pendingBottomRestore && (pendingAnchor || away.value || saved?.mode === 'anchor')) {
       if (!pendingAnchor && saved?.mode === 'anchor') {
         pendingAnchor = {
           seq: saved.seq,
@@ -4643,13 +4754,40 @@ function openLatest() {
   cancelPendingAnchorRestore()
   resetIntent()
   const leavingHistoryPage = leaveHistory()
+  pendingBottomRestore = !hasUsableStreamLayout(stream.value)
   bottom()
   store.saveRoomViewport(props.room, { mode: 'bottom' })
   autoReadVisible()
+  scheduleBottomSettle()
   if (leavingHistoryPage || hasNewer.value) void reload({ force: true })
   else void poll.trigger()
 }
-defineExpose({ openLatest, focusComposer, reopenMessage })
+function jumpToLatest() {
+  cancelPendingAnchorRestore()
+  resetIntent()
+  if (groupTabActive.value) groupTabs.value?.openMessages()
+  if (drawerCoversStream()) drawer.value = ''
+  if (expanded.value) expanded.value = false
+  const leavingHistoryPage = leaveHistory()
+  pendingBottomRestore = !hasUsableStreamLayout(stream.value)
+  bottom()
+  store.saveRoomViewport(props.room, { mode: 'bottom' })
+  autoReadVisible()
+  scheduleBottomSettle()
+  const needsForceReload = !ready.value || leavingHistoryPage || hasNewer.value
+  const triggerLatestSync = () => {
+    if (!active() || away.value || pendingAnchor || pageEnd.value !== undefined) return
+    if (needsForceReload) void reload({ force: true })
+    else if (document.hidden) void reload()
+    else void poll.trigger(true)
+  }
+  if (stream.value?.getClientRects().length) {
+    triggerLatestSync()
+  } else {
+    void nextTick(triggerLatestSync)
+  }
+}
+defineExpose({ openLatest, jumpToLatest, focusComposer, reopenMessage })
 let blurredAtSeq = props.room.lastSeq
 function leaveWindow() {
   blurredAtSeq = props.room.lastSeq
@@ -4658,9 +4796,16 @@ function leaveWindow() {
 function focusWindow() {
   const native = isNativeChatProtocol()
   const canRead = readingSurface()
-  const shouldOpenLatest = !away.value && !pendingAnchor && props.room.unread && props.room.lastSeq > blurredAtSeq && canRead
+  const stickyBottom = !away.value && !pendingAnchor && pageEnd.value === undefined
+  const shouldOpenLatest =
+    stickyBottom &&
+    canRead &&
+    ((props.room.unread && props.room.lastSeq > blurredAtSeq) || hasNewer.value)
   if (shouldOpenLatest) openLatest()
-  else autoReadVisible()
+  else {
+    if (stickyBottom && props.visible && !document.hidden) followLatest()
+    autoReadVisible()
+  }
   if (canRead) {
     if (native) {
       void store.syncOptimisticConversionsFromBridge(false)
@@ -4673,14 +4818,23 @@ function focusWindow() {
   updateReadingLock()
 }
 function visibilityChanged() {
-  if (document.hidden) resetIntent()
-  else if (readingSurface()) {
-    if (!away.value && !pendingAnchor && props.room.unread && props.room.lastSeq > blurredAtSeq) openLatest()
-    else autoReadVisible()
+  if (document.hidden) {
+    resetIntent()
+    saveCurrentViewport(true)
+  } else if (readingSurface()) {
+    const stickyBottom = !away.value && !pendingAnchor && pageEnd.value === undefined
+    if (stickyBottom && ((props.room.unread && props.room.lastSeq > blurredAtSeq) || hasNewer.value)) {
+      openLatest()
+    } else {
+      if (stickyBottom) followLatest()
+      autoReadVisible()
+    }
     if (isNativeChatProtocol()) {
       void store.syncOptimisticConversionsFromBridge(false)
     }
     refreshStaleLoadedConversions(true)
+  } else if (!document.hidden && props.visible && !away.value && !pendingAnchor && pageEnd.value === undefined) {
+    followLatest()
   }
   updateReadingLock()
 }
@@ -4705,12 +4859,23 @@ watch([away, drawer, groupTabActive, expanded, () => props.visible, () => router
   autoReadVisible()
 }, { flush: 'post' })
 let streamResize: ResizeObserver | undefined
+function onStreamMediaLoad(event: Event) {
+  if (!(event.target instanceof HTMLImageElement)) return
+  void nextTick(followLatest)
+}
 onMounted(() => {
+  stream.value?.addEventListener('load', onStreamMediaLoad, true)
   if (stream.value && typeof ResizeObserver !== 'undefined') {
     streamResize = new ResizeObserver(() => {
       syncStreamVisibility()
       if (pendingAnchor && props.visible) void restoreSavedViewport()
-      else followLatest()
+      else if ((pendingBottomRestore || bottomSettlePending) && props.visible && !away.value && pageEnd.value === undefined) {
+        if (hasUsableStreamLayout(stream.value)) {
+          bottom()
+          autoReadVisible()
+          bottomSettlePending = false
+        }
+      } else followLatest()
       placeTools()
     })
     streamResize.observe(stream.value)
@@ -4746,7 +4911,10 @@ onMounted(() => {
   poll.start(!needsAnchorWindowFetch && !fresh)
 })
 onBeforeUnmount(() => {
+  pendingBottomRestore = false
+  cancelPendingBottomSettle()
   saveCurrentViewport(true)
+  stream.value?.removeEventListener('load', onStreamMediaLoad, true)
   streamResize?.disconnect()
   closeReactions()
   clearTimeout(highlightTimer)
@@ -4861,6 +5029,9 @@ onBeforeUnmount(() => {
       @wheel.passive="scrollIntent"
       @touchmove.passive="scrollIntent"
       @pointerdown="scrollIntent"
+      @keydown.up="scrollIntent"
+      @keydown.pageup="scrollIntent"
+      @keydown.home="scrollIntent"
       @keydown.down="scrollIntent"
       @keydown.pagedown="scrollIntent"
       @keydown.end="scrollIntent"

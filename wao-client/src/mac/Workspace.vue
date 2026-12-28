@@ -2136,7 +2136,7 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
           const targetDef = getQuickOpenDefinition(kind);
           syncActiveModule({ module: targetDef.tabKey, path: targetDef.route });
           window.dispatchEvent(
-            new CustomEvent("wao-local-quick", { detail: { kind, floating: false } }),
+            new CustomEvent("wao-local-quick", { detail: { kind, floating: false, jumpLatest: true } }),
           );
           return;
         }
@@ -2205,7 +2205,11 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
       await w.unminimize();
       await w.setFocus();
       closeSettingsDialogIfIdle();
-      window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind, floating } }));
+      window.dispatchEvent(
+        new CustomEvent("wao-local-quick", {
+          detail: kind === "toggle-chat" && fromGlobalShortcut ? { kind, floating, jumpLatest: true } : { kind, floating },
+        }),
+      );
       return;
     } finally {
       if (fromGlobalShortcut) inFlightQuickToggles.delete(kind);

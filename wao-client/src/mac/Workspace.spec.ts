@@ -1407,15 +1407,15 @@ it("全局快捷键二次按下主窗模式完整状态机：后台/隐藏唤起
       await flushPromises();
     };
 
-    // 1. 隐藏态下按 ⌘⇧L -> 显示聚焦并乐观同步 communication，即使路由尚未完成异步跳转，连按第二次立即隐藏
+    // 1. 隐藏态下按 ⌘⇧L -> 显示聚焦并乐观同步 communication，携带 jumpLatest 标记；即使路由尚未完成异步跳转，连按第二次立即隐藏
     await pressAndRelease("CommandOrControl+Shift+L");
     expect(appActive).toBe(true);
     expect(mainVisible).toBe(true);
-    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false }]);
+    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false, jumpLatest: true }]);
     expect(hiddenEvents).toEqual([]);
     expect(syncedModules.at(-1)).toEqual({ module: "communication", path: "/communication" });
 
-    // 连按第二次 ⌘⇧L（未等待额外 syncActiveModule）应直接隐藏并归还焦点
+    // 连按第二次 ⌘⇧L（未等待额外 syncActiveModule）应直接隐藏并归还焦点，绝不派发 jumpLatest
     dispatched.length = 0;
     await pressAndRelease("CommandOrControl+Shift+L");
     expect(mainVisible).toBe(false);
@@ -1428,7 +1428,7 @@ it("全局快捷键二次按下主窗模式完整状态机：后台/隐藏唤起
     await pressAndRelease("CommandOrControl+Shift+L");
     expect(appActive).toBe(true);
     expect(mainVisible).toBe(true);
-    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false }]);
+    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false, jumpLatest: true }]);
 
     // 路由切换完成后同步当前模块为 communication
     host.syncActiveModule({ module: "communication", path: "/communication" });
@@ -1614,7 +1614,7 @@ it("⌘⇧L 跨模式仲裁：主窗已在聊天页时即使 floating=true 也�
     await pressChat();
     expect(mainFocused).toBe(true);
     expect(openCommCalls).toEqual([]);
-    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false }]);
+    expect(dispatched).toEqual([{ kind: "toggle-chat", floating: false, jumpLatest: true }]);
 
     // 场景 C：floating=true 且主窗在 /todo -> 返回 open_detached 并调用 open_communication
     host.syncActiveModule({ module: "todo", path: "/todo" });
