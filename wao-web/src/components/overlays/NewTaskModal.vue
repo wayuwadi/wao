@@ -10,7 +10,7 @@ import TaskHashLabels from '@/components/task/TaskHashLabels.vue'
 import TaskCaptureFields from '@/components/task/TaskCaptureFields.vue'
 import { capturePayload } from '@/utils/taskCapture'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
-import { todayIso } from '@/utils/time'
+import { shiftDay } from '@/utils/taskDeadline'
 import { toast } from '@/composables/toast'
 // 异步加载，理由同 TaskDrawer：ProseMirror 不进首屏包。
 const MarkdownEditor = defineAsyncComponent(() => import('@/components/ui/MarkdownEditor.vue'))
@@ -28,13 +28,13 @@ const returnFocus = document.activeElement instanceof HTMLElement ? document.act
 function dueDate(label: string): string {
   if (!label || label === '不设置') return ''
   if (/^\d{4}-\d{2}-\d{2}$/.test(label)) return label
-  const d = new Date(`${todayIso()}T00:00:00`)
-  const dow = d.getDay() || 7
-  if (label === '明天') d.setDate(d.getDate() + 1)
-  else if (label === '周日') d.setDate(d.getDate() + (7 - dow))
-  else if (label === '下周一') d.setDate(d.getDate() + (8 - dow))
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  const today = data.today
+  if (label === '今天') return today
+  if (label === '明天') return shiftDay(today, 1)
+  const dow = new Date(`${today}T00:00:00Z`).getUTCDay() || 7
+  if (label === '周日') return shiftDay(today, 7 - dow)
+  if (label === '下周一') return shiftDay(today, 8 - dow)
+  return today
 }
 
 const route = useRoute()

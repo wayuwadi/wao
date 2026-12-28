@@ -15,11 +15,18 @@ export interface DueInfo {
 /** 截止信息：逾期红 / 今天·明天橙 / 其余弱灰（复用语义变量适配三主题）。 */
 export function dueInfo(iso: string | null | undefined, today: string): DueInfo {
   if (!iso) return { label: '—', color: 'var(--wao-text-3)' }
-  const d = Math.round((+new Date(iso) - +new Date(today)) / 86400000)
+  const dueDay = iso.slice(0, 10)
+  const todayDay = today.slice(0, 10)
+  const dueMs = Date.parse(`${dueDay}T00:00:00Z`)
+  const todayMs = Date.parse(`${todayDay}T00:00:00Z`)
+  if (!Number.isFinite(dueMs) || !Number.isFinite(todayMs)) {
+    return { label: fmtDate(dueDay), color: 'var(--wao-text-3)' }
+  }
+  const d = Math.round((dueMs - todayMs) / 86400000)
   if (d < 0) return { label: `逾期 ${-d} 天`, color: 'var(--wao-danger-strong)' }
   if (d === 0) return { label: '今天', color: 'var(--wao-warning-strong)' }
   if (d === 1) return { label: '明天', color: 'var(--wao-warning-strong)' }
-  return { label: fmtDate(iso), color: 'var(--wao-text-3)' }
+  return { label: fmtDate(dueDay), color: 'var(--wao-text-3)' }
 }
 
 export interface Swatch {

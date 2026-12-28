@@ -4,7 +4,7 @@ import { saveTaskMenuOperation, type TaskMenuAction, type TaskMenuRequest } from
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { quickDraftRecoveryId, isRecoveredQuickDraft, sameQuickDraftContent } from '@/utils/quickDraftRecovery'
 import type { IdentitySelection } from '@/api/digitalMembers'
-import { reactive, ref, watch, onScopeDispose, toRaw } from 'vue'
+import { computed, reactive, ref, watch, onScopeDispose, toRaw } from 'vue'
 import { connectTaskChanges, type TaskChangeHint, type TaskChangeItem } from '@/api/taskChanges'
 import { PreviousTodoWriteRecovered } from '@/api/dayWorkspace'
 import { cancelCompanionResponse, captureCompanionTicket, respondWithCompanion, type CompanionTicket } from '@/composables/quietCompanions'
@@ -102,7 +102,8 @@ import { blocksToText, textToBlocks } from '@/utils/doc'
 import { legacyProjection, resolvedRichContent } from '@/utils/richDoc'
 import { flushActiveEditors } from '@/utils/editorFlushRegistry'
 import { readDocumentDraft, removeDocumentDraft, writeDocumentDraft, type DocumentDraft } from '@/utils/documentDrafts'
-import { nowIso, todayIso } from '@/utils/time'
+import { nowIso } from '@/utils/time'
+import { useCurrentDay } from '@/composables/now'
 import { mergeSubtasks } from '@/utils/subtaskMerge'
 import { assignChangedFields, sameJson, mergeServerList } from '@/utils/mergeServerList'
 import { createResourceListLoader } from '@/utils/resourceListLoader'
@@ -202,7 +203,14 @@ let idSeq = 0
 const uid = (prefix: string) => `${prefix}${Date.now()}${(idSeq++).toString(36)}`
 
 export const useDataStore = defineStore('data', () => {
-  const today = todayIso()
+  const currentDay = useCurrentDay()
+  const todayOverride = ref<string | null>(null)
+  const today = computed<string>({
+    get: () => todayOverride.value ?? currentDay.value,
+    set: (value: string) => {
+      todayOverride.value = value
+    },
+  })
   // 生产状态只接受真实接口数据；加载前保持空值，测试样本由测试代码显式注入。
   const areas = ref<Area[]>([])
   const projects = ref<Project[]>([])
@@ -2956,7 +2964,7 @@ export const useDataStore = defineStore('data', () => {
       created = {
         id: 'p' + Date.now(), name: payload.name, icon: 'ri-stack-line', area: payload.area, status: '规划中', health: '良好',
         progress: 0, owner: 'wg', members: payload.visAll ? ['wg', 'wd'] : ['wg'],
-        start: today, due: '',
+        start: today.value, due: '',
         visibility: payload.visAll ? '组织内 2 人 · 可查看' : '仅自己可见',
         updated: '刚刚', goal: payload.goal || '尚未填写目标——打开项目后可补充。',
         milestones: [], msDates: [], trend: [0, 0], blockers: [], docs: [], files: [],

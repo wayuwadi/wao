@@ -14,7 +14,8 @@ import {
   writeTimeAnchorsDraft,
 } from '@/api/timeAnchors'
 import { friendlyErrorMessage } from '@/utils/friendlyError'
-import { nowIso, todayIso } from '@/utils/time'
+import { nowIso } from '@/utils/time'
+import { useCurrentDay } from '@/composables/now'
 import {
   ISO_WEEKDAY_LABELS,
   TIME_ANCHORS_MAX_COUNT,
@@ -56,7 +57,8 @@ const props = withDefaults(
 const emit = defineEmits<{ close: [] }>()
 
 const store = useTimeAnchorsStore()
-const currentToday = computed(() => props.today || todayIso())
+const fallbackToday = useCurrentDay()
+const currentToday = computed(() => props.today || fallbackToday.value)
 const draft = ref<TimeAnchorsConfig>(cloneTimeAnchorsConfig(store.config))
 const baseRaw = ref(store.raw)
 const expandedId = ref<string | null>(props.initialExpandId ?? null)

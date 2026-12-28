@@ -1,16 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed } from 'vue'
+import { useCurrentDay } from '@/composables/now'
 
-const now = ref(new Date())
-let timer: ReturnType<typeof setTimeout>
-function refresh() {
-  clearTimeout(timer)
-  const date = now.value = new Date()
-  const tomorrow = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
-  timer = setTimeout(refresh, tomorrow.getTime() - date.getTime())
-}
-onMounted(refresh)
-onBeforeUnmount(() => clearTimeout(timer))
+const today = useCurrentDay()
+const now = computed(() => new Date(`${today.value}T00:00:00`))
 </script>
 
 <template>

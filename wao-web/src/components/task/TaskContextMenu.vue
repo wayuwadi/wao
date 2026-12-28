@@ -17,7 +17,6 @@ import { PROJECT_PRIORITY_COLORS, PROJECT_PRIORITY_LABELS, TASK_MENU_STATUSES, t
 import { shareUrl } from '@/utils/share'
 import { copyText } from '@/utils/clipboard'
 import { shiftDay } from '@/utils/taskDeadline'
-import { todayIso } from '@/utils/time'
 import type { Task, Priority } from '@/types'
 import type { ContextAction } from '@/types/contextAction'
 import type { ProjectItemRefs } from '@/utils/projectWorkItems'
@@ -39,7 +38,7 @@ function close(){menu.value?.close()}
 watch([()=>session.userId,()=>session.account?.accountId],()=>{identityEpoch++;date.value='';close();mode.value='';quick.value=undefined;target.value=undefined;source.value={taskId:''};saving.value=false;error.value=''},{flush:'sync'})
 function dialog(value:'date'|'delete'|'abandon'|'note') {
  if(!target.value)return
- mode.value=value;error.value='';date.value=target.value.due||todayIso()
+ mode.value=value;error.value='';date.value=target.value.due||data.today
 }
 async function run(change:(current:()=>boolean)=>void|Promise<void>, kind:'date'|'priority'|'status'|'operation'='operation'):Promise<boolean> {
  const task=target.value, epoch=identityEpoch
@@ -105,7 +104,7 @@ function openAt(event:MouseEvent|KeyboardEvent,task:Task,extra:ContextAction[]=[
  target.value=task;error.value=''
  const ref=actions.source(task.id), disabled=actions.busy(task.id)||saving.value
  source.value={taskId:ref.taskId,subId:ref.subId}
- const today=todayIso(), note=task.workItemType==='note', abandoned=task.status==='已放弃'
+ const today=data.today, note=task.workItemType==='note', abandoned=task.status==='已放弃'
  const hasChildren=task.subs.length>0||data.tasks.some(t=>t.parentTaskId===task.id)
  const statuses: ContextAction[] = note || abandoned ? [] : TASK_MENU_STATUSES
    .map(({ status, label, icon }) => ({

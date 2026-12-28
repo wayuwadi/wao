@@ -17,7 +17,7 @@ const data = useDataStore(),
   session = useSessionStore(),
   ui = useUiStore()
 const now = useNow()
-const today = computed(() => new Date(now.value.getTime() + 8 * 3600000).toISOString().slice(0, 10))
+const today = computed(() => data.today)
 const todayTasks = computed(() =>
   data.tasks
     .filter(

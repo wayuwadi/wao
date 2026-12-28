@@ -47,7 +47,6 @@ import TaskDueDate from '@/components/task/TaskDueDate.vue'
 import TaskSchedulePopover from '@/components/todo/TaskSchedulePopover.vue'
 import TodoSourceMessagePill from '@/components/todo/TodoSourceMessagePill.vue'
 import { deadlineInfo, shiftDay } from '@/utils/taskDeadline'
-import { useToday } from '@/composables/now'
 import { taskExecutionLabel } from '@/utils/taskSchedule'
 import { sortTodoTasks, todoDateLabel, todoTaskDate, todoTaskGroups, todoTimelinePlacement, timelineScheduleRange, TODO_TIMELINE_DAYS, type TodoViewSettings, type TodoDisplaySettings } from '@/utils/todoViewSettings'
 
@@ -91,7 +90,7 @@ const props = defineProps<{ detailId?: string; palette?: TodoPalette; showAbando
 const emit = defineEmits<{ 'update:detailId': [id: string]; closeDetail: []; select: [id: string]; toggle: [id: string]; toggleGroup: [id: string]; add: [groupId: string]; reveal: [id: string]; move: [source: string, target: string | null, side: 'before' | 'inside' | 'after']; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
 const pins=useTaskPinsStore()
-const today = useToday()
+const today = computed(() => data.today)
 const overdue = (task:Task) => deadlineInfo(task.due, today.value, task.status === '已完成').overdue
 const actions = useProjectItemActions(() => props.itemRefs)
 const completionLocked = (id: string) => !!data.movingSubtasks || !!data.movingTask || !!data.taskConflicts[actions.sourceId(id)]

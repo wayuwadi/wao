@@ -1,5 +1,97 @@
-import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
-import { todayIso } from '@/utils/time'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { localTodayIso } from '@/utils/time'
+
+const CURRENT_DAY_FALLBACK_MS = 60_000
+const MIN_MIDNIGHT_DELAY_MS = 50
+
+const todayKey = ref(localTodayIso())
+const readonlyTodayKey: ComputedRef<string> = computed(() => todayKey.value)
+
+let listenersBound = false
+let midnightTimer: ReturnType<typeof setTimeout> | undefined
+let fallbackTimer: ReturnType<typeof setInterval> | undefined
+let scheduledSetTimeout: typeof globalThis.setTimeout | undefined
+let scheduledClearTimeout: typeof globalThis.clearTimeout | undefined
+let scheduledSetInterval: typeof globalThis.setInterval | undefined
+let scheduledClearInterval: typeof globalThis.clearInterval | undefined
+
+/** 计算距离下一个本地午夜 00:00:00.000 的毫秒数。 */
+export function msUntilNextLocalMidnight(now: Date = new Date()): number {
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
+  return Math.max(MIN_MIDNIGHT_DELAY_MS, nextMidnight.getTime() - now.getTime())
+}
+
+function clearMidnightTimer() {
+  if (midnightTimer !== undefined) {
+    ;(scheduledClearTimeout ?? globalThis.clearTimeout)(midnightTimer)
+    midnightTimer = undefined
+  }
+}
+
+function armMidnightTimer(now: Date) {
+  clearMidnightTimer()
+  scheduledSetTimeout = globalThis.setTimeout
+  scheduledClearTimeout = globalThis.clearTimeout
+  midnightTimer = globalThis.setTimeout(() => {
+    midnightTimer = undefined
+    syncCurrentDay()
+  }, msUntilNextLocalMidnight(now))
+}
+
+function armFallbackTimer() {
+  if (fallbackTimer !== undefined && scheduledSetInterval === globalThis.setInterval) return
+  if (fallbackTimer !== undefined) {
+    ;(scheduledClearInterval ?? globalThis.clearInterval)(fallbackTimer)
+    fallbackTimer = undefined
+  }
+  scheduledSetInterval = globalThis.setInterval
+  scheduledClearInterval = globalThis.clearInterval
+  fallbackTimer = globalThis.setInterval(() => {
+    syncCurrentDay()
+  }, CURRENT_DAY_FALLBACK_MS)
+}
+
+function handleWake() {
+  syncCurrentDay()
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  syncCurrentDay()
+}
+
+function bindCurrentDayListeners() {
+  if (listenersBound || typeof window === 'undefined' || typeof document === 'undefined') return
+  listenersBound = true
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('focus', handleWake)
+  window.addEventListener('pageshow', handleWake)
+}
+
+/**
+ * 立刻按当前本机本地时间同步共享自然日，并重设下一个本地午夜与分钟级兜底定时器。
+ *
+ * <p>跨午夜、Mac 合盖睡眠唤醒、窗口切回前台或测试中切换 fake timers 后均通过此入口收敛。
+ */
+export function syncCurrentDay(now: Date = new Date()): string {
+  const next = localTodayIso(now)
+  if (todayKey.value !== next) todayKey.value = next
+  bindCurrentDayListeners()
+  armMidnightTimer(now)
+  armFallbackTimer()
+  return next
+}
+
+/**
+ * 全应用单一响应式本地日期时钟（YYYY-MM-DD）。
+ *
+ * <p>严格按本地时区计算自然日；在下一个本地午夜精确触发刷新，
+ * 同时监听 visibilitychange / focus / pageshow 与分钟级兜底定时器，覆盖合盖睡眠跨日唤醒。
+ */
+export function useCurrentDay(): ComputedRef<string> {
+  syncCurrentDay()
+  return readonlyTodayKey
+}
 
 /**
  * 每隔一段时间自跳的「当前时间」。
@@ -40,14 +132,6 @@ export function useWallClock(now: Ref<Date>, seconds?: Readonly<Ref<boolean>>) {
   })
 }
 
-export function useToday() {
-  const today = ref(todayIso())
-  const refresh = () => { today.value = todayIso() }
-  const timer = setInterval(refresh, 60_000)
-  onMounted(() => window.addEventListener('focus', refresh))
-  onBeforeUnmount(() => {
-    clearInterval(timer)
-    window.removeEventListener('focus', refresh)
-  })
-  return today
+export function useToday(): ComputedRef<string> {
+  return useCurrentDay()
 }

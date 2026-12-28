@@ -8,11 +8,10 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import type { Task } from '@/types'
 import type { ProjectItemRefs } from '@/utils/projectWorkItems'
 import { deadlineInfo } from '@/utils/taskDeadline'
-import { todayIso } from '@/utils/time'
 const props = defineProps<{ items: Task[]; itemRefs: ProjectItemRefs }>()
 const emit = defineEmits<{ close: []; saved: [count: number] }>()
 const data = useDataStore(), session = useSessionStore(), ui = useUiStore()
-const member = session.userId, targetDay = todayIso()
+const member = session.userId, targetDay = data.today
 // Freeze the confirmation scope; later search/filter/sync changes must not add tasks.
 const targets = props.items.filter(t => deadlineInfo(t.due, targetDay, t.status === '已完成').overdue > 0)
   .map(t => ({ id: t.id, title: t.title, due: t.due, ...(props.itemRefs[t.id] ?? { taskId: t.id }) }))

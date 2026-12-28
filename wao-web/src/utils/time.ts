@@ -1,13 +1,18 @@
 /** 活动 / 评论时间戳的记录与展示。 */
 
+const pad = (n: number) => String(n).padStart(2, '0')
+
 /** 记录一个时间点。存 ISO 字符串，展示时再转成相对描述。 */
 /** 统一用带 +08:00 偏移的上海时间写入业务数据，避免不同部署节点显示相差八小时。 */
 export const nowIso = () => new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().replace('Z', '+08:00')
 
-/** 上海时区的今天（YYYY-MM-DD），用于默认截止日期等业务日期。 */
-export const todayIso = () => nowIso().slice(0, 10)
+/** 按本机本地时区格式化自然日（YYYY-MM-DD），避免 toISOString() 在 UTC+8 凌晨回退一天。 */
+export const localTodayIso = (now: Date = new Date()): string =>
+  `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 
-const pad = (n: number) => String(n).padStart(2, '0')
+/** 本地时区的今天（YYYY-MM-DD），用于默认截止日期、相对日期与今日高亮。 */
+export const todayIso = (now: Date = new Date()): string => localTodayIso(now)
+
 const hhmm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()

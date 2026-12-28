@@ -4,7 +4,7 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
 import CalendarDatePicker from '@/components/calendar/CalendarDatePicker.vue'
 import { atMinute, type BusySlot } from '@/utils/agenda'
-import { calendarIso } from '@/utils/calendarRange'
+import { useCurrentDay } from '@/composables/now'
 import type { AgendaEntry, AgendaItem, Mutation } from '@/api/agenda'
 
 const repeatOptions: { value: AgendaEntry['repeat']; label: string }[] = [
@@ -38,7 +38,7 @@ const props = defineProps<{
   save: (change: Mutation) => Promise<void>
 }>()
 const emit = defineEmits<{ close: []; reload: []; task: [start: string, end: string] }>()
-const todayIso = calendarIso(new Date())
+const todayIso = useCurrentDay()
 const titleInputRef = ref<HTMLInputElement | null>(null)
 const original = props.item
 const series = !!original.revision && original.entry.repeat !== 'NONE'

@@ -24,6 +24,7 @@ import {
 } from '@/api/agenda'
 import { atMinute, mergeFeeds, type ExternalMeeting } from '@/utils/agenda'
 import type { CalendarRange } from '@/utils/calendarRange'
+import { localTodayIso } from '@/utils/time'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
 import {
   desktopHost,
@@ -127,11 +128,7 @@ function dayDiff(fromDay: string, toDay: string): number {
 }
 
 function todayIso(): string {
-  const now = new Date()
-  const y = now.getFullYear()
-  const m = String(now.getMonth() + 1).padStart(2, '0')
-  const d = String(now.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
+  return localTodayIso()
 }
 
 function expandLocalAgenda(records: LocalAgendaRecord[], range: CalendarRange): AgendaItem[] {

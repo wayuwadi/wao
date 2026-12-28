@@ -124,6 +124,9 @@ function editList(project?: Project) { editingList.value = project; listDialog.v
 function listSaved(id: string) { listDialog.value = false; selection.value = 'project:' + id }
 watch(() => route.query.list, id => { if (typeof id === 'string' && id) memory.value.selection = 'project:' + id }, { immediate:true })
 const selectedDay = ref(data.today)
+watch(() => data.today, (nextDay, prevDay) => {
+ if (selectedDay.value === prevDay && !route.query.date) selectedDay.value = nextDay
+})
 const nav = [{id:'all',name:'所有'},{id:'today',name:'今天'},{id:'tomorrow',name:'明天'},{id:'week',name:'最近 7 天'},{id:'inbox',name:'收集箱'}]
 watch(() => route.query.scope, value => { if(!route.query.list && typeof value==='string' && (nav.some(item=>item.id===value) || ['completed','abandoned'].includes(value) || value.startsWith('tag:') || value.startsWith('folder:'))) memory.value.selection=value }, { immediate:true })
 watch(() => labels.identity, () => { void labels.load() }, { immediate:true })

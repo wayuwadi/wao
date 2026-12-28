@@ -6,7 +6,6 @@ import { taskExecutionLabel } from '@/utils/taskSchedule'
 import TaskRowLabels from './TaskRowLabels.vue'
 import TaskFollowUpLabel from './TaskFollowUpLabel.vue'
 import { sortByOldestFollowUp } from '@/utils/taskFollowUp'
-import { useToday } from '@/composables/now'
 import { useTaskPinsStore } from '@/stores/taskPins'
 import { useTaskScrollMemory } from '@/composables/taskViewMemory'
 import { useProjectItemActions } from '@/composables/projectItemActions'
@@ -38,7 +37,7 @@ import { isTaskFinished } from '@/utils/projectCompletion'
 const props = defineProps<{ searching?: boolean; oldestFollowUpFirst?: boolean; addProjectId?: string; hideListName?: boolean; stateKey?: string; tasks: Task[]; selectedIds: string[]; showDone: boolean; completionToggle?: boolean; selectionMode?: boolean; allowSidebarDrop?: boolean; projectId?: string; itemRefs?: ProjectItemRefs; contextTasks?: Task[]; tagOptions?: string[] }>()
 const emit = defineEmits<{ select: [id: string]; 'update:showDone': [value: boolean]; 'sidebar-drag': [id: string, event: DragEvent] }>()
 const data = useDataStore()
-const today = useToday()
+const today = computed(() => data.today)
 const order = useTaskOrderStore()
 const pins=useTaskPinsStore()
 const orderScope = computed(() => props.projectId ? `project:${props.projectId}` : 'all')
@@ -47,7 +46,7 @@ const adding = ref<Priority | null>(null)
 const itemActions = useProjectItemActions(() => props.itemRefs)
 const sourceId = itemActions.sourceId
 function quadrantExecutionLabel(task: Task): string {
-  const full = taskExecutionLabel(task, data.today)
+  const full = taskExecutionLabel(task, today.value)
   return full.replace('（未指定时间）', '')
 }
 function locateParent(event: MouseEvent, id: string) {
@@ -98,7 +97,7 @@ const { folded, toggleFold } = useQuadrantFolds(viewScope)
 const sections = computed(() => TASK_QUADRANTS.map((quadrant,index) => {
  const rule=rules.value.value[index]!
  const candidates=new Set(props.tasks.map(t=>t.id))
- const matching=treeRows.value.filter(task=>{ if(!candidates.has(task.id))return false; const ref=props.itemRefs?.[task.id]; return rule.custom ? matchesTaskWorkspaceFilter({...task,pr:task.quadrantPriority},labels.get(ref?.taskId??task.id,ref?.subId).tags,rule,data.today) : task.quadrantPriority===quadrant.priority })
+ const matching=treeRows.value.filter(task=>{ if(!candidates.has(task.id))return false; const ref=props.itemRefs?.[task.id]; return rule.custom ? matchesTaskWorkspaceFilter({...task,pr:task.quadrantPriority},labels.get(ref?.taskId??task.id,ref?.subId).tags,rule,today.value) : task.quadrantPriority===quadrant.priority })
  const roots=new Set(matching.map(task=>task.rootId))
  const visible=treeRows.value.filter(task=>roots.has(task.rootId))
  const foldedRows = foldQuadrantRows(visible, props.searching ? new Set<string>() : folded.value, () => true, t => finished(t))
@@ -364,7 +363,7 @@ function openTaskMenu(event: MouseEvent | KeyboardEvent, id: string) {
               <span v-if="task.unfinishedSubCount" class="save-hint" :title="`仍有 ${task.unfinishedSubCount} 项子项未收尾`">{{ task.unfinishedSubCount }} 项未收尾</span>
               <div class="quadrant-meta">
                 <TaskRowLabels :tags="labels.get(itemActions.source(task.id).taskId, itemActions.source(task.id).subId).tags" />
-                <span v-if="task.start || task.startAt" class="quadrant-execution" :title="taskExecutionLabel(task, data.today)">{{ quadrantExecutionLabel(task) }}</span>
+                <span v-if="task.start || task.startAt" class="quadrant-execution" :title="taskExecutionLabel(task, today)">{{ quadrantExecutionLabel(task) }}</span>
                 <span v-if="task.due" class="quadrant-due" :style="{ color: task.dueColor }">{{ task.dueStr }}</span>
                 <button v-if="task.depth === 0 && itemRefs?.[task.id]?.parentKey" class="quadrant-parent" :title="`定位父任务：${itemRefs[task.id]!.parentTitle}`" @click="locateParent($event, task.id)">↳ {{ itemRefs[task.id]!.parentTitle }}</button>
                 <span v-else-if="task.depth === 0 && !hideListName" class="quadrant-project" :title="task.projName"><i class="ri-inbox-2-line"></i>{{ task.projName }}</span>
