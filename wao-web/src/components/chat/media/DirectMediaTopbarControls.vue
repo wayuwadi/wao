@@ -317,7 +317,8 @@ function watchPeer() {
     display: inline-block;
   }
   .dm-ui .dm-segment > button.dm-seg-btn[type='button'] {
-    padding: 0 9px;
+    gap: 4px;
+    padding: 0 7px;
   }
 }
 

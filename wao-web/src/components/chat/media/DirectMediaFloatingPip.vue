@@ -151,7 +151,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
         <span v-if="!media.screenOn && !media.cameraOn" class="dm-live-dot is-watch" />
       </span>
       <strong class="dm-pip-title">{{ title }}</strong>
-      <DirectMediaSignal :quality="media.quality" :status="media.connection" tone="dark" />
+      <DirectMediaSignal :quality="media.quality" :status="media.connection" tone="dark" align="end" />
     </div>
     <div v-if="preview" class="dm-pip-media">
       <DirectMediaVideo

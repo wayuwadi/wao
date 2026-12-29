@@ -80,7 +80,7 @@ const speakerOptions = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px;
+  padding: 6px 8px;
   color: var(--wao-text);
 }
 

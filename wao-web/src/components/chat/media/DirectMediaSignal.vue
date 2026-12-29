@@ -8,8 +8,9 @@ const props = withDefaults(
     quality: DirectMediaQuality
     status: DirectMediaConnectionStatus
     tone?: 'light' | 'dark'
+    align?: 'start' | 'end'
   }>(),
-  { tone: 'light' },
+  { tone: 'light', align: 'start' },
 )
 
 const bars = computed(() => (props.status === 'connected' ? QUALITY_BARS[props.quality.level] : 0))
@@ -58,7 +59,7 @@ const details = computed(() =>
 <template>
   <span
     class="dm-signal"
-    :class="[`is-${status === 'connected' ? quality.level : status}`, `tone-${tone}`]"
+    :class="[`is-${status === 'connected' ? quality.level : status}`, `tone-${tone}`, `align-${align}`]"
     tabindex="0"
     role="img"
     :aria-label="`网络信号：${headline}`"
@@ -117,6 +118,10 @@ const details = computed(() =>
   background: var(--wao-dm-signal-off);
 }
 
+.dm-signal.tone-dark .dm-signal-bar {
+  background: var(--wao-dm-signal-off-dark);
+}
+
 .dm-signal-bar:nth-child(1) {
   height: 5px;
 }
@@ -129,7 +134,8 @@ const details = computed(() =>
   height: 12px;
 }
 
-.dm-signal-bar.is-on {
+.dm-signal-bar.is-on,
+.dm-signal.tone-dark .dm-signal-bar.is-on {
   background: currentColor;
 }
 
@@ -151,7 +157,8 @@ const details = computed(() =>
 .dm-signal-card {
   position: absolute;
   top: calc(100% + 8px);
-  right: -8px;
+  left: -8px;
+  right: auto;
   z-index: 40;
   display: none;
   flex-direction: column;
@@ -167,6 +174,11 @@ const details = computed(() =>
   line-height: 1.5;
   text-align: left;
   white-space: nowrap;
+}
+
+.dm-signal.align-end .dm-signal-card {
+  left: auto;
+  right: -8px;
 }
 
 .dm-signal-card > strong {

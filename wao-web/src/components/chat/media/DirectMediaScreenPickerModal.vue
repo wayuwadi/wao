@@ -15,6 +15,7 @@ const peerName = computed(() => media.peers[media.picker.roomId]?.name ?? '对�
 const displays = computed(() => media.picker.sources.filter((item) => item.kind === 'display'))
 const windows = computed(() => media.picker.sources.filter((item) => item.kind === 'window'))
 const visibleSources = computed(() => (tab.value === 'display' ? displays.value : windows.value))
+const twoColumns = computed(() => tab.value === 'display' || visibleSources.value.length <= 2)
 const selected = computed(() => media.picker.sources.find((item) => item.id === selectedId.value) ?? null)
 const settingsAvailable = computed(() => canOpenPrivacySettings())
 
@@ -62,7 +63,7 @@ function openSettings() {
     description="对方只能看到你选中的屏幕或窗口，共享期间随时可以一键停止"
     icon="ri-computer-line"
     width="720px"
-    height="min(640px, calc(100dvh - 48px))"
+    height="min(500px, calc(100dvh - 48px))"
     :close-disabled="media.busy === 'screen'"
     @close="media.closeScreenPicker()"
   >
@@ -96,7 +97,7 @@ function openSettings() {
         </div>
         <button
           type="button"
-          class="dm-ctl"
+          class="dm-ctl dm-picker-refresh"
           :disabled="media.picker.loading"
           data-testid="dm-picker-refresh"
           @click="media.refreshScreenSources()"
@@ -135,7 +136,14 @@ function openSettings() {
         <i :class="tab === 'display' ? 'ri-computer-line' : 'ri-window-line'" aria-hidden="true" />
         <span>{{ tab === 'display' ? '没有找到可共享的屏幕' : '没有找到可共享的应用窗口' }}</span>
       </div>
-      <div v-else class="dm-picker-grid" role="listbox" :aria-label="tab === 'display' ? '屏幕' : '应用窗口'">
+      <div
+        v-else
+        class="dm-picker-grid"
+        :class="{ 'is-two-col': twoColumns }"
+        role="listbox"
+        :aria-label="tab === 'display' ? '屏幕' : '应用窗口'"
+        data-testid="dm-picker-grid"
+      >
         <button
           v-for="source in visibleSources"
           :key="source.id"
@@ -180,18 +188,26 @@ function openSettings() {
 
 <style scoped>
 .dm-picker {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   min-height: 0;
-  padding: 16px 26px 20px;
+  overflow: hidden;
+  padding: 16px 26px 12px;
 }
 
 .dm-picker-toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.dm-ui .dm-picker-toolbar > button.dm-picker-refresh[type='button'] {
+  min-height: 34px;
+  padding: 0 12px;
 }
 
 .dm-picker-tabs {
@@ -234,17 +250,32 @@ function openSettings() {
   min-width: 18px;
   padding: 0 5px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-sub-2);
-  color: var(--wao-text-3);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
+.dm-picker-tab.is-active .dm-picker-count {
+  background: var(--wao-bg-sub-2);
+  color: var(--wao-text-2);
+}
+
 .dm-picker-grid {
+  flex: 1;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-content: start;
   gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+
+.dm-picker-grid.is-two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .dm-ui .dm-picker-grid > button.dm-picker-card[type='button'] {

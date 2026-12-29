@@ -338,6 +338,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 
 .dm-stage.is-immersive.is-drawer-open {
   right: var(--dm-drawer-width);
+  border-right: 1px solid var(--wao-line);
   box-shadow: var(--wao-dm-drawer-shadow);
 }
 

@@ -24,7 +24,7 @@
 .im * {
   box-sizing: border-box;
 }
-.im button:not(.wao-button) {
+.im button:not(.wao-button, .wao-select-trigger, .wao-select-option) {
   background: none;
   color: inherit;
   border: 0;
@@ -35,10 +35,10 @@
   opacity: 0.52;
   cursor: default;
 }
-.im button:not(.wao-button):not(:disabled):hover {
+.im button:not(.wao-button, .wao-select-trigger, .wao-select-option):not(:disabled):hover {
   color: var(--ink);
 }
-.im button:not(.wao-button):focus-visible,
+.im button:not(.wao-button, .wao-select-trigger, .wao-select-option):focus-visible,
 .im :is(input, textarea):focus-visible {
   outline: 2px solid var(--tone);
   outline-offset: -2px;

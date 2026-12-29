@@ -10,6 +10,7 @@ import DirectMediaCompanionBar from '@/components/chat/media/DirectMediaCompanio
 import DirectMediaFloatingPip from '@/components/chat/media/DirectMediaFloatingPip.vue'
 import DirectMediaScreenPickerModal from '@/components/chat/media/DirectMediaScreenPickerModal.vue'
 import DirectMediaScreenStage from '@/components/chat/media/DirectMediaScreenStage.vue'
+import DirectMediaSignal from '@/components/chat/media/DirectMediaSignal.vue'
 import DirectMediaTopbarControls from '@/components/chat/media/DirectMediaTopbarControls.vue'
 import { resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
 import { useSessionStore } from '@/stores/session'
@@ -192,6 +193,7 @@ describe('双人私聊伴随媒体界面', () => {
     expect(push).toHaveBeenCalledWith({ path: '/communication', query: { room: ROOM } })
     await wrapper.get('[data-testid="dm-pip-stop"]').trigger('click')
     expect(stopAll).toHaveBeenCalledWith('user')
+    expect(wrapper.get('[data-testid="dm-signal"]').classes()).toContain('align-end')
 
     const handle = wrapper.get('.dm-pip-handle')
     const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
@@ -244,24 +246,66 @@ describe('双人私聊伴随媒体界面', () => {
       forceTakeover: false,
       sources: [
         { id: 'display-1', kind: 'display', title: '内建视网膜显示器', width: 2880, height: 1800 },
+        { id: 'display-2', kind: 'display', title: 'Studio Display', width: 5120, height: 2880 },
         { id: 'window-9', kind: 'window', title: 'RoomThread.vue', appName: 'Cursor', width: 1600, height: 1000 },
+        { id: 'window-10', kind: 'window', title: 'WAO 设计规范', appName: 'Safari', width: 1440, height: 900 },
+        { id: 'window-11', kind: 'window', title: '伴随摄像头 · 视觉稿', appName: 'Figma', width: 1600, height: 1000 },
       ],
     }
     await flushPromises()
     expect(wrapper.get('h2').text()).toBe('选择要共享给娃弟的内容')
-    expect(wrapper.get('[data-testid="dm-picker-tab-display"]').text()).toContain('1')
+    expect(wrapper.get('[data-testid="dm-picker-tab-display"]').text()).toContain('2')
+    expect(wrapper.get('[data-testid="dm-picker-grid"]').classes()).toContain('is-two-col')
     expect(wrapper.find('[data-testid="dm-picker-source-window-9"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="dm-picker-start"]').attributes('disabled')).toBeDefined()
     await wrapper.get('[data-testid="dm-picker-tab-window"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-picker-grid"]').classes()).not.toContain('is-two-col')
     await wrapper.get('[data-testid="dm-picker-source-window-9"]').trigger('click')
     expect(wrapper.get('[data-testid="dm-picker-source-window-9"]').attributes('aria-selected')).toBe('true')
     expect(wrapper.text()).toContain('Cursor · 1600×1000')
     await wrapper.get('[data-testid="dm-picker-start"]').trigger('click')
     expect(choose).toHaveBeenCalledWith(expect.objectContaining({ id: 'window-9' }))
 
+    // 应用窗口 <= 2 项时同样收敛为 2 列避免右侧空列
+    store.picker = {
+      ...store.picker,
+      sources: [
+        { id: 'window-9', kind: 'window', title: 'RoomThread.vue', appName: 'Cursor', width: 1600, height: 1000 },
+      ],
+    }
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-picker-grid"]').classes()).toContain('is-two-col')
+
     store.picker = { ...store.picker, sources: [], error: 'denied' }
     await flushPromises()
     expect(wrapper.get('[data-testid="dm-picker-guide"]').text()).toContain('屏幕与系统录音')
     wrapper.unmount()
+  })
+
+  it('网络信号微标：默认 align=start 防左缘裁切，支持 align=end 与深色弱网未亮条', () => {
+    const startSignal = mount(DirectMediaSignal, {
+      props: { quality: { level: 'fair', rttMs: 220, lossPct: 3.5, fps: 18 }, status: 'connected', tone: 'dark' },
+    })
+    const root = startSignal.get('[data-testid="dm-signal"]')
+    expect(root.classes()).toContain('align-start')
+    expect(root.classes()).toContain('tone-dark')
+    expect(root.classes()).toContain('is-fair')
+    expect(startSignal.findAll('.dm-signal-bar')).toHaveLength(3)
+    expect(startSignal.findAll('.dm-signal-bar.is-on')).toHaveLength(2)
+    expect(startSignal.text()).toContain('网络一般')
+    expect(startSignal.text()).toContain('220 毫秒')
+    startSignal.unmount()
+
+    const endSignal = mount(DirectMediaSignal, {
+      props: { quality: { level: 'poor', rttMs: 480, lossPct: 11, fps: 8 }, status: 'connected', align: 'end' },
+    })
+    expect(endSignal.get('[data-testid="dm-signal"]').classes()).toContain('align-end')
+    expect(endSignal.findAll('.dm-signal-bar.is-on')).toHaveLength(1)
+    endSignal.unmount()
+  })
+
+  it('communication.css 精确排除 WaoSelect 触发器与选项，避免聊天区按钮重置清空边框底色且不提升权重', () => {
+    const css = readFileSync(resolve(mediaDir, '../../../styles/communication.css'), 'utf8')
+    expect(css).toContain('.im button:not(.wao-button, .wao-select-trigger, .wao-select-option)')
   })
 })

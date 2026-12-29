@@ -376,6 +376,15 @@ function stop() {
   gap: 6px;
 }
 
+@container dm-companion (max-width: 780px) {
+  .dm-companion-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+}
+
 @container dm-companion (max-width: 640px) {
   .dm-tile {
     width: 168px;
@@ -390,6 +399,7 @@ function stop() {
     height: 68px;
   }
   .dm-companion-bar {
+    display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .dm-companion-reactions {
