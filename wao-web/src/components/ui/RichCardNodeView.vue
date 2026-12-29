@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { NodeViewWrapper, type NodeViewProps } from '@tiptap/vue-3'
+import { closeHistory } from '@tiptap/pm/history'
 import { fetchDrawing, renameDrawing } from '@/api/drawings'
 import { renderDrawingSnapshotBlob } from '@/utils/drawingImageExport'
 import SettingsDialogShell from './SettingsDialogShell.vue'
@@ -9,6 +10,12 @@ import { apiUploadImage } from '@/api/board'
 import { http } from '@/api/http'
 import { isPlayableVideo } from '@/utils/chatFilePreview'
 import VideoPreviewPlayer from '@/components/files/VideoPreviewPlayer.vue'
+import {
+  DRAWING_CARD_HEIGHT_DEFAULT,
+  DRAWING_CARD_HEIGHT_MAX,
+  DRAWING_CARD_HEIGHT_MIN,
+  parseDrawingCardHeight,
+} from './tableCellStyle'
 
 const DrawingsView = defineAsyncComponent(() => import('@/views/DrawingsView.vue').then(module => module.default))
 const editing = ref(false), closing = ref(false), closeError = ref('')
@@ -30,6 +37,8 @@ const inNote = computed(() => {
   return typeof attrs === 'object' && attrs['data-note-drawings'] === 'true'
 })
 const drawingZoom = ref(false)
+const fullscreenTriggerEl = ref<HTMLButtonElement | null>(null)
+const drawingPreviewEl = ref<HTMLElement | null>(null)
 const attrs = computed(() => props.node.attrs)
 const kind = computed(() => props.node.type.name)
 const icon = computed(() => ({
@@ -38,6 +47,7 @@ const icon = computed(() => ({
 }[kind.value] ?? 'ri-file-line'))
 const liveTitle = ref(''), liveSnapshot = ref(''), linkedDocument = ref(false)
 const label = computed(() => liveTitle.value || attrs.value.title || attrs.value.name || (kind.value === 'drawingCard' ? '未命名画板' : attrs.value.url))
+const previewImageSrc = computed(() => liveSnapshot.value || String(attrs.value.snapshot || ''))
 const href = computed(() => {
   // 分享页没有登录态，也不应直接内嵌受保护的音视频流；统一落到带确认的文件下载页。
   if (!props.editor.isEditable && kind.value === 'mediaCard' && attrs.value.id) {
@@ -45,6 +55,99 @@ const href = computed(() => {
   }
   return attrs.value.url || (attrs.value.id ? `/files/${encodeURIComponent(attrs.value.id)}` : '#')
 })
+
+const persistedHeight = computed(() => parseDrawingCardHeight(attrs.value.height))
+const draggingHeight = ref<number | null>(null)
+const resizing = ref(false)
+const displayHeight = computed(() => draggingHeight.value ?? persistedHeight.value)
+const stageHeightStyle = computed<Record<string, string | undefined>>(() =>
+  displayHeight.value ? { height: `${displayHeight.value}px` } : {},
+)
+const effectiveHeightValue = computed(() => displayHeight.value ?? DRAWING_CARD_HEIGHT_DEFAULT)
+
+function clampHeight(raw: number): number {
+  return Math.max(DRAWING_CARD_HEIGHT_MIN, Math.min(DRAWING_CARD_HEIGHT_MAX, Math.round(raw)))
+}
+
+function commitHeight(nextHeight: number | null) {
+  if (!props.editor.isEditable) return
+  const normalized = nextHeight === null ? null : clampHeight(nextHeight)
+  if (normalized === persistedHeight.value) return
+  const pos = typeof props.getPos === 'function' ? props.getPos() : undefined
+  if (typeof pos === 'number' && props.editor?.view) {
+    props.editor.view.dispatch(closeHistory(props.editor.state.tr))
+    const tr = props.editor.state.tr.setNodeMarkup(pos, undefined, {
+      ...props.node.attrs,
+      height: normalized,
+    })
+    props.editor.view.dispatch(tr)
+    props.editor.view.dispatch(closeHistory(props.editor.state.tr))
+    return
+  }
+  props.updateAttributes({ height: normalized })
+}
+
+let resizeStartY = 0
+let resizeStartHeight = DRAWING_CARD_HEIGHT_DEFAULT
+
+function onResizePointerMove(event: PointerEvent) {
+  if (!resizing.value) return
+  draggingHeight.value = clampHeight(resizeStartHeight + (event.clientY - resizeStartY))
+}
+
+function stopResize(commit: boolean) {
+  if (!resizing.value) return
+  resizing.value = false
+  window.removeEventListener('pointermove', onResizePointerMove)
+  window.removeEventListener('pointerup', onResizePointerUp)
+  window.removeEventListener('pointercancel', onResizePointerCancel)
+  const finalHeight = draggingHeight.value
+  draggingHeight.value = null
+  if (commit && finalHeight !== null) {
+    commitHeight(finalHeight)
+  }
+}
+
+function onResizePointerUp() {
+  stopResize(true)
+}
+
+function onResizePointerCancel() {
+  stopResize(false)
+}
+
+function startResize(event: PointerEvent) {
+  if (!props.editor.isEditable) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const measured = drawingPreviewEl.value?.getBoundingClientRect().height || 0
+  resizeStartHeight = persistedHeight.value ?? (measured >= DRAWING_CARD_HEIGHT_MIN ? Math.round(measured) : DRAWING_CARD_HEIGHT_DEFAULT)
+  resizeStartY = event.clientY
+  draggingHeight.value = resizeStartHeight
+  resizing.value = true
+  window.addEventListener('pointermove', onResizePointerMove)
+  window.addEventListener('pointerup', onResizePointerUp)
+  window.addEventListener('pointercancel', onResizePointerCancel)
+}
+
+function onResizeHandleKeydown(event: KeyboardEvent) {
+  if (!props.editor.isEditable) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    commitHeight(effectiveHeightValue.value + 24)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    commitHeight(effectiveHeightValue.value - 24)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    commitHeight(null)
+  }
+}
+
+function resetHeight() {
+  if (!props.editor.isEditable) return
+  commitHeight(null)
+}
+
 const previewOpen = ref(false), previewLoading = ref(false), previewError = ref(''), previewText = ref(''), previewUrl = ref('')
 const previewKind = computed(() => {
   const name = String(attrs.value.name || attrs.value.title || '').toLowerCase()
@@ -83,6 +186,7 @@ let disposed = false
 let objectUrl = ''
 async function refreshDrawingSnapshot(persist = false) {
   if (refreshPromise) await refreshPromise
+  if (disposed) return
   refreshPromise = renderDrawing(persist)
   try { await refreshPromise } finally { refreshPromise = null }
 }
@@ -119,11 +223,16 @@ async function renderDrawing(persist: boolean) {
     refreshing.value = false
   }
 }
-watch(() => [kind.value, attrs.value.id], () => {
+watch(() => `${kind.value}:${String(attrs.value.id ?? '')}`, () => {
   liveTitle.value = ''; liveSnapshot.value = ''; linkedDocument.value = false
   if (kind.value === 'drawingCard' && props.editor.isEditable) void refreshDrawingSnapshot()
 }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; if (objectUrl) URL.revokeObjectURL(objectUrl); closePreview() })
+onBeforeUnmount(() => {
+  disposed = true
+  stopResize(false)
+  if (objectUrl) URL.revokeObjectURL(objectUrl)
+  closePreview()
+})
 const naming = ref(false), renaming = ref(false), titleDraft = ref(''), titleError = ref('')
 const titleInput = ref<HTMLInputElement>()
 async function editTitle() {
@@ -143,22 +252,114 @@ async function saveTitle() {
   } catch { titleError.value = '名称保存失败，请重试' }
   finally { renaming.value = false; if (titleError.value) { await nextTick(); titleInput.value?.focus() } }
 }
-function showDrawingPreview() { if (inNote.value && !props.editor.isEditable && attrs.value.snapshot) drawingZoom.value = true }
+function showDrawingPreview() { if (inNote.value && !props.editor.isEditable && previewImageSrc.value) drawingZoom.value = true }
+function openDrawingFullscreen() { if (previewImageSrc.value) drawingZoom.value = true }
+function closeDrawingFullscreen() {
+  drawingZoom.value = false
+  void nextTick(() => fullscreenTriggerEl.value?.focus({ preventScroll: true }))
+}
 function openDrawing() { if (props.editor.isEditable) editing.value = true }
 </script>
 
 <template>
-  <NodeViewWrapper class="rich-card" :class="kind" contenteditable="false">
+  <NodeViewWrapper class="rich-card" :class="[kind, { 'is-resizing': resizing }]" contenteditable="false">
     <template v-if="kind === 'drawingCard'">
-      <div class="drawing-preview" :role="props.editor.isEditable || inNote && attrs.snapshot ? 'button' : undefined" :tabindex="props.editor.isEditable || inNote && attrs.snapshot ? 0 : undefined" :aria-label="props.editor.isEditable ? `画板：${label}，双击编辑` : `查看画板：${label}`" :title="props.editor.isEditable ? '双击编辑画板' : undefined" @click.stop="showDrawingPreview" @dblclick.stop="openDrawing" @keydown.enter.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()" @keydown.space.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()">
-        <img v-if="liveSnapshot || attrs.snapshot" :src="liveSnapshot || attrs.snapshot" :alt="label" />
-        <div v-else class="drawing-placeholder"><i :class="icon" />{{ refreshing ? '' : '空白画板' }}</div>
+      <div class="drawing-stage">
+        <div
+          ref="drawingPreviewEl"
+          class="drawing-preview"
+          :class="{ 'has-custom-height': Boolean(displayHeight) }"
+          :style="stageHeightStyle"
+          :role="props.editor.isEditable || inNote && previewImageSrc ? 'button' : undefined"
+          :tabindex="props.editor.isEditable || inNote && previewImageSrc ? 0 : undefined"
+          :aria-label="props.editor.isEditable ? `画板：${label}，双击编辑` : `查看画板：${label}`"
+          :title="props.editor.isEditable ? '双击编辑画板' : undefined"
+          @click.stop="showDrawingPreview"
+          @dblclick.stop="openDrawing"
+          @keydown.enter.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()"
+          @keydown.space.prevent="props.editor.isEditable ? openDrawing() : showDrawingPreview()"
+        >
+          <img v-if="previewImageSrc" :src="previewImageSrc" :alt="label" draggable="false" />
+          <div v-else class="drawing-placeholder"><i :class="icon" />{{ refreshing ? '' : '空白画板' }}</div>
+        </div>
+
+        <div
+          v-if="props.editor.isEditable || previewImageSrc"
+          class="drawing-hover-capsule"
+          role="toolbar"
+          aria-label="画板快捷操作"
+          @click.stop
+          @dblclick.stop
+        >
+          <button
+            v-if="props.editor.isEditable"
+            type="button"
+            class="drawing-capsule-btn"
+            aria-label="快速编辑画板"
+            title="快速编辑"
+            @pointerdown.stop
+            @click.stop="openDrawing"
+          >
+            <i class="ri-edit-line" aria-hidden="true" />
+            <span>快速编辑</span>
+          </button>
+          <button
+            v-if="previewImageSrc"
+            ref="fullscreenTriggerEl"
+            type="button"
+            class="drawing-capsule-btn"
+            aria-label="全屏放大画板"
+            title="全屏放大"
+            @pointerdown.stop
+            @click.stop="openDrawingFullscreen"
+          >
+            <i class="ri-fullscreen-line" aria-hidden="true" />
+            <span>全屏放大</span>
+          </button>
+          <button
+            v-if="props.editor.isEditable && attrs.id"
+            type="button"
+            class="drawing-capsule-btn"
+            aria-label="刷新画板预览"
+            title="刷新"
+            :disabled="refreshing"
+            @pointerdown.stop
+            @click.stop="refreshDrawingSnapshot(false)"
+          >
+            <i class="ri-refresh-line" :class="{ 'is-spinning': refreshing }" aria-hidden="true" />
+            <span>刷新</span>
+          </button>
+        </div>
+
+        <span v-if="resizing && displayHeight" class="drawing-height-badge" aria-live="polite">
+          {{ displayHeight }} px
+        </span>
       </div>
+
+      <div
+        v-if="props.editor.isEditable"
+        class="drawing-resize-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="拖拽调整画板卡片高度"
+        :aria-valuemin="DRAWING_CARD_HEIGHT_MIN"
+        :aria-valuemax="DRAWING_CARD_HEIGHT_MAX"
+        :aria-valuenow="effectiveHeightValue"
+        title="按住上下拖拽调整高度，双击恢复默认"
+        tabindex="0"
+        draggable="false"
+        @pointerdown.stop="startResize"
+        @dblclick.stop="resetHeight"
+        @keydown="onResizeHandleKeydown"
+      >
+        <span class="drawing-resize-pill" aria-hidden="true" />
+      </div>
+
       <div class="drawing-caption">
         <input v-if="naming" ref="titleInput" v-model="titleDraft" aria-label="草图名称" maxlength="128" :disabled="renaming" @blur="saveTitle" @keydown.enter.prevent="!$event.isComposing && saveTitle()" @keydown.esc.stop.prevent="naming = false" />
         <button v-else-if="props.editor.isEditable && !linkedDocument" type="button" title="点击修改草图名称" @click="editTitle">{{ label }}</button>
         <span v-else>{{ label }}</span>
-        <button v-if="inNote && props.editor.isEditable" type="button" @pointerdown.stop @mousedown.stop.prevent @click.stop="openDrawing">继续画</button>
+        <button v-if="inNote && props.editor.isEditable" type="button" @pointerdown.stop @click.stop="openDrawing">继续画</button>
         <small v-if="titleError" role="alert">{{ titleError }}</small>
       </div>
     </template>
@@ -192,8 +393,8 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
       <iframe v-else-if="previewUrl" class="file-preview-frame" :src="previewUrl" :title="String(label)" sandbox="allow-scripts allow-same-origin"></iframe>
       <template #footer><span v-if="previewKind === 'docx'">Word 文件显示文字内容，完整排版请下载查看。</span><a :href="`/api/files/${encodeURIComponent(attrs.id)}/download`" download>下载原文件</a></template>
     </SettingsDialogShell>
-    <SettingsDialogShell v-if="drawingZoom" :title="String(label)" width="1080px" @close="drawingZoom = false">
-      <img class="file-preview-image" :src="attrs.snapshot" :alt="String(label)" />
+    <SettingsDialogShell v-if="drawingZoom" :title="String(label)" width="1080px" @close="closeDrawingFullscreen">
+      <img class="file-preview-image" :src="previewImageSrc" :alt="String(label)" />
     </SettingsDialogShell>
     <SettingsDialogShell v-if="editing" :title="String(label)" description="在正文中编辑画板，完成后保存并更新预览" width="1400px" height="calc(100dvh - 32px)" :close-disabled="closing" @close="finishDrawing">
       <DrawingsView ref="canvasView" :drawing-id="String(attrs.id)" embedded />
@@ -210,12 +411,150 @@ function openDrawing() { if (props.editor.isEditable) editing.value = true }
 .file-preview-image { display:block; max-width:100%; max-height:60vh; margin:auto; object-fit:contain; }
 .rich-card.fileCard { display:inline-block; vertical-align:top; width:min(100%, 360px); margin:4px 8px 4px 0; }
 .fileCard .rich-card-main { padding:var(--wao-space-1); gap:var(--wao-space-1); }
-.drawing-preview { cursor: default; }
+.drawing-stage {
+  position: relative;
+  background-color: var(--wao-drawing-card-canvas-bg);
+  background-image: radial-gradient(var(--wao-drawing-card-dot) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.drawing-preview {
+  cursor: default;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  padding: var(--wao-space-1);
+  box-sizing: border-box;
+  overflow: hidden;
+}
 .drawing-preview[role=button] { cursor: pointer; }
 .drawing-preview:focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
-.drawing-preview img { display: block; width: 100%; max-height: 320px; object-fit: contain; background: var(--wao-bg-soft); }
-.drawing-placeholder { display: grid; place-content: center; min-height: 120px; color: var(--wao-text-weak); }
-.drawing-caption { display: flex; flex-direction: column; align-items: center; padding: var(--wao-space-2); text-align: center; }
+.drawing-preview img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border-radius: var(--wao-radius-control);
+}
+.drawing-preview.has-custom-height img {
+  height: 100%;
+  max-height: none;
+}
+.drawing-placeholder { display: grid; place-content: center; gap: 6px; min-height: 140px; color: var(--wao-text-3); }
+.drawing-hover-capsule {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 20px);
+  padding: 3px;
+  border: 1px solid var(--wao-drawing-card-capsule-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-drawing-card-capsule-bg);
+  box-shadow: var(--wao-shadow-pop);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.rich-card.drawingCard:hover .drawing-hover-capsule,
+.rich-card.drawingCard:focus-within .drawing-hover-capsule,
+.rich-card.drawingCard.is-resizing .drawing-hover-capsule {
+  opacity: 1;
+  transform: translateY(0);
+}
+@media (hover: none), (pointer: coarse) {
+  .drawing-hover-capsule {
+    opacity: 1;
+    transform: none;
+  }
+}
+.drawing-capsule-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.drawing-capsule-btn:hover:not(:disabled) {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+.drawing-capsule-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--wao-focus-ring);
+}
+.drawing-capsule-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.drawing-capsule-btn .is-spinning {
+  animation: drawingSpin 0.9s linear infinite;
+}
+@keyframes drawingSpin {
+  to { transform: rotate(360deg); }
+}
+.drawing-height-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 2px 9px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-doc-toast-bg);
+  color: var(--wao-doc-toast-text);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.drawing-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  border-top: 1px solid var(--wao-line);
+  background: var(--wao-drawing-card-handle-bg);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background-color 0.14s ease;
+}
+.drawing-resize-handle:hover,
+.drawing-resize-handle:focus-visible,
+.rich-card.is-resizing .drawing-resize-handle {
+  background: var(--wao-drawing-card-handle-hover);
+  outline: none;
+}
+.drawing-resize-pill {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-drawing-card-grip-bar);
+  transition: background-color 0.14s ease, width 0.14s ease;
+}
+.drawing-resize-handle:hover .drawing-resize-pill,
+.drawing-resize-handle:focus-visible .drawing-resize-pill,
+.rich-card.is-resizing .drawing-resize-pill {
+  width: 48px;
+  background: var(--wao-primary);
+}
+.drawing-caption { display: flex; flex-direction: column; align-items: center; padding: var(--wao-space-1) var(--wao-space-2); text-align: center; border-top: 1px solid var(--wao-line); background: var(--wao-bg-card); }
 .drawing-caption button,.drawing-caption input { max-width: 100%; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text); font: inherit; text-align: center; padding: var(--wao-space-1); }
 .drawing-caption button { cursor: text; overflow-wrap: anywhere; }
 .drawing-caption button:hover { background: var(--wao-bg-hover); }

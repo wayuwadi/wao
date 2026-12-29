@@ -7,7 +7,11 @@ export function portableClipboardHtml(html: string): string {
   root.innerHTML = sanitizeContentHtml(html)
   root.querySelectorAll('ul,ol').forEach((node) => node.setAttribute('style', `padding-left:24px;list-style-type:${node.tagName === 'OL' ? 'decimal' : 'disc'};margin:8px 0`))
   root.querySelectorAll('pre').forEach((node) => node.setAttribute('style', 'white-space:pre-wrap;font-family:monospace'))
-  root.querySelectorAll('table,td,th').forEach((node) => node.setAttribute('style', 'border:1px solid #bbb;border-collapse:collapse;padding:6px'))
+  root.querySelectorAll('table,td,th').forEach((node) => {
+    const align = node.getAttribute('data-cell-align') || (node as HTMLElement).style?.textAlign
+    const alignDecl = align && /^(?:left|center|right)$/i.test(align.trim()) ? `;text-align:${align.trim().toLowerCase()}` : ''
+    node.setAttribute('style', `border:1px solid #bbb;border-collapse:collapse;padding:6px${alignDecl}`)
+  })
   root.querySelectorAll('img').forEach((node) => {
     const full = node.dataset.fullSrc
     if (full && /^(?:https:\/\/wao\.wayuwa\.cn)?\/api\/images\/[A-Za-z0-9_-]+\/raw$/.test(full)

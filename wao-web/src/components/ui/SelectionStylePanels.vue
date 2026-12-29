@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { DOC_HIGHLIGHT_COLORS, DOC_TEXT_COLORS, type DocColorKey } from './docPalette'
+import { TABLE_CELL_BG_OPTIONS, type TableCellBgKey } from './tableCellStyle'
 import type { BlockConvertType } from '@/utils/editorBlockActions'
 
-export type SelectionSubmenuKind = 'block' | 'color' | null
+export type SelectionSubmenuKind = 'block' | 'color' | 'tableBg' | null
 
 const props = withDefaults(
   defineProps<{
@@ -15,6 +16,7 @@ const props = withDefaults(
     currentBlockType?: BlockConvertType | null
     activeTextKey?: DocColorKey | null
     activeHighlightKey?: DocColorKey | null
+    activeTableBg?: TableCellBgKey | null | undefined
   }>(),
   {
     boundaryEl: null,
@@ -23,6 +25,7 @@ const props = withDefaults(
     currentBlockType: 'paragraph',
     activeTextKey: null,
     activeHighlightKey: null,
+    activeTableBg: undefined,
   },
 )
 
@@ -31,6 +34,7 @@ const emit = defineEmits<{
   'select-block': [type: BlockConvertType]
   'select-text-color': [value: string | null]
   'select-highlight-color': [value: string | null]
+  'select-table-bg': [value: TableCellBgKey | null]
 }>()
 
 const panelEl = ref<HTMLElement | null>(null)
@@ -53,8 +57,8 @@ function updatePosition() {
   if (!props.kind || !anchor || !panel) return
   const rect = anchor.getBoundingClientRect()
   const panelRect = panel.getBoundingClientRect()
-  const width = panelRect.width || (props.kind === 'color' ? 252 : 172)
-  const height = panelRect.height || (props.kind === 'color' ? 140 : 250)
+  const width = panelRect.width || (props.kind === 'color' ? 252 : props.kind === 'tableBg' ? 232 : 172)
+  const height = panelRect.height || (props.kind === 'color' ? 140 : props.kind === 'tableBg' ? 80 : 250)
   const edge = 8
   const spaceBelow = window.innerHeight - rect.bottom - edge
   const spaceAbove = rect.top - edge
@@ -130,7 +134,7 @@ defineExpose({ contains: (node: Node | null) => !!(node && panelEl.value?.contai
       :class="`is-${kind}`"
       :style="panelStyle"
       role="dialog"
-      :aria-label="kind === 'block' ? '切换段落与标题类型' : '文字颜色与荧光高亮'"
+      :aria-label="kind === 'block' ? '切换段落与标题类型' : kind === 'tableBg' ? '单元格 6 档柔色底纹' : '文字颜色与荧光高亮'"
       @mousedown.prevent
       @keydown.esc.stop.prevent="emit('close')"
     >
@@ -214,6 +218,27 @@ defineExpose({ contains: (node: Node | null) => !!(node && panelEl.value?.contai
           </div>
         </div>
       </div>
+
+      <div v-else-if="kind === 'tableBg'" class="sel-table-bg-panel">
+        <div class="sel-color-label">单元格底纹</div>
+        <div class="sel-table-bg-row" role="group" aria-label="表格单元格 6 档柔色底纹">
+          <button
+            v-for="item in TABLE_CELL_BG_OPTIONS"
+            :key="item.key ?? 'none'"
+            type="button"
+            class="sel-swatch sel-table-bg-swatch"
+            :class="{ active: activeTableBg === item.key, 'is-none': item.key === null }"
+            :title="item.label"
+            :aria-label="`单元格底纹：${item.label}`"
+            :aria-pressed="activeTableBg === item.key"
+            :style="item.token ? { backgroundColor: `var(${item.token})` } : undefined"
+            @click="emit('select-table-bg', item.key)"
+          >
+            <i v-if="item.key === null" class="ri-prohibited-2-line" aria-hidden="true" />
+            <span v-else aria-hidden="true">A</span>
+          </button>
+        </div>
+      </div>
     </div>
   </Teleport>
 </template>
@@ -237,10 +262,38 @@ defineExpose({ contains: (node: Node | null) => !!(node && panelEl.value?.contai
   width: 172px;
 }
 
-.selection-style-panel.is-color {
+.selection-style-panel.is-color,
+.selection-style-panel.is-tableBg {
   width: max-content;
   max-width: calc(100vw - 16px);
   padding: 10px;
+}
+
+.sel-table-bg-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sel-table-bg-row {
+  display: grid;
+  grid-template-columns: repeat(6, 30px);
+  gap: 6px;
+}
+
+.sel-table-bg-swatch {
+  width: 30px;
+  height: 30px;
+}
+
+.sel-table-bg-swatch.is-none {
+  background: var(--wao-bg-card);
+  color: var(--wao-text-3);
+}
+
+.sel-table-bg-swatch span {
+  color: var(--wao-text);
+  font-weight: 600;
 }
 
 .sel-block-list {

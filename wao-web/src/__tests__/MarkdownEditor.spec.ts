@@ -212,7 +212,14 @@ describe('代码块', () => {
     expect(w.get('.hljs-string').text()).toBe("'<tag>'")
     expect(w.get('pre code').text()).toBe(source)
     const original = e.getJSON()
-    await w.get('select[aria-label="代码语言"]').setValue('plaintext')
+    await w.get('button[aria-label="代码语言"]').trigger('click')
+    await nextTick()
+    const langInput = document.querySelector<HTMLInputElement>('.code-lang-search')!
+    langInput.value = 'plaintext'
+    langInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    langInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
     expect(w.find('.hljs-keyword').exists()).toBe(false)
     expect(e.getJSON().content?.[0]?.attrs?.language).toBe('plaintext')
     expect(e.state.doc.textContent).toBe(source)
@@ -232,7 +239,7 @@ describe('代码块', () => {
     const w = await mountEditor({ modelValue: '```sql\nSELECT 1;\n```', readonly: true })
     const e = (w.vm as unknown as { editor: Editor }).editor
     const original = e.getJSON()
-    expect(w.find('select[aria-label="代码语言"]').exists()).toBe(false)
+    expect(w.find('button[aria-label="代码语言"]').exists()).toBe(false)
     await w.get('[aria-label="复制代码"]').trigger('click'); await flushPromises()
     expect(w.text()).toContain('复制失败，请重试')
     await w.get('[aria-label="复制代码"]').trigger('click'); await flushPromises()
@@ -3037,7 +3044,15 @@ it.each([false, true])('compact=%s 的斜线菜单支持代码编辑及保存回
   expect(e.isActive('codeBlock')).toBe(true)
   expect(e.getText().trim()).toBe('')
   await nextTick()
-  await w.get('select[aria-label="代码语言"]').setValue('javascript')
+  await w.get('button[aria-label="代码语言"]').trigger('click')
+  await nextTick()
+  const langInput = document.querySelector<HTMLInputElement>('.code-lang-search')!
+  langInput.value = 'javascript'
+  langInput.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  langInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await nextTick()
+  e.commands.focus()
   e.commands.insertContent('/code')
   await nextTick()
   expect(document.querySelector('.slash-menu')).toBeNull()

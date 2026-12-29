@@ -109,7 +109,25 @@ import { renderDrawingSnapshotBlob } from '@/utils/drawingImageExport'
 import type { FileItem, RichDocContent, RichDocNode } from '@/types'
 import { copyText } from '@/utils/clipboard'
 import { registerEditorFlush } from '@/utils/editorFlushRegistry'
-import { Callout, Column, createColumns, createDocumentTable, createResourceCards, MermaidBlock } from './richEditorExtensions'
+import {
+  Callout,
+  Column,
+  DocumentTableCell,
+  DocumentTableHeader,
+  createColumns,
+  createDocumentTable,
+  createResourceCards,
+  MermaidBlock,
+} from './richEditorExtensions'
+import {
+  TABLE_CELL_ALIGN_OPTIONS,
+  TABLE_CELL_BG_OPTIONS,
+  normalizeTableCellAlign,
+  normalizeTableCellBg,
+  tableCellBgToken,
+  type TableCellAlign,
+  type TableCellBgKey,
+} from './tableCellStyle'
 import { IndentableBulletList, IndentableOrderedList, IndentableTaskList, ListIndentAttributes } from './listIndentExtensions'
 import { LIST_TYPES, listIndent } from '@/utils/listIndent'
 
@@ -1312,7 +1330,9 @@ const editor = useEditor({
     ThemedColor,
     ThemedHighlight.configure({ multicolor: true }),
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
-    TableKit.configure({ table: false }),
+    TableKit.configure({ table: false, tableCell: false, tableHeader: false }),
+    DocumentTableCell,
+    DocumentTableHeader,
     createDocumentTable(!!props.markdownLayout).configure({ resizable: true }),
     HighlightedCodeBlock.configure({ lowlight: codeLowlight, enableTabIndentation: true, tabSize: 2 }),
     Mathematics.configure({ katexOptions: { throwOnError: false, strict: 'warn' } }),
@@ -1511,13 +1531,16 @@ const selectionMenuEl = ref<HTMLElement | null>(null)
 const selectionStylePanels = ref<InstanceType<typeof SelectionStylePanels> | null>(null)
 const selectionBlockTrigger = ref<HTMLButtonElement | null>(null)
 const selectionColorTrigger = ref<HTMLButtonElement | null>(null)
+const selectionTableBgTrigger = ref<HTMLButtonElement | null>(null)
 const selectionSubmenu = ref<SelectionSubmenuKind>(null)
 const selectionSubmenuAnchor = computed<HTMLElement | null>(() =>
   selectionSubmenu.value === 'block'
     ? selectionBlockTrigger.value
     : selectionSubmenu.value === 'color'
       ? selectionColorTrigger.value
-      : null,
+      : selectionSubmenu.value === 'tableBg'
+        ? selectionTableBgTrigger.value
+        : null,
 )
 const selectionImageAction = ref<InstanceType<typeof SelectionImageAction> | null>(null)
 const selectedText = ref('')
@@ -1665,6 +1688,92 @@ function applySelectionHighlightColor(value: string | null) {
 function multipleCells(e: Editor) {
   const selection = e.state.selection
   return selection instanceof CellSelection && selection.$anchorCell.pos !== selection.$headCell.pos
+}
+
+function collectSelectedTableCells(e: Editor): { node: ProseMirrorNode; pos: number }[] {
+  const cells: { node: ProseMirrorNode; pos: number }[] = []
+  const { selection } = e.state
+  if (selection instanceof CellSelection) {
+    selection.forEachCell((node, pos) => {
+      cells.push({ node, pos })
+    })
+    return cells
+  }
+  const { $from } = selection
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const node = $from.node(depth)
+    if (node.type.name === 'tableCell' || node.type.name === 'tableHeader') {
+      cells.push({ node, pos: $from.before(depth) })
+      break
+    }
+  }
+  return cells
+}
+
+const activeTableCellBg = computed<TableCellBgKey | null | undefined>(() => {
+  void selectionRevision.value
+  const e = editor.value
+  if (!e) return undefined
+  const cells = collectSelectedTableCells(e)
+  if (!cells.length) return undefined
+  const first = normalizeTableCellBg(cells[0]!.node.attrs?.cellBg)
+  for (let i = 1; i < cells.length; i++) {
+    if (normalizeTableCellBg(cells[i]!.node.attrs?.cellBg) !== first) return undefined
+  }
+  return first
+})
+
+const activeTableCellAlign = computed<TableCellAlign | null>(() => {
+  void selectionRevision.value
+  const e = editor.value
+  if (!e) return null
+  const cells = collectSelectedTableCells(e)
+  if (!cells.length) return null
+  const first = normalizeTableCellAlign(cells[0]!.node.attrs?.align)
+  for (let i = 1; i < cells.length; i++) {
+    if (normalizeTableCellAlign(cells[i]!.node.attrs?.align) !== first) return null
+  }
+  return first
+})
+
+const activeTableCellBgStyle = computed(() => {
+  const token = tableCellBgToken(activeTableCellBg.value)
+  return token ? { backgroundColor: `var(${token})` } : undefined
+})
+
+function applyTableCellStyle(
+  updates: { cellBg?: TableCellBgKey | null; align?: TableCellAlign | null },
+  fromContextMenu = false,
+) {
+  const e = editor.value
+  if (!e || props.readonly) return
+  const cells = collectSelectedTableCells(e)
+  if (!cells.length) return
+  if (fromContextMenu) tableMenu.value = null
+  else if ('cellBg' in updates) selectionSubmenu.value = null
+  e.view.dispatch(closeHistory(e.state.tr))
+  const tr = e.state.tr
+  for (const { node, pos } of cells) {
+    const nextAttrs = { ...node.attrs }
+    if ('cellBg' in updates) nextAttrs.cellBg = updates.cellBg ?? null
+    if ('align' in updates) nextAttrs.align = updates.align ?? null
+    tr.setNodeMarkup(pos, undefined, nextAttrs)
+    if ('align' in updates) {
+      node.descendants((child, offset) => {
+        if ((child.type.name === 'paragraph' || child.type.name === 'heading') && child.attrs.textAlign) {
+          tr.setNodeMarkup(pos + 1 + offset, undefined, { ...child.attrs, textAlign: null })
+        }
+      })
+    }
+  }
+  e.view.dispatch(tr)
+  e.view.dispatch(closeHistory(e.state.tr))
+  selectionRevision.value++
+  if (fromContextMenu) {
+    hideSelectionMenu()
+    e.commands.focus()
+  }
+  flushPendingUpdate()
 }
 
 type TableCommand = 'addRowBefore' | 'addRowAfter' | 'addColumnBefore' | 'addColumnAfter'
@@ -4586,8 +4695,39 @@ onBeforeUnmount(() => {
             <button v-if="selectionCanLink" type="button" :title="linkSelectionActive ? '编辑链接' : '添加链接'" :aria-label="linkSelectionActive ? '编辑链接' : '添加链接'" @mousedown.prevent @click="openLinkEditor"><i :class="linkSelectionActive ? 'ri-pencil-line' : 'ri-link'" aria-hidden="true"></i></button>
             <button v-if="selectionCanLink && linkSelectionActive" type="button" aria-label="复制链接" title="复制链接" @mousedown.prevent @click="copyText(editor.getAttributes('link').href)"><i class="ri-file-copy-line" /></button>
             <button v-if="selectionCanLink && linkSelectionActive" type="button" title="移除链接" aria-label="移除链接" @mousedown.prevent @click="removeActiveLink"><i class="ri-link-unlink-m" aria-hidden="true"></i></button>
-            <template v-if="advanced && multipleCells(editor)"><span class="selection-divider" aria-hidden="true"></span>
-            <button v-for="action in tableActions" :key="action.command" type="button" :title="action.label" :aria-label="action.label" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" aria-hidden="true"></i></button>
+            <template v-if="advanced && multipleCells(editor)">
+              <span v-if="selectedText || linkSelectionActive" class="selection-divider" aria-hidden="true"></span>
+              <button
+                ref="selectionTableBgTrigger"
+                type="button"
+                class="selection-table-bg-trigger"
+                title="单元格底纹"
+                aria-label="单元格底纹"
+                aria-haspopup="dialog"
+                :aria-expanded="selectionSubmenu === 'tableBg'"
+                :aria-pressed="Boolean(activeTableCellBg)"
+                @mousedown.prevent
+                @click="toggleSelectionSubmenu('tableBg')"
+              >
+                <span class="selection-table-bg-dot" :class="{ 'is-none': !activeTableCellBg }" :style="activeTableCellBgStyle">
+                  <i v-if="!activeTableCellBg" class="ri-paint-fill" aria-hidden="true"></i>
+                </span>
+                <i class="ri-arrow-down-s-line" aria-hidden="true"></i>
+              </button>
+              <button
+                v-for="alignItem in TABLE_CELL_ALIGN_OPTIONS"
+                :key="alignItem.value"
+                type="button"
+                :title="alignItem.label"
+                :aria-label="alignItem.label"
+                :aria-pressed="activeTableCellAlign === alignItem.value"
+                @mousedown.prevent
+                @click="applyTableCellStyle({ align: alignItem.value })"
+              >
+                <i :class="alignItem.icon" aria-hidden="true"></i>
+              </button>
+              <span class="selection-divider" aria-hidden="true"></span>
+              <button v-for="action in tableActions" :key="action.command" type="button" :title="action.label" :aria-label="action.label" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" aria-hidden="true"></i></button>
             </template>
 
           </div>
@@ -4602,10 +4742,12 @@ onBeforeUnmount(() => {
           :current-block-type="activeSelectionBlockType"
           :active-text-key="activeSelectionTextKey"
           :active-highlight-key="activeSelectionHighlightKey"
+          :active-table-bg="activeTableCellBg"
           @close="selectionSubmenu = null"
           @select-block="applySelectionBlockType"
           @select-text-color="applySelectionTextColor"
           @select-highlight-color="applySelectionHighlightColor"
+          @select-table-bg="applyTableCellStyle({ cellBg: $event })"
         />
       </div>
       <div v-if="editor && imageControls && !imageContextControls" class="bubble-menu-anchor">
@@ -5001,7 +5143,47 @@ onBeforeUnmount(() => {
     </div>
   <Teleport to="body">
     <div v-if="tableMenu && editor && !readonly" ref="tableMenuEl" class="table-context-menu" role="menu" aria-label="表格操作" :style="{ left: `${tableMenu.x}px`, top: `${tableMenu.y}px`, visibility: tableMenu.ready ? 'visible' : 'hidden', zIndex: menuZIndex }" @keydown="onTableMenuKeydown" @contextmenu.prevent>
-      <button v-for="action in tableActions" :key="action.command" type="button" role="menuitem" :class="{ danger: action.danger }" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" aria-hidden="true"></i>{{ action.label }}</button>
+      <div class="table-menu-style-section">
+        <div class="table-menu-section-label">单元格底纹</div>
+        <div class="table-menu-swatch-grid" role="group" aria-label="单元格底纹">
+          <button
+            v-for="item in TABLE_CELL_BG_OPTIONS"
+            :key="item.key ?? 'none'"
+            type="button"
+            class="table-menu-swatch"
+            :class="{ active: activeTableCellBg === item.key, 'is-none': item.key === null }"
+            :title="item.label"
+            :aria-label="`单元格底纹：${item.label}`"
+            :aria-pressed="activeTableCellBg === item.key"
+            :style="item.token ? { backgroundColor: `var(${item.token})` } : undefined"
+            @mousedown.prevent
+            @click="applyTableCellStyle({ cellBg: item.key }, true)"
+          >
+            <i v-if="item.key === null" class="ri-prohibited-2-line" aria-hidden="true"></i>
+            <span v-else aria-hidden="true">A</span>
+          </button>
+        </div>
+        <div class="table-menu-section-label">对齐方式</div>
+        <div class="table-menu-align-row" role="group" aria-label="单元格对齐">
+          <button
+            v-for="alignItem in TABLE_CELL_ALIGN_OPTIONS"
+            :key="alignItem.value"
+            type="button"
+            class="table-menu-align-btn"
+            :class="{ active: activeTableCellAlign === alignItem.value }"
+            :title="alignItem.label"
+            :aria-label="alignItem.label"
+            :aria-pressed="activeTableCellAlign === alignItem.value"
+            @mousedown.prevent
+            @click="applyTableCellStyle({ align: alignItem.value }, true)"
+          >
+            <i :class="alignItem.icon" aria-hidden="true"></i>
+            <span>{{ alignItem.shortLabel }}</span>
+          </button>
+        </div>
+      </div>
+      <div class="table-menu-divider" aria-hidden="true"></div>
+      <button v-for="action in tableActions" :key="action.command" type="button" role="menuitem" class="table-menu-action" :class="{ danger: action.danger }" :disabled="!editor.can()[action.command]()" @mousedown.prevent @click="runTableAction(action.command)"><i :class="action.icon" aria-hidden="true"></i>{{ action.label }}</button>
     </div>
   </Teleport>
   </div>
@@ -5168,13 +5350,39 @@ onBeforeUnmount(() => {
   color: var(--wao-primary-text);
   cursor: pointer;
 }
-.table-context-menu { position:fixed; z-index:1000; width:210px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow-y:auto; padding:6px; border:1px solid var(--wao-line-control); border-radius:10px; background:var(--wao-bg-card,#fff); box-shadow:0 8px 28px #0002; }
-.table-context-menu button { display:flex; align-items:center; gap:10px; width:100%; border:0; border-radius:6px; padding:8px 10px; background:transparent; color:var(--wao-text); font:inherit; font-size:13px; text-align:left; cursor:pointer; }
-.table-context-menu button:hover,.table-context-menu button:focus-visible { background:var(--wao-bg-sub); outline:2px solid var(--wao-line-control); outline-offset:-2px; }
-.table-context-menu button:disabled { opacity:.35; cursor:default; }
-.table-context-menu button.danger { color:var(--wao-danger); }
+.table-context-menu { position:fixed; z-index:1000; width:236px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow-y:auto; padding:6px; border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-card); background:var(--wao-bg-card); box-shadow:var(--wao-shadow-pop); font-family:var(--wao-font); }
+.table-menu-style-section { display:flex; flex-direction:column; gap:6px; padding:4px 4px 6px; }
+.table-menu-section-label { font-size:var(--wao-font-caption); font-weight:var(--wao-weight-heading); color:var(--wao-text-3); line-height:1.3; user-select:none; }
+.table-menu-swatch-grid { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:5px; }
+.table-menu-swatch { display:inline-grid; place-items:center; width:100%; height:28px; padding:0; border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control-inner); background:var(--wao-bg-card); color:var(--wao-text); font-family:var(--wao-font); font-size:var(--wao-font-caption); font-weight:var(--wao-weight-heading); cursor:pointer; transition:border-color .12s ease, transform .12s ease; }
+.table-menu-swatch.is-none { color:var(--wao-text-3); }
+.table-menu-swatch:hover { border-color:var(--wao-line-strong); transform:translateY(-1px); }
+.table-menu-swatch.active, .table-menu-swatch:focus-visible { border-color:var(--wao-primary); box-shadow:var(--wao-focus-ring); outline:none; }
+.table-menu-align-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:4px; }
+.table-menu-align-btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; height:28px; padding:0 6px; border:1px solid var(--wao-line-control); border-radius:var(--wao-radius-control-inner); background:var(--wao-bg-sub); color:var(--wao-text-2); font-family:var(--wao-font); font-size:var(--wao-font-caption); cursor:pointer; transition:background-color .12s ease, border-color .12s ease, color .12s ease; }
+.table-menu-align-btn:hover { background:var(--wao-bg-hover); color:var(--wao-text); }
+.table-menu-align-btn.active { background:var(--wao-primary-soft); border-color:var(--wao-primary-line); color:var(--wao-primary-text); font-weight:var(--wao-weight-heading); }
+.table-menu-align-btn:focus-visible { outline:none; box-shadow:var(--wao-focus-ring); }
+.table-menu-divider { height:1px; margin:4px 2px 6px; background:var(--wao-line); }
+.table-context-menu button.table-menu-action { display:flex; align-items:center; gap:10px; width:100%; border:0; border-radius:var(--wao-radius-control-inner); padding:7px 10px; background:transparent; color:var(--wao-text); font-family:var(--wao-font); font-size:var(--wao-font-help); text-align:left; cursor:pointer; }
+.table-context-menu button.table-menu-action:hover,.table-context-menu button.table-menu-action:focus-visible { background:var(--wao-bg-hover); outline:2px solid var(--wao-line-control); outline-offset:-2px; }
+.table-context-menu button.table-menu-action:disabled { opacity:.35; cursor:default; }
+.table-context-menu button.table-menu-action.danger { color:var(--wao-danger); }
 .md-body :deep(td),.md-body :deep(th) { position:relative; }
-.md-body :deep(.selectedCell)::after { content:''; position:absolute; inset:0; background:rgba(36,91,219,.13); pointer-events:none; }
+.md-body :deep(:is(td, th)[data-cell-bg='gray']) { background-color: var(--wao-table-cell-neutral); }
+.md-body :deep(:is(td, th)[data-cell-bg='blue']) { background-color: var(--wao-table-cell-info); }
+.md-body :deep(:is(td, th)[data-cell-bg='green']) { background-color: var(--wao-table-cell-success); }
+.md-body :deep(:is(td, th)[data-cell-bg='yellow']) { background-color: var(--wao-table-cell-warning); }
+.md-body :deep(:is(td, th)[data-cell-bg='red']) { background-color: var(--wao-table-cell-danger); }
+.md-body :deep(:is(td, th)[data-cell-align='left']) { text-align: left; }
+.md-body :deep(:is(td, th)[data-cell-align='center']) { text-align: center; }
+.md-body :deep(:is(td, th)[data-cell-align='right']) { text-align: right; }
+.md-body :deep(.ProseMirror-hideselection::selection),
+.md-body :deep(.ProseMirror-hideselection *::selection),
+.md-body :deep(.selectedCell::selection),
+.md-body :deep(.selectedCell *::selection) { background: transparent; color: var(--wao-text); }
+.md-body :deep(.selectedCell:not([data-cell-bg]))::after { content:''; position:absolute; inset:0; background:var(--wao-table-selected-overlay); pointer-events:none; }
+.md-body :deep(.selectedCell[data-cell-bg])::after { content:''; position:absolute; inset:0; box-shadow:var(--wao-table-selected-ring); pointer-events:none; }
 .md-body :deep(.column-resize-handle) { position:absolute; right:-2px; top:0; bottom:0; width:4px; background:var(--wao-primary); pointer-events:none; }
 .md-body :deep(.resize-cursor) { cursor:col-resize; }
 .md {
@@ -5341,11 +5549,18 @@ onBeforeUnmount(() => {
 .selection-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: min(560px, calc(100vw - 24px)); overflow-x: hidden; padding: 4px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: var(--wao-font-body) / 1.5 var(--wao-font); }
 .selection-menu button,.selection-language { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px; width: 30px; height: 32px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .selection-menu button:hover,.selection-language:hover,.selection-menu button[aria-pressed="true"] { background: var(--wao-bg-hover-2); color: var(--wao-text); }
+.selection-menu button[aria-expanded="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); box-shadow: var(--wao-selection-trigger-ring); }
+.selection-menu button[aria-expanded="true"] i { color: var(--wao-primary-text); }
 .selection-menu button.selection-generate { flex-basis: auto; width: auto; gap: 4px; padding: 0 var(--wao-space-1); font-size: var(--wao-font-help); }
 .selection-menu button.selection-block-trigger,
-.selection-menu button.selection-color-trigger { flex-basis: auto; width: auto; gap: 2px; padding: 0 5px; font-size: var(--wao-font-help); font-weight: 500; white-space: nowrap; }
+.selection-menu button.selection-color-trigger,
+.selection-menu button.selection-table-bg-trigger { flex-basis: auto; width: auto; gap: 2px; padding: 0 5px; font-size: var(--wao-font-help); font-weight: 500; white-space: nowrap; }
 .selection-menu button.selection-block-trigger i,
-.selection-menu button.selection-color-trigger i { font-size: var(--wao-font-body); color: var(--wao-text-3); }
+.selection-menu button.selection-color-trigger i,
+.selection-menu button.selection-table-bg-trigger i { font-size: var(--wao-font-body); color: var(--wao-text-3); }
+.selection-table-bg-dot { display: inline-grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-checkbox); background: var(--wao-bg-sub); }
+.selection-table-bg-dot.is-none { background: var(--wao-bg-card); }
+.selection-table-bg-dot i { font-size: var(--wao-font-caption); color: var(--wao-text-2); }
 .selection-color-glyph { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 3px; border-radius: var(--wao-radius-checkbox); font-weight: 700; line-height: 1; }
 .selection-menu.is-narrow-wrap .selection-divider { display: none; }
 .selection-menu :focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
@@ -6299,7 +6514,7 @@ onBeforeUnmount(() => {
 .md-body :deep(table) { color:var(--wao-text); }
 .md-body :deep(td),.md-body :deep(th) { position:relative; padding:var(--wao-space-1); border-color:var(--wao-line); }
 .md-body :deep(td p),.md-body :deep(th p) { margin:0; min-height:1.5em; }
-.md-body :deep(.selectedCell) { background:var(--wao-primary-soft); }
+.md-body :deep(.selectedCell:not([data-cell-bg])) { background:var(--wao-primary-soft); }
 .md-body :deep(.column-resize-handle) { background:var(--wao-primary); }
 </style>
 

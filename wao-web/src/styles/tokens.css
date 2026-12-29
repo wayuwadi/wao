@@ -1447,6 +1447,34 @@
   --wao-doc-toast-action: #8db5ff;
   --wao-doc-toast-action-hover: #b6d0ff;
   --wao-doc-toast-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
+
+  /* Batch 2：表格 6 档柔色底纹（对比度均 ≥ 4.5:1）、Mermaid、画板卡与代码块（浅色） */
+  --wao-table-cell-neutral: #f1f3f6;
+  --wao-table-cell-info: #e8f1ff;
+  --wao-table-cell-success: #e6f6ec;
+  --wao-table-cell-warning: #fef5db;
+  --wao-table-cell-danger: #fdebe9;
+  --wao-table-selected-overlay: rgba(67, 88, 214, 0.14);
+  --wao-table-selected-ring: inset 0 0 0 1.5px var(--wao-primary);
+  --wao-selection-trigger-ring: inset 0 0 0 1px var(--wao-primary-line);
+  --wao-code-dropdown-fade: linear-gradient(to bottom, transparent, var(--wao-bg-card));
+
+  --wao-mermaid-canvas-bg: #ffffff;
+  --wao-mermaid-code-bg: #f7f8fb;
+  --wao-mermaid-error-bg: #fdf2f2;
+  --wao-mermaid-error-border: #f2c8c8;
+
+  --wao-drawing-card-canvas-bg: #f8f9fc;
+  --wao-drawing-card-dot: #dce2ee;
+  --wao-drawing-card-capsule-bg: rgba(255, 255, 255, 0.94);
+  --wao-drawing-card-capsule-border: rgba(26, 28, 35, 0.12);
+  --wao-drawing-card-handle-bg: #f4f6fa;
+  --wao-drawing-card-handle-hover: #e7ebfa;
+  --wao-drawing-card-grip-bar: #c2c8d6;
+
+  --wao-code-gutter-bg: #f2f4f8;
+  --wao-code-gutter-text: #6e7787;
+  --wao-code-collapsed-bg: #f4f6fa;
 }
 
 /* 文档 6 色、提示块语义色、智能粘贴胶囊（深色）：柔和深底配高亮文字，不出现刺眼白块。 */
@@ -1492,6 +1520,31 @@
   --wao-doc-toast-action: #93b5ff;
   --wao-doc-toast-action-hover: #bdd2ff;
   --wao-doc-toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  /* Batch 2：表格 6 档柔色底纹（对比度均 ≥ 4.5:1）、Mermaid、画板卡与代码块（标准深色） */
+  --wao-table-cell-neutral: #2e3138;
+  --wao-table-cell-info: #1d2d4a;
+  --wao-table-cell-success: #193427;
+  --wao-table-cell-warning: #3b2f16;
+  --wao-table-cell-danger: #402024;
+  --wao-table-selected-overlay: rgba(128, 147, 255, 0.22);
+
+  --wao-mermaid-canvas-bg: #181b22;
+  --wao-mermaid-code-bg: #14161c;
+  --wao-mermaid-error-bg: #331a1c;
+  --wao-mermaid-error-border: #612c30;
+
+  --wao-drawing-card-canvas-bg: #1a1d24;
+  --wao-drawing-card-dot: #2f3545;
+  --wao-drawing-card-capsule-bg: rgba(34, 36, 44, 0.94);
+  --wao-drawing-card-capsule-border: rgba(255, 255, 255, 0.14);
+  --wao-drawing-card-handle-bg: #1d2028;
+  --wao-drawing-card-handle-hover: rgba(96, 122, 255, 0.2);
+  --wao-drawing-card-grip-bar: #586074;
+
+  --wao-code-gutter-bg: #191b22;
+  --wao-code-gutter-text: #858d9e;
+  --wao-code-collapsed-bg: #1c1e26;
 }
 
 /* 文档 6 色、提示块语义色、智能粘贴胶囊（夜幕赛博）：午夜蓝底上的冷光文字与低亮度荧光底。 */
@@ -1537,4 +1590,29 @@
   --wao-doc-toast-action: #7cecff;
   --wao-doc-toast-action-hover: #b4f4ff;
   --wao-doc-toast-shadow: 0 12px 34px rgba(2, 6, 18, 0.62), 0 0 20px rgba(60, 230, 255, 0.16);
+
+  /* Batch 2：表格 6 档柔色底纹（对比度均 ≥ 4.5:1）、Mermaid、画板卡与代码块（夜幕赛博） */
+  --wao-table-cell-neutral: #1b2540;
+  --wao-table-cell-info: #112d54;
+  --wao-table-cell-success: #0e3430;
+  --wao-table-cell-warning: #362a12;
+  --wao-table-cell-danger: #3a182c;
+  --wao-table-selected-overlay: rgba(60, 230, 255, 0.18);
+
+  --wao-mermaid-canvas-bg: #0d1428;
+  --wao-mermaid-code-bg: #090e1d;
+  --wao-mermaid-error-bg: #2d1221;
+  --wao-mermaid-error-border: rgba(255, 110, 132, 0.38);
+
+  --wao-drawing-card-canvas-bg: #0d1428;
+  --wao-drawing-card-dot: rgba(96, 174, 255, 0.22);
+  --wao-drawing-card-capsule-bg: rgba(16, 26, 54, 0.94);
+  --wao-drawing-card-capsule-border: rgba(60, 230, 255, 0.34);
+  --wao-drawing-card-handle-bg: #111a34;
+  --wao-drawing-card-handle-hover: rgba(60, 230, 255, 0.16);
+  --wao-drawing-card-grip-bar: rgba(124, 236, 255, 0.48);
+
+  --wao-code-gutter-bg: #0d1428;
+  --wao-code-gutter-text: #7b93bd;
+  --wao-code-collapsed-bg: #111a34;
 }
