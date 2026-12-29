@@ -16,6 +16,10 @@ const audio = ref<HTMLAudioElement>()
 const dragging = ref(false)
 let drag: { pointerId: number; dx: number; dy: number } | null = null
 
+const hasActiveMedia = computed(
+  () => media.hasLocalActiveMedia || (media.watching && media.hasPeerActiveMedia),
+)
+const visible = computed(() => media.showFloatingPip && hasActiveMedia.value)
 const peerName = computed(() => media.activePeer?.name ?? '对方')
 /** 整个共享屏幕工作区收进悬浮小窗：主画面 + 可互换的摄像头小画中画 + 快捷控制。 */
 const workspace = computed(() => media.stageFloating && !!media.screenOwner)
@@ -24,6 +28,7 @@ const title = computed(() => {
   const parts: string[] = []
   if (media.screenOn) parts.push('正在共享屏幕')
   if (media.cameraOn) parts.push('摄像头已开启')
+  if (media.micOn && !parts.length) parts.push('麦克风已开启')
   if (!parts.length) {
     parts.push(media.screenOwner === 'peer' ? `正在查看${peerName.value}的屏幕` : `正在观看${peerName.value}`)
   }
@@ -180,7 +185,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     <i class="ri-volume-up-line" aria-hidden="true" />对方声音被浏览器拦截，轻点恢复播放
   </button>
   <aside
-    v-if="media.showFloatingPip"
+    v-if="visible"
     ref="panel"
     class="dm-pip dm-ui"
     :class="{ 'is-dragging': dragging, 'is-workspace': workspace }"

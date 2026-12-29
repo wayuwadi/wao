@@ -762,4 +762,132 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
     expect(store.screenOn).toBe(false)
     expect(store.localScreenReady).toBe(false)
   })
+
+  it('回归：对端未加入 / 双端均无活跃媒体时切离私聊不展示悬浮窗，watchPeer 不进入僵死观看态，开麦静音再关摄自动清零', async () => {
+    readState.mockResolvedValue(state([]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+
+    // 对端未加入时调用 watchPeer：拒绝进入观看态，不建立连接，不残留 activeRoomId
+    await store.watchPeer(ROOM, PEER)
+    expect(store.watching).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(store.activeRoomId).toBe('')
+    expect(store.showFloatingPip).toBe(false)
+    expect(FakePeerConnection.instances).toHaveLength(0)
+
+    // 切离私聊（模拟切到知识库）：浮框绝不出现
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(false)
+
+    // 本端开摄像头 → 开麦 → 静音（micTrack 仍在）→ 关摄像头：双端均无活跃媒体时自动 stopAll，切去知识库无残留浮框
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    await store.toggleMicrophone()
+    await store.toggleMicrophone()
+    expect(store.micOn).toBe(false)
+    await store.stopCamera()
+    expect(store.cameraOn).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(store.activeRoomId).toBe('')
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(false)
+  })
+
+  it('回归：正在观看对端共享并切离私聊后，对端停流或 /media/state 返回空 participants（服务端重启/TTL）自动重置状态、关连接并停轮询', async () => {
+    const sharer = participant({ screenOn: true, watching: true })
+    readState.mockResolvedValue(state([sharer]))
+    const store = useDirectMedia()
+    presence.mockImplementation(async (_room, body) => ({
+      ...state([sharer, participant({ memberId: 'alice', sessionId: body.sessionId, watching: true })]),
+      signalCursor: 10,
+    }))
+    inbox.mockResolvedValue({ cursor: 10, events: [], state: null })
+
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+    await store.watchPeer(ROOM, PEER)
+    store.toggleStageFloating(true)
+    store.detachSurface(ROOM)
+    expect(store.watching).toBe(true)
+    expect(store.stageFloating).toBe(true)
+    expect(store.showFloatingPip).toBe(true)
+    expect(FakePeerConnection.instances).toHaveLength(1)
+    const pc = FakePeerConnection.instances[0]!
+
+    // 模拟服务端重启或对端退出后 /media/state 返回空 participants
+    readState.mockResolvedValueOnce(state([]))
+    await store.refreshRoomState(ROOM)
+    await settle(2)
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.stageFloating).toBe(false)
+    expect(store.layoutMode).toBe('docked')
+    expect(store.activeRoomId).toBe('')
+    expect(store.engaged).toBe(false)
+    expect(pc.closed).toBe(true)
+
+    const inboxCallsAfterStop = inbox.mock.calls.length
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(inbox.mock.calls.length).toBe(inboxCallsAfterStop)
+  })
+
+  it('回归：本端开启摄像头或共享屏幕（即使对端未进入）切离私聊后，悬浮窗正常保留；全部停止后清零', async () => {
+    readState.mockResolvedValue(state([]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+
+    await store.startCamera(ROOM, PEER)
+    store.detachSurface(ROOM)
+    expect(store.hasLocalActiveMedia).toBe(true)
+    expect(store.hasPeerActiveMedia).toBe(false)
+    expect(store.showFloatingPip).toBe(true)
+    await store.stopAll('user')
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.activeRoomId).toBe('')
+
+    store.attachSurface(ROOM, PEER)
+    await store.startScreenShare(ROOM, PEER)
+    store.detachSurface(ROOM)
+    expect(store.hasLocalActiveMedia).toBe(true)
+    expect(store.showFloatingPip).toBe(true)
+    await store.stopAll('user')
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.stageFloating).toBe(false)
+    expect(store.activeRoomId).toBe('')
+  })
+
+  it('回归：点击全部停止后状态、连接与 /media/signals 轮询全部清零且不残留悬浮窗', async () => {
+    const sharer = participant({ cameraOn: true, watching: true })
+    readState.mockResolvedValue(state([sharer]))
+    const store = useDirectMedia()
+    presence.mockImplementation(async (_room, body) => ({
+      ...state([sharer, participant({ memberId: 'alice', sessionId: body.sessionId, watching: true })]),
+      signalCursor: 20,
+    }))
+    inbox.mockResolvedValue({ cursor: 20, events: [], state: null })
+
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+    await store.watchPeer(ROOM, PEER)
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(true)
+    const pc = FakePeerConnection.instances[0]!
+
+    await store.stopAll('user')
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(store.stageFloating).toBe(false)
+    expect(store.layoutMode).toBe('docked')
+    expect(store.activeRoomId).toBe('')
+    expect(pc.closed).toBe(true)
+    const inboxCalls = inbox.mock.calls.length
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(inbox.mock.calls.length).toBe(inboxCalls)
+  })
 })

@@ -590,4 +590,62 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     expect(wrapper.find('[data-testid="dm-video-resume"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('回归：对端未加入 / 双端均无活跃媒体时切到知识库，悬浮窗严禁渲染「正在观看…」', async () => {
+    const store = useDirectMedia()
+    store.peers = { [ROOM]: PEER }
+    store.roomStates = { [ROOM]: { roomId: ROOM, participants: [], iceServers: [] } }
+    // 即使残留 watching 与 activeRoomId（例如历史异常态），双端无活跃媒体也绝不渲染浮框
+    store.activeRoomId = ROOM
+    store.watching = true
+    store.surfaces = []
+    const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    expect(store.showFloatingPip).toBe(false)
+    expect(wrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('正在观看')
+    wrapper.unmount()
+  })
+
+  it('回归：观看对端共享切去知识库时显示浮框，对端停流或空 participants 返回后浮框自动消失；点击全部停止立即清零', async () => {
+    const store = useDirectMedia()
+    store.peers = { [ROOM]: PEER }
+    store.roomStates = { [ROOM]: peerState({ cameraOn: true, watching: true }) }
+    store.activeRoomId = ROOM
+    store.watching = true
+    store.surfaces = []
+    const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('正在观看娃弟')
+
+    // 模拟对端停流或服务端重启返回空 participants
+    store.handleEvent({
+      roomId: ROOM,
+      event: 'state',
+      data: { roomId: ROOM, participants: [], iceServers: [] },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.activeRoomId).toBe('')
+
+    // 再次进入本端摄像头（对端未进入）并切到知识库：浮框保留；点击全部停止后彻底消失
+    store.peers = { [ROOM]: PEER }
+    store.roomStates = { [ROOM]: { roomId: ROOM, participants: [], iceServers: [] } }
+    store.activeRoomId = ROOM
+    store.cameraOn = true
+    store.watching = true
+    store.surfaces = []
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('摄像头已开启')
+    await wrapper.get('[data-testid="dm-pip-stop"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(false)
+    expect(store.cameraOn).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.activeRoomId).toBe('')
+    wrapper.unmount()
+  })
 })
