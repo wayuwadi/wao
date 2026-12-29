@@ -352,34 +352,38 @@ describe('B0-3 消息悬停快捷操作条瘦身重构、3 表情记忆与单键
     vi.restoreAllMocks()
   })
 
-  it('chatQuickReactions 默认 ✅/👀/👍，记住新选常用表情且点击已有槽位不乱跳顺序', () => {
-    expect(DEFAULT_QUICK_REACTIONS.map((item) => item.value)).toEqual(['✅', '👀', '👍'])
-    expect(resolveQuickReactions([]).map((item) => item.value)).toEqual(['✅', '👀', '👍'])
+  it('chatQuickReactions 默认 OK/👍/👀，动态更新常用前 3 排序并按用户持久化', () => {
+    expect(DEFAULT_QUICK_REACTIONS.map((item) => item.value)).toEqual(['fs|OK|OK', '👍', '👀'])
+    expect(resolveQuickReactions([]).map((item) => item.value)).toEqual(['fs|OK|OK', '👍', '👀'])
 
     const scope = '["acc-b0","wg"]'
-    // 点击已展示的 👍 不打乱当前 3 枚顺序
-    rememberQuickReaction(scope, '👍')
-    const afterThumbs = JSON.parse(localStorage.getItem('wao.im.quick-reactions.v1.' + scope) || '{}') as { slots?: string[] }
-    expect(resolveQuickReactions(afterThumbs.slots ?? []).map((item) => item.value)).toEqual([
-      '✅',
-      '👀',
-      '👍',
-    ])
+    // 点击已展示的 👍 动态提升至首位并落盘
+    rememberQuickReaction(scope, '👍', { now: 1_000 })
+    const afterThumbs = JSON.parse(localStorage.getItem('wao.im.quick-reactions.v2.' + scope) || '{}') as {
+      entries?: Record<string, { count: number }>
+    }
+    expect(afterThumbs.entries?.['👍']?.count).toBe(1)
 
-    // 从表情面板选择新表情后置入首位并保护刚用过的 👍 不被淘汰
-    rememberQuickReaction(scope, 'fs|HEART|爱心')
-    const saved = JSON.parse(localStorage.getItem('wao.im.quick-reactions.v1.' + scope) || '{}') as { slots?: string[] }
-    expect(resolveQuickReactions(saved.slots ?? []).map((item) => item.value)).toEqual(['fs|HEART|爱心', '👍', '✅'])
+    // 从表情面板选择新表情并连续使用 2 次，自动排到动态前 3 首位，保留用过的 👍 与默认 OK 兜底
+    rememberQuickReaction(scope, 'fs|HEART|爱心', { now: 2_000 })
+    rememberQuickReaction(scope, 'fs|HEART|爱心', { now: 3_000 })
+    expect(resolveQuickReactions(['fs|HEART|爱心', '👍']).map((item) => item.value)).toEqual([
+      'fs|HEART|爱心',
+      '👍',
+      'fs|OK|OK',
+    ])
   })
 
-  it('MessageHoverToolbar 渲染 3 快捷表情 + 更多表情/引用回复/转发/转待办/更多及键帽提示，不平铺低频按钮', () => {
+  it('MessageHoverToolbar 渲染 3 快捷表情 + 更多表情/引用回复/转待办/添加小记/转到 Orca/编辑消息/更多，且无转发图标', () => {
     const toolbar = mount(MessageHoverToolbar, {
       props: {
         quickReactions: DEFAULT_QUICK_REACTIONS,
-        activeReactions: ['✅'],
+        activeReactions: ['fs|OK|OK'],
         canQuote: true,
-        canForward: true,
         canConvertTodo: true,
+        canConvertNote: true,
+        canConvertOrca: true,
+        canEdit: true,
       },
     })
     const emojiButtons = toolbar.findAll('.im-ht-emoji')
@@ -387,10 +391,12 @@ describe('B0-3 消息悬停快捷操作条瘦身重构、3 表情记忆与单键
     expect(emojiButtons[0]!.attributes('aria-pressed')).toBe('true')
     expect(toolbar.find('button[aria-label="更多表情"] .im-ht-kbd').text()).toBe('R')
     expect(toolbar.find('button[aria-label="引用回复"] .im-ht-kbd').text()).toBe('T')
-    expect(toolbar.find('button[aria-label="转发文字"] .im-ht-kbd').text()).toBe('F')
+    expect(toolbar.find('button[aria-label="转发文字"]').exists()).toBe(false)
     expect(toolbar.find('button[aria-label="转待办"] .im-ht-kbd').text()).toBe('A')
+    expect(toolbar.find('button[aria-label="添加小记"]').exists()).toBe(true)
+    expect(toolbar.find('button[aria-label="转到 Orca"]').exists()).toBe(true)
+    expect(toolbar.find('button[aria-label="编辑消息"]').exists()).toBe(true)
     expect(toolbar.find('button[aria-label="更多操作"]').exists()).toBe(true)
-    expect(toolbar.find('button[aria-label="转小记"]').exists()).toBe(false)
     expect(toolbar.find('button[aria-label="问 AI"]').exists()).toBe(false)
     toolbar.unmount()
   })
@@ -401,20 +407,16 @@ describe('B0-3 消息悬停快捷操作条瘦身重构、3 表情记忆与单键
 
     const row1 = wrapper.get('article[data-seq="1"]')
     const quickBtns = row1.findAll('.im-hover-tools .im-ht-emoji')
-    expect(quickBtns.map((b) => b.text())).toEqual([
-      expect.stringContaining('✅'),
-      expect.stringContaining('👀'),
-      expect.stringContaining('👍'),
-    ])
+    expect(quickBtns.map((b) => b.attributes('aria-label'))).toEqual(['OK', '点赞', '在看'])
 
-    // 1. 单击 ✅ 直接贴表情，无需二级弹层
+    // 1. 单击 OK 直接贴表情，无需二级弹层
     await quickBtns[0]!.trigger('click')
     await flushPromises()
-    expect(reactSpy).toHaveBeenCalledWith(room.id, 1, '✅', true)
+    expect(reactSpy).toHaveBeenCalledWith(room.id, 1, 'fs|OK|OK', true)
     expect(document.querySelector('.im-reaction-palette')).toBeNull()
-    expect(row1.get('.im-hover-tools .im-ht-emoji[aria-label="已完成"]').attributes('aria-pressed')).toBe('true')
+    expect(row1.get('.im-hover-tools .im-ht-emoji[aria-label="OK"]').attributes('aria-pressed')).toBe('true')
 
-    // 2. 点击「更多表情」打开弹层并选择新表情，自动记忆进 3 枚快捷表情首位
+    // 2. 点击「更多表情」打开弹层并选择新表情，自动动态更新前 3 快捷表情
     await row1.get('.im-hover-tools button[aria-label="更多表情"]').trigger('click')
     await flushPromises()
     const heartBtn = document.body.querySelector<HTMLButtonElement>('.im-reaction-palette button[aria-label="爱心"]')!

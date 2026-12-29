@@ -1,26 +1,35 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import ReactionBadge from './ReactionBadge.vue'
 import type { QuickReactionChoice } from '@/utils/chatQuickReactions'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     quickReactions: readonly QuickReactionChoice[]
     activeReactions?: readonly string[]
     reactionPaletteOpen?: boolean
     canQuote?: boolean
-    canForward?: boolean
     canConvertTodo?: boolean
+    canConvertNote?: boolean
+    canConvertOrca?: boolean
+    canEdit?: boolean
+    editDisabled?: boolean
     busy?: boolean
     insideTop?: boolean
+    anchorLeft?: number | null
   }>(),
   {
     activeReactions: () => [],
     reactionPaletteOpen: false,
     canQuote: false,
-    canForward: false,
     canConvertTodo: false,
+    canConvertNote: false,
+    canConvertOrca: false,
+    canEdit: false,
+    editDisabled: false,
     busy: false,
     insideTop: false,
+    anchorLeft: null,
   },
 )
 
@@ -28,18 +37,31 @@ const emit = defineEmits<{
   react: [emoji: string]
   openReactions: [event: MouseEvent | KeyboardEvent]
   reply: []
-  forward: []
   convertTodo: []
+  convertNote: []
+  convertOrca: []
+  edit: []
   more: [event: MouseEvent | KeyboardEvent]
+  toolbarEnter: []
+  toolbarLeave: []
 }>()
+
+const positionStyle = computed(() =>
+  typeof props.anchorLeft === 'number' && Number.isFinite(props.anchorLeft)
+    ? { left: `${props.anchorLeft}px`, right: 'auto' }
+    : undefined,
+)
 </script>
 
 <template>
   <div
     class="im-hover-tools"
     :class="{ 'is-inside-top': insideTop }"
+    :style="positionStyle"
     role="group"
     aria-label="消息快捷操作"
+    @pointerenter="emit('toolbarEnter')"
+    @pointerleave="emit('toolbarLeave')"
   >
     <div class="im-ht-reactions" role="group" aria-label="常用表情">
       <button
@@ -85,17 +107,6 @@ const emit = defineEmits<{
     </button>
 
     <button
-      v-if="canForward"
-      type="button"
-      class="im-ht-btn"
-      aria-label="转发文字"
-      @click.stop="emit('forward')"
-    >
-      <i class="ri-share-forward-line" aria-hidden="true" />
-      <span class="im-ht-tip" aria-hidden="true">转发<kbd class="im-ht-kbd">F</kbd></span>
-    </button>
-
-    <button
       v-if="canConvertTodo"
       type="button"
       class="im-ht-btn"
@@ -105,6 +116,42 @@ const emit = defineEmits<{
     >
       <i class="ri-task-line" aria-hidden="true" />
       <span class="im-ht-tip" aria-hidden="true">转待办<kbd class="im-ht-kbd">A</kbd></span>
+    </button>
+
+    <button
+      v-if="canConvertNote"
+      type="button"
+      class="im-ht-btn"
+      aria-label="添加小记"
+      :disabled="busy"
+      @click.stop="emit('convertNote')"
+    >
+      <i class="ri-sticky-note-line" aria-hidden="true" />
+      <span class="im-ht-tip" aria-hidden="true">添加小记</span>
+    </button>
+
+    <button
+      v-if="canConvertOrca"
+      type="button"
+      class="im-ht-btn"
+      aria-label="转到 Orca"
+      :disabled="busy"
+      @click.stop="emit('convertOrca')"
+    >
+      <i class="ri-terminal-box-line" aria-hidden="true" />
+      <span class="im-ht-tip" aria-hidden="true">转到 Orca</span>
+    </button>
+
+    <button
+      v-if="canEdit"
+      type="button"
+      class="im-ht-btn"
+      aria-label="编辑消息"
+      :disabled="editDisabled || busy"
+      @click.stop="emit('edit')"
+    >
+      <i class="ri-edit-line" aria-hidden="true" />
+      <span class="im-ht-tip" aria-hidden="true">编辑消息</span>
     </button>
 
     <button
@@ -131,6 +178,7 @@ const emit = defineEmits<{
   gap: 2px;
   padding: 2px 3px;
   width: max-content;
+  max-width: calc(100% - 16px);
   line-height: 1;
   white-space: nowrap;
   opacity: 0;
@@ -254,6 +302,20 @@ const emit = defineEmits<{
   transform: translateX(-50%) translateY(0);
 }
 
+.im-ht-reactions > button.im-ht-btn:first-of-type .im-ht-tip {
+  left: 0;
+  transform: translateY(2px);
+}
+
+.im-hover-tools.is-inside-top .im-ht-reactions > button.im-ht-btn:first-of-type .im-ht-tip {
+  transform: translateY(-2px);
+}
+
+.im-ht-reactions > button.im-ht-btn:first-of-type:not(:disabled):hover .im-ht-tip,
+.im-ht-reactions > button.im-ht-btn:first-of-type:not(:disabled):focus-visible .im-ht-tip {
+  transform: translateY(0);
+}
+
 .im-hover-tools > button.im-ht-btn:last-of-type .im-ht-tip {
   left: auto;
   right: 0;
@@ -283,6 +345,23 @@ const emit = defineEmits<{
   font-family: var(--wao-font-mono);
   font-size: var(--wao-font-caption);
   line-height: 1;
+}
+
+@container message-stream (max-width: 420px) {
+  .im-hover-tools {
+    gap: 1px;
+    padding: 2px;
+    max-width: calc(100% - 12px);
+  }
+
+  .im-hover-tools button.im-ht-btn {
+    width: 24px;
+    height: 24px;
+  }
+
+  .im-ht-sep {
+    margin-inline: 1px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
