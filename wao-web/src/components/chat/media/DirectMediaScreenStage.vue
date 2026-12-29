@@ -160,9 +160,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
             {{ value }}%
           </button>
         </div>
-        <span v-else class="dm-stage-focus-hint" data-testid="dm-stage-focus-hint">
-          <i class="ri-picture-in-picture-exit-line" aria-hidden="true" />摄像头主画面 · 点击切回共享屏幕
-        </span>
+        <button
+          v-else
+          type="button"
+          class="dm-ctl on-dark"
+          aria-label="当前为摄像头主画面，点击切回共享屏幕"
+          title="点击切回共享屏幕"
+          data-testid="dm-stage-focus-hint"
+          @click="focusTile('screen')"
+        >
+          <i class="ri-arrow-go-back-line" aria-hidden="true" />
+          <span class="dm-tool-label">摄像头主画面 · 点击切回共享屏幕</span>
+        </button>
         <button
           type="button"
           class="dm-ctl on-dark"
@@ -336,6 +345,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           ref="deviceButton"
           type="button"
           class="dm-ctl on-dark is-icon"
+          :class="{ 'is-active': media.devicePanelOpen }"
           :aria-expanded="media.devicePanelOpen"
           aria-haspopup="dialog"
           aria-label="切换摄像头、麦克风与扬声器"
@@ -666,15 +676,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 
 .dm-stage-chip.is-live .dm-stage-chip-dot {
   background: var(--wao-dm-live-screen);
-}
-
-.dm-stage-focus-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--wao-dm-stage-text-2);
-  font-size: var(--wao-font-caption);
-  white-space: nowrap;
 }
 
 .dm-stage-dock {

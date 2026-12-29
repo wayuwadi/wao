@@ -362,6 +362,24 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     const screenTile = wrapper.get('[data-testid="dm-stage-tile-screen"]')
     expect(screenTile.attributes('aria-label')).toBe('点击切回共享屏幕')
 
+    // 顶栏提示是真正可点击的按钮：点击切回共享屏幕。
+    const hint = wrapper.get('[data-testid="dm-stage-focus-hint"]')
+    expect(hint.element.tagName).toBe('BUTTON')
+    expect(hint.attributes('type')).toBe('button')
+    await hint.trigger('click')
+    expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('screen')
+    expect(wrapper.find('[data-testid="dm-stage-focus-hint"]').exists()).toBe(false)
+
+    // 底栏设备按钮随弹窗开关高亮。
+    const deviceButton = wrapper.get('[aria-label="切换摄像头、麦克风与扬声器"]')
+    expect(deviceButton.classes()).not.toContain('is-active')
+    store.devicePanelOpen = true
+    await flushPromises()
+    expect(deviceButton.classes()).toContain('is-active')
+    store.devicePanelOpen = false
+    await flushPromises()
+    await wrapper.get('[data-testid="dm-stage-tile-peer-camera"]').trigger('click')
+
     // 再点另一格：我的摄像头为主画面；点击主画面切回共享屏幕。
     await wrapper.get('[data-testid="dm-stage-tile-my-camera"]').trigger('click')
     expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('my-camera')
@@ -399,6 +417,14 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     const pip = wrapper.get('[data-testid="dm-floating-pip"]')
     expect(pip.attributes('data-mode')).toBe('workspace')
     expect(wrapper.get('[data-testid="dm-pip-main"]').attributes('data-focus')).toBe('screen')
+    // 画中画是主画面下方的独立缩略条（不嵌在主画面内覆盖共享画面），每格带悬停切换角标。
+    const workspaceEl = wrapper.get('[data-testid="dm-pip-workspace"]').element
+    const thumbs = workspaceEl.querySelector('.dm-pip-thumbs')!
+    expect(thumbs.parentElement).toBe(workspaceEl)
+    expect(thumbs.previousElementSibling?.getAttribute('data-testid')).toBe('dm-pip-main')
+    expect(wrapper.get('[data-testid="dm-pip-main"]').element.contains(thumbs)).toBe(false)
+    expect(wrapper.find('[data-testid="dm-pip-tile-peer-camera"] .dm-pip-thumb-tip').exists()).toBe(true)
+    expect(pip.classes()).toContain('is-workspace')
     await wrapper.get('[data-testid="dm-pip-tile-peer-camera"]').trigger('click')
     expect(wrapper.get('[data-testid="dm-pip-main"]').attributes('data-focus')).toBe('peer-camera')
     await wrapper.get('[data-testid="dm-pip-main"]').trigger('click')

@@ -261,6 +261,9 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
               :speaking="tile.speaking"
               compact
             />
+            <span class="dm-pip-thumb-tip" aria-hidden="true">
+              <i :class="tile.key === 'screen' ? 'ri-arrow-go-back-line' : 'ri-arrow-left-right-line'" />
+            </span>
           </button>
         </div>
       </div>
@@ -388,6 +391,8 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 }
 
 .dm-pip.is-workspace {
+  right: 20px;
+  bottom: 88px;
   width: 440px;
 }
 
@@ -414,30 +419,57 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   cursor: pointer;
 }
 
+/* 可互换的摄像头小画面：位于主画面下方的独立缩略条，不遮挡共享画面，多张也不互相碰撞。 */
 .dm-pip-thumbs {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  z-index: 3;
+  position: static;
   display: flex;
   gap: 6px;
 }
 
 .dm-ui .dm-pip-thumbs > button.dm-pip-thumb[type='button'] {
-  width: 112px;
-  height: 63px;
+  position: relative;
+  flex: none;
+  width: 96px;
+  height: 54px;
   padding: 0;
-  border: 1px solid var(--wao-dm-pip-line);
+  border: 0;
   border-radius: var(--wao-radius-card);
   background: transparent;
-  box-shadow: var(--wao-dm-pip-shadow);
   cursor: pointer;
 }
 
-.dm-ui .dm-pip-thumbs > button.dm-pip-thumb[type='button']:hover,
 .dm-ui .dm-pip-thumbs > button.dm-pip-thumb[type='button']:focus-visible {
-  border-color: var(--wao-dm-pip-text);
-  outline: none;
+  outline: 2px solid var(--wao-dm-pip-text);
+  outline-offset: 2px;
+}
+
+.dm-pip-thumb:hover :deep(.dm-video),
+.dm-pip-thumb:focus-visible :deep(.dm-video) {
+  border-color: var(--wao-dm-pip-text-2);
+}
+
+.dm-pip-thumb-tip {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--wao-dm-label-bg);
+  color: var(--wao-dm-label-text);
+  font-size: var(--wao-font-caption);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.dm-pip-thumb:hover .dm-pip-thumb-tip,
+.dm-pip-thumb:focus-visible .dm-pip-thumb-tip {
+  opacity: 1;
 }
 
 .dm-pip-workspace :deep(.dm-video) {
@@ -561,7 +593,15 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     width: min(288px, calc(100vw - 24px));
   }
   .dm-pip.is-workspace {
+    right: 12px;
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
     width: min(440px, calc(100vw - 24px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-pip-thumb-tip {
+    transition: none;
   }
 }
 

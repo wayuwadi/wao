@@ -92,7 +92,7 @@ async function authorize() {
           <span>尚未授权麦克风，浏览器不会列出设备；「开麦」仍可直接使用。</span>
           <button
             type="button"
-            class="dm-ctl is-active"
+            class="dm-ctl dm-devices-mic-authorize"
             :disabled="authorizing"
             data-testid="dm-mic-authorize"
             @click="authorize"
@@ -200,5 +200,19 @@ async function authorize() {
 
 .dm-devices-mic-guide.is-denied > span {
   flex: 1 1 100%;
+}
+
+/* 提示卡内的主操作：主色填充，浅色 / 深色 / 夜幕赛博下都与淡色卡片边界分明。 */
+.dm-devices.dm-ui .dm-devices-mic-guide > button.dm-ctl.dm-devices-mic-authorize[type='button'] {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+  font-weight: 600;
+}
+
+.dm-devices.dm-ui .dm-devices-mic-guide > button.dm-ctl.dm-devices-mic-authorize[type='button']:not(:disabled):hover {
+  border-color: var(--wao-primary-hover);
+  background: var(--wao-primary-hover);
+  color: var(--wao-on-primary);
 }
 </style>

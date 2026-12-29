@@ -249,6 +249,7 @@
   --wao-dm-signal-poor: #d93f3f;
   --wao-dm-signal-off: rgba(120, 126, 140, 0.32);
   --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
+  --wao-dm-signal-poor-dark: #ff7a7a;
   --wao-dm-pip-bg: rgba(20, 23, 32, 0.96);
   --wao-dm-pip-line: rgba(255, 255, 255, 0.14);
   --wao-dm-pip-text: #f2f4f8;
@@ -788,6 +789,7 @@
   --wao-dm-signal-poor: #f06262;
   --wao-dm-signal-off: rgba(200, 200, 200, 0.24);
   --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
+  --wao-dm-signal-poor-dark: #f06262;
   --wao-dm-pip-bg: rgba(28, 28, 30, 0.96);
   --wao-dm-pip-line: rgba(255, 255, 255, 0.12);
   --wao-dm-pip-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
@@ -1393,6 +1395,7 @@
   --wao-dm-signal-poor: #ff6e84;
   --wao-dm-signal-off: rgba(131, 155, 192, 0.3);
   --wao-dm-signal-off-dark: rgba(184, 202, 230, 0.36);
+  --wao-dm-signal-poor-dark: #ff6e84;
   --wao-dm-pip-bg: rgba(10, 16, 34, 0.96);
   --wao-dm-pip-line: rgba(60, 230, 255, 0.28);
   --wao-dm-pip-text: #edf4ff;

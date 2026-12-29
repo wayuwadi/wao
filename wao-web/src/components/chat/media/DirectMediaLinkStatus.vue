@@ -165,7 +165,7 @@ function retry() {
 
 .dm-link.tone-dark.is-nat-failed .dm-link-text,
 .dm-link.tone-dark.is-failed .dm-link-text {
-  color: var(--wao-dm-signal-poor);
+  color: var(--wao-dm-signal-poor-dark);
 }
 
 .dm-diag {

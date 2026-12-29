@@ -119,6 +119,12 @@ const details = computed(() =>
   color: var(--wao-dm-signal-poor);
 }
 
+/* 深色舞台 / 悬浮条上的弱网与失败态：使用深底专用红，保证 ≥ 4.5:1。 */
+.dm-signal.tone-dark.is-poor,
+.dm-signal.tone-dark.is-failed {
+  color: var(--wao-dm-signal-poor-dark);
+}
+
 .dm-signal-bars {
   display: inline-flex;
   align-items: flex-end;
