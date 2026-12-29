@@ -1,0 +1,346 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, watch } from 'vue'
+import { useDirectMedia, type DirectMediaPeer } from '@/stores/directMedia'
+import './directMedia.css'
+
+const props = defineProps<{ roomId: string; peer: DirectMediaPeer; visible: boolean }>()
+const media = useDirectMedia()
+
+watch(
+  () => [props.visible, props.roomId, props.peer.memberId, props.peer.name] as const,
+  ([visible, roomId], previous) => {
+    const previousRoom = previous?.[1]
+    if (previousRoom && previousRoom !== roomId) media.detachSurface(previousRoom)
+    if (visible) media.attachSurface(roomId, { ...props.peer })
+    else media.detachSurface(roomId)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => media.detachSurface(props.roomId))
+
+const active = computed(() => media.isActiveRoom(props.roomId))
+const cameraOn = computed(() => active.value && media.cameraOn)
+const screenOn = computed(() => active.value && media.screenOn)
+const invite = computed(() => media.peerInvite(props.roomId))
+const showCollapsedChip = computed(
+  () => active.value && media.anyCamera && !media.screenOwner && media.companionCollapsed && media.layoutMode === 'docked',
+)
+
+const cameraLabel = computed(() => (cameraOn.value ? '关闭我的摄像头' : '开启摄像头（默认静音）'))
+const screenLabel = computed(() => (screenOn.value ? '停止共享屏幕' : '共享屏幕（需要选择屏幕或窗口）'))
+
+function toggleCamera() {
+  if (cameraOn.value) void media.stopCamera()
+  else void media.startCamera(props.roomId, { ...props.peer })
+}
+
+function toggleScreen() {
+  if (screenOn.value) void media.stopScreenShare()
+  else void media.startScreenShare(props.roomId, { ...props.peer })
+}
+
+function watchPeer() {
+  void media.watchPeer(props.roomId, { ...props.peer })
+}
+</script>
+
+<template>
+  <div
+    class="dm-topbar dm-ui"
+    :class="{ 'has-invite': invite.camera || invite.screen }"
+    data-tauri-drag-region="false"
+    role="group"
+    aria-label="摄像头与共享屏幕"
+    data-testid="dm-topbar"
+  >
+    <div
+      v-if="invite.screen"
+      class="dm-invite is-screen"
+      role="status"
+      data-testid="dm-invite-screen"
+    >
+      <span class="dm-live-dot is-screen" aria-hidden="true" />
+      <span class="dm-invite-text">对方正在共享屏幕</span>
+      <button type="button" class="dm-invite-action" :disabled="!!media.busy" @click="watchPeer">查看</button>
+    </div>
+    <div
+      v-else-if="invite.camera"
+      class="dm-invite is-camera"
+      role="status"
+      data-testid="dm-invite-camera"
+    >
+      <span class="dm-live-dot" aria-hidden="true" />
+      <span class="dm-invite-text">对方已开启摄像头</span>
+      <button type="button" class="dm-invite-action" :disabled="!!media.busy" @click="watchPeer">观看</button>
+      <span class="dm-invite-sep" aria-hidden="true" />
+      <button type="button" class="dm-invite-action is-secondary" :disabled="!!media.busy" @click="toggleCamera">开启我的</button>
+    </div>
+
+    <button
+      v-if="showCollapsedChip"
+      type="button"
+      class="dm-chip"
+      title="展开伴随画面"
+      aria-label="展开伴随画面"
+      data-testid="dm-expand-companion"
+      @click="media.toggleCompanion(false)"
+    >
+      <span class="dm-live-dot" aria-hidden="true" />
+      <span class="dm-chip-text">伴随中</span>
+      <i class="ri-arrow-down-s-line" aria-hidden="true" />
+    </button>
+
+    <div class="dm-segment" :class="{ 'is-live': cameraOn || screenOn }">
+      <button
+        type="button"
+        class="dm-seg-btn"
+        :class="{ 'is-camera-on': cameraOn }"
+        :aria-pressed="cameraOn"
+        :title="cameraLabel"
+        :aria-label="cameraLabel"
+        :disabled="media.busy === 'camera'"
+        data-testid="dm-camera-toggle"
+        @click="toggleCamera"
+      >
+        <span v-if="cameraOn" class="dm-live-dot" aria-hidden="true" />
+        <i class="ri-video-on-line" :class="{ 'dm-seg-live-icon': cameraOn }" aria-hidden="true" />
+        <span class="dm-seg-label">{{ cameraOn ? '摄像头中' : '摄像头' }}</span>
+      </button>
+      <span class="dm-seg-sep" aria-hidden="true" />
+      <button
+        type="button"
+        class="dm-seg-btn"
+        :class="{ 'is-screen-on': screenOn }"
+        :aria-pressed="screenOn"
+        :title="screenLabel"
+        :aria-label="screenLabel"
+        :disabled="media.busy === 'screen'"
+        data-testid="dm-screen-toggle"
+        @click="toggleScreen"
+      >
+        <span v-if="screenOn" class="dm-live-dot is-screen" aria-hidden="true" />
+        <i class="ri-computer-line" :class="{ 'dm-seg-live-icon': screenOn }" aria-hidden="true" />
+        <span class="dm-seg-label">{{ screenOn ? '共享中' : '共享屏幕' }}</span>
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.dm-topbar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.dm-invite {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--wao-dm-camera-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-camera-bg);
+  color: var(--wao-dm-camera-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+}
+
+.dm-invite.is-screen {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.dm-invite.is-screen .dm-live-dot {
+  background: var(--wao-primary);
+  color: var(--wao-primary);
+}
+
+.dm-invite-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.dm-ui .dm-invite > button.dm-invite-action[type='button'] {
+  min-height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dm-ui .dm-invite > button.dm-invite-action[type='button']:not(:disabled):hover {
+  background: var(--wao-bg-hover);
+  color: inherit;
+}
+
+.dm-ui .dm-invite > button.dm-invite-action[type='button']:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.dm-invite-sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 -2px;
+  background: currentColor;
+  opacity: 0.28;
+}
+
+.dm-ui > button.dm-chip[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--wao-dm-camera-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-camera-bg);
+  color: var(--wao-dm-camera-text);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dm-ui > button.dm-chip[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-camera-text);
+  color: var(--wao-dm-camera-text);
+}
+
+.dm-ui > button.dm-chip[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.dm-segment {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+}
+
+.dm-ui .dm-segment > button.dm-seg-btn[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.dm-ui .dm-segment > button.dm-seg-btn[type='button'] > i {
+  font-size: var(--wao-font-body);
+  line-height: 1;
+}
+
+.dm-ui .dm-segment > button.dm-seg-btn[type='button']:not(:disabled):hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.dm-ui .dm-segment > button.dm-seg-btn[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: -2px;
+}
+
+.dm-ui .dm-segment > button.dm-seg-btn.is-camera-on[type='button'],
+.dm-ui .dm-segment > button.dm-seg-btn.is-camera-on[type='button']:not(:disabled):hover {
+  background: var(--wao-dm-camera-bg);
+  color: var(--wao-dm-camera-text);
+  font-weight: 600;
+}
+
+.dm-ui .dm-segment > button.dm-seg-btn.is-screen-on[type='button'],
+.dm-ui .dm-segment > button.dm-seg-btn.is-screen-on[type='button']:not(:disabled):hover {
+  background: var(--wao-dm-screen-bg);
+  color: var(--wao-dm-screen-text);
+  font-weight: 600;
+}
+
+.dm-seg-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  background: var(--wao-line-control);
+}
+
+.dm-seg-live-icon {
+  display: none;
+}
+
+/* 出现对方开启提示且顶栏较窄时，双入口先收为图标，优先保证会话名称与在线状态完整可读。 */
+@container water-heading (max-width: 960px) {
+  .dm-topbar.has-invite .dm-seg-label {
+    display: none;
+  }
+  .dm-topbar.has-invite .dm-seg-live-icon {
+    display: inline-block;
+  }
+  .dm-ui.dm-topbar.has-invite .dm-segment > button.dm-seg-btn[type='button'] {
+    padding: 0 9px;
+  }
+}
+
+@container water-heading (max-width: 760px) {
+  .dm-seg-label,
+  .dm-chip-text {
+    display: none;
+  }
+  .dm-seg-live-icon {
+    display: inline-block;
+  }
+  .dm-ui .dm-segment > button.dm-seg-btn[type='button'] {
+    padding: 0 9px;
+  }
+}
+
+@container water-heading (max-width: 600px) {
+  .dm-invite-text,
+  .dm-invite-sep,
+  .dm-ui .dm-invite > button.dm-invite-action.is-secondary[type='button'] {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dm-segment,
+  .dm-invite,
+  .dm-ui > button.dm-chip[type='button'] {
+    min-height: 36px;
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-ui .dm-segment > button.dm-seg-btn[type='button'] {
+    transition: none;
+  }
+}
+</style>

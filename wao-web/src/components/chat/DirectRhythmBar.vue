@@ -16,7 +16,7 @@ import {
 import { clockTime } from '@/utils/time'
 import DirectRhythmPopover, { type DirectRhythmTab } from './DirectRhythmPopover.vue'
 
-const props = defineProps<{ room: Room; peer: Participant; mine?: Participant }>()
+const props = defineProps<{ room: Room; peer: Participant; mine?: Participant; compact?: boolean }>()
 
 const water = useWaterReminder()
 const meditate = useMeditateStatus()
@@ -195,7 +195,13 @@ function openSummary() {
 </script>
 
 <template>
-  <div ref="barRef" class="im-rhythm-bar" role="group" aria-label="本次私聊的喝水、冥想与就位状态">
+  <div
+    ref="barRef"
+    class="im-rhythm-bar"
+    :class="{ 'is-compact-invite': compact }"
+    role="group"
+    aria-label="本次私聊的喝水、冥想与就位状态"
+  >
     <!-- 宽屏 / 中窄屏：3 枚单行紧凑胶囊 -->
     <button
       type="button"
@@ -476,6 +482,22 @@ function openSummary() {
   margin-inline-start: -2px;
   color: currentColor;
   opacity: 0.78;
+}
+
+/* 对方开启伴随摄像头/屏幕提示时，1280px 以下优先让出顶栏横向空间，收起日常三胶囊为单枚聚合入口 */
+@container water-heading (max-width: 1280px) {
+  .im-rhythm-bar.is-compact-invite > button.im-rhythm-pill--water[type='button'],
+  .im-rhythm-bar.is-compact-invite > button.im-rhythm-pill--meditate[type='button'],
+  .im-rhythm-bar.is-compact-invite > button.im-rhythm-pill--ready[type='button'] {
+    display: none;
+  }
+  .im-rhythm-bar.is-compact-invite > button.im-rhythm-pill--summary[type='button'] {
+    display: inline-flex;
+    padding: 0 9px;
+  }
+  .im-rhythm-bar.is-compact-invite .im-rhythm-summary-state {
+    display: none;
+  }
 }
 
 /* 第 1 级收敛（≤ 740px，如 1000×820 展开侧栏）：仅隐藏就位时间，保留全部中文动作标签 */

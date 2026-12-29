@@ -1,0 +1,418 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { useDirectMedia } from '@/stores/directMedia'
+import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
+import DirectMediaReactionBar from './DirectMediaReactionBar.vue'
+import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
+import DirectMediaSignal from './DirectMediaSignal.vue'
+import DirectMediaVideo from './DirectMediaVideo.vue'
+import './directMedia.css'
+
+const props = defineProps<{ roomId: string; peerName: string }>()
+const media = useDirectMedia()
+const deviceButton = ref<HTMLButtonElement>()
+
+const active = computed(() => media.isActiveRoom(props.roomId))
+const peerState = computed(() => media.peerStateFor(props.roomId))
+const showStrip = computed(
+  () =>
+    active.value &&
+    media.anyCamera &&
+    !media.screenOwner &&
+    media.layoutMode === 'docked' &&
+    !media.companionCollapsed,
+)
+const showNotice = computed(
+  () => !!media.notice && (active.value || media.surfaces.includes(props.roomId)) && !media.screenOwner,
+)
+const showMutedHint = computed(() => active.value && media.mutedSpeechHint && !media.screenOwner)
+const peerInitial = computed(() => props.peerName.slice(0, 1))
+
+const statusText = computed(() => {
+  if (media.connection === 'reconnecting') return '网络波动，正在重新连接…'
+  if (media.connection === 'failed') return '连接已中断'
+  if (media.cameraOn && media.peerCameraVisible) return '互相伴随中'
+  if (media.cameraOn) return peerState.value?.watching ? `${props.peerName}正在观看` : `等待${props.peerName}观看`
+  return `正在观看${props.peerName}`
+})
+
+const noticeIcon = computed(() =>
+  media.notice?.tone === 'error' ? 'ri-error-warning-line' : media.notice?.tone === 'warning' ? 'ri-alert-line' : 'ri-information-line',
+)
+
+function stop() {
+  if (media.cameraOn) void media.stopCamera()
+  else void media.stopAll('user')
+}
+</script>
+
+<template>
+  <div v-if="showNotice || showMutedHint || showStrip" class="dm-companion-wrap dm-ui">
+    <div
+      v-if="showNotice && media.notice"
+      class="dm-notice"
+      :class="`is-${media.notice.tone}`"
+      role="alert"
+      data-testid="dm-notice"
+    >
+      <i :class="noticeIcon" aria-hidden="true" />
+      <span class="dm-notice-text">{{ media.notice.text }}</span>
+      <button
+        v-if="media.notice.action === 'open-settings'"
+        type="button"
+        class="dm-ctl"
+        @click="media.runNoticeAction()"
+      >
+        打开系统设置
+      </button>
+      <button type="button" class="dm-ctl is-icon" aria-label="关闭提示" title="关闭提示" @click="media.clearNotice()">
+        <i class="ri-close-line" aria-hidden="true" />
+      </button>
+    </div>
+
+    <section
+      v-if="showStrip"
+      class="dm-companion"
+      aria-label="伴随画面"
+      data-testid="dm-companion"
+    >
+      <div class="dm-companion-stage">
+        <div class="dm-tiles" :class="{ 'is-focus': media.focusPeer && media.peerCameraVisible }">
+          <button
+            v-if="media.peerCameraVisible"
+            type="button"
+            class="dm-tile is-peer"
+            :aria-pressed="media.focusPeer"
+            :aria-label="media.focusPeer ? '还原并排画面' : `放大${peerName}的画面`"
+            :title="media.focusPeer ? '还原并排画面' : '点击放大对方画面'"
+            data-testid="dm-peer-tile"
+            @click="media.toggleFocusPeer()"
+          >
+            <DirectMediaVideo
+              :stream="media.remoteCamera"
+              :label="peerName"
+              :initial="peerInitial"
+              :speaking="media.speaking.remote"
+              :mic-on="!!peerState?.audioOn"
+              placeholder="正在接通画面…"
+            />
+            <span class="dm-tile-zoom" aria-hidden="true">
+              <i :class="media.focusPeer ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
+            </span>
+          </button>
+          <div v-if="media.cameraOn" class="dm-tile is-mine">
+            <DirectMediaVideo
+              :stream="media.localCamera"
+              label="我"
+              initial="我"
+              mirrored
+              :speaking="media.speaking.local && media.micOn"
+              :mic-on="media.micOn"
+            />
+          </div>
+        </div>
+        <DirectMediaReactionLayer :reactions="media.reactions" />
+        <div v-if="showMutedHint" class="dm-muted-hint" role="status" data-testid="dm-muted-hint">
+          <i class="ri-mic-off-line" aria-hidden="true" />
+          <span>你当前处于静音状态</span>
+          <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
+          <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
+            <i class="ri-close-line" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div class="dm-companion-bar">
+        <div class="dm-companion-status">
+          <span v-if="media.cameraOn" class="dm-live-dot" aria-hidden="true" />
+          <span class="dm-companion-status-text">{{ statusText }}</span>
+          <DirectMediaSignal :quality="media.quality" :status="media.connection" />
+          <button
+            v-if="media.connection === 'failed'"
+            type="button"
+            class="dm-ctl"
+            data-testid="dm-retry"
+            @click="media.retryConnection()"
+          >
+            <i class="ri-refresh-line" aria-hidden="true" />重试连接
+          </button>
+        </div>
+        <DirectMediaReactionBar class="dm-companion-reactions" />
+        <div class="dm-companion-actions">
+          <button
+            type="button"
+            class="dm-ctl"
+            :class="{ 'is-active': media.micOn }"
+            :aria-pressed="media.micOn"
+            :title="media.micOn ? '点击静音' : '默认静音，点击开麦'"
+            :disabled="media.busy === 'microphone'"
+            data-testid="dm-mic-toggle"
+            @click="media.toggleMicrophone()"
+          >
+            <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
+            <span class="dm-action-label">{{ media.micOn ? '静音' : '开麦' }}</span>
+          </button>
+          <button
+            ref="deviceButton"
+            type="button"
+            class="dm-ctl is-icon"
+            :class="{ 'is-active': media.devicePanelOpen }"
+            :aria-expanded="media.devicePanelOpen"
+            aria-haspopup="dialog"
+            aria-label="切换摄像头、麦克风与扬声器"
+            title="切换设备"
+            @click="media.setDevicePanel(!media.devicePanelOpen)"
+          >
+            <i class="ri-equalizer-2-line" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="dm-ctl is-icon"
+            aria-label="切换为角落悬浮小窗"
+            title="切到角落小窗"
+            data-testid="dm-to-corner"
+            @click="media.setLayoutMode('corner')"
+          >
+            <i class="ri-picture-in-picture-2-line" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="dm-ctl is-icon"
+            aria-label="收起伴随画面"
+            title="收起到顶栏"
+            data-testid="dm-collapse"
+            @click="media.toggleCompanion(true)"
+          >
+            <i class="ri-arrow-up-s-line" aria-hidden="true" />
+          </button>
+          <button type="button" class="dm-ctl is-stop" data-testid="dm-stop-camera" @click="stop">
+            <i :class="media.cameraOn ? 'ri-video-off-line' : 'ri-eye-off-line'" aria-hidden="true" />
+            <span class="dm-action-label">{{ media.cameraOn ? '关闭摄像头' : '结束观看' }}</span>
+          </button>
+        </div>
+      </div>
+      <DirectMediaDevicePopover
+        v-if="media.devicePanelOpen && deviceButton"
+        :anchor="deviceButton"
+        @close="media.setDevicePanel(false)"
+      />
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.dm-companion-wrap {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border-bottom: 1px solid var(--wao-line);
+  background: var(--wao-dm-strip-bg);
+}
+
+.dm-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-help);
+}
+
+.dm-notice.is-error {
+  border-bottom-color: var(--wao-danger-line);
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
+}
+
+.dm-notice.is-info {
+  border-bottom-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.dm-notice:last-child {
+  border-bottom: 0;
+}
+
+.dm-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.dm-companion {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 8px;
+  container: dm-companion / inline-size;
+}
+
+.dm-companion-stage {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+
+.dm-tiles {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dm-tile {
+  position: relative;
+  width: 224px;
+  height: 126px;
+  flex: none;
+  transition:
+    width 0.2s ease,
+    height 0.2s ease;
+}
+
+.dm-ui .dm-tiles > button.dm-tile[type='button'] {
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-card);
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.dm-ui .dm-tiles > button.dm-tile[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 3px;
+}
+
+.dm-tiles.is-focus > .dm-tile.is-peer {
+  width: 356px;
+  height: 200px;
+}
+
+.dm-ui .dm-tiles.is-focus > button.dm-tile[type='button'] {
+  cursor: zoom-out;
+}
+
+.dm-tiles.is-focus > .dm-tile.is-mine {
+  width: 160px;
+  height: 90px;
+}
+
+.dm-tile-zoom {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--wao-dm-label-bg);
+  color: var(--wao-dm-label-text);
+  font-size: var(--wao-font-caption);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.dm-tile:hover .dm-tile-zoom,
+.dm-tile:focus-visible .dm-tile-zoom {
+  opacity: 1;
+}
+
+.dm-muted-hint {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  box-shadow: var(--wao-shadow-pop);
+  font-size: var(--wao-font-help);
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.dm-companion-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.dm-companion-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+}
+
+.dm-companion-status-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-companion-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+@container dm-companion (max-width: 640px) {
+  .dm-tile {
+    width: 168px;
+    height: 94px;
+  }
+  .dm-tiles.is-focus > .dm-tile.is-peer {
+    width: 260px;
+    height: 146px;
+  }
+  .dm-tiles.is-focus > .dm-tile.is-mine {
+    width: 120px;
+    height: 68px;
+  }
+  .dm-companion-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .dm-companion-reactions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+  }
+  .dm-action-label {
+    display: none;
+  }
+}
+
+@container dm-companion (max-width: 420px) {
+  .dm-tile {
+    width: 140px;
+    height: 79px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-tile,
+  .dm-tile-zoom {
+    transition: none;
+  }
+}
+</style>

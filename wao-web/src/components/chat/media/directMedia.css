@@ -1,0 +1,250 @@
+/*
+ * 双人私聊伴随媒体公共控件。全部颜色、圆角、阴影来自 tokens.css 语义变量。
+ * 选择器以 .dm-ui 作用域 + button[type='button'] 提升优先级，
+ * 避开聊天工作区 `.im button:not(.wao-button)` 的全局重置与悬停改色。
+ */
+.dm-ui {
+  font-family: inherit;
+  line-height: 1.4;
+}
+
+/*
+ * 全屏看屏：私聊线程铺满聊天工作区（.im 为容器，fixed 以其为包含块），
+ * 共享舞台占据左侧，原聊天记录与输入框作为右侧可折叠抽屉继续使用。
+ */
+.im-thread.dm-immersive {
+  --dm-drawer-width: min(400px, 42%);
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--wao-bg-page);
+}
+
+.im-thread.dm-immersive.dm-drawer-open {
+  padding-left: calc(100% - var(--dm-drawer-width));
+}
+
+.im-thread.dm-immersive:not(.dm-drawer-open) > :not(.dm-stage) {
+  visibility: hidden;
+}
+
+.dm-ui button.dm-ctl[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.dm-ui button.dm-ctl[type='button'] > i {
+  font-size: var(--wao-font-body);
+  line-height: 1;
+}
+
+.dm-ui button.dm-ctl[type='button']:not(:disabled):hover {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-strong);
+  color: var(--wao-text);
+}
+
+.dm-ui button.dm-ctl[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.dm-ui button.dm-ctl[type='button']:disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.dm-ui button.dm-ctl.is-icon[type='button'] {
+  width: 28px;
+  padding: 0;
+}
+
+.dm-ui button.dm-ctl.is-active[type='button'],
+.dm-ui button.dm-ctl.is-active[type='button']:not(:disabled):hover {
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+  color: var(--wao-primary-text);
+}
+
+.dm-ui button.dm-ctl.is-stop[type='button'],
+.dm-ui button.dm-ctl.is-stop[type='button']:not(:disabled):hover {
+  background: var(--wao-dm-stop-bg);
+  border-color: var(--wao-dm-stop-bg);
+  color: var(--wao-dm-on-stop);
+  font-weight: 600;
+}
+
+.dm-ui button.dm-ctl.is-stop[type='button']:not(:disabled):hover {
+  background: var(--wao-dm-stop-hover);
+  border-color: var(--wao-dm-stop-hover);
+}
+
+/* 深色舞台 / 悬浮条上的控件 */
+.dm-ui button.dm-ctl.on-dark[type='button'] {
+  border-color: var(--wao-dm-stage-control-line);
+  background: var(--wao-dm-stage-control-bg);
+  color: var(--wao-dm-stage-text);
+}
+
+.dm-ui button.dm-ctl.on-dark[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-stage-control-line);
+  background: var(--wao-dm-stage-control-hover);
+  color: var(--wao-dm-stage-text);
+}
+
+.dm-ui button.dm-ctl.on-dark.is-active[type='button'],
+.dm-ui button.dm-ctl.on-dark.is-active[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-stage-active-bg);
+  background: var(--wao-dm-stage-active-bg);
+  color: var(--wao-dm-stage-active-text);
+}
+
+.dm-ui button.dm-ctl.on-dark.is-stop[type='button'],
+.dm-ui button.dm-ctl.on-dark.is-stop[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-stop-bg);
+  background: var(--wao-dm-stop-bg);
+  color: var(--wao-dm-on-stop);
+}
+
+.dm-ui button.dm-ctl.on-dark.is-stop[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-stop-hover);
+  background: var(--wao-dm-stop-hover);
+}
+
+.dm-ui button.dm-ctl.on-dark[type='button']:focus-visible {
+  outline-color: var(--wao-dm-stage-text);
+}
+
+/* 采集指示灯：摄像头绿、共享屏幕红，脉冲环由伪元素完成。 */
+.dm-live-dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wao-dm-live-camera);
+  color: var(--wao-dm-live-camera);
+}
+
+.dm-live-dot.is-screen {
+  background: var(--wao-dm-live-screen);
+  color: var(--wao-dm-live-screen);
+}
+
+.dm-live-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  animation: dmLivePulse 1.8s ease-out infinite;
+}
+
+@keyframes dmLivePulse {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.7);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+.dm-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dm-reaction-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dm-ui .dm-reaction-row > button.dm-reaction[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: 50%;
+  background: var(--wao-bg-card);
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+.dm-ui .dm-reaction-row > button.dm-reaction[type='button']:hover {
+  background: var(--wao-bg-hover);
+  transform: translateY(-1px) scale(1.08);
+}
+
+.dm-ui .dm-reaction-row > button.dm-reaction[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.dm-ui .dm-reaction-row.on-dark > button.dm-reaction[type='button'] {
+  border-color: var(--wao-dm-stage-control-line);
+  background: var(--wao-dm-stage-control-bg);
+}
+
+.dm-ui .dm-reaction-row.on-dark > button.dm-reaction[type='button']:hover {
+  background: var(--wao-dm-stage-control-hover);
+}
+
+@media (pointer: coarse) {
+  .dm-ui button.dm-ctl[type='button'] {
+    min-height: 36px;
+  }
+  .dm-ui button.dm-ctl.is-icon[type='button'],
+  .dm-ui .dm-reaction-row > button.dm-reaction[type='button'] {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-live-dot::after {
+    animation: none;
+  }
+  .dm-ui button.dm-ctl[type='button'],
+  .dm-ui .dm-reaction-row > button.dm-reaction[type='button'] {
+    transition: none;
+  }
+  .dm-ui .dm-reaction-row > button.dm-reaction[type='button']:hover {
+    transform: none;
+  }
+}

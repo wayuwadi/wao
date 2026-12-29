@@ -30,6 +30,7 @@ import {
   type Room,
 } from '@/api/conversations'
 import { connectConversationEvents } from '@/api/conversationEvents'
+import { dispatchDirectMediaEvent } from '@/api/directMedia'
 import { recordOrcaConversion, type OrcaConversionStatus } from '@/utils/chatOrcaHandoff'
 import { chatImageType, detectImageMime, parseChatFileUrl } from '@/utils/chatImage'
 import {
@@ -1530,6 +1531,10 @@ export const useConversations = defineStore('conversations', () => {
               onPresenceChanged: (event) => {
                 if (scope !== currentScope()) return
                 applyPresenceEvent(event)
+              },
+              onDirectMedia: (event) => {
+                if (scope !== currentScope()) return
+                dispatchDirectMediaEvent(event)
               },
             },
           )

@@ -1,0 +1,247 @@
+import { http, type ApiResponse } from './http'
+
+/** 双人私聊媒体信令（服务端内存态，复用 /api/conversations/events SSE 推送 `direct-media`）。 */
+
+export interface DirectMediaParticipant {
+  memberId: string
+  sessionId: string
+  cameraOn: boolean
+  screenOn: boolean
+  audioOn: boolean
+  watching: boolean
+  updatedAt: string | number | null
+}
+
+export interface DirectMediaIceServer {
+  urls: string | string[]
+  username?: string
+  credential?: string
+}
+
+export interface DirectMediaState {
+  roomId: string
+  participants: DirectMediaParticipant[]
+  iceServers: DirectMediaIceServer[]
+}
+
+export interface DirectMediaPresenceRequest {
+  sessionId: string
+  cameraOn: boolean
+  screenOn: boolean
+  audioOn: boolean
+  watching: boolean
+  forceTakeoverScreen?: boolean
+}
+
+export type DirectMediaSignalKind = 'offer' | 'answer' | 'ice' | 'reaction' | 'bye'
+
+export interface DirectMediaSignalRequest {
+  fromSessionId: string
+  toMemberId: string
+  toSessionId?: string
+  kind: DirectMediaSignalKind
+  payload: Record<string, unknown>
+}
+
+export interface DirectMediaSignalEnvelope {
+  fromMemberId: string
+  fromSessionId: string
+  toMemberId: string
+  toSessionId: string
+  kind: DirectMediaSignalKind
+  payload: Record<string, unknown>
+}
+
+export interface DirectMediaTakeover {
+  memberId: string
+  oldSessionId: string
+  newSessionId: string
+}
+
+export type DirectMediaEvent =
+  | { roomId: string; event: 'state'; data: DirectMediaState }
+  | { roomId: string; event: 'signal'; data: DirectMediaSignalEnvelope }
+  | { roomId: string; event: 'takeover'; data: DirectMediaTakeover }
+
+const base = (roomId: string) => `/api/conversations/${encodeURIComponent(roomId)}/media`
+const SIGNAL_KINDS = new Set<DirectMediaSignalKind>(['offer', 'answer', 'ice', 'reaction', 'bye'])
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+export function normalizeParticipant(value: unknown): DirectMediaParticipant | null {
+  const raw = record(value)
+  if (!raw) return null
+  const memberId = text(raw.memberId)
+  if (!memberId) return null
+  const updatedAt = raw.updatedAt
+  return {
+    memberId,
+    sessionId: text(raw.sessionId),
+    cameraOn: raw.cameraOn === true,
+    screenOn: raw.screenOn === true,
+    audioOn: raw.audioOn === true,
+    watching: raw.watching === true,
+    updatedAt: typeof updatedAt === 'string' || typeof updatedAt === 'number' ? updatedAt : null,
+  }
+}
+
+export function normalizeIceServers(value: unknown): DirectMediaIceServer[] {
+  if (!Array.isArray(value)) return []
+  const servers: DirectMediaIceServer[] = []
+  for (const item of value) {
+    const raw = record(item)
+    if (!raw) continue
+    const urls = Array.isArray(raw.urls)
+      ? raw.urls.filter((url): url is string => typeof url === 'string' && !!url.trim())
+      : text(raw.urls)
+    if (!urls || (Array.isArray(urls) && !urls.length)) continue
+    const server: DirectMediaIceServer = { urls }
+    if (text(raw.username)) server.username = text(raw.username)
+    if (text(raw.credential)) server.credential = text(raw.credential)
+    servers.push(server)
+  }
+  return servers
+}
+
+export function normalizeDirectMediaState(value: unknown, fallbackRoomId = ''): DirectMediaState {
+  const raw = record(value) ?? {}
+  const participants = Array.isArray(raw.participants)
+    ? raw.participants.map(normalizeParticipant).filter((item): item is DirectMediaParticipant => !!item)
+    : []
+  return {
+    roomId: text(raw.roomId) || fallbackRoomId,
+    participants,
+    iceServers: normalizeIceServers(raw.iceServers),
+  }
+}
+
+/** 解析 SSE `direct-media` 事件；任何畸形载荷都返回 null，不影响其他事件分发。 */
+export function parseDirectMediaEvent(value: unknown): DirectMediaEvent | null {
+  let parsed: unknown = value
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value)
+    } catch {
+      return null
+    }
+  }
+  const raw = record(parsed)
+  if (!raw) return null
+  const roomId = text(raw.roomId)
+  const data = record(raw.data)
+  if (!roomId || !data) return null
+  if (raw.event === 'state') {
+    return { roomId, event: 'state', data: normalizeDirectMediaState(data, roomId) }
+  }
+  if (raw.event === 'signal') {
+    const kind = data.kind as DirectMediaSignalKind
+    if (!SIGNAL_KINDS.has(kind)) return null
+    const fromSessionId = text(data.fromSessionId)
+    if (!fromSessionId) return null
+    return {
+      roomId,
+      event: 'signal',
+      data: {
+        fromMemberId: text(data.fromMemberId),
+        fromSessionId,
+        toMemberId: text(data.toMemberId),
+        toSessionId: text(data.toSessionId),
+        kind,
+        payload: record(data.payload) ?? {},
+      },
+    }
+  }
+  if (raw.event === 'takeover') {
+    const oldSessionId = text(data.oldSessionId)
+    if (!oldSessionId) return null
+    return {
+      roomId,
+      event: 'takeover',
+      data: { memberId: text(data.memberId), oldSessionId, newSessionId: text(data.newSessionId) },
+    }
+  }
+  return null
+}
+
+export async function readDirectMediaState(roomId: string): Promise<DirectMediaState> {
+  const response = await http.get<ApiResponse<DirectMediaState>>(`${base(roomId)}/state`)
+  return normalizeDirectMediaState(response.data.data, roomId)
+}
+
+export async function reportDirectMediaPresence(
+  roomId: string,
+  body: DirectMediaPresenceRequest,
+): Promise<DirectMediaState | null> {
+  const response = await http.post<ApiResponse<DirectMediaState | null>>(`${base(roomId)}/presence`, body)
+  const value = response.data?.data
+  return value ? normalizeDirectMediaState(value, roomId) : null
+}
+
+export async function sendDirectMediaSignal(roomId: string, body: DirectMediaSignalRequest): Promise<void> {
+  await http.post<ApiResponse<null>>(`${base(roomId)}/signal`, body)
+}
+
+/** 关窗 / 刷新时的最后一次下线上报：keepalive 保证页面卸载后请求仍能送达。 */
+export function sendDirectMediaOfflineKeepalive(roomId: string, sessionId: string): void {
+  const body: DirectMediaPresenceRequest = {
+    sessionId,
+    cameraOn: false,
+    screenOn: false,
+    audioOn: false,
+    watching: false,
+  }
+  const serialized = JSON.stringify(body)
+  if (typeof fetch === 'function') {
+    try {
+      void fetch(`${base(roomId)}/presence`, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: serialized,
+      }).catch(() => undefined)
+      return
+    } catch {
+      /* 同步异常时回落到 sendBeacon。 */
+    }
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    try {
+      navigator.sendBeacon(`${base(roomId)}/presence`, new Blob([serialized], { type: 'application/json' }))
+    } catch {
+      /* 页面卸载阶段忽略信标异常，服务端 30 秒心跳超时兜底。 */
+    }
+  }
+}
+
+/** 服务端以 HTTP 409 表示对方正在共享屏幕，需要用户确认后携带 forceTakeoverScreen 重发。 */
+export function isScreenShareConflict(error: unknown): boolean {
+  const status =
+    (error as { status?: number })?.status ?? (error as { response?: { status?: number } })?.response?.status
+  return status === 409
+}
+
+// SSE 事件总线：conversations store 负责连接，directMedia store 订阅，二者互不耦合。
+type DirectMediaListener = (event: DirectMediaEvent) => void
+const listeners = new Set<DirectMediaListener>()
+
+export function subscribeDirectMediaEvents(listener: DirectMediaListener): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+export function dispatchDirectMediaEvent(event: DirectMediaEvent): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(event)
+    } catch {
+      /* 单个订阅者异常不影响其他订阅者。 */
+    }
+  }
+}
