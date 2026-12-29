@@ -303,6 +303,77 @@ actor APIClient {
                               body: Payload(seqs: valid, kind: kind.rawValue, targetId: targetId, status: status, meta: meta))
     }
 
+    struct ConversionReceiptResponse: Equatable {
+        let items: [MessageConversionItem]
+        let affectedSeqs: [Int]
+    }
+
+    @discardableResult
+    func updateOrcaConversionReceipt(
+        roomId: String,
+        seq: Int,
+        conversionId: String,
+        status: String = "done"
+    ) async throws -> ConversionReceiptResponse {
+        let trimmedRoom = roomId.trimmed
+        let trimmedId = conversionId.trimmed
+        let trimmedStatus = status.trimmed
+        guard trimmedRoom.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil,
+              seq > 0,
+              trimmedId.wholeMatch(of: #/[A-Za-z0-9_.:-]{1,128}/#) != nil,
+              trimmedId != ".",
+              trimmedId != "..",
+              !trimmedStatus.isEmpty else {
+            throw APIError.invalidConfiguration
+        }
+        struct ReceiptPayload: Encodable {
+            let status: String
+        }
+        struct WrappedReceiptData: Decodable {
+            let conversions: [MessageConversionItem]?
+            let conversion: MessageConversionItem?
+            let item: MessageConversionItem?
+            let seqs: [Int]?
+        }
+        let body = try JSONEncoder().encode(ReceiptPayload(status: trimmedStatus))
+        let path = "/api/conversations/\(trimmedRoom)/messages/\(seq)/conversions/\(trimmedId)/receipt"
+        let raw = try await load(path, method: .post, payload: body)
+        let decoder = JSONDecoder()
+
+        if let listEnvelope = try? decoder.decode(Envelope<[MessageConversionItem]>.self, from: raw) {
+            if listEnvelope.code == 40400 { throw APIError.notFound }
+            guard listEnvelope.code == 0 else { throw APIError.server(listEnvelope.message ?? "操作失败") }
+            if let items = listEnvelope.data {
+                let seqs = Array(Set(items.map(\.seq).filter { $0 > 0 } + [seq])).sorted()
+                return ConversionReceiptResponse(items: items, affectedSeqs: seqs)
+            }
+        }
+        if let singleEnvelope = try? decoder.decode(Envelope<MessageConversionItem>.self, from: raw) {
+            if singleEnvelope.code == 40400 { throw APIError.notFound }
+            guard singleEnvelope.code == 0 else { throw APIError.server(singleEnvelope.message ?? "操作失败") }
+            if let item = singleEnvelope.data {
+                let seqs = Array(Set([seq, item.seq].filter { $0 > 0 })).sorted()
+                return ConversionReceiptResponse(items: [item], affectedSeqs: seqs)
+            }
+        }
+        if let wrappedEnvelope = try? decoder.decode(Envelope<WrappedReceiptData>.self, from: raw) {
+            if wrappedEnvelope.code == 40400 { throw APIError.notFound }
+            guard wrappedEnvelope.code == 0 else { throw APIError.server(wrappedEnvelope.message ?? "操作失败") }
+            if let wrapped = wrappedEnvelope.data {
+                var items = wrapped.conversions ?? []
+                if let single = wrapped.conversion ?? wrapped.item {
+                    if !items.contains(where: { $0.id == single.id }) {
+                        items.append(single)
+                    }
+                }
+                let seqs = Array(Set((wrapped.seqs ?? []).filter { $0 > 0 } + items.map(\.seq).filter { $0 > 0 } + [seq])).sorted()
+                return ConversionReceiptResponse(items: items, affectedSeqs: seqs)
+            }
+        }
+        _ = try decode(raw, as: EmptyResponse.self)
+        return ConversionReceiptResponse(items: [], affectedSeqs: [seq])
+    }
+
     func orcaNodes() async throws -> OrcaNodesResponse {
         try await get("/api/orca/nodes")
     }
@@ -554,8 +625,8 @@ actor APIClient {
               let roomId = decoded.roomId?.trimmed, !roomId.isEmpty else {
             return nil
         }
-        let rawSeqs = decoded.seqs ?? decoded.seq.map { [$0] } ?? []
-        let valid = rawSeqs.filter { $0 > 0 }
+        let combinedSeqs = (decoded.seqs ?? []) + (decoded.seq.map { [$0] } ?? [])
+        let valid = Array(Set(combinedSeqs.filter { $0 > 0 })).sorted()
         guard !valid.isEmpty else { return nil }
         return ConversationEvent(
             kind: kind,

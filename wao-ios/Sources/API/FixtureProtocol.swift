@@ -146,14 +146,87 @@ final class FixtureProtocol: URLProtocol {
         }
         return ([], [], [])
     }()
-    private static var messages: [Object] = hasInlineMediaFixture ? inlineMediaData.messages : [
+    private static let orcaReceipt = ProcessInfo.processInfo.arguments.contains("-orcaReceipt")
+    private static let orcaReceiptData: (messages: [Object], conversions: [Object]) = {
+        let msgs: [Object] = [
+            [
+                "seq": 1, "senderId": "peer", "author": "小雨",
+                "body": "把结算页异常重试日志拉出来看看？",
+                "createdAt": "2026-12-29T09:10:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 2, "senderId": "demo", "author": "阿林",
+                "body": "已整理 PR 冲突清单，麻烦确认下发布窗口。",
+                "createdAt": "2026-12-29T09:20:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 3, "senderId": "demo", "author": "阿林",
+                "body": "iOS 回执胶囊方案 A 已对齐，待办与 Orca 同步验收。",
+                "createdAt": "2026-12-29T09:40:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 4, "senderId": "peer", "author": "小雨",
+                "body": "帮我同步跑一下夜间回归脚本。",
+                "createdAt": "2026-12-29T09:48:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 5, "senderId": "peer", "author": "小雨",
+                "body": "接口契约文档已让我的 Orca 整理完，你可以直接看结果。",
+                "createdAt": "2026-12-29T09:56:00", "revision": 0, "recalled": false
+            ]
+        ]
+        let convs: [Object] = [
+            [
+                "id": "conv-orca-1", "seq": 1, "kind": "orca", "status": "delivered",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "研发负责人"],
+                "createdAt": "2026-12-29T09:11:00", "updatedAt": "2026-12-29T09:12:00"
+            ],
+            [
+                "id": "conv-orca-2", "seq": 2, "kind": "orca", "status": "needs_you",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "研发负责人"],
+                "createdAt": "2026-12-29T09:21:00", "updatedAt": "2026-12-29T09:22:00"
+            ],
+            [
+                "id": "conv-todo-3", "seq": 3, "kind": "todo", "status": "active",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": true,
+                "targetId": "tdemo", "targetTitle": "整理阅读笔记", "targetRoute": "/todo?task=tdemo",
+                "createdAt": "2026-12-29T09:41:00", "updatedAt": "2026-12-29T09:41:00"
+            ],
+            [
+                "id": "conv-orca-3", "seq": 3, "kind": "orca", "status": "done",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": [
+                    "label": "研发负责人",
+                    "doneAt": "2026-12-29T09:42:00",
+                    "summary": "已完成方案 A 状态跃迁与详情层适配，单测与浅色快照全部通过。"
+                ],
+                "createdAt": "2026-12-29T09:41:00", "updatedAt": "2026-12-29T09:45:00"
+            ],
+            [
+                "id": "conv-orca-4", "seq": 4, "kind": "orca", "status": "failed",
+                "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": false,
+                "meta": ["label": "夜间值守", "errorCode": "NODE_OFFLINE"],
+                "createdAt": "2026-12-29T09:49:00", "updatedAt": "2026-12-29T09:50:00"
+            ],
+            [
+                "id": "conv-orca-5", "seq": 5, "kind": "orca", "status": "done",
+                "creatorId": "peer", "creatorName": "小雨", "mine": false, "accessible": false,
+                "meta": ["label": "产品顾问", "doneAt": "2026-12-29T09:58:00"],
+                "createdAt": "2026-12-29T09:56:00", "updatedAt": "2026-12-29T09:58:00"
+            ]
+        ]
+        return (msgs, convs)
+    }()
+    private static var messages: [Object] = orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
          "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
-    ]
+    ])
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
     private static let groupOrcaTwinScene: String = {
         let args = ProcessInfo.processInfo.arguments
@@ -605,7 +678,7 @@ final class FixtureProtocol: URLProtocol {
         ]
     }()
     private static var orcaDispatches: [Object] = []
-    private static var orcaConversions: [Object] = hasInlineMediaFixture ? inlineMediaData.conversions : []
+    private static var orcaConversions: [Object] = orcaReceipt ? orcaReceiptData.conversions : (hasInlineMediaFixture ? inlineMediaData.conversions : [])
     private static var wordbook: [Object] = [
         [
             "id": "11111111-1111-4111-8111-111111111111",
@@ -621,7 +694,7 @@ final class FixtureProtocol: URLProtocol {
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = hasInlineMediaFixture ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
@@ -1008,6 +1081,13 @@ final class FixtureProtocol: URLProtocol {
             guard json["project"] as? String == "", json["owner"] == nil, json["title"] is String else { return (400, NSNull()) }
             return (200, ["id":"new", "project":""])
         case ("GET", "/api/conversations/chat/conversions"), ("GET", "/api/conversations/group/conversions"):
+            if let url = lastRequest?.url,
+               let seqsRaw = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "seqs" })?.value {
+                let seqSet = Set(seqsRaw.split(separator: ",").compactMap { Int($0) })
+                if !seqSet.isEmpty {
+                    return (200, orcaConversions.filter { seqSet.contains($0["seq"] as? Int ?? -1) })
+                }
+            }
             return (200, orcaConversions)
         case ("POST", "/api/conversations/chat/conversions/batch"):
             let seqs = json["seqs"] as? [Int] ?? []
@@ -1439,6 +1519,28 @@ final class FixtureProtocol: URLProtocol {
                 groupBotsFixture.removeAll { ($0["id"] as? String) == botId }
             }
             return (200, NSNull())
+        }
+        if method == "POST",
+           let match = path.wholeMatch(of: #/^\/api\/conversations\/[^\/]+\/messages\/(\d+)\/conversions\/([^\/]+)\/receipt$/#),
+           let seq = Int(match.1) {
+            let conversionId = String(match.2)
+            let newStatus = (json["status"] as? String)?.trimmed ?? "done"
+            var found = false
+            for idx in orcaConversions.indices {
+                if (orcaConversions[idx]["id"] as? String) == conversionId,
+                   (orcaConversions[idx]["seq"] as? Int) == seq {
+                    orcaConversions[idx]["status"] = newStatus
+                    orcaConversions[idx]["updatedAt"] = "2026-12-29T10:05:00"
+                    var meta = (orcaConversions[idx]["meta"] as? Object) ?? [:]
+                    if newStatus == "done" {
+                        meta["doneAt"] = "2026-12-29T10:05:00"
+                    }
+                    orcaConversions[idx]["meta"] = meta
+                    found = true
+                }
+            }
+            guard found else { return (404, NSNull()) }
+            return (200, orcaConversions.filter { ($0["seq"] as? Int) == seq })
         }
         if method == "POST",
            (path.hasPrefix("/api/conversations/group/orca-twins/dispatches/") || path.hasPrefix("/api/conversations/chat/orca-twins/dispatches/")),
