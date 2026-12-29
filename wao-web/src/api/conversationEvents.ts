@@ -1,4 +1,5 @@
 import type { MemberPresence, PresenceChangedEvent } from './presence'
+import { parseDirectMediaEvent, type DirectMediaEvent } from './directMedia'
 import { detectClientPlatform, getPresenceDeviceId, isDesktopClientEnvironment } from '@/utils/presenceClient'
 
 export interface ConversationConversionBatchEvent {
@@ -10,6 +11,7 @@ export interface ConversationEventHandlers {
   onMessageUpdated?: (event: ConversationConversionBatchEvent) => void
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
   onPresenceChanged?: (event: PresenceChangedEvent) => void
+  onDirectMedia?: (event: DirectMediaEvent) => void
 }
 
 export function isNativeChatProtocol(): boolean {
@@ -180,17 +182,25 @@ export function connectConversationEvents(
     if (payload) handlers.onPresenceChanged(payload)
   }
 
+  const onDirectMedia = (event?: Event) => {
+    if (!handlers.onDirectMedia) return
+    const payload = parseDirectMediaEvent((event as MessageEvent<unknown> | undefined)?.data)
+    if (payload) handlers.onDirectMedia(payload)
+  }
+
   stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
   stream.addEventListener('message_updated', onMsgUpdated)
   stream.addEventListener('orca_dispatch_queued', onOrcaDispatchQueued)
   stream.addEventListener('presence_changed', onPresenceChanged)
+  stream.addEventListener('direct-media', onDirectMedia)
   return () => {
     stream.removeEventListener?.('ready', onReady)
     stream.removeEventListener?.('conversion_changed', onChanged)
     stream.removeEventListener?.('message_updated', onMsgUpdated)
     stream.removeEventListener?.('orca_dispatch_queued', onOrcaDispatchQueued)
     stream.removeEventListener?.('presence_changed', onPresenceChanged)
+    stream.removeEventListener?.('direct-media', onDirectMedia)
     stream.close()
     clearTimeout(timer)
     clearTimeout(messageTimer)

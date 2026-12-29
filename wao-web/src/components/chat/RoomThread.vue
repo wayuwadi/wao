@@ -13,6 +13,10 @@ import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
 import DirectRhythmBar from './DirectRhythmBar.vue'
+import DirectMediaTopbarControls from './media/DirectMediaTopbarControls.vue'
+import DirectMediaCompanionBar from './media/DirectMediaCompanionBar.vue'
+import DirectMediaScreenStage from './media/DirectMediaScreenStage.vue'
+import { resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
 import SelfChatEmptyGuide from './SelfChatEmptyGuide.vue'
 import WaoTimeStatusPill from '@/components/waoTime/WaoTimeStatusPill.vue'
 import { roomReadTarget, useConversations, type RoomViewportSnapshot } from '@/stores/conversations'
@@ -607,6 +611,21 @@ const peer = computed(() =>
   props.room.direct ? props.people.find((p) => p.memberId !== me) : undefined,
 )
 const selfParticipant = computed(() => props.people.find(person => person.memberId === me))
+// 双人伴随摄像头与共享屏幕仅用于双人私聊：群聊、自我对话与话题房一律不显示入口。
+const directMedia = useDirectMedia()
+const directMediaPeer = computed(() => resolveDirectMediaPeer(props.room, props.people, me, props.title))
+const directMediaImmersive = computed(
+  () =>
+    !!directMediaPeer.value &&
+    directMedia.stageFullscreen &&
+    !!directMedia.screenOwner &&
+    directMedia.isActiveRoom(props.room.id),
+)
+const directMediaHasInvite = computed(() => {
+  if (!directMediaPeer.value) return false
+  const inv = directMedia.peerInvite(props.room.id)
+  return inv.camera || inv.screen
+})
 const ownVersion = computed(() => {
   const host = window.waoDesktop
   const installed = host?.installedVersion || window.waoChatVersion || host?.update?.current
@@ -5085,8 +5104,8 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':isGroupRoom, 'im-writing-expanded':expanded, 'im-context-menu-open': contextMenuSeq !== null }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
-    <header class="im-row im-top" data-tauri-drag-region="deep">
+  <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':isGroupRoom, 'im-writing-expanded':expanded, 'im-context-menu-open': contextMenuSeq !== null, 'dm-immersive': directMediaImmersive, 'dm-drawer-open': directMediaImmersive && directMedia.chatDrawerOpen }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
+    <header class="im-row im-top" :class="{ 'dm-has-invite': directMediaHasInvite }" data-tauri-drag-region="deep">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
       </button>
@@ -5159,13 +5178,27 @@ onBeforeUnmount(() => {
         />
       </div>
       <div v-if="peer && !isSelfChat" class="im-direct-statuses">
-        <DirectRhythmBar :key="'rhythm:' + room.id" :room="room" :peer="peer" :mine="selfParticipant" />
+        <DirectRhythmBar
+          :key="'rhythm:' + room.id"
+          :room="room"
+          :peer="peer"
+          :mine="selfParticipant"
+          :compact="directMediaHasInvite"
+        />
       </div>
+      <DirectMediaTopbarControls
+        v-if="directMediaPeer"
+        :room-id="room.id"
+        :peer="directMediaPeer"
+        :visible="visible"
+      />
       <WaoTimeStatusPill placement="chat-header" />
       <button class="im-icon" aria-label="会话设置" @click="panel('info')">
         <WaoActionIcon icon="ri-more-fill" />
       </button>
     </header>
+    <DirectMediaScreenStage v-if="directMediaPeer" :room-id="room.id" :peer-name="directMediaPeer.name" />
+    <DirectMediaCompanionBar v-if="directMediaPeer" :room-id="room.id" :peer-name="directMediaPeer.name" />
     <GroupConversationTabs v-if="isGroupRoom" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
     <div
       ref="stream"

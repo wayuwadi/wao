@@ -14,6 +14,8 @@ import { RouterView, useRoute, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
 import DailyRitualCapsule from '@/components/overlays/DailyRitualCapsule.vue'
 import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
+import DirectMediaFloatingPip from '@/components/chat/media/DirectMediaFloatingPip.vue'
+import DirectMediaScreenPickerModal from '@/components/chat/media/DirectMediaScreenPickerModal.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
 import LookupHost from '@/components/lookup/LookupHost.vue'
@@ -193,6 +195,10 @@ onBeforeUnmount(() => {
       v-if="useSessionStore().readOwner && !isIsolatedRoute && route?.name !== 'communication-window'"
     />
     <WaterRestReminderHost v-if="useSessionStore().readOwner && !isIsolatedRoute" />
+    <template v-if="useSessionStore().readOwner && !isIsolatedRoute">
+      <DirectMediaFloatingPip />
+      <DirectMediaScreenPickerModal />
+    </template>
     <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />
     <div v-if="waoTime.entryAuraActive.value" class="wao-time-entry-aura" aria-hidden="true" />

@@ -1,0 +1,549 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import type { AuthSession } from '@/api/auth'
+import * as api from '@/api/directMedia'
+import { confirmDialog } from '@/composables/confirmAction'
+import { clearToasts, useToastHost } from '@/composables/toast'
+import { DIRECT_MEDIA_HEARTBEAT_MS, REACTION_LIFETIME_MS, useDirectMedia } from '@/stores/directMedia'
+import { useSessionStore } from '@/stores/session'
+import type { DirectMediaParticipant, DirectMediaState } from '@/api/directMedia'
+import type { WaoDirectMediaBridge } from '@/types/directMedia'
+import { FakePeerConnection, FakeSender, FakeStream, FakeTrack, jpegFrame, settle } from './directMediaFakes'
+
+vi.mock('@/api/directMedia', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/directMedia')>()
+  return {
+    ...actual,
+    readDirectMediaState: vi.fn(),
+    reportDirectMediaPresence: vi.fn(),
+    sendDirectMediaSignal: vi.fn(),
+    sendDirectMediaOfflineKeepalive: vi.fn(),
+  }
+})
+
+vi.mock('@/composables/confirmAction', () => ({ confirmDialog: vi.fn() }))
+
+const ROOM = 'room-direct-1'
+const PEER = { memberId: 'bob', name: '娃弟' }
+const readState = vi.mocked(api.readDirectMediaState)
+const presence = vi.mocked(api.reportDirectMediaPresence)
+const signal = vi.mocked(api.sendDirectMediaSignal)
+const keepalive = vi.mocked(api.sendDirectMediaOfflineKeepalive)
+const confirm = vi.mocked(confirmDialog)
+
+function participant(overrides: Partial<DirectMediaParticipant> = {}): DirectMediaParticipant {
+  return {
+    memberId: 'bob',
+    sessionId: 'bob-session',
+    cameraOn: false,
+    screenOn: false,
+    audioOn: false,
+    watching: false,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+function state(participants: DirectMediaParticipant[]): DirectMediaState {
+  return { roomId: ROOM, participants, iceServers: [{ urls: 'stun:stun.example.com:3478' }] }
+}
+
+function createMediaDevices() {
+  const tracks: FakeTrack[] = []
+  const media = {
+    tracks,
+    getUserMedia: vi.fn(async (constraints: MediaStreamConstraints) => {
+      const isVideo = !!constraints.video
+      const requested =
+        typeof constraints.video === 'object'
+          ? (constraints.video.deviceId as { exact?: string } | undefined)?.exact
+          : typeof constraints.audio === 'object'
+            ? (constraints.audio.deviceId as { exact?: string } | undefined)?.exact
+            : undefined
+      const track = new FakeTrack(isVideo ? 'video' : 'audio', {
+        deviceId: requested ?? (isVideo ? 'cam-1' : 'mic-1'),
+      })
+      tracks.push(track)
+      return new FakeStream([track])
+    }),
+    getDisplayMedia: vi.fn(async () => {
+      const track = new FakeTrack('video', { label: 'screen:1:0' })
+      tracks.push(track)
+      return new FakeStream([track])
+    }),
+    enumerateDevices: vi.fn(async () => [
+      { kind: 'videoinput', deviceId: 'cam-1', label: 'FaceTime 高清摄像头' },
+      { kind: 'videoinput', deviceId: 'cam-2', label: '外接 USB 摄像头' },
+      { kind: 'audioinput', deviceId: 'mic-1', label: 'MacBook 麦克风' },
+      { kind: 'audiooutput', deviceId: 'spk-1', label: 'MacBook 扬声器' },
+    ]),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }
+  return media
+}
+
+let media: ReturnType<typeof createMediaDevices>
+
+function last<T>(items: readonly T[]): T | undefined {
+  return items[items.length - 1]
+}
+
+function lastPresence() {
+  return last(presence.mock.calls)?.[1]
+}
+
+function senderFor(kind: 'audio' | 'video', index = 0) {
+  const pc = last(FakePeerConnection.instances)!
+  return pc.transceivers.filter((item) => item.kind === kind)[index]?.sender as FakeSender | undefined
+}
+
+function offersSent() {
+  return signal.mock.calls.filter(([, body]) => body.kind === 'offer').length
+}
+
+function toastTexts() {
+  return useToastHost().items.map((item) => item.text)
+}
+
+function installBridge(overrides: Partial<WaoDirectMediaBridge> = {}) {
+  const handlers: {
+    frame?: (frame: ReturnType<typeof jpegFrame>) => void
+    system?: (reason: 'sleep' | 'lock' | 'window-close' | 'logout') => void
+  } = {}
+  const offFrame = vi.fn()
+  const bridge = {
+    getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, screenPermission: 'granted' })),
+    listScreenSources: vi.fn(async () => [
+      { id: 'display-1', kind: 'display' as const, title: '内建视网膜显示器', width: 2880, height: 1800 },
+      { id: 'window-9', kind: 'window' as const, title: 'RoomThread.vue', appName: 'Cursor', width: 1600, height: 1000 },
+    ]),
+    startScreenCapture: vi.fn(async () => ({ captureId: 'cap-1', width: 2880, height: 1800 })),
+    onScreenFrame: vi.fn((cb: (frame: ReturnType<typeof jpegFrame>) => void) => {
+      handlers.frame = cb
+      return offFrame
+    }),
+    stopScreenCapture: vi.fn(async () => undefined),
+    openPrivacySettings: vi.fn(async () => undefined),
+    onSystemStopRequested: vi.fn((cb: (reason: 'sleep' | 'lock' | 'window-close' | 'logout') => void) => {
+      handlers.system = cb
+      return () => undefined
+    }),
+    ...overrides,
+  }
+  window.waoDirectMedia = bridge
+  return { bridge, handlers, offFrame }
+}
+
+describe('useDirectMedia · 双人私聊伴随媒体', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    setActivePinia(createPinia())
+    useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
+    FakePeerConnection.instances = []
+    vi.stubGlobal('MediaStream', FakeStream)
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection)
+    media = createMediaDevices()
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: media })
+    readState.mockResolvedValue(state([]))
+    presence.mockResolvedValue(null)
+    signal.mockResolvedValue()
+    confirm.mockResolvedValue(true)
+    clearToasts()
+  })
+
+  afterEach(() => {
+    try {
+      useDirectMedia().$dispose()
+    } catch {
+      /* 已释放 */
+    }
+    delete window.waoDirectMedia
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined })
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+    vi.useRealTimers()
+    clearToasts()
+  })
+
+  it('开启摄像头默认静音：只请求视频不请求麦克风，上报 cameraOn + watching，并以 10 秒心跳保活', async () => {
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    expect(media.getUserMedia).toHaveBeenCalledTimes(1)
+    const constraints = media.getUserMedia.mock.calls[0]![0]
+    expect(constraints.audio).toBe(false)
+    expect(constraints.video).toBeTruthy()
+    expect(lastPresence()).toEqual({
+      sessionId: store.sessionId,
+      cameraOn: true,
+      screenOn: false,
+      audioOn: false,
+      watching: true,
+    })
+    expect(store.micOn).toBe(false)
+    expect(store.engaged).toBe(true)
+    const before = presence.mock.calls.length
+    await vi.advanceTimersByTimeAsync(DIRECT_MEDIA_HEARTBEAT_MS)
+    await vi.advanceTimersByTimeAsync(DIRECT_MEDIA_HEARTBEAT_MS)
+    expect(presence.mock.calls.length).toBe(before + 2)
+
+    const track = media.tracks[0]!
+    await store.stopCamera()
+    expect(track.readyState).toBe('ended')
+    expect(store.engaged).toBe(false)
+    expect(lastPresence()).toMatchObject({ cameraOn: false, screenOn: false, audioOn: false, watching: false })
+    const afterStop = presence.mock.calls.length
+    await vi.advanceTimersByTimeAsync(DIRECT_MEDIA_HEARTBEAT_MS * 3)
+    expect(presence.mock.calls.length).toBe(afterStop)
+  })
+
+  it('对方开启只显示柔和提示，绝不自动采集；未观看时收到 offer 不建立连接', async () => {
+    readState.mockResolvedValue(state([participant({ cameraOn: true, watching: true })]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+    expect(store.peerInvite(ROOM)).toEqual({ camera: true, screen: false })
+    expect(media.getUserMedia).not.toHaveBeenCalled()
+    store.handleEvent({
+      roomId: ROOM,
+      event: 'signal',
+      data: {
+        fromMemberId: 'bob',
+        fromSessionId: 'bob-session',
+        toMemberId: 'alice',
+        toSessionId: store.sessionId,
+        kind: 'offer',
+        payload: { description: { type: 'offer', sdp: '{"sections":[]}' }, trackKinds: [] },
+      },
+    })
+    await settle(2)
+    expect(FakePeerConnection.instances).toHaveLength(0)
+
+    await store.watchPeer(ROOM, PEER)
+    expect(lastPresence()).toMatchObject({ cameraOn: false, screenOn: false, audioOn: false, watching: true })
+    expect(FakePeerConnection.instances).toHaveLength(1)
+    expect(FakePeerConnection.instances[0]!.config.iceServers).toEqual([{ urls: 'stun:stun.example.com:3478' }])
+    expect(media.getUserMedia).not.toHaveBeenCalled()
+    expect(store.peerInvite(ROOM)).toEqual({ camera: false, screen: false })
+  })
+
+  it('用户点击开麦才申请麦克风（AEC/NS/AGC），静音走 replaceTrack(null) 不重协商', async () => {
+    readState.mockResolvedValue(state([participant({ watching: true })]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+    await store.startCamera(ROOM, PEER)
+    await settle()
+    expect(senderFor('video')?.track?.kind).toBe('video')
+
+    await store.toggleMicrophone()
+    const micConstraints = media.getUserMedia.mock.calls[1]![0]
+    expect(micConstraints.video).toBe(false)
+    expect(micConstraints.audio).toMatchObject({ echoCancellation: true, noiseSuppression: true, autoGainControl: true })
+    await settle()
+    expect(store.micOn).toBe(true)
+    expect(senderFor('audio')?.track?.kind).toBe('audio')
+    expect(lastPresence()).toMatchObject({ audioOn: true })
+
+    const offers = offersSent()
+    await store.toggleMicrophone()
+    await settle()
+    expect(store.micOn).toBe(false)
+    expect(senderFor('audio')?.track).toBeNull()
+    expect(media.tracks[1]!.readyState).toBe('live')
+    expect(offersSent()).toBe(offers)
+    expect(lastPresence()).toMatchObject({ audioOn: false })
+  })
+
+  it('静音时检测到连续开口出现「你当前处于静音状态」轻提醒', async () => {
+    class LoudContext {
+      state = 'running'
+      createMediaStreamSource() {
+        return { connect: () => undefined, disconnect: () => undefined }
+      }
+      createAnalyser() {
+        return { fftSize: 512, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(220) }
+      }
+      async close() {
+        this.state = 'closed'
+      }
+    }
+    vi.stubGlobal('AudioContext', LoudContext)
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    await store.toggleMicrophone()
+    await store.toggleMicrophone()
+    expect(store.micOn).toBe(false)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(store.mutedSpeechHint).toBe(true)
+  })
+
+  it('收到 takeover 且旧会话是本端：立即停全部轨道并提示「已在其他设备开启」', async () => {
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    const track = media.tracks[0]!
+    store.handleEvent({ roomId: ROOM, event: 'takeover', data: { memberId: 'alice', oldSessionId: 'other', newSessionId: 'x' } })
+    expect(store.cameraOn).toBe(true)
+    presence.mockClear()
+    store.handleEvent({
+      roomId: ROOM,
+      event: 'takeover',
+      data: { memberId: 'alice', oldSessionId: store.sessionId, newSessionId: 'new-device' },
+    })
+    await settle(2)
+    expect(track.readyState).toBe('ended')
+    expect(store.cameraOn).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(toastTexts()).toContain('已在其他设备开启')
+    expect(presence).not.toHaveBeenCalled()
+  })
+
+  it('普通浏览器回退 getDisplayMedia（15/30 帧、不含声音），浏览器停止共享时同步关闭', async () => {
+    const store = useDirectMedia()
+    await store.startScreenShare(ROOM, PEER)
+    expect(media.getDisplayMedia).toHaveBeenCalledWith({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false })
+    expect(store.screenOn).toBe(true)
+    expect(store.screenOwner).toBe('me')
+    const track = media.tracks[0]!
+    expect(track.contentHint).toBe('detail')
+    expect(lastPresence()).toMatchObject({ screenOn: true, watching: true })
+    track.end()
+    await settle(2)
+    expect(store.screenOn).toBe(false)
+  })
+
+  it('HTTP 409 屏幕共享冲突：确认后携带 forceTakeoverScreen 重发；取消则释放屏幕', async () => {
+    const store = useDirectMedia()
+    presence.mockRejectedValueOnce({ response: { status: 409 } })
+    await store.startScreenShare(ROOM, PEER)
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ description: '对方正在共享屏幕，是否接管并切换为你的屏幕？' }))
+    expect(lastPresence()).toMatchObject({ screenOn: true, forceTakeoverScreen: true })
+    expect(store.screenOn).toBe(true)
+    await store.stopAll()
+
+    presence.mockReset()
+    presence.mockResolvedValue(null)
+    presence.mockRejectedValueOnce({ response: { status: 409 } })
+    confirm.mockResolvedValueOnce(false)
+    await store.startScreenShare(ROOM, PEER)
+    const declined = last(media.tracks)!
+    expect(declined.readyState).toBe('ended')
+    expect(store.screenOn).toBe(false)
+    expect(presence.mock.calls.some(([, body]) => body.forceTakeoverScreen)).toBe(false)
+  })
+
+  it('已知对方正在共享时先确认再选屏，取消则不弹出系统选屏', async () => {
+    readState.mockResolvedValue(state([participant({ screenOn: true })]))
+    const store = useDirectMedia()
+    confirm.mockResolvedValueOnce(false)
+    await store.startScreenShare(ROOM, PEER)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(media.getDisplayMedia).not.toHaveBeenCalled()
+    expect(store.activeRoomId).toBe('')
+  })
+
+  it('Mac 原生选屏：区分屏幕 / 窗口，12fps 1080p 启动，帧回调接入，停止时解除回调并释放原生采集', async () => {
+    const { bridge, handlers, offFrame } = installBridge()
+    const canvasTrack = new FakeTrack('video')
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never)
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+      configurable: true,
+      value: () => new FakeStream([canvasTrack]),
+    })
+    const store = useDirectMedia()
+    await store.startScreenShare(ROOM, PEER)
+    expect(media.getDisplayMedia).not.toHaveBeenCalled()
+    expect(store.picker.open).toBe(true)
+    expect(store.picker.sources.map((item) => item.kind)).toEqual(['display', 'window'])
+
+    await store.chooseScreenSource(store.picker.sources[1]!)
+    expect(bridge.startScreenCapture).toHaveBeenCalledWith({ sourceId: 'window-9', maxWidth: 1920, maxHeight: 1080, fps: 12 })
+    expect(store.picker.open).toBe(false)
+    expect(store.screenOn).toBe(true)
+    expect(store.screenSourceLabel).toBe('Cursor')
+    expect(canvasTrack.contentHint).toBe('detail')
+    expect(typeof handlers.frame).toBe('function')
+    expect(() => handlers.frame?.(jpegFrame('cap-1', 1))).not.toThrow()
+
+    await store.stopScreenShare()
+    expect(offFrame).toHaveBeenCalled()
+    expect(bridge.stopScreenCapture).toHaveBeenCalledWith('cap-1')
+    expect(canvasTrack.readyState).toBe('ended')
+    delete (HTMLCanvasElement.prototype as { captureStream?: unknown }).captureStream
+  })
+
+  it('Mac 原生选屏没有权限时给出打开系统设置引导', async () => {
+    const { bridge } = installBridge({
+      listScreenSources: vi.fn(async () => {
+        throw Object.assign(new Error('denied'), { name: 'NotAllowedError' })
+      }),
+    })
+    const store = useDirectMedia()
+    await store.startScreenShare(ROOM, PEER)
+    expect(store.picker.error).toBe('denied')
+    expect(bridge.listScreenSources).toHaveBeenCalled()
+    store.closeScreenPicker()
+    expect(store.activeRoomId).toBe('')
+  })
+
+  it('Mac 休眠 / 锁屏：onSystemStopRequested 立即全停、释放原生采集并下线', async () => {
+    const { handlers } = installBridge()
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    const track = media.tracks[0]!
+    handlers.system?.('lock')
+    await settle(2)
+    expect(track.readyState).toBe('ended')
+    expect(store.engaged).toBe(false)
+    expect(lastPresence()).toMatchObject({ cameraOn: false, screenOn: false, audioOn: false, watching: false })
+    expect(toastTexts()).toContain('屏幕已锁定，已停止摄像头与共享')
+  })
+
+  it('关窗 pagehide：keepalive 下线并停止全部轨道', async () => {
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    const track = media.tracks[0]!
+    window.dispatchEvent(new Event('pagehide'))
+    await settle(1)
+    expect(keepalive).toHaveBeenCalledWith(ROOM, store.sessionId)
+    expect(track.readyState).toBe('ended')
+    expect(store.engaged).toBe(false)
+  })
+
+  it('切换账号或退出登录：立即停止全部采集并重置会话', async () => {
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    const first = store.sessionId
+    const track = media.tracks[0]!
+    useSessionStore().account = { accountId: 'acc-2', member: { id: 'carol', name: '小卡' } } as AuthSession
+    await settle(1)
+    expect(track.readyState).toBe('ended')
+    expect(store.engaged).toBe(false)
+    expect(store.sessionId).not.toBe(first)
+
+    await store.startCamera(ROOM, PEER)
+    const second = last(media.tracks)!
+    useSessionStore().account = null
+    await settle(1)
+    expect(second.readyState).toBe('ended')
+  })
+
+  it('4 枚轻表情：本地立即飘浮并经 reaction 信令送达对方，1.6 秒后自动消失', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    readState.mockResolvedValue(state([participant({ cameraOn: true, watching: true })]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await vi.advanceTimersByTimeAsync(1)
+    await store.watchPeer(ROOM, PEER)
+    await store.sendReaction('🎉')
+    expect(store.reactions.map((item) => [item.emoji, item.from])).toEqual([['🎉', 'me']])
+    expect(signal).toHaveBeenCalledWith(
+      ROOM,
+      expect.objectContaining({ kind: 'reaction', payload: { emoji: '🎉' }, toMemberId: 'bob', toSessionId: 'bob-session' }),
+    )
+    store.handleEvent({
+      roomId: ROOM,
+      event: 'signal',
+      data: { fromMemberId: 'bob', fromSessionId: 'bob-session', toMemberId: 'alice', toSessionId: '', kind: 'reaction', payload: { emoji: '❤️' } },
+    })
+    expect(store.reactions.map((item) => item.from)).toEqual(['me', 'peer'])
+    await vi.advanceTimersByTimeAsync(REACTION_LIFETIME_MS + 10)
+    expect(store.reactions).toEqual([])
+  })
+
+  it('跨页防忘关：切离私聊显示悬浮条，回到私聊隐藏；切到角落模式时常显，停止后消失', async () => {
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    expect(store.showFloatingPip).toBe(false)
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(true)
+    store.attachSurface(ROOM, PEER)
+    expect(store.showFloatingPip).toBe(false)
+    store.setLayoutMode('corner')
+    expect(store.showFloatingPip).toBe(true)
+    await store.stopAll()
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.layoutMode).toBe('docked')
+  })
+
+  it('权限被拒：浏览器只给文字指引；Mac 端附「打开系统设置」并调用原生桥接', async () => {
+    media.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    let store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    expect(store.notice?.text).toContain('没有摄像头权限')
+    expect(store.notice?.action).toBeUndefined()
+    expect(store.engaged).toBe(false)
+    store.$dispose()
+
+    setActivePinia(createPinia())
+    useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
+    const { bridge } = installBridge()
+    media.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    expect(store.notice).toMatchObject({ action: 'open-settings', settingsKind: 'camera' })
+    await store.runNoticeAction()
+    expect(bridge.openPrivacySettings).toHaveBeenCalledWith('camera')
+
+    media.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('none'), { name: 'NotFoundError' }))
+    await store.startCamera(ROOM, PEER)
+    expect(store.notice?.text).toBe('没有检测到摄像头，请连接后重试')
+  })
+
+  it('设备热切换：replaceTrack 不断线、释放旧轨；热插拔拔出时自动切到剩余设备', async () => {
+    readState.mockResolvedValue(state([participant({ watching: true })]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+    await store.startCamera(ROOM, PEER)
+    await settle()
+    const first = media.tracks[0]!
+    const offers = offersSent()
+    await store.switchCamera('cam-2')
+    const second = last(media.tracks)!
+    expect(last(media.getUserMedia.mock.calls)![0].video).toMatchObject({ deviceId: { exact: 'cam-2' } })
+    expect(senderFor('video')?.track).toBe(second)
+    expect(first.readyState).toBe('ended')
+    expect(store.selectedDevices.camera).toBe('cam-2')
+    await settle()
+    expect(offersSent()).toBe(offers)
+
+    second.end()
+    await settle(4)
+    const third = last(media.tracks)!
+    expect(third).not.toBe(second)
+    expect(third.deviceId).toBe('cam-1')
+    expect(senderFor('video')?.track).toBe(third)
+    expect(store.cameraOn).toBe(true)
+  })
+
+  it('单活跃房：在另一间私聊开启时先结束原房间的伴随', async () => {
+    const store = useDirectMedia()
+    await store.startCamera(ROOM, PEER)
+    const first = media.tracks[0]!
+    await store.startCamera('room-2', { memberId: 'carol', name: '小卡' })
+    expect(first.readyState).toBe('ended')
+    expect(store.activeRoomId).toBe('room-2')
+    expect(toastTexts()).toContain('已结束与娃弟的伴随画面')
+  })
+
+  it('对方强制接管屏幕共享后，收到服务端 state 将本端 screenOn 置为 false 时立即停流并提示', async () => {
+    const store = useDirectMedia()
+    await store.startScreenShare(ROOM, PEER)
+    expect(store.screenOn).toBe(true)
+    const screenTrack = media.tracks[0]!
+    store.handleEvent({
+      roomId: ROOM,
+      event: 'state',
+      data: state([
+        participant({ screenOn: true, watching: true }),
+        participant({ memberId: 'alice', sessionId: store.sessionId, screenOn: false, watching: true }),
+      ]),
+    })
+    await settle(2)
+    expect(screenTrack.readyState).toBe('ended')
+    expect(store.screenOn).toBe(false)
+    expect(toastTexts()).toContain('对方开始共享屏幕，你的共享已结束')
+  })
+})

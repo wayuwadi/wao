@@ -211,6 +211,51 @@
   --wao-media-overlay-hover: rgba(17, 24, 39, 0.9);
   --wao-media-overlay-fg: #ffffff;
   --wao-media-overlay-danger-bg: rgba(185, 28, 28, 0.9);
+  /* 双人私聊伴随摄像头与共享屏幕：舞台始终为深色影院底，采集指示灯红 / 绿双色 */
+  --wao-dm-stage-bg: #11141c;
+  --wao-dm-stage-surface: #1b202b;
+  --wao-dm-stage-line: rgba(255, 255, 255, 0.12);
+  --wao-dm-stage-text: #f2f4f8;
+  --wao-dm-stage-text-2: #c4cad6;
+  --wao-dm-stage-control-bg: rgba(255, 255, 255, 0.08);
+  --wao-dm-stage-control-hover: rgba(255, 255, 255, 0.16);
+  --wao-dm-stage-control-line: rgba(255, 255, 255, 0.18);
+  --wao-dm-stage-active-bg: rgba(255, 255, 255, 0.94);
+  --wao-dm-stage-active-text: #11141c;
+  --wao-dm-stage-shadow: 0 2px 10px rgba(16, 18, 28, 0.12);
+  --wao-dm-strip-bg: var(--wao-bg-sub);
+  --wao-dm-tile-bg: #1b202b;
+  --wao-dm-tile-line: var(--wao-line-strong);
+  --wao-dm-tile-shadow: 0 4px 14px rgba(16, 18, 28, 0.12);
+  --wao-dm-label-bg: rgba(10, 12, 18, 0.64);
+  --wao-dm-label-text: #ffffff;
+  --wao-dm-avatar-bg: #2a3142;
+  --wao-dm-avatar-text: #e9ecf3;
+  --wao-dm-speaking: #22a565;
+  --wao-dm-speaking-ring: 0 0 0 2px #22a565, 0 0 0 6px rgba(34, 165, 101, 0.26);
+  --wao-dm-live-camera: #1f9d5c;
+  --wao-dm-live-screen: #d93f3f;
+  --wao-dm-stop-bg: #c03c3c;
+  --wao-dm-stop-hover: #a83333;
+  --wao-dm-on-stop: #ffffff;
+  --wao-dm-camera-bg: var(--wao-success-bg);
+  --wao-dm-camera-line: var(--wao-success-line);
+  --wao-dm-camera-text: var(--wao-success-strong);
+  --wao-dm-screen-bg: var(--wao-danger-bg);
+  --wao-dm-screen-line: var(--wao-danger-line);
+  --wao-dm-screen-text: var(--wao-danger-strong);
+  --wao-dm-signal-good: #1f9d5c;
+  --wao-dm-signal-fair: #c98a1c;
+  --wao-dm-signal-poor: #d93f3f;
+  --wao-dm-signal-off: rgba(120, 126, 140, 0.32);
+  --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
+  --wao-dm-pip-bg: rgba(20, 23, 32, 0.96);
+  --wao-dm-pip-line: rgba(255, 255, 255, 0.14);
+  --wao-dm-pip-text: #f2f4f8;
+  --wao-dm-pip-text-2: #c4cad6;
+  --wao-dm-pip-shadow: 0 16px 40px rgba(16, 18, 28, 0.28);
+  --wao-dm-drawer-shadow: 4px 0 24px rgba(16, 18, 28, 0.16);
+  --wao-dm-thumb-bg: var(--wao-bg-sub-2);
   --wao-shadow-dialog: var(--wao-shadow-modal);
 
   /* 阴影 */
@@ -728,6 +773,25 @@
   --wao-media-overlay-hover: rgba(10, 14, 20, 0.94);
   --wao-media-overlay-fg: #ffffff;
   --wao-media-overlay-danger-bg: rgba(220, 38, 38, 0.9);
+  --wao-dm-stage-bg: #0c0e13;
+  --wao-dm-stage-surface: #181b22;
+  --wao-dm-stage-shadow: 0 2px 12px rgba(0, 0, 0, 0.36);
+  --wao-dm-tile-bg: #181b22;
+  --wao-dm-tile-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  --wao-dm-avatar-bg: #2b2f38;
+  --wao-dm-speaking: #3cc47f;
+  --wao-dm-speaking-ring: 0 0 0 2px #3cc47f, 0 0 0 6px rgba(60, 196, 127, 0.26);
+  --wao-dm-live-camera: #3cc47f;
+  --wao-dm-live-screen: #f06262;
+  --wao-dm-signal-good: #3cc47f;
+  --wao-dm-signal-fair: #e0ac52;
+  --wao-dm-signal-poor: #f06262;
+  --wao-dm-signal-off: rgba(200, 200, 200, 0.24);
+  --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
+  --wao-dm-pip-bg: rgba(28, 28, 30, 0.96);
+  --wao-dm-pip-line: rgba(255, 255, 255, 0.12);
+  --wao-dm-pip-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --wao-dm-drawer-shadow: 4px 0 28px rgba(0, 0, 0, 0.44);
 
   /* 深色侧栏交互表面与双色立体图标 Token */
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.07);
@@ -1300,6 +1364,41 @@
   --wao-drawing-tone-danger-ring: rgba(255, 110, 132, 0.38);
   --wao-drawing-tone-accent: #c084fc;
   --wao-drawing-tone-accent-ring: rgba(192, 132, 252, 0.38);
+
+  /* 双人私聊伴随摄像头与共享屏幕：午夜蓝黑舞台 + 青色发丝边 */
+  --wao-dm-stage-bg: #050914;
+  --wao-dm-stage-surface: #0f1830;
+  --wao-dm-stage-line: rgba(60, 230, 255, 0.18);
+  --wao-dm-stage-text: #edf4ff;
+  --wao-dm-stage-text-2: #b8cae6;
+  --wao-dm-stage-control-bg: rgba(60, 230, 255, 0.08);
+  --wao-dm-stage-control-hover: rgba(60, 230, 255, 0.16);
+  --wao-dm-stage-control-line: rgba(112, 198, 255, 0.28);
+  --wao-dm-stage-active-bg: #3ce6ff;
+  --wao-dm-stage-active-text: #050914;
+  --wao-dm-stage-shadow: 0 0 0 1px rgba(60, 230, 255, 0.12), 0 4px 18px rgba(3, 8, 22, 0.5);
+  --wao-dm-tile-bg: #0f1830;
+  --wao-dm-tile-line: rgba(60, 230, 255, 0.28);
+  --wao-dm-tile-shadow: 0 4px 18px rgba(3, 8, 22, 0.5);
+  --wao-dm-avatar-bg: #1b2a52;
+  --wao-dm-avatar-text: #cfe0ff;
+  --wao-dm-speaking: #3be3a8;
+  --wao-dm-speaking-ring: 0 0 0 2px #3be3a8, 0 0 14px rgba(59, 227, 168, 0.42);
+  --wao-dm-live-camera: #3be3a8;
+  --wao-dm-live-screen: #ff6e84;
+  --wao-dm-stop-bg: #c7354f;
+  --wao-dm-stop-hover: #ad2c44;
+  --wao-dm-signal-good: #3be3a8;
+  --wao-dm-signal-fair: #f6c453;
+  --wao-dm-signal-poor: #ff6e84;
+  --wao-dm-signal-off: rgba(131, 155, 192, 0.3);
+  --wao-dm-signal-off-dark: rgba(184, 202, 230, 0.36);
+  --wao-dm-pip-bg: rgba(10, 16, 34, 0.96);
+  --wao-dm-pip-line: rgba(60, 230, 255, 0.28);
+  --wao-dm-pip-text: #edf4ff;
+  --wao-dm-pip-text-2: #b8cae6;
+  --wao-dm-pip-shadow: 0 0 0 1px rgba(60, 230, 255, 0.12), 0 16px 44px rgba(2, 6, 18, 0.7);
+  --wao-dm-drawer-shadow: 4px 0 32px rgba(2, 6, 18, 0.6);
 }
 :root[data-wao-time='cyber'] .shell > .side {
   border-right-color: var(--wao-cyber-side-edge);
