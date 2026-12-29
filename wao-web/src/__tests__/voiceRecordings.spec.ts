@@ -561,6 +561,7 @@ describe('VoiceRecordingsView bridge, folders and drag behavior', () => {
     expect(syncBar.exists()).toBe(true)
     expect(syncBar.classes()).toContain('is-unavailable')
     expect(syncBar.text()).toContain('未检测到微信输入法目录')
+    expect(wrapper.find('[data-testid="mac-voice-shortcut-hint"]').exists()).toBe(false)
     const toggle = syncBar.find('button.sync-toggle')
     expect(toggle.attributes('disabled')).toBeDefined()
     expect(toggle.text()).toBe('开启')
@@ -613,5 +614,78 @@ describe('VoiceRecordingsView bridge, folders and drag behavior', () => {
     const select = wrapper.find('select.tpl-select')
     expect((select.element as HTMLSelectElement).value).toBe('review')
     wrapper.unmount()
+  })
+
+  it('shows Fn + A shortcut hint and empty-state guidance only on Mac when directory is available', async () => {
+    apiMocks.fetchVoiceRecordingFolders.mockResolvedValue({
+      folders: [],
+      totalCount: 0,
+      uncategorizedCount: 0,
+    })
+    apiMocks.fetchVoiceRecordings.mockResolvedValue([])
+
+    window.waoVoiceSync = {
+      getStatus: vi.fn().mockResolvedValue({
+        available: true,
+        enabled: true,
+        totalFinal: 0,
+        pendingCount: 0,
+        syncing: false,
+      }),
+      setEnabled: vi.fn().mockResolvedValue(undefined),
+      importHistory: vi.fn(),
+      onSynced: vi.fn().mockReturnValue(() => {}),
+      onImportProgress: vi.fn().mockReturnValue(() => {}),
+    }
+
+    const wrapper = mount(VoiceRecordingsView)
+    await flushPromises()
+
+    const hint = wrapper.find('[data-testid="mac-voice-shortcut-hint"]')
+    expect(hint.exists()).toBe(true)
+    const kbds = hint.findAll('kbd').map((el) => el.text())
+    expect(kbds).toEqual(['Fn', 'A'])
+    expect(hint.text()).toContain('开始录音，定稿自动同步')
+    expect(wrapper.text()).toContain('按 Fn + A 唤起微信输入法开始录音，定稿后自动静默同步至此处，或点右上角「导入」手动添加')
+    wrapper.unmount()
+  })
+
+  it('hides Fn + A shortcut hint and empty-state guidance on pure Web and when Mac directory is unavailable', async () => {
+    apiMocks.fetchVoiceRecordingFolders.mockResolvedValue({
+      folders: [],
+      totalCount: 0,
+      uncategorizedCount: 0,
+    })
+    apiMocks.fetchVoiceRecordings.mockResolvedValue([])
+
+    // Pure Web (no window.waoVoiceSync)
+    const webWrapper = mount(VoiceRecordingsView)
+    await flushPromises()
+    expect(webWrapper.find('[data-testid="mac-voice-shortcut-hint"]').exists()).toBe(false)
+    expect(webWrapper.text()).not.toContain('Fn + A')
+    expect(webWrapper.text()).toContain('在 Mac 端开启微信输入法自动同步，或点击右上角「导入」粘贴转写原文 / 导入 JSON。')
+    webWrapper.unmount()
+
+    // Mac with available: false
+    window.waoVoiceSync = {
+      getStatus: vi.fn().mockResolvedValue({
+        available: false,
+        enabled: false,
+        totalFinal: 0,
+        pendingCount: 0,
+        syncing: false,
+      }),
+      setEnabled: vi.fn().mockResolvedValue(undefined),
+      importHistory: vi.fn(),
+      onSynced: vi.fn().mockReturnValue(() => {}),
+      onImportProgress: vi.fn().mockReturnValue(() => {}),
+    }
+
+    const unavailableWrapper = mount(VoiceRecordingsView)
+    await flushPromises()
+    expect(unavailableWrapper.find('[data-testid="mac-voice-shortcut-hint"]').exists()).toBe(false)
+    expect(unavailableWrapper.text()).not.toContain('Fn + A')
+    expect(unavailableWrapper.text()).toContain('在 Mac 端开启微信输入法自动同步，或点击右上角「导入」粘贴转写原文 / 导入 JSON。')
+    unavailableWrapper.unmount()
   })
 })
