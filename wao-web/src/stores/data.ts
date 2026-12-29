@@ -111,6 +111,7 @@ import { createResourceListLoader } from '@/utils/resourceListLoader'
 import { createReadRecovery } from '@/utils/readRecovery'
 import { isSessionPaused } from '@/utils/sessionRecovery'
 import { subtaskState } from '@/utils/subtaskTree'
+import { useTodoUndoStore } from '@/stores/todoUndo'
 import { mergeKbSpaceOrder } from '@/composables/kbSpaceDragReorder'
 import { useUiStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
@@ -2952,8 +2953,18 @@ export const useDataStore = defineStore('data', () => {
     if (fields.status !== undefined && fields.status !== t.status && fields.completedAt === undefined) {
       fields = { ...fields, completedAt: fields.status === '已完成' ? nowIso() : null }
     }
+    // 所有「完成任务」入口都经过这里：记下完成前状态与「原本未完成」的子任务，供撤回条使用。
+    const completing = fields.status === '已完成' && t.status !== '已完成'
+    const prevStatus = t.status
+    const openSubs = completing ? t.subs.map((sub, idx) => ({ sub, subId: subKey(id, sub, idx), state: subtaskState(sub) })).filter(item => item.state !== '已完成') : []
     Object.assign(t, fields)
     if (activityText) logActivity(t, activityText)
+    if (completing) {
+      // 仅记录本次操作中新变成已完成的子任务，原本已完成的绝不会被撤回动作取消。
+      const nowDone = new Set(t.subs.map((sub, idx) => ({ sub, subId: subKey(id, sub, idx) })).filter(item => subtaskState(item.sub) === '已完成').map(item => item.subId))
+      const cascaded = openSubs.filter(item => nowDone.has(item.subId)).map(item => ({ subId: item.subId, state: item.state }))
+      useTodoUndoStore().record({ kind: 'task', taskId: id, title: t.title, prevStatus, cascaded })
+    }
     persistTask(id)
   }
 
@@ -3168,7 +3179,9 @@ export const useDataStore = defineStore('data', () => {
     const t = taskById(id)
     const item = t?.[kind][idx]
     if (!t || !item) return
+    const prevState = kind === 'subs' ? subtaskState(item) : undefined
     item.done = !item.done
+    if (kind === 'subs' && item.done) useTodoUndoStore().record({ kind: 'sub', taskId: id, subId: subKey(id, item, idx), title: item.text, prevState })
     const what = kind === 'subs' ? '子任务' : '步骤'
     logActivity(t, `${item.done ? '完成了' : '重新打开了'}${what}「${item.text}」`)
     persistTask(id)
@@ -3404,9 +3417,11 @@ export const useDataStore = defineStore('data', () => {
     const t = taskById(taskId)
     const sub = subById(taskId, subId)
     if (!t || !sub || subtaskState(sub) === state) return
+    const prevState = subtaskState(sub)
     sub.done = state === '已完成'
     sub.status = state === '进行中' || state === '待验证' ? state : null
     logActivity(t, `将子任务「${sub.text}」改为${state}`)
+    if (state === '已完成') useTodoUndoStore().record({ kind: 'sub', taskId, subId, title: sub.text, prevState })
     persistTask(taskId)
   }
 
