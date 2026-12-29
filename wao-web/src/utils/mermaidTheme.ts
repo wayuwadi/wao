@@ -216,6 +216,70 @@ export function getMermaidThemeConfig(mode: MermaidThemeMode) {
   }
 }
 
+export function getMermaidCanvasBg(mode: MermaidThemeMode): string {
+  if (mode === 'cyber') return '#0d1428'
+  if (mode === 'dark') return '#181b22'
+  return '#ffffff'
+}
+
+/**
+ * 为 Mermaid SVG 边标签（「是/否」等）注入当前主题不透明画布底与描边隔断光环，
+ * 彻底消除连接线横穿文字的问题，并确保导出 SVG 文件时同步生效。
+ */
+export function enhanceMermaidSvg(cleanSvg: string, mode: MermaidThemeMode): string {
+  const canvasBg = getMermaidCanvasBg(mode)
+  const edgeStyle = `<style data-wao-mermaid-edge="true">.edgeLabel rect,.edgeLabel .background,.edgeLabel .labelBkg{fill:${canvasBg};background-color:${canvasBg};opacity:1;fill-opacity:1;stroke:none;}.edgeLabel text,.edgeLabel tspan{paint-order:stroke;stroke:${canvasBg};stroke-width:5px;stroke-linejoin:round;}</style>`
+  let normalized = cleanSvg.replace(/<svg\b([^>]*)>/i, (_match, attrs: string) => {
+    const stripped = attrs
+      .replace(/\sstyle="[^"]*"/i, '')
+      .replace(/\swidth="[^"]*"/i, '')
+      .replace(/\sheight="[^"]*"/i, '')
+    return `<svg${stripped} width="100%">${edgeStyle}`
+  })
+  if (typeof DOMParser !== 'undefined' && typeof XMLSerializer !== 'undefined') {
+    try {
+      const doc = new DOMParser().parseFromString(normalized, 'image/svg+xml')
+      const svgEl = doc.documentElement
+      if (svgEl && svgEl.tagName.toLowerCase() === 'svg' && !doc.querySelector('parsererror')) {
+        svgEl.querySelectorAll('.edgeLabel rect, .edgeLabel .background, .edgeLabel .labelBkg').forEach((node) => {
+          node.setAttribute('fill', canvasBg)
+          node.setAttribute('fill-opacity', '1')
+          node.setAttribute('opacity', '1')
+          const el = node as SVGElement
+          if (el.style) {
+            el.style.fill = canvasBg
+            el.style.backgroundColor = canvasBg
+            el.style.opacity = '1'
+            el.style.fillOpacity = '1'
+          }
+        })
+        svgEl.querySelectorAll('.edgeLabel text, .edgeLabel tspan').forEach((node) => {
+          const el = node as SVGElement
+          if (el.style) {
+            el.style.paintOrder = 'stroke'
+            el.style.stroke = canvasBg
+            el.style.strokeWidth = '5px'
+            el.style.strokeLinejoin = 'round'
+          }
+        })
+        normalized = new XMLSerializer().serializeToString(svgEl)
+      }
+    } catch {
+      // 回退到内联 <style> 注入结果
+    }
+  }
+  return normalized
+}
+
+let mermaidRenderQueue: Promise<unknown> = Promise.resolve()
+
+/** Mermaid v11 的 initialize 配置为全局单例；串行化 initialize + render，杜绝多图跨主题并发竞态。 */
+export function runMermaidSerialized<T>(task: () => Promise<T>): Promise<T> {
+  const next = mermaidRenderQueue.then(task, task)
+  mermaidRenderQueue = next.then(() => undefined, () => undefined)
+  return next
+}
+
 export function formatMermaidError(cause: unknown): string {
   const raw = cause instanceof Error ? cause.message : String(cause ?? '')
   const cleaned = raw.replace(/\s+/g, ' ').trim()

@@ -1455,6 +1455,9 @@
   --wao-table-cell-warning: #fef5db;
   --wao-table-cell-danger: #fdebe9;
   --wao-table-selected-overlay: rgba(67, 88, 214, 0.14);
+  --wao-table-selected-ring: inset 0 0 0 1.5px var(--wao-primary);
+  --wao-selection-trigger-ring: inset 0 0 0 1px var(--wao-primary-line);
+  --wao-code-dropdown-fade: linear-gradient(to bottom, transparent, var(--wao-bg-card));
 
   --wao-mermaid-canvas-bg: #ffffff;
   --wao-mermaid-code-bg: #f7f8fb;

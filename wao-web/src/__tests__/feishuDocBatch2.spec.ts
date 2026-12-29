@@ -12,6 +12,7 @@ import RichCardNodeView from '@/components/ui/RichCardNodeView.vue'
 import {
   MERMAID_TEMPLATES,
   detectMermaidThemeMode,
+  enhanceMermaidSvg,
   getMermaidThemeConfig,
 } from '@/utils/mermaidTheme'
 import {
@@ -528,14 +529,83 @@ describe('Batch 2 · 3. D4 表格单元格 6 档柔色底纹 + 左/中/右对齐
 })
 
 describe('Batch 2 · 4. D5 代码块可搜索语言下拉、单行折叠与纯视觉行号', () => {
-  it('语言关键词搜索精准命中 ts / sql / sh / java / py / json', () => {
+  it('语言关键词搜索精准命中 ts / sql / sh / java / py / json，且短词 ts 不误命中 kotlin', () => {
     const options = buildCodeLanguageOptions()
-    expect(filterCodeLanguageOptions(options, 'ts')[0]?.value).toBe('typescript')
+    const tsHits = filterCodeLanguageOptions(options, 'ts')
+    expect(tsHits[0]?.value).toBe('typescript')
+    expect(tsHits.some((item) => item.value === 'kotlin')).toBe(false)
     expect(filterCodeLanguageOptions(options, 'sql')[0]?.value).toBe('sql')
     expect(filterCodeLanguageOptions(options, 'sh')[0]?.value).toBe('bash')
     expect(filterCodeLanguageOptions(options, 'java')[0]?.value).toBe('java')
     expect(filterCodeLanguageOptions(options, 'py')[0]?.value).toBe('python')
     expect(filterCodeLanguageOptions(options, 'json')[0]?.value).toBe('json')
+  })
+
+  it('L3 整改回归：SVG 边标签隔断、Mermaid 禁拖拽角标、表格选区防串色与展开激活态、折叠态点击行号/换行自动展开、语言滚动渐隐', async () => {
+    // P1-1: Mermaid SVG 内联隔断样式（导出 SVG 同步生效）
+    const sampleSvg = '<svg viewBox="0 0 200 100" style="max-width:200px"><g class="edgeLabel"><rect class="background" opacity="0.5"/><text>是</text></g></svg>'
+    const enhancedDark = enhanceMermaidSvg(sampleSvg, 'dark')
+    expect(enhancedDark).toContain('fill:#181b22')
+    expect(enhancedDark).toContain('paint-order:stroke')
+    expect(enhancedDark).toContain('fill-opacity="1"')
+    const enhancedCyber = enhanceMermaidSvg(sampleSvg, 'cyber')
+    expect(enhancedCyber).toContain('fill:#0d1428')
+
+    // P2-1: Mermaid 代码输入框禁用原生 resize 角标
+    const mermaidSrc = readFileSync(resolve(__dirname, '../components/ui/MermaidNodeView.vue'), 'utf8')
+    expect(mermaidSrc).toContain('resize: none;')
+    expect(mermaidSrc).not.toContain('resize: vertical;')
+
+    // P0-1 & P1-2: 表格多选防 ::selection 串色、带底纹格使用内描边选框、浮条展开态激活高亮
+    const mdSrc = readFileSync(resolve(__dirname, '../components/ui/MarkdownEditor.vue'), 'utf8')
+    expect(mdSrc).toContain('.md-body :deep(.selectedCell *::selection) { background: transparent; color: var(--wao-text); }')
+    expect(mdSrc).toContain('.md-body :deep(.selectedCell:not([data-cell-bg]))::after')
+    expect(mdSrc).toContain('.md-body :deep(.selectedCell[data-cell-bg])::after')
+    expect(mdSrc).toContain('box-shadow:var(--wao-table-selected-ring)')
+    expect(mdSrc).toContain('.selection-menu button[aria-expanded="true"]')
+
+    // P2-3 & P1-3: 折叠态点击自动换行 / 行号自动展开；未过滤语言列表挂载溢出渐隐包装
+    const w = await mountEditor({
+      modelValue: '```ts\nconst longLine = "abc"\nconst second = "def"\n```',
+      advanced: true,
+    })
+    await w.get('button[aria-label="折叠代码块"]').trigger('click')
+    await nextTick()
+    expect(w.find('.code-collapsed-bar').exists()).toBe(true)
+
+    await w.get('button[aria-label="自动换行"]').trigger('click')
+    await nextTick()
+    expect(w.find('.code-collapsed-bar').exists()).toBe(false)
+    expect(w.get('.wao-code-block').classes()).toContain('code-wrap')
+
+    await w.get('button[aria-label="折叠代码块"]').trigger('click')
+    await nextTick()
+    expect(w.find('.code-collapsed-bar').exists()).toBe(true)
+
+    await w.get('button[aria-label="显示行号"]').trigger('click')
+    await nextTick()
+    expect(w.find('.code-collapsed-bar').exists()).toBe(false)
+    expect(w.findAll('.code-line-number')).toHaveLength(2)
+
+    // 打开未过滤语言列表，模拟可滚动高度并触发滚动提示更新
+    await w.get('button[aria-label="代码语言"]').trigger('click')
+    await nextTick()
+    const listEl = document.querySelector<HTMLElement>('.code-lang-list')!
+    const wrapEl = document.querySelector<HTMLElement>('.code-lang-list-wrap')!
+    expect(listEl).not.toBeNull()
+    expect(wrapEl).not.toBeNull()
+    Object.defineProperty(listEl, 'scrollHeight', { configurable: true, value: 640 })
+    Object.defineProperty(listEl, 'clientHeight', { configurable: true, value: 190 })
+    Object.defineProperty(listEl, 'scrollTop', { configurable: true, value: 0 })
+    listEl.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(wrapEl.classList.contains('has-more-below')).toBe(true)
+
+    Object.defineProperty(listEl, 'scrollTop', { configurable: true, value: 450 })
+    listEl.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(wrapEl.classList.contains('has-more-below')).toBe(false)
+    w.unmount()
   })
 
   it('支持可搜索语言下拉（含 IME/Esc/外部点击）、单行折叠不破序列化、纯视觉行号且复制绝对不带行号', async () => {

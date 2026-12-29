@@ -8,8 +8,10 @@ import {
   MERMAID_TEMPLATES,
   detectMermaidDiagramTitle,
   detectMermaidThemeMode,
+  enhanceMermaidSvg,
   formatMermaidError,
   getMermaidThemeConfig,
+  runMermaidSerialized,
   type MermaidTemplate,
   type MermaidThemeMode,
 } from '@/utils/mermaidTheme'
@@ -85,14 +87,8 @@ function extractSvgWidth(rawSvg: string): number | null {
   return null
 }
 
-function normalizeRenderedSvg(cleanSvg: string): string {
-  return cleanSvg.replace(/<svg\b([^>]*)>/i, (_match, attrs: string) => {
-    const stripped = attrs
-      .replace(/\sstyle="[^"]*"/i, '')
-      .replace(/\swidth="[^"]*"/i, '')
-      .replace(/\sheight="[^"]*"/i, '')
-    return `<svg${stripped} width="100%">`
-  })
+function normalizeRenderedSvg(cleanSvg: string, mode: MermaidThemeMode): string {
+  return enhanceMermaidSvg(cleanSvg, mode)
 }
 
 async function renderSource(sourceText: string) {
@@ -109,23 +105,26 @@ async function renderSource(sourceText: string) {
 
   rendering.value = true
   try {
-    const mermaid = (await import('mermaid')).default
-    const themeConfig = getMermaidThemeConfig(themeMode.value)
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      htmlLabels: false,
-      suppressErrorRendering: true,
-      maxTextSize: 20_000,
-      maxEdges: 500,
-      ...themeConfig,
+    const mode = themeMode.value
+    const rendered = await runMermaidSerialized(async () => {
+      const mermaid = (await import('mermaid')).default
+      const themeConfig = getMermaidThemeConfig(mode)
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        htmlLabels: false,
+        suppressErrorRendering: true,
+        maxTextSize: 20_000,
+        maxEdges: 500,
+        ...themeConfig,
+      })
+      const renderId = `wao-mermaid-${mode}-${seq}-${Math.random().toString(36).slice(2, 8)}`
+      return mermaid.render(renderId, sourceText)
     })
-    const renderId = `wao-mermaid-${themeMode.value}-${seq}-${Math.random().toString(36).slice(2, 8)}`
-    const rendered = await mermaid.render(renderId, sourceText)
     if (seq !== renderSeq) return
     const clean = DOMPurify.sanitize(rendered.svg, { USE_PROFILES: { svg: true, svgFilters: true } })
     svgBaseWidth.value = extractSvgWidth(clean)
-    svg.value = normalizeRenderedSvg(clean)
+    svg.value = normalizeRenderedSvg(clean, mode)
     error.value = ''
   } catch (cause) {
     if (seq !== renderSeq) return
@@ -284,8 +283,18 @@ function onFullscreenKeydown(event: KeyboardEvent) {
   }
 }
 
+function resolveRootElement(): Element | null {
+  const raw = rootEl.value as unknown
+  if (raw instanceof Element) return raw
+  if (raw && typeof raw === 'object' && '$el' in raw) {
+    const el = (raw as { $el?: unknown }).$el
+    if (el instanceof Element) return el
+  }
+  return null
+}
+
 function syncThemeMode() {
-  const next = detectMermaidThemeMode(rootEl.value)
+  const next = detectMermaidThemeMode(resolveRootElement())
   if (next !== themeMode.value) {
     themeMode.value = next
   }
@@ -309,6 +318,8 @@ watch(themeMode, () => {
 onMounted(() => {
   syncThemeMode()
   void renderSource(String(props.node.attrs.source ?? ''))
+  // TipTap VueNodeViewRenderer 在插入文档树前触发 onMounted；微任务后再同步一次作用域主题。
+  void nextTick(syncThemeMode)
   if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
     themeObserver = new MutationObserver(syncThemeMode)
     themeObserver.observe(document.documentElement, {
@@ -782,7 +793,7 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   border: 0;
   padding: 12px;
-  resize: vertical;
+  resize: none;
   background: transparent;
   color: var(--wao-text);
   font-family: var(--wao-font-mono);
@@ -879,6 +890,23 @@ onBeforeUnmount(() => {
 
 .mermaid-canvas.is-zoomed .mermaid-svg :deep(svg) {
   max-width: none;
+}
+
+.mermaid-svg :deep(.edgeLabel rect),
+.mermaid-svg :deep(.edgeLabel .background),
+.mermaid-svg :deep(.edgeLabel .labelBkg) {
+  fill: var(--wao-mermaid-canvas-bg);
+  background-color: var(--wao-mermaid-canvas-bg);
+  opacity: 1;
+  fill-opacity: 1;
+}
+
+.mermaid-svg :deep(.edgeLabel text),
+.mermaid-svg :deep(.edgeLabel tspan) {
+  paint-order: stroke;
+  stroke: var(--wao-mermaid-canvas-bg);
+  stroke-width: 5px;
+  stroke-linejoin: round;
 }
 
 .mermaid-fallback-code {

@@ -5377,7 +5377,12 @@ onBeforeUnmount(() => {
 .md-body :deep(:is(td, th)[data-cell-align='left']) { text-align: left; }
 .md-body :deep(:is(td, th)[data-cell-align='center']) { text-align: center; }
 .md-body :deep(:is(td, th)[data-cell-align='right']) { text-align: right; }
-.md-body :deep(.selectedCell)::after { content:''; position:absolute; inset:0; background:var(--wao-table-selected-overlay); pointer-events:none; }
+.md-body :deep(.ProseMirror-hideselection::selection),
+.md-body :deep(.ProseMirror-hideselection *::selection),
+.md-body :deep(.selectedCell::selection),
+.md-body :deep(.selectedCell *::selection) { background: transparent; color: var(--wao-text); }
+.md-body :deep(.selectedCell:not([data-cell-bg]))::after { content:''; position:absolute; inset:0; background:var(--wao-table-selected-overlay); pointer-events:none; }
+.md-body :deep(.selectedCell[data-cell-bg])::after { content:''; position:absolute; inset:0; box-shadow:var(--wao-table-selected-ring); pointer-events:none; }
 .md-body :deep(.column-resize-handle) { position:absolute; right:-2px; top:0; bottom:0; width:4px; background:var(--wao-primary); pointer-events:none; }
 .md-body :deep(.resize-cursor) { cursor:col-resize; }
 .md {
@@ -5544,6 +5549,8 @@ onBeforeUnmount(() => {
 .selection-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; width: max-content; max-width: min(560px, calc(100vw - 24px)); overflow-x: hidden; padding: 4px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop); font: var(--wao-font-body) / 1.5 var(--wao-font); }
 .selection-menu button,.selection-language { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px; width: 30px; height: 32px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .selection-menu button:hover,.selection-language:hover,.selection-menu button[aria-pressed="true"] { background: var(--wao-bg-hover-2); color: var(--wao-text); }
+.selection-menu button[aria-expanded="true"] { background: var(--wao-primary-soft); color: var(--wao-primary-text); box-shadow: var(--wao-selection-trigger-ring); }
+.selection-menu button[aria-expanded="true"] i { color: var(--wao-primary-text); }
 .selection-menu button.selection-generate { flex-basis: auto; width: auto; gap: 4px; padding: 0 var(--wao-space-1); font-size: var(--wao-font-help); }
 .selection-menu button.selection-block-trigger,
 .selection-menu button.selection-color-trigger,

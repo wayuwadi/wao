@@ -71,6 +71,7 @@ export function buildCodeLanguageOptions(currentLanguage = ''): CodeLanguageOpti
 export function filterCodeLanguageOptions(options: readonly CodeLanguageOption[], query: string): CodeLanguageOption[] {
   const q = query.trim().toLowerCase()
   if (!q) return [...options]
+  const allowSubstring = q.length > 2
   const scored: { option: CodeLanguageOption; score: number }[] = []
   for (const option of options) {
     const value = option.value.toLowerCase()
@@ -79,7 +80,7 @@ export function filterCodeLanguageOptions(options: readonly CodeLanguageOption[]
     let score = 0
     if (value === q || aliases.includes(q) || label === q) score = 100
     else if (aliases.some((alias) => alias.startsWith(q)) || value.startsWith(q) || label.startsWith(q)) score = 70
-    else if (aliases.some((alias) => alias.includes(q)) || value.includes(q) || label.includes(q)) score = 40
+    else if (allowSubstring && (aliases.some((alias) => alias.includes(q)) || value.includes(q) || label.includes(q))) score = 40
     if (score > 0) scored.push({ option, score })
   }
   scored.sort((a, b) => b.score - a.score)

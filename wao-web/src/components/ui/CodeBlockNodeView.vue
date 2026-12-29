@@ -18,6 +18,7 @@ const preEl = ref<HTMLElement | null>(null)
 const langTriggerEl = ref<HTMLButtonElement | null>(null)
 const langDropdownEl = ref<HTMLElement | null>(null)
 const langSearchEl = ref<HTMLInputElement | null>(null)
+const langListEl = ref<HTMLElement | null>(null)
 
 const expanded = ref(false)
 const wrap = ref(false)
@@ -29,6 +30,7 @@ const langOpen = ref(false)
 const langQuery = ref('')
 const langActiveIndex = ref(0)
 const langComposing = ref(false)
+const langCanScrollDown = ref(false)
 const langDropdownStyle = ref<Record<string, string>>({ left: '8px', top: '8px', visibility: 'hidden' })
 const gutterLineHeights = ref<(number | null)[]>([])
 
@@ -53,11 +55,32 @@ watch(() => props.node.textContent, () => {
 watch(filteredLanguages, (next) => {
   if (!next.length) {
     langActiveIndex.value = -1
+    langCanScrollDown.value = false
     return
   }
   const currentIdx = next.findIndex((item) => item.value === language.value)
   langActiveIndex.value = langQuery.value.trim() ? 0 : currentIdx >= 0 ? currentIdx : 0
+  void nextTick(syncLangScrollCue)
 })
+
+function syncLangScrollCue() {
+  const el = langListEl.value
+  if (!el) {
+    langCanScrollDown.value = false
+    return
+  }
+  langCanScrollDown.value = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
+function toggleWrap() {
+  wrap.value = !wrap.value
+  if (collapsed.value) collapsed.value = false
+}
+
+function toggleLineNumbers() {
+  showLineNumbers.value = !showLineNumbers.value
+  if (collapsed.value) collapsed.value = false
+}
 
 function updateLangDropdownPosition() {
   const trigger = langTriggerEl.value
@@ -111,6 +134,7 @@ async function openLangDropdown() {
   updateLangDropdownPosition()
   langSearchEl.value?.focus()
   scrollActiveLangIntoView()
+  syncLangScrollCue()
 }
 
 function closeLangDropdown(restoreFocus = false) {
@@ -262,6 +286,9 @@ watch(
       gutterLineHeights.value = logicalLines.value.map(() => null)
       return
     }
+    if (gutterLineHeights.value.length !== logicalLines.value.length) {
+      gutterLineHeights.value = logicalLines.value.map(() => null)
+    }
     void nextTick(scheduleMeasureGutter)
   },
   { immediate: true },
@@ -332,7 +359,7 @@ onBeforeUnmount(() => {
           :aria-pressed="wrap"
           aria-label="自动换行"
           title="自动换行"
-          @click="wrap = !wrap"
+          @click="toggleWrap"
         >
           自动换行
         </button>
@@ -342,7 +369,7 @@ onBeforeUnmount(() => {
           :aria-pressed="showLineNumbers"
           aria-label="显示行号"
           title="切换纯视觉行号（复制不含行号）"
-          @click="showLineNumbers = !showLineNumbers"
+          @click="toggleLineNumbers"
         >
           行号
         </button>
@@ -433,27 +460,35 @@ onBeforeUnmount(() => {
             @keydown="onLangKeydown"
           />
         </div>
-        <div class="code-lang-list" role="listbox" aria-label="代码语言选项">
-          <button
-            v-for="(item, idx) in filteredLanguages"
-            :key="item.value || '__auto__'"
-            type="button"
-            role="option"
-            class="code-lang-option"
-            :class="{
-              'is-highlighted': idx === langActiveIndex,
-              'is-selected': item.value === language,
-            }"
-            :aria-selected="item.value === language"
-            @mouseenter="langActiveIndex = idx"
-            @mousedown.prevent
-            @click="selectLanguage(item)"
+        <div class="code-lang-list-wrap" :class="{ 'has-more-below': langCanScrollDown }">
+          <div
+            ref="langListEl"
+            class="code-lang-list"
+            role="listbox"
+            aria-label="代码语言选项"
+            @scroll.passive="syncLangScrollCue"
           >
-            <span class="code-lang-option-name">{{ item.label }}</span>
-            <span v-if="item.value" class="code-lang-option-id">{{ item.value }}</span>
-            <i v-if="item.value === language" class="ri-check-line code-lang-check" aria-hidden="true" />
-          </button>
-          <div v-if="!filteredLanguages.length" class="code-lang-empty">没有匹配的语言</div>
+            <button
+              v-for="(item, idx) in filteredLanguages"
+              :key="item.value || '__auto__'"
+              type="button"
+              role="option"
+              class="code-lang-option"
+              :class="{
+                'is-highlighted': idx === langActiveIndex,
+                'is-selected': item.value === language,
+              }"
+              :aria-selected="item.value === language"
+              @mouseenter="langActiveIndex = idx"
+              @mousedown.prevent
+              @click="selectLanguage(item)"
+            >
+              <span class="code-lang-option-name">{{ item.label }}</span>
+              <span v-if="item.value" class="code-lang-option-id">{{ item.value }}</span>
+              <i v-if="item.value === language" class="ri-check-line code-lang-check" aria-hidden="true" />
+            </button>
+            <div v-if="!filteredLanguages.length" class="code-lang-empty">没有匹配的语言</div>
+          </div>
         </div>
       </div>
     </Teleport>
@@ -717,8 +752,26 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
+.code-lang-list-wrap {
+  position: relative;
+}
+
+.code-lang-list-wrap.has-more-below::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 16px;
+  pointer-events: none;
+  background: var(--wao-code-dropdown-fade);
+}
+
 .code-lang-list {
-  max-height: 220px;
+  /* 严格 6 整行步进高度（6 × 30px + 5 × 2px = 190px），首屏顶底零半行裁切 */
+  max-height: 190px;
+  padding: 0;
+  box-sizing: border-box;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -730,8 +783,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 30px;
-  padding: 4px 8px;
+  flex: 0 0 30px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--wao-radius-control-inner);
   background: transparent;
