@@ -21,6 +21,18 @@ const visibleSources = computed(() => (tab.value === 'display' ? displays.value 
 const twoColumns = computed(() => tab.value === 'display' || visibleSources.value.length <= 2)
 const selected = computed(() => media.picker.sources.find((item) => item.id === selectedId.value) ?? null)
 const settingsAvailable = computed(() => canOpenPrivacySettings())
+const pickerGuideTitle = computed(() => {
+  if (media.picker.error === 'failed') return '暂时无法读取屏幕内容'
+  if (media.picker.error === 'no-frame') return '没有收到屏幕画面'
+  return '需要开启屏幕录制权限'
+})
+const pickerGuideText = computed(() => {
+  if (media.picker.error === 'failed') return '请稍后点击「刷新」重试。'
+  if (media.picker.error === 'no-frame') {
+    return '启动共享后 3 秒内没有收到画面。请确认「系统设置 → 隐私与安全性 → 屏幕与系统录音」已允许 WAO，再点击「刷新」重新选择共享源。'
+  }
+  return '请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」中允许 WAO，然后回到这里点击「刷新」。'
+})
 
 watch(
   () => media.picker.open,
@@ -146,20 +158,14 @@ function openSettings() {
         <span>正在读取可共享的屏幕和窗口…</span>
       </div>
       <div
-        v-else-if="media.picker.error === 'denied' || media.picker.error === 'empty' || media.picker.error === 'failed'"
+        v-else-if="media.picker.error === 'denied' || media.picker.error === 'empty' || media.picker.error === 'failed' || media.picker.error === 'no-frame'"
         class="dm-picker-state"
         role="alert"
         data-testid="dm-picker-guide"
       >
         <i class="ri-shield-keyhole-line" aria-hidden="true" />
-        <strong>{{ media.picker.error === 'failed' ? '暂时无法读取屏幕内容' : '需要开启屏幕录制权限' }}</strong>
-        <span>
-          {{
-            media.picker.error === 'failed'
-              ? '请稍后点击「刷新」重试。'
-              : '请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」中允许 WAO，然后回到这里点击「刷新」。'
-          }}
-        </span>
+        <strong>{{ pickerGuideTitle }}</strong>
+        <span>{{ pickerGuideText }}</span>
         <div class="dm-picker-guide-actions">
           <WaoButton v-if="settingsAvailable && media.picker.error !== 'failed'" variant="primary" size="small" @click="openSettings">
             打开系统设置

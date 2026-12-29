@@ -22,6 +22,8 @@ export interface DirectMediaState {
   roomId: string
   participants: DirectMediaParticipant[]
   iceServers: DirectMediaIceServer[]
+  /** 接收方信令信箱游标；开启/观看时记下，用于补拉 SSE 不可达时错过的信令。 */
+  signalCursor?: number
 }
 
 export interface DirectMediaPresenceRequest {
@@ -50,12 +52,21 @@ export interface DirectMediaSignalEnvelope {
   toSessionId: string
   kind: DirectMediaSignalKind
   payload: Record<string, unknown>
+  /** 服务端信箱序号：SSE 与补拉双通道去重。 */
+  seq?: number
 }
 
 export interface DirectMediaTakeover {
   memberId: string
   oldSessionId: string
   newSessionId: string
+  seq?: number
+}
+
+export interface DirectMediaInbox {
+  cursor: number
+  events: DirectMediaEvent[]
+  state: DirectMediaState | null
 }
 
 export type DirectMediaEvent =
@@ -114,11 +125,17 @@ export function normalizeDirectMediaState(value: unknown, fallbackRoomId = ''): 
   const participants = Array.isArray(raw.participants)
     ? raw.participants.map(normalizeParticipant).filter((item): item is DirectMediaParticipant => !!item)
     : []
+  const cursor = seqOf(raw.signalCursor)
   return {
     roomId: text(raw.roomId) || fallbackRoomId,
     participants,
     iceServers: normalizeIceServers(raw.iceServers),
+    ...(cursor !== undefined ? { signalCursor: cursor } : {}),
   }
+}
+
+function seqOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 /** 解析 SSE `direct-media` 事件；任何畸形载荷都返回 null，不影响其他事件分发。 */
@@ -144,6 +161,7 @@ export function parseDirectMediaEvent(value: unknown): DirectMediaEvent | null {
     if (!SIGNAL_KINDS.has(kind)) return null
     const fromSessionId = text(data.fromSessionId)
     if (!fromSessionId) return null
+    const seq = seqOf(data.seq)
     return {
       roomId,
       event: 'signal',
@@ -154,16 +172,23 @@ export function parseDirectMediaEvent(value: unknown): DirectMediaEvent | null {
         toSessionId: text(data.toSessionId),
         kind,
         payload: record(data.payload) ?? {},
+        ...(seq !== undefined ? { seq } : {}),
       },
     }
   }
   if (raw.event === 'takeover') {
     const oldSessionId = text(data.oldSessionId)
     if (!oldSessionId) return null
+    const seq = seqOf(data.seq)
     return {
       roomId,
       event: 'takeover',
-      data: { memberId: text(data.memberId), oldSessionId, newSessionId: text(data.newSessionId) },
+      data: {
+        memberId: text(data.memberId),
+        oldSessionId,
+        newSessionId: text(data.newSessionId),
+        ...(seq !== undefined ? { seq } : {}),
+      },
     }
   }
   return null
@@ -185,6 +210,26 @@ export async function reportDirectMediaPresence(
 
 export async function sendDirectMediaSignal(roomId: string, body: DirectMediaSignalRequest): Promise<void> {
   await http.post<ApiResponse<null>>(`${base(roomId)}/signal`, body)
+}
+
+/**
+ * 补拉信令信箱：Mac 原生协议与缓冲代理收不到 SSE 时，仅在开启/观看期间轮询。
+ * 返回的事件与 SSE `direct-media` 同构，由调用方按 seq 去重。
+ */
+export async function readDirectMediaSignals(roomId: string, after: number): Promise<DirectMediaInbox> {
+  const response = await http.get<ApiResponse<unknown>>(`${base(roomId)}/signals`, { params: { after } })
+  const raw = record(response.data?.data) ?? {}
+  const events = Array.isArray(raw.events)
+    ? raw.events.map((item) => parseDirectMediaEvent(item)).filter((item): item is DirectMediaEvent => !!item)
+    : []
+  const cursor = seqOf(raw.cursor) ?? after
+  const state = record(raw.state) ? normalizeDirectMediaState(raw.state, roomId) : null
+  return { cursor, events, state }
+}
+
+/** 取事件的信箱序号；state 事件与旧服务端没有序号。 */
+export function directMediaEventSeq(event: DirectMediaEvent): number | undefined {
+  return event.event === 'state' ? undefined : event.data.seq
 }
 
 /** 关窗 / 刷新时的最后一次下线上报：keepalive 保证页面卸载后请求仍能送达。 */

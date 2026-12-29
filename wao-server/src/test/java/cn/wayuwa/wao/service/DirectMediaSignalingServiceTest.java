@@ -135,10 +135,11 @@ class DirectMediaSignalingServiceTest {
         String body = json.writeValueAsString(state);
         assertThat(body).doesNotContain("username").doesNotContain("credential").doesNotContain("null");
         JsonNode servers = json.readTree(body).get("iceServers");
-        assertThat(servers).hasSize(3);
+        assertThat(servers).hasSize(4);
         assertThat(servers.get(0).get("urls").asText()).isEqualTo("stun:stun.miwifi.com:3478");
         assertThat(servers.get(1).get("urls").asText()).isEqualTo("stun:stun.qq.com:3478");
-        assertThat(servers.get(2).get("urls").asText()).isEqualTo("stun:stun.l.google.com:19302");
+        assertThat(servers.get(2).get("urls").asText()).isEqualTo("stun:stun.chat.bilibili.com:3478");
+        assertThat(servers.get(3).get("urls").asText()).isEqualTo("stun:stun.l.google.com:19302");
         assertThat(state.participants()).isEmpty();
     }
 
@@ -158,7 +159,7 @@ class DirectMediaSignalingServiceTest {
     void sharedSecretProducesCoturnRestTemporaryCredentials() throws Exception {
         service = newService(new DirectMediaProperties(null, List.of("turn:t.example:3478"), "ignored", "ignored",
                 "s3cret", 600, 0));
-        JsonNode turn = json.readTree(json.writeValueAsString(service.state("alice", ROOM))).get("iceServers").get(3);
+        JsonNode turn = json.readTree(json.writeValueAsString(service.state("alice", ROOM))).get("iceServers").get(4);
         long expiry = clock.millis() / 1000 + 600;
         String username = expiry + ":wao-alice";
         Mac mac = Mac.getInstance("HmacSHA1");
@@ -172,10 +173,10 @@ class DirectMediaSignalingServiceTest {
     @Test
     void defaultTurnTtlIsOneHourAndBroadcastCarriesRecipientOwnCredentials() throws Exception {
         service = newService(new DirectMediaProperties(null, List.of("turn:t.example:3478"), null, null, "k", 0, 0));
-        assertThat(service.presence("alice", ROOM, req("s1", true, false, false, false, null)).iceServers()).hasSize(4);
+        assertThat(service.presence("alice", ROOM, req("s1", true, false, false, false, null)).iceServers()).hasSize(5);
         long expiry = clock.millis() / 1000 + 3600;
-        JsonNode toBob = sentTo("bob", "state").get(0).body().get("data").get("iceServers").get(3);
-        JsonNode toAlice = sentTo("alice", "state").get(0).body().get("data").get("iceServers").get(3);
+        JsonNode toBob = sentTo("bob", "state").get(0).body().get("data").get("iceServers").get(4);
+        JsonNode toAlice = sentTo("alice", "state").get(0).body().get("data").get("iceServers").get(4);
         assertThat(toBob.get("username").asText()).isEqualTo(expiry + ":wao-bob");
         assertThat(toAlice.get("username").asText()).isEqualTo(expiry + ":wao-alice");
     }
@@ -183,7 +184,7 @@ class DirectMediaSignalingServiceTest {
     @Test
     void turnWithoutCredentialsIsIgnored() {
         service = newService(new DirectMediaProperties(null, List.of("turn:t.example:3478"), null, null, null, 0, 0));
-        assertThat(service.state("alice", ROOM).iceServers()).hasSize(3);
+        assertThat(service.state("alice", ROOM).iceServers()).hasSize(4);
     }
 
     @Test
@@ -201,7 +202,7 @@ class DirectMediaSignalingServiceTest {
         assertThat(bound.presenceTtlMs()).isEqualTo(9000);
         var blank = new Binder(new MapConfigurationPropertySource(Map.of("wao.webrtc.stun-urls", "")))
                 .bind("wao.webrtc", DirectMediaProperties.class).orElse(DirectMediaProperties.defaults());
-        assertThat(blank.stunUrls()).hasSize(3);
+        assertThat(blank.stunUrls()).hasSize(4);
         assertThat(blank.presenceTtlMs()).isEqualTo(30_000);
         assertThat(blank.turnTtlSeconds()).isEqualTo(3600);
     }
@@ -517,5 +518,37 @@ class DirectMediaSignalingServiceTest {
         ArgumentCaptor<Object> body = ArgumentCaptor.forClass(Object.class);
         verify(stream).publishDirectMedia(eq("bob"), body.capture());
         assertThat(body.getValue()).isInstanceOf(Map.class);
+    }
+
+    // ------------------------------------------------------------- inbox
+
+    @Test
+    void inboxIsCappedPrunedBySweepAndCursorPrecedesPeerSignals() {
+        long cursor = service.presence("bob", ROOM, req("b1", false, false, false, true, null)).signalCursor();
+        for (int i = 0; i < DirectMediaSignalingService.INBOX_CAPACITY + 5; i++) {
+            service.signal("alice", ROOM, sig("a1", "bob", "b1", "ice", json.createObjectNode().put("i", i)));
+        }
+        var inbox = service.inbox("bob", ROOM, cursor);
+        assertThat(inbox.events()).hasSize(DirectMediaSignalingService.INBOX_CAPACITY);
+        // 超量时丢弃最旧条目，保留最新的连续 seq。
+        JsonNode lastPayload = json.valueToTree(inbox.events().get(inbox.events().size() - 1)).get("data").get("payload");
+        assertThat(lastPayload.get("i").asInt()).isEqualTo(DirectMediaSignalingService.INBOX_CAPACITY + 4);
+        assertThat(inbox.cursor()).isGreaterThan(cursor);
+        assertThat(service.inbox("alice", ROOM, 0L).events()).isEmpty();
+        assertThat(service.inboxCount()).isEqualTo(1);
+
+        clock.advance(DirectMediaSignalingService.INBOX_TTL_MS + 1);
+        service.sweepExpired();
+        assertThat(service.inboxCount()).isZero();
+        assertThat(service.inbox("bob", ROOM, cursor).events()).isEmpty();
+    }
+
+    @Test
+    void broadcastStateCarriesEachRecipientsOwnSignalCursor() {
+        service.signal("alice", ROOM, sig("a1", "bob", null, "bye", obj("{}")));
+        service.presence("alice", ROOM, req("a1", true, false, false, false, null));
+        JsonNode toBob = sentTo("bob", "state").get(0).body().get("data");
+        assertThat(toBob.get("signalCursor").asLong()).isPositive();
+        assertThat(sentTo("bob", "signal").get(0).body().get("data").get("seq").asLong()).isPositive();
     }
 }

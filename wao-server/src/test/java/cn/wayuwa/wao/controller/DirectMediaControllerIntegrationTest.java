@@ -130,10 +130,11 @@ class DirectMediaControllerIntegrationTest {
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.roomId").value(ROOM))
                 .andExpect(jsonPath("$.data.participants.length()").value(0))
-                .andExpect(jsonPath("$.data.iceServers.length()").value(3))
+                .andExpect(jsonPath("$.data.iceServers.length()").value(4))
                 .andExpect(jsonPath("$.data.iceServers[0].urls").value("stun:stun.miwifi.com:3478"))
                 .andExpect(jsonPath("$.data.iceServers[1].urls").value("stun:stun.qq.com:3478"))
-                .andExpect(jsonPath("$.data.iceServers[2].urls").value("stun:stun.l.google.com:19302"))
+                .andExpect(jsonPath("$.data.iceServers[2].urls").value("stun:stun.chat.bilibili.com:3478"))
+                .andExpect(jsonPath("$.data.iceServers[3].urls").value("stun:stun.l.google.com:19302"))
                 .andReturn();
         String raw = res.getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(raw).doesNotContain("username").doesNotContain("credential").doesNotContain("null\"");
@@ -197,7 +198,7 @@ class DirectMediaControllerIntegrationTest {
                 .andExpect(jsonPath("$.data.participants[0].audioOn").value(false))
                 .andExpect(jsonPath("$.data.participants[0].watching").value(false))
                 .andExpect(jsonPath("$.data.participants[0].updatedAt").value(clock.millis()))
-                .andExpect(jsonPath("$.data.iceServers.length()").value(3));
+                .andExpect(jsonPath("$.data.iceServers.length()").value(4));
 
         for (MvcResult r : List.of(alice, bob)) {
             List<Sse> states = events(r, "direct-media");
@@ -207,7 +208,7 @@ class DirectMediaControllerIntegrationTest {
             assertThat(body.get("event").asText()).isEqualTo("state");
             assertThat(body.get("data").get("roomId").asText()).isEqualTo(ROOM);
             assertThat(body.get("data").get("participants").get(0).get("cameraOn").asBoolean()).isTrue();
-            assertThat(body.get("data").get("iceServers")).hasSize(3);
+            assertThat(body.get("data").get("iceServers")).hasSize(4);
             assertThat(states.get(0).data()).doesNotContain("\"username\"").doesNotContain("\"credential\"");
         }
 
@@ -346,5 +347,93 @@ class DirectMediaControllerIntegrationTest {
         List<String> kinds = new ArrayList<>();
         for (Sse e : got) kinds.add(e.body(json).get("data").get("kind").asText());
         assertThat(kinds).containsExactly("offer", "answer", "ice", "reaction", "bye");
+    }
+
+    // ------------------------------------------------------- inbox fallback
+
+    @Test
+    void clientsWithoutSseRecoverSignalsAndTakeoverFromInboxUsingPresenceCursor() throws Exception {
+        // 娃弟（Mac 原生协议，没有 SSE）先观看：响应携带信箱游标。
+        MvcResult watch = mvc.perform(post("/api/conversations/{r}/media/presence", ROOM).header("X-Test-Member", "bob")
+                        .contentType("application/json").content(presenceBody("b1", false, false, false, true, "")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.signalCursor").isNumber())
+                .andReturn();
+        long cursor = json.readTree(watch.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("data").get("signalCursor").asLong();
+
+        // 娃哥发来 offer + ice，另一间私聊的信令不得串房。
+        when(rooms.roomActiveParticipants("dm-2")).thenReturn(List.of("alice", "bob"));
+        when(rooms.access("dm-2", "alice")).thenReturn(new Access(0, 0, "alice", true, false, "direct", false));
+        when(rooms.access("dm-2", "bob")).thenReturn(new Access(0, 0, "alice", true, false, "direct", false));
+        for (String kind : List.of("offer", "ice")) {
+            assertThat(signalStatus("alice", ROOM, "{\"fromSessionId\":\"a1\",\"toMemberId\":\"bob\",\"toSessionId\":\"b1\","
+                    + "\"kind\":\"" + kind + "\",\"payload\":{\"cid\":\"c1\"}}")).isEqualTo(200);
+        }
+        assertThat(signalStatus("alice", "dm-2", "{\"fromSessionId\":\"a1\",\"toMemberId\":\"bob\",\"kind\":\"bye\",\"payload\":{}}"))
+                .isEqualTo(200);
+
+        MvcResult pulled = mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).param("after", String.valueOf(cursor))
+                        .header("X-Test-Member", "bob"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.roomId").value(ROOM))
+                .andExpect(jsonPath("$.data.events.length()").value(2))
+                .andExpect(jsonPath("$.data.events[0].event").value("signal"))
+                .andExpect(jsonPath("$.data.events[0].data.kind").value("offer"))
+                .andExpect(jsonPath("$.data.events[0].data.toSessionId").value("b1"))
+                .andExpect(jsonPath("$.data.events[1].data.kind").value("ice"))
+                .andExpect(jsonPath("$.data.state.participants[0].memberId").value("bob"))
+                .andReturn();
+        JsonNode inbox = json.readTree(pulled.getResponse().getContentAsString(StandardCharsets.UTF_8)).get("data");
+        long first = inbox.get("events").get(0).get("data").get("seq").asLong();
+        long second = inbox.get("events").get(1).get("data").get("seq").asLong();
+        assertThat(first).isGreaterThan(cursor);
+        assertThat(second).isGreaterThan(first);
+        long next = inbox.get("cursor").asLong();
+        assertThat(next).isGreaterThanOrEqualTo(second);
+
+        // 游标推进后不重复投递；缺省 after 只返回游标。
+        mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).param("after", String.valueOf(next))
+                        .header("X-Test-Member", "bob"))
+                .andExpect(jsonPath("$.data.events.length()").value(0));
+        mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).header("X-Test-Member", "bob"))
+                .andExpect(jsonPath("$.data.events.length()").value(0))
+                .andExpect(jsonPath("$.data.cursor").value(next));
+        // 发送方自己的信箱里没有这些信令。
+        mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).param("after", "0").header("X-Test-Member", "alice"))
+                .andExpect(jsonPath("$.data.events.length()").value(0));
+        // 非成员 404。
+        when(rooms.roomActiveParticipants("other")).thenReturn(List.of("carol", "dave"));
+        mvc.perform(get("/api/conversations/{r}/media/signals", "other").param("after", "0").header("X-Test-Member", "bob"))
+                .andExpect(status().isNotFound());
+
+        // 同成员新会话接管：takeover 同样进入信箱，旧会话无 SSE 也能收到并停流。
+        presence("bob", presenceBody("b2", true, false, false, true, ""), 200);
+        mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).param("after", String.valueOf(next))
+                        .header("X-Test-Member", "bob"))
+                .andExpect(jsonPath("$.data.events.length()").value(1))
+                .andExpect(jsonPath("$.data.events[0].event").value("takeover"))
+                .andExpect(jsonPath("$.data.events[0].data.oldSessionId").value("b1"))
+                .andExpect(jsonPath("$.data.events[0].data.seq").isNumber());
+
+        // 60 秒后信箱过期清理，不会把陈旧 offer 重放给新会话。
+        clock.advance(60_001);
+        mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).param("after", String.valueOf(cursor))
+                        .header("X-Test-Member", "bob"))
+                .andExpect(jsonPath("$.data.events.length()").value(0));
+    }
+
+    @Test
+    void sseSignalCarriesSameSeqAsInboxForClientDedup() throws Exception {
+        MvcResult bob = subscribe("bob");
+        assertThat(signalStatus("alice", ROOM, "{\"fromSessionId\":\"a1\",\"toMemberId\":\"bob\",\"kind\":\"answer\",\"payload\":{}}"))
+                .isEqualTo(200);
+        long sseSeq = events(bob, "direct-media").get(0).body(json).get("data").get("seq").asLong();
+        MvcResult pulled = mvc.perform(get("/api/conversations/{r}/media/signals", ROOM).param("after", "0")
+                .header("X-Test-Member", "bob")).andReturn();
+        long inboxSeq = json.readTree(pulled.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("data").get("events").get(0).get("data").get("seq").asLong();
+        assertThat(inboxSeq).isEqualTo(sseSeq).isPositive();
     }
 }

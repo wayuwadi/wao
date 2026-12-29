@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { STAGE_ZOOMS, useDirectMedia, type StageZoom } from '@/stores/directMedia'
+import { STAGE_ZOOMS, useDirectMedia, type StageFocus, type StageZoom } from '@/stores/directMedia'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
+import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaReactionBar from './DirectMediaReactionBar.vue'
 import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
-import DirectMediaSignal from './DirectMediaSignal.vue'
 import DirectMediaVideo from './DirectMediaVideo.vue'
+import { useStageTiles } from './stageTiles'
 import './directMedia.css'
 
 const props = defineProps<{ roomId: string; peerName: string }>()
@@ -17,17 +18,23 @@ let dragStart: { x: number; y: number; panX: number; panY: number; pointerId: nu
 
 const active = computed(() => media.isActiveRoom(props.roomId))
 const owner = computed(() => (active.value ? media.screenOwner : null))
-const show = computed(() => owner.value !== null)
+// 整个工作区收进悬浮小窗时释出聊天区，停靠舞台不再渲染。
+const show = computed(() => owner.value !== null && !media.stageFloating)
 const immersive = computed(() => show.value && media.stageFullscreen)
-const peerState = computed(() => media.peerStateFor(props.roomId))
 const peerInitial = computed(() => props.peerName.slice(0, 1))
+const { main, thumbs } = useStageTiles(media, () => props.peerName)
+const screenFocused = computed(() => media.stageFocus === 'screen')
 const title = computed(() =>
   owner.value === 'me'
     ? `你正在共享：${media.screenSourceLabel || '屏幕'}`
     : `${props.peerName}正在共享屏幕`,
 )
 const screenLabel = computed(() => (owner.value === 'me' ? '我的屏幕' : `${props.peerName}的屏幕`))
-const zoomed = computed(() => media.stageZoom > 100)
+const zoomed = computed(() => screenFocused.value && media.stageZoom > 100)
+const viewportLabel = computed(() => {
+  if (!screenFocused.value) return `${main.value?.label ?? ''}（主画面），点击切回共享屏幕`
+  return zoomed.value ? `${screenLabel.value}，可用方向键或拖动查看细节` : screenLabel.value
+})
 const noticeIcon = computed(() =>
   media.notice?.tone === 'error'
     ? 'ri-error-warning-line'
@@ -80,6 +87,11 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (!screenFocused.value && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault()
+    media.setStageFocus('screen')
+    return
+  }
   if (!zoomed.value) return
   const step = event.shiftKey ? 80 : 32
   const moves: Record<string, [number, number]> = {
@@ -98,6 +110,14 @@ function toggleCamera() {
   const peer = media.peers[props.roomId]
   if (media.cameraOn) void media.stopCamera()
   else if (peer) void media.startCamera(props.roomId, peer)
+}
+
+function onViewportClick() {
+  if (!screenFocused.value) media.setStageFocus('screen')
+}
+
+function focusTile(key: StageFocus) {
+  media.setStageFocus(key)
 }
 
 // 全屏看屏时 Esc 退出；其他浮层已处理的 Esc 不重复响应。
@@ -122,19 +142,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
       <div class="dm-stage-title">
         <span class="dm-live-dot" :class="owner === 'me' ? 'is-screen' : 'is-peer'" aria-hidden="true" />
         <span class="dm-stage-badge" :title="title">{{ title }}</span>
-        <DirectMediaSignal :quality="media.quality" :status="media.connection" tone="dark" />
-        <span v-if="media.connection === 'reconnecting'" class="dm-stage-wait" role="status">网络波动，正在重新连接…</span>
-        <button
-          v-else-if="media.connection === 'failed'"
-          type="button"
-          class="dm-ctl on-dark"
-          @click="media.retryConnection()"
-        >
-          <i class="ri-refresh-line" aria-hidden="true" />重试连接
-        </button>
+        <DirectMediaLinkStatus tone="dark" />
       </div>
       <div class="dm-stage-tools">
-        <div class="dm-zoom" role="radiogroup" aria-label="画面缩放">
+        <div v-if="screenFocused" class="dm-zoom" role="radiogroup" aria-label="画面缩放">
           <button
             v-for="value in STAGE_ZOOMS"
             :key="value"
@@ -150,6 +161,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           </button>
         </div>
         <button
+          v-else
+          type="button"
+          class="dm-ctl on-dark"
+          aria-label="当前为摄像头主画面，点击切回共享屏幕"
+          title="点击切回共享屏幕"
+          data-testid="dm-stage-focus-hint"
+          @click="focusTile('screen')"
+        >
+          <i class="ri-arrow-go-back-line" aria-hidden="true" />
+          <span class="dm-tool-label">摄像头主画面 · 点击切回共享屏幕</span>
+        </button>
+        <button
           type="button"
           class="dm-ctl on-dark"
           :aria-pressed="immersive"
@@ -158,6 +181,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
         >
           <i :class="immersive ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true" />
           <span class="dm-tool-label">{{ immersive ? '退出全屏' : '放大全屏' }}</span>
+        </button>
+        <button
+          type="button"
+          class="dm-ctl on-dark"
+          aria-label="收起为悬浮小窗（可拖动，切换会话仍保持）"
+          title="收起为可拖动的悬浮小窗，释出聊天区"
+          data-testid="dm-stage-float"
+          @click="media.toggleStageFloating(true)"
+        >
+          <i class="ri-picture-in-picture-2-line" aria-hidden="true" />
+          <span class="dm-tool-label">悬浮小窗</span>
         </button>
         <button
           v-if="immersive"
@@ -204,54 +238,83 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
       </button>
     </div>
 
-    <div class="dm-stage-body" :class="{ 'has-pips': media.anyCamera }">
+    <div class="dm-stage-body" :class="{ 'has-pips': thumbs.length > 0 }">
       <div class="dm-stage-main">
         <div
           ref="viewport"
           class="dm-stage-viewport"
-          :class="{ 'is-pannable': zoomed, 'is-dragging': dragging }"
+          :class="{ 'is-pannable': zoomed, 'is-dragging': dragging, 'is-swappable': !screenFocused }"
           tabindex="0"
-          :aria-label="zoomed ? `${screenLabel}，可用方向键或拖动查看细节` : screenLabel"
+          :role="screenFocused ? undefined : 'button'"
+          :aria-label="viewportLabel"
+          :title="screenFocused ? undefined : '点击切回共享屏幕'"
+          :data-focus="media.stageFocus"
+          data-testid="dm-stage-main"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
           @pointerup="onPointerUp"
           @pointercancel="onPointerUp"
           @keydown="onKeydown"
+          @click="onViewportClick"
         >
           <DirectMediaVideo
-            :stream="media.stageStream"
-            :label="screenLabel"
-            fit="contain"
-            :show-mic="false"
-            :zoom="media.stageZoom"
-            :pan="media.stagePan"
-            :initial="owner === 'me' ? '我' : peerInitial"
-            placeholder="正在接收屏幕画面…"
+            v-if="main"
+            :key="main.key"
+            :stream="main.stream"
+            :label="main.label"
+            :fit="main.fit"
+            :mirrored="main.mirrored"
+            :show-mic="main.showMic"
+            :mic-on="main.micOn"
+            :speaking="main.speaking"
+            :zoom="screenFocused ? media.stageZoom : 100"
+            :pan="screenFocused ? media.stagePan : { x: 0, y: 0 }"
+            :initial="main.key === 'screen' ? (owner === 'me' ? '我' : peerInitial) : main.initial"
+            :placeholder="main.placeholder"
+            @frame="main.key === 'screen' && owner === 'me' && media.setLocalScreenReady(true)"
           />
+          <span
+            v-if="screenFocused && owner === 'me'"
+            class="dm-stage-chip"
+            :class="{ 'is-live': media.localScreenReady }"
+            data-testid="dm-local-preview-chip"
+          >
+            <span class="dm-stage-chip-dot" aria-hidden="true" />
+            {{ media.localScreenReady ? '本地预览 · 实时' : '正在获取屏幕画面…' }}
+          </span>
+          <span v-if="!screenFocused" class="dm-stage-swap-tip" aria-hidden="true">
+            <i class="ri-arrow-go-back-line" />点击切回共享屏幕
+          </span>
         </div>
       </div>
-      <div v-if="media.anyCamera" class="dm-stage-pips" aria-label="双方摄像头">
-        <div v-if="media.peerCameraVisible" class="dm-stage-pip">
+      <div v-if="thumbs.length" class="dm-stage-pips" aria-label="可互换的画面">
+        <button
+          v-for="tile in thumbs"
+          :key="tile.key"
+          type="button"
+          class="dm-stage-pip"
+          :class="`is-${tile.key}`"
+          :aria-label="tile.action"
+          :title="tile.action"
+          :data-testid="`dm-stage-tile-${tile.key}`"
+          @click="focusTile(tile.key)"
+        >
           <DirectMediaVideo
-            :stream="media.remoteCamera"
-            :label="peerName"
-            :initial="peerInitial"
-            :speaking="media.speaking.remote"
-            :mic-on="!!peerState?.audioOn"
+            :stream="tile.stream"
+            :label="tile.label"
+            :initial="tile.initial"
+            :fit="tile.fit"
+            :mirrored="tile.mirrored"
+            :show-mic="tile.showMic"
+            :speaking="tile.speaking"
+            :mic-on="tile.micOn"
             compact
           />
-        </div>
-        <div v-if="media.cameraOn" class="dm-stage-pip">
-          <DirectMediaVideo
-            :stream="media.localCamera"
-            label="我"
-            initial="我"
-            mirrored
-            :speaking="media.speaking.local && media.micOn"
-            :mic-on="media.micOn"
-            compact
-          />
-        </div>
+          <span class="dm-stage-pip-tip" aria-hidden="true">
+            <i :class="tile.key === 'screen' ? 'ri-arrow-go-back-line' : 'ri-fullscreen-line'" />
+            {{ tile.key === 'screen' ? '切回共享屏幕' : '切为主画面' }}
+          </span>
+        </button>
       </div>
     </div>
 
@@ -282,6 +345,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           ref="deviceButton"
           type="button"
           class="dm-ctl on-dark is-icon"
+          :class="{ 'is-active': media.devicePanelOpen }"
           :aria-expanded="media.devicePanelOpen"
           aria-haspopup="dialog"
           aria-label="切换摄像头、麦克风与扬声器"
@@ -530,8 +594,88 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 }
 
 .dm-stage-pip {
+  position: relative;
   width: 168px;
   height: 94px;
+}
+
+.dm-ui .dm-stage-pips > button.dm-stage-pip[type='button'] {
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-card);
+  background: transparent;
+  cursor: pointer;
+}
+
+.dm-ui .dm-stage-pips > button.dm-stage-pip[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-stage-text);
+  outline-offset: 2px;
+}
+
+.dm-stage-pip:hover :deep(.dm-video),
+.dm-stage-pip:focus-visible :deep(.dm-video) {
+  border-color: var(--wao-dm-stage-text-2);
+}
+
+.dm-stage-pip-tip,
+.dm-stage-swap-tip {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-label-bg);
+  color: var(--wao-dm-label-text);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.dm-stage-pip:hover .dm-stage-pip-tip,
+.dm-stage-pip:focus-visible .dm-stage-pip-tip,
+.dm-stage-viewport.is-swappable:hover .dm-stage-swap-tip,
+.dm-stage-viewport.is-swappable:focus-visible .dm-stage-swap-tip {
+  opacity: 1;
+}
+
+.dm-stage-viewport.is-swappable {
+  cursor: pointer;
+}
+
+.dm-stage-chip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-label-bg);
+  color: var(--wao-dm-label-text);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.dm-stage-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-dm-stage-text-2);
+}
+
+.dm-stage-chip.is-live .dm-stage-chip-dot {
+  background: var(--wao-dm-live-screen);
 }
 
 .dm-stage-dock {
@@ -607,7 +751,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dm-stage-viewport :deep(.dm-video-media) {
+  .dm-stage-viewport :deep(.dm-video-media),
+  .dm-stage-pip-tip,
+  .dm-stage-swap-tip {
     transition: none;
   }
 }

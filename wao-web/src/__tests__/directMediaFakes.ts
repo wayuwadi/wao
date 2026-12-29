@@ -189,7 +189,11 @@ export class FakePeerConnection {
       this.signalingState = 'stable'
       this.afterStable()
     }
-    setTimeout(() => this.onicecandidate?.({ candidate: { toJSON: () => ({ candidate: `cand-${this.tag}`, sdpMid: '0' }) } }))
+    setTimeout(() =>
+      this.onicecandidate?.({
+        candidate: { toJSON: () => ({ candidate: `candidate:${this.tag} 1 udp 2122260223 10.0.0.1 9 typ host`, sdpMid: '0' }) },
+      }),
+    )
   }
 
   async setRemoteDescription(description: FakeDescription) {

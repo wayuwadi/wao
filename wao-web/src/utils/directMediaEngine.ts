@@ -10,14 +10,21 @@
  * - AudioContext 声波检测、Mac 原生 JPEG 帧 → canvas.captureStream 背压桥接。
  */
 import type {
+  DirectMediaCandidateType,
   DirectMediaConnectionStatus,
+  DirectMediaDiagnostics,
   DirectMediaQuality,
   DirectMediaQualityLevel,
   DirectMediaReaction,
   DirectMediaScreenFrame,
   DirectMediaTrackKind,
 } from '@/types/directMedia'
-import { DIRECT_MEDIA_REACTIONS, DIRECT_MEDIA_TRACK_KINDS } from '@/types/directMedia'
+import {
+  DIRECT_MEDIA_CANDIDATE_TYPES,
+  DIRECT_MEDIA_REACTIONS,
+  DIRECT_MEDIA_TRACK_KINDS,
+  emptyDiagnostics,
+} from '@/types/directMedia'
 
 /* ------------------------------------------------------------------ */
 /* 轨道提示与发送策略                                                     */
@@ -198,6 +205,59 @@ export class IceRestartPolicy {
 }
 
 /* ------------------------------------------------------------------ */
+/* ICE 诊断                                                              */
+/* ------------------------------------------------------------------ */
+
+/** 从 RTCIceCandidate / 候选串中解析 `typ host|srflx|prflx|relay`。 */
+export function candidateTypeOf(candidate: { type?: unknown; candidate?: unknown } | null | undefined): DirectMediaCandidateType | null {
+  if (!candidate) return null
+  const direct = typeof candidate.type === 'string' ? candidate.type : ''
+  if ((DIRECT_MEDIA_CANDIDATE_TYPES as readonly string[]).includes(direct)) return direct as DirectMediaCandidateType
+  const line = typeof candidate.candidate === 'string' ? candidate.candidate : ''
+  const match = / typ (host|srflx|prflx|relay)(?:\s|$)/.exec(line)
+  return match ? (match[1] as DirectMediaCandidateType) : null
+}
+
+function urlsOf(server: RTCIceServer): string[] {
+  return (Array.isArray(server.urls) ? server.urls : [server.urls]).filter((url): url is string => typeof url === 'string')
+}
+
+export function describeIceServers(servers: readonly RTCIceServer[]) {
+  const urls = servers.flatMap(urlsOf)
+  return {
+    stunConfigured: urls.some((url) => /^stuns?:/i.test(url)),
+    turnConfigured: urls.some((url) => /^turns?:/i.test(url)),
+  }
+}
+
+/** 从 getStats 中找到选中候选对的本端 / 对端候选类型。 */
+export function selectedPairFromStats(report: { forEach(cb: (value: StatEntry) => void): void }): string | null {
+  const byId = new Map<string, StatEntry>()
+  let selectedId = null as string | null
+  report.forEach((entry) => {
+    if (typeof entry.id === 'string') byId.set(entry.id, entry)
+    if (entry.type === 'transport' && typeof entry.selectedCandidatePairId === 'string') {
+      selectedId = entry.selectedCandidatePairId
+    }
+  })
+  let pair: StatEntry | undefined = selectedId ? byId.get(selectedId) : undefined
+  if (!pair) {
+    for (const entry of byId.values()) {
+      if (entry.type === 'candidate-pair' && entry.state === 'succeeded' && (entry.selected === true || entry.nominated === true)) {
+        pair = entry
+        break
+      }
+    }
+  }
+  if (!pair) return null
+  const local = byId.get(String(pair.localCandidateId ?? ''))
+  const remote = byId.get(String(pair.remoteCandidateId ?? ''))
+  const localType = typeof local?.candidateType === 'string' ? local.candidateType : '?'
+  const remoteType = typeof remote?.candidateType === 'string' ? remote.candidateType : '?'
+  return `${localType} ↔ ${remoteType}`
+}
+
+/* ------------------------------------------------------------------ */
 /* 声波检测（AudioContext + AnalyserNode）                                */
 /* ------------------------------------------------------------------ */
 
@@ -357,6 +417,8 @@ export class VoiceActivityMonitor {
 
 export const NATIVE_SCREEN_FPS = 12
 export const NATIVE_SCREEN_MAX = { width: 1920, height: 1080 }
+/** 屏幕静止时 ScreenCaptureKit 不再下发新帧：按此间隔重绘最后一帧，保证后加入的观看方也能立即拿到画面。 */
+export const NATIVE_SCREEN_KEEPALIVE_MS = 1_000
 
 type Drawable = CanvasImageSource & { close?: () => void }
 
@@ -366,6 +428,15 @@ export interface FrameCanvasBridgeOptions {
   maxHeight?: number
   createCanvas?: () => HTMLCanvasElement
   decode?: (frame: DirectMediaScreenFrame) => Promise<Drawable>
+  /**
+   * 把采集 canvas 挂到可见渲染树：macOS WKWebView 对未挂载或 display:none / visibility:hidden 的 canvas
+   * 调用 captureStream 会输出黑帧甚至不出帧。默认在未自定义 createCanvas 时挂载。
+   */
+  mount?: boolean
+  /** 静止屏幕的保活重绘间隔，0 表示关闭。 */
+  keepAliveMs?: number
+  /** 首帧绘入 canvas 后回调：本地预览据此立即切换为「已就绪」，与远端 WebRTC 连接状态解耦。 */
+  onFirstFrame?: () => void
 }
 
 export function fitWithin(width: number, height: number, maxWidth: number, maxHeight: number) {
@@ -375,23 +446,52 @@ export function fitWithin(width: number, height: number, maxWidth: number, maxHe
   return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) }
 }
 
-async function defaultDecode(frame: DirectMediaScreenFrame): Promise<Drawable> {
-  const src = `data:${frame.mime};base64,${frame.dataBase64}`
-  if (typeof createImageBitmap === 'function' && typeof fetch === 'function') {
-    const blob = await (await fetch(src)).blob()
-    return createImageBitmap(blob)
+/** base64 → 字节；容忍误带的 `data:*;base64,` 前缀与换行。 */
+export function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const comma = value.startsWith('data:') ? value.indexOf(',') : -1
+  const clean = (comma >= 0 ? value.slice(comma + 1) : value).replace(/\s+/g, '')
+  const binary = atob(clean)
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+/**
+ * 解码 Mac 原生 JPEG 帧。严禁 `fetch('data:...')`：WAO.app 的 CSP `connect-src` 不含 `data:`，
+ * fetch 会被拦截导致每帧解码失败、共享画面纯黑。改为本地 base64 → Blob → createImageBitmap，
+ * 不支持时回落 `<img>` + data URL（CSP `img-src` 允许 data:）。
+ */
+export async function decodeScreenFrame(frame: DirectMediaScreenFrame): Promise<Drawable> {
+  const mime = frame.mime || 'image/jpeg'
+  if (typeof createImageBitmap === 'function' && typeof Blob === 'function') {
+    try {
+      return await createImageBitmap(new Blob([base64ToBytes(frame.dataBase64)], { type: mime }))
+    } catch {
+      /* 个别内核不支持 Blob 解码时回落 <img>。 */
+    }
+  }
+  const src = frame.dataBase64.startsWith('data:') ? frame.dataBase64 : `data:${mime};base64,${frame.dataBase64}`
+  const image = new Image()
+  image.decoding = 'async'
+  image.src = src
+  if (typeof image.decode === 'function') {
+    await image.decode()
+    return image
   }
   return new Promise((resolve, reject) => {
-    const image = new Image()
     image.onload = () => resolve(image)
     image.onerror = () => reject(new Error('frame decode failed'))
-    image.src = src
   })
 }
+
+type CaptureTrack = MediaStreamTrack & { requestFrame?: () => void }
 
 /**
  * 只保留「正在解码的一帧 + 最新待画的一帧」，更旧的帧直接丢弃，
  * 避免主线程被高频 base64 帧堆积拖慢聊天输入。
+ *
+ * WKWebView 黑屏防护：canvas 挂在可见渲染树（fixed + opacity 0.01 + 2px），仅在尺寸变化时改写
+ * width/height，首帧与尺寸变化后主动 requestFrame()，静止屏幕按间隔重绘最后一帧保活。
  */
 export class FrameCanvasBridge {
   readonly fps: number
@@ -404,13 +504,27 @@ export class FrameCanvasBridge {
   private busy = false
   private pending: DirectMediaScreenFrame | null = null
   private stopped = false
+  private mounted = false
+  private lastImage: Drawable | null = null
+  private lastDrawAt = 0
+  private keepAliveTimer: ReturnType<typeof setInterval> | undefined
+  private latestTs = -Infinity
+  private _hasFrame = false
   readonly stats = { received: 0, drawn: 0, dropped: 0 }
 
   constructor(private readonly options: FrameCanvasBridgeOptions = {}) {
     this.fps = Math.min(30, Math.max(1, options.fps ?? NATIVE_SCREEN_FPS))
     this.maxWidth = options.maxWidth ?? NATIVE_SCREEN_MAX.width
     this.maxHeight = options.maxHeight ?? NATIVE_SCREEN_MAX.height
-    this.decode = options.decode ?? defaultDecode
+    this.decode = options.decode ?? decodeScreenFrame
+  }
+
+  get hasFrame() {
+    return this._hasFrame
+  }
+
+  get element(): HTMLCanvasElement | null {
+    return this.canvas
   }
 
   start(width: number, height: number): MediaStreamTrack {
@@ -421,10 +535,16 @@ export class FrameCanvasBridge {
     this.canvas = canvas
     this.context = canvas.getContext('2d')
     if (typeof canvas.captureStream !== 'function') throw new Error('canvas capture unsupported')
+    if (this.options.mount ?? !this.options.createCanvas) this.mountCanvas(canvas)
     this.stream = canvas.captureStream(this.fps)
     const track = this.stream.getVideoTracks()[0]
-    if (!track) throw new Error('canvas capture unavailable')
+    if (!track) {
+      this.unmountCanvas()
+      throw new Error('canvas capture unavailable')
+    }
     applyTrackContentHint(track, 'screen')
+    const keepAlive = this.options.keepAliveMs ?? NATIVE_SCREEN_KEEPALIVE_MS
+    if (keepAlive > 0) this.keepAliveTimer = setInterval(() => this.keepAlive(keepAlive), keepAlive)
     return track
   }
 
@@ -451,10 +571,38 @@ export class FrameCanvasBridge {
   stop() {
     this.stopped = true
     this.pending = null
+    if (this.keepAliveTimer !== undefined) clearInterval(this.keepAliveTimer)
+    this.keepAliveTimer = undefined
     for (const track of this.stream?.getTracks() ?? []) track.stop()
     this.stream = null
+    this.lastImage?.close?.()
+    this.lastImage = null
+    this.unmountCanvas()
     this.context = null
     this.canvas = null
+  }
+
+  private mountCanvas(canvas: HTMLCanvasElement) {
+    if (typeof document === 'undefined' || !document.body) return
+    canvas.setAttribute('aria-hidden', 'true')
+    canvas.dataset.waoDirectMediaCapture = 'true'
+    Object.assign(canvas.style, {
+      position: 'fixed',
+      left: '0px',
+      top: '0px',
+      width: '2px',
+      height: '2px',
+      opacity: '0.01',
+      pointerEvents: 'none',
+      zIndex: '0',
+    })
+    document.body.appendChild(canvas)
+    this.mounted = true
+  }
+
+  private unmountCanvas() {
+    if (this.mounted) this.canvas?.remove()
+    this.mounted = false
   }
 
   private async drawLoop(first: DirectMediaScreenFrame) {
@@ -463,9 +611,18 @@ export class FrameCanvasBridge {
     try {
       while (frame && !this.stopped) {
         try {
-          const image = await this.decode(frame)
-          if (!this.stopped) this.draw(image, frame)
-          image.close?.()
+          // 乱序保护：更旧时间戳的帧不再覆盖已经画上的新帧。
+          if (frame.ts < this.latestTs) {
+            this.stats.dropped += 1
+          } else {
+            const image = await this.decode(frame)
+            if (!this.stopped && frame.ts >= this.latestTs) {
+              this.latestTs = frame.ts
+              this.draw(image, frame)
+            } else {
+              image.close?.()
+            }
+          }
         } catch {
           this.stats.dropped += 1
         }
@@ -479,14 +636,47 @@ export class FrameCanvasBridge {
 
   private draw(image: Drawable, frame: DirectMediaScreenFrame) {
     const canvas = this.canvas
-    if (!canvas) return
+    if (!canvas) {
+      image.close?.()
+      return
+    }
     const size = fitWithin(frame.width, frame.height, this.maxWidth, this.maxHeight)
+    let resized = false
     if (canvas.width !== size.width || canvas.height !== size.height) {
       canvas.width = size.width
       canvas.height = size.height
+      resized = true
     }
     this.context?.drawImage(image, 0, 0, size.width, size.height)
+    if (this.lastImage && this.lastImage !== image) this.lastImage.close?.()
+    this.lastImage = image
+    this.lastDrawAt = Date.now()
     this.stats.drawn += 1
+    const first = !this._hasFrame
+    this._hasFrame = true
+    if (first || resized) this.requestFrame()
+    if (first) this.options.onFirstFrame?.()
+  }
+
+  private keepAlive(interval: number) {
+    const canvas = this.canvas
+    if (this.stopped || !canvas || !this.lastImage || this.busy) return
+    if (Date.now() - this.lastDrawAt < interval) return
+    try {
+      this.context?.drawImage(this.lastImage, 0, 0, canvas.width, canvas.height)
+      this.lastDrawAt = Date.now()
+      this.requestFrame()
+    } catch {
+      /* 最后一帧已失效，等待下一帧。 */
+    }
+  }
+
+  private requestFrame() {
+    try {
+      ;(this.track as CaptureTrack | null)?.requestFrame?.()
+    } catch {
+      /* 非 CanvasCaptureMediaStreamTrack 时忽略。 */
+    }
   }
 }
 
@@ -536,9 +726,16 @@ export async function acquireDisplayTrack(media: MediaDevices): Promise<MediaStr
   return track
 }
 
-export type MediaFailureKind = 'denied' | 'missing' | 'busy' | 'cancelled' | 'unsupported' | 'unknown'
+export type MediaFailureKind = 'denied' | 'missing' | 'busy' | 'cancelled' | 'unsupported' | 'no-frame' | 'unknown'
+
+/** Mac PR #359 原生采集的结构化错误前缀。 */
+export const SCREEN_PERMISSION_REQUIRED = 'SCREEN_PERMISSION_REQUIRED:'
+export const SCREEN_CAPTURE_NO_FRAME = 'SCREEN_CAPTURE_NO_FRAME:'
 
 export function classifyMediaError(error: unknown): MediaFailureKind {
+  const message = String((error as { message?: unknown })?.message ?? (typeof error === 'string' ? error : ''))
+  if (message.includes(SCREEN_PERMISSION_REQUIRED)) return 'denied'
+  if (message.includes(SCREEN_CAPTURE_NO_FRAME)) return 'no-frame'
   const name = (error as { name?: string })?.name ?? ''
   if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') return 'denied'
   if (name === 'NotFoundError' || name === 'OverconstrainedError' || name === 'DevicesNotFoundError') return 'missing'
@@ -557,14 +754,36 @@ export interface MediaDeviceInventory {
   cameras: MediaDeviceOption[]
   microphones: MediaDeviceOption[]
   speakers: MediaDeviceOption[]
+  /**
+   * 是否已暴露真实设备信息（有 label）。WebKit / WKWebView 在授权前隐藏该类设备或只给
+   * deviceId 为空的占位项，不能据此判定「没有麦克风」。
+   */
+  revealed?: { camera: boolean; microphone: boolean }
+  /** 授权前的占位项数量（deviceId 为空）。 */
+  hidden?: { camera: number; microphone: number }
 }
 
 export async function listMediaDevices(media: MediaDevices | undefined): Promise<MediaDeviceInventory> {
-  const inventory: MediaDeviceInventory = { cameras: [], microphones: [], speakers: [] }
+  const inventory: MediaDeviceInventory = {
+    cameras: [],
+    microphones: [],
+    speakers: [],
+    revealed: { camera: false, microphone: false },
+    hidden: { camera: 0, microphone: 0 },
+  }
   if (!media || typeof media.enumerateDevices !== 'function') return inventory
   const devices = await media.enumerateDevices()
   for (const device of devices) {
-    if (!device.deviceId) continue
+    if (!device.deviceId) {
+      // 授权前的占位项：只计数，不进入可选列表，也不当作「没有设备」。
+      if (device.kind === 'videoinput') inventory.hidden!.camera += 1
+      else if (device.kind === 'audioinput') inventory.hidden!.microphone += 1
+      continue
+    }
+    if (device.label) {
+      if (device.kind === 'videoinput') inventory.revealed!.camera = true
+      else if (device.kind === 'audioinput') inventory.revealed!.microphone = true
+    }
     const bucket =
       device.kind === 'videoinput'
         ? inventory.cameras
@@ -614,10 +833,13 @@ export interface DirectMediaEngineOptions {
   onQuality?: (quality: DirectMediaQuality) => void
   onReaction?: (emoji: DirectMediaReaction) => void
   onError?: (error: unknown) => void
+  onDiagnostics?: (diagnostics: DirectMediaDiagnostics) => void
   statsIntervalMs?: number
   disconnectGraceMs?: number
   restartDelays?: readonly number[]
   restartVerifyMs?: number
+  /** 设置远端描述后 ICE 仍未连通的超时：视为 NAT 穿透失败（对称 NAT / 代理拦截 UDP）。 */
+  iceTimeoutMs?: number
 }
 
 export function normalizeTrackKinds(value: unknown): TrackKindEntry[] {
@@ -684,24 +906,33 @@ export class DirectMediaEngine {
   private signalQueue: Promise<void> = Promise.resolve()
   private sendQueue: Promise<void> = Promise.resolve()
   private pendingCandidates: RTCIceCandidateInit[] = []
+  private iceTimer: ReturnType<typeof setTimeout> | undefined
   private _status: DirectMediaConnectionStatus = 'connecting'
   private _quality: DirectMediaQuality = { level: 'good', rttMs: null, lossPct: null, fps: null }
+  private _diagnostics: DirectMediaDiagnostics = emptyDiagnostics()
 
   constructor(private readonly options: DirectMediaEngineOptions) {
     this.polite = options.myMemberId.localeCompare(options.peerMemberId) < 0
     this.restartPolicy = new IceRestartPolicy(options.restartDelays)
     const config: RTCConfiguration = { iceServers: options.iceServers ?? [] }
+    this._diagnostics = { ...this._diagnostics, ...describeIceServers(config.iceServers ?? []) }
     this.pc = options.createPeerConnection ? options.createPeerConnection(config) : new RTCPeerConnection(config)
     this.pc.onnegotiationneeded = () => void this.negotiate()
     this.pc.onicecandidate = (event) => {
       if (!event.candidate) return
       const candidate =
         typeof event.candidate.toJSON === 'function' ? event.candidate.toJSON() : (event.candidate as RTCIceCandidateInit)
+      this.countCandidate('localCandidates', candidateTypeOf(event.candidate) ?? candidateTypeOf(candidate))
       void this.send('ice', { candidate: candidate as unknown as Record<string, unknown> })
     }
     this.pc.ontrack = (event) => this.onTrack(event)
     this.pc.onconnectionstatechange = () => this.onConnectionState()
     this.pc.oniceconnectionstatechange = () => this.onConnectionState()
+    this.pc.onsignalingstatechange = () => this.patchDiagnostics({ signalingState: this.pc.signalingState ?? 'stable' })
+  }
+
+  get diagnostics() {
+    return this._diagnostics
   }
 
   get status() {
@@ -798,6 +1029,7 @@ export class DirectMediaEngine {
       } else if (kind === 'ice') {
         const candidate = payload.candidate as RTCIceCandidateInit | undefined
         if (!candidate) return
+        this.countCandidate('remoteCandidates', candidateTypeOf(candidate))
         // 信令经 HTTP + SSE 转发可能乱序：远端描述尚未就绪时先缓存候选。
         if (!this.pc.remoteDescription) {
           this.pendingCandidates.push(candidate)
@@ -844,6 +1076,7 @@ export class DirectMediaEngine {
     this.restartPolicy.reset()
     if (this.restartTimer !== undefined) clearTimeout(this.restartTimer)
     this.restartTimer = undefined
+    this.patchDiagnostics({ phase: this.pc.remoteDescription ? 'ice' : 'signaling' })
     return this.scheduleIceRestart(true)
   }
 
@@ -856,7 +1089,10 @@ export class DirectMediaEngine {
     if (this.closed) return this._quality
     try {
       const report = await this.pc.getStats()
-      const { quality, counters } = summarizeStats(report as unknown as { forEach(cb: (value: StatEntry) => void): void }, this.previousCounters)
+      const entries = report as unknown as { forEach(cb: (value: StatEntry) => void): void }
+      const { quality, counters } = summarizeStats(entries, this.previousCounters)
+      const selectedPair = selectedPairFromStats(entries)
+      if (selectedPair !== this._diagnostics.selectedPair) this.patchDiagnostics({ selectedPair })
       this.previousCounters = counters
       const changed = quality.level !== this._quality.level
       this._quality = quality
@@ -885,12 +1121,14 @@ export class DirectMediaEngine {
     if (this.statsTimer !== undefined) clearInterval(this.statsTimer)
     if (this.disconnectTimer !== undefined) clearTimeout(this.disconnectTimer)
     if (this.restartTimer !== undefined) clearTimeout(this.restartTimer)
-    this.statsTimer = this.disconnectTimer = this.restartTimer = undefined
+    if (this.iceTimer !== undefined) clearTimeout(this.iceTimer)
+    this.statsTimer = this.disconnectTimer = this.restartTimer = this.iceTimer = undefined
     this.pc.onnegotiationneeded = null
     this.pc.onicecandidate = null
     this.pc.ontrack = null
     this.pc.onconnectionstatechange = null
     this.pc.oniceconnectionstatechange = null
+    this.pc.onsignalingstatechange = null
     try {
       this.pc.close()
     } catch {
@@ -974,6 +1212,7 @@ export class DirectMediaEngine {
     }
     await this.flushPendingCandidates()
     this.reconcileRemote()
+    if (this._status !== 'connected') this.enterIcePhase()
     if (description.type === 'offer') {
       await this.pc.setLocalDescription()
       await this.send('answer', { description: describe(this.pc.localDescription), trackKinds: this.localTrackKinds() })
@@ -983,6 +1222,7 @@ export class DirectMediaEngine {
 
   private onTrack(event: RTCTrackEvent) {
     const mid = event.transceiver?.mid ?? null
+    // event.streams 可能为空（对端 addTrack 未带 stream）：按 mid / trackId 归类，再以 new MediaStream([track]) 兜底。
     const streamIds = (event.streams ?? []).map((stream) => stream.id)
     const existing = this.receivedTracks.findIndex((item) => item.track === event.track)
     if (existing >= 0) this.receivedTracks.splice(existing, 1)
@@ -1024,17 +1264,22 @@ export class DirectMediaEngine {
     if (this.closed) return
     const state = this.pc.connectionState ?? this.pc.iceConnectionState
     const ice = this.pc.iceConnectionState
+    this.patchDiagnostics({ iceState: ice ?? state ?? 'new', signalingState: this.pc.signalingState ?? 'stable' })
     if (state === 'connected' || ice === 'connected' || ice === 'completed') {
       if (this.disconnectTimer !== undefined) clearTimeout(this.disconnectTimer)
       if (this.restartTimer !== undefined) clearTimeout(this.restartTimer)
-      this.disconnectTimer = this.restartTimer = undefined
+      if (this.iceTimer !== undefined) clearTimeout(this.iceTimer)
+      this.disconnectTimer = this.restartTimer = this.iceTimer = undefined
       this.restartPolicy.reset()
+      this.patchDiagnostics({ phase: 'connected', iceFailed: false })
       this.setStatus('connected')
       this.startStats()
       void this.applySenderPolicies()
+      void this.collectStats()
       return
     }
     if (state === 'failed' || ice === 'failed') {
+      this.markIceFailed()
       this.scheduleIceRestart(true)
       return
     }
@@ -1064,6 +1309,40 @@ export class DirectMediaEngine {
   private setStatus(status: DirectMediaConnectionStatus) {
     if (this._status === status) return
     this._status = status
+    if (status === 'failed') this.patchDiagnostics({ phase: 'failed' })
     this.options.onStatus?.(status)
+  }
+
+  private patchDiagnostics(patch: Partial<DirectMediaDiagnostics>) {
+    const current = this._diagnostics
+    const changed = (Object.keys(patch) as Array<keyof DirectMediaDiagnostics>).some((key) => current[key] !== patch[key])
+    if (!changed) return
+    this._diagnostics = { ...current, ...patch }
+    this.options.onDiagnostics?.(this._diagnostics)
+  }
+
+  private countCandidate(side: 'localCandidates' | 'remoteCandidates', type: DirectMediaCandidateType | null) {
+    if (!type) return
+    const counts = { ...this._diagnostics[side], [type]: this._diagnostics[side][type] + 1 }
+    this._diagnostics = { ...this._diagnostics, [side]: counts }
+    this.options.onDiagnostics?.(this._diagnostics)
+  }
+
+  /** 远端描述已就绪、进入 ICE 穿透；超时未连通则判定 NAT 穿透失败并走退避重连。 */
+  private enterIcePhase() {
+    if (this._diagnostics.phase === 'signaling') this.patchDiagnostics({ phase: 'ice' })
+    if (this.iceTimer !== undefined) return
+    const timeout = this.options.iceTimeoutMs ?? 20_000
+    if (timeout <= 0) return
+    this.iceTimer = setTimeout(() => {
+      this.iceTimer = undefined
+      if (this.closed || this._status === 'connected') return
+      this.markIceFailed()
+      this.scheduleIceRestart(true)
+    }, timeout)
+  }
+
+  private markIceFailed() {
+    this.patchDiagnostics({ iceFailed: true, phase: 'failed' })
   }
 }

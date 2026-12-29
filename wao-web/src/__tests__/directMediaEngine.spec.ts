@@ -2,15 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   applySenderPolicy,
   applyTrackContentHint,
+  base64ToBytes,
+  candidateTypeOf,
+  classifyMediaError,
   classifyNetworkQuality,
+  decodeScreenFrame,
+  describeIceServers,
   DirectMediaEngine,
   fitWithin,
   FrameCanvasBridge,
   IceRestartPolicy,
+  listMediaDevices,
   MAX_BITRATE,
   normalizeTrackKinds,
   resolveTrackKind,
   rmsFromTimeDomain,
+  selectedPairFromStats,
   summarizeStats,
   VoiceActivityMonitor,
   type EngineSignalKind,
@@ -474,5 +481,192 @@ describe('说话声波检测', () => {
     monitor.attach('remote', null)
     expect(create).not.toHaveBeenCalled()
     monitor.dispose()
+  })
+})
+
+describe('Mac 原生帧黑屏防护（WKWebView）', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    delete (HTMLCanvasElement.prototype as { captureStream?: unknown }).captureStream
+    document.body.innerHTML = ''
+  })
+
+  it('解码不依赖 fetch(data:)：CSP connect-src 不含 data: 也能解出帧；容忍 data: 前缀', async () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new TypeError('Refused to connect: CSP connect-src')))
+    vi.stubGlobal('fetch', fetchSpy)
+    const blobs: Blob[] = []
+    vi.stubGlobal('createImageBitmap', vi.fn(async (blob: Blob) => {
+      blobs.push(blob)
+      return { width: 2, height: 2, close: vi.fn() }
+    }))
+    const image = await decodeScreenFrame(jpegFrame('cap-1', 1))
+    expect(image).toBeTruthy()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(blobs[0]!.type).toBe('image/jpeg')
+    expect(Array.from(base64ToBytes('data:image/jpeg;base64,QUJD'))).toEqual([65, 66, 67])
+    expect(Array.from(base64ToBytes('QU\nJD'))).toEqual([65, 66, 67])
+  })
+
+  it('采集 canvas 挂在可见渲染树（非 display:none / visibility:hidden），停止后移除', () => {
+    const track = new FakeTrack('video')
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never)
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+      configurable: true,
+      value: () => new FakeStream([track]),
+    })
+    const bridge = new FrameCanvasBridge({ keepAliveMs: 0 })
+    bridge.start(1920, 1080)
+    const canvas = document.querySelector('canvas[data-wao-direct-media-capture]') as HTMLCanvasElement
+    expect(canvas).not.toBeNull()
+    expect(canvas.isConnected).toBe(true)
+    expect(canvas.style.display).not.toBe('none')
+    expect(canvas.style.visibility).not.toBe('hidden')
+    expect(canvas.style.position).toBe('fixed')
+    expect(Number(canvas.style.opacity)).toBeGreaterThan(0)
+    bridge.stop()
+    expect(canvas.isConnected).toBe(false)
+  })
+
+  it('同尺寸帧不重写 width/height；首帧立即 requestFrame 并回调就绪；乱序旧帧丢弃；静止屏幕保活重绘', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    let widthWrites = 0
+    let width = 0
+    const drawImage = vi.fn()
+    const track = Object.assign(new FakeTrack('video'), { requestFrame: vi.fn() })
+    const canvas = {
+      get width() {
+        return width
+      },
+      set width(value: number) {
+        widthWrites += 1
+        width = value
+      },
+      height: 0,
+      getContext: () => ({ drawImage }),
+      captureStream: () => new FakeStream([track]),
+    }
+    const onFirstFrame = vi.fn()
+    const bridge = new FrameCanvasBridge({
+      createCanvas: () => canvas as unknown as HTMLCanvasElement,
+      decode: async () => ({}) as CanvasImageSource,
+      keepAliveMs: 1000,
+      onFirstFrame,
+    })
+    bridge.start(1280, 720)
+    expect(widthWrites).toBe(1)
+    bridge.push(jpegFrame('cap-1', 10, 1280, 720))
+    await bridge.idle()
+    expect(bridge.hasFrame).toBe(true)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+    expect(track.requestFrame).toHaveBeenCalledTimes(1)
+    for (let i = 11; i < 15; i += 1) {
+      bridge.push(jpegFrame('cap-1', i, 1280, 720))
+      await bridge.idle()
+    }
+    expect(widthWrites).toBe(1)
+    bridge.push(jpegFrame('cap-1', 5, 1280, 720))
+    await bridge.idle()
+    expect(bridge.stats.dropped).toBe(1)
+    const draws = drawImage.mock.calls.length
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(drawImage.mock.calls.length).toBeGreaterThan(draws)
+    expect(track.requestFrame.mock.calls.length).toBeGreaterThan(1)
+    bridge.stop()
+  })
+
+  it('识别 Mac PR #359 的结构化错误前缀', () => {
+    expect(classifyMediaError(new Error('SCREEN_PERMISSION_REQUIRED:请先允许录屏'))).toBe('denied')
+    expect(classifyMediaError(new Error('SCREEN_CAPTURE_NO_FRAME:3 秒内未收到画面'))).toBe('no-frame')
+    expect(classifyMediaError(Object.assign(new Error('x'), { name: 'NotAllowedError' }))).toBe('denied')
+  })
+})
+
+describe('设备枚举：WebKit 授权前不误判没有麦克风', () => {
+  it('空 deviceId 占位项只计数为未授权，带 label 的设备标记为已暴露', async () => {
+    const before = await listMediaDevices({
+      enumerateDevices: async () => [
+        { kind: 'videoinput', deviceId: 'cam-1', label: 'MacBook Pro的相机' },
+        { kind: 'audioinput', deviceId: '', label: '' },
+      ],
+    } as unknown as MediaDevices)
+    expect(before.microphones).toEqual([])
+    expect(before.hidden?.microphone).toBe(1)
+    expect(before.revealed).toEqual({ camera: true, microphone: false })
+    const after = await listMediaDevices({
+      enumerateDevices: async () => [{ kind: 'audioinput', deviceId: 'mic-1', label: 'MacBook Pro麦克风' }],
+    } as unknown as MediaDevices)
+    expect(after.microphones).toEqual([{ deviceId: 'mic-1', label: 'MacBook Pro麦克风' }])
+    expect(after.revealed?.microphone).toBe(true)
+  })
+})
+
+describe('连接诊断：信令协商 / ICE 穿透 / 已连接 / NAT 穿透失败', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('候选类型解析、STUN/TURN 配置识别与选中候选对', () => {
+    expect(candidateTypeOf({ candidate: 'candidate:1 1 udp 1 1.2.3.4 5 typ srflx raddr 0.0.0.0 rport 0' })).toBe('srflx')
+    expect(candidateTypeOf({ type: 'relay' })).toBe('relay')
+    expect(candidateTypeOf({ candidate: 'garbage' })).toBeNull()
+    expect(describeIceServers([{ urls: 'stun:stun.qq.com:3478' }])).toEqual({ stunConfigured: true, turnConfigured: false })
+    expect(describeIceServers([{ urls: ['turns:t.example:5349'], username: 'u', credential: 'c' }]).turnConfigured).toBe(true)
+    const report = new Map<string, Record<string, unknown>>([
+      ['t', { id: 't', type: 'transport', selectedCandidatePairId: 'p' }],
+      ['p', { id: 'p', type: 'candidate-pair', localCandidateId: 'l', remoteCandidateId: 'r', state: 'succeeded' }],
+      ['l', { id: 'l', type: 'local-candidate', candidateType: 'srflx' }],
+      ['r', { id: 'r', type: 'remote-candidate', candidateType: 'relay' }],
+    ])
+    expect(selectedPairFromStats(report)).toBe('srflx ↔ relay')
+  })
+
+  it('统计双方候选并在远端描述就绪后进入 ICE 穿透，连通后为已连接', async () => {
+    const { a, b } = createPair()
+    const diagsB: string[] = []
+    await a.setLocalTrack('camera', video('cam'))
+    await settle(40)
+    expect(a.diagnostics.localCandidates.host).toBeGreaterThan(0)
+    expect(b.diagnostics.remoteCandidates.host).toBeGreaterThan(0)
+    expect(b.diagnostics.phase).toBe('ice')
+    diagsB.push(b.diagnostics.phase)
+    pcOf(b).setConnection('connected')
+    expect(b.diagnostics.phase).toBe('connected')
+    expect(b.diagnostics.iceFailed).toBe(false)
+    a.close()
+    b.close()
+  })
+
+  it('ICE 超时未连通判定 NAT 穿透失败并自动重连；ICE failed 同样标记；连通后清除', async () => {
+    vi.useFakeTimers()
+    const diags: boolean[] = []
+    const engine = new DirectMediaEngine({
+      myMemberId: 'bob',
+      peerMemberId: 'alice',
+      iceServers: [{ urls: 'stun:stun.qq.com:3478' }],
+      createPeerConnection: (config) => new FakePeerConnection(config) as unknown as RTCPeerConnection,
+      createStream: (tracks) => new FakeStream(tracks as unknown as FakeTrack[]) as unknown as MediaStream,
+      sendSignal: async () => undefined,
+      onDiagnostics: (value) => diags.push(value.iceFailed),
+      iceTimeoutMs: 5000,
+      restartDelays: [100],
+      restartVerifyMs: 500,
+    })
+    expect(engine.diagnostics.stunConfigured).toBe(true)
+    expect(engine.diagnostics.turnConfigured).toBe(false)
+    await engine.handleSignal('offer', { description: { type: 'offer', sdp: JSON.stringify({ sections: [] }) } })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(engine.diagnostics.phase).toBe('ice')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(engine.diagnostics.iceFailed).toBe(true)
+    expect(engine.diagnostics.phase).toBe('failed')
+    expect(engine.status).toBe('reconnecting')
+    pcOf(engine).setConnection('connected')
+    expect(engine.diagnostics.iceFailed).toBe(false)
+    pcOf(engine).signalingState = 'stable'
+    pcOf(engine).setConnection('failed')
+    expect(engine.diagnostics.iceFailed).toBe(true)
+    expect(diags).toContain(true)
+    engine.close()
   })
 })

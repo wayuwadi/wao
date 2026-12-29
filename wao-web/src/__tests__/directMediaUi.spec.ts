@@ -320,3 +320,274 @@ describe('双人私聊伴随媒体界面', () => {
     expect(css).toContain('.im button:not(.wao-button, .wao-select-trigger, .wao-select-option)')
   })
 })
+
+describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
+    vi.mocked(api.readDirectMediaState).mockResolvedValue(peerState())
+    push.mockClear()
+  })
+
+  afterEach(() => {
+    useDirectMedia().$dispose()
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  it('共享屏幕舞台：点击摄像头小卡放大为主画面、再点共享屏幕切回；摄像头主画面时隐藏缩放；悬浮小窗按钮收起整个工作区', async () => {
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    store.screenOn = true
+    store.screenSourceLabel = '内建视网膜显示器'
+    const wrapper = mount(DirectMediaScreenStage, { props: { roomId: ROOM, peerName: PEER.name } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('screen')
+    expect(wrapper.find('[data-testid="dm-zoom-125"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="dm-local-preview-chip"]').text()).toContain('正在获取屏幕画面')
+    store.localScreenReady = true
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-local-preview-chip"]').text()).toContain('本地预览')
+
+    const peerTile = wrapper.get('[data-testid="dm-stage-tile-peer-camera"]')
+    expect(peerTile.attributes('aria-label')).toContain('点击切换为主画面')
+    expect(peerTile.attributes('title')).toContain('点击切换为主画面')
+    await peerTile.trigger('click')
+    const main = wrapper.get('[data-testid="dm-stage-main"]')
+    expect(main.attributes('data-focus')).toBe('peer-camera')
+    expect(main.attributes('role')).toBe('button')
+    expect(main.attributes('title')).toBe('点击切回共享屏幕')
+    expect(wrapper.find('[data-testid="dm-zoom-125"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="dm-stage-focus-hint"]').text()).toContain('点击切回共享屏幕')
+    const screenTile = wrapper.get('[data-testid="dm-stage-tile-screen"]')
+    expect(screenTile.attributes('aria-label')).toBe('点击切回共享屏幕')
+
+    // 顶栏提示是真正可点击的按钮：点击切回共享屏幕。
+    const hint = wrapper.get('[data-testid="dm-stage-focus-hint"]')
+    expect(hint.element.tagName).toBe('BUTTON')
+    expect(hint.attributes('type')).toBe('button')
+    await hint.trigger('click')
+    expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('screen')
+    expect(wrapper.find('[data-testid="dm-stage-focus-hint"]').exists()).toBe(false)
+
+    // 底栏设备按钮随弹窗开关高亮。
+    const deviceButton = wrapper.get('[aria-label="切换摄像头、麦克风与扬声器"]')
+    expect(deviceButton.classes()).not.toContain('is-active')
+    store.devicePanelOpen = true
+    await flushPromises()
+    expect(deviceButton.classes()).toContain('is-active')
+    store.devicePanelOpen = false
+    await flushPromises()
+    await wrapper.get('[data-testid="dm-stage-tile-peer-camera"]').trigger('click')
+
+    // 再点另一格：我的摄像头为主画面；点击主画面切回共享屏幕。
+    await wrapper.get('[data-testid="dm-stage-tile-my-camera"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('my-camera')
+    expect(wrapper.get('[data-testid="dm-stage-main"] video').classes()).toContain('is-mirrored')
+    await wrapper.get('[data-testid="dm-stage-main"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('screen')
+    await wrapper.get('[data-testid="dm-stage-tile-peer-camera"]').trigger('click')
+    await wrapper.get('[data-testid="dm-stage-tile-screen"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-stage-main"]').attributes('data-focus')).toBe('screen')
+
+    const float = wrapper.get('[data-testid="dm-stage-float"]')
+    expect(float.text()).toContain('悬浮小窗')
+    await float.trigger('click')
+    expect(store.stageFloating).toBe(true)
+    expect(wrapper.find('[data-testid="dm-stage"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('看对方共享时同样有悬浮小窗；悬浮工作区含主画面 + 可互换小画中画 + 控麦控摄 + 还原停靠 / 全屏 / 退出观看，拖拽不阻止 mousedown', async () => {
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    store.cameraOn = false
+    store.roomStates = { [ROOM]: peerState({ cameraOn: true, screenOn: true, watching: true }) }
+    const stage = mount(DirectMediaScreenStage, { props: { roomId: ROOM, peerName: PEER.name } })
+    await flushPromises()
+    expect(stage.text()).toContain('娃弟正在共享屏幕')
+    await stage.get('[data-testid="dm-stage-float"]').trigger('click')
+    stage.unmount()
+
+    const toggleMic = vi.spyOn(store, 'toggleMicrophone').mockResolvedValue()
+    const startCamera = vi.spyOn(store, 'startCamera').mockResolvedValue()
+    const stopAll = vi.spyOn(store, 'stopAll').mockResolvedValue()
+    const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    const pip = wrapper.get('[data-testid="dm-floating-pip"]')
+    expect(pip.attributes('data-mode')).toBe('workspace')
+    expect(wrapper.get('[data-testid="dm-pip-main"]').attributes('data-focus')).toBe('screen')
+    // 画中画是主画面下方的独立缩略条（不嵌在主画面内覆盖共享画面），每格带悬停切换角标。
+    const workspaceEl = wrapper.get('[data-testid="dm-pip-workspace"]').element
+    const thumbs = workspaceEl.querySelector('.dm-pip-thumbs')!
+    expect(thumbs.parentElement).toBe(workspaceEl)
+    expect(thumbs.previousElementSibling?.getAttribute('data-testid')).toBe('dm-pip-main')
+    expect(wrapper.get('[data-testid="dm-pip-main"]').element.contains(thumbs)).toBe(false)
+    expect(wrapper.find('[data-testid="dm-pip-tile-peer-camera"] .dm-pip-thumb-tip').exists()).toBe(true)
+    expect(pip.classes()).toContain('is-workspace')
+    await wrapper.get('[data-testid="dm-pip-tile-peer-camera"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-pip-main"]').attributes('data-focus')).toBe('peer-camera')
+    await wrapper.get('[data-testid="dm-pip-main"]').trigger('click')
+    expect(wrapper.get('[data-testid="dm-pip-main"]').attributes('data-focus')).toBe('screen')
+    await wrapper.get('[data-testid="dm-pip-mic"]').trigger('click')
+    expect(toggleMic).toHaveBeenCalled()
+    await wrapper.get('[data-testid="dm-pip-camera"]').trigger('click')
+    expect(startCamera).toHaveBeenCalledWith(ROOM, PEER)
+    expect(wrapper.get('[data-testid="dm-pip-stop-share"]').text()).toContain('退出观看')
+
+    const handle = wrapper.get('.dm-pip-handle')
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    handle.element.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(false)
+    await handle.trigger('keydown', { key: 'ArrowUp' })
+    expect(store.pipPosition).not.toBeNull()
+
+    // 切离私聊页（不可见）时一键还原停靠：回到该私聊并恢复顶部舞台。
+    await wrapper.get('[data-testid="dm-pip-dock"]').trigger('click')
+    await flushPromises()
+    expect(store.stageFloating).toBe(false)
+    expect(push).toHaveBeenCalledWith({ path: '/communication', query: { room: ROOM } })
+
+    store.toggleStageFloating(true)
+    await flushPromises()
+    await wrapper.get('[data-testid="dm-pip-fullscreen"]').trigger('click')
+    await flushPromises()
+    expect(store.stageFullscreen).toBe(true)
+    expect(store.stageFloating).toBe(false)
+
+    store.toggleStageFloating(true)
+    await flushPromises()
+    await wrapper.get('[data-testid="dm-pip-stop-share"]').trigger('click')
+    expect(stopAll).toHaveBeenCalledWith('user')
+    wrapper.unmount()
+  })
+
+  it('纯摄像头态：对方与自己的画面都可点击切换为主画面并来回切回', async () => {
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    const wrapper = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name } })
+    await flushPromises()
+    const mine = wrapper.get('[data-testid="dm-mine-tile"]')
+    expect(mine.attributes('aria-label')).toContain('点击切换为主画面')
+    await mine.trigger('click')
+    expect(store.focusMine).toBe(true)
+    expect(wrapper.get('.dm-tiles').classes()).toContain('is-focus-mine')
+    await wrapper.get('[data-testid="dm-peer-tile"]').trigger('click')
+    expect(store.focusPeer).toBe(true)
+    expect(store.focusMine).toBe(false)
+    expect(wrapper.get('.dm-tiles').classes()).toContain('is-focus')
+    await wrapper.get('[data-testid="dm-peer-tile"]').trigger('click')
+    expect(store.focusPeer).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('设备弹窗：授权前 0 个麦克风显示「未授权麦克风」与一键授权，开麦按钮不被禁用；授权后显示真实列表', async () => {
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    const authorize = vi.spyOn(store, 'authorizeMicrophone').mockImplementation(async () => {
+      store.devices = {
+        cameras: [{ deviceId: 'cam-1', label: 'MacBook Pro的相机' }],
+        microphones: [{ deviceId: 'mic-1', label: 'MacBook Pro麦克风' }],
+        speakers: [],
+        revealed: { camera: true, microphone: true },
+        hidden: { camera: 0, microphone: 0 },
+      }
+      store.microphoneAccess = 'granted'
+      return true
+    })
+    vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+    vi.spyOn(store, 'refreshMicrophoneAccess').mockResolvedValue()
+    store.devices = {
+      cameras: [{ deviceId: 'cam-1', label: 'MacBook Pro的相机' }],
+      microphones: [],
+      speakers: [],
+      revealed: { camera: true, microphone: false },
+      hidden: { camera: 0, microphone: 1 },
+    }
+    const wrapper = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name }, attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-mic-toggle"]').attributes('disabled')).toBeUndefined()
+    store.devicePanelOpen = true
+    await flushPromises()
+    const field = document.querySelector('[data-testid="dm-devices-mic"]') as HTMLElement
+    expect(field.dataset.micState).toBe('unauthorized')
+    expect(field.textContent).toContain('未授权麦克风')
+    expect(field.textContent).not.toContain('未检测到可用麦克风')
+    const button = document.querySelector('[data-testid="dm-mic-authorize"]') as HTMLButtonElement
+    expect(button.textContent).toContain('授权并检测麦克风')
+    button.click()
+    await flushPromises()
+    expect(authorize).toHaveBeenCalled()
+    expect((document.querySelector('[data-testid="dm-devices-mic"]') as HTMLElement).dataset.micState).toBe('ready')
+
+    // 已授权但确实 0 个硬件设备：才提示「未检测到可用麦克风」。
+    store.devices = { ...store.devices, microphones: [], revealed: { camera: true, microphone: true } }
+    await flushPromises()
+    expect((document.querySelector('[data-testid="dm-devices-mic"]') as HTMLElement).dataset.micState).toBe('none')
+    expect(document.querySelector('[data-testid="dm-mic-none"]')?.textContent).toContain('未检测到可用麦克风')
+    wrapper.unmount()
+  })
+
+  it('NAT 穿透失败：显示需要 TURN 的提示、重试按钮与候选类型诊断浮层', async () => {
+    const store = useDirectMedia()
+    engageLocally(store)
+    store.screenOn = true
+    store.connection = 'failed'
+    store.diagnostics = {
+      phase: 'failed',
+      iceState: 'failed',
+      signalingState: 'stable',
+      localCandidates: { host: 2, srflx: 1, prflx: 0, relay: 0 },
+      remoteCandidates: { host: 1, srflx: 0, prflx: 0, relay: 0 },
+      stunConfigured: true,
+      turnConfigured: false,
+      iceFailed: true,
+      selectedPair: null,
+    }
+    const retry = vi.spyOn(store, 'retryConnection').mockImplementation(() => undefined)
+    const wrapper = mount(DirectMediaScreenStage, { props: { roomId: ROOM, peerName: PEER.name }, attachTo: document.body })
+    await flushPromises()
+    const status = wrapper.get('[data-testid="dm-link-status"]')
+    expect(status.attributes('data-phase')).toBe('nat-failed')
+    expect(wrapper.get('[data-testid="dm-link-text"]').text()).toContain('需中继服务 TURN')
+    await wrapper.get('[data-testid="dm-retry"]').trigger('click')
+    expect(retry).toHaveBeenCalled()
+    await wrapper.get('[data-testid="dm-diag-toggle"]').trigger('click')
+    await flushPromises()
+    const diag = document.querySelector('[data-testid="dm-diag"]') as HTMLElement
+    expect(diag.querySelector('[data-testid="dm-diag-local"]')?.textContent).toContain('host 2 · srflx 1 · relay 0')
+    expect(diag.querySelector('[data-testid="dm-diag-turn"]')?.textContent).toContain('未配置')
+    expect(diag.querySelector('[data-testid="dm-diag-advice"]')?.textContent).toContain('TURN')
+
+    // 本地共享已就绪而对方尚未观看：明确「等待对方观看」，绝不显示「正在连接」。
+    store.connection = 'idle'
+    store.diagnostics = { ...store.diagnostics, iceFailed: false, phase: 'signaling' }
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-link-status"]').attributes('data-phase')).toBe('waiting-peer')
+    expect(wrapper.get('[data-testid="dm-link-text"]').text()).toContain('等待对方观看')
+    expect(wrapper.text()).not.toContain('正在连接')
+    wrapper.unmount()
+  })
+
+  it('远端视频被自动播放策略拦截（NotAllowedError）时给出轻点恢复播放', async () => {
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }))
+      .mockResolvedValue()
+    const { default: DirectMediaVideo } = await import('@/components/chat/media/DirectMediaVideo.vue')
+    const stream = { id: 's', getTracks: () => [] } as unknown as MediaStream
+    const wrapper = mount(DirectMediaVideo, { props: { stream, label: '娃弟' } })
+    await flushPromises()
+    const video = wrapper.get('video').element as HTMLVideoElement
+    expect(video.autoplay).toBe(true)
+    expect(video.hasAttribute('playsinline')).toBe(true)
+    expect(video.muted).toBe(true)
+    const resume = wrapper.get('[data-testid="dm-video-resume"]')
+    expect(resume.text()).toContain('轻点恢复播放')
+    await resume.trigger('click')
+    await flushPromises()
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="dm-video-resume"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
