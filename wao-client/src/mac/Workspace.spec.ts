@@ -2331,6 +2331,7 @@ it("Workspace 注入 window.waoVoiceSync 并在登录、监听事件、锁屏与
     await flushPromises();
 
     await window.waoVoiceSync!.setEnabled(true);
+    await flushPromises();
     await expect(window.waoVoiceSync!.getStatus()).resolves.toMatchObject({
       available: true,
       enabled: true,
@@ -2359,6 +2360,8 @@ it("Workspace 注入 window.waoVoiceSync 并在登录、监听事件、锁屏与
       title: "用户编辑后的标题",
       status: "updated",
       userEditedProtected: true,
+      mode: "live",
+      silent: false,
     });
     expect(marked).toHaveLength(1);
 

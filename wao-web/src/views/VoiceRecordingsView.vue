@@ -98,12 +98,56 @@ const savingTitle = ref(false)
 const dismissedNoticeKeys = reactive<Record<string, boolean>>({})
 
 // Analysis & Templates state
+const DEFAULT_VOICE_TEMPLATE_ID = BUILTIN_VOICE_TEMPLATES[0]?.id ?? 'review'
 const customTemplates = ref<VoiceAnalysisTemplate[]>([])
-const selectedTemplateId = ref('review')
+const selectedTemplateId = ref(DEFAULT_VOICE_TEMPLATE_ID)
 const analyzing = ref(false)
 const analyzeError = ref('')
 const savingInline = ref(false)
 const convertingActionId = ref('')
+
+function templateStorageKey(): string {
+  return `wao:voice-analysis-template:${sessionStore.userId || 'default'}`
+}
+
+function readSavedTemplateId(): string | null {
+  try {
+    const saved = localStorage.getItem(templateStorageKey())?.trim()
+    return saved || null
+  } catch {
+    return null
+  }
+}
+
+function persistSelectedTemplateId(id: string) {
+  try {
+    localStorage.setItem(templateStorageKey(), id)
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function isKnownTemplateId(id: string | null | undefined): id is string {
+  if (!id) return false
+  return (
+    BUILTIN_VOICE_TEMPLATES.some((t) => t.id === id) ||
+    customTemplates.value.some((t) => t.id === id)
+  )
+}
+
+function restoreSavedTemplate() {
+  const saved = readSavedTemplateId()
+  if (isKnownTemplateId(saved)) {
+    selectedTemplateId.value = saved
+  } else if (!isKnownTemplateId(selectedTemplateId.value)) {
+    selectedTemplateId.value = DEFAULT_VOICE_TEMPLATE_ID
+  }
+}
+
+function handleSelectTemplate(nextId: string) {
+  selectedTemplateId.value = nextId
+  persistSelectedTemplateId(nextId)
+}
 
 // Transcript search state
 const transcriptQuery = ref('')
@@ -286,8 +330,10 @@ async function selectRecording(id: string, preserveTab = false) {
 function applyLoadedDetail(loaded: VoiceRecordingDetail) {
   detail.value = loaded
   editableTitle.value = loaded.title
-  if (loaded.waoTemplateId) {
+  if (loaded.waoTemplateId && isKnownTemplateId(loaded.waoTemplateId)) {
     selectedTemplateId.value = loaded.waoTemplateId
+  } else {
+    restoreSavedTemplate()
   }
   syncEditableDraftFromDetail(loaded)
 }
@@ -650,6 +696,10 @@ async function handleSubmitTemplates(nextTemplates: VoiceAnalysisTemplate[]) {
   try {
     await saveVoiceAnalysisTemplates(nextTemplates)
     customTemplates.value = nextTemplates
+    if (!isKnownTemplateId(selectedTemplateId.value)) {
+      selectedTemplateId.value = DEFAULT_VOICE_TEMPLATE_ID
+      persistSelectedTemplateId(DEFAULT_VOICE_TEMPLATE_ID)
+    }
     templatesOpen.value = false
     toast('自定义分析模板已保存', 'ri-check-line')
   } catch (err) {
@@ -692,34 +742,41 @@ function jumpTranscriptMatch(delta: -1 | 1) {
 }
 
 // -------- Mac waoVoiceSync Bridge --------
+const isMacSyncing = computed(() => {
+  const status = macSyncStatus.value
+  if (!status?.directoryFound) return false
+  return Boolean(
+    macImporting.value ||
+      status.syncing ||
+      (macImportProgress.value && macImportProgress.value.total > 0),
+  )
+})
+
 const macSyncStatusText = computed(() => {
   const status = macSyncStatus.value
   if (!status?.directoryFound) {
     return '未检测到微信输入法目录'
   }
   if (macImportProgress.value && macImportProgress.value.total > 0) {
-    return `正在导入历史 (${macImportProgress.value.done}/${macImportProgress.value.total})`
+    return `正在自动同步微信输入法 (${macImportProgress.value.done}/${macImportProgress.value.total})`
   }
   if (macImporting.value || status.syncing) {
-    return '正在同步录音…'
+    return '正在自动同步…'
   }
   if (status.enabled) {
+    const syncedCount = Math.max(0, status.totalFinal - status.pendingCount)
+    if (syncedCount > 0 && status.pendingCount > 0) {
+      return `微信输入法自动同步中 · 已同步 ${syncedCount}/${status.totalFinal} 条`
+    }
+    if (syncedCount > 0) {
+      return `微信输入法自动同步中 · 已同步 ${syncedCount} 条`
+    }
     if (status.pendingCount > 0) {
-      return `Mac 定稿监听中 · 待导入 ${status.pendingCount} 条`
+      return `微信输入法自动同步中 · 待同步 ${status.pendingCount} 条`
     }
-    if (status.totalFinal > 0) {
-      return `Mac 定稿监听中 · 本地 ${status.totalFinal} 条`
-    }
-    return 'Mac 定稿监听中'
+    return '微信输入法自动同步中'
   }
-  return 'Mac 自动同步已暂停'
-})
-
-const macImportAllLabel = computed(() => {
-  const status = macSyncStatus.value
-  if (!status) return '导入全部历史'
-  const count = status.pendingCount > 0 ? status.pendingCount : status.totalFinal
-  return count > 0 ? `导入全部 (${count})` : '导入全部历史'
+  return '微信输入法自动同步已暂停'
 })
 
 function scheduleMacImportRefresh() {
@@ -745,8 +802,16 @@ async function initMacBridge() {
   }
   try {
     const unsub = await bridge.onSynced((ev) => {
-      if (macImporting.value) {
+      const isSilent =
+        ev.silent === true ||
+        ev.mode === 'auto' ||
+        ev.mode === 'manual' ||
+        macImporting.value
+      if (isSilent) {
         scheduleMacImportRefresh()
+        if (ev.id && detail.value?.id === ev.id) {
+          void selectRecording(ev.id, true)
+        }
         return
       }
       void loadListAndFolders(true)
@@ -763,9 +828,23 @@ async function initMacBridge() {
   } catch { /* ignore bridge subscribe failure */ }
   try {
     const unsubProgress = await bridge.onImportProgress?.((progress) => {
-      if (progress && typeof progress.total === 'number' && progress.total > 0) {
-        macImportProgress.value = { done: progress.done, total: progress.total }
+      if (!progress || typeof progress.total !== 'number' || progress.total <= 0) return
+      if (progress.done >= progress.total && !macImporting.value) {
+        macImportProgress.value = null
+        if (macImportRefreshTimer) {
+          clearTimeout(macImportRefreshTimer)
+          macImportRefreshTimer = null
+        }
+        void bridge
+          .getStatus()
+          .then((st) => {
+            macSyncStatus.value = normalizeVoiceSyncStatus(st)
+          })
+          .catch(() => {})
+        void loadListAndFolders(true)
+        return
       }
+      macImportProgress.value = { done: progress.done, total: progress.total }
     })
     if (typeof unsubProgress === 'function') unsubscribeMacImportProgress = unsubProgress
   } catch { /* ignore bridge progress subscribe failure */ }
@@ -821,9 +900,11 @@ async function triggerMacHistoryImport(limit?: number) {
 }
 
 onMounted(() => {
+  restoreSavedTemplate()
   void loadListAndFolders(false)
   void fetchVoiceAnalysisTemplates().then((list) => {
     customTemplates.value = list
+    restoreSavedTemplate()
   })
   void initMacBridge()
 })
@@ -857,12 +938,34 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Mac waoVoiceSync Bridge Bar (hidden on pure Web) -->
-        <div v-if="hasMacBridge" class="mac-sync-bar" data-testid="mac-voice-sync-bar">
+        <div
+          v-if="hasMacBridge"
+          class="mac-sync-bar"
+          :class="{ 'is-unavailable': !macSyncStatus?.directoryFound }"
+          data-testid="mac-voice-sync-bar"
+        >
           <div class="mac-sync-top">
-            <span class="sync-indicator" :class="{ active: macSyncStatus?.enabled && macSyncStatus?.directoryFound }" />
+            <span
+              class="sync-indicator"
+              :class="{
+                active: macSyncStatus?.enabled && macSyncStatus?.directoryFound,
+                syncing: isMacSyncing,
+              }"
+            />
             <span class="mac-sync-text" :title="macSyncStatusText">
               {{ macSyncStatusText }}
             </span>
+            <button
+              v-if="macSyncStatus?.directoryFound && macSyncStatus?.enabled && !isMacSyncing"
+              type="button"
+              class="mac-rescan-btn"
+              title="检查新录音"
+              aria-label="检查新录音"
+              :disabled="macSyncBusy"
+              @click="triggerMacHistoryImport()"
+            >
+              <i class="ri-refresh-line" aria-hidden="true" />
+            </button>
             <button
               type="button"
               role="switch"
@@ -871,19 +974,11 @@ onBeforeUnmount(() => {
               :disabled="macSyncBusy || !macSyncStatus?.directoryFound"
               @click="toggleMacSync"
             >
-              {{ macSyncStatus?.enabled && macSyncStatus?.directoryFound ? '已开启' : '开启' }}
+              {{ macSyncStatus?.enabled && macSyncStatus?.directoryFound ? '暂停' : '开启' }}
             </button>
           </div>
           <div v-if="macSyncStatus?.error" class="mac-sync-error" role="status" :title="macSyncStatus.error">
             {{ macSyncStatus.error }}
-          </div>
-          <div v-if="macSyncStatus?.directoryFound" class="mac-sync-actions">
-            <button type="button" class="mac-mini-btn" :disabled="macSyncBusy" @click="triggerMacHistoryImport(10)">
-              导入最近 10 条
-            </button>
-            <button type="button" class="mac-mini-btn" :disabled="macSyncBusy" @click="triggerMacHistoryImport()">
-              {{ macImportAllLabel }}
-            </button>
           </div>
         </div>
 
@@ -1277,7 +1372,7 @@ onBeforeUnmount(() => {
             :saving-inline="savingInline"
             :converting-action-id="convertingActionId"
             :user-edited="detail.userEdited"
-            @update:selected-template-id="selectedTemplateId = $event"
+            @update:selected-template-id="handleSelectTemplate($event)"
             @analyze="handleRunAnalyze"
             @open-templates="templatesOpen = true"
             @save-analysis="handleSaveInlineAnalysis"
@@ -1485,11 +1580,16 @@ onBeforeUnmount(() => {
 .mac-sync-bar {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 4px;
+  padding: 6px 8px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-primary-tint);
   border: 1px solid var(--wao-primary-line);
+}
+
+.mac-sync-bar.is-unavailable {
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-line);
 }
 
 .mac-sync-top {
@@ -1498,11 +1598,12 @@ onBeforeUnmount(() => {
   gap: 6px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-2);
+  min-width: 0;
 }
 
 .sync-indicator {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--wao-text-weak);
   flex-shrink: 0;
@@ -1512,12 +1613,36 @@ onBeforeUnmount(() => {
   background: var(--wao-success);
 }
 
+.sync-indicator.syncing {
+  background: var(--wao-primary);
+}
+
 .mac-sync-text {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mac-rescan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--wao-radius-checkbox);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wao-text-3);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mac-rescan-btn:hover:not(:disabled) {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
 }
 
 .sync-toggle {
@@ -1529,10 +1654,11 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .sync-toggle:disabled,
-.mac-mini-btn:disabled {
+.mac-rescan-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -1543,27 +1669,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.mac-sync-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.mac-mini-btn {
-  flex: 1;
-  padding: 4px 6px;
-  border-radius: var(--wao-radius-control-inner);
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-}
-
-.mac-mini-btn:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
 }
 
 .sidebar-search {

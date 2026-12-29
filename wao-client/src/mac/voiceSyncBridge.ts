@@ -20,11 +20,15 @@ export interface VoiceImportHistoryResult {
   failed: number;
 }
 
+export type VoiceSyncMode = "auto" | "live" | "manual";
+
 export interface VoiceSyncedEventPayload {
   id: string;
   title: string;
   status: "created" | "updated";
   userEditedProtected: boolean;
+  mode?: VoiceSyncMode;
+  silent?: boolean;
 }
 
 export interface VoiceImportProgressPayload {
@@ -110,6 +114,8 @@ export interface VoiceSyncController {
   api: WaoVoiceSyncBridge;
   handleCandidate(event: VoiceCandidateEvent | null | undefined): Promise<void>;
   onSessionOpened(nextProfile: string | null | undefined, prevProfile?: string | null): void;
+  onOnline(): void;
+  triggerAutoBackfill(): Promise<void>;
   reset(options?: { clearListeners?: boolean }): void;
   dispose(): void;
 }
@@ -222,7 +228,9 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
   const nowImpl = deps.nowImpl ?? Date.now;
 
   let generation = 0;
+  let backfillEpoch = 0;
   let activeSyncOps = 0;
+  let autoBackfillPromise: Promise<void> | null = null;
   let lastError: string | undefined;
   let queueTail: Promise<void> = Promise.resolve();
   const syncedListeners = new Set<(payload: VoiceSyncedEventPayload) => void>();
@@ -251,6 +259,18 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
 
   function isStillValid(ownerGen: number, ownerProfile: string): boolean {
     return ownerGen === generation && activeProfile() === ownerProfile;
+  }
+
+  function isBackfillStillValid(
+    ownerGen: number,
+    ownerEpoch: number,
+    ownerProfile: string,
+  ): boolean {
+    return (
+      ownerGen === generation &&
+      ownerEpoch === backfillEpoch &&
+      activeProfile() === ownerProfile
+    );
   }
 
   function runExclusive<T>(task: () => Promise<T>): Promise<T> {
@@ -316,10 +336,163 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
     const profile = requireActiveProfile();
     const ownerGen = generation;
     const flag = Boolean(enabled);
+    if (!flag) {
+      backfillEpoch++;
+    }
     await deps.callNative("wetype_voice_set_enabled", { enabled: flag });
     if (isStillValid(ownerGen, profile)) {
       lastError = undefined;
+      if (flag) {
+        void triggerAutoBackfill();
+      }
     }
+  }
+
+  function triggerAutoBackfill(): Promise<void> {
+    const ownerProfile = activeProfile();
+    if (!ownerProfile) return Promise.resolve();
+    if (autoBackfillPromise) return autoBackfillPromise;
+
+    const ownerGen = generation;
+    const ownerEpoch = backfillEpoch;
+
+    let job!: Promise<void>;
+    job = (async () => {
+      try {
+        const nativeStatus = await deps.callNative<NativeVoiceStatus>(
+          "wetype_voice_status",
+          {},
+        );
+        if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) return;
+        if (
+          !nativeStatus?.available ||
+          !nativeStatus.enabled ||
+          !(Number(nativeStatus.pendingCount) > 0)
+        ) {
+          return;
+        }
+
+        await runExclusive(async () => {
+          if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) return;
+          activeSyncOps++;
+          try {
+            const connected = await deps.ensureConnected(false);
+            if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) return;
+            if (!connected) {
+              lastError = "当前离线，联网后将自动同步";
+              return;
+            }
+
+            const listing = await deps.callNative<NativeHistoryList>(
+              "wetype_voice_list_history",
+              {},
+            );
+            if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) return;
+            if (!listing?.available || !Array.isArray(listing.items) || listing.items.length === 0) {
+              return;
+            }
+
+            const pendingItems = listing.items.filter(
+              (item) =>
+                !(
+                  typeof item.syncedVersion === "number" &&
+                  item.syncedVersion >= item.externalVersion
+                ),
+            );
+            if (pendingItems.length === 0) return;
+
+            const total = pendingItems.length;
+            let done = 0;
+            let networkCalls = 0;
+            emitProgress({ done: 0, total });
+
+            for (const item of pendingItems) {
+              if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) {
+                return;
+              }
+
+              if (networkCalls > 0 && throttleMs > 0) {
+                await sleepImpl(throttleMs);
+                if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) {
+                  return;
+                }
+              }
+
+              networkCalls++;
+              try {
+                const readRes = await deps.callNative<NativeReadRecordResult>(
+                  "wetype_voice_read_record",
+                  { externalVoiceId: item.externalVoiceId },
+                );
+                if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) {
+                  return;
+                }
+                if (!readRes?.available || !readRes.enabled) {
+                  return;
+                }
+                if (
+                  readRes.record &&
+                  !(
+                    typeof readRes.syncedVersion === "number" &&
+                    readRes.syncedVersion >= readRes.record.externalVersion
+                  )
+                ) {
+                  const synced = await putVoiceRecording(fetchImpl, readRes.record);
+                  if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) {
+                    return;
+                  }
+                  await deps.callNative("wetype_voice_mark_synced", {
+                    externalVoiceId: readRes.record.externalVoiceId,
+                    externalVersion: Math.max(
+                      readRes.record.externalVersion,
+                      synced.externalVersion,
+                    ),
+                    status: synced.status,
+                    syncedAt: nowImpl(),
+                  });
+                  if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) {
+                    return;
+                  }
+                  lastError = undefined;
+                  if (synced.status === "created" || synced.status === "updated") {
+                    emitSynced({
+                      id: synced.id,
+                      title: synced.title,
+                      status: synced.status,
+                      userEditedProtected: synced.userEditedProtected,
+                      mode: "auto",
+                      silent: true,
+                    });
+                  }
+                }
+              } catch (err) {
+                if (!isBackfillStillValid(ownerGen, ownerEpoch, ownerProfile)) {
+                  return;
+                }
+                lastError = normalizeErrorMessage(err, "录音自动同步失败");
+                if (lastError === "会话过期，请重新登录") {
+                  return;
+                }
+              }
+
+              done++;
+              emitProgress({ done, total });
+            }
+          } finally {
+            activeSyncOps = Math.max(0, activeSyncOps - 1);
+          }
+        });
+      } catch {
+        /* 后台静默补齐失败不抛出未捕获异常，等待下次事件或重连续传 */
+      } finally {
+        if (autoBackfillPromise === job) {
+          autoBackfillPromise = null;
+        }
+      }
+    })();
+
+    autoBackfillPromise = job;
+    return job;
   }
 
   async function handleCandidate(event: VoiceCandidateEvent | null | undefined): Promise<void> {
@@ -374,6 +547,8 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
             title: synced.title,
             status: synced.status,
             userEditedProtected: synced.userEditedProtected,
+            mode: "live",
+            silent: false,
           });
         }
       } catch (err) {
@@ -493,6 +668,8 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
                   title: synced.title,
                   status: "created",
                   userEditedProtected: synced.userEditedProtected,
+                  mode: "manual",
+                  silent: false,
                 });
               } else if (synced.status === "updated") {
                 updated++;
@@ -501,6 +678,8 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
                   title: synced.title,
                   status: "updated",
                   userEditedProtected: synced.userEditedProtected,
+                  mode: "manual",
+                  silent: false,
                 });
               } else {
                 skipped++;
@@ -541,7 +720,9 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
 
   function reset(options?: { clearListeners?: boolean }) {
     generation++;
+    backfillEpoch++;
     activeSyncOps = 0;
+    autoBackfillPromise = null;
     lastError = undefined;
     if (options?.clearListeners) {
       syncedListeners.clear();
@@ -553,6 +734,13 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
     const switchingLoggedInAccount =
       Boolean(prevProfile) && prevProfile !== "local" && prevProfile !== nextProfile;
     reset({ clearListeners: switchingLoggedInAccount });
+    if (nextProfile && nextProfile !== "local") {
+      void triggerAutoBackfill();
+    }
+  }
+
+  function onOnline() {
+    void triggerAutoBackfill();
   }
 
   function dispose() {
@@ -569,6 +757,8 @@ export function createVoiceSyncController(deps: VoiceSyncControllerDeps): VoiceS
     },
     handleCandidate,
     onSessionOpened,
+    onOnline,
+    triggerAutoBackfill,
     reset,
     dispose,
   };
