@@ -17,6 +17,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.NodesResponse;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaBotDirectoryItemDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaDispatchDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaTargetsResponse;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.ReceiptRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayTokenDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.RelayVerifyResponse;
 import cn.wayuwa.wao.mapper.ConversationMapper.Binary;
@@ -206,6 +207,12 @@ public class MemberOrcaRelayController {
     public ApiResponse<OrcaDispatchDto> complete(
             HttpServletRequest request, @PathVariable String id, @RequestBody CompleteRequest req) {
         return ApiResponse.ok(service.complete(relayActor(request), id, req));
+    }
+
+    @PostMapping("/dispatches/{id}/receipt")
+    public ApiResponse<OrcaDispatchDto> receipt(
+            HttpServletRequest request, @PathVariable String id, @RequestBody ReceiptRequest req) {
+        return ApiResponse.ok(service.receipt(relayActor(request), id, req));
     }
 
     @PostMapping("/dispatches/{id}/reply")

@@ -45,6 +45,7 @@ function makeItem(overrides: Partial<MessageConversion> = {}): MessageConversion
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -87,7 +88,7 @@ describe('MessageConversionBadges', () => {
       'is-orca',
     ])
     expect(chips.every((c) => c.attributes('type') === 'button' && !c.classes().includes('is-icon-only'))).toBe(true)
-    expect(chips.map((c) => c.text())).toEqual(['待办', '任务', '小记×2', '失败'])
+    expect(chips.map((c) => c.text())).toEqual(['待办', '任务', '小记×2', 'Orca 失败'])
     expect(chips[3]!.classes()).toContain('is-failed')
     expect(chips[3]!.attributes('title')).toContain('执行失败')
     expect(chips[3]!.attributes('title')).toContain('TIMEOUT')
@@ -98,6 +99,8 @@ describe('MessageConversionBadges', () => {
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-task:hover")
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-note:hover")
     expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca:hover")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-needs-you")
+    expect(sfc).toContain(".im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-done")
   })
 
   it('有权限单条直接 emit open，无权限与 Orca 仅展开只读明细绝不删除', async () => {
@@ -233,24 +236,24 @@ describe('MessageConversionBadges', () => {
     document.body.replaceChildren()
   })
 
-  it('Mac 桌面端单条本人 Orca 胶囊直接触发 open，多条展开 Popover 点击任意项跳转；非本人与浏览器端优雅降级', async () => {
+  it('Mac 桌面端任意状态 Orca 胶囊均展开 Popover 展示回执并保留打开 Orca 按钮；非本人与浏览器端优雅降级', async () => {
     const mineOrca1 = makeItem({
       id: 'o-mine-1',
       seq: 20,
       kind: 'orca',
-      status: 'succeeded',
+      status: 'done',
       mine: true,
       accessible: false,
       targetId: null,
       targetTitle: null,
       targetRoute: null,
-      meta: { label: 'WAO负责人' },
+      meta: { label: 'WAO负责人', summary: 'PR #360 已合入并验收通过', doneAt: '2026-12-29T22:38:00+08:00' },
     })
     const mineOrca2 = makeItem({
       id: 'o-mine-2',
       seq: 20,
       kind: 'orca',
-      status: 'running',
+      status: 'delivered',
       mine: true,
       accessible: false,
       targetId: null,
@@ -262,7 +265,7 @@ describe('MessageConversionBadges', () => {
       id: 'o-peer-1',
       seq: 20,
       kind: 'orca',
-      status: 'succeeded',
+      status: 'done',
       creatorId: 'wd',
       creatorName: '娃弟',
       mine: false,
@@ -270,57 +273,169 @@ describe('MessageConversionBadges', () => {
       targetId: null,
       targetTitle: null,
       targetRoute: null,
-      meta: { label: 'task-helper' },
+      meta: { label: 'task-helper', doneAt: '2026-12-29T22:38:00+08:00' },
     })
 
-    // 1. Web 浏览器端（无 waoOrcaBridge）：点击单条本人 Orca 展开 Popover 并提示在 Mac 客户端直达
+    // 1. Web 浏览器端（无 waoOrcaBridge）：点击单条本人 Orca 展开 Popover，展示脱敏摘要与完成时间并提示 Mac 直达
     delete window.waoOrcaBridge
-    const wWeb = mount(MessageConversionBadges, { attachTo: document.body, props: { items: [mineOrca1] } })
+    const wWeb = mount(MessageConversionBadges, { attachTo: document.body, props: { roomId: 'r1', items: [mineOrca1] } })
+    expect(wWeb.get('.im-conv-chip').text()).toBe('Orca Done')
+    expect(wWeb.get('.im-conv-chip').classes()).toContain('is-done')
     await wWeb.get('.im-conv-chip').trigger('click')
     expect(wWeb.emitted('open')).toBeUndefined()
     expect(document.body.textContent).toContain('WAO负责人')
+    expect(document.body.textContent).toContain('PR #360 已合入并验收通过')
     expect(document.body.textContent).toContain('请在 Mac 客户端点击直达 Orca')
+    expect(document.body.textContent).not.toContain('标记已完成')
     wWeb.unmount()
     document.body.replaceChildren()
 
-    // 2. Mac 桌面端（存在 waoOrcaBridge）：单条本人已完成 Orca 胶囊直接触发 open
+    // 2. Mac 桌面端（存在 waoOrcaBridge）：单条本人已完成 Orca 点击展开 Popover，点击「打开 Orca」触发 open
     vi.stubGlobal('waoOrcaBridge', {
       listBots: vi.fn(),
       send: vi.fn(),
       openBot: vi.fn().mockResolvedValue(true),
     })
-    const wSingle = mount(MessageConversionBadges, { attachTo: document.body, props: { items: [mineOrca1] } })
-    expect(wSingle.get('.im-conv-chip').attributes('title')).toContain('点击打开 Orca')
+    const wSingle = mount(MessageConversionBadges, { attachTo: document.body, props: { roomId: 'r1', items: [mineOrca1] } })
     await wSingle.get('.im-conv-chip').trigger('click')
+    expect(wSingle.emitted('open')).toBeUndefined()
+    expect(document.body.textContent).toContain('PR #360 已合入并验收通过')
+    const openBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('打开 Orca'),
+    )!
+    expect(openBtn).toBeTruthy()
+    openBtn.click()
+    await flushPromises()
     expect(wSingle.emitted('open')).toEqual([[mineOrca1]])
-    expect(document.body.querySelector('.im-conv-pop-list')).toBeNull()
     wSingle.unmount()
+    document.body.replaceChildren()
 
-    // 3. Mac 桌面端多条 Orca（×2）：点击打开 Popover，点击任一项直接 emit open
+    // 3. Mac 桌面端多条 Orca（×2）：点击打开 Popover，每条均有「打开 Orca」，未完成态另有「标记已完成」
     const wMulti = mount(MessageConversionBadges, {
       attachTo: document.body,
-      props: { items: [mineOrca1, mineOrca2] },
+      props: { roomId: 'r1', items: [mineOrca1, mineOrca2] },
     })
     expect(wMulti.get('.im-conv-chip').text()).toBe('Orca×2')
     await wMulti.get('.im-conv-chip').trigger('click')
     expect(wMulti.emitted('open')).toBeUndefined()
-    const links = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.im-conv-pop-item.is-link'))
-    expect(links).toHaveLength(2)
-    expect(links[0]!.textContent).toContain('打开 Orca')
-    links[1]!.click()
+    const openBtns = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).filter((b) =>
+      b.textContent?.includes('打开 Orca'),
+    )
+    expect(openBtns).toHaveLength(2)
+    openBtns[1]!.click()
     await flushPromises()
     expect(wMulti.emitted('open')).toEqual([[mineOrca2]])
     wMulti.unmount()
     document.body.replaceChildren()
 
-    // 4. Mac 桌面端非本人 Orca（V247 脱敏视角）：绝不直接跳转，也不显示打开按钮
-    const wPeer = mount(MessageConversionBadges, { attachTo: document.body, props: { items: [peerOrca] } })
+    // 4. Mac 桌面端非本人 Orca（V247 脱敏视角）：绝不展示摘要区、打开 Orca 或标记已完成按钮
+    const wPeer = mount(MessageConversionBadges, { attachTo: document.body, props: { roomId: 'r1', items: [peerOrca] } })
+    expect(wPeer.get('.im-conv-chip').text()).toBe('Orca Done')
     await wPeer.get('.im-conv-chip').trigger('click')
     expect(wPeer.emitted('open')).toBeUndefined()
-    expect(document.body.querySelector('.im-conv-pop-item.is-link')).toBeNull()
+    expect(document.body.querySelector('.im-conv-pop-summary')).toBeNull()
     expect(document.body.textContent).not.toContain('打开 Orca')
+    expect(document.body.textContent).not.toContain('标记已完成')
     expect(document.body.textContent).not.toContain('请在 Mac 客户端点击直达 Orca')
     wPeer.unmount()
+    document.body.replaceChildren()
+  })
+
+  it('方案 A 四态原地跃迁：queued/running/delivered/历史 succeeded 保持浅青 Orca，needs_you 琥珀待确认，done 翠绿 Done，支持本人一键标记已完成与防连点', async () => {
+    // 1. queued / running / delivered / 历史 succeeded 均渲染浅青 Orca，绝不误亮绿
+    for (const status of ['queued', 'running', 'delivered', 'succeeded']) {
+      const w = mount(MessageConversionBadges, {
+        props: {
+          roomId: 'r1',
+          items: [
+            makeItem({
+              id: `o-${status}`,
+              kind: 'orca',
+              status,
+              mine: true,
+              accessible: false,
+              targetId: null,
+              targetTitle: null,
+              targetRoute: null,
+              meta: { label: '研发Bot' },
+            }),
+          ],
+        },
+      })
+      const chip = w.get('.im-conv-chip')
+      expect(chip.text()).toBe('Orca')
+      expect(chip.classes()).toContain('is-orca')
+      expect(chip.classes()).not.toContain('is-done')
+      expect(chip.classes()).not.toContain('is-needs-you')
+      expect(chip.classes()).not.toContain('is-failed')
+      w.unmount()
+    }
+
+    // 2. needs_you 渲染柔和琥珀 Orca 待确认 + 实心状态点
+    const needsItem = makeItem({
+      id: 'o-needs',
+      seq: 30,
+      kind: 'orca',
+      status: 'needs_you',
+      mine: true,
+      accessible: false,
+      targetId: null,
+      targetTitle: null,
+      targetRoute: null,
+      meta: { label: '产品经理', summary: '方案 A/B 等老板拍板' },
+    })
+    let resolvePost: ((val: unknown) => void) | null = null
+    const postSpy = vi
+      .spyOn(http, 'post')
+      .mockRejectedValueOnce({ response: { status: 409, data: { message: '该派发已取消，无法写入回执' } } })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePost = resolve
+          }),
+      )
+
+    const wNeeds = mount(MessageConversionBadges, {
+      attachTo: document.body,
+      props: { roomId: 'r1', items: [needsItem] },
+    })
+    const needsChip = wNeeds.get('.im-conv-chip')
+    expect(needsChip.text()).toBe('Orca 待确认')
+    expect(needsChip.classes()).toContain('is-needs-you')
+    expect(needsChip.find('.im-conv-dot').exists()).toBe(true)
+
+    await needsChip.trigger('click')
+    expect(document.body.textContent).toContain('方案 A/B 等老板拍板')
+    const markBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('标记已完成'),
+    )!
+    expect(markBtn).toBeTruthy()
+
+    // 首次点击失败给出清晰提示
+    markBtn.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('该派发已取消，无法写入回执')
+
+    // 再次点击提交中防连点（仅触发 1 次 POST）
+    markBtn.click()
+    markBtn.click()
+    expect(postSpy).toHaveBeenCalledTimes(2)
+    expect(postSpy).toHaveBeenLastCalledWith(
+      '/api/conversations/r1/messages/30/conversions/o-needs/receipt',
+      { status: 'done' },
+    )
+    const updatedItem = { ...needsItem, status: 'done', meta: { label: '产品经理', doneAt: '2026-12-29T22:40:00+08:00' } }
+    resolvePost!({ data: { code: 0, data: updatedItem } })
+    await flushPromises()
+    expect(wNeeds.emitted('receipt')).toEqual([[updatedItem]])
+
+    // 3. 原地响应 props 更新为 done -> 同一胶囊原地跃迁为翠绿 Orca Done
+    await wNeeds.setProps({ items: [updatedItem] })
+    const doneChip = wNeeds.get('.im-conv-chip')
+    expect(doneChip.text()).toBe('Orca Done')
+    expect(doneChip.classes()).toContain('is-done')
+    expect(doneChip.classes()).not.toContain('is-needs-you')
+    wNeeds.unmount()
     document.body.replaceChildren()
   })
 
@@ -545,7 +660,7 @@ describe('connectConversationEvents', () => {
     expect(chips.map((c) => c.text())).toEqual(['待办', '任务×2', '小记', 'Orca'])
     expect(chips[0]!.attributes('title')).toBe('由 娃弟 转为个人待办 · 仅本人可见')
     expect(chips[2]!.attributes('title')).toBe('由 娃弟 转为私密小记 · 仅本人可见')
-    expect(chips[3]!.attributes('title')).toContain('娃弟 已转给 Orca：已完成 · task-helper')
+    expect(chips[3]!.attributes('title')).toContain('娃弟 已转给 Orca：已送达 · task-helper')
 
     // 点击私有 todo 和 orca 不触发 open，且展开明细无私有正文或取消按钮
     await chips[0]!.trigger('click')

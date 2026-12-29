@@ -474,6 +474,19 @@ export const updateConversion = (
   conversionId: string,
   input: { status?: string; meta?: Record<string, string> },
 ) => data<MessageConversion>(http.patch(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId, input))
+export type OrcaReceiptStatus = 'needs_you' | 'done' | 'failed'
+export const submitConversionReceipt = (
+  id: string,
+  seq: number,
+  conversionId: string,
+  input: { status: OrcaReceiptStatus; summary?: string; errorCode?: string },
+) =>
+  data<MessageConversion>(
+    http.post(
+      path + '/' + id + '/messages/' + seq + '/conversions/' + encodeURIComponent(conversionId) + '/receipt',
+      input,
+    ),
+  )
 export const deleteConversion = (id: string, seq: number, conversionId: string) =>
   data<void>(http.delete(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId))
 export const askAi = (

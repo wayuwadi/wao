@@ -119,6 +119,9 @@ export interface OrcaNodesResponse {
 export type OrcaDispatchStatus =
   | 'queued'
   | 'running'
+  | 'delivered'
+  | 'needs_you'
+  | 'done'
   | 'succeeded'
   | 'failed'
   | 'cancelled'

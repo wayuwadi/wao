@@ -1,6 +1,7 @@
 package cn.wayuwa.wao.service;
 
 import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.domain.KbEntity;
@@ -16,8 +17,14 @@ import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
 import cn.wayuwa.wao.mapper.KbMapper;
+import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper;
+import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.DispatchRow;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -57,12 +64,16 @@ public class ConversationConversionService {
     private static final Set<String> ALLOWED_KINDS = Set.of("note", "todo", "task", "orca");
     private static final Set<String> TASK_KINDS = Set.of("todo", "task");
     private static final Set<String> NOTE_KINDS = Set.of("note");
-    private static final Set<String> ORCA_STATUSES = Set.of("queued", "running", "succeeded", "failed");
-    private static final Set<String> META_ALLOWED_KEYS = Set.of("label", "errorCode");
+    private static final Set<String> ORCA_STATUSES =
+            Set.of("queued", "running", "delivered", "needs_you", "done", "succeeded", "failed");
+    private static final Set<String> ORCA_RECEIPT_STATUSES = Set.of("needs_you", "done", "failed");
+    private static final Set<String> META_ALLOWED_KEYS = Set.of("label", "errorCode", "summary", "doneAt");
     private static final Pattern SAFE_TARGET_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
+    private static final Pattern SAFE_DONE_AT = Pattern.compile(
+            "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?$");
     private static final Pattern FORBIDDEN_META_VALUE = Pattern.compile(
-            "(?i)(https?://|/users/|/home/|[a-z]:\\\\|bearer\\s+|(?<![A-Za-z0-9])sk-)");
+            "(?i)((?:https?|orca)://|/users/|/home/|[a-z]:\\\\|\\bbearer\\b|(?<![A-Za-z0-9])sk-|\\bwao_orca_relay_|\\borca_session_id)");
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final ConversationMapper conversations;
@@ -72,6 +83,8 @@ public class ConversationConversionService {
     private final ProjectService projects;
     private final ObjectMapper json;
     private final ApplicationEventPublisher events;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MemberOrcaRelayMapper orcaRelayMapper;
 
     public ConversationConversionService(
             ConversationMapper conversations,
@@ -219,6 +232,12 @@ public class ConversationConversionService {
                         row.createdAt(),
                         row.updatedAt()));
             } else if ("orca".equals(row.kind())) {
+                Map<String, Object> meta = safeParseMeta(row.metaJson());
+                if (!mine && meta != null && meta.containsKey("summary")) {
+                    Map<String, Object> redacted = new LinkedHashMap<>(meta);
+                    redacted.remove("summary");
+                    meta = redacted.isEmpty() ? null : Collections.unmodifiableMap(redacted);
+                }
                 result.add(new MessageConversionDto(
                         row.id(),
                         row.seq(),
@@ -232,7 +251,7 @@ public class ConversationConversionService {
                         null,
                         null,
                         null,
-                        safeParseMeta(row.metaJson()),
+                        meta,
                         row.createdAt(),
                         row.updatedAt()));
             } else if ("topic".equals(row.kind())) {
@@ -472,6 +491,82 @@ public class ConversationConversionService {
                 .orElseThrow(() -> new NotFoundException("转存记录不存在"));
     }
 
+    /** 幂等写入单条或整批 Orca 转换记录的完成/待确认/失败回执（仅主站本人创建记录）。 */
+    @Transactional
+    public MessageConversionDto receipt(
+            String actor,
+            String roomId,
+            long seq,
+            String conversionId,
+            String rawStatus,
+            String rawSummary,
+            String rawErrorCode) {
+        Access access = requireAccess(actor, roomId);
+        if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
+        Row existing = conversions.findById(roomId, seq, conversionId);
+        if (existing == null || REVOKED_STATUS.equals(existing.status())) {
+            throw new NotFoundException("转存记录不存在");
+        }
+        if (!Objects.equals(actor, existing.creatorId())) {
+            throw new ForbiddenException("仅创建人可以更新此转存记录");
+        }
+        if (!"orca".equals(existing.kind())) {
+            throw new BadRequestException("仅 Orca 执行记录支持写入回执");
+        }
+        String status = normalizeOrcaReceiptStatus(rawStatus);
+        String safeSummary = ConversionTableOrcaStatusSink.sanitizeSummary(rawSummary);
+        String safeErrorCode = null;
+        if ("failed".equals(status)) {
+            safeErrorCode = ConversionTableOrcaStatusSink.sanitizeErrorCode(rawErrorCode);
+            if (safeErrorCode == null) safeErrorCode = "FAILED";
+        }
+        String doneAt = "done".equals(status)
+                ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS))
+                : null;
+
+        Map<String, Object> existingMeta = safeParseMeta(existing.metaJson());
+        Map<String, Object> nextMeta = new LinkedHashMap<>();
+        if (existingMeta != null && existingMeta.get("label") instanceof String existingLabel && !existingLabel.isBlank()) {
+            nextMeta.put("label", existingLabel);
+        }
+
+        String targetId = existing.targetId();
+        if (targetId != null && targetId.startsWith("orca_")) {
+            String dispatchId = targetId.substring("orca_".length());
+            if (orcaRelayMapper != null && !dispatchId.isBlank()) {
+                DispatchRow dispatch = orcaRelayMapper.findByIdAndParticipant(dispatchId, actor);
+                if (dispatch != null) {
+                    if ("cancelled".equals(dispatch.status())) {
+                        throw new ConflictException("该派发已取消，无法写入回执");
+                    }
+                    LocalDateTime now = LocalDateTime.now();
+                    LocalDateTime finishedAt = ("done".equals(status) || "failed".equals(status)) ? now : null;
+                    if (orcaRelayMapper.updateReceiptByParticipant(dispatchId, actor, status, safeErrorCode, finishedAt, now) != 1) {
+                        throw new ConflictException("该派发已取消，无法写入回执");
+                    }
+                    if (!nextMeta.containsKey("label")) {
+                        nextMeta.put("label", ConversionTableOrcaStatusSink.sanitizeLabel(dispatch.botName()));
+                    }
+                }
+            }
+            if (safeSummary != null) nextMeta.put("summary", safeSummary);
+            if (doneAt != null) nextMeta.put("doneAt", doneAt);
+            if (safeErrorCode != null) nextMeta.put("errorCode", safeErrorCode);
+            updateByTarget("orca", targetId, status, nextMeta.isEmpty() ? null : nextMeta);
+        } else {
+            if (safeSummary != null) nextMeta.put("summary", safeSummary);
+            if (doneAt != null) nextMeta.put("doneAt", doneAt);
+            if (safeErrorCode != null) nextMeta.put("errorCode", safeErrorCode);
+            conversions.updateStatusAndMeta(
+                    existing.id(), status, nextMeta.isEmpty() ? null : encodeSanitizedMeta(nextMeta));
+            publish(roomId, List.of(seq), "upsert", "orca");
+        }
+        return hydrateForPage(actor, roomId, List.of(seq)).stream()
+                .filter(item -> item.id().equals(existing.id()))
+                .findFirst()
+                .orElseThrow(() -> new NotFoundException("转存记录不存在"));
+    }
+
     /** 撤销本人创建的转存标识（不删除目标小记/任务本身）。 */
     @Transactional
     public void revoke(String actor, String roomId, long seq, String conversionId) {
@@ -644,6 +739,17 @@ public class ConversationConversionService {
         return status;
     }
 
+    private static String normalizeOrcaReceiptStatus(String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            throw new BadRequestException("回执状态不能为空");
+        }
+        String status = rawStatus.trim().toLowerCase(Locale.ROOT);
+        if (!ORCA_RECEIPT_STATUSES.contains(status)) {
+            throw new BadRequestException("不支持的 Orca 回执状态，仅支持 needs_you、done 或 failed");
+        }
+        return status;
+    }
+
     private static void rejectNonEmptyMeta(Map<String, Object> meta) {
         if (meta != null && !meta.isEmpty()) {
             throw new BadRequestException("仅 Orca 执行记录允许携带扩展状态字段");
@@ -665,6 +771,13 @@ public class ConversationConversionService {
             }
             String value = str.trim();
             if (value.isEmpty()) continue;
+            if ("summary".equals(key)) {
+                String cleanedSummary = ConversionTableOrcaStatusSink.sanitizeSummary(value);
+                if (cleanedSummary != null) {
+                    sanitized.put("summary", cleanedSummary);
+                }
+                continue;
+            }
             if (FORBIDDEN_META_VALUE.matcher(value).find()) {
                 throw new BadRequestException("转存元数据不得包含链接、本机路径或密钥信息");
             }
@@ -675,6 +788,11 @@ public class ConversationConversionService {
                     throw new BadRequestException("错误代码格式无效");
                 }
                 sanitized.put("errorCode", value);
+            } else if ("doneAt".equals(key)) {
+                if (!SAFE_DONE_AT.matcher(value).matches()) {
+                    throw new BadRequestException("完成时间格式无效");
+                }
+                sanitized.put("doneAt", value);
             }
         }
         if (sanitized.isEmpty()) return null;
@@ -693,8 +811,15 @@ public class ConversationConversionService {
             Map<String, Object> filtered = new LinkedHashMap<>();
             for (String key : META_ALLOWED_KEYS) {
                 Object val = raw.get(key);
-                if (val instanceof String str && !str.isBlank() && !FORBIDDEN_META_VALUE.matcher(str).find()) {
-                    filtered.put(key, "label".equals(key) ? truncate(str.trim(), MAX_ORCA_LABEL_CHARS) : str.trim());
+                if (!(val instanceof String str) || str.isBlank()) continue;
+                String trimmed = str.trim();
+                if ("summary".equals(key)) {
+                    String cleaned = ConversionTableOrcaStatusSink.sanitizeSummary(trimmed);
+                    if (cleaned != null) filtered.put("summary", cleaned);
+                } else if ("doneAt".equals(key)) {
+                    if (SAFE_DONE_AT.matcher(trimmed).matches()) filtered.put("doneAt", trimmed);
+                } else if (!FORBIDDEN_META_VALUE.matcher(trimmed).find()) {
+                    filtered.put(key, "label".equals(key) ? truncate(trimmed, MAX_ORCA_LABEL_CHARS) : trimmed);
                 }
             }
             return filtered.isEmpty() ? null : Collections.unmodifiableMap(filtered);

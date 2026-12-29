@@ -248,16 +248,29 @@ public final class OrcaRelayDtos {
             boolean succeeded,
             String errorCode,
             String errorMessage,
-            String resultChatId) {
+            String resultChatId,
+            String nextStatus) {
+        public CompleteRequest(
+                String deviceId,
+                String leaseToken,
+                boolean succeeded,
+                String errorCode,
+                String errorMessage,
+                String resultChatId) {
+            this(deviceId, leaseToken, succeeded, errorCode, errorMessage, resultChatId, null);
+        }
+
         public CompleteRequest(
                 String deviceId,
                 String leaseToken,
                 boolean succeeded,
                 String errorCode,
                 String errorMessage) {
-            this(deviceId, leaseToken, succeeded, errorCode, errorMessage, null);
+            this(deviceId, leaseToken, succeeded, errorCode, errorMessage, null, null);
         }
     }
+
+    public record ReceiptRequest(String status, String summary, String errorCode) {}
 
     public record RelayTokenDto(
             String id,

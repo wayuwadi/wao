@@ -462,4 +462,83 @@ class ConversationConversionIntegrationTest {
                         .content(orcaBody))
                 .andExpect(status().isNotFound());
     }
+
+    @Test
+    void orcaReceiptSupportsSanitizedSummaryDoneAtPeerRedactionAndLegacyConversionEndpoint() throws Exception {
+        // 1. 清洗 FORBIDDEN_META（http/orca/路径/bearer/sk-/wao_orca_relay_/orca_session_id）与 60 字符截断
+        assertThat(ConversionTableOrcaStatusSink.sanitizeSummary(
+                "修复 https://evil.test/a orca://bot/1 /Users/wage/secret /home/u/k C:\\Secret\\key.txt Bearer tok sk-123 wao_orca_relay_abc orca_session_id:123 完成验证"))
+                .isEqualTo("修复 完成验证");
+        assertThat(ConversionTableOrcaStatusSink.sanitizeSummary("https://only-secret.test /Users/wage/a")).isNull();
+        assertThat(ConversionTableOrcaStatusSink.sanitizeSummary("C:\\Windows\\System32\\config")).isNull();
+        assertThat(ConversionTableOrcaStatusSink.sanitizeSummary("wao_orca_relay_secret orca_session_id:abc")).isNull();
+        String over60 = "一".repeat(75);
+        assertThat(ConversionTableOrcaStatusSink.sanitizeSummary(over60)).hasSize(60);
+
+        // 2. 老单条记录（无 orca_ 前缀 targetId）支持通过 /conversions/{conversionId}/receipt 更新并校验权限
+        var created = conversionService.record(
+                "a", "r1", 2, "orca", "wao_legacy_1", "delivered", Map.of("label", "WAO研发"));
+        assertThat(created).hasSize(1);
+        String cid = created.get(0).id();
+        assertThat(created.get(0).status()).isEqualTo("delivered");
+        assertThat(created.get(0).targetId()).isNull();
+
+        AtomicReference<String> actor = new AtomicReference<>("a");
+        CurrentMember current = mock(CurrentMember.class);
+        when(current.id(any())).thenAnswer(inv -> actor.get());
+        ConversationController controller = new ConversationController(conversationService, current, null, null, null);
+        ReflectionTestUtils.setField(controller, "conversions", conversionService);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new cn.wayuwa.wao.common.GlobalExceptionHandler())
+                .build();
+
+        // 非创建人 b 调用必须 403
+        actor.set("b");
+        mvc.perform(post("/api/conversations/r1/messages/2/conversions/" + cid + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"done\",\"summary\":\"尝试越权\"}"))
+                .andExpect(status().isForbidden());
+
+        // 非 orca 记录拒绝写入回执（400）
+        actor.set("a");
+        var todoRec = conversionService.record("a", "r1", 2, "todo", "todo-a", "active", null);
+        String todoCid = todoRec.stream().filter(i -> "todo".equals(i.kind())).findFirst().orElseThrow().id();
+        mvc.perform(post("/api/conversations/r1/messages/2/conversions/" + todoCid + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"done\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 创建人写入 done + 含违禁片段的超长摘要 -> 自动清洗并截断至 <= 60 字符，写入 doneAt，targetId 严格为 null
+        String dirtyLongSummary = "PR #360 已合入 https://internal.local/pr /Users/wage/repo " + "完成验证".repeat(20);
+        mvc.perform(post("/api/conversations/r1/messages/2/conversions/" + cid + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("status", "done", "summary", dirtyLongSummary))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"))
+                .andExpect(jsonPath("$.data.targetId").doesNotExist())
+                .andExpect(jsonPath("$.data.meta.label").value("WAO研发"))
+                .andExpect(jsonPath("$.data.meta.doneAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.meta.summary").isNotEmpty());
+
+        var ownView = conversionService.listForSeqs("a", "r1", List.of(2L)).stream()
+                .filter(i -> cid.equals(i.id()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(ownView.mine()).isTrue();
+        assertThat(ownView.targetId()).isNull();
+        assertThat(ownView.meta()).containsKey("doneAt").containsKey("summary");
+        String storedSummary = String.valueOf(ownView.meta().get("summary"));
+        assertThat(storedSummary.codePointCount(0, storedSummary.length())).isLessThanOrEqualTo(60);
+        assertThat(storedSummary).doesNotContain("https://", "/Users/");
+
+        // 同会话非本人 b 读取：强制剥离 meta.summary，仅保留 label / doneAt，targetId 保持 null
+        var peerView = conversionService.listForSeqs("b", "r1", List.of(2L)).stream()
+                .filter(i -> cid.equals(i.id()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(peerView.mine()).isFalse();
+        assertThat(peerView.targetId()).isNull();
+        assertThat(peerView.status()).isEqualTo("done");
+        assertThat(peerView.meta()).containsEntry("label", "WAO研发").containsKey("doneAt").doesNotContainKey("summary");
+    }
 }
