@@ -359,6 +359,29 @@
   --wao-urgent-ripple-border: rgba(214, 84, 84, 0.24);
   --wao-urgent-ripple-shadow: 0 0 30px rgba(214, 84, 84, 0.14);
 
+  /* 画板流程图生长柄、磁吸预览与 6 套飞书语义配色预设圆点（浅色） */
+  --wao-drawing-handle-bg: #ffffff;
+  --wao-drawing-handle-border: #4358d6;
+  --wao-drawing-handle-fg: #4358d6;
+  --wao-drawing-handle-hover-bg: #4358d6;
+  --wao-drawing-handle-hover-fg: #ffffff;
+  --wao-drawing-handle-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgba(24, 39, 75, 0.14);
+  --wao-drawing-magnet-stroke: #4358d6;
+  --wao-drawing-magnet-fill: rgba(67, 88, 214, 0.1);
+  --wao-drawing-magnet-ring: 0 0 0 3px rgba(67, 88, 214, 0.22);
+  --wao-drawing-tone-neutral: #94a3b8;
+  --wao-drawing-tone-neutral-ring: rgba(100, 116, 139, 0.28);
+  --wao-drawing-tone-primary: #3b5bfd;
+  --wao-drawing-tone-primary-ring: rgba(59, 91, 253, 0.28);
+  --wao-drawing-tone-success: #1f8a58;
+  --wao-drawing-tone-success-ring: rgba(31, 138, 88, 0.28);
+  --wao-drawing-tone-warning: #d4820a;
+  --wao-drawing-tone-warning-ring: rgba(212, 130, 10, 0.28);
+  --wao-drawing-tone-danger: #d64545;
+  --wao-drawing-tone-danger-ring: rgba(214, 69, 69, 0.28);
+  --wao-drawing-tone-accent: #7c4dff;
+  --wao-drawing-tone-accent-ring: rgba(124, 77, 255, 0.28);
+
   /* 娃与娃Time 全局夜幕赛博默认安全回退 Token */
   --wao-cyber-cyan: var(--wao-primary);
   --wao-cyber-violet: var(--wao-area-finance);
@@ -777,6 +800,29 @@
     radial-gradient(circle at 88% 12%, rgba(224, 172, 82, 0.11), transparent 40%);
   --wao-urgent-ripple-border: rgba(232, 110, 110, 0.32);
   --wao-urgent-ripple-shadow: 0 0 34px rgba(232, 110, 110, 0.2);
+
+  /* 画板流程图生长柄、磁吸预览与 6 套飞书语义配色预设圆点（标准深色） */
+  --wao-drawing-handle-bg: #242730;
+  --wao-drawing-handle-border: #8093ff;
+  --wao-drawing-handle-fg: #a4b0ff;
+  --wao-drawing-handle-hover-bg: #5869d5;
+  --wao-drawing-handle-hover-fg: #ffffff;
+  --wao-drawing-handle-shadow: 0 0 0 2px #191919, 0 2px 8px rgba(0, 0, 0, 0.42);
+  --wao-drawing-magnet-stroke: #8093ff;
+  --wao-drawing-magnet-fill: rgba(128, 147, 255, 0.16);
+  --wao-drawing-magnet-ring: 0 0 0 3px rgba(128, 147, 255, 0.28);
+  --wao-drawing-tone-neutral: #94a3b8;
+  --wao-drawing-tone-neutral-ring: rgba(148, 163, 184, 0.36);
+  --wao-drawing-tone-primary: #6b8afd;
+  --wao-drawing-tone-primary-ring: rgba(107, 138, 253, 0.36);
+  --wao-drawing-tone-success: #4caf7c;
+  --wao-drawing-tone-success-ring: rgba(76, 175, 124, 0.36);
+  --wao-drawing-tone-warning: #e0ac52;
+  --wao-drawing-tone-warning-ring: rgba(224, 172, 82, 0.36);
+  --wao-drawing-tone-danger: #e86e6e;
+  --wao-drawing-tone-danger-ring: rgba(232, 110, 110, 0.36);
+  --wao-drawing-tone-accent: #a78bfa;
+  --wao-drawing-tone-accent-ring: rgba(167, 139, 250, 0.36);
 }
 
 /* 全局动画 —— 与原型 keyframes 命名一致 */
@@ -1231,6 +1277,29 @@
   --wao-cyber-top-accent: linear-gradient(90deg, rgba(60, 230, 255, 0.52), rgba(167, 139, 250, 0.38) 55%, transparent);
   --wao-cyber-side-edge: rgba(60, 230, 255, 0.2);
   --wao-cyber-entry-aura: inset 0 0 0 1.5px rgba(60, 230, 255, 0.44), inset 0 0 42px rgba(60, 230, 255, 0.16), inset 0 0 88px rgba(167, 139, 250, 0.14);
+
+  /* 画板流程图生长柄、磁吸预览与 6 套飞书语义配色预设圆点（夜幕赛博） */
+  --wao-drawing-handle-bg: #121c38;
+  --wao-drawing-handle-border: #3ce6ff;
+  --wao-drawing-handle-fg: #7cecff;
+  --wao-drawing-handle-hover-bg: #3ce6ff;
+  --wao-drawing-handle-hover-fg: #071224;
+  --wao-drawing-handle-shadow: 0 0 0 2px #090e1d, 0 0 12px rgba(60, 230, 255, 0.28), 0 2px 8px rgba(3, 8, 22, 0.56);
+  --wao-drawing-magnet-stroke: #3ce6ff;
+  --wao-drawing-magnet-fill: rgba(60, 230, 255, 0.14);
+  --wao-drawing-magnet-ring: 0 0 0 3px rgba(60, 230, 255, 0.3);
+  --wao-drawing-tone-neutral: #94a3d6;
+  --wao-drawing-tone-neutral-ring: rgba(148, 163, 214, 0.38);
+  --wao-drawing-tone-primary: #7b97ff;
+  --wao-drawing-tone-primary-ring: rgba(123, 151, 255, 0.4);
+  --wao-drawing-tone-success: #3be3a8;
+  --wao-drawing-tone-success-ring: rgba(59, 227, 168, 0.38);
+  --wao-drawing-tone-warning: #f6c453;
+  --wao-drawing-tone-warning-ring: rgba(246, 196, 83, 0.38);
+  --wao-drawing-tone-danger: #ff6e84;
+  --wao-drawing-tone-danger-ring: rgba(255, 110, 132, 0.38);
+  --wao-drawing-tone-accent: #c084fc;
+  --wao-drawing-tone-accent-ring: rgba(192, 132, 252, 0.38);
 }
 :root[data-wao-time='cyber'] .shell > .side {
   border-right-color: var(--wao-cyber-side-edge);
