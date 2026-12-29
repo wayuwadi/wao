@@ -291,8 +291,29 @@ struct MessageMeta: Codable, Equatable {
     var redacted: Bool?
     var errorCode: String?
     var errorMessage: String?
+    var bookId: String? = nil
+    var bookTitle: String? = nil
+    var chapterTitle: String? = nil
+    var quote: String? = nil
+    var thought: String? = nil
 
     var resolvedState: OrcaTwinMessageState { state ?? .succeeded }
+
+    func weReadQuotePayload(fallbackBody: String = "") -> WeReadQuoteCardPayload? {
+        guard kind == "weread_quote" else { return nil }
+        let rawQuote = quote?.trimmed ?? ""
+        let resolvedQuote = rawQuote.isEmpty ? fallbackBody.trimmed : rawQuote
+        guard !resolvedQuote.isEmpty else { return nil }
+        let resolvedTitle = bookTitle?.trimmed ?? ""
+        let resolvedChapter = chapterTitle?.trimmed
+        let resolvedThought = thought?.trimmed
+        return WeReadQuoteCardPayload(
+            bookTitle: resolvedTitle.isEmpty ? "微信读书摘录" : resolvedTitle,
+            chapterTitle: (resolvedChapter?.isEmpty == false) ? resolvedChapter : nil,
+            quote: resolvedQuote,
+            thought: (resolvedThought?.isEmpty == false) ? resolvedThought : nil
+        )
+    }
 
     var isActiveStatus: Bool {
         switch resolvedState {

@@ -11,6 +11,8 @@ struct NoteEditor: View {
     @State private var problem: String?
     @State private var conflict = false
     @State private var discard = false
+    @State private var importingToWeRead = false
+    @State private var weReadNotice: String?
     @FocusState private var focused: Bool
     let onSave: (Bool) -> Void
 
@@ -61,6 +63,11 @@ struct NoteEditor: View {
                             .accessibilityIdentifier("saveCopy")
                     }
                 }
+                if let weReadNotice {
+                    Label(weReadNotice, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(WeReadPalette.upText)
+                }
                 if failedToStore {
                     ErrorBanner(message: "无法保存到本机。请先复制文字或重试保存。")
                 }
@@ -101,9 +108,29 @@ struct NoteEditor: View {
                     }.disabled(saving).accessibilityIdentifier("closeNote")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { Task { await save() } }
-                        .disabled(draft.text.trimmed.isEmpty || saving || conflict)
-                        .accessibilityIdentifier("saveNote")
+                    HStack(spacing: 8) {
+                        if space.isWeReadBound && draft.revision != nil && !space.hasPendingSync(id: draft.id) {
+                            Menu {
+                                Button {
+                                    Task { await sendToWeRead() }
+                                } label: {
+                                    Label(importingToWeRead ? "正在导入…" : "送到微信读书", systemImage: "book.pages")
+                                }
+                                .disabled(importingToWeRead || saving)
+                            } label: {
+                                if importingToWeRead {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "ellipsis.circle")
+                                }
+                            }
+                            .accessibilityLabel("更多操作")
+                            .accessibilityIdentifier("noteEditorMore")
+                        }
+                        Button("保存") { Task { await save() } }
+                            .disabled(draft.text.trimmed.isEmpty || saving || conflict)
+                            .accessibilityIdentifier("saveNote")
+                    }
                 }
             }
             .interactiveDismissDisabled(saving || failedToStore)
@@ -155,6 +182,24 @@ struct NoteEditor: View {
         conflict = false
         await save()
     }
+    private func sendToWeRead() async {
+        guard !importingToWeRead, draft.revision != nil else { return }
+        importingToWeRead = true
+        problem = nil
+        weReadNotice = nil
+        defer { importingToWeRead = false }
+        do {
+            let response = try await space.importNoteToWeRead(noteId: draft.id)
+            if let title = response.title?.trimmed, !title.isEmpty {
+                weReadNotice = "已送到微信读书：《\(title)》"
+            } else {
+                weReadNotice = "已送到微信读书"
+            }
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
     private func save() async {
         guard !saving else { return }
         guard draft.tags.count <= 20, draft.tags.allSatisfy({ $0.utf16.count <= 32 }) else {

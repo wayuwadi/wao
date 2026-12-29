@@ -13,6 +13,9 @@ struct NotesView: View {
     @State private var deletingID: String?
     @State private var deleteError: String?
     @State private var showingAiLookup = false
+    @State private var showingWeReadStudy = false
+    @State private var importingWeReadNoteID: String?
+    @State private var weReadError: String?
 
     private var tags: [String] { Set(space.notes.flatMap { $0.tags ?? [] }).sorted() }
     private var notes: [Note] {
@@ -46,6 +49,21 @@ struct NotesView: View {
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+            }
+            if let error = weReadError {
+                ErrorBanner(message: error)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            if space.isWeReadBound && search.isEmpty && tag == nil {
+                WeReadBreathingBar(overview: space.weReadOverview) {
+                    showingWeReadStudy = true
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
             if let error = space.draftError {
                 ErrorBanner(message: error)
@@ -117,12 +135,22 @@ struct NotesView: View {
                     note: note,
                     pending: space.hasPendingSync(id: note.id),
                     deleting: deletingID == note.id,
+                    importingToWeRead: importingWeReadNoteID == note.id,
                     onOpen: { openedNoteID = note.id },
-                    onShare: { shareTarget = NoteShareTarget(id: note.id) }
+                    onShare: { shareTarget = NoteShareTarget(id: note.id) },
+                    onSendToWeRead: (space.isWeReadBound && !space.isUnsyncedLocalNote(note))
+                        ? { Task { await sendNoteToWeRead(note) } }
+                        : nil
                 )
                 .contextMenu {
                     Button { shareTarget = NoteShareTarget(id: note.id) } label: {
                         Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
+                    }
+                    if space.isWeReadBound && !space.isUnsyncedLocalNote(note) {
+                        Button { Task { await sendNoteToWeRead(note) } } label: {
+                            Label("送到微信读书", systemImage: "book.pages")
+                        }
+                        .disabled(importingWeReadNoteID != nil)
                     }
                     Button { UIPasteboard.general.string = note.text.trimmed.isEmpty ? note.displayBodyText : note.text } label: {
                         Label("复制正文", systemImage: "doc.on.doc")
@@ -160,6 +188,9 @@ struct NotesView: View {
             NoteReader(id: noteID) { message in
                 notice = message
             }
+        }
+        .navigationDestination(isPresented: $showingWeReadStudy) {
+            WeReadStudyView()
         }
         .sheet(item: $shareTarget) { target in
             NoteChatShareSheet(noteID: target.id) { notice = $0 }
@@ -212,9 +243,15 @@ struct NotesView: View {
             }
         }
         .searchable(text: $search, prompt: "搜索正文或标签")
-        .refreshable { await space.refreshNotes() }
+        .refreshable {
+            await space.refreshNotes()
+            await space.refreshWeReadSummaryIfBound()
+        }
         .task(id: "\(phase == .active)-\(space.network.isOnline)") {
-            if phase == .active && space.network.isOnline { await space.refreshNotes() }
+            if phase == .active && space.network.isOnline {
+                await space.refreshNotes()
+                await space.refreshWeReadSummaryIfBound()
+            }
         }
         .sheet(item: $draft, onDismiss: space.refreshDrafts) { value in
             NoteEditor(draft: value) { synced in
@@ -242,6 +279,23 @@ struct NotesView: View {
             notice = message
         } catch {
             deleteError = error.localizedDescription
+        }
+    }
+
+    private func sendNoteToWeRead(_ target: Note) async {
+        guard importingWeReadNoteID == nil else { return }
+        importingWeReadNoteID = target.id
+        weReadError = nil
+        defer { importingWeReadNoteID = nil }
+        do {
+            let response = try await space.importNoteToWeRead(noteId: target.id)
+            if let title = response.title?.trimmed, !title.isEmpty {
+                notice = "已送到微信读书：《\(title)》"
+            } else {
+                notice = "已送到微信读书"
+            }
+        } catch {
+            weReadError = error.localizedDescription
         }
     }
 
@@ -290,8 +344,10 @@ private struct NoteCard: View {
     let note: Note
     var pending = false
     var deleting = false
+    var importingToWeRead = false
     var onOpen: () -> Void
     var onShare: (() -> Void)?
+    var onSendToWeRead: (() -> Void)? = nil
 
     private var timestamp: String {
         let date = note.updated ?? note.created ?? ""
@@ -314,13 +370,13 @@ private struct NoteCard: View {
                                 .padding(.vertical, 2)
                                 .background(Color.orange.opacity(0.12), in: Capsule())
                         }
-                        if deleting {
+                        if deleting || importingToWeRead {
                             ProgressView().controlSize(.mini)
                         }
                         Spacer()
                         if !note.plain { Image(systemName: "doc.richtext").font(.subheadline).foregroundStyle(.secondary) }
-                        // 给右上角的分享按钮留位置，避免与富文本标记重叠。
-                        if onShare != nil { Color.clear.frame(width: 30, height: 1) }
+                        // 给右上角的分享与更多菜单按钮留位置，避免与富文本标记重叠。
+                        if onShare != nil { Color.clear.frame(width: onSendToWeRead != nil ? 68 : 30, height: 1) }
                     }
                     if !bodyText.isEmpty {
                         Text(verbatim: bodyText).font(.body).lineSpacing(5).lineLimit(9)
@@ -339,11 +395,33 @@ private struct NoteCard: View {
          .opacity(deleting ? 0.55 : 1)
          .overlay(alignment: .topTrailing) {
              if let onShare {
-                 Button(action: onShare) {
-                     Image(systemName: "arrowshape.turn.up.right").font(.subheadline)
-                         .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
-                 }.buttonStyle(.plain).padding(.top, 5.5).padding(.trailing, 4)
-                  .accessibilityLabel("分享到聊天").accessibilityIdentifier("shareNote-" + note.id)
+                 HStack(spacing: 0) {
+                     Button(action: onShare) {
+                         Image(systemName: "arrowshape.turn.up.right").font(.subheadline)
+                             .foregroundStyle(.secondary).frame(width: onSendToWeRead != nil ? 38 : 44, height: 44).contentShape(Rectangle())
+                     }.buttonStyle(.plain)
+                      .accessibilityLabel("分享到聊天").accessibilityIdentifier("shareNote-" + note.id)
+                     if let onSendToWeRead {
+                         Menu {
+                             Button(action: onShare) {
+                                 Label("分享到聊天", systemImage: "arrowshape.turn.up.right")
+                             }
+                             Button(action: onSendToWeRead) {
+                                 Label("送到微信读书", systemImage: "book.pages")
+                             }
+                             .disabled(importingToWeRead)
+                         } label: {
+                             Image(systemName: "ellipsis")
+                                 .font(.subheadline.weight(.medium))
+                                 .foregroundStyle(.secondary)
+                                 .frame(width: 36, height: 44)
+                                 .contentShape(Rectangle())
+                         }
+                         .accessibilityLabel("更多操作")
+                         .accessibilityIdentifier("noteMenu-" + note.id)
+                     }
+                 }
+                 .padding(.top, 5.5).padding(.trailing, 4)
              }
          }
     }
@@ -362,6 +440,7 @@ struct NoteReader: View {
     @State private var notice: String?
     @State private var confirmDelete = false
     @State private var deleting = false
+    @State private var importingToWeRead = false
     private var note: Note? { latest ?? space.notes.first { $0.id == id } }
 
     private func canEditInPlace(_ note: Note) -> Bool {
@@ -435,6 +514,16 @@ struct NoteReader: View {
                     .disabled(deleting)
                     .accessibilityIdentifier("shareNote")
                 }
+                if space.isWeReadBound && !space.isUnsyncedLocalNote(note) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { Task { await sendCurrentToWeRead(note) } } label: {
+                            if importingToWeRead { ProgressView().controlSize(.small) }
+                            else { Label("送到微信读书", systemImage: "book.pages") }
+                        }
+                        .disabled(deleting || importingToWeRead)
+                        .accessibilityIdentifier("sendNoteToWeRead")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .destructive) { confirmDelete = true } label: {
                         if deleting { ProgressView().controlSize(.small) }
@@ -504,6 +593,23 @@ struct NoteReader: View {
             let message = try await space.deleteNote(current)
             onDeleted?(message)
             dismiss()
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func sendCurrentToWeRead(_ current: Note) async {
+        guard !importingToWeRead else { return }
+        importingToWeRead = true
+        problem = nil
+        defer { importingToWeRead = false }
+        do {
+            let response = try await space.importNoteToWeRead(noteId: current.id)
+            if let title = response.title?.trimmed, !title.isEmpty {
+                notice = "已送到微信读书：《\(title)》"
+            } else {
+                notice = "已送到微信读书"
+            }
         } catch {
             problem = error.localizedDescription
         }

@@ -303,7 +303,16 @@ struct Message: Identifiable, Codable, Equatable {
     var id: Int { seq }
     var isOrcaTwinMessage: Bool { meta?.kind == "orca_twin" }
     var isOrcaTwinNotice: Bool { meta?.kind == "orca_twin_notice" }
-    var summary: String { recalled ? "消息已撤回" : (body.isEmpty ? fileName ?? "附件" : body) }
+    var weReadQuotePayload: WeReadQuoteCardPayload? { meta?.weReadQuotePayload(fallbackBody: body) }
+    var isWeReadQuoteMessage: Bool { weReadQuotePayload != nil }
+    var summary: String {
+        if recalled { return "消息已撤回" }
+        if !body.isEmpty { return body }
+        if let quote = weReadQuotePayload {
+            return "《\(quote.bookTitle)》\(quote.quote)"
+        }
+        return fileName ?? "附件"
+    }
     var quotePreview: String? {
         // 普通消息的 quote 可能是空字符串。
         guard let rawContent = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {

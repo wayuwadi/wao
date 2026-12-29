@@ -585,6 +585,10 @@ struct ConversationView: View {
             onCopyTwin: {
                 ChatMessageClipboard.copyText(message.body)
                 showToast("已复制分身回复")
+            },
+            collectingWeReadQuote: processing.contains(message.seq),
+            onCollectWeReadQuote: { payload in
+                Task { await collectWeReadQuote(payload, message: message) }
             }
         ) {
             beginReply(to: message)
@@ -993,6 +997,17 @@ struct ConversationView: View {
             showToast(msg)
         } catch {
             notice = "转小记失败：" + error.localizedDescription + "，请稍后重试"
+        }
+    }
+
+    private func collectWeReadQuote(_ payload: WeReadQuoteCardPayload, message: Message) async {
+        guard processing.insert(message.seq).inserted else { return }
+        defer { processing.remove(message.seq) }
+        do {
+            let msg = try await space.collectWeReadQuoteToNote(payload, roomId: chat.id, seq: message.seq)
+            showToast(msg)
+        } catch {
+            notice = "收藏失败：" + error.localizedDescription
         }
     }
 

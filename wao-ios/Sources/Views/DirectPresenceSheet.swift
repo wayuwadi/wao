@@ -124,6 +124,7 @@ struct DirectPresenceDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var busyAction: BusyAction?
     @State private var feedback: FeedbackBanner?
+    @State private var peerReading: WeReadPeerReading?
 
     private var peerDisplayName: String {
         let trimmed = peerName.trimmed
@@ -185,6 +186,13 @@ struct DirectPresenceDetailSheet: View {
                 feedback = nil
             }
         }
+        .task(id: "\(peerId)-\(space.network.isOnline)") {
+            guard space.network.isOnline, !peerId.trimmed.isEmpty, peerId != space.me else {
+                peerReading = nil
+                return
+            }
+            peerReading = try? await space.api.weReadPeerReading(memberId: peerId)
+        }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.light)
@@ -224,7 +232,29 @@ struct DirectPresenceDetailSheet: View {
                     .padding(.horizontal, 14)
                 compactOfflineRecordRow(presence: presence, now: now)
             }
+
+            if let readingText = WeReadPresentation.peerReadingText(peerReading) {
+                Divider()
+                    .overlay(FeishuSheetPalette.divider)
+                    .padding(.horizontal, 14)
+                HStack(spacing: 7) {
+                    Text("📖")
+                        .font(.caption)
+                    Text(readingText)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(WeReadPalette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(WeReadPalette.paperFill)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("peerWeReadReadingRow")
+            }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
