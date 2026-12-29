@@ -283,14 +283,19 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const myId = () => session.userId
 
   /* ================= 计算属性 ================= */
-  const hasLocalCapture = computed(() => cameraOn.value || screenOn.value || !!micTrack.value)
-  const engaged = computed(() => !!activeRoomId.value && (hasLocalCapture.value || watching.value))
+  const hasLocalActiveMedia = computed(() => cameraOn.value || screenOn.value || micOn.value)
+  const hasLocalCapture = computed(() => hasLocalActiveMedia.value)
   const activePeer = computed(() => (activeRoomId.value ? peers.value[activeRoomId.value] ?? null : null))
   const activePeerState = computed(() => peerStateFor(activeRoomId.value))
+  const hasPeerActiveMedia = computed(() => peerHasActiveMedia(activePeerState.value))
+  const engaged = computed(
+    () => !!activeRoomId.value && (hasLocalActiveMedia.value || (watching.value && hasPeerActiveMedia.value)),
+  )
   const surfaceVisible = computed(() => !!activeRoomId.value && surfaces.value.includes(activeRoomId.value))
   const showFloatingPip = computed(
     () =>
-      engaged.value &&
+      !!activeRoomId.value &&
+      (hasLocalActiveMedia.value || (watching.value && hasPeerActiveMedia.value)) &&
       (!surfaceVisible.value || layoutMode.value === 'corner' || (stageFloating.value && !!screenOwner.value)),
   )
   const screenOwner = computed<'me' | 'peer' | null>(() => {
@@ -338,6 +343,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   function participantsFor(roomId: string): DirectMediaParticipant[] {
     return roomId ? roomStates.value[roomId]?.participants ?? [] : []
+  }
+
+  function peerHasActiveMedia(state: DirectMediaParticipant | null): boolean {
+    return !!state && (state.cameraOn || state.screenOn || state.audioOn)
   }
 
   function peerStateFor(roomId: string): DirectMediaParticipant | null {
@@ -388,9 +397,28 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   function reconcileActiveRoom() {
     const roomId = activeRoomId.value
-    if (!roomId || !engaged.value) return
+    if (!roomId) return
     const peer = peerStateFor(roomId)
     const self = selfStateFor(roomId)
+    // 双端均无活跃媒体：自动清理全部残留观看/悬浮态、关闭空闲连接并停止轮询。
+    if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peer)) {
+      if (
+        watching.value ||
+        stageFloating.value ||
+        layoutMode.value !== 'docked' ||
+        !!engine ||
+        heartbeat !== undefined ||
+        signalTimer !== undefined ||
+        signalCursor !== null ||
+        !!micTrack.value
+      ) {
+        void stopAll('peer-ended')
+      } else if (!picker.value.open && !busy.value) {
+        activeRoomId.value = ''
+      }
+      return
+    }
+    if (!engaged.value) return
     // 对方在另一端确认接管了屏幕共享：服务端已将本端 screenOn 置为 false（或移除了纯看屏条目）。
     if (
       screenOn.value &&
@@ -400,11 +428,6 @@ export const useDirectMedia = defineStore('directMedia', () => {
     ) {
       void stopScreenShare({ silent: true })
       toast('对方开始共享屏幕，你的共享已结束', 'ri-computer-line')
-    }
-    // 仅观看且对方已全部关闭：安静结束观看。
-    if (!hasLocalCapture.value && watching.value && (!peer || (!peer.cameraOn && !peer.screenOn))) {
-      void stopAll('peer-ended')
-      return
     }
     syncEngine()
   }
@@ -545,7 +568,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
         (a, b) => (directMediaEventSeq(a) ?? 0) - (directMediaEventSeq(b) ?? 0),
       )
       for (const event of events) handleEvent(event)
-      if (inbox.state && roomId === activeRoomId.value && engaged.value) applyState(roomId, inbox.state)
+      if (inbox.state && roomId === activeRoomId.value && (engaged.value || watching.value)) {
+        applyState(roomId, inbox.state)
+      }
     } catch {
       /* 补拉失败下一拍重试；403 / 404 由心跳统一处理。 */
     } finally {
@@ -588,8 +613,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const body = presenceBody(force)
     const run = async () => {
       const state = await reportDirectMediaPresence(roomId, body)
-      if (state) adoptSignalCursor(state)
-      if (state && state.participants.length) applyState(roomId, state)
+      if (state) {
+        applyState(roomId, state)
+        if (engaged.value) adoptSignalCursor(state)
+      }
     }
     const next = presenceQueue.then(run, run)
     presenceQueue = next.catch(() => undefined)
@@ -610,7 +637,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
   function ensureHeartbeat() {
     if (heartbeat !== undefined) return
     heartbeat = setInterval(() => {
-      if (!engaged.value) return
+      if (!engaged.value) {
+        stopHeartbeat()
+        return
+      }
       pushPresence().catch((error: unknown) => {
         if (isScreenShareConflict(error)) {
           void stopScreenShare({ silent: true })
@@ -727,7 +757,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
         cameraOn.value = false
       }
       setNotice(classifyMediaError(error), 'camera')
-      if (!engaged.value) activeRoomId.value = ''
+      if (!engaged.value) await stopAll('user')
     } finally {
       busy.value = ''
     }
@@ -750,7 +780,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     companionFocus.value = null
     await engine?.setLocalTrack('camera', null)
     stopTrack(track)
-    if (!engaged.value || (!hasLocalCapture.value && !peerStateFor(activeRoomId.value)?.cameraOn && !peerStateFor(activeRoomId.value)?.screenOn)) {
+    if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
       await stopAll('user')
       return
     }
@@ -763,6 +793,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (micOn.value) {
       micOn.value = false
       await engine?.replaceTrack('audio', null)
+      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
+        await stopAll('user')
+        return
+      }
       await pushPresence().catch(() => undefined)
       return
     }
@@ -1017,13 +1051,21 @@ export const useDirectMedia = defineStore('directMedia', () => {
         } catch {
           await releaseScreen()
           notice.value = { tone: 'error', text: '暂时无法接管屏幕共享，请稍后重试' }
-          afterCaptureChange()
+          if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+            await stopAll('user')
+          } else {
+            afterCaptureChange()
+          }
           return
         }
       } else {
         await releaseScreen()
-        await pushPresence().catch(() => undefined)
-        afterCaptureChange()
+        if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+          await stopAll('user')
+        } else {
+          await pushPresence().catch(() => undefined)
+          afterCaptureChange()
+        }
         return
       }
     }
@@ -1052,7 +1094,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
   async function stopScreenShare(options: { silent?: boolean } = {}) {
     if (!screenOn.value && !screenTrack.value) return
     await releaseScreen()
-    if (!engaged.value || (!hasLocalCapture.value && !peerStateFor(activeRoomId.value)?.cameraOn && !peerStateFor(activeRoomId.value)?.screenOn)) {
+    if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
       await stopAll('user')
       return
     }
@@ -1066,8 +1108,19 @@ export const useDirectMedia = defineStore('directMedia', () => {
     busy.value = 'watch'
     try {
       if (!(await prepareRoom(roomId, peer))) return
+      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+        await refreshRoomState(roomId)
+      }
+      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+        await stopAll('peer-ended')
+        return
+      }
       watching.value = true
       await pushPresence().catch(() => undefined)
+      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+        await stopAll('peer-ended')
+        return
+      }
       syncEngine()
       afterCaptureChange()
     } finally {
@@ -1091,7 +1144,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   async function stopAll(reason: DirectMediaStopReason = 'user') {
     const roomId = activeRoomId.value
-    const wasEngaged = engaged.value || !!cameraTrack.value || !!screenTrack.value || !!micTrack.value
+    const wasEngaged =
+      engaged.value || watching.value || !!cameraTrack.value || !!screenTrack.value || !!micTrack.value
     releaseLocalMedia()
     closeEngine(reason !== 'unload' && reason !== 'takeover' && wasEngaged)
     stopSignalPolling()
@@ -1119,6 +1173,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stageFocusRequest.value = 'screen'
     stageFloating.value = false
     layoutMode.value = 'docked'
+    pipPosition.value = null
     devicePanelOpen.value = false
     if (picker.value.open) closeScreenPicker()
     for (const timer of reactionTimers) clearTimeout(timer)
@@ -1226,6 +1281,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
       releaseMicrophone()
       await engine?.setLocalTrack('audio', null)
       notice.value = { tone: 'warning', text: '麦克风已断开，已切换为静音' }
+      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
+        await stopAll('user')
+        return
+      }
       await pushPresence().catch(() => undefined)
     }
   }
@@ -1344,7 +1403,13 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   function detachSurface(roomId: string) {
     surfaces.value = surfaces.value.filter((item) => item !== roomId)
-    if (roomId === activeRoomId.value) stageFullscreen.value = false
+    if (roomId === activeRoomId.value) {
+      stageFullscreen.value = false
+      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+        void stopAll('peer-ended')
+        return
+      }
+    }
     syncPolling()
   }
 
@@ -1382,6 +1447,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (roomId !== activeRoomId.value || !engaged.value || !peer) return
     if (data.kind === 'bye') {
       if (data.fromSessionId === engineTarget) closeEngine()
+      void refreshRoomState(roomId)
       return
     }
     const cid = typeof data.payload.cid === 'string' ? data.payload.cid : ''
@@ -1513,7 +1579,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     picker,
     // 计算
     engaged,
+    hasLocalActiveMedia,
     hasLocalCapture,
+    hasPeerActiveMedia,
     activePeer,
     activePeerState,
     surfaceVisible,
