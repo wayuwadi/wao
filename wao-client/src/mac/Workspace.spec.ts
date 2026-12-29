@@ -2385,3 +2385,71 @@ it("Workspace 注入 window.waoVoiceSync 并在登录、监听事件、锁屏与
   }
   expect(window.waoVoiceSync).toBeUndefined();
 });
+
+it("录音纪要全局快捷键在登录且非更新态唤起聚焦 main 主窗并派发 wao-open-voice-recordings，未登录或更新态不误触发", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  const { listen } = await import("@tauri-apps/api/event");
+  remote.mockImplementation(async (cmd, { action } = {}) => {
+    if (action === "open") return { profile: "p-voice-shortcut", online: false };
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (action === "update_windows") return [];
+  });
+  const onOpenVoiceRecordings = vi.fn();
+  window.addEventListener("wao-open-voice-recordings", onOpenVoiceRecordings);
+  const view = mount(Workspace);
+  try {
+    for (const { element } of view.findAll<HTMLDialogElement>("dialog")) {
+      element.showModal = () => { element.open = true; };
+      element.close = () => { element.open = false; };
+    }
+    await flushPromises();
+    const trigger = vi.mocked(listen).mock.calls.find(([name]) => name === "quick")![1];
+
+    // 1. 未登录态：不派发 wao-open-voice-recordings
+    trigger({ event: "quick", id: 1, payload: "voice-recordings" });
+    await flushPromises();
+    expect(onOpenVoiceRecordings).not.toHaveBeenCalled();
+
+    // 2. 登录且非更新态：唤起并聚焦 main 主窗，随后派发 wao-open-voice-recordings
+    await view.vm.open({ profile: "p-voice-shortcut" });
+    remote.mockClear();
+    trigger({ event: "quick", id: 2, payload: "voice-recordings" });
+    await flushPromises();
+    const windowCmds = remote.mock.calls
+      .map(([cmd]) => String(cmd))
+      .filter((cmd) => cmd.startsWith("plugin:window|"));
+    expect(windowCmds).toEqual([
+      "plugin:window|show",
+      "plugin:window|unminimize",
+      "plugin:window|set_focus",
+    ]);
+    expect(onOpenVoiceRecordings).toHaveBeenCalledTimes(1);
+
+    // 3. 更新态（updating === true）：不唤起主窗也不派发事件；退出更新态后恢复
+    remote.mockClear();
+    Object.assign(view.vm.update, { phase: "installing" });
+    trigger({ event: "quick", id: 3, payload: "voice-recordings" });
+    await flushPromises();
+    expect(remote.mock.calls.some(([cmd]) => String(cmd).startsWith("plugin:window|"))).toBe(false);
+    expect(onOpenVoiceRecordings).toHaveBeenCalledTimes(1);
+
+    Object.assign(view.vm.update, { phase: "idle" });
+    trigger({ event: "quick", id: 4, payload: "voice-recordings" });
+    await flushPromises();
+    expect(onOpenVoiceRecordings).toHaveBeenCalledTimes(2);
+
+    // 4. 锁屏/退出登录后不再派发
+    await view.vm.lock();
+    trigger({ event: "quick", id: 5, payload: "voice-recordings" });
+    await flushPromises();
+    expect(onOpenVoiceRecordings).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener("wao-open-voice-recordings", onOpenVoiceRecordings);
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});

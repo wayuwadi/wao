@@ -29,6 +29,7 @@ export const commands = [
   { id: "drawing", label: "画板（草图）", key: "wao-quick-drawing", fallback: "CommandOrControl+Shift+H" },
   { id: "vault", label: "密码本", key: "wao-quick-vault", fallback: "CommandOrControl+Shift+M" },
   { id: "calendar", label: "日程（日历）", key: "wao-quick-calendar", fallback: "CommandOrControl+Shift+R" },
+  { id: "voice-recordings", label: "打开录音纪要", key: "wao-quick-voice", fallback: "CommandOrControl+Shift+Y" },
   { id: "screenshot", label: "屏幕截图", key: "wao-quick-screenshot", fallback: "F1" },
   { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "F3" },
   { id: "togglePins", label: "隐藏或恢复贴图", key: "wao-toggle-pins", fallback: "F4" },
@@ -111,6 +112,19 @@ function readAuxCommandKeys(): Record<string, string> {
   });
 
   const reserved = new Set(saved.filter((v): v is string => !!v).map(shortcutBindingId));
+  const savedAuxOccupied: ExtraShortcutOccupation[] = [];
+  commands.forEach(({ id, label }, index) => {
+    if (isQuickOpenShortcutId(id)) return;
+    const value = saved[index];
+    if (value) {
+      savedAuxOccupied.push({ id, label, shortcut: value });
+    }
+  });
+  const quickConfig = readQuickOpenConfig(localStorage, savedAuxOccupied);
+  for (const item of QUICK_OPEN_SHORTCUTS) {
+    const bind = shortcutBindingId(quickConfig[item.id].shortcut);
+    if (bind) reserved.add(bind);
+  }
   const result: Record<string, string> = {};
   commands.forEach(({ fallback, id }, index) => {
     if (isQuickOpenShortcutId(id)) return;
