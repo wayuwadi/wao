@@ -167,6 +167,11 @@ const taskEntries = computed(() =>
   }),
 )
 
+function matchesVoiceRecordings(query: string) {
+  const kw = query.trim().toLowerCase()
+  if (kw.length < 2) return false
+  return ['录音纪要', '录音', 'voice recordings'].some((word) => word.includes(kw))
+}
 function groupLimit(kind: Exclude<SearchScope, 'all'>) {
   if (!q.value.trim() && scope.value === 'all' && !expandedGroups.value[kind]) return 4
   return documentLimit.value
@@ -181,7 +186,7 @@ const rawGroups = computed(() => {
     'navigation',
     ...nav.externalApps.map((app) => externalAppItemId(app.id)),
   ]
-  const allFunctions = functionIds
+  const navFunctions = functionIds
     .filter((id) => matchesFunction(id, nav.itemMeta(id)?.label ?? id, q.value))
     .map<SearchItem>((id) => {
       const meta = nav.itemMeta(id)!
@@ -211,6 +216,24 @@ const rawGroups = computed(() => {
         },
       }
     })
+  // 录音纪要是知识库下的分区，没有独立菜单项，这里补一个直达入口。
+  const voiceFunctions: SearchItem[] = matchesVoiceRecordings(q.value)
+    ? [
+        {
+          key: 'fn:voice-recordings',
+          icon: 'ri-mic-line',
+          iconColor: 'var(--wao-primary)',
+          title: '录音纪要',
+          summary: '查看微信输入法同步来的录音总结与原文。',
+          badge: '知识库',
+          go: () => {
+            close()
+            void router.push({ name: 'voice-recordings' })
+          },
+        },
+      ]
+    : []
+  const allFunctions = [...navFunctions, ...voiceFunctions]
   if (allFunctions.length) {
     const items = allFunctions.slice(0, groupLimit('functions'))
     gs.push({

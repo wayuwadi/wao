@@ -127,6 +127,12 @@ function openChat() {
 function openNotes() {
   void router.push('/notes')
 }
+/** 跨端快捷键直达：进入录音纪要并通知列表刷新、聚焦最新一条。 */
+function openVoiceRecordings() {
+  void Promise.resolve(router.push({ name: 'voice-recordings' })).then(() => {
+    window.dispatchEvent(new CustomEvent('wao-voice-recordings-focus-latest'))
+  })
+}
 function openLookupPanel(payload: { text: string }) {
   const trimmed = payload.text.trim()
   const target = trimmed ? { path: '/lookup', query: { q: trimmed } } : { path: '/lookup' }
@@ -151,6 +157,7 @@ onMounted(() => {
   window.addEventListener('wao-workspace-reload', reloadWorkspace)
   window.addEventListener('wao-open-chat', openChat)
   window.addEventListener('wao-open-notes', openNotes)
+  window.addEventListener('wao-open-voice-recordings', openVoiceRecordings)
   window.addEventListener('wao-open-task', openTask)
   window.addEventListener('storage', legacyPetOpen)
 })
@@ -163,6 +170,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-workspace-reload', reloadWorkspace)
   window.removeEventListener('wao-open-chat', openChat)
   window.removeEventListener('wao-open-notes', openNotes)
+  window.removeEventListener('wao-open-voice-recordings', openVoiceRecordings)
   window.removeEventListener('wao-open-task', openTask)
   window.removeEventListener('storage', legacyPetOpen)
 })

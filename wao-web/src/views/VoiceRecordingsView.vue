@@ -9,29 +9,24 @@ import { useConfirmAction } from '@/composables/confirmAction'
 import { toast } from '@/composables/toast'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
+import WaoPopover from '@/components/ui/WaoPopover.vue'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
 import VoiceRecapSandboxFrame from '@/components/voice/VoiceRecapSandboxFrame.vue'
-import VoiceAnalysisCards from '@/components/voice/VoiceAnalysisCards.vue'
+import VoiceRecordingCard from '@/components/voice/VoiceRecordingCard.vue'
 import VoiceRecordingDialogs from '@/components/voice/VoiceRecordingDialogs.vue'
 import { vScrollIndicator } from '@/utils/scrollbar'
 import {
-  analyzeVoiceRecording,
   archiveVoiceRecording,
-  convertVoiceActionToTodo,
-  createVoiceRecording,
   createVoiceRecordingFolder,
   deleteVoiceRecording,
   deleteVoiceRecordingFolder,
-  fetchVoiceAnalysisTemplates,
   fetchVoiceRecordingDetail,
   fetchVoiceRecordingFolders,
   fetchVoiceRecordings,
   normalizeVoiceImportResult,
   normalizeVoiceSyncStatus,
   patchVoiceRecording,
-  saveVoiceAnalysisTemplates,
   updateVoiceRecordingFolder,
-  type CreateVoiceRecordingPayload,
   type NormalizedWaoVoiceSyncStatus,
   type VoiceRecordingDetail,
   type VoiceRecordingFolder,
@@ -40,17 +35,17 @@ import {
 } from '@/api/voiceRecordings'
 import {
   analysisToMarkdown,
-  BUILTIN_VOICE_TEMPLATES,
   formatDurationMs,
   formatRecordedTime,
   htmlToCleanMarkdown,
   parseVoiceAnalysisJson,
   splitHighlightSegments,
-  type VoiceAnalysisActionItem,
-  type VoiceAnalysisTemplate,
 } from '@/utils/voiceRecordingContent'
 
-type DetailTab = 'raw' | 'wao' | 'edit' | 'asr'
+/** 总结（原版交互总结）/ 可编辑（Markdown 正文）/ 原文（转写文本）。 */
+type DetailTab = 'raw' | 'edit' | 'asr'
+
+const FOCUS_LATEST_EVENT = 'wao-voice-recordings-focus-latest'
 
 const route = useRoute()
 const router = useRouter()
@@ -61,16 +56,14 @@ const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 // -------- List & Folders State --------
 const folders = ref<VoiceRecordingFolder[]>([])
 const totalCount = ref(0)
-const uncategorizedCount = ref(0)
 const recordings = ref<VoiceRecordingSummary[]>([])
 const loadingList = ref(false)
 const listError = ref('')
 
-const filterMode = ref<'all' | 'uncategorized'>('all')
 const searchQuery = ref('')
 const collapsedFolders = reactive<Record<string, boolean>>({})
 
-const creatingFolder = ref(false)
+const folderPopoverOpen = ref(false)
 const newFolderName = ref('')
 const savingFolder = ref(false)
 const renamingFolderId = ref('')
@@ -94,75 +87,24 @@ const editablePreviewMode = ref(false)
 const savingEditable = ref(false)
 const savingTitle = ref(false)
 
-// Protection notice dismissal per recording:version
+// 防覆盖提示按「录音:版本」各自关闭一次
 const dismissedNoticeKeys = reactive<Record<string, boolean>>({})
 
-// Analysis & Templates state
-const DEFAULT_VOICE_TEMPLATE_ID = BUILTIN_VOICE_TEMPLATES[0]?.id ?? 'review'
-const customTemplates = ref<VoiceAnalysisTemplate[]>([])
-const selectedTemplateId = ref(DEFAULT_VOICE_TEMPLATE_ID)
-const analyzing = ref(false)
-const analyzeError = ref('')
-const savingInline = ref(false)
-const convertingActionId = ref('')
-
-function templateStorageKey(): string {
-  return `wao:voice-analysis-template:${sessionStore.userId || 'default'}`
-}
-
-function readSavedTemplateId(): string | null {
-  try {
-    const saved = localStorage.getItem(templateStorageKey())?.trim()
-    return saved || null
-  } catch {
-    return null
-  }
-}
-
-function persistSelectedTemplateId(id: string) {
-  try {
-    localStorage.setItem(templateStorageKey(), id)
-  } catch {
-    /* ignore storage failures */
-  }
-}
-
-function isKnownTemplateId(id: string | null | undefined): id is string {
-  if (!id) return false
-  return (
-    BUILTIN_VOICE_TEMPLATES.some((t) => t.id === id) ||
-    customTemplates.value.some((t) => t.id === id)
-  )
-}
-
-function restoreSavedTemplate() {
-  const saved = readSavedTemplateId()
-  if (isKnownTemplateId(saved)) {
-    selectedTemplateId.value = saved
-  } else if (!isKnownTemplateId(selectedTemplateId.value)) {
-    selectedTemplateId.value = DEFAULT_VOICE_TEMPLATE_ID
-  }
-}
-
-function handleSelectTemplate(nextId: string) {
-  selectedTemplateId.value = nextId
-  persistSelectedTemplateId(nextId)
-}
+// Popover anchors & state
+const syncBtnRef = ref<HTMLElement | null>(null)
+const folderBtnRef = ref<HTMLElement | null>(null)
+const moreBtnRef = ref<HTMLElement | null>(null)
+const syncOpen = ref(false)
+const moreMode = ref<'' | 'menu' | 'rename'>('')
 
 // Transcript search state
 const transcriptQuery = ref('')
 const activeMatchIdx = ref(0)
 
-// Dialogs state
-const importOpen = ref(false)
+// Archive dialog state
 const archiveOpen = ref(false)
-const templatesOpen = ref(false)
-const submittingImport = ref(false)
 const submittingArchive = ref(false)
-const submittingTemplates = ref(false)
-const importError = ref('')
 const archiveError = ref('')
-const templatesError = ref('')
 
 // Mac waoVoiceSync bridge state
 const hasMacBridge = ref(false)
@@ -177,6 +119,9 @@ let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let detailRequestSeq = 0
 
 // -------- Computed --------
+/** 仅当存在自定义文件夹时才展示分组；否则直接平铺列表。 */
+const hasCustomFolders = computed(() => folders.value.length > 0)
+
 const uncategorizedRecordings = computed(() =>
   recordings.value.filter((item) => !item.folderId),
 )
@@ -192,45 +137,33 @@ const recordingsByFolder = computed(() => {
   return map
 })
 
-const editableKbs = computed(() =>
-  dataStore.kbs.filter(
-    (kb) =>
-      !kb.notes &&
-      kb.id !== 'kb-notes' &&
-      (kb.ownerId === sessionStore.userId ||
-        kb.perm === '成员可编辑' ||
-        kb.perm === `双人:${sessionStore.userId}`),
-  ),
+const showUncategorizedGroup = computed(
+  () => uncategorizedRecordings.value.length > 0 || Boolean(draggingRecId.value),
 )
 
-const detailFolderName = computed(() => {
-  const fid = detail.value?.folderId
-  if (!fid) return '未分类'
-  return folders.value.find((f) => f.id === fid)?.name ?? '未分类'
-})
+const editableKbs = computed(() =>
+  dataStore.kbs.filter((kb) => {
+    const userId = sessionStore.userId
+    return (
+      !kb.notes &&
+      kb.id !== 'kb-notes' &&
+      (kb.ownerId === userId || kb.perm === '成员可编辑' || kb.perm === `双人:${userId}`)
+    )
+  }),
+)
 
 const detailMetaLine = computed(() => {
   if (!detail.value) return ''
-  const parts = [
-    formatRecordedTime(detail.value.recordedAt),
-    formatDurationMs(detail.value.durationMs),
-    `文件夹：${detailFolderName.value}`,
-    `v${detail.value.externalVersion}`,
-  ].filter(Boolean)
-  if (detail.value.archivedDocId) {
-    parts.push('已归档到知识库')
-  }
-  return parts.join(' · ')
+  return [formatRecordedTime(detail.value.recordedAt), formatDurationMs(detail.value.durationMs)]
+    .filter(Boolean)
+    .join(' · ')
 })
 
 const showProtectionNotice = computed(() => {
   const rec = detail.value
   if (!rec || !rec.userEdited || rec.externalVersion <= 1) return false
-  const key = `${rec.id}:${rec.externalVersion}`
-  return !dismissedNoticeKeys[key]
+  return !dismissedNoticeKeys[`${rec.id}:${rec.externalVersion}`]
 })
-
-const parsedAnalysis = computed(() => parseVoiceAnalysisJson(detail.value?.waoAnalysisJson))
 
 const renderedMarkdownHtml = computed(() => {
   const raw = marked.parse(editableMdDraft.value || '', { async: false }) as string
@@ -267,21 +200,24 @@ watch(transcriptQuery, () => {
 })
 
 // -------- Data Loading --------
-async function loadListAndFolders(keepSelection = true) {
+async function loadListAndFolders(keepSelection = true, autoSelect = true) {
   loadingList.value = true
   listError.value = ''
   try {
     const [folderRes, recRes] = await Promise.all([
       fetchVoiceRecordingFolders(),
-      fetchVoiceRecordings({
-        folderId: filterMode.value === 'uncategorized' ? 'uncategorized' : undefined,
-        keyword: searchQuery.value.trim() || undefined,
-      }),
+      fetchVoiceRecordings({ keyword: searchQuery.value.trim() || undefined }),
     ])
     folders.value = folderRes.folders
     totalCount.value = folderRes.totalCount
-    uncategorizedCount.value = folderRes.uncategorizedCount
     recordings.value = recRes
+    if (!autoSelect) {
+      if (!recRes.length) {
+        activeId.value = ''
+        detail.value = null
+      }
+      return
+    }
 
     const routeId = typeof route.query.id === 'string' ? route.query.id.trim() : ''
     if (routeId && recRes.some((r) => r.id === routeId) && activeId.value !== routeId) {
@@ -308,12 +244,11 @@ async function selectRecording(id: string, preserveTab = false) {
   if (!id) return
   activeId.value = id
   if (!preserveTab) {
-    // 默认进入「原版总结」：秒开、省 Token
+    // 默认进入「总结」：满屏阅读、秒开
     activeTab.value = 'raw'
   }
   loadingDetail.value = true
   detailError.value = ''
-  analyzeError.value = ''
   const seq = ++detailRequestSeq
   try {
     const loaded = await fetchVoiceRecordingDetail(id)
@@ -328,21 +263,19 @@ async function selectRecording(id: string, preserveTab = false) {
 }
 
 function applyLoadedDetail(loaded: VoiceRecordingDetail) {
+  const sameRecording = detail.value?.id === loaded.id
+  const keepDraft = sameRecording && editableMdDirty.value
   detail.value = loaded
   editableTitle.value = loaded.title
-  if (loaded.waoTemplateId && isKnownTemplateId(loaded.waoTemplateId)) {
-    selectedTemplateId.value = loaded.waoTemplateId
-  } else {
-    restoreSavedTemplate()
-  }
-  syncEditableDraftFromDetail(loaded)
+  // 正在编辑的草稿不被后台同步刷新覆盖
+  if (!keepDraft) syncEditableDraftFromDetail(loaded)
 }
 
 function syncEditableDraftFromDetail(loaded: VoiceRecordingDetail) {
   if (loaded.editableMarkdown && loaded.editableMarkdown.trim()) {
     editableMdDraft.value = loaded.editableMarkdown
   } else {
-    // 首次预填充但不置 user_edited=true，避免未主动保存就误锁保护
+    // 首次由总结预填，但不标记为已手改，避免未主动保存就锁定
     const fromHtml = htmlToCleanMarkdown(loaded.rawHtml)
     const parsed = parseVoiceAnalysisJson(loaded.waoAnalysisJson)
     if (fromHtml) {
@@ -373,16 +306,23 @@ function syncSummaryFromDetail(loaded: VoiceRecordingDetail) {
   }
 }
 
+/** 全局快捷键直达：刷新列表并聚焦最新一条，落在「总结」满屏视图。 */
+async function focusLatestRecording() {
+  searchQuery.value = ''
+  await loadListAndFolders(false, false)
+  const latest = recordings.value.reduce<VoiceRecordingSummary | null>(
+    (best, item) => (!best || item.recordedAt > best.recordedAt ? item : best),
+    null,
+  )
+  if (latest) await selectRecording(latest.id)
+}
+
 // Search debounce
 watch(searchQuery, () => {
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
   searchDebounceTimer = setTimeout(() => {
     void loadListAndFolders(true)
   }, 260)
-})
-
-watch(filterMode, () => {
-  void loadListAndFolders(true)
 })
 
 watch(
@@ -402,7 +342,7 @@ async function handleCreateFolder() {
   try {
     await createVoiceRecordingFolder(name)
     newFolderName.value = ''
-    creatingFolder.value = false
+    folderPopoverOpen.value = false
     await loadListAndFolders(true)
     toast(`已新建文件夹「${name}」`, 'ri-folder-add-line')
   } catch (err) {
@@ -418,6 +358,7 @@ function startRenameFolder(folder: VoiceRecordingFolder) {
 }
 
 async function commitRenameFolder(folder: VoiceRecordingFolder) {
+  if (renamingFolderId.value !== folder.id) return
   const nextName = renamingFolderName.value.trim()
   renamingFolderId.value = ''
   if (!nextName || nextName === folder.name) return
@@ -449,8 +390,8 @@ async function moveFolderOrder(index: number, delta: -1 | 1) {
 function confirmDeleteFolder(folder: VoiceRecordingFolder) {
   confirmAction({
     title: `删除文件夹「${folder.name}」`,
-    description: '删除文件夹采用无损保护：该文件夹下的所有录音纪要都会自动退回「未分类」，不会删除或丢失任何录音内容。',
-    confirmLabel: '确认删除文件夹',
+    description: '文件夹里的录音纪要会自动回到未分类，不会被删除。',
+    confirmLabel: '删除文件夹',
     danger: true,
     run: async () => {
       await deleteVoiceRecordingFolder(folder.id)
@@ -458,7 +399,7 @@ function confirmDeleteFolder(folder: VoiceRecordingFolder) {
         detail.value = { ...detail.value, folderId: null }
       }
       await loadListAndFolders(true)
-      toast(`已删除文件夹「${folder.name}」，其下录音已无损退回「未分类」`, 'ri-folder-reduce-line')
+      toast(`已删除文件夹「${folder.name}」，其中的录音已回到未分类`, 'ri-folder-reduce-line')
     },
   })
 }
@@ -521,6 +462,12 @@ function onZoneDrop(targetFolderId: string | null, event: DragEvent) {
 }
 
 // -------- Detail Edits & Actions --------
+function openRename() {
+  if (!detail.value) return
+  editableTitle.value = detail.value.title
+  moreMode.value = 'rename'
+}
+
 async function saveTitleIfChanged() {
   if (!detail.value || savingTitle.value) return
   const next = editableTitle.value.trim()
@@ -528,14 +475,18 @@ async function saveTitleIfChanged() {
     editableTitle.value = detail.value.title
     return
   }
-  if (next === detail.value.title) return
+  if (next === detail.value.title) {
+    moreMode.value = ''
+    return
+  }
   savingTitle.value = true
   try {
     const updated = await patchVoiceRecording(detail.value.id, { title: next })
     detail.value = updated
     editableTitle.value = updated.title
     syncSummaryFromDetail(updated)
-    toast('标题已保存，已开启防覆盖保护', 'ri-check-line')
+    moreMode.value = ''
+    toast('标题已保存', 'ri-check-line')
   } catch (err) {
     editableTitle.value = detail.value.title
     toast(err instanceof Error ? err.message : '保存标题失败', 'ri-error-warning-line')
@@ -554,90 +505,22 @@ async function saveEditableMarkdown() {
     detail.value = updated
     editableMdDirty.value = false
     syncSummaryFromDetail(updated)
-    toast('可编辑文档已保存，已开启手改防覆盖保护', 'ri-shield-check-line')
+    toast('正文已保存，后续录音更新不会覆盖你的修改', 'ri-shield-check-line')
   } catch (err) {
-    toast(err instanceof Error ? err.message : '保存可编辑文档失败', 'ri-error-warning-line')
+    // 保存失败时保留草稿，方便重试
+    toast(err instanceof Error ? err.message : '保存正文失败，草稿已保留，请重试', 'ri-error-warning-line')
   } finally {
     savingEditable.value = false
   }
 }
 
-function fillEditableFromAnalysis() {
-  if (!detail.value || !parsedAnalysis.value) return
-  editableMdDraft.value = analysisToMarkdown(detail.value.title, parsedAnalysis.value)
-  editableMdDirty.value = true
-  toast('已按 WAO 定制分析填充草稿，点击「保存正文」生效', 'ri-sparkling-2-line')
-}
-
-async function handleRunAnalyze() {
-  if (!detail.value || analyzing.value) return
-  analyzing.value = true
-  analyzeError.value = ''
-  const tpl = [...BUILTIN_VOICE_TEMPLATES, ...customTemplates.value].find(
-    (t) => t.id === selectedTemplateId.value,
-  )
-  try {
-    const res = await analyzeVoiceRecording(detail.value.id, {
-      templateId: selectedTemplateId.value,
-      promptText: tpl?.prompt,
-      applyResult: true,
-    })
-    detail.value = res.recording
-    syncSummaryFromDetail(res.recording)
-    toast('WAO 定制分析已生成', 'ri-sparkling-2-line')
-  } catch (err) {
-    analyzeError.value = err instanceof Error ? err.message : 'WAO 定制分析失败，请重试'
-  } finally {
-    analyzing.value = false
-  }
-}
-
-async function handleSaveInlineAnalysis(nextJson: string) {
-  if (!detail.value) return
-  savingInline.value = true
-  try {
-    const updated = await patchVoiceRecording(detail.value.id, { waoAnalysisJson: nextJson })
-    detail.value = updated
-    syncSummaryFromDetail(updated)
-    toast('已原位保存修改，并开启防覆盖保护', 'ri-check-line')
-  } catch (err) {
-    toast(err instanceof Error ? err.message : '原位保存失败', 'ri-error-warning-line')
-  } finally {
-    savingInline.value = false
-  }
-}
-
-async function handleConvertActionTodo(action: VoiceAnalysisActionItem) {
-  if (!detail.value || convertingActionId.value) return
-  convertingActionId.value = action.id
-  try {
-    const res = await convertVoiceActionToTodo(detail.value.id, action.id, {
-      text: action.text,
-    })
-    detail.value = res.recording
-    syncSummaryFromDetail(res.recording)
-    void dataStore.retryDomain?.('tasks')?.catch?.(() => {})
-    toast(
-      res.alreadyConverted ? '该行动项已关联 WAO 待办' : '已一键创建 WAO 个人待办',
-      'ri-checkbox-circle-line',
-    )
-  } catch (err) {
-    toast(err instanceof Error ? err.message : '转为待办失败，请重试', 'ri-error-warning-line')
-  } finally {
-    convertingActionId.value = ''
-  }
-}
-
-function openTodoTask(taskId: string) {
-  void router.push({ path: '/todo', query: { task: taskId } })
-}
-
 function confirmDeleteCurrentRecording() {
   if (!detail.value) return
   const target = detail.value
+  moreMode.value = ''
   confirmAction({
     title: `删除录音纪要「${target.title}」`,
-    description: '删除后将永久移除该私密录音纪要（已归档到知识库的文档与已转出的待办不受影响）。',
+    description: '删除后无法恢复（已归档到知识库的文档不受影响）。',
     confirmLabel: '确认删除',
     danger: true,
     run: async () => {
@@ -650,27 +533,10 @@ function confirmDeleteCurrentRecording() {
   })
 }
 
-// -------- Dialog Submissions --------
-async function handleSubmitImport(payload: CreateVoiceRecordingPayload) {
-  submittingImport.value = true
-  importError.value = ''
-  try {
-    const created = await createVoiceRecording(payload)
-    importOpen.value = false
-    await loadListAndFolders(false)
-    await selectRecording(created.id)
-    toast('已保存录音纪要', 'ri-check-line')
-  } catch (err) {
-    importError.value = err instanceof Error ? err.message : '保存失败，请检查内容后重试'
-  } finally {
-    submittingImport.value = false
-  }
-}
-
 async function handleSubmitArchive(payload: {
   kbId: string
   folderId: string
-  mode: 'editable' | 'analysis'
+  mode: 'editable'
   title: string
 }) {
   if (!detail.value) return
@@ -682,7 +548,7 @@ async function handleSubmitArchive(payload: {
     syncSummaryFromDetail(res.recording)
     archiveOpen.value = false
     void dataStore.refreshKnowledge?.().catch?.(() => {})
-    toast('已归档到知识库并保留来源链接', 'ri-book-2-line')
+    toast('已归档到知识库', 'ri-book-2-line')
   } catch (err) {
     archiveError.value = err instanceof Error ? err.message : '归档失败，请确认目标知识库写入权限'
   } finally {
@@ -690,27 +556,9 @@ async function handleSubmitArchive(payload: {
   }
 }
 
-async function handleSubmitTemplates(nextTemplates: VoiceAnalysisTemplate[]) {
-  submittingTemplates.value = true
-  templatesError.value = ''
-  try {
-    await saveVoiceAnalysisTemplates(nextTemplates)
-    customTemplates.value = nextTemplates
-    if (!isKnownTemplateId(selectedTemplateId.value)) {
-      selectedTemplateId.value = DEFAULT_VOICE_TEMPLATE_ID
-      persistSelectedTemplateId(DEFAULT_VOICE_TEMPLATE_ID)
-    }
-    templatesOpen.value = false
-    toast('自定义分析模板已保存', 'ri-check-line')
-  } catch (err) {
-    templatesError.value = err instanceof Error ? err.message : '保存模板失败'
-  } finally {
-    submittingTemplates.value = false
-  }
-}
-
 function openArchivedDoc() {
   const docId = detail.value?.archivedDocId
+  moreMode.value = ''
   if (!docId) return
   const doc = dataStore.docById(docId)
   if (doc?.kbId) {
@@ -722,10 +570,14 @@ function openArchivedDoc() {
 
 // -------- Transcript Copy & Jump --------
 async function copyTranscript() {
-  if (!detail.value?.transcriptText) return
+  moreMode.value = ''
+  if (!detail.value?.transcriptText) {
+    toast('这条纪要暂无原文', 'ri-error-warning-line')
+    return
+  }
   try {
     await navigator.clipboard.writeText(detail.value.transcriptText)
-    toast('已复制完整转写原文', 'ri-file-copy-line')
+    toast('已复制全部原文', 'ri-file-copy-line')
   } catch {
     toast('复制失败，请手动选中复制', 'ri-error-warning-line')
   }
@@ -742,23 +594,9 @@ function jumpTranscriptMatch(delta: -1 | 1) {
 }
 
 // -------- Mac waoVoiceSync Bridge --------
-const showMacShortcutHint = computed(() =>
-  Boolean(hasMacBridge.value && macSyncStatus.value?.directoryFound),
+const syncReady = computed(() =>
+  Boolean(macSyncStatus.value?.enabled && macSyncStatus.value?.directoryFound),
 )
-
-const emptyListDescription = computed(() =>
-  showMacShortcutHint.value
-    ? '按 Fn + A 唤起微信输入法开始录音，定稿后自动静默同步至此处，或点右上角「导入」手动添加。'
-    : '在 Mac 端开启微信输入法自动同步，或点击右上角「导入」粘贴转写原文 / 导入 JSON。',
-)
-
-const detailEmptyDescription = computed(() => {
-  if (detailError.value) return detailError.value
-  if (showMacShortcutHint.value && !recordings.value.length && folders.value.length > 0) {
-    return emptyListDescription.value
-  }
-  return '默认私密仅本人可见，支持原版交互沙箱留底、WAO 5 类定制分析卡片、防覆盖可编辑文档与一键归档知识库。'
-})
 
 const isMacSyncing = computed(() => {
   const status = macSyncStatus.value
@@ -770,32 +608,47 @@ const isMacSyncing = computed(() => {
   )
 })
 
+const emptyListDescription = computed(() =>
+  hasMacBridge.value && macSyncStatus.value?.directoryFound
+    ? '按 Fn + A 唤起微信输入法开始录音，定稿后会自动同步到这里。'
+    : '在 Mac 版 WAO 中开启微信输入法录音同步后，录音会出现在这里。',
+)
+
+const detailEmptyDescription = computed(() => {
+  if (detailError.value) return detailError.value
+  return '录音定稿后会自动同步到这里，选中一条即可通读总结、整理成稿或查看原文。'
+})
+
 const macSyncStatusText = computed(() => {
   const status = macSyncStatus.value
   if (!status?.directoryFound) {
-    return '未检测到微信输入法目录'
+    return '未检测到微信输入法'
   }
   if (macImportProgress.value && macImportProgress.value.total > 0) {
-    return `正在自动同步微信输入法 (${macImportProgress.value.done}/${macImportProgress.value.total})`
+    return `正在同步（${macImportProgress.value.done}/${macImportProgress.value.total}）`
   }
   if (macImporting.value || status.syncing) {
-    return '正在自动同步…'
+    return '正在同步…'
   }
   if (status.enabled) {
     const syncedCount = Math.max(0, status.totalFinal - status.pendingCount)
     if (syncedCount > 0 && status.pendingCount > 0) {
-      return `微信输入法自动同步中 · 已同步 ${syncedCount}/${status.totalFinal} 条`
+      return `自动同步中 · 已同步 ${syncedCount}/${status.totalFinal} 条`
     }
     if (syncedCount > 0) {
-      return `微信输入法自动同步中 · 已同步 ${syncedCount} 条`
+      return `自动同步中 · 已同步 ${syncedCount} 条`
     }
     if (status.pendingCount > 0) {
-      return `微信输入法自动同步中 · 待同步 ${status.pendingCount} 条`
+      return `自动同步中 · 待同步 ${status.pendingCount} 条`
     }
-    return '微信输入法自动同步中'
+    return '自动同步中'
   }
-  return '微信输入法自动同步已暂停'
+  return '自动同步已暂停'
 })
+
+const shortcutHintText = computed(() =>
+  macSyncStatus.value?.enabled ? '开始录音，定稿自动同步' : '开始录音（同步已暂停）',
+)
 
 function scheduleMacImportRefresh() {
   if (macImportRefreshTimer) return
@@ -837,9 +690,9 @@ async function initMacBridge() {
         void selectRecording(ev.id, true)
       }
       if (ev.status === 'created') {
-        toast(`Mac 已自动同步新录音「${ev.title || '未命名'}」至未分类`, 'ri-mic-line')
+        toast(`已自动同步新录音「${ev.title || '未命名'}」`, 'ri-mic-line')
       } else if (ev.status === 'updated' && ev.userEditedProtected) {
-        toast(`「${ev.title || '录音'}」收到继续录音更新，手改正文已受保护`, 'ri-shield-check-line')
+        toast(`「${ev.title || '录音'}」收到继续录音的更新，你修改过的正文已保留`, 'ri-shield-check-line')
       }
     })
     if (typeof unsub === 'function') unsubscribeMacSync = unsub
@@ -876,7 +729,7 @@ async function toggleMacSync() {
     const nextEnabled = !(macSyncStatus.value?.enabled ?? false)
     await bridge.setEnabled(nextEnabled)
     macSyncStatus.value = normalizeVoiceSyncStatus(await bridge.getStatus())
-    toast(nextEnabled ? '已开启 Mac 微信输入法自动同步' : '已暂停 Mac 自动同步', 'ri-mic-line')
+    toast(nextEnabled ? '已恢复自动同步' : '已暂停自动同步', 'ri-mic-line')
   } catch (err) {
     toast(err instanceof Error ? err.message : '切换同步开关失败', 'ri-error-warning-line')
   } finally {
@@ -901,11 +754,11 @@ async function triggerMacHistoryImport(limit?: number) {
     await loadListAndFolders(true)
     const failedSuffix = res.failed > 0 ? `，失败 ${res.failed} 条` : ''
     toast(
-      `导入完成：新增 ${res.created} 条，更新 ${res.updated} 条，跳过已同步 ${res.skipped} 条${failedSuffix}`,
+      `扫描完成：新增 ${res.created} 条，更新 ${res.updated} 条，已是最新 ${res.skipped} 条${failedSuffix}`,
       'ri-download-cloud-2-line',
     )
   } catch (err) {
-    toast(err instanceof Error ? err.message : '批量导入失败，请重试', 'ri-error-warning-line')
+    toast(err instanceof Error ? err.message : '扫描失败，请重试', 'ri-error-warning-line')
   } finally {
     if (macImportRefreshTimer) {
       clearTimeout(macImportRefreshTimer)
@@ -918,16 +771,13 @@ async function triggerMacHistoryImport(limit?: number) {
 }
 
 onMounted(() => {
-  restoreSavedTemplate()
   void loadListAndFolders(false)
-  void fetchVoiceAnalysisTemplates().then((list) => {
-    customTemplates.value = list
-    restoreSavedTemplate()
-  })
   void initMacBridge()
+  window.addEventListener(FOCUS_LATEST_EVENT, focusLatestRecording)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener(FOCUS_LATEST_EVENT, focusLatestRecording)
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
   if (macImportRefreshTimer) {
     clearTimeout(macImportRefreshTimer)
@@ -942,135 +792,56 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="voice-workspace">
-    <!-- Left Column: Folders + Recording List -->
-    <aside class="voice-sidebar" aria-label="录音纪要列表与文件夹分类">
-      <header class="sidebar-head">
-        <div class="sidebar-title-row">
-          <strong class="sidebar-title">录音纪要</strong>
-          <span class="privacy-badge">
-            <i class="ri-lock-line" aria-hidden="true" />仅本人可见
-          </span>
-          <WaoButton variant="secondary" size="small" class="import-trigger" @click="importOpen = true">
-            <i class="ri-add-line" aria-hidden="true" />导入
-          </WaoButton>
+    <!-- Left Column: 3 layers → 顶行 / 搜索 / 列表 -->
+    <aside class="voice-sidebar" aria-label="录音纪要列表">
+      <header class="sidebar-top">
+        <div class="sidebar-title">
+          <strong>录音纪要</strong>
+          <span v-if="totalCount > 0" class="sidebar-total" data-testid="voice-total">{{ totalCount }}</span>
         </div>
-
-        <!-- Mac waoVoiceSync Bridge Bar (hidden on pure Web) -->
-        <div
-          v-if="hasMacBridge"
-          class="mac-sync-bar"
-          :class="{ 'is-unavailable': !macSyncStatus?.directoryFound }"
-          data-testid="mac-voice-sync-bar"
-        >
-          <div class="mac-sync-top">
+        <div class="sidebar-top-actions">
+          <button
+            v-if="hasMacBridge"
+            ref="syncBtnRef"
+            type="button"
+            class="icon-btn"
+            data-testid="voice-sync-dot"
+            aria-label="同步状态"
+            title="同步状态"
+            :aria-expanded="syncOpen"
+            @click="syncOpen = !syncOpen"
+          >
             <span
-              class="sync-indicator"
-              :class="{
-                active: macSyncStatus?.enabled && macSyncStatus?.directoryFound,
-                syncing: isMacSyncing,
-              }"
+              class="sync-dot"
+              :class="{ active: syncReady, syncing: isMacSyncing }"
+              aria-hidden="true"
             />
-            <span class="mac-sync-text" :title="macSyncStatusText">
-              {{ macSyncStatusText }}
-            </span>
-            <button
-              v-if="macSyncStatus?.directoryFound && macSyncStatus?.enabled && !isMacSyncing"
-              type="button"
-              class="mac-rescan-btn"
-              title="检查新录音"
-              aria-label="检查新录音"
-              :disabled="macSyncBusy"
-              @click="triggerMacHistoryImport()"
-            >
-              <i class="ri-refresh-line" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              role="switch"
-              class="sync-toggle"
-              :aria-checked="Boolean(macSyncStatus?.enabled && macSyncStatus?.directoryFound)"
-              :disabled="macSyncBusy || !macSyncStatus?.directoryFound"
-              @click="toggleMacSync"
-            >
-              {{ macSyncStatus?.enabled && macSyncStatus?.directoryFound ? '暂停' : '开启' }}
-            </button>
-          </div>
-          <div
-            v-if="showMacShortcutHint"
-            class="mac-shortcut-hint"
-            data-testid="mac-voice-shortcut-hint"
-          >
-            <span class="mac-shortcut-keys">按<kbd>Fn</kbd>+<kbd>A</kbd></span>
-            <span
-              class="mac-shortcut-desc"
-              :title="macSyncStatus?.enabled ? '开始录音，定稿自动同步' : '开始录音（同步已暂停）'"
-            >
-              {{ macSyncStatus?.enabled ? '开始录音，定稿自动同步' : '开始录音（同步已暂停）' }}
-            </span>
-          </div>
-          <div v-if="macSyncStatus?.error" class="mac-sync-error" role="status" :title="macSyncStatus.error">
-            {{ macSyncStatus.error }}
-          </div>
-        </div>
-
-        <!-- Search Box -->
-        <label class="sidebar-search">
-          <i class="ri-search-line" aria-hidden="true" />
-          <input
-            v-model="searchQuery"
-            type="search"
-            placeholder="搜索标题或转写原文…"
-            aria-label="搜索录音标题或转写原文"
-            maxlength="120"
-          />
-        </label>
-
-        <!-- Bucket Filter Pills + New Folder -->
-        <div class="bucket-strip">
-          <button
-            type="button"
-            class="bucket-pill"
-            :class="{ active: filterMode === 'all' }"
-            @click="filterMode = 'all'"
-          >
-            全部 <span>{{ totalCount }}</span>
           </button>
           <button
+            ref="folderBtnRef"
             type="button"
-            class="bucket-pill"
-            :class="{ active: filterMode === 'uncategorized', 'drop-over': dropTargetKey === '__uncat_pill__' }"
-            @click="filterMode = 'uncategorized'"
-            @dragover="onZoneDragOver('__uncat_pill__', $event)"
-            @dragleave="onZoneDragLeave('__uncat_pill__')"
-            @drop="onZoneDrop(null, $event)"
+            class="icon-btn"
+            data-testid="voice-new-folder"
+            aria-label="新建文件夹"
+            title="新建文件夹"
+            :aria-expanded="folderPopoverOpen"
+            @click="folderPopoverOpen = !folderPopoverOpen"
           >
-            未分类 <span>{{ uncategorizedCount }}</span>
-          </button>
-          <button
-            type="button"
-            class="new-folder-btn"
-            @click="creatingFolder = !creatingFolder"
-          >
-            + 文件夹
+            <i class="ri-folder-add-line" aria-hidden="true" />
           </button>
         </div>
-
-        <!-- Inline Create Folder Form -->
-        <form v-if="creatingFolder" class="new-folder-form" @submit.prevent="handleCreateFolder">
-          <input
-            v-model="newFolderName"
-            type="text"
-            placeholder="输入文件夹名，回车创建"
-            maxlength="80"
-            aria-label="新文件夹名称"
-            :disabled="savingFolder"
-            autofocus
-          />
-          <WaoButton type="submit" variant="primary" size="small" :loading="savingFolder" :disabled="!newFolderName.trim()">
-            创建
-          </WaoButton>
-        </form>
       </header>
+
+      <label class="sidebar-search">
+        <i class="ri-search-line" aria-hidden="true" />
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="搜索标题或原文..."
+          aria-label="搜索标题或原文"
+          maxlength="120"
+        />
+      </label>
 
       <!-- List Body -->
       <div v-scroll-indicator class="sidebar-body">
@@ -1080,58 +851,57 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="loadingList && !recordings.length" class="sidebar-loading">
-          正在加载录音纪要…
+          正在加载…
         </div>
 
         <template v-else>
-          <!-- Uncategorized Section -->
-          <section
-            v-if="filterMode === 'uncategorized' || uncategorizedRecordings.length > 0"
-            class="folder-group"
-            :class="{ 'drop-over': dropTargetKey === '__uncat__' }"
-            @dragover="onZoneDragOver('__uncat__', $event)"
-            @dragleave="onZoneDragLeave('__uncat__')"
-            @drop="onZoneDrop(null, $event)"
-          >
-            <div class="folder-head" @click="collapsedFolders['__uncat__'] = !collapsedFolders['__uncat__']">
-              <i :class="collapsedFolders['__uncat__'] ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
-              <i class="ri-inbox-2-line" aria-hidden="true" />
-              <span class="folder-name">未分类</span>
-              <span class="folder-cnt">{{ uncategorizedRecordings.length }}</span>
-            </div>
-            <div v-show="!collapsedFolders['__uncat__']" class="folder-items">
-              <div v-if="!uncategorizedRecordings.length" class="folder-empty">
-                全部录音已归类整理完毕
-              </div>
-              <button
-                v-for="item in uncategorizedRecordings"
-                :key="item.id"
-                type="button"
-                class="rec-card"
-                :class="{ active: item.id === activeId }"
-                draggable="true"
-                @click="selectRecording(item.id)"
-                @dragstart="onCardDragStart(item.id, $event)"
-                @dragend="onCardDragEnd"
-              >
-                <span class="rec-title">{{ item.title }}</span>
-                <span class="rec-meta">
-                  <span>{{ formatRecordedTime(item.recordedAt) }}</span>
-                  <span>· {{ formatDurationMs(item.durationMs) }}</span>
-                  <span v-if="item.externalVersion > 1" class="mini-chip primary">v{{ item.externalVersion }}</span>
-                  <span v-if="item.userEdited" class="mini-chip warning">已保护</span>
-                  <span v-if="item.archivedDocId" class="mini-chip success">已归档</span>
-                </span>
-              </button>
-            </div>
-          </section>
+          <!-- 无自定义文件夹：直接平铺 -->
+          <div v-if="!hasCustomFolders" class="flat-list" data-testid="voice-flat-list">
+            <VoiceRecordingCard
+              v-for="item in recordings"
+              :key="item.id"
+              :item="item"
+              :active="item.id === activeId"
+              @select="selectRecording(item.id)"
+              @dragstart="onCardDragStart(item.id, $event)"
+              @dragend="onCardDragEnd"
+            />
+          </div>
 
-          <!-- Custom Folders Tree -->
-          <template v-if="filterMode === 'all'">
+          <!-- 有自定义文件夹：未分类 + 文件夹分组 -->
+          <template v-else>
+            <section
+              v-if="showUncategorizedGroup"
+              class="folder-group"
+              data-testid="voice-group-uncategorized"
+              :class="{ 'drop-over': dropTargetKey === '__uncat__' }"
+              @dragover="onZoneDragOver('__uncat__', $event)"
+              @dragleave="onZoneDragLeave('__uncat__')"
+              @drop="onZoneDrop(null, $event)"
+            >
+              <div class="folder-head" @click="collapsedFolders['__uncat__'] = !collapsedFolders['__uncat__']">
+                <i :class="collapsedFolders['__uncat__'] ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
+                <span class="folder-name">未分类</span>
+                <span class="folder-cnt">{{ uncategorizedRecordings.length }}</span>
+              </div>
+              <div v-show="!collapsedFolders['__uncat__']" class="folder-items">
+                <VoiceRecordingCard
+                  v-for="item in uncategorizedRecordings"
+                  :key="item.id"
+                  :item="item"
+                  :active="item.id === activeId"
+                  @select="selectRecording(item.id)"
+                  @dragstart="onCardDragStart(item.id, $event)"
+                  @dragend="onCardDragEnd"
+                />
+              </div>
+            </section>
+
             <section
               v-for="(folder, idx) in folders"
               :key="folder.id"
               class="folder-group"
+              data-testid="voice-group-folder"
               :class="{ 'drop-over': dropTargetKey === folder.id }"
               @dragover="onZoneDragOver(folder.id, $event)"
               @dragleave="onZoneDragLeave(folder.id)"
@@ -1139,7 +909,6 @@ onBeforeUnmount(() => {
             >
               <div class="folder-head" @click="collapsedFolders[folder.id] = !collapsedFolders[folder.id]">
                 <i :class="collapsedFolders[folder.id] ? 'ri-arrow-right-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
-                <i class="ri-folder-3-line" aria-hidden="true" />
                 <input
                   v-if="renamingFolderId === folder.id"
                   v-model="renamingFolderName"
@@ -1189,7 +958,7 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="folder-op-btn danger"
-                    title="无损删除文件夹（录音退回未分类）"
+                    title="删除文件夹（录音回到未分类）"
                     aria-label="删除文件夹"
                     @click="confirmDeleteFolder(folder)"
                   >
@@ -1199,272 +968,284 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-show="!collapsedFolders[folder.id]" class="folder-items">
-                <div v-if="!(recordingsByFolder.get(folder.id) ?? []).length" class="folder-empty">
-                  拖入录音卡片即可归类到此
-                </div>
-                <button
+                <VoiceRecordingCard
                   v-for="item in recordingsByFolder.get(folder.id) ?? []"
                   :key="item.id"
-                  type="button"
-                  class="rec-card"
-                  :class="{ active: item.id === activeId }"
-                  draggable="true"
-                  @click="selectRecording(item.id)"
+                  :item="item"
+                  :active="item.id === activeId"
+                  @select="selectRecording(item.id)"
                   @dragstart="onCardDragStart(item.id, $event)"
                   @dragend="onCardDragEnd"
-                >
-                  <span class="rec-title">{{ item.title }}</span>
-                  <span class="rec-meta">
-                    <span>{{ formatRecordedTime(item.recordedAt) }}</span>
-                    <span>· {{ formatDurationMs(item.durationMs) }}</span>
-                    <span v-if="item.externalVersion > 1" class="mini-chip primary">v{{ item.externalVersion }}</span>
-                    <span v-if="item.userEdited" class="mini-chip warning">已保护</span>
-                    <span v-if="item.archivedDocId" class="mini-chip success">已归档</span>
-                  </span>
-                </button>
+                />
               </div>
             </section>
           </template>
 
           <WaoEmptyState
-            v-if="!recordings.length && !folders.length"
+            v-if="!recordings.length && !hasCustomFolders"
             icon="ri-mic-line"
-            title="还没有录音纪要"
-            :description="emptyListDescription"
-          >
-            <template #actions>
-              <WaoButton variant="primary" size="small" @click="importOpen = true">
-                + 粘贴 / 导入 JSON
-              </WaoButton>
-            </template>
-          </WaoEmptyState>
+            :title="searchQuery.trim() ? '没有找到相关录音' : '还没有录音纪要'"
+            :description="searchQuery.trim() ? '换个关键词试试。' : emptyListDescription"
+          />
         </template>
       </div>
 
-      <footer class="sidebar-foot">
-        拖拽卡片进文件夹即可分类 · 删目录自动无损退回未分类
-      </footer>
+      <!-- 同步状态弹层（平时零文字占位） -->
+      <WaoPopover
+        v-if="syncOpen && syncBtnRef"
+        :anchor="syncBtnRef"
+        align-start
+        width="min(280px, calc(100vw - 16px))"
+        aria-label="同步状态"
+        data-testid="voice-sync-popover"
+        @close="syncOpen = false"
+      >
+        <div class="sync-pop">
+          <div class="sync-pop-status">
+            <span class="sync-dot" :class="{ active: syncReady, syncing: isMacSyncing }" aria-hidden="true" />
+            <span class="sync-pop-text">{{ macSyncStatusText }}</span>
+          </div>
+          <div v-if="macSyncStatus?.error" class="sync-pop-error" role="status">{{ macSyncStatus.error }}</div>
+          <div class="sync-pop-actions">
+            <WaoButton
+              variant="secondary"
+              size="small"
+              data-testid="voice-sync-toggle"
+              :disabled="macSyncBusy || !macSyncStatus?.directoryFound"
+              @click="toggleMacSync"
+            >
+              {{ macSyncStatus?.enabled ? '暂停同步' : '恢复同步' }}
+            </WaoButton>
+            <WaoButton
+              variant="secondary"
+              size="small"
+              data-testid="voice-sync-rescan"
+              :disabled="macSyncBusy || !macSyncStatus?.directoryFound"
+              @click="triggerMacHistoryImport()"
+            >
+              重新扫描本机
+            </WaoButton>
+          </div>
+          <div v-if="macSyncStatus?.directoryFound" class="sync-pop-hint" data-testid="voice-sync-hint">
+            <span class="keys">按 <kbd>Fn</kbd> + <kbd>A</kbd></span>
+            <span>{{ shortcutHintText }}</span>
+          </div>
+        </div>
+      </WaoPopover>
+
+      <!-- 新建文件夹弹层 -->
+      <WaoPopover
+        v-if="folderPopoverOpen && folderBtnRef"
+        :anchor="folderBtnRef"
+        align-start
+        width="min(260px, calc(100vw - 16px))"
+        aria-label="新建文件夹"
+        data-testid="voice-folder-popover"
+        @close="folderPopoverOpen = false"
+      >
+        <form class="folder-pop" @submit.prevent="handleCreateFolder">
+          <input
+            v-model="newFolderName"
+            type="text"
+            placeholder="文件夹名称"
+            maxlength="80"
+            aria-label="新文件夹名称"
+            :disabled="savingFolder"
+            autofocus
+          />
+          <WaoButton type="submit" variant="primary" size="small" :loading="savingFolder" :disabled="!newFolderName.trim()">
+            创建
+          </WaoButton>
+        </form>
+      </WaoPopover>
     </aside>
 
-    <!-- Right Column: 4-in-1 Detail Workspace -->
-    <section class="voice-detail" aria-label="录音纪要工作区">
+    <!-- Right Column: 单行顶栏 + 满屏阅读区 -->
+    <section class="voice-detail" aria-label="录音纪要阅读区">
       <WaoEmptyState
         v-if="!detail && !loadingDetail"
         icon="ri-mic-line"
-        :title="detailError ? '加载失败' : '选择或导入一条录音纪要'"
+        :title="detailError ? '加载失败' : '选择一条录音纪要'"
         :description="detailEmptyDescription"
       >
-        <template #actions>
-          <WaoButton v-if="detailError && activeId" variant="secondary" @click="selectRecording(activeId)">
-            重试读取
-          </WaoButton>
-          <WaoButton v-else variant="primary" @click="importOpen = true">
-            + 粘贴原文 / 导入 JSON
-          </WaoButton>
+        <template v-if="detailError && activeId" #actions>
+          <WaoButton variant="secondary" @click="selectRecording(activeId)">重试读取</WaoButton>
         </template>
       </WaoEmptyState>
 
       <div v-else-if="loadingDetail && !detail" class="detail-loading">
-        正在读取录音纪要…
+        正在读取…
       </div>
 
       <template v-else-if="detail">
-        <!-- Detail Top Header -->
-        <header class="detail-top">
-          <div class="detail-title-bar">
+        <header class="detail-bar" data-testid="voice-detail-bar">
+          <div class="view-tabs" role="tablist" aria-label="视图切换">
+            <button
+              type="button"
+              role="tab"
+              class="v-tab"
+              :class="{ active: activeTab === 'raw' }"
+              :aria-selected="activeTab === 'raw'"
+              @click="activeTab = 'raw'"
+            >总结</button>
+            <button
+              type="button"
+              role="tab"
+              class="v-tab"
+              :class="{ active: activeTab === 'edit' }"
+              :aria-selected="activeTab === 'edit'"
+              @click="activeTab = 'edit'"
+            >可编辑</button>
+            <button
+              type="button"
+              role="tab"
+              class="v-tab"
+              :class="{ active: activeTab === 'asr' }"
+              :aria-selected="activeTab === 'asr'"
+              @click="activeTab = 'asr'"
+            >原文</button>
+          </div>
+
+          <div class="detail-bar-right">
+            <span class="detail-meta" data-testid="voice-detail-meta">{{ detailMetaLine }}</span>
+            <select
+              v-if="hasCustomFolders"
+              class="folder-move-select"
+              :value="detail.folderId ?? ''"
+              aria-label="移动到文件夹"
+              @change="moveRecordingToFolder(detail.id, ($event.target as HTMLSelectElement).value || null)"
+            >
+              <option value="">未分类</option>
+              <option v-for="f in folders" :key="f.id" :value="f.id">{{ f.name }}</option>
+            </select>
+            <WaoButton
+              variant="ghost"
+              size="small"
+              class="archive-btn"
+              data-testid="voice-archive"
+              @click="archiveOpen = true"
+            >
+              {{ detail.archivedDocId ? '再次归档' : '归档' }}
+            </WaoButton>
+            <button
+              ref="moreBtnRef"
+              type="button"
+              class="icon-btn"
+              data-testid="voice-more"
+              aria-label="更多"
+              title="更多"
+              aria-haspopup="menu"
+              :aria-expanded="moreMode !== ''"
+              @click="moreMode = moreMode ? '' : 'menu'"
+            >
+              <i class="ri-more-fill" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <WaoPopover
+          v-if="moreMode && moreBtnRef"
+          :anchor="moreBtnRef"
+          :width="moreMode === 'rename' ? 'min(300px, calc(100vw - 16px))' : '180px'"
+          aria-label="更多操作"
+          data-testid="voice-more-popover"
+          @close="moreMode = ''"
+        >
+          <div v-if="moreMode === 'menu'" class="more-menu" role="menu">
+            <button type="button" role="menuitem" class="more-item" @click="openRename">
+              <i class="ri-edit-line" aria-hidden="true" />重命名标题
+            </button>
+            <button type="button" role="menuitem" class="more-item" @click="copyTranscript">
+              <i class="ri-file-copy-line" aria-hidden="true" />复制原文
+            </button>
+            <button v-if="detail.archivedDocId" type="button" role="menuitem" class="more-item" @click="openArchivedDoc">
+              <i class="ri-links-line" aria-hidden="true" />查看已归档文档
+            </button>
+            <button type="button" role="menuitem" class="more-item danger" @click="confirmDeleteCurrentRecording">
+              <i class="ri-delete-bin-line" aria-hidden="true" />删除纪要
+            </button>
+          </div>
+          <form v-else class="folder-pop" @submit.prevent="saveTitleIfChanged">
             <input
               v-model="editableTitle"
-              class="detail-title-input"
               type="text"
               maxlength="255"
               aria-label="录音纪要标题"
               :disabled="savingTitle"
-              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              @blur="saveTitleIfChanged"
+              autofocus
             />
-            <div class="detail-top-actions">
-              <select
-                class="folder-move-select"
-                :value="detail.folderId ?? ''"
-                aria-label="移动到文件夹"
-                @change="moveRecordingToFolder(detail.id, ($event.target as HTMLSelectElement).value || null)"
-              >
-                <option value="">文件夹：未分类</option>
-                <option v-for="f in folders" :key="f.id" :value="f.id">文件夹：{{ f.name }}</option>
-              </select>
-
-              <WaoButton
-                v-if="detail.archivedDocId"
-                variant="secondary"
-                size="small"
-                @click="openArchivedDoc"
-              >
-                <i class="ri-links-line" aria-hidden="true" />查看已归档文档
-              </WaoButton>
-              <WaoButton variant="primary" size="small" @click="archiveOpen = true">
-                <i class="ri-book-2-line" aria-hidden="true" />
-                {{ detail.archivedDocId ? '再次归档' : '归档到知识库' }}
-              </WaoButton>
-              <WaoButton
-                variant="ghost"
-                size="small"
-                aria-label="删除录音纪要"
-                @click="confirmDeleteCurrentRecording"
-              >
-                <i class="ri-delete-bin-line" aria-hidden="true" />
-              </WaoButton>
-            </div>
-          </div>
-
-          <div class="detail-tabs-row">
-            <div class="view-tabs" role="tablist" aria-label="录音纪要视图切换">
-              <button
-                type="button"
-                role="tab"
-                class="v-tab"
-                :class="{ active: activeTab === 'raw' }"
-                :aria-selected="activeTab === 'raw'"
-                @click="activeTab = 'raw'"
-              >
-                <i class="ri-file-text-line" aria-hidden="true" />原版总结
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="v-tab"
-                :class="{ active: activeTab === 'wao' }"
-                :aria-selected="activeTab === 'wao'"
-                @click="activeTab = 'wao'"
-              >
-                <i class="ri-sparkling-2-line" aria-hidden="true" />WAO 定制分析
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="v-tab"
-                :class="{ active: activeTab === 'edit' }"
-                :aria-selected="activeTab === 'edit'"
-                @click="activeTab = 'edit'"
-              >
-                <i class="ri-edit-box-line" aria-hidden="true" />可编辑文档
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="v-tab"
-                :class="{ active: activeTab === 'asr' }"
-                :aria-selected="activeTab === 'asr'"
-                @click="activeTab = 'asr'"
-              >
-                <i class="ri-mic-line" aria-hidden="true" />转写原文
-              </button>
-            </div>
-
-            <span class="detail-meta-inline">{{ detailMetaLine }}</span>
-          </div>
-        </header>
-
-        <!-- Detail Scroll Body -->
-        <div v-scroll-indicator class="detail-body">
-          <!-- Version Protection Notice Banner -->
-          <div v-if="showProtectionNotice" class="protection-banner" role="status">
-            <span class="protection-banner-text">
-              <i class="ri-shield-check-line" aria-hidden="true" />
-              检测到继续录音更新（v{{ detail.externalVersion }}）：原文与原版总结已同步，<strong>你的手改正文已安全保留未被覆盖</strong>，可按需重跑 WAO 分析。
-            </span>
-            <WaoButton
-              variant="secondary"
-              size="small"
-              @click="dismissedNoticeKeys[`${detail.id}:${detail.externalVersion}`] = true"
-            >
-              知道了
+            <WaoButton type="submit" variant="primary" size="small" :loading="savingTitle" :disabled="!editableTitle.trim()">
+              保存
             </WaoButton>
-          </div>
+          </form>
+        </WaoPopover>
 
-          <!-- Tab 1: Raw Sandboxed Recap -->
+        <!-- 阅读区：总结 Tab 铺满整个右栏，单滚动条 -->
+        <div
+          v-scroll-indicator
+          class="detail-body"
+          :class="{ 'is-bleed': activeTab === 'raw' }"
+          data-testid="voice-detail-body"
+        >
           <VoiceRecapSandboxFrame
             v-if="activeTab === 'raw'"
             :raw-html="detail.rawHtml"
-            :version="detail.externalVersion"
             :title="detail.title"
             @switch-tab="activeTab = $event"
           />
 
-          <!-- Tab 2: WAO Modular Analysis Cards -->
-          <VoiceAnalysisCards
-            v-else-if="activeTab === 'wao'"
-            :title="detail.title"
-            :meta-line="detailMetaLine"
-            :analysis-json="detail.waoAnalysisJson"
-            :selected-template-id="selectedTemplateId"
-            :custom-templates="customTemplates"
-            :analyzing="analyzing"
-            :analyze-error="analyzeError"
-            :saving-inline="savingInline"
-            :converting-action-id="convertingActionId"
-            :user-edited="detail.userEdited"
-            @update:selected-template-id="handleSelectTemplate($event)"
-            @analyze="handleRunAnalyze"
-            @open-templates="templatesOpen = true"
-            @save-analysis="handleSaveInlineAnalysis"
-            @convert-todo="handleConvertActionTodo"
-            @open-todo="openTodoTask"
-          />
-
-          <!-- Tab 3: Editable Markdown Document -->
-          <div v-else-if="activeTab === 'edit'" class="editor-shell">
-            <div class="editor-bar">
-              <div class="editor-status">
-                <span v-if="detail.userEdited" class="protection-chip">
-                  <i class="ri-shield-keyhole-line" aria-hidden="true" />已开启手改防覆盖保护
-                </span>
-                <span v-else class="editor-hint">
-                  首次由原版/分析自动预填，点击保存后自动开启防覆盖保护
-                </span>
-              </div>
-              <div class="editor-bar-actions">
-                <WaoButton
-                  v-if="parsedAnalysis"
-                  variant="ghost"
-                  size="small"
-                  @click="fillEditableFromAnalysis"
-                >
-                  从定制分析填充
-                </WaoButton>
-                <WaoButton
-                  variant="secondary"
-                  size="small"
-                  @click="editablePreviewMode = !editablePreviewMode"
-                >
-                  {{ editablePreviewMode ? '返回编辑' : '预览排版' }}
-                </WaoButton>
-                <WaoButton
-                  variant="primary"
-                  size="small"
-                  :loading="savingEditable"
-                  @click="saveEditableMarkdown"
-                >
-                  {{ editableMdDirty ? '保存正文*' : '保存正文' }}
-                </WaoButton>
-              </div>
+          <!-- 可编辑 -->
+          <div v-else-if="activeTab === 'edit'" class="editor-wrap">
+            <div v-if="showProtectionNotice" class="protection-banner" role="status">
+              <span class="protection-banner-text">
+                <i class="ri-shield-check-line" aria-hidden="true" />
+                收到继续录音的更新：原文和总结已同步，<strong>你修改过的正文已保留，没有被覆盖</strong>。
+              </span>
+              <WaoButton
+                variant="secondary"
+                size="small"
+                @click="dismissedNoticeKeys[`${detail.id}:${detail.externalVersion}`] = true"
+              >
+                知道了
+              </WaoButton>
             </div>
 
-            <div
-              v-if="editablePreviewMode"
-              class="markdown-preview"
-              v-html="renderedMarkdownHtml"
-            />
-            <textarea
-              v-else
-              v-model="editableMdDraft"
-              class="markdown-textarea"
-              aria-label="可编辑 Markdown 正文"
-              placeholder="在这里自由删改、批注与整理最终归档文档…"
-              @input="editableMdDirty = true"
-            />
+            <div class="editor-shell">
+              <div class="editor-bar">
+                <div class="editor-status">
+                  <span v-if="detail.userEdited" class="protection-chip">
+                    <i class="ri-shield-keyhole-line" aria-hidden="true" />你的修改不会被后续更新覆盖
+                  </span>
+                  <span v-else class="editor-hint">已根据总结预填，保存后你的修改将受到保护</span>
+                </div>
+                <div class="editor-bar-actions">
+                  <WaoButton variant="ghost" size="small" @click="editablePreviewMode = !editablePreviewMode">
+                    {{ editablePreviewMode ? '返回编辑' : '预览排版' }}
+                  </WaoButton>
+                  <WaoButton
+                    variant="primary"
+                    size="small"
+                    :loading="savingEditable"
+                    @click="saveEditableMarkdown"
+                  >
+                    {{ editableMdDirty ? '保存正文*' : '保存正文' }}
+                  </WaoButton>
+                </div>
+              </div>
+
+              <div v-if="editablePreviewMode" class="markdown-preview" v-html="renderedMarkdownHtml" />
+              <textarea
+                v-else
+                v-model="editableMdDraft"
+                class="markdown-textarea"
+                aria-label="可编辑正文"
+                placeholder="在这里自由删改、批注并整理成稿…"
+                @input="editableMdDirty = true"
+              />
+            </div>
           </div>
 
-          <!-- Tab 4: Transcript with Safe Highlight Search -->
+          <!-- 原文 -->
           <div v-else class="transcript-shell">
             <div class="transcript-toolbar">
               <label class="transcript-search">
@@ -1472,19 +1253,19 @@ onBeforeUnmount(() => {
                 <input
                   v-model="transcriptQuery"
                   type="search"
-                  placeholder="在转写原文中检索关键词…"
-                  aria-label="在转写原文中检索关键词"
+                  placeholder="在原文中搜索关键词…"
+                  aria-label="在原文中搜索关键词"
                 />
               </label>
               <div v-if="transcriptQuery.trim()" class="match-nav">
                 <span class="match-count">
-                  {{ transcriptMatchCount ? `${activeMatchIdx + 1} / ${transcriptMatchCount}` : '0 处命中' }}
+                  {{ transcriptMatchCount ? `${activeMatchIdx + 1} / ${transcriptMatchCount}` : '无结果' }}
                 </span>
                 <WaoButton
                   variant="ghost"
                   size="small"
                   :disabled="!transcriptMatchCount"
-                  aria-label="上一处命中"
+                  aria-label="上一处"
                   @click="jumpTranscriptMatch(-1)"
                 >
                   <i class="ri-arrow-up-s-line" aria-hidden="true" />
@@ -1493,18 +1274,19 @@ onBeforeUnmount(() => {
                   variant="ghost"
                   size="small"
                   :disabled="!transcriptMatchCount"
-                  aria-label="下一处命中"
+                  aria-label="下一处"
                   @click="jumpTranscriptMatch(1)"
                 >
                   <i class="ri-arrow-down-s-line" aria-hidden="true" />
                 </WaoButton>
               </div>
-              <WaoButton variant="secondary" size="small" @click="copyTranscript">
+              <WaoButton variant="secondary" size="small" data-testid="voice-copy-all" @click="copyTranscript">
                 <i class="ri-file-copy-line" aria-hidden="true" />复制全文
               </WaoButton>
             </div>
 
             <div class="transcript-content">
+              <p v-if="!highlightedParagraphs.length" class="transcript-empty">这条纪要暂无原文。</p>
               <p v-for="(segs, pIdx) in highlightedParagraphs" :key="pIdx" class="transcript-p">
                 <template v-for="(seg, sIdx) in segs" :key="sIdx">
                   <mark
@@ -1523,26 +1305,13 @@ onBeforeUnmount(() => {
     </section>
 
     <VoiceRecordingDialogs
-      :import-open="importOpen"
       :archive-open="archiveOpen"
-      :templates-open="templatesOpen"
-      :folders="folders"
       :editable-kbs="editableKbs"
       :default-archive-title="detail?.title ?? ''"
-      :has-analysis="Boolean(parsedAnalysis)"
-      :custom-templates="customTemplates"
-      :submitting-import="submittingImport"
       :submitting-archive="submittingArchive"
-      :submitting-templates="submittingTemplates"
-      :import-error="importError"
       :archive-error="archiveError"
-      :templates-error="templatesError"
-      @close-import="importOpen = false"
       @close-archive="archiveOpen = false"
-      @close-templates="templatesOpen = false"
-      @submit-import="handleSubmitImport"
       @submit-archive="handleSubmitArchive"
-      @submit-templates="handleSubmitTemplates"
     />
     <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
   </div>
@@ -1572,185 +1341,82 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-.sidebar-head {
-  padding: 12px 12px 10px;
-  border-bottom: 1px solid var(--wao-line);
-  display: flex;
-  flex-direction: column;
-  gap: var(--wao-space-1);
-  flex-shrink: 0;
-}
-
-.sidebar-title-row {
+.sidebar-top {
+  flex: 0 0 48px;
+  height: 48px;
+  padding: 0 8px 0 14px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
 }
 
 .sidebar-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
   font-size: var(--wao-font-section);
   font-weight: var(--wao-weight-heading);
+}
+
+.sidebar-total {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-body);
+  color: var(--wao-text-weak);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-section);
+  cursor: pointer;
+}
+
+.icon-btn:hover,
+.icon-btn[aria-expanded='true'] {
+  background: var(--wao-bg-hover);
   color: var(--wao-text);
 }
 
-.privacy-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-sub-2);
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-
-.import-trigger {
-  margin-left: auto;
-}
-
-.mac-sync-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: var(--wao-radius-control);
-  background: var(--wao-primary-tint);
-  border: 1px solid var(--wao-primary-line);
-}
-
-.mac-sync-bar.is-unavailable {
-  background: var(--wao-bg-sub);
-  border-color: var(--wao-line);
-}
-
-.mac-sync-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-2);
-  min-width: 0;
-}
-
-.sync-indicator {
-  width: 7px;
-  height: 7px;
+.sync-dot {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--wao-text-weak);
   flex-shrink: 0;
 }
 
-.sync-indicator.active {
+.sync-dot.active {
   background: var(--wao-success);
 }
 
-.sync-indicator.syncing {
+.sync-dot.syncing {
   background: var(--wao-primary);
 }
 
-.mac-sync-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mac-rescan-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border-radius: var(--wao-radius-checkbox);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wao-text-3);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.mac-rescan-btn:hover:not(:disabled) {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-}
-
-.sync-toggle {
-  padding: 2px 8px;
-  border-radius: var(--wao-radius-pill);
-  border: 1px solid var(--wao-primary-line);
-  background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.sync-toggle:disabled,
-.mac-rescan-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.mac-shortcut-hint {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--wao-divider);
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-  line-height: 1.4;
-  min-width: 0;
-}
-
-.mac-shortcut-keys {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-  color: var(--wao-text-2);
-}
-
-.mac-shortcut-hint kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  padding: 0 4px;
-  border: 1px solid var(--wao-line-strong);
-  border-radius: var(--wao-radius-checkbox);
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  font-family: inherit;
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  line-height: 1.45;
-}
-
-.mac-shortcut-desc {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mac-sync-error {
-  font-size: var(--wao-font-caption);
-  color: var(--wao-danger-strong);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .sidebar-search {
+  flex: 0 0 32px;
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
+  height: 32px;
+  margin: 0 10px 8px;
   padding: 0 10px;
   border-radius: var(--wao-radius-control);
   border: 1px solid var(--wao-line-control);
@@ -1773,90 +1439,25 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-help);
 }
 
-.bucket-strip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.bucket-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: var(--wao-radius-pill);
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-}
-
-.bucket-pill:hover {
-  background: var(--wao-bg-hover);
-  color: var(--wao-text);
-}
-
-.bucket-pill.active {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary-line);
-  color: var(--wao-primary-text);
-  font-weight: var(--wao-weight-heading);
-}
-
-.bucket-pill.drop-over {
-  background: var(--wao-primary-soft-2);
-  border-color: var(--wao-primary);
-  color: var(--wao-primary-text);
-}
-
-.bucket-pill span {
-  font-variant-numeric: tabular-nums;
-}
-
-.new-folder-btn {
-  margin-left: auto;
-  padding: 3px 8px;
-  border-radius: var(--wao-radius-pill);
-  border: 1px dashed var(--wao-line-strong);
-  background: transparent;
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  cursor: pointer;
-}
-
-.new-folder-btn:hover {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary);
-}
-
-.new-folder-form {
-  display: flex;
-  gap: 6px;
-}
-
-.new-folder-form input {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 8px;
-  border-radius: var(--wao-radius-control);
-  border: 1px solid var(--wao-primary);
-  background: var(--wao-bg-card);
-  color: var(--wao-text);
-  font-size: var(--wao-font-help);
-  outline: none;
-}
-
 .sidebar-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--wao-space-1);
+  padding: 0 6px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+}
+
+.flat-list,
+.folder-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.folder-items {
+  padding-left: 8px;
 }
 
 .sidebar-error,
@@ -1983,97 +1584,119 @@ onBeforeUnmount(() => {
   color: var(--wao-danger-strong);
 }
 
-.folder-items {
-  padding-left: 10px;
+/* 弹层内部 */
+.sync-pop {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 10px;
+  padding: 4px;
 }
 
-.folder-empty {
-  padding: 6px 8px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-}
-
-.rec-card {
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: var(--wao-radius-control);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wao-text);
+.sync-pop-status {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  cursor: grab;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
-}
-
-.rec-card:active {
-  cursor: grabbing;
-}
-
-.rec-card:hover {
-  background: var(--wao-bg-hover);
-}
-
-.rec-card.active {
-  background: var(--wao-primary-soft);
-  border-color: var(--wao-primary-line);
-}
-
-.rec-title {
+  align-items: center;
+  gap: 8px;
   font-size: var(--wao-font-help);
-  font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
-  line-height: 1.4;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
-.rec-meta {
+.sync-pop-error {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-danger-strong);
+}
+
+.sync-pop-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-  font-variant-numeric: tabular-nums;
+  gap: 6px;
 }
 
-.mini-chip {
-  padding: 1px 6px;
+.sync-pop-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wao-divider);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.5;
+}
+
+.sync-pop-hint .keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--wao-text-2);
+}
+
+.sync-pop-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--wao-line-strong);
   border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-family: inherit;
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
 }
 
-.mini-chip.primary {
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
+.folder-pop {
+  display: flex;
+  gap: 6px;
+  padding: 2px;
 }
 
-.mini-chip.warning {
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+.folder-pop input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  outline: none;
 }
 
-.mini-chip.success {
-  background: var(--wao-success-bg);
-  color: var(--wao-success-strong);
+.folder-pop input:focus {
+  border-color: var(--wao-primary);
 }
 
-.sidebar-foot {
+.more-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
   padding: 7px 10px;
-  border-top: 1px solid var(--wao-line);
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-  text-align: center;
-  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-help);
+  text-align: left;
+  cursor: pointer;
+}
+
+.more-item:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.more-item.danger:hover {
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
 }
 
 /* -------- Right Detail Workspace -------- */
@@ -2084,6 +1707,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: var(--wao-bg-card);
 }
 
 .detail-loading {
@@ -2093,87 +1717,28 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-body);
 }
 
-.detail-top {
+.detail-bar {
+  flex: 0 0 48px;
+  height: 48px;
+  padding: 0 14px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
   background: var(--wao-bg-card);
   border-bottom: 1px solid var(--wao-line);
-  padding: 12px 18px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.detail-title-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
-}
-
-.detail-title-input {
-  flex: 1 1 240px;
-  min-width: 0;
-  padding: 4px 8px;
-  border-radius: var(--wao-radius-control);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wao-text);
-  font-size: var(--wao-font-section);
-  font-weight: var(--wao-weight-heading);
-  line-height: var(--wao-line-heading);
-}
-
-.detail-title-input:hover {
-  background: var(--wao-bg-hover);
-}
-
-.detail-title-input:focus {
-  outline: none;
-  background: var(--wao-bg-card);
-  border-color: var(--wao-primary);
-}
-
-.detail-top-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--wao-space-1);
-}
-
-.folder-move-select {
-  min-height: 30px;
-  padding: 3px 9px;
-  border-radius: var(--wao-radius-control);
-  border: 1px solid var(--wao-line-control);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-2);
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-}
-
-.detail-tabs-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
 }
 
 .view-tabs {
   display: inline-flex;
-  flex-wrap: wrap;
-  gap: 3px;
+  gap: 2px;
   padding: 3px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-segment-track);
 }
 
 .v-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
+  padding: 4px 14px;
   border: 0;
   border-radius: var(--wao-radius-control-inner);
   background: transparent;
@@ -2194,10 +1759,34 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-card-hover);
 }
 
-.detail-meta-inline {
+.detail-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.detail-meta {
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.folder-move-select {
+  height: 28px;
+  max-width: 120px;
+  padding: 0 8px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+
+.archive-btn {
+  color: var(--wao-text-2);
 }
 
 .detail-body {
@@ -2205,12 +1794,24 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow-y: auto;
   padding: 18px 22px 28px;
+  background: var(--wao-bg-sub);
+}
+
+.detail-body.is-bleed {
+  padding: 0;
+  background: var(--wao-bg-card);
+}
+
+.editor-wrap {
+  max-width: 880px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .protection-banner {
-  max-width: 860px;
-  margin: 0 auto 14px;
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-warning-bg);
   border: 1px solid var(--wao-warning-line);
@@ -2231,8 +1832,6 @@ onBeforeUnmount(() => {
 
 /* Editable Document */
 .editor-shell {
-  max-width: 820px;
-  margin-inline: auto;
   background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
@@ -2242,8 +1841,7 @@ onBeforeUnmount(() => {
 }
 
 .editor-bar {
-  padding: 10px 14px;
-  background: var(--wao-bg-sub);
+  padding: 8px 12px;
   border-bottom: 1px solid var(--wao-line);
   display: flex;
   flex-wrap: wrap;
@@ -2278,7 +1876,6 @@ onBeforeUnmount(() => {
 
 .editor-bar-actions {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -2322,7 +1919,7 @@ onBeforeUnmount(() => {
 
 /* Transcript */
 .transcript-shell {
-  max-width: 820px;
+  max-width: 880px;
   margin-inline: auto;
   background: var(--wao-bg-card);
   border: 1px solid var(--wao-line);
@@ -2345,7 +1942,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
+  min-height: 32px;
   padding: 0 10px;
   border-radius: var(--wao-radius-control);
   border: 1px solid var(--wao-line-control);
@@ -2395,6 +1992,12 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
+.transcript-empty {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+}
+
 .asr-mark {
   background: var(--wao-warning-bg);
   color: var(--wao-warning-strong);
@@ -2421,8 +2024,12 @@ onBeforeUnmount(() => {
     border-bottom: 1px solid var(--wao-line);
   }
 
-  .detail-body {
+  .detail-body:not(.is-bleed) {
     padding: 12px;
+  }
+
+  .detail-meta {
+    display: none;
   }
 }
 

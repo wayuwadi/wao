@@ -89,7 +89,7 @@ export const BUILTIN_VOICE_TEMPLATES: readonly VoiceAnalysisTemplate[] = [
   },
 ]
 
-const RESIZE_BRIDGE_SCRIPT = `<script>(function(){var last=0;var send=function(){try{var b=document.body;if(!b)return;var h=Math.ceil(b.getBoundingClientRect().height);if(h>0&&Math.abs(h-last)>=2&&window.parent){last=h;window.parent.postMessage({type:'voice-recorder:resize',height:h},'*');}}catch(e){}};if(typeof ResizeObserver!=='undefined'){try{var ro=new ResizeObserver(send);if(document.body)ro.observe(document.body);}catch(e){}}window.addEventListener('load',send);window.addEventListener('resize',send);document.addEventListener('click',function(){setTimeout(send,60);});setTimeout(send,40);setTimeout(send,240);})();</script>`
+const RESIZE_BRIDGE_SCRIPT = `<script>(function(){var last=0,grow=0,t0=Date.now(),raf=0;var send=function(){raf=0;try{var b=document.body;if(!b||!window.parent||document.readyState!=='complete')return;var h=Math.ceil(b.getBoundingClientRect().height);if(!(h>0)||Math.abs(h-last)<2)return;if(h>last){if(Date.now()-t0>3000){t0=Date.now();grow=0}grow++;if(grow>40)return}last=h;window.parent.postMessage({type:'voice-recorder:resize',height:h},'*')}catch(e){}};var queue=function(){if(!raf)raf=setTimeout(send,16)};if(typeof ResizeObserver!=='undefined'){try{var ro=new ResizeObserver(queue);if(document.body)ro.observe(document.body)}catch(e){}}window.addEventListener('load',queue);window.addEventListener('resize',queue);document.addEventListener('click',function(){setTimeout(queue,60)});setTimeout(queue,240)})();</script>`
 
 /**
  * 为微信输入法原版 HTML 注入严格离线 CSP（阻断外网脚本/图片/fetch）与安全自适应高度广播脚本。
@@ -99,7 +99,7 @@ export function buildSandboxedRecapHtml(rawHtml: string | null | undefined): str
   const source = (rawHtml ?? '').trim()
   if (!source) return ''
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${VOICE_SANDBOX_CSP}">`
-  const baseStyle = `<style>html,body{margin:0;height:auto!important;min-height:0!important;overflow-x:hidden;}</style>`
+  const baseStyle = `<style>html,body{margin:0;height:auto!important;min-height:0!important;overflow-x:hidden;}.min-h-screen,.h-screen{min-height:0!important;height:auto!important;}</style>`
   const headInject = `${cspMeta}${baseStyle}`
 
   let html = source
