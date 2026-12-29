@@ -971,7 +971,7 @@ onBeforeUnmount(() => {
   <ConfirmActionDialog v-if="confirmation" :action="confirmation" @close="dismissConfirmation" />
   <div ref="filesRoot" :class="catalog ? 'files wao-page-frame' : 'materials-root bounded-workspace'">
     <template v-if="catalog">
-    <div class="ftop">
+    <div class="ftop" data-tauri-drag-region="deep">
       <WaoButton variant="ghost" @click="catalog=false"><i class="ri-arrow-left-line" /> 全部资料</WaoButton>
       <div class="seg" role="group" aria-label="资源类型">
         <button

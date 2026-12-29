@@ -306,8 +306,8 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
       <slot name="tools" />
     </div>
 
-    <nav ref="menuRef" class="menu" aria-label="主菜单">
-      <div class="items">
+    <nav ref="menuRef" class="menu" data-tauri-drag-region="false" aria-label="主菜单">
+      <div class="items" data-tauri-drag-region="deep">
         <template v-for="id in menuItems" :key="id">
         <button class="item"
           :aria-expanded="canPreview(id) ? preview === id : undefined"
@@ -352,6 +352,7 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
           </div>
         </div>
       </div>
+      <div class="menu-drag-spacer" data-tauri-drag-region aria-hidden="true" />
     </nav>
     <WaoTimeStatusPill placement="sidebar" :compact="isCollapsed" />
     <DesktopUpdate v-if="localHost?.update" :host="localHost" :compact="isCollapsed" />
@@ -515,15 +516,22 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 
 .menu {
   flex: 1;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 0 8px;
 }
 .items {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 0 8px;
+}
+.menu-drag-spacer {
+  flex: 1 0 0;
+  min-height: 0;
 }
 .item {
   display: flex;

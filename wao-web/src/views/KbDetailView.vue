@@ -2042,7 +2042,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
     <div v-show="directoryVisible" id="kb-directory" ref="directoryPanel" class="side" :style="{ '--directory-width': `${directoryWidth}px` }" :role="isMobile ? 'dialog' : undefined" :aria-modal="isMobile ? true : undefined" aria-label="知识库目录" @keydown="navigationKeydown($event, 'directory')" @compositionstart="navigationComposition.start" @compositionend="navigationComposition.end">
       <button v-if="isMobile" type="button" class="mobile-directory-close" aria-label="关闭知识库目录" @click="closeDirectory"><i class="ri-close-line" aria-hidden="true" />关闭目录</button>
       <PaneResizeHandle v-if="!isMobile" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
-      <div class="side-kb">
+      <div class="side-kb" data-tauri-drag-region="deep">
         <div class="side-icon" :style="{ background: isColoredKnowledgeIcon(kb.icon) ? 'transparent' : kb.color }"><i :class="kb.icon" /></div>
         <WaoSelect class="kb-switch" size="compact" :model-value="kbId" :options="kbSwitchOptions" :title="kb.name" aria-label="切换知识库" @change="switchKb" />
         <ResourceMenu label="新增内容" icon="ri-add-line" :items="createItems" @select="createAction($event)" />
@@ -2134,10 +2134,10 @@ onBeforeUnmount(() => { workspaceGeneration++ })
     <!-- 文档区 -->
     <div ref="documentPane" class="document-pane" :inert="isMobile && mobileDirectoryOpen ? true : undefined" :class="{ 'content-narrow': contentWidth === 'narrow' && pageType === 'document', 'editor-workspace': pageType === 'spreadsheet' || pageType === 'drawing' }">
           <KnowledgeDocumentTabs v-if="!unifiedTabs && !editingPrivateNote" :hidden="focused" :panel-id="documentPanelId" />
-          <div v-if="!docId" class="directory-home-bar">
+          <div v-if="!docId" class="directory-home-bar" data-tauri-drag-region="deep">
             <button class="icon-act" title="复制知识库链接，仅有权限的成员可打开" aria-label="复制知识库链接" @click="copyLibraryLink"><i class="ri-links-line" /></button>
           </div>
-          <div v-if="doc" class="doc-bar">
+          <div v-if="doc" class="doc-bar" data-tauri-drag-region="deep">
             <nav class="doc-location" aria-label="文档所在目录" :title="docLocationTitle">
               <button type="button" class="ellip library-name breadcrumb-link" :title="kb.name" @click="goHome">{{ kb.name }}</button>
               <template v-for="item in docBreadcrumb" :key="item.key">
@@ -2189,8 +2189,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
               <button ref="shareTrigger" class="icon-act share-button" title="分享文档" aria-label="分享文档" aria-haspopup="menu" :aria-expanded="shareMenu" @click="moreMenuOpen = false; shareMenu = !shareMenu">
                 <i class="ri-share-forward-line" aria-hidden="true"></i>分享
               </button>
-              <div v-if="shareMenu" class="menu-mask" @click="shareMenu = false"></div>
-              <div v-if="shareMenu" ref="sharePanel" class="share-menu" aria-label="文档分享选项" @keydown="onDocumentMenuKeydown($event, 'share')">
+              <div v-if="shareMenu" class="menu-mask" data-tauri-drag-region="false" @click="shareMenu = false"></div>
+              <div v-if="shareMenu" ref="sharePanel" class="share-menu" data-tauri-drag-region="false" aria-label="文档分享选项" @keydown="onDocumentMenuKeydown($event, 'share')">
                 <div class="share-scope">
                   分享整篇{{ kb.notes ? '小记' : '文档' }} · 默认需登录，限时链接可免登录
                 </div>
@@ -2210,8 +2210,8 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             </div>
             <div class="doc-more-wrap" :class="{ 'has-save-error': saveFailed }">
               <button ref="moreTrigger" class="icon-act" title="更多文档操作" aria-label="更多文档操作" aria-haspopup="menu" :aria-expanded="moreMenuOpen" @click="shareMenu = false; moreMenuOpen = !moreMenuOpen"><i class="ri-more-fill"></i></button>
-              <div v-if="moreMenuOpen" class="menu-mask" @click="moreMenuOpen = false"></div>
-              <div v-if="moreMenuOpen" ref="morePanel" class="doc-more-menu" aria-label="更多文档操作" @keydown="onDocumentMenuKeydown($event, 'more')">
+              <div v-if="moreMenuOpen" class="menu-mask" data-tauri-drag-region="false" @click="moreMenuOpen = false"></div>
+              <div v-if="moreMenuOpen" ref="morePanel" class="doc-more-menu" data-tauri-drag-region="false" aria-label="更多文档操作" @keydown="onDocumentMenuKeydown($event, 'more')">
                 <div v-if="saving || saveFailed || docSavedAt" class="more-save"><SaveHint :saving="saving" :saved-at="docSavedAt" :failed="saveFailed" /></div>
                 <div v-if="pageType === 'document'" class="more-info">
                   {{ author.name }} · {{ characterCount.toLocaleString('zh-CN') }} 字<span v-if="characterCount"> · 约 {{ Math.max(1, Math.ceil(characterCount / 500)) }} 分钟阅读</span>

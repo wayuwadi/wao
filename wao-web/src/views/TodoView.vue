@@ -351,7 +351,7 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
    <nav v-scroll-indicator id="todo-navigation" class="task-navigation" aria-label="任务导航"
      @contextmenu="openDirectoryMenu($event)" @keydown="openDirectoryMenu($event)"
      @dragover="overSidebar" @dragleave="leaveSidebar" @drop="dropOnSidebar">
-    <div class="directory-heading">
+    <div class="directory-heading" data-tauri-drag-region="deep">
      <span>待办</span>
      <button v-if="selection!=='review'" class="touch-menu" :data-scope="selection" :data-name="heading" aria-label="当前清单操作" aria-haspopup="menu" @click="openDirectoryMenu($event)"><i class="ri-more-line" /></button>
      <button class="navigation-toggle" aria-label="收起待办导航" title="收起待办导航" :aria-expanded="true" aria-controls="todo-navigation" @click="navigationCollapsed=true"><i class="ri-layout-left-line" aria-hidden="true" /></button>

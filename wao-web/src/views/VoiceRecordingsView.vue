@@ -794,7 +794,7 @@ onBeforeUnmount(() => {
   <div class="voice-workspace">
     <!-- Left Column: 3 layers → 顶行 / 搜索 / 列表 -->
     <aside class="voice-sidebar" aria-label="录音纪要列表">
-      <header class="sidebar-top">
+      <header class="sidebar-top" data-tauri-drag-region="deep">
         <div class="sidebar-title">
           <strong>录音纪要</strong>
           <span v-if="totalCount > 0" class="sidebar-total" data-testid="voice-total">{{ totalCount }}</span>
@@ -1078,7 +1078,7 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-else-if="detail">
-        <header class="detail-bar" data-testid="voice-detail-bar">
+        <header class="detail-bar" data-testid="voice-detail-bar" data-tauri-drag-region="deep">
           <div class="view-tabs" role="tablist" aria-label="视图切换">
             <button
               type="button"

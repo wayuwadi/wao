@@ -55,7 +55,7 @@ onBeforeUnmount(stop)
 </script>
 
 <template>
-  <div class="pane-resize-handle" :class="{ dragging, left: side === 'left' }" role="separator" tabindex="0"
+  <div class="pane-resize-handle" data-tauri-drag-region="false" :class="{ dragging, left: side === 'left' }" role="separator" tabindex="0"
     aria-orientation="vertical" :aria-label="label" :aria-valuemin="minimum" :aria-valuemax="maximum" :aria-valuenow="width"
     title="拖动调整宽度，双击恢复；方向键调整，Home 恢复"
     @pointerdown="start" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop"

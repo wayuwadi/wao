@@ -2192,12 +2192,26 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   display: none;
 }
 .im-groups {
+  display: flex;
+  flex-direction: column;
   flex: 0 0 clamp(116px, 13%, 166px);
   min-width: 0;
   overflow-x: hidden;
   padding: var(--wao-space-1);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
+}
+.im-inbox-list {
+  display: flex;
+  flex-direction: column;
+}
+.im-groups > :not(.im-drag-spacer),
+.im-inbox-list > :not(.im-drag-spacer) {
+  flex: none;
+}
+.im-drag-spacer {
+  flex: 1 0 0;
+  min-height: 0;
 }
 .im-groups header { min-height: 44px; margin-bottom: var(--wao-space-1); }
 .im-groups .im-inbox-title { justify-content: flex-start; }

@@ -83,7 +83,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body" :disabled="native || !anchor.isConnected">
-    <div ref="panel" v-bind="$attrs" class="wao-popover" :style="{ width }" :popover="native ? 'manual' : undefined" role="dialog" tabindex="-1"
+    <div ref="panel" v-bind="$attrs" class="wao-popover" data-tauri-drag-region="false" :style="{ width }" :popover="native ? 'manual' : undefined" role="dialog" tabindex="-1"
       @click.stop @dblclick.stop @keydown.capture="onKey">
       <slot />
     </div>

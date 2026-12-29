@@ -142,7 +142,7 @@ defineExpose({ openAt, close })
 <template>
   <!-- A modal dialog makes menus portalled to body inert. Keep its menu in the same top layer. -->
   <Teleport :to="portal">
-    <div v-if="open" ref="menu" class="wao-context-menu" role="menu" :aria-label="`${label}的操作`"
+    <div v-if="open" ref="menu" class="wao-context-menu" data-tauri-drag-region="false" role="menu" :aria-label="`${label}的操作`"
       :style="{ left: `${position.left}px`, top: `${position.top}px`, visibility: ready ? 'visible' : 'hidden' }"
       @keydown="keydown" @contextmenu.prevent>
       <div v-if="label && !hideHeader" class="wao-context-label" aria-hidden="true">{{ label }}</div>

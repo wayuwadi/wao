@@ -448,7 +448,7 @@ async function bindFeishu() {
 <template>
   <div class="settings wao-page-frame bounded-workspace">
     <nav class="snav" aria-label="设置分类">
-      <h1 class="snav-title">设置</h1>
+      <h1 class="snav-title" data-tauri-drag-region>设置</h1>
       <SettingsSearch ref="search" :desktop="hasDesktopSettings" :current-tab="tab" @navigate="selectTab" />
       <select class="mobile-directory value-select" aria-label="选择设置分类" :value="activeItem"
         @change="selectMobile">

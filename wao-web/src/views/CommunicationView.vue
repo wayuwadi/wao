@@ -546,8 +546,9 @@ onBeforeUnmount(() => {
     @keydown.esc="creating = false"
   >
     <nav v-if="groupsOpen && !creating && !inboxFolded" id="im-groups" class="im-groups im-scroll" aria-label="消息分组">
-      <header class="im-row">
-        <button class="im-row im-inbox-title im-grow" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-bind="groupsArtwork ?? {}" />分组</button>
+      <header class="im-row" data-tauri-drag-region="deep">
+        <button class="im-row im-inbox-title" aria-label="收起分组侧栏" aria-expanded="true" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-bind="groupsArtwork ?? {}" />分组</button>
+        <span class="im-grow" />
         <button class="im-icon" aria-label="分组设置" aria-haspopup="menu" @click="openGroupOptions"><WaoActionIcon v-bind="settingsArtwork ?? {}" /></button>
       </header>
       <button v-for="[id,label,artwork] in shortcuts" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon v-bind="artwork ?? {}" :selected="filter===id" />{{label}}</button>
@@ -556,9 +557,10 @@ onBeforeUnmount(() => {
         <button v-for="label in tags" :key="label" class="im-filter" :aria-pressed="filter==='tag:'+label" @click="selectFilter('tag:'+label)"><WaoActionIcon v-bind="tagArtwork ?? {}" :selected="filter==='tag:'+label" /><span class="im-clip">{{label}}</span></button>
         <button v-for="[id,label,artwork] in categories" :key="id" class="im-filter" :aria-pressed="filter===id" @click="selectFilter(id)"><WaoActionIcon v-bind="artwork ?? {}" :selected="filter===id" />{{label}}</button>
       </template>
+      <div class="im-drag-spacer" data-tauri-drag-region aria-hidden="true" />
     </nav>
     <aside id="im-inbox" class="im-inbox" aria-label="会话列表">
-      <header class="im-row im-inbox-header">
+      <header class="im-row im-inbox-header" data-tauri-drag-region="deep">
         <button v-if="!creating" type="button" class="im-row im-inbox-title" :aria-label="groupsOpen?'收起消息分组':'展开消息分组'" :aria-expanded="groupsOpen" aria-controls="im-groups" @click="toggleGroups"><WaoActionIcon v-if="!groupsOpen" icon="ri-menu-unfold-2-line" /><span class="im-clip">{{ filterTitle }}</span></button>
         <b v-else>发起会话</b>
         <span class="im-grow" />
@@ -623,7 +625,7 @@ onBeforeUnmount(() => {
           aria-label="搜索会话"
         />
         <p v-if="problem" role="alert">{{ problem }}</p>
-        <div class="im-scroll im-grow">
+        <div class="im-scroll im-grow im-inbox-list">
           <div v-if="findingRooms || (!store.ready && !store.error)" aria-busy="true"></div>
           <div v-else-if="store.ready && !shown.length && !showVirtualSelfEntry" class="im-inbox-empty">
             <p class="im-caption">
@@ -715,6 +717,7 @@ onBeforeUnmount(() => {
               </span>
             </span>
           </button>
+          <div class="im-drag-spacer" data-tauri-drag-region aria-hidden="true" />
         </div>
 
       </template>

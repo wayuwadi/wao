@@ -2338,7 +2338,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             <button @click="ui.openTask(scheduleChange.id)">打开任务</button>
           </div>
         </div>
-        <div class="cal-top">
+        <div class="cal-top" data-tauri-drag-region="deep">
           <div class="cal-heading-row">
             <WaoButton variant="ghost" class="sidebar-btn" aria-label="日程侧栏" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen"><i class="ri-menu-line" /></WaoButton>
             <div class="date-navigation" aria-label="日期导航">
@@ -2358,7 +2358,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
                   <i class="ri-arrow-down-s-line range-caret" aria-hidden="true" />
                 </button>
                 <input v-model="selectedDate" class="date-picker" type="date" aria-label="选择日程日期" tabindex="-1" />
-                <div v-if="rangePickerOpen" class="range-picker-popover" role="dialog" aria-label="快速选择日期">
+                <div v-if="rangePickerOpen" class="range-picker-popover" data-tauri-drag-region="false" role="dialog" aria-label="快速选择日期">
                   <AgendaMiniMonth
                     :selected="selectedDate"
                     :today="data.today"
@@ -2382,7 +2382,7 @@ useOverlayDismiss(() => !!activeHoliday.value, closeHolidayDetail)
             <div class="view-switch" role="group" aria-label="日程视图切换"><button type="button" aria-label="年视图" :class="{ on: viewMode === 'year' }" @click="viewMode = 'year'">年</button><button type="button" aria-label="月视图" :class="{ on: viewMode === 'month' }" @click="viewMode = 'month'">月</button><button type="button" aria-label="周视图" :class="{ on: viewMode === 'week' }" @click="viewMode = 'week'">周</button><button type="button" aria-label="日视图" :class="{ on: viewMode === 'day' }" @click="viewMode = 'day'">日</button></div>
             <WaoButton v-if="agendaOwner" variant="primary" class="new-agenda" aria-label="创建日程" @click="createAt(selectedDate)"><i class="ri-add-line" aria-hidden="true" />创建日程</WaoButton>
             <WaoButton v-else class="calendar-create" variant="primary" :aria-label="`在 ${selectedDate} 新建任务或提醒事项`" :title="`在 ${selectedDate} 创建`" @click="quickCreate(selectedDate)"><i class="ri-add-line" aria-hidden="true"></i><span>创建</span></WaoButton>
-            <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日程设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日程设置</span></summary><div class="calendar-menu-popover">
+            <details name="calendar-toolbar-menu" class="calendar-menu calendar-settings-menu"><summary aria-label="日程设置"><i class="ri-settings-3-line" aria-hidden="true"></i><span>日程设置</span></summary><div class="calendar-menu-popover" data-tauri-drag-region="false">
               <button type="button" aria-label="新建任务" @click="quickCreate(selectedDate)"><i class="ri-task-line" aria-hidden="true"></i><span><b>新建任务</b><small>{{ selectedDate }}</small></span></button>
               <button class="mobile-day-records" type="button" aria-label="查看当天记录" @click="router.push({ path: '/todo', query: { date: selectedDate } })"><i class="ri-calendar-check-line" aria-hidden="true"></i><span><b>查看当天记录</b><small>{{ selectedDate }}</small></span></button>
               <button type="button" aria-label="任务排期" @click="plannerOpen = true"><i class="ri-calendar-todo-line" aria-hidden="true"></i><span><b>任务排期</b><small>将待办安排到日程时段</small></span></button>

@@ -782,7 +782,7 @@ async function create() {
     </div>
     <button v-if="mobileNavigationOpen && !documentFocus" type="button" class="mobile-backdrop navigation-mask" aria-label="关闭知识库导航" tabindex="-1" @click="navigationDismiss.isTopmost() && closeMobile(true)" />
     <aside v-show="!documentFocus && (!narrow || mobileLibrary)" :id="`${paneId}-libraries`" ref="librariesPanel" class="libraries" :class="{ collapsed: !librariesExpanded }" :style="{ '--library-width': `${libraryWidth}px` }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="知识库清单" @contextmenu="showLibraryMenu($event, libraries.find(kb => kb.id === selected), undefined, false)" @keydown="trapNavigation">
-      <header>
+      <header data-tauri-drag-region="deep">
         <strong v-if="librariesExpanded">知识库</strong>
         <button v-if="librariesExpanded && !narrow" class="library-add icon-button" type="button" aria-label="新增知识库" title="新增知识库" @click="startCreate"><i class="ri-add-line" aria-hidden="true" /></button>
         <button v-if="librariesExpanded && !narrow" class="icon-button" type="button" aria-label="知识库回收站" title="知识库回收站" @click="trashOpen = true"><i class="ri-delete-bin-line" aria-hidden="true" /></button>
@@ -853,7 +853,7 @@ async function create() {
       />
       <div class="workspace-body">
         <aside v-if="!selected && !section" v-show="!narrow || mobileDirectory" :id="`${paneId}-directory`" ref="directoryPanel" class="home-directory" :class="{ collapsed: !directoryExpanded }" :style="{ width: directoryExpanded ? `${directoryWidth}px` : '44px' }" :role="narrow ? 'dialog' : undefined" :aria-modal="narrow ? true : undefined" aria-label="全部知识库目录" @keydown="trapNavigation">
-          <header class="directory-header"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
+          <header class="directory-header" data-tauri-drag-region="deep"><button type="button" class="pane-toggle icon-button" :aria-label="directoryExpanded ? '收起知识库目录' : '展开知识库目录'" :aria-expanded="directoryExpanded" @click="toggleDirectory"><i class="ri-side-bar-line" aria-hidden="true" /></button><strong v-if="directoryExpanded">全部目录</strong><button v-if="directoryExpanded" type="button" class="icon-button" :disabled="!catalog.length || !!keyword" :aria-label="allExpanded ? '折叠全部目录' : '展开全部目录'" :title="allExpanded ? '折叠全部目录' : '展开全部目录'" @click="toggleAll"><i :class="allExpanded ? 'ri-collapse-diagonal-line' : 'ri-expand-diagonal-line'" aria-hidden="true" /></button></header>
           <div v-show="directoryExpanded" v-scroll-indicator class="all-tree" @contextmenu="showLibraryMenu($event)">
             <PaneResizeHandle v-if="!narrow" :storage-key="`wao:directory-width:${session.currentUser.id}`" label="知识库目录宽度" :default-width="260" :max="520" @resize="directoryWidth = $event" />
             <p v-if="keyword" class="tree-search-hint">“{{ query.trim() }}” 的匹配目录</p>
@@ -890,7 +890,7 @@ async function create() {
           />
           <section v-else-if="!section" v-scroll-indicator class="knowledge-home" @contextmenu="showLibraryMenu($event)">
         <div class="home-inner">
-          <header class="home-header">
+          <header class="home-header" data-tauri-drag-region="deep">
             <div class="home-title"><span class="home-title-icon" aria-hidden="true"><i class="ri-book-open-line" /></span><div><h1>知识库</h1><p>{{ libraries.length }} 个知识库<span aria-hidden="true"> · </span>{{ totalDocuments }} 篇文档</p></div><WaoButton class="home-create" @click="startCreate"><i class="ri-add-line" aria-hidden="true" />新增知识库</WaoButton></div>
             <div class="home-discovery">
               <label class="home-search"><i class="ri-search-line" aria-hidden="true" /><input ref="searchInput" v-model="query" type="search" aria-label="搜索知识库、文件夹或文档" aria-keyshortcuts="Control+j Meta+j" placeholder="搜索知识库、文件夹或文档" maxlength="200" /><kbd aria-hidden="true">Ctrl J</kbd></label>

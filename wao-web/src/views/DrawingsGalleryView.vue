@@ -1663,7 +1663,7 @@ onBeforeUnmount(() => {
         v-if="!unifiedTabs && (detachedWindow || openTabs.length)"
         class="gallery-tab-strip"
         :class="{ detached: detachedWindow }"
-        :data-tauri-drag-region="detachedWindow ? '' : undefined"
+        data-tauri-drag-region="deep"
       >
         <button
           type="button"

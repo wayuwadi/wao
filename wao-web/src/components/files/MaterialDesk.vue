@@ -762,7 +762,7 @@ function refreshAll() {
       />
     </div>
     <section ref="body" v-scroll-indicator class="center">
-      <div class="tools">
+      <div class="tools" data-tauri-drag-region="deep">
         <button class="mobile" title="资料导航" @click="nav = true">
           <i class="ri-menu-line" />
         </button>

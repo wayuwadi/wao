@@ -90,12 +90,12 @@ onBeforeUnmount(() => {
 <template>
   <ConfigProvider :theme="componentTheme">
     <div class="floating-module-shell">
-      <header class="floating-header" data-tauri-drag-region>
-        <div class="floating-title" data-tauri-drag-region>
+      <header class="floating-header" data-tauri-drag-region="deep">
+        <div class="floating-title">
           <i :class="meta.icon" aria-hidden="true" />
           <span>{{ meta.label }}</span>
         </div>
-        <div class="floating-spacer" data-tauri-drag-region />
+        <div class="floating-spacer" />
         <div class="floating-actions">
           <button
             type="button"

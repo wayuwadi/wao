@@ -70,6 +70,17 @@ describe("release artifacts", () => {
     expect(capability.webviews).toEqual(["main"]);
     expect(capability.remote).toBeUndefined();
     expect(capability.windows).toBeUndefined();
+    expect(capability.permissions).toContain("core:default");
+    expect(capability.permissions).toContain("core:window:allow-start-dragging");
+  });
+  it("grants overlay titlebar drag and double-click maximize permissions to drawing and floating windows", () => {
+    for (const file of ["drawing.json", "floating.json"]) {
+      const capability = JSON.parse(
+        readFileSync(resolve(`src-tauri/capabilities/${file}`), "utf8"),
+      );
+      expect(capability.permissions).toContain("core:window:allow-start-dragging");
+      expect(capability.permissions).toContain("core:window:allow-internal-toggle-maximize");
+    }
   });
   it("starts the bundled Mac workspace in a native window without remote script access", () => {
     const config = JSON.parse(

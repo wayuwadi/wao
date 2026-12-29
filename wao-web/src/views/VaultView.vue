@@ -656,7 +656,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
     <div class="vault-workspace">
     <div class="group-col" :class="{ managing: managingGroups }" :style="isMobile ? undefined : { width: `${groupWidth}px` }">
       <div v-scroll-indicator class="group-scroll">
-        <div class="vault-heading"><div class="vtitle">密码库</div><button class="group-manage" :class="{ on: managingGroups }" @click="managingGroups = !managingGroups"><i class="ri-settings-4-line"></i>{{ managingGroups ? '完成分组管理' : '分组管理' }}</button></div>
+        <div class="vault-heading" data-tauri-drag-region="deep"><div class="vtitle">密码库</div><button class="group-manage" :class="{ on: managingGroups }" @click="managingGroups = !managingGroups"><i class="ri-settings-4-line"></i>{{ managingGroups ? '完成分组管理' : '分组管理' }}</button></div>
         <div class="col-label">分组</div>
         <template v-for="g in groups" :key="g.id">
           <button v-if="g.id === 'all' || !managingGroups" class="group-btn" :class="{ on: g.on, 'drop-target': dropTargetId === g.id }" @click="pickGroup(g.id)" @dragover="overItemGroup($event, g.id)" @dragleave="dropTargetId = null" @drop.prevent="dropItem(g.id)">
@@ -699,7 +699,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
     </div>
 
     <div class="vault-main">
-    <div class="vtop">
+    <div class="vtop" data-tauri-drag-region="deep">
       <div class="vtop-title">
         <h2>{{ activeGroupLabel }}</h2>
         <span class="vtop-count wao-tabular">{{ filtered.length }} 条</span>

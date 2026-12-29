@@ -4938,7 +4938,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section :data-active-room="visible ? room.id : undefined" class="im-thread" :class="{ 'im-tab-open':groupTabActive, 'im-group-thread':isGroupRoom, 'im-writing-expanded':expanded, 'im-context-menu-open': contextMenuSeq !== null }" :data-reading-room="visible && !away && !drawerCoversStream() && !groupTabActive && !expanded ? room.id : undefined">
-    <header class="im-row im-top">
+    <header class="im-row im-top" data-tauri-drag-region="deep">
       <button class="im-icon im-back" aria-label="会话列表" @click="emit('back')">
         <WaoActionIcon icon="ri-arrow-left-s-line" />
       </button>

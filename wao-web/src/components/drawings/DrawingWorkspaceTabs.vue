@@ -128,7 +128,7 @@ watch(() => props.tabs, async (tabs, previous) => {
 </script>
 
 <template>
-  <div ref="strip" @wheel="onWheel" class="drawing-tabs" role="tablist" :aria-label="label || '草图页签'"
+  <div ref="strip" @wheel="onWheel" class="drawing-tabs" data-tauri-drag-region="deep" role="tablist" :aria-label="label || '草图页签'"
     @focusout="!strip?.contains($event.relatedTarget as Node | null) && (focusedId = '')">
     <button v-if="lastStart" type="button" class="tab-page" aria-label="上一组页签" title="上一组页签"
       :disabled="!start" @click="page(-1)"><i class="ri-arrow-left-s-line" aria-hidden="true" /></button>

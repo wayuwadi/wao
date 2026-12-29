@@ -156,7 +156,7 @@ onMounted(async () => {
     ]"
     :data-entry-theme="theme.effective.value"
   >
-    <header class="rainbow-header" data-tauri-drag-region :inert="gameImmersive || gameMemoryOpen">
+    <header class="rainbow-header" data-tauri-drag-region="deep" :inert="gameImmersive || gameMemoryOpen">
       <button class="home-link" :aria-pressed="selectedPage === 'home'" @click="breatheHome">
         <WaoLogo wordmark tone="current" /><small class="rest-brand-title">· 一呼一吸</small>
       </button>
@@ -186,7 +186,7 @@ onMounted(async () => {
         </button>
       <details ref="moreMenu" class="page-more">
         <summary>更多</summary>
-        <div @click="closeMenus">
+        <div data-tauri-drag-region="false" @click="closeMenus">
           <button @click="meditate">静坐</button><button :aria-label="`切换明暗，当前${theme.mode.value === 'system' ? '跟随系统' : theme.mode.value === 'dark' ? '夜间' : '日间'}`" @click="theme.toggleTheme">切换明暗</button
           ><button :disabled="saveStatus === 'loading' || saveStatus === 'error'" @click="exportLegacy">导出旧游戏历史档</button
           ><small>旧档保留在原账号空间，备份供历史恢复；不是新游戏记忆。</small>

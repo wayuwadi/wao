@@ -149,7 +149,7 @@ onBeforeUnmount(() => {
         :dark-surface="effective === 'dark'"
         :sky="living.sky"
       />
-      <header class="home-day">
+      <header class="home-day" data-tauri-drag-region>
         <HomeOverviewCard />
         <div
           ref="dayAside"

@@ -223,7 +223,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 </script>
 
 <template>
-  <div class="knowledge-unified-bar" role="region" aria-label="知识库统一页签栏">
+  <div class="knowledge-unified-bar" data-tauri-drag-region="deep" role="region" aria-label="知识库统一页签栏">
     <button
       v-if="showGalleryHome"
       type="button"
@@ -418,7 +418,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
         >
           <i class="ri-more-line" aria-hidden="true" />
         </button>
-        <div v-show="notesMenuOpen" class="notes-actions-panel" role="group" aria-label="小记更多操作">
+        <div v-show="notesMenuOpen" class="notes-actions-panel" data-tauri-drag-region="false" role="group" aria-label="小记更多操作">
           <button
             type="button"
             aria-label="阅读模式"

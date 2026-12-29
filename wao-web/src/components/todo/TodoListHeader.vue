@@ -44,7 +44,7 @@ watch(()=>props.creating,async (creating,wasCreating)=>{
 </script>
 <template>
  <div class="todo-list-header">
-  <header>
+  <header data-tauri-drag-region="deep">
    <div class="heading-line">
     <button v-if="navigationCollapsed" class="navigation-toggle" aria-label="展开待办导航" :aria-expanded="false" aria-controls="todo-navigation" @click="$emit('navigation')"><i class="ri-layout-left-line" aria-hidden="true" /></button>
     <h1 :title="heading">{{heading}}</h1><span class="count">{{count}}</span>

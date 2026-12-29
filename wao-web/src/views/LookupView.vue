@@ -274,7 +274,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="lookup-page">
     <div class="content">
-      <header class="page-head">
+      <header class="page-head" data-tauri-drag-region="deep">
         <h1>查词</h1>
         <span class="hint"
           ><i class="ri-bookmark-3-line" aria-hidden="true" />AI 翻译 · {{ collectHint }}</span

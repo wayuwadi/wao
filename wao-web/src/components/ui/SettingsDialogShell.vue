@@ -88,6 +88,7 @@ onBeforeUnmount(() => {
   <Teleport to="body" :disabled="embedded"
     ><div
       class="settings-dialog-mask"
+      data-tauri-drag-region="false"
       :class="{ embedded, 'mask-palette': appearance === 'palette' }"
       :data-wao-theme="theme"
       :style="{ ...(!embedded ? fullscreenStyle : {}), colorScheme: theme }"

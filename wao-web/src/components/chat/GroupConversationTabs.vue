@@ -114,7 +114,7 @@ onMounted(() => {
 })
 </script>
 <template>
-  <nav class="im-group-tabs" aria-label="群聊页签">
+  <nav class="im-group-tabs" data-tauri-drag-region="deep" aria-label="群聊页签">
     <button aria-label="消息" :aria-pressed="active === '消息'" @click="select('消息')">
       <WaoActionIcon icon="ri-chat-voice-fill" v-bind="messageArtwork ?? {}" tone="accent" :selected="active === '消息'" /> 消息
     </button>
