@@ -34,11 +34,25 @@ import { createNoteTextCache, focusNoteSummary } from '@/utils/noteListContent'
 import { renderMarkdown } from '@/utils/markdown'
 import NoteShareDialog from '@/components/notes/NoteShareDialog.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
+import { useWeReadStore } from '@/stores/weread'
+const weread = useWeReadStore()
+watch(() => session.readOwner, () => {
+  void weread.loadBinding()
+}, { immediate: true })
 const chatNoteId = ref('')
 function chatActions(note: Doc) {
   return note.author === session.currentUser.id ? [{
     id: 'chat', label: '分享到聊天', icon: 'ri-chat-forward-line',
     run: () => { chatNoteId.value = note.id },
+  }] : []
+}
+function weReadNoteActions(note: Doc) {
+  return weread.bound && note.author === session.currentUser.id ? [{
+    id: 'weread-import',
+    icon: 'ri-book-open-line',
+    label: '送到微信读书',
+    disabled: Boolean(weread.importingKey),
+    run: () => { void weread.sendToWeRead('note', note.id) },
   }] : []
 }
 const shareNoteId = ref('')
@@ -685,6 +699,7 @@ function openNoteMenu(event: MouseEvent | KeyboardEvent, id: string) {
     { id: 'copy', icon: 'ri-file-copy-2-line', label: '复制图文', run: () => openMediaCopy(note) },
     { id: 'link', icon: 'ri-share-forward-line', label: '分享设置', separatorBefore: true, run: () => openNoteShare(id) },
     ...chatActions(note),
+    ...weReadNoteActions(note),
     { id: 'collect', icon: 'ri-book-marked-line', label: '存入知识库', separatorBefore: true, run: () => openCollection(id) },
     { id: 'knowledge', icon: 'ri-book-open-line', label: '在知识库中打开', run: () => { void router.push({ path: '/kb/' + note.kbId, query: { doc: id } }) } },
     { id: 'tag', icon: 'ri-price-tag-3-line', label: '添加标签', run: async () => { await editNote(id); await noteComposers.get(id)?.toggleTagCreate() } },
@@ -706,6 +721,7 @@ function openReaderNoteMenu(event: MouseEvent | KeyboardEvent, id: string) {
     { id: 'edit', label: '就地编辑', run: () => inReader(() => { void selectReadingNote(id).then(() => { if (readingId.value === id) void beginReadingEdit() }) }) },
     { id: 'copy', label: '复制图文', run: () => openMediaCopy(note) },
     ...chatActions(note),
+    ...weReadNoteActions(note),
     { id: 'share', label: '分享设置', run: () => openNoteShare(id) },
     { id: 'collect', label: '存入知识库', run: () => openCollection(id) },
     { id: 'pin', label: pinnedIds.value.includes(id) ? '取消置顶' : '置顶', disabled: !pinsReady.value || pinSaving.value, run: () => togglePin(id) },
@@ -1745,6 +1761,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
             <button v-if="readingNote.author === session.currentUser.id" class="reader-companion-toggle" type="button" @click="openReaderCompanion"><i class="ri-sparkling-2-line" aria-hidden="true"></i><span>AI 改了什么</span></button>
             <button type="button" aria-label="小记分享设置" title="分享到聊天或管理限时链接" :disabled="readerCopyBusy" @click="copyReadingNote('share')"><i class="ri-share-forward-line" aria-hidden="true"></i><span>分享</span></button>
             <button type="button" aria-label="存入知识库" @click="openCollection(readingNote.id)"><i class="ri-book-marked-line" aria-hidden="true"></i><span>存入知识库</span></button>
+            <button v-if="weread.bound && readingNote.author === session.currentUser.id" type="button" aria-label="送到微信读书" :disabled="Boolean(weread.importingKey)" data-testid="note-reader-send-weread" @click="weread.sendToWeRead('note', readingNote.id)"><i class="ri-book-open-line" aria-hidden="true"></i><span>送到微信读书</span></button>
             <button type="button" aria-label="复制小记正文" :title="originalsOpen ? '返回当前内容后复制正文' : '复制当前正文（Markdown）'" :disabled="readerCopyBusy || originalsOpen" @click="copyReadingNote('body')"><i class="ri-file-copy-line" aria-hidden="true"></i><span>复制正文</span></button>
             <button v-if="readingNote.author === session.currentUser.id" type="button" :disabled="readerEditing" @click="selectCompanion(readingNote.id, 'chat')"><i class="ri-chat-3-line" aria-hidden="true"></i><span>聊聊这篇</span></button>
             <button type="button" :ref="setReaderDeleteButton" :aria-label="`删除小记：${readingNote.title}`" :disabled="!!deletingId" @click="guardReadingEdit(() => void toggleDeleteConfirmation(readingId)) || toggleDeleteConfirmation(readingId)"><i class="ri-delete-bin-line" aria-hidden="true"></i><span>删除</span></button>

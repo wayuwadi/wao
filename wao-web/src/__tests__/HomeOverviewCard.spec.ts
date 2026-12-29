@@ -17,6 +17,14 @@ vi.mock('@/api/tianren', () => ({
   fetchTodayTianrenReading: vi.fn().mockResolvedValue({ primary: { name: '巽', symbol: '☴' } }),
   fetchSharedTodayTianrenReading: vi.fn().mockResolvedValue({ date: '2026-10-02', primary: { name: '巽', symbol: '☴' } }),
 }))
+vi.mock('@/api/weread', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/weread')>()
+  return {
+    ...actual,
+    fetchWeReadBinding: vi.fn().mockResolvedValue({ bound: false, keyHint: null, shareReadingEnabled: true, lastSyncedAt: null }),
+    fetchWeReadOverview: vi.fn().mockResolvedValue(null),
+  }
+})
 const wrappers: ReturnType<typeof mount>[] = []
 const account = (key = 'a', fresh = true): CodexQuotaAccount => ({ key, accountEmail: `${key}@example.test`, plan: 'pro', credits: null, runnerNames: [],
   lastSyncedAt: '2026-10-02T12:00:00+08:00', fresh, resetCredits: { availableCount: 0, credits: [] },

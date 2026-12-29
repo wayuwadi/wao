@@ -15,6 +15,7 @@ import { usePresence } from '@/stores/presence'
 import type { PresenceMode } from '@/api/presence'
 import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSettings.vue'
 import DailyRitualsSettingsPanel from '@/components/settings/DailyRitualsSettingsPanel.vue'
+import WeReadSettingsPanel from '@/components/settings/WeReadSettingsPanel.vue'
 import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
@@ -818,6 +819,11 @@ async function bindFeishu() {
               <div v-if="preferences.loadError" class="preference-error" role="alert"><span>{{ preferences.loadError }}</span><button class="btn-ghost" :disabled="preferences.loading" @click="reloadPreferences">重新读取</button></div>
               <p v-else-if="preferences.loading || !preferences.loaded" class="preference-loading" aria-busy="true"></p>
             </template>
+            <WeReadSettingsPanel
+              v-if="section.id === 'management'"
+              :key="session.userId + '-weread'"
+              data-field="weread"
+            />
             <button v-for="entry in SETTINGS_ENTRIES[section.id]" :key="entry[0]" class="settings-entry" @click="selectTab(entry[0])">
               <i class="entry-icon" :class="entry[3]"></i><span><strong>{{ entry[1] }}</strong><small>{{ entry[2] }}</small></span>
               <i :class="entry[0] === 'jenkins' ? 'ri-external-link-line' : 'ri-arrow-right-s-line'"></i>

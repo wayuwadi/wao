@@ -98,6 +98,7 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['global-quick-shortcuts', 'shortcuts', '全局快捷打开与悬浮模式', '全局快捷键 悬浮打开 任务 待办 画板 草图 聊天 小记 密码本 日程 日历 查词 热键'],
   ['lookup-keys', 'lookup', '划词快捷键', '录制快捷键 全局快捷键'],
   ['collection', 'lookup', '自动收录到单词本', '英文短语 单词收集'],
+  ['weread', 'management', '微信读书官方 Skill', '微信读书 阅读 书架 划线 书摘 在读 API Key'],
 ]
 const aliases: Record<string, string> = {
   profile: '名字 昵称 头像 姓名', lookup: '划词 取词 翻译工具条',

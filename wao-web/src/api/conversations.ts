@@ -76,7 +76,7 @@ export type OrcaTwinMessageState =
   | 'unauthorized'
 
 export interface MessageMeta {
-  kind?: 'orca_twin' | 'orca_twin_notice' | string
+  kind?: 'orca_twin' | 'orca_twin_notice' | 'weread_quote' | string
   state?: OrcaTwinMessageState
   dispatchId?: string
   groupBotId?: string
@@ -99,6 +99,10 @@ export interface MessageMeta {
   redacted?: boolean
   errorCode?: string | null
   errorMessage?: string | null
+  bookTitle?: string | null
+  chapterTitle?: string | null
+  quote?: string | null
+  thought?: string | null
 }
 
 export interface Message {

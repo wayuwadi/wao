@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { Participant } from '@/api/conversations'
 import type { Activity, MemberPresence } from '@/api/presence'
+import type { WeReadPeerReading } from '@/api/weread'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { useWallClock } from '@/composables/now'
 import { absoluteTime } from '@/utils/time'
@@ -23,6 +24,7 @@ const props = defineProps<{
   peer?: Participant
   peerVersionTooltip?: string
   ownVersion?: { label: string; title: string }
+  peerReading?: WeReadPeerReading | null
 }>()
 
 const emit = defineEmits<{
@@ -130,6 +132,16 @@ function handleUpgradeClick() {
         aria-hidden="true"
       />
     </button>
+    <span
+      v-if="peerReading?.visible && peerReading.book"
+      class="im-peer-reading-pill"
+      :title="`对方最近在读《${peerReading.book.title}》${peerReading.book.author ? ` · ${peerReading.book.author}` : ''}（已读 ${peerReading.book.progress}%）`"
+      data-testid="direct-peer-reading-pill"
+    >
+      <i class="ri-book-open-line" aria-hidden="true" />
+      <span class="im-peer-reading-title">最近在读《{{ peerReading.book.title }}》</span>
+      <span class="wao-tabular">· {{ peerReading.book.progress }}%</span>
+    </span>
 
     <WaoPopover
       v-if="open && anchor"
@@ -208,6 +220,19 @@ function handleUpgradeClick() {
         <div v-else class="im-presence-empty-note">对方暂未共享在线状态或网络尚未同步</div>
       </div>
 
+      <div v-if="peerReading?.visible && peerReading.book" class="im-presence-pop-section" data-testid="presence-reading-section">
+        <div class="im-presence-pop-label">最近在读（公开书目）</div>
+        <div class="im-presence-reading-row">
+          <i class="ri-book-open-line im-presence-reading-icon" aria-hidden="true" />
+          <div class="im-presence-reading-meta">
+            <strong class="im-presence-reading-title">《{{ peerReading.book.title }}》</strong>
+            <span class="im-presence-reading-sub wao-tabular">
+              {{ peerReading.book.author || '微信读书' }} · 已读 {{ peerReading.book.progress }}%
+            </span>
+          </div>
+        </div>
+      </div>
+
       <div v-if="peer?.clientVersion || ownVersion" class="im-presence-pop-foot">
         <div class="im-presence-version-line">
           <span class="im-peer-version" :title="peerVersionTooltip">{{ peer?.clientVersion ? '对方 v' + peer.clientVersion : '对方版本未知' }}</span>
@@ -231,9 +256,67 @@ function handleUpgradeClick() {
 .im-presence-wrap {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
+}
+
+.im-peer-reading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  max-width: 240px;
+  padding: 0 9px;
+  border-radius: var(--wao-radius-pill);
+  border: 1px solid var(--wao-weread-accent-line);
+  background: var(--wao-weread-accent-soft);
+  color: var(--wao-weread-accent);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.im-peer-reading-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.im-presence-reading-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-weread-accent-soft);
+  border: 1px solid var(--wao-weread-accent-line);
+}
+
+.im-presence-reading-icon {
+  color: var(--wao-weread-accent);
+  font-size: var(--wao-font-body);
+  flex-shrink: 0;
+}
+
+.im-presence-reading-meta {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.im-presence-reading-title {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.im-presence-reading-sub {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
 }
 
 .im-presence-wrap > button.im-presence-pill[type='button'] {

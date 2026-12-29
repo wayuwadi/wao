@@ -1496,6 +1496,19 @@
   --wao-code-gutter-bg: #f2f4f8;
   --wao-code-gutter-text: #6e7787;
   --wao-code-collapsed-bg: #f4f6fa;
+
+  /* 微信读书官方 Skill 语义令牌（浅色） */
+  --wao-weread-accent: #0f766e;
+  --wao-weread-accent-soft: rgba(15, 118, 110, 0.1);
+  --wao-weread-accent-line: rgba(15, 118, 110, 0.28);
+  --wao-weread-accent-ring: 0 0 0 2px rgba(15, 118, 110, 0.14);
+  --wao-weread-thought-bg: #f8f5ec;
+  --wao-weread-thought-line: #e7d8b5;
+  --wao-weread-bar-muted: rgba(15, 118, 110, 0.48);
+  --wao-weread-cover-bg: linear-gradient(135deg, #0f766e, #14b8a6);
+  --wao-weread-cover-fg: #ffffff;
+  --wao-weread-quote-bg: #f6fbfa;
+  --wao-weread-quote-line: #cde5e1;
 }
 
 /* 文档 6 色、提示块语义色、智能粘贴胶囊（深色）：柔和深底配高亮文字，不出现刺眼白块。 */
@@ -1566,6 +1579,19 @@
   --wao-code-gutter-bg: #191b22;
   --wao-code-gutter-text: #858d9e;
   --wao-code-collapsed-bg: #1c1e26;
+
+  /* 微信读书官方 Skill 语义令牌（标准深色） */
+  --wao-weread-accent: #5eead4;
+  --wao-weread-accent-soft: rgba(45, 212, 191, 0.14);
+  --wao-weread-accent-line: rgba(45, 212, 191, 0.32);
+  --wao-weread-accent-ring: 0 0 0 2px rgba(45, 212, 191, 0.2);
+  --wao-weread-thought-bg: rgba(251, 191, 36, 0.09);
+  --wao-weread-thought-line: rgba(251, 191, 36, 0.26);
+  --wao-weread-bar-muted: rgba(94, 234, 212, 0.54);
+  --wao-weread-cover-bg: linear-gradient(135deg, #115e59, #0d9488);
+  --wao-weread-cover-fg: #ffffff;
+  --wao-weread-quote-bg: #142628;
+  --wao-weread-quote-line: #244c4d;
 }
 
 /* 文档 6 色、提示块语义色、智能粘贴胶囊（夜幕赛博）：午夜蓝底上的冷光文字与低亮度荧光底。 */
@@ -1636,4 +1662,17 @@
   --wao-code-gutter-bg: #0d1428;
   --wao-code-gutter-text: #7b93bd;
   --wao-code-collapsed-bg: #111a34;
+
+  /* 微信读书官方 Skill 语义令牌（夜幕赛博深色） */
+  --wao-weread-accent: #5ef2c5;
+  --wao-weread-accent-soft: rgba(45, 226, 173, 0.16);
+  --wao-weread-accent-line: rgba(94, 242, 197, 0.36);
+  --wao-weread-accent-ring: 0 0 0 2px rgba(94, 242, 197, 0.24);
+  --wao-weread-thought-bg: rgba(56, 214, 255, 0.08);
+  --wao-weread-thought-line: rgba(56, 214, 255, 0.28);
+  --wao-weread-bar-muted: rgba(94, 242, 197, 0.6);
+  --wao-weread-cover-bg: linear-gradient(135deg, #0b4f5c, #10b981);
+  --wao-weread-cover-fg: #ffffff;
+  --wao-weread-quote-bg: #0d202c;
+  --wao-weread-quote-line: rgba(94, 242, 197, 0.32);
 }

@@ -444,3 +444,18 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 ### 最近使用和正文查找
 
 成员会话使用 `/api/materials/recent`。GET 读取最近使用的标识，PUT 提交单个 key 并返回更新后的列表，DELETE 清空。服务端按成员比较写入，最多保留 50 条，仅标识，不含名称、网址或正文。前端与当前可见资料取交集。正文查找沿用各来源现有授权接口，用户选中文档并提交后才逐份读取，不增加服务端全文索引、外部模型调用或令牌权限。
+
+### 微信读书官方 Skill（`weread-v1`）
+
+全部 8 个 `/api/weread/*` 接口仅支持主站成员登录会话，按登录成员强隔离（不授予工作区令牌、MCP 或 CLI）。服务端经 `VaultCryptoService`（AES-256-GCM）静态加密保存个人 API Key，永不回传前端或落日志，仅透传官方 HTTPS 网关 `POST https://i.weread.qq.com/api/agent/gateway`（参数平铺且携带 `skill_version: "1.0.7"`）。
+
+| 方法与地址 | 说明 |
+| --- | --- |
+| `GET /api/weread/binding` | 返回当前成员绑定状态 `{ bound, keyHint?, shareReadingEnabled, lastSyncedAt? }`（永不返回明文 Key） |
+| `PUT /api/weread/binding` | 提交 `{ apiKey?, shareReadingEnabled? }`；传 `apiKey` 时先调官方 `/user` 校验连通再加密落库，首次绑定默认 `shareReadingEnabled = true`；仅切开关可不传 `apiKey` |
+| `DELETE /api/weread/binding` | 立即物理删除 `member_weread_binding` 整行密文与缓存并清理对应内存笔记缓存 |
+| `GET /api/weread/overview?refresh=false` | 10 分钟缓存、`refresh=true` 每成员 30s 冷却，异常降级返回历史快照 `{ stale: true, error?, ... }`；`shelfTotalCount = books.length + albums.length + (mp 非空 ? 1 : 0)`，阅读进度仅查最近前 5 本电子书 |
+| `GET /api/weread/books/{bookId}/notes?refresh=false` | 15 分钟缓存（按成员 + bookId），按章节分组返回划线与个人想法 |
+| `POST /api/weread/import-file` | 提交 `{ sourceType: "doc"|"note"|"voice_recording", sourceId }`，校验归属与可读权限后渲染 `.md` 调官方 `/file/import`（校验 `errcode == 0` 且 `status` 为 0/1/3） |
+| `GET /api/weread/peer/{memberId}/reading` | 校验共同私聊且对方 `bound && shareReadingEnabled`，服务端强制过滤 `secret == 1`，仅返回 7 天内最新 1 本公开在读书 |
+| `POST /api/weread/share-quote` | 提交 `{ roomId, bookId, bookTitle, chapterTitle?, quote, thought? }`，校验会话成员权限并强制拦截 `secret == 1`（返 HTTP 403），发送带 `meta_json: { kind: "weread_quote", ... }` 的聊天消息并广播 SSE |

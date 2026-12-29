@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchCodexMemberships } from '@/api/codexMemberships'
 import { fetchAgyQuotas, type AgyQuotaAccount } from '@/api/agyQuota'
 import type { CodexQuotaAccount } from '@/api/ai'
+import { formatWeReadDelta, formatWeReadDurationLong, formatWeReadHoursShort } from '@/api/weread'
 import CodexBenefitsPanel from '@/components/ai/CodexBenefitsPanel.vue'
 import HomeTianrenGlance from './HomeTianrenGlance.vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -11,8 +13,11 @@ import { plainPreview } from '@/utils/plainPreview'
 import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/homeReadSummary'
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
+import { useWeReadStore } from '@/stores/weread'
 
+const router = useRouter()
 const session = useSessionStore()
+const weread = useWeReadStore()
 const owner = computed(() => session.readOwner)
 const codexReady = ref(false)
 const agyReady = ref(false)
@@ -25,12 +30,15 @@ const stripFadeRight = ref(false)
 const codexPanel = ref<HTMLElement>()
 const agyPanel = ref<HTMLElement>()
 const orcaPanel = ref<HTMLElement>()
+const wereadPanel = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
 const agyCloseButton = ref<HTMLButtonElement>()
 const orcaCloseButton = ref<HTMLButtonElement>()
+const wereadCloseButton = ref<HTMLButtonElement>()
 const open = ref(false)
 const agyOpen = ref(false)
 const orcaOpen = ref(false)
+const wereadOpen = ref(false)
 const orcaSnapshot = ref<OrcaNeedsYouSnapshot | null>(null)
 const orcaLoading = ref(false)
 const orcaError = ref('')
@@ -48,6 +56,45 @@ let agyVersion = 0
 let opener: HTMLElement | null = null
 let agyOpener: HTMLElement | null = null
 let orcaOpener: HTMLElement | null = null
+let wereadOpener: HTMLElement | null = null
+
+const wereadCooldownSec = computed(() =>
+  Math.max(0, Math.ceil((weread.cooldownUntil - now.value) / 1000)),
+)
+const wereadPillDuration = computed(() => {
+  if (!weread.overview) return weread.overviewLoading ? '…' : '0m'
+  return formatWeReadHoursShort(weread.overview.weeklyDurationSec)
+})
+const wereadMaxBarSec = computed(() => {
+  const bars = weread.overview?.dailyBars ?? []
+  return Math.max(60, ...bars.map(b => b.durationSec || 0))
+})
+function wereadBarHeightPercent(durationSec: number) {
+  if (!durationSec || durationSec <= 0) return 8
+  return Math.max(14, Math.min(100, Math.round((durationSec / wereadMaxBarSec.value) * 100)))
+}
+const todayDateStr = computed(() => {
+  const d = new Date(now.value)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+})
+async function loadWeRead(refresh = false) {
+  if (!owner.value) return
+  await weread.loadBinding()
+  if (weread.bound) {
+    await weread.loadOverview(refresh)
+  }
+}
+function goWeReadStudy() {
+  closeWeRead(false)
+  void router?.push('/reading')
+}
+function goWeReadSettings() {
+  closeWeRead(false)
+  void router?.push({ path: '/settings', query: { tab: 'management', field: 'weread' } })
+}
 
 const hasOrcaMonitor = computed(() =>
   typeof window !== 'undefined' && typeof window.waoOrcaBridge?.getNeedsYouSnapshot === 'function',
@@ -393,7 +440,7 @@ function onOrcaUpdated(event: Event) {
   if (detail) orcaSnapshot.value = detail
 }
 function loadAll() {
-  return Promise.all([load(), loadAgy(), ...(hasOrcaMonitor.value ? [loadOrca()] : [])])
+  return Promise.all([load(), loadAgy(), loadWeRead(false), ...(hasOrcaMonitor.value ? [loadOrca()] : [])])
 }
 const poller = createVisibilityPoller(loadAll, () => 5 * 60_000)
 watch(owner, identity => {
@@ -412,12 +459,14 @@ watch(owner, identity => {
   open.value = false
   agyOpen.value = false
   orcaOpen.value = false
+  wereadOpen.value = false
   void load()
   void loadAgy()
+  void loadWeRead(false)
   if (hasOrcaMonitor.value) void loadOrca()
 }, { immediate: true, flush: 'sync' })
 // The home scene clips its animation. Keep long details scrollable within the same bounds.
-watch(() => open.value || agyOpen.value || orcaOpen.value, (visible, _, onCleanup) => {
+watch(() => open.value || agyOpen.value || orcaOpen.value || wereadOpen.value, (visible, _, onCleanup) => {
   const anchor = region.value
   const scene = anchor?.closest('.home-rest-welcome')
   if (!visible || !anchor || !scene) return
@@ -460,6 +509,7 @@ async function showDetails(event: MouseEvent) {
   tianren.value?.close()
   agyOpen.value = false
   orcaOpen.value = false
+  wereadOpen.value = false
   const byKeyboard = event.detail === 0
   if (open.value) { close(); preserveStripScroll(byKeyboard); return }
   opener = event.currentTarget as HTMLElement
@@ -473,6 +523,7 @@ async function showAgyDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   orcaOpen.value = false
+  wereadOpen.value = false
   const byKeyboard = event.detail === 0
   if (agyOpen.value) { closeAgy(); preserveStripScroll(byKeyboard); return }
   agyOpener = event.currentTarget as HTMLElement
@@ -486,6 +537,7 @@ async function showOrcaDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   agyOpen.value = false
+  wereadOpen.value = false
   const byKeyboard = event.detail === 0
   if (orcaOpen.value) { closeOrca(); preserveStripScroll(byKeyboard); return }
   orcaOpener = event.currentTarget as HTMLElement
@@ -494,6 +546,23 @@ async function showOrcaDetails(event: MouseEvent) {
   await nextTick()
   if (byKeyboard) orcaCloseButton.value?.focus()
   else orcaPanel.value?.focus({ preventScroll: true })
+  preserveStripScroll(byKeyboard)
+}
+async function showWeReadDetails(event: MouseEvent) {
+  tianren.value?.close()
+  open.value = false
+  agyOpen.value = false
+  orcaOpen.value = false
+  const byKeyboard = event.detail === 0
+  if (wereadOpen.value) { closeWeRead(); preserveStripScroll(byKeyboard); return }
+  wereadOpener = event.currentTarget as HTMLElement
+  wereadOpen.value = true
+  if (!weread.overview && !weread.overviewLoading) {
+    void loadWeRead(false)
+  }
+  await nextTick()
+  if (byKeyboard) wereadCloseButton.value?.focus()
+  else wereadPanel.value?.focus({ preventScroll: true })
   preserveStripScroll(byKeyboard)
 }
 function close(restoreFocus = true) {
@@ -508,16 +577,21 @@ function closeOrca(restoreFocus = true) {
   orcaOpen.value = false
   if (restoreFocus) orcaOpener?.focus()
 }
+function closeWeRead(restoreFocus = true) {
+  wereadOpen.value = false
+  if (restoreFocus) wereadOpener?.focus()
+}
 function closeAll(restoreFocus = true) {
   if (open.value) close(restoreFocus)
   if (agyOpen.value) closeAgy(restoreFocus)
   if (orcaOpen.value) closeOrca(restoreFocus)
+  if (wereadOpen.value) closeWeRead(restoreFocus)
 }
 function onPointer(event: PointerEvent) {
-  if ((open.value || agyOpen.value || orcaOpen.value) && event.target instanceof Node && !region.value?.contains(event.target)) closeAll(false)
+  if ((open.value || agyOpen.value || orcaOpen.value || wereadOpen.value) && event.target instanceof Node && !region.value?.contains(event.target)) closeAll(false)
 }
 function onKey(event: KeyboardEvent) {
-  if ((open.value || agyOpen.value || orcaOpen.value) && event.key === 'Escape') {
+  if ((open.value || agyOpen.value || orcaOpen.value || wereadOpen.value) && event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
     closeAll(true)
@@ -530,13 +604,13 @@ function resetTime(seconds: number | null, remaining?: number) {
 function onAgySynced() {
   void loadAgy()
 }
-watch([codexReady, agyReady, error, agyError, hasOrcaMonitor, orcaSnapshot], () => {
+watch([codexReady, agyReady, error, agyError, hasOrcaMonitor, orcaSnapshot, () => weread.bound, () => weread.overview], () => {
   void nextTick(syncStripFade)
 })
 let clock: ReturnType<typeof setInterval>
 onMounted(() => {
   poller.start(false)
-  clock = setInterval(() => { now.value = Date.now() }, 60_000)
+  clock = setInterval(() => { now.value = Date.now() }, 1000)
   document.addEventListener('pointerdown', onPointer)
   document.addEventListener('keydown', onKey, true)
   window.addEventListener('wao-agy-quota-synced', onAgySynced)
@@ -632,6 +706,25 @@ onBeforeUnmount(() => {
         <strong class="pill-value wao-tabular" :class="{ attention: orcaPillStatus.alert }">{{ orcaPillStatus.label }}</strong>
         <span v-if="orcaPillStatus.alert" class="pill-dot alert" aria-hidden="true"></span>
         <span v-else-if="orcaPillStatus.muted" class="pill-dot muted" aria-hidden="true"></span>
+      </button>
+      <button
+        v-if="weread.bound"
+        class="overview-pill weread-pill"
+        :class="{ 'is-open': wereadOpen }"
+        type="button"
+        :aria-expanded="wereadOpen"
+        aria-controls="home-weread-details"
+        :title="`微信读书 · 本周阅读 ${wereadPillDuration}`"
+        data-testid="home-weread-pill"
+        @pointerdown="rememberStripScroll"
+        @click="showWeReadDetails"
+      >
+        <i class="ri-book-open-line pill-icon weread-pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">阅读</span>
+        <span class="pill-sep" aria-hidden="true">·</span>
+        <span class="pill-sublabel">本周</span>
+        <strong class="pill-value wao-tabular weread-pill-value">{{ wereadPillDuration }}</strong>
+        <span v-if="weread.overview?.stale" class="pill-dot muted" title="历史快照"></span>
       </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
@@ -740,6 +833,102 @@ onBeforeUnmount(() => {
         </template>
         <p v-else-if="orcaSnapshot && !orcaSnapshot.installed" class="orca-empty-hint">未检测到本机 Orca 桌面端。</p>
         <p v-else class="orca-empty-hint">Orca 当前未运行。</p>
+      </div>
+    </section>
+    <section
+      v-if="weread.bound"
+      ref="wereadPanel"
+      v-show="wereadOpen"
+      id="home-weread-details"
+      tabindex="-1"
+      class="overview-details orca-details weread-details"
+      aria-label="微信读书本周阅读节奏"
+      data-testid="home-weread-popover"
+    >
+      <header class="orca-head">
+        <strong class="orca-title">📖 我的微信读书 · 本周节奏</strong>
+        <div class="orca-head-actions">
+          <button
+            type="button"
+            class="orca-action-btn weread-refresh-btn"
+            :disabled="weread.overviewLoading || wereadCooldownSec > 0"
+            :title="wereadCooldownSec > 0 ? `${wereadCooldownSec}s 防连点冷却` : '刷新本周阅读与书架快照'"
+            @click="loadWeRead(true)"
+          >
+            <i class="ri-refresh-line" :class="{ 'is-spinning': weread.overviewLoading }" aria-hidden="true" />
+            <span class="wao-tabular">{{ wereadCooldownSec > 0 ? `${wereadCooldownSec}s` : '刷新' }}</span>
+          </button>
+          <button type="button" class="orca-action-btn weread-study-btn" @click="goWeReadStudy">
+            进入阅读书房 →
+          </button>
+          <button ref="wereadCloseButton" type="button" class="orca-icon-btn" aria-label="关闭微信读书详情" title="关闭" @click="closeWeRead()">
+            <i class="ri-close-line" aria-hidden="true"></i>
+          </button>
+        </div>
+      </header>
+      <div class="orca-body weread-pop-body">
+        <p v-if="weread.overview?.stale || weread.overviewError" class="weread-stale-tip" role="alert">
+          <span>{{ weread.overviewError || '当前展示历史快照，仅供参考。' }}</span>
+          <button type="button" class="weread-inline-link" @click="goWeReadSettings">更新 Key</button>
+        </p>
+        <div v-if="weread.overview" class="weread-kpi-grid">
+          <div class="weread-kpi-card">
+            <span class="weread-kpi-label">本周阅读时长</span>
+            <strong class="weread-kpi-val wao-tabular">{{ formatWeReadHoursShort(weread.overview.weeklyDurationSec) }}</strong>
+            <span class="weread-kpi-sub">{{ formatWeReadDelta(weread.overview.weeklyCompareSec) }}</span>
+          </div>
+          <div class="weread-kpi-card">
+            <span class="weread-kpi-label">连续阅读</span>
+            <strong class="weread-kpi-val wao-tabular">{{ weread.overview.streakDays }} 天</strong>
+            <span class="weread-kpi-sub">本周有效 {{ weread.overview.weeklyActiveDays }} 天</span>
+          </div>
+          <div class="weread-kpi-card">
+            <span class="weread-kpi-label">书架总数</span>
+            <strong class="weread-kpi-val wao-tabular">{{ weread.overview.shelfTotalCount }} 本</strong>
+            <span class="weread-kpi-sub wao-tabular">{{ weread.overview.ebookCount }} 电子 · {{ weread.overview.albumCount }} 有声<template v-if="weread.overview.mpCount > 0"> · {{ weread.overview.mpCount }} 公众号</template></span>
+          </div>
+        </div>
+        <div v-if="weread.overview?.dailyBars?.length" class="weread-bars" aria-label="近 7 天阅读时长分布">
+          <div
+            v-for="bar in weread.overview.dailyBars"
+            :key="bar.date"
+            class="weread-bar-col"
+            :class="{ 'is-today': bar.date === todayDateStr }"
+            :title="`${bar.date} · ${formatWeReadDurationLong(bar.durationSec)}`"
+          >
+            <div class="weread-bar-slot">
+              <div class="weread-bar-fill" :style="{ height: `${wereadBarHeightPercent(bar.durationSec)}%` }" />
+            </div>
+            <span class="weread-bar-day">{{ bar.date === todayDateStr ? '今' : bar.label }}</span>
+          </div>
+        </div>
+        <div v-if="weread.overview?.topBooks?.length" class="weread-top-books">
+          <div v-for="book in weread.overview.topBooks" :key="book.bookId" class="weread-book-row">
+            <img v-if="book.cover" :src="book.cover" :alt="book.title" class="weread-book-cover" />
+            <span v-else class="weread-book-cover-fallback" aria-hidden="true">{{ book.title.slice(0, 2) }}</span>
+            <div class="weread-book-info">
+              <div class="weread-book-title">{{ book.title }}</div>
+              <div class="weread-book-meta wao-tabular">
+                <span>已读 {{ book.progress }}%<template v-if="book.readingTimeSec > 0"> · 累计 {{ formatWeReadDurationLong(book.readingTimeSec) }}</template></span>
+                <span>{{ book.totalNoteCount }} 条笔记</span>
+              </div>
+              <div class="weread-prog-track" aria-hidden="true">
+                <div class="weread-prog-fill" :style="{ width: `${book.progress}%` }" />
+              </div>
+            </div>
+            <a
+              v-if="book.readerLink || book.deepLink"
+              class="weread-read-link"
+              :href="book.readerLink || book.deepLink"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              继续读 ↗
+            </a>
+          </div>
+        </div>
+        <p v-else-if="weread.overviewLoading" class="orca-empty-hint">正在读取微信读书本周概览…</p>
+        <p v-else class="orca-empty-hint">书架暂无在读书目，打开微信读书开始阅读吧。</p>
       </div>
     </section>
   </div>
@@ -1034,4 +1223,187 @@ onBeforeUnmount(() => {
 .orca-badge { display: inline-flex; align-items: center; flex-shrink: 0; padding: 0 6px; border-radius: var(--wao-radius-pill); font-size: var(--wao-font-caption); font-weight: var(--wao-weight-heading); line-height: 1.6; white-space: nowrap; }
 .orca-badge.is-unread { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
 .orca-badge.is-need { background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
+.weread-pill {
+  background: var(--wao-weread-accent-soft);
+  border-color: var(--wao-weread-accent-line);
+  color: var(--wao-weread-accent);
+}
+.weread-pill.is-open {
+  box-shadow: var(--wao-weread-accent-ring);
+}
+.weread-pill-icon,
+.weread-pill-value {
+  color: var(--wao-weread-accent);
+}
+.weread-details {
+  width: min(540px, calc(100vw - 24px));
+}
+.weread-study-btn {
+  border-color: var(--wao-weread-accent-line);
+  background: var(--wao-weread-accent-soft);
+  color: var(--wao-weread-accent);
+  font-weight: 600;
+}
+.weread-pop-body {
+  display: grid;
+  gap: 12px;
+}
+.weread-stale-tip {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+  border: 1px solid var(--wao-warning-line);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
+}
+.weread-inline-link {
+  border: 0;
+  background: transparent;
+  color: var(--wao-primary-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+.weread-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.weread-kpi-card {
+  display: grid;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-divider);
+}
+.weread-kpi-label {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.weread-kpi-val {
+  font-size: var(--wao-font-section);
+  font-weight: 700;
+  color: var(--wao-text);
+}
+.weread-kpi-sub {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-weread-accent);
+}
+.weread-bars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 10px 6px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  border: 1px solid var(--wao-divider);
+}
+.weread-bar-col {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+.weread-bar-slot {
+  width: 100%;
+  height: 44px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.weread-bar-fill {
+  width: 100%;
+  max-width: 20px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-weread-bar-muted);
+}
+.weread-bar-col.is-today .weread-bar-fill {
+  background: var(--wao-weread-accent);
+}
+.weread-bar-day {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.weread-top-books {
+  display: grid;
+  gap: 8px;
+}
+.weread-book-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-divider);
+  background: var(--wao-bg-sub);
+}
+.weread-book-cover,
+.weread-book-cover-fallback {
+  width: 32px;
+  height: 44px;
+  border-radius: var(--wao-radius-checkbox);
+  flex-shrink: 0;
+  object-fit: cover;
+}
+.weread-book-cover-fallback {
+  display: grid;
+  place-items: center;
+  background: var(--wao-weread-cover-bg);
+  color: var(--wao-weread-cover-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+}
+.weread-book-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.weread-book-title {
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  color: var(--wao-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.weread-book-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+.weread-prog-track {
+  height: 4px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-divider);
+  overflow: hidden;
+}
+.weread-prog-fill {
+  height: 100%;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-weread-accent);
+}
+.weread-read-link {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.weread-read-link:hover {
+  border-color: var(--wao-weread-accent-line);
+  color: var(--wao-weread-accent);
+}
 </style>

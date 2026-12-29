@@ -12,15 +12,15 @@ import { useTabsStore } from '@/stores/tabs'
 import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { moduleTab } from '@/config/nav'
 
-defineProps<{ shortcuts: readonly { id: 'notes' | 'drawings' | 'voice-recordings'; label: string; icon: string }[] }>()
+defineProps<{ shortcuts: readonly { id: 'notes' | 'drawings' | 'voice-recordings' | 'reading'; label: string; icon: string }[] }>()
 const emit = defineEmits<{ navigate: [] }>()
 const session = useSessionStore(), router = useRouter(), route = useRoute()
 const libraryMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 watch([usePageVisibility(), () => route.fullPath], () => libraryMenu.value?.close())
-async function openSection(id: 'notes' | 'drawings' | 'voice-recordings') {
+async function openSection(id: 'notes' | 'drawings' | 'voice-recordings' | 'reading') {
   emit('navigate')
-  if (id === 'voice-recordings') {
-    void router.push({ name: 'voice-recordings' })
+  if (id === 'voice-recordings' || id === 'reading') {
+    void router.push({ name: id })
     return
   }
   if (id === 'notes') {
