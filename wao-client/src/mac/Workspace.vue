@@ -2017,6 +2017,24 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     void invoke("workspace", { action: "orca_needs_you_trigger", profile: "", args: {} }).catch(() => {});
     return;
   }
+  if (kind === "voice-recordings") {
+    if (updating.value) return;
+    if (!session.value) {
+      const w = getCurrentWindow();
+      await w.show();
+      await w.unminimize();
+      await w.setFocus();
+      return;
+    }
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (updating.value || !session.value) return;
+    closeSettingsDialogIfIdle();
+    window.dispatchEvent(new CustomEvent("wao-open-voice-recordings"));
+    return;
+  }
   if (kind.startsWith("file-")) {
     window.dispatchEvent(new CustomEvent("wao-file-open", { detail: kind.slice(5) }))
     return
@@ -3128,7 +3146,7 @@ defineExpose({
         <span>{{ command.label }}<small v-if="shortcutKeys[index]">（{{ displayShortcutKey(shortcutKeys[index]!) }}）</small></span>
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
         <WaoButton
-          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'orca-needs-you')"
+          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'orca-needs-you' || command.id === 'voice-recordings')"
           :disabled="bindingKeys"
           @click="startShortcutRecord(command.id, $event)"
           @keydown.capture="recordShortcutKey(index, $event)"

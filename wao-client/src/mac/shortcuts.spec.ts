@@ -64,7 +64,7 @@ it("快捷键冲突保留旧键，支持单独停用，设置不注册为系统�
   next[indexOf("note")] = "Cmd+Shift+N";
   next[indexOf("task")] = "";
   next[indexOf("drawing")] = "Cmd+Comma";
-  next[indexOf("screenshot")] = "CommandOrControl+Shift+Y";
+  next[indexOf("screenshot")] = "CommandOrControl+Shift+B";
   next[indexOf("pinClipboard")] = "";
   const errors = await applyShortcuts(next, vi.fn());
   expect(errors).toContain("小记输入框");
@@ -73,7 +73,7 @@ it("快捷键冲突保留旧键，支持单独停用，设置不注册为系统�
   expect(actual[indexOf("note")]).toBe(original[indexOf("note")]);
   expect(actual[indexOf("task")]).toBe("");
   expect(actual[indexOf("drawing")]).toBe(original[indexOf("drawing")]);
-  expect(actual[indexOf("screenshot")]).toBe("CommandOrControl+Shift+Y");
+  expect(actual[indexOf("screenshot")]).toBe("CommandOrControl+Shift+B");
   expect(actual[indexOf("pinClipboard")]).toBe("");
   expect(register).not.toHaveBeenCalledWith("Cmd+Comma", expect.any(Function));
 });
@@ -92,13 +92,13 @@ it("升级时迁移旧默认键（小记 ⌘⇧X -> ⌘⇧J、查词空 -> ⌘�
   expect(keys[indexOf("pinClipboard")]).toBe("");
 
   const chosen = [...keys];
-  chosen[indexOf("note")] = "Cmd+Shift+Y";
+  chosen[indexOf("note")] = "Cmd+Shift+B";
   chosen[indexOf("lookup")] = "";
   chosen[indexOf("screenshot")] = "CommandOrControl+Shift+X";
   chosen[indexOf("pinClipboard")] = "F8";
   expect(await applyShortcuts(chosen, vi.fn())).toBe("");
   const after = readShortcuts();
-  expect(after[indexOf("note")]).toBe("Cmd+Shift+Y");
+  expect(after[indexOf("note")]).toBe("Cmd+Shift+B");
   expect(after[indexOf("lookup")]).toBe("");
   expect(after[indexOf("screenshot")]).toBe("CommandOrControl+Shift+X");
   expect(after[indexOf("pinClipboard")]).toBe("F8");
@@ -461,4 +461,116 @@ it("即使跨进程焦点切换丢失 Released，超过短防抖窗（180ms）�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("打开录音纪要默认注册 CommandOrControl+Shift+Y（⌘ ⇧ Y），支持冲突检测、改键、清空与恢复默认", async () => {
+  const voiceIdx = indexOf("voice-recordings");
+  expect(voiceIdx).toBeGreaterThan(-1);
+  expect(commands[voiceIdx]).toEqual({
+    id: "voice-recordings",
+    label: "打开录音纪要",
+    key: "wao-quick-voice",
+    fallback: "CommandOrControl+Shift+Y",
+  });
+  expect(readShortcuts()[voiceIdx]).toBe("CommandOrControl+Shift+Y");
+  expect(formatShortcutDisplay("CommandOrControl+Shift+Y")).toBe("⌘ ⇧ Y");
+
+  const quick = vi.fn();
+  expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+  const voiceCalls = vi
+    .mocked(register)
+    .mock.calls.filter(([key]) => key === "CommandOrControl+Shift+Y");
+  expect(voiceCalls).toHaveLength(1);
+  voiceCalls[0]![1]({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+Y" });
+  voiceCalls[0]![1]({ state: "Released", id: 1, shortcut: "CommandOrControl+Shift+Y" });
+  expect(quick).toHaveBeenCalledExactlyOnceWith("voice-recordings");
+
+  // 冲突检测：与其他全局快捷键冲突时不应用更改
+  vi.clearAllMocks();
+  const conflictKeys = readShortcuts();
+  conflictKeys[voiceIdx] = "Shift+Cmd+T";
+  const conflictMsg = await applyShortcuts(conflictKeys, quick);
+  expect(conflictMsg).toContain("打开录音纪要");
+  expect(conflictMsg).toContain("未应用更改");
+  expect(unregisterAll).not.toHaveBeenCalled();
+  expect(readShortcuts()[voiceIdx]).toBe("CommandOrControl+Shift+Y");
+
+  // 冲突检测：快捷打开配置（applyQuickOpenShortcutConfig）也能感知打开录音纪要占用的快捷键
+  const quickCfg = readQuickOpenShortcutConfig();
+  quickCfg.calendar.shortcut = "CommandOrControl+Shift+Y";
+  const quickConflict = await applyQuickOpenShortcutConfig(quickCfg, quick);
+  expect(quickConflict.ok).toBe(false);
+  expect(quickConflict.errors.calendar).toContain("打开录音纪要");
+
+  // 自定义改键
+  const customKeys = readShortcuts();
+  customKeys[voiceIdx] = "CommandOrControl+Alt+Y";
+  expect(await applyShortcuts(customKeys, quick)).toBe("");
+  expect(readShortcuts()[voiceIdx]).toBe("CommandOrControl+Alt+Y");
+  expect(localStorage.getItem("wao-quick-voice")).toBe("CommandOrControl+Alt+Y");
+
+  // 清空停用
+  const clearedKeys = readShortcuts();
+  clearedKeys[voiceIdx] = "";
+  expect(await applyShortcuts(clearedKeys, quick)).toBe("");
+  expect(readShortcuts()[voiceIdx]).toBe("");
+  expect(localStorage.getItem("wao-quick-voice")).toBe("");
+
+  // 恢复默认
+  const restoredKeys = readShortcuts();
+  restoredKeys[voiceIdx] = commands[voiceIdx]!.fallback;
+  expect(await applyShortcuts(restoredKeys, quick)).toBe("");
+  expect(readShortcuts()[voiceIdx]).toBe("CommandOrControl+Shift+Y");
+  expect(localStorage.getItem("wao-quick-voice")).toBe("CommandOrControl+Shift+Y");
+});
+
+it("存量旧版 localStorage 升级迁移后自动带出录音纪要默认 ⌘⇧Y 且不覆盖既有自定义快捷键", async () => {
+  const voiceIdx = indexOf("voice-recordings");
+  const todoIdx = indexOf("todo");
+  const calIdx = indexOf("calendar");
+  const shotIdx = indexOf("screenshot");
+
+  // 场景 1：老用户已有 v5 自定义配置但无 wao-quick-voice，升级后自动生效默认 ⌘⇧Y 且保留既有自定义键
+  localStorage.setItem("wao-shot-keys-v2", "1");
+  localStorage.setItem("wao-quick-keys-v4", "1");
+  localStorage.setItem("wao-quick-keys-v5", "1");
+  localStorage.setItem(
+    "wao-quick-open-config-v5",
+    JSON.stringify({
+      version: 5,
+      items: {
+        todo: { shortcut: "CommandOrControl+Alt+T", floating: true },
+        calendar: { shortcut: "CommandOrControl+Alt+R", floating: false },
+      },
+    }),
+  );
+  localStorage.setItem("wao-quick-todo", "CommandOrControl+Alt+T");
+  localStorage.setItem("wao-quick-calendar", "CommandOrControl+Alt+R");
+  localStorage.setItem("wao-quick-screenshot", "F7");
+
+  const migrated = readShortcuts();
+  expect(migrated[voiceIdx]).toBe("CommandOrControl+Shift+Y");
+  expect(migrated[todoIdx]).toBe("CommandOrControl+Alt+T");
+  expect(migrated[calIdx]).toBe("CommandOrControl+Alt+R");
+  expect(migrated[shotIdx]).toBe("F7");
+  expect(await applyShortcuts(migrated, vi.fn())).toBe("");
+
+  // 场景 2：老用户此前已把其他快捷键自定义为 Cmd+Shift+Y，升级后不覆盖既有快捷键且无冲突
+  localStorage.clear();
+  localStorage.setItem("wao-quick-keys-v5", "1");
+  localStorage.setItem(
+    "wao-quick-open-config-v5",
+    JSON.stringify({
+      version: 5,
+      items: {
+        note: { shortcut: "Cmd+Shift+Y", floating: true },
+      },
+    }),
+  );
+  localStorage.setItem("mac-quick", "Cmd+Shift+Y");
+
+  const conflictedUpgrade = readShortcuts();
+  expect(conflictedUpgrade[indexOf("note")]).toBe("Cmd+Shift+Y");
+  expect(conflictedUpgrade[voiceIdx]).toBe("");
+  expect(await applyShortcuts(conflictedUpgrade, vi.fn())).toBe("");
 });
