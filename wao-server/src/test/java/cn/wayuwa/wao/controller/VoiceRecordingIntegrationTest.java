@@ -421,4 +421,138 @@ class VoiceRecordingIntegrationTest {
                 .andExpect(jsonPath("$.data.docId").value("d_archived_01"))
                 .andExpect(jsonPath("$.data.recording.archivedDocId").value("d_archived_01"));
     }
+
+    @Test
+    void analyzeEndToEndWithRealAiAssistantModelFallbackAndApiFallback(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+        var runMapper = mock(cn.wayuwa.wao.mapper.AiAssistantRunMapper.class);
+        var runnerMapper = mock(cn.wayuwa.wao.mapper.AiRunnerNodeMapper.class);
+        var aiRunService = mock(cn.wayuwa.wao.service.AiRunService.class);
+        var accountService = mock(cn.wayuwa.wao.service.AiAccountService.class);
+        var deepSeekApi = mock(cn.wayuwa.wao.service.DeepSeekApiClient.class);
+        var conversationService = mock(cn.wayuwa.wao.service.AiAssistantConversationService.class);
+        var assetService = mock(cn.wayuwa.wao.service.AiAssistantAssetService.class);
+        var runnerScripts = mock(cn.wayuwa.wao.service.RunnerScriptService.class);
+        var ideaResearch = mock(cn.wayuwa.wao.service.IdeaResearchService.class);
+        var referenceImages = mock(cn.wayuwa.wao.service.ReferenceImageService.class);
+        var localNotes = mock(cn.wayuwa.wao.service.LocalNoteAiService.class);
+        when(deepSeekApi.allows(anyString(), any())).thenReturn(true);
+        when(localNotes.enabled()).thenReturn(true);
+        when(localNotes.capabilityId()).thenReturn("local-notes-e2e");
+
+        var realModels = new cn.wayuwa.wao.service.LocalCodexModelService(
+                new org.springframework.mock.env.MockEnvironment()
+                        .withProperty("wao.ai.local-notes.enabled", "true")
+                        .withProperty("wao.ai.local-notes.directory", tempDir.toString()),
+                objectMapper) {
+            @Override
+            protected List<Model> readModels() {
+                return List.of(new Model("gpt-5.4-fast", "GPT-5.4 Fast", List.of("low", "high")));
+            }
+        };
+
+        var realAiAssistant = new AiAssistantService(
+                runMapper, runnerMapper, aiRunService, accountService, deepSeekApi,
+                conversationService, assetService, runnerScripts, ideaResearch, referenceImages,
+                java.time.Duration.ofMinutes(60), java.time.Duration.ofMinutes(30));
+        org.springframework.test.util.ReflectionTestUtils.setField(realAiAssistant, "localNotes", localNotes);
+        org.springframework.test.util.ReflectionTestUtils.setField(realAiAssistant, "localModels", realModels);
+
+        VoiceRecordingService realVoiceService = new VoiceRecordingService(
+                recordingMapper, folderMapper, realAiAssistant, taskService,
+                knowledgeService, knowledgeAccess, kbMapper, kbFolderMapper, objectMapper);
+
+        var created = realVoiceService.createRecording("m1",
+                new cn.wayuwa.wao.dto.VoiceRecordingDtos.CreateVoiceRecordingRequest(
+                        "模型容错端到端测试",
+                        "今天对齐了录音纪要定制分析的模型容错与自动回退方案，决定本周落地。",
+                        null, null, null, "wetype_mac", "voice-e2e-1", 1, 1735450000000L, 60000L));
+
+        // 1. 本机目录不含 gpt-6-astra 且不支持 medium 时，运行时自动回退 gpt-5.4-fast + low 并完成定制分析
+        String codexOutput = """
+                {
+                  "category": "需求评审纪要",
+                  "summary": "明确录音纪要模型自动回退方案",
+                  "sections": [
+                    {
+                      "id": "sec-1",
+                      "type": "keypoints",
+                      "title": "核心结论",
+                      "items": [{"id": "kp-1", "text": "运行时自动刷新并回退目录可用模型"}]
+                    },
+                    {
+                      "id": "sec-2",
+                      "type": "actions",
+                      "title": "行动项",
+                      "actions": [{"id": "act-1", "text": "验证录音纪要定制分析闭环", "done": false}]
+                    }
+                  ]
+                }
+                """;
+        var queuedCaptor = org.mockito.ArgumentCaptor.forClass(cn.wayuwa.wao.domain.AiAssistantRunEntity.class);
+        when(runMapper.selectById(anyString())).thenAnswer(inv -> {
+            var done = new cn.wayuwa.wao.domain.AiAssistantRunEntity();
+            done.setId(inv.getArgument(0));
+            done.setMemberId("m1");
+            done.setStatus("succeeded");
+            done.setResponseText(codexOutput);
+            return done;
+        });
+
+        var localResult = realVoiceService.analyze("m1", created.id(),
+                new cn.wayuwa.wao.dto.VoiceRecordingDtos.AnalyzeVoiceRecordingRequest("review", null, true));
+        assertThat(localResult.applied()).isTrue();
+        assertThat(localResult.analysisJson()).contains("运行时自动刷新并回退目录可用模型");
+        assertThat(localResult.recording().waoAnalysisJson()).contains("验证录音纪要定制分析闭环");
+        verify(runMapper).insertReadOnlyQueued(queuedCaptor.capture());
+        assertThat(queuedCaptor.getValue().getRequestedModel()).isEqualTo("gpt-5.4-fast");
+        assertThat(queuedCaptor.getValue().getReasoningEffort()).isEqualTo("low");
+
+        // 2. 本机目录为空时，自动回落至可用模型 API 账号并返回定制分析结果
+        var emptyModels = new cn.wayuwa.wao.service.LocalCodexModelService(
+                new org.springframework.mock.env.MockEnvironment()
+                        .withProperty("wao.ai.local-notes.enabled", "true")
+                        .withProperty("wao.ai.local-notes.directory", tempDir.resolve("empty").toString()),
+                objectMapper) {
+            @Override
+            protected List<Model> readModels() {
+                return List.of();
+            }
+        };
+        org.springframework.test.util.ReflectionTestUtils.setField(realAiAssistant, "localModels", emptyModels);
+        var apiAccount = new cn.wayuwa.wao.dto.AiRunAccountDto(
+                "aa-gw-e2e", "model_gateway", "醒市网关", "api_key", null,
+                "gw-token", cn.wayuwa.wao.service.DeepSeekApiClient.MODEL_GATEWAY_BASE_URL,
+                "deepseek-v4-flash", "chat_completions");
+        when(accountService.defaultDocumentPolishAccount()).thenReturn(apiAccount);
+        String apiOutput = """
+                {
+                  "category": "复盘诊断卡",
+                  "summary": "本机不可用时由模型 API 兜底生成",
+                  "sections": [
+                    {
+                      "id": "sec-1",
+                      "type": "keypoints",
+                      "title": "核心结论",
+                      "items": [{"id": "kp-1", "text": "API 账号兜底链路端到端畅通"}]
+                    },
+                    {
+                      "id": "sec-2",
+                      "type": "actions",
+                      "title": "行动项",
+                      "actions": [{"id": "act-1", "text": "保持显式保存校验严格", "done": false}]
+                    }
+                  ]
+                }
+                """;
+        when(deepSeekApi.complete(eq("model_gateway"), eq(cn.wayuwa.wao.service.DeepSeekApiClient.MODEL_GATEWAY_BASE_URL),
+                eq("gw-token"), eq("deepseek-v4-flash"), anyString(), anyString(),
+                eq(cn.wayuwa.wao.service.DeepSeekPurpose.POLISH))).thenReturn(apiOutput);
+
+        var apiResult = realVoiceService.analyze("m1", created.id(),
+                new cn.wayuwa.wao.dto.VoiceRecordingDtos.AnalyzeVoiceRecordingRequest("retro", null, true));
+        assertThat(apiResult.applied()).isTrue();
+        assertThat(apiResult.templateId()).isEqualTo("retro");
+        assertThat(apiResult.analysisJson()).contains("API 账号兜底链路端到端畅通");
+    }
 }

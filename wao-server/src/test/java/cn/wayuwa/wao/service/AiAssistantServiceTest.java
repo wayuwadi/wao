@@ -858,4 +858,81 @@ class AiAssistantServiceTest {
         when(mapper.selectCount(any())).thenReturn(1L);
         assertThatThrownBy(() -> service.enqueueReadOnlyJob("busy", "分析")).hasMessageContaining("正在执行");
     }
+
+    @Test
+    void completeStructuredAnalysisFallsBackRuntimeModelAndEffortWhenDefaultMissing(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+        enableLocalBusinessAi();
+        var realModels = org.mockito.Mockito.spy(new LocalCodexModelService(
+                new org.springframework.mock.env.MockEnvironment()
+                        .withProperty("wao.ai.local-notes.enabled", "true")
+                        .withProperty("wao.ai.local-notes.directory", tempDir.toString()),
+                new com.fasterxml.jackson.databind.ObjectMapper()));
+        org.mockito.Mockito.doReturn(List.of(
+                new LocalCodexModelService.Model("gpt-5.4-fast", "GPT-5.4 Fast", List.of("low", "high"))))
+                .when(realModels).readModels();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "localModels", realModels);
+
+        var done = assistantRun("succeeded");
+        done.setMemberId("m1");
+        done.setResponseText("{\"category\":\"需求评审\",\"summary\":\"完成回退\",\"sections\":[]}");
+        when(mapper.selectById(anyString())).thenReturn(done);
+
+        String output = service.completeStructuredAnalysis("m1", "严格输出 JSON", "测试录音原文");
+        assertThat(output).contains("完成回退");
+
+        var queued = ArgumentCaptor.forClass(AiAssistantRunEntity.class);
+        verify(mapper).insertReadOnlyQueued(queued.capture());
+        assertThat(queued.getValue().getRequestedModel()).isEqualTo("gpt-5.4-fast");
+        assertThat(queued.getValue().getReasoningEffort()).isEqualTo("low");
+        org.mockito.Mockito.verifyNoInteractions(deepSeekApi);
+    }
+
+    @Test
+    void completeStructuredAnalysisFallsBackToAvailableApiWhenLocalCodexUnavailable(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+        var local = enableLocalBusinessAi();
+        org.mockito.Mockito.doThrow(new cn.wayuwa.wao.common.BadRequestException("本机 Codex 尚未就绪"))
+                .when(local).requireAvailable();
+        var gatewayAccount = new AiRunAccountDto(
+                "aa-gw", "model_gateway", "醒市模型网关", "api_key", null,
+                "gw-key", DeepSeekApiClient.MODEL_GATEWAY_BASE_URL, "deepseek-v4-flash", "chat_completions");
+        when(accountService.defaultDocumentPolishAccount()).thenReturn(gatewayAccount);
+        when(deepSeekApi.complete("model_gateway", DeepSeekApiClient.MODEL_GATEWAY_BASE_URL,
+                "gw-key", "deepseek-v4-flash", "sys", "mat", DeepSeekPurpose.POLISH))
+                .thenReturn("{\"category\":\"API 兜底\",\"summary\":\"网关完成\",\"sections\":[]}");
+
+        String result = service.completeStructuredAnalysis("m1", "sys", "mat");
+        assertThat(result).contains("网关完成");
+        verify(mapper, never()).insertReadOnlyQueued(any());
+
+        // 本机就绪但刷新后目录为空时，也应通过已启用的 SERVER_API 账号兜底
+        org.mockito.Mockito.doNothing().when(local).requireAvailable();
+        var emptyModels = org.mockito.Mockito.spy(new LocalCodexModelService(
+                new org.springframework.mock.env.MockEnvironment()
+                        .withProperty("wao.ai.local-notes.enabled", "true")
+                        .withProperty("wao.ai.local-notes.directory", tempDir.toString()),
+                new com.fasterxml.jackson.databind.ObjectMapper()));
+        org.mockito.Mockito.doReturn(List.of()).when(emptyModels).readModels();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "localModels", emptyModels);
+        when(accountService.defaultDocumentPolishAccount()).thenReturn(null);
+        var deepSeekAccount = new AiRunAccountDto(
+                "aa-ds", "deepseek", "DeepSeek", "api_key", null,
+                "ds-key", DeepSeekApiClient.OFFICIAL_BASE_URL, "deepseek-v4-flash", "chat_completions");
+        when(accountService.assistantCapabilities()).thenReturn(List.of(
+                new cn.wayuwa.wao.dto.AiCapabilityDto("aa-ds", "DeepSeek", "deepseek", "deepseek-v4-flash", "SERVER_API", true, "已启用")));
+        when(accountService.assistantAccount("aa-ds")).thenReturn(deepSeekAccount);
+        when(deepSeekApi.complete("deepseek", DeepSeekApiClient.OFFICIAL_BASE_URL,
+                "ds-key", "deepseek-v4-flash", "sys", "mat", DeepSeekPurpose.POLISH))
+                .thenReturn("{\"category\":\"API 兜底\",\"summary\":\"目录为空兜底成功\",\"sections\":[]}");
+
+        assertThat(service.completeStructuredAnalysis("m1", "sys", "mat")).contains("目录为空兜底成功");
+
+        // 本机与 API 均不可用时给出清晰可操作报错
+        when(accountService.assistantCapabilities()).thenReturn(List.of());
+        assertThatThrownBy(() -> service.completeStructuredAnalysis("m1", "sys", "mat"))
+                .isInstanceOf(cn.wayuwa.wao.common.BadRequestException.class)
+                .hasMessageContaining("本机 Codex 不可用")
+                .hasMessageContaining("模型 API 账号");
+    }
 }

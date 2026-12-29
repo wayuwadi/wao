@@ -70,6 +70,80 @@ class LocalCodexModelServiceTest {
         var service = spy(new LocalCodexModelService(new MockEnvironment(), json));
         assertThat(service.catalog().models()).isEmpty(); verify(service, never()).readModels();
     }
+    @Test void runtimeFallbackWhenDefaultOrSavedModelMissingWhileStrictValidateStillRejects() throws Exception {
+        var service = service();
+        doReturn(List.of(
+                new LocalCodexModelService.Model("gpt-5.4", "GPT-5.4", List.of("low", "medium", "high")),
+                new LocalCodexModelService.Model("gpt-5.4-mini", "GPT-5.4 Mini", List.of("low", "medium"))))
+                .when(service).readModels();
+
+        var fromDefault = service.resolveForExecution(null, "medium");
+        assertThat(fromDefault.model()).isEqualTo("gpt-5.4");
+        assertThat(fromDefault.reasoningEffort()).isEqualTo("medium");
+        assertThat(fromDefault.modelFallback()).isTrue();
+        assertThat(fromDefault.effortFallback()).isFalse();
+
+        var fromExpired = service.resolveForExecution("gpt-expired-legacy", "high");
+        assertThat(fromExpired.model()).isEqualTo("gpt-5.4");
+        assertThat(fromExpired.reasoningEffort()).isEqualTo("high");
+        assertThat(fromExpired.modelFallback()).isTrue();
+        assertThat(fromExpired.effortFallback()).isFalse();
+
+        // 显式保存严格校验语义保持不变
+        assertThatThrownBy(() -> service.validate(null)).hasMessageContaining("重新选择");
+        assertThatThrownBy(() -> service.validate("gpt-expired-legacy")).hasMessageContaining("重新选择");
+    }
+    @Test void runtimeFallbackPrefersDefaultModelWhenSavedModelExpired() throws Exception {
+        var service = service();
+        doReturn(models).when(service).readModels();
+
+        var resolved = service.resolveForExecution("gpt-expired-legacy", "medium");
+        assertThat(resolved.model()).isEqualTo("gpt-6-astra");
+        assertThat(resolved.modelFallback()).isTrue();
+        assertThat(resolved.effortFallback()).isFalse();
+        assertThatThrownBy(() -> service.validate("gpt-expired-legacy")).hasMessageContaining("重新选择");
+    }
+    @Test void runtimeRefreshesStaleCacheOnceAndMatchesOriginalModel() throws Exception {
+        var service = service();
+        doReturn(List.of(new LocalCodexModelService.Model("gpt-5.4", "GPT-5.4", List.of("medium"))))
+                .doReturn(List.of(
+                        new LocalCodexModelService.Model("gpt-5.4", "GPT-5.4", List.of("medium")),
+                        new LocalCodexModelService.Model("gpt-6.1-sol", "GPT-6.1 Sol", List.of("low", "medium", "high"))))
+                .when(service).readModels();
+
+        assertThat(service.catalog().models()).extracting(LocalCodexModelService.Model::id).containsExactly("gpt-5.4");
+
+        var resolved = service.resolveForExecution("gpt-6.1-sol", "high");
+        assertThat(resolved.model()).isEqualTo("gpt-6.1-sol");
+        assertThat(resolved.reasoningEffort()).isEqualTo("high");
+        assertThat(resolved.modelFallback()).isFalse();
+        assertThat(resolved.effortFallback()).isFalse();
+        verify(service, times(2)).readModels();
+    }
+    @Test void runtimeEffortFallsBackToMediumOrFirstSupportedWhenUnsupported() throws Exception {
+        var service = service();
+        doReturn(List.of(
+                new LocalCodexModelService.Model("gpt-5.4-fast", "GPT-5.4 Fast", List.of("low", "high")),
+                new LocalCodexModelService.Model("gpt-5.4-pro", "GPT-5.4 Pro", List.of("low", "medium", "high"))))
+                .when(service).readModels();
+
+        // 目标模型支持 medium 时优先回退 medium
+        var toMedium = service.resolveForExecution("gpt-5.4-pro", "xhigh");
+        assertThat(toMedium.model()).isEqualTo("gpt-5.4-pro");
+        assertThat(toMedium.reasoningEffort()).isEqualTo("medium");
+        assertThat(toMedium.modelFallback()).isFalse();
+        assertThat(toMedium.effortFallback()).isTrue();
+
+        // 回退模型不含 medium 时取该模型首个支持值
+        var toFirst = service.resolveForExecution(null, "xhigh");
+        assertThat(toFirst.model()).isEqualTo("gpt-5.4-fast");
+        assertThat(toFirst.reasoningEffort()).isEqualTo("low");
+        assertThat(toFirst.modelFallback()).isTrue();
+        assertThat(toFirst.effortFallback()).isTrue();
+
+        // 显式保存思考深度严格校验保持不变
+        assertThatThrownBy(() -> service.validateEffort("gpt-5.4-fast", "xhigh")).hasMessageContaining("不支持");
+    }
     @Test @EnabledIfSystemProperty(named="wao.test.codex", matches=".+")
     void realLoggedInCodexCatalog() throws Exception {
         var service = new LocalCodexModelService(new MockEnvironment()
