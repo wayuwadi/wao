@@ -12,8 +12,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class ConversionTableOrcaStatusSink implements OrcaMessageStatusSink {
     private static final int MAX_LABEL_CHARS = 24;
+    public static final int MAX_SUMMARY_CHARS = 60;
     private static final Pattern FORBIDDEN_META = Pattern.compile(
-            "(?i)((?:https?|orca)://\\S+|\\b(?:orcawh_|wao_workspace_)\\S*|\\bbearer\\s+\\S+|\\borca_session_id[:_-]?\\S*|/users/|/home/|/var/|/tmp/|[a-z]:\\\\|(?<![A-Za-z0-9])sk-\\S*)");
+            "(?i)((?:https?|orca)://\\S*|\\b(?:orcawh_|wao_workspace_|wao_orca_relay_)\\S*|\\bbearer(?:\\s+\\S+)?\\b|\\borca_session_id(?:[:_-]\\S*)?|/users/\\S*|/home/\\S*|/var/\\S*|/tmp/\\S*|[a-z]:\\\\\\S*|(?<![A-Za-z0-9])sk-\\S*)");
     private static final Pattern SAFE_ERROR_CODE = Pattern.compile("^[A-Za-z0-9_.-]{1,32}$");
 
     private final ConversationConversionService conversions;
@@ -37,6 +38,20 @@ public class ConversionTableOrcaStatusSink implements OrcaMessageStatusSink {
         int count = cleaned.codePointCount(0, cleaned.length());
         if (count <= MAX_LABEL_CHARS) return cleaned;
         return cleaned.substring(0, cleaned.offsetByCodePoints(0, MAX_LABEL_CHARS)).trim();
+    }
+
+    public static String sanitizeSummary(String raw) {
+        if (raw == null) return null;
+        String cleaned = FORBIDDEN_META.matcher(raw)
+                .replaceAll(" ")
+                .replaceAll("[\\p{Cntrl}]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (cleaned.isEmpty()) return null;
+        int count = cleaned.codePointCount(0, cleaned.length());
+        if (count <= MAX_SUMMARY_CHARS) return cleaned;
+        String truncated = cleaned.substring(0, cleaned.offsetByCodePoints(0, MAX_SUMMARY_CHARS)).trim();
+        return truncated.isEmpty() ? null : truncated;
     }
 
     public static String sanitizeErrorCode(String raw) {
@@ -66,6 +81,12 @@ public class ConversionTableOrcaStatusSink implements OrcaMessageStatusSink {
             if (effectiveError == null) effectiveError = "FAILED";
         } else if ("running".equalsIgnoreCase(nextStatus)) {
             mappedStatus = "running";
+        } else if ("delivered".equalsIgnoreCase(nextStatus)) {
+            mappedStatus = "delivered";
+        } else if ("needs_you".equalsIgnoreCase(nextStatus)) {
+            mappedStatus = "needs_you";
+        } else if ("done".equalsIgnoreCase(nextStatus)) {
+            mappedStatus = "done";
         } else if ("succeeded".equalsIgnoreCase(nextStatus)) {
             mappedStatus = "succeeded";
         } else {
@@ -73,6 +94,43 @@ public class ConversionTableOrcaStatusSink implements OrcaMessageStatusSink {
         }
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("label", sanitizeLabel(botName));
+        if (effectiveError != null) {
+            meta.put("errorCode", effectiveError);
+        }
+        conversions.updateByTarget("orca", targetIdFor(dispatchId), mappedStatus, meta);
+    }
+
+    @Override
+    public void onReceipt(
+            String dispatchId,
+            String nextStatus,
+            String botName,
+            String summary,
+            String safeErrorCode,
+            String doneAt) {
+        String mappedStatus;
+        String effectiveError = null;
+        if ("failed".equalsIgnoreCase(nextStatus)) {
+            mappedStatus = "failed";
+            effectiveError = sanitizeErrorCode(safeErrorCode);
+            if (effectiveError == null) effectiveError = "FAILED";
+        } else if ("needs_you".equalsIgnoreCase(nextStatus)) {
+            mappedStatus = "needs_you";
+        } else if ("done".equalsIgnoreCase(nextStatus)) {
+            mappedStatus = "done";
+        } else {
+            onStatusChanged(dispatchId, nextStatus, botName, safeErrorCode);
+            return;
+        }
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("label", sanitizeLabel(botName));
+        String cleanedSummary = sanitizeSummary(summary);
+        if (cleanedSummary != null) {
+            meta.put("summary", cleanedSummary);
+        }
+        if ("done".equals(mappedStatus) && doneAt != null && !doneAt.isBlank()) {
+            meta.put("doneAt", doneAt.trim());
+        }
         if (effectiveError != null) {
             meta.put("errorCode", effectiveError);
         }

@@ -2320,6 +2320,22 @@ function onOrcaCancelled(seqs: number[]) {
   }
   toast('已取消排队', 'ri-checkbox-circle-line')
 }
+function onOrcaReceiptUpdated(updated: im.MessageConversion) {
+  pageConversions.value = pageConversions.value.some((item) => item.id === updated.id)
+    ? pageConversions.value.map((item) => (item.id === updated.id ? updated : item))
+    : [...pageConversions.value, updated]
+  const orcaSeqs = [
+    ...new Set([
+      updated.seq,
+      ...pageConversions.value.filter((item) => item.kind === 'orca').map((item) => item.seq),
+    ]),
+  ]
+  if (orcaSeqs.length) {
+    void store.refreshRoomConversions(id, orcaSeqs)
+    void store.notifyPeerConversionsChanged(id, orcaSeqs)
+  }
+  toast('已标记 Orca 已完成', 'ri-checkbox-circle-line')
+}
 const reporting = (e: unknown) => (e instanceof Error ? e.message : '网络不可用，请稍后重试')
 async function beginMessageEdit(message: im.Message) {
   if (editing.value) return
@@ -5440,6 +5456,7 @@ onBeforeUnmount(() => {
                       :room-id="id"
                       @open="openConversionTarget"
                       @cancelled="onOrcaCancelled"
+                      @receipt="onOrcaReceiptUpdated"
                     />
                     <div v-if="itemReactionMap(m, pending)" class="im-reaction-chips"><button v-for="[value,names] in itemReactionMap(m, pending)" :key="value" :aria-pressed="ownItemReaction(m, value, pending)" :title="names.join('、')" @click="!isFailedPending(pending) && reactTo(m, value, pending)"><ReactionBadge :value="value" /><span>{{ names.join('、') }}</span></button></div>
                   </div>

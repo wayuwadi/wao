@@ -2993,10 +2993,16 @@ describe('聊天发送与阅读', () => {
 
       const orcaChip = w.get('[data-seq="1"] .im-conv-chip.is-orca')
       expect(orcaChip.text()).toBe('Orca')
-      expect(orcaChip.attributes('title')).toContain('已完成 · Demo Bot')
+      expect(orcaChip.attributes('title')).toContain('已送达 · Demo Bot')
 
-      // Mac 桌面端点击单条本人 Orca 标识直接跳转到对应机器人，且不误删标识
+      // Mac 桌面端点击 Orca 胶囊展开回执弹层，点「打开 Orca」跳转到对应机器人，且不误删标识
       await orcaChip.trigger('click')
+      await flushPromises()
+      const openOrcaBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent?.includes('打开 Orca'),
+      )!
+      expect(openOrcaBtn).toBeTruthy()
+      openOrcaBtn.click()
       await flushPromises()
       expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botName: 'Demo Bot' })
       expect(w.findAll('[data-seq="1"] .im-conv-chip.is-orca')).toHaveLength(1)

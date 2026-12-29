@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { MessageConversion } from '@/api/conversations'
+import { submitConversionReceipt, type MessageConversion } from '@/api/conversations'
 import { cancelOrcaDispatch, listOrcaDispatches, type OrcaDispatch } from '@/api/orcaRelay'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 
 type SupportedKind = 'todo' | 'task' | 'note' | 'orca'
+type OrcaVisualState = 'in_progress' | 'needs_you' | 'done' | 'failed'
 const ORDER: SupportedKind[] = ['todo', 'task', 'note', 'orca']
 
 const META: Record<SupportedKind, { short: string; full: string; icon: string }> = {
@@ -18,7 +19,10 @@ const META: Record<SupportedKind, { short: string; full: string; icon: string }>
 const ORCA_STATUS_LABELS: Record<string, string> = {
   queued: '已排队',
   running: '执行中',
-  succeeded: '已完成',
+  delivered: '已送达 · 执行中',
+  succeeded: '已送达',
+  needs_you: '待确认',
+  done: '已完成',
   failed: '执行失败',
 }
 
@@ -30,15 +34,24 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [item: MessageConversion]
   cancelled: [seqs: number[]]
+  receipt: [item: MessageConversion]
 }>()
 
 interface BadgeGroup {
   kind: SupportedKind
   items: MessageConversion[]
+  orcaState: OrcaVisualState | null
   failed: boolean
   icon: string
   shortLabel: string
   title: string
+}
+
+function resolveOrcaState(status?: string | null): OrcaVisualState {
+  if (status === 'done') return 'done'
+  if (status === 'needs_you') return 'needs_you'
+  if (status === 'failed') return 'failed'
+  return 'in_progress'
 }
 
 const filtered = computed(() =>
@@ -61,16 +74,43 @@ const groups = computed<BadgeGroup[]>(() => {
     const list = buckets.get(kind)
     if (!list?.length) continue
     const latest = list[list.length - 1]!
-    const failed = kind === 'orca' && latest.status === 'failed'
     const base = META[kind]
-    const shortLabel = failed ? '失败' : base.short
+    if (kind === 'orca') {
+      const orcaState = resolveOrcaState(latest.status)
+      const failed = orcaState === 'failed'
+      const shortLabel =
+        orcaState === 'done'
+          ? 'Orca Done'
+          : orcaState === 'needs_you'
+            ? 'Orca 待确认'
+            : orcaState === 'failed'
+              ? 'Orca 失败'
+              : base.short
+      const icon =
+        orcaState === 'done'
+          ? 'ri-check-line'
+          : orcaState === 'failed'
+            ? 'ri-error-warning-line'
+            : base.icon
+      out.push({
+        kind,
+        items: list,
+        orcaState,
+        failed,
+        icon,
+        shortLabel,
+        title: buildGroupTitle(kind, list, failed),
+      })
+      continue
+    }
     out.push({
       kind,
       items: list,
-      failed,
-      icon: failed ? 'ri-error-warning-line' : base.icon,
-      shortLabel,
-      title: buildGroupTitle(kind, list, failed),
+      orcaState: null,
+      failed: false,
+      icon: base.icon,
+      shortLabel: base.short,
+      title: buildGroupTitle(kind, list, false),
     })
   }
   return out
@@ -84,7 +124,8 @@ const activeGroup = computed(() =>
 )
 const remoteDispatches = ref<OrcaDispatch[]>([])
 const cancelBusyId = ref('')
-const cancelError = ref('')
+const receiptBusyId = ref('')
+const actionError = ref('')
 
 function setAnchor(kind: SupportedKind, el: unknown) {
   if (el instanceof HTMLElement) anchorMap.set(kind, el)
@@ -93,7 +134,24 @@ function setAnchor(kind: SupportedKind, el: unknown) {
 
 function formatTime(value?: string | null) {
   if (!value) return ''
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) {
+    const dt = new Date(value)
+    if (!Number.isNaN(dt.getTime())) {
+      const pad = (n: number) => String(n).padStart(2, '0')
+      return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+    }
+  }
   return value.replace('T', ' ').slice(5, 16)
+}
+
+function entryDisplayTime(entry: MessageConversion): string {
+  if (entry.kind === 'orca') {
+    if (entry.status === 'done' && entry.meta?.doneAt) {
+      return `${formatTime(entry.meta.doneAt)} 完成`
+    }
+    return formatTime(entry.updatedAt || entry.createdAt)
+  }
+  return formatTime(entry.createdAt)
 }
 
 function matchingDispatch(entry: MessageConversion): OrcaDispatch | undefined {
@@ -117,7 +175,7 @@ async function loadRoomDispatchesIfNeeded(group: BadgeGroup) {
     (item) => item.mine && (item.status === 'queued' || item.status === 'failed'),
   )
   if (!needsDetail) return
-  cancelError.value = ''
+  actionError.value = ''
   try {
     remoteDispatches.value = await listOrcaDispatches(props.roomId, 20)
   } catch {
@@ -126,9 +184,9 @@ async function loadRoomDispatchesIfNeeded(group: BadgeGroup) {
 }
 
 async function handleCancelDispatch(dispatch: OrcaDispatch) {
-  if (cancelBusyId.value) return
+  if (cancelBusyId.value || receiptBusyId.value) return
   cancelBusyId.value = dispatch.id
-  cancelError.value = ''
+  actionError.value = ''
   try {
     await cancelOrcaDispatch(dispatch.id)
     remoteDispatches.value = remoteDispatches.value.map((d) =>
@@ -138,11 +196,32 @@ async function handleCancelDispatch(dispatch: OrcaDispatch) {
     emit('cancelled', dispatch.seqs)
   } catch (error) {
     const failure = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
-    cancelError.value =
+    actionError.value =
       failure?.response?.data?.message ||
       (failure?.response?.status === 409 ? '执行节点已开始投递，无法撤回' : failure?.message || '取消排队失败，请重试')
   } finally {
     cancelBusyId.value = ''
+  }
+}
+
+function canMarkDone(entry: MessageConversion): boolean {
+  return entry.kind === 'orca' && entry.mine && entry.status !== 'done' && Boolean(props.roomId)
+}
+
+async function handleMarkDone(entry: MessageConversion) {
+  if (receiptBusyId.value || cancelBusyId.value || !canMarkDone(entry) || !props.roomId) return
+  receiptBusyId.value = entry.id
+  actionError.value = ''
+  try {
+    const updated = await submitConversionReceipt(props.roomId, entry.seq, entry.id, { status: 'done' })
+    emit('receipt', updated)
+  } catch (error) {
+    const failure = error as { response?: { status?: number; data?: { message?: string } }; message?: string }
+    actionError.value =
+      failure?.response?.data?.message ||
+      (failure?.response?.status === 409 ? '该派发已取消，无法标记已完成' : failure?.message || '标记已完成失败，请重试')
+  } finally {
+    receiptBusyId.value = ''
   }
 }
 
@@ -172,20 +251,11 @@ function canJumpOrca(item: MessageConversion): boolean {
   return item.kind === 'orca' && item.mine && hasOrcaBridge()
 }
 
-function canDirectJumpOrca(item: MessageConversion): boolean {
-  return canJumpOrca(item) && item.status !== 'queued' && item.status !== 'failed'
-}
-
 function buildGroupTitle(kind: SupportedKind, list: MessageConversion[], failed: boolean): string {
   if (list.length === 1) {
     const one = list[0]!
     if (kind === 'orca') {
-      const hint = canDirectJumpOrca(one)
-        ? '（点击打开 Orca）'
-        : one.mine && !hasOrcaBridge()
-          ? '（请在 Mac 客户端点击直达 Orca）'
-          : ''
-      return itemSummary(one) + hint
+      return `${itemSummary(one)}（点击查看回执）`
     }
     const hint = one.accessible && one.targetRoute ? '（点击查看）' : ''
     return itemSummary(one) + hint
@@ -202,14 +272,10 @@ function handleClick(group: BadgeGroup) {
       emit('open', only)
       return
     }
-    if (canDirectJumpOrca(only)) {
-      openKind.value = null
-      emit('open', only)
-      return
-    }
   }
   const next = openKind.value === group.kind ? null : group.kind
   openKind.value = next
+  actionError.value = ''
   if (next) void loadRoomDispatchesIfNeeded(group)
 }
 
@@ -241,14 +307,19 @@ function openFromPopover(item: MessageConversion) {
         class="im-conv-chip"
         :class="[
           `is-${group.kind}`,
-          { 'is-failed': group.failed },
+          {
+            'is-needs-you': group.orcaState === 'needs_you',
+            'is-done': group.orcaState === 'done',
+            'is-failed': group.failed,
+          },
         ]"
         :title="group.title"
         :aria-label="group.title"
         :aria-expanded="openKind === group.kind"
         @click.stop="handleClick(group)"
       >
-        <i :class="group.icon" aria-hidden="true" />
+        <span v-if="group.orcaState === 'needs_you'" class="im-conv-dot" aria-hidden="true" />
+        <i v-else :class="group.icon" aria-hidden="true" />
         <span class="im-conv-label">{{ group.shortLabel }}</span>
         <span v-if="group.items.length > 1" class="im-conv-count">×{{ group.items.length }}</span>
       </button>
@@ -256,7 +327,7 @@ function openFromPopover(item: MessageConversion) {
     <WaoPopover
       v-if="activeGroup && activeAnchor"
       :anchor="activeAnchor"
-      width="min(300px, calc(100vw - 24px))"
+      width="min(316px, calc(100vw - 24px))"
       align-start
       class="im-conv-popover"
       :aria-label="META[activeGroup.kind].full + '转存记录'"
@@ -276,26 +347,36 @@ function openFromPopover(item: MessageConversion) {
           >
             <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
             <span class="im-conv-pop-meta">
-              <time v-if="entry.createdAt">{{ formatTime(entry.createdAt) }}</time>
+              <time v-if="entryDisplayTime(entry)">{{ entryDisplayTime(entry) }}</time>
               <span class="im-conv-pop-action">查看</span>
             </span>
           </button>
-          <button
-            v-else-if="canDirectJumpOrca(entry)"
-            type="button"
-            class="im-conv-pop-item is-link"
-            @click="openFromPopover(entry)"
-          >
+          <div v-else-if="entry.kind === 'orca'" class="im-conv-pop-item is-orca-entry">
+            <div class="im-conv-pop-orca-head">
+              <span
+                class="im-conv-pop-status"
+                :class="`is-${resolveOrcaState(entry.status)}`"
+              >
+                <span v-if="resolveOrcaState(entry.status) === 'needs_you'" class="im-conv-dot" aria-hidden="true" />
+                <i
+                  v-else
+                  :class="
+                    resolveOrcaState(entry.status) === 'done'
+                      ? 'ri-check-line'
+                      : resolveOrcaState(entry.status) === 'failed'
+                        ? 'ri-error-warning-line'
+                        : 'ri-flashlight-line'
+                  "
+                  aria-hidden="true"
+                />
+                {{ ORCA_STATUS_LABELS[entry.status] || entry.status }}
+              </span>
+              <span v-if="entry.meta?.label" class="im-conv-pop-bot">{{ entry.meta.label }}</span>
+            </div>
             <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
-            <span class="im-conv-pop-meta">
-              <time v-if="entry.updatedAt || entry.createdAt">
-                {{ formatTime(entry.updatedAt || entry.createdAt) }}
-              </time>
-              <span class="im-conv-pop-action">打开 Orca</span>
-            </span>
-          </button>
-          <div v-else class="im-conv-pop-item">
-            <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
+            <p v-if="entry.mine && entry.meta?.summary" class="im-conv-pop-summary">
+              {{ entry.meta.summary }}
+            </p>
             <p
               v-if="
                 (matchingDispatch(entry)?.status === 'failed' ||
@@ -307,19 +388,29 @@ function openFromPopover(item: MessageConversion) {
               {{ matchingDispatch(entry)?.errorMessage }}
             </p>
             <p
-              v-if="entry.kind === 'orca' && entry.mine && !hasOrcaBridge()"
+              v-if="entry.mine && !hasOrcaBridge()"
               class="im-conv-pop-hint"
             >
               请在 Mac 客户端点击直达 Orca
             </p>
             <div class="im-conv-pop-meta">
-              <time v-if="entry.updatedAt || entry.createdAt">
-                {{ formatTime(entry.kind === 'orca' ? entry.updatedAt || entry.createdAt : entry.createdAt) }}
+              <time v-if="entryDisplayTime(entry)">
+                {{ entryDisplayTime(entry) }}
               </time>
               <div
-                v-if="canJumpOrca(entry) || matchingDispatch(entry)?.status === 'queued'"
+                v-if="canMarkDone(entry) || canJumpOrca(entry) || matchingDispatch(entry)?.status === 'queued'"
                 class="im-conv-pop-actions"
               >
+                <WaoButton
+                  v-if="canMarkDone(entry)"
+                  size="small"
+                  variant="primary"
+                  :loading="receiptBusyId === entry.id"
+                  :disabled="Boolean(receiptBusyId || cancelBusyId)"
+                  @click.stop="handleMarkDone(entry)"
+                >
+                  标记已完成
+                </WaoButton>
                 <WaoButton
                   v-if="canJumpOrca(entry)"
                   size="small"
@@ -331,6 +422,7 @@ function openFromPopover(item: MessageConversion) {
                   v-if="matchingDispatch(entry)?.status === 'queued'"
                   size="small"
                   :loading="cancelBusyId === matchingDispatch(entry)?.id"
+                  :disabled="Boolean(receiptBusyId || cancelBusyId)"
                   @click.stop="handleCancelDispatch(matchingDispatch(entry)!)"
                 >
                   取消排队
@@ -338,8 +430,16 @@ function openFromPopover(item: MessageConversion) {
               </div>
             </div>
           </div>
+          <div v-else class="im-conv-pop-item">
+            <span class="im-conv-pop-main">{{ itemSummary(entry) }}</span>
+            <div class="im-conv-pop-meta">
+              <time v-if="entryDisplayTime(entry)">
+                {{ entryDisplayTime(entry) }}
+              </time>
+            </div>
+          </div>
         </template>
-        <p v-if="cancelError" class="im-conv-pop-error" role="alert">{{ cancelError }}</p>
+        <p v-if="actionError" class="im-conv-pop-error" role="alert">{{ actionError }}</p>
       </div>
     </WaoPopover>
   </div>
@@ -369,7 +469,7 @@ function openFromPopover(item: MessageConversion) {
   line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
 }
 .im-conv-rail > button.im-conv-chip[type='button'].is-todo {
   color: var(--wao-success-strong);
@@ -407,6 +507,26 @@ function openFromPopover(item: MessageConversion) {
   color: var(--wao-conv-orca-fg);
   border-color: var(--wao-conv-orca-fg);
 }
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-needs-you {
+  color: var(--wao-conv-orca-needs-fg);
+  background: var(--wao-conv-orca-needs-bg);
+  border-color: var(--wao-conv-orca-needs-line);
+  font-weight: 600;
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-needs-you:hover {
+  color: var(--wao-conv-orca-needs-fg);
+  border-color: var(--wao-conv-orca-needs-fg);
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-done {
+  color: var(--wao-conv-orca-done-fg);
+  background: var(--wao-conv-orca-done-bg);
+  border-color: var(--wao-conv-orca-done-line);
+  font-weight: 600;
+}
+.im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-done:hover {
+  color: var(--wao-conv-orca-done-fg);
+  border-color: var(--wao-conv-orca-done-fg);
+}
 .im-conv-rail > button.im-conv-chip[type='button'].is-orca.is-failed {
   color: var(--wao-danger-strong);
   background: var(--wao-danger-bg);
@@ -419,6 +539,14 @@ function openFromPopover(item: MessageConversion) {
 .im-conv-rail > button.im-conv-chip[type='button']:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 1px;
+}
+.im-conv-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 .im-conv-count {
   font-variant-numeric: tabular-nums;
@@ -444,7 +572,7 @@ function openFromPopover(item: MessageConversion) {
 }
 .im-conv-pop-item {
   display: grid;
-  gap: var(--wao-radius-checkbox);
+  gap: 6px;
   width: 100%;
   padding: var(--wao-space-1);
   border: 0;
@@ -463,6 +591,56 @@ function openFromPopover(item: MessageConversion) {
   background: var(--wao-bg-hover);
   color: var(--wao-text);
 }
+.im-conv-pop-orca-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.im-conv-pop-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--wao-conv-orca-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-conv-orca-bg);
+  color: var(--wao-conv-orca-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.im-conv-pop-status.is-needs_you {
+  color: var(--wao-conv-orca-needs-fg);
+  background: var(--wao-conv-orca-needs-bg);
+  border-color: var(--wao-conv-orca-needs-line);
+}
+.im-conv-pop-status.is-done {
+  color: var(--wao-conv-orca-done-fg);
+  background: var(--wao-conv-orca-done-bg);
+  border-color: var(--wao-conv-orca-done-line);
+}
+.im-conv-pop-status.is-failed {
+  color: var(--wao-danger-strong);
+  background: var(--wao-danger-bg);
+  border-color: var(--wao-danger-line);
+}
+.im-conv-pop-bot {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  overflow-wrap: anywhere;
+}
+.im-conv-pop-summary {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .im-conv-pop-main {
   overflow-wrap: anywhere;
 }
@@ -470,6 +648,8 @@ function openFromPopover(item: MessageConversion) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
@@ -491,6 +671,7 @@ function openFromPopover(item: MessageConversion) {
 .im-conv-pop-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   flex-shrink: 0;
   gap: var(--wao-space-1);
 }

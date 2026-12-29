@@ -37,6 +37,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             Pattern.compile("/api/pages/[^/]+(?:/icon)?");
     private static final Pattern ORCA_RELAY_COMPLETE_PATH =
             Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/complete$");
+    private static final Pattern ORCA_RELAY_RECEIPT_PATH =
+            Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/receipt$");
     private static final Pattern ORCA_RELAY_DISPATCH_FILE_PATH =
             Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/files/\\d+(?:/\\d+)?$");
 
@@ -129,7 +131,8 @@ public class AuthInterceptor implements HandlerInterceptor {
                 && (("PUT".equals(method) && path.equals("/api/orca/nodes/heartbeat"))
                     || ("GET".equals(method) && path.equals("/api/orca/relay/verify"))
                     || ("POST".equals(method) && (path.equals("/api/orca/dispatches/claim")
-                        || ORCA_RELAY_COMPLETE_PATH.matcher(path).matches()))
+                        || ORCA_RELAY_COMPLETE_PATH.matcher(path).matches()
+                        || ORCA_RELAY_RECEIPT_PATH.matcher(path).matches()))
                     || ("GET".equals(method) && ORCA_RELAY_DISPATCH_FILE_PATH.matcher(path).matches()))) {
             return true;
         }

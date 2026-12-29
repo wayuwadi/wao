@@ -96,10 +96,16 @@
   --wao-area-finance: #7a5cc6;
   --wao-area-growth: #c05d8e;
 
-  /* 聊天消息转存标识（Orca 语义色） */
+  /* 聊天消息转存标识（Orca 语义色：进行中浅青 / 待确认琥珀 / 完成翠绿） */
   --wao-conv-orca-fg: #14748a;
   --wao-conv-orca-bg: #e7f5f8;
   --wao-conv-orca-line: #bce2eb;
+  --wao-conv-orca-needs-fg: #a34d08;
+  --wao-conv-orca-needs-bg: #fef4e6;
+  --wao-conv-orca-needs-line: #f0c88d;
+  --wao-conv-orca-done-fg: #046c4e;
+  --wao-conv-orca-done-bg: #d7f7ea;
+  --wao-conv-orca-done-line: #5cd4a6;
 
   /* 私聊「我就位了」与「我下线了」状态色 */
   --wao-ready-accent: var(--wao-success-strong);
@@ -707,10 +713,16 @@
   --wao-area-finance: #9678e0;
   --wao-area-growth: #d47aa3;
 
-  /* 深色聊天消息转存标识（Orca 语义色） */
+  /* 深色聊天消息转存标识（Orca 语义色：进行中浅青 / 待确认琥珀 / 完成翠绿） */
   --wao-conv-orca-fg: #6bd3ea;
   --wao-conv-orca-bg: #122d36;
   --wao-conv-orca-line: #215262;
+  --wao-conv-orca-needs-fg: #fbbf49;
+  --wao-conv-orca-needs-bg: #31230c;
+  --wao-conv-orca-needs-line: #6d4c19;
+  --wao-conv-orca-done-fg: #5ef2be;
+  --wao-conv-orca-done-bg: #0d3328;
+  --wao-conv-orca-done-line: #248a69;
 
   /* 深色私聊「我就位了」与「我下线了」状态色 */
   --wao-ready-accent: var(--wao-success-strong);
@@ -1203,6 +1215,12 @@
   --wao-conv-orca-fg: #56e4ff;
   --wao-conv-orca-bg: #0e2b38;
   --wao-conv-orca-line: #1f5c73;
+  --wao-conv-orca-needs-fg: #fde047;
+  --wao-conv-orca-needs-bg: #2d240c;
+  --wao-conv-orca-needs-line: #6b5617;
+  --wao-conv-orca-done-fg: #4ef5bf;
+  --wao-conv-orca-done-bg: #073128;
+  --wao-conv-orca-done-line: #1ea87c;
   --wao-ready-accent: #67f0c0;
   --wao-ready-soft: rgba(59, 227, 168, 0.14);
   --wao-ready-line: rgba(103, 240, 192, 0.36);

@@ -24,6 +24,7 @@ class OrcaRelayAuthTest {
             {"PUT", "/api/orca/nodes/heartbeat"},
             {"POST", "/api/orca/dispatches/claim"},
             {"POST", "/api/orca/dispatches/" + VALID_DISPATCH_ID + "/complete"},
+            {"POST", "/api/orca/dispatches/" + VALID_DISPATCH_ID + "/receipt"},
             {"GET", "/api/orca/dispatches/" + VALID_DISPATCH_ID + "/files/2"},
             {"GET", "/api/orca/dispatches/" + VALID_DISPATCH_ID + "/files/2/1"},
         }) {
@@ -53,6 +54,8 @@ class OrcaRelayAuthTest {
             {"POST", "/api/orca/relay-tokens"},
             {"DELETE", "/api/orca/relay-tokens/" + VALID_DISPATCH_ID},
             {"POST", "/api/orca/dispatches/short/complete"},
+            {"POST", "/api/orca/dispatches/short/receipt"},
+            {"POST", "/api/conversations/r1/messages/2/conversions/" + VALID_DISPATCH_ID + "/receipt"},
             {"GET", "/api/orca/dispatches/not-hex-id/files/2"},
             {"GET", "/api/orca/dispatches/" + VALID_DISPATCH_ID + "/files/2/1/extra"},
             {"GET", "/api/conversations/" + VALID_DISPATCH_ID + "/files/2"},

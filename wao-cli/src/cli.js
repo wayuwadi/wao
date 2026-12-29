@@ -11,7 +11,7 @@ import { readUtf8, exportDocument } from './content.js'
 import { runPets, confirmPetShare } from './pets.js'
 import { codeupStatus } from './codeup.js'
 import { serveConnections } from './connections-mcp.js'
-import { runRelay } from './relay.js'
+import { runOrcaReceipt, runRelay } from './relay.js'
 import { authorizeDevops, devopsConnection, devopsWorkspaceToken } from './devops.js'
 import { deviceWorkspaceToken, storeDeviceGrant, workspaceApiUrl } from './device-vault.js'
 import { authorizeMysql, mysqlConnection, mysqlWorkspaceToken } from './mysql.js'
@@ -79,6 +79,7 @@ const HELP = `WAO 工作区 CLI
   wao connections applet authorize | status|import|login 配置名  保存和复用小程序会话
   wao connections mcp                  启动供 Codex 连接的本机 stdio MCP
   wao relay login|status|logout|start  配置并运行跨平台 Orca 远程接力节点守护
+  wao orca-receipt ID --status done|needs_you|failed [--summary 文字] [--error-code 错误码]  回写聊天转交 Orca 任务回执
   wao vault find 条目名 [--account 账号] [--group 分组] 查找密码本条目
   wao vault save 条目名 [--account 账号] [--group 分组] 保存一次输入的凭据
 
@@ -543,6 +544,17 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       env,
       platform,
       version: VERSION,
+    })
+    return
+  }
+  if (rest[0] === 'orca-receipt') {
+    const explicitUrl = argv.includes('--url') ? globals.url : undefined
+    await runOrcaReceipt(rest.slice(1), {
+      stdout,
+      output: globals.output,
+      explicitUrl,
+      env,
+      platform,
     })
     return
   }

@@ -15,5 +15,15 @@ public interface OrcaMessageStatusSink {
 
     void onStatusChanged(String dispatchId, String nextStatus, String botName, String safeErrorCode);
 
+    default void onReceipt(
+            String dispatchId,
+            String nextStatus,
+            String botName,
+            String summary,
+            String safeErrorCode,
+            String doneAt) {
+        onStatusChanged(dispatchId, nextStatus, botName, safeErrorCode);
+    }
+
     void onCancelled(String dispatchId);
 }

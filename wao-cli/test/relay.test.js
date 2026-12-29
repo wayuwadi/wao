@@ -27,16 +27,19 @@ import {
   MAX_RELAY_ATTACHMENTS,
   normalizeRelayPlatform,
   normalizeRelayToken,
+  ORCA_RECEIPT_HELP,
   readLocalHostedBotIds,
   redactRelaySecrets,
   removeRelayCredentials,
   resolveOrcaExecutable,
   resolveRelayEndpoint,
   resolveRelayHttpTimeoutMs,
+  runOrcaReceipt,
   runRelay,
   runRelayTick,
   stageDispatchAttachments,
   storeRelayCredentials,
+  submitOrcaReceipt,
   verifyRelayToken,
 } from '../src/relay.js'
 
@@ -235,6 +238,11 @@ test('prompt builders format handoff identically to desktop relay protocol', () 
   const h = buildRelayPromptAndAttachments(handoffClaimed)
   assert.equal(h.subject, '中文引号测试 "hello" `code` $HOME')
   assert.ok(h.body.includes('补充指令：先排查原因，不要改配置'))
+  assert.ok(
+    h.body.includes(
+      '- 回执编号：dispatchId=0123456789abcdef0123456789abcdef（任务真正闭环交付后可执行 `wao orca-receipt 0123456789abcdef0123456789abcdef --status done --summary \'<一句话脱敏结论>\'` 回写完成；待老板拍板可报 `--status needs_you`；仅接单或中间交接切勿提前标 done）',
+    ),
+  )
   assert.ok(h.body.includes('### 引用上下文'))
   assert.equal(h.attachments.length, 2)
   assert.equal(h.attachments[0].path, '/api/orca/dispatches/0123456789abcdef0123456789abcdef/files/1')
@@ -501,11 +509,12 @@ test('runRelay login, status, and start --once execute full heartbeat -> claim -
     // 验证过期旧目录已被自动清理
     await assert.rejects(() => stat(staleDir))
 
-    // 验证 complete 报文正确上报 succeeded=true
+    // 验证 complete 报文正确上报 succeeded=true 且 nextStatus='delivered'
     const completeCall = httpCalls.find((c) => c.url.endsWith('/complete'))
     assert.ok(completeCall)
     const completeBody = JSON.parse(completeCall.body)
     assert.equal(completeBody.succeeded, true)
+    assert.equal(completeBody.nextStatus, 'delivered')
     assert.equal(completeBody.leaseToken, leaseToken)
     assert.equal(completeBody.resultChatId, '8624bb9a-d653-4aea-97ac-25eb6a6bcca3')
 
@@ -632,6 +641,7 @@ test('buildGroupMentionPromptAndAttachments includes requester/owner, group_publ
   }
 
   const built = buildGroupMentionPromptAndAttachments(claimed)
+  assert.ok(!built.body.includes('回执编号：dispatchId='))
   assert.ok(built.body.includes('提问人：娃弟（授权群友 · 非主人）'))
   assert.ok(built.body.includes('可见范围：group_public'))
   assert.ok(built.body.includes('引用分身消息自动续聊'))
@@ -1734,4 +1744,102 @@ test('deliverGroupMentionToOrca long continuation via orchestration send waits f
   )
   assert.equal(timedOutRes.ok, false)
   assert.equal(timedOutRes.errorCode, 'EMPTY_REPLY')
+})
+
+test('runOrcaReceipt validates args, prints help, and posts receipt using saved relay credentials', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wao-orca-receipt-'))
+  try {
+    const configPath = join(dir, 'orca-relay.json')
+    await storeRelayCredentials({
+      token: VALID_RELAY_TOKEN,
+      url: 'https://wao.example.test',
+      platform: 'linux',
+      configPath,
+    })
+
+    // 1. 帮助文案
+    let helpOut = ''
+    await runOrcaReceipt(['--help'], { stdout: { write: (s) => { helpOut += s } } })
+    assert.equal(helpOut.trim(), ORCA_RECEIPT_HELP.trim())
+
+    // 2. 参数校验
+    await assert.rejects(() => runOrcaReceipt(['--status', 'done'], { platform: 'linux', configPath }), /dispatchId/)
+    await assert.rejects(() => runOrcaReceipt(['bad-id', '--status', 'done'], { platform: 'linux', configPath }), /32 位十六进制/)
+    const validId = '0123456789abcdef0123456789abcdef'
+    await assert.rejects(() => runOrcaReceipt([validId], { platform: 'linux', configPath }), /--status/)
+    await assert.rejects(
+      () => runOrcaReceipt([validId, '--status', 'delivered'], { platform: 'linux', configPath }),
+      /仅支持 done、needs_you 或 failed/,
+    )
+    await assert.rejects(
+      () => runOrcaReceipt([validId, '--status', 'done', '--unknown', '1'], { platform: 'linux', configPath }),
+      /不支持选项/,
+    )
+    await assert.rejects(
+      () =>
+        runOrcaReceipt([validId, '--status', 'done'], {
+          platform: 'linux',
+          env: {},
+          configPath: join(dir, 'missing.json'),
+        }),
+      /wao relay login/,
+    )
+
+    // 3. 正常提交 done / needs_you / failed 回执
+    const calls = []
+    const fetchImpl = async (url, init = {}) => {
+      calls.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) })
+      return new Response(
+        JSON.stringify({ code: 0, data: { id: validId, status: JSON.parse(init.body).status } }),
+        { status: 200 },
+      )
+    }
+
+    let outDone = ''
+    await runOrcaReceipt(
+      [validId, '--status', 'done', '--summary', 'BUG 已修复并验收通过', '--output', 'json'],
+      {
+        platform: 'linux',
+        env: {},
+        configPath,
+        fetchImpl,
+        stdout: { write: (s) => { outDone += s } },
+      },
+    )
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(calls[0].url, `https://wao.example.test/api/orca/dispatches/${validId}/receipt`)
+    assert.equal(calls[0].headers.Authorization, `Bearer ${VALID_RELAY_TOKEN}`)
+    assert.deepEqual(calls[0].body, { status: 'done', summary: 'BUG 已修复并验收通过' })
+    assert.equal(JSON.parse(outDone).status, 'done')
+
+    let outFail = ''
+    await runOrcaReceipt(
+      [validId, '--status', 'failed', '--error-code', 'BUILD_FAIL', '--summary', '单测失败'],
+      {
+        platform: 'linux',
+        env: {},
+        configPath,
+        fetchImpl,
+        stdout: { write: (s) => { outFail += s } },
+      },
+    )
+    assert.deepEqual(calls[1].body, { status: 'failed', summary: '单测失败', errorCode: 'BUILD_FAIL' })
+    assert.ok(outFail.includes(`${validId} -> failed`))
+
+    // 4. 服务端 409 错误透传且不泄露令牌
+    await assert.rejects(
+      () =>
+        submitOrcaReceipt({
+          origin: 'https://wao.example.test',
+          token: VALID_RELAY_TOKEN,
+          dispatchId: validId,
+          status: 'done',
+          fetchImpl: async () =>
+            new Response(JSON.stringify({ code: 40900, message: `已取消 ${VALID_RELAY_TOKEN}` }), { status: 409 }),
+        }),
+      (err) => err.message.includes('已取消') && !err.message.includes(VALID_RELAY_TOKEN),
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

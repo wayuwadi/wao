@@ -21,6 +21,7 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeBotDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaSharedTargetDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaTargetsResponse;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.ReceiptRequest;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
@@ -40,6 +41,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -644,7 +649,7 @@ public class MemberOrcaRelayService {
                     : mapper.selectActiveMessagesBySeqs(candidate.roomId(), actor, seqs);
             if (header == null || messages.isEmpty()) {
                 mapper.completeRunning(candidate.id(), actor, leaseToken, "failed",
-                        "MSG_RECALLED", "原消息已撤回或已无法访问", null, now);
+                        "MSG_RECALLED", "原消息已撤回或已无法访问", null, now, now);
                 if (isGroupMention && groupOrcaTwins != null) {
                     groupOrcaTwins.onFailedViaComplete(candidate, "MSG_RECALLED", "原消息已撤回或已无法访问", now);
                 } else {
@@ -707,12 +712,25 @@ public class MemberOrcaRelayService {
         LocalDateTime now = LocalDateTime.now();
         DispatchRow existing = mapper.findByIdAndMember(dispatchId, actor);
         if (existing == null) throw new NotFoundException("派发记录不存在");
-        String status = req.succeeded() ? "succeeded" : "failed";
+        String status;
+        if (req.succeeded()) {
+            String rawNext = req.nextStatus() == null ? "" : req.nextStatus().trim().toLowerCase(Locale.ROOT);
+            if (rawNext.isEmpty() || "succeeded".equals(rawNext)) {
+                status = "succeeded";
+            } else if ("delivered".equals(rawNext)) {
+                status = "delivered";
+            } else {
+                throw new BadRequestException("不支持的投递完成状态");
+            }
+        } else {
+            status = "failed";
+        }
         String errorCode = req.succeeded() ? null : ConversionTableOrcaStatusSink.sanitizeErrorCode(req.errorCode());
         if (!req.succeeded() && errorCode == null) errorCode = "FAILED";
         String errorMsg = req.succeeded() ? null : truncate(req.errorMessage(), 240, "执行失败");
         String resultChatId = req.succeeded() ? normalizeChatId(req.resultChatId()) : null;
-        if (mapper.completeRunning(dispatchId, actor, leaseToken, status, errorCode, errorMsg, resultChatId, now) != 1) {
+        LocalDateTime finishedAt = "delivered".equals(status) ? null : now;
+        if (mapper.completeRunning(dispatchId, actor, leaseToken, status, errorCode, errorMsg, resultChatId, finishedAt, now) != 1) {
             throw new ConflictException("派发租约已失效或任务已完成");
         }
         if (GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(existing.dispatchKind())) {
@@ -723,6 +741,43 @@ public class MemberOrcaRelayService {
             statusSink.onStatusChanged(dispatchId, status, existing.botName(), errorCode);
         }
         return toDispatchDto(mapper.findByIdAndMember(dispatchId, actor), actor);
+    }
+
+    /** 幂等写入 Orca 任务执行回执（needs_you / done / failed），并批量同步关联会话胶囊与 SSE。 */
+    @Transactional
+    public OrcaDispatchDto receipt(String actor, String dispatchId, ReceiptRequest req) {
+        requireActor(actor);
+        if (!StringUtils.hasText(dispatchId)) throw new NotFoundException("派发记录不存在");
+        if (req == null || !StringUtils.hasText(req.status())) {
+            throw new BadRequestException("回执状态不能为空");
+        }
+        String status = req.status().trim().toLowerCase(Locale.ROOT);
+        if (!Set.of("needs_you", "done", "failed").contains(status)) {
+            throw new BadRequestException("不支持的 Orca 回执状态，仅支持 needs_you、done 或 failed");
+        }
+        DispatchRow existing = mapper.findByIdAndMember(dispatchId.trim(), actor);
+        if (existing == null) throw new NotFoundException("派发记录不存在");
+        if ("cancelled".equals(existing.status())) {
+            throw new ConflictException("该派发已取消，无法写入回执");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime finishedAt = ("done".equals(status) || "failed".equals(status)) ? now : null;
+        String errorCode = null;
+        if ("failed".equals(status)) {
+            errorCode = ConversionTableOrcaStatusSink.sanitizeErrorCode(req.errorCode());
+            if (errorCode == null) errorCode = "FAILED";
+        }
+        if (mapper.updateReceipt(existing.id(), actor, status, errorCode, finishedAt, now) != 1) {
+            throw new ConflictException("该派发已取消，无法写入回执");
+        }
+        String safeSummary = ConversionTableOrcaStatusSink.sanitizeSummary(req.summary());
+        String doneAt = "done".equals(status)
+                ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS))
+                : null;
+        if (!GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(existing.dispatchKind())) {
+            statusSink.onReceipt(existing.id(), status, existing.botName(), safeSummary, errorCode, doneAt);
+        }
+        return toDispatchDto(mapper.findByIdAndMember(existing.id(), actor), actor);
     }
 
     /**

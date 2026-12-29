@@ -19,6 +19,7 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.GlobalExceptionHandler;
 import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.controller.ConversationController;
 import cn.wayuwa.wao.controller.MemberOrcaRelayController;
 import cn.wayuwa.wao.dto.MessageConversionDto;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.ClaimRequest;
@@ -28,11 +29,15 @@ import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateRelayTokenRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.HeartbeatRequest;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.OrcaNodeBotDto;
+import cn.wayuwa.wao.dto.OrcaRelayDtos.ReceiptRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,8 +47,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -55,6 +63,8 @@ class MemberOrcaRelayIntegrationTest {
     @Autowired private MemberOrcaRelayService relayService;
     @Autowired private OrcaRelayTokenService relayTokenService;
     @Autowired private ConversationService conversationService;
+    @Autowired private ConversationConversionService conversionService;
+    @Autowired private ConfigurableApplicationContext appContext;
     @Autowired private ObjectMapper json;
 
     private AtomicReference<String> actor;
@@ -744,5 +754,196 @@ class MemberOrcaRelayIntegrationTest {
                     assertThat(bre.getMessage()).contains("200 MB");
                     assertThat(bre.details()).containsEntry("maxMb", 200L);
                 });
+    }
+
+    @Test
+    void receiptLifecycleCoversDeliveredNoFinishedAtBatchSseBearerAuthPrivacyAndConversionReceipt() throws Exception {
+        List<ConversationConversionChangedEvent> published = new CopyOnWriteArrayList<>();
+        appContext.addApplicationListener(
+                (ApplicationListener<org.springframework.context.PayloadApplicationEvent<?>>) event -> {
+                    if (event.getPayload() instanceof ConversationConversionChangedEvent changed) {
+                        published.add(changed);
+                    }
+                });
+
+        relayService.heartbeat("a", sampleHeartbeat("win_rcpt_1111", true));
+        String relaySecretA = relayTokenService.createToken("a", "Win Receipt A").secret();
+        String relaySecretB = relayTokenService.createToken("b", "Win Receipt B").secret();
+
+        // 1. 多选 2 条消息（seq 2, 3）打包派发 -> 认领 -> complete(nextStatus=delivered) 不写 finished_at
+        var batch = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_rcpt_batch_1", "win_rcpt_1111", "bot_dev_1", "研发负责人",
+                "home", "r1", List.of(2L, 3L), true, null, "多选回执测试"));
+        String dispatchId = batch.dispatch().id();
+        var claimed = relayService.claim("a", new ClaimRequest("win_rcpt_1111", true, List.of("bot_dev_1")));
+        assertThat(claimed).isNotNull();
+
+        actor.set(null);
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/complete")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CompleteRequest(
+                                "win_rcpt_1111", claimed.leaseToken(), true, null, null, "chat_rcpt_1", "delivered"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("delivered"))
+                .andExpect(jsonPath("$.data.finishedAt").doesNotExist());
+
+        assertThat(conversationService.page("a", "r1", Long.MAX_VALUE, "").conversions())
+                .hasSize(2)
+                .allSatisfy(item -> {
+                    assertThat(item.status()).isEqualTo("delivered");
+                    assertThat(item.targetId()).isNull();
+                });
+
+        // 2. 跨成员 relay Bearer 调 /receipt 必须被拒绝（404）
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/receipt")
+                        .header("Authorization", "Bearer " + relaySecretB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ReceiptRequest("done", "越权回执", null))))
+                .andExpect(status().isNotFound());
+
+        // 3. relay:node Bearer 上报 needs_you -> 整批同步更新，finishedAt 仍为 null
+        published.clear();
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/receipt")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ReceiptRequest(
+                                "needs_you", "方案 A/B 等老板确认 orca://bot/1 sk-secret123", null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("needs_you"))
+                .andExpect(jsonPath("$.data.finishedAt").doesNotExist());
+
+        assertThat(published).anySatisfy(evt -> {
+            assertThat(evt.roomId()).isEqualTo("r1");
+            assertThat(evt.seqs()).containsExactly(2L, 3L);
+            assertThat(evt.kind()).isEqualTo("orca");
+        });
+
+        // 4. relay:node Bearer 上报 done（幂等可重放）-> 写 finishedAt + doneAt，清洗并截断 summary，mine==false 剥离 summary
+        published.clear();
+        String dirtySummary = "PR 已合入并验证通过 https://a.test/x /Users/wage/wao C:\\key\\a.pem wao_orca_relay_xyz orca_session_id:999";
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/receipt")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ReceiptRequest("done", dirtySummary, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"))
+                .andExpect(jsonPath("$.data.finishedAt").isNotEmpty());
+
+        // 幂等重复上报 done 依然 200
+        mvc.perform(post("/api/orca/dispatches/" + dispatchId + "/receipt")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ReceiptRequest("done", dirtySummary, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"));
+
+        assertThat(published).anySatisfy(evt -> {
+            assertThat(evt.roomId()).isEqualTo("r1");
+            assertThat(evt.seqs()).containsExactly(2L, 3L);
+        });
+
+        var ownerConvs = conversationService.page("a", "r1", Long.MAX_VALUE, "").conversions();
+        assertThat(ownerConvs).hasSize(2).allSatisfy(item -> {
+            assertThat(item.mine()).isTrue();
+            assertThat(item.targetId()).isNull();
+            assertThat(item.status()).isEqualTo("done");
+            assertThat(item.meta()).containsEntry("summary", "PR 已合入并验证通过").containsKey("doneAt");
+        });
+
+        var peerConvs = conversationService.page("b", "r1", Long.MAX_VALUE, "").conversions();
+        assertThat(peerConvs).hasSize(2).allSatisfy(item -> {
+            assertThat(item.mine()).isFalse();
+            assertThat(item.targetId()).isNull();
+            assertThat(item.status()).isEqualTo("done");
+            assertThat(item.meta()).containsKey("doneAt").doesNotContainKey("summary");
+        });
+
+        // 5. cancelled 态派发写回执必须返回 409
+        var cancelledJob = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_rcpt_cancel_1", "win_rcpt_1111", "bot_dev_1", "研发负责人",
+                "home", "r1", List.of(4L), false, null, null));
+        relayService.cancel("a", cancelledJob.dispatch().id());
+        mvc.perform(post("/api/orca/dispatches/" + cancelledJob.dispatch().id() + "/receipt")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new ReceiptRequest("done", "不应写入", null))))
+                .andExpect(status().isConflict());
+
+        // 6. 历史无 nextStatus 的 complete 仍兼容写为 succeeded 且写 finishedAt
+        var legacyJob = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_rcpt_legacy_1", "win_rcpt_1111", "bot_dev_1", "研发负责人",
+                "home", "r1", List.of(4L), false, null, null));
+        var legacyClaimed = relayService.claim("a", new ClaimRequest("win_rcpt_1111", true, List.of("bot_dev_1")));
+        assertThat(legacyClaimed).isNotNull();
+        mvc.perform(post("/api/orca/dispatches/" + legacyJob.dispatch().id() + "/complete")
+                        .header("Authorization", "Bearer " + relaySecretA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new CompleteRequest(
+                                "win_rcpt_1111", legacyClaimed.leaseToken(), true, null, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("succeeded"))
+                .andExpect(jsonPath("$.data.finishedAt").isNotEmpty());
+
+        // 7. 端点 2：POST /api/conversations/{roomId}/messages/{seq}/conversions/{conversionId}/receipt
+        //    同步更新关联 member_orca_dispatch 与整批 targetId 消息并广播 SSE
+        var manualBatch = relayService.createDispatch("a", new CreateDispatchRequest(
+                "req_rcpt_manual_1", "win_rcpt_1111", "bot_dev_1", "研发负责人",
+                "home", "r1", List.of(1L, 4L), false, null, null));
+        Set<String> manualConvIds = manualBatch.conversions().stream()
+                .filter(c -> "queued".equals(c.status()))
+                .map(MessageConversionDto::id)
+                .collect(java.util.stream.Collectors.toSet());
+        assertThat(manualConvIds).hasSize(2);
+        String manualConvId = manualBatch.conversions().stream()
+                .filter(c -> c.seq() == 1L && manualConvIds.contains(c.id()))
+                .findFirst()
+                .orElseThrow()
+                .id();
+
+        CurrentMember convCurrent = mock(CurrentMember.class);
+        when(convCurrent.id(any())).thenAnswer(inv -> actor.get());
+        ConversationController convController = new ConversationController(conversationService, convCurrent, null, null, null);
+        ReflectionTestUtils.setField(convController, "conversions", conversionService);
+        MockMvc convMvc = MockMvcBuilders.standaloneSetup(convController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        // 非本人 b 拒绝 403
+        actor.set("b");
+        convMvc.perform(post("/api/conversations/r1/messages/1/conversions/" + manualConvId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("status", "done"))))
+                .andExpect(status().isForbidden());
+
+        // 本人 a 手动标 done -> dispatch 同步变为 done 且写 finishedAt，整批 seq=1 & seq=4 同步变为 done
+        actor.set("a");
+        published.clear();
+        convMvc.perform(post("/api/conversations/r1/messages/1/conversions/" + manualConvId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("status", "done"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("done"))
+                .andExpect(jsonPath("$.data.targetId").doesNotExist())
+                .andExpect(jsonPath("$.data.meta.doneAt").isNotEmpty());
+
+        var syncedDispatch = relayService.getDispatch("a", manualBatch.dispatch().id());
+        assertThat(syncedDispatch.status()).isEqualTo("done");
+        assertThat(syncedDispatch.finishedAt()).isNotNull();
+        assertThat(published).anySatisfy(evt -> {
+            assertThat(evt.roomId()).isEqualTo("r1");
+            assertThat(evt.seqs()).containsExactly(1L, 4L);
+        });
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(1L, 4L)))
+                .filteredOn(c -> manualConvIds.contains(c.id()))
+                .hasSize(2)
+                .allSatisfy(c -> assertThat(c.status()).isEqualTo("done"));
+
+        // 关联 dispatch 为 cancelled 时，通过端点 2 写入回执必须返回 409
+        jdbc.update("UPDATE member_orca_dispatch SET status = 'cancelled' WHERE id = ?", manualBatch.dispatch().id());
+        convMvc.perform(post("/api/conversations/r1/messages/1/conversions/" + manualConvId + "/receipt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("status", "done"))))
+                .andExpect(status().isConflict());
     }
 }

@@ -416,7 +416,7 @@ public interface MemberOrcaRelayMapper {
             SET status = #{status}, error_code = #{errorCode}, error_message = #{errorMessage},
                 result_chat_id = COALESCE(#{resultChatId}, result_chat_id),
                 lease_token = NULL, lease_until = NULL,
-                updated_at = #{now}, finished_at = #{now}
+                updated_at = #{now}, finished_at = #{finishedAt}
             WHERE id = #{id}
               AND member_id = #{memberId}
               AND status = 'running'
@@ -430,6 +430,47 @@ public interface MemberOrcaRelayMapper {
             @Param("errorCode") String errorCode,
             @Param("errorMessage") String errorMessage,
             @Param("resultChatId") String resultChatId,
+            @Param("finishedAt") LocalDateTime finishedAt,
+            @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET status = #{status},
+                error_code = #{errorCode},
+                lease_token = NULL,
+                lease_until = NULL,
+                updated_at = #{now},
+                finished_at = #{finishedAt}
+            WHERE id = #{id}
+              AND member_id = #{memberId}
+              AND status <> 'cancelled'
+            """)
+    int updateReceipt(
+            @Param("id") String id,
+            @Param("memberId") String memberId,
+            @Param("status") String status,
+            @Param("errorCode") String errorCode,
+            @Param("finishedAt") LocalDateTime finishedAt,
+            @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE member_orca_dispatch
+            SET status = #{status},
+                error_code = #{errorCode},
+                lease_token = NULL,
+                lease_until = NULL,
+                updated_at = #{now},
+                finished_at = #{finishedAt}
+            WHERE id = #{id}
+              AND (member_id = #{actor} OR requester_member_id = #{actor})
+              AND status <> 'cancelled'
+            """)
+    int updateReceiptByParticipant(
+            @Param("id") String id,
+            @Param("actor") String actor,
+            @Param("status") String status,
+            @Param("errorCode") String errorCode,
+            @Param("finishedAt") LocalDateTime finishedAt,
             @Param("now") LocalDateTime now);
 
     @Select("""

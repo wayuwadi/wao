@@ -799,6 +799,7 @@ public class ConversationController {
     public record RecordConversionRequest(String kind, String targetId, String status, Map<String, Object> meta) {}
     public record BatchConversionRequest(List<Long> seqs, String kind, String targetId, String status, Map<String, Object> meta) {}
     public record UpdateConversionRequest(String status, Map<String, Object> meta) {}
+    public record ConversionReceiptRequest(String status, String summary, String errorCode) {}
 
     private cn.wayuwa.wao.service.ConversationConversionService requireConversions() {
         if (conversions == null) throw new IllegalStateException("转存标识服务未初始化");
@@ -851,6 +852,18 @@ public class ConversationController {
         String me = actor(request);
         return ApiResponse.ok(requireConversions().update(
                 me, id, seq, conversionId, input.status(), input.meta()));
+    }
+
+    @PostMapping("/{id}/messages/{seq}/conversions/{conversionId}/receipt")
+    public ApiResponse<cn.wayuwa.wao.dto.MessageConversionDto> receiptConversion(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
+            @PathVariable String conversionId, @RequestBody ConversionReceiptRequest input) {
+        String me = actor(request);
+        return ApiResponse.ok(requireConversions().receipt(
+                me, id, seq, conversionId,
+                input == null ? null : input.status(),
+                input == null ? null : input.summary(),
+                input == null ? null : input.errorCode()));
     }
 
     @DeleteMapping("/{id}/messages/{seq}/conversions/{conversionId}")

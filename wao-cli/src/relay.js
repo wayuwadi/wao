@@ -14,6 +14,8 @@ export const RELAY_KEYCHAIN_SERVICE = 'cn.wayuwa.wao.orca-relay'
 export const RELAY_KEYCHAIN_ACCOUNT = 'relay-token'
 const RELAY_TOKEN_RE = /(?<![A-Za-z0-9_-])wao_orca_relay_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
+const DISPATCH_ID_RE = /^[a-f0-9]{32}$/i
+const RECEIPT_STATUSES = new Set(['done', 'needs_you', 'failed'])
 const BOT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DEFAULT_RELAY_URL = 'https://wao.wayuwa.cn'
@@ -138,6 +140,16 @@ export const RELAY_HELP = `WAO Orca 远程接力守护进程（跨平台 Windows
   WAO_ORCA_RELAY_URL              覆盖 WAO 站点根地址（默认 https://wao.wayuwa.cn）
   WAO_ORCA_RELAY_HTTP_TIMEOUT_MS  覆盖接力 HTTP 请求超时毫秒数（默认 15000，范围 1000-120000）
   WAO_ORCA_CLI                    显式指定本机 orca 可执行文件路径（可选）`
+
+export const ORCA_RECEIPT_HELP = `WAO Orca 聊天转交任务回执
+
+用法：
+  wao orca-receipt <dispatchId> --status <done|needs_you|failed> [--summary '<一句话脱敏结论>'] [--error-code '<错误码>'] [--url https://wao.wayuwa.cn] [--output json|table]
+
+说明：
+  复用本机加密保存的 Orca 接力令牌（wao relay login）或 WAO_ORCA_RELAY_TOKEN 环境变量，
+  向服务端回写任务状态（done / needs_you / failed），并实时同步 WAO 聊天消息胶囊。
+  仅在任务真正闭环交付后上报 --status done；待拍板报 --status needs_you；失败报 --status failed。`
 
 function dpapiScript(action, tokenPath) {
   const escaped = tokenPath.replaceAll("'", "''")
@@ -1233,6 +1245,12 @@ export function buildRelayPromptAndAttachments(claimed) {
     '【来自 WAO 聊天需求转交】',
     `- 会话：${roomTitle}（${claimed.direct ? '私聊' : '群聊'}，roomId: ${claimed.dispatch.roomId}，seq: ${seqText}）`,
   ]
+  const dispatchId = String(claimed.dispatch?.id || '').trim()
+  if (dispatchId) {
+    lines.push(
+      `- 回执编号：dispatchId=${dispatchId}（任务真正闭环交付后可执行 \`wao orca-receipt ${dispatchId} --status done --summary '<一句话脱敏结论>'\` 回写完成；待老板拍板可报 \`--status needs_you\`；仅接单或中间交接切勿提前标 done）`,
+    )
+  }
   if (messages.length === 1) {
     const single = messages[0]
     const time = formatShortTime(single.createdAt)
@@ -2271,7 +2289,7 @@ export async function executeClaimedDispatch({
   const secrets = [token, leaseToken]
   const isGroupMention = claimed.dispatch?.dispatchKind === 'group_mention'
 
-  const complete = async (succeeded, errorCode, errorMessage, resultChatId) => {
+  const complete = async (succeeded, errorCode, errorMessage, resultChatId, nextStatus = null) => {
     const safeMsg = errorMessage
       ? redactRelaySecrets(errorMessage, { secrets, maxChars: MAX_ERROR_CHARS })
       : null
@@ -2287,6 +2305,7 @@ export async function executeClaimedDispatch({
         errorCode: errorCode || null,
         errorMessage: safeMsg,
         resultChatId: resultChatId || null,
+        ...(nextStatus ? { nextStatus } : {}),
       },
       timeoutMs: httpTimeoutMs,
       signal,
@@ -2468,7 +2487,7 @@ export async function executeClaimedDispatch({
   }
 
   if (result.ok) {
-    await complete(true, null, null, result.chatId || null)
+    await complete(true, null, null, result.chatId || null, 'delivered')
     return { dispatchId, succeeded: true, chatId: result.chatId || null, channel: result.channel }
   }
 
@@ -2970,4 +2989,166 @@ export async function runRelay(
   }
 
   throw new Error(`未知 relay 子命令：${action}。运行 wao relay help 查看用法`)
+}
+
+function parseOrcaReceiptArgs(argv) {
+  const positional = []
+  const opts = {
+    status: undefined,
+    summary: undefined,
+    errorCode: undefined,
+    url: undefined,
+    output: undefined,
+    httpTimeoutMs: undefined,
+    help: false,
+  }
+  const valueFlags = new Set(['--status', '--summary', '--error-code', '--url', '--output', '--http-timeout-ms'])
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--help' || arg === '-h' || (i === 0 && arg === 'help')) {
+      opts.help = true
+      continue
+    }
+    if (!arg.startsWith('--')) {
+      positional.push(arg)
+      continue
+    }
+    if (!valueFlags.has(arg)) {
+      throw new Error(`wao orca-receipt 不支持选项：${arg}`)
+    }
+    const next = argv[i + 1]
+    if (next === undefined || valueFlags.has(next)) {
+      throw new Error(`${arg} 缺少值`)
+    }
+    i++
+    if (arg === '--status') {
+      if (opts.status !== undefined) throw new Error('重复选项 --status')
+      opts.status = next
+    } else if (arg === '--summary') {
+      if (opts.summary !== undefined) throw new Error('重复选项 --summary')
+      opts.summary = next
+    } else if (arg === '--error-code') {
+      if (opts.errorCode !== undefined) throw new Error('重复选项 --error-code')
+      opts.errorCode = next
+    } else if (arg === '--url') {
+      if (opts.url !== undefined) throw new Error('重复选项 --url')
+      opts.url = next
+    } else if (arg === '--output') {
+      if (opts.output !== undefined) throw new Error('重复选项 --output')
+      opts.output = next
+    } else if (arg === '--http-timeout-ms') {
+      opts.httpTimeoutMs = next
+    }
+  }
+  return { positional, opts }
+}
+
+export async function submitOrcaReceipt({
+  origin,
+  token,
+  dispatchId,
+  status,
+  summary,
+  errorCode,
+  httpTimeoutMs = HTTP_TIMEOUT_MS,
+  signal,
+  fetchImpl = fetch,
+}) {
+  const body = { status }
+  if (summary !== undefined) body.summary = summary
+  if (errorCode !== undefined) body.errorCode = errorCode
+  return await apiJson({
+    origin,
+    token,
+    method: 'POST',
+    path: `/api/orca/dispatches/${encodeURIComponent(dispatchId)}/receipt`,
+    body,
+    timeoutMs: httpTimeoutMs,
+    signal,
+    secrets: [token],
+    fetchImpl,
+  })
+}
+
+export async function runOrcaReceipt(
+  argv,
+  {
+    stdout = process.stdout,
+    output = 'auto',
+    explicitUrl,
+    env = process.env,
+    platform = process.platform,
+    home = homedir(),
+    configPath,
+    dpapiTokenPath,
+    fetchImpl = fetch,
+    windowsRunner = runWindowsDpapi,
+    keychainReader = readMacCredential,
+  } = {},
+) {
+  if (!argv.length || argv.includes('--help') || argv.includes('-h') || argv[0] === 'help') {
+    stdout.write(ORCA_RECEIPT_HELP + '\n')
+    return null
+  }
+  const { positional, opts } = parseOrcaReceiptArgs(argv)
+  if (opts.help) {
+    stdout.write(ORCA_RECEIPT_HELP + '\n')
+    return null
+  }
+  if (positional.length === 0) {
+    throw new Error('缺少必填参数 <dispatchId>。用法：wao orca-receipt <dispatchId> --status <done|needs_you|failed> [--summary \'...\']')
+  }
+  if (positional.length > 1) {
+    throw new Error('位置参数过多，仅接受单个 <dispatchId>')
+  }
+  const dispatchId = positional[0].trim().toLowerCase()
+  if (!DISPATCH_ID_RE.test(dispatchId)) {
+    throw new Error('dispatchId 格式无效，应为 32 位十六进制编号')
+  }
+  if (!opts.status || !opts.status.trim()) {
+    throw new Error('缺少必填选项 --status <done|needs_you|failed>')
+  }
+  const status = opts.status.trim().toLowerCase()
+  if (!RECEIPT_STATUSES.has(status)) {
+    throw new Error(`不支持的 --status 值：${opts.status}（仅支持 done、needs_you 或 failed）`)
+  }
+  const effectiveOutput = opts.output || output || 'auto'
+  if (!['auto', 'json', 'table'].includes(effectiveOutput)) {
+    throw new Error('--output 只接受 auto、json 或 table')
+  }
+  const effectiveTimeoutMs =
+    opts.httpTimeoutMs !== undefined
+      ? resolveRelayHttpTimeoutMs(opts.httpTimeoutMs, HTTP_TIMEOUT_MS, { strict: true })
+      : resolveRelayHttpTimeoutMs(env.WAO_ORCA_RELAY_HTTP_TIMEOUT_MS, HTTP_TIMEOUT_MS)
+
+  const creds = await loadRelayCredentials({
+    env,
+    platform,
+    home,
+    explicitUrl: opts.url || explicitUrl,
+    configPath,
+    dpapiTokenPath,
+    windowsRunner,
+    keychainReader,
+  })
+  if (!creds.token) {
+    throw new Error('尚未配置 Orca 接力令牌，请先运行 wao relay login 或设置 WAO_ORCA_RELAY_TOKEN')
+  }
+
+  const data = await submitOrcaReceipt({
+    origin: creds.origin,
+    token: creds.token,
+    dispatchId,
+    status,
+    summary: opts.summary,
+    errorCode: opts.errorCode,
+    httpTimeoutMs: effectiveTimeoutMs,
+    fetchImpl,
+  })
+  if (effectiveOutput === 'json') {
+    stdout.write(JSON.stringify(data, null, 2) + '\n')
+  } else {
+    stdout.write(`已回写 Orca 任务回执：${dispatchId} -> ${data?.status || status}\n`)
+  }
+  return data
 }
