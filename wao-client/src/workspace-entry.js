@@ -205,6 +205,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     document.documentElement.style.setProperty('--wao-window-controls-h', '28px')
     window.waoDrawingFocus = focused => window.webkit?.messageHandlers?.waoDrawingFocus?.postMessage(focused)
     window.waoLocalFile = host.localFile
+    window.waoVoiceSync = host.voiceSync
     window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')
   }
   installTransport(http, host, network)

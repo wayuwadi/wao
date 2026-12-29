@@ -2231,3 +2231,154 @@ it("同步受阻与同步冲突 toast 操作触发 details() 成对打开并关�
     view.unmount();
   }
 });
+
+it("Workspace 注入 window.waoVoiceSync 并在登录、监听事件、锁屏与卸载时正确维护生命周期", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const listeners = new Map<string, (event: { payload: unknown }) => void>();
+  vi.mocked(listen).mockImplementation((async (event: string, cb: (e: { payload: unknown }) => void) => {
+    listeners.set(event, cb);
+    return () => {
+      listeners.delete(event);
+    };
+  }) as unknown as typeof listen);
+
+  native.mockReturnValue(true);
+  let enabled = false;
+  const marked: Array<Record<string, unknown>> = [];
+  remote.mockImplementation(async (cmd: string, payload?: { action?: string; args?: Record<string, unknown> }) => {
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    const action = payload?.action;
+    if (action === "open") {
+      return {
+        profile: "p-voice-1",
+        online: true,
+        account: "acc-1",
+        member: "mem-1",
+        name: "测试用户",
+      };
+    }
+    if (action === "update_windows") return [];
+    if (action === "lock") return null;
+    if (action === "wetype_voice_status") {
+      return { available: true, enabled, totalFinal: 3, pendingCount: enabled ? 2 : 3 };
+    }
+    if (action === "wetype_voice_set_enabled") {
+      enabled = Boolean(payload?.args?.enabled);
+      return { available: true, enabled };
+    }
+    if (action === "wetype_voice_read_record") {
+      return {
+        available: true,
+        enabled,
+        syncedVersion: null,
+        record: {
+          source: "wetype_mac",
+          externalVoiceId: "v-live-1",
+          externalVersion: 7,
+          title: "会议录音",
+          recordedAt: 1798000500000,
+          durationMs: 32000,
+          transcriptText: "完整转写",
+          rawHtml: "<p>摘要</p>",
+        },
+      };
+    }
+    if (action === "wetype_voice_mark_synced") {
+      marked.push(payload?.args ?? {});
+      return { syncedVersion: 7, lastSyncAt: 1798000501000 };
+    }
+    return null;
+  });
+
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === "/api/voice-recordings/sync") {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          message: "ok",
+          data: {
+            id: "voice-doc-1",
+            status: "updated",
+            externalVersion: 7,
+            userEditedProtected: true,
+            title: "用户编辑后的标题",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ code: 0, message: "ok", data: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  const view = mount(Workspace);
+  try {
+    expect(window.waoVoiceSync).toBeDefined();
+    // 未登录守卫
+    await expect(window.waoVoiceSync!.getStatus()).resolves.toEqual({
+      available: false,
+      enabled: false,
+      totalFinal: 0,
+      pendingCount: 0,
+      syncing: false,
+    });
+    await expect(window.waoVoiceSync!.setEnabled(true)).rejects.toThrow("请先登录");
+
+    await view.vm.open({ profile: "p-voice-1" });
+    await flushPromises();
+
+    await window.waoVoiceSync!.setEnabled(true);
+    await expect(window.waoVoiceSync!.getStatus()).resolves.toMatchObject({
+      available: true,
+      enabled: true,
+      totalFinal: 3,
+      pendingCount: 2,
+      syncing: false,
+    });
+
+    const syncedEvents: Array<{
+      id: string;
+      title: string;
+      status: "created" | "updated";
+      userEditedProtected: boolean;
+    }> = [];
+    window.waoVoiceSync!.onSynced((evt) => syncedEvents.push(evt));
+
+    // 模拟 Rust 监听线程触发新录音定稿事件
+    const handler = listeners.get("wetype-voice-candidate");
+    expect(handler).toBeTypeOf("function");
+    handler?.({
+      payload: { profile: "p-voice-1", externalVoiceId: "v-live-1", externalVersion: 7 },
+    });
+    await vi.waitFor(() => expect(syncedEvents).toHaveLength(1));
+    expect(syncedEvents[0]).toEqual({
+      id: "voice-doc-1",
+      title: "用户编辑后的标题",
+      status: "updated",
+      userEditedProtected: true,
+    });
+    expect(marked).toHaveLength(1);
+
+    // 锁屏/登出后清理监听并重置为不可用态
+    await view.vm.lock();
+    await expect(window.waoVoiceSync!.getStatus()).resolves.toEqual({
+      available: false,
+      enabled: false,
+      totalFinal: 0,
+      pendingCount: 0,
+      syncing: false,
+    });
+    handler?.({
+      payload: { profile: "p-voice-1", externalVoiceId: "v-live-1", externalVersion: 8 },
+    });
+    await flushPromises();
+    expect(syncedEvents).toHaveLength(1);
+  } finally {
+    fetchSpy.mockRestore();
+    view.unmount();
+  }
+  expect(window.waoVoiceSync).toBeUndefined();
+});

@@ -40,6 +40,10 @@ import {
 } from "./screenshotBridge";
 import { desktopMacCalendar } from "./eventkitBridge";
 import {
+  createVoiceSyncController,
+  type VoiceCandidateEvent,
+} from "./voiceSyncBridge";
+import {
   clearTransientFailures,
   parsePersistedFailures,
   planAttachments,
@@ -765,6 +769,7 @@ async function open(args: object) {
   try {
     checkedLogin = true;
     const s = await call<Session>("open", args);
+    const previousProfile = session.value?.profile;
     savedLogin.notice = "";
     savedLogin.passwordRequired = false;
 
@@ -773,6 +778,7 @@ async function open(args: object) {
     releaseQuickNote();
     connectBlockedUntil = 0;
     session.value = s;
+    voiceSyncController.onSessionOpened(s.profile, previousProfile);
     lookupEnabled.value =
       !windows &&
       (s.online || (localFirst.value && !!s.canConnect)) &&
@@ -857,11 +863,13 @@ async function lock() {
     throw Error(failure.value || "请等待保存完成");
   const lockWorkspace = () => {
     generation++
+    voiceSyncController.reset({ clearListeners: true });
     return call("lock")
   }
   const labels = await call<string[]>("update_windows")
   await withSavedWindows(labels.filter(label => label.startsWith("quick-note-") || label.startsWith("drawing-")), lockWorkspace)
   clearAutoSyncTimer();
+  voiceSyncController.reset({ clearListeners: true });
   releaseQuickNote()
   updater.reset();
   communicationBadge.value = { count: 0 };
@@ -2462,13 +2470,36 @@ function openSettings(event: KeyboardEvent) {
   event.stopPropagation();
   if (!event.repeat) void quick("settings");
 }
+const voiceSyncController = createVoiceSyncController({
+  isSupported: () => !windows && isTauri(),
+  getActiveProfile: () =>
+    session.value && session.value.profile !== "local" ? session.value.profile : null,
+  isUpdating: () => updating.value,
+  ensureConnected,
+  callNative: <T = unknown,>(action: string, args: Record<string, unknown> = {}) =>
+    call<T>(action, args),
+});
+function isMainDesktopWindow() {
+  if (windows || typeof window === "undefined") return false;
+  if (!isTauri()) return true;
+  try {
+    return getCurrentWindow().label === "main";
+  } catch {
+    return true;
+  }
+}
+if (isMainDesktopWindow()) {
+  window.waoVoiceSync = voiceSyncController.api;
+}
 const cleanups: (() => void)[] = [];
 let unmounted = false;
 onBeforeUnmount(() => {
   unmounted = true;
+  voiceSyncController.dispose();
   if (!windows && typeof window !== "undefined") {
     const win = window as Window & { waoOpenQuickNote?: () => Promise<boolean> };
     if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
+    if (window.waoVoiceSync === voiceSyncController.api) delete window.waoVoiceSync;
   }
   clearAutoSyncTimer();
   stopShortcutRecord();
@@ -2519,6 +2550,15 @@ onMounted(() => {
   });
   void listen("agy-quota-synced", () => window.dispatchEvent(new Event("wao-agy-quota-synced")));
   if (!windows) {
+    void listen<VoiceCandidateEvent>("wetype-voice-candidate", (e) => {
+      if (!session.value || updating.value) return;
+      void voiceSyncController.handleCandidate(e.payload);
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
     void listen<{ needsYouCount?: number; running?: boolean }>("orca-needs-you-updated", (e) => {
       orcaNeedsYouCount.value = e.payload?.running ? Number(e.payload.needsYouCount) || 0 : 0;
       window.dispatchEvent(new CustomEvent("wao-orca-needs-you-updated", { detail: e.payload }));
@@ -2847,6 +2887,7 @@ defineExpose({
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
   macCalendar: windows ? undefined : desktopMacCalendar,
+  voiceSync: windows ? undefined : voiceSyncController.api,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
         notes: uiMessage.value || "界面更新已就绪", message: uiMessage.value } : updater.state),
