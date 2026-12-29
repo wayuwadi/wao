@@ -108,6 +108,7 @@ function onPickerKeydown(event: KeyboardEvent) {
       v-if="pickerOpen && triggerEl"
       :anchor="triggerEl"
       width="256px"
+      :offset="6"
       align-start
       class="wao-callout-popover"
       aria-label="切换提示块语义色与图标"
@@ -210,32 +211,49 @@ function onPickerKeydown(event: KeyboardEvent) {
 }
 
 .wao-callout-trigger:hover,
-.wao-callout-trigger:focus-visible,
-.wao-callout-trigger[aria-expanded='true'] {
+.wao-callout-trigger:focus-visible {
   background: var(--wao-doc-callout-info-hover);
   border-color: var(--wao-doc-callout-info-border);
   outline: none;
 }
 
+.wao-callout-trigger[aria-expanded='true'] {
+  background: var(--wao-doc-callout-info-hover);
+  border-color: var(--wao-doc-callout-info-accent);
+  outline: none;
+}
+
 .wao-callout[data-callout='success'] .wao-callout-trigger:hover,
-.wao-callout[data-callout='success'] .wao-callout-trigger:focus-visible,
-.wao-callout[data-callout='success'] .wao-callout-trigger[aria-expanded='true'] {
+.wao-callout[data-callout='success'] .wao-callout-trigger:focus-visible {
   background: var(--wao-doc-callout-success-hover);
   border-color: var(--wao-doc-callout-success-border);
 }
 
+.wao-callout[data-callout='success'] .wao-callout-trigger[aria-expanded='true'] {
+  background: var(--wao-doc-callout-success-hover);
+  border-color: var(--wao-doc-callout-success-accent);
+}
+
 .wao-callout[data-callout='warning'] .wao-callout-trigger:hover,
-.wao-callout[data-callout='warning'] .wao-callout-trigger:focus-visible,
-.wao-callout[data-callout='warning'] .wao-callout-trigger[aria-expanded='true'] {
+.wao-callout[data-callout='warning'] .wao-callout-trigger:focus-visible {
   background: var(--wao-doc-callout-warning-hover);
   border-color: var(--wao-doc-callout-warning-border);
 }
 
+.wao-callout[data-callout='warning'] .wao-callout-trigger[aria-expanded='true'] {
+  background: var(--wao-doc-callout-warning-hover);
+  border-color: var(--wao-doc-callout-warning-accent);
+}
+
 .wao-callout[data-callout='danger'] .wao-callout-trigger:hover,
-.wao-callout[data-callout='danger'] .wao-callout-trigger:focus-visible,
-.wao-callout[data-callout='danger'] .wao-callout-trigger[aria-expanded='true'] {
+.wao-callout[data-callout='danger'] .wao-callout-trigger:focus-visible {
   background: var(--wao-doc-callout-danger-hover);
   border-color: var(--wao-doc-callout-danger-border);
+}
+
+.wao-callout[data-callout='danger'] .wao-callout-trigger[aria-expanded='true'] {
+  background: var(--wao-doc-callout-danger-hover);
+  border-color: var(--wao-doc-callout-danger-accent);
 }
 
 .wao-callout-trigger:focus-visible {

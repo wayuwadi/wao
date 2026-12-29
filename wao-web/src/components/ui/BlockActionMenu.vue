@@ -73,6 +73,7 @@ function onMenuKeydown(event: KeyboardEvent) {
   <WaoPopover
     :anchor="anchor"
     width="244px"
+    :offset="6"
     align-start
     class="block-action-popover"
     :style="{ zIndex }"

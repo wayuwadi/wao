@@ -9,6 +9,7 @@ const props = withDefaults(
   defineProps<{
     kind: SelectionSubmenuKind
     anchor: HTMLElement | null
+    boundaryEl?: HTMLElement | null
     zIndex?: number
     allowH1?: boolean
     currentBlockType?: BlockConvertType | null
@@ -16,6 +17,7 @@ const props = withDefaults(
     activeHighlightKey?: DocColorKey | null
   }>(),
   {
+    boundaryEl: null,
     zIndex: 1200,
     allowH1: false,
     currentBlockType: 'paragraph',
@@ -51,7 +53,7 @@ function updatePosition() {
   if (!props.kind || !anchor || !panel) return
   const rect = anchor.getBoundingClientRect()
   const panelRect = panel.getBoundingClientRect()
-  const width = panelRect.width || (props.kind === 'color' ? 256 : 168)
+  const width = panelRect.width || (props.kind === 'color' ? 252 : 172)
   const height = panelRect.height || (props.kind === 'color' ? 140 : 250)
   const edge = 8
   const spaceBelow = window.innerHeight - rect.bottom - edge
@@ -60,7 +62,24 @@ function updatePosition() {
   const top = placeAbove
     ? Math.max(edge, rect.top - height - 6)
     : Math.max(edge, Math.min(rect.bottom + 6, window.innerHeight - height - edge))
-  const left = Math.max(edge, Math.min(rect.left, window.innerWidth - width - edge))
+
+  // 将水平范围收紧到「编辑器容器 ∩ 视口」内，彻底避免跨栏压盖邻栏或溢出卡片边缘。
+  let minLeft = edge
+  let maxRight = window.innerWidth - edge
+  const boundary = props.boundaryEl?.getBoundingClientRect()
+  if (boundary && boundary.width > 0) {
+    const bLeft = Math.max(edge, boundary.left + edge)
+    const bRight = Math.min(window.innerWidth - edge, boundary.right - edge)
+    if (bRight - bLeft >= width) {
+      minLeft = bLeft
+      maxRight = bRight
+    } else if (bRight > bLeft) {
+      minLeft = Math.max(edge, Math.min(bLeft, window.innerWidth - edge - width))
+      maxRight = Math.min(window.innerWidth - edge, minLeft + width)
+    }
+  }
+  const maxLeft = Math.max(minLeft, maxRight - width)
+  const left = Math.max(minLeft, Math.min(rect.left, maxLeft))
   panelStyle.value = {
     left: `${Math.round(left)}px`,
     top: `${Math.round(top)}px`,
@@ -219,7 +238,8 @@ defineExpose({ contains: (node: Node | null) => !!(node && panelEl.value?.contai
 }
 
 .selection-style-panel.is-color {
-  width: min(264px, calc(100vw - 16px));
+  width: max-content;
+  max-width: calc(100vw - 16px);
   padding: 10px;
 }
 
@@ -300,8 +320,8 @@ defineExpose({ contains: (node: Node | null) => !!(node && panelEl.value?.contai
 
 .sel-swatch-row {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(7, 28px);
+  gap: 6px;
 }
 
 .sel-swatch {

@@ -1524,26 +1524,76 @@ const selectedText = ref('')
 const selectedCharacterCount = computed(() => countCharacters(selectedText.value))
 const selectionCanLink = ref(false)
 const selectionMenuParent = () => window.document.body
+const editorBounds = ref<{ left: number; right: number; width: number } | null>(null)
+let editorBoundsObserver: ResizeObserver | null = null
+
+function syncEditorBounds() {
+  const el = shell.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0) return
+  const next = {
+    left: Math.round(rect.left),
+    right: Math.round(rect.right),
+    width: Math.round(rect.width),
+  }
+  const prev = editorBounds.value
+  if (
+    prev &&
+    Math.abs(prev.left - next.left) < 1 &&
+    Math.abs(prev.right - next.right) < 1 &&
+    Math.abs(prev.width - next.width) < 1
+  ) {
+    return
+  }
+  editorBounds.value = next
+}
+
+const selectionMenuMaxWidth = computed(() => {
+  const width = editorBounds.value?.width
+  if (!width) return undefined
+  const bounded = Math.max(220, width - 16)
+  return `min(560px, calc(100vw - 24px), ${bounded}px)`
+})
+const selectionMenuNarrowWrap = computed(
+  () => editorBounds.value != null && editorBounds.value.width < 460,
+)
+
 const selectionMenuOptions = computed(() => {
   const preferTop = props.selectionMenuPlacement === 'top'
+  const padTop = preferTop ? 8 : 96
+  const padBottom = preferTop ? 64 : 8
+  const bounds = editorBounds.value
+  let boundary: { x: number; y: number; width: number; height: number } | undefined
+  if (bounds && typeof window !== 'undefined') {
+    const x = Math.max(0, bounds.left)
+    const right = Math.min(window.innerWidth, bounds.right)
+    if (right > x) {
+      boundary = { x, y: 0, width: right - x, height: window.innerHeight }
+    }
+  }
   return {
     strategy: 'fixed' as const,
     placement: preferTop ? ('top' as const) : ('bottom' as const),
     offset: 8,
     flip: {
+      ...(boundary ? { boundary } : {}),
       fallbackPlacements: [preferTop ? ('bottom' as const) : ('top' as const)],
-      padding: { top: preferTop ? 16 : 96, right: 12, bottom: preferTop ? 64 : 12, left: 12 },
+      padding: { top: padTop, right: 8, bottom: padBottom, left: 8 },
     },
     shift: {
-      padding: { top: preferTop ? 16 : 96, right: 12, bottom: preferTop ? 64 : 12, left: 12 },
+      ...(boundary ? { boundary } : {}),
+      padding: { top: padTop, right: 8, bottom: padBottom, left: 8 },
     },
   }
 })
 const selectionDismissed = ref(false)
+const selectionRevision = ref(0)
 const tableMenu = ref<{ x: number; y: number; ready: boolean } | null>(null)
 const tableMenuEl = ref<HTMLElement | null>(null)
 
 const activeSelectionBlockType = computed<BlockConvertType>(() => {
+  void selectionRevision.value
   const e = editor.value
   if (!e) return 'paragraph'
   if (e.isActive('heading', { level: 1 })) return 'h1'
@@ -1570,10 +1620,12 @@ const activeSelectionBlockLabel = computed(() => {
 })
 
 const activeSelectionTextColor = computed(() => {
+  void selectionRevision.value
   const raw = editor.value?.getAttributes('textStyle')?.color
   return typeof raw === 'string' && raw ? raw : null
 })
 const activeSelectionHighlightColor = computed(() => {
+  void selectionRevision.value
   const raw = editor.value?.getAttributes('highlight')?.color
   return typeof raw === 'string' && raw ? raw : null
 })
@@ -1716,6 +1768,7 @@ function preserveTableSelection(event: MouseEvent) {
 
 /** 所有文字与块操作共享一个浮层，图片使用互斥的尺寸编辑器。 */
 function shouldShowSelection({ editor: e, from, to, state }: MenuContext) {
+  syncEditorBounds()
   if (props.readonly || props.disableSelectionMenu || selectionDismissed.value || tableMenu.value || blockMenuOpen.value || e.isActive('image') || linkDialog.value || polishDialog.value || slashOpen.value || findOpen.value) {
     selectionSubmenu.value = null
     return false
@@ -2073,6 +2126,7 @@ function changeImageRow(join: boolean) {
 }
 
 function syncSelectionControls(e: Editor) {
+  selectionRevision.value++
   const { from, to } = e.state.selection
   selectedText.value = from === to || e.state.selection instanceof CellSelection ? '' : e.state.doc.textBetween(from, to, '\n').trim()
   selectionCanLink.value = shouldShowLink({ editor: e, from, to, state: e.state })
@@ -2888,9 +2942,23 @@ function handleSmartMarkdownPaste(view: Editor['view'], event: ClipboardEvent): 
 const blockInsertPosition = ref<number | null>(null)
 const slashOpen = ref(false)
 const slashMenuEl = ref<HTMLElement | null>(null)
+const slashOptionsEl = ref<HTMLElement | null>(null)
+const slashCanScrollDown = ref(false)
 const slashSearchInput = ref<HTMLInputElement | null>(null)
 const slashMenuId = `editor-slash-${component?.uid ?? 'menu'}`
 const slashPosition = ref({ left: '12px', top: '12px', maxHeight: '360px' })
+
+function syncSlashScrollCue() {
+  const el = slashOptionsEl.value
+  if (!el || !slashOpen.value) {
+    slashCanScrollDown.value = false
+    return
+  }
+  slashCanScrollDown.value =
+    el.scrollHeight > el.clientHeight + 2 &&
+    el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
 function positionSlashMenu(anchor?: HTMLElement) {
   const e = editor.value
   if (!e) return
@@ -2901,12 +2969,66 @@ function positionSlashMenu(anchor?: HTMLElement) {
   const width = Math.min(340, window.innerWidth - 24)
   const below = window.innerHeight - rect.bottom - 20
   const above = rect.top - 20
-  const height = Math.max(48, Math.min(360, Math.max(below, above)))
+  const maxCap = props.compact ? 248 : 360
+  const height = Math.max(48, Math.min(maxCap, Math.max(below, above)))
   slashPosition.value = {
     left: `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`,
     top: `${Math.max(12, below >= height ? rect.bottom + 8 : rect.top - height - 8)}px`,
     maxHeight: `${height}px`,
   }
+}
+
+function dismissToolPalettes(event?: Event) {
+  const host = toolbarEl.value
+  if (!host) return
+  const target = event?.target as Node | null
+  host.querySelectorAll<HTMLDetailsElement>('details.tool-palette[open]').forEach((details) => {
+    if (event?.type === 'pointerdown' && target && details.contains(target)) return
+    details.open = false
+  })
+}
+
+function onToolPaletteToggle(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement | null
+  if (!details) return
+  const panel = details.querySelector<HTMLElement>(':scope > div')
+  if (!details.open) {
+    if (panel) {
+      panel.style.removeProperty('left')
+      panel.style.removeProperty('top')
+    }
+    return
+  }
+  // 展开一个工具栏色板时收起另一个，避免两个弹层互相叠盖。
+  const toolbar = details.closest('.advanced-toolbar')
+  toolbar?.querySelectorAll<HTMLDetailsElement>('details.tool-palette[open]').forEach((other) => {
+    if (other !== details) other.open = false
+  })
+  if (!panel) return
+  // 使用 fixed 定位脱离浮动工具栏的 overflow: auto 裁切，并严格夹紧在「容器 ∩ 视口」内。
+  const triggerRect = details.getBoundingClientRect()
+  const panelWidth = panel.offsetWidth || 248
+  const panelHeight = panel.offsetHeight || 46
+  const edge = 8
+  const containerRect = shell.value?.getBoundingClientRect()
+  const minLeft = containerRect && containerRect.width > 0
+    ? Math.max(edge, containerRect.left + edge)
+    : edge
+  const maxRight = containerRect && containerRect.width > 0
+    ? Math.min(window.innerWidth - edge, containerRect.right - edge)
+    : window.innerWidth - edge
+  const clampedLeft = Math.max(minLeft, Math.min(triggerRect.left, Math.max(minLeft, maxRight - panelWidth)))
+  const spaceBelow = window.innerHeight - triggerRect.bottom - edge
+  const top = spaceBelow < panelHeight + 6 && triggerRect.top > panelHeight + edge + 6
+    ? triggerRect.top - panelHeight - 6
+    : triggerRect.bottom + 6
+  panel.style.left = `${Math.round(clampedLeft)}px`
+  panel.style.top = `${Math.round(top)}px`
+}
+
+function closeToolPaletteFromEvent(event: Event) {
+  const details = (event.currentTarget as HTMLElement | null)?.closest('details.tool-palette') as HTMLDetailsElement | null
+  if (details) details.open = false
 }
 function dismissSlashMenu(event: Event) {
   if (!slashOpen.value) return
@@ -3411,6 +3533,7 @@ const filteredSlashActions = computed(() => {
 })
 
 watch([slashOpen, slashIndex, filteredSlashActions], () => nextTick(() => {
+  syncSlashScrollCue()
   const current = editor.value
   if (!current || current.isDestroyed) return
   const body = current.view.dom
@@ -3850,6 +3973,9 @@ function runOverflowTool(item: ToolbarTrailingItem) {
 watch([toolbarEl, () => props.toolbarTarget], ([el, target]) => {
   toolbarResizeObserver?.disconnect()
   toolbarResizeObserver = null
+  editorBoundsObserver?.disconnect()
+  editorBoundsObserver = null
+  window.removeEventListener('resize', syncEditorBounds)
   if (toolbarMeasureFrame) {
     cancelAnimationFrame(toolbarMeasureFrame)
     toolbarMeasureFrame = 0
@@ -3876,9 +4002,17 @@ watch(() => toolbarTrailingItems.value.length, () => {
 watch(() => props.peers, scheduleMeasure, { deep: true })
 onMounted(() => {
   scheduleMeasure()
+  syncEditorBounds()
+  if (typeof ResizeObserver !== 'undefined' && shell.value) {
+    editorBoundsObserver = new ResizeObserver(() => syncEditorBounds())
+    editorBoundsObserver.observe(shell.value)
+  }
+  window.addEventListener('resize', syncEditorBounds)
   window.addEventListener('resize', scheduleMeasure)
   window.addEventListener('resize', measureToolbarOverflow)
   document.addEventListener('pointerdown', dismissToolbarOverflow, true)
+  document.addEventListener('pointerdown', dismissToolPalettes, true)
+  window.addEventListener('resize', dismissToolPalettes)
   document.addEventListener('pointerdown', dismissSlashMenu, true)
   document.addEventListener('scroll', dismissSlashMenu, true)
   window.addEventListener('resize', dismissSlashMenu)
@@ -4271,6 +4405,9 @@ onBeforeUnmount(() => {
   clearUploadedLocalImagePreviews()
   toolbarResizeObserver?.disconnect()
   toolbarResizeObserver = null
+  editorBoundsObserver?.disconnect()
+  editorBoundsObserver = null
+  window.removeEventListener('resize', syncEditorBounds)
   if (toolbarMeasureFrame) {
     cancelAnimationFrame(toolbarMeasureFrame)
     toolbarMeasureFrame = 0
@@ -4281,6 +4418,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', scheduleMeasure)
   window.removeEventListener('resize', measureToolbarOverflow)
   document.removeEventListener('pointerdown', dismissToolbarOverflow, true)
+  document.removeEventListener('pointerdown', dismissToolPalettes, true)
+  window.removeEventListener('resize', dismissToolPalettes)
   document.removeEventListener('pointerdown', dismissSlashMenu, true)
   document.removeEventListener('scroll', dismissSlashMenu, true)
   window.removeEventListener('resize', dismissSlashMenu)
@@ -4358,8 +4497,8 @@ onBeforeUnmount(() => {
         />
         <button type="button" title="粗体" :class="{ active: editor.isActive('bold') }" :aria-pressed="editor.isActive('bold')" @click="editor.chain().focus().toggleBold().run()" aria-label="粗体"><i class="ri-bold" aria-hidden="true"></i></button>
         <button type="button" title="斜体" :class="{ active: editor.isActive('italic') }" :aria-pressed="editor.isActive('italic')" @click="editor.chain().focus().toggleItalic().run()" aria-label="斜体"><i class="ri-italic" aria-hidden="true"></i></button>
-        <details class="tool-palette"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div><button type="button" class="tool-swatch-reset" title="默认文字色" aria-label="默认文字色" @click="editor.chain().focus().unsetColor().run()">A</button><button v-for="item in COLOR_OPTIONS" :key="item.key" type="button" :style="{ background: `var(${item.token})` }" :title="`文字：${item.label}`" :aria-label="`文字颜色 ${item.label}`" @click="editor.chain().focus().setColor(item.value).run()"></button></div></details>
-        <details class="tool-palette"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div><button type="button" class="tool-swatch-reset" title="清除高亮" aria-label="清除高亮" @click="editor.chain().focus().unsetHighlight().run()"><i class="ri-prohibited-2-line" aria-hidden="true"></i></button><button v-for="item in HIGHLIGHT_OPTIONS" :key="item.key" type="button" :style="{ background: `var(${item.token})` }" :title="`高亮：${item.label}`" :aria-label="`高亮颜色 ${item.label}`" @click="editor.chain().focus().toggleHighlight({ color: item.value }).run()"></button></div></details>
+        <details class="tool-palette" @toggle="onToolPaletteToggle"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div role="group" aria-label="6 色柔和文字"><button type="button" class="tool-swatch tool-swatch-text" :class="{ active: activeSelectionTextKey === null }" title="默认文字色" aria-label="默认文字色" :aria-pressed="activeSelectionTextKey === null" @click="editor.chain().focus().unsetColor().run(); closeToolPaletteFromEvent($event)">A</button><button v-for="item in COLOR_OPTIONS" :key="item.key" type="button" class="tool-swatch tool-swatch-text" :class="{ active: activeSelectionTextKey === item.key }" :style="{ color: `var(${item.token})` }" :title="`文字：${item.label}`" :aria-label="`文字颜色 ${item.label}`" :aria-pressed="activeSelectionTextKey === item.key" @click="editor.chain().focus().setColor(item.value).run(); closeToolPaletteFromEvent($event)">A</button></div></details>
+        <details class="tool-palette" @toggle="onToolPaletteToggle"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div role="group" aria-label="6 色柔和荧光高亮"><button type="button" class="tool-swatch tool-swatch-hl is-none" :class="{ active: activeSelectionHighlightKey === null }" title="清除高亮" aria-label="清除高亮" :aria-pressed="activeSelectionHighlightKey === null" @click="editor.chain().focus().unsetHighlight().run(); closeToolPaletteFromEvent($event)"><i class="ri-prohibited-2-line" aria-hidden="true"></i></button><button v-for="item in HIGHLIGHT_OPTIONS" :key="item.key" type="button" class="tool-swatch tool-swatch-hl" :class="{ active: activeSelectionHighlightKey === item.key }" :style="{ backgroundColor: `var(${item.token})` }" :title="`高亮：${item.label}`" :aria-label="`高亮颜色 ${item.label}`" :aria-pressed="activeSelectionHighlightKey === item.key" @click="editor.chain().focus().toggleHighlight({ color: item.value }).run(); closeToolPaletteFromEvent($event)"><span aria-hidden="true">A</span></button></div></details>
         <span v-if="visibleTrailingTools.length" class="tool-sep"></span>
       </div>
       <button v-for="item in visibleTrailingTools" :key="item.id" type="button" :title="item.title" :aria-label="item.ariaLabel" :class="{ active: item.active }" :aria-pressed="item.ariaPressed" :aria-expanded="item.ariaExpanded" :aria-controls="item.ariaControls" @mousedown="item.preventMouseDown ? $event.preventDefault() : undefined" @click="item.run()">
@@ -4426,7 +4565,7 @@ onBeforeUnmount(() => {
           :should-show="shouldShowSelection"
           :options="selectionMenuOptions"
         >
-          <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="if (selectionSubmenu) { selectionSubmenu = null } else { hideSelectionMenu() }; editor.commands.focus()">
+          <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive, 'is-narrow-wrap': selectionMenuNarrowWrap }" :style="{ maxWidth: selectionMenuMaxWidth }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="if (selectionSubmenu) { selectionSubmenu = null } else { hideSelectionMenu() }; editor.commands.focus()">
             <template v-if="advanced && selectedText && !linkSelectionActive">
             <button ref="selectionBlockTrigger" type="button" class="selection-block-trigger" title="切换段落或标题类型" aria-label="切换段落或标题类型" aria-haspopup="menu" :aria-expanded="selectionSubmenu === 'block'" @mousedown.prevent @click="toggleSelectionSubmenu('block')"><span>{{ activeSelectionBlockLabel }}</span><i class="ri-arrow-down-s-line" aria-hidden="true"></i></button>
             <span class="selection-divider" aria-hidden="true"></span>
@@ -4457,6 +4596,7 @@ onBeforeUnmount(() => {
           ref="selectionStylePanels"
           :kind="selectionSubmenu"
           :anchor="selectionSubmenuAnchor"
+          :boundary-el="shell"
           :z-index="menuZIndex + 2"
           :allow-h1="allowH1"
           :current-block-type="activeSelectionBlockType"
@@ -4640,13 +4780,15 @@ onBeforeUnmount(() => {
         </template>
       </Teleport>
       <Teleport to="body">
-      <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
+      <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :class="{ 'is-compact': compact }" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
         <div v-if="!slashFromInput" class="slash-search"><i class="ri-search-line" aria-hidden="true"></i><input ref="slashSearchInput" v-model="slashQuery" aria-label="搜索内容块" placeholder="搜索内容块…" role="combobox" aria-autocomplete="list" aria-expanded="true" :aria-controls="slashMenuId" :aria-activedescendant="filteredSlashActions[slashIndex] ? `${slashMenuId}-${filteredSlashActions[slashIndex]!.id}` : undefined" @input="slashIndex = 0" /></div>
         <div v-else class="slash-heading">插入内容<span>{{ filteredSlashActions.length }} 项</span></div>
-        <div :id="slashMenuId" class="slash-options" role="listbox" aria-label="插入内容块">
-          <button v-for="(action, index) in filteredSlashActions" :id="`${slashMenuId}-${action.id}`" :key="action.id" type="button" class="slash-option" :class="{ active: slashIndex === index }" role="option" :aria-selected="slashIndex === index" tabindex="-1" @mousedown.prevent @mousemove="slashIndex = index" @click="chooseSlash(action)">
-            <i :class="action.icon" aria-hidden="true"></i><span class="slash-copy"><b>{{ action.label }}</b><small>{{ action.hint }}</small></span><kbd v-if="action.shortcut" class="slash-shortcut">{{ action.shortcut }}</kbd>
-          </button>
+        <div class="slash-options-wrap" :class="{ 'has-more-below': slashCanScrollDown }">
+          <div :id="slashMenuId" ref="slashOptionsEl" class="slash-options" role="listbox" aria-label="插入内容块" @scroll.passive="syncSlashScrollCue">
+            <button v-for="(action, index) in filteredSlashActions" :id="`${slashMenuId}-${action.id}`" :key="action.id" type="button" class="slash-option" :class="{ active: slashIndex === index }" role="option" :aria-selected="slashIndex === index" tabindex="-1" @mousedown.prevent @mousemove="slashIndex = index" @click="chooseSlash(action)">
+              <i :class="action.icon" aria-hidden="true"></i><span class="slash-copy"><b>{{ action.label }}</b><small>{{ action.hint }}</small></span><kbd v-if="action.shortcut" class="slash-shortcut">{{ action.shortcut }}</kbd>
+            </button>
+          </div>
         </div>
         <div v-if="!filteredSlashActions.length" class="slash-empty">没有匹配的内容块</div>
         <div class="slash-footer" aria-hidden="true"><span>↑↓ 选择</span><span>Enter 插入</span><span>Esc 关闭</span></div>
@@ -5118,21 +5260,46 @@ onBeforeUnmount(() => {
 .tool-palette summary { display: grid; place-items: center; list-style: none; }
 .tool-palette summary::-webkit-details-marker { display: none; }
 .tool-palette > div {
-  position: absolute;
-  z-index: 30;
-  top: 34px;
-  left: 0;
-  width: 154px;
-  padding: 8px;
-  display: flex;
+  position: fixed;
+  z-index: var(--wao-z-popover);
+  display: grid;
+  grid-template-columns: repeat(7, 28px);
   gap: 6px;
-  flex-wrap: wrap;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 8px;
   border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
-  box-shadow: var(--wao-shadow-modal);
+  box-shadow: var(--wao-shadow-pop);
 }
-.tool-palette > div button { width: 28px; min-width: 28px; height: 28px; border: 2px solid var(--wao-bg-card); box-shadow: 0 0 0 1px var(--wao-line-control); }
+.tool-palette > div button.tool-swatch {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: none;
+}
+.tool-palette > div button.tool-swatch:hover {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-sub);
+  color: inherit;
+}
+.tool-palette > div button.tool-swatch-hl { color: var(--wao-text); font-weight: 500; }
+.tool-palette > div button.tool-swatch-hl.is-none { background: var(--wao-bg-card); color: var(--wao-text-3); }
+.tool-palette > div button.tool-swatch.active {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+}
 :deep(.content-search-match) { background: var(--wao-warning-bg); color: var(--wao-warning-strong); }
 :deep(.content-search-hit) { background: var(--wao-primary-soft); color: var(--wao-primary-text); outline: 1px solid var(--wao-primary); }
 .find-anchor {
@@ -5180,7 +5347,7 @@ onBeforeUnmount(() => {
 .selection-menu button.selection-block-trigger i,
 .selection-menu button.selection-color-trigger i { font-size: var(--wao-font-body); color: var(--wao-text-3); }
 .selection-color-glyph { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 3px; border-radius: var(--wao-radius-checkbox); font-weight: 700; line-height: 1; }
-.tool-palette > div button.tool-swatch-reset { display: inline-grid; place-items: center; background: var(--wao-bg-sub); color: var(--wao-text); font-size: var(--wao-font-caption); font-weight: 600; }
+.selection-menu.is-narrow-wrap .selection-divider { display: none; }
 .selection-menu :focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
 .selection-divider { flex: 0 0 1px; width: 1px; height: 16px; background: var(--wao-line-control); margin: 0 2px; }
 .selection-language { position: relative; }
@@ -5203,7 +5370,19 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-pop);
   font: var(--wao-font-body) / 1.5 var(--wao-font);
 }
-.slash-options { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+.slash-menu.is-compact { max-height: 248px; }
+.slash-options-wrap { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.slash-options-wrap.has-more-below::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 8px;
+  bottom: 0;
+  height: 20px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--wao-bg-card));
+}
+.slash-options { overflow-y: auto; overscroll-behavior: contain; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--wao-line-strong) transparent; }
 .slash-option { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text); font: inherit; text-align: left; cursor: pointer; }
 .slash-option:hover,.slash-option.active { background: var(--wao-bg-hover); color: var(--wao-text); }
 .slash-option > i { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); font-size: var(--wao-font-section); }
@@ -6186,9 +6365,10 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-section);
 }
 .block-drag-handle button { cursor: pointer; }
-.block-grip { pointer-events: auto; cursor: grab; }
+.block-grip { pointer-events: auto; cursor: grab; border: 1px solid transparent; box-sizing: border-box; }
 .block-grip:focus-visible { outline: none; box-shadow: var(--wao-focus-ring); }
-.block-drag-handle button:hover, .block-drag-handle:hover .block-grip, .block-grip[aria-expanded='true'] { color: var(--wao-text); background: var(--wao-bg-hover); }
+.block-drag-handle button:hover, .block-drag-handle:hover .block-grip { color: var(--wao-text); background: var(--wao-bg-hover); }
+.block-grip[aria-expanded='true'] { color: var(--wao-primary-text); background: var(--wao-primary-soft); border-color: var(--wao-primary-line); }
 .block-drag-handle:active, .block-grip:active { cursor: grabbing; }
 .smart-paste-toast {
   position: sticky;

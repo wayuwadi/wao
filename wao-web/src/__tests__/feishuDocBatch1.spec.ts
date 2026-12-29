@@ -202,7 +202,7 @@ describe('Batch 1 · 1.2 三主题 6 色柔和文字/荧光高亮与划词快切
     e.view.focus()
     e.commands.setTextSelection({ from: 1, to: 10 })
     await nextTick()
-    await new Promise((r) => setTimeout(r, 260))
+    await new Promise((r) => setTimeout(r, 320))
 
     // 不再存在旧版写死的单色粉红高亮按钮
     expect(document.querySelector('.selection-highlight')).toBeNull()
@@ -539,3 +539,108 @@ describe('Batch 1 · 1.7 D7 选词粘贴合法 URL 自动包成超链接', () =>
     expect(eCode.getHTML()).not.toContain('href=')
   })
 })
+
+describe('Batch 1 · L3 整改回归（容器边界约束、1x7 顶栏色板、compact 斜杠高度与滚动线索）', () => {
+  it('P0-1: 390px 窄容器下划词浮条自动施加容器 maxWidth、启用折行模式并传递容器 boundary', async () => {
+    setActivePinia(createPinia())
+    const w = await mountEditor({
+      modelValue: '窄屏小记选区防破框与双行折行回归测试文本',
+      advanced: true,
+      polishable: true,
+      linkControls: true,
+      selectionMenuPlacement: 'top',
+    })
+    const shell = w.get('.md').element as HTMLElement
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 100, 350, 420))
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.view.focus()
+    e.commands.setTextSelection({ from: 1, to: 10 })
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 280))
+
+    const menu = w.findAllComponents(BubbleMenu).find((m) => m.props('pluginKey') === 'documentSelectionMenu')!
+    const options = menu.props('options') as {
+      shift?: { boundary?: { x: number; width: number }; padding?: { left?: number; right?: number } }
+      flip?: { boundary?: { x: number; width: number } }
+    }
+    expect(options.shift?.boundary?.x).toBe(800)
+    expect(options.shift?.boundary?.width).toBeLessThanOrEqual(350)
+    expect(options.flip?.boundary?.x).toBe(800)
+
+    const selectionEl = (menu.element as HTMLElement).querySelector<HTMLElement>('.selection-menu')!
+    expect(selectionEl.classList.contains('is-narrow-wrap')).toBe(true)
+    expect(selectionEl.style.maxWidth).toContain('334px')
+  })
+
+  it('P1-1: 顶部格式工具栏色板采用 1x7 网格，带当前激活色高亮环并支持右缘防溢出', async () => {
+    setActivePinia(createPinia())
+    const w = await mountEditor({
+      modelValue: '测试顶部工具栏色板激活状态',
+      advanced: true,
+    })
+    // 展开浮动编辑工具栏
+    await w.get('.toolbar-toggle').trigger('click')
+    await nextTick()
+
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.commands.setTextSelection({ from: 1, to: 5 })
+    e.commands.setColor('#245bdb')
+    e.commands.setHighlight({ color: '#feead2' })
+    await nextTick()
+
+    const palettes = w.findAll('details.tool-palette')
+    expect(palettes).toHaveLength(2)
+    expect(palettes[0]!.findAll('button.tool-swatch')).toHaveLength(7)
+    expect(palettes[1]!.findAll('button.tool-swatch')).toHaveLength(7)
+    expect(palettes[0]!.get('[aria-label="文字颜色 蓝色"]').classes()).toContain('active')
+    expect(palettes[1]!.get('[aria-label="高亮颜色 琥珀"]').classes()).toContain('active')
+
+    // 模拟靠右边缘打开色板：通过 fixed 定位夹紧在容器右缘内，避免溢出或被工具栏裁切
+    const shell = w.get('.md').element as HTMLElement
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 40, 400, 300))
+    const detailsEl = palettes[0]!.element as HTMLDetailsElement
+    vi.spyOn(detailsEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(420, 50, 32, 32))
+    detailsEl.open = true
+    detailsEl.dispatchEvent(new Event('toggle'))
+    await nextTick()
+    const panelEl = detailsEl.querySelector<HTMLElement>(':scope > div')!
+    expect(Number.parseInt(panelEl.style.left, 10) + 248).toBeLessThanOrEqual(492)
+  })
+
+  it('P1-2: compact 模式斜杠菜单高度上限收紧至 <= 248px，溢出时展示底部渐隐滚动线索', async () => {
+    const w = await mountEditor({
+      modelValue: '',
+      advanced: true,
+      slashCommands: true,
+      compact: true,
+    })
+    const e = (w.vm as unknown as { editor: Editor }).editor
+    e.commands.focus()
+    e.commands.insertContent('/')
+    await nextTick()
+
+    const menuEl = document.querySelector<HTMLElement>('.slash-menu')!
+    expect(menuEl).not.toBeNull()
+    expect(menuEl.classList.contains('is-compact')).toBe(true)
+    expect(Number.parseInt(menuEl.style.maxHeight, 10)).toBeLessThanOrEqual(248)
+
+    const optionsEl = document.querySelector<HTMLElement>('.slash-options')!
+    const wrapEl = document.querySelector<HTMLElement>('.slash-options-wrap')!
+    Object.defineProperty(optionsEl, 'scrollHeight', { configurable: true, value: 520 })
+    Object.defineProperty(optionsEl, 'clientHeight', { configurable: true, value: 180 })
+    Object.defineProperty(optionsEl, 'scrollTop', { configurable: true, writable: true, value: 0 })
+    optionsEl.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(wrapEl.classList.contains('has-more-below')).toBe(true)
+
+    // 滚到底部后收起渐隐提示
+    optionsEl.scrollTop = 340
+    optionsEl.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(wrapEl.classList.contains('has-more-below')).toBe(false)
+  })
+})
+

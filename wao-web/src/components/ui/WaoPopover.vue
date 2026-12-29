@@ -4,7 +4,7 @@ import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { focusDialog } from '@/utils/dialogFocus'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ anchor: HTMLElement; width: string; above?: boolean; alignStart?: boolean }>()
+const props = defineProps<{ anchor: HTMLElement; width: string; above?: boolean; alignStart?: boolean; offset?: number }>()
 const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement>()
 // 原生顶层保留所属对话框的焦点顺序和主题，同时避开卡片裁切。旧版内核移到 body。
@@ -32,14 +32,15 @@ function position(event?: Event) {
   if (!el || (event?.target instanceof Node && el.contains(event.target))) return
   const anchor = props.anchor.getBoundingClientRect()
   const edge = 8
-  const above = Math.max(0, anchor.top - edge * 2)
-  const below = Math.max(0, window.innerHeight - anchor.bottom - edge * 2)
+  const gap = props.offset ?? edge
+  const above = Math.max(0, anchor.top - edge - gap)
+  const below = Math.max(0, window.innerHeight - anchor.bottom - edge - gap)
   const height = el.scrollHeight + el.offsetHeight - el.clientHeight
   const up = props.above ? above >= height || above >= below : below < height && above > below
   el.style.maxHeight = `${up ? above : below}px`
   const left = props.alignStart ? anchor.left : anchor.right - el.offsetWidth
   el.style.left = `${Math.max(edge, Math.min(left, window.innerWidth - edge - el.offsetWidth))}px`
-  el.style.top = `${up ? anchor.top - edge - el.offsetHeight : anchor.bottom + edge}px`
+  el.style.top = `${up ? anchor.top - gap - el.offsetHeight : anchor.bottom + gap}px`
   el.style.visibility = 'visible'
 }
 let frame = 0
