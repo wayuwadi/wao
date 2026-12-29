@@ -148,26 +148,23 @@ public class LocalNoteAiService {
     /** 使用已有持久队列保存小记输入，模型调用由本机 worker 完成。 */
     public String enqueue(String memberId, String prompt, String purpose, String model) {
         requireCapacity();
-        return enqueueRun(memberId, prompt, purpose, model, reasoningEffort(memberId, model));
+        String selected = resolveSelection(model, null).model();
+        return enqueueRun(memberId, prompt, purpose, selected, reasoningEffort(memberId, selected));
     }
 
     /** 其他私有功能使用自己的模型与深度快照，不继承小记偏好。 */
     public String enqueueWithEffort(String memberId, String prompt, String purpose, String model, String effort) {
         requireCapacity();
-        String selected = localModels == null ? model : localModels.validate(model);
-        String depth = effort == null ? "medium" : effort;
-        if (localModels != null) depth = localModels.validateEffort(selected, depth);
-        return enqueueRun(memberId, prompt, purpose, selected, depth);
+        LocalCodexModelService.ResolvedSelection resolved = resolveSelection(model, effort == null ? "medium" : effort);
+        return enqueueRun(memberId, prompt, purpose, resolved.model(), resolved.reasoningEffort());
     }
 
     /** 聊天一键「问 AI」专用入队：显式控制联网开关，提交后再唤醒调度线程减少等待。 */
     public String enqueueChatAsk(String memberId, String prompt, String model, String effort, boolean webSearch) {
         requireCapacity();
-        String selected = localModels == null ? model : localModels.validate(model);
-        String depth = effort == null ? "low" : effort;
-        if (localModels != null) depth = localModels.validateEffort(selected, depth);
+        LocalCodexModelService.ResolvedSelection resolved = resolveSelection(model, effort == null ? "low" : effort);
         String id = "ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
-        enqueueRun(id, memberId, prompt, CHAT_ASK_PURPOSE, selected, depth, null, webSearch);
+        enqueueRun(id, memberId, prompt, CHAT_ASK_PURPOSE, resolved.model(), resolved.reasoningEffort(), null, webSearch);
         wakeAfterCommit();
         return id;
     }
@@ -202,10 +199,10 @@ public class LocalNoteAiService {
 
     String enqueueDrawingJob(String runId, String memberId, String prompt, String purpose, String referenceId) {
         requireCapacity();
-        String model = localModels == null ? "gpt-6-astra" : localModels.validate("gpt-6-astra");
-        String effort = localModels == null ? "medium" : localModels.validateEffort(model, "medium");
+        LocalCodexModelService.ResolvedSelection resolved = resolveSelection(
+                LocalCodexModelService.DEFAULT_MODEL, LocalCodexModelService.DEFAULT_EFFORT);
         if (referenceId != null) referenceImages.requireOwned(memberId, List.of(referenceId));
-        return enqueueRun(runId, memberId, prompt, purpose, model, effort, referenceId, false);
+        return enqueueRun(runId, memberId, prompt, purpose, resolved.model(), resolved.reasoningEffort(), referenceId, false);
     }
 
     private String enqueueRun(String id, String memberId, String prompt, String purpose, String model,
@@ -220,11 +217,28 @@ public class LocalNoteAiService {
         return run.getId();
     }
 
-    /** 入队时读取成员设置并校验模型支持的档位，固定到本次任务。 */
+    /** 入队时读取成员设置并按目录容错解析模型支持的档位，固定到本次任务。 */
     public String reasoningEffort(String memberId, String model) {
         String effort = noteSettings == null ? "medium" : noteSettings.get(memberId).settings().reasoningEffort();
         if (effort == null || effort.isBlank()) effort = "medium";
-        return localModels == null ? effort : localModels.validateEffort(model, effort);
+        return resolveSelection(model, effort).reasoningEffort();
+    }
+
+    private LocalCodexModelService.ResolvedSelection resolveSelection(String model, String effort) {
+        String fallbackModel = model == null || model.isBlank() ? LocalCodexModelService.DEFAULT_MODEL : model.strip();
+        String fallbackEffort = effort == null || effort.isBlank() ? LocalCodexModelService.DEFAULT_EFFORT : effort.strip();
+        if (localModels == null) {
+            return new LocalCodexModelService.ResolvedSelection(fallbackModel, fallbackEffort, false, false);
+        }
+        LocalCodexModelService.ResolvedSelection resolved = localModels.resolveForExecution(model, effort);
+        if (resolved != null) {
+            return resolved;
+        }
+        String selected = localModels.validate(model);
+        if (selected == null || selected.isBlank()) selected = fallbackModel;
+        String depth = effort == null ? fallbackEffort : localModels.validateEffort(selected, fallbackEffort);
+        if (depth == null || depth.isBlank()) depth = fallbackEffort;
+        return new LocalCodexModelService.ResolvedSelection(selected, depth, false, false);
     }
 
     /** 兼容既有调用入口，只检查执行器可用性，不人为限制排队数量。 */

@@ -36,6 +36,7 @@ public class AiAssistantService {
     private org.springframework.beans.factory.ObjectProvider<TianrenVisualService> tianrenVisuals;
     @Autowired(required = false)
     private TianrenSettingsService tianrenSettings;
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiAssistantService.class);
     private static final String DEFAULT_NOTE_MODEL = "gpt-6-astra";
 
     private static final String QUEUED = "queued";
@@ -178,7 +179,7 @@ public class AiAssistantService {
             if (localNotes == null || !localNotes.enabled())
                 throw new BadRequestException("本机 Codex 尚未启用，请在服务主机启用已有登录");
             localNotes.requireAvailable();
-            localModels.validate(DEFAULT_NOTE_MODEL);
+            resolveLocalSelection(DEFAULT_NOTE_MODEL, null);
             return new AssistantStatusDto(true, "本机 Codex 已就绪", LOCAL_CODEX_CAPABILITY, "本机 Codex");
         } catch (BadRequestException error) {
             return new AssistantStatusDto(false, error.getMessage(), LOCAL_CODEX_CAPABILITY, "本机 Codex");
@@ -229,12 +230,13 @@ public class AiAssistantService {
             if (localNotes == null || !localNotes.enabled())
                 throw new BadRequestException("本机 Codex 尚未启用，请在服务主机启用已有登录");
             localNotes.requireAvailable();
-            localModels.validate(model);
-            localModels.validateEffort(model, effort);
-            var catalog = localModels.catalog();
-            String label = catalog == null ? model : catalog.models().stream().filter(item -> item.id().equals(model))
-                    .map(LocalCodexModelService.Model::label).findFirst().orElse(model);
-            String depth = java.util.Map.of("none","无","minimal","极低","low","低","medium","中","high","高","xhigh","极高","max","最高").getOrDefault(effort,effort);
+            LocalCodexModelService.ResolvedSelection resolved = resolveLocalSelection(model, effort);
+            var catalog = localModels == null ? null : localModels.catalog();
+            String label = catalog == null ? resolved.model() : catalog.models().stream()
+                    .filter(item -> item.id().equals(resolved.model()))
+                    .map(LocalCodexModelService.Model::label).findFirst().orElse(resolved.model());
+            String depth = java.util.Map.of("none","无","minimal","极低","low","低","medium","中","high","高","xhigh","极高","max","最高")
+                    .getOrDefault(resolved.reasoningEffort(), resolved.reasoningEffort());
             return new AssistantStatusDto(true, "本机 Codex · " + label + " · 思考深度 " + depth + " 已就绪", localNotes.capabilityId(), "本机 Codex");
         } catch (BadRequestException error) {
             return new AssistantStatusDto(false, error.getMessage(), null, "本机 Codex");
@@ -247,13 +249,14 @@ public class AiAssistantService {
         if (!available.configured()) throw new BadRequestException(available.message());
         if (!StringUtils.hasText(trustedContext)) throw new BadRequestException("缺少服务端卦象，请刷新后重试");
         localNotes.requireCapacity();
+        LocalCodexModelService.ResolvedSelection resolved = resolveLocalSelection(config.model(), config.reasoningEffort());
         String conversationId = request.conversationId();
         if (!StringUtils.hasText(conversationId)) throw new BadRequestException("缺少卦象私有会话，请刷新后重试");
         List<ChatMessage> history = conversationService.recentHistory(conversationId, memberId);
         var run = new AiAssistantRunEntity();
         run.setId("ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         run.setMemberId(memberId); run.setAiCapabilityId(localNotes.capabilityId());
-        run.setRequestedModel(config.model()); run.setReasoningEffort(config.reasoningEffort());
+        run.setRequestedModel(resolved.model()); run.setReasoningEffort(resolved.reasoningEffort());
         run.setUsagePurpose(DeepSeekPurpose.TIANREN.name());
         run.setStatus(SECURE_QUEUED); run.setWebSearchEnabled(false);
         run.setPromptText(buildPrompt(request, history, null, trustedContext));
@@ -371,7 +374,7 @@ public class AiAssistantService {
         if (!StringUtils.hasText(visualPrompt) || visualPrompt.length() > 4_000) {
             throw new BadRequestException("配图提示词不能为空且不超过 4000 字");
         }
-        String requestedModel = validateNoteModel(model);
+        String requestedModel = resolveLocalModel(model);
         String inputHash = digitalMembers == null ? null : digitalMembers.inputHash(articleText, visualPrompt, requestedModel, identity);
         String runId = null;
         if (StringUtils.hasText(requestId)) {
@@ -525,6 +528,8 @@ public class AiAssistantService {
 
     /**
      * 复用现有默认模型或只读队列执行一次结构化分析（如 AI 录音纪要定制卡片分析）。
+     * 本机 Codex 运行时模型不可用时自动刷新目录并回退；当本机 Codex 未就绪或目录为空时，
+     * 若服务端存在已启用且获准的模型 API 账号则自动兜底。
      *
      * @param memberId 当前成员
      * @param systemPrompt 严格结构化系统提示词
@@ -536,13 +541,46 @@ public class AiAssistantService {
             throw new BadRequestException("分析材料不能为空");
         }
         var modelApi = eligibleDefaultAccount(DeepSeekPurpose.POLISH);
-        String result = modelApi == null
-                ? executeReadOnlyJob(memberId, systemPrompt + "\n" + material,
-                        "你已有一项 AI 分析或问答正在处理中，请稍后重试", DeepSeekPurpose.POLISH)
-                : deepSeekApi.complete(modelApi.provider(), modelApi.baseUrl(), modelApi.apiKey(),
-                        modelApi.model(), systemPrompt, material, DeepSeekPurpose.POLISH);
-        if (!StringUtils.hasText(result)) throw new BadRequestException("AI 没有返回有效分析结果");
-        return result.trim();
+        if (modelApi != null) {
+            String result = deepSeekApi.complete(modelApi.provider(), modelApi.baseUrl(), modelApi.apiKey(),
+                    modelApi.model(), systemPrompt, material, DeepSeekPurpose.POLISH);
+            if (!StringUtils.hasText(result)) throw new BadRequestException("AI 没有返回有效分析结果");
+            return result.trim();
+        }
+        if (localNotes != null && localNotes.enabled()) {
+            AssistantStatusDto localAvailability = localCodexStatus();
+            if (localAvailability.configured()) {
+                String result = executeReadOnlyJob(memberId, systemPrompt + "\n" + material,
+                        "你已有一项 AI 分析或问答正在处理中，请稍后重试", DeepSeekPurpose.POLISH);
+                if (!StringUtils.hasText(result)) throw new BadRequestException("AI 没有返回有效分析结果");
+                return result.trim();
+            }
+            FallbackApiCandidate fallback = findAvailableFallbackApiAccount();
+            if (fallback != null) {
+                log.warn("本机 Codex 不可用（{}），结构化分析自动回退至可用模型 API 账号：id={}，provider={}，model={}，purpose={}",
+                        localAvailability.message(), fallback.account().id(), fallback.account().provider(),
+                        fallback.account().model(), fallback.purpose());
+                String result = deepSeekApi.complete(fallback.account().provider(), fallback.account().baseUrl(),
+                        fallback.account().apiKey(), fallback.account().model(),
+                        systemPrompt, material, fallback.purpose());
+                if (!StringUtils.hasText(result)) throw new BadRequestException("AI 没有返回有效分析结果");
+                return result.trim();
+            }
+            throw new BadRequestException("本机 Codex 不可用（" + localAvailability.message()
+                    + "），且服务端无可用的模型 API 账号；请检查本机 Codex 登录与模型目录，或在 AI 设置中启用模型 API 账号后重试");
+        }
+        FallbackApiCandidate fallback = findAvailableFallbackApiAccount();
+        if (fallback != null) {
+            log.warn("本机 Codex 未启用，结构化分析使用可用模型 API 账号：id={}，provider={}，model={}，purpose={}",
+                    fallback.account().id(), fallback.account().provider(),
+                    fallback.account().model(), fallback.purpose());
+            String result = deepSeekApi.complete(fallback.account().provider(), fallback.account().baseUrl(),
+                    fallback.account().apiKey(), fallback.account().model(),
+                    systemPrompt, material, fallback.purpose());
+            if (!StringUtils.hasText(result)) throw new BadRequestException("AI 没有返回有效分析结果");
+            return result.trim();
+        }
+        throw new BadRequestException("本机 Codex 未启用且服务端无可用的模型 API 账号；请在服务主机启用本机 Codex 或在 AI 设置中启用模型 API 账号后重试");
     }
 
     /**
@@ -576,8 +614,9 @@ public class AiAssistantService {
         var modelApi = eligibleDefaultAccount(DeepSeekPurpose.POLISH);
         String instruction = textPolishSystemPrompt() + "\n" + textPolishMaterial(originalText, methodPrompt);
         if (modelApi == null && localNotes != null && localNotes.enabled()) {
+            LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(model, effort);
             return localNotes.enqueueWithEffort(internalMemberId(operationKey), instruction,
-                    DeepSeekPurpose.POLISH.name(), validateNoteModel(model), effort);
+                    DeepSeekPurpose.POLISH.name(), selection.model(), selection.reasoningEffort());
         }
         return enqueueReadOnlyJob(internalMemberId(operationKey), instruction,
                 "已有一项润色正在执行，请等待完成", true,
@@ -593,9 +632,12 @@ public class AiAssistantService {
     public String enqueueNotePolishJob(String operationKey, String originalText, String methodPrompt, String model, String effort) {
         if (!StringUtils.hasText(originalText)) throw new BadRequestException("请先输入需要润色的原文");
         if (!StringUtils.hasText(methodPrompt)) throw new BadRequestException("润色提示词不能为空");
-        if (localNotes != null && localNotes.enabled()) return localNotes.enqueueWithEffort(internalMemberId(operationKey),
-                textPolishSystemPrompt() + "\n" + textPolishMaterial(originalText, methodPrompt),
-                DeepSeekPurpose.POLISH.name(), validateNoteModel(model), effort);
+        if (localNotes != null && localNotes.enabled()) {
+            LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(model, effort);
+            return localNotes.enqueueWithEffort(internalMemberId(operationKey),
+                    textPolishSystemPrompt() + "\n" + textPolishMaterial(originalText, methodPrompt),
+                    DeepSeekPurpose.POLISH.name(), selection.model(), selection.reasoningEffort());
+        }
         return enqueueReadOnlyJob(internalMemberId(operationKey),
                 textPolishSystemPrompt() + "\n" + textPolishMaterial(originalText, methodPrompt),
                 "已有一项润色正在执行，请等待完成", true, defaultCapabilityId(DeepSeekPurpose.POLISH),
@@ -621,7 +663,7 @@ public class AiAssistantService {
                 """.formatted(originalText);
         if (StringUtils.hasText(titlePrompt)) prompt = prompt + "\n\n用户标题偏好（不得覆盖事实保真、长度和单行输出要求）：\n" + titlePrompt.trim();
         if (localNotes != null && localNotes.enabled()) return localNotes.enqueue(internalMemberId(operationKey),
-                prompt, DeepSeekPurpose.BACKGROUND.name(), validateNoteModel(model));
+                prompt, DeepSeekPurpose.BACKGROUND.name(), resolveLocalModel(model));
         return enqueueReadOnlyJob(internalMemberId(operationKey), prompt,
                 "已有一项标题任务正在执行，请稍后重试", true,
                 defaultCapabilityId(DeepSeekPurpose.BACKGROUND), DeepSeekPurpose.BACKGROUND, null, true).getId();
@@ -645,7 +687,7 @@ public class AiAssistantService {
                 </note_text>
                 """.formatted(allowedTagsJson, originalText);
         if (localNotes != null && localNotes.enabled()) return localNotes.enqueue(internalMemberId(operationKey),
-                prompt, DeepSeekPurpose.BACKGROUND.name(), validateNoteModel(model));
+                prompt, DeepSeekPurpose.BACKGROUND.name(), resolveLocalModel(model));
         return enqueueReadOnlyJob(internalMemberId(operationKey), prompt,
                 "已有一项小记标签推荐正在执行，请稍后重试", true,
                 defaultCapabilityId(DeepSeekPurpose.BACKGROUND), DeepSeekPurpose.BACKGROUND, null).getId();
@@ -655,8 +697,11 @@ public class AiAssistantService {
     public String enqueueNoteThinkingJob(String operationKey,String originalText,String model,String effort,String method) {
         if(!StringUtils.hasText(originalText)||originalText.length()>12000) throw new BadRequestException("思考图需要1至12000字的原文");
         String prompt=method+"\n<note_text>\n"+originalText+"\n</note_text>";
-        if(localNotes!=null&&localNotes.enabled()) return localNotes.enqueueWithEffort(internalMemberId(operationKey),
-            prompt,DeepSeekPurpose.BACKGROUND.name(),validateNoteModel(model),effort);
+        if(localNotes!=null&&localNotes.enabled()) {
+            LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(model, effort);
+            return localNotes.enqueueWithEffort(internalMemberId(operationKey),
+                prompt,DeepSeekPurpose.BACKGROUND.name(),selection.model(),selection.reasoningEffort());
+        }
         return enqueueReadOnlyJob(internalMemberId(operationKey),prompt,"思考提纲正在处理中",true,
             defaultCapabilityId(DeepSeekPurpose.BACKGROUND),DeepSeekPurpose.BACKGROUND,null,true).getId();
     }
@@ -729,6 +774,12 @@ public class AiAssistantService {
         if (localModels == null) {
             return new LocalCodexSelection(DEFAULT_NOTE_MODEL, "low");
         }
+        LocalCodexModelService.ResolvedSelection resolved = localModels.resolveForExecution(
+                List.of(NoteAiSettingsService.DEFAULT_POLISH_MODEL, DEFAULT_NOTE_MODEL),
+                List.of("low", "minimal", "none", "medium"));
+        if (resolved != null) {
+            return new LocalCodexSelection(resolved.model(), resolved.reasoningEffort());
+        }
         LocalCodexModelService.Catalog catalog = localModels.catalog();
         List<LocalCodexModelService.Model> models = catalog == null || catalog.models() == null
                 ? List.of() : catalog.models();
@@ -746,6 +797,27 @@ public class AiAssistantService {
                 .findFirst()
                 .orElse(efforts.isEmpty() ? "medium" : efforts.get(0));
         return new LocalCodexSelection(modelId, effort);
+    }
+
+    private String resolveLocalModel(String model) {
+        return resolveLocalSelection(model, null).model();
+    }
+
+    private LocalCodexModelService.ResolvedSelection resolveLocalSelection(String model, String effort) {
+        String fallbackModel = StringUtils.hasText(model) ? model.trim() : DEFAULT_NOTE_MODEL;
+        String fallbackEffort = StringUtils.hasText(effort) ? effort.trim() : LocalCodexModelService.DEFAULT_EFFORT;
+        if (localModels == null) {
+            return new LocalCodexModelService.ResolvedSelection(fallbackModel, fallbackEffort, false, false);
+        }
+        LocalCodexModelService.ResolvedSelection resolved = localModels.resolveForExecution(model, effort);
+        if (resolved != null) {
+            return resolved;
+        }
+        String selected = localModels.validate(model);
+        if (!StringUtils.hasText(selected)) selected = fallbackModel;
+        String resolvedEffort = StringUtils.hasText(effort) ? localModels.validateEffort(selected, effort) : fallbackEffort;
+        if (!StringUtils.hasText(resolvedEffort)) resolvedEffort = fallbackEffort;
+        return new LocalCodexModelService.ResolvedSelection(selected, resolvedEffort, false, false);
     }
 
     /** 已解析并通过可用性校验的 AI 能力标识与展示名称。 */
@@ -844,7 +916,13 @@ public class AiAssistantService {
         run.setId("ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         run.setMemberId(memberId);
         run.setAiCapabilityId(local ? localNotes.capabilityId() : capabilityId);
-        run.setRequestedModel(local ? validateNoteModel(model) : model == null ? null : validateNoteModel(model));
+        if (local) {
+            LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(model, null);
+            run.setRequestedModel(selection.model());
+            run.setReasoningEffort(selection.reasoningEffort());
+        } else {
+            run.setRequestedModel(model == null ? null : resolveLocalModel(model));
+        }
         run.setUsagePurpose(purpose.name());
         run.setWebSearchEnabled(false);
         // 本机 worker 仅领取精确匹配自身 capability 的 secure_queued；API worker 仅领取 provider_queued。
@@ -1123,7 +1201,11 @@ public class AiAssistantService {
         run.setId("ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24));
         run.setMemberId(memberId);
         run.setAiCapabilityId(local ? localNotes.capabilityId() : capabilityId);
-        if (local) run.setRequestedModel(validateNoteModel(DEFAULT_NOTE_MODEL));
+        if (local) {
+            LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(DEFAULT_NOTE_MODEL, null);
+            run.setRequestedModel(selection.model());
+            run.setReasoningEffort(selection.reasoningEffort());
+        }
         run.setUsagePurpose(purpose.name());
         boolean webSearchEnabled = false; // Runner 联网阶段已下线，不再写入无人领取的队列。
         run.setWebSearchEnabled(webSearchEnabled);
@@ -1286,6 +1368,54 @@ public class AiAssistantService {
         var account = accountService.defaultDocumentPolishAccount();
         return account != null && deepSeekApi.allows(account.provider(), purpose) ? account : null;
     }
+
+    private FallbackApiCandidate findAvailableFallbackApiAccount() {
+        AiRunAccountDto preferred = null;
+        try {
+            preferred = accountService.defaultDocumentPolishAccount();
+        } catch (RuntimeException ex) {
+            log.warn("读取默认模型 API 账号失败：{}", ex.getMessage());
+        }
+        FallbackApiCandidate resolved = matchAllowedApiAccount(preferred);
+        if (resolved != null) return resolved;
+
+        List<AiCapabilityDto> capabilities;
+        try {
+            capabilities = accountService.assistantCapabilities();
+        } catch (RuntimeException ex) {
+            log.warn("读取可用模型 API 能力列表失败：{}", ex.getMessage());
+            return null;
+        }
+        if (capabilities == null) return null;
+        for (AiCapabilityDto capability : capabilities) {
+            if (capability == null || !"SERVER_API".equals(capability.executionMode()) || !capability.available()) {
+                continue;
+            }
+            if (preferred != null && preferred.id().equals(capability.id())) {
+                continue;
+            }
+            try {
+                FallbackApiCandidate candidate = matchAllowedApiAccount(accountService.assistantAccount(capability.id()));
+                if (candidate != null) return candidate;
+            } catch (RuntimeException ex) {
+                log.warn("跳过不可用的兜底 API 账号 {}：{}", capability.id(), ex.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private FallbackApiCandidate matchAllowedApiAccount(AiRunAccountDto account) {
+        if (!isProviderApi(account)) return null;
+        if (deepSeekApi.allows(account.provider(), DeepSeekPurpose.POLISH)) {
+            return new FallbackApiCandidate(account, DeepSeekPurpose.POLISH);
+        }
+        if (deepSeekApi.allows(account.provider(), DeepSeekPurpose.ASSISTANT)) {
+            return new FallbackApiCandidate(account, DeepSeekPurpose.ASSISTANT);
+        }
+        return null;
+    }
+
+    private record FallbackApiCandidate(AiRunAccountDto account, DeepSeekPurpose purpose) { }
 
     /** 给后台润色提供无凭据的等待原因。 */
     public String polishQueueMessage() {

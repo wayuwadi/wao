@@ -212,7 +212,7 @@ public class NoteDiscoveryService {
             local.requireAvailable();
             var s=db.one("SELECT * FROM note_discovery_schedule WHERE member_id=?",member);
             String model=null;
-            if(string(s,"active_job_id")==null)model=models.validate(preferences.find(member,"note-ai-model-v1"));
+            if(string(s,"active_job_id")==null)model=models.resolveModelForExecution(preferences.find(member,"note-ai-model-v1"));
             String chosen=model;
             tx.executeWithoutResult(status -> {
                 var locked=db.lock(member);if(!token.equals(string(locked,"lease_token"))||!flag(locked,"enabled"))return;
