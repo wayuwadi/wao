@@ -2613,6 +2613,7 @@ onMounted(() => {
       void persistAssetFailures(cleared);
     }
     void sync("online");
+    voiceSyncController.onOnline();
     void updater.check(); void checkUi();
   };
   const onFocus = () => {

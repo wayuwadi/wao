@@ -50,15 +50,29 @@ pub(super) struct VoiceHistoryItem {
     pub synced_version: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct VoiceSyncAccountState {
-    #[serde(default)]
+    #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default)]
     pub synced_versions: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_at: Option<i64>,
+}
+
+impl Default for VoiceSyncAccountState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            synced_versions: BTreeMap::new(),
+            last_sync_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -444,14 +458,16 @@ impl ActiveWatch {
         let canon_dir = resolve_safe_recap_dir(&recap_dir)?;
         let seen_files = collect_file_stamps(&canon_dir, max_bytes);
         let scan = scan_final_records(&canon_dir, max_bytes);
+        let persisted = load_account_state(&app_data_root, &server_origin, &profile);
         let mut baseline_versions = HashMap::with_capacity(scan.records.len());
         let mut voice_id_paths = HashMap::with_capacity(scan.records.len());
         for rec in scan.records {
-            baseline_versions.insert(
-                rec.payload.external_voice_id.clone(),
-                rec.payload.external_version,
-            );
-            voice_id_paths.insert(rec.payload.external_voice_id, rec.path);
+            let voice_id = rec.payload.external_voice_id;
+            let version = rec.payload.external_version;
+            voice_id_paths.insert(voice_id.clone(), rec.path);
+            if version > 0 || is_already_synced(&persisted, &voice_id, version) {
+                baseline_versions.insert(voice_id, version);
+            }
         }
         Some((
             Self {
@@ -1207,7 +1223,7 @@ mod tests {
         assert_eq!(status_a["pendingCount"], 1);
         assert_eq!(status_a["lastSyncAt"], 1790000099000i64);
 
-        // Account B has completely independent state (disabled, 2 pending, no lastSyncAt)
+        // Account B has completely independent state (default enabled = true, 2 pending, no lastSyncAt)
         let status_b = handle_action_with_paths(
             &state,
             "profile-b",
@@ -1218,12 +1234,43 @@ mod tests {
             &Value::Null,
         )?;
         assert_eq!(status_b["available"], true);
-        assert_eq!(status_b["enabled"], false);
+        assert_eq!(status_b["enabled"], true);
         assert_eq!(status_b["totalFinal"], 2);
         assert_eq!(status_b["pendingCount"], 2);
         assert!(status_b.get("lastSyncAt").is_none());
 
-        // Different server origin is also isolated
+        // Explicitly pausing account B does not affect account A
+        handle_action_with_paths(
+            &state,
+            "profile-b",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_set_enabled",
+            &json!({ "enabled": false }),
+        )?;
+        let status_b_paused = handle_action_with_paths(
+            &state,
+            "profile-b",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_status",
+            &Value::Null,
+        )?;
+        assert_eq!(status_b_paused["enabled"], false);
+        let status_a_still_enabled = handle_action_with_paths(
+            &state,
+            "profile-a",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_status",
+            &Value::Null,
+        )?;
+        assert_eq!(status_a_still_enabled["enabled"], true);
+
+        // Different server origin is also isolated (default enabled = true, 2 pending)
         let status_other_origin = handle_action_with_paths(
             &state,
             "profile-a",
@@ -1233,7 +1280,7 @@ mod tests {
             "wetype_voice_status",
             &Value::Null,
         )?;
-        assert_eq!(status_other_origin["enabled"], false);
+        assert_eq!(status_other_origin["enabled"], true);
         assert_eq!(status_other_origin["pendingCount"], 2);
 
         // Marking v-2 as unchanged updates synced version without bumping lastSyncAt
@@ -1399,6 +1446,251 @@ mod tests {
         assert_eq!(bumped.len(), 1);
         assert_eq!(bumped[0].external_voice_id, "v-hist-1");
         assert_eq!(bumped[0].external_version, 11);
+        Ok(())
+    }
+
+    #[test]
+    fn defaults_to_enabled_when_state_absent_or_field_missing_and_respects_explicit_pause() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let recap_dir = tmp.path().join("recap-details");
+        let app_data = tmp.path().join("app-data");
+        fs::create_dir_all(&recap_dir)?;
+        fs::write(
+            recap_dir.join("r1.json"),
+            sample_final_json("v-default-1", 1, 1790000001000, "默认开启测试"),
+        )?;
+
+        let state = WeTypeVoiceSyncState::default();
+
+        // 1. State file does not exist -> defaults to enabled = true when recap_dir is valid
+        let status = handle_action_with_paths(
+            &state,
+            "profile-new",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_status",
+            &Value::Null,
+        )?;
+        assert_eq!(status["available"], true);
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["pendingCount"], 1);
+
+        // 2. Legacy state JSON without `enabled` field -> defaults to enabled = true
+        let legacy_path = account_state_path(&app_data, SERVER_ORIGIN, "profile-legacy");
+        fs::create_dir_all(legacy_path.parent().unwrap())?;
+        fs::write(&legacy_path, r#"{"syncedVersions":{"v-other":2}}"#)?;
+        let legacy_status = handle_action_with_paths(
+            &state,
+            "profile-legacy",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_status",
+            &Value::Null,
+        )?;
+        assert_eq!(legacy_status["enabled"], true);
+
+        // 3. Explicit setEnabled(false) persists false and is respected across reloads & watcher polls
+        handle_action_with_paths(
+            &state,
+            "profile-new",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_set_enabled",
+            &json!({ "enabled": false }),
+        )?;
+        let paused_status = handle_action_with_paths(
+            &state,
+            "profile-new",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_status",
+            &Value::Null,
+        )?;
+        assert_eq!(paused_status["available"], true);
+        assert_eq!(paused_status["enabled"], false);
+
+        // Watcher must not emit when persisted state is explicitly paused
+        let (mut watch, mut path_cache) = ActiveWatch::new(
+            "profile-new".to_owned(),
+            app_data.clone(),
+            SERVER_ORIGIN.to_owned(),
+            recap_dir.clone(),
+            MAX_JSON_FILE_BYTES,
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        fs::write(
+            recap_dir.join("r2.json"),
+            sample_final_json("v-default-2", 1, 1790000002000, "暂停期间新录音"),
+        )?;
+        assert!(watch
+            .poll_once(t0, WATCH_DEBOUNCE_DURATION, MAX_JSON_FILE_BYTES, &mut path_cache)
+            .is_empty());
+        assert!(watch
+            .poll_once(
+                t0 + Duration::from_millis(1200),
+                WATCH_DEBOUNCE_DURATION,
+                MAX_JSON_FILE_BYTES,
+                &mut path_cache,
+            )
+            .is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn scans_and_watches_version_zero_short_recording_with_empty_html_without_baseline_swallow() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let recap_dir = tmp.path().join("recap-details");
+        let app_data = tmp.path().join("app-data");
+        fs::create_dir_all(&recap_dir)?;
+
+        let short_v0 = |asr: &str, updated_at: i64| {
+            json!({
+                "isFinal": true,
+                "sessionStatus": 2,
+                "voiceID": "v-short-0",
+                "version": 0,
+                "title": "短录音",
+                "updatedAt": updated_at,
+                "asrText": asr,
+                "html": "",
+                "responseMetadata": {
+                    "status": "FINAL",
+                    "preResumeVoiceTimeMS": 2500
+                }
+            })
+            .to_string()
+        };
+
+        // Pre-existing unsynced version == 0 short recording with empty HTML
+        let path = recap_dir.join("short.json");
+        fs::write(&path, short_v0("刚录完的短录音", 1790000010000))?;
+
+        let scan = scan_final_records(&recap_dir, MAX_JSON_FILE_BYTES);
+        assert!(scan.available);
+        assert_eq!(scan.records.len(), 1);
+        assert_eq!(scan.records[0].payload.external_version, 0);
+        assert_eq!(scan.records[0].payload.transcript_text, "刚录完的短录音");
+        assert_eq!(scan.records[0].payload.raw_html, "");
+
+        // ActiveWatch baseline must NOT permanently swallow unsynced version == 0 records
+        let (mut watch, mut path_cache) = ActiveWatch::new(
+            "profile-v0".to_owned(),
+            app_data.clone(),
+            SERVER_ORIGIN.to_owned(),
+            recap_dir.clone(),
+            MAX_JSON_FILE_BYTES,
+        )
+        .unwrap();
+
+        let t0 = Instant::now();
+        // Re-writing the version == 0 file (e.g. ASR finalized) triggers emission after 1s debounce
+        fs::write(&path, short_v0("刚录完的短录音补充内容", 1790000011000))?;
+        assert!(watch
+            .poll_once(t0, WATCH_DEBOUNCE_DURATION, MAX_JSON_FILE_BYTES, &mut path_cache)
+            .is_empty());
+        let emitted = watch.poll_once(
+            t0 + Duration::from_millis(1100),
+            WATCH_DEBOUNCE_DURATION,
+            MAX_JSON_FILE_BYTES,
+            &mut path_cache,
+        );
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].external_voice_id, "v-short-0");
+        assert_eq!(emitted[0].external_version, 0);
+
+        // Once synced at version == 0, same version is deduplicated and not re-emitted
+        let state = WeTypeVoiceSyncState::default();
+        handle_action_with_paths(
+            &state,
+            "profile-v0",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_mark_synced",
+            &json!({
+                "externalVoiceId": "v-short-0",
+                "externalVersion": 0,
+                "status": "created",
+                "syncedAt": 1790000012000i64
+            }),
+        )?;
+        let status = handle_action_with_paths(
+            &state,
+            "profile-v0",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_status",
+            &Value::Null,
+        )?;
+        assert_eq!(status["pendingCount"], 0);
+
+        let (mut watch_after_sync, mut path_cache_2) = ActiveWatch::new(
+            "profile-v0".to_owned(),
+            app_data.clone(),
+            SERVER_ORIGIN.to_owned(),
+            recap_dir.clone(),
+            MAX_JSON_FILE_BYTES,
+        )
+        .unwrap();
+        let t1 = t0 + Duration::from_secs(5);
+        fs::write(&path, short_v0("同版本再次写入不应重复上传", 1790000013000))?;
+        assert!(watch_after_sync
+            .poll_once(t1, WATCH_DEBOUNCE_DURATION, MAX_JSON_FILE_BYTES, &mut path_cache_2)
+            .is_empty());
+        assert!(watch_after_sync
+            .poll_once(
+                t1 + Duration::from_millis(1200),
+                WATCH_DEBOUNCE_DURATION,
+                MAX_JSON_FILE_BYTES,
+                &mut path_cache_2,
+            )
+            .is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn list_history_sorts_by_recorded_at_descending() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let recap_dir = tmp.path().join("recap-details");
+        let app_data = tmp.path().join("app-data");
+        fs::create_dir_all(&recap_dir)?;
+
+        fs::write(
+            recap_dir.join("old.json"),
+            sample_final_json("v-old", 1, 1790000001000, "最早录音"),
+        )?;
+        fs::write(
+            recap_dir.join("newest.json"),
+            sample_final_json("v-newest", 1, 1790000009000, "最新录音"),
+        )?;
+        fs::write(
+            recap_dir.join("mid.json"),
+            sample_final_json("v-mid", 1, 1790000005000, "中间录音"),
+        )?;
+
+        let state = WeTypeVoiceSyncState::default();
+        let res = handle_action_with_paths(
+            &state,
+            "profile-sort",
+            &app_data,
+            SERVER_ORIGIN,
+            &recap_dir,
+            "wetype_voice_list_history",
+            &json!({}),
+        )?;
+        let ids: Vec<&str> = res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["externalVoiceId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["v-newest", "v-mid", "v-old"]);
         Ok(())
     }
 }

@@ -189,6 +189,8 @@ export interface WaoVoiceSyncEvent {
   status?: 'created' | 'updated' | 'unchanged'
   externalVersion?: number
   userEditedProtected?: boolean
+  mode?: 'auto' | 'live' | 'manual'
+  silent?: boolean
 }
 
 export interface WaoVoiceSyncBridge {

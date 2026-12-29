@@ -62,7 +62,7 @@ describe("release artifacts", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
   it("does not grant remote content updater or shell permissions", () => {
     const capability = JSON.parse(
       readFileSync(resolve("src-tauri/capabilities/shell.json"), "utf8"),

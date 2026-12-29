@@ -60,6 +60,9 @@ describe("voiceSyncBridge", () => {
           enabled = Boolean(args?.enabled);
           return { available, enabled } as T;
         }
+        if (action === "wetype_voice_list_history") {
+          return { available, items: [] } as T;
+        }
         throw new Error(`unexpected action ${action}`);
       },
     });
@@ -80,7 +83,8 @@ describe("voiceSyncBridge", () => {
     });
 
     await api.setEnabled(true);
-    expect(nativeCalls.at(-1)).toEqual({
+    await controller.triggerAutoBackfill();
+    expect(nativeCalls).toContainEqual({
       action: "wetype_voice_set_enabled",
       args: { enabled: true },
     });
@@ -354,12 +358,16 @@ describe("voiceSyncBridge", () => {
         title: "录音 v-created",
         status: "created",
         userEditedProtected: false,
+        mode: "manual",
+        silent: false,
       },
       {
         id: "rec-updated",
         title: "用户改过的标题",
         status: "updated",
         userEditedProtected: true,
+        mode: "manual",
+        silent: false,
       },
     ]);
     expect(markedCalls.map((c) => [c.externalVoiceId, c.status])).toEqual([
@@ -618,5 +626,266 @@ describe("voiceSyncBridge", () => {
     expect(
       nativeMock.mock.calls.some(([action]) => action === "wetype_voice_mark_synced"),
     ).toBe(false);
+  });
+
+  it("登录打开会话自动启动单飞最新优先补齐，携带 mode=auto/silent=true，不重入且与实时事件区分", async () => {
+    // 列表按 recordedAt DESC（最新优先）返回
+    const records = [
+      makeRecord("v-newest", 1, 1798000030000),
+      makeRecord("v-mid", 2, 1798000020000),
+      makeRecord("v-oldest", 1, 1798000010000),
+    ];
+    const syncedVersions = new Map<string, number>();
+    const uploadedOrder: string[] = [];
+    const sleeps: number[] = [];
+    const progressEvents: VoiceImportProgressPayload[] = [];
+    const syncedEvents: VoiceSyncedEventPayload[] = [];
+    let releaseFirstFetch!: () => void;
+    const firstFetchGate = new Promise<void>((resolve) => {
+      releaseFirstFetch = resolve;
+    });
+    let fetchCalls = 0;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      fetchCalls++;
+      const body = JSON.parse(String(init?.body ?? "{}")) as VoiceRecordingSyncPayload;
+      uploadedOrder.push(body.externalVoiceId);
+      if (fetchCalls === 1) {
+        await firstFetchGate;
+      }
+      return jsonResponse({
+        code: 0,
+        message: "ok",
+        data: {
+          id: `srv-${body.externalVoiceId}`,
+          status: "created",
+          externalVersion: body.externalVersion,
+          userEditedProtected: false,
+          title: body.title,
+        },
+      });
+    });
+
+    const controller = createVoiceSyncController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-auto",
+      isUpdating: () => false,
+      ensureConnected: async () => true,
+      fetchImpl: fetchMock,
+      throttleMs: 150,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      nowImpl: () => 1798000500000,
+      callNative: async <T,>(action: string, args?: Record<string, unknown>) => {
+        if (action === "wetype_voice_status") {
+          return {
+            available: true,
+            enabled: true,
+            totalFinal: records.length,
+            pendingCount: records.length - syncedVersions.size,
+          } as T;
+        }
+        if (action === "wetype_voice_list_history") {
+          return {
+            available: true,
+            items: records.map((r) => ({
+              externalVoiceId: r.externalVoiceId,
+              externalVersion: r.externalVersion,
+              recordedAt: r.recordedAt,
+              title: r.title,
+              syncedVersion: syncedVersions.get(r.externalVoiceId),
+            })),
+          } as T;
+        }
+        if (action === "wetype_voice_read_record") {
+          const id = String(args?.externalVoiceId ?? "");
+          const rec =
+            records.find((r) => r.externalVoiceId === id) ??
+            makeRecord(id, 3, 1798000040000);
+          return {
+            available: true,
+            enabled: true,
+            record: rec,
+            syncedVersion: syncedVersions.get(id) ?? null,
+          } as T;
+        }
+        if (action === "wetype_voice_mark_synced") {
+          syncedVersions.set(String(args?.externalVoiceId), Number(args?.externalVersion));
+          return { ok: true } as T;
+        }
+        throw new Error(`unexpected ${action}`);
+      },
+    });
+
+    controller.api.onImportProgress((p) => progressEvents.push(p));
+    controller.api.onSynced((e) => syncedEvents.push(e));
+
+    // 登录会话自动启动后台补齐
+    controller.onSessionOpened("profile-auto", null);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    // 单飞不重入：进行中再次触发 triggerAutoBackfill / onOnline 不开启第二个队列
+    const p2 = controller.triggerAutoBackfill();
+    controller.onOnline();
+
+    releaseFirstFetch();
+    await p2;
+    await vi.waitFor(() => expect(syncedEvents).toHaveLength(3));
+
+    expect(uploadedOrder).toEqual(["v-newest", "v-mid", "v-oldest"]);
+    expect(sleeps).toEqual([150, 150]);
+    expect(progressEvents).toEqual([
+      { done: 0, total: 3 },
+      { done: 1, total: 3 },
+      { done: 2, total: 3 },
+      { done: 3, total: 3 },
+    ]);
+    expect(syncedEvents.every((e) => e.mode === "auto" && e.silent === true)).toBe(true);
+
+    // 实时监听定稿事件携带 mode="live", silent=false
+    await controller.handleCandidate({
+      profile: "profile-auto",
+      externalVoiceId: "v-live-now",
+      externalVersion: 3,
+    });
+    expect(syncedEvents.at(-1)).toMatchObject({
+      id: "srv-v-live-now",
+      mode: "live",
+      silent: false,
+    });
+  });
+
+  it("显式暂停时不自动补齐，重新开启或离线恢复联网时自动续传，切号/登出立即取消", async () => {
+    const records = [
+      makeRecord("v-1", 1, 1798000020000),
+      makeRecord("v-2", 1, 1798000010000),
+    ];
+    let profile: string | null = "profile-a";
+    let enabled = false;
+    let connected = false;
+    const syncedVersions = new Map<string, number>();
+    const uploaded: string[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as VoiceRecordingSyncPayload;
+      uploaded.push(body.externalVoiceId);
+      return jsonResponse({
+        code: 0,
+        message: "ok",
+        data: {
+          id: `srv-${body.externalVoiceId}`,
+          status: "created",
+          externalVersion: body.externalVersion,
+          userEditedProtected: false,
+          title: body.title,
+        },
+      });
+    });
+
+    const controller = createVoiceSyncController({
+      isSupported: () => true,
+      getActiveProfile: () => profile,
+      isUpdating: () => false,
+      ensureConnected: async () => connected,
+      fetchImpl: fetchMock,
+      throttleMs: 0,
+      callNative: async <T,>(action: string, args?: Record<string, unknown>) => {
+        if (action === "wetype_voice_status") {
+          return {
+            available: true,
+            enabled,
+            totalFinal: records.length,
+            pendingCount: records.length - syncedVersions.size,
+          } as T;
+        }
+        if (action === "wetype_voice_set_enabled") {
+          enabled = Boolean(args?.enabled);
+          return { available: true, enabled } as T;
+        }
+        if (action === "wetype_voice_list_history") {
+          return {
+            available: true,
+            items: records.map((r) => ({
+              externalVoiceId: r.externalVoiceId,
+              externalVersion: r.externalVersion,
+              recordedAt: r.recordedAt,
+              title: r.title,
+              syncedVersion: syncedVersions.get(r.externalVoiceId),
+            })),
+          } as T;
+        }
+        if (action === "wetype_voice_read_record") {
+          const id = String(args?.externalVoiceId ?? "");
+          const rec = records.find((r) => r.externalVoiceId === id) ?? null;
+          return {
+            available: true,
+            enabled,
+            record: rec,
+            syncedVersion: syncedVersions.get(id) ?? null,
+          } as T;
+        }
+        if (action === "wetype_voice_mark_synced") {
+          syncedVersions.set(String(args?.externalVoiceId), Number(args?.externalVersion));
+          return { ok: true } as T;
+        }
+        throw new Error(`unexpected ${action}`);
+      },
+    });
+
+    // 1. 显式暂停态登录：不触发任何上传
+    controller.onSessionOpened("profile-a", null);
+    await controller.triggerAutoBackfill();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 2. 开启但离线：记录离线提示，不发网络请求
+    await controller.api.setEnabled(true);
+    await vi.waitFor(async () => {
+      const st = await controller.api.getStatus();
+      expect(st.error).toContain("当前离线");
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 3. 恢复联网：onOnline 自动续传全部待同步项
+    connected = true;
+    controller.onOnline();
+    await vi.waitFor(() => expect(uploaded).toEqual(["v-1", "v-2"]));
+    expect(syncedVersions.size).toBe(2);
+
+    // 4. 补齐中途切号立即取消，不标记旧账号已同步
+    syncedVersions.clear();
+    uploaded.length = 0;
+    let releaseSecond!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    fetchMock.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as VoiceRecordingSyncPayload;
+      uploaded.push(body.externalVoiceId);
+      await gate;
+      return jsonResponse({
+        code: 0,
+        message: "ok",
+        data: {
+          id: `srv-${body.externalVoiceId}`,
+          status: "created",
+          externalVersion: 1,
+          userEditedProtected: false,
+          title: body.title,
+        },
+      });
+    });
+
+    const running = controller.triggerAutoBackfill();
+    await vi.waitFor(() => expect(uploaded).toEqual(["v-1"]));
+    // 切换账号
+    profile = "profile-b";
+    enabled = false;
+    controller.onSessionOpened("profile-b", "profile-a");
+    releaseSecond();
+    await running;
+    // 旧请求返回后因 generation 失效不会写入 mark_synced，也不会继续同步 v-2
+    expect(syncedVersions.size).toBe(0);
+    expect(uploaded).toEqual(["v-1"]);
   });
 });
