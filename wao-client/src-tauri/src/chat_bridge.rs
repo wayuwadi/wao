@@ -85,6 +85,8 @@ fn info_plist(bundle_id: &str, version: &str) -> String {
   <key>CFBundleVersion</key><string>{}</string>
   <key>LSMinimumSystemVersion</key><string>11.3</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSCameraUsageDescription</key><string>在你主动开启私聊伴随摄像头时使用摄像头</string>
+  <key>NSMicrophoneUsageDescription</key><string>在你录制语音消息或开启私聊伴随通话时使用麦克风。</string>
 </dict>
 </plist>
 "#,
@@ -493,6 +495,55 @@ fn handle_bridge_action(
         }
         return json_reply(200, json!({ "code": 0, "data": true }));
     }
+    if path == "/_wao_bridge/direct_media_capabilities" {
+        let caps = super::direct_media::get_capabilities_native();
+        return json_reply(200, json!({ "code": 0, "data": caps }));
+    }
+    if path == "/_wao_bridge/direct_media_list_sources" {
+        return match super::direct_media::list_screen_sources_native() {
+            Ok(sources) => json_reply(200, json!({ "code": 0, "data": sources })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_start_capture" {
+        let Ok(req) = serde_json::from_slice::<super::direct_media::StartScreenCaptureRequest>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "无效的屏幕采集参数" }));
+        };
+        return match super::direct_media::start_screen_capture_native(&req) {
+            Ok(resp) => json_reply(200, json!({ "code": 0, "data": resp })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_stop_capture" {
+        let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        let capture_id = args.get("captureId").and_then(Value::as_str);
+        return match super::direct_media::stop_screen_capture_native(capture_id) {
+            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_open_privacy_settings" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("");
+        return match super::direct_media::open_privacy_settings_native(kind) {
+            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_next_frame" {
+        let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        let after_seq = args.get("afterSeq").and_then(Value::as_u64).unwrap_or(0);
+        return match super::direct_media::wait_next_frame(after_seq, Duration::from_millis(500)) {
+            Some((seq, frame)) => json_reply(200, json!({ "code": 0, "data": { "seq": seq, "frame": frame } })),
+            None => text_reply(204, ""),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_window_closed" {
+        super::direct_media::on_system_stop(super::direct_media::SystemStopReason::WindowClose);
+        return json_reply(200, json!({ "code": 0, "data": true }));
+    }
     text_reply(404, "Not Found")
 }
 
@@ -862,7 +913,11 @@ pub(super) fn open_or_focus(
         .env("WAO_BRIDGE_PORT", port.to_string())
         .env("WAO_BRIDGE_TOKEN", token)
         .env("WAO_INITIAL_ROOM", room)
-        .env("WAO_INITIAL_FLOATING", if floating { "1" } else { "0" });
+        .env("WAO_INITIAL_FLOATING", if floating { "1" } else { "0" })
+        .env(
+            "WAO_TRUSTED_SERVER_ORIGIN",
+            super::direct_media::active_trusted_server_origin(),
+        );
     if return_pid > 0 {
         command.env("WAO_INITIAL_RETURN_PID", return_pid.to_string());
     }
@@ -890,8 +945,19 @@ pub(super) fn open_or_focus(
                 loop {
                     line.clear();
                     match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) | Err(_) => {
+                            super::direct_media::on_system_stop(
+                                super::direct_media::SystemStopReason::WindowClose,
+                            );
+                            break;
+                        }
                         Ok(_) => {
+                            if line.trim_end_matches(['\r', '\n']) == "WAO_CHAT_CLOSED" {
+                                super::direct_media::on_system_stop(
+                                    super::direct_media::SystemStopReason::WindowClose,
+                                );
+                                continue;
+                            }
                             if let Some(parsed) = parse_helper_reply_line(&line) {
                                 if let Ok(mut guard) = reply_reader.latest.lock() {
                                     *guard = Some(parsed);
@@ -1108,6 +1174,38 @@ pub(super) fn update_badge(unread: i64) {
     }
 }
 
+pub(super) fn notify_direct_media_stop(reason: &str) {
+    if !matches!(reason, "sleep" | "lock" | "window-close" | "logout") {
+        return;
+    }
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut() {
+        let _ = writeln!(session.stdin, "DIRECT-MEDIA-STOP:{reason}");
+        let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn notify_trusted_origin(origin: &str) {
+    if origin.is_empty() || origin.contains('\n') || origin.contains('\r') {
+        return;
+    }
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut() {
+        let _ = writeln!(session.stdin, "TRUSTED-ORIGIN:{origin}");
+        let _ = session.stdin.flush();
+    }
+}
+
 pub(super) fn close_all() {
     if let Ok(mut mgr) = manager().lock() {
         terminate_session(&mut mgr);
@@ -1127,6 +1225,8 @@ mod tests {
         assert!(plist.contains("<string>cn.wayuwa.wao.mac.chat</string>"));
         assert!(plist.contains("<string>WAO 消息</string>"));
         assert!(plist.contains("<string>icon-chat-macos.icns</string>"));
+        assert!(plist.contains("<key>NSCameraUsageDescription</key>"));
+        assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
         assert!(bundle.join("Contents/Resources/icon-chat-macos.icns").is_file());
         let exe = bundle.join("Contents/MacOS/wao-chat-helper");
         assert!(exe.is_file());

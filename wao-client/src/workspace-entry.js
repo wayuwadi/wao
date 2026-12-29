@@ -9,6 +9,7 @@ import { createWorkspaceReloader } from '../../wao-web/src/utils/workspaceReload
 import { useDataStore } from '../../wao-web/src/stores/data'
 import { useSessionStore } from '../../wao-web/src/stores/session'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { http } from '../../wao-web/src/api/http'
 import axios from "../../wao-web/node_modules/axios/index.js"
 import { serveQuickNote } from '../../wao-web/src/components/notes/quickNoteBridge'
@@ -22,6 +23,10 @@ import {
   startBridgeChatScreenshot,
 } from './mac/screenshotBridge'
 import { orcaBridgeCall as invokeOrcaBridge } from './mac/orcaBridge'
+import {
+  createBridgeChatDirectMediaController,
+  createDirectMediaController,
+} from './mac/directMediaBridge'
 
 applyPersonalActionIcons(document.documentElement.style)
 ensureCustomUndoFocusTracker()
@@ -177,14 +182,27 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
       const response = await fetch('/_wao_bridge/screenshot_settings', { method: 'POST' })
       if (!response.ok) throw new Error(await response.text())
     }
+    const bridgeDirectMedia = createBridgeChatDirectMediaController()
+    window.waoDirectMedia = bridgeDirectMedia.api
   }
-  else window.waoDesktop = {
-    startScreenshot: startDesktopScreenshot,
-    pinClipboard: pinDesktopClipboard,
-    screenshotPermissions: getDesktopScreenshotPermissions,
-    openScreenshotPermissions: openDesktopScreenshotPermissions,
-    playNotificationSound: (sound, volume) => invoke('play_notification_sound', { sound, volume }),
-    syncNotificationSoundPreference: (sound, volume) => invoke('set_notification_sound_preference', { sound, volume }),
+  else {
+    window.waoDesktop = {
+      startScreenshot: startDesktopScreenshot,
+      pinClipboard: pinDesktopClipboard,
+      screenshotPermissions: getDesktopScreenshotPermissions,
+      openScreenshotPermissions: openDesktopScreenshotPermissions,
+      playNotificationSound: (sound, volume) => invoke('play_notification_sound', { sound, volume }),
+      syncNotificationSoundPreference: (sound, volume) => invoke('set_notification_sound_preference', { sound, volume }),
+    }
+    if (/Mac/.test(navigator.platform)) {
+      const chatDirectMedia = createDirectMediaController({
+        isSupported: () => true,
+        getActiveProfile: () => 'chat-window',
+      })
+      window.waoDirectMedia = chatDirectMedia.api
+      void listen('direct-media-frame', event => chatDirectMedia.handleFrame(event.payload)).catch(() => {})
+      void listen('direct-media-system-stop', event => chatDirectMedia.handleSystemStop(event.payload?.reason)).catch(() => {})
+    }
   }
   const target = new URLSearchParams()
   const room = params.get('room')
@@ -206,6 +224,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     window.waoDrawingFocus = focused => window.webkit?.messageHandlers?.waoDrawingFocus?.postMessage(focused)
     window.waoLocalFile = host.localFile
     window.waoVoiceSync = host.voiceSync
+    window.waoDirectMedia = host.directMedia
     window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')
   }
   installTransport(http, host, network)

@@ -25,6 +25,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/screenshot_mac.m");
         println!("cargo:rerun-if-changed=src/screenshot_region.m");
         println!("cargo:rerun-if-changed=src/screenshot_movie.m");
+        println!("cargo:rerun-if-changed=src/direct_media_mac.m");
         for name in ["AVFoundation","CoreMedia","CoreVideo"] {
             println!("cargo:rustc-link-lib=framework={name}");
         }
@@ -53,6 +54,7 @@ fn main() {
             .file("src/window_focus_mac.m")
             .file("src/close_tab_mac.m")
             .file("src/screenshot_mac.m")
+            .file("src/direct_media_mac.m")
             .flag("-fobjc-arc")
             .compile("unlock");
 

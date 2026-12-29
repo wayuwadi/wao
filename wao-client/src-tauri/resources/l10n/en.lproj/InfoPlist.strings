@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "WAO";
 "CFBundleName" = "WAO";
+"NSCameraUsageDescription" = "WAO uses your camera when you enable companion video in direct chat.";
