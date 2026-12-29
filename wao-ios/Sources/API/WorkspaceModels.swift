@@ -488,6 +488,25 @@ struct Timeline: Codable, Equatable {
         }
     }
 
+    mutating func upsertConversions(_ updated: [MessageConversionItem]) {
+        let grouped = Dictionary(grouping: updated, by: \.seq)
+        for (seq, incoming) in grouped {
+            var current = conversions[seq] ?? []
+            for item in incoming {
+                if let idx = current.firstIndex(where: { $0.id == item.id }) {
+                    if item.isVisible {
+                        current[idx] = item
+                    } else {
+                        current.remove(at: idx)
+                    }
+                } else if item.isVisible {
+                    current.append(item)
+                }
+            }
+            conversions[seq] = current
+        }
+    }
+
     mutating func setReaction(_ value: Reaction, active: Bool) {
         guard messages.contains(where: { $0.seq == value.seq && !$0.recalled }) else { return }
         reactions[value.seq, default: []].removeAll { $0 == value }

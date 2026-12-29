@@ -1520,5 +1520,80 @@ final class WAOFlowTests: XCTestCase {
         snapshot("04-direct-twin-result-and-reply")
         cardApp.terminate()
     }
+
+    // MARK: - Orca Receipt Scheme A Review Snapshots (4 Core Light-Mode PNGs)
+
+    func testOrcaReceiptReviewSnapshots() {
+        let app = launch("-orcaReceipt", account: fixtureAccount + "-orca-receipt")
+        tap(app.buttons["room-chat"])
+
+        let b1 = app.buttons["converted-orca-1"]
+        let b2 = app.buttons["converted-orca-2"]
+        let todo3 = app.buttons["converted-todo-3"]
+        let b3 = app.buttons["converted-orca-3"]
+        let b4 = app.buttons["converted-orca-4"]
+        let b5 = app.buttons["converted-orca-5"]
+
+        XCTAssertTrue(b1.waitForExistence(timeout: 8))
+        XCTAssertTrue(b2.waitForExistence(timeout: 6))
+        XCTAssertTrue(todo3.waitForExistence(timeout: 6))
+        XCTAssertTrue(b3.waitForExistence(timeout: 6))
+        XCTAssertTrue(b4.waitForExistence(timeout: 6))
+        XCTAssertTrue(b5.waitForExistence(timeout: 6))
+
+        XCTAssertTrue(b1.label.contains("Orca"))
+        XCTAssertTrue(b2.label.contains("Orca 待确认"))
+        XCTAssertTrue(todo3.label.contains("已转待办"))
+        XCTAssertTrue(b3.label.contains("Orca Done"))
+        XCTAssertTrue(b4.label.contains("Orca 失败"))
+        XCTAssertTrue(b5.label.contains("Orca Done"))
+
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("01-chat-orca-receipt-states")
+
+        // 02: Owner detail sheet in needs_you state with prominent bottom "标记已完成" button
+        b2.tap()
+        XCTAssertTrue(app.buttons["markOrcaDoneButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["待你拍板"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("02-detail-sheet-owner-action")
+        tap(app.buttons["关闭"])
+        XCTAssertTrue(app.buttons["markOrcaDoneButton"].waitForNonExistence(timeout: 5))
+
+        // 03: Owner done state with "已完成", doneAt, sanitized summary, and NO "标记已完成" button
+        b3.tap()
+        XCTAssertTrue(app.staticTexts["已完成"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["2026-12-29 09:42"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已完成方案 A 状态跃迁")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["markOrcaDoneButton"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-detail-sheet-owner-done-summary")
+        tap(app.buttons["关闭"])
+        XCTAssertTrue(app.navigationBars["Orca 执行回执"].waitForNonExistence(timeout: 5))
+
+        // 04: Peer done state with shared "已完成", strictly NO summary and NO "标记已完成" button
+        b5.tap()
+        XCTAssertTrue(app.staticTexts["已完成"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["小雨"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["2026-12-29 09:58"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["markOrcaDoneButton"].exists)
+        XCTAssertFalse(app.staticTexts["执行摘要"].exists)
+        XCTAssertFalse(app.staticTexts["orcaReceiptSummary-conv-orca-5"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("04-detail-sheet-peer-privacy")
+        tap(app.buttons["关闭"])
+        XCTAssertTrue(app.navigationBars["Orca 执行回执"].waitForNonExistence(timeout: 5))
+
+        // Functional end-to-end verification: owner taps "标记已完成" on seq 2 -> transitions in place to "Orca Done"
+        b2.tap()
+        let markBtn = app.buttons["markOrcaDoneButton"]
+        XCTAssertTrue(markBtn.waitForExistence(timeout: 6))
+        markBtn.tap()
+        XCTAssertTrue(markBtn.waitForNonExistence(timeout: 6))
+        let updatedPredicate = NSPredicate(format: "label CONTAINS %@", "Orca Done")
+        let updatedExpectation = expectation(for: updatedPredicate, evaluatedWith: b2)
+        wait(for: [updatedExpectation], timeout: 6)
+        app.terminate()
+    }
 }
 #endif

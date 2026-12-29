@@ -67,6 +67,46 @@ struct SyncStatusBar: View {
     }
 }
 
+private enum OrcaReceiptPalette {
+    // In progress / queued / running / delivered / legacy succeeded
+    static let inProgressText = Color(red: 15/255, green: 118/255, blue: 110/255)      // #0F766E
+    static let inProgressIcon = Color(red: 13/255, green: 148/255, blue: 136/255)      // #0D9488
+    static let inProgressFill = Color(red: 240/255, green: 253/255, blue: 250/255)     // #F0FDFA
+    static let inProgressBorder = Color(red: 153/255, green: 246/255, blue: 228/255)   // #99F6E4
+
+    // Needs confirmation (soft amber)
+    static let needsYouText = Color(red: 180/255, green: 83/255, blue: 9/255)          // #B45309
+    static let needsYouIcon = Color(red: 217/255, green: 119/255, blue: 6/255)         // #D97706
+    static let needsYouFill = Color(red: 254/255, green: 243/255, blue: 199/255)       // #FEF3C7
+    static let needsYouBorder = Color(red: 245/255, green: 158/255, blue: 11/255).opacity(0.45)
+
+    // Done (cool emerald, bordered & semibold to clearly contrast borderless warm-green "已转待办")
+    static let doneText = Color(red: 4/255, green: 120/255, blue: 87/255)              // #047857
+    static let doneIcon = Color(red: 5/255, green: 150/255, blue: 105/255)             // #059669
+    static let doneFill = Color(red: 221/255, green: 247/255, blue: 236/255)           // #DDF7EC
+    static let doneBorder = Color(red: 16/255, green: 185/255, blue: 129/255).opacity(0.50)
+    static let doneButtonFill = Color(red: 5/255, green: 150/255, blue: 105/255)       // #059669
+
+    // Failed
+    static let failedText = Color(red: 185/255, green: 28/255, blue: 28/255)           // #B91C1C
+    static let failedIcon = Color(red: 220/255, green: 38/255, blue: 38/255)           // #DC2626
+    static let failedFill = Color(red: 254/255, green: 242/255, blue: 242/255)         // #FEF2F2
+    static let failedBorder = Color(red: 252/255, green: 165/255, blue: 165/255)       // #FCA5A5
+
+    static func colors(for state: OrcaReceiptVisualState) -> (text: Color, icon: Color, fill: Color, border: Color, borderWidth: CGFloat) {
+        switch state {
+        case .inProgress:
+            return (inProgressText, inProgressIcon, inProgressFill, inProgressBorder, 0.75)
+        case .needsYou:
+            return (needsYouText, needsYouIcon, needsYouFill, needsYouBorder, 1.0)
+        case .done:
+            return (doneText, doneIcon, doneFill, doneBorder, 1.0)
+        case .failed:
+            return (failedText, failedIcon, failedFill, failedBorder, 0.75)
+        }
+    }
+}
+
 struct MessageConversionBadges: View {
     let items: [MessageConversionItem]
     let seq: Int
@@ -76,37 +116,73 @@ struct MessageConversionBadges: View {
         let kind: ConversionKind
         let items: [MessageConversionItem]
         var id: String { kind.rawValue }
-        var failed: Bool { kind == .orca && items.last?.status == "failed" }
+        var orcaStatus: String { items.last?.status ?? "delivered" }
+        var orcaState: OrcaReceiptVisualState { OrcaReceiptPresentation.visualState(for: orcaStatus) }
+
         var icon: String {
-            if failed { return "exclamationmark.triangle.fill" }
             switch kind {
             case .todo: return "checkmark.circle.fill"
             case .task: return "checklist"
             case .note: return "note.text"
-            case .orca: return "sparkles"
+            case .orca: return OrcaReceiptPresentation.badgeSystemImage(for: orcaStatus)
             case .unknown: return "circle"
             }
         }
+
         var label: String {
-            let base: String
             switch kind {
-            case .todo: base = "已转待办"
-            case .task: base = "已转任务"
-            case .note: base = "已转小记"
-            case .orca: base = failed ? "Orca 失败" : "Orca"
-            case .unknown: base = ""
+            case .todo:
+                return items.count > 1 ? "已转待办 ×\(items.count)" : "已转待办"
+            case .task:
+                return items.count > 1 ? "已转任务 ×\(items.count)" : "已转任务"
+            case .note:
+                return items.count > 1 ? "已转小记 ×\(items.count)" : "已转小记"
+            case .orca:
+                return OrcaReceiptPresentation.badgeLabel(for: orcaStatus, count: items.count)
+            case .unknown:
+                return ""
             }
-            return items.count > 1 ? "\(base) ×\(items.count)" : base
         }
-        var tint: Color {
-            if failed { return .red }
+
+        var textColor: Color {
             switch kind {
             case .todo: return .green
             case .task: return .wao
             case .note: return .orange
-            case .orca: return .teal
+            case .orca: return OrcaReceiptPalette.colors(for: orcaState).text
             case .unknown: return .secondary
             }
+        }
+
+        var iconColor: Color {
+            switch kind {
+            case .orca: return OrcaReceiptPalette.colors(for: orcaState).icon
+            default: return textColor
+            }
+        }
+
+        var fillColor: Color {
+            switch kind {
+            case .orca: return OrcaReceiptPalette.colors(for: orcaState).fill
+            default: return textColor.opacity(0.12)
+            }
+        }
+
+        var borderColor: Color? {
+            guard kind == .orca else { return nil }
+            return OrcaReceiptPalette.colors(for: orcaState).border
+        }
+
+        var borderWidth: CGFloat {
+            guard kind == .orca else { return 0 }
+            return OrcaReceiptPalette.colors(for: orcaState).borderWidth
+        }
+
+        var fontWeight: Font.Weight {
+            if kind == .orca && (orcaState == .done || orcaState == .needsYou) {
+                return .semibold
+            }
+            return .medium
         }
     }
 
@@ -141,12 +217,23 @@ struct MessageConversionBadges: View {
     }
 
     private func badgeLabel(_ group: Group) -> some View {
-        Label(group.label, systemImage: group.icon)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(group.tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(group.tint.opacity(0.12), in: Capsule())
+        HStack(spacing: 4) {
+            Image(systemName: group.icon)
+                .font(.system(size: 10.5, weight: group.fontWeight))
+                .foregroundStyle(group.iconColor)
+            Text(group.label)
+                .font(.caption2.weight(group.fontWeight))
+                .foregroundStyle(group.textColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(group.fillColor, in: Capsule())
+        .overlay {
+            if let borderColor = group.borderColor {
+                Capsule().strokeBorder(borderColor, lineWidth: group.borderWidth)
+            }
+        }
     }
 }
 
@@ -156,28 +243,50 @@ struct ConversionDetailSheet: View {
     let onOpenTask: (String) -> Void
     var roomId: String? = nil
     var onCancelled: (() -> Void)? = nil
+    var onMarkedDone: (() -> Void)? = nil
     @EnvironmentObject private var space: Workspace
     @Environment(\.dismiss) private var dismiss
+    @State private var currentItems: [MessageConversionItem]
     @State private var dispatches: [OrcaDispatch] = []
     @State private var cancellingId: String?
+    @State private var markingDoneId: String?
     @State private var actionError: String?
 
+    init(
+        items: [MessageConversionItem],
+        onOpenNote: @escaping (String) -> Void,
+        onOpenTask: @escaping (String) -> Void,
+        roomId: String? = nil,
+        onCancelled: (() -> Void)? = nil,
+        onMarkedDone: (() -> Void)? = nil
+    ) {
+        self.items = items
+        self.onOpenNote = onOpenNote
+        self.onOpenTask = onOpenTask
+        self.roomId = roomId
+        self.onCancelled = onCancelled
+        self.onMarkedDone = onMarkedDone
+        _currentItems = State(initialValue: items)
+    }
+
+    private var isOrcaOnlySheet: Bool {
+        !currentItems.isEmpty && currentItems.allSatisfy { $0.kind == .orca }
+    }
+
+    private var actionableItems: [MessageConversionItem] {
+        currentItems.filter { OrcaReceiptPresentation.canMarkDone($0, roomId: roomId) }
+    }
+
+    private var hasNonOwnerOrcaItem: Bool {
+        currentItems.contains { $0.kind == .orca && !$0.mine }
+    }
+
     private func matchingDispatch(for item: MessageConversionItem) -> OrcaDispatch? {
-        guard item.kind == .orca, item.mine else { return nil }
-        let label = item.meta?["label"] ?? ""
-        return dispatches.first { d in
-            d.seqs.contains(item.seq) &&
-                (item.status == "queued"
-                    ? d.status == "queued"
-                    : item.status == "failed"
-                        ? (d.status == "failed" || d.status == "expired")
-                        : d.status == item.status) &&
-                (label.isEmpty || d.botName.contains(label) || label.contains(String(d.botName.prefix(8))))
-        }
+        dispatches.first { OrcaReceiptPresentation.dispatchMatches(dispatch: $0, item: item) }
     }
 
     private func cancel(_ dispatch: OrcaDispatch) async {
-        guard let roomId, cancellingId == nil else { return }
+        guard let roomId, cancellingId == nil, markingDoneId == nil else { return }
         cancellingId = dispatch.id
         actionError = nil
         defer { cancellingId = nil }
@@ -190,20 +299,34 @@ struct ConversionDetailSheet: View {
         }
     }
 
-    private func summary(_ item: MessageConversionItem) -> String {
-        switch item.kind {
-        case .orca:
-            let state: String
-            switch item.status {
-            case "queued": state = "已排队"
-            case "running": state = "执行中"
-            case "succeeded": state = "已完成"
-            case "failed": state = "执行失败"
-            default: state = item.status
+    private func markDone(_ item: MessageConversionItem) async {
+        guard let roomId, markingDoneId == nil, cancellingId == nil else { return }
+        markingDoneId = item.id
+        actionError = nil
+        defer { markingDoneId = nil }
+        do {
+            let updated = try await space.markOrcaConversionDone(
+                roomId: roomId,
+                seq: item.seq,
+                conversionId: item.id
+            )
+            onMarkedDone?()
+            if currentItems.count == 1 {
+                dismiss()
+            } else {
+                let byId = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0) })
+                currentItems = currentItems.compactMap { existing in
+                    guard let next = byId[existing.id] else { return existing }
+                    return next.isVisible ? next : nil
+                }
             }
-            let label = item.meta?["label"].map { " · \($0)" } ?? ""
-            let code = (item.status == "failed" ? item.meta?["errorCode"] : nil).map { "（\($0)）" } ?? ""
-            return "\(item.creatorName) 已转给 Orca：\(state)\(label)\(code)"
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func nonOrcaSummary(_ item: MessageConversionItem) -> String {
+        switch item.kind {
         case .note:
             if !item.accessible { return "由 \(item.creatorName) 转为私密小记 · 仅本人可见" }
             return "\(item.creatorName) 已转为小记\(item.targetTitle.map { "「\($0)」" } ?? "")"
@@ -213,88 +336,72 @@ struct ConversionDetailSheet: View {
         case .task:
             if !item.accessible { return "由 \(item.creatorName) 转为项目任务 · 仅本人可见" }
             return "\(item.creatorName) 已转为项目任务\(item.targetTitle.map { "「\($0)」" } ?? "")\(item.targetStatus.map { " · \($0)" } ?? "")"
-        case .unknown:
+        case .orca, .unknown:
             return "转存记录"
         }
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                if let actionError {
-                    Text(actionError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-                ForEach(items) { item in
-                    if item.kind != .orca, item.accessible, let targetId = item.targetId {
-                        Button {
-                            dismiss()
-                            switch item.kind {
-                            case .note: onOpenNote(targetId)
-                            default: onOpenTask(targetId)
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(summary(item)).foregroundStyle(.primary)
-                                    if let time = item.createdAt?.shortTime {
-                                        Text(time).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                            }
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 12) {
+                    if let actionError {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(OrcaReceiptPalette.failedIcon)
+                            Text(actionError)
+                                .font(.footnote)
+                                .foregroundStyle(OrcaReceiptPalette.failedText)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
                         }
-                    } else {
-                        let matched = matchingDispatch(for: item)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(summary(item)).foregroundStyle(.primary)
-                            if let matched, matched.isSharedDispatch {
-                                Text("通过共享数字分身私密投递")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let matched,
-                               matched.status == "failed" || matched.status == "expired",
-                               let detail = matched.errorMessage, !detail.isEmpty {
-                                LinkableText(detail).font(.caption).foregroundStyle(.red)
-                            }
-                            HStack {
-                                if let time = (item.kind == .orca ? item.updatedAt : item.createdAt)?.shortTime {
-                                    Text(time).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if let matched, matched.status == "queued", roomId != nil {
-                                    Button(role: .destructive) {
-                                        Task { await cancel(matched) }
-                                    } label: {
-                                        if cancellingId == matched.id {
-                                            ProgressView().controlSize(.small)
-                                        } else {
-                                            Text("取消排队").font(.caption.weight(.semibold))
-                                        }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(cancellingId != nil || !space.network.isOnline)
-                                    .accessibilityIdentifier("cancelOrcaDispatch-\(matched.id)")
-                                }
-                            }
+                        .padding(12)
+                        .background(OrcaReceiptPalette.failedFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(OrcaReceiptPalette.failedBorder, lineWidth: 0.75)
                         }
                     }
+
+                    ForEach(currentItems) { item in
+                        if item.kind == .orca {
+                            orcaCard(for: item)
+                        } else {
+                            standardCard(for: item)
+                        }
+                    }
+
+                    if hasNonOwnerOrcaItem {
+                        Text("任务状态在当前会话共享；执行摘要与操作仅发起人本人可见。")
+                            .font(.caption)
+                            .foregroundStyle(FeishuSheetPalette.mutedInk)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 24)
+            }
+            .background(FeishuSheetPalette.background.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if actionableItems.count == 1, let target = actionableItems.first {
+                    bottomActionBar(for: target)
                 }
             }
             .task {
                 guard let roomId, space.network.isOnline,
-                      items.contains(where: { $0.kind == .orca && $0.mine }) else {
+                      currentItems.contains(where: { $0.kind == .orca && $0.mine }) else {
                     return
                 }
                 if let list = try? await space.api.orcaDispatches(roomId: roomId, limit: 20) {
                     dispatches = list
                 }
             }
-            .navigationTitle("转存记录")
+            .onChange(of: items) { _, newValue in
+                currentItems = newValue
+            }
+            .navigationTitle(isOrcaOnlySheet ? "Orca 执行回执" : "转存记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -303,6 +410,301 @@ struct ConversionDetailSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(FeishuSheetPalette.background)
+        .preferredColorScheme(.light)
+    }
+
+    private func orcaCard(for item: MessageConversionItem) -> some View {
+        let matched = matchingDispatch(for: item)
+        let visualState = OrcaReceiptPresentation.visualState(for: item.status)
+        let palette = OrcaReceiptPalette.colors(for: visualState)
+        let statusText = OrcaReceiptPresentation.statusLabel(for: item.status)
+        let targetLabel = OrcaReceiptPresentation.targetLabel(for: item)
+        let timestamp = OrcaReceiptPresentation.formattedTimestamp(for: item)
+        let timestampTitle = OrcaReceiptPresentation.timestampTitle(for: item)
+        let errorCode = OrcaReceiptPresentation.errorCode(for: item)
+        let errorDetail = (matched?.status == "failed" || matched?.status == "expired")
+            ? matched?.errorMessage?.trimmed
+            : nil
+        let summaryText = OrcaReceiptPresentation.visibleSummary(for: item)
+        let showInlineMarkDone = actionableItems.count > 1 && OrcaReceiptPresentation.canMarkDone(item, roomId: roomId)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: OrcaReceiptPresentation.badgeSystemImage(for: item.status))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.icon)
+                    Text(statusText)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.text)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(palette.fill, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(palette.border, lineWidth: palette.borderWidth)
+                }
+                .accessibilityIdentifier("orcaReceiptStatus-\(item.id)")
+
+                Spacer(minLength: 8)
+
+                Text(item.mine ? "我的转交" : "来自 \(item.creatorName)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color(red: 82/255, green: 88/255, blue: 102/255))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color(red: 242/255, green: 244/255, blue: 247/255), in: Capsule())
+            }
+
+            VStack(alignment: .leading, spacing: 9) {
+                if let targetLabel {
+                    detailMetaRow(label: "目标分身", value: targetLabel)
+                }
+                detailMetaRow(
+                    label: "发起人",
+                    value: item.mine ? "\(item.creatorName)（本人）" : item.creatorName
+                )
+                if let matched, matched.isSharedDispatch {
+                    detailMetaRow(label: "投递方式", value: "通过共享数字分身私密投递")
+                }
+                if let timestamp {
+                    detailMetaRow(label: timestampTitle, value: timestamp, monospaced: true)
+                }
+            }
+
+            if errorCode != nil || (errorDetail?.isEmpty == false) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let errorCode {
+                        Text("错误码：\(errorCode)")
+                            .font(.caption.weight(.semibold).monospaced())
+                            .foregroundStyle(OrcaReceiptPalette.failedText)
+                    }
+                    if let errorDetail, !errorDetail.isEmpty {
+                        LinkableText(errorDetail)
+                            .font(.caption)
+                            .foregroundStyle(OrcaReceiptPalette.failedText)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(OrcaReceiptPalette.failedFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(OrcaReceiptPalette.failedBorder, lineWidth: 0.75)
+                }
+            }
+
+            if let summaryText {
+                Divider()
+                    .overlay(FeishuSheetPalette.divider)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("执行摘要")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(red: 82/255, green: 88/255, blue: 102/255))
+                        Spacer(minLength: 4)
+                        Text("仅本人可见")
+                            .font(.caption2)
+                            .foregroundStyle(FeishuSheetPalette.mutedInk)
+                    }
+
+                    HStack(alignment: .top, spacing: 10) {
+                        Capsule()
+                            .fill(visualState == .done ? OrcaReceiptPalette.doneIcon : OrcaReceiptPalette.inProgressIcon)
+                            .frame(width: 3)
+                            .padding(.vertical, 2)
+                        Text(summaryText)
+                            .font(.subheadline)
+                            .foregroundStyle(FeishuSheetPalette.ink)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("orcaReceiptSummary-\(item.id)")
+                    }
+                }
+            }
+
+            if (matched?.status == "queued" && roomId != nil) || showInlineMarkDone {
+                HStack(spacing: 10) {
+                    Spacer(minLength: 0)
+                    if let matched, matched.status == "queued", roomId != nil {
+                        Button(role: .destructive) {
+                            Task { await cancel(matched) }
+                        } label: {
+                            if cancellingId == matched.id {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("取消排队").font(.caption.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(cancellingId != nil || markingDoneId != nil || !space.network.isOnline)
+                        .accessibilityIdentifier("cancelOrcaDispatch-\(matched.id)")
+                    }
+                    if showInlineMarkDone {
+                        Button {
+                            Task { await markDone(item) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if markingDoneId == item.id {
+                                    ProgressView().controlSize(.small).tint(.white)
+                                } else {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                Text("标记已完成")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                OrcaReceiptPalette.doneButtonFill.opacity(
+                                    (markingDoneId != nil || cancellingId != nil || !space.network.isOnline) ? 0.45 : 1.0
+                                ),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(markingDoneId != nil || cancellingId != nil || !space.network.isOnline)
+                        .accessibilityIdentifier("markOrcaDone-\(item.id)")
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(FeishuSheetPalette.divider, lineWidth: 1)
+        }
+    }
+
+    private func detailMetaRow(label: String, value: String, monospaced: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(.footnote)
+                .foregroundStyle(Color(red: 104/255, green: 115/255, blue: 130/255))
+                .frame(width: 60, alignment: .leading)
+            Text(value)
+                .font(monospaced ? .footnote.weight(.medium).monospacedDigit() : .footnote.weight(.medium))
+                .foregroundStyle(FeishuSheetPalette.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func standardCard(for item: MessageConversionItem) -> some View {
+        Group {
+            if item.accessible, let targetId = item.targetId {
+                Button {
+                    dismiss()
+                    switch item.kind {
+                    case .note: onOpenNote(targetId)
+                    default: onOpenTask(targetId)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(nonOrcaSummary(item))
+                                .font(.subheadline)
+                                .foregroundStyle(FeishuSheetPalette.ink)
+                                .multilineTextAlignment(.leading)
+                            if let time = item.createdAt?.shortTime {
+                                Text(time)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(FeishuSheetPalette.mutedInk)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(FeishuSheetPalette.mutedInk)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(FeishuSheetPalette.divider, lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(nonOrcaSummary(item))
+                        .font(.subheadline)
+                        .foregroundStyle(FeishuSheetPalette.ink)
+                    if let time = item.createdAt?.shortTime {
+                        Text(time)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(FeishuSheetPalette.mutedInk)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(FeishuSheetPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(FeishuSheetPalette.divider, lineWidth: 1)
+                }
+            }
+        }
+    }
+
+    private func bottomActionBar(for item: MessageConversionItem) -> some View {
+        let isBusy = markingDoneId == item.id
+        let isDisabled = markingDoneId != nil || cancellingId != nil || !space.network.isOnline
+        return VStack(spacing: 8) {
+            Text(space.network.isOnline
+                 ? "确认任务已在 Orca 完成后，可手动同步完成标识给会话成员"
+                 : "当前离线，联网后可标记已完成")
+                .font(.caption)
+                .foregroundStyle(Color(red: 104/255, green: 115/255, blue: 130/255))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+
+            Button {
+                Task { await markDone(item) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("正在标记已完成…")
+                            .font(.subheadline.weight(.semibold))
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("标记已完成")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(
+                    OrcaReceiptPalette.doneButtonFill.opacity(isDisabled ? 0.45 : 1.0),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .accessibilityIdentifier("markOrcaDoneButton")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(FeishuSheetPalette.background)
+        .overlay(alignment: .top) {
+            Divider().overlay(FeishuSheetPalette.divider)
+        }
     }
 }
 

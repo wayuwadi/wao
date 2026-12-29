@@ -204,6 +204,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var conversionEventTick = 0
     @Published private(set) var lastConversionEvent: APIClient.ConversationEvent?
     @Published private(set) var lastConversionUpdate: ConversionUpdate?
+    private var conversionUpdateHistory: [(tick: Int, update: ConversionUpdate)] = []
     @Published private(set) var messageUpdateTick = 0
     @Published private(set) var lastMessageUpdateEvent: APIClient.ConversationEvent?
     static let maxOrcaSelectMessages = 60
@@ -808,14 +809,104 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func conversionUpdates(for roomId: String, after tick: Int) -> [(tick: Int, update: ConversionUpdate)] {
+        conversionUpdateHistory.filter { $0.tick > tick && $0.update.roomId == roomId }
+    }
+
+    private func recordConversionUpdate(_ update: ConversionUpdate, event: APIClient.ConversationEvent) {
+        let nextTick = conversionEventTick + 1
+        conversionUpdateHistory.append((tick: nextTick, update: update))
+        if conversionUpdateHistory.count > 32 {
+            conversionUpdateHistory.removeFirst(conversionUpdateHistory.count - 32)
+        }
+        lastConversionUpdate = update
+        lastConversionEvent = event
+        conversionEventTick = nextTick
+    }
+
     func applyServerConversions(_ items: [MessageConversionItem], in room: String, for seqs: [Int]) {
         if var timeline = cachedTimeline(room) {
             timeline.applyConversions(items, for: seqs)
             storeTimeline(timeline, in: room)
         }
-        lastConversionUpdate = ConversionUpdate(roomId: room, seqs: seqs, items: items)
-        lastConversionEvent = APIClient.ConversationEvent(roomId: room, seqs: seqs)
-        conversionEventTick += 1
+        recordConversionUpdate(
+            ConversionUpdate(roomId: room, seqs: seqs, items: items),
+            event: APIClient.ConversationEvent(roomId: room, seqs: seqs)
+        )
+    }
+
+    func upsertServerConversions(_ items: [MessageConversionItem], in room: String) {
+        let seqs = Array(Set(items.map(\.seq).filter { $0 > 0 })).sorted()
+        guard !seqs.isEmpty else { return }
+        var mergedItems: [MessageConversionItem] = items
+        if var timeline = cachedTimeline(room) {
+            timeline.upsertConversions(items)
+            storeTimeline(timeline, in: room)
+            mergedItems = seqs.flatMap { timeline.conversions[$0] ?? [] }
+        }
+        recordConversionUpdate(
+            ConversionUpdate(roomId: room, seqs: seqs, items: mergedItems),
+            event: APIClient.ConversationEvent(roomId: room, seqs: seqs)
+        )
+    }
+
+    @discardableResult
+    func markOrcaConversionDone(roomId: String, seq: Int, conversionId: String) async throws -> [MessageConversionItem] {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能标记已完成")
+        }
+        let existingTimeline = cachedTimeline(roomId)
+        var siblingSeqs: [Int] = []
+        let targetItem = existingTimeline?.conversions[seq]?.first { $0.id == conversionId }
+        if let dispatchId = targetItem?.meta?["dispatchId"]?.trimmed, !dispatchId.isEmpty,
+           let allConversions = existingTimeline?.conversions {
+            for (otherSeq, list) in allConversions {
+                if list.contains(where: { $0.kind == .orca && $0.meta?["dispatchId"]?.trimmed == dispatchId }) {
+                    siblingSeqs.append(otherSeq)
+                }
+            }
+        }
+        let receipt = try await api.updateOrcaConversionReceipt(
+            roomId: roomId,
+            seq: seq,
+            conversionId: conversionId,
+            status: "done"
+        )
+        let targetSeqs = Array(Set([seq] + receipt.affectedSeqs + siblingSeqs)).sorted()
+        if let refreshed = try? await api.conversions(in: roomId, seqs: targetSeqs) {
+            applyServerConversions(refreshed, in: roomId, for: targetSeqs)
+            return refreshed
+        }
+        if !receipt.items.isEmpty {
+            upsertServerConversions(receipt.items, in: roomId)
+            return receipt.items
+        }
+        if var synthetic = targetItem {
+            synthetic = MessageConversionItem(
+                id: synthetic.id,
+                seq: synthetic.seq,
+                kind: synthetic.kind,
+                status: "done",
+                creatorId: synthetic.creatorId,
+                creatorName: synthetic.creatorName,
+                mine: synthetic.mine,
+                accessible: synthetic.accessible,
+                targetId: synthetic.targetId,
+                targetTitle: synthetic.targetTitle,
+                targetStatus: synthetic.targetStatus,
+                targetRoute: synthetic.targetRoute,
+                meta: synthetic.meta,
+                createdAt: synthetic.createdAt,
+                updatedAt: synthetic.updatedAt
+            )
+            upsertServerConversions([synthetic], in: roomId)
+            return [synthetic]
+        }
+        recordConversionUpdate(
+            ConversionUpdate(roomId: roomId, seqs: targetSeqs, items: nil),
+            event: APIClient.ConversationEvent(roomId: roomId, seqs: targetSeqs)
+        )
+        return []
     }
 
     func applyPresenceChanged(_ event: PresenceChangedEvent) {
@@ -1034,9 +1125,10 @@ final class Workspace: ObservableObject {
             if let fetched = try? await api.conversions(in: event.roomId, seqs: event.seqs) {
                 applyServerConversions(fetched, in: event.roomId, for: event.seqs)
             } else {
-                lastConversionUpdate = ConversionUpdate(roomId: event.roomId, seqs: event.seqs, items: nil)
-                lastConversionEvent = event
-                conversionEventTick += 1
+                recordConversionUpdate(
+                    ConversionUpdate(roomId: event.roomId, seqs: event.seqs, items: nil),
+                    event: event
+                )
             }
         case .messageUpdated:
             lastMessageUpdateEvent = event

@@ -76,6 +76,7 @@ struct ConversationView: View {
     @State private var showingGroupTwins = false
     @State private var twinActionBusy = false
     @State private var showingPresenceDetail = false
+    @State private var lastAppliedConversionTick = 0
 
     init(
         chat: Conversation,
@@ -217,6 +218,9 @@ struct ConversationView: View {
             }, roomId: chat.id, onCancelled: {
                 notice = "已取消排队"
                 Task { await refresh() }
+            }, onMarkedDone: {
+                latestPageEtag = nil
+                showToast("已标记为已完成")
             })
             .preferredColorScheme(.light)
         }
@@ -447,14 +451,38 @@ struct ConversationView: View {
             else { Task { await refresh() } }
         }
         .onChange(of: space.conversionEventTick) {
-            guard visible, phase == .active, let update = space.lastConversionUpdate, update.roomId == chat.id else { return }
+            guard visible, phase == .active else { return }
+            let updates = space.conversionUpdates(for: chat.id, after: lastAppliedConversionTick)
+            lastAppliedConversionTick = space.conversionEventTick
+            guard !updates.isEmpty else { return }
             latestPageEtag = nil
-            if let items = update.items {
-                timeline.applyConversions(items, for: update.seqs)
-            } else if loading {
-                refreshRequested = true
-            } else {
-                Task { await refresh() }
+            var needsRefresh = false
+            var updatedSeqs = Set<Int>()
+            for entry in updates {
+                if let items = entry.update.items {
+                    timeline.applyConversions(items, for: entry.update.seqs)
+                    updatedSeqs.formUnion(entry.update.seqs)
+                } else {
+                    needsRefresh = true
+                }
+            }
+            if !updatedSeqs.isEmpty {
+                space.storeTimeline(timeline, in: chat.id)
+                if let detail = conversionDetail,
+                   let detailSeq = detail.first?.seq,
+                   let detailKind = detail.first?.kind,
+                   updatedSeqs.contains(detailSeq) {
+                    let refreshed = space.effectiveConversions(
+                        in: chat.id,
+                        seq: detailSeq,
+                        server: timeline.conversions[detailSeq] ?? []
+                    ).filter { $0.kind == detailKind }
+                    conversionDetail = refreshed.isEmpty ? nil : refreshed
+                }
+            }
+            if needsRefresh {
+                if loading { refreshRequested = true }
+                else { Task { await refresh() } }
             }
         }
         .onChange(of: space.messageUpdateTick) {

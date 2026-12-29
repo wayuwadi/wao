@@ -195,14 +195,7 @@ struct OrcaDispatchSheet: View {
 
     private func duplicateNoticeText() -> String {
         guard let latest = sharedOrcaItems.last else { return "" }
-        let state: String
-        switch latest.status {
-        case "queued": state = "已排队"
-        case "running": state = "执行中"
-        case "succeeded": state = "已完成"
-        case "failed": state = "执行失败"
-        default: state = latest.status
-        }
+        let state = OrcaReceiptPresentation.statusLabel(for: latest.status)
         let label = latest.meta?["label"].map { "「\($0)」" } ?? "Orca"
         if sharedOrcaItems.count == 1 {
             return "\(latest.creatorName) 已转给 \(label)（\(state)），仍可再次发送。"

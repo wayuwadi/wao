@@ -328,7 +328,7 @@ struct HistoryContext: View {
         .sheet(isPresented: Binding(get: { conversionDetail != nil }, set: { if !$0 { conversionDetail = nil } })) {
             ConversionDetailSheet(items: conversionDetail ?? [], onOpenNote: { openingNoteID = $0 }, onOpenTask: { id in
                 if let found = space.todos.first(where: { $0.id == id }) { openingTodoDraft = TodoDraft(found) }
-            })
+            }, roomId: room)
             .preferredColorScheme(.light)
         }
         .sheet(isPresented: Binding(get: { openingNoteID != nil }, set: { if !$0 { openingNoteID = nil } })) {
