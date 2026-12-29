@@ -135,20 +135,52 @@ export interface ArchiveVoiceRecordingResponse {
 }
 
 export interface WaoVoiceSyncStatus {
+  available?: boolean
+  directoryFound?: boolean
   enabled: boolean
-  directoryFound: boolean
+  totalFinal?: number
   availableCount?: number
+  pendingCount?: number
   syncedCount?: number
+  syncing?: boolean
+  lastSyncAt?: number | null
   lastSyncedAt?: number | null
+  error?: string
   message?: string
 }
 
+export interface NormalizedWaoVoiceSyncStatus {
+  available: boolean
+  directoryFound: boolean
+  enabled: boolean
+  totalFinal: number
+  pendingCount: number
+  syncing: boolean
+  lastSyncAt: number | null
+  error?: string
+}
+
 export interface WaoVoiceSyncImportResult {
-  imported: number
-  updated: number
-  unchanged: number
-  failed: number
   total?: number
+  created?: number
+  updated?: number
+  skipped?: number
+  failed?: number
+  imported?: number
+  unchanged?: number
+}
+
+export interface NormalizedWaoVoiceSyncImportResult {
+  total: number
+  created: number
+  updated: number
+  skipped: number
+  failed: number
+}
+
+export interface WaoVoiceSyncImportProgress {
+  done: number
+  total: number
 }
 
 export interface WaoVoiceSyncEvent {
@@ -164,6 +196,39 @@ export interface WaoVoiceSyncBridge {
   setEnabled(enabled: boolean): Promise<WaoVoiceSyncStatus | boolean | void>
   importHistory(options?: { limit?: number }): Promise<WaoVoiceSyncImportResult>
   onSynced(cb: (event: WaoVoiceSyncEvent) => void): (() => void) | Promise<() => void>
+  onImportProgress?(cb: (progress: WaoVoiceSyncImportProgress) => void): (() => void) | Promise<() => void>
+}
+
+export function normalizeVoiceSyncStatus(
+  raw: WaoVoiceSyncStatus | null | undefined,
+): NormalizedWaoVoiceSyncStatus {
+  const directoryFound = Boolean(raw?.available ?? raw?.directoryFound)
+  const totalFinal = raw?.totalFinal ?? raw?.availableCount ?? 0
+  const pendingCount = raw?.pendingCount ?? Math.max(0, totalFinal - (raw?.syncedCount ?? 0))
+  const syncing = Boolean(raw?.syncing)
+  const lastSyncAt = raw?.lastSyncAt ?? raw?.lastSyncedAt ?? null
+  const error = raw?.error ?? raw?.message
+  return {
+    available: directoryFound,
+    directoryFound,
+    enabled: Boolean(raw?.enabled),
+    totalFinal,
+    pendingCount,
+    syncing,
+    lastSyncAt,
+    ...(error ? { error } : {}),
+  }
+}
+
+export function normalizeVoiceImportResult(
+  raw: WaoVoiceSyncImportResult | null | undefined,
+): NormalizedWaoVoiceSyncImportResult {
+  const created = raw?.created ?? raw?.imported ?? 0
+  const updated = raw?.updated ?? 0
+  const skipped = raw?.skipped ?? raw?.unchanged ?? 0
+  const failed = raw?.failed ?? 0
+  const total = raw?.total ?? created + updated + skipped + failed
+  return { total, created, updated, skipped, failed }
 }
 
 declare global {

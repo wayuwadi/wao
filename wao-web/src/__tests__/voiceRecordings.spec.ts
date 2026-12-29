@@ -5,6 +5,13 @@ import VoiceRecapSandboxFrame from '@/components/voice/VoiceRecapSandboxFrame.vu
 import VoiceAnalysisCards from '@/components/voice/VoiceAnalysisCards.vue'
 import VoiceRecordingsView from '@/views/VoiceRecordingsView.vue'
 import {
+  normalizeVoiceImportResult,
+  normalizeVoiceSyncStatus,
+  type WaoVoiceSyncEvent,
+  type WaoVoiceSyncImportProgress,
+  type WaoVoiceSyncImportResult,
+} from '@/api/voiceRecordings'
+import {
   buildSandboxedRecapHtml,
   htmlToCleanMarkdown,
   MAX_VOICE_TEMPLATES,
@@ -22,24 +29,33 @@ const apiMocks = vi.hoisted(() => ({
   fetchVoiceAnalysisTemplates: vi.fn(),
   deleteVoiceRecordingFolder: vi.fn(),
   patchVoiceRecording: vi.fn(),
+  toast: vi.fn(),
 }))
 
-vi.mock('@/api/voiceRecordings', () => ({
-  fetchVoiceRecordingFolders: apiMocks.fetchVoiceRecordingFolders,
-  fetchVoiceRecordings: apiMocks.fetchVoiceRecordings,
-  fetchVoiceRecordingDetail: apiMocks.fetchVoiceRecordingDetail,
-  fetchVoiceAnalysisTemplates: apiMocks.fetchVoiceAnalysisTemplates,
-  deleteVoiceRecordingFolder: apiMocks.deleteVoiceRecordingFolder,
-  patchVoiceRecording: apiMocks.patchVoiceRecording,
-  createVoiceRecordingFolder: vi.fn(),
-  updateVoiceRecordingFolder: vi.fn(),
-  createVoiceRecording: vi.fn(),
-  deleteVoiceRecording: vi.fn(),
-  analyzeVoiceRecording: vi.fn(),
-  convertVoiceActionToTodo: vi.fn(),
-  archiveVoiceRecording: vi.fn(),
-  saveVoiceAnalysisTemplates: vi.fn(),
+vi.mock('@/composables/toast', () => ({
+  toast: apiMocks.toast,
 }))
+
+vi.mock('@/api/voiceRecordings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/voiceRecordings')>()
+  return {
+    ...actual,
+    fetchVoiceRecordingFolders: apiMocks.fetchVoiceRecordingFolders,
+    fetchVoiceRecordings: apiMocks.fetchVoiceRecordings,
+    fetchVoiceRecordingDetail: apiMocks.fetchVoiceRecordingDetail,
+    fetchVoiceAnalysisTemplates: apiMocks.fetchVoiceAnalysisTemplates,
+    deleteVoiceRecordingFolder: apiMocks.deleteVoiceRecordingFolder,
+    patchVoiceRecording: apiMocks.patchVoiceRecording,
+    createVoiceRecordingFolder: vi.fn(),
+    updateVoiceRecordingFolder: vi.fn(),
+    createVoiceRecording: vi.fn(),
+    deleteVoiceRecording: vi.fn(),
+    analyzeVoiceRecording: vi.fn(),
+    convertVoiceActionToTodo: vi.fn(),
+    archiveVoiceRecording: vi.fn(),
+    saveVoiceAnalysisTemplates: vi.fn(),
+  }
+})
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {}, params: {}, name: 'voice-recordings', fullPath: '/voice-recordings' }),
@@ -317,11 +333,223 @@ describe('VoiceRecordingsView bridge, folders and drag behavior', () => {
     wrapper.unmount()
   })
 
-  it('shows Mac sync bar when window.waoVoiceSync is injected', async () => {
+  it('normalizes both wao-client real fields and legacy fields for voice sync bridge', () => {
+    expect(
+      normalizeVoiceSyncStatus({
+        available: true,
+        enabled: true,
+        totalFinal: 126,
+        pendingCount: 40,
+        syncing: true,
+        lastSyncAt: 1700000000000,
+        error: '网络波动',
+      }),
+    ).toEqual({
+      available: true,
+      directoryFound: true,
+      enabled: true,
+      totalFinal: 126,
+      pendingCount: 40,
+      syncing: true,
+      lastSyncAt: 1700000000000,
+      error: '网络波动',
+    })
+
+    expect(
+      normalizeVoiceSyncStatus({
+        directoryFound: true,
+        enabled: false,
+        availableCount: 20,
+        syncedCount: 12,
+        lastSyncedAt: 1699999999000,
+        message: '旧错误提示',
+      }),
+    ).toEqual({
+      available: true,
+      directoryFound: true,
+      enabled: false,
+      totalFinal: 20,
+      pendingCount: 8,
+      syncing: false,
+      lastSyncAt: 1699999999000,
+      error: '旧错误提示',
+    })
+
+    expect(
+      normalizeVoiceImportResult({ total: 10, created: 4, updated: 2, skipped: 3, failed: 1 }),
+    ).toEqual({ total: 10, created: 4, updated: 2, skipped: 3, failed: 1 })
+
+    expect(
+      normalizeVoiceImportResult({ imported: 5, updated: 1, unchanged: 4, failed: 0 }),
+    ).toEqual({ total: 10, created: 5, updated: 1, skipped: 4, failed: 0 })
+  })
+
+  it('shows Mac sync bar with real wao-client status fields and accurate import toast', async () => {
     window.waoVoiceSync = {
-      getStatus: vi.fn().mockResolvedValue({ enabled: true, directoryFound: true, availableCount: 126 }),
+      getStatus: vi.fn().mockResolvedValue({
+        available: true,
+        enabled: true,
+        totalFinal: 126,
+        pendingCount: 126,
+        syncing: false,
+      }),
+      setEnabled: vi.fn().mockResolvedValue(undefined),
+      importHistory: vi.fn().mockResolvedValue({
+        total: 10,
+        created: 6,
+        updated: 2,
+        skipped: 1,
+        failed: 1,
+      }),
+      onSynced: vi.fn().mockReturnValue(() => {}),
+      onImportProgress: vi.fn().mockReturnValue(() => {}),
+    }
+
+    const wrapper = mount(VoiceRecordingsView)
+    await flushPromises()
+
+    const syncBar = wrapper.find('[data-testid="mac-voice-sync-bar"]')
+    expect(syncBar.exists()).toBe(true)
+    expect(syncBar.text()).toContain('Mac 定稿监听中')
+    expect(syncBar.text()).toContain('待导入 126 条')
+    expect(syncBar.text()).toContain('导入最近 10 条')
+    expect(syncBar.text()).toContain('导入全部 (126)')
+
+    const buttons = syncBar.findAll('.mac-mini-btn')
+    await buttons[0]!.trigger('click')
+    await flushPromises()
+
+    expect(apiMocks.toast).toHaveBeenCalledWith(
+      '导入完成：新增 6 条，更新 2 条，跳过已同步 1 条，失败 1 条',
+      'ri-download-cloud-2-line',
+    )
+    wrapper.unmount()
+  })
+
+  it('tracks onImportProgress during batch import, suppresses per-item onSynced toast, and keeps live onSynced toast', async () => {
+    const handlers: {
+      synced: ((ev: WaoVoiceSyncEvent) => void) | null
+      progress: ((p: WaoVoiceSyncImportProgress) => void) | null
+    } = { synced: null, progress: null }
+    let resolveImport!: (value: WaoVoiceSyncImportResult) => void
+
+    window.waoVoiceSync = {
+      getStatus: vi.fn().mockResolvedValue({
+        available: true,
+        enabled: true,
+        totalFinal: 12,
+        pendingCount: 5,
+        syncing: false,
+      }),
+      setEnabled: vi.fn().mockResolvedValue(undefined),
+      importHistory: vi.fn().mockImplementation(
+        () =>
+          new Promise<WaoVoiceSyncImportResult>((resolve) => {
+            resolveImport = resolve
+          }),
+      ),
+      onSynced: vi.fn().mockImplementation((cb: (ev: WaoVoiceSyncEvent) => void) => {
+        handlers.synced = cb
+        return () => {
+          handlers.synced = null
+        }
+      }),
+      onImportProgress: vi.fn().mockImplementation((cb: (p: WaoVoiceSyncImportProgress) => void) => {
+        handlers.progress = cb
+        return () => {
+          handlers.progress = null
+        }
+      }),
+    }
+
+    const wrapper = mount(VoiceRecordingsView)
+    await flushPromises()
+
+    // Non-batch live sync event fires toast immediately
+    handlers.synced?.({ id: 'vr-live', title: '实时录音', status: 'created', userEditedProtected: false })
+    await flushPromises()
+    expect(apiMocks.toast).toHaveBeenCalledWith(
+      'Mac 已自动同步新录音「实时录音」至未分类',
+      'ri-mic-line',
+    )
+    apiMocks.toast.mockClear()
+    const listCallsBeforeBatch = apiMocks.fetchVoiceRecordings.mock.calls.length
+
+    // Start batch import
+    const syncBar = wrapper.find('[data-testid="mac-voice-sync-bar"]')
+    const importAllBtn = syncBar.findAll('.mac-mini-btn')[1]!
+    await importAllBtn.trigger('click')
+    await flushPromises()
+
+    // Progress callback updates status text
+    handlers.progress?.({ done: 2, total: 5 })
+    await flushPromises()
+    expect(syncBar.text()).toContain('正在导入历史 (2/5)')
+
+    // onSynced during batch import does NOT emit per-item toast
+    handlers.synced?.({ id: 'vr-b1', title: '批量录音1', status: 'created', userEditedProtected: false })
+    handlers.synced?.({ id: 'vr-b2', title: '批量录音2', status: 'created', userEditedProtected: false })
+    await flushPromises()
+    expect(apiMocks.toast).not.toHaveBeenCalled()
+
+    // Resolve batch import -> summary toast, progress cleared, list refreshed
+    resolveImport({ total: 5, created: 3, updated: 1, skipped: 1, failed: 0 })
+    await flushPromises()
+
+    expect(syncBar.text()).not.toContain('正在导入历史')
+    expect(syncBar.text()).toContain('Mac 定稿监听中')
+    expect(apiMocks.fetchVoiceRecordings.mock.calls.length).toBeGreaterThan(listCallsBeforeBatch)
+    expect(apiMocks.toast).toHaveBeenCalledTimes(1)
+    expect(apiMocks.toast).toHaveBeenCalledWith(
+      '导入完成：新增 3 条，更新 1 条，跳过已同步 1 条',
+      'ri-download-cloud-2-line',
+    )
+    wrapper.unmount()
+  })
+
+  it('disables toggle and hides history buttons when available is false', async () => {
+    window.waoVoiceSync = {
+      getStatus: vi.fn().mockResolvedValue({
+        available: false,
+        enabled: true,
+        totalFinal: 0,
+        pendingCount: 0,
+        syncing: false,
+      }),
+      setEnabled: vi.fn().mockResolvedValue(undefined),
+      importHistory: vi.fn(),
+      onSynced: vi.fn().mockReturnValue(() => {}),
+      onImportProgress: vi.fn().mockReturnValue(() => {}),
+    }
+
+    const wrapper = mount(VoiceRecordingsView)
+    await flushPromises()
+
+    const syncBar = wrapper.find('[data-testid="mac-voice-sync-bar"]')
+    expect(syncBar.exists()).toBe(true)
+    expect(syncBar.text()).toContain('未检测到微信输入法目录')
+    const toggle = syncBar.find('button.sync-toggle')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.text()).toBe('开启')
+    expect(syncBar.find('.mac-sync-actions').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('remains backward-compatible with legacy waoVoiceSync fields', async () => {
+    window.waoVoiceSync = {
+      getStatus: vi.fn().mockResolvedValue({
+        enabled: true,
+        directoryFound: true,
+        availableCount: 32,
+        syncedCount: 20,
+      }),
       setEnabled: vi.fn().mockResolvedValue(true),
-      importHistory: vi.fn().mockResolvedValue({ imported: 10, updated: 0, unchanged: 0, failed: 0 }),
+      importHistory: vi.fn().mockResolvedValue({
+        imported: 10,
+        updated: 0,
+        unchanged: 2,
+        failed: 0,
+      }),
       onSynced: vi.fn().mockReturnValue(() => {}),
     }
 
@@ -332,6 +560,14 @@ describe('VoiceRecordingsView bridge, folders and drag behavior', () => {
     expect(syncBar.exists()).toBe(true)
     expect(syncBar.text()).toContain('Mac 定稿监听中')
     expect(syncBar.text()).toContain('导入最近 10 条')
+    expect(syncBar.text()).toContain('导入全部 (12)')
+
+    await syncBar.findAll('.mac-mini-btn')[0]!.trigger('click')
+    await flushPromises()
+    expect(apiMocks.toast).toHaveBeenCalledWith(
+      '导入完成：新增 10 条，更新 0 条，跳过已同步 2 条',
+      'ri-download-cloud-2-line',
+    )
     wrapper.unmount()
   })
 })
