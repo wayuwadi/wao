@@ -26,6 +26,17 @@ struct PhoneSettings: View {
                     .accessibilityIdentifier("phoneVault")
                 NavigationLink { AiLookupView() } label: { Label("AI 解释与单词本", systemImage: "lightbulb") }
                     .accessibilityIdentifier("aiLookupAndWordbook")
+                NavigationLink {
+                    WeReadSettingsView()
+                } label: {
+                    LabeledContent {
+                        Text(space.isWeReadBound ? "已连接" : "未连接")
+                            .foregroundStyle(space.isWeReadBound ? WeReadPalette.upText : WeReadPalette.mutedInk)
+                    } label: {
+                        Label("微信读书", systemImage: "book.closed")
+                    }
+                }
+                .accessibilityIdentifier("weReadSettings")
                 NavigationLink("通用") { GeneralSettings() }
                     .accessibilityIdentifier("generalSettings")
                 NavigationLink {
@@ -83,6 +94,9 @@ struct PhoneSettings: View {
         .listSectionSpacing(18)
         .contentMargins(.top, 16, for: .scrollContent)
         .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
+        .task {
+            await space.refreshWeReadBinding()
+        }
     }
 }
 

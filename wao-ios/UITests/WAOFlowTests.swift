@@ -1595,5 +1595,61 @@ final class WAOFlowTests: XCTestCase {
         wait(for: [updatedExpectation], timeout: 6)
         app.terminate()
     }
+
+    // MARK: - WeRead Integration L2 Review Snapshots (Strictly 4 Core Light-Mode PNGs)
+
+    func testWeReadReviewSnapshots() {
+        let app = launch("-weread", "-presenceMultiDevice", account: fixtureAccount + "-weread")
+
+        // 01: Notes page with breathing bar + 5 bottom tabs intact + "送到微信读书" entry in note menu
+        tap(app.tabBars.buttons["小记"])
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        let bar = app.buttons["wereadBreathingBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 8))
+        let menuBtn = app.buttons["noteMenu-t2"]
+        XCTAssertTrue(menuBtn.waitForExistence(timeout: 6))
+        menuBtn.tap()
+        XCTAssertTrue(app.buttons["送到微信读书"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("01-notes-weread-breathing-bar")
+
+        // Dismiss menu cleanly
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.25)).tap()
+        Thread.sleep(forTimeInterval: 0.35)
+
+        // 02: Native WeRead study overview
+        tap(bar)
+        XCTAssertTrue(app.navigationBars["阅读书房"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["wereadShelfTotal"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["wereadShelfTotal"].label.contains("42"))
+        XCTAssertTrue(app.descendants(matching: .any)["wereadSecretBadge-book_secret"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("02-weread-study-overview")
+
+        // 03: Single book notes detail (secret book shows privacy notice & disabled share button)
+        tap(app.buttons["wereadBook-book_secret"])
+        XCTAssertTrue(app.navigationBars["书摘与笔记"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["wereadSecretNotice"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["wereadSaveNote-sn1"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["wereadSaveTodo-sn1"].exists)
+        let shareDisabled = app.buttons["wereadShareQuote-sn1"]
+        XCTAssertTrue(shareDisabled.exists)
+        XCTAssertFalse(shareDisabled.isEnabled)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-weread-book-notes-detail")
+
+        // 04: Direct chat WeRead quote card + DirectPresenceSheet peer reading companion
+        tap(app.tabBars.buttons["消息"])
+        tap(app.buttons["room-chat"])
+        XCTAssertTrue(app.buttons["collectWeReadQuote-2"].waitForExistence(timeout: 8))
+        let trigger = app.buttons["directPresenceTrigger"]
+        XCTAssertTrue(trigger.waitForExistence(timeout: 6))
+        trigger.tap()
+        XCTAssertTrue(app.navigationBars["状态与节奏"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["peerWeReadReadingRow"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.45)
+        snapshot("04-chat-weread-quote-and-presence")
+        app.terminate()
+    }
 }
 #endif

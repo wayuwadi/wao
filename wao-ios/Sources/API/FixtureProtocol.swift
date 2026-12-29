@@ -147,6 +147,69 @@ final class FixtureProtocol: URLProtocol {
         return ([], [], [])
     }()
     private static let orcaReceipt = ProcessInfo.processInfo.arguments.contains("-orcaReceipt")
+    private static let weReadFixture = ProcessInfo.processInfo.arguments.contains("-weread")
+    private static var weReadBound = true
+    private static var weReadKeyHint: String? = "wrk-••••3f9a"
+    private static var weReadShareEnabled = true
+    private static let weReadMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "peer", "author": "小雨",
+            "body": "晚上翻到《设计心理学》第一章，有一句话特别适合我们现在打磨的阅读书房。",
+            "createdAt": "2026-12-29T21:10:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "peer", "author": "小雨",
+            "body": "好的设计是无需解释的，坏的设计才需要贴满提示标签。",
+            "createdAt": "2026-12-29T21:11:00", "revision": 0, "recalled": false,
+            "meta": [
+                "kind": "weread_quote",
+                "bookId": "book_design",
+                "bookTitle": "设计心理学",
+                "chapterTitle": "第 1 章 · 日用品的心理病理学",
+                "quote": "好的设计是无需解释的，坏的设计才需要贴满提示标签。",
+                "thought": "克制、清晰，打开就能读懂，这才是舒服的移动体验。"
+            ] as Object
+        ],
+        [
+            "seq": 3, "senderId": "demo", "author": "阿林",
+            "body": "太准了，先收藏到小记里。",
+            "createdAt": "2026-12-29T21:12:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 4, "senderId": "peer", "author": "小雨",
+            "body": "我也开了最近在读共享，私密书会自动藏起来。",
+            "createdAt": "2026-12-29T21:13:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 5, "senderId": "demo", "author": "阿林",
+            "body": "好呀，周末一起把这章划线也过一遍。",
+            "createdAt": "2026-12-29T21:14:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 6, "senderId": "peer", "author": "小雨",
+            "body": "没问题，周六下午老地方见。",
+            "createdAt": "2026-12-29T21:15:00", "revision": 0, "recalled": false
+        ]
+    ]
+    private static let weReadBooksFixture: [Object] = [
+        [
+            "bookId": "book_design", "title": "设计心理学", "author": "唐纳德·诺曼",
+            "progress": 68, "readingTimeSec": 12600, "secret": false,
+            "readerLink": "https://weread.qq.com/web/reader/book_design"
+        ],
+        [
+            "bookId": "book_secret", "title": "个人随笔与思考录", "author": "阿林",
+            "progress": 42, "readingTimeSec": 6120, "secret": true
+        ],
+        [
+            "bookId": "book_clean", "title": "系统之美", "author": "德内拉·梅多斯",
+            "progress": 27, "readingTimeSec": 4500, "secret": false
+        ],
+        [
+            "bookId": "book_write", "title": "风格的要素", "author": "威廉·斯特伦克",
+            "progress": 91, "readingTimeSec": 8400, "secret": false
+        ]
+    ]
     private static let orcaReceiptData: (messages: [Object], conversions: [Object]) = {
         let msgs: [Object] = [
             [
@@ -219,14 +282,14 @@ final class FixtureProtocol: URLProtocol {
         ]
         return (msgs, convs)
     }()
-    private static var messages: [Object] = orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
+    private static var messages: [Object] = weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
          "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
-    ])
+    ]))
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
     private static let groupOrcaTwinScene: String = {
         let args = ProcessInfo.processInfo.arguments
@@ -694,7 +757,7 @@ final class FixtureProtocol: URLProtocol {
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
@@ -1025,6 +1088,69 @@ final class FixtureProtocol: URLProtocol {
             return (200, ["mode": "FULL", "revision": "rev-1"])
         case ("POST", "/api/conversations/presence/offline"):
             return (200, NSNull())
+        case ("GET", "/api/weread/binding"):
+            guard weReadFixture else {
+                return (200, ["bound": false, "shareReadingEnabled": false] as Object)
+            }
+            var data: Object = ["bound": weReadBound, "shareReadingEnabled": weReadShareEnabled]
+            if weReadBound {
+                data["keyHint"] = weReadKeyHint ?? "wrk-••••3f9a"
+                data["lastSyncedAt"] = "2026-12-29T21:05:00+08:00"
+            }
+            return (200, data)
+        case ("PUT", "/api/weread/binding"):
+            if let apiKey = json["apiKey"] as? String, !apiKey.trimmed.isEmpty {
+                weReadBound = true
+                weReadKeyHint = "wrk-••••" + String(apiKey.trimmed.suffix(4))
+            }
+            if let share = json["shareReadingEnabled"] as? Bool {
+                weReadShareEnabled = share
+            }
+            var data: Object = ["bound": weReadBound, "shareReadingEnabled": weReadShareEnabled]
+            if weReadBound {
+                data["keyHint"] = weReadKeyHint ?? "wrk-••••3f9a"
+                data["lastSyncedAt"] = "2026-12-29T21:18:00+08:00"
+            }
+            return (200, data)
+        case ("DELETE", "/api/weread/binding"):
+            weReadBound = false
+            weReadKeyHint = nil
+            weReadShareEnabled = false
+            return (200, NSNull())
+        case ("GET", "/api/weread/overview"):
+            let bars: [Object] = [
+                ["date": "2026-12-23", "label": "一", "durationSec": 1920],
+                ["date": "2026-12-24", "label": "二", "durationSec": 3480],
+                ["date": "2026-12-25", "label": "三", "durationSec": 1200],
+                ["date": "2026-12-26", "label": "四", "durationSec": 0],
+                ["date": "2026-12-27", "label": "五", "durationSec": 4320],
+                ["date": "2026-12-28", "label": "六", "durationSec": 3720],
+                ["date": "2026-12-29", "label": "日", "durationSec": 4080]
+            ]
+            return (200, [
+                "stale": false,
+                "error": NSNull(),
+                "weeklyDurationSec": 18720,
+                "weeklyCompareSec": 4320,
+                "weeklyActiveDays": 6,
+                "streakDays": 12,
+                "dailyBars": bars,
+                "shelfTotalCount": 42,
+                "ebookCount": 36,
+                "albumCount": 5,
+                "mpCount": 1,
+                "topBooks": [weReadBooksFixture[0]],
+                "books": weReadBooksFixture
+            ] as Object)
+        case ("POST", "/api/weread/import-file"):
+            let sourceId = json["sourceId"] as? String ?? ""
+            let matchedTitle = notes.first { ($0["id"] as? String) == sourceId }?["title"] as? String ?? "WAO 小记"
+            return (200, ["ok": true, "title": matchedTitle] as Object)
+        case ("POST", "/api/weread/share-quote"):
+            if (json["bookId"] as? String) == "book_secret" {
+                return (403, NSNull())
+            }
+            return (200, ["ok": true, "seq": messages.count + 1, "roomId": json["roomId"] ?? "chat"] as Object)
         case ("GET", "/api/conversations/contacts"):
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
@@ -1460,6 +1586,82 @@ final class FixtureProtocol: URLProtocol {
             return (200, list)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if method == "GET",
+           let match = path.wholeMatch(of: #/^\/api\/weread\/books\/([^\/]+)\/notes$/#) {
+            let bookId = String(match.1)
+            if bookId == "book_secret" {
+                return (200, [
+                    "book": weReadBooksFixture[1],
+                    "chapters": [
+                        [
+                            "chapterUid": "ch1",
+                            "chapterTitle": "第一章 · 安静的晨间笔记",
+                            "items": [
+                                [
+                                    "id": "sn1",
+                                    "type": "highlight",
+                                    "markText": "真正持久的专注，从来不是靠强制提醒，而是减少无意义的界面噪音。",
+                                    "thoughtText": "保留最需要的 5 个入口就足够了，剩下的交给呼吸感。",
+                                    "createdAt": "2026-12-28T08:40:00+08:00"
+                                ] as Object,
+                                [
+                                    "id": "sn2",
+                                    "type": "thought",
+                                    "markText": "把阅读摘录及时转成自己的行动或小记，才算真正读进去了。",
+                                    "createdAt": "2026-12-29T07:55:00+08:00"
+                                ] as Object
+                            ]
+                        ] as Object,
+                        [
+                            "chapterUid": "ch2",
+                            "chapterTitle": "第二章 · 慢读与回流",
+                            "items": [
+                                [
+                                    "id": "sn3",
+                                    "type": "highlight",
+                                    "markText": "零散的想法经过时间沉淀，会在某次写作里重新汇合。",
+                                    "createdAt": "2026-12-29T20:15:00+08:00"
+                                ] as Object
+                            ]
+                        ] as Object
+                    ]
+                ] as Object)
+            }
+            return (200, [
+                "book": weReadBooksFixture[0],
+                "chapters": [
+                    [
+                        "chapterUid": "ch1",
+                        "chapterTitle": "第 1 章 · 日用品的心理病理学",
+                        "items": [
+                            [
+                                "id": "dn1",
+                                "type": "highlight",
+                                "markText": "好的设计是无需解释的，坏的设计才需要贴满提示标签。",
+                                "thoughtText": "移动端界面尤其要克制视觉层次。",
+                                "createdAt": "2026-12-28T21:20:00+08:00"
+                            ] as Object
+                        ]
+                    ] as Object
+                ]
+            ] as Object)
+        }
+        if method == "GET",
+           let match = path.wholeMatch(of: #/^\/api\/weread\/peer\/([^\/]+)\/reading$/#) {
+            let memberId = String(match.1)
+            if weReadFixture && memberId == "peer" {
+                return (200, [
+                    "visible": true,
+                    "book": [
+                        "title": "设计心理学",
+                        "author": "唐纳德·诺曼",
+                        "progress": 68,
+                        "updatedAt": "2026-12-29T21:00:00+08:00"
+                    ] as Object
+                ] as Object)
+            }
+            return (200, ["visible": false, "book": NSNull()] as Object)
         }
         if method == "POST", path.hasPrefix("/api/lookup/"), path.hasSuffix("/retry") {
             let entry: Object = wordbook.first ?? [

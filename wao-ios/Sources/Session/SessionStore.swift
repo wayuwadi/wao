@@ -210,6 +210,11 @@ final class Workspace: ObservableObject {
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
     @Published private(set) var orcaSharedTargets: [OrcaSharedTarget] = []
+    // Memory-only WeRead state; plaintext API keys are never persisted or cached.
+    @Published private(set) var weReadBinding: WeReadBindingStatus?
+    @Published private(set) var weReadOverview: WeReadOverview?
+    @Published private(set) var weReadLoaded = false
+    var isWeReadBound: Bool { weReadBinding?.bound == true }
 
     private var inboxRequest = 0
     private var inboxEtag: String?
@@ -1888,5 +1893,102 @@ final class Workspace: ObservableObject {
         avatars.clearMemory()
         thumbnails.clearMemory()
         #endif
+    }
+
+    // MARK: - WeRead (weread-v1)
+
+    func refreshWeReadBinding() async {
+        guard network.isOnline else { return }
+        do {
+            let status = try await api.weReadBinding()
+            guard !Task.isCancelled else { return }
+            weReadBinding = status
+            if !status.bound {
+                weReadOverview = nil
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if error.isNotFoundError {
+                weReadBinding = WeReadBindingStatus(bound: false, keyHint: nil, shareReadingEnabled: false, lastSyncedAt: nil)
+                weReadOverview = nil
+            }
+        }
+        weReadLoaded = true
+    }
+
+    @discardableResult
+    func refreshWeReadOverview(refresh: Bool = false) async throws -> WeReadOverview {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后再刷新阅读书房")
+        }
+        let overview = try await api.weReadOverview(refresh: refresh)
+        guard !Task.isCancelled else { return overview }
+        weReadOverview = overview
+        return overview
+    }
+
+    func refreshWeReadSummaryIfBound() async {
+        await refreshWeReadBinding()
+        guard isWeReadBound, network.isOnline else { return }
+        if let overview = try? await api.weReadOverview(refresh: false), !Task.isCancelled {
+            weReadOverview = overview
+        }
+    }
+
+    @discardableResult
+    func bindWeRead(apiKey: String, shareReadingEnabled: Bool = true) async throws -> WeReadBindingStatus {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能连接微信读书")
+        }
+        let status = try await api.updateWeReadBinding(.bind(apiKey: apiKey, shareReadingEnabled: shareReadingEnabled))
+        weReadBinding = status
+        weReadLoaded = true
+        if status.bound {
+            if let overview = try? await api.weReadOverview(refresh: false) {
+                weReadOverview = overview
+            }
+        } else {
+            weReadOverview = nil
+        }
+        return status
+    }
+
+    @discardableResult
+    func setWeReadShareReadingEnabled(_ enabled: Bool) async throws -> WeReadBindingStatus {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能修改共享设置")
+        }
+        let status = try await api.updateWeReadBinding(.toggleShare(enabled: enabled))
+        weReadBinding = status
+        return status
+    }
+
+    func unbindWeRead() async throws {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能解除绑定")
+        }
+        try await api.unbindWeRead()
+        weReadBinding = WeReadBindingStatus(bound: false, keyHint: nil, shareReadingEnabled: false, lastSyncedAt: nil)
+        weReadOverview = nil
+        weReadLoaded = true
+    }
+
+    @discardableResult
+    func importNoteToWeRead(noteId: String) async throws -> WeReadImportFileResponse {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能送到微信读书")
+        }
+        let response = try await api.importToWeRead(sourceType: .note, sourceId: noteId)
+        guard response.ok else {
+            throw APIError.server("导入微信读书失败，请稍后重试")
+        }
+        return response
+    }
+
+    @discardableResult
+    func collectWeReadQuoteToNote(_ payload: WeReadQuoteCardPayload, roomId: String, seq: Int) async throws -> String {
+        let draft = WeReadPresentation.buildNoteDraft(fromQuote: payload, roomId: roomId, seq: seq)
+        let (_, synced) = try await saveNoteLocalFirst(draft)
+        return synced ? "已收藏到小记" : "已保存本机小记，联网后自动同步"
     }
 }

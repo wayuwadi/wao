@@ -27,6 +27,8 @@ struct MessageBubble: View {
     var onCancelTwin: ((String) -> Void)? = nil
     var onRetryTwin: ((String) -> Void)? = nil
     var onCopyTwin: (() -> Void)? = nil
+    var collectingWeReadQuote: Bool = false
+    var onCollectWeReadQuote: ((WeReadQuoteCardPayload) -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -157,6 +159,28 @@ struct MessageBubble: View {
                             guard !selecting, TextLinkParser.isSafeOpenableURL(url) else { return .discarded }
                             return .systemAction
                         })
+                        .background(
+                            BubbleLongPressTrigger(
+                                enabled: !selecting && !message.recalled && message.seq > 0
+                            ) {
+                                onOpenMenu?()
+                            }
+                        )
+                    } else if let weReadQuote = message.weReadQuotePayload {
+                        WeReadQuoteBubbleCard(
+                            seq: message.seq,
+                            payload: weReadQuote,
+                            collecting: collectingWeReadQuote,
+                            collected: conversions.contains(where: { $0.mine && $0.kind == .note && $0.status != "revoked" }),
+                            onCollect: { onCollectWeReadQuote?(weReadQuote) }
+                        )
+                        .overlay {
+                            if isActionHighlighted || (selecting && isSelected) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color.wao, lineWidth: 1.5)
+                            }
+                        }
+                        .allowsHitTesting(!selecting)
                         .background(
                             BubbleLongPressTrigger(
                                 enabled: !selecting && !message.recalled && message.seq > 0

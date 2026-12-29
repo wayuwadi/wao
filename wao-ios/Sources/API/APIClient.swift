@@ -1089,3 +1089,84 @@ extension APIClient {
         }
     }
 }
+
+// MARK: - WeRead (weread-v1) API
+
+extension APIClient {
+    func weReadBinding() async throws -> WeReadBindingStatus {
+        try await get("/api/weread/binding")
+    }
+
+    func updateWeReadBinding(_ request: WeReadBindingUpdateRequest) async throws -> WeReadBindingStatus {
+        if let apiKey = request.apiKey, apiKey.trimmed.isEmpty {
+            throw APIError.server("请输入微信读书 API Key")
+        }
+        guard request.apiKey != nil || request.shareReadingEnabled != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send("/api/weread/binding", method: .put, body: request)
+    }
+
+    func unbindWeRead() async throws {
+        _ = try await send("/api/weread/binding", method: .delete, as: EmptyResponse.self)
+    }
+
+    func weReadOverview(refresh: Bool = false) async throws -> WeReadOverview {
+        let flag = refresh ? "true" : "false"
+        return try await get("/api/weread/overview?refresh=\(flag)")
+    }
+
+    func weReadBookNotes(bookId: String, refresh: Bool = false) async throws -> WeReadBookNotes {
+        let trimmed = bookId.trimmed
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..",
+              !trimmed.contains("/"), !trimmed.contains("?"), !trimmed.contains("#"),
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) else {
+            throw APIError.invalidConfiguration
+        }
+        let flag = refresh ? "true" : "false"
+        return try await get("/api/weread/books/\(encoded)/notes?refresh=\(flag)")
+    }
+
+    func importToWeRead(sourceType: WeReadImportSourceType, sourceId: String) async throws -> WeReadImportFileResponse {
+        let trimmed = sourceId.trimmed
+        guard !trimmed.isEmpty else {
+            throw APIError.invalidConfiguration
+        }
+        let request = WeReadImportFileRequest(sourceType: sourceType, sourceId: trimmed)
+        return try await send("/api/weread/import-file", method: .post, body: request)
+    }
+
+    func weReadPeerReading(memberId: String) async throws -> WeReadPeerReading {
+        let trimmed = memberId.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,64}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await get("/api/weread/peer/\(trimmed)/reading")
+    }
+
+    @discardableResult
+    func shareWeReadQuote(_ request: WeReadShareQuoteRequest) async throws -> WeReadShareQuoteResponse {
+        guard !request.roomId.trimmed.isEmpty,
+              !request.bookId.trimmed.isEmpty,
+              !request.bookTitle.trimmed.isEmpty,
+              !request.quote.trimmed.isEmpty else {
+            throw APIError.invalidConfiguration
+        }
+        let payload = try JSONEncoder().encode(request)
+        let raw = try await load("/api/weread/share-quote", method: .post, payload: payload)
+        if let envelope = try? JSONDecoder().decode(Envelope<WeReadShareQuoteResponse>.self, from: raw) {
+            if envelope.code == 40400 { throw APIError.notFound }
+            guard envelope.code == 0 else { throw APIError.server(envelope.message ?? "分享金句失败") }
+            if let data = envelope.data { return data }
+        }
+        if let seqEnvelope = try? JSONDecoder().decode(Envelope<Int>.self, from: raw) {
+            if seqEnvelope.code == 40400 { throw APIError.notFound }
+            guard seqEnvelope.code == 0 else { throw APIError.server(seqEnvelope.message ?? "分享金句失败") }
+            if let seq = seqEnvelope.data {
+                return WeReadShareQuoteResponse(ok: true, seq: seq, roomId: request.roomId)
+            }
+        }
+        _ = try decode(raw, as: EmptyResponse.self)
+        return WeReadShareQuoteResponse(ok: true, seq: nil, roomId: request.roomId)
+    }
+}
