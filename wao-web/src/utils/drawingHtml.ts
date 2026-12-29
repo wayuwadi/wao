@@ -109,3 +109,34 @@ export function renderHtmlEmbed(element: ExcalidrawEmbeddableElement, state: App
   return createElement(HtmlFrame, { key: link, link, page: readHtmlPage(element),
     active: active?.element.id === element.id && active.state === 'active' })
 }
+
+function SharedHtmlFrame({ link, page, active }: { link: string; page: HtmlPage; active: boolean }) {
+  const [started, setStarted] = useState<string>()
+  const content = page.source
+  const interactive = active || started === content
+  useEffect(() => { if (active) setStarted(content) }, [active, content])
+  const srcDoc = useMemo(() => htmlDocument(page.source, interactive, new URL(link).hash),
+    [page.source, interactive, link])
+  const className = active ? 'excalidraw__embeddable wao-html-active' : 'excalidraw__embeddable'
+  return createElement('iframe', {
+    className,
+    title: page.name || 'HTML',
+    sandbox: interactive ? 'allow-scripts' : '',
+    referrerPolicy: 'no-referrer',
+    key: interactive ? 'live' : 'preview',
+    srcDoc,
+  })
+}
+
+export function renderSharedHtmlEmbed(element: ExcalidrawEmbeddableElement, state: AppState) {
+  const link = htmlAddress(element.link ?? '')
+  const page = link && isLocalHtml(link) ? readHtmlPage(element) : undefined
+  if (!page) return createElement('div', { className: 'wao-html-hint' }, '此嵌入内容未在公开分享中开放')
+  const active = state.activeEmbeddable
+  return createElement(SharedHtmlFrame, {
+    key: link,
+    link,
+    page,
+    active: active?.element.id === element.id && active.state === 'active',
+  })
+}

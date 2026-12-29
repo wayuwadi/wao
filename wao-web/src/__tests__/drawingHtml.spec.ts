@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import type { AppState } from '@excalidraw/excalidraw/types'
 import type { ExcalidrawEmbeddableElement } from '@excalidraw/excalidraw/element/types'
 import DrawingHtmlDialog from '@/components/drawings/DrawingHtmlDialog.vue'
-import { htmlAddress, localHtmlLink, persistedEmbed, readHtmlPage, renderHtmlEmbed } from '@/utils/drawingHtml'
+import { htmlAddress, localHtmlLink, persistedEmbed, readHtmlPage, renderHtmlEmbed, renderSharedHtmlEmbed } from '@/utils/drawingHtml'
 
 const page = { name: 'demo.html', source: '<h1 id="C01">示例</h1><script>document.title = location.hash</script>' }
 const embed = { id: 'a', type: 'embeddable', link: localHtmlLink('#C01'), customData: { waoHtml: page } } as unknown as ExcalidrawEmbeddableElement
@@ -50,6 +50,40 @@ describe('HTML 画板', () => {
       const html = host.querySelector('iframe')!.srcdoc
       expect(html).toContain('location.hash="#C01"')
       expect(html.indexOf('location.hash=')).toBeLessThan(html.indexOf('<h1'))
+    } finally { root.unmount() }
+  })
+  it('公开只读渲染仅允许隔离沙箱 srcdoc，禁止 allow-same-origin 与外链 iframe', async () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    try {
+      const renderShared = (el: ExcalidrawEmbeddableElement, active: boolean) =>
+        flushSync(() => root.render(renderSharedHtmlEmbed(el, {
+          activeEmbeddable: active ? { element: el, state: 'active' } : null,
+        } as AppState)))
+
+      renderShared(embed, false)
+      await vi.waitFor(() => expect(host.querySelector('iframe')?.getAttribute('sandbox')).toBe(''))
+      const preview = host.querySelector('iframe')!
+      expect(preview.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(preview.hasAttribute('src')).toBe(false)
+      expect(preview.getAttribute('sandbox')).not.toContain('allow-same-origin')
+      expect(preview.srcdoc).toContain(`default-src 'none'`)
+      expect(preview.srcdoc).toContain(`script-src 'none'`)
+
+      renderShared(embed, true)
+      await vi.waitFor(() => expect(host.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-scripts'))
+      const activeFrame = host.querySelector('iframe')!
+      expect(activeFrame.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(activeFrame.hasAttribute('src')).toBe(false)
+      expect(activeFrame.getAttribute('sandbox')).toBe('allow-scripts')
+      expect(activeFrame.getAttribute('sandbox')).not.toContain('allow-same-origin')
+      expect(activeFrame.srcdoc).toContain('location.hash="#C01"')
+
+      const external = { id: 'ext', type: 'embeddable', link: 'https://example.test/page', customData: {} } as unknown as ExcalidrawEmbeddableElement
+      renderShared(external, true)
+      expect(host.querySelector('iframe')).toBeNull()
+      expect(host.textContent).toContain('此嵌入内容未在公开分享中开放')
+      expect(host.textContent).not.toContain('导入 HTML')
     } finally { root.unmount() }
   })
 })

@@ -255,6 +255,48 @@ class DrawingPublicShareHttpTest {
                 .andExpect(jsonPath("$.data.scene.elements[1].customData.waoTextStyle.runs").doesNotExist());
     }
 
+    @Test void embeddedLocalHtmlSurvivesSharingWhileExternalEmbedsAndPrivateDataStayStripped() throws Exception {
+        db.update("UPDATE drawing_file SET scene_json=? WHERE id='personal'", """
+                {"elements":[
+                  {"id":"html-card","type":"embeddable","x":100,"y":120,"width":720,"height":480,
+                   "link":"https://wao-html.invalid/page#C01",
+                   "customData":{"privateNote":"drop-me","waoHtml":{"name":"维修时序图.html","source":"<section id=\\"C01\\">维修链路</section>","secret":"drop-me"}}},
+                  {"id":"legacy-file","type":"embeddable","x":860,"y":120,"width":400,"height":300,
+                   "link":"file:///Users/owner/private/flow.html#step2",
+                   "customData":{"waoHtml":{"name":"flow.html","source":"<p>step2</p>"}}},
+                  {"id":"external-with-html","type":"embeddable","link":"https://evil.test/page",
+                   "customData":{"waoHtml":{"name":"x.html","source":"<p>bad</p>"}}},
+                  {"id":"empty-html","type":"embeddable","link":"https://wao-html.invalid/page",
+                   "customData":{"waoHtml":{"name":"empty.html","source":"   "}}},
+                  {"id":"raw-iframe","type":"iframe","customData":{"generationData":{"status":"done","html":"<p>magic</p>"}}}
+                ],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}
+                """);
+        var created = create("7d");
+        String token = created.path("token").asText();
+
+        String body = mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token).param("preview", "true"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(jsonPath("$.data.scene.elements.length()").value(2))
+                .andExpect(jsonPath("$.data.scene.elements[0].id").value("html-card"))
+                .andExpect(jsonPath("$.data.scene.elements[0].type").value("embeddable"))
+                .andExpect(jsonPath("$.data.scene.elements[0].link").value("https://wao-html.invalid/page#C01"))
+                .andExpect(jsonPath("$.data.scene.elements[0].customData.waoHtml.name").value("维修时序图.html"))
+                .andExpect(jsonPath("$.data.scene.elements[0].customData.waoHtml.source").value("<section id=\"C01\">维修链路</section>"))
+                .andExpect(jsonPath("$.data.scene.elements[0].customData.waoHtml.secret").doesNotExist())
+                .andExpect(jsonPath("$.data.scene.elements[0].customData.privateNote").doesNotExist())
+                .andExpect(jsonPath("$.data.scene.elements[1].id").value("legacy-file"))
+                .andExpect(jsonPath("$.data.scene.elements[1].link").value("https://wao-html.invalid/page#step2"))
+                .andExpect(jsonPath("$.data.scene.elements[1].customData.waoHtml.name").value("flow.html"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("Users/owner/private", "evil.test", "drop-me", "raw-iframe", "magic");
+
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, "ds_" + "z".repeat(43))).andExpect(status().isNotFound());
+        mvc.perform(delete(MANAGE + "/" + created.path("id").asText()).header(SESSION, "owner")).andExpect(status().isOk());
+        mvc.perform(get(PUBLIC).header(TOKEN_HEADER, token)).andExpect(status().isNotFound());
+    }
+
     @Test void digestOnlyLinksStillOpenAndCanBeRevokedWithoutReturningAnAddress() throws Exception {
         var created = create("permanent");
         var id = created.path("id").asText();
