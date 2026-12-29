@@ -742,6 +742,24 @@ function jumpTranscriptMatch(delta: -1 | 1) {
 }
 
 // -------- Mac waoVoiceSync Bridge --------
+const showMacShortcutHint = computed(() =>
+  Boolean(hasMacBridge.value && macSyncStatus.value?.directoryFound),
+)
+
+const emptyListDescription = computed(() =>
+  showMacShortcutHint.value
+    ? '按 Fn + A 唤起微信输入法开始录音，定稿后自动静默同步至此处，或点右上角「导入」手动添加。'
+    : '在 Mac 端开启微信输入法自动同步，或点击右上角「导入」粘贴转写原文 / 导入 JSON。',
+)
+
+const detailEmptyDescription = computed(() => {
+  if (detailError.value) return detailError.value
+  if (showMacShortcutHint.value && !recordings.value.length && folders.value.length > 0) {
+    return emptyListDescription.value
+  }
+  return '默认私密仅本人可见，支持原版交互沙箱留底、WAO 5 类定制分析卡片、防覆盖可编辑文档与一键归档知识库。'
+})
+
 const isMacSyncing = computed(() => {
   const status = macSyncStatus.value
   if (!status?.directoryFound) return false
@@ -977,6 +995,19 @@ onBeforeUnmount(() => {
               {{ macSyncStatus?.enabled && macSyncStatus?.directoryFound ? '暂停' : '开启' }}
             </button>
           </div>
+          <div
+            v-if="showMacShortcutHint"
+            class="mac-shortcut-hint"
+            data-testid="mac-voice-shortcut-hint"
+          >
+            <span class="mac-shortcut-keys">按<kbd>Fn</kbd>+<kbd>A</kbd></span>
+            <span
+              class="mac-shortcut-desc"
+              :title="macSyncStatus?.enabled ? '开始录音，定稿自动同步' : '开始录音（同步已暂停）'"
+            >
+              {{ macSyncStatus?.enabled ? '开始录音，定稿自动同步' : '开始录音（同步已暂停）' }}
+            </span>
+          </div>
           <div v-if="macSyncStatus?.error" class="mac-sync-error" role="status" :title="macSyncStatus.error">
             {{ macSyncStatus.error }}
           </div>
@@ -1199,7 +1230,7 @@ onBeforeUnmount(() => {
             v-if="!recordings.length && !folders.length"
             icon="ri-mic-line"
             title="还没有录音纪要"
-            description="在 Mac 端开启微信输入法自动同步，或点击右上角「导入」粘贴转写原文 / 导入 JSON。"
+            :description="emptyListDescription"
           >
             <template #actions>
               <WaoButton variant="primary" size="small" @click="importOpen = true">
@@ -1221,7 +1252,7 @@ onBeforeUnmount(() => {
         v-if="!detail && !loadingDetail"
         icon="ri-mic-line"
         :title="detailError ? '加载失败' : '选择或导入一条录音纪要'"
-        :description="detailError || '默认私密仅本人可见，支持原版交互沙箱留底、WAO 5 类定制分析卡片、防覆盖可编辑文档与一键归档知识库。'"
+        :description="detailEmptyDescription"
       >
         <template #actions>
           <WaoButton v-if="detailError && activeId" variant="secondary" @click="selectRecording(activeId)">
@@ -1661,6 +1692,50 @@ onBeforeUnmount(() => {
 .mac-rescan-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.mac-shortcut-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--wao-divider);
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.mac-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  color: var(--wao-text-2);
+}
+
+.mac-shortcut-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--wao-line-strong);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.45;
+}
+
+.mac-shortcut-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mac-sync-error {
