@@ -62,6 +62,9 @@ describe("directMediaBridge", () => {
       if (cmd === "direct_media_set_trusted_origin") {
         return true;
       }
+      if (cmd === "direct_media_set_fullscreen") {
+        return Boolean(args?.fullscreen);
+      }
       throw new Error(`unexpected cmd: ${cmd}`);
     });
 
@@ -79,6 +82,18 @@ describe("directMediaBridge", () => {
     expect(typeof api.stopScreenCapture).toBe("function");
     expect(typeof api.openPrivacySettings).toBe("function");
     expect(typeof api.onSystemStopRequested).toBe("function");
+    expect(typeof api.setWindowFullscreen).toBe("function");
+    expect(typeof api.onFullscreenChanged).toBe("function");
+
+    await expect(api.setWindowFullscreen?.(true)).resolves.toBe(true);
+    expect(calls.find((c) => c.cmd === "direct_media_set_fullscreen")?.args).toEqual({
+      fullscreen: true,
+    });
+    const fsEvents: boolean[] = [];
+    const unsubFs = api.onFullscreenChanged?.((fs) => fsEvents.push(fs));
+    controller.handleFullscreenChanged(false);
+    expect(fsEvents).toEqual([false]);
+    unsubFs?.();
 
     await expect(api.getCapabilities()).resolves.toEqual({
       nativeScreenCapture: true,
@@ -479,6 +494,10 @@ describe("directMediaBridge", () => {
       if (url === "/_wao_bridge/direct_media_open_privacy_settings") {
         return jsonResponse({ code: 0, data: true });
       }
+      if (url === "/_wao_bridge/direct_media_set_fullscreen") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { fullscreen?: boolean };
+        return jsonResponse({ code: 0, data: Boolean(parsed.fullscreen) });
+      }
       return jsonResponse({ code: 404, message: "not found" }, 404);
     });
 
@@ -530,6 +549,17 @@ describe("directMediaBridge", () => {
         }),
       );
       expect(stops).toEqual(["lock"]);
+
+      await expect(controller.api.setWindowFullscreen?.(true)).resolves.toBe(true);
+      const fsChanges: boolean[] = [];
+      const unsubFs = controller.api.onFullscreenChanged?.((fs) => fsChanges.push(fs));
+      window.dispatchEvent(
+        new CustomEvent("wao-direct-media-fullscreen-changed", {
+          detail: { fullscreen: false },
+        }),
+      );
+      expect(fsChanges).toEqual([false]);
+      unsubFs?.();
 
       await controller.api.stopScreenCapture("cap-chat-1");
       unsubFrame();

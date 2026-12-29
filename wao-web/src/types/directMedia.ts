@@ -20,6 +20,7 @@ export type DirectMediaSystemStopReason = 'sleep' | 'lock' | 'window-close' | 'l
 
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean
+  nativeWindowFullscreen?: boolean
   cameraPermission?: string
   /** Mac PR #359 起提供：granted / denied / prompt / restricted。 */
   microphonePermission?: string
@@ -67,6 +68,8 @@ export interface WaoDirectMediaBridge {
   stopScreenCapture(captureId?: string): Promise<void>
   openPrivacySettings(kind: DirectMediaPrivacyKind): Promise<void>
   onSystemStopRequested(cb: (reason: DirectMediaSystemStopReason) => void): () => void
+  setWindowFullscreen?(fullscreen: boolean): Promise<boolean>
+  onFullscreenChanged?(cb: (fullscreen: boolean) => void): () => void
 }
 
 declare global {

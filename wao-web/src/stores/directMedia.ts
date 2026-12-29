@@ -29,11 +29,14 @@ import { confirmDialog } from '@/composables/confirmAction'
 import { toast } from '@/composables/toast'
 import {
   canOpenPrivacySettings,
+  canSetNativeWindowFullscreen,
   detectNativeScreenCapture,
   listNativeScreenSources,
+  listenNativeFullscreenChanged,
   listenSystemStop,
   openPrivacySettings,
   readDirectMediaCapabilities,
+  setNativeWindowFullscreen,
   startNativeScreenCapture,
   type NativeScreenCapture,
 } from '@/services/directMediaBridge'
@@ -253,8 +256,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const stageZoom = ref<StageZoom>(100)
   const stagePan = ref({ x: 0, y: 0 })
   const stageFullscreen = ref(false)
-  const chatDrawerOpen = ref(true)
+  const chatDrawerOpen = ref(false)
   const devicePanelOpen = ref(false)
+  const nativeWindowFullscreenCap = ref<boolean | undefined>(undefined)
+  let nativeWindowFullscreenActive = false
+  let suppressNativeFullscreenSync = false
   const reactions = ref<FloatingReaction[]>([])
   const notice = ref<DirectMediaNotice | null>(null)
   const picker = ref<ScreenPickerState>({
@@ -1328,7 +1334,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
   function toggleStageFullscreen(value = !stageFullscreen.value) {
     stageFullscreen.value = value && !!screenOwner.value
     if (stageFullscreen.value) {
-      chatDrawerOpen.value = true
+      chatDrawerOpen.value = false
       stageFloating.value = false
     }
   }
@@ -1467,6 +1473,23 @@ export const useDirectMedia = defineStore('directMedia', () => {
     void stopAll(reason)
     toast(SYSTEM_STOP_TEXT[reason] ?? '已停止摄像头与共享', 'ri-video-off-line')
   })
+  const stopFullscreenListener = listenNativeFullscreenChanged((fullscreen) => {
+    if (!fullscreen) {
+      nativeWindowFullscreenActive = false
+      if (stageFullscreen.value) {
+        suppressNativeFullscreenSync = true
+        stageFullscreen.value = false
+        suppressNativeFullscreenSync = false
+      }
+    }
+  })
+  if (canSetNativeWindowFullscreen()) {
+    void readDirectMediaCapabilities().then((caps) => {
+      if (typeof caps.nativeWindowFullscreen === 'boolean') {
+        nativeWindowFullscreenCap.value = caps.nativeWindowFullscreen
+      }
+    })
+  }
   const onPageHide = () => {
     if (engaged.value || cameraTrack.value || screenTrack.value || micTrack.value) void stopAll('unload')
   }
@@ -1488,7 +1511,27 @@ export const useDirectMedia = defineStore('directMedia', () => {
     (owner, previous) => {
       if (owner === previous) return
       stageFocusRequest.value = 'screen'
-      if (!owner) stageFloating.value = false
+      if (!owner) {
+        stageFloating.value = false
+        stageFullscreen.value = false
+      }
+    },
+    { flush: 'sync' },
+  )
+
+  watch(
+    stageFullscreen,
+    (next, previous) => {
+      if (next === previous || suppressNativeFullscreenSync) return
+      if (next) {
+        if (canSetNativeWindowFullscreen() && nativeWindowFullscreenCap.value !== false) {
+          nativeWindowFullscreenActive = true
+          void setNativeWindowFullscreen(true)
+        }
+      } else if (nativeWindowFullscreenActive) {
+        nativeWindowFullscreenActive = false
+        void setNativeWindowFullscreen(false)
+      }
     },
     { flush: 'sync' },
   )
@@ -1521,6 +1564,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stopSignalPolling()
     unsubscribeEvents()
     stopSystemListener()
+    stopFullscreenListener()
     if (poller !== undefined) clearInterval(poller)
     poller = undefined
     if (typeof window !== 'undefined') {

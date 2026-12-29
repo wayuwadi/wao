@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 #[cfg(target_os = "macos")]
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Condvar, Mutex, OnceLock, RwLock,
@@ -392,6 +393,8 @@ impl SystemStopReason {
 #[serde(rename_all = "camelCase")]
 pub struct DirectMediaCapabilities {
     pub native_screen_capture: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_window_fullscreen: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_permission: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -702,11 +705,15 @@ type FrameCallbackFn = extern "C" fn(
 );
 #[cfg(target_os = "macos")]
 type StreamStoppedCallbackFn = extern "C" fn(*const libc::c_char, *const libc::c_char);
+#[cfg(target_os = "macos")]
+type FullscreenChangedCallbackFn = extern "C" fn(libc::c_int);
 
 #[cfg(target_os = "macos")]
 extern "C" {
     fn wao_direct_media_install_ui_delegate(view: *mut std::ffi::c_void, checker: OriginCheckFn);
     fn wao_direct_media_install_lifecycle_observer(cb: LifecycleCallbackFn);
+    fn wao_set_fullscreen_changed_callback(cb: FullscreenChangedCallbackFn);
+    fn wao_set_fullscreen_immersive(view: *mut std::ffi::c_void, immersive: libc::c_int);
     fn wao_direct_media_get_capabilities() -> *mut libc::c_char;
     fn wao_direct_media_open_privacy_settings(kind: libc::c_int) -> libc::c_int;
     fn wao_direct_media_list_sources() -> *mut libc::c_char;
@@ -926,11 +933,97 @@ fn runtime_manager() -> &'static ScreenCaptureManager<NativeCaptureBackend, Taur
     RUNTIME_MANAGER.get_or_init(|| ScreenCaptureManager::new(NativeCaptureBackend, TauriEventSink))
 }
 
+#[derive(Default)]
+pub struct FullscreenStateTracker {
+    was_fullscreen_by_window: Mutex<HashMap<String, bool>>,
+}
+
+impl FullscreenStateTracker {
+    /// Records `currently_fullscreen` on initial entry into immersive stage fullscreen.
+    /// Returns true if the native window itself needs to enter macOS fullscreen.
+    pub fn enter(&self, label: &str, currently_fullscreen: bool) -> bool {
+        if let Ok(mut map) = self.was_fullscreen_by_window.lock() {
+            map.entry(label.to_owned()).or_insert(currently_fullscreen);
+        }
+        !currently_fullscreen
+    }
+
+    /// Leaves immersive stage fullscreen for `label`.
+    /// Returns true only when this window was NOT fullscreen before entering immersive mode.
+    pub fn exit(&self, label: &str) -> bool {
+        if let Ok(mut map) = self.was_fullscreen_by_window.lock() {
+            match map.remove(label) {
+                Some(was_fs) => !was_fs,
+                None => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&self, label: &str) {
+        if let Ok(mut map) = self.was_fullscreen_by_window.lock() {
+            map.remove(label);
+        }
+    }
+
+    pub fn take_all(&self) -> Vec<(String, bool)> {
+        if let Ok(mut map) = self.was_fullscreen_by_window.lock() {
+            map.drain().collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+static FULLSCREEN_TRACKER: OnceLock<FullscreenStateTracker> = OnceLock::new();
+
+fn fullscreen_tracker() -> &'static FullscreenStateTracker {
+    FULLSCREEN_TRACKER.get_or_init(FullscreenStateTracker::default)
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_native_fullscreen_changed(fullscreen: libc::c_int) {
+    let is_fs = fullscreen != 0;
+    if !is_fs {
+        fullscreen_tracker().clear("main");
+    }
+    if let Some(app) = MEDIA_APP.get() {
+        let payload = json!({ "fullscreen": is_fs });
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.emit("direct-media-fullscreen-changed", &payload);
+        }
+    }
+}
+
+fn restore_all_immersive_fullscreen() {
+    let entries = fullscreen_tracker().take_all();
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(app) = MEDIA_APP.get() {
+            for (label, was_fs) in entries {
+                if let Some(win) = app.get_webview_window(&label) {
+                    let _ = win.with_webview(|view| unsafe {
+                        wao_set_fullscreen_immersive(view.inner(), 0);
+                    });
+                    if !was_fs && win.is_fullscreen().unwrap_or(false) {
+                        let _ = win.set_fullscreen(false);
+                    }
+                }
+            }
+        }
+        super::chat_bridge::notify_direct_media_fullscreen(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = entries;
+}
+
 pub fn init_runtime(app: AppHandle) {
     let _ = MEDIA_APP.set(app);
     #[cfg(target_os = "macos")]
     unsafe {
         wao_direct_media_install_lifecycle_observer(on_native_lifecycle_event);
+        wao_set_fullscreen_changed_callback(on_native_fullscreen_changed);
     }
 }
 
@@ -940,10 +1033,12 @@ pub unsafe fn install_main_ui_delegate(webview_ptr: *mut std::ffi::c_void) {
 }
 
 pub fn on_system_stop(reason: SystemStopReason) {
+    restore_all_immersive_fullscreen();
     runtime_manager().trigger_system_stop(reason);
 }
 
 pub fn on_app_exit() {
+    restore_all_immersive_fullscreen();
     let _ = runtime_manager().stop_capture(None);
 }
 
@@ -966,6 +1061,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
         }
         DirectMediaCapabilities {
             native_screen_capture: false,
+            native_window_fullscreen: Some(true),
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -975,6 +1071,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
     {
         DirectMediaCapabilities {
             native_screen_capture: false,
+            native_window_fullscreen: Some(false),
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1068,6 +1165,7 @@ pub fn direct_media_capabilities(
     if require_logged_in_session(state.inner()).is_err() {
         return Ok(DirectMediaCapabilities {
             native_screen_capture: false,
+            native_window_fullscreen: None,
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1136,6 +1234,47 @@ pub fn direct_media_set_trusted_origin(
         return Err("仅主窗口可同步可信服务源".into());
     }
     update_trusted_server_origin(&origin)
+}
+
+#[tauri::command]
+pub fn direct_media_set_fullscreen(
+    window: WebviewWindow,
+    fullscreen: bool,
+) -> Result<bool, String> {
+    require_trusted_media_window(&window)?;
+    #[cfg(target_os = "macos")]
+    {
+        let label = window.label().to_owned();
+        if fullscreen {
+            let currently_fs = window.is_fullscreen().unwrap_or(false);
+            let should_enter = fullscreen_tracker().enter(&label, currently_fs);
+            let _ = window.with_webview(|view| unsafe {
+                wao_set_fullscreen_immersive(view.inner(), 1);
+            });
+            if should_enter {
+                window
+                    .set_fullscreen(true)
+                    .map_err(|e| format!("进入系统全屏失败：{e}"))?;
+            }
+            Ok(true)
+        } else {
+            let should_exit = fullscreen_tracker().exit(&label);
+            let _ = window.with_webview(|view| unsafe {
+                wao_set_fullscreen_immersive(view.inner(), 0);
+            });
+            if should_exit && window.is_fullscreen().unwrap_or(false) {
+                window
+                    .set_fullscreen(false)
+                    .map_err(|e| format!("退出系统全屏失败：{e}"))?;
+            }
+            Ok(false)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = fullscreen;
+        Ok(false)
+    }
 }
 
 // ============================================================================
@@ -1659,5 +1798,25 @@ mod tests {
             "unexpected decoded center RGB {:?} (expected near [220, 180, 40, 255])",
             center_rgba
         );
+    }
+
+    #[test]
+    fn fullscreen_state_tracker_preserves_preexisting_window_fullscreen() {
+        let tracker = FullscreenStateTracker::default();
+        // Window was NOT fullscreen: enter should request fullscreen, repeated enter preserves false, exit restores windowed.
+        assert!(tracker.enter("main", false));
+        assert!(!tracker.enter("main", true));
+        assert!(tracker.exit("main"));
+        // Redundant exit is a no-op.
+        assert!(!tracker.exit("main"));
+
+        // Window was ALREADY fullscreen: enter should not toggle, exit should NOT kick user out of fullscreen.
+        assert!(!tracker.enter("main", true));
+        assert!(!tracker.exit("main"));
+
+        // System exit clears tracking.
+        assert!(tracker.enter("chat-1", false));
+        tracker.clear("chat-1");
+        assert!(!tracker.exit("chat-1"));
     }
 }

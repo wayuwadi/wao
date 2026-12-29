@@ -9,11 +9,11 @@
 }
 
 /*
- * 全屏看屏：私聊线程铺满聊天工作区（.im 为容器，fixed 以其为包含块），
- * 共享舞台占据左侧，原聊天记录与输入框作为右侧可折叠抽屉继续使用。
+ * 全屏看屏：共享舞台通过 Teleport 脱离 .im 包含块铺满 100vw×100dvh；
+ * 按需展开「边看边聊」时，原私聊线程以右侧抽屉展示，不与主画面重叠。
  */
 .im-thread.dm-immersive {
-  --dm-drawer-width: min(400px, 42%);
+  --dm-drawer-width: min(360px, 40vw);
   position: fixed;
   inset: 0;
   z-index: 40;
@@ -21,7 +21,10 @@
 }
 
 .im-thread.dm-immersive.dm-drawer-open {
-  padding-left: calc(100% - var(--dm-drawer-width));
+  left: auto;
+  right: 0;
+  width: var(--dm-drawer-width);
+  padding-left: 0;
 }
 
 .im-thread.dm-immersive:not(.dm-drawer-open) > :not(.dm-stage) {

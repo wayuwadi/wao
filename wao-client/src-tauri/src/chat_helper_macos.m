@@ -546,6 +546,8 @@ static BOOL WaoOriginMatchesTrusted(
 @property(nonatomic, strong) id screenLockObserver;
 @property(nonatomic) NSTimeInterval activatingUntil;
 @property(nonatomic) BOOL desiredFloating;
+@property(nonatomic) BOOL dmImmersiveFullscreen;
+@property(nonatomic) BOOL dmWasWindowFullscreen;
 @property(nonatomic) pid_t returnPid;
 @end
 
@@ -896,6 +898,11 @@ static NSColor *ColorFromHexString(NSString *raw) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self applyFloatingMode:enableFloating];
                 });
+            } else if ([line isEqualToString:@"FULLSCREEN:1"] || [line isEqualToString:@"FULLSCREEN:0"]) {
+                BOOL enableFullscreen = [line isEqualToString:@"FULLSCREEN:1"];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self applyDirectMediaFullscreen:enableFullscreen];
+                });
             } else if ([line isEqualToString:@"RESTORE-FOCUS"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self rememberReturnAppWithHintPid:0];
@@ -1081,9 +1088,39 @@ static NSColor *ColorFromHexString(NSString *raw) {
     [self startStdinControlLoop];
 }
 
+- (void)applyDirectMediaFullscreen:(BOOL)enableFullscreen {
+    if (!self.window) {
+        return;
+    }
+    BOOL currentlyFullscreen = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (enableFullscreen) {
+        if (!self.dmImmersiveFullscreen) {
+            self.dmWasWindowFullscreen = currentlyFullscreen;
+            self.dmImmersiveFullscreen = YES;
+        }
+        if (!currentlyFullscreen) {
+            [self.window toggleFullScreen:nil];
+        }
+    } else {
+        BOOL shouldExit = self.dmImmersiveFullscreen && !self.dmWasWindowFullscreen;
+        self.dmImmersiveFullscreen = NO;
+        self.dmWasWindowFullscreen = NO;
+        if (shouldExit && currentlyFullscreen) {
+            [self.window toggleFullScreen:nil];
+        }
+    }
+}
+
 - (void)windowDidExitFullScreen:(NSNotification *)notification {
     if (notification.object == self.window) {
+        self.dmImmersiveFullscreen = NO;
+        self.dmWasWindowFullscreen = NO;
         [self applyFloatingMode:self.desiredFloating];
+        if (self.webView) {
+            [self.webView evaluateJavaScript:
+                @"window.dispatchEvent(new CustomEvent('wao-direct-media-fullscreen-changed', { detail: { fullscreen: false } })); void 0"
+                           completionHandler:nil];
+        }
     }
 }
 

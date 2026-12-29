@@ -202,6 +202,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
       window.waoDirectMedia = chatDirectMedia.api
       void listen('direct-media-frame', event => chatDirectMedia.handleFrame(event.payload)).catch(() => {})
       void listen('direct-media-system-stop', event => chatDirectMedia.handleSystemStop(event.payload?.reason)).catch(() => {})
+      void listen('direct-media-fullscreen-changed', event => chatDirectMedia.handleFullscreenChanged(event.payload?.fullscreen)).catch(() => {})
     }
   }
   const target = new URLSearchParams()

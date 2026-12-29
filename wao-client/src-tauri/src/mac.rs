@@ -3098,6 +3098,7 @@ pub fn run() {
             direct_media::direct_media_stop_capture,
             direct_media::direct_media_open_privacy_settings,
             direct_media::direct_media_set_trusted_origin,
+            direct_media::direct_media_set_fullscreen,
             notification_sound::play_notification_sound,
             notification_sound::set_notification_sound_preference,
         ])

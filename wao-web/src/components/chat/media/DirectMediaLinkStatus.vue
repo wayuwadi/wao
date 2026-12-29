@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 import { useDirectMedia } from '@/stores/directMedia'
 import { DIRECT_MEDIA_CANDIDATE_TYPES, type DirectMediaCandidateType, type DirectMediaLinkPhase } from '@/types/directMedia'
@@ -18,6 +18,8 @@ const props = withDefaults(
 const media = useDirectMedia()
 const diagButton = ref<HTMLButtonElement>()
 const diagOpen = ref(false)
+const emit = defineEmits<{ 'diag-open-change': [open: boolean] }>()
+watch(diagOpen, (open) => emit('diag-open-change', open))
 
 const PHASE_TEXT: Record<DirectMediaLinkPhase, string> = {
   idle: '',

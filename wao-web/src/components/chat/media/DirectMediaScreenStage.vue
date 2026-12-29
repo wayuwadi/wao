@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { canSetNativeWindowFullscreen } from '@/services/directMediaBridge'
 import { STAGE_ZOOMS, useDirectMedia, type StageFocus, type StageZoom } from '@/stores/directMedia'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
@@ -9,18 +10,70 @@ import DirectMediaVideo from './DirectMediaVideo.vue'
 import { useStageTiles } from './stageTiles'
 import './directMedia.css'
 
+const CHROME_IDLE_MS = 2_500
+
+type PipCorner = 'br' | 'bl' | 'tr' | 'tl'
+type FullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void
+}
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null
+  webkitExitFullscreen?: () => Promise<void> | void
+}
+
 const props = defineProps<{ roomId: string; peerName: string }>()
 const media = useDirectMedia()
+const stageEl = ref<HTMLElement>()
 const viewport = ref<HTMLElement>()
+const pipsEl = ref<HTMLElement>()
 const deviceButton = ref<HTMLButtonElement>()
 const dragging = ref(false)
+const diagOpen = ref(false)
+const chromeVisible = ref(true)
+const focusInChrome = ref(false)
+const pipCorner = ref<PipCorner>('br')
+const pipDragging = ref(false)
+const pipDragPos = ref<{ x: number; y: number } | null>(null)
 let dragStart: { x: number; y: number; panX: number; panY: number; pointerId: number } | null = null
+let pipDrag: {
+  pointerId: number
+  startX: number
+  startY: number
+  dx: number
+  dy: number
+  moved: boolean
+} | null = null
+let suppressPipClick = false
+let chromeTimer: ReturnType<typeof setTimeout> | undefined
+let browserFullscreenOwned = false
 
 const active = computed(() => media.isActiveRoom(props.roomId))
 const owner = computed(() => (active.value ? media.screenOwner : null))
 // 整个工作区收进悬浮小窗时释出聊天区，停靠舞台不再渲染。
 const show = computed(() => owner.value !== null && !media.stageFloating)
 const immersive = computed(() => show.value && media.stageFullscreen)
+const chromePinned = computed(
+  () =>
+    !immersive.value ||
+    media.devicePanelOpen ||
+    media.chatDrawerOpen ||
+    !!media.notice ||
+    media.mutedSpeechHint ||
+    diagOpen.value ||
+    focusInChrome.value ||
+    pipDragging.value,
+)
+const chromeHidden = computed(() => immersive.value && !chromeVisible.value && !chromePinned.value)
+const pipInlineStyle = computed(() =>
+  immersive.value && pipDragPos.value
+    ? {
+        left: `${pipDragPos.value.x}px`,
+        top: `${pipDragPos.value.y}px`,
+        right: 'auto',
+        bottom: 'auto',
+      }
+    : undefined,
+)
 const peerInitial = computed(() => props.peerName.slice(0, 1))
 const { main, thumbs } = useStageTiles(media, () => props.peerName)
 const screenFocused = computed(() => media.stageFocus === 'screen')
@@ -117,7 +170,163 @@ function onViewportClick() {
 }
 
 function focusTile(key: StageFocus) {
+  if (suppressPipClick) {
+    suppressPipClick = false
+    return
+  }
   media.setStageFocus(key)
+}
+
+function clearChromeTimer() {
+  if (chromeTimer !== undefined) {
+    clearTimeout(chromeTimer)
+    chromeTimer = undefined
+  }
+}
+
+function scheduleChromeHide() {
+  clearChromeTimer()
+  if (!immersive.value || chromePinned.value) return
+  chromeTimer = setTimeout(() => {
+    chromeTimer = undefined
+    if (immersive.value && !chromePinned.value) chromeVisible.value = false
+  }, CHROME_IDLE_MS)
+}
+
+function wakeChrome() {
+  if (!immersive.value) return
+  chromeVisible.value = true
+  scheduleChromeHide()
+}
+
+function onChromeFocusIn() {
+  focusInChrome.value = true
+  chromeVisible.value = true
+  clearChromeTimer()
+}
+
+function onChromeFocusOut(event: FocusEvent) {
+  const next = event.relatedTarget as Node | null
+  const stage = stageEl.value
+  if (next && stage?.contains(next) && (next as HTMLElement).closest?.('.dm-stage-bar, .dm-stage-dock')) return
+  focusInChrome.value = false
+  scheduleChromeHide()
+}
+
+function onPipPointerDown(event: PointerEvent) {
+  if (!immersive.value || event.button !== 0) return
+  const el = pipsEl.value
+  const stage = stageEl.value
+  if (!el || !stage) return
+  const rect = el.getBoundingClientRect()
+  const stageRect = stage.getBoundingClientRect()
+  pipDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    dx: event.clientX - (rect.left - stageRect.left),
+    dy: event.clientY - (rect.top - stageRect.top),
+    moved: false,
+  }
+}
+
+function onPipPointerMove(event: PointerEvent) {
+  if (!pipDrag || event.pointerId !== pipDrag.pointerId) return
+  const el = pipsEl.value
+  const stage = stageEl.value
+  if (!el || !stage) return
+  if (!pipDrag.moved) {
+    if (Math.hypot(event.clientX - pipDrag.startX, event.clientY - pipDrag.startY) < 5) return
+    pipDrag.moved = true
+    pipDragging.value = true
+    el.setPointerCapture?.(event.pointerId)
+  }
+  const margin = 14
+  const maxX = Math.max(margin, stage.clientWidth - el.offsetWidth - margin)
+  const maxY = Math.max(margin, stage.clientHeight - el.offsetHeight - margin)
+  pipDragPos.value = {
+    x: Math.round(Math.max(margin, Math.min(maxX, event.clientX - pipDrag.dx))),
+    y: Math.round(Math.max(margin, Math.min(maxY, event.clientY - pipDrag.dy))),
+  }
+}
+
+function onPipPointerUp(event: PointerEvent) {
+  if (!pipDrag || event.pointerId !== pipDrag.pointerId) return
+  const moved = pipDrag.moved
+  const el = pipsEl.value
+  const stage = stageEl.value
+  if (moved && el && stage && pipDragPos.value) {
+    el.releasePointerCapture?.(event.pointerId)
+    const cx = pipDragPos.value.x + el.offsetWidth / 2
+    const cy = pipDragPos.value.y + el.offsetHeight / 2
+    const right = cx >= stage.clientWidth / 2
+    const bottom = cy >= stage.clientHeight / 2
+    pipCorner.value = bottom ? (right ? 'br' : 'bl') : right ? 'tr' : 'tl'
+    suppressPipClick = true
+    setTimeout(() => {
+      suppressPipClick = false
+    }, 0)
+  }
+  pipDrag = null
+  pipDragging.value = false
+  pipDragPos.value = null
+}
+
+function currentBrowserFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null
+  const doc = document as FullscreenDocument
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null
+}
+
+function tryEnterBrowserFullscreen() {
+  if (canSetNativeWindowFullscreen()) return
+  const el = stageEl.value as FullscreenElement | undefined
+  if (!el || currentBrowserFullscreenElement() === el) return
+  try {
+    const req = el.requestFullscreen?.() ?? el.webkitRequestFullscreen?.()
+    browserFullscreenOwned = true
+    if (req && typeof (req as Promise<void>).catch === 'function') {
+      void (req as Promise<void>).catch(() => {
+        browserFullscreenOwned = false
+      })
+    }
+  } catch {
+    browserFullscreenOwned = false
+  }
+}
+
+function tryExitBrowserFullscreen() {
+  if (typeof document === 'undefined') return
+  const doc = document as FullscreenDocument
+  const current = currentBrowserFullscreenElement()
+  if (!current || (!browserFullscreenOwned && current !== stageEl.value)) {
+    browserFullscreenOwned = false
+    return
+  }
+  browserFullscreenOwned = false
+  try {
+    const res = doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.()
+    if (res && typeof (res as Promise<void>).catch === 'function') {
+      void (res as Promise<void>).catch(() => undefined)
+    }
+  } catch {
+    /* 浏览器已退出全屏 */
+  }
+}
+
+function onToggleFullscreen() {
+  const next = !immersive.value
+  // 纯网页端必须在同步点击手势内请求浏览器全屏，被策略拒绝时仍保留 Teleport 影院铺满。
+  if (next) tryEnterBrowserFullscreen()
+  media.toggleStageFullscreen(next)
+}
+
+function onBrowserFullscreenChange() {
+  const current = currentBrowserFullscreenElement()
+  if (!current && browserFullscreenOwned) {
+    browserFullscreenOwned = false
+    if (immersive.value) media.toggleStageFullscreen(false)
+  }
 }
 
 // 全屏看屏时 Esc 退出；其他浮层已处理的 Esc 不重复响应。
@@ -126,255 +335,322 @@ function onWindowKeydown(event: KeyboardEvent) {
   media.toggleStageFullscreen(false)
 }
 
-onMounted(() => window.addEventListener('keydown', onWindowKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
+watch(immersive, (isImmersive) => {
+  if (isImmersive) {
+    chromeVisible.value = true
+    scheduleChromeHide()
+  } else {
+    clearChromeTimer()
+    chromeVisible.value = true
+    focusInChrome.value = false
+    pipDrag = null
+    pipDragging.value = false
+    pipDragPos.value = null
+    tryExitBrowserFullscreen()
+  }
+  // Teleport 切换挂载父节点时，确保 WebKit/Chromium 中的视频保持播放不中断。
+  void nextTick(() => {
+    const videos = stageEl.value?.querySelectorAll('video')
+    videos?.forEach((video) => {
+      if (video.srcObject && video.paused) {
+        void video.play?.().catch(() => undefined)
+      }
+    })
+  })
+})
+
+watch(chromePinned, (pinned) => {
+  if (pinned) {
+    chromeVisible.value = true
+    clearChromeTimer()
+  } else if (immersive.value) {
+    scheduleChromeHide()
+  }
+})
+
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
+  document.addEventListener('fullscreenchange', onBrowserFullscreenChange)
+  document.addEventListener('webkitfullscreenchange', onBrowserFullscreenChange)
+})
+
+onBeforeUnmount(() => {
+  clearChromeTimer()
+  tryExitBrowserFullscreen()
+  window.removeEventListener('keydown', onWindowKeydown)
+  document.removeEventListener('fullscreenchange', onBrowserFullscreenChange)
+  document.removeEventListener('webkitfullscreenchange', onBrowserFullscreenChange)
+})
 </script>
 
 <template>
-  <section
-    v-if="show"
-    class="dm-stage dm-ui"
-    :class="{ 'is-immersive': immersive, 'is-drawer-open': immersive && media.chatDrawerOpen }"
-    aria-label="共享屏幕"
-    data-testid="dm-stage"
-  >
-    <header class="dm-stage-bar">
-      <div class="dm-stage-title">
-        <span class="dm-live-dot" :class="owner === 'me' ? 'is-screen' : 'is-peer'" aria-hidden="true" />
-        <span class="dm-stage-badge" :title="title">{{ title }}</span>
-        <DirectMediaLinkStatus tone="dark" />
-      </div>
-      <div class="dm-stage-tools">
-        <div v-if="screenFocused" class="dm-zoom" role="radiogroup" aria-label="画面缩放">
-          <button
-            v-for="value in STAGE_ZOOMS"
-            :key="value"
-            type="button"
-            role="radio"
-            class="dm-ctl on-dark dm-zoom-option"
-            :class="{ 'is-active': media.stageZoom === value }"
-            :aria-checked="media.stageZoom === value"
-            :data-testid="`dm-zoom-${value}`"
-            @click="setZoom(value)"
-          >
-            {{ value }}%
-          </button>
-        </div>
-        <button
-          v-else
-          type="button"
-          class="dm-ctl on-dark"
-          aria-label="当前为摄像头主画面，点击切回共享屏幕"
-          title="点击切回共享屏幕"
-          data-testid="dm-stage-focus-hint"
-          @click="focusTile('screen')"
-        >
-          <i class="ri-arrow-go-back-line" aria-hidden="true" />
-          <span class="dm-tool-label">摄像头主画面 · 点击切回共享屏幕</span>
-        </button>
-        <button
-          type="button"
-          class="dm-ctl on-dark"
-          :aria-pressed="immersive"
-          data-testid="dm-fullscreen"
-          @click="media.toggleStageFullscreen()"
-        >
-          <i :class="immersive ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true" />
-          <span class="dm-tool-label">{{ immersive ? '退出全屏' : '放大全屏' }}</span>
-        </button>
-        <button
-          type="button"
-          class="dm-ctl on-dark"
-          aria-label="收起为悬浮小窗（可拖动，切换会话仍保持）"
-          title="收起为可拖动的悬浮小窗，释出聊天区"
-          data-testid="dm-stage-float"
-          @click="media.toggleStageFloating(true)"
-        >
-          <i class="ri-picture-in-picture-2-line" aria-hidden="true" />
-          <span class="dm-tool-label">悬浮小窗</span>
-        </button>
-        <button
-          v-if="immersive"
-          type="button"
-          class="dm-ctl on-dark"
-          :aria-pressed="media.chatDrawerOpen"
-          data-testid="dm-chat-drawer"
-          @click="media.toggleChatDrawer()"
-        >
-          <i :class="media.chatDrawerOpen ? 'ri-side-bar-fill' : 'ri-chat-3-line'" aria-hidden="true" />
-          <span class="dm-tool-label">{{ media.chatDrawerOpen ? '收起聊天' : '边看边聊' }}</span>
-        </button>
-        <button
-          v-if="owner === 'me'"
-          type="button"
-          class="dm-ctl on-dark is-stop"
-          data-testid="dm-stop-screen"
-          @click="media.stopScreenShare()"
-        >
-          <i class="ri-stop-circle-line" aria-hidden="true" />停止共享
-        </button>
-      </div>
-    </header>
-
-    <div
-      v-if="media.notice"
-      class="dm-stage-notice"
-      :class="`is-${media.notice.tone}`"
-      role="alert"
-      data-testid="dm-stage-notice"
+  <Teleport to="body" :disabled="!immersive">
+    <section
+      v-if="show"
+      ref="stageEl"
+      class="dm-stage dm-ui"
+      :class="{
+        'is-immersive': immersive,
+        'is-drawer-open': immersive && media.chatDrawerOpen,
+        'is-chrome-hidden': chromeHidden,
+      }"
+      data-tauri-drag-region="false"
+      aria-label="共享屏幕"
+      data-testid="dm-stage"
+      @pointermove="wakeChrome"
+      @mousemove="wakeChrome"
+      @keydown="wakeChrome"
     >
-      <i :class="noticeIcon" aria-hidden="true" />
-      <span class="dm-stage-notice-text">{{ media.notice.text }}</span>
-      <button
-        v-if="media.notice.action === 'open-settings'"
-        type="button"
-        class="dm-ctl"
-        @click="media.runNoticeAction()"
-      >
-        打开系统设置
-      </button>
-      <button type="button" class="dm-ctl is-icon" aria-label="关闭提示" title="关闭提示" @click="media.clearNotice()">
-        <i class="ri-close-line" aria-hidden="true" />
-      </button>
-    </div>
-
-    <div class="dm-stage-body" :class="{ 'has-pips': thumbs.length > 0 }">
-      <div class="dm-stage-main">
-        <div
-          ref="viewport"
-          class="dm-stage-viewport"
-          :class="{ 'is-pannable': zoomed, 'is-dragging': dragging, 'is-swappable': !screenFocused }"
-          tabindex="0"
-          :role="screenFocused ? undefined : 'button'"
-          :aria-label="viewportLabel"
-          :title="screenFocused ? undefined : '点击切回共享屏幕'"
-          :data-focus="media.stageFocus"
-          data-testid="dm-stage-main"
-          @pointerdown="onPointerDown"
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
-          @keydown="onKeydown"
-          @click="onViewportClick"
-        >
-          <DirectMediaVideo
-            v-if="main"
-            :key="main.key"
-            :stream="main.stream"
-            :label="main.label"
-            :fit="main.fit"
-            :mirrored="main.mirrored"
-            :show-mic="main.showMic"
-            :mic-on="main.micOn"
-            :speaking="main.speaking"
-            :zoom="screenFocused ? media.stageZoom : 100"
-            :pan="screenFocused ? media.stagePan : { x: 0, y: 0 }"
-            :initial="main.key === 'screen' ? (owner === 'me' ? '我' : peerInitial) : main.initial"
-            :placeholder="main.placeholder"
-            @frame="main.key === 'screen' && owner === 'me' && media.setLocalScreenReady(true)"
-          />
-          <span
-            v-if="screenFocused && owner === 'me'"
-            class="dm-stage-chip"
-            :class="{ 'is-live': media.localScreenReady }"
-            data-testid="dm-local-preview-chip"
+      <header class="dm-stage-bar" @focusin="onChromeFocusIn" @focusout="onChromeFocusOut">
+        <div class="dm-stage-title">
+          <span class="dm-live-dot" :class="owner === 'me' ? 'is-screen' : 'is-peer'" aria-hidden="true" />
+          <span class="dm-stage-badge" :title="title">{{ title }}</span>
+          <DirectMediaLinkStatus tone="dark" @diag-open-change="diagOpen = $event" />
+        </div>
+        <div class="dm-stage-tools">
+          <div v-if="screenFocused" class="dm-zoom" role="radiogroup" aria-label="画面缩放">
+            <button
+              v-for="value in STAGE_ZOOMS"
+              :key="value"
+              type="button"
+              role="radio"
+              class="dm-ctl on-dark dm-zoom-option"
+              :class="{ 'is-active': media.stageZoom === value }"
+              :aria-checked="media.stageZoom === value"
+              :data-testid="`dm-zoom-${value}`"
+              @click="setZoom(value)"
+            >
+              {{ value }}%
+            </button>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="dm-ctl on-dark"
+            aria-label="当前为摄像头主画面，点击切回共享屏幕"
+            title="点击切回共享屏幕"
+            data-testid="dm-stage-focus-hint"
+            @click="focusTile('screen')"
           >
-            <span class="dm-stage-chip-dot" aria-hidden="true" />
-            {{ media.localScreenReady ? '本地预览 · 实时' : '正在获取屏幕画面…' }}
-          </span>
-          <span v-if="!screenFocused" class="dm-stage-swap-tip" aria-hidden="true">
-            <i class="ri-arrow-go-back-line" />点击切回共享屏幕
-          </span>
+            <i class="ri-arrow-go-back-line" aria-hidden="true" />
+            <span class="dm-tool-label">摄像头主画面 · 点击切回共享屏幕</span>
+          </button>
+          <button
+            type="button"
+            class="dm-ctl on-dark"
+            :aria-pressed="immersive"
+            data-testid="dm-fullscreen"
+            @click="onToggleFullscreen"
+          >
+            <i :class="immersive ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true" />
+            <span class="dm-tool-label">{{ immersive ? '退出全屏' : '放大全屏' }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-ctl on-dark"
+            aria-label="收起为悬浮小窗（可拖动，切换会话仍保持）"
+            title="收起为可拖动的悬浮小窗，释出聊天区"
+            data-testid="dm-stage-float"
+            @click="media.toggleStageFloating(true)"
+          >
+            <i class="ri-picture-in-picture-2-line" aria-hidden="true" />
+            <span class="dm-tool-label">悬浮小窗</span>
+          </button>
+          <button
+            v-if="immersive"
+            type="button"
+            class="dm-ctl on-dark"
+            :aria-pressed="media.chatDrawerOpen"
+            data-testid="dm-chat-drawer"
+            @click="media.toggleChatDrawer()"
+          >
+            <i :class="media.chatDrawerOpen ? 'ri-side-bar-fill' : 'ri-chat-3-line'" aria-hidden="true" />
+            <span class="dm-tool-label">{{ media.chatDrawerOpen ? '收起聊天' : '边看边聊' }}</span>
+          </button>
+          <button
+            v-if="owner === 'me'"
+            type="button"
+            class="dm-ctl on-dark is-stop"
+            data-testid="dm-stop-screen"
+            @click="media.stopScreenShare()"
+          >
+            <i class="ri-stop-circle-line" aria-hidden="true" />停止共享
+          </button>
+        </div>
+      </header>
+
+      <div
+        v-if="media.notice"
+        class="dm-stage-notice"
+        :class="`is-${media.notice.tone}`"
+        role="alert"
+        data-testid="dm-stage-notice"
+      >
+        <i :class="noticeIcon" aria-hidden="true" />
+        <span class="dm-stage-notice-text">{{ media.notice.text }}</span>
+        <button
+          v-if="media.notice.action === 'open-settings'"
+          type="button"
+          class="dm-ctl"
+          @click="media.runNoticeAction()"
+        >
+          打开系统设置
+        </button>
+        <button type="button" class="dm-ctl is-icon" aria-label="关闭提示" title="关闭提示" @click="media.clearNotice()">
+          <i class="ri-close-line" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div class="dm-stage-body" :class="{ 'has-pips': thumbs.length > 0 }">
+        <div class="dm-stage-main">
+          <div
+            ref="viewport"
+            class="dm-stage-viewport"
+            :class="{ 'is-pannable': zoomed, 'is-dragging': dragging, 'is-swappable': !screenFocused }"
+            tabindex="0"
+            :role="screenFocused ? undefined : 'button'"
+            :aria-label="viewportLabel"
+            :title="screenFocused ? undefined : '点击切回共享屏幕'"
+            :data-focus="media.stageFocus"
+            data-testid="dm-stage-main"
+            @pointerdown="onPointerDown"
+            @pointermove="onPointerMove"
+            @pointerup="onPointerUp"
+            @pointercancel="onPointerUp"
+            @keydown="onKeydown"
+            @click="onViewportClick"
+          >
+            <DirectMediaVideo
+              v-if="main"
+              :key="main.key"
+              :stream="main.stream"
+              :label="main.label"
+              :fit="main.fit"
+              :mirrored="main.mirrored"
+              :show-mic="main.showMic"
+              :mic-on="main.micOn"
+              :speaking="main.speaking"
+              :zoom="screenFocused ? media.stageZoom : 100"
+              :pan="screenFocused ? media.stagePan : { x: 0, y: 0 }"
+              :initial="main.key === 'screen' ? (owner === 'me' ? '我' : peerInitial) : main.initial"
+              :placeholder="main.placeholder"
+              @frame="main.key === 'screen' && owner === 'me' && media.setLocalScreenReady(true)"
+            />
+            <span
+              v-if="screenFocused && owner === 'me'"
+              class="dm-stage-chip"
+              :class="{ 'is-live': media.localScreenReady }"
+              data-testid="dm-local-preview-chip"
+            >
+              <span class="dm-stage-chip-dot" aria-hidden="true" />
+              {{ media.localScreenReady ? '本地预览 · 实时' : '正在获取屏幕画面…' }}
+            </span>
+            <span v-if="!screenFocused" class="dm-stage-swap-tip" aria-hidden="true">
+              <i class="ri-arrow-go-back-line" />点击切回共享屏幕
+            </span>
+          </div>
+        </div>
+        <div
+          v-if="thumbs.length"
+          ref="pipsEl"
+          class="dm-stage-pips"
+          :class="[`is-corner-${pipCorner}`, { 'is-pip-dragging': pipDragging }]"
+          :style="pipInlineStyle"
+          aria-label="可互换的画面"
+          data-testid="dm-stage-pips"
+          @pointerdown="onPipPointerDown"
+          @pointermove="onPipPointerMove"
+          @pointerup="onPipPointerUp"
+          @pointercancel="onPipPointerUp"
+        >
+          <button
+            v-for="tile in thumbs"
+            :key="tile.key"
+            type="button"
+            class="dm-stage-pip"
+            :class="`is-${tile.key}`"
+            :aria-label="tile.action"
+            :title="tile.action"
+            :data-testid="`dm-stage-tile-${tile.key}`"
+            @click="focusTile(tile.key)"
+          >
+            <DirectMediaVideo
+              :stream="tile.stream"
+              :label="tile.label"
+              :initial="tile.initial"
+              :fit="tile.fit"
+              :mirrored="tile.mirrored"
+              :show-mic="tile.showMic"
+              :speaking="tile.speaking"
+              :mic-on="tile.micOn"
+              compact
+            />
+            <span class="dm-stage-pip-tip" aria-hidden="true">
+              <i :class="tile.key === 'screen' ? 'ri-arrow-go-back-line' : 'ri-fullscreen-line'" />
+              {{ tile.key === 'screen' ? '切回共享屏幕' : '切为主画面' }}
+            </span>
+          </button>
         </div>
       </div>
-      <div v-if="thumbs.length" class="dm-stage-pips" aria-label="可互换的画面">
-        <button
-          v-for="tile in thumbs"
-          :key="tile.key"
-          type="button"
-          class="dm-stage-pip"
-          :class="`is-${tile.key}`"
-          :aria-label="tile.action"
-          :title="tile.action"
-          :data-testid="`dm-stage-tile-${tile.key}`"
-          @click="focusTile(tile.key)"
-        >
-          <DirectMediaVideo
-            :stream="tile.stream"
-            :label="tile.label"
-            :initial="tile.initial"
-            :fit="tile.fit"
-            :mirrored="tile.mirrored"
-            :show-mic="tile.showMic"
-            :speaking="tile.speaking"
-            :mic-on="tile.micOn"
-            compact
-          />
-          <span class="dm-stage-pip-tip" aria-hidden="true">
-            <i :class="tile.key === 'screen' ? 'ri-arrow-go-back-line' : 'ri-fullscreen-line'" />
-            {{ tile.key === 'screen' ? '切回共享屏幕' : '切为主画面' }}
-          </span>
-        </button>
-      </div>
-    </div>
 
-    <footer class="dm-stage-dock">
-      <div class="dm-stage-dock-side">
-        <button
-          type="button"
-          class="dm-ctl on-dark"
-          :class="{ 'is-active': media.micOn }"
-          :aria-pressed="media.micOn"
-          :title="media.micOn ? '点击静音' : '默认静音，点击开麦'"
-          data-testid="dm-stage-mic"
-          @click="media.toggleMicrophone()"
-        >
-          <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
-          <span class="dm-tool-label">{{ media.micOn ? '静音' : '开麦' }}</span>
-        </button>
-        <button
-          type="button"
-          class="dm-ctl on-dark"
-          :aria-pressed="media.cameraOn"
-          @click="toggleCamera"
-        >
-          <i :class="media.cameraOn ? 'ri-video-off-line' : 'ri-video-on-line'" aria-hidden="true" />
-          <span class="dm-tool-label">{{ media.cameraOn ? '关闭摄像头' : '开启摄像头' }}</span>
-        </button>
-        <button
-          ref="deviceButton"
-          type="button"
-          class="dm-ctl on-dark is-icon"
-          :class="{ 'is-active': media.devicePanelOpen }"
-          :aria-expanded="media.devicePanelOpen"
-          aria-haspopup="dialog"
-          aria-label="切换摄像头、麦克风与扬声器"
-          title="切换设备"
-          @click="media.setDevicePanel(!media.devicePanelOpen)"
-        >
-          <i class="ri-equalizer-2-line" aria-hidden="true" />
-        </button>
-      </div>
-      <DirectMediaReactionBar tone="dark" />
-      <div class="dm-stage-dock-side is-end">
-        <span v-if="media.mutedSpeechHint" class="dm-stage-hint is-warning" role="status" data-testid="dm-stage-muted-hint">
-          <i class="ri-mic-off-line" aria-hidden="true" />
-          <span>你当前处于静音状态</span>
-          <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
-          <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
-            <i class="ri-close-line" aria-hidden="true" />
+      <footer class="dm-stage-dock" @focusin="onChromeFocusIn" @focusout="onChromeFocusOut">
+        <div class="dm-stage-dock-side">
+          <button
+            type="button"
+            class="dm-ctl on-dark"
+            :class="{ 'is-active': media.micOn }"
+            :aria-pressed="media.micOn"
+            :title="media.micOn ? '点击静音' : '默认静音，点击开麦'"
+            data-testid="dm-stage-mic"
+            @click="media.toggleMicrophone()"
+          >
+            <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
+            <span class="dm-tool-label">{{ media.micOn ? '静音' : '开麦' }}</span>
           </button>
-        </span>
-        <span v-else-if="zoomed" class="dm-stage-hint">拖动画面查看细节</span>
-      </div>
-    </footer>
-    <DirectMediaReactionLayer :reactions="media.reactions" />
-    <DirectMediaDevicePopover
-      v-if="media.devicePanelOpen && deviceButton"
-      :anchor="deviceButton"
-      @close="media.setDevicePanel(false)"
-    />
-  </section>
+          <button
+            type="button"
+            class="dm-ctl on-dark"
+            :aria-pressed="media.cameraOn"
+            @click="toggleCamera"
+          >
+            <i :class="media.cameraOn ? 'ri-video-off-line' : 'ri-video-on-line'" aria-hidden="true" />
+            <span class="dm-tool-label">{{ media.cameraOn ? '关闭摄像头' : '开启摄像头' }}</span>
+          </button>
+          <button
+            ref="deviceButton"
+            type="button"
+            class="dm-ctl on-dark is-icon"
+            :class="{ 'is-active': media.devicePanelOpen }"
+            :aria-expanded="media.devicePanelOpen"
+            aria-haspopup="dialog"
+            aria-label="切换摄像头、麦克风与扬声器"
+            title="切换设备"
+            @click="media.setDevicePanel(!media.devicePanelOpen)"
+          >
+            <i class="ri-equalizer-2-line" aria-hidden="true" />
+          </button>
+        </div>
+        <DirectMediaReactionBar tone="dark" />
+        <div class="dm-stage-dock-side is-end">
+          <span v-if="media.mutedSpeechHint" class="dm-stage-hint is-warning" role="status" data-testid="dm-stage-muted-hint">
+            <i class="ri-mic-off-line" aria-hidden="true" />
+            <span>你当前处于静音状态</span>
+            <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
+            <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
+              <i class="ri-close-line" aria-hidden="true" />
+            </button>
+          </span>
+          <span v-else-if="zoomed" class="dm-stage-hint">拖动画面查看细节</span>
+        </div>
+      </footer>
+      <DirectMediaReactionLayer :reactions="media.reactions" />
+      <DirectMediaDevicePopover
+        v-if="media.devicePanelOpen && deviceButton"
+        :anchor="deviceButton"
+        @close="media.setDevicePanel(false)"
+      />
+    </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -393,15 +669,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 }
 
 .dm-stage.is-immersive {
-  position: absolute;
-  inset: 0 0 0 0;
-  z-index: 20;
-  padding: 14px 18px;
+  --dm-drawer-width: min(360px, 40vw);
+  position: fixed;
+  inset: 0;
+  z-index: 3200;
+  width: 100vw;
+  height: 100dvh;
+  gap: 0;
+  padding: 0;
   border-bottom: 0;
+  background: var(--wao-dm-immersive-bg);
 }
 
 .dm-stage.is-immersive.is-drawer-open {
   right: var(--dm-drawer-width);
+  width: calc(100vw - var(--dm-drawer-width));
   border-right: 1px solid var(--wao-line);
   box-shadow: var(--wao-dm-drawer-shadow);
 }
@@ -700,27 +982,139 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
   justify-content: flex-end;
 }
 
-/* 全屏看屏：舞台撑满工作区，聊天作为右侧抽屉。 */
+/* 全屏看屏：纯黑 100% 铺满视口，顶底工具条悬浮叠加自动隐藏，摄像头改为可拖拽角标。 */
+.dm-stage.is-immersive .dm-stage-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  padding: 14px 18px 28px;
+  background: var(--wao-dm-immersive-bar-scrim);
+  transition: opacity 0.22s ease;
+}
+
+.dm-stage.is-immersive .dm-stage-notice {
+  position: absolute;
+  top: 56px;
+  left: 18px;
+  right: 18px;
+  z-index: 7;
+}
+
+.dm-stage.is-immersive .dm-stage-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  padding: 24px 18px 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--wao-dm-immersive-dock-scrim);
+  transition: opacity 0.22s ease;
+}
+
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-bar,
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-dock {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .dm-stage.is-immersive .dm-stage-body {
+  position: relative;
   flex: 1;
+  width: 100%;
+  height: 100%;
+  gap: 0;
+}
+
+.dm-stage.is-immersive .dm-stage-body.has-pips {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .dm-stage.is-immersive .dm-stage-main {
   align-items: center;
-  container-type: size;
+  width: 100%;
+  height: 100%;
 }
 
 .dm-stage.is-immersive .dm-stage-viewport {
-  width: min(100cqw, calc(100cqh * 16 / 9));
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: var(--wao-dm-immersive-bg);
+  box-shadow: none;
 }
 
-.dm-stage.is-immersive .dm-stage-body.has-pips {
-  grid-template-columns: minmax(0, 1fr) 208px;
+.dm-stage.is-immersive .dm-stage-viewport :deep(.dm-video) {
+  border: 0;
+  border-radius: 0;
+  background: var(--wao-dm-immersive-bg);
+}
+
+.dm-stage.is-immersive .dm-stage-viewport :deep(.dm-video.is-contain .dm-video-media) {
+  background: var(--wao-dm-immersive-bg);
+}
+
+.dm-stage.is-immersive .dm-stage-pips {
+  position: absolute;
+  z-index: 5;
+  flex-direction: column;
+  gap: 8px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.dm-stage.is-immersive .dm-stage-pips.is-pip-dragging {
+  cursor: grabbing;
+}
+
+.dm-stage.is-immersive .dm-stage-pips.is-corner-br {
+  right: 18px;
+  bottom: 72px;
+}
+
+.dm-stage.is-immersive .dm-stage-pips.is-corner-bl {
+  left: 18px;
+  bottom: 72px;
+}
+
+.dm-stage.is-immersive .dm-stage-pips.is-corner-tr {
+  top: 64px;
+  right: 18px;
+}
+
+.dm-stage.is-immersive .dm-stage-pips.is-corner-tl {
+  top: 64px;
+  left: 18px;
+}
+
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-pips.is-corner-br,
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-pips.is-corner-bl {
+  bottom: 18px;
+}
+
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-pips.is-corner-tr,
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-pips.is-corner-tl {
+  top: 18px;
 }
 
 .dm-stage.is-immersive .dm-stage-pip {
-  width: 208px;
-  height: 117px;
+  width: 180px;
+  height: 101px;
+  box-shadow: var(--wao-dm-immersive-pip-shadow);
+}
+
+.dm-stage.is-immersive .dm-stage-chip {
+  top: 56px;
+  left: 18px;
+}
+
+.dm-stage.is-immersive.is-chrome-hidden .dm-stage-chip {
+  top: 16px;
 }
 
 @container dm-stage (max-width: 680px) {
@@ -753,7 +1147,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 @media (prefers-reduced-motion: reduce) {
   .dm-stage-viewport :deep(.dm-video-media),
   .dm-stage-pip-tip,
-  .dm-stage-swap-tip {
+  .dm-stage-swap-tip,
+  .dm-stage.is-immersive .dm-stage-bar,
+  .dm-stage.is-immersive .dm-stage-dock {
     transition: none;
   }
 }

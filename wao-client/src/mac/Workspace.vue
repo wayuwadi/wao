@@ -2601,6 +2601,14 @@ onMounted(() => {
         else cleanups.push(unlisten);
       })
       .catch(() => {});
+    void listen<{ fullscreen?: boolean }>("direct-media-fullscreen-changed", (e) => {
+      directMediaController.handleFullscreenChanged(e.payload?.fullscreen);
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
     void listen<VoiceCandidateEvent>("wetype-voice-candidate", (e) => {
       if (!session.value || updating.value) return;
       void voiceSyncController.handleCandidate(e.payload);

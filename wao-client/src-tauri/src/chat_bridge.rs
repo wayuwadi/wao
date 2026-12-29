@@ -544,6 +544,14 @@ fn handle_bridge_action(
         super::direct_media::on_system_stop(super::direct_media::SystemStopReason::WindowClose);
         return json_reply(200, json!({ "code": 0, "data": true }));
     }
+    if path == "/_wao_bridge/direct_media_set_fullscreen" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        let fullscreen = args.get("fullscreen").and_then(Value::as_bool).unwrap_or(false);
+        notify_direct_media_fullscreen(fullscreen);
+        return json_reply(200, json!({ "code": 0, "data": fullscreen }));
+    }
     text_reply(404, "Not Found")
 }
 
@@ -1170,6 +1178,20 @@ pub(super) fn update_badge(unread: i64) {
     }
     if let Some(session) = mgr.session.as_mut() {
         let _ = writeln!(session.stdin, "BADGE:{unread}");
+        let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn notify_direct_media_fullscreen(fullscreen: bool) {
+    let cmd = if fullscreen { "FULLSCREEN:1" } else { "FULLSCREEN:0" };
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut() {
+        let _ = writeln!(session.stdin, "{cmd}");
         let _ = session.stdin.flush();
     }
 }

@@ -890,4 +890,46 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
     await new Promise((resolve) => setTimeout(resolve, 600))
     expect(inbox.mock.calls.length).toBe(inboxCalls)
   })
+
+  it('真全屏联动 Mac 原生窗口全屏：进入时默认收起聊天抽屉，系统退出时同步回落，停止共享自动恢复窗口态且不中断摄像头', async () => {
+    const fsListeners: Array<(fs: boolean) => void> = []
+    const setWindowFullscreen = vi.fn(async (fs: boolean) => fs)
+    installBridge({
+      getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, nativeWindowFullscreen: true })),
+      setWindowFullscreen,
+      onFullscreenChanged: vi.fn((cb: (fs: boolean) => void) => {
+        fsListeners.push(cb)
+        return () => {
+          const idx = fsListeners.indexOf(cb)
+          if (idx >= 0) fsListeners.splice(idx, 1)
+        }
+      }),
+    })
+
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    store.screenOn = true
+    store.screenSourceLabel = '主屏幕'
+
+    // 进入全屏：默认关闭聊天抽屉并调用原生全屏
+    store.toggleChatDrawer(true)
+    store.toggleStageFullscreen(true)
+    expect(store.stageFullscreen).toBe(true)
+    expect(store.chatDrawerOpen).toBe(false)
+    expect(setWindowFullscreen).toHaveBeenCalledWith(true)
+
+    // 用户按系统快捷键退出全屏：同步 stageFullscreen = false，不重复调退出命令
+    for (const cb of [...fsListeners]) cb(false)
+    expect(store.stageFullscreen).toBe(false)
+    expect(setWindowFullscreen).toHaveBeenCalledTimes(1)
+
+    // 再次进入全屏后停止共享：自动退出全屏并恢复窗口态，但保留已开启的摄像头
+    store.toggleStageFullscreen(true)
+    expect(setWindowFullscreen).toHaveBeenCalledTimes(2)
+    await store.stopScreenShare()
+    expect(store.stageFullscreen).toBe(false)
+    expect(store.cameraOn).toBe(true)
+    expect(setWindowFullscreen).toHaveBeenLastCalledWith(false)
+  })
 })

@@ -29,6 +29,9 @@ export async function readDirectMediaCapabilities(): Promise<DirectMediaCapabili
     const caps = await bridge.getCapabilities()
     return {
       nativeScreenCapture: caps?.nativeScreenCapture === true,
+      ...(typeof caps?.nativeWindowFullscreen === 'boolean'
+        ? { nativeWindowFullscreen: caps.nativeWindowFullscreen }
+        : {}),
       ...(caps?.cameraPermission ? { cameraPermission: caps.cameraPermission } : {}),
       ...(caps?.microphonePermission ? { microphonePermission: caps.microphonePermission } : {}),
       ...(caps?.screenPermission ? { screenPermission: caps.screenPermission } : {}),
@@ -83,6 +86,31 @@ export function listenSystemStop(cb: (reason: DirectMediaSystemStopReason) => vo
   if (!bridge || typeof bridge.onSystemStopRequested !== 'function') return () => undefined
   try {
     const off = bridge.onSystemStopRequested(cb)
+    return typeof off === 'function' ? off : () => undefined
+  } catch {
+    return () => undefined
+  }
+}
+
+export function canSetNativeWindowFullscreen(): boolean {
+  return typeof getDirectMediaBridge()?.setWindowFullscreen === 'function'
+}
+
+export async function setNativeWindowFullscreen(fullscreen: boolean): Promise<boolean> {
+  const bridge = getDirectMediaBridge()
+  if (!bridge || typeof bridge.setWindowFullscreen !== 'function') return false
+  try {
+    return Boolean(await bridge.setWindowFullscreen(fullscreen))
+  } catch {
+    return false
+  }
+}
+
+export function listenNativeFullscreenChanged(cb: (fullscreen: boolean) => void): () => void {
+  const bridge = getDirectMediaBridge()
+  if (!bridge || typeof bridge.onFullscreenChanged !== 'function') return () => undefined
+  try {
+    const off = bridge.onFullscreenChanged(cb)
     return typeof off === 'function' ? off : () => undefined
   } catch {
     return () => undefined

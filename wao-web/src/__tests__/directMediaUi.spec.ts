@@ -164,10 +164,17 @@ describe('双人私聊伴随媒体界面', () => {
     expect(store.stageZoom).toBe(150)
     await wrapper.get('[data-testid="dm-fullscreen"]').trigger('click')
     expect(store.stageFullscreen).toBe(true)
-    expect(wrapper.get('[data-testid="dm-stage"]').classes()).toContain('is-immersive')
-    await wrapper.get('[data-testid="dm-chat-drawer"]').trigger('click')
     expect(store.chatDrawerOpen).toBe(false)
+    const teleported = document.body.querySelector('[data-testid="dm-stage"]') as HTMLElement
+    expect(teleported).not.toBeNull()
+    expect(teleported.parentElement).toBe(document.body)
+    expect(teleported.classList.contains('is-immersive')).toBe(true)
+    expect(teleported.getAttribute('data-tauri-drag-region')).toBe('false')
+    ;(teleported.querySelector('[data-testid="dm-chat-drawer"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(store.chatDrawerOpen).toBe(true)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
     expect(store.stageFullscreen).toBe(false)
 
     // 共享屏幕期间发生权限/设备错误或静音开口提醒时，舞台内仍清晰可见且可操作
@@ -647,5 +654,78 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     expect(store.watching).toBe(false)
     expect(store.activeRoomId).toBe('')
     wrapper.unmount()
+  })
+
+  it('真全屏观影：Teleport 脱离容器、工具条静止 2.5s 自动隐藏、打开抽屉/提示/移动鼠标时常显并支持浏览器全屏同步', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useDirectMedia()
+      engageLocally(store, { peerCamera: true })
+      store.cameraOn = false
+      store.roomStates = { [ROOM]: peerState({ cameraOn: true, screenOn: true, watching: true }) }
+
+      const wrapper = mount(DirectMediaScreenStage, {
+        props: { roomId: ROOM, peerName: PEER.name },
+        attachTo: document.body,
+      })
+      await flushPromises()
+
+      const stageNode = wrapper.get('[data-testid="dm-stage"]').element as HTMLElement
+      let fsEl: Element | null = null
+      const requestFullscreen = vi.fn(() => {
+        fsEl = stageNode
+        return Promise.resolve()
+      })
+      const exitFullscreen = vi.fn(() => {
+        fsEl = null
+        return Promise.resolve()
+      })
+      Object.defineProperty(stageNode, 'requestFullscreen', { configurable: true, value: requestFullscreen })
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fsEl })
+      Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFullscreen })
+
+      await wrapper.get('[data-testid="dm-fullscreen"]').trigger('click')
+      await flushPromises()
+      expect(requestFullscreen).toHaveBeenCalledTimes(1)
+      expect(store.stageFullscreen).toBe(true)
+      expect(store.chatDrawerOpen).toBe(false)
+      expect(stageNode.parentElement).toBe(document.body)
+      expect(stageNode.getAttribute('data-tauri-drag-region')).toBe('false')
+      expect(stageNode.classList.contains('is-chrome-hidden')).toBe(false)
+
+      // 鼠标静止 2.5s 自动隐藏顶底工具条
+      vi.advanceTimersByTime(2_600)
+      await flushPromises()
+      expect(stageNode.classList.contains('is-chrome-hidden')).toBe(true)
+
+      // 移动鼠标唤醒工具条
+      stageNode.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+      await flushPromises()
+      expect(stageNode.classList.contains('is-chrome-hidden')).toBe(false)
+
+      // 打开「边看边聊」抽屉时保持常显，不自动隐藏
+      store.toggleChatDrawer(true)
+      await flushPromises()
+      vi.advanceTimersByTime(3_000)
+      await flushPromises()
+      expect(stageNode.classList.contains('is-chrome-hidden')).toBe(false)
+
+      // 关闭抽屉后恢复自动隐藏
+      store.toggleChatDrawer(false)
+      await flushPromises()
+      vi.advanceTimersByTime(2_600)
+      await flushPromises()
+      expect(stageNode.classList.contains('is-chrome-hidden')).toBe(true)
+
+      // 系统/浏览器退出全屏（fullscreenchange）同步 stageFullscreen = false
+      fsEl = null
+      document.dispatchEvent(new Event('fullscreenchange'))
+      await flushPromises()
+      expect(store.stageFullscreen).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -170,6 +170,9 @@ void wao_direct_media_install_ui_delegate(void *webview_ptr, WaoDirectMediaOrigi
     if (view.configuration) {
       view.configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
       view.configuration.allowsAirPlayForMediaPlayback = NO;
+      if (@available(macOS 12.3, *)) {
+        view.configuration.preferences.elementFullscreenEnabled = YES;
+      }
     }
     id<WKUIDelegate> current = view.UIDelegate;
     if ([current isKindOfClass:[WaoDirectMediaUIDelegateProxy class]]) {
@@ -218,6 +221,7 @@ char *wao_direct_media_get_capabilities(void) {
     NSString *screenPermission = CGPreflightScreenCaptureAccess() ? @"granted" : @"denied";
     return wao_dm_json_strdup(@{
       @"nativeScreenCapture" : @(nativeScreenCapture),
+      @"nativeWindowFullscreen" : @YES,
       @"cameraPermission" : cameraPermission,
       @"microphonePermission" : microphonePermission,
       @"screenPermission" : screenPermission,

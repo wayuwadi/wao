@@ -262,6 +262,10 @@
   --wao-dm-pip-text-2: #c4cad6;
   --wao-dm-pip-shadow: 0 16px 40px rgba(16, 18, 28, 0.28);
   --wao-dm-drawer-shadow: 4px 0 24px rgba(16, 18, 28, 0.16);
+  --wao-dm-immersive-bg: #000000;
+  --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
+  --wao-dm-immersive-dock-scrim: linear-gradient(to top, rgba(0, 0, 0, 0.84), rgba(0, 0, 0, 0));
+  --wao-dm-immersive-pip-shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
   --wao-dm-thumb-bg: var(--wao-bg-sub-2);
   --wao-shadow-dialog: var(--wao-shadow-modal);
 
@@ -806,6 +810,10 @@
   --wao-dm-pip-line: rgba(255, 255, 255, 0.12);
   --wao-dm-pip-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   --wao-dm-drawer-shadow: 4px 0 28px rgba(0, 0, 0, 0.44);
+  --wao-dm-immersive-bg: #000000;
+  --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(0, 0, 0, 0.82), rgba(0, 0, 0, 0));
+  --wao-dm-immersive-dock-scrim: linear-gradient(to top, rgba(0, 0, 0, 0.86), rgba(0, 0, 0, 0));
+  --wao-dm-immersive-pip-shadow: 0 14px 36px rgba(0, 0, 0, 0.64);
 
   /* 深色侧栏交互表面与双色立体图标 Token */
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.07);
@@ -1420,6 +1428,10 @@
   --wao-dm-pip-text-2: #b8cae6;
   --wao-dm-pip-shadow: 0 0 0 1px rgba(60, 230, 255, 0.12), 0 16px 44px rgba(2, 6, 18, 0.7);
   --wao-dm-drawer-shadow: 4px 0 32px rgba(2, 6, 18, 0.6);
+  --wao-dm-immersive-bg: #000000;
+  --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(2, 6, 18, 0.84), rgba(2, 6, 18, 0));
+  --wao-dm-immersive-dock-scrim: linear-gradient(to top, rgba(2, 6, 18, 0.88), rgba(2, 6, 18, 0));
+  --wao-dm-immersive-pip-shadow: 0 0 0 1px rgba(60, 230, 255, 0.16), 0 14px 36px rgba(2, 6, 18, 0.72);
 }
 :root[data-wao-time='cyber'] .shell > .side {
   border-right-color: var(--wao-cyber-side-edge);

@@ -1,12 +1,46 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
+typedef void (*WaoFullscreenChangedCallback)(int fullscreen);
+static WaoFullscreenChangedCallback gWaoFullscreenChangedCallback = NULL;
+
+void wao_set_fullscreen_changed_callback(WaoFullscreenChangedCallback callback) {
+    gWaoFullscreenChangedCallback = callback;
+}
+
 @interface WaoFullscreenLayout : NSObject
 @property(nonatomic, strong) NSLayoutConstraint *top;
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, assign) BOOL immersive;
+@property(nonatomic, strong, nullable) NSColor *savedBackgroundColor;
+@property(nonatomic, assign) BOOL hasSavedBackgroundColor;
 @end
 
 @implementation WaoFullscreenLayout
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
 - (void)updateForWindow:(NSWindow *)window {
+    if (!window) {
+        return;
+    }
+    if (self.immersive) {
+        self.top.constant = 0;
+        if (!self.hasSavedBackgroundColor) {
+            self.savedBackgroundColor = window.backgroundColor;
+            self.hasSavedBackgroundColor = YES;
+        }
+        window.backgroundColor = [NSColor blackColor];
+        return;
+    }
+
+    if (self.hasSavedBackgroundColor) {
+        window.backgroundColor = self.savedBackgroundColor;
+        self.savedBackgroundColor = nil;
+        self.hasSavedBackgroundColor = NO;
+    }
+
     NSWindowStyleMask style = window.styleMask;
     if (!(style & NSWindowStyleMaskFullScreen)) {
         self.top.constant = 0;
@@ -22,15 +56,44 @@
 }
 
 - (void)fullscreenChanged:(NSNotification *)notification {
-    [self updateForWindow:notification.object];
+    NSWindow *window = notification.object;
+    BOOL exited = [notification.name isEqualToString:NSWindowDidExitFullScreenNotification];
+    if (exited && self.immersive) {
+        self.immersive = NO;
+    }
+    [self updateForWindow:window];
+    if (exited && gWaoFullscreenChangedCallback) {
+        gWaoFullscreenChangedCallback(0);
+    }
 }
 @end
+
+void wao_set_fullscreen_immersive(void *webview_ptr, int immersive) {
+    if (!webview_ptr) {
+        return;
+    }
+    dispatch_block_t work = ^{
+        NSView *view = (__bridge NSView *)webview_ptr;
+        WaoFullscreenLayout *layout = objc_getAssociatedObject(view, @selector(fullscreenChanged:));
+        if (!layout) {
+            return;
+        }
+        layout.immersive = (immersive != 0);
+        [layout updateForWindow:view.window];
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), work);
+    }
+}
 
 void wao_install_fullscreen_layout(void *ptr) {
     NSView *view = (__bridge NSView *)ptr;
     NSView *parent = view.superview;
     NSWindow *window = view.window;
     WaoFullscreenLayout *layout = [WaoFullscreenLayout new];
+    layout.window = window;
     view.translatesAutoresizingMaskIntoConstraints = NO;
     layout.top = [view.topAnchor constraintEqualToAnchor:parent.topAnchor];
     [layout updateForWindow:window];
