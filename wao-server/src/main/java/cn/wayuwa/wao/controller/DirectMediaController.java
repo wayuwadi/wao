@@ -1,0 +1,56 @@
+package cn.wayuwa.wao.controller;
+
+import cn.wayuwa.wao.auth.CurrentMember;
+import cn.wayuwa.wao.common.ApiResponse;
+import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.UnauthorizedException;
+import cn.wayuwa.wao.dto.DirectMediaPresenceRequest;
+import cn.wayuwa.wao.dto.DirectMediaSignalReceipt;
+import cn.wayuwa.wao.dto.DirectMediaSignalRequest;
+import cn.wayuwa.wao.dto.DirectMediaStateDto;
+import cn.wayuwa.wao.service.DirectMediaSignalingService;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 双人私聊伴随摄像头与共享屏幕的内存信令端点；实时事件走 {@code /api/conversations/events} 的 {@code direct-media}。 */
+@RestController
+public class DirectMediaController {
+    /** 信令体上限 64KB，外加请求体其余字段的余量；防止超大 JSON 在解析前耗尽内存。 */
+    private static final long MAX_REQUEST_BYTES = 128L * 1024;
+
+    private final CurrentMember member;
+    private final DirectMediaSignalingService service;
+
+    public DirectMediaController(CurrentMember member, DirectMediaSignalingService service) {
+        this.member = member;
+        this.service = service;
+    }
+
+    @GetMapping("/api/conversations/{roomId}/media/state")
+    public ApiResponse<DirectMediaStateDto> state(HttpServletRequest request, @PathVariable String roomId) {
+        return ApiResponse.ok(service.state(currentMember(request), roomId));
+    }
+
+    @PostMapping("/api/conversations/{roomId}/media/presence")
+    public ApiResponse<DirectMediaStateDto> presence(HttpServletRequest request, @PathVariable String roomId,
+            @RequestBody DirectMediaPresenceRequest body) {
+        return ApiResponse.ok(service.presence(currentMember(request), roomId, body));
+    }
+
+    @PostMapping("/api/conversations/{roomId}/media/signal")
+    public ApiResponse<DirectMediaSignalReceipt> signal(HttpServletRequest request, @PathVariable String roomId,
+            @RequestBody DirectMediaSignalRequest body) {
+        if (request.getContentLengthLong() > MAX_REQUEST_BYTES) throw new BadRequestException("信令内容过大");
+        return ApiResponse.ok(service.signal(currentMember(request), roomId, body));
+    }
+
+    private String currentMember(HttpServletRequest request) {
+        String id = member.id(request);
+        if (id == null || id.isBlank()) throw new UnauthorizedException("请先登录");
+        return id;
+    }
+}

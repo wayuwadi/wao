@@ -196,6 +196,32 @@ public class ConversationEventStream {
         }
     }
 
+    /**
+     * 向指定成员的全部 SSE 连接推送 {@code direct-media} 事件（双人私聊伴随媒体的 state/signal/takeover）。
+     *
+     * @param member   接收成员 id
+     * @param envelope 事件载荷，序列化为 {@code {roomId,event,data}}
+     * @return 已尝试投递的连接数；成员当前没有 SSE 连接或序列化失败时返回 0
+     */
+    public int publishDirectMedia(String member, Object envelope) {
+        if (member == null || member.isBlank() || envelope == null) return 0;
+        Set<SseEmitter> group = clients.get(member);
+        if (group == null || group.isEmpty()) return 0;
+        String payload;
+        try {
+            payload = json.writeValueAsString(envelope);
+        } catch (Exception ex) {
+            log.warn("Failed to encode direct-media event for {}: {}", member, ex.getMessage());
+            return 0;
+        }
+        int delivered = 0;
+        for (SseEmitter emitter : group) {
+            send(member, emitter, "direct-media", payload);
+            delivered++;
+        }
+        return delivered;
+    }
+
     public void heartbeat() {
         try {
             clients.forEach((member, group) -> {
