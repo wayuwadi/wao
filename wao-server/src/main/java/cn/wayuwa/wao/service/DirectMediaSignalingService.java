@@ -5,6 +5,7 @@ import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.config.DirectMediaProperties;
+import cn.wayuwa.wao.dto.DirectMediaInboxDto;
 import cn.wayuwa.wao.dto.DirectMediaPresenceRequest;
 import cn.wayuwa.wao.dto.DirectMediaSignalReceipt;
 import cn.wayuwa.wao.dto.DirectMediaSignalRequest;
@@ -15,6 +16,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
@@ -37,6 +41,10 @@ import org.springframework.stereotype.Service;
  *
  * <p>房间状态按 roomId 存放在 {@link ConcurrentHashMap}，所有变更都在 {@code compute} 内原子完成，
  * SSE 推送在锁外进行；空房间立即移除，避免内存泄漏。
+ *
+ * <p>Mac 原生自定义协议（tauri:/wao:）与会缓冲响应体的代理收不到 SSE：发给对方的 signal / takeover
+ * 同时写入接收方的内存信箱（带全局单调 {@code seq}，限量且 60 秒过期），客户端经
+ * {@code GET /media/signals?after=} 补拉，并按 {@code seq} 与 SSE 去重。
  */
 @Service
 public class DirectMediaSignalingService {
@@ -50,6 +58,10 @@ public class DirectMediaSignalingService {
             "\uD83D\uDC4D", "\u2764\uFE0F", "\u2764", "\uD83D\uDE02", "\uD83C\uDF89");
 
     public static final String EVENT_NAME = "direct-media";
+    /** 信箱保留时长：足够覆盖一次完整协商与 ICE trickle，又不会把陈旧 offer 重放给新会话。 */
+    static final long INBOX_TTL_MS = 60_000L;
+    /** 单成员信箱上限，防止异常客户端刷爆内存。 */
+    static final int INBOX_CAPACITY = 200;
 
     private final ConversationMapper conversations;
     private final ConversationEventStream stream;
@@ -57,6 +69,8 @@ public class DirectMediaSignalingService {
     private final ObjectMapper json;
     private final Clock clock;
     private final ConcurrentHashMap<String, RoomState> rooms = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ArrayDeque<InboxItem>> inboxes = new ConcurrentHashMap<>();
+    private final AtomicLong signalSeq = new AtomicLong();
 
     @Autowired
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
@@ -87,7 +101,32 @@ public class DirectMediaSignalingService {
             return room.entries.isEmpty() ? null : room;
         });
         if (m.changed) broadcastState(roomId, m.members, m.participants);
-        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me));
+        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), signalCursor(me));
+    }
+
+    // ---------------------------------------------------------------- inbox
+
+    /**
+     * 补拉发给当前成员、属于该私聊且 {@code seq > after} 的信令；{@code after} 缺省时只返回当前游标。
+     * 读取不删除（同一成员的多个窗口各自补拉），条目按 TTL 与容量自然淘汰。
+     */
+    public DirectMediaInboxDto inbox(String me, String roomId, Long after) {
+        DirectMediaStateDto state = state(me, roomId);
+        long now = clock.millis();
+        List<Map<String, Object>> events = new ArrayList<>();
+        long[] cursor = {0L};
+        inboxes.compute(me, (key, box) -> {
+            cursor[0] = signalSeq.get();
+            if (box == null) return null;
+            prune(box, now);
+            if (after != null) {
+                for (InboxItem item : box) {
+                    if (item.seq() > after && item.roomId().equals(roomId)) events.add(item.envelope());
+                }
+            }
+            return box.isEmpty() ? null : box;
+        });
+        return new DirectMediaInboxDto(roomId, cursor[0], events, state);
     }
 
     // ------------------------------------------------------------- presence
@@ -137,13 +176,15 @@ public class DirectMediaSignalingService {
             data.put("oldSessionId", m.replacedSessionId);
             data.put("newSessionId", sessionId);
             data.put("reason", "another_device_active");
-            stream.publishDirectMedia(me, envelope(roomId, "takeover", data));
+            stream.publishDirectMedia(me, enqueue(me, roomId, "takeover", data));
         }
+        // 游标必须在广播之前读取：对方收到本次状态后才会发起协商，其信令 seq 必然大于该游标。
+        long cursor = signalCursor(me);
         if (m.changed) broadcastState(roomId, m.members, m.participants);
         if (m.screenBusy) {
             throw new ConflictException("direct_media_screen_busy", "对方正在共享屏幕，可确认接管共享");
         }
-        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me));
+        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), cursor);
     }
 
     // --------------------------------------------------------------- signal
@@ -189,7 +230,7 @@ public class DirectMediaSignalingService {
         data.put("kind", kind);
         data.put("payload", payload);
         data.put("sentAt", sentAt);
-        stream.publishDirectMedia(toMemberId, envelope(roomId, "signal", data));
+        stream.publishDirectMedia(toMemberId, enqueue(toMemberId, roomId, "signal", data));
         return new DirectMediaSignalReceipt(true, sentAt);
     }
 
@@ -213,11 +254,22 @@ public class DirectMediaSignalingService {
                 log.warn("Direct media sweep failed for room {}: {}", roomId, ex.getMessage());
             }
         }
+        for (String member : List.copyOf(inboxes.keySet())) {
+            inboxes.computeIfPresent(member, (key, box) -> {
+                prune(box, now);
+                return box.isEmpty() ? null : box;
+            });
+        }
     }
 
     /** 仅供测试观察：当前仍占用内存的房间数。 */
     int roomCount() {
         return rooms.size();
+    }
+
+    /** 仅供测试观察：当前仍占用内存的信箱数。 */
+    int inboxCount() {
+        return inboxes.size();
     }
 
     // ------------------------------------------------------------- internals
@@ -233,6 +285,39 @@ public class DirectMediaSignalingService {
         Entry withScreenOff(long now) {
             return new Entry(memberId, sessionId, cameraOn, false, audioOn, watching, now);
         }
+    }
+
+    private record InboxItem(long seq, String roomId, long createdAt, Map<String, Object> envelope) {}
+
+    /** 写入接收方信箱并返回带 {@code seq} 的信封；seq 在接收方锁内分配，保证信箱内严格递增。 */
+    private Map<String, Object> enqueue(String member, String roomId, String event, Map<String, Object> data) {
+        long now = clock.millis();
+        AtomicReference<Map<String, Object>> out = new AtomicReference<>();
+        inboxes.compute(member, (key, existing) -> {
+            ArrayDeque<InboxItem> box = existing == null ? new ArrayDeque<>() : existing;
+            prune(box, now);
+            long seq = signalSeq.incrementAndGet();
+            data.put("seq", seq);
+            Map<String, Object> body = envelope(roomId, event, data);
+            box.addLast(new InboxItem(seq, roomId, now, body));
+            while (box.size() > INBOX_CAPACITY) box.removeFirst();
+            out.set(body);
+            return box;
+        });
+        return out.get();
+    }
+
+    private long signalCursor(String member) {
+        long[] cursor = {0L};
+        inboxes.compute(member, (key, box) -> {
+            cursor[0] = signalSeq.get();
+            return box;
+        });
+        return cursor[0];
+    }
+
+    private static void prune(ArrayDeque<InboxItem> box, long now) {
+        while (!box.isEmpty() && now - box.peekFirst().createdAt() > INBOX_TTL_MS) box.removeFirst();
     }
 
     private static final class RoomState {
@@ -264,7 +349,8 @@ public class DirectMediaSignalingService {
 
     private void broadcastState(String roomId, List<String> members, List<DirectMediaStateDto.Participant> participants) {
         for (String member : members) {
-            DirectMediaStateDto state = new DirectMediaStateDto(roomId, participants, iceServersFor(member));
+            DirectMediaStateDto state = new DirectMediaStateDto(roomId, participants, iceServersFor(member),
+                    signalCursor(member));
             stream.publishDirectMedia(member, envelope(roomId, "state", state));
         }
     }

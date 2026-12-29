@@ -6,8 +6,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /**
  * 双人私聊伴随摄像头/共享屏幕的 WebRTC 配置（{@code wao.webrtc.*}）。
  *
- * <p>V1 仅 STUN 直连；TURN 为可选配置位。{@code turnSharedSecret} 存在时按 coturn REST 方式下发临时凭据，
- * 优先于静态 {@code turnUsername/turnCredential}。
+ * <p>默认 STUN 优先国内可达节点（小米 / 腾讯 / B 站），最后回退 Google；{@code stunUrls} 非空时整体覆盖默认列表。
+ * TURN 为可选配置位：对称 NAT / CGNAT / 代理拦截 UDP 时必须部署中继才能互通。
+ * {@code turnSharedSecret} 存在时按 coturn REST（{@code use-auth-secret}）方式下发临时凭据，优先于静态
+ * {@code turnUsername/turnCredential}；任何真实密钥只能来自服务器私有环境变量。
  */
 @ConfigurationProperties("wao.webrtc")
 public record DirectMediaProperties(
@@ -22,6 +24,7 @@ public record DirectMediaProperties(
     public static final List<String> DEFAULT_STUN_URLS = List.of(
             "stun:stun.miwifi.com:3478",
             "stun:stun.qq.com:3478",
+            "stun:stun.chat.bilibili.com:3478",
             "stun:stun.l.google.com:19302");
     public static final long DEFAULT_TURN_TTL_SECONDS = 3600L;
     public static final long DEFAULT_PRESENCE_TTL_MS = 30_000L;

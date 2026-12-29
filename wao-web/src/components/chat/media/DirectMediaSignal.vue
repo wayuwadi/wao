@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { DirectMediaConnectionStatus, DirectMediaQuality } from '@/types/directMedia'
+import type { DirectMediaConnectionStatus, DirectMediaLinkPhase, DirectMediaQuality } from '@/types/directMedia'
 import { QUALITY_BARS, QUALITY_LABEL } from '@/utils/directMediaEngine'
 
 const props = withDefaults(
@@ -9,17 +9,31 @@ const props = withDefaults(
     status: DirectMediaConnectionStatus
     tone?: 'light' | 'dark'
     align?: 'start' | 'end'
+    /** 可选的界面阶段：区分等待对方 / 信令协商 / ICE 穿透 / NAT 穿透失败。 */
+    phase?: DirectMediaLinkPhase
   }>(),
-  { tone: 'light', align: 'start' },
+  { tone: 'light', align: 'start', phase: undefined },
 )
 
 const bars = computed(() => (props.status === 'connected' ? QUALITY_BARS[props.quality.level] : 0))
 
+const PHASE_HEADLINE: Partial<Record<DirectMediaLinkPhase, string>> = {
+  idle: '未连接',
+  'waiting-peer': '等待对方加入',
+  signaling: '信令协商中',
+  ice: 'ICE 穿透中',
+  reconnecting: '正在重新连接',
+  'nat-failed': 'NAT 穿透失败',
+  failed: '连接已中断',
+}
+
 const headline = computed(() => {
+  if (props.status === 'connected') return QUALITY_LABEL[props.quality.level]
+  const byPhase = props.phase ? PHASE_HEADLINE[props.phase] : undefined
+  if (byPhase) return byPhase
   if (props.status === 'reconnecting') return '正在重新连接'
   if (props.status === 'failed') return '连接已中断'
-  if (props.status === 'connecting' || props.status === 'idle') return '正在连接'
-  return QUALITY_LABEL[props.quality.level]
+  return '正在连接'
 })
 
 function delayWord(ms: number | null) {
@@ -59,7 +73,7 @@ const details = computed(() =>
 <template>
   <span
     class="dm-signal"
-    :class="[`is-${status === 'connected' ? quality.level : status}`, `tone-${tone}`, `align-${align}`]"
+    :class="[`is-${status === 'connected' ? quality.level : phase === 'nat-failed' ? 'failed' : status}`, `tone-${tone}`, `align-${align}`]"
     tabindex="0"
     role="img"
     :aria-label="`网络信号：${headline}`"

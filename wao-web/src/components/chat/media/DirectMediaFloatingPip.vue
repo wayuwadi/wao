@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useDirectMedia } from '@/stores/directMedia'
+import { useDirectMedia, type StageFocus } from '@/stores/directMedia'
+import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
 import DirectMediaSignal from './DirectMediaSignal.vue'
 import DirectMediaVideo from './DirectMediaVideo.vue'
+import { useStageTiles } from './stageTiles'
 import './directMedia.css'
 
 const media = useDirectMedia()
@@ -15,6 +17,9 @@ const dragging = ref(false)
 let drag: { pointerId: number; dx: number; dy: number } | null = null
 
 const peerName = computed(() => media.activePeer?.name ?? '对方')
+/** 整个共享屏幕工作区收进悬浮小窗：主画面 + 可互换的摄像头小画中画 + 快捷控制。 */
+const workspace = computed(() => media.stageFloating && !!media.screenOwner)
+const { main: workspaceMain, thumbs: workspaceThumbs } = useStageTiles(media, () => peerName.value)
 const title = computed(() => {
   const parts: string[] = []
   if (media.screenOn) parts.push('正在共享屏幕')
@@ -103,6 +108,31 @@ function stopAll() {
   void media.stopAll('user')
 }
 
+function focusTile(key: StageFocus) {
+  media.setStageFocus(key)
+}
+
+function toggleWorkspaceCamera() {
+  const roomId = media.activeRoomId
+  const peer = roomId ? media.peers[roomId] : undefined
+  if (media.cameraOn) void media.stopCamera()
+  else if (roomId && peer) void media.startCamera(roomId, peer)
+}
+
+async function dockWorkspace(fullscreen = false) {
+  const roomId = media.activeRoomId
+  const needsRoute = !media.surfaceVisible && !!roomId
+  media.toggleStageFloating(false)
+  media.setLayoutMode('docked')
+  if (needsRoute) await router.push({ path: '/communication', query: { room: roomId } })
+  if (fullscreen) media.toggleStageFullscreen(true)
+}
+
+function stopWorkspace() {
+  if (media.screenOwner === 'me') void media.stopScreenShare()
+  else void media.stopAll('user')
+}
+
 async function bindAudio() {
   await nextTick()
   const el = audio.value
@@ -111,7 +141,25 @@ async function bindAudio() {
   const sink = media.selectedDevices.speaker
   const target = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }
   if (sink && typeof target.setSinkId === 'function') await target.setSinkId(sink).catch(() => undefined)
-  if (media.remoteAudio) void el.play?.()?.catch?.(() => undefined)
+  if (media.remoteAudio) playAudio()
+}
+
+/** 对方声音被自动播放策略拦截时提示轻点恢复；AbortError（切流打断）忽略。 */
+function playAudio() {
+  const el = audio.value
+  if (!el) return
+  let result: Promise<void> | undefined
+  try {
+    result = el.play?.()
+  } catch {
+    return
+  }
+  result?.then?.(
+    () => media.setAudioBlocked(false),
+    (error: unknown) => {
+      if ((error as { name?: string })?.name === 'NotAllowedError') media.setAudioBlocked(true)
+    },
+  )
 }
 
 watch(() => [media.remoteAudio, media.selectedDevices.speaker] as const, () => void bindAudio())
@@ -122,15 +170,25 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
 <template>
   <audio v-if="media.remoteAudio" ref="audio" class="dm-audio-sink" autoplay aria-hidden="true" />
+  <button
+    v-if="media.remoteAudio && media.audioBlocked"
+    type="button"
+    class="dm-audio-resume dm-ui"
+    data-testid="dm-audio-resume"
+    @click="playAudio"
+  >
+    <i class="ri-volume-up-line" aria-hidden="true" />对方声音被浏览器拦截，轻点恢复播放
+  </button>
   <aside
     v-if="media.showFloatingPip"
     ref="panel"
     class="dm-pip dm-ui"
-    :class="{ 'is-dragging': dragging }"
+    :class="{ 'is-dragging': dragging, 'is-workspace': workspace }"
     :style="positionStyle"
     role="region"
-    aria-label="摄像头与共享屏幕进行中"
+    :aria-label="workspace ? '共享屏幕悬浮小窗' : '摄像头与共享屏幕进行中'"
     data-testid="dm-floating-pip"
+    :data-mode="workspace ? 'workspace' : 'compact'"
   >
     <div
       class="dm-pip-handle"
@@ -151,8 +209,114 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
         <span v-if="!media.screenOn && !media.cameraOn" class="dm-live-dot is-watch" />
       </span>
       <strong class="dm-pip-title">{{ title }}</strong>
-      <DirectMediaSignal :quality="media.quality" :status="media.connection" tone="dark" align="end" />
+      <DirectMediaLinkStatus v-if="workspace" tone="dark" align="end" compact />
+      <DirectMediaSignal v-else :quality="media.quality" :status="media.connection" :phase="media.linkPhase" tone="dark" align="end" />
     </div>
+    <template v-if="workspace">
+      <div class="dm-pip-workspace" data-testid="dm-pip-workspace">
+        <button
+          v-if="workspaceMain"
+          type="button"
+          class="dm-pip-main"
+          :class="{ 'is-swappable': workspaceMain.key !== 'screen' }"
+          :aria-label="workspaceMain.key === 'screen' ? `${workspaceMain.label}（主画面）` : '点击切回共享屏幕'"
+          :title="workspaceMain.key === 'screen' ? workspaceMain.label : '点击切回共享屏幕'"
+          :data-focus="workspaceMain.key"
+          data-testid="dm-pip-main"
+          @click="workspaceMain.key !== 'screen' && focusTile('screen')"
+        >
+          <DirectMediaVideo
+            :key="workspaceMain.key"
+            :stream="workspaceMain.stream"
+            :label="workspaceMain.label"
+            :initial="workspaceMain.initial"
+            :fit="workspaceMain.fit"
+            :mirrored="workspaceMain.mirrored"
+            :show-mic="workspaceMain.showMic"
+            :mic-on="workspaceMain.micOn"
+            :speaking="workspaceMain.speaking"
+            :placeholder="workspaceMain.placeholder"
+          />
+          <DirectMediaReactionLayer :reactions="media.reactions" />
+        </button>
+        <div v-if="workspaceThumbs.length" class="dm-pip-thumbs">
+          <button
+            v-for="tile in workspaceThumbs"
+            :key="tile.key"
+            type="button"
+            class="dm-pip-thumb"
+            :aria-label="tile.action"
+            :title="tile.action"
+            :data-testid="`dm-pip-tile-${tile.key}`"
+            @click="focusTile(tile.key)"
+          >
+            <DirectMediaVideo
+              :stream="tile.stream"
+              :label="tile.label"
+              :initial="tile.initial"
+              :fit="tile.fit"
+              :mirrored="tile.mirrored"
+              :show-mic="tile.showMic"
+              :mic-on="tile.micOn"
+              :speaking="tile.speaking"
+              compact
+            />
+          </button>
+        </div>
+      </div>
+      <p v-if="media.mutedSpeechHint" class="dm-pip-hint" role="status">
+        <i class="ri-mic-off-line" aria-hidden="true" />你当前处于静音状态
+      </p>
+      <div class="dm-pip-actions is-workspace">
+        <button
+          type="button"
+          class="dm-ctl on-dark is-icon"
+          :class="{ 'is-active': media.micOn }"
+          :aria-pressed="media.micOn"
+          :aria-label="media.micOn ? '静音' : '开麦'"
+          :title="media.micOn ? '静音' : '默认静音，点击开麦'"
+          data-testid="dm-pip-mic"
+          @click="media.toggleMicrophone()"
+        >
+          <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="dm-ctl on-dark is-icon"
+          :class="{ 'is-active': media.cameraOn }"
+          :aria-pressed="media.cameraOn"
+          :aria-label="media.cameraOn ? '关闭摄像头' : '开启摄像头'"
+          :title="media.cameraOn ? '关闭摄像头' : '开启摄像头'"
+          data-testid="dm-pip-camera"
+          @click="toggleWorkspaceCamera"
+        >
+          <i :class="media.cameraOn ? 'ri-video-on-line' : 'ri-video-off-line'" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          class="dm-ctl on-dark dm-pip-back"
+          title="还原停靠到聊天区顶部"
+          data-testid="dm-pip-dock"
+          @click="dockWorkspace(false)"
+        >
+          <i class="ri-layout-top-line" aria-hidden="true" />还原停靠
+        </button>
+        <button
+          type="button"
+          class="dm-ctl on-dark is-icon"
+          aria-label="全屏查看"
+          title="全屏查看"
+          data-testid="dm-pip-fullscreen"
+          @click="dockWorkspace(true)"
+        >
+          <i class="ri-fullscreen-line" aria-hidden="true" />
+        </button>
+        <button type="button" class="dm-ctl on-dark is-stop" data-testid="dm-pip-stop-share" @click="stopWorkspace">
+          <i class="ri-stop-circle-line" aria-hidden="true" />{{ media.screenOwner === 'me' ? '停止共享' : '退出观看' }}
+        </button>
+      </div>
+    </template>
+    <template v-else>
     <div v-if="preview" class="dm-pip-media">
       <DirectMediaVideo
         :stream="preview.stream"
@@ -190,6 +354,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
         <i class="ri-stop-circle-line" aria-hidden="true" />全部停止
       </button>
     </div>
+    </template>
   </aside>
 </template>
 
@@ -200,6 +365,88 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   height: 1px;
   opacity: 0;
   pointer-events: none;
+}
+
+.dm-audio-resume {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 2601;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  box-shadow: var(--wao-shadow-pop);
+  font-family: inherit;
+  font-size: var(--wao-font-help);
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+
+.dm-pip.is-workspace {
+  width: 440px;
+}
+
+.dm-pip-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dm-ui .dm-pip-workspace > button.dm-pip-main[type='button'] {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-card);
+  background: transparent;
+  cursor: default;
+}
+
+.dm-ui .dm-pip-workspace > button.dm-pip-main.is-swappable[type='button'] {
+  cursor: pointer;
+}
+
+.dm-pip-thumbs {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: flex;
+  gap: 6px;
+}
+
+.dm-ui .dm-pip-thumbs > button.dm-pip-thumb[type='button'] {
+  width: 112px;
+  height: 63px;
+  padding: 0;
+  border: 1px solid var(--wao-dm-pip-line);
+  border-radius: var(--wao-radius-card);
+  background: transparent;
+  box-shadow: var(--wao-dm-pip-shadow);
+  cursor: pointer;
+}
+
+.dm-ui .dm-pip-thumbs > button.dm-pip-thumb[type='button']:hover,
+.dm-ui .dm-pip-thumbs > button.dm-pip-thumb[type='button']:focus-visible {
+  border-color: var(--wao-dm-pip-text);
+  outline: none;
+}
+
+.dm-pip-workspace :deep(.dm-video) {
+  border-color: var(--wao-dm-pip-line);
+  box-shadow: none;
+}
+
+.dm-pip-actions.is-workspace {
+  flex-wrap: wrap;
 }
 
 .dm-pip {
@@ -312,6 +559,9 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     right: 12px;
     bottom: calc(76px + env(safe-area-inset-bottom, 0px));
     width: min(288px, calc(100vw - 24px));
+  }
+  .dm-pip.is-workspace {
+    width: min(440px, calc(100vw - 24px));
   }
 }
 

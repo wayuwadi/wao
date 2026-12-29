@@ -22,6 +22,14 @@
 
 登录成员向 `POST /api/conversations/{id}/offline` 提交 `{member}`，权限与会话校验规则与 `/ready` 一致，在会话锁内用服务端时间更新本人在该私聊的 `im_participant.last_offline_at` 并返回 Unix 毫秒时间戳。`/offline` 与 `/ready` 各自维护独立的 5 分钟冷却（互不阻塞，可随时在「我就位了」与「我下线了」之间切换）；连续重复提交 `/offline` 返回 HTTP 409 并保留原时间，客户端刷新会话、提示中文冷却文案且不重复发送消息。`GET /api/conversations` 的 `people[].lastOfflineAt` 为可空 Unix 毫秒时间戳，`null` 表示从未记录。网页和 Mac 在「我下线了」请求成功后，向原私聊发送队列加入消息 `[下线] 我下线了，收工休息啦～`（经既有发送链路触发 APNs 推送，发送失败沿用原 nonce 重试）。顶栏按 `lastReadyAt` 与 `lastOfflineAt` 中更近的时间展示对方与自己的最新状态。未新增工作区令牌、MCP 或 CLI 权限。
 
+## 私聊伴随摄像头与共享屏幕信令（2026-12-29）
+
+仅双人私聊可用，服务端只在内存中保存状态，不新增数据表。`GET /api/conversations/{id}/media/state` 返回 `{roomId, participants, iceServers, signalCursor}`；`POST /api/conversations/{id}/media/presence` 提交 `{sessionId, cameraOn, screenOn, audioOn, watching, forceTakeoverScreen?}`，每 10 秒续期，30 秒过期。对方正在共享屏幕时返回 HTTP 409。`POST /api/conversations/{id}/media/signal` 提交 `{fromSessionId, toMemberId, toSessionId?, kind, payload}`，`kind` 可为 `offer`、`answer`、`ice`、`reaction` 或 `bye`，`payload` 不超过 64KB。
+
+`signal` 与 `takeover` 通过 SSE `direct-media` 推送，并同时写入接收方的内存信箱。信箱使用全局递增的 `data.seq`，单成员最多保留 200 条，60 秒后过期。Mac 原生协议（`tauri:`、`waochat:`）不连接 SSE；会缓冲响应的代理也可能使 SSE 不可达。这些客户端在开启或观看期间调用 `GET /api/conversations/{id}/media/signals?after={cursor}` 补拉，响应为 `{roomId, cursor, events, state}`。`events` 与 SSE 事件结构相同，只包含发给当前成员且属于该私聊的条目；不传 `after` 时只返回当前游标。客户端从 `presence` 响应中的 `signalCursor` 开始补拉，并按 `seq` 与 SSE 去重。非成员访问返回 404。
+
+`iceServers` 默认依次包含 `stun:stun.miwifi.com:3478`、`stun:stun.qq.com:3478`、`stun:stun.chat.bilibili.com:3478` 和 `stun:stun.l.google.com:19302`。设置 `WAO_WEBRTC_STUN_URLS` 后，服务端使用该值替换默认列表。对称 NAT、CGNAT 或拦截 UDP 的代理/TUN 环境需要部署 TURN，并配置 `WAO_WEBRTC_TURN_URLS`；凭据优先使用 `WAO_WEBRTC_TURN_SHARED_SECRET`，服务端按 coturn `use-auth-secret` 方式为每个成员签发临时凭据：`username = 过期秒:wao-成员ID`，`credential = Base64(HMAC-SHA1(secret, username))`，有效期由 `WAO_WEBRTC_TURN_TTL_SECONDS` 设置，默认 3600 秒。也可以改用静态 `WAO_WEBRTC_TURN_USERNAME` 与 `WAO_WEBRTC_TURN_CREDENTIAL`。真实密钥只放在服务器私有环境中。未新增工作区令牌、MCP 或 CLI 权限。
+
 ## 查词与个人单词本
 
 网页、Mac 工作区、独立消息窗和跨应用查词窗使用登录会话。服务端从会话取得个人账号，响应沿用 `ApiResponse<T>`。查词不限于某个项目或组织。词本搜索不在 URL 传关键词。V232 新增个人词条与操作回执，已退役的单词本不参与迁移。

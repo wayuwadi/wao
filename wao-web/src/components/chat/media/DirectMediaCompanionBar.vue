@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 import { useDirectMedia } from '@/stores/directMedia'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
+import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaReactionBar from './DirectMediaReactionBar.vue'
 import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
-import DirectMediaSignal from './DirectMediaSignal.vue'
 import DirectMediaVideo from './DirectMediaVideo.vue'
 import './directMedia.css'
 
@@ -29,12 +29,14 @@ const showMutedHint = computed(() => active.value && media.mutedSpeechHint && !m
 const peerInitial = computed(() => props.peerName.slice(0, 1))
 
 const statusText = computed(() => {
-  if (media.connection === 'reconnecting') return '网络波动，正在重新连接…'
-  if (media.connection === 'failed') return '连接已中断'
+  if (media.connection === 'reconnecting' || media.connection === 'failed') return ''
   if (media.cameraOn && media.peerCameraVisible) return '互相伴随中'
   if (media.cameraOn) return peerState.value?.watching ? `${props.peerName}正在观看` : `等待${props.peerName}观看`
   return `正在观看${props.peerName}`
 })
+const tilesFocus = computed(() =>
+  media.focusPeer && media.peerCameraVisible ? 'peer' : media.focusMine && media.cameraOn ? 'mine' : null,
+)
 
 const noticeIcon = computed(() =>
   media.notice?.tone === 'error' ? 'ri-error-warning-line' : media.notice?.tone === 'warning' ? 'ri-alert-line' : 'ri-information-line',
@@ -77,13 +79,16 @@ function stop() {
       data-testid="dm-companion"
     >
       <div class="dm-companion-stage">
-        <div class="dm-tiles" :class="{ 'is-focus': media.focusPeer && media.peerCameraVisible }">
+        <div
+          class="dm-tiles"
+          :class="{ 'is-focus': tilesFocus === 'peer', 'is-focus-mine': tilesFocus === 'mine' }"
+        >
           <button
             v-if="media.peerCameraVisible"
             type="button"
             class="dm-tile is-peer"
             :aria-pressed="media.focusPeer"
-            :aria-label="media.focusPeer ? '还原并排画面' : `放大${peerName}的画面`"
+            :aria-label="media.focusPeer ? '还原并排画面' : `点击切换为主画面：${peerName}的摄像头`"
             :title="media.focusPeer ? '还原并排画面' : '点击放大对方画面'"
             data-testid="dm-peer-tile"
             @click="media.toggleFocusPeer()"
@@ -100,7 +105,16 @@ function stop() {
               <i :class="media.focusPeer ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
             </span>
           </button>
-          <div v-if="media.cameraOn" class="dm-tile is-mine">
+          <button
+            v-if="media.cameraOn"
+            type="button"
+            class="dm-tile is-mine"
+            :aria-pressed="media.focusMine"
+            :aria-label="media.focusMine ? '还原并排画面' : '点击切换为主画面：我的摄像头'"
+            :title="media.focusMine ? '还原并排画面' : '点击放大我的画面'"
+            data-testid="dm-mine-tile"
+            @click="media.toggleFocusMine()"
+          >
             <DirectMediaVideo
               :stream="media.localCamera"
               label="我"
@@ -109,7 +123,10 @@ function stop() {
               :speaking="media.speaking.local && media.micOn"
               :mic-on="media.micOn"
             />
-          </div>
+            <span class="dm-tile-zoom" aria-hidden="true">
+              <i :class="media.focusMine ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
+            </span>
+          </button>
         </div>
         <DirectMediaReactionLayer :reactions="media.reactions" />
         <div v-if="showMutedHint" class="dm-muted-hint" role="status" data-testid="dm-muted-hint">
@@ -125,17 +142,8 @@ function stop() {
       <div class="dm-companion-bar">
         <div class="dm-companion-status">
           <span v-if="media.cameraOn" class="dm-live-dot" aria-hidden="true" />
-          <span class="dm-companion-status-text">{{ statusText }}</span>
-          <DirectMediaSignal :quality="media.quality" :status="media.connection" />
-          <button
-            v-if="media.connection === 'failed'"
-            type="button"
-            class="dm-ctl"
-            data-testid="dm-retry"
-            @click="media.retryConnection()"
-          >
-            <i class="ri-refresh-line" aria-hidden="true" />重试连接
-          </button>
+          <span v-if="statusText" class="dm-companion-status-text">{{ statusText }}</span>
+          <DirectMediaLinkStatus />
         </div>
         <DirectMediaReactionBar class="dm-companion-reactions" />
         <div class="dm-companion-actions">
@@ -304,6 +312,20 @@ function stop() {
   height: 90px;
 }
 
+.dm-tiles.is-focus-mine > .dm-tile.is-mine {
+  width: 356px;
+  height: 200px;
+}
+
+.dm-tiles.is-focus-mine > .dm-tile.is-peer {
+  width: 160px;
+  height: 90px;
+}
+
+.dm-ui .dm-tiles.is-focus-mine > button.dm-tile.is-mine[type='button'] {
+  cursor: zoom-out;
+}
+
 .dm-tile-zoom {
   position: absolute;
   top: 6px;
@@ -394,9 +416,14 @@ function stop() {
     width: 260px;
     height: 146px;
   }
-  .dm-tiles.is-focus > .dm-tile.is-mine {
+  .dm-tiles.is-focus > .dm-tile.is-mine,
+  .dm-tiles.is-focus-mine > .dm-tile.is-peer {
     width: 120px;
     height: 68px;
+  }
+  .dm-tiles.is-focus-mine > .dm-tile.is-mine {
+    width: 260px;
+    height: 146px;
   }
   .dm-companion-bar {
     display: grid;

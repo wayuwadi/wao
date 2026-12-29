@@ -14,13 +14,15 @@ export type DirectMediaReaction = '👍' | '❤️' | '😂' | '🎉'
 
 export const DIRECT_MEDIA_REACTIONS: readonly DirectMediaReaction[] = ['👍', '❤️', '😂', '🎉']
 
-export type DirectMediaPrivacyKind = 'camera' | 'screen'
+export type DirectMediaPrivacyKind = 'camera' | 'screen' | 'microphone'
 
 export type DirectMediaSystemStopReason = 'sleep' | 'lock' | 'window-close' | 'logout'
 
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean
   cameraPermission?: string
+  /** Mac PR #359 起提供：granted / denied / prompt / restricted。 */
+  microphonePermission?: string
   screenPermission?: string
 }
 
@@ -84,3 +86,58 @@ export interface DirectMediaQuality {
 }
 
 export type DirectMediaConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed'
+
+/**
+ * 面向界面的连接阶段：本地采集就绪与远端连接解耦。
+ * waiting-peer：对方尚未观看；signaling：信令协商中；ice：ICE 穿透中；
+ * nat-failed：NAT 穿透失败（需 TURN 中继）。
+ */
+export type DirectMediaLinkPhase =
+  | 'idle'
+  | 'waiting-peer'
+  | 'signaling'
+  | 'ice'
+  | 'connected'
+  | 'reconnecting'
+  | 'nat-failed'
+  | 'failed'
+
+export type DirectMediaCandidateType = 'host' | 'srflx' | 'prflx' | 'relay'
+
+export const DIRECT_MEDIA_CANDIDATE_TYPES: readonly DirectMediaCandidateType[] = ['host', 'srflx', 'prflx', 'relay']
+
+/**
+ * 连接诊断：区分「信令协商中 / ICE 穿透中 / 已连接 / NAT 穿透失败」，
+ * 并统计双方候选类型，帮助判断是否需要 TURN 中继。
+ */
+export interface DirectMediaDiagnostics {
+  phase: 'signaling' | 'ice' | 'connected' | 'failed'
+  iceState: string
+  signalingState: string
+  localCandidates: Record<DirectMediaCandidateType, number>
+  remoteCandidates: Record<DirectMediaCandidateType, number>
+  stunConfigured: boolean
+  turnConfigured: boolean
+  /** 曾出现 ICE failed 或穿透超时（对称 NAT / CGNAT / 代理拦截 UDP）。 */
+  iceFailed: boolean
+  /** 选中候选对类型，如 `srflx ↔ relay`。 */
+  selectedPair: string | null
+}
+
+export function emptyCandidateCounts(): Record<DirectMediaCandidateType, number> {
+  return { host: 0, srflx: 0, prflx: 0, relay: 0 }
+}
+
+export function emptyDiagnostics(): DirectMediaDiagnostics {
+  return {
+    phase: 'signaling',
+    iceState: 'new',
+    signalingState: 'stable',
+    localCandidates: emptyCandidateCounts(),
+    remoteCandidates: emptyCandidateCounts(),
+    stunConfigured: false,
+    turnConfigured: false,
+    iceFailed: false,
+    selectedPair: null,
+  }
+}

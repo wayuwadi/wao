@@ -10,7 +10,9 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
+  directMediaEventSeq,
   isScreenShareConflict,
+  readDirectMediaSignals,
   readDirectMediaState,
   reportDirectMediaPresence,
   sendDirectMediaOfflineKeepalive,
@@ -31,11 +33,14 @@ import {
   listNativeScreenSources,
   listenSystemStop,
   openPrivacySettings,
+  readDirectMediaCapabilities,
   startNativeScreenCapture,
   type NativeScreenCapture,
 } from '@/services/directMediaBridge'
 import type {
   DirectMediaConnectionStatus,
+  DirectMediaDiagnostics,
+  DirectMediaLinkPhase,
   DirectMediaPrivacyKind,
   DirectMediaQuality,
   DirectMediaReaction,
@@ -43,6 +48,7 @@ import type {
   DirectMediaSystemStopReason,
   DirectMediaTrackKind,
 } from '@/types/directMedia'
+import { emptyDiagnostics } from '@/types/directMedia'
 import {
   acquireCameraTrack,
   acquireDisplayTrack,
@@ -65,6 +71,14 @@ export const REACTION_LIFETIME_MS = 1_600
 export const MUTED_HINT_MS = 4_000
 export const MUTED_HINT_COOLDOWN_MS = 20_000
 export const STAGE_ZOOMS = [100, 125, 150] as const
+/** 信令信箱补拉：协商与 ICE 期间 400ms，已连接后 1.5s（继续承接重协商 / bye）。 */
+export const SIGNAL_POLL_FAST_MS = 400
+export const SIGNAL_POLL_IDLE_MS = 1_500
+const SIGNAL_BOOST_MS = 8_000
+const SEEN_SIGNAL_LIMIT = 600
+
+export type StageFocus = 'screen' | 'peer-camera' | 'my-camera'
+export type MicrophoneAccess = 'unknown' | 'prompt' | 'granted' | 'denied'
 
 export type StageZoom = (typeof STAGE_ZOOMS)[number]
 export type DirectMediaStopReason =
@@ -154,6 +168,7 @@ function failureText(kind: MediaFailureKind, device: 'camera' | 'microphone' | '
   }
   if (kind === 'missing') return device === 'screen' ? '没有找到可共享的屏幕或窗口' : `没有检测到${name}，请连接后重试`
   if (kind === 'busy') return `${name}正被其他应用使用，请关闭后重试`
+  if (kind === 'no-frame') return '启动共享后没有收到屏幕画面，请检查系统「屏幕与系统录音」权限或重新选择共享源'
   if (kind === 'unsupported') return device === 'screen' ? '当前浏览器暂不支持共享屏幕' : `当前浏览器暂不支持使用${name}`
   return `${name}暂时无法开启，请稍后重试`
 }
@@ -190,6 +205,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const localScreen = shallowRef<MediaStream | null>(null)
   const localAudio = shallowRef<MediaStream | null>(null)
   const screenSourceLabel = ref('')
+  /** 本地共享画面已有首帧：与远端 WebRTC 连接状态解耦，预览立即显示。 */
+  const localScreenReady = ref(false)
   const busy = ref<'' | 'camera' | 'screen' | 'microphone' | 'watch'>('')
   let nativeCapture: NativeScreenCapture | null = null
   let screenStartedAt = 0
@@ -201,6 +218,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const remoteAudio = shallowRef<MediaStream | null>(null)
   const connection = ref<DirectMediaConnectionStatus>('idle')
   const quality = ref<DirectMediaQuality>({ level: 'good', rttMs: null, lossPct: null, fps: null })
+  const diagnostics = shallowRef<DirectMediaDiagnostics>(emptyDiagnostics())
+  /** 浏览器拦截对方声音自动播放（NotAllowedError）时展示「轻点恢复」。 */
+  const audioBlocked = ref(false)
   const speaking = ref({ local: false, remote: false })
   const mutedSpeechHint = ref(false)
   let mutedHintTimer: ReturnType<typeof setTimeout> | undefined
@@ -209,15 +229,25 @@ export const useDirectMedia = defineStore('directMedia', () => {
   let engineTarget = ''
   let engineCid = ''
   let peerCid = ''
+  let signalCursor: number | null = null
+  let signalTimer: ReturnType<typeof setTimeout> | undefined
+  let signalPolling = false
+  let signalBoostUntil = 0
+  const seenSignals = new Set<number>()
 
   /* ---------------- 设备 ---------------- */
   const devices = ref<MediaDeviceInventory>({ cameras: [], microphones: [], speakers: [] })
   const selectedDevices = ref({ camera: '', microphone: '', speaker: '' })
   const speakerSelectable = ref(supportsSpeakerSelection())
+  const microphoneAccess = ref<MicrophoneAccess>('unknown')
 
   /* ---------------- 界面 ---------------- */
   const companionCollapsed = ref(false)
-  const focusPeer = ref(false)
+  const companionFocus = ref<'peer' | 'mine' | null>(null)
+  const focusPeer = computed(() => companionFocus.value === 'peer')
+  const focusMine = computed(() => companionFocus.value === 'mine')
+  const stageFocusRequest = ref<StageFocus>('screen')
+  const stageFloating = ref(false)
   const layoutMode = ref<'docked' | 'corner'>('docked')
   const pipPosition = ref<{ x: number; y: number } | null>(null)
   const stageZoom = ref<StageZoom>(100)
@@ -259,7 +289,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const activePeerState = computed(() => peerStateFor(activeRoomId.value))
   const surfaceVisible = computed(() => !!activeRoomId.value && surfaces.value.includes(activeRoomId.value))
   const showFloatingPip = computed(
-    () => engaged.value && (!surfaceVisible.value || layoutMode.value === 'corner'),
+    () =>
+      engaged.value &&
+      (!surfaceVisible.value || layoutMode.value === 'corner' || (stageFloating.value && !!screenOwner.value)),
   )
   const screenOwner = computed<'me' | 'peer' | null>(() => {
     if (screenOn.value) return 'me'
@@ -271,6 +303,38 @@ export const useDirectMedia = defineStore('directMedia', () => {
   )
   const peerCameraVisible = computed(() => watching.value && !!activePeerState.value?.cameraOn)
   const anyCamera = computed(() => cameraOn.value || peerCameraVisible.value)
+  /** 共享屏幕态的主画面：请求的画面已不可用（对方关摄像头 / 自己关摄像头）时自动回落共享屏幕。 */
+  const stageFocus = computed<StageFocus>(() => {
+    const requested = stageFocusRequest.value
+    if (requested === 'peer-camera' && peerCameraVisible.value) return 'peer-camera'
+    if (requested === 'my-camera' && cameraOn.value) return 'my-camera'
+    return 'screen'
+  })
+  /** 与远端连接解耦的界面阶段。 */
+  const linkPhase = computed<DirectMediaLinkPhase>(() => {
+    if (!engaged.value) return 'idle'
+    const diag = diagnostics.value
+    switch (connection.value) {
+      case 'idle':
+        return 'waiting-peer'
+      case 'connected':
+        return 'connected'
+      case 'reconnecting':
+        return diag.iceFailed ? 'nat-failed' : 'reconnecting'
+      case 'failed':
+        return diag.iceFailed ? 'nat-failed' : 'failed'
+      default:
+        if (diag.iceFailed) return 'nat-failed'
+        return diag.phase === 'signaling' ? 'signaling' : 'ice'
+    }
+  })
+  /** 麦克风尚未授权：列表为空不代表没有硬件，不能据此禁用「开麦」。 */
+  const microphoneNeedsPermission = computed(
+    () =>
+      microphoneAccess.value !== 'granted' &&
+      !micTrack.value &&
+      (!devices.value.microphones.length || devices.value.revealed?.microphone === false),
+  )
 
   function participantsFor(roomId: string): DirectMediaParticipant[] {
     return roomId ? roomStates.value[roomId]?.participants ?? [] : []
@@ -363,6 +427,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     voice.detach('remote')
     connection.value = 'idle'
     quality.value = { level: 'good', rttMs: null, lossPct: null, fps: null }
+    diagnostics.value = emptyDiagnostics()
+    audioBlocked.value = false
   }
 
   function syncEngine() {
@@ -398,6 +464,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
       onQuality(value) {
         if (engine === created) quality.value = value
       },
+      onDiagnostics(value) {
+        if (engine === created) diagnostics.value = value
+      },
       onReaction(emoji) {
         spawnReaction(emoji, 'peer')
       },
@@ -406,6 +475,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     engineTarget = peerSessionId
     engineCid = cid
     connection.value = 'connecting'
+    diagnostics.value = created.diagnostics
+    boostSignalPolling()
     if (cameraTrack.value) void created.setLocalTrack('camera', cameraTrack.value)
     if (screenTrack.value) void created.setLocalTrack('screen', screenTrack.value)
     if (micTrack.value && micOn.value) void created.setLocalTrack('audio', micTrack.value)
@@ -419,6 +490,76 @@ export const useDirectMedia = defineStore('directMedia', () => {
     payload: Record<string, unknown>,
   ) {
     await sendDirectMediaSignal(roomId, { fromSessionId: sessionId.value, toMemberId, toSessionId, kind, payload })
+    // 刚发出 offer / answer / ice：对方的应答即将到达，短时间内加快补拉。
+    if (kind !== 'reaction') boostSignalPolling()
+  }
+
+  /* ================= 信令信箱补拉（SSE 不可达时的主通道） ================= */
+  // Mac 原生协议（tauri: / waochat:）完全不连 SSE，缓冲代理也可能吞掉 SSE：
+  // 开启/观看期间始终补拉 `/media/signals`，按 seq 与 SSE 去重，离开即停。
+  function rememberSignal(seq: number | undefined): boolean {
+    if (seq === undefined) return true
+    if (seenSignals.has(seq)) return false
+    seenSignals.add(seq)
+    if (seenSignals.size > SEEN_SIGNAL_LIMIT) {
+      const oldest = seenSignals.values().next().value
+      if (oldest !== undefined) seenSignals.delete(oldest)
+    }
+    return true
+  }
+
+  function adoptSignalCursor(state: DirectMediaState | null | undefined) {
+    if (signalCursor !== null || !engaged.value || typeof state?.signalCursor !== 'number') return
+    signalCursor = state.signalCursor
+    scheduleSignalPoll(0)
+  }
+
+  function scheduleSignalPoll(delay?: number) {
+    if (!engaged.value || !activeRoomId.value || signalCursor === null || signalTimer !== undefined) return
+    const fast = connection.value !== 'connected' || Date.now() < signalBoostUntil
+    signalTimer = setTimeout(() => {
+      signalTimer = undefined
+      void pollSignals()
+    }, delay ?? (fast ? SIGNAL_POLL_FAST_MS : SIGNAL_POLL_IDLE_MS))
+  }
+
+  function boostSignalPolling() {
+    signalBoostUntil = Date.now() + SIGNAL_BOOST_MS
+    if (signalTimer !== undefined && !signalPolling) {
+      clearTimeout(signalTimer)
+      signalTimer = undefined
+      scheduleSignalPoll()
+    }
+  }
+
+  async function pollSignals() {
+    const roomId = activeRoomId.value
+    const after = signalCursor
+    if (!engaged.value || !roomId || after === null || signalPolling) return
+    signalPolling = true
+    try {
+      const inbox = await readDirectMediaSignals(roomId, after)
+      if (roomId !== activeRoomId.value || signalCursor === null) return
+      signalCursor = Math.max(signalCursor, inbox.cursor)
+      const events = [...inbox.events].sort(
+        (a, b) => (directMediaEventSeq(a) ?? 0) - (directMediaEventSeq(b) ?? 0),
+      )
+      for (const event of events) handleEvent(event)
+      if (inbox.state && roomId === activeRoomId.value && engaged.value) applyState(roomId, inbox.state)
+    } catch {
+      /* 补拉失败下一拍重试；403 / 404 由心跳统一处理。 */
+    } finally {
+      signalPolling = false
+      scheduleSignalPoll()
+    }
+  }
+
+  function stopSignalPolling() {
+    if (signalTimer !== undefined) clearTimeout(signalTimer)
+    signalTimer = undefined
+    signalCursor = null
+    signalBoostUntil = 0
+    seenSignals.clear()
   }
 
   async function pushLocalTrack(kind: DirectMediaTrackKind, track: MediaStreamTrack | null) {
@@ -447,6 +588,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const body = presenceBody(force)
     const run = async () => {
       const state = await reportDirectMediaPresence(roomId, body)
+      if (state) adoptSignalCursor(state)
       if (state && state.participants.length) applyState(roomId, state)
     }
     const next = presenceQueue.then(run, run)
@@ -517,7 +659,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
   function setNotice(kind: MediaFailureKind, device: 'camera' | 'microphone' | 'screen') {
     if (kind === 'cancelled') return
     const settingsKind: DirectMediaPrivacyKind | undefined =
-      kind === 'denied' && device !== 'microphone' && canOpenPrivacySettings() ? device : undefined
+      (kind === 'denied' || kind === 'no-frame') && canOpenPrivacySettings() ? device : undefined
     notice.value = {
       tone: kind === 'denied' || kind === 'missing' ? 'warning' : 'error',
       text: failureText(kind, device),
@@ -549,6 +691,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     }
     ensureHeartbeat()
     syncPolling()
+    scheduleSignalPoll()
   }
 
   /* ================= 摄像头 ================= */
@@ -604,7 +747,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     cameraOn.value = false
     cameraTrack.value = null
     localCamera.value = null
-    focusPeer.value = false
+    companionFocus.value = null
     await engine?.setLocalTrack('camera', null)
     stopTrack(track)
     if (!engaged.value || (!hasLocalCapture.value && !peerStateFor(activeRoomId.value)?.cameraOn && !peerStateFor(activeRoomId.value)?.screenOn)) {
@@ -641,13 +784,70 @@ export const useDirectMedia = defineStore('directMedia', () => {
       const track = await acquireMicrophoneTrack(media, selectedDevices.value.microphone || undefined)
       bindMicTrack(track)
       micOn.value = true
+      microphoneAccess.value = 'granted'
       await pushLocalTrack('audio', track)
       await pushPresence().catch(() => undefined)
       afterCaptureChange()
+      // 授权后 WebKit 才暴露真实麦克风列表：立即刷新设备弹窗。
+      void refreshDevices()
     } catch (error) {
-      setNotice(classifyMediaError(error), 'microphone')
+      const kind = classifyMediaError(error)
+      if (kind === 'denied') microphoneAccess.value = 'denied'
+      setNotice(kind, 'microphone')
     } finally {
       busy.value = ''
+    }
+  }
+
+  /**
+   * 一键「授权并检测麦克风」：只为拿到权限与真实设备列表，静音态下探测后立即停止探测轨，
+   * 绝不偷偷开麦；已有麦克风轨时只刷新列表。
+   */
+  async function authorizeMicrophone(): Promise<boolean> {
+    const media = mediaDevices()
+    if (!media?.getUserMedia) {
+      setNotice('unsupported', 'microphone')
+      return false
+    }
+    if (micTrack.value) {
+      await refreshDevices()
+      return true
+    }
+    try {
+      const probe = await media.getUserMedia({ audio: true, video: false })
+      for (const track of probe.getTracks()) stopTrack(track)
+      microphoneAccess.value = 'granted'
+      await refreshDevices()
+      return true
+    } catch (error) {
+      const kind = classifyMediaError(error)
+      if (kind === 'denied') microphoneAccess.value = 'denied'
+      setNotice(kind, 'microphone')
+      await refreshDevices()
+      return false
+    }
+  }
+
+  /** 读取麦克风授权状态：Mac 桥接 microphonePermission 优先，其次 Permissions API。 */
+  async function refreshMicrophoneAccess() {
+    try {
+      const caps = await readDirectMediaCapabilities()
+      const native = caps.microphonePermission
+      if (native) {
+        microphoneAccess.value =
+          native === 'granted' ? 'granted' : native === 'denied' || native === 'restricted' ? 'denied' : 'prompt'
+        return
+      }
+    } catch {
+      /* 桥接不可用 */
+    }
+    try {
+      const permissions = typeof navigator === 'undefined' ? undefined : navigator.permissions
+      if (!permissions?.query) return
+      const status = await permissions.query({ name: 'microphone' as PermissionName })
+      microphoneAccess.value = status.state === 'granted' ? 'granted' : status.state === 'denied' ? 'denied' : 'prompt'
+    } catch {
+      /* 个别内核不支持查询 microphone 权限 */
     }
   }
 
@@ -769,14 +969,19 @@ export const useDirectMedia = defineStore('directMedia', () => {
     try {
       let capture: NativeScreenCapture
       try {
-        capture = await startNativeScreenCapture(source)
+        capture = await startNativeScreenCapture(source, {
+          onFirstFrame: () => {
+            if (nativeCapture === capture) localScreenReady.value = true
+          },
+        })
       } catch (error) {
         const kind = classifyMediaError(error)
-        picker.value = { ...picker.value, error: kind === 'denied' ? 'denied' : 'failed' }
+        picker.value = { ...picker.value, error: kind === 'denied' ? 'denied' : kind === 'no-frame' ? 'no-frame' : 'failed' }
         return
       }
       picker.value = { open: false, loading: false, error: '', sources: [], roomId: '', forceTakeover: false }
       nativeCapture = capture
+      if (capture.bridge.hasFrame) localScreenReady.value = true
       const label = source.kind === 'display' ? source.title || '整个屏幕' : source.appName || source.title || '应用窗口'
       await commitScreenTrack(roomId, capture.track, label, forceTakeover)
     } finally {
@@ -789,6 +994,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     track.onended = () => void stopScreenShare()
     screenTrack.value = track
     localScreen.value = markRaw(new MediaStream([track]))
+    // 浏览器 getDisplayMedia 轨天然带帧；Mac 原生轨等首帧回调。
+    if (!nativeCapture || nativeCapture.track !== track) localScreenReady.value = true
     screenSourceLabel.value = label
     screenOn.value = true
     watching.value = true
@@ -831,6 +1038,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     screenTrack.value = null
     localScreen.value = null
     screenSourceLabel.value = ''
+    localScreenReady.value = false
     stageFullscreen.value = false
     stageZoom.value = 100
     stagePan.value = { x: 0, y: 0 }
@@ -886,6 +1094,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const wasEngaged = engaged.value || !!cameraTrack.value || !!screenTrack.value || !!micTrack.value
     releaseLocalMedia()
     closeEngine(reason !== 'unload' && reason !== 'takeover' && wasEngaged)
+    stopSignalPolling()
     voice.dispose()
     stopHeartbeat()
     if (roomId && wasEngaged && reason !== 'takeover') {
@@ -898,6 +1107,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     watching.value = false
     activeRoomId.value = ''
     screenSourceLabel.value = ''
+    localScreenReady.value = false
     speaking.value = { local: false, remote: false }
     mutedSpeechHint.value = false
     if (mutedHintTimer !== undefined) clearTimeout(mutedHintTimer)
@@ -905,7 +1115,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stageFullscreen.value = false
     stageZoom.value = 100
     stagePan.value = { x: 0, y: 0 }
-    focusPeer.value = false
+    companionFocus.value = null
+    stageFocusRequest.value = 'screen'
+    stageFloating.value = false
     layoutMode.value = 'docked'
     devicePanelOpen.value = false
     if (picker.value.open) closeScreenPicker()
@@ -940,7 +1152,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   /* ================= 设备热切换 ================= */
   async function refreshDevices() {
     try {
-      devices.value = await listMediaDevices(mediaDevices())
+      const next = await listMediaDevices(mediaDevices())
+      devices.value = next
+      if (next.revealed?.microphone && next.microphones.length) microphoneAccess.value = 'granted'
     } catch {
       /* 枚举失败保留原列表 */
     }
@@ -1054,7 +1268,36 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   function toggleStageFullscreen(value = !stageFullscreen.value) {
     stageFullscreen.value = value && !!screenOwner.value
-    if (stageFullscreen.value) chatDrawerOpen.value = true
+    if (stageFullscreen.value) {
+      chatDrawerOpen.value = true
+      stageFloating.value = false
+    }
+  }
+
+  /** 共享屏幕工作区整体收进可拖拽悬浮小窗 / 还原停靠。 */
+  function toggleStageFloating(value = !stageFloating.value) {
+    stageFloating.value = value && !!screenOwner.value
+    if (stageFloating.value) {
+      stageFullscreen.value = false
+      pipPosition.value = null
+    }
+  }
+
+  /** 共享屏幕态主副画面互换：再次点击当前主画面即切回共享屏幕。 */
+  function setStageFocus(focus: StageFocus) {
+    stageFocusRequest.value = focus === stageFocus.value && focus !== 'screen' ? 'screen' : focus
+    if (stageFocusRequest.value !== 'screen') {
+      stageZoom.value = 100
+      stagePan.value = { x: 0, y: 0 }
+    }
+  }
+
+  function setAudioBlocked(value: boolean) {
+    audioBlocked.value = value
+  }
+
+  function setLocalScreenReady(value: boolean) {
+    if (screenOn.value) localScreenReady.value = value
   }
 
   function toggleChatDrawer(value = !chatDrawerOpen.value) {
@@ -1066,7 +1309,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   function toggleFocusPeer(value = !focusPeer.value) {
-    focusPeer.value = value && peerCameraVisible.value
+    companionFocus.value = value && peerCameraVisible.value ? 'peer' : null
+  }
+
+  function toggleFocusMine(value = !focusMine.value) {
+    companionFocus.value = value && cameraOn.value ? 'mine' : null
   }
 
   function setLayoutMode(mode: 'docked' | 'corner') {
@@ -1080,7 +1327,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   function setDevicePanel(open: boolean) {
     devicePanelOpen.value = open
-    if (open) void refreshDevices()
+    if (open) {
+      void refreshDevices()
+      void refreshMicrophoneAccess()
+    }
   }
 
   /* ================= 页面接入 ================= */
@@ -1101,6 +1351,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   /* ================= SSE 事件 ================= */
   function handleEvent(event: DirectMediaEvent) {
     if (!session.userId) return
+    // SSE 与信箱补拉双通道：同一 seq 只处理一次。
+    if (!rememberSignal(directMediaEventSeq(event))) return
     if (event.event === 'state') {
       applyState(event.roomId, event.data)
       return
@@ -1166,6 +1418,25 @@ export const useDirectMedia = defineStore('directMedia', () => {
   media?.addEventListener?.('devicechange', onDeviceChange)
 
   watch(
+    screenOwner,
+    (owner, previous) => {
+      if (owner === previous) return
+      stageFocusRequest.value = 'screen'
+      if (!owner) stageFloating.value = false
+    },
+    { flush: 'sync' },
+  )
+
+  watch(connection, () => {
+    // 连接状态变化时按新节奏重排补拉（连上后放慢，断开后加快）。
+    if (signalTimer !== undefined && !signalPolling) {
+      clearTimeout(signalTimer)
+      signalTimer = undefined
+      scheduleSignalPoll()
+    }
+  })
+
+  watch(
     () => session.readOwner,
     (next, previous) => {
       if (previous && next !== previous) {
@@ -1181,6 +1452,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   onScopeDispose(() => {
     void stopAll('unload')
+    stopSignalPolling()
     unsubscribeEvents()
     stopSystemListener()
     if (poller !== undefined) clearInterval(poller)
@@ -1212,15 +1484,23 @@ export const useDirectMedia = defineStore('directMedia', () => {
     remoteScreen,
     remoteAudio,
     screenSourceLabel,
+    localScreenReady,
     connection,
     quality,
+    diagnostics,
+    audioBlocked,
     speaking,
     mutedSpeechHint,
     devices,
     selectedDevices,
     speakerSelectable,
+    microphoneAccess,
     companionCollapsed,
     focusPeer,
+    focusMine,
+    companionFocus,
+    stageFocus,
+    stageFloating,
     layoutMode,
     pipPosition,
     stageZoom,
@@ -1242,6 +1522,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stageStream,
     peerCameraVisible,
     anyCamera,
+    linkPhase,
+    microphoneNeedsPermission,
     // 查询
     peerStateFor,
     peerInvite,
@@ -1253,6 +1535,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     startCamera,
     stopCamera,
     toggleMicrophone,
+    authorizeMicrophone,
+    refreshMicrophoneAccess,
     dismissMutedHint,
     startScreenShare,
     refreshScreenSources,
@@ -1271,9 +1555,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
     cycleStageZoom,
     setStagePan,
     toggleStageFullscreen,
+    toggleStageFloating,
+    setStageFocus,
+    setAudioBlocked,
+    setLocalScreenReady,
     toggleChatDrawer,
     toggleCompanion,
     toggleFocusPeer,
+    toggleFocusMine,
     setLayoutMode,
     setPipPosition,
     setDevicePanel,

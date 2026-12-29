@@ -7,7 +7,9 @@
  */
 import type {
   DirectMediaCapabilities,
+  DirectMediaCaptureHandle,
   DirectMediaPrivacyKind,
+  DirectMediaScreenFrame,
   DirectMediaScreenSource,
   DirectMediaSystemStopReason,
   WaoDirectMediaBridge,
@@ -28,6 +30,7 @@ export async function readDirectMediaCapabilities(): Promise<DirectMediaCapabili
     return {
       nativeScreenCapture: caps?.nativeScreenCapture === true,
       ...(caps?.cameraPermission ? { cameraPermission: caps.cameraPermission } : {}),
+      ...(caps?.microphonePermission ? { microphonePermission: caps.microphonePermission } : {}),
       ...(caps?.screenPermission ? { screenPermission: caps.screenPermission } : {}),
     }
   } catch {
@@ -94,7 +97,8 @@ export interface NativeScreenCapture {
 }
 
 /**
- * 启动原生采集并把 JPEG 帧画到离屏 canvas，输出可直接 addTrack 的 `screen` 轨。
+ * 启动原生采集并把 JPEG 帧画到挂载在渲染树里的采集 canvas，输出可直接 addTrack 的 `screen` 轨。
+ * 帧回调在 startScreenCapture 之前注册，首帧早于句柄返回时先暂存最新一帧，拿到 captureId 后立即绘入。
  * stop() 幂等：解除帧回调、停止 canvas 轨并通知原生端释放 SCStream。
  */
 export async function startNativeScreenCapture(
@@ -106,37 +110,67 @@ export async function startNativeScreenCapture(
     throw Object.assign(new Error('native capture unavailable'), { name: 'NotSupportedError' })
   }
   const fps = options.fps ?? NATIVE_SCREEN_FPS
-  const handle = await bridge.startScreenCapture({
-    sourceId: source.id,
-    maxWidth: NATIVE_SCREEN_MAX.width,
-    maxHeight: NATIVE_SCREEN_MAX.height,
-    fps,
-  })
-  const frames = new FrameCanvasBridge({ ...options, fps })
+  let captureId: string | null = null
+  let frames: FrameCanvasBridge | null = null
+  let early: DirectMediaScreenFrame | null = null
+  let off: (() => void) | undefined
+  const unsubscribe = () => {
+    try {
+      if (typeof off === 'function') off()
+    } catch {
+      /* 原生端已解绑 */
+    }
+    off = undefined
+  }
+  try {
+    const result = bridge.onScreenFrame((frame) => {
+      if (!frame || typeof frame.captureId !== 'string') return
+      if (captureId === null || !frames) {
+        early = frame
+        return
+      }
+      if (frame.captureId === captureId) frames.push(frame)
+    })
+    off = typeof result === 'function' ? result : undefined
+  } catch {
+    off = undefined
+  }
+  let handle: DirectMediaCaptureHandle
+  try {
+    handle = await bridge.startScreenCapture({
+      sourceId: source.id,
+      maxWidth: NATIVE_SCREEN_MAX.width,
+      maxHeight: NATIVE_SCREEN_MAX.height,
+      fps,
+    })
+  } catch (error) {
+    unsubscribe()
+    throw error
+  }
+  const canvasBridge = new FrameCanvasBridge({ ...options, fps })
   let track: MediaStreamTrack
   try {
-    track = frames.start(handle.width || source.width, handle.height || source.height)
+    track = canvasBridge.start(handle.width || source.width, handle.height || source.height)
   } catch (error) {
+    unsubscribe()
     await bridge.stopScreenCapture?.(handle.captureId).catch(() => undefined)
     throw error
   }
-  const off = bridge.onScreenFrame((frame) => {
-    if (frame && frame.captureId === handle.captureId) frames.push(frame)
-  })
+  frames = canvasBridge
+  captureId = handle.captureId
+  const pending = early as DirectMediaScreenFrame | null
+  early = null
+  if (pending && pending.captureId === captureId) canvasBridge.push(pending)
   let stopped = false
   return {
     captureId: handle.captureId,
     track,
-    bridge: frames,
+    bridge: canvasBridge,
     stop: async () => {
       if (stopped) return
       stopped = true
-      try {
-        if (typeof off === 'function') off()
-      } catch {
-        /* 原生端已解绑 */
-      }
-      frames.stop()
+      unsubscribe()
+      canvasBridge.stop()
       try {
         await bridge.stopScreenCapture?.(handle.captureId)
       } catch {
