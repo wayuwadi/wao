@@ -112,6 +112,7 @@ import { isSessionPaused } from '@/utils/sessionRecovery'
 import { subtaskState } from '@/utils/subtaskTree'
 import { useUiStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
+import { DAILY_RITUAL_TODO_ACTIVITY_EVENT } from '@/utils/dailyRituals'
 import type {
   AiRun, Area, AutomationJob, Comment, Doc, DocBlock, FileItem, HostedPage, ImageItem, ImageRef, RichDocContent,
   KnowledgeBase, Project, ScheduleItem, SubtaskState, Suggestion, Task, TaskGroup, TaskStep, TrashEntry, VaultGroup, VaultItem,
@@ -2707,6 +2708,7 @@ export const useDataStore = defineStore('data', () => {
         if(current&&base&&(taskPersistVersions[remote.id]??0)!==versions.get(remote.id))storeTaskDraft(current)
       }
       localStorage.removeItem(storageKey);void useTaskLabelsStore().load()
+      emitPersonalTodoActivity(taskById(id))
       if(recoveringOther)throw new Error('上次操作已确认，请核对结果后重新选择当前操作')
       return result.selectedId
     } finally {
@@ -2932,6 +2934,7 @@ export const useDataStore = defineStore('data', () => {
       due: core.due || '',
     }
     tasks.value.unshift(local)
+    emitPersonalTodoActivity(local)
     storeTaskDraft(local)
     taskSaveStates[local.id] = 'saving'
 
@@ -3053,11 +3056,25 @@ export const useDataStore = defineStore('data', () => {
     tasks.value = tasks.value.filter((t) => t.project !== id)
   }
 
+  /** 通知每日节奏系统：当前成员已主动创建或操作个人待办，当日晨间提醒自动静默消退。 */
+  function emitPersonalTodoActivity(task: Task | undefined) {
+    if (!task || typeof window === 'undefined') return
+    const memberId = useSessionStore().userId
+    if (!memberId) return
+    const isPersonal =
+      task.owner === memberId ||
+      (!task.owner && task.createdBy === memberId) ||
+      (!task.project && Array.isArray(task.sharedMembers) && task.sharedMembers.includes(memberId))
+    if (!isPersonal) return
+    window.dispatchEvent(new CustomEvent(DAILY_RITUAL_TODO_ACTIVITY_EVENT, { detail: { memberId } }))
+  }
+
   /** 把任务先落本地草稿，再以 600ms 去抖、严格串行的方式写透后端。 */
   function persistTask(id: string) {
     if (taskDeletionBlocked(id)) return
     const t = taskById(id)
     if (!t) return
+    emitPersonalTodoActivity(t)
     taskTouchedAt[id] = Date.now()
     storeTaskDraft(t)
     taskPersistVersions[id] = (taskPersistVersions[id] ?? 0) + 1

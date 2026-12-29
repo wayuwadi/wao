@@ -14,6 +14,7 @@ import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import { usePresence } from '@/stores/presence'
 import type { PresenceMode } from '@/api/presence'
 import HomeDateReminderSettings from '@/components/settings/HomeDateReminderSettings.vue'
+import DailyRitualsSettingsPanel from '@/components/settings/DailyRitualsSettingsPanel.vue'
 import HomeWaoTimeSettings from '@/components/home/HomeWaoTimeSettings.vue'
 import WaoAboutPanel from '@/components/settings/WaoAboutPanel.vue'
 import WaoSelect from '@/components/ui/WaoSelect.vue'
@@ -159,8 +160,13 @@ watch(activeItem, () => {
   pane.value?.parentElement?.querySelector<HTMLElement>('.snav-item.on')?.scrollIntoView?.({ block: 'nearest' })
 }, { flush: 'post' })
 
-onMounted(() => { void locateAfterLayout() })
-watch(tab, () => locate(), { flush: 'post' })
+onMounted(() => {
+  const initialField = typeof route.query.field === 'string' ? route.query.field : undefined
+  void locateAfterLayout(initialField)
+})
+watch([tab, () => route.query.field], ([, field]) => {
+  locate(typeof field === 'string' ? field : undefined)
+}, { flush: 'post' })
 
 async function selectTab(id: string) {
   if (id.startsWith('mac-') && desktop?.details) {
@@ -817,6 +823,11 @@ async function bindFeishu() {
               <i :class="entry[0] === 'jenkins' ? 'ri-external-link-line' : 'ri-arrow-right-s-line'"></i>
             </button>
             <WaoButton v-if="section.id === 'personal'" class="mobile-logout" @click="logout"><i class="ri-logout-box-r-line" aria-hidden="true"></i>退出登录</WaoButton>
+            <DailyRitualsSettingsPanel
+              v-if="section.id === 'reminders'"
+              :key="session.userId + '-rituals'"
+              data-field="daily-rituals"
+            />
             <HomeDateReminderSettings v-if="section.id === 'reminders'" :key="session.userId" data-field="home-dates"
               :ref="el => homeDateSettings = el as InstanceType<typeof HomeDateReminderSettings> | null" />
           </section>

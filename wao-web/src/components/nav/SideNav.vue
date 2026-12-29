@@ -15,6 +15,7 @@ import WaoLogo from '@/components/WaoLogo.vue'
 import AllInWaoEasterEgg from '@/components/overlays/AllInWaoEasterEgg.vue'
 import { useIsMobile } from '@/composables/viewport'
 import { useNavStore } from '@/stores/nav'
+import { useDailyRitualsStore } from '@/stores/dailyRituals'
 import { useSessionStore } from '@/stores/session'
 import { useFloatingTabsStore } from '@/stores/floatingTabs'
 import { useConversations } from '@/stores/conversations'
@@ -32,6 +33,7 @@ const tabs = useTabsStore()
 const contextMenu = ref<InstanceType<typeof ContextActionMenu>>()
 const emit = defineEmits<{ (e: 'navigate'): void }>()
 const nav = useNavStore()
+const dailyRituals = useDailyRitualsStore()
 const session = useSessionStore()
 const conversations = useConversations()
 const route = useRoute()
@@ -68,6 +70,7 @@ watch([isMobile, activeItem], () => {
 function go(id: NavItemId) {
   const meta = nav.itemMeta(id)
   if (!meta?.path) return
+  dailyRituals.clearRecededForNav(id)
   if (windows.keys.includes(id)) return windows.float(id)
   emit('navigate')
   if (id === 'knowledge' && activeItem.value === 'knowledge') return
@@ -312,8 +315,8 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
           :aria-haspopup="canPreview(id) ? 'dialog' : undefined"
           :class="{ active: activeItem === id, center: isCollapsed }"
           :aria-current="activeItem === id ? 'page' : undefined"
-          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : nav.itemMeta(id)?.label"
-          :title="id === 'communication' && !isMobile ? '消息（悬停快捷发送，双击打开独立窗口）' : nav.itemMeta(id)?.label"
+          :aria-label="id === 'communication' && conversations.unread ? '消息，' + conversations.unread + ' 条未读' : (!isMobile && dailyRituals.recededNavId === id ? `${nav.itemMeta(id)?.label}，${dailyRituals.recededRitual?.title ?? '每日节奏提醒'}` : nav.itemMeta(id)?.label)"
+          :title="id === 'communication' && !isMobile ? '消息（悬停快捷发送，双击打开独立窗口）' : (!isMobile && dailyRituals.recededNavId === id ? `${nav.itemMeta(id)?.label} · ${dailyRituals.recededRitual?.title ?? '每日节奏提醒'}` : nav.itemMeta(id)?.label)"
           @contextmenu="showWindowMenu($event, id)" @keydown.shift.f10="showWindowMenu($event, id)"
           @keydown.down="openQuick(id, $event)"
           @mouseenter="onItemEnter(id, $event)" @mouseleave="onItemLeave()"
@@ -321,6 +324,12 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
           <span class="side-nav-icon">
             <NavIcon :name="id" :artwork="personalNavigationIcon(id)" :active="activeItem === id" />
             <span v-if="id === 'communication' && conversations.unread" class="side-chat-unread" aria-hidden="true">{{ conversations.unread > 99 ? '99+' : conversations.unread }}</span>
+            <span
+              v-else-if="!isMobile && dailyRituals.recededNavId === id"
+              class="side-ritual-dot"
+              data-testid="side-ritual-dot"
+              aria-hidden="true"
+            />
           </span>
           <span :class="isCollapsed ? 'compact-label' : 'item-label'">{{ nav.itemMeta(id)?.label }}</span>
         </button>
@@ -467,6 +476,29 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
 .item.active .side-chat-unread {
   box-shadow: var(--wao-nav-badge-ring-active);
 }
+.side-ritual-dot {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wao-ritual-dot);
+  pointer-events: none;
+  box-shadow: var(--wao-ritual-dot-shadow-rest);
+  animation: sideRitualBreathe 2.6s ease-in-out infinite;
+}
+@keyframes sideRitualBreathe {
+  0%,
+  100% {
+    box-shadow: var(--wao-ritual-dot-shadow-rest);
+    opacity: 0.92;
+  }
+  50% {
+    box-shadow: var(--wao-ritual-dot-shadow-pulse);
+    opacity: 0.68;
+  }
+}
 .side {
   position: relative;
   width: min(var(--navigation-width, var(--wao-side-w)), 30vw);
@@ -584,6 +616,9 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   .item,
   .side.collapsed .item .compact-label {
     transition: none;
+  }
+  .side-ritual-dot {
+    animation: none;
   }
   .item:active:not(.active),
   .item:hover :deep(.nav-icon),
