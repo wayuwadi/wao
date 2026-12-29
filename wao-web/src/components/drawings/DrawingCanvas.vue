@@ -20,11 +20,35 @@ import type { ExcalidrawEmbeddableElement, ExcalidrawTextElement, OrderedExcalid
 import { createElement } from 'react'
 import type { UIAppState } from '@excalidraw/excalidraw/types'
 import { createRoot, type Root } from 'react-dom/client'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useTheme } from '@/composables/theme'
 import { toast } from '@/composables/toast'
 import { drawingFontPreference } from '@/composables/drawingFontPreference'
-import { canExtendFlow, createFlowNode, extendFlow, flowPresets, type FlowDirection, type FlowPreset } from '@/utils/drawingFlow'
+import {
+  canExtendFlow,
+  connectFlowNodes,
+  createFlowNode,
+  extendFlow,
+  extendFlowInDirection,
+  flowPresets,
+  type FlowDirection,
+  type FlowPoint,
+  type FlowPreset,
+  type FourWayDirection,
+} from '@/utils/drawingFlow'
+import {
+  applySemanticPresetToSelection,
+  applyUrlLinkToTextSelection,
+  canShowSemanticPresetBar,
+  detectActiveSemanticPreset,
+  type DrawingSemanticPresetId,
+} from '@/utils/drawingSemanticPresets'
+import {
+  copyPngBlobToClipboard,
+  renderSelectionPngBlob,
+  type DrawingExportThemeMode,
+} from '@/utils/drawingImageExport'
+import FlowOverlay from './FlowOverlay.vue'
 import { createMindMap } from '@/utils/drawingMindMap'
 import {
   addChild,
@@ -143,6 +167,63 @@ const showMindMapOverlay = computed(
   () => !props.inactive && pageVisible.value && !focusedPage.value && Boolean(overlayMindMapDoc.value || legacyMindMapTarget.value),
 )
 
+// Batch 3: Flowchart 4-way '+' growth handles, magnetic snap connectors & 6 semantic preset bar
+// Strictly excluded whenever MindMap V2 or legacy mindmap is active.
+const flowOverlayElements = shallowRef<readonly OrderedExcalidrawElement[]>([])
+const selectedFlowElement = shallowRef<OrderedExcalidrawElement | null>(null)
+const showFlowPresetBar = ref(false)
+const activeSemanticPresetId = ref<DrawingSemanticPresetId | null>(null)
+const showFlowOverlay = computed(
+  () =>
+    !props.inactive &&
+    pageVisible.value &&
+    !focusedPage.value &&
+    !activeMindMap.value &&
+    !legacyMindMapTarget.value &&
+    Boolean(selectedFlowElement.value || showFlowPresetBar.value),
+)
+
+function resetFlowOverlayState() {
+  flowOverlayElements.value = []
+  selectedFlowElement.value = null
+  showFlowPresetBar.value = false
+  activeSemanticPresetId.value = null
+}
+
+function syncFlowOverlayState(elements: readonly OrderedExcalidrawElement[], appState: AppState) {
+  if (
+    appState.viewModeEnabled ||
+    appState.activeTool?.type !== 'selection' ||
+    appState.editingTextElement ||
+    appState.editingLinearElement ||
+    appState.croppingElementId ||
+    appState.newElement ||
+    appState.selectedElementsAreBeingDragged ||
+    appState.isResizing ||
+    appState.isRotating ||
+    activeMindMap.value ||
+    legacyMindMapTarget.value
+  ) {
+    selectedFlowElement.value = null
+    showFlowPresetBar.value = false
+    activeSemanticPresetId.value = null
+    return
+  }
+  const ids = appState.selectedElementIds ?? {}
+  const selectedKeys = Object.keys(ids).filter((id) => ids[id])
+  if (!selectedKeys.length) {
+    selectedFlowElement.value = null
+    showFlowPresetBar.value = false
+    activeSemanticPresetId.value = null
+    return
+  }
+  const selected = elements.filter((el) => !el.isDeleted && Boolean(ids[el.id]))
+  flowOverlayElements.value = elements
+  selectedFlowElement.value = selected.length === 1 && canExtendFlow(selected[0]) ? selected[0]! : null
+  showFlowPresetBar.value = canShowSemanticPresetBar(selected)
+  activeSemanticPresetId.value = showFlowPresetBar.value ? detectActiveSemanticPreset(selected) : null
+}
+
 function resetMindMapState() {
   cleanupMindMapBodyDrag?.()
   mindMapBodyDragPreview.value = null
@@ -218,7 +299,7 @@ function syncMindMapSelection(elements: readonly OrderedExcalidrawElement[], app
     activeMindMap.value = null
   }
 }
-const { effective } = useTheme()
+const { effective, cyberActive } = useTheme()
 const pageVisible = usePageVisibility()
 const fontPreference = props.fontScope ? drawingFontPreference(props.fontScope) : undefined
 function setDefaultFont(event: Event) {
@@ -346,11 +427,15 @@ function changed(
       }
       if (integrity.restoredMapIds.length > 0) {
         syncMindMapSelection(integrity.elements, appState)
+        syncFlowOverlayState(integrity.elements, appState)
         return
       }
     }
   }
-  if (ready) syncMindMapSelection(elements, appState)
+  if (ready) {
+    syncMindMapSelection(elements, appState)
+    syncFlowOverlayState(elements, appState)
+  }
   // Coalesce intermediate drag frames. Pointer release always sends the final
   // state synchronously, even if no new scene nonce was issued on release.
   if (!flush && ready && nonce !== undefined && appState.selectedElementsAreBeingDragged) {
@@ -409,6 +494,7 @@ function changed(
     lastSnapMode = mode
     applySnapMode(props.snapMode)
     syncMindMapSelection(elements, appState)
+    syncFlowOverlayState(elements, appState)
     if (props.fitOnOpen && !viewport?.initial && canvasApi && elements.length) {
       const api = canvasApi
       requestAnimationFrame(() => {
@@ -488,12 +574,205 @@ function selectedText(selection: readonly OrderedExcalidrawElement[]) {
   if (text?.type === 'text' && textSource(text).trim()) return text
 }
 
-type CenterAction = 'alignHorizontallyCentered' | 'alignVerticallyCentered'
+type AlignAction =
+  | 'alignLeft'
+  | 'alignHorizontallyCentered'
+  | 'alignRight'
+  | 'alignTop'
+  | 'alignVerticallyCentered'
+  | 'alignBottom'
+  | 'distributeHorizontally'
+  | 'distributeVertically'
+
+function alignUnitCount(elements: readonly OrderedExcalidrawElement[]) {
+  if (elements.some(element => element.locked || element.type === 'frame' || element.type === 'magicframe')) return 0
+  return new Set(elements.map(({ id, groupIds }) => groupIds[groupIds.length - 1] ?? id)).size
+}
 
 function canAlign(elements: readonly OrderedExcalidrawElement[]) {
-  if (elements.length < 2 || elements.some(element => element.locked || element.type === 'frame' || element.type === 'magicframe')) return false
-  const groups = new Set(elements.map(({ id, groupIds }) => groupIds[groupIds.length - 1] ?? id))
-  return groups.size > 1
+  return elements.length >= 2 && alignUnitCount(elements) >= 2
+}
+
+function canDistribute(elements: readonly OrderedExcalidrawElement[]) {
+  return elements.length >= 3 && alignUnitCount(elements) >= 3
+}
+
+function currentExportThemeMode(): DrawingExportThemeMode {
+  return cyberActive.value ? 'cyber' : effective.value
+}
+
+let copyingPng = false
+async function copySelectionAsPng() {
+  if (copyingPng || props.inactive || !pageVisible.value || host.value?.closest('[inert]')) return
+  const api = canvasApi
+  if (!api || !ready) return
+  const state = api.getAppState()
+  if (state.isLoading || state.editingTextElement || editingMindMapNodeId.value) return
+  const selection = selectedElements(state.selectedElementIds)
+  if (!selection.length) {
+    toast('请先选中要复制的画板元素', 'ri-information-line')
+    return
+  }
+  copyingPng = true
+  try {
+    const blob = await renderSelectionPngBlob({
+      elements: api.getSceneElements(),
+      selectedElementIds: state.selectedElementIds,
+      appState: state,
+      files: api.getFiles(),
+      themeMode: currentExportThemeMode(),
+      scale: 2,
+      padding: 24,
+    })
+    const outcome = await copyPngBlobToClipboard(blob, props.name)
+    if (outcome === 'clipboard') {
+      toast('已复制高清 PNG，可直接粘贴到聊天或文档', 'ri-image-line')
+    } else {
+      toast('剪贴板写入受限，已自动下载高清 @2x PNG', 'ri-download-2-line')
+    }
+  } catch (error) {
+    toast(error instanceof Error ? error.message : '复制选区图片失败，请稍后重试', 'ri-error-warning-line')
+  } finally {
+    copyingPng = false
+  }
+}
+
+function scrollFlowElementIntoView(api: ExcalidrawImperativeAPI, target: OrderedExcalidrawElement) {
+  const state = api.getAppState()
+  if (!state.width || !state.height || !state.zoom?.value) return
+  const left = -state.scrollX
+  const top = -state.scrollY
+  const right = left + state.width / state.zoom.value
+  const bottom = top + state.height / state.zoom.value
+  const margin = 48 / state.zoom.value
+  if (
+    target.x < left + margin ||
+    target.y < top + margin ||
+    target.x + target.width > right - margin ||
+    target.y + target.height > bottom - margin
+  ) {
+    api.scrollToContent(target, { animate: true })
+  }
+}
+
+function enterSelectedFlowNodeTextEdit() {
+  void nextTick(() => {
+    const excalidrawEl = host.value?.querySelector<HTMLElement>('.excalidraw')
+    if (!excalidrawEl) return
+    excalidrawEl.focus({ preventScroll: true })
+    excalidrawEl.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }),
+    )
+    requestAnimationFrame(() => {
+      const editor = host.value?.querySelector<HTMLElement & { select?: () => void }>('.excalidraw-wysiwyg')
+      editor?.select?.()
+    })
+  })
+}
+
+function handleFlowGrow(direction: FourWayDirection, targetCenter?: FlowPoint) {
+  const api = editableCanvas()
+  const current = selectedFlowElement.value
+  if (!api || !current) return
+  const elements = api.getSceneElementsIncludingDeleted()
+  const source = elements.find((el) => el.id === current.id)
+  if (!source || !canExtendFlow(source)) return
+  const next = extendFlowInDirection(
+    elements,
+    source,
+    direction,
+    fontPreference?.font.value ?? api.getAppState().currentItemFontFamily ?? 2,
+    targetCenter ? { targetCenter } : undefined,
+  )
+  insertNodes(api, next.elements, next.selectedId)
+  const child = next.elements.find((el) => el.id === next.selectedId)
+  if (child) scrollFlowElementIntoView(api, child)
+  enterSelectedFlowNodeTextEdit()
+}
+
+function handleFlowConnect(
+  sourceId: string,
+  targetId: string,
+  exitSide: FourWayDirection,
+  entrySide: FourWayDirection,
+) {
+  const api = editableCanvas()
+  if (!api) return
+  const elements = api.getSceneElementsIncludingDeleted()
+  const source = elements.find((el) => el.id === sourceId)
+  const target = elements.find((el) => el.id === targetId)
+  if (!source || !target || !canExtendFlow(source) || !canExtendFlow(target)) return
+  const next = connectFlowNodes(
+    elements,
+    source,
+    target,
+    exitSide,
+    fontPreference?.font.value ?? api.getAppState().currentItemFontFamily ?? 2,
+    entrySide,
+  )
+  insertNodes(api, next.elements, next.arrowId)
+}
+
+function handleApplySemanticPreset(presetId: DrawingSemanticPresetId) {
+  const api = editableCanvas()
+  if (!api) return
+  const state = api.getAppState()
+  const elements = api.getSceneElementsIncludingDeleted()
+  const result = applySemanticPresetToSelection(elements, state.selectedElementIds, presetId)
+  if (!result.changedCount) return
+  api.updateScene({
+    elements: result.elements,
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+  })
+  activeSemanticPresetId.value = presetId
+}
+
+function handleWysiwygUrlPaste(event: ClipboardEvent): boolean {
+  if (props.inactive || !pageVisible.value || host.value?.closest('[inert]')) return false
+  const api = canvasApi
+  if (!api || !ready) return false
+  const state = api.getAppState()
+  if (state.viewModeEnabled || !state.editingTextElement) return false
+  const target = event.target instanceof Element ? event.target.closest('.excalidraw-wysiwyg') : null
+  if (!target) return false
+  const input = target as HTMLElement & { value?: string; selectionStart?: number; selectionEnd?: number }
+  const start = input.selectionStart
+  const end = input.selectionEnd
+  const currentSource = input.value
+  if (typeof start !== 'number' || typeof end !== 'number' || start >= end || typeof currentSource !== 'string') {
+    return false
+  }
+  const pasted = event.clipboardData?.getData('text/plain') ?? ''
+  if (!pasted) return false
+  const elements = api.getSceneElementsIncludingDeleted()
+  const live = elements.find((el) => el.id === state.editingTextElement!.id && !el.isDeleted)
+  if (!live) return false
+  const applied = applyUrlLinkToTextSelection(live, currentSource, start, end, pasted)
+  if (!applied) return false
+  event.preventDefault()
+  event.stopPropagation()
+  api.updateScene({
+    elements: elements.map((el) =>
+      el.id === live.id && el.type === 'text'
+        ? newElementWith(el, { originalText: currentSource, customData: applied.customData })
+        : el,
+    ),
+    captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+  })
+  const richInput = input as HTMLElement & { oninput?: ((ev: Event) => void) | null }
+  if (typeof richInput.oninput === 'function') {
+    richInput.oninput(new Event('input'))
+  }
+  toast('已将选中文字转为链接', 'ri-link')
+  return true
+}
+
+function onHostPaste(event: ClipboardEvent) {
+  if (activeMindMap.value && activeMindMapNodeId.value && !editingMindMapNodeId.value) {
+    handleProxyPaste(event)
+    return
+  }
+  handleWysiwygUrlPaste(event)
 }
 
 function openFlow() {
@@ -1114,16 +1393,25 @@ function applyHtml({ link, page }: HtmlInput) {
   htmlEditor.value = undefined
 }
 
-function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (name: CenterAction | 'bindText' | 'wrapTextInContainer') => void) {
-  if (state.viewModeEnabled || state.editingTextElement) return null
-  const button = (label: string, icon: string, title: string, onClick: () => void, compact = false) =>
-    createElement('button', { type: 'button', className: 'wao-drawing-text-format', 'aria-label': label, title, onClick },
+function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (name: AlignAction | 'bindText' | 'wrapTextInContainer') => void) {
+  if (state.editingTextElement) return null
+  const button = (label: string, icon: string, title: string, onClick: () => void, compact = false, disabled = false) =>
+    createElement('button', { type: 'button', className: 'wao-drawing-text-format', 'aria-label': label, title, onClick, disabled },
       createElement('i', { className: icon, 'aria-hidden': 'true' }), compact ? null : createElement('span', null, label))
+  const sep = () => createElement('span', { className: 'wao-drawing-tools-sep', 'aria-hidden': 'true' })
+  const copyPngBtn = (compact = mobile) =>
+    button('复制为图', 'ri-image-line', '复制选中元素为高清 @2x PNG（Cmd/Ctrl+Shift+C）', () => void copySelectionAsPng(), compact)
   const selection = selectedElements(state.selectedElementIds)
+  if (state.viewModeEnabled) {
+    if (!selection.length) return null
+    return createElement('div', { className: 'wao-drawing-selection-tools' }, copyPngBtn(mobile))
+  }
   const group = tableGroup(selection.find(el => tableGroup(el)))
   if (group && selection.every(el => el.groupIds.includes(group))) {
     return createElement('div', { className: 'wao-drawing-selection-tools' },
-      button('编辑表格', 'ri-table-2', '修改表格内容、行列和配色', () => editTable(group), mobile))
+      button('编辑表格', 'ri-table-2', '修改表格内容、行列和配色', () => editTable(group), mobile),
+      sep(),
+      copyPngBtn(mobile))
   }
   const embed = selection.length === 1 ? selection[0] : undefined
   if (embed?.type === 'embeddable') {
@@ -1135,13 +1423,17 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
         ? button('返回画板', 'ri-cursor-line', '退出页面操作，继续绘图', returnToCanvas, mobile)
         : button('操作页面', 'ri-play-circle-line', '在画板内操作，也可以双击页面', () => interactWithPage(embed, false), mobile)),
       interactive && button('放大查看', 'ri-expand-diagonal-line', '铺满画布并操作页面', () => interactWithPage(embed, true), mobile),
-      button(missing ? '导入 HTML' : '编辑 HTML', 'ri-code-box-line', '更换页面或修改页内定位', () => openHtml(embed), mobile))
+      button(missing ? '导入 HTML' : '编辑 HTML', 'ri-code-box-line', '更换页面或修改页内定位', () => openHtml(embed), mobile),
+      sep(),
+      copyPngBtn(true))
   }
   const v2Target = canvasApi && selection.length === 1 && readMindMapFromScene(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
   if (v2Target) return createElement('div', { className: 'wao-drawing-selection-tools' },
     button('子主题', 'ri-node-tree', '插入子主题 (Tab)', () => handleMindMapAddChild(v2Target.nodeId), mobile),
     button('同级', 'ri-git-branch-line', '插入同级主题 (Enter)', () => handleMindMapAddSibling(v2Target.nodeId), mobile),
-    button('大纲', 'ri-list-check-2', '打开或收起右侧轻量大纲', () => { mindMapOutlineOpen.value = !mindMapOutlineOpen.value }, mobile))
+    button('大纲', 'ri-list-check-2', '打开或收起右侧轻量大纲', () => { mindMapOutlineOpen.value = !mindMapOutlineOpen.value }, mobile),
+    sep(),
+    copyPngBtn(mobile))
   const legacyTarget = canvasApi && selection.length === 1 && detectLegacyMindMap(canvasApi.getSceneElementsIncludingDeleted(), selection[0]!)
   if (legacyTarget) return createElement('div', { className: 'wao-drawing-selection-tools wao-page-actions' },
     button('升级为新版导图', 'ri-sparkling-line', '原地无损升级并移除旧外框（可 Cmd/Ctrl+Z 撤销）', () => {
@@ -1155,22 +1447,59 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
       ? button('文字加框', 'ri-shape-line', '在文字外创建绑定方框', () => execute('wrapTextInContainer'), mobile)
       : flow,
     button('文字高亮', 'ri-mark-pen-line', '文字高亮', openTextStyle, mobile),
-    button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true))
-  if (!execute || !canAlign(selection)) return createElement('div', { className: 'wao-drawing-selection-tools' },
-    button('截图', 'ri-scissors-cut-line', '截图并插入画板', () => void insertScreenshot(), mobile),
-    button('表格', 'ri-table-2', '在画布上放置可编辑表格', () => beginPlacement('表格'), mobile),
-    flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile),
-    button('嵌入 HTML', 'ri-code-box-line', '嵌入本机 HTML 或网页', () => openHtml(), mobile))
+    button('文字链接', 'ri-link', '编辑文字链接', () => openTextLink(), true),
+    sep(),
+    copyPngBtn(mobile))
+  if (!execute || !canAlign(selection)) {
+    if (selection.length > 0) {
+      return createElement('div', { className: 'wao-drawing-selection-tools' },
+        flow,
+        sep(),
+        copyPngBtn(mobile))
+    }
+    return createElement('div', { className: 'wao-drawing-selection-tools' },
+      button('截图', 'ri-scissors-cut-line', '截图并插入画板', () => void insertScreenshot(), mobile),
+      button('表格', 'ri-table-2', '在画布上放置可编辑表格', () => beginPlacement('表格'), mobile),
+      flow, button('思维导图', 'ri-node-tree', '在画布上放置思维导图', () => beginPlacement('思维导图'), mobile),
+      button('嵌入 HTML', 'ri-code-box-line', '嵌入本机 HTML 或网页', () => openHtml(), mobile))
+  }
   const bindable = selection.length === 2 && selection.some(e => e.type === 'text' && !e.containerId) &&
     selection.some(e => ['rectangle', 'diamond', 'ellipse'].includes(e.type) && !e.boundElements?.some(b => b.type === 'text'))
-  const align = (action: CenterAction) => {
+  const distributable = canDistribute(selection)
+  const align = (action: AlignAction) => {
     const api = editableCanvas()
-    if (api && canAlign(selectedElements(api.getAppState().selectedElementIds))) execute(action)
+    if (!api) return
+    const currentSelection = selectedElements(api.getAppState().selectedElementIds)
+    const isDistribute = action === 'distributeHorizontally' || action === 'distributeVertically'
+    if (isDistribute ? canDistribute(currentSelection) : canAlign(currentSelection)) execute(action)
   }
-  return createElement('div', { role: 'group', 'aria-label': '选区对齐', className: 'wao-drawing-selection-tools' },
+  return createElement('div', { role: 'group', 'aria-label': '选区对齐与分布', className: 'wao-drawing-selection-tools wao-drawing-align-tools' },
     bindable && button('绑定文字', 'ri-link', '将文字绑定到图形中央', () => execute('bindText'), mobile),
-    button('列居中', 'ri-align-center', '列居中（对齐到同一竖线）', () => align('alignHorizontallyCentered'), bindable || mobile),
-    button('行居中', 'ri-align-vertically', '行居中（对齐到同一横线）', () => align('alignVerticallyCentered'), bindable || mobile))
+    button('左对齐', 'ri-align-item-left-line', '左对齐（贴齐最左侧边缘）', () => align('alignLeft'), true),
+    button('列居中', 'ri-align-item-horizontal-center-line', '列居中（对齐到同一竖线）', () => align('alignHorizontallyCentered'), true),
+    button('右对齐', 'ri-align-item-right-line', '右对齐（贴齐最右侧边缘）', () => align('alignRight'), true),
+    button('顶对齐', 'ri-align-item-top-line', '顶对齐（贴齐最顶部边缘）', () => align('alignTop'), true),
+    button('行居中', 'ri-align-item-vertical-center-line', '行居中（对齐到同一横线）', () => align('alignVerticallyCentered'), true),
+    button('底对齐', 'ri-align-item-bottom-line', '底对齐（贴齐最底部边缘）', () => align('alignBottom'), true),
+    sep(),
+    button(
+      '水平等距分布',
+      'ri-expand-width-line',
+      distributable ? '水平等距分布（Alt+H）' : '水平等距分布（需选中至少 3 个图形）',
+      () => align('distributeHorizontally'),
+      true,
+      !distributable,
+    ),
+    button(
+      '垂直等距分布',
+      'ri-expand-height-line',
+      distributable ? '垂直等距分布（Alt+V）' : '垂直等距分布（需选中至少 3 个图形）',
+      () => align('distributeVertically'),
+      true,
+      !distributable,
+    ),
+    sep(),
+    copyPngBtn(mobile))
 }
 
 function openTextLink(hit?: HitLink) {
@@ -1643,6 +1972,7 @@ function render() {
     focusedPage.value = undefined
     tableEditor.value = undefined
     resetMindMapState()
+    resetFlowOverlayState()
     images.dispose()
     images = drawingImages(bytes => emit('footprint', bytes))
     images.pause(Boolean(props.inactive || !pageVisible.value))
@@ -1943,6 +2273,35 @@ function preventBrowserSave(event: KeyboardEvent) {
     return
   }
   if (event.key === 'Escape') linkPreview.value = undefined
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    event.shiftKey &&
+    !event.altKey &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    event.key.toLowerCase() === 'c'
+  ) {
+    const target = event.target
+    const inTextInput =
+      target instanceof Element &&
+      Boolean(target.closest('input, textarea:not(.mm-ime-proxy), select, [contenteditable], .excalidraw-wysiwyg'))
+    const state = canvasApi?.getAppState()
+    if (
+      !props.inactive &&
+      !inTextInput &&
+      canvasApi &&
+      ready &&
+      state &&
+      !state.editingTextElement &&
+      !editingMindMapNodeId.value &&
+      selectedElements(state.selectedElementIds).length > 0
+    ) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      void copySelectionAsPng()
+      return
+    }
+  }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -2008,9 +2367,21 @@ onBeforeUnmount(() => {
       @focusin.capture="onCanvasFocus"
       @focusout.capture="setCanvasFocus(false)" @input.capture="syncEmptyCaret" @select.capture="syncEmptyCaret"
       @dblclick.capture="doubleClickCell" @drop.capture="dropHtml" @wao-edit-text-link="openTextLink()"
-      @paste.capture="activeMindMap && activeMindMapNodeId && !editingMindMapNodeId && handleProxyPaste($event)"
+      @paste.capture="onHostPaste"
       @copy.capture="activeMindMap && activeMindMapNodeId && !editingMindMapNodeId && handleProxyCopy($event)"
       @pointerdown.capture="linkPreview = undefined" />
+    <FlowOverlay
+      v-if="showFlowOverlay"
+      :elements="flowOverlayElements"
+      :viewport="mindMapViewport"
+      :selected-flow-element="selectedFlowElement"
+      :show-preset-bar="showFlowPresetBar"
+      :active-preset-id="activeSemanticPresetId"
+      @grow="handleFlowGrow($event)"
+      @grow-at="(dir, center) => handleFlowGrow(dir, center)"
+      @connect="handleFlowConnect"
+      @apply-preset="handleApplySemanticPreset"
+    />
     <MindMapOverlay
       v-if="showMindMapOverlay"
       ref="mindMapOverlayRef"
@@ -2181,7 +2552,10 @@ onBeforeUnmount(() => {
   background: var(--wao-bg-card); border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card); box-shadow: var(--wao-shadow-sm);
 }
-.drawing-host :deep(.wao-drawing-selection-tools) { display: flex; align-items: center; gap: 2px; }
+.drawing-host :deep(.wao-drawing-selection-tools) { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; }
+.drawing-host :deep(.wao-drawing-tools-sep) { width: 1px; height: 16px; margin: 0 2px; background: var(--wao-divider); flex-shrink: 0; }
+.drawing-host :deep(.wao-drawing-text-format:disabled) { opacity: 0.38; cursor: not-allowed; pointer-events: auto; }
+.drawing-host :deep(.wao-drawing-text-format:disabled:hover) { background: transparent; color: var(--wao-text-2); }
 .page-tools button, .drawing-host :deep(.wao-drawing-text-format),
 .drawing-host :deep(.wao-drawing-selection-tools + .sidebar-trigger__label-element .default-sidebar-trigger) {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 36px; min-width: 36px;
@@ -2216,7 +2590,7 @@ onBeforeUnmount(() => {
 }
 @container drawing-surface (max-width: 1020px) {
   .drawing-host :deep(.App-menu_top:has(.shapes-section) .layer-ui__wrapper__top-right:has(.wao-drawing-selection-tools)) {
-    position: absolute; top: 52px; right: 0;
+    position: absolute; top: 52px; right: 0; max-width: calc(100cqi - 16px); overflow-x: auto; scrollbar-width: none;
   }
   .drawing-host :deep(.App-menu_top:has(.wao-drawing-selection-tools) .App-toolbar .HintViewer) {
     translate: 0 44px;
