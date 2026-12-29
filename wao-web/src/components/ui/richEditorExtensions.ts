@@ -7,14 +7,60 @@ import { Node, mergeAttributes, type JSONContent } from '@tiptap/core'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import RichCardNodeView from './RichCardNodeView.vue'
 import MermaidNodeView from './MermaidNodeView.vue'
-import { Table, renderTableToMarkdown } from '@tiptap/extension-table'
+import { Table, TableCell, TableHeader, renderTableToMarkdown } from '@tiptap/extension-table'
+import {
+  normalizeTableCellAlign,
+  normalizeTableCellBg,
+  parseDrawingCardHeight,
+} from './tableCellStyle'
 
-/** GFM 表格无法表示合并和列宽；仅这些情况回退到可往返的 HTML。 */
+function extendTableCellAttributes<T extends typeof TableCell | typeof TableHeader>(base: T) {
+  return base.extend({
+    addAttributes() {
+      return {
+        ...this.parent?.(),
+        align: {
+          default: null,
+          parseHTML: (element: HTMLElement) =>
+            normalizeTableCellAlign(
+              element.getAttribute('data-cell-align')
+                || element.style.textAlign
+                || element.getAttribute('align'),
+            ),
+          renderHTML: (attributes: Record<string, unknown>) => {
+            const align = normalizeTableCellAlign(attributes.align)
+            return align ? { 'data-cell-align': align, style: `text-align: ${align}` } : {}
+          },
+        },
+        cellBg: {
+          default: null,
+          parseHTML: (element: HTMLElement) =>
+            normalizeTableCellBg(
+              element.getAttribute('data-cell-bg') || element.style.backgroundColor,
+            ),
+          renderHTML: (attributes: Record<string, unknown>) => {
+            const bg = normalizeTableCellBg(attributes.cellBg)
+            return bg ? { 'data-cell-bg': bg } : {}
+          },
+        },
+      }
+    },
+  })
+}
+
+export const DocumentTableCell = extendTableCellAttributes(TableCell)
+export const DocumentTableHeader = extendTableCellAttributes(TableHeader)
+
+/** GFM 表格无法表示合并、列宽、单元格底纹与对齐；含任一富样式时回退到可往返的 HTML。 */
 export function createDocumentTable(preserveLayout: boolean) { return Table.extend({
   renderMarkdown(node, helpers) {
     const rows = node.content ?? []
     const rich = rows.some(row => row.content?.some(cell =>
-      Number(cell.attrs?.colspan ?? 1) > 1 || Number(cell.attrs?.rowspan ?? 1) > 1 || cell.attrs?.colwidth,
+      Number(cell.attrs?.colspan ?? 1) > 1
+      || Number(cell.attrs?.rowspan ?? 1) > 1
+      || cell.attrs?.colwidth
+      || normalizeTableCellBg(cell.attrs?.cellBg)
+      || normalizeTableCellAlign(cell.attrs?.align),
     ))
     if (!preserveLayout || !rich) return renderTableToMarkdown(node, helpers)
     return `<table>${rows.map(row => `<tr>${(row.content ?? []).map(cell => {
@@ -22,7 +68,14 @@ export function createDocumentTable(preserveLayout: boolean) { return Table.exte
       const colspan = Math.max(1, Number(cell.attrs?.colspan) || 1)
       const rowspan = Math.max(1, Number(cell.attrs?.rowspan) || 1)
       const widths = Array.isArray(cell.attrs?.colwidth) ? cell.attrs.colwidth.map(Number).filter(Number.isFinite).join(',') : ''
-      return `<${tag} colspan="${colspan}" rowspan="${rowspan}"${widths ? ` colwidth="${widths}"` : ''}>${marked.parse(renderChildren(cell, helpers), {async:false}).trim()}</${tag}>`
+      const cellBg = normalizeTableCellBg(cell.attrs?.cellBg)
+      const align = normalizeTableCellAlign(cell.attrs?.align)
+      const extra = [
+        widths ? ` colwidth="${widths}"` : '',
+        cellBg ? ` data-cell-bg="${cellBg}"` : '',
+        align ? ` data-cell-align="${align}" style="text-align:${align}"` : '',
+      ].join('')
+      return `<${tag} colspan="${colspan}" rowspan="${rowspan}"${extra}>${marked.parse(renderChildren(cell, helpers), {async:false}).trim()}</${tag}>`
     }).join('')}</tr>`).join('')}</table>`
   },
 }) }
@@ -177,6 +230,15 @@ function cardNode(name: 'fileCard' | 'mediaCard' | 'linkCard' | 'drawingCard', p
       return {
         uid: { default: null }, id: { default: '' }, name: { default: '' }, size: { default: '' },
         mime: { default: '' }, url: { default: '' }, title: { default: '' }, snapshot: { default: '' },
+        height: {
+          default: null,
+          parseHTML: (element: HTMLElement) =>
+            parseDrawingCardHeight(element.getAttribute('data-height') ?? element.getAttribute('height')),
+          renderHTML: (attributes: Record<string, unknown>) => {
+            const h = parseDrawingCardHeight(attributes.height)
+            return h ? { 'data-height': String(h), height: String(h) } : {}
+          },
+        },
       }
     },
     parseHTML() { return [{ tag: `div[data-rich-card="${name}"]` }] },
@@ -190,8 +252,10 @@ function cardNode(name: 'fileCard' | 'mediaCard' | 'linkCard' | 'drawingCard', p
       if (!preserveLayout) return `[${title}](${url})`
       {
         const escape = (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        const attributes = ['id','name','size','mime','title','snapshot','url'].map(key => `${key}="${escape(attrs[key])}"`).join(' ')
-        return `<div data-rich-card="${name}" ${attributes}><a href="${escape(normalizedLinkUrl(url) || '#')}">${escape(title)}</a></div>`
+        const attributes = ['id','name','size','mime','title','snapshot','url'].map(key => `${key}="${escape(attrs[key])}"`)
+        const height = parseDrawingCardHeight(attrs.height)
+        if (height) attributes.push(`data-height="${height}"`, `height="${height}"`)
+        return `<div data-rich-card="${name}" ${attributes.join(' ')}><a href="${escape(normalizedLinkUrl(url) || '#')}">${escape(title)}</a></div>`
       }
     },
     addNodeView() { return VueNodeViewRenderer(RichCardNodeView) },
