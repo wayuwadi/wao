@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { canOpenPrivacySettings, openPrivacySettings } from '@/services/directMediaBridge'
@@ -10,6 +10,9 @@ import './directMedia.css'
 const media = useDirectMedia()
 const tab = ref<'display' | 'window'>('display')
 const selectedId = ref('')
+const gridRef = ref<HTMLElement | null>(null)
+const hasMoreBelow = ref(false)
+let gridObserver: ResizeObserver | null = null
 
 const peerName = computed(() => media.peers[media.picker.roomId]?.name ?? '对方')
 const displays = computed(() => media.picker.sources.filter((item) => item.kind === 'display'))
@@ -35,6 +38,38 @@ watch(
     if (!displays.value.length && windows.value.length) tab.value = 'window'
   },
 )
+
+function updateScrollFade() {
+  const el = gridRef.value
+  if (!el) {
+    hasMoreBelow.value = false
+    return
+  }
+  hasMoreBelow.value = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
+function disconnectObserver() {
+  gridObserver?.disconnect()
+  gridObserver = null
+}
+
+watch(gridRef, (el) => {
+  disconnectObserver()
+  if (el && typeof ResizeObserver !== 'undefined') {
+    gridObserver = new ResizeObserver(() => updateScrollFade())
+    gridObserver.observe(el)
+  }
+  void nextTick(updateScrollFade)
+})
+
+watch(
+  () => [media.picker.open, tab.value, visibleSources.value.length] as const,
+  () => {
+    void nextTick(updateScrollFade)
+  },
+)
+
+onBeforeUnmount(disconnectObserver)
 
 function sourceName(source: DirectMediaScreenSource) {
   if (source.kind === 'display') return source.title || '整个屏幕'
@@ -63,7 +98,7 @@ function openSettings() {
     description="对方只能看到你选中的屏幕或窗口，共享期间随时可以一键停止"
     icon="ri-computer-line"
     width="720px"
-    height="min(500px, calc(100dvh - 48px))"
+    height="min(524px, calc(100dvh - 48px))"
     :close-disabled="media.busy === 'screen'"
     @close="media.closeScreenPicker()"
   >
@@ -136,36 +171,40 @@ function openSettings() {
         <i :class="tab === 'display' ? 'ri-computer-line' : 'ri-window-line'" aria-hidden="true" />
         <span>{{ tab === 'display' ? '没有找到可共享的屏幕' : '没有找到可共享的应用窗口' }}</span>
       </div>
-      <div
-        v-else
-        class="dm-picker-grid"
-        :class="{ 'is-two-col': twoColumns }"
-        role="listbox"
-        :aria-label="tab === 'display' ? '屏幕' : '应用窗口'"
-        data-testid="dm-picker-grid"
-      >
-        <button
-          v-for="source in visibleSources"
-          :key="source.id"
-          type="button"
-          role="option"
-          class="dm-picker-card"
-          :class="{ 'is-selected': selectedId === source.id }"
-          :aria-selected="selectedId === source.id"
-          :data-testid="`dm-picker-source-${source.id}`"
-          @click="selectedId = source.id"
-          @dblclick="selectedId = source.id; start()"
+      <div v-else class="dm-picker-grid-wrap" :class="{ 'has-more-below': hasMoreBelow }">
+        <div
+          ref="gridRef"
+          class="dm-picker-grid"
+          :class="{ 'is-two-col': twoColumns }"
+          role="listbox"
+          :aria-label="tab === 'display' ? '屏幕' : '应用窗口'"
+          data-testid="dm-picker-grid"
+          @scroll="updateScrollFade"
         >
-          <span class="dm-picker-thumb">
-            <img v-if="source.thumbnailDataUrl" :src="source.thumbnailDataUrl" alt="" />
-            <i v-else :class="source.kind === 'display' ? 'ri-computer-line' : 'ri-window-line'" aria-hidden="true" />
-            <span v-if="selectedId === source.id" class="dm-picker-check" aria-hidden="true">
-              <i class="ri-check-line" />
+          <button
+            v-for="source in visibleSources"
+            :key="source.id"
+            type="button"
+            role="option"
+            class="dm-picker-card"
+            :class="{ 'is-selected': selectedId === source.id }"
+            :aria-selected="selectedId === source.id"
+            :data-testid="`dm-picker-source-${source.id}`"
+            @click="selectedId = source.id"
+            @dblclick="selectedId = source.id; start()"
+          >
+            <span class="dm-picker-thumb">
+              <img v-if="source.thumbnailDataUrl" :src="source.thumbnailDataUrl" alt="" />
+              <i v-else :class="source.kind === 'display' ? 'ri-computer-line' : 'ri-window-line'" aria-hidden="true" />
+              <span v-if="selectedId === source.id" class="dm-picker-check" aria-hidden="true">
+                <i class="ri-check-line" />
+              </span>
             </span>
-          </span>
-          <span class="dm-picker-name">{{ sourceName(source) }}</span>
-          <span v-if="sourceMeta(source)" class="dm-picker-meta">{{ sourceMeta(source) }}</span>
-        </button>
+            <span class="dm-picker-name">{{ sourceName(source) }}</span>
+            <span v-if="sourceMeta(source)" class="dm-picker-meta">{{ sourceMeta(source) }}</span>
+          </button>
+        </div>
+        <div v-if="hasMoreBelow" class="dm-picker-fade" aria-hidden="true" data-testid="dm-picker-fade" />
       </div>
     </div>
     <template #footer>
@@ -194,7 +233,7 @@ function openSettings() {
   gap: 14px;
   min-height: 0;
   overflow: hidden;
-  padding: 16px 26px 12px;
+  padding: 16px 26px 0;
 }
 
 .dm-picker-toolbar {
@@ -263,6 +302,14 @@ function openSettings() {
   color: var(--wao-text-2);
 }
 
+.dm-picker-grid-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .dm-picker-grid {
   flex: 1;
   display: grid;
@@ -271,11 +318,25 @@ function openSettings() {
   gap: 12px;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 8px;
+  padding-bottom: 16px;
 }
 
 .dm-picker-grid.is-two-col {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.dm-picker-grid.is-two-col .dm-picker-thumb {
+  aspect-ratio: 16 / 9;
+}
+
+.dm-picker-fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 28px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--wao-bg-card));
 }
 
 .dm-ui .dm-picker-grid > button.dm-picker-card[type='button'] {
@@ -425,7 +486,7 @@ function openSettings() {
 
 @media (max-width: 650px) {
   .dm-picker {
-    padding: 14px 16px 18px;
+    padding: 14px 16px 0;
   }
 }
 

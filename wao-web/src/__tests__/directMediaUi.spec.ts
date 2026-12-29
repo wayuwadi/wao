@@ -266,6 +266,17 @@ describe('双人私聊伴随媒体界面', () => {
     await wrapper.get('[data-testid="dm-picker-start"]').trigger('click')
     expect(choose).toHaveBeenCalledWith(expect.objectContaining({ id: 'window-9' }))
 
+    // 底部溢出渐隐遮罩：有溢出时显示，滚到底或无溢出时自动隐藏
+    const gridEl = wrapper.get('[data-testid="dm-picker-grid"]').element as HTMLElement
+    Object.defineProperty(gridEl, 'clientHeight', { configurable: true, value: 260 })
+    Object.defineProperty(gridEl, 'scrollHeight', { configurable: true, value: 480 })
+    gridEl.scrollTop = 40
+    await wrapper.get('[data-testid="dm-picker-grid"]').trigger('scroll')
+    expect(wrapper.find('[data-testid="dm-picker-fade"]').exists()).toBe(true)
+    gridEl.scrollTop = 220
+    await wrapper.get('[data-testid="dm-picker-grid"]').trigger('scroll')
+    expect(wrapper.find('[data-testid="dm-picker-fade"]').exists()).toBe(false)
+
     // 应用窗口 <= 2 项时同样收敛为 2 列避免右侧空列
     store.picker = {
       ...store.picker,
