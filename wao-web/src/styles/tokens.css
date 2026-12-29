@@ -1304,3 +1304,138 @@
 :root[data-wao-time='cyber'] .shell > .side {
   border-right-color: var(--wao-cyber-side-edge);
 }
+
+/* 文档划词 6 色柔和文字与荧光高亮、提示块语义色、智能粘贴胶囊（浅色）：对比度均 ≥ 4.5:1。 */
+:root,
+[data-wao-theme='light'] {
+  --wao-doc-text-gray: #5f6570;
+  --wao-doc-text-blue: #2453c7;
+  --wao-doc-text-green: #1f7a2e;
+  --wao-doc-text-amber: #a2560a;
+  --wao-doc-text-red: #bd2d26;
+  --wao-doc-text-purple: #6a36c9;
+  --wao-doc-highlight-gray: #e8eaed;
+  --wao-doc-highlight-blue: #d6e5fd;
+  --wao-doc-highlight-green: #d7f1d8;
+  --wao-doc-highlight-amber: #fce8bd;
+  --wao-doc-highlight-red: #fbdedd;
+  --wao-doc-highlight-purple: #e9dffc;
+
+  --wao-doc-callout-info-bg: #f1f5ff;
+  --wao-doc-callout-info-border: #cdd9fa;
+  --wao-doc-callout-info-accent: #3b58d6;
+  --wao-doc-callout-info-icon: #2453c7;
+  --wao-doc-callout-info-hover: #e4ecff;
+  --wao-doc-callout-success-bg: #eef9f2;
+  --wao-doc-callout-success-border: #bfe5ce;
+  --wao-doc-callout-success-accent: #2c8a5b;
+  --wao-doc-callout-success-icon: #1f7a2e;
+  --wao-doc-callout-success-hover: #ddf3e6;
+  --wao-doc-callout-warning-bg: #fdf6e7;
+  --wao-doc-callout-warning-border: #edd5a4;
+  --wao-doc-callout-warning-accent: #d49428;
+  --wao-doc-callout-warning-icon: #a2560a;
+  --wao-doc-callout-warning-hover: #faeccd;
+  --wao-doc-callout-danger-bg: #fdf0f0;
+  --wao-doc-callout-danger-border: #f2c8c8;
+  --wao-doc-callout-danger-accent: #d65454;
+  --wao-doc-callout-danger-icon: #bd2d26;
+  --wao-doc-callout-danger-hover: #fbe0e0;
+
+  --wao-doc-toast-bg: #1e2433;
+  --wao-doc-toast-border: rgba(255, 255, 255, 0.14);
+  --wao-doc-toast-text: #f4f7fc;
+  --wao-doc-toast-action: #8db5ff;
+  --wao-doc-toast-action-hover: #b6d0ff;
+  --wao-doc-toast-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
+}
+
+/* 文档 6 色、提示块语义色、智能粘贴胶囊（深色）：柔和深底配高亮文字，不出现刺眼白块。 */
+:root[data-theme='dark'],
+[data-wao-theme='dark'] {
+  --wao-doc-text-gray: #a9aeb7;
+  --wao-doc-text-blue: #86aaff;
+  --wao-doc-text-green: #72cf86;
+  --wao-doc-text-amber: #eaa954;
+  --wao-doc-text-red: #ff8f86;
+  --wao-doc-text-purple: #c3a6ff;
+  --wao-doc-highlight-gray: #3a3c40;
+  --wao-doc-highlight-blue: #22375a;
+  --wao-doc-highlight-green: #1f3d2a;
+  --wao-doc-highlight-amber: #45351a;
+  --wao-doc-highlight-red: #4c2626;
+  --wao-doc-highlight-purple: #3a2d57;
+
+  --wao-doc-callout-info-bg: #1c2438;
+  --wao-doc-callout-info-border: #2e3e63;
+  --wao-doc-callout-info-accent: #6c87f5;
+  --wao-doc-callout-info-icon: #86aaff;
+  --wao-doc-callout-info-hover: #25304a;
+  --wao-doc-callout-success-bg: #162b21;
+  --wao-doc-callout-success-border: #274f3b;
+  --wao-doc-callout-success-accent: #4caf7c;
+  --wao-doc-callout-success-icon: #72cf86;
+  --wao-doc-callout-success-hover: #1e3b2d;
+  --wao-doc-callout-warning-bg: #2e2413;
+  --wao-doc-callout-warning-border: #594420;
+  --wao-doc-callout-warning-accent: #e0ac52;
+  --wao-doc-callout-warning-icon: #eaa954;
+  --wao-doc-callout-warning-hover: #3d3019;
+  --wao-doc-callout-danger-bg: #331a1c;
+  --wao-doc-callout-danger-border: #612c30;
+  --wao-doc-callout-danger-accent: #e86e6e;
+  --wao-doc-callout-danger-icon: #ff8f86;
+  --wao-doc-callout-danger-hover: #422225;
+
+  --wao-doc-toast-bg: #2a2e38;
+  --wao-doc-toast-border: #3f4656;
+  --wao-doc-toast-text: #f0f2f7;
+  --wao-doc-toast-action: #93b5ff;
+  --wao-doc-toast-action-hover: #bdd2ff;
+  --wao-doc-toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* 文档 6 色、提示块语义色、智能粘贴胶囊（夜幕赛博）：午夜蓝底上的冷光文字与低亮度荧光底。 */
+:root[data-theme='dark'][data-wao-time='cyber'],
+:root[data-surface][data-theme='dark'][data-wao-time='cyber'] {
+  --wao-doc-text-gray: #a3b3cf;
+  --wao-doc-text-blue: #7fb8ff;
+  --wao-doc-text-green: #5fe3b0;
+  --wao-doc-text-amber: #ffc861;
+  --wao-doc-text-red: #ff92a6;
+  --wao-doc-text-purple: #c9abff;
+  --wao-doc-highlight-gray: #1f2a46;
+  --wao-doc-highlight-blue: #14335f;
+  --wao-doc-highlight-green: #0f3b35;
+  --wao-doc-highlight-amber: #3b2f12;
+  --wao-doc-highlight-red: #401a33;
+  --wao-doc-highlight-purple: #2e2259;
+
+  --wao-doc-callout-info-bg: #10203d;
+  --wao-doc-callout-info-border: rgba(96, 174, 255, 0.34);
+  --wao-doc-callout-info-accent: #3ce6ff;
+  --wao-doc-callout-info-icon: #7cecff;
+  --wao-doc-callout-info-hover: #172e54;
+  --wao-doc-callout-success-bg: #0c2924;
+  --wao-doc-callout-success-border: rgba(59, 227, 168, 0.34);
+  --wao-doc-callout-success-accent: #3be3a8;
+  --wao-doc-callout-success-icon: #67f0c0;
+  --wao-doc-callout-success-hover: #123a33;
+  --wao-doc-callout-warning-bg: #29200e;
+  --wao-doc-callout-warning-border: rgba(246, 196, 83, 0.38);
+  --wao-doc-callout-warning-accent: #f6c453;
+  --wao-doc-callout-warning-icon: #ffd67a;
+  --wao-doc-callout-warning-hover: #382c13;
+  --wao-doc-callout-danger-bg: #2d1221;
+  --wao-doc-callout-danger-border: rgba(255, 110, 132, 0.38);
+  --wao-doc-callout-danger-accent: #ff6e84;
+  --wao-doc-callout-danger-icon: #ff94a5;
+  --wao-doc-callout-danger-hover: #3d182d;
+
+  --wao-doc-toast-bg: #142244;
+  --wao-doc-toast-border: rgba(60, 230, 255, 0.42);
+  --wao-doc-toast-text: #edf4ff;
+  --wao-doc-toast-action: #7cecff;
+  --wao-doc-toast-action-hover: #b4f4ff;
+  --wao-doc-toast-shadow: 0 12px 34px rgba(2, 6, 18, 0.62), 0 0 20px rgba(60, 230, 255, 0.16);
+}

@@ -2,6 +2,7 @@ import { normalizedLinkUrl } from '@/utils/contentLinks'
 import { parseColumnWidths, serializeColumnWidths } from '@/utils/columnWidths'
 import { marked } from 'marked'
 import ColumnsNodeView from './ColumnsNodeView.vue'
+import CalloutNodeView from './CalloutNodeView.vue'
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import RichCardNodeView from './RichCardNodeView.vue'
@@ -57,6 +58,7 @@ export const Callout = Node.create({
   renderHTML({ HTMLAttributes }) {
     return ['aside', mergeAttributes(HTMLAttributes, { 'data-callout': HTMLAttributes.kind }), 0]
   },
+  addNodeView() { return VueNodeViewRenderer(CalloutNodeView) },
   markdownTokenName: 'callout',
   markdownTokenizer: {
     name: 'callout',
