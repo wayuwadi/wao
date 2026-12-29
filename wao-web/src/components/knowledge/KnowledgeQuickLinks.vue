@@ -12,13 +12,17 @@ import { useTabsStore } from '@/stores/tabs'
 import { useKnowledgeTabsStore } from '@/stores/knowledgeTabs'
 import { moduleTab } from '@/config/nav'
 
-defineProps<{ shortcuts: readonly { id: 'notes' | 'drawings'; label: string; icon: string }[] }>()
+defineProps<{ shortcuts: readonly { id: 'notes' | 'drawings' | 'voice-recordings'; label: string; icon: string }[] }>()
 const emit = defineEmits<{ navigate: [] }>()
 const session = useSessionStore(), router = useRouter(), route = useRoute()
 const libraryMenu = ref<InstanceType<typeof ContextActionMenu> | null>(null)
 watch([usePageVisibility(), () => route.fullPath], () => libraryMenu.value?.close())
-async function openSection(id: 'notes' | 'drawings') {
+async function openSection(id: 'notes' | 'drawings' | 'voice-recordings') {
   emit('navigate')
+  if (id === 'voice-recordings') {
+    void router.push({ name: 'voice-recordings' })
+    return
+  }
   if (id === 'notes') {
     if (route.name === 'notes') {
       useKnowledgeTabsStore().openNotesTab()

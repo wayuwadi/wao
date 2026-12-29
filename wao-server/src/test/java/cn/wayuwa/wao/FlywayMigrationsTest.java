@@ -770,4 +770,21 @@ class FlywayMigrationsTest {
                 .contains("CREATE INDEX idx_task_parent_sort ON task (parent_task_id, sort_order)")
                 .doesNotContain("DROP TABLE", "DELETE FROM task", "UPDATE task");
     }
+
+    @Test
+    void voiceRecordingMigrationCreatesPrivateTablesAndIdempotentKey() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V260__voice_recording.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE voice_recording_folder")
+                .contains("idx_voice_rec_folder_owner_sort (owner_member_id, sort_order)")
+                .contains("CREATE TABLE voice_recording")
+                .contains("UNIQUE KEY uk_voice_recording_owner_source_ext (owner_member_id, source, external_voice_id)")
+                .contains("ON DELETE SET NULL")
+                .doesNotContain("DROP TABLE", "DELETE FROM");
+    }
 }
