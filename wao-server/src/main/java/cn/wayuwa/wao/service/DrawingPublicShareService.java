@@ -38,6 +38,11 @@ public class DrawingPublicShareService {
     private static final Pattern TEXT_COLOR = Pattern.compile("#[a-fA-F0-9]{6}");
     private static final Pattern INLINE_IMAGE = Pattern.compile(
             "^data:image/(?:png|jpeg|gif|webp|svg\\+xml|bmp|avif|x-icon);base64,");
+    private static final String LOCAL_HTML_LINK = "https://wao-html.invalid/page";
+    private static final Pattern LOCAL_FILE_HTML = Pattern.compile("^file://[^#?]*\\.html?(?:#.*)?$", Pattern.CASE_INSENSITIVE);
+    private static final int MAX_EMBEDDED_HTML_CHARS = 5 * 1024 * 1024;
+    private static final int MAX_EMBEDDED_HTML_NAME_CHARS = 256;
+    private static final int MAX_EMBEDDED_HTML_HASH_CHARS = 512;
     private final DrawingPublicShareMapper mapper;
     private final ObjectMapper json;
     private final VaultCryptoService crypto;
@@ -203,9 +208,15 @@ public class DrawingPublicShareService {
             for (var node : source.path("elements")) {
                 if (!(node instanceof ObjectNode element) || element.path("isDeleted").asBoolean()) continue;
                 String type = element.path("type").asText();
-                if ("embeddable".equals(type) || "iframe".equals(type)) continue;
+                if ("iframe".equals(type)) continue;
+                String rawLink = element.path("link").asText("");
                 element.remove("link");
                 JsonNode custom = element.remove("customData");
+                if ("embeddable".equals(type)) {
+                    if (!addPublicEmbeddedHtml(element, rawLink, custom)) continue;
+                    elements.add(element);
+                    continue;
+                }
                 if ("rectangle".equals(type) && custom != null && "database".equals(custom.path("waoFlow").asText())) {
                     element.putObject("customData").put("waoFlow", "database");
                 }
@@ -251,6 +262,57 @@ public class DrawingPublicShareService {
         result.putArray("elements");
         result.putObject("files");
         return result;
+    }
+
+    /**
+     * Only allow self-contained HTML cards inserted via WAO's embedded HTML tool.
+     * External URLs, local file paths and arbitrary customData are stripped.
+     */
+    private boolean addPublicEmbeddedHtml(ObjectNode element, String rawLink, JsonNode custom) {
+        String normalizedLink = normalizeLocalHtmlLink(rawLink);
+        if (normalizedLink == null || custom == null || !custom.isObject()) return false;
+        JsonNode page = custom.path("waoHtml");
+        if (!page.isObject()) return false;
+        JsonNode sourceNode = page.path("source");
+        if (!sourceNode.isTextual()) return false;
+        String source = sourceNode.asText();
+        if (source.isBlank() || source.length() > MAX_EMBEDDED_HTML_CHARS) return false;
+        JsonNode nameNode = page.path("name");
+        if (!nameNode.isTextual()) return false;
+        String name = stripControlChars(nameNode.asText()).trim();
+        if (name.isEmpty()) name = "页面.html";
+        if (name.length() > MAX_EMBEDDED_HTML_NAME_CHARS) name = name.substring(0, MAX_EMBEDDED_HTML_NAME_CHARS);
+        element.put("link", normalizedLink);
+        var safePage = element.putObject("customData").putObject("waoHtml");
+        safePage.put("name", name);
+        safePage.put("source", source);
+        return true;
+    }
+
+    private static String normalizeLocalHtmlLink(String rawLink) {
+        if (rawLink == null) return null;
+        String trimmed = rawLink.trim();
+        if (trimmed.isEmpty()) return null;
+        int hashIndex = trimmed.indexOf('#');
+        String base = hashIndex >= 0 ? trimmed.substring(0, hashIndex) : trimmed;
+        String hash = hashIndex >= 0 ? stripControlChars(trimmed.substring(hashIndex)).trim() : "";
+        if (hash.length() > MAX_EMBEDDED_HTML_HASH_CHARS) hash = hash.substring(0, MAX_EMBEDDED_HTML_HASH_CHARS);
+        if (LOCAL_HTML_LINK.equals(base)) {
+            return hash.isEmpty() ? LOCAL_HTML_LINK : LOCAL_HTML_LINK + hash;
+        }
+        if (LOCAL_FILE_HTML.matcher(trimmed).matches()) {
+            return hash.isEmpty() ? LOCAL_HTML_LINK : LOCAL_HTML_LINK + hash;
+        }
+        return null;
+    }
+
+    private static String stripControlChars(String value) {
+        var out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 0x20 && c != 0x7f) out.append(c);
+        }
+        return out.toString();
     }
 
     /** Only expose checked display fields. An older text snapshot may contain private edits. */
