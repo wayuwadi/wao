@@ -415,6 +415,8 @@ export interface PatchKbPayload {
 export const apiPatchKb = (id: string, payload: PatchKbPayload) =>
   patch<KnowledgeBase>(`/api/kbs/${id}`, payload)
 export const apiDeleteKb = (id: string) => del(`/api/kbs/${id}`)
+/** 按当前登录成员持久化「我的知识库」左侧列表顺序。 */
+export const apiReorderKbs = (ids: string[]) => put<string[]>('/api/kbs/order', { ids })
 
 export const apiCreateFolder = (kbId: string, name: string) =>
   post<Folder>(`/api/kbs/${kbId}/folders`, { name })

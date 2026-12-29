@@ -34,7 +34,7 @@ class KnowledgeCrossKbMoveIntegrationTest {
         for (String table : List.of(
                 "drawing_public_share", "drawing_group_assignment", "drawing_group",
                 "drawing_file_version", "drawing_file", "doc_link", "doc_asset_ref",
-                "im_message_conversion", "doc", "kb_folder", "kb", "system_setting")) {
+                "im_message_conversion", "doc", "kb_folder", "kb", "member_preference", "system_setting")) {
             jdbc.execute("DROP TABLE IF EXISTS " + table);
         }
         jdbc.execute("SET REFERENTIAL_INTEGRITY TRUE");
@@ -43,6 +43,15 @@ class KnowledgeCrossKbMoveIntegrationTest {
                 CREATE TABLE system_setting (
                     cfg_key VARCHAR(128) PRIMARY KEY,
                     cfg_value TEXT
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE member_preference (
+                    member_id VARCHAR(32) NOT NULL,
+                    pref_key VARCHAR(64) NOT NULL,
+                    pref_value TEXT NOT NULL,
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (member_id, pref_key)
                 )
                 """);
         jdbc.execute("""
