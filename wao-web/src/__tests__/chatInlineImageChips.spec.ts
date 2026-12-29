@@ -413,7 +413,8 @@ describe('RoomThread 方案 A 图文混排与双向联动闭环', () => {
     convStore.state.rooms = [room, targetRoom]
     await nextTick()
 
-    await wrapper.get('button[aria-label="转发文字"]').trigger('click')
+    await wrapper.get('article[data-seq="1"]').trigger('pointerenter')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }))
     await flushPromises()
     await wrapper.get('.im-drawer .im-result').trigger('click')
     await flushPromises()

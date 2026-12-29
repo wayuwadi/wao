@@ -201,8 +201,9 @@ describe('Batch 3 聊天模块深度修复回归守护', () => {
     await nextTick()
     expect(wrapper.get('.im-thread').classes()).not.toContain('im-context-menu-open')
 
-    // A-06: 转发确认框不含字面量 \\n，使用真实换行并截断超长正文，但实际发送完整正文
-    await wrapper.get('[data-seq="1"] button[aria-label="转发文字"]').trigger('click')
+    // A-06: 转发确认框不含字面量 \\n，使用真实换行并截断超长正文，但实际发送完整正文（通过悬停单键 F 触发）
+    await wrapper.get('[data-seq="1"]').trigger('pointerenter')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }))
     await flushPromises()
     await wrapper.get('.im-drawer .im-result').trigger('click')
     await flushPromises()

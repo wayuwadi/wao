@@ -77,6 +77,11 @@ import {
   type MultiSelectItem,
 } from '@/utils/chatMultiSelect'
 import { useQuickReactions } from '@/utils/chatQuickReactions'
+import {
+  clampHoverToolbarLeft,
+  computeHoverToolbarLeft,
+  HOVER_TOOLBAR_EDGE_PADDING,
+} from '@/utils/chatHoverToolbar'
 import { isChatEmoji, prepareChatEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import ChatImage from './ChatImage.vue'
 import ChatImageViewer, { type ChatPhoto } from './ChatImageViewer.vue'
@@ -750,10 +755,17 @@ const rich = ref<InstanceType<typeof ChatRichEditor>>()
 const reactionAnchor = ref<HTMLElement>(),
   reactionMessage = ref<im.Message>(),
   reactionPending = ref<Outgoing>()
+const timelineKeyFor = (m: im.Message, pending?: Outgoing) =>
+  pending?.draft.nonce ? 'send:' + pending.draft.nonce : m.nonce ? 'send:' + m.nonce : 'seq:' + m.seq
 const isReactionOpen = (m: im.Message, pending?: Outgoing) =>
   pending?.draft.nonce
     ? reactionPending.value?.draft.nonce === pending.draft.nonce
     : !reactionPending.value && reactionMessage.value?.seq === m.seq
+const isReactionOpenForKey = (key: string) =>
+  Boolean(
+    reactionMessage.value &&
+      timelineKeyFor(reactionMessage.value, reactionPending.value) === key,
+  )
 let closeReactionTimer: ReturnType<typeof setTimeout>
 function documentFocusReaction() { document.querySelector<HTMLButtonElement>('.im-reaction-palette button')?.focus() }
 function keepReactions() { clearTimeout(closeReactionTimer) }
@@ -762,6 +774,11 @@ function closeReactions() {
   reactionMessage.value = undefined
   reactionPending.value = undefined
   reactionAnchor.value = undefined
+  if (hoveredRowKey.value !== toolbarAnchorRowKey.value && contextMenuSeq.value === null) {
+    toolbarAnchorRowKey.value = null
+    toolbarAnchorLeft.value = null
+    hoverToolbarLocked.value = false
+  }
 }
 function leaveReactions() { keepReactions(); closeReactionTimer = setTimeout(closeReactions,240) }
 function openReactions(event: Event, message: im.Message, pending?: Outgoing) {
@@ -770,6 +787,11 @@ function openReactions(event: Event, message: im.Message, pending?: Outgoing) {
     closeReactions()
     return
   }
+  const key = timelineKeyFor(message, pending)
+  if (toolbarAnchorRowKey.value !== key) {
+    toolbarAnchorRowKey.value = key
+  }
+  hoverToolbarLocked.value = true
   reactionMessage.value = message
   reactionPending.value = pending
   reactionAnchor.value = event.currentTarget as HTMLElement
@@ -779,13 +801,17 @@ function chooseReaction(value: string) {
   const pending = reactionPending.value
   closeReactions()
   if (message) {
-    rememberQuickReaction(value)
+    if (!ownReactionsForItem(message, pending).includes(value)) {
+      rememberQuickReaction(value)
+    }
     void reactTo(message, value, pending)
   }
 }
 function quickReact(message: im.Message, emoji: string, pending?: Outgoing) {
   closeReactions()
-  rememberQuickReaction(emoji)
+  if (!ownReactionsForItem(message, pending).includes(emoji)) {
+    rememberQuickReaction(emoji)
+  }
   void reactTo(message, emoji, pending)
 }
 function ownReactionsForItem(m: im.Message, pending?: Outgoing): string[] {
@@ -1711,10 +1737,16 @@ function clearContextMenuState() {
   window.removeEventListener('keydown', onContextMenuKeydown, true)
   window.removeEventListener('scroll', onContextMenuScroll, true)
   window.removeEventListener('resize', clearContextMenuState)
+  if (hoveredRowKey.value !== toolbarAnchorRowKey.value && !reactionMessage.value) {
+    toolbarAnchorRowKey.value = null
+    toolbarAnchorLeft.value = null
+    hoverToolbarLocked.value = false
+  }
 }
 function trackMessageMenuOpen(key: number | string) {
   clearContextMenuState()
   contextMenuSeq.value = key
+  hoverToolbarLocked.value = true
   window.addEventListener('pointerdown', onContextMenuPointerDown, true)
   window.addEventListener('keydown', onContextMenuKeydown, true)
   window.addEventListener('scroll', onContextMenuScroll, true)
@@ -1793,6 +1825,27 @@ async function reactTo(m: im.Message, emoji: string, pending?: Outgoing) {
   })
   syncCachedReactions()
 }
+function canConvertTodoMessage(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  return seq > 0 && !m.recalled && !isOrcaTwinNotice(m)
+}
+function canConvertNoteMessage(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  return seq > 0 && !m.recalled && !isOrcaTwinNotice(m) && canSaveToNote(m, pending)
+}
+function canConvertOrcaMessage(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  return supportsOrcaTwins.value && seq > 0 && !m.recalled && !isOrcaTwinNotice(m)
+}
+function canEditMessage(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  if (!(seq > 0) || m.recalled || !mine(m)) return false
+  if (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isOrcaTwinNotice(m)) {
+    return false
+  }
+  if (messageSegments.value.get(seq)?.[0]?.kind === 'snapshot') return false
+  return Boolean(m.body || m.richBody || imageAttachmentsFor(m).length > 0)
+}
 function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pending?: Outgoing) {
   if (choosing.value || isFailedPending(pending) || m.recalled || (m.seq > 0 && editing.value?.seq === m.seq)) return
   if (showMessageLinkMenu(event)) return
@@ -1844,7 +1897,7 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !(seq > 0) || busy.value, run: () => toNote([{ ...m, seq }]) })
   }
   if (mine(m)) {
-    const canEdit = Boolean((m.body || m.richBody || imageAttachmentsFor(m).length > 0) && !m.taskCommentMention && messageSegments.value.get(m.seq)?.[0]?.kind !== 'snapshot')
+    const canEdit = canEditMessage(m, pending)
     if (canEdit) {
       items.push({ id: 'edit', label: '编辑消息', icon: 'ri-edit-line', separatorBefore: true, disabled: !!editing.value || !seq, run: () => beginMessageEdit({ ...m, seq }) })
     }
@@ -2936,6 +2989,42 @@ function resetIntent() {
 let activeMessageRow: HTMLElement | undefined
 const hoveredRowKey = ref<string | null>(null)
 const insideTopRowKey = ref<string | null>(null)
+const toolbarAnchorRowKey = ref<string | null>(null)
+const toolbarAnchorLeft = ref<number | null>(null)
+const hoverToolbarLocked = ref(false)
+function isToolbarLockedForRow(key: string) {
+  return hoverToolbarLocked.value || isReactionOpenForKey(key) || contextMenuSeq.value !== null
+}
+function measureHoverToolbarWidth(row: HTMLElement): number {
+  const toolbar = row.querySelector<HTMLElement>('.im-hover-tools')
+  if (!toolbar) return 0
+  const width = toolbar.getBoundingClientRect().width || toolbar.offsetWidth
+  return width > 0 ? width : 0
+}
+function updateToolbarAnchorFromClientX(row: HTMLElement, key: string, clientX: number) {
+  const rowRect = row.getBoundingClientRect()
+  if (!(rowRect.width > 0)) return
+  const toolbarWidth = measureHoverToolbarWidth(row)
+  toolbarAnchorRowKey.value = key
+  toolbarAnchorLeft.value = computeHoverToolbarLeft({
+    clientX,
+    rowLeft: rowRect.left,
+    rowWidth: rowRect.width,
+    toolbarWidth,
+    padding: HOVER_TOOLBAR_EDGE_PADDING,
+  })
+}
+function updateToolbarAnchorFromBubble(row: HTMLElement, key: string) {
+  const rowRect = row.getBoundingClientRect()
+  if (!(rowRect.width > 0)) return
+  const bubble = row.querySelector<HTMLElement>('.im-bubble')
+  const bubbleRect = bubble?.getBoundingClientRect()
+  const centerClientX =
+    bubbleRect && bubbleRect.width > 0
+      ? bubbleRect.left + bubbleRect.width / 2
+      : rowRect.left + rowRect.width / 2
+  updateToolbarAnchorFromClientX(row, key, centerClientX)
+}
 function updateToolbarInsideTop(row: HTMLElement | undefined, key: string | null) {
   const list = stream.value
   if (!row || !list || !key) return
@@ -2946,16 +3035,59 @@ function updateToolbarInsideTop(row: HTMLElement | undefined, key: string | null
   else if (insideTopRowKey.value === key) insideTopRowKey.value = null
 }
 function onMessageRowEnter(event: Event, key: string) {
-  if (event.currentTarget instanceof HTMLElement) {
-    activeMessageRow = event.currentTarget
-    hoveredRowKey.value = key
-    updateToolbarInsideTop(activeMessageRow, key)
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  const row = event.currentTarget
+  const switchedRow = toolbarAnchorRowKey.value !== key
+  activeMessageRow = row
+  hoveredRowKey.value = key
+  updateToolbarInsideTop(row, key)
+  if (switchedRow) {
+    hoverToolbarLocked.value = false
+    toolbarAnchorRowKey.value = key
+    toolbarAnchorLeft.value = null
+  }
+  if (isToolbarLockedForRow(key)) return
+  const clientX =
+    event.type !== 'focusin' && 'clientX' in event && typeof (event as MouseEvent).clientX === 'number'
+      ? (event as MouseEvent).clientX
+      : Number.NaN
+  if (Number.isFinite(clientX)) {
+    updateToolbarAnchorFromClientX(row, key, clientX)
+  } else if (switchedRow || toolbarAnchorLeft.value === null) {
+    updateToolbarAnchorFromBubble(row, key)
+  }
+}
+function onMessageRowMove(event: PointerEvent, key: string) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  const row = event.currentTarget
+  if (hoveredRowKey.value !== key || toolbarAnchorRowKey.value !== key) {
+    onMessageRowEnter(event, key)
+    return
+  }
+  if (isToolbarLockedForRow(key)) return
+  if (event.target instanceof Element && event.target.closest('.im-hover-tools')) {
+    hoverToolbarLocked.value = true
+    return
+  }
+  if (Number.isFinite(event.clientX)) {
+    updateToolbarAnchorFromClientX(row, key, event.clientX)
+  }
+}
+function onHoverToolbarEnter(key: string) {
+  if (toolbarAnchorRowKey.value === key || hoveredRowKey.value === key) {
+    hoverToolbarLocked.value = true
   }
 }
 function onMessageRowLeave(key: string) {
   if (hoveredRowKey.value === key) {
     hoveredRowKey.value = null
   }
+  if (isReactionOpenForKey(key) || contextMenuSeq.value !== null) return
+  if (toolbarAnchorRowKey.value === key) {
+    toolbarAnchorRowKey.value = null
+    toolbarAnchorLeft.value = null
+  }
+  hoverToolbarLocked.value = false
 }
 function placeTools() {
   const row = activeMessageRow
@@ -2964,9 +3096,25 @@ function placeTools() {
     activeMessageRow = undefined
     hoveredRowKey.value = null
     insideTopRowKey.value = null
+    if (!reactionMessage.value && contextMenuSeq.value === null) {
+      toolbarAnchorRowKey.value = null
+      toolbarAnchorLeft.value = null
+      hoverToolbarLocked.value = false
+    }
     return
   }
   updateToolbarInsideTop(row, hoveredRowKey.value)
+  if (toolbarAnchorRowKey.value === hoveredRowKey.value && toolbarAnchorLeft.value !== null) {
+    const rowRect = row.getBoundingClientRect()
+    if (rowRect.width > 0) {
+      toolbarAnchorLeft.value = clampHoverToolbarLeft({
+        left: toolbarAnchorLeft.value,
+        rowWidth: rowRect.width,
+        toolbarWidth: measureHoverToolbarWidth(row),
+        padding: HOVER_TOOLBAR_EDGE_PADDING,
+      })
+    }
+  }
 }
 function scrolled() {
   placeTools()
@@ -5064,6 +5212,7 @@ onBeforeUnmount(() => {
           @click="onMessageRowClick($event, m, pending)"
           class="im-message"
           @pointerenter="onMessageRowEnter($event, key)"
+          @pointermove="onMessageRowMove($event, key)"
           @pointerleave="onMessageRowLeave(key)"
           @focusin="onMessageRowEnter($event, key)"
           :class="{
@@ -5283,16 +5432,23 @@ onBeforeUnmount(() => {
             :active-reactions="ownReactionsForItem(m, pending)"
             :reaction-palette-open="isReactionOpen(m, pending)"
             :can-quote="canQuote(m, pending)"
-            :can-forward="Boolean(m.body)"
-            :can-convert-todo="m.seq > 0"
+            :can-convert-todo="canConvertTodoMessage(m, pending)"
+            :can-convert-note="canConvertNoteMessage(m, pending)"
+            :can-convert-orca="canConvertOrcaMessage(m, pending)"
+            :can-edit="canEditMessage(m, pending)"
+            :edit-disabled="Boolean(editing)"
             :busy="busy"
             :inside-top="insideTopRowKey === key"
+            :anchor-left="toolbarAnchorRowKey === key ? toolbarAnchorLeft : null"
             @react="quickReact(m, $event, pending)"
             @open-reactions="openReactions($event, m, pending)"
             @reply="quote(m, pending)"
-            @forward="startForward(m)"
-            @convert-todo="toInbox([m])"
+            @convert-todo="toInbox([{ ...m, seq: pending?.seq || m.seq }])"
+            @convert-note="toNote([{ ...m, seq: pending?.seq || m.seq }])"
+            @convert-orca="openOrcaHandoff([{ ...m, seq: pending?.seq || m.seq }])"
+            @edit="beginMessageEdit({ ...m, seq: pending?.seq || m.seq })"
             @more="showMessageMenu($event, m, pending)"
+            @toolbar-enter="onHoverToolbarEnter(key)"
           />
           <button v-if="!choosing && !m.recalled && !isFailedPending(pending) && editing?.seq !== m.seq"
             type="button" class="im-touch-menu" aria-haspopup="menu" aria-label="更多消息操作"
