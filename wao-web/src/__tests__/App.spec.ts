@@ -94,4 +94,41 @@ describe('App', () => {
     window.dispatchEvent(new CustomEvent('wao-open-notes'))
     expect(pushSpy).toHaveBeenCalledTimes(1)
   })
+  it('收到 wao-open-voice-recordings 时跳转录音纪要并通知聚焦最新一条，卸载后移除监听', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/voice-recordings', name: 'voice-recordings', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+    const pushSpy = vi.spyOn(router, 'push')
+    const focusLatest = vi.fn()
+    window.addEventListener('wao-voice-recordings-focus-latest', focusLatest)
+    const wrapper = shallowMount(App, {
+      global: {
+        plugins: [createPinia(), router],
+        stubs: ['RouterView'],
+        renderStubDefaultSlot: true,
+      },
+    })
+    try {
+      // 首次进入：路由跳转后再通知刷新聚焦
+      window.dispatchEvent(new CustomEvent('wao-open-voice-recordings'))
+      expect(pushSpy).toHaveBeenLastCalledWith({ name: 'voice-recordings' })
+      await vi.waitFor(() => expect(focusLatest).toHaveBeenCalledTimes(1))
+      expect(router.currentRoute.value.name).toBe('voice-recordings')
+      // 已在录音纪要页重复触发：仍然通知刷新聚焦
+      window.dispatchEvent(new CustomEvent('wao-open-voice-recordings'))
+      await vi.waitFor(() => expect(focusLatest).toHaveBeenCalledTimes(2))
+      expect(pushSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+    window.dispatchEvent(new CustomEvent('wao-open-voice-recordings'))
+    expect(pushSpy).toHaveBeenCalledTimes(2)
+    window.removeEventListener('wao-voice-recordings-focus-latest', focusLatest)
+  })
 })

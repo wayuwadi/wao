@@ -303,3 +303,22 @@ it('无冗余顶栏标题行，Tab 展开范围胶囊与刷新正文并区分小
   expect(fetchSearchDocuments).toHaveBeenCalledTimes(2)
   wrapper.unmount()
 })
+
+it('Cmd+K 全局搜索输入「录音纪要」可直达录音纪要路由', async () => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/voice-recordings', name: 'voice-recordings', component: { template: '<div />' } },
+      { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+    ],
+  })
+  await router.push('/todo')
+  const w = mount(GlobalSearch, { global: { plugins: [router], stubs: { teleport: true } } }); await flushPromises()
+  await w.get('input').setValue('录音纪要')
+  const hit = w.findAll('.result').find(r => r.text().includes('录音纪要'))
+  expect(hit).toBeTruthy()
+  expect(hit!.text()).toContain('知识库')
+  await hit!.trigger('click'); await flushPromises()
+  expect(router.currentRoute.value.name).toBe('voice-recordings')
+  w.unmount()
+})
