@@ -524,6 +524,28 @@ public class AiAssistantService {
     }
 
     /**
+     * 复用现有默认模型或只读队列执行一次结构化分析（如 AI 录音纪要定制卡片分析）。
+     *
+     * @param memberId 当前成员
+     * @param systemPrompt 严格结构化系统提示词
+     * @param material 包含模板与完整原文的输入材料
+     * @return 模型原始文本输出（由上层校验结构并兜底）
+     */
+    public String completeStructuredAnalysis(String memberId, String systemPrompt, String material) {
+        if (!StringUtils.hasText(systemPrompt) || !StringUtils.hasText(material)) {
+            throw new BadRequestException("分析材料不能为空");
+        }
+        var modelApi = eligibleDefaultAccount(DeepSeekPurpose.POLISH);
+        String result = modelApi == null
+                ? executeReadOnlyJob(memberId, systemPrompt + "\n" + material,
+                        "你已有一项 AI 分析或问答正在处理中，请稍后重试", DeepSeekPurpose.POLISH)
+                : deepSeekApi.complete(modelApi.provider(), modelApi.baseUrl(), modelApi.apiKey(),
+                        modelApi.model(), systemPrompt, material, DeepSeekPurpose.POLISH);
+        if (!StringUtils.hasText(result)) throw new BadRequestException("AI 没有返回有效分析结果");
+        return result.trim();
+    }
+
+    /**
      * 把飞书润色放入持久只读队列；供应商选择与网页同步润色完全一致。
      *
      * @param operationKey 飞书润色运行的稳定 id

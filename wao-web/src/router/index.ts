@@ -281,6 +281,12 @@ const router = createRouter({
           meta: { module: 'drawings', tabKind: 'module' },
         },
         {
+          path: 'voice-recordings',
+          name: 'voice-recordings',
+          component: () => import('@/views/KnowledgeWorkspaceView.vue'),
+          meta: { module: 'knowledge', tabKind: 'module' },
+        },
+        {
           path: 'drawings-new',
           redirect: { name: 'drawings' },
         },

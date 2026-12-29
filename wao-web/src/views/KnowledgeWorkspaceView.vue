@@ -60,9 +60,11 @@ import { useNarrowWorkspace } from '@/composables/viewport'
 import KnowledgeQuickLinks from '@/components/knowledge/KnowledgeQuickLinks.vue'
 const NotesView = defineAsyncComponent(() => import('./NotesView.vue'))
 const DrawingsGalleryView = defineAsyncComponent(() => import('./DrawingsGalleryView.vue'))
+const VoiceRecordingsView = defineAsyncComponent(() => import('./VoiceRecordingsView.vue'))
 const shortcuts = [
   { id: 'notes', label: '小记', icon: 'ri-quill-pen-fill' },
   { id: 'drawings', label: '草图', icon: 'ri-artboard-line' },
+  { id: 'voice-recordings', label: '录音纪要', icon: 'ri-mic-line' },
 ] as const
 const data = useDataStore(), route = useRoute(), router = useRouter(), session = useSessionStore()
 const now = useNow(60_000)
@@ -167,9 +169,11 @@ const notesBarActions = computed(() => {
 })
 const notesMounted = ref(section.value?.id === 'notes')
 const drawingsMounted = ref(section.value?.id === 'drawings')
+const voiceRecordingsMounted = ref(section.value?.id === 'voice-recordings')
 watch(section, value => {
   if (value?.id === 'notes') notesMounted.value = true
   if (value?.id === 'drawings') drawingsMounted.value = true
+  if (value?.id === 'voice-recordings') voiceRecordingsMounted.value = true
 }, { immediate: true })
 
 const docsResolved = computed(() => data.loadStates.docs === 'loaded' && data.loadStates.knowledge === 'loaded')
@@ -740,6 +744,7 @@ watch(() => `${session.account?.accountId ?? ''}:${session.userId}`, () => {
   folderOpen.value = {}; indexOpen.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
   notesMounted.value = section.value?.id === 'notes'
   drawingsMounted.value = section.value?.id === 'drawings'
+  voiceRecordingsMounted.value = section.value?.id === 'voice-recordings'
   createGeneration++
   drawingReconcileGeneration++
   creating.value = false; saving.value = false; name.value = ''; description.value = ''; icon.value = 'wao-kb-icon-notebook'; error.value = ''
@@ -870,6 +875,10 @@ async function create() {
             v-if="drawingsMounted"
             v-show="section?.id === 'drawings'"
             unified-tabs
+          />
+          <VoiceRecordingsView
+            v-if="voiceRecordingsMounted"
+            v-show="section?.id === 'voice-recordings'"
           />
           <KbDetailView
             v-if="selected"
