@@ -365,7 +365,7 @@
   --wao-drawing-handle-fg: #4358d6;
   --wao-drawing-handle-hover-bg: #4358d6;
   --wao-drawing-handle-hover-fg: #ffffff;
-  --wao-drawing-handle-shadow: 0 2px 6px rgba(24, 39, 75, 0.14);
+  --wao-drawing-handle-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgba(24, 39, 75, 0.14);
   --wao-drawing-magnet-stroke: #4358d6;
   --wao-drawing-magnet-fill: rgba(67, 88, 214, 0.1);
   --wao-drawing-magnet-ring: 0 0 0 3px rgba(67, 88, 214, 0.22);
@@ -807,7 +807,7 @@
   --wao-drawing-handle-fg: #a4b0ff;
   --wao-drawing-handle-hover-bg: #5869d5;
   --wao-drawing-handle-hover-fg: #ffffff;
-  --wao-drawing-handle-shadow: 0 2px 8px rgba(0, 0, 0, 0.42);
+  --wao-drawing-handle-shadow: 0 0 0 2px #191919, 0 2px 8px rgba(0, 0, 0, 0.42);
   --wao-drawing-magnet-stroke: #8093ff;
   --wao-drawing-magnet-fill: rgba(128, 147, 255, 0.16);
   --wao-drawing-magnet-ring: 0 0 0 3px rgba(128, 147, 255, 0.28);
@@ -1284,14 +1284,14 @@
   --wao-drawing-handle-fg: #7cecff;
   --wao-drawing-handle-hover-bg: #3ce6ff;
   --wao-drawing-handle-hover-fg: #071224;
-  --wao-drawing-handle-shadow: 0 0 12px rgba(60, 230, 255, 0.28), 0 2px 8px rgba(3, 8, 22, 0.56);
+  --wao-drawing-handle-shadow: 0 0 0 2px #090e1d, 0 0 12px rgba(60, 230, 255, 0.28), 0 2px 8px rgba(3, 8, 22, 0.56);
   --wao-drawing-magnet-stroke: #3ce6ff;
   --wao-drawing-magnet-fill: rgba(60, 230, 255, 0.14);
   --wao-drawing-magnet-ring: 0 0 0 3px rgba(60, 230, 255, 0.3);
   --wao-drawing-tone-neutral: #94a3d6;
   --wao-drawing-tone-neutral-ring: rgba(148, 163, 214, 0.38);
-  --wao-drawing-tone-primary: #3ce6ff;
-  --wao-drawing-tone-primary-ring: rgba(60, 230, 255, 0.38);
+  --wao-drawing-tone-primary: #7b97ff;
+  --wao-drawing-tone-primary-ring: rgba(123, 151, 255, 0.4);
   --wao-drawing-tone-success: #3be3a8;
   --wao-drawing-tone-success-ring: rgba(59, 227, 168, 0.38);
   --wao-drawing-tone-warning: #f6c453;

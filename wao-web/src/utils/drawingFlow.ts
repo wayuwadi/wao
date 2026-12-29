@@ -25,9 +25,101 @@ const FLOW_SHAPE_TYPES = new Set(['rectangle', 'diamond', 'ellipse'])
 const ARROW_COLOR = '#64748b'
 const ARROW_LABEL_COLOR = '#334155'
 const DEFAULT_TEXT_COLOR = '#1e293b'
-const FLOW_GAP_H = 104
-const FLOW_GAP_V = 92
+export const FLOW_GAP_H = 128
+export const FLOW_GAP_V = 120
 const FLOW_FAN_GAP = 36
+const FLOW_ARROW_START_GAP = 6
+const FLOW_ARROW_END_GAP = 8
+
+export interface DragPillLayoutInput {
+  targetBox: { x: number; y: number; width: number; height: number } | null
+  pointer: FlowPoint
+  containerWidth: number
+  containerHeight: number
+  estimatedWidth?: number
+}
+
+export interface DragPillPosition {
+  left: number
+  top: number
+  flippedAbove: boolean
+}
+
+/**
+ * Computes responsive external side gap for 4-way '+' growth handles across zoom levels,
+ * keeping handles clear of Excalidraw's resize corners while preventing collisions with branch labels.
+ */
+export function computeFlowHandleSideGap(zoom: number): number {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  return Math.round(Math.max(16, Math.min(24, 22 * safeZoom)))
+}
+
+/**
+ * Detects which sides of a flow element currently have incoming bound arrows so the '+'
+ * handle on that edge can keep extra visual clearance from the arrowhead tip.
+ */
+export function getIncomingArrowSides(elements: readonly Element[], target: Element): Set<FourWayDirection> {
+  const sides = new Set<FourWayDirection>()
+  const cx = target.x + target.width / 2
+  const cy = target.y + target.height / 2
+  for (const el of elements) {
+    if (el.isDeleted || el.type !== 'arrow' || el.endBinding?.elementId !== target.id) continue
+    const startId = el.startBinding?.elementId
+    const source = startId ? elements.find((item) => !item.isDeleted && item.id === startId) : undefined
+    const refX = source ? source.x + source.width / 2 : el.x
+    const refY = source ? source.y + source.height / 2 : el.y
+    const dx = refX - cx
+    const dy = refY - cy
+    const normX = Math.abs(dx) / Math.max(1, target.width / 2)
+    const normY = Math.abs(dy) / Math.max(1, target.height / 2)
+    if (normX >= normY) {
+      sides.add(dx < 0 ? 'left' : 'right')
+    } else {
+      sides.add(dy < 0 ? 'top' : 'bottom')
+    }
+  }
+  return sides
+}
+
+/**
+ * Positions the magnetic drag hint pill outside the target box (centered below by default,
+ * auto-flipped above near the bottom edge, and horizontally clamped inside container margins).
+ */
+export function computeDragPillPosition(input: DragPillLayoutInput): DragPillPosition {
+  const margin = 12
+  const halfW = Math.round((input.estimatedWidth ?? 168) / 2)
+  const clampX = (rawX: number) => {
+    if (input.containerWidth <= 0) return Math.round(rawX)
+    const minX = margin + halfW
+    const maxX = input.containerWidth - margin - halfW
+    if (minX > maxX) return Math.round(input.containerWidth / 2)
+    return Math.round(Math.max(minX, Math.min(maxX, rawX)))
+  }
+
+  if (input.targetBox) {
+    const centerX = input.targetBox.x + input.targetBox.width / 2
+    const boxBottom = input.targetBox.y + input.targetBox.height
+    const flippedAbove = input.containerHeight > 0 && input.containerHeight - boxBottom < 44
+    const top = flippedAbove
+      ? Math.max(margin, Math.round(input.targetBox.y - 36))
+      : Math.round(boxBottom + 10)
+    return {
+      left: clampX(centerX),
+      top,
+      flippedAbove,
+    }
+  }
+
+  const flippedAbove = input.containerHeight > 0 && input.containerHeight - input.pointer.y < 52
+  const top = flippedAbove
+    ? Math.max(margin, Math.round(input.pointer.y - 38))
+    : Math.round(input.pointer.y + 18)
+  return {
+    left: clampX(input.pointer.x),
+    top,
+    flippedAbove,
+  }
+}
 
 export function normalizeFlowDirection(direction: FlowDirection): FourWayDirection {
   return direction === 'down' ? 'bottom' : direction
@@ -420,8 +512,8 @@ function finalizeFlowExtension(
     bottom: 'top',
     left: 'right',
   }
-  const start = getElementEdgeAnchor(source, direction, 4)
-  const end = getElementEdgeAnchor(child, opposite[direction], 4)
+  const start = getElementEdgeAnchor(source, direction, FLOW_ARROW_START_GAP)
+  const end = getElementEdgeAnchor(child, opposite[direction], FLOW_ARROW_END_GAP)
   const points = buildOrthogonalPoints(start, end, direction, opposite[direction])
   const arrowId = crypto.randomUUID()
   const arrow: Record<string, unknown> = {
@@ -436,7 +528,7 @@ function finalizeFlowExtension(
     strokeColor: ARROW_COLOR,
     strokeWidth: 1.5,
     roughness: 0,
-    endArrowhead: 'arrow' as const,
+    endArrowhead: 'triangle' as const,
   }
   if (branchLabel) {
     arrow.label = {
@@ -468,9 +560,9 @@ export function connectFlowNodes(
   font: number,
   explicitEntrySide?: FourWayDirection,
 ) {
-  const start = getElementEdgeAnchor(source, exitSide, 4)
+  const start = getElementEdgeAnchor(source, exitSide, FLOW_ARROW_START_GAP)
   const entrySide = explicitEntrySide ?? chooseEntrySide(target, start, exitSide)
-  const end = getElementEdgeAnchor(target, entrySide, 4)
+  const end = getElementEdgeAnchor(target, entrySide, FLOW_ARROW_END_GAP)
   const points = buildOrthogonalPoints(start, end, exitSide, entrySide)
   const branchLabel = nextDiamondBranchLabel(elements, source)
   const arrowId = crypto.randomUUID()
@@ -486,7 +578,7 @@ export function connectFlowNodes(
     strokeColor: ARROW_COLOR,
     strokeWidth: 1.5,
     roughness: 0,
-    endArrowhead: 'arrow' as const,
+    endArrowhead: 'triangle' as const,
   }
   if (branchLabel) {
     arrow.label = {

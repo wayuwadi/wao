@@ -3,8 +3,11 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import type { OrderedExcalidrawElement as Element } from '@excalidraw/excalidraw/element/types'
 import {
   buildOrthogonalPreviewPath,
+  computeDragPillPosition,
+  computeFlowHandleSideGap,
   findFlowSnapTarget,
   getElementEdgeAnchor,
+  getIncomingArrowSides,
   nextDiamondBranchLabel,
   type FlowPoint,
   type FlowSnapTarget,
@@ -27,6 +30,8 @@ interface FlowDragState {
   startScreen: FlowPoint
   pointerScreen: FlowPoint
   pointerScene: FlowPoint
+  containerWidth: number
+  containerHeight: number
   moved: boolean
   distancePx: number
   snapTarget: FlowSnapTarget | null
@@ -93,19 +98,25 @@ const nextBranchLabel = computed(() => {
 
 const handlePositions = computed(() => {
   const box = sourceScreenBox.value
-  if (!box) return []
+  const el = props.selectedFlowElement
+  if (!box || !el) return []
   const cx = box.x + box.width / 2
   const cy = box.y + box.height / 2
-  // Keep outer breathing gap well clear of Excalidraw's 8 resize corners (~8px) and top rotation knob (~24px)
-  const sideGap = 24
+  // Smoothly scale side gap with zoom so handles stay clear of resize corners & diamond branch labels
+  const sideGap = computeFlowHandleSideGap(props.viewport.zoom)
   const topGap = 42
+  const incomingSides = getIncomingArrowSides(props.elements, el)
+  const incomingExtra = 10
   return HANDLE_SIDES.map((entry) => {
+    const gap = entry.dir === 'top'
+      ? topGap + (incomingSides.has('top') ? incomingExtra : 0)
+      : sideGap + (incomingSides.has(entry.dir) ? incomingExtra : 0)
     let x = cx
     let y = cy
-    if (entry.dir === 'top') y = box.y - topGap
-    else if (entry.dir === 'right') x = box.x + box.width + sideGap
-    else if (entry.dir === 'bottom') y = box.y + box.height + sideGap
-    else x = box.x - sideGap
+    if (entry.dir === 'top') y = box.y - gap
+    else if (entry.dir === 'right') x = box.x + box.width + gap
+    else if (entry.dir === 'bottom') y = box.y + box.height + gap
+    else x = box.x - gap
     const title = nextBranchLabel.value
       ? `${entry.label} · 自动标注「${nextBranchLabel.value}」`
       : entry.label
@@ -140,12 +151,22 @@ const dragPreview = computed(() => {
       ? `松手在此新建${branchTag}节点`
       : '拖至目标图形吸附连线，或拖远新建节点'
 
+  const estimatedWidth = Math.max(120, Math.min(280, hint.length * 12 + 24))
+  const pillPos = computeDragPillPosition({
+    targetBox,
+    pointer: drag.pointerScreen,
+    containerWidth: drag.containerWidth,
+    containerHeight: drag.containerHeight,
+    estimatedWidth,
+  })
+
   return {
     path,
     endScreen,
     targetBox,
     canCreateAtDrop,
     hint,
+    pillPos,
   }
 })
 
@@ -176,6 +197,8 @@ function onHandlePointerDown(event: PointerEvent, direction: FourWayDirection) {
     startScreen,
     pointerScreen: { x: event.clientX - rect.left, y: event.clientY - rect.top },
     pointerScene: toScene(event.clientX - rect.left, event.clientY - rect.top),
+    containerWidth: rect.width,
+    containerHeight: rect.height,
     moved: false,
     distancePx: 0,
     snapTarget: null,
@@ -292,9 +315,10 @@ onBeforeUnmount(() => {
       </svg>
       <div
         class="flow-drag-pill"
+        :data-flipped="dragPreview.pillPos.flippedAbove ? 'above' : 'below'"
         :style="{
-          left: `${Math.round(dragPreview.endScreen.x + 14)}px`,
-          top: `${Math.round(dragPreview.endScreen.y + 16)}px`,
+          left: `${dragPreview.pillPos.left}px`,
+          top: `${dragPreview.pillPos.top}px`,
         }"
       >
         <span>{{ dragPreview.hint }}</span>
@@ -435,6 +459,7 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
   white-space: nowrap;
+  transform: translateX(-50%);
 }
 
 .flow-preset-bar {
@@ -534,10 +559,16 @@ onBeforeUnmount(() => {
   border-left: 1px solid var(--wao-divider);
 }
 
-@container drawing-surface (max-width: 640px) {
+@container drawing-surface (max-width: 860px) {
   .flow-preset-label,
   .flow-preset-active-name {
     display: none;
+  }
+}
+
+@container drawing-surface (max-width: 700px) {
+  .flow-preset-bar {
+    bottom: 64px;
   }
 }
 

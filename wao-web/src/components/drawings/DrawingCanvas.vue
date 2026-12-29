@@ -1485,7 +1485,7 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
     button(
       '水平等距分布',
       'ri-expand-width-line',
-      distributable ? '水平等距分布（Alt+H）' : '水平等距分布（需选中至少 3 个图形）',
+      distributable ? '水平等距分布（Option/Alt+H）' : '水平等距分布（需选中至少 3 个图形）',
       () => align('distributeHorizontally'),
       true,
       !distributable,
@@ -1493,7 +1493,7 @@ function renderSelectionTools(mobile: boolean, state: UIAppState, execute?: (nam
     button(
       '垂直等距分布',
       'ri-expand-height-line',
-      distributable ? '垂直等距分布（Alt+V）' : '垂直等距分布（需选中至少 3 个图形）',
+      distributable ? '垂直等距分布（Option/Alt+V）' : '垂直等距分布（需选中至少 3 个图形）',
       () => align('distributeVertically'),
       true,
       !distributable,
@@ -2587,6 +2587,14 @@ onBeforeUnmount(() => {
 }
 @container drawing-surface (min-width: 1100px) and (max-width: 1350px) {
   .drawing-host :deep(.wao-page-actions .wao-drawing-text-format:first-child span) { display: inline; }
+}
+@container drawing-surface (max-width: 1200px) {
+  .drawing-host :deep(.App-menu_top:has(.shapes-section) .layer-ui__wrapper__top-right:has(.wao-drawing-align-tools)) {
+    position: absolute; top: 52px; right: 0; max-width: calc(100cqi - 16px); overflow-x: auto; scrollbar-width: none;
+  }
+  .drawing-host :deep(.App-menu_top:has(.wao-drawing-align-tools) .App-toolbar .HintViewer) {
+    translate: 0 44px;
+  }
 }
 @container drawing-surface (max-width: 1020px) {
   .drawing-host :deep(.App-menu_top:has(.shapes-section) .layer-ui__wrapper__top-right:has(.wao-drawing-selection-tools)) {

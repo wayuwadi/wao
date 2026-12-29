@@ -55,11 +55,16 @@ vi.mock('@excalidraw/excalidraw', () => ({
 }))
 
 import {
+  FLOW_GAP_H,
+  FLOW_GAP_V,
   canConnectFlowTarget,
   canExtendFlow,
+  computeDragPillPosition,
+  computeFlowHandleSideGap,
   connectFlowNodes,
   extendFlowInDirection,
   findFlowSnapTarget,
+  getIncomingArrowSides,
   isMindMapElement,
   nextDiamondBranchLabel,
 } from '@/utils/drawingFlow'
@@ -197,8 +202,77 @@ describe('drawingFlow 四向生长、菱形分支标注、磁吸连线与导图�
     const connected = connectFlowNodes(elements, source, target, 'right', 2, 'left')
     const nextSrc = connected.elements.find((e) => e.id === 'src')!
     const nextDst = connected.elements.find((e) => e.id === 'dst')!
+    const arrow = connected.elements.find((e) => e.id === connected.arrowId) as Element & { endArrowhead?: string }
     expect(nextSrc.boundElements?.some((b) => b.id === connected.arrowId)).toBe(true)
     expect(nextDst.boundElements?.some((b) => b.id === connected.arrowId)).toBe(true)
+    expect(arrow.endArrowhead).toBe('triangle')
+    expect(getIncomingArrowSides(connected.elements, nextDst).has('left')).toBe(true)
+  })
+
+  it('校验 FLOW_GAP_V/H、sideGap 缩放收敛与拖拽提示胶囊外侧定位/翻转/边距 clamp', () => {
+    expect(FLOW_GAP_V).toBe(120)
+    expect(FLOW_GAP_H).toBe(128)
+    expect(computeFlowHandleSideGap(1)).toBe(22)
+    expect(computeFlowHandleSideGap(0.75)).toBe(17)
+    expect(computeFlowHandleSideGap(0.5)).toBe(16)
+    expect(computeFlowHandleSideGap(1.5)).toBe(24)
+
+    // 100% zoom: '+' handle bottom edge (22 + 11 = 33) vs diamond label top edge (~120/2 - 9 = 51) => 18px >= 14px
+    const gap100 = FLOW_GAP_V / 2 - 9 - (computeFlowHandleSideGap(1) + 11)
+    expect(gap100).toBeGreaterThanOrEqual(14)
+    // 75% zoom: '+' handle bottom edge (17 + 11 = 28) vs scaled label top (~45 - 7 = 38) => zero collision
+    const gap75 = (FLOW_GAP_V / 2) * 0.75 - 7 - (computeFlowHandleSideGap(0.75) + 11)
+    expect(gap75).toBeGreaterThan(0)
+
+    // Target box in middle: centered below targetBox with +10px gap
+    const below = computeDragPillPosition({
+      targetBox: { x: 400, y: 200, width: 180, height: 74 },
+      pointer: { x: 460, y: 230 },
+      containerWidth: 1200,
+      containerHeight: 800,
+      estimatedWidth: 180,
+    })
+    expect(below).toEqual({ left: 490, top: 284, flippedAbove: false })
+
+    // Target box near bottom edge (< 44px remaining): auto-flips cleanly above targetBox
+    const flipped = computeDragPillPosition({
+      targetBox: { x: 400, y: 700, width: 180, height: 74 },
+      pointer: { x: 460, y: 730 },
+      containerWidth: 1200,
+      containerHeight: 800,
+      estimatedWidth: 180,
+    })
+    expect(flipped).toEqual({ left: 490, top: 664, flippedAbove: true })
+
+    // Target box near left/right edge: horizontal clamp preserves >= 12px margin
+    const clampedLeft = computeDragPillPosition({
+      targetBox: { x: 4, y: 200, width: 80, height: 60 },
+      pointer: { x: 40, y: 220 },
+      containerWidth: 1000,
+      containerHeight: 800,
+      estimatedWidth: 200,
+    })
+    expect(clampedLeft.left).toBe(112) // 12 + 200/2
+
+    const clampedRight = computeDragPillPosition({
+      targetBox: { x: 930, y: 200, width: 80, height: 60 },
+      pointer: { x: 960, y: 220 },
+      containerWidth: 1000,
+      containerHeight: 800,
+      estimatedWidth: 200,
+    })
+    expect(clampedRight.left).toBe(888) // 1000 - 12 - 200/2
+
+    // Free drag near bottom edge flips above pointer
+    const freeFlipped = computeDragPillPosition({
+      targetBox: null,
+      pointer: { x: 500, y: 770 },
+      containerWidth: 1000,
+      containerHeight: 800,
+      estimatedWidth: 160,
+    })
+    expect(freeFlipped.flippedAbove).toBe(true)
+    expect(freeFlipped.top).toBe(732)
   })
 })
 
@@ -235,6 +309,10 @@ describe('FlowOverlay.vue 交互与零冲突渲染', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.flow-magnet-box').exists()).toBe(true)
     expect(wrapper.find('.flow-drag-path').exists()).toBe(true)
+    // Verify magnetic hint pill is anchored outside below targetBox (targetBox y=115, h=74 -> top=199, centered at x=500)
+    const pillEl = wrapper.get('.flow-drag-pill').element as HTMLElement
+    expect(pillEl.style.top).toBe('199px')
+    expect(pillEl.style.left).toBe('500px')
     window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 2, clientX: 450, clientY: 150, bubbles: true }))
     expect(wrapper.emitted('connect')).toEqual([['s1', 't1', 'right', 'left']])
 
