@@ -26,14 +26,17 @@ import {
   fetchVoiceRecordingDetail,
   fetchVoiceRecordingFolders,
   fetchVoiceRecordings,
+  normalizeVoiceImportResult,
+  normalizeVoiceSyncStatus,
   patchVoiceRecording,
   saveVoiceAnalysisTemplates,
   updateVoiceRecordingFolder,
   type CreateVoiceRecordingPayload,
+  type NormalizedWaoVoiceSyncStatus,
   type VoiceRecordingDetail,
   type VoiceRecordingFolder,
   type VoiceRecordingSummary,
-  type WaoVoiceSyncStatus,
+  type WaoVoiceSyncImportProgress,
 } from '@/api/voiceRecordings'
 import {
   analysisToMarkdown,
@@ -119,9 +122,13 @@ const templatesError = ref('')
 
 // Mac waoVoiceSync bridge state
 const hasMacBridge = ref(false)
-const macSyncStatus = ref<WaoVoiceSyncStatus | null>(null)
+const macSyncStatus = ref<NormalizedWaoVoiceSyncStatus | null>(null)
 const macSyncBusy = ref(false)
+const macImporting = ref(false)
+const macImportProgress = ref<WaoVoiceSyncImportProgress | null>(null)
 let unsubscribeMacSync: (() => void) | null = null
+let unsubscribeMacImportProgress: (() => void) | null = null
+let macImportRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let detailRequestSeq = 0
 
@@ -685,17 +692,63 @@ function jumpTranscriptMatch(delta: -1 | 1) {
 }
 
 // -------- Mac waoVoiceSync Bridge --------
+const macSyncStatusText = computed(() => {
+  const status = macSyncStatus.value
+  if (!status?.directoryFound) {
+    return '未检测到微信输入法目录'
+  }
+  if (macImportProgress.value && macImportProgress.value.total > 0) {
+    return `正在导入历史 (${macImportProgress.value.done}/${macImportProgress.value.total})`
+  }
+  if (macImporting.value || status.syncing) {
+    return '正在同步录音…'
+  }
+  if (status.enabled) {
+    if (status.pendingCount > 0) {
+      return `Mac 定稿监听中 · 待导入 ${status.pendingCount} 条`
+    }
+    if (status.totalFinal > 0) {
+      return `Mac 定稿监听中 · 本地 ${status.totalFinal} 条`
+    }
+    return 'Mac 定稿监听中'
+  }
+  return 'Mac 自动同步已暂停'
+})
+
+const macImportAllLabel = computed(() => {
+  const status = macSyncStatus.value
+  if (!status) return '导入全部历史'
+  const count = status.pendingCount > 0 ? status.pendingCount : status.totalFinal
+  return count > 0 ? `导入全部 (${count})` : '导入全部历史'
+})
+
+function scheduleMacImportRefresh() {
+  if (macImportRefreshTimer) return
+  macImportRefreshTimer = setTimeout(() => {
+    macImportRefreshTimer = null
+    void loadListAndFolders(true)
+  }, 1500)
+}
+
 async function initMacBridge() {
   const bridge = window.waoVoiceSync
   hasMacBridge.value = Boolean(bridge)
   if (!bridge) return
   try {
-    macSyncStatus.value = await bridge.getStatus()
+    macSyncStatus.value = normalizeVoiceSyncStatus(await bridge.getStatus())
   } catch {
-    macSyncStatus.value = { enabled: false, directoryFound: false, message: '无法读取本机同步状态' }
+    macSyncStatus.value = normalizeVoiceSyncStatus({
+      enabled: false,
+      available: false,
+      error: '无法读取本机同步状态',
+    })
   }
   try {
     const unsub = await bridge.onSynced((ev) => {
+      if (macImporting.value) {
+        scheduleMacImportRefresh()
+        return
+      }
       void loadListAndFolders(true)
       if (ev.id && detail.value?.id === ev.id) {
         void selectRecording(ev.id, true)
@@ -708,16 +761,24 @@ async function initMacBridge() {
     })
     if (typeof unsub === 'function') unsubscribeMacSync = unsub
   } catch { /* ignore bridge subscribe failure */ }
+  try {
+    const unsubProgress = await bridge.onImportProgress?.((progress) => {
+      if (progress && typeof progress.total === 'number' && progress.total > 0) {
+        macImportProgress.value = { done: progress.done, total: progress.total }
+      }
+    })
+    if (typeof unsubProgress === 'function') unsubscribeMacImportProgress = unsubProgress
+  } catch { /* ignore bridge progress subscribe failure */ }
 }
 
 async function toggleMacSync() {
   const bridge = window.waoVoiceSync
-  if (!bridge || macSyncBusy.value) return
+  if (!bridge || macSyncBusy.value || !macSyncStatus.value?.directoryFound) return
   macSyncBusy.value = true
   try {
     const nextEnabled = !(macSyncStatus.value?.enabled ?? false)
     await bridge.setEnabled(nextEnabled)
-    macSyncStatus.value = await bridge.getStatus()
+    macSyncStatus.value = normalizeVoiceSyncStatus(await bridge.getStatus())
     toast(nextEnabled ? '已开启 Mac 微信输入法自动同步' : '已暂停 Mac 自动同步', 'ri-mic-line')
   } catch (err) {
     toast(err instanceof Error ? err.message : '切换同步开关失败', 'ri-error-warning-line')
@@ -730,17 +791,31 @@ async function triggerMacHistoryImport(limit?: number) {
   const bridge = window.waoVoiceSync
   if (!bridge || macSyncBusy.value) return
   macSyncBusy.value = true
+  macImporting.value = true
+  macImportProgress.value = null
   try {
-    const res = await bridge.importHistory(limit ? { limit } : undefined)
-    macSyncStatus.value = await bridge.getStatus()
+    const rawRes = await bridge.importHistory(limit ? { limit } : undefined)
+    const res = normalizeVoiceImportResult(rawRes)
+    if (macImportRefreshTimer) {
+      clearTimeout(macImportRefreshTimer)
+      macImportRefreshTimer = null
+    }
+    macSyncStatus.value = normalizeVoiceSyncStatus(await bridge.getStatus())
     await loadListAndFolders(true)
+    const failedSuffix = res.failed > 0 ? `，失败 ${res.failed} 条` : ''
     toast(
-      `导入完成：新增 ${res.imported} 条，更新 ${res.updated} 条，跳过已同步 ${res.unchanged} 条`,
+      `导入完成：新增 ${res.created} 条，更新 ${res.updated} 条，跳过已同步 ${res.skipped} 条${failedSuffix}`,
       'ri-download-cloud-2-line',
     )
   } catch (err) {
     toast(err instanceof Error ? err.message : '批量导入失败，请重试', 'ri-error-warning-line')
   } finally {
+    if (macImportRefreshTimer) {
+      clearTimeout(macImportRefreshTimer)
+      macImportRefreshTimer = null
+    }
+    macImporting.value = false
+    macImportProgress.value = null
     macSyncBusy.value = false
   }
 }
@@ -755,8 +830,14 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  if (macImportRefreshTimer) {
+    clearTimeout(macImportRefreshTimer)
+    macImportRefreshTimer = null
+  }
   unsubscribeMacSync?.()
   unsubscribeMacSync = null
+  unsubscribeMacImportProgress?.()
+  unsubscribeMacImportProgress = null
 })
 </script>
 
@@ -779,32 +860,29 @@ onBeforeUnmount(() => {
         <div v-if="hasMacBridge" class="mac-sync-bar" data-testid="mac-voice-sync-bar">
           <div class="mac-sync-top">
             <span class="sync-indicator" :class="{ active: macSyncStatus?.enabled && macSyncStatus?.directoryFound }" />
-            <span class="mac-sync-text">
-              {{
-                !macSyncStatus?.directoryFound
-                  ? '未检测到微信输入法目录'
-                  : macSyncStatus.enabled
-                    ? 'Mac 定稿监听中'
-                    : 'Mac 自动同步已暂停'
-              }}
+            <span class="mac-sync-text" :title="macSyncStatusText">
+              {{ macSyncStatusText }}
             </span>
             <button
               type="button"
               role="switch"
               class="sync-toggle"
-              :aria-checked="Boolean(macSyncStatus?.enabled)"
-              :disabled="macSyncBusy"
+              :aria-checked="Boolean(macSyncStatus?.enabled && macSyncStatus?.directoryFound)"
+              :disabled="macSyncBusy || !macSyncStatus?.directoryFound"
               @click="toggleMacSync"
             >
-              {{ macSyncStatus?.enabled ? '已开启' : '开启' }}
+              {{ macSyncStatus?.enabled && macSyncStatus?.directoryFound ? '已开启' : '开启' }}
             </button>
+          </div>
+          <div v-if="macSyncStatus?.error" class="mac-sync-error" role="status" :title="macSyncStatus.error">
+            {{ macSyncStatus.error }}
           </div>
           <div v-if="macSyncStatus?.directoryFound" class="mac-sync-actions">
             <button type="button" class="mac-mini-btn" :disabled="macSyncBusy" @click="triggerMacHistoryImport(10)">
               导入最近 10 条
             </button>
             <button type="button" class="mac-mini-btn" :disabled="macSyncBusy" @click="triggerMacHistoryImport()">
-              导入全部历史
+              {{ macImportAllLabel }}
             </button>
           </div>
         </div>
@@ -1451,6 +1529,20 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
   cursor: pointer;
+}
+
+.sync-toggle:disabled,
+.mac-mini-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mac-sync-error {
+  font-size: var(--wao-font-caption);
+  color: var(--wao-danger-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mac-sync-actions {
