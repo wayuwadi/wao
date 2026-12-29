@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type DirectMediaPrivacyKind = "camera" | "screen";
+export type DirectMediaPrivacyKind = "camera" | "screen" | "microphone";
 export type DirectMediaStopReason = "sleep" | "lock" | "window-close" | "logout";
 export type DirectMediaSourceKind = "display" | "window";
 
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean;
   cameraPermission?: string;
+  microphonePermission?: string;
   screenPermission?: string;
 }
 
@@ -112,7 +113,7 @@ const UNAVAILABLE_CAPABILITIES: DirectMediaCapabilities = {
 export function isValidDirectMediaPrivacyKind(
   kind: unknown,
 ): kind is DirectMediaPrivacyKind {
-  return kind === "camera" || kind === "screen";
+  return kind === "camera" || kind === "screen" || kind === "microphone";
 }
 
 export function isValidDirectMediaStopReason(
@@ -175,6 +176,9 @@ function normalizeCapabilities(raw: unknown): DirectMediaCapabilities {
   if (typeof obj.cameraPermission === "string" && obj.cameraPermission) {
     out.cameraPermission = obj.cameraPermission;
   }
+  if (typeof obj.microphonePermission === "string" && obj.microphonePermission) {
+    out.microphonePermission = obj.microphonePermission;
+  }
   if (typeof obj.screenPermission === "string" && obj.screenPermission) {
     out.screenPermission = obj.screenPermission;
   }
@@ -220,8 +224,17 @@ export function createDirectMediaController(
 
   let generation = 0;
   let activeCaptureId: string | null = null;
+  let latestFrame: DirectMediaScreenFrame | null = null;
   const frameListeners = new Set<(frame: DirectMediaScreenFrame) => void>();
   const stopListeners = new Set<(reason: DirectMediaStopReason) => void>();
+
+  function clearLatestFrame() {
+    latestFrame = null;
+  }
+
+  function currentLatestFrame(): DirectMediaScreenFrame | null {
+    return latestFrame;
+  }
 
   function activeProfile(): string | null {
     if (!deps.isSupported() || isUpdating()) return null;
@@ -305,6 +318,8 @@ export function createDirectMediaController(
     const normalized = normalizeStartOptions(opts);
     const profile = requireActiveProfile();
     const ownerGen = generation;
+    activeCaptureId = null;
+    clearLatestFrame();
     try {
       const res = await invokeImpl<DirectMediaStartCaptureResult>(
         "direct_media_start_capture",
@@ -312,6 +327,7 @@ export function createDirectMediaController(
       );
       if (ownerGen !== generation || activeProfile() !== profile) {
         // Session changed mid-start; stop the orphaned native stream immediately.
+        clearLatestFrame();
         if (res?.captureId) {
           void invokeImpl("direct_media_stop_capture", {
             captureId: res.captureId,
@@ -320,12 +336,17 @@ export function createDirectMediaController(
         throw new Error("账号已切换或已退出登录");
       }
       activeCaptureId = res.captureId;
+      const buffered = currentLatestFrame();
+      if (buffered && buffered.captureId !== res.captureId) {
+        clearLatestFrame();
+      }
       return {
         captureId: res.captureId,
         width: res.width,
         height: res.height,
       };
     } catch (err) {
+      clearLatestFrame();
       throw normalizeError(err, "启动原生屏幕共享失败");
     }
   }
@@ -341,6 +362,7 @@ export function createDirectMediaController(
     }
     if (!requested || requested === activeCaptureId) {
       activeCaptureId = null;
+      clearLatestFrame();
     }
     if (!deps.isSupported()) {
       return;
@@ -356,7 +378,7 @@ export function createDirectMediaController(
 
   async function openPrivacySettings(kind: DirectMediaPrivacyKind): Promise<void> {
     if (!isValidDirectMediaPrivacyKind(kind)) {
-      throw new Error("不支持的隐私设置类型，仅支持 camera 或 screen");
+      throw new Error("不支持的隐私设置类型，仅支持 camera、screen 或 microphone");
     }
     requireActiveProfile();
     try {
@@ -369,6 +391,18 @@ export function createDirectMediaController(
   function onScreenFrame(cb: (frame: DirectMediaScreenFrame) => void): () => void {
     frameListeners.add(cb);
     let active = true;
+    const cached = currentLatestFrame();
+    if (cached && activeCaptureId && cached.captureId === activeCaptureId && activeProfile()) {
+      const snapshot = cached;
+      queueMicrotask(() => {
+        if (!active || activeCaptureId !== snapshot.captureId || !activeProfile()) return;
+        try {
+          cb(snapshot);
+        } catch {
+          /* 单个订阅方异常不影响其他帧监听者 */
+        }
+      });
+    }
     return () => {
       if (!active) return;
       active = false;
@@ -393,12 +427,14 @@ export function createDirectMediaController(
     const frame = normalizeScreenFrame(raw);
     if (!frame) return;
     if (activeCaptureId && frame.captureId !== activeCaptureId) return;
+    latestFrame = frame;
     emitFrame(frame);
   }
 
   function handleSystemStop(reason: unknown) {
     if (!isValidDirectMediaStopReason(reason)) return;
     activeCaptureId = null;
+    clearLatestFrame();
     emitSystemStop(reason);
   }
 
@@ -428,6 +464,7 @@ export function createDirectMediaController(
       generation++;
       const hadCapture = Boolean(activeCaptureId);
       activeCaptureId = null;
+      clearLatestFrame();
       emitSystemStop("logout");
       frameListeners.clear();
       stopListeners.clear();
@@ -447,6 +484,7 @@ export function createDirectMediaController(
     generation++;
     const hadCapture = Boolean(activeCaptureId);
     activeCaptureId = null;
+    clearLatestFrame();
     emitSystemStop("logout");
     frameListeners.clear();
     stopListeners.clear();
@@ -461,6 +499,7 @@ export function createDirectMediaController(
     generation++;
     const hadCapture = Boolean(activeCaptureId);
     activeCaptureId = null;
+    clearLatestFrame();
     emitSystemStop("window-close");
     if (hadCapture && deps.isSupported()) {
       await invokeImpl("direct_media_stop_capture", { captureId: null }).catch(
@@ -473,6 +512,7 @@ export function createDirectMediaController(
     generation++;
     const hadCapture = Boolean(activeCaptureId);
     activeCaptureId = null;
+    clearLatestFrame();
     frameListeners.clear();
     stopListeners.clear();
     if (hadCapture && deps.isSupported()) {
@@ -690,7 +730,7 @@ export function createBridgeChatDirectMediaController(
 
   async function openPrivacySettings(kind: DirectMediaPrivacyKind): Promise<void> {
     if (!isValidDirectMediaPrivacyKind(kind)) {
-      throw new Error("不支持的隐私设置类型，仅支持 camera 或 screen");
+      throw new Error("不支持的隐私设置类型，仅支持 camera、screen 或 microphone");
     }
     await postBridge<boolean>(
       "direct_media_open_privacy_settings",

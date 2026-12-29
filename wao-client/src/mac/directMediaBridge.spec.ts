@@ -26,6 +26,7 @@ describe("directMediaBridge", () => {
         return {
           nativeScreenCapture: true,
           cameraPermission: "granted",
+          microphonePermission: "granted",
           screenPermission: "granted",
         };
       }
@@ -82,6 +83,7 @@ describe("directMediaBridge", () => {
     await expect(api.getCapabilities()).resolves.toEqual({
       nativeScreenCapture: true,
       cameraPermission: "granted",
+      microphonePermission: "granted",
       screenPermission: "granted",
     });
 
@@ -127,11 +129,12 @@ describe("directMediaBridge", () => {
 
     await api.openPrivacySettings("camera");
     await api.openPrivacySettings("screen");
+    await api.openPrivacySettings("microphone");
     expect(
       calls
         .filter((c) => c.cmd === "direct_media_open_privacy_settings")
         .map((c) => c.args),
-    ).toEqual([{ kind: "camera" }, { kind: "screen" }]);
+    ).toEqual([{ kind: "camera" }, { kind: "screen" }, { kind: "microphone" }]);
 
     // 陈旧 captureId 停止时必须为安全 no-op，不误杀当前流
     await api.stopScreenCapture("cap-old-999");
@@ -154,15 +157,16 @@ describe("directMediaBridge", () => {
 
     expect(isValidDirectMediaPrivacyKind("camera")).toBe(true);
     expect(isValidDirectMediaPrivacyKind("screen")).toBe(true);
-    expect(isValidDirectMediaPrivacyKind("microphone")).toBe(false);
+    expect(isValidDirectMediaPrivacyKind("microphone")).toBe(true);
     expect(isValidDirectMediaPrivacyKind("Camera")).toBe(false);
+    expect(isValidDirectMediaPrivacyKind("accessibility")).toBe(false);
 
     await expect(
-      controller.api.openPrivacySettings("microphone" as "camera"),
-    ).rejects.toThrow("仅支持 camera 或 screen");
+      controller.api.openPrivacySettings("accessibility" as "camera"),
+    ).rejects.toThrow("仅支持 camera、screen 或 microphone");
     await expect(
       controller.api.openPrivacySettings("screen; rm -rf /" as "screen"),
-    ).rejects.toThrow("仅支持 camera 或 screen");
+    ).rejects.toThrow("仅支持 camera、screen 或 microphone");
 
     expect(isValidDirectMediaSourceId("display:1")).toBe(true);
     expect(isValidDirectMediaSourceId("window:9001")).toBe(true);
@@ -249,6 +253,54 @@ describe("directMediaBridge", () => {
     expect(stopsA).toEqual(["sleep", "lock"]);
     expect(stopsB).toEqual(["sleep", "lock", "window-close", "logout"]);
     unsubStopB();
+  });
+
+  it("首帧在 startScreenCapture 返回前到达时缓存并在 onScreenFrame 订阅后立即回放完整载荷", async () => {
+    const firstFrame: DirectMediaScreenFrame = {
+      captureId: "cap-early-1",
+      width: 1920,
+      height: 1080,
+      mime: "image/jpeg",
+      dataBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD/",
+      ts: 1700000001234,
+    };
+    const deferred: {
+      resolveStart: ((val: { captureId: string; width: number; height: number }) => void) | null;
+    } = { resolveStart: null };
+    const invokeImpl = vi.fn((cmd: string) => {
+      if (cmd === "direct_media_start_capture") {
+        return new Promise((resolve) => {
+          deferred.resolveStart = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-1",
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    const startPromise = controller.api.startScreenCapture({ sourceId: "display:1", fps: 12 });
+    // 首帧在 IPC 返回前已经经由 Tauri 事件到达
+    controller.handleFrame(firstFrame);
+    deferred.resolveStart?.({ captureId: "cap-early-1", width: 1920, height: 1080 });
+    await startPromise;
+
+    const replayed: DirectMediaScreenFrame[] = [];
+    const unsub = controller.api.onScreenFrame((frame) => replayed.push(frame));
+    await vi.waitFor(() => expect(replayed).toHaveLength(1));
+    expect(replayed[0]).toEqual(firstFrame);
+    unsub();
+
+    // 停流后新订阅者不得再收到旧首帧
+    await controller.api.stopScreenCapture("cap-early-1");
+    const afterStop: DirectMediaScreenFrame[] = [];
+    const unsubAfter = controller.api.onScreenFrame((frame) => afterStop.push(frame));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(afterStop).toHaveLength(0);
+    unsubAfter();
   });
 
   it("在未解锁、本地空间、更新中、切号、登出与关窗时严格守卫并释放资源", async () => {

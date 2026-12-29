@@ -237,6 +237,7 @@ pub fn update_trusted_server_origin(raw: &str) -> Result<bool, String> {
 pub enum PrivacySettingsKind {
     Camera,
     Screen,
+    Microphone,
 }
 
 impl PrivacySettingsKind {
@@ -244,7 +245,8 @@ impl PrivacySettingsKind {
         match raw {
             "camera" => Ok(Self::Camera),
             "screen" => Ok(Self::Screen),
-            _ => Err("不支持的隐私设置类型，仅支持 camera 或 screen".into()),
+            "microphone" => Ok(Self::Microphone),
+            _ => Err("不支持的隐私设置类型，仅支持 camera、screen 或 microphone".into()),
         }
     }
 
@@ -254,6 +256,9 @@ impl PrivacySettingsKind {
             Self::Screen => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
             }
+            Self::Microphone => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
         }
     }
 
@@ -262,6 +267,7 @@ impl PrivacySettingsKind {
         match self {
             Self::Camera => 0,
             Self::Screen => 1,
+            Self::Microphone => 2,
         }
     }
 }
@@ -389,6 +395,8 @@ pub struct DirectMediaCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_permission: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone_permission: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_permission: Option<String>,
 }
 
@@ -462,6 +470,7 @@ struct LatestFrameSlot {
 pub struct ScreenCaptureManager<B: CaptureBackend, E: CaptureEventSink> {
     backend: B,
     sink: E,
+    op_lock: Mutex<()>,
     active_capture_id: Mutex<Option<String>>,
     next_id: AtomicU64,
     latest_frame: Mutex<LatestFrameSlot>,
@@ -473,6 +482,7 @@ impl<B: CaptureBackend, E: CaptureEventSink> ScreenCaptureManager<B, E> {
         Self {
             backend,
             sink,
+            op_lock: Mutex::new(()),
             active_capture_id: Mutex::new(None),
             next_id: AtomicU64::new(1),
             latest_frame: Mutex::new(LatestFrameSlot::default()),
@@ -506,24 +516,66 @@ impl<B: CaptureBackend, E: CaptureEventSink> ScreenCaptureManager<B, E> {
             .unwrap_or_else(|_| "00000000".to_owned());
         let capture_id = format!("cap-{seq}-{suffix}");
 
-        let mut guard = self
-            .active_capture_id
+        let _op = self
+            .op_lock
             .lock()
             .map_err(|_| "屏幕采集状态锁定".to_string())?;
-        if let Some(prev_id) = guard.take() {
+        let prev_id = {
+            let mut guard = self
+                .active_capture_id
+                .lock()
+                .map_err(|_| "屏幕采集状态锁定".to_string())?;
+            guard.take()
+        };
+        if let Some(prev_id) = prev_id {
             let _ = self.backend.stop(Some(&prev_id));
             self.clear_latest_frame();
         }
-        let (width, height) = self.backend.start(&capture_id, parsed, normalized)?;
-        *guard = Some(capture_id.clone());
-        Ok(StartScreenCaptureResponse {
-            capture_id,
-            width,
-            height,
-        })
+        {
+            let mut guard = self
+                .active_capture_id
+                .lock()
+                .map_err(|_| "屏幕采集状态锁定".to_string())?;
+            *guard = Some(capture_id.clone());
+        }
+        // Release active_capture_id before backend.start so frames emitted during
+        // first-frame warmup can pass push_frame without deadlocking.
+        let started = self.backend.start(&capture_id, parsed, normalized);
+        match started {
+            Ok((width, height)) => {
+                let still_active = self
+                    .active_capture_id
+                    .lock()
+                    .ok()
+                    .is_some_and(|g| g.as_deref() == Some(capture_id.as_str()));
+                if !still_active {
+                    let _ = self.backend.stop(Some(&capture_id));
+                    self.clear_latest_frame();
+                    return Err("屏幕共享已中断".into());
+                }
+                Ok(StartScreenCaptureResponse {
+                    capture_id,
+                    width,
+                    height,
+                })
+            }
+            Err(err) => {
+                if let Ok(mut guard) = self.active_capture_id.lock() {
+                    if guard.as_deref() == Some(capture_id.as_str()) {
+                        *guard = None;
+                    }
+                }
+                self.clear_latest_frame();
+                Err(err)
+            }
+        }
     }
 
     pub fn stop_capture(&self, capture_id: Option<&str>) -> Result<bool, String> {
+        let _op = self
+            .op_lock
+            .lock()
+            .map_err(|_| "屏幕采集状态锁定".to_string())?;
         let requested = capture_id.map(str::trim).filter(|s| !s.is_empty());
         let mut guard = self
             .active_capture_id
@@ -750,12 +802,19 @@ extern "C" fn on_native_screen_frame(
 #[cfg(target_os = "macos")]
 extern "C" fn on_native_stream_stopped(
     capture_id: *const libc::c_char,
-    _error_message: *const libc::c_char,
+    error_message: *const libc::c_char,
 ) {
     if capture_id.is_null() {
         return;
     }
     if let Ok(cap_id) = unsafe { std::ffi::CStr::from_ptr(capture_id) }.to_str() {
+        if !error_message.is_null() {
+            if let Ok(err) = unsafe { std::ffi::CStr::from_ptr(error_message) }.to_str() {
+                if !err.is_empty() {
+                    eprintln!("[wao-direct-media] native stream stopped ({cap_id}): {err}");
+                }
+            }
+        }
         runtime_manager().handle_stream_stopped_externally(cap_id);
     }
 }
@@ -908,6 +967,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
         DirectMediaCapabilities {
             native_screen_capture: false,
             camera_permission: None,
+            microphone_permission: None,
             screen_permission: None,
         }
     }
@@ -916,6 +976,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
         DirectMediaCapabilities {
             native_screen_capture: false,
             camera_permission: None,
+            microphone_permission: None,
             screen_permission: None,
         }
     }
@@ -1008,6 +1069,7 @@ pub fn direct_media_capabilities(
         return Ok(DirectMediaCapabilities {
             native_screen_capture: false,
             camera_permission: None,
+            microphone_permission: None,
             screen_permission: None,
         });
     }
@@ -1197,7 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn privacy_settings_kind_whitelist_accepts_only_camera_and_screen() {
+    fn privacy_settings_kind_whitelist_accepts_camera_screen_and_microphone() {
         let cam = PrivacySettingsKind::parse("camera").unwrap();
         assert_eq!(
             cam.system_url(),
@@ -1208,12 +1270,17 @@ mod tests {
             screen.system_url(),
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         );
+        let mic = PrivacySettingsKind::parse("microphone").unwrap();
+        assert_eq!(
+            mic.system_url(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        );
 
         for invalid in [
             "",
             "Camera",
             "SCREEN",
-            "microphone",
+            "Microphone",
             "accessibility",
             "screen; open /Applications/Calculator.app",
             "camera\n",
@@ -1426,6 +1493,171 @@ mod tests {
         assert_eq!(
             sink.stops.lock().unwrap().last().copied(),
             Some(SystemStopReason::WindowClose)
+        );
+    }
+
+    #[test]
+    fn screen_capture_manager_allows_first_frame_during_start_and_rolls_back_on_failure() {
+        struct FailingBackend;
+        impl CaptureBackend for FailingBackend {
+            fn start(
+                &self,
+                _capture_id: &str,
+                _source: ParsedSourceId,
+                _opts: NormalizedCaptureOptions,
+            ) -> Result<(u32, u32), String> {
+                Err("SCREEN_CAPTURE_NO_FRAME:启动屏幕共享后 3 秒内未收到有效画面帧".into())
+            }
+            fn stop(&self, _capture_id: Option<&str>) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let sink = Arc::new(MockSink::default());
+        let failing_mgr = ScreenCaptureManager::new(FailingBackend, Arc::clone(&sink));
+        let err = failing_mgr
+            .start_capture(&StartScreenCaptureRequest {
+                source_id: "display:1".into(),
+                max_width: None,
+                max_height: None,
+                fps: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("SCREEN_CAPTURE_NO_FRAME"));
+        assert_eq!(failing_mgr.active_capture_id(), None);
+
+        // Verify start_capture does NOT hold active_capture_id lock while backend.start runs
+        // (matching native SCStream emitting frame #1 during warmup before start returns).
+        struct WarmupFrameBackend {
+            mgr_slot: Mutex<Option<Arc<ScreenCaptureManager<Arc<WarmupFrameBackend>, Arc<MockSink>>>>>,
+        }
+        impl CaptureBackend for Arc<WarmupFrameBackend> {
+            fn start(
+                &self,
+                capture_id: &str,
+                _source: ParsedSourceId,
+                _opts: NormalizedCaptureOptions,
+            ) -> Result<(u32, u32), String> {
+                let mgr = self.mgr_slot.lock().unwrap().clone().unwrap();
+                let pushed = mgr.push_frame(ScreenFramePayload {
+                    capture_id: capture_id.to_owned(),
+                    width: 1280,
+                    height: 720,
+                    mime: "image/jpeg".to_owned(),
+                    data_base64: "V0FSTVVQ".to_owned(),
+                    ts: 1700000000100,
+                });
+                assert!(pushed, "frame pushed during backend.start must be accepted");
+                Ok((1280, 720))
+            }
+            fn stop(&self, _capture_id: Option<&str>) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let warmup_backend = Arc::new(WarmupFrameBackend {
+            mgr_slot: Mutex::new(None),
+        });
+        let warmup_sink = Arc::new(MockSink::default());
+        let warmup_mgr = Arc::new(ScreenCaptureManager::new(
+            Arc::clone(&warmup_backend),
+            Arc::clone(&warmup_sink),
+        ));
+        *warmup_backend.mgr_slot.lock().unwrap() = Some(Arc::clone(&warmup_mgr));
+
+        let resp = warmup_mgr
+            .start_capture(&StartScreenCaptureRequest {
+                source_id: "display:1".into(),
+                max_width: Some(1280),
+                max_height: Some(720),
+                fps: Some(12),
+            })
+            .unwrap();
+        assert_eq!(warmup_sink.frames.lock().unwrap().len(), 1);
+        assert_eq!(warmup_sink.frames.lock().unwrap()[0].capture_id, resp.capture_id);
+        let (seq, cached) = warmup_mgr
+            .wait_next_frame(0, Duration::from_millis(50))
+            .expect("initial warmup frame must be cached for polling consumers");
+        assert_eq!(seq, 1);
+        assert_eq!(cached.data_base64, "V0FSTVVQ");
+        *warmup_backend.mgr_slot.lock().unwrap() = None;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_bgra_pixel_buffer_encodes_non_black_jpeg_with_exact_channel_order() {
+        extern "C" {
+            fn wao_direct_media_encode_test_bgra_jpeg(
+                width: u32,
+                height: u32,
+                extra_stride_bytes: u32,
+                bgra_pixels: *const u8,
+                bgra_len: usize,
+                out_jpeg: *mut *mut u8,
+                out_jpeg_len: *mut usize,
+            ) -> libc::c_int;
+            fn wao_direct_media_decode_jpeg_probe(
+                jpeg_bytes: *const u8,
+                jpeg_len: usize,
+                out_width: *mut u32,
+                out_height: *mut u32,
+                out_center_rgba4: *mut u8,
+            ) -> libc::c_int;
+            fn wao_direct_media_free_bytes(ptr: *mut u8);
+        }
+
+        // Solid non-black BGRA test frame (B=40, G=180, R=220, A=255) with extra stride padding.
+        let width: u32 = 128;
+        let height: u32 = 72;
+        let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..(width * height) {
+            bgra.extend_from_slice(&[40u8, 180u8, 220u8, 255u8]);
+        }
+
+        let mut jpeg_ptr: *mut u8 = std::ptr::null_mut();
+        let mut jpeg_len: usize = 0;
+        let rc = unsafe {
+            wao_direct_media_encode_test_bgra_jpeg(
+                width,
+                height,
+                64,
+                bgra.as_ptr(),
+                bgra.len(),
+                &mut jpeg_ptr,
+                &mut jpeg_len,
+            )
+        };
+        assert_eq!(rc, 0, "native CVPixelBuffer -> JPEG encoding failed");
+        assert!(!jpeg_ptr.is_null() && jpeg_len > 100);
+
+        let jpeg_bytes = unsafe { std::slice::from_raw_parts(jpeg_ptr, jpeg_len) }.to_vec();
+        unsafe { wao_direct_media_free_bytes(jpeg_ptr) };
+
+        // Valid JPEG SOI (FF D8) and EOI (FF D9)
+        assert_eq!(&jpeg_bytes[..2], &[0xFF, 0xD8]);
+        assert_eq!(&jpeg_bytes[jpeg_bytes.len() - 2..], &[0xFF, 0xD9]);
+
+        let mut dec_w: u32 = 0;
+        let mut dec_h: u32 = 0;
+        let mut center_rgba = [0u8; 4];
+        let dec_rc = unsafe {
+            wao_direct_media_decode_jpeg_probe(
+                jpeg_bytes.as_ptr(),
+                jpeg_bytes.len(),
+                &mut dec_w,
+                &mut dec_h,
+                center_rgba.as_mut_ptr(),
+            )
+        };
+        assert_eq!(dec_rc, 0, "JPEG decode probe failed");
+        assert_eq!((dec_w, dec_h), (width, height));
+        assert_eq!(dec_w % 2, 0);
+        assert_eq!(dec_h % 2, 0);
+        // Verify non-black and R/G/B channel order matches input BGRA (R≈220, G≈180, B≈40)
+        assert!(
+            center_rgba[0] > 200 && center_rgba[1] > 160 && center_rgba[2] < 65,
+            "unexpected decoded center RGB {:?} (expected near [220, 180, 40, 255])",
+            center_rgba
         );
     }
 }

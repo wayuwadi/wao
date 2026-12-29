@@ -40,6 +40,11 @@ test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离"
   assert.equal(macos.bundle.resources["resources/l10n/Base.lproj/InfoPlist.strings"], "Base.lproj/InfoPlist.strings");
   assert.equal(macos.bundle.resources["resources/l10n/en.lproj/InfoPlist.strings"], "en.lproj/InfoPlist.strings");
   assert.equal(macos.bundle.resources["resources/l10n/zh-Hans.lproj/InfoPlist.strings"], "zh-Hans.lproj/InfoPlist.strings");
+  const entitlements = readFileSync(new URL("../src-tauri/Entitlements.plist", import.meta.url), "utf8");
+  assert.equal(macos.bundle.macOS?.entitlements, "Entitlements.plist");
+  assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/);
+  assert.match(entitlements, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/);
+  assert.doesNotMatch(entitlements, /com\.apple\.security\.app-sandbox/);
   for (const locale of ["Base.lproj", "en.lproj", "zh-Hans.lproj"]) {
     const strings = readFileSync(
       new URL(`../src-tauri/resources/l10n/${locale}/InfoPlist.strings`, import.meta.url),
@@ -48,6 +53,7 @@ test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离"
     assert.match(strings, /^"CFBundleDisplayName" = "WAO";$/m);
     assert.match(strings, /^"CFBundleName" = "WAO";$/m);
     assert.match(strings, /^"NSCameraUsageDescription" = "[^"]+";$/m);
+    assert.match(strings, /^"NSMicrophoneUsageDescription" = "[^"]+";$/m);
   }
   const buildScript = readFileSync(new URL("./build-mac.sh", import.meta.url), "utf8");
   assert.match(buildScript, /\(umask 022 && npm run tauri build/);

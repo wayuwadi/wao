@@ -1,3 +1,4 @@
 "CFBundleDisplayName" = "WAO";
 "CFBundleName" = "WAO";
 "NSCameraUsageDescription" = "在你主动开启私聊伴随摄像头时使用摄像头";
+"NSMicrophoneUsageDescription" = "在你录制语音消息或开启私聊伴随通话时使用麦克风。";
