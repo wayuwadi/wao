@@ -101,6 +101,10 @@ mod orca_relay;
 #[path = "orca_picker.rs"]
 mod orca_picker;
 
+#[cfg(target_os = "macos")]
+#[path = "wetype_voice_sync.rs"]
+mod wetype_voice_sync;
+
 #[cfg(windows)]
 #[path = "windows_chat_window.rs"]
 mod windows_chat_window;
@@ -2397,6 +2401,8 @@ async fn workspace(
                 authenticate()?
             };
             let response = info(&opened.vault, opened.client.is_some())?;
+            let opened_profile = opened.vault.profile.clone();
+            let opened_root = opened.vault.root.clone();
             let label = communication_label(&opened.vault.profile);
             screenshot::lock_cleanup(&app);
             let archive = (
@@ -2408,6 +2414,8 @@ async fn workspace(
                 opened.vault.screenshot_key.clone(),
             );
             state.replace_vault(opened)?;
+            #[cfg(target_os = "macos")]
+            wetype_voice_sync::on_session_opened(&app, &opened_profile, &opened_root);
             if let Err(error) = screenshot::attach_archive(&app, archive) {
                 let _ = window.emit("screenshot-error", format!("恢复贴图失败：{error}"));
             }
@@ -2490,6 +2498,19 @@ async fn workspace(
             let (client, cookies, identity) =
                 saved_login::connect(&vault_root, &login_service, &current_profile)?;
             return state.attach_client(&current_profile, client, cookies, &identity);
+        }
+        #[cfg(target_os = "macos")]
+        if action.starts_with("wetype_voice_") {
+            let active_profile = v.profile.clone();
+            let vault_root = v.root.clone();
+            drop(guard);
+            return wetype_voice_sync::handle_action(
+                &app,
+                &active_profile,
+                &vault_root,
+                &action,
+                &args,
+            );
         }
         #[cfg(target_os = "macos")]
         if action == "local_file" {
@@ -2632,6 +2653,8 @@ async fn workspace(
             *guard = None;
             state.clear_http_and_avatars()?;
             drop(guard);
+            #[cfg(target_os = "macos")]
+            wetype_voice_sync::on_session_locked(&app);
             quick_note::clear(&app);
             drawing_window::clear(&app);
             floating_window::clear(&app);
@@ -2990,7 +3013,8 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .manage(orca_monitor::OrcaMonitorState::default())
-        .manage(orca_picker::OrcaPickerState::default());
+        .manage(orca_picker::OrcaPickerState::default())
+        .manage(wetype_voice_sync::WeTypeVoiceSyncState::default());
     builder
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
         .plugin(
@@ -3076,6 +3100,7 @@ pub fn run() {
                     orca_monitor::start(app.handle().clone(), home.clone());
                     orca_relay::start(app.handle().clone(), home, app.state::<State>().inner().clone());
                 }
+                wetype_voice_sync::start_watcher(app.handle().clone());
                 unsafe {
                     wao_alarm_setup();
                     wao_install_focus_tracker();
@@ -3307,6 +3332,7 @@ pub fn run() {
                     );
                 }
                 tauri::RunEvent::Exit => {
+                    wetype_voice_sync::on_session_locked(app);
                     app.state::<State>().trigger_presence_offline(
                         presence_offline::OfflineReason::AppExit,
                         app.package_info().version.to_string(),
