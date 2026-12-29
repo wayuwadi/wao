@@ -140,8 +140,10 @@ struct RootView: View {
             case .active:
                 workspace.cancelPendingPresenceOffline()
             case .inactive:
+                workspace.stopAllOutgoingTyping()
                 workspace.scheduleInactivePresenceOffline()
             case .background:
+                workspace.stopAllOutgoingTyping()
                 workspace.reportBackgroundPresenceOffline()
             @unknown default:
                 break

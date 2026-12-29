@@ -1651,5 +1651,39 @@ final class WAOFlowTests: XCTestCase {
         snapshot("04-chat-weread-quote-and-presence")
         app.terminate()
     }
+
+    // MARK: - Chat Typing Status Review Snapshots (Strictly 3 Core Light-Mode PNGs)
+
+    func testChatTypingReviewSnapshots() {
+        let dmApp = launch("-chatTyping", "-chatTypingScene", "dm", "-presenceMultiDevice", account: fixtureAccount + "-typing-dm")
+        let chatRow = dmApp.buttons["room-chat"]
+        XCTAssertTrue(chatRow.waitForExistence(timeout: 8))
+        XCTAssertEqual(dmApp.tabBars.buttons.count, 5)
+        XCTAssertTrue(dmApp.descendants(matching: .any)["roomTypingPreview-chat"].waitForExistence(timeout: 6))
+        XCTAssertTrue(dmApp.buttons["room-group"].label.contains("提纲已经整理好了。"))
+        Thread.sleep(forTimeInterval: 0.35)
+        snapshot("03-conversation-list-typing-preview")
+
+        tap(chatRow)
+        let dmHeader = dmApp.staticTexts["chatHeaderTyping"]
+        XCTAssertTrue(dmHeader.waitForExistence(timeout: 6))
+        XCTAssertEqual(dmHeader.label, "正在输入...")
+        XCTAssertTrue(dmApp.descendants(matching: .any)["chatTypingBubble"].waitForExistence(timeout: 6))
+        XCTAssertTrue(dmApp.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.35)
+        snapshot("01-dm-typing-header-and-bubble")
+        dmApp.terminate()
+
+        let groupApp = launch("-chatTyping", "-chatTypingScene", "group", account: fixtureAccount + "-typing-group")
+        tap(groupApp.buttons["room-group"])
+        let groupHeader = groupApp.staticTexts["chatHeaderTyping"]
+        XCTAssertTrue(groupHeader.waitForExistence(timeout: 6))
+        XCTAssertEqual(groupHeader.label, "小雨等 2 人正在输入...")
+        XCTAssertTrue(groupApp.descendants(matching: .any)["chatTypingBubble"].waitForExistence(timeout: 6))
+        XCTAssertTrue(groupApp.staticTexts["没问题，我也顺便带上上次的读书笔记。"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.35)
+        snapshot("02-group-multi-typing")
+        groupApp.terminate()
+    }
 }
 #endif

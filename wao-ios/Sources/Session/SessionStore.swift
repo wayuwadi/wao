@@ -240,6 +240,19 @@ final class Workspace: ObservableObject {
     private var presencePolicy: PresencePolicy?
     private var pendingPresenceOfflineTask: Task<Void, Never>?
     private var offlineReportedForDeparture = false
+    @Published private(set) var typingByRoom: [String: [ActiveTyper]] = [:]
+    private var typingExpiryTasks: [String: Task<Void, Never>] = [:]
+    var typingNowProvider: () -> Date = { .now }
+    var typingLocalSafetyTTL: TimeInterval = TypingConstants.localSafetyTTL
+    private lazy var typingReporter: ChatTypingReporter = {
+        let client = api
+        return ChatTypingReporter(
+            nowProvider: { [weak self] in self?.typingNowProvider() ?? .now },
+            sendTyping: { roomId, typing in
+                try await Self.sendTypingRequest(client: client, roomId: roomId, typing: typing)
+            }
+        )
+    }()
 
     init(profile: AuthSession, api: APIClient, root: URL = .applicationSupportDirectory, network: NetworkMonitor? = nil) {
         self.api = api
@@ -338,7 +351,8 @@ final class Workspace: ObservableObject {
                 people: cleanPeople,
                 onlineByMember: source.onlineByMember,
                 activityByMember: source.activityByMember,
-                presenceByMember: source.presenceByMember
+                presenceByMember: source.presenceByMember,
+                typingByRoom: source.typingByRoom?.filter { allowed.contains($0.key) }
             ),
             true
         )
@@ -1123,6 +1137,282 @@ final class Workspace: ObservableObject {
         try? await client.reportPresenceOffline(reason: reason)
     }
 
+    private static func sendTypingRequest(client: APIClient, roomId: String, typing: Bool) async throws {
+        #if os(iOS)
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        if !typing {
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "WAOTypingStop") {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        #endif
+        _ = try await client.setTyping(roomId: roomId, typing: typing)
+    }
+
+    func activeTypers(in roomId: String, now: Date? = nil) -> [ActiveTyper] {
+        let currentNow = now ?? typingNowProvider()
+        guard let list = typingByRoom[roomId], !list.isEmpty else { return [] }
+        return list
+            .filter { $0.memberId != me && $0.localExpiresAt > currentNow }
+            .sorted { lhs, rhs in
+                if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }
+                return lhs.memberId < rhs.memberId
+            }
+    }
+
+    private func resolvedTyperName(roomId: String, memberId: String, preferred: String, existing: String?) -> String {
+        let trimmedPreferred = preferred.trimmed
+        if !trimmedPreferred.isEmpty { return trimmedPreferred }
+        if let existing, !existing.trimmed.isEmpty { return existing.trimmed }
+        if let personName = person(in: roomId, member: memberId)?.name.trimmed, !personName.isEmpty {
+            return personName
+        }
+        return "对方"
+    }
+
+    private func sortActiveTypers(_ typers: [ActiveTyper]) -> [ActiveTyper] {
+        typers.sorted { lhs, rhs in
+            if lhs.startedAt != rhs.startedAt { return lhs.startedAt < rhs.startedAt }
+            return lhs.memberId < rhs.memberId
+        }
+    }
+
+    func applyTypingEvent(_ event: TypingEvent, now: Date? = nil) {
+        let roomId = event.roomId.trimmed
+        let memberId = event.memberId.trimmed
+        guard !roomId.isEmpty, !memberId.isEmpty, memberId != me else { return }
+        let currentNow = now ?? typingNowProvider()
+
+        if !event.typing {
+            clearTyping(in: roomId, memberId: memberId)
+            return
+        }
+
+        guard let effectiveExpiry = TypingPresentation.effectiveExpirationDate(
+            expiresAtMs: event.expiresAt,
+            receivedAt: currentNow,
+            localSafetyTTL: typingLocalSafetyTTL
+        ) else {
+            clearTyping(in: roomId, memberId: memberId)
+            return
+        }
+
+        var nextList = (typingByRoom[roomId] ?? []).filter { $0.memberId != me && $0.localExpiresAt > currentNow }
+        let existingIndex = nextList.firstIndex { $0.memberId == memberId }
+        let existing = existingIndex.map { nextList[$0] }
+        let name = resolvedTyperName(
+            roomId: roomId,
+            memberId: memberId,
+            preferred: event.memberName,
+            existing: existing?.memberName
+        )
+        let entry = ActiveTyper(
+            memberId: memberId,
+            memberName: name,
+            expiresAt: event.expiresAt,
+            localExpiresAt: effectiveExpiry,
+            startedAt: existing?.startedAt ?? currentNow
+        )
+        if let existingIndex {
+            nextList[existingIndex] = entry
+        } else {
+            nextList.append(entry)
+        }
+        typingByRoom[roomId] = sortActiveTypers(nextList)
+        scheduleTypingExpiry(for: roomId)
+    }
+
+    func syncTypingSnapshot(_ snapshot: [String: [TypingMember]]?, now: Date? = nil) {
+        guard let snapshot else { return }
+        let currentNow = now ?? typingNowProvider()
+        var nextMap: [String: [ActiveTyper]] = [:]
+
+        for (rawRoomId, members) in snapshot {
+            let roomId = rawRoomId.trimmed
+            guard !roomId.isEmpty else { continue }
+            let existingByMember = Dictionary(
+                (typingByRoom[roomId] ?? []).map { ($0.memberId, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var resolved: [ActiveTyper] = []
+            var seen = Set<String>()
+            for member in members {
+                let memberId = member.memberId.trimmed
+                guard !memberId.isEmpty, memberId != me, seen.insert(memberId).inserted else { continue }
+                guard let effectiveExpiry = TypingPresentation.effectiveExpirationDate(
+                    expiresAtMs: member.expiresAt,
+                    receivedAt: currentNow,
+                    localSafetyTTL: typingLocalSafetyTTL
+                ) else { continue }
+                let existing = existingByMember[memberId]
+                let name = resolvedTyperName(
+                    roomId: roomId,
+                    memberId: memberId,
+                    preferred: member.memberName,
+                    existing: existing?.memberName
+                )
+                resolved.append(ActiveTyper(
+                    memberId: memberId,
+                    memberName: name,
+                    expiresAt: member.expiresAt,
+                    localExpiresAt: effectiveExpiry,
+                    startedAt: existing?.startedAt ?? currentNow
+                ))
+            }
+            if !resolved.isEmpty {
+                nextMap[roomId] = sortActiveTypers(resolved)
+            }
+        }
+
+        let removedRooms = Set(typingExpiryTasks.keys).subtracting(nextMap.keys)
+        for roomId in removedRooms {
+            typingExpiryTasks[roomId]?.cancel()
+            typingExpiryTasks.removeValue(forKey: roomId)
+        }
+        typingByRoom = nextMap
+        for roomId in nextMap.keys {
+            scheduleTypingExpiry(for: roomId)
+        }
+    }
+
+    func syncRoomTyping(_ response: RoomTypingResponse, now: Date? = nil) {
+        let roomId = response.roomId.trimmed
+        guard !roomId.isEmpty else { return }
+        let currentNow = now ?? typingNowProvider()
+        let existingByMember = Dictionary(
+            (typingByRoom[roomId] ?? []).map { ($0.memberId, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var resolved: [ActiveTyper] = []
+        var seen = Set<String>()
+        for member in response.typers {
+            let memberId = member.memberId.trimmed
+            guard !memberId.isEmpty, memberId != me, seen.insert(memberId).inserted else { continue }
+            guard let effectiveExpiry = TypingPresentation.effectiveExpirationDate(
+                expiresAtMs: member.expiresAt,
+                receivedAt: currentNow,
+                localSafetyTTL: typingLocalSafetyTTL
+            ) else { continue }
+            let existing = existingByMember[memberId]
+            let name = resolvedTyperName(
+                roomId: roomId,
+                memberId: memberId,
+                preferred: member.memberName,
+                existing: existing?.memberName
+            )
+            resolved.append(ActiveTyper(
+                memberId: memberId,
+                memberName: name,
+                expiresAt: member.expiresAt,
+                localExpiresAt: effectiveExpiry,
+                startedAt: existing?.startedAt ?? currentNow
+            ))
+        }
+        if resolved.isEmpty {
+            typingByRoom.removeValue(forKey: roomId)
+            typingExpiryTasks[roomId]?.cancel()
+            typingExpiryTasks.removeValue(forKey: roomId)
+        } else {
+            typingByRoom[roomId] = sortActiveTypers(resolved)
+            scheduleTypingExpiry(for: roomId)
+        }
+    }
+
+    func refreshRoomTyping(roomId: String) async {
+        let trimmedRoom = roomId.trimmed
+        guard network.isOnline, !trimmedRoom.isEmpty else { return }
+        if let response = try? await api.roomTyping(roomId: trimmedRoom), !Task.isCancelled {
+            syncRoomTyping(response)
+        }
+    }
+
+    func clearTyping(in roomId: String, memberId: String) {
+        let trimmedRoom = roomId.trimmed
+        let trimmedMember = memberId.trimmed
+        guard !trimmedRoom.isEmpty, !trimmedMember.isEmpty,
+              var list = typingByRoom[trimmedRoom] else { return }
+        let before = list.count
+        list.removeAll { $0.memberId == trimmedMember }
+        guard list.count != before else { return }
+        if list.isEmpty {
+            typingByRoom.removeValue(forKey: trimmedRoom)
+            typingExpiryTasks[trimmedRoom]?.cancel()
+            typingExpiryTasks.removeValue(forKey: trimmedRoom)
+        } else {
+            typingByRoom[trimmedRoom] = list
+            scheduleTypingExpiry(for: trimmedRoom)
+        }
+    }
+
+    func clearTypingForArrivedMessages(_ messages: [Message], in roomId: String) {
+        for message in messages {
+            clearTyping(in: roomId, memberId: message.senderId)
+        }
+    }
+
+    func pruneExpiredTypers(in roomId: String, now: Date? = nil) {
+        let currentNow = now ?? typingNowProvider()
+        guard let list = typingByRoom[roomId] else {
+            typingExpiryTasks[roomId]?.cancel()
+            typingExpiryTasks.removeValue(forKey: roomId)
+            return
+        }
+        let alive = list.filter { $0.memberId != me && $0.localExpiresAt > currentNow }
+        if alive.isEmpty {
+            typingByRoom.removeValue(forKey: roomId)
+            typingExpiryTasks[roomId]?.cancel()
+            typingExpiryTasks.removeValue(forKey: roomId)
+        } else {
+            if alive.count != list.count {
+                typingByRoom[roomId] = sortActiveTypers(alive)
+            }
+            scheduleTypingExpiry(for: roomId)
+        }
+    }
+
+    private func scheduleTypingExpiry(for roomId: String) {
+        typingExpiryTasks[roomId]?.cancel()
+        typingExpiryTasks.removeValue(forKey: roomId)
+        guard let earliest = typingByRoom[roomId]?.map(\.localExpiresAt).min() else { return }
+        let currentNow = typingNowProvider()
+        let delay = max(0, earliest.timeIntervalSince(currentNow))
+        let nanos = UInt64((delay * 1_000_000_000).rounded())
+        typingExpiryTasks[roomId] = Task { [weak self] in
+            if nanos > 0 {
+                try? await Task.sleep(nanoseconds: nanos)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.pruneExpiredTypers(in: roomId)
+        }
+    }
+
+    func handleDraftTypingChanged(roomId: String, text: String, isComposing: Bool = false, isSelfChat: Bool) {
+        typingReporter.handleDraftChanged(
+            roomId: roomId,
+            text: text,
+            isComposing: isComposing,
+            isSelfChat: isSelfChat,
+            isOnline: network.isOnline
+        )
+    }
+
+    func stopOutgoingTyping(roomId: String) {
+        typingReporter.stopTyping(roomId: roomId)
+    }
+
+    func stopAllOutgoingTyping() {
+        typingReporter.stopAll()
+    }
+
     func handleConversationEvent(_ event: APIClient.ConversationEvent) async {
         guard network.isOnline else { return }
         switch event.kind {
@@ -1141,6 +1431,10 @@ final class Workspace: ObservableObject {
         case .presenceChanged:
             if let presenceEvent = event.presenceEvent {
                 applyPresenceChanged(presenceEvent)
+            }
+        case .typing:
+            if let typingEvent = event.typingEvent {
+                applyTypingEvent(typingEvent)
             }
         }
     }
@@ -1674,7 +1968,12 @@ final class Workspace: ObservableObject {
         if inbox.onlineByMember != nil { inbox.onlineByMember = nil }
         if inbox.activityByMember != nil { inbox.activityByMember = nil }
         if inbox.presenceByMember != nil { inbox.presenceByMember = nil }
+        if inbox.typingByRoom != nil { inbox.typingByRoom = nil }
         presenceVersionByMember.removeAll()
+        for task in typingExpiryTasks.values { task.cancel() }
+        typingExpiryTasks.removeAll()
+        typingByRoom.removeAll()
+        stopAllOutgoingTyping()
     }
 
     func refreshInbox() async {
@@ -1699,12 +1998,25 @@ final class Workspace: ObservableObject {
                 if !loadedInbox { loadedInbox = true }
                 return false
             case .modified(let rawResult, let tag):
+                let previousRooms = Dictionary(uniqueKeysWithValues: inbox.rooms.map { ($0.id, $0) })
                 let result = Self.stripLegacyTopics(from: rawResult).inbox
                 inboxEtag = tag
                 let changed = inbox != result
                 let peopleChanged = inbox.people != result.people
                 if peopleChanged { indexPeople(result.people) }
                 if changed { inbox = result }
+                if let snapshot = result.typingByRoom {
+                    syncTypingSnapshot(snapshot)
+                } else {
+                    for room in result.rooms where room.direct {
+                        if let prev = previousRooms[room.id],
+                           room.lastSeq > prev.lastSeq,
+                           room.unread > prev.unread,
+                           let peer = peerByRoom[room.id] {
+                            clearTyping(in: room.id, memberId: peer.memberId)
+                        }
+                    }
+                }
                 if inboxError != nil { inboxError = nil }
                 if result.rooms != persistedInboxRooms || result.people != persistedInboxPeople {
                     persistedInboxRooms = result.rooms

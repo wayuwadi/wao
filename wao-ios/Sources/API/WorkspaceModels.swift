@@ -40,9 +40,10 @@ struct Inbox: Codable, Equatable {
     var onlineByMember: [String: Bool]?
     var activityByMember: [String: String]?
     var presenceByMember: [String: MemberPresence]?
+    var typingByRoom: [String: [TypingMember]]?
 
     private enum CodingKeys: String, CodingKey {
-        case rooms, people, onlineByMember, activityByMember, presenceByMember
+        case rooms, people, onlineByMember, activityByMember, presenceByMember, typingByRoom
     }
 
     init(
@@ -50,16 +51,28 @@ struct Inbox: Codable, Equatable {
         people: [Person],
         onlineByMember: [String: Bool]? = nil,
         activityByMember: [String: String]? = nil,
-        presenceByMember: [String: MemberPresence]? = nil
+        presenceByMember: [String: MemberPresence]? = nil,
+        typingByRoom: [String: [TypingMember]]? = nil
     ) {
         self.rooms = rooms
         self.people = people
         self.onlineByMember = onlineByMember
         self.activityByMember = activityByMember
         self.presenceByMember = presenceByMember
+        self.typingByRoom = typingByRoom
     }
 
-    // Never persist volatile presence signals to disk cache.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        rooms = try container.decode([Room].self, forKey: .rooms)
+        people = try container.decode([Person].self, forKey: .people)
+        onlineByMember = try container.decodeIfPresent([String: Bool].self, forKey: .onlineByMember)
+        activityByMember = try container.decodeIfPresent([String: String].self, forKey: .activityByMember)
+        presenceByMember = try container.decodeIfPresent([String: MemberPresence].self, forKey: .presenceByMember)
+        typingByRoom = (try? container.decodeIfPresent([String: [TypingMember]].self, forKey: .typingByRoom)) ?? nil
+    }
+
+    // Never persist volatile presence or typing signals to disk cache.
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(rooms, forKey: .rooms)

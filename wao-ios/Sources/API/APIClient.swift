@@ -561,11 +561,39 @@ actor APIClient {
         )
     }
 
+    private static func validatedRoomID(_ roomId: String) throws -> String {
+        let trimmed = roomId.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_.:-]{1,128}/#) != nil,
+              trimmed != ".",
+              trimmed != ".." else {
+            throw APIError.invalidConfiguration
+        }
+        return trimmed
+    }
+
+    @discardableResult
+    func setTyping(roomId: String, typing: Bool) async throws -> TypingUpdateResponse {
+        let trimmedRoom = try Self.validatedRoomID(roomId)
+        return try await send(
+            "/api/conversations/\(trimmedRoom)/typing",
+            method: .post,
+            body: TypingUpdateRequest(typing: typing),
+            timeout: 5,
+            as: TypingUpdateResponse.self
+        )
+    }
+
+    func roomTyping(roomId: String) async throws -> RoomTypingResponse {
+        let trimmedRoom = try Self.validatedRoomID(roomId)
+        return try await get("/api/conversations/\(trimmedRoom)/typing", as: RoomTypingResponse.self)
+    }
+
     struct ConversationEvent: Equatable {
         enum Kind: Equatable {
             case conversionChanged
             case messageUpdated
             case presenceChanged
+            case typing
         }
         let kind: Kind
         let roomId: String
@@ -573,6 +601,7 @@ actor APIClient {
         let action: String?
         let version: Int64?
         let presenceEvent: PresenceChangedEvent?
+        let typingEvent: TypingEvent?
 
         init(
             kind: Kind = .conversionChanged,
@@ -580,7 +609,8 @@ actor APIClient {
             seqs: [Int] = [],
             action: String? = nil,
             version: Int64? = nil,
-            presenceEvent: PresenceChangedEvent? = nil
+            presenceEvent: PresenceChangedEvent? = nil,
+            typingEvent: TypingEvent? = nil
         ) {
             self.kind = kind
             self.roomId = roomId
@@ -588,10 +618,28 @@ actor APIClient {
             self.action = action
             self.version = version
             self.presenceEvent = presenceEvent
+            self.typingEvent = typingEvent
         }
     }
 
     static func parseSSEEvent(event: String, data: String) -> ConversationEvent? {
+        if event == "typing" {
+            guard let bytes = data.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(TypingEvent.self, from: bytes),
+                  !decoded.roomId.isEmpty,
+                  !decoded.memberId.isEmpty else {
+                return nil
+            }
+            return ConversationEvent(
+                kind: .typing,
+                roomId: decoded.roomId,
+                seqs: [],
+                action: nil,
+                version: nil,
+                presenceEvent: nil,
+                typingEvent: decoded
+            )
+        }
         if event == "presence_changed" {
             guard let bytes = data.data(using: .utf8),
                   let decoded = try? JSONDecoder().decode(PresenceChangedEvent.self, from: bytes),

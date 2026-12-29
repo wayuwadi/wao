@@ -38,7 +38,9 @@ struct DirectPresenceHeaderTitle: View {
     let presence: MemberPresence?
     let fallbackOnline: Bool?
     let fallbackActivity: String?
+    var typingText: String? = nil
     let onTap: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -48,20 +50,32 @@ struct DirectPresenceHeaderTitle: View {
                 fallbackActivity: fallbackActivity,
                 now: context.date
             )
+            let isTyping = typingText?.isEmpty == false
             if summary.status == .unknown {
                 VStack(spacing: 2) {
                     Text(title)
                         .font(.headline)
                         .foregroundStyle(FeishuSheetPalette.ink)
                         .lineLimit(1)
-                    Text(summary.headerSubtitle)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(PresencePalette.secondaryInk)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityIdentifier("peerPresence")
+                    Group {
+                        if let typingText, !typingText.isEmpty {
+                            TypingHeaderPill(text: typingText)
+                                .transition(.opacity)
+                        } else {
+                            Text(summary.headerSubtitle)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(PresencePalette.secondaryInk)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(height: 19)
+                                .accessibilityIdentifier("peerPresence")
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(height: 19)
                 }
-                .frame(maxWidth: 220, minHeight: 44)
+                .frame(maxWidth: 210, minHeight: 44, maxHeight: 44)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: typingText)
             } else {
                 Button(action: onTap) {
                     VStack(spacing: 2) {
@@ -69,31 +83,46 @@ struct DirectPresenceHeaderTitle: View {
                             .font(.headline)
                             .foregroundStyle(FeishuSheetPalette.ink)
                             .lineLimit(1)
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(summary.status == .online ? PresencePalette.onlineDot : PresencePalette.offlineDot)
-                                .frame(width: 6.5, height: 6.5)
-                            Text(summary.headerSubtitle)
-                                .font(.caption2.weight(.medium).monospacedDigit())
-                                .foregroundStyle(PresencePalette.secondaryInk)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .accessibilityIdentifier("peerPresence")
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 8, weight: .semibold))
-                                .foregroundStyle(PresencePalette.tertiaryInk)
+                        Group {
+                            if let typingText, !typingText.isEmpty {
+                                TypingHeaderPill(text: typingText)
+                                    .transition(.opacity)
+                            } else {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(summary.status == .online ? PresencePalette.onlineDot : PresencePalette.offlineDot)
+                                        .frame(width: 6.5, height: 6.5)
+                                    Text(summary.headerSubtitle)
+                                        .font(.caption2.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(PresencePalette.secondaryInk)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .accessibilityIdentifier("peerPresence")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(PresencePalette.tertiaryInk)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .frame(height: 19)
+                                .background(PresencePalette.headerPillFill, in: Capsule())
+                                .overlay(Capsule().stroke(PresencePalette.headerPillBorder, lineWidth: 0.75))
+                                .transition(.opacity)
+                            }
                         }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(PresencePalette.headerPillFill, in: Capsule())
-                        .overlay(Capsule().stroke(PresencePalette.headerPillBorder, lineWidth: 0.75))
+                        .frame(height: 19)
                     }
-                    .frame(maxWidth: 220, minHeight: 44)
+                    .frame(maxWidth: 210, minHeight: 44, maxHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: typingText)
                 .accessibilityIdentifier("directPresenceTrigger")
-                .accessibilityLabel("\(title)，\(summary.headerSubtitle)，点击查看状态与节奏")
+                .accessibilityLabel(
+                    isTyping
+                        ? "\(title)，\(typingText ?? "正在输入...")，点击查看状态与节奏"
+                        : "\(title)，\(summary.headerSubtitle)，点击查看状态与节奏"
+                )
             }
         }
     }
