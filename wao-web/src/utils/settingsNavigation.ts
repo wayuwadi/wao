@@ -85,6 +85,7 @@ const fields: Array<[id: string, tab: Category | 'account', label: string, keywo
   ['week-start', 'calendar', '每周起始日', '一周开始 星期一 星期日 周一 周日 本周 周起始日 日历'],
   ['time-anchors', 'calendar', '个人时间锚点', '时间锚点 下班 DDL 出门时间 作息 边界 刻度线'],
   ['home-dates', 'reminders', '首页日期提醒', '首页轻提醒 生日 纪念日 二十四节气 日历'],
+  ['daily-rituals', 'reminders', '个人每日节奏', '晨间开工 每日节奏 整理待办 TODO 午后小憩 晚间收工 轻提醒'],
   ['discovery', 'notes', '小记顺手发现', '自动发现 小记发现'],
   ['display', 'notes', '显示与图片', '系统文章颜色'],
   ['note-capabilities', 'notes', '小记 AI 能力', '自动整理 模型 思考深度 标签'],

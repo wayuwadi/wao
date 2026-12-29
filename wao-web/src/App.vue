@@ -4,6 +4,7 @@ import { ConfigProvider, theme as antTheme } from 'ant-design-vue'
 import { useTheme } from '@/composables/theme'
 import { setWaoTimeIsolated, useWaoTimeGlobal } from '@/composables/waoTimeGlobal'
 import { useDataStore } from '@/stores/data'
+import { useDailyRitualsStore } from '@/stores/dailyRituals'
 import { usePreferenceStore } from '@/stores/preferences'
 import { usePresence } from '@/stores/presence'
 import { useSessionStore } from '@/stores/session'
@@ -11,6 +12,7 @@ import { useUiStore } from '@/stores/ui'
 import { clearToasts } from '@/composables/toast'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
+import DailyRitualCapsule from '@/components/overlays/DailyRitualCapsule.vue'
 import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
@@ -23,7 +25,9 @@ import { writingJourneyRequested } from '@/composables/writingJourney'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
 import { listenLookupOpenPanel } from '@/composables/lookup'
 const presence = usePresence()
+const dailyRituals = useDailyRitualsStore()
 let stopPresence: (() => void) | undefined
+let stopDailyRituals: (() => void) | undefined
 let stopLookupOpenPanel: (() => void) | undefined
 const localFiles = !!window.waoLocalFile
 const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalFiles.vue'))
@@ -62,6 +66,13 @@ watch(
   isIsolatedRoute,
   (isolated) => {
     setWaoTimeIsolated(isolated)
+  },
+  { immediate: true },
+)
+watch(
+  () => [route?.path ?? '', isIsolatedRoute.value, route?.name === 'communication-window'] as const,
+  ([path, isolated, detachedChat]) => {
+    dailyRituals.syncRoute(path, isolated || detachedChat)
   },
   { immediate: true },
 )
@@ -130,6 +141,7 @@ function recoverSession() {
 }
 onMounted(() => {
   stopPresence = presence.start()
+  stopDailyRituals = dailyRituals.startRuntimeListeners()
   stopLookupOpenPanel = listenLookupOpenPanel(openLookupPanel)
   window.waoDesktop?.bindUpdateGuard?.(
     createWorkspaceReloader({ ...saveOptions, saveOnly: true, bestEffort: true }),
@@ -144,6 +156,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   stopPresence?.()
+  stopDailyRituals?.()
   stopLookupOpenPanel?.()
   window.waoDesktop?.bindUpdateGuard?.()
   window.removeEventListener(SESSION_EXPIRED_EVENT, recoverSession)
@@ -168,6 +181,9 @@ onBeforeUnmount(() => {
     <WebScreenshotHost />
     <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />
     <ConversationUrgentAlert />
+    <DailyRitualCapsule
+      v-if="useSessionStore().readOwner && !isIsolatedRoute && route?.name !== 'communication-window'"
+    />
     <WaterRestReminderHost v-if="useSessionStore().readOwner && !isIsolatedRoute" />
     <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />

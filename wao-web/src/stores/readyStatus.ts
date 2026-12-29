@@ -6,6 +6,7 @@ import { useSessionStore } from './session'
 import { useConversations } from './conversations'
 import { useConversationOutbox } from './conversationOutbox'
 import { formatElapsedMinutes, formatRelativeTimestamp } from './waterReminder'
+import { DAILY_RITUAL_READY_EVENT } from '@/utils/dailyRituals'
 
 export const readyCooldownMs = 5 * 60_000
 export const offlineCooldownMs = 5 * 60_000
@@ -212,6 +213,9 @@ export const useReadyStatus = defineStore('ready-status', () => {
       if (!Number.isSafeInteger(at) || at <= 0) throw new Error('就位时间未确认')
       if (inbox.ready && !inbox.visibleRooms.some(item => item.direct && readyKey(item) === key)) return
       confirmed.value.set(key, at)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(DAILY_RITUAL_READY_EVENT, { detail: { memberId: member, at } }))
+      }
       outbox.enqueue(room, { nonce: crypto.randomUUID(), body: readyCheckInBody }, undefined, 'send')
       void inbox.refresh()
       return at

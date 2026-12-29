@@ -128,6 +128,16 @@
   --wao-water-rest-ring-halo: rgba(34, 115, 86, 0.12);
   --wao-water-rest-timer-size: 32px;
 
+  /* 个人每日节奏低侵入浮层胶囊与侧栏微呼吸点（浅色） */
+  --wao-ritual-bg: rgba(255, 255, 255, 0.94);
+  --wao-ritual-border: #d5ddf8;
+  --wao-ritual-shadow: 0 8px 24px rgba(67, 88, 214, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --wao-ritual-dot: #d99b26;
+  --wao-ritual-dot-shadow-rest: 0 0 0 0 rgba(217, 155, 38, 0.42);
+  --wao-ritual-dot-shadow-pulse: 0 0 0 5px rgba(217, 155, 38, 0);
+  --wao-ritual-summary-bg: #f1f4fa;
+  --wao-ritual-summary-text: #4c5569;
+
   /* 优先级色（复用语义对） */
   --wao-p0: #bc4141;
   --wao-p0-bg: #fbebeb;
@@ -659,6 +669,16 @@
   --wao-water-rest-ring-track: rgba(115, 212, 234, 0.16);
   --wao-water-rest-ring-halo: rgba(114, 207, 158, 0.14);
 
+  /* 个人每日节奏低侵入浮层胶囊与侧栏微呼吸点（标准深色） */
+  --wao-ritual-bg: rgba(34, 34, 38, 0.94);
+  --wao-ritual-border: rgba(130, 152, 255, 0.28);
+  --wao-ritual-shadow: 0 10px 28px rgba(0, 0, 0, 0.44), 0 1px 4px rgba(0, 0, 0, 0.28);
+  --wao-ritual-dot: #e5b354;
+  --wao-ritual-dot-shadow-rest: 0 0 0 0 rgba(229, 179, 84, 0.42);
+  --wao-ritual-dot-shadow-pulse: 0 0 0 5px rgba(229, 179, 84, 0);
+  --wao-ritual-summary-bg: rgba(255, 255, 255, 0.08);
+  --wao-ritual-summary-text: #c6c6c6;
+
   /* 优先级色 */
   --wao-p0: #e86e6e;
   --wao-p0-bg: #381515;
@@ -1095,6 +1115,16 @@
   --wao-water-rest-breeze-line: rgba(103, 240, 192, 0.34);
   --wao-water-rest-ring-track: rgba(60, 230, 255, 0.18);
   --wao-water-rest-ring-halo: rgba(103, 240, 192, 0.16);
+
+  /* 个人每日节奏低侵入浮层胶囊与侧栏微呼吸点（夜幕赛博） */
+  --wao-ritual-bg: rgba(14, 24, 50, 0.92);
+  --wao-ritual-border: rgba(60, 230, 255, 0.36);
+  --wao-ritual-shadow: 0 12px 32px rgba(2, 6, 18, 0.62), 0 0 20px rgba(60, 230, 255, 0.16);
+  --wao-ritual-dot: #f6c453;
+  --wao-ritual-dot-shadow-rest: 0 0 0 0 rgba(246, 196, 83, 0.46);
+  --wao-ritual-dot-shadow-pulse: 0 0 0 5px rgba(246, 196, 83, 0);
+  --wao-ritual-summary-bg: rgba(60, 230, 255, 0.12);
+  --wao-ritual-summary-text: #b8cae6;
   --wao-p0: #ff6e84;
   --wao-p0-bg: #331320;
   --wao-p1: #f6c453;
