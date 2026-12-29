@@ -1,0 +1,489 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import {
+  createBridgeChatDirectMediaController,
+  createDirectMediaController,
+  isValidDirectMediaPrivacyKind,
+  isValidDirectMediaSourceId,
+  isValidDirectMediaStopReason,
+  type DirectMediaScreenFrame,
+  type DirectMediaStopReason,
+} from "./directMediaBridge";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("directMediaBridge", () => {
+  it("暴露完整 7 方法契约并严格对齐入参与出参字段", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invokeImpl = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      if (cmd === "direct_media_capabilities") {
+        return {
+          nativeScreenCapture: true,
+          cameraPermission: "granted",
+          screenPermission: "granted",
+        };
+      }
+      if (cmd === "direct_media_list_sources") {
+        return [
+          {
+            id: "display:1",
+            kind: "display",
+            title: "内建视网膜显示器",
+            width: 1512,
+            height: 982,
+            thumbnailDataUrl: "data:image/jpeg;base64,ZmFrZQ==",
+          },
+          {
+            id: "window:42",
+            kind: "window",
+            title: "main.ts — Visual Studio Code",
+            appName: "Code",
+            width: 1280,
+            height: 800,
+          },
+        ];
+      }
+      if (cmd === "direct_media_start_capture") {
+        return { captureId: "cap-1-abcd1234", width: 1728, height: 1080 };
+      }
+      if (cmd === "direct_media_stop_capture") {
+        return null;
+      }
+      if (cmd === "direct_media_open_privacy_settings") {
+        return null;
+      }
+      if (cmd === "direct_media_set_trusted_origin") {
+        return true;
+      }
+      throw new Error(`unexpected cmd: ${cmd}`);
+    });
+
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-1",
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    const api = controller.api;
+    expect(typeof api.getCapabilities).toBe("function");
+    expect(typeof api.listScreenSources).toBe("function");
+    expect(typeof api.startScreenCapture).toBe("function");
+    expect(typeof api.onScreenFrame).toBe("function");
+    expect(typeof api.stopScreenCapture).toBe("function");
+    expect(typeof api.openPrivacySettings).toBe("function");
+    expect(typeof api.onSystemStopRequested).toBe("function");
+
+    await expect(api.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: true,
+      cameraPermission: "granted",
+      screenPermission: "granted",
+    });
+
+    await expect(api.listScreenSources()).resolves.toEqual([
+      {
+        id: "display:1",
+        kind: "display",
+        title: "内建视网膜显示器",
+        width: 1512,
+        height: 982,
+        thumbnailDataUrl: "data:image/jpeg;base64,ZmFrZQ==",
+      },
+      {
+        id: "window:42",
+        kind: "window",
+        title: "main.ts — Visual Studio Code",
+        appName: "Code",
+        width: 1280,
+        height: 800,
+      },
+    ]);
+
+    await expect(
+      api.startScreenCapture({
+        sourceId: "display:1",
+        maxWidth: 1920,
+        maxHeight: 1080,
+        fps: 15,
+      }),
+    ).resolves.toEqual({
+      captureId: "cap-1-abcd1234",
+      width: 1728,
+      height: 1080,
+    });
+    expect(calls.find((c) => c.cmd === "direct_media_start_capture")?.args).toEqual({
+      opts: {
+        sourceId: "display:1",
+        maxWidth: 1920,
+        maxHeight: 1080,
+        fps: 15,
+      },
+    });
+
+    await api.openPrivacySettings("camera");
+    await api.openPrivacySettings("screen");
+    expect(
+      calls
+        .filter((c) => c.cmd === "direct_media_open_privacy_settings")
+        .map((c) => c.args),
+    ).toEqual([{ kind: "camera" }, { kind: "screen" }]);
+
+    // 陈旧 captureId 停止时必须为安全 no-op，不误杀当前流
+    await api.stopScreenCapture("cap-old-999");
+    expect(calls.some((c) => c.cmd === "direct_media_stop_capture")).toBe(false);
+
+    // 匹配 captureId 正常停止
+    await api.stopScreenCapture("cap-1-abcd1234");
+    expect(
+      calls.find((c) => c.cmd === "direct_media_stop_capture")?.args,
+    ).toEqual({ captureId: "cap-1-abcd1234" });
+  });
+
+  it("严格校验 openPrivacySettings 白名单与 sourceId 格式", async () => {
+    const invokeImpl = vi.fn();
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-1",
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    expect(isValidDirectMediaPrivacyKind("camera")).toBe(true);
+    expect(isValidDirectMediaPrivacyKind("screen")).toBe(true);
+    expect(isValidDirectMediaPrivacyKind("microphone")).toBe(false);
+    expect(isValidDirectMediaPrivacyKind("Camera")).toBe(false);
+
+    await expect(
+      controller.api.openPrivacySettings("microphone" as "camera"),
+    ).rejects.toThrow("仅支持 camera 或 screen");
+    await expect(
+      controller.api.openPrivacySettings("screen; rm -rf /" as "screen"),
+    ).rejects.toThrow("仅支持 camera 或 screen");
+
+    expect(isValidDirectMediaSourceId("display:1")).toBe(true);
+    expect(isValidDirectMediaSourceId("window:9001")).toBe(true);
+    expect(isValidDirectMediaSourceId("display:0")).toBe(false);
+    expect(isValidDirectMediaSourceId("tab:1")).toBe(false);
+
+    await expect(
+      controller.api.startScreenCapture({ sourceId: "invalid:1" }),
+    ).rejects.toThrow("无效的共享源标识");
+    await expect(
+      controller.api.startScreenCapture({ sourceId: "window:0" }),
+    ).rejects.toThrow("无效的共享源标识");
+
+    expect(invokeImpl).not.toHaveBeenCalled();
+  });
+
+  it("onScreenFrame 与 onSystemStopRequested 支持多订阅者广播、异常隔离及取消订阅清理", async () => {
+    const invokeImpl = vi.fn(async (cmd: string) => {
+      if (cmd === "direct_media_start_capture") {
+        return { captureId: "cap-2", width: 1280, height: 720 };
+      }
+      return null;
+    });
+
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-1",
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    await controller.api.startScreenCapture({ sourceId: "window:7" });
+
+    const receivedA: DirectMediaScreenFrame[] = [];
+    const receivedB: DirectMediaScreenFrame[] = [];
+    const unsubA = controller.api.onScreenFrame((frame) => receivedA.push(frame));
+    const unsubThrow = controller.api.onScreenFrame(() => {
+      throw new Error("boom");
+    });
+    const unsubB = controller.api.onScreenFrame((frame) => receivedB.push(frame));
+
+    const frame1: DirectMediaScreenFrame = {
+      captureId: "cap-2",
+      width: 1280,
+      height: 720,
+      mime: "image/jpeg",
+      dataBase64: "AAAA",
+      ts: 1700000000001,
+    };
+    controller.handleFrame(frame1);
+    expect(receivedA).toEqual([frame1]);
+    expect(receivedB).toEqual([frame1]);
+
+    // 忽略不匹配当前 captureId 的陈旧帧
+    controller.handleFrame({ ...frame1, captureId: "cap-stale" });
+    expect(receivedA).toHaveLength(1);
+
+    // 取消 A 与异常订阅者后，仅 B 收到后续帧
+    unsubA();
+    unsubA(); // 幂等取消
+    unsubThrow();
+    const frame2: DirectMediaScreenFrame = { ...frame1, ts: 1700000000099 };
+    controller.handleFrame(frame2);
+    expect(receivedA).toHaveLength(1);
+    expect(receivedB).toEqual([frame1, frame2]);
+    unsubB();
+
+    const stopsA: DirectMediaStopReason[] = [];
+    const stopsB: DirectMediaStopReason[] = [];
+    const unsubStopA = controller.api.onSystemStopRequested((r) => stopsA.push(r));
+    const unsubStopB = controller.api.onSystemStopRequested((r) => stopsB.push(r));
+
+    expect(isValidDirectMediaStopReason("sleep")).toBe(true);
+    expect(isValidDirectMediaStopReason("unknown")).toBe(false);
+
+    controller.handleSystemStop("sleep");
+    controller.handleSystemStop("invalid-reason");
+    controller.handleSystemStop("lock");
+    expect(stopsA).toEqual(["sleep", "lock"]);
+    expect(stopsB).toEqual(["sleep", "lock"]);
+
+    unsubStopA();
+    controller.handleSystemStop("window-close");
+    controller.handleSystemStop("logout");
+    expect(stopsA).toEqual(["sleep", "lock"]);
+    expect(stopsB).toEqual(["sleep", "lock", "window-close", "logout"]);
+    unsubStopB();
+  });
+
+  it("在未解锁、本地空间、更新中、切号、登出与关窗时严格守卫并释放资源", async () => {
+    let profile: string | null = null;
+    let updating = false;
+    const deferred: {
+      resolveStart: ((val: { captureId: string; width: number; height: number }) => void) | null;
+    } = { resolveStart: null };
+
+    const invokeImpl = vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(
+      (cmd: string) => {
+        if (cmd === "direct_media_start_capture") {
+          return new Promise<{ captureId: string; width: number; height: number }>((resolve) => {
+            deferred.resolveStart = resolve;
+          });
+        }
+        if (cmd === "direct_media_capabilities") {
+          return Promise.resolve({
+            nativeScreenCapture: true,
+            cameraPermission: "granted",
+            screenPermission: "granted",
+          });
+        }
+        if (cmd === "direct_media_set_trusted_origin") {
+          return Promise.resolve(true);
+        }
+        return Promise.resolve(null);
+      },
+    );
+
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => profile,
+      isUpdating: () => updating,
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    // 1. 未登录 / 未解锁守卫
+    await expect(controller.api.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: false,
+    });
+    await expect(controller.api.listScreenSources()).rejects.toThrow("请先登录 WAO 账号");
+    await expect(
+      controller.api.startScreenCapture({ sourceId: "display:1" }),
+    ).rejects.toThrow("请先登录 WAO 账号");
+    await expect(controller.api.openPrivacySettings("camera")).rejects.toThrow(
+      "请先登录 WAO 账号",
+    );
+
+    // 2. local 空间守卫
+    profile = "local";
+    await expect(controller.api.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: false,
+    });
+    await expect(controller.api.listScreenSources()).rejects.toThrow("请先登录 WAO 账号");
+
+    // 3. 登录正式账号并同步可信源
+    profile = "p-user-1";
+    controller.onSessionOpened("p-user-1", null, "https://wao.wayuwa.cn");
+    expect(invokeImpl).toHaveBeenCalledWith("direct_media_set_trusted_origin", {
+      origin: "https://wao.wayuwa.cn",
+    });
+
+    // 4. 更新态守卫
+    updating = true;
+    await expect(controller.api.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: false,
+    });
+    await expect(controller.api.listScreenSources()).rejects.toThrow("正在更新工作区");
+    updating = false;
+
+    // 5. 启动中遭遇登出竞争：立即停止孤儿原生流并拒绝
+    const pendingStart = controller.api.startScreenCapture({ sourceId: "display:1" });
+    await controller.onSessionLocked();
+    deferred.resolveStart?.({ captureId: "cap-orphan", width: 1280, height: 720 });
+    await expect(pendingStart).rejects.toThrow("账号已切换或已退出登录");
+    expect(invokeImpl).toHaveBeenCalledWith("direct_media_stop_capture", {
+      captureId: "cap-orphan",
+    });
+
+    // 6. 切号触发 logout 停流与监听清理
+    invokeImpl.mockClear();
+    invokeImpl.mockImplementation(async (cmd: string) => {
+      if (cmd === "direct_media_start_capture") {
+        return { captureId: "cap-active", width: 1280, height: 720 };
+      }
+      return null;
+    });
+    await controller.api.startScreenCapture({ sourceId: "display:1" });
+    const stopReasons: DirectMediaStopReason[] = [];
+    controller.api.onSystemStopRequested((r) => stopReasons.push(r));
+
+    profile = "p-user-2";
+    controller.onSessionOpened("p-user-2", "p-user-1");
+    expect(stopReasons).toEqual(["logout"]);
+    expect(invokeImpl).toHaveBeenCalledWith("direct_media_stop_capture", {
+      captureId: null,
+    });
+
+    // 7. 关窗触发 window-close 并停止活跃流
+    invokeImpl.mockClear();
+    await controller.api.startScreenCapture({ sourceId: "window:11" });
+    const closeReasons: DirectMediaStopReason[] = [];
+    controller.api.onSystemStopRequested((r) => closeReasons.push(r));
+    await controller.onWindowClose();
+    expect(closeReasons).toEqual(["window-close"]);
+    expect(invokeImpl).toHaveBeenCalledWith("direct_media_stop_capture", {
+      captureId: null,
+    });
+
+    controller.dispose();
+  });
+
+  it("独立聊天窗桥接控制器支持完整 7 方法、帧轮询拉流与原生停流事件", async () => {
+    let pollCount = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/_wao_bridge/direct_media_capabilities") {
+        return jsonResponse({
+          code: 0,
+          data: {
+            nativeScreenCapture: true,
+            cameraPermission: "granted",
+            screenPermission: "granted",
+          },
+        });
+      }
+      if (url === "/_wao_bridge/direct_media_list_sources") {
+        return jsonResponse({
+          code: 0,
+          data: [
+            {
+              id: "display:10",
+              kind: "display",
+              title: "外接显示器",
+              width: 2560,
+              height: 1440,
+            },
+          ],
+        });
+      }
+      if (url === "/_wao_bridge/direct_media_start_capture") {
+        return jsonResponse({
+          code: 0,
+          data: { captureId: "cap-chat-1", width: 1920, height: 1080 },
+        });
+      }
+      if (url === "/_wao_bridge/direct_media_next_frame") {
+        pollCount++;
+        if (pollCount === 1) {
+          return jsonResponse({
+            code: 0,
+            data: {
+              seq: 1,
+              frame: {
+                captureId: "cap-chat-1",
+                width: 1920,
+                height: 1080,
+                mime: "image/jpeg",
+                dataBase64: "QlJJR0U=",
+                ts: 1700000000123,
+              },
+            },
+          });
+        }
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+          setTimeout(() => resolve(new Response(null, { status: 204 })), 50);
+        });
+      }
+      if (url === "/_wao_bridge/direct_media_stop_capture") {
+        return jsonResponse({ code: 0, data: true });
+      }
+      if (url === "/_wao_bridge/direct_media_open_privacy_settings") {
+        return jsonResponse({ code: 0, data: true });
+      }
+      return jsonResponse({ code: 404, message: "not found" }, 404);
+    });
+
+    const controller = createBridgeChatDirectMediaController({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      win: window,
+      pollRetryMs: 10,
+    });
+
+    try {
+      await expect(controller.api.getCapabilities()).resolves.toEqual({
+        nativeScreenCapture: true,
+        cameraPermission: "granted",
+        screenPermission: "granted",
+      });
+      await expect(controller.api.listScreenSources()).resolves.toHaveLength(1);
+      await controller.api.openPrivacySettings("screen");
+
+      const frames: DirectMediaScreenFrame[] = [];
+      const unsubFrame = controller.api.onScreenFrame((frame) => frames.push(frame));
+
+      const started = await controller.api.startScreenCapture({
+        sourceId: "display:10",
+        fps: 12,
+      });
+      expect(started).toEqual({
+        captureId: "cap-chat-1",
+        width: 1920,
+        height: 1080,
+      });
+
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      expect(frames[0]).toEqual({
+        captureId: "cap-chat-1",
+        width: 1920,
+        height: 1080,
+        mime: "image/jpeg",
+        dataBase64: "QlJJR0U=",
+        ts: 1700000000123,
+      });
+
+      const stops: DirectMediaStopReason[] = [];
+      const unsubStop = controller.api.onSystemStopRequested((reason) =>
+        stops.push(reason),
+      );
+      window.dispatchEvent(
+        new CustomEvent("wao-direct-media-system-stop", {
+          detail: { reason: "lock" },
+        }),
+      );
+      expect(stops).toEqual(["lock"]);
+
+      await controller.api.stopScreenCapture("cap-chat-1");
+      unsubFrame();
+      unsubStop();
+    } finally {
+      controller.dispose();
+    }
+  });
+});

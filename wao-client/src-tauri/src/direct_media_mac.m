@@ -1,0 +1,1086 @@
+#import <AVFoundation/AVFoundation.h>
+#import <AppKit/AppKit.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <WebKit/WebKit.h>
+#import <dlfcn.h>
+#import <objc/runtime.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef bool (*WaoDirectMediaOriginCheckFn)(const char *scheme, const char *host, int port, int is_main_frame);
+typedef void (*WaoDirectMediaLifecycleCallback)(int reason_code);
+typedef void (*WaoDirectMediaFrameCallback)(
+    const char *capture_id,
+    uint32_t width,
+    uint32_t height,
+    const uint8_t *jpeg_bytes,
+    size_t jpeg_len,
+    int64_t ts_ms);
+typedef void (*WaoDirectMediaStreamStoppedCallback)(
+    const char *capture_id,
+    const char *error_message);
+
+enum {
+  kWaoDirectMediaLifecycleSleep = 1,
+  kWaoDirectMediaLifecycleLock = 2,
+  kWaoDirectMediaLifecycleTerminate = 3,
+};
+
+static const void *kWaoDirectMediaUIDelegateKey = &kWaoDirectMediaUIDelegateKey;
+
+static void wao_dm_run_on_main_sync(dispatch_block_t block) {
+  if ([NSThread isMainThread]) {
+    block();
+  } else {
+    dispatch_sync(dispatch_get_main_queue(), block);
+  }
+}
+
+static char *wao_dm_strdup_nsstring(NSString *str) {
+  if (!str) return NULL;
+  const char *utf8 = [str UTF8String];
+  return utf8 ? strdup(utf8) : NULL;
+}
+
+static char *wao_dm_json_strdup(id obj) {
+  if (!obj || ![NSJSONSerialization isValidJSONObject:obj]) return NULL;
+  NSError *err = nil;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:&err];
+  if (!data || err) return NULL;
+  NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  return wao_dm_strdup_nsstring(str);
+}
+
+void wao_direct_media_free_string(char *ptr) {
+  if (ptr) free(ptr);
+}
+
+// ============================================================================
+// 1. WKUIDelegate proxy preserving all existing wry callbacks
+// ============================================================================
+
+@interface WaoDirectMediaUIDelegateProxy : NSObject <WKUIDelegate>
+@property(nonatomic, weak) id<WKUIDelegate> original;
+@property(nonatomic, assign) WaoDirectMediaOriginCheckFn originChecker;
+@end
+
+@implementation WaoDirectMediaUIDelegateProxy
+
+- (BOOL)conformsToProtocol:(Protocol *)aProtocol {
+  return [super conformsToProtocol:aProtocol] ||
+         (self.original && [self.original conformsToProtocol:aProtocol]);
+}
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  if (@available(macOS 12.0, *)) {
+    if (aSelector == @selector(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:)) {
+      return YES;
+    }
+  }
+  if ([super respondsToSelector:aSelector]) {
+    return YES;
+  }
+  return self.original ? [self.original respondsToSelector:aSelector] : NO;
+}
+
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+  if (self.original && [self.original respondsToSelector:aSelector]) {
+    return self.original;
+  }
+  return [super forwardingTargetForSelector:aSelector];
+}
+
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
+  NSMethodSignature *sig = [super methodSignatureForSelector:aSelector];
+  if (!sig && self.original) {
+    sig = [(NSObject *)self.original methodSignatureForSelector:aSelector];
+  }
+  return sig;
+}
+
+- (void)forwardInvocation:(NSInvocation *)anInvocation {
+  if (self.original && [self.original respondsToSelector:anInvocation.selector]) {
+    [anInvocation invokeWithTarget:self.original];
+  } else {
+    [super forwardInvocation:anInvocation];
+  }
+}
+
+- (void)webView:(WKWebView *)webView
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+                          initiatedByFrame:(WKFrameInfo *)frame
+                                      type:(WKMediaCaptureType)type
+                           decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler
+    API_AVAILABLE(macos(12.0)) {
+  (void)webView;
+  (void)type;
+  if (!decisionHandler) return;
+  if (!origin || !frame || !frame.isMainFrame) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  NSString *scheme = origin.protocol ?: @"";
+  NSString *host = origin.host ?: @"";
+  NSInteger port = origin.port;
+  if (scheme.length == 0 || host.length == 0) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  WKSecurityOrigin *frameOrigin = frame.securityOrigin;
+  if (!frameOrigin ||
+      ![frameOrigin.protocol.lowercaseString isEqualToString:scheme.lowercaseString] ||
+      ![frameOrigin.host.lowercaseString isEqualToString:host.lowercaseString] ||
+      frameOrigin.port != port) {
+    decisionHandler(WKPermissionDecisionDeny);
+    return;
+  }
+  BOOL allowed = self.originChecker
+      ? self.originChecker(scheme.UTF8String, host.UTF8String, (int)port, 1)
+      : NO;
+  decisionHandler(allowed ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
+}
+
+@end
+
+void wao_direct_media_install_ui_delegate(void *webview_ptr, WaoDirectMediaOriginCheckFn checker) {
+  if (!webview_ptr) return;
+  @autoreleasepool {
+    WKWebView *view = (__bridge WKWebView *)webview_ptr;
+    id<WKUIDelegate> current = view.UIDelegate;
+    if ([current isKindOfClass:[WaoDirectMediaUIDelegateProxy class]]) {
+      ((WaoDirectMediaUIDelegateProxy *)current).originChecker = checker;
+      return;
+    }
+    WaoDirectMediaUIDelegateProxy *proxy = [WaoDirectMediaUIDelegateProxy new];
+    proxy.original = current;
+    proxy.originChecker = checker;
+    objc_setAssociatedObject(
+        view, kWaoDirectMediaUIDelegateKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.UIDelegate = proxy;
+  }
+}
+
+// ============================================================================
+// 2. Capabilities & Privacy Settings
+// ============================================================================
+
+char *wao_direct_media_get_capabilities(void) {
+  @autoreleasepool {
+    BOOL nativeScreenCapture = NO;
+    if (@available(macOS 12.3, *)) {
+      nativeScreenCapture = ([SCShareableContent class] != Nil);
+    }
+
+    AVAuthorizationStatus camStatus =
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    NSString *cameraPermission = @"prompt";
+    switch (camStatus) {
+      case AVAuthorizationStatusAuthorized:
+        cameraPermission = @"granted";
+        break;
+      case AVAuthorizationStatusDenied:
+        cameraPermission = @"denied";
+        break;
+      case AVAuthorizationStatusRestricted:
+        cameraPermission = @"restricted";
+        break;
+      case AVAuthorizationStatusNotDetermined:
+      default:
+        cameraPermission = @"prompt";
+        break;
+    }
+
+    // Read-only probe: CGPreflightScreenCaptureAccess never displays a system prompt.
+    NSString *screenPermission = CGPreflightScreenCaptureAccess() ? @"granted" : @"denied";
+    return wao_dm_json_strdup(@{
+      @"nativeScreenCapture" : @(nativeScreenCapture),
+      @"cameraPermission" : cameraPermission,
+      @"screenPermission" : screenPermission,
+    });
+  }
+}
+
+int wao_direct_media_open_privacy_settings(int kind) {
+  @autoreleasepool {
+    NSString *urlString = nil;
+    if (kind == 0) {
+      urlString = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+    } else if (kind == 1) {
+      urlString = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    } else {
+      return 0;
+    }
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) return 0;
+    __block BOOL opened = NO;
+    wao_dm_run_on_main_sync(^{
+      opened = [[NSWorkspace sharedWorkspace] openURL:url];
+    });
+    return opened ? 1 : 0;
+  }
+}
+
+// ============================================================================
+// 3. JPEG encoding & dimension math helpers
+// ============================================================================
+
+static NSData *wao_dm_encode_cgimage_jpeg(CGImageRef image, CGFloat quality) {
+  if (!image) return nil;
+  NSMutableData *data = [NSMutableData data];
+  CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+      (__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
+  if (!dest) return nil;
+  NSDictionary *options = @{
+    (__bridge NSString *)kCGImageDestinationLossyCompressionQuality : @(quality),
+  };
+  CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)options);
+  BOOL ok = CGImageDestinationFinalize(dest);
+  CFRelease(dest);
+  return ok && data.length > 0 ? data : nil;
+}
+
+static CGImageRef wao_dm_scale_cgimage(CGImageRef src, size_t maxW, size_t maxH) {
+  if (!src) return NULL;
+  size_t srcW = CGImageGetWidth(src);
+  size_t srcH = CGImageGetHeight(src);
+  if (srcW == 0 || srcH == 0) return NULL;
+  double scale = MIN((double)maxW / (double)srcW, (double)maxH / (double)srcH);
+  if (scale >= 1.0) {
+    return CGImageRetain(src);
+  }
+  size_t dstW = MAX((size_t)2, (size_t)llround((double)srcW * scale) & ~(size_t)1);
+  size_t dstH = MAX((size_t)2, (size_t)llround((double)srcH * scale) & ~(size_t)1);
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  if (!cs) return NULL;
+  CGContextRef ctx = CGBitmapContextCreate(
+      NULL, dstW, dstH, 8, dstW * 4, cs,
+      kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst);
+  CGColorSpaceRelease(cs);
+  if (!ctx) return NULL;
+  CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+  CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)dstW, (CGFloat)dstH), src);
+  CGImageRef out = CGBitmapContextCreateImage(ctx);
+  CGContextRelease(ctx);
+  return out;
+}
+
+static NSData *wao_dm_encode_pixel_buffer_jpeg(CVPixelBufferRef pixelBuffer, CGFloat quality) {
+  if (!pixelBuffer) return nil;
+  if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+    return nil;
+  }
+  NSData *jpegData = nil;
+  @try {
+    size_t width = CVPixelBufferGetWidth(pixelBuffer);
+    size_t height = CVPixelBufferGetHeight(pixelBuffer);
+    size_t bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer);
+    void *baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer);
+    if (width > 0 && height > 0 && bytesPerRow > 0 && baseAddress != NULL) {
+      CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      if (cs) {
+        CGDataProviderRef provider = CGDataProviderCreateWithData(
+            NULL, baseAddress, bytesPerRow * height, NULL);
+        if (provider) {
+          CGImageRef cgImage = CGImageCreate(
+              width,
+              height,
+              8,
+              32,
+              bytesPerRow,
+              cs,
+              kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst,
+              provider,
+              NULL,
+              false,
+              kCGRenderingIntentDefault);
+          if (cgImage) {
+            jpegData = wao_dm_encode_cgimage_jpeg(cgImage, quality);
+            CGImageRelease(cgImage);
+          }
+          CGDataProviderRelease(provider);
+        }
+        CGColorSpaceRelease(cs);
+      }
+    }
+  } @finally {
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+  }
+  return jpegData;
+}
+
+static void wao_dm_compute_even_dimensions(
+    double srcW,
+    double srcH,
+    uint32_t maxW,
+    uint32_t maxH,
+    uint32_t *outW,
+    uint32_t *outH) {
+  uint32_t clampedMaxW = maxW < 320 ? 320 : (maxW > 2560 ? 2560 : maxW);
+  uint32_t clampedMaxH = maxH < 180 ? 180 : (maxH > 1440 ? 1440 : maxH);
+  if (!(srcW > 0.0 && srcH > 0.0)) {
+    *outW = (clampedMaxW & ~1u) ? (clampedMaxW & ~1u) : 2u;
+    *outH = (clampedMaxH & ~1u) ? (clampedMaxH & ~1u) : 2u;
+    return;
+  }
+  double scale = MIN(1.0, MIN((double)clampedMaxW / srcW, (double)clampedMaxH / srcH));
+  uint32_t w = (uint32_t)llround(srcW * scale);
+  uint32_t h = (uint32_t)llround(srcH * scale);
+  if (w > clampedMaxW) w = clampedMaxW;
+  if (h > clampedMaxH) h = clampedMaxH;
+  w = (w & ~1u);
+  h = (h & ~1u);
+  if (w < 2u) w = 2u;
+  if (h < 2u) h = 2u;
+  *outW = w;
+  *outH = h;
+}
+
+// ============================================================================
+// 4. ScreenCaptureKit Source Enumeration
+// ============================================================================
+
+static BOOL wao_dm_is_noise_app(NSString *bundleId, NSString *appName) {
+  static NSSet<NSString *> *ignoredBundleIds = nil;
+  static NSSet<NSString *> *ignoredAppNames = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    ignoredBundleIds = [NSSet setWithArray:@[
+      @"com.apple.WindowServer",
+      @"com.apple.dock",
+      @"com.apple.controlcenter",
+      @"com.apple.notificationcenterui",
+      @"com.apple.Spotlight",
+      @"com.apple.SystemUIServer",
+      @"com.apple.loginwindow",
+      @"com.apple.screencaptureui",
+      @"com.apple.wallpaper.agent",
+      @"com.apple.TextInputMenuAgent",
+      @"com.apple.TextInputSwitcher",
+      @"com.apple.CoreLocationAgent",
+    ]];
+    ignoredAppNames = [NSSet setWithArray:@[
+      @"Window Server",
+      @"Dock",
+      @"程序坞",
+      @"Control Center",
+      @"控制中心",
+      @"Notification Center",
+      @"通知中心",
+      @"Spotlight",
+      @"聚焦",
+      @"SystemUIServer",
+      @"Wallpaper",
+      @"墙纸",
+    ]];
+  });
+  if (bundleId.length > 0 && [ignoredBundleIds containsObject:bundleId]) {
+    return YES;
+  }
+  if (appName.length > 0 && [ignoredAppNames containsObject:appName]) {
+    return YES;
+  }
+  return NO;
+}
+
+static NSString *wao_dm_data_url_from_jpeg(NSData *jpeg) {
+  if (!jpeg.length) return nil;
+  NSString *b64 = [jpeg base64EncodedStringWithOptions:0];
+  if (!b64.length) return nil;
+  return [@"data:image/jpeg;base64," stringByAppendingString:b64];
+}
+
+static NSString *wao_dm_capture_sck_thumbnail(id filterObj, double srcW, double srcH) {
+  if (@available(macOS 14.0, *)) {
+    SCContentFilter *filter = (SCContentFilter *)filterObj;
+    if (!filter) return nil;
+    uint32_t thumbW = 320;
+    uint32_t thumbH = 180;
+    if (srcW > 0.0 && srcH > 0.0) {
+      double scale = MIN(1.0, MIN(320.0 / srcW, 180.0 / srcH));
+      thumbW = MAX((uint32_t)2, (uint32_t)llround(srcW * scale) & ~1u);
+      thumbH = MAX((uint32_t)2, (uint32_t)llround(srcH * scale) & ~1u);
+    }
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg.width = thumbW;
+    cfg.height = thumbH;
+    cfg.showsCursor = NO;
+    cfg.scalesToFit = YES;
+    if ([cfg respondsToSelector:@selector(setCapturesAudio:)]) {
+      cfg.capturesAudio = NO;
+    }
+    __block id captured = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [SCScreenshotManager
+        captureImageWithFilter:filter
+                 configuration:cfg
+             completionHandler:^(CGImageRef sampleImage, NSError *error) {
+               if (!error && sampleImage) {
+                 captured = (__bridge id)sampleImage;
+               }
+               dispatch_semaphore_signal(sem);
+             }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC)) != 0) {
+      return nil;
+    }
+    if (!captured) return nil;
+    NSData *jpeg = wao_dm_encode_cgimage_jpeg((__bridge CGImageRef)captured, 0.62);
+    return wao_dm_data_url_from_jpeg(jpeg);
+  }
+  return nil;
+}
+
+static NSString *wao_dm_capture_legacy_display_thumbnail(CGDirectDisplayID displayId) {
+  typedef CGImageRef (*FnCGDisplayCreateImage)(CGDirectDisplayID);
+  FnCGDisplayCreateImage fn = (FnCGDisplayCreateImage)dlsym(RTLD_DEFAULT, "CGDisplayCreateImage");
+  if (!fn) return nil;
+  CGImageRef img = fn(displayId);
+  if (!img) return nil;
+  CGImageRef scaled = wao_dm_scale_cgimage(img, 320, 180);
+  CGImageRelease(img);
+  if (!scaled) return nil;
+  NSData *jpeg = wao_dm_encode_cgimage_jpeg(scaled, 0.62);
+  CGImageRelease(scaled);
+  return wao_dm_data_url_from_jpeg(jpeg);
+}
+
+static NSString *wao_dm_capture_legacy_window_thumbnail(CGWindowID windowId) {
+  typedef CGImageRef (*FnCGWindowListCreateImage)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+  FnCGWindowListCreateImage fn =
+      (FnCGWindowListCreateImage)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+  if (!fn) return nil;
+  CGImageRef img = fn(
+      CGRectNull,
+      kCGWindowListOptionIncludingWindow,
+      windowId,
+      kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+  if (!img) return nil;
+  CGImageRef scaled = wao_dm_scale_cgimage(img, 320, 180);
+  CGImageRelease(img);
+  if (!scaled) return nil;
+  NSData *jpeg = wao_dm_encode_cgimage_jpeg(scaled, 0.62);
+  CGImageRelease(scaled);
+  return wao_dm_data_url_from_jpeg(jpeg);
+}
+
+static NSDictionary<NSNumber *, NSDictionary *> *wao_dm_screen_metadata_by_display_id(void) {
+  __block NSMutableDictionary<NSNumber *, NSDictionary *> *map = [NSMutableDictionary dictionary];
+  wao_dm_run_on_main_sync(^{
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    NSUInteger index = 1;
+    for (NSScreen *scr in screens) {
+      NSNumber *displayNum = scr.deviceDescription[@"NSScreenNumber"];
+      if (!displayNum) continue;
+      NSString *name = nil;
+      if (@available(macOS 10.15, *)) {
+        name = scr.localizedName;
+      }
+      if (!name.length) {
+        name = [NSString stringWithFormat:@"显示器 %lu", (unsigned long)index];
+      }
+      double scale = scr.backingScaleFactor > 0.0 ? scr.backingScaleFactor : 1.0;
+      map[displayNum] = @{
+        @"name" : name,
+        @"scale" : @(scale),
+        @"frame" : [NSValue valueWithRect:scr.frame],
+      };
+      index++;
+    }
+  });
+  return map;
+}
+
+static double wao_dm_backing_scale_for_rect(
+    CGRect frame, NSDictionary<NSNumber *, NSDictionary *> *screenMap) {
+  double bestScale = 1.0;
+  CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+  for (NSDictionary *meta in screenMap.allValues) {
+    NSValue *rectVal = meta[@"frame"];
+    if (rectVal && CGRectContainsPoint(rectVal.rectValue, center)) {
+      return [meta[@"scale"] doubleValue];
+    }
+    double s = [meta[@"scale"] doubleValue];
+    if (s > bestScale) bestScale = s;
+  }
+  return bestScale;
+}
+
+char *wao_direct_media_list_sources(void) {
+  @autoreleasepool {
+    if (@available(macOS 12.3, *)) {
+      if ([SCShareableContent class] == Nil) {
+        return wao_dm_json_strdup(@{
+          @"ok" : @NO,
+          @"error" : @"当前 macOS 系统未加载 ScreenCaptureKit",
+        });
+      }
+      if (!CGPreflightScreenCaptureAccess()) {
+        return wao_dm_json_strdup(@{
+          @"ok" : @NO,
+          @"error" : @"SCREEN_PERMISSION_REQUIRED:请先在系统设置中允许 WAO 录制屏幕",
+        });
+      }
+
+      __block SCShareableContent *content = nil;
+      __block NSError *fetchError = nil;
+      dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+      [SCShareableContent
+          getShareableContentExcludingDesktopWindows:YES
+                                 onScreenWindowsOnly:YES
+                                   completionHandler:^(SCShareableContent *sc, NSError *err) {
+                                     content = sc;
+                                     fetchError = err;
+                                     dispatch_semaphore_signal(sem);
+                                   }];
+      if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC)) != 0 ||
+          !content) {
+        NSString *msg = fetchError.localizedDescription ?: @"获取可共享屏幕列表超时";
+        return wao_dm_json_strdup(@{
+          @"ok" : @NO,
+          @"error" : msg,
+        });
+      }
+
+      NSDictionary<NSNumber *, NSDictionary *> *screenMeta =
+          wao_dm_screen_metadata_by_display_id();
+      NSMutableArray<NSDictionary *> *sources = [NSMutableArray array];
+      CFTimeInterval thumbDeadline = CACurrentMediaTime() + 1.5;
+
+      // 1. Displays
+      NSUInteger displayIdx = 1;
+      for (SCDisplay *display in content.displays) {
+        CGDirectDisplayID displayId = display.displayID;
+        NSDictionary *meta = screenMeta[@(displayId)];
+        NSString *title = meta[@"name"] ?: [NSString stringWithFormat:@"显示器 %lu", (unsigned long)displayIdx];
+        NSInteger width = display.width;
+        NSInteger height = display.height;
+        NSMutableDictionary *item = [@{
+          @"id" : [NSString stringWithFormat:@"display:%u", (unsigned int)displayId],
+          @"kind" : @"display",
+          @"title" : title,
+          @"width" : @(width),
+          @"height" : @(height),
+        } mutableCopy];
+
+        if (CACurrentMediaTime() < thumbDeadline) {
+          NSString *thumb = nil;
+          if (@available(macOS 14.0, *)) {
+            SCContentFilter *filter =
+                [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            thumb = wao_dm_capture_sck_thumbnail(filter, (double)width, (double)height);
+          } else {
+            thumb = wao_dm_capture_legacy_display_thumbnail(displayId);
+          }
+          if (thumb.length > 0) {
+            item[@"thumbnailDataUrl"] = thumb;
+          }
+        }
+        [sources addObject:item];
+        displayIdx++;
+      }
+
+      // 2. Visible normal-layer application windows
+      NSUInteger windowThumbs = 0;
+      const NSUInteger kMaxWindowThumbnails = 16;
+      for (SCWindow *win in content.windows) {
+        if (!win.isOnScreen) continue;
+        if (win.windowLayer != 0) continue;
+        CGRect frame = win.frame;
+        if (frame.size.width < 120.0 || frame.size.height < 80.0) continue;
+
+        NSString *rawTitle = win.title ?: @"";
+        NSString *title = [rawTitle stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (title.length == 0) continue;
+        if ([title isEqualToString:@"WAO · 截图"]) continue;
+
+        NSString *appName = win.owningApplication.applicationName ?: @"";
+        NSString *bundleId = win.owningApplication.bundleIdentifier ?: @"";
+        if (wao_dm_is_noise_app(bundleId, appName)) continue;
+
+        NSMutableDictionary *item = [@{
+          @"id" : [NSString stringWithFormat:@"window:%u", (unsigned int)win.windowID],
+          @"kind" : @"window",
+          @"title" : title,
+          @"width" : @((NSInteger)llround(frame.size.width)),
+          @"height" : @((NSInteger)llround(frame.size.height)),
+        } mutableCopy];
+        if (appName.length > 0) {
+          item[@"appName"] = appName;
+        }
+
+        if (windowThumbs < kMaxWindowThumbnails && CACurrentMediaTime() < thumbDeadline) {
+          NSString *thumb = nil;
+          if (@available(macOS 14.0, *)) {
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:win];
+            thumb = wao_dm_capture_sck_thumbnail(filter, frame.size.width, frame.size.height);
+          } else {
+            thumb = wao_dm_capture_legacy_window_thumbnail(win.windowID);
+          }
+          if (thumb.length > 0) {
+            item[@"thumbnailDataUrl"] = thumb;
+            windowThumbs++;
+          }
+        }
+        [sources addObject:item];
+      }
+
+      return wao_dm_json_strdup(@{
+        @"ok" : @YES,
+        @"sources" : sources,
+      });
+    }
+
+    return wao_dm_json_strdup(@{
+      @"ok" : @NO,
+      @"error" : @"当前 macOS 版本不支持 ScreenCaptureKit（需要 macOS 12.3+）",
+    });
+  }
+}
+
+// ============================================================================
+// 5. ScreenCaptureKit Single-Instance Stream Controller
+// ============================================================================
+
+API_AVAILABLE(macos(12.3))
+@interface WaoDirectMediaStreamController : NSObject <SCStreamOutput, SCStreamDelegate> {
+  _Atomic BOOL _frameBusy;
+}
+@property(nonatomic, strong) dispatch_queue_t frameQueue;
+@property(nonatomic, strong) id stateLock;
+@property(nonatomic, strong, nullable) SCStream *activeStream;
+@property(nonatomic, copy, nullable) NSString *activeCaptureId;
+@property(nonatomic, assign) WaoDirectMediaFrameCallback frameCallback;
+@property(nonatomic, assign) WaoDirectMediaStreamStoppedCallback stoppedCallback;
+@end
+
+API_AVAILABLE(macos(12.3))
+@implementation WaoDirectMediaStreamController
+
++ (instancetype)shared {
+  static WaoDirectMediaStreamController *instance = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    instance = [WaoDirectMediaStreamController new];
+  });
+  return instance;
+}
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+    _frameQueue = dispatch_queue_create("cn.wayuwa.wao.direct-media.frames", attr);
+    _stateLock = [NSObject new];
+    atomic_store(&_frameBusy, NO);
+  }
+  return self;
+}
+
+- (int)stopCaptureMatchingId:(NSString * _Nullable)captureId {
+  SCStream *streamToStop = nil;
+  @synchronized(self.stateLock) {
+    if (!self.activeStream) {
+      return 1;
+    }
+    if (captureId.length > 0 && ![self.activeCaptureId isEqualToString:captureId]) {
+      return 0;
+    }
+    streamToStop = self.activeStream;
+    self.activeStream = nil;
+    self.activeCaptureId = nil;
+    self.frameCallback = NULL;
+    self.stoppedCallback = NULL;
+  }
+
+  if (streamToStop) {
+    NSError *removeErr = nil;
+    [streamToStop removeStreamOutput:self type:SCStreamOutputTypeScreen error:&removeErr];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [streamToStop stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+      (void)error;
+      dispatch_semaphore_signal(sem);
+    }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+  }
+  return 1;
+}
+
+- (int)startCaptureWithId:(NSString *)captureId
+               sourceKind:(int)sourceKind
+                numericId:(uint32_t)numericId
+                 maxWidth:(uint32_t)maxWidth
+                maxHeight:(uint32_t)maxHeight
+                      fps:(uint32_t)fps
+                  onFrame:(WaoDirectMediaFrameCallback)onFrame
+                onStopped:(WaoDirectMediaStreamStoppedCallback)onStopped
+                 outWidth:(uint32_t *)outWidth
+                outHeight:(uint32_t *)outHeight
+                 outError:(char **)outError {
+  if (!CGPreflightScreenCaptureAccess()) {
+    if (outError) {
+      *outError = wao_dm_strdup_nsstring(
+          @"SCREEN_PERMISSION_REQUIRED:请先在系统设置中允许 WAO 录制屏幕");
+    }
+    return -2;
+  }
+
+  // Always tear down any previous capture completely before starting the new stream.
+  [self stopCaptureMatchingId:nil];
+
+  __block SCShareableContent *content = nil;
+  __block NSError *fetchError = nil;
+  dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
+  [SCShareableContent
+      getShareableContentExcludingDesktopWindows:YES
+                             onScreenWindowsOnly:YES
+                               completionHandler:^(SCShareableContent *sc, NSError *err) {
+                                 content = sc;
+                                 fetchError = err;
+                                 dispatch_semaphore_signal(contentSem);
+                               }];
+  if (dispatch_semaphore_wait(contentSem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC)) != 0 ||
+      !content) {
+    if (outError) {
+      *outError = wao_dm_strdup_nsstring(fetchError.localizedDescription ?: @"无法读取可共享源");
+    }
+    return -3;
+  }
+
+  NSDictionary<NSNumber *, NSDictionary *> *screenMeta = wao_dm_screen_metadata_by_display_id();
+  SCContentFilter *filter = nil;
+  double naturalW = 0.0;
+  double naturalH = 0.0;
+
+  if (sourceKind == 0) {
+    SCDisplay *targetDisplay = nil;
+    for (SCDisplay *d in content.displays) {
+      if (d.displayID == numericId) {
+        targetDisplay = d;
+        break;
+      }
+    }
+    if (!targetDisplay) {
+      if (outError) *outError = wao_dm_strdup_nsstring(@"指定的显示器不存在或已断开");
+      return -4;
+    }
+    double scale = [screenMeta[@(numericId)][@"scale"] doubleValue];
+    if (!(scale > 0.0)) scale = 1.0;
+    naturalW = (double)targetDisplay.width * scale;
+    naturalH = (double)targetDisplay.height * scale;
+    filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
+  } else if (sourceKind == 1) {
+    SCWindow *targetWin = nil;
+    for (SCWindow *w in content.windows) {
+      if (w.windowID == numericId) {
+        targetWin = w;
+        break;
+      }
+    }
+    if (!targetWin) {
+      if (outError) *outError = wao_dm_strdup_nsstring(@"指定的共享窗口不存在或已关闭");
+      return -4;
+    }
+    double scale = wao_dm_backing_scale_for_rect(targetWin.frame, screenMeta);
+    naturalW = targetWin.frame.size.width * scale;
+    naturalH = targetWin.frame.size.height * scale;
+    filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:targetWin];
+  } else {
+    if (outError) *outError = wao_dm_strdup_nsstring(@"不支持的共享源类型");
+    return -1;
+  }
+
+  uint32_t clampedFps = fps < 1 ? 1 : (fps > 30 ? 30 : fps);
+  uint32_t targetW = 0;
+  uint32_t targetH = 0;
+  wao_dm_compute_even_dimensions(naturalW, naturalH, maxWidth, maxHeight, &targetW, &targetH);
+
+  SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+  cfg.width = targetW;
+  cfg.height = targetH;
+  cfg.minimumFrameInterval = CMTimeMake(1, (int32_t)clampedFps);
+  cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+  cfg.queueDepth = 3;
+  cfg.showsCursor = YES;
+  cfg.scalesToFit = YES;
+  if ([cfg respondsToSelector:@selector(setCapturesAudio:)]) {
+    cfg.capturesAudio = NO;
+  }
+
+  SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
+  if (!stream) {
+    if (outError) *outError = wao_dm_strdup_nsstring(@"创建原生录屏流失败");
+    return -5;
+  }
+
+  NSError *addErr = nil;
+  BOOL added = [stream addStreamOutput:self
+                                  type:SCStreamOutputTypeScreen
+                    sampleHandlerQueue:self.frameQueue
+                                 error:&addErr];
+  if (!added) {
+    if (outError) {
+      *outError = wao_dm_strdup_nsstring(addErr.localizedDescription ?: @"挂载录屏帧输出失败");
+    }
+    return -6;
+  }
+
+  @synchronized(self.stateLock) {
+    self.activeStream = stream;
+    self.activeCaptureId = [captureId copy];
+    self.frameCallback = onFrame;
+    self.stoppedCallback = onStopped;
+  }
+
+  __block NSError *startErr = nil;
+  dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+  [stream startCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+    startErr = error;
+    dispatch_semaphore_signal(startSem);
+  }];
+  BOOL timedOut =
+      dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0;
+  if (timedOut || startErr) {
+    [self stopCaptureMatchingId:captureId];
+    if (outError) {
+      NSString *msg = timedOut ? @"启动原生屏幕采集超时" : (startErr.localizedDescription ?: @"启动原生屏幕采集失败");
+      *outError = wao_dm_strdup_nsstring(msg);
+    }
+    return -7;
+  }
+
+  if (outWidth) *outWidth = targetW;
+  if (outHeight) *outHeight = targetH;
+  return 0;
+}
+
+- (void)stream:(SCStream *)stream
+    didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+                   ofType:(SCStreamOutputType)type {
+  if (type != SCStreamOutputTypeScreen || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) {
+    return;
+  }
+
+  BOOL expected = NO;
+  if (!atomic_compare_exchange_strong(&_frameBusy, &expected, YES)) {
+    // Backpressure drop: previous frame is still encoding/dispatching.
+    return;
+  }
+
+  @try {
+    @autoreleasepool {
+      NSString *captureId = nil;
+      WaoDirectMediaFrameCallback cb = NULL;
+      @synchronized(self.stateLock) {
+        if (stream != self.activeStream || !self.frameCallback || !self.activeCaptureId.length) {
+          return;
+        }
+        captureId = self.activeCaptureId;
+        cb = self.frameCallback;
+      }
+
+      CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+      if (attachments && CFArrayGetCount(attachments) > 0) {
+        NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+        NSNumber *statusNum = dict[SCStreamFrameInfoStatus];
+        if (statusNum && statusNum.integerValue != SCFrameStatusComplete) {
+          return;
+        }
+      }
+
+      CVImageBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+      if (!pixelBuffer) return;
+
+      size_t width = CVPixelBufferGetWidth(pixelBuffer);
+      size_t height = CVPixelBufferGetHeight(pixelBuffer);
+      if (width == 0 || height == 0) return;
+
+      NSData *jpegData = wao_dm_encode_pixel_buffer_jpeg(pixelBuffer, 0.75);
+      if (!jpegData.length) return;
+
+      int64_t tsMs = (int64_t)llround([[NSDate date] timeIntervalSince1970] * 1000.0);
+      cb(captureId.UTF8String,
+         (uint32_t)width,
+         (uint32_t)height,
+         (const uint8_t *)jpegData.bytes,
+         jpegData.length,
+         tsMs);
+    }
+  } @finally {
+    atomic_store(&_frameBusy, NO);
+  }
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+  NSString *captureId = nil;
+  WaoDirectMediaStreamStoppedCallback stoppedCb = NULL;
+  @synchronized(self.stateLock) {
+    if (stream != self.activeStream) {
+      return;
+    }
+    captureId = self.activeCaptureId;
+    stoppedCb = self.stoppedCallback;
+    self.activeStream = nil;
+    self.activeCaptureId = nil;
+    self.frameCallback = NULL;
+    self.stoppedCallback = NULL;
+  }
+  [stream removeStreamOutput:self type:SCStreamOutputTypeScreen error:nil];
+
+  if (stoppedCb && captureId.length > 0) {
+    NSString *errMsg = error.localizedDescription ?: @"屏幕共享已停止";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      @autoreleasepool {
+        stoppedCb(captureId.UTF8String, errMsg.UTF8String);
+      }
+    });
+  }
+}
+
+@end
+
+int wao_direct_media_start_capture(
+    const char *capture_id,
+    int source_kind,
+    uint32_t source_numeric_id,
+    uint32_t max_width,
+    uint32_t max_height,
+    uint32_t fps,
+    WaoDirectMediaFrameCallback on_frame,
+    WaoDirectMediaStreamStoppedCallback on_stopped,
+    uint32_t *out_width,
+    uint32_t *out_height,
+    char **out_error) {
+  @autoreleasepool {
+    if (out_error) *out_error = NULL;
+    if (!capture_id || !capture_id[0] || !on_frame) {
+      if (out_error) *out_error = wao_dm_strdup_nsstring(@"无效的采集参数");
+      return -1;
+    }
+    if (@available(macOS 12.3, *)) {
+      if ([SCShareableContent class] == Nil) {
+        if (out_error) *out_error = wao_dm_strdup_nsstring(@"当前 macOS 系统未加载 ScreenCaptureKit");
+        return -1;
+      }
+      NSString *capId = [NSString stringWithUTF8String:capture_id];
+      return [[WaoDirectMediaStreamController shared]
+          startCaptureWithId:capId
+                  sourceKind:source_kind
+                   numericId:source_numeric_id
+                    maxWidth:max_width
+                   maxHeight:max_height
+                         fps:fps
+                     onFrame:on_frame
+                   onStopped:on_stopped
+                    outWidth:out_width
+                   outHeight:out_height
+                    outError:out_error];
+    }
+    if (out_error) {
+      *out_error = wao_dm_strdup_nsstring(@"当前 macOS 版本不支持 ScreenCaptureKit（需要 macOS 12.3+）");
+    }
+    return -1;
+  }
+}
+
+int wao_direct_media_stop_capture(const char *capture_id) {
+  @autoreleasepool {
+    if (@available(macOS 12.3, *)) {
+      if ([SCShareableContent class] == Nil) return 1;
+      NSString *capId = (capture_id && capture_id[0]) ? [NSString stringWithUTF8String:capture_id] : nil;
+      return [[WaoDirectMediaStreamController shared] stopCaptureMatchingId:capId];
+    }
+    return 1;
+  }
+}
+
+// ============================================================================
+// 6. Hard Privacy Lifecycle Observer (Sleep / Screen Lock / Session Resign / Terminate)
+// ============================================================================
+
+@interface WaoDirectMediaLifecycleObserver : NSObject
+@property(nonatomic, assign) WaoDirectMediaLifecycleCallback callback;
+@property(nonatomic, strong) id sleepObserver;
+@property(nonatomic, strong) id sessionResignObserver;
+@property(nonatomic, strong) id screenLockObserver;
+@property(nonatomic, strong) id terminateObserver;
+@end
+
+@implementation WaoDirectMediaLifecycleObserver
+
++ (instancetype)shared {
+  static WaoDirectMediaLifecycleObserver *instance = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    instance = [WaoDirectMediaLifecycleObserver new];
+  });
+  return instance;
+}
+
+- (void)handleHardStopWithCode:(int)code {
+  // Immediately terminate any active SCStream natively without waiting on JS.
+  wao_direct_media_stop_capture(NULL);
+  WaoDirectMediaLifecycleCallback cb = self.callback;
+  if (cb) {
+    cb(code);
+  }
+}
+
+- (void)installWithCallback:(WaoDirectMediaLifecycleCallback)callback {
+  self.callback = callback;
+  if (self.sleepObserver || self.screenLockObserver) {
+    return;
+  }
+  __weak typeof(self) weakSelf = self;
+  NSNotificationCenter *wsCenter = NSWorkspace.sharedWorkspace.notificationCenter;
+  self.sleepObserver = [wsCenter
+      addObserverForName:NSWorkspaceWillSleepNotification
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification * _Nonnull note) {
+                (void)note;
+                [weakSelf handleHardStopWithCode:kWaoDirectMediaLifecycleSleep];
+              }];
+  self.sessionResignObserver = [wsCenter
+      addObserverForName:NSWorkspaceSessionDidResignActiveNotification
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification * _Nonnull note) {
+                (void)note;
+                [weakSelf handleHardStopWithCode:kWaoDirectMediaLifecycleLock];
+              }];
+  self.screenLockObserver = [[NSDistributedNotificationCenter defaultCenter]
+      addObserverForName:@"com.apple.screenIsLocked"
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification * _Nonnull note) {
+                (void)note;
+                [weakSelf handleHardStopWithCode:kWaoDirectMediaLifecycleLock];
+              }];
+  self.terminateObserver = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSApplicationWillTerminateNotification
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification * _Nonnull note) {
+                (void)note;
+                [weakSelf handleHardStopWithCode:kWaoDirectMediaLifecycleTerminate];
+              }];
+}
+
+@end
+
+void wao_direct_media_install_lifecycle_observer(WaoDirectMediaLifecycleCallback callback) {
+  @autoreleasepool {
+    wao_dm_run_on_main_sync(^{
+      [[WaoDirectMediaLifecycleObserver shared] installWithCallback:callback];
+    });
+  }
+}

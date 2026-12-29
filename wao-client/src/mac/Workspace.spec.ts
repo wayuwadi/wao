@@ -2453,3 +2453,151 @@ it("录音纪要全局快捷键在登录且非更新态唤起聚焦 main 主窗�
     view.unmount();
   }
 });
+
+it("主窗口挂载 window.waoDirectMedia 完整 7 方法、同步可信源、广播帧与系统停流并在登出时释放", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  const { listen } = await import("@tauri-apps/api/event");
+  const listeners = new Map<string, (event: { payload: unknown }) => void>();
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    listeners.set(name, handler as (event: { payload: unknown }) => void);
+    return () => {
+      listeners.delete(name);
+    };
+  });
+
+  const stoppedIds: Array<string | null> = [];
+  const syncedOrigins: string[] = [];
+  remote.mockImplementation(async (cmd, payload: Record<string, unknown> = {}) => {
+    if (cmd === "workspace") {
+      if (payload.action === "open") return { profile: "p-media-1", online: true };
+      if (payload.action === "update_windows") return [];
+      if (payload.action === "lock") return null;
+      return null;
+    }
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (cmd === "direct_media_capabilities") {
+      return {
+        nativeScreenCapture: true,
+        cameraPermission: "granted",
+        screenPermission: "granted",
+      };
+    }
+    if (cmd === "direct_media_list_sources") {
+      return [
+        {
+          id: "display:1",
+          kind: "display",
+          title: "主显示器",
+          width: 1920,
+          height: 1080,
+        },
+      ];
+    }
+    if (cmd === "direct_media_start_capture") {
+      return { captureId: "cap-main-1", width: 1920, height: 1080 };
+    }
+    if (cmd === "direct_media_stop_capture") {
+      stoppedIds.push((payload.captureId as string | null) ?? null);
+      return null;
+    }
+    if (cmd === "direct_media_open_privacy_settings") {
+      return null;
+    }
+    if (cmd === "direct_media_set_trusted_origin") {
+      syncedOrigins.push(String(payload.origin ?? ""));
+      return true;
+    }
+    return null;
+  });
+
+  const view = mount(Workspace);
+  try {
+    await flushPromises();
+    expect(window.waoDirectMedia).toBeDefined();
+
+    // 1. 未登录守卫
+    await expect(window.waoDirectMedia!.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: false,
+    });
+    await expect(window.waoDirectMedia!.listScreenSources()).rejects.toThrow("请先登录");
+    await expect(window.waoDirectMedia!.openPrivacySettings("camera")).rejects.toThrow("请先登录");
+
+    // 2. 登录后同步可信源并放行能力与采集
+    await view.vm.open({ profile: "p-media-1" });
+    await flushPromises();
+    expect(syncedOrigins).toContain("https://wao.wayuwa.cn");
+
+    await expect(window.waoDirectMedia!.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: true,
+      cameraPermission: "granted",
+      screenPermission: "granted",
+    });
+    await expect(window.waoDirectMedia!.listScreenSources()).resolves.toHaveLength(1);
+    await expect(
+      window.waoDirectMedia!.startScreenCapture({ sourceId: "display:1", fps: 12 }),
+    ).resolves.toEqual({
+      captureId: "cap-main-1",
+      width: 1920,
+      height: 1080,
+    });
+
+    // 3. 接收 Tauri 屏幕帧与系统休眠停流事件
+    const frames: unknown[] = [];
+    const stops: string[] = [];
+    const unsubFrame = window.waoDirectMedia!.onScreenFrame((frame) => frames.push(frame));
+    const unsubStop = window.waoDirectMedia!.onSystemStopRequested((reason) => stops.push(reason));
+
+    const frameHandler = listeners.get("direct-media-frame");
+    const stopHandler = listeners.get("direct-media-system-stop");
+    expect(frameHandler).toBeTypeOf("function");
+    expect(stopHandler).toBeTypeOf("function");
+
+    frameHandler?.({
+      payload: {
+        captureId: "cap-main-1",
+        width: 1920,
+        height: 1080,
+        mime: "image/jpeg",
+        dataBase64: "RkFNRQ==",
+        ts: 1700000000555,
+      },
+    });
+    expect(frames).toHaveLength(1);
+
+    stopHandler?.({ payload: { reason: "sleep" } });
+    expect(stops).toEqual(["sleep"]);
+
+    // 重新启动后执行 lock 登出：自动触发 logout 停流、停止原生流并恢复未登录守卫
+    await window.waoDirectMedia!.startScreenCapture({ sourceId: "display:1" });
+    await view.vm.lock();
+    expect(stops).toEqual(["sleep", "logout"]);
+    expect(stoppedIds).toContain(null);
+    await expect(window.waoDirectMedia!.getCapabilities()).resolves.toEqual({
+      nativeScreenCapture: false,
+    });
+
+    // 登出后不再转发帧
+    frameHandler?.({
+      payload: {
+        captureId: "cap-main-1",
+        width: 1920,
+        height: 1080,
+        mime: "image/jpeg",
+        dataBase64: "QUZURVI=",
+        ts: 1700000000999,
+      },
+    });
+    expect(frames).toHaveLength(1);
+
+    unsubFrame();
+    unsubStop();
+  } finally {
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+  expect(window.waoDirectMedia).toBeUndefined();
+});

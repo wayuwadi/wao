@@ -457,15 +457,93 @@ static void WriteChatReply(NSString *seq, NSString *status) {
     }
 }
 
+static void WriteChatClosedSignal(void) {
+    fputs("WAO_CHAT_CLOSED\n", stdout);
+    fflush(stdout);
+}
+
+static NSInteger WaoNormalizePort(NSString *scheme, NSInteger rawPort) {
+    if (rawPort > 0 && rawPort <= 65535) {
+        return rawPort;
+    }
+    if ([scheme isEqualToString:@"https"]) {
+        return 443;
+    }
+    if ([scheme isEqualToString:@"http"]) {
+        return 80;
+    }
+    return 0;
+}
+
+static BOOL WaoParseTrustedOriginString(NSString *raw, NSString **outScheme, NSString **outHost, NSInteger *outPort) {
+    if (![raw isKindOfClass:[NSString class]]) {
+        return NO;
+    }
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0 || [trimmed.lowercaseString isEqualToString:@"null"]) {
+        return NO;
+    }
+    NSURLComponents *comp = [NSURLComponents componentsWithString:trimmed];
+    if (!comp || comp.user.length > 0 || comp.password.length > 0) {
+        return NO;
+    }
+    NSString *scheme = comp.scheme.lowercaseString;
+    NSString *host = comp.host.lowercaseString;
+    if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"] || [scheme isEqualToString:kScheme])) {
+        return NO;
+    }
+    if (host.length == 0) {
+        return NO;
+    }
+    NSInteger port = WaoNormalizePort(scheme, comp.port ? comp.port.integerValue : 0);
+    if (outScheme) *outScheme = scheme;
+    if (outHost) *outHost = host;
+    if (outPort) *outPort = port;
+    return YES;
+}
+
+static BOOL WaoOriginMatchesTrusted(
+    NSString *scheme,
+    NSString *host,
+    NSInteger rawPort,
+    NSString *trustedScheme,
+    NSString *trustedHost,
+    NSInteger trustedPort) {
+    if (scheme.length == 0 || host.length == 0) {
+        return NO;
+    }
+    NSString *lowerScheme = scheme.lowercaseString;
+    NSString *lowerHost = host.lowercaseString;
+    if ([lowerScheme isEqualToString:@"null"] || [lowerHost isEqualToString:@"null"]) {
+        return NO;
+    }
+    NSInteger normPort = WaoNormalizePort(lowerScheme, rawPort);
+    if ([lowerScheme isEqualToString:kScheme] && [lowerHost isEqualToString:@"localhost"] && normPort == 0) {
+        return YES;
+    }
+    if (trustedScheme.length > 0 && trustedHost.length > 0) {
+        return [lowerScheme isEqualToString:trustedScheme] &&
+               [lowerHost isEqualToString:trustedHost] &&
+               normPort == trustedPort;
+    }
+    return NO;
+}
+
 @interface WaoChatAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler>
 @property(nonatomic, assign) NSInteger port;
 @property(nonatomic, copy) NSString *token;
 @property(nonatomic, copy) NSString *initialRoom;
 @property(nonatomic, copy) NSString *initialMessage;
+@property(nonatomic, copy) NSString *trustedOriginScheme;
+@property(nonatomic, copy) NSString *trustedOriginHost;
+@property(nonatomic, assign) NSInteger trustedOriginPort;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) WaoChatSchemeHandler *schemeHandler;
 @property(nonatomic, strong) WaoChatCustomUndoMonitor *customUndoMonitor;
+@property(nonatomic, strong) id sleepObserver;
+@property(nonatomic, strong) id sessionResignObserver;
+@property(nonatomic, strong) id screenLockObserver;
 @property(nonatomic) NSTimeInterval activatingUntil;
 @property(nonatomic) BOOL desiredFloating;
 @property(nonatomic) pid_t returnPid;
@@ -690,6 +768,82 @@ static NSColor *ColorFromHexString(NSString *raw) {
     self.window.title = isCyber ? @"WAO · 消息 · 娃与娃Time" : @"WAO · 消息";
 }
 
+- (void)updateTrustedOriginString:(NSString *)rawOrigin {
+    NSString *scheme = nil;
+    NSString *host = nil;
+    NSInteger port = 0;
+    if (WaoParseTrustedOriginString(rawOrigin, &scheme, &host, &port)) {
+        self.trustedOriginScheme = scheme;
+        self.trustedOriginHost = host;
+        self.trustedOriginPort = port;
+    }
+}
+
+- (void)dispatchDirectMediaSystemStop:(NSString *)reason {
+    if (!([reason isEqualToString:@"sleep"] ||
+          [reason isEqualToString:@"lock"] ||
+          [reason isEqualToString:@"window-close"] ||
+          [reason isEqualToString:@"logout"])) {
+        return;
+    }
+    if (!self.webView) {
+        return;
+    }
+    NSString *escaped = JsonStringLiteral(reason);
+    NSString *script = [NSString stringWithFormat:
+        @"window.dispatchEvent(new CustomEvent('wao-direct-media-system-stop', { detail: { reason: %@ } })); void 0",
+        escaped];
+    [self.webView evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)installDirectMediaLifecycleObservers {
+    if (self.sleepObserver || self.screenLockObserver) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    NSNotificationCenter *wsCenter = NSWorkspace.sharedWorkspace.notificationCenter;
+    self.sleepObserver = [wsCenter
+        addObserverForName:NSWorkspaceWillSleepNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification * _Nonnull note) {
+        (void)note;
+        [weakSelf dispatchDirectMediaSystemStop:@"sleep"];
+    }];
+    self.sessionResignObserver = [wsCenter
+        addObserverForName:NSWorkspaceSessionDidResignActiveNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification * _Nonnull note) {
+        (void)note;
+        [weakSelf dispatchDirectMediaSystemStop:@"lock"];
+    }];
+    self.screenLockObserver = [[NSDistributedNotificationCenter defaultCenter]
+        addObserverForName:@"com.apple.screenIsLocked"
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification * _Nonnull note) {
+        (void)note;
+        [weakSelf dispatchDirectMediaSystemStop:@"lock"];
+    }];
+}
+
+- (void)removeDirectMediaLifecycleObservers {
+    NSNotificationCenter *wsCenter = NSWorkspace.sharedWorkspace.notificationCenter;
+    if (self.sleepObserver) {
+        [wsCenter removeObserver:self.sleepObserver];
+        self.sleepObserver = nil;
+    }
+    if (self.sessionResignObserver) {
+        [wsCenter removeObserver:self.sessionResignObserver];
+        self.sessionResignObserver = nil;
+    }
+    if (self.screenLockObserver) {
+        [[NSDistributedNotificationCenter defaultCenter] removeObserver:self.screenLockObserver];
+        self.screenLockObserver = nil;
+    }
+}
+
 - (void)startStdinControlLoop {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         char buf[1024];
@@ -785,6 +939,18 @@ static NSColor *ColorFromHexString(NSString *raw) {
                         }
                     });
                 }
+            } else if ([line hasPrefix:@"DIRECT-MEDIA-STOP:"]) {
+                NSString *reason = [[line substringFromIndex:18]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self dispatchDirectMediaSystemStop:reason];
+                });
+            } else if ([line hasPrefix:@"TRUSTED-ORIGIN:"]) {
+                NSString *originStr = [[line substringFromIndex:15]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self updateTrustedOriginString:originStr];
+                });
             } else if ([line hasPrefix:@"CONVERSIONS:"]) {
                 NSString *payload = [line substringFromIndex:12];
                 NSString *room = payload;
@@ -906,6 +1072,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
     [self rememberReturnAppWithHintPid:initialReturnPid];
 
     [self activateChatWindow];
+    [self installDirectMediaLifecycleObservers];
     [self startStdinControlLoop];
 }
 
@@ -958,6 +1125,9 @@ static NSColor *ColorFromHexString(NSString *raw) {
 
 - (void)windowWillClose:(NSNotification *)notification {
     if (notification.object == self.window) {
+        [self dispatchDirectMediaSystemStop:@"window-close"];
+        WriteChatClosedSignal();
+        [self removeDirectMediaLifecycleObservers];
         [self.customUndoMonitor detach];
         self.customUndoMonitor = nil;
     }
@@ -965,6 +1135,9 @@ static NSColor *ColorFromHexString(NSString *raw) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
+    [self dispatchDirectMediaSystemStop:@"window-close"];
+    WriteChatClosedSignal();
+    [self removeDirectMediaLifecycleObservers];
     [self.customUndoMonitor detach];
     self.customUndoMonitor = nil;
 }
@@ -998,6 +1171,46 @@ static NSColor *ColorFromHexString(NSString *raw) {
         [[NSWorkspace sharedWorkspace] openURL:url];
     }
     decisionHandler(WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView *)webView
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+                          initiatedByFrame:(WKFrameInfo *)frame
+                                      type:(WKMediaCaptureType)type
+                           decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler
+    API_AVAILABLE(macos(12.0)) {
+    (void)webView;
+    (void)type;
+    if (!decisionHandler) {
+        return;
+    }
+    if (!origin || !frame || !frame.isMainFrame) {
+        decisionHandler(WKPermissionDecisionDeny);
+        return;
+    }
+    NSString *scheme = origin.protocol ?: @"";
+    NSString *host = origin.host ?: @"";
+    NSInteger port = origin.port;
+    if (scheme.length == 0 || host.length == 0) {
+        decisionHandler(WKPermissionDecisionDeny);
+        return;
+    }
+    WKSecurityOrigin *frameOrigin = frame.securityOrigin;
+    if (!frameOrigin ||
+        ![frameOrigin.protocol.lowercaseString isEqualToString:scheme.lowercaseString] ||
+        ![frameOrigin.host.lowercaseString isEqualToString:host.lowercaseString] ||
+        frameOrigin.port != port) {
+        decisionHandler(WKPermissionDecisionDeny);
+        return;
+    }
+    BOOL allowed = WaoOriginMatchesTrusted(
+        scheme,
+        host,
+        port,
+        self.trustedOriginScheme,
+        self.trustedOriginHost,
+        self.trustedOriginPort);
+    decisionHandler(allowed ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)navigationAction windowFeatures:(WKWindowFeatures *)windowFeatures {
@@ -1071,6 +1284,8 @@ int main(int argc, const char *argv[]) {
         delegate.token = token;
         delegate.initialRoom = room;
         delegate.initialMessage = IsDigitsOnly(message) ? message : @"";
+        NSString *trustedOriginEnv = env[@"WAO_TRUSTED_SERVER_ORIGIN"];
+        [delegate updateTrustedOriginString:(trustedOriginEnv.length > 0 ? trustedOriginEnv : @"https://wao.wayuwa.cn")];
         [NSApp setDelegate:delegate];
         [NSApp run];
     }

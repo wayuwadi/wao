@@ -35,6 +35,8 @@ test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离"
   assert.equal(dev.productName, "WAO 开发版");
   assert.equal(dev.identifier, "cn.wayuwa.wao.livedev");
   assert.match(plist, /<key>LSHasLocalizedDisplayName<\/key><true\/>/);
+  assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key><string>[^<]+<\/string>/);
+  assert.match(plist, /<key>NSCameraUsageDescription<\/key><string>在你主动开启私聊伴随摄像头时使用摄像头<\/string>/);
   assert.equal(macos.bundle.resources["resources/l10n/Base.lproj/InfoPlist.strings"], "Base.lproj/InfoPlist.strings");
   assert.equal(macos.bundle.resources["resources/l10n/en.lproj/InfoPlist.strings"], "en.lproj/InfoPlist.strings");
   assert.equal(macos.bundle.resources["resources/l10n/zh-Hans.lproj/InfoPlist.strings"], "zh-Hans.lproj/InfoPlist.strings");
@@ -45,6 +47,7 @@ test("macOS 正式版显示名为 WAO 且保留原 Bundle ID 与开发版隔离"
     );
     assert.match(strings, /^"CFBundleDisplayName" = "WAO";$/m);
     assert.match(strings, /^"CFBundleName" = "WAO";$/m);
+    assert.match(strings, /^"NSCameraUsageDescription" = "[^"]+";$/m);
   }
   const buildScript = readFileSync(new URL("./build-mac.sh", import.meta.url), "utf8");
   assert.match(buildScript, /\(umask 022 && npm run tauri build/);

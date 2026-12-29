@@ -51,6 +51,9 @@ mod screenshot;
 #[path = "eventkit.rs"]
 mod eventkit;
 
+#[path = "direct_media.rs"]
+mod direct_media;
+
 #[path = "notification_sound.rs"]
 mod notification_sound;
 
@@ -626,6 +629,7 @@ fn open_communication_window(
                 fn wao_set_window_return_pid(view: *mut std::ffi::c_void, pid: i32);
             }
             wao_install_custom_undo(view.inner());
+            direct_media::install_main_ui_delegate(view.inner());
             if prev_external_pid > 0 {
                 wao_set_window_return_pid(view.inner(), prev_external_pid);
             }
@@ -2404,6 +2408,12 @@ async fn workspace(
             let opened_profile = opened.vault.profile.clone();
             let opened_root = opened.vault.root.clone();
             let label = communication_label(&opened.vault.profile);
+            let switching_profile = state
+                .http_session()
+                .is_some_and(|prev| prev.profile != opened_profile);
+            if switching_profile {
+                direct_media::on_system_stop(direct_media::SystemStopReason::Logout);
+            }
             screenshot::lock_cleanup(&app);
             let archive = (
                 opened
@@ -2649,6 +2659,7 @@ async fn workspace(
             return Ok(Value::Null);
         }
         if action == "lock" {
+            direct_media::on_system_stop(direct_media::SystemStopReason::Logout);
             saved_login::pause(&root)?;
             *guard = None;
             state.clear_http_and_avatars()?;
@@ -3081,6 +3092,12 @@ pub fn run() {
             eventkit::mac_calendar_list_calendars,
             eventkit::mac_calendar_list_events,
             eventkit::mac_calendar_open_settings,
+            direct_media::direct_media_capabilities,
+            direct_media::direct_media_list_sources,
+            direct_media::direct_media_start_capture,
+            direct_media::direct_media_stop_capture,
+            direct_media::direct_media_open_privacy_settings,
+            direct_media::direct_media_set_trusted_origin,
             notification_sound::play_notification_sound,
             notification_sound::set_notification_sound_preference,
         ])
@@ -3092,6 +3109,7 @@ pub fn run() {
             {
                 let _ = CHAT_APP.set(app.handle().clone());
                 eventkit::attach_app(app.handle().clone());
+                direct_media::init_runtime(app.handle().clone());
                 if let Ok(home) = app.path().home_dir() {
                     if cli_grant::start(&home, app.state::<State>().inner().clone()).is_err() {
                         eprintln!("本机 CLI 授权入口不可用，其他功能不受影响");
@@ -3132,6 +3150,9 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             if let Some(main) = app.get_webview_window("main") {
+                if let Ok(url) = main.url() {
+                    direct_media::set_shell_origin(url.as_str());
+                }
                 main.with_webview(|view| {
                     extern "C" {
                         fn wao_install_drawing_navigation(view: *mut std::ffi::c_void);
@@ -3143,6 +3164,7 @@ pub fn run() {
                         wao_install_fullscreen_layout(view.inner());
                         wao_install_close_tab(view.inner());
                         wao_install_drawing_navigation(view.inner());
+                        direct_media::install_main_ui_delegate(view.inner());
                     }
                 })?;
             }
@@ -3280,9 +3302,11 @@ pub fn run() {
                 if let Some(webview) = w.app_handle().get_webview_window(w.label()) {
                     reset_custom_undo_focus(&webview);
                 }
+                direct_media::on_system_stop(direct_media::SystemStopReason::WindowClose);
                 api.prevent_close();
                 let _ = w.hide();
             } else if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                direct_media::on_system_stop(direct_media::SystemStopReason::WindowClose);
                 #[cfg(target_os = "macos")]
                 {
                     let app = w.app_handle();
@@ -3291,6 +3315,8 @@ pub fn run() {
                         app.package_info().version.to_string(),
                     );
                 }
+            } else if w.label().starts_with("chat-") && matches!(e, tauri::WindowEvent::Destroyed) {
+                direct_media::on_system_stop(direct_media::SystemStopReason::WindowClose);
             }
         })
         .build(context)
@@ -3326,12 +3352,14 @@ pub fn run() {
                     if code == Some(tauri::RESTART_EXIT_CODE) {
                         restart_requested = true;
                     }
+                    direct_media::on_app_exit();
                     app.state::<State>().trigger_presence_offline(
                         presence_offline::OfflineReason::AppExit,
                         app.package_info().version.to_string(),
                     );
                 }
                 tauri::RunEvent::Exit => {
+                    direct_media::on_app_exit();
                     wetype_voice_sync::on_session_locked(app);
                     app.state::<State>().trigger_presence_offline(
                         presence_offline::OfflineReason::AppExit,

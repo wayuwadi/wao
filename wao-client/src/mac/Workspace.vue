@@ -44,6 +44,10 @@ import {
   type VoiceCandidateEvent,
 } from "./voiceSyncBridge";
 import {
+  createDirectMediaController,
+  type DirectMediaScreenFrame,
+} from "./directMediaBridge";
+import {
   clearTransientFailures,
   parsePersistedFailures,
   planAttachments,
@@ -779,6 +783,7 @@ async function open(args: object) {
     connectBlockedUntil = 0;
     session.value = s;
     voiceSyncController.onSessionOpened(s.profile, previousProfile);
+    directMediaController.onSessionOpened(s.profile, previousProfile);
     lookupEnabled.value =
       !windows &&
       (s.online || (localFirst.value && !!s.canConnect)) &&
@@ -864,12 +869,14 @@ async function lock() {
   const lockWorkspace = () => {
     generation++
     voiceSyncController.reset({ clearListeners: true });
+    void directMediaController.onSessionLocked();
     return call("lock")
   }
   const labels = await call<string[]>("update_windows")
   await withSavedWindows(labels.filter(label => label.startsWith("quick-note-") || label.startsWith("drawing-")), lockWorkspace)
   clearAutoSyncTimer();
   voiceSyncController.reset({ clearListeners: true });
+  await directMediaController.onSessionLocked();
   releaseQuickNote()
   updater.reset();
   communicationBadge.value = { count: 0 };
@@ -2497,6 +2504,12 @@ const voiceSyncController = createVoiceSyncController({
   callNative: <T = unknown,>(action: string, args: Record<string, unknown> = {}) =>
     call<T>(action, args),
 });
+const directMediaController = createDirectMediaController({
+  isSupported: () => !windows && isTauri(),
+  getActiveProfile: () =>
+    session.value && session.value.profile !== "local" ? session.value.profile : null,
+  isUpdating: () => updating.value,
+});
 function isMainDesktopWindow() {
   if (windows || typeof window === "undefined") return false;
   if (!isTauri()) return true;
@@ -2508,16 +2521,19 @@ function isMainDesktopWindow() {
 }
 if (isMainDesktopWindow()) {
   window.waoVoiceSync = voiceSyncController.api;
+  window.waoDirectMedia = directMediaController.api;
 }
 const cleanups: (() => void)[] = [];
 let unmounted = false;
 onBeforeUnmount(() => {
   unmounted = true;
   voiceSyncController.dispose();
+  directMediaController.dispose();
   if (!windows && typeof window !== "undefined") {
     const win = window as Window & { waoOpenQuickNote?: () => Promise<boolean> };
     if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
     if (window.waoVoiceSync === voiceSyncController.api) delete window.waoVoiceSync;
+    if (window.waoDirectMedia === directMediaController.api) delete window.waoDirectMedia;
   }
   clearAutoSyncTimer();
   stopShortcutRecord();
@@ -2568,6 +2584,23 @@ onMounted(() => {
   });
   void listen("agy-quota-synced", () => window.dispatchEvent(new Event("wao-agy-quota-synced")));
   if (!windows) {
+    void listen<DirectMediaScreenFrame>("direct-media-frame", (e) => {
+      if (!session.value || updating.value) return;
+      directMediaController.handleFrame(e.payload);
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
+    void listen<{ reason?: string }>("direct-media-system-stop", (e) => {
+      directMediaController.handleSystemStop(e.payload?.reason);
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
     void listen<VoiceCandidateEvent>("wetype-voice-candidate", (e) => {
       if (!session.value || updating.value) return;
       void voiceSyncController.handleCandidate(e.payload);
@@ -2907,6 +2940,8 @@ defineExpose({
   openScreenshotPermissions: openDesktopScreenshotPermissions,
   macCalendar: windows ? undefined : desktopMacCalendar,
   voiceSync: windows ? undefined : voiceSyncController.api,
+  directMedia: windows ? undefined : directMediaController.api,
+  syncDirectMediaOrigin: windows ? undefined : directMediaController.syncTrustedOrigin,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
         notes: uiMessage.value || "界面更新已就绪", message: uiMessage.value } : updater.state),
