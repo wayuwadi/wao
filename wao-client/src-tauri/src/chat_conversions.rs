@@ -625,4 +625,58 @@ mod tests {
         assert_eq!(list.len(), MAX_RECORDS);
         assert!(list.iter().all(|item| item["seq"].as_u64().unwrap() > 10));
     }
+
+    #[test]
+    fn preserves_orca_receipt_statuses_delivered_needs_you_done_and_failed() {
+        let db = test_db();
+        let profile = hash(b"acc\0wg");
+        let scope = r#"["acc","wg"]"#;
+        let statuses = ["delivered", "needs_you", "done", "failed"];
+
+        let records: Vec<Value> = statuses
+            .iter()
+            .enumerate()
+            .map(|(idx, status)| {
+                json!({
+                    "roomId": "room_1",
+                    "joinedSeq": 0,
+                    "seq": 100 + idx as u64,
+                    "kind": "orca",
+                    "targetId": format!("disp_{idx}"),
+                    "creatorId": "wg",
+                    "creatorName": "娃哥",
+                    "status": status,
+                    "targetStatus": status,
+                    "createdAt": format!("2026-12-29T10:0{idx}:00Z"),
+                    "pendingSync": false
+                })
+            })
+            .collect();
+
+        let (upserted, _) = update(
+            &db,
+            &profile,
+            &json!({ "scope": scope, "op": "upsert", "records": records }),
+        )
+        .unwrap();
+        let arr = upserted.as_array().unwrap();
+        assert_eq!(arr.len(), statuses.len());
+        for (idx, status) in statuses.iter().enumerate() {
+            assert_eq!(arr[idx]["status"], *status);
+            assert_eq!(arr[idx]["targetStatus"], *status);
+        }
+
+        let (synced, _) = update(
+            &db,
+            &profile,
+            &json!({ "scope": scope, "op": "sync" }),
+        )
+        .unwrap();
+        let synced_arr = synced.as_array().unwrap();
+        assert_eq!(synced_arr.len(), statuses.len());
+        for (idx, status) in statuses.iter().enumerate() {
+            assert_eq!(synced_arr[idx]["status"], *status);
+            assert_eq!(synced_arr[idx]["targetStatus"], *status);
+        }
+    }
 }
