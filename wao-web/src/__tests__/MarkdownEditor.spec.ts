@@ -1640,19 +1640,21 @@ describe('MarkdownEditor（所见即所得）', () => {
     w.unmount()
   })
 
-  it('高级插入菜单覆盖四类提示块、公式、图表与双三栏，并提供快捷键帮助', async () => {
+  it('高级插入菜单收口提示块为 1 项并覆盖公式、图表与双三栏，并提供快捷键帮助', async () => {
     const w = await mountEditor({ modelValue: '', allowH1: true, advanced: true })
     const instance = w.vm as unknown as { slashActions: { id: string }[] }
     const ids = instance.slashActions.map((item) => item.id)
     expect(ids).toEqual(expect.arrayContaining([
-      'callout-info', 'callout-success', 'callout-warning', 'callout-danger',
+      'callout',
       'math-inline', 'math-block', 'diagram-flowchart', 'diagram-sequence', 'diagram-mindmap',
       'columns-2',
     ]))
+    expect(ids.filter((id) => id.startsWith('callout'))).toEqual(['callout'])
 
     await w.get('button[title^="快捷键帮助"]').trigger('click')
     expect(w.get('.shortcut-dialog').text()).toContain('Ctrl/⌘ + F')
     expect(w.get('.shortcut-dialog').text()).toContain('插入内容块')
+    expect(w.get('.shortcut-dialog').text()).toContain('Option/Alt + ↑ / ↓')
     w.unmount()
   })
 
@@ -2279,9 +2281,13 @@ describe('MarkdownEditor（所见即所得）', () => {
     expect(w.findAllComponents(BubbleMenu)[0]!.props('pluginKey')).toBe('documentSelectionMenu')
     expect(document.querySelector('[aria-label="添加到待办"]')).not.toBeNull()
     expect(document.querySelector('[aria-label="润色选中文字"]')).not.toBeNull()
-    const selectionHighlight = document.querySelector<HTMLButtonElement>('[aria-label="高亮背景颜色"]')
-    expect(selectionHighlight).not.toBeNull()
-    selectionHighlight!.click()
+    const selectionColor = document.querySelector<HTMLButtonElement>('[aria-label="文字颜色与荧光高亮"]')
+    expect(selectionColor).not.toBeNull()
+    selectionColor!.click()
+    await nextTick()
+    const amberHighlight = document.querySelector<HTMLButtonElement>('[aria-label="高亮颜色 琥珀"]')
+    expect(amberHighlight).not.toBeNull()
+    amberHighlight!.click()
     expect(instance.editor.isActive('highlight')).toBe(true)
     const before = instance.editor.getJSON()
     await instance.addSelectionTask()

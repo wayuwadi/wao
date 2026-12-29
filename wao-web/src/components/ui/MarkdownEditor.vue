@@ -35,7 +35,7 @@ import { CommandManager, Extension, mergeAttributes, type Editor } from '@tiptap
 import { TableKit } from '@tiptap/extension-table'
 import { CellSelection } from '@tiptap/pm/tables'
 import { NodeSelection, TextSelection, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import NoteImageNavigator from '@/components/notes/NoteImageNavigator.vue'
 import { useImagePreviewRotation } from '@/composables/useImagePreviewRotation'
 import { notePreviewImages, type NotePreviewImage } from '@/utils/notePreviewImages'
@@ -46,8 +46,32 @@ import { imageResizeControls } from './imageResizeControls'
 import { imageToolbar } from './imageToolbar'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { Mathematics } from '@tiptap/extension-mathematics'
-import { Color, TextStyle } from '@tiptap/extension-text-style'
-import Highlight from '@tiptap/extension-highlight'
+import { TextStyle } from '@tiptap/extension-text-style'
+import {
+  DOC_HIGHLIGHT_COLORS,
+  DOC_PASTE_COLORS,
+  DOC_TEXT_COLORS,
+  ThemedColor,
+  ThemedHighlight,
+  docColorKey,
+  safeDocColor,
+  themedHighlightColor,
+  themedTextColor,
+} from './docPalette'
+import { looksLikeMarkdown, singleHttpUrl } from '@/utils/markdownPaste'
+import {
+  convertBlockType,
+  deleteBlock,
+  duplicateBlock,
+  getBlockMenuState,
+  isBlockGripClick,
+  moveBlock,
+  type BlockConvertType,
+  type BlockMenuState,
+  type PointerPoint,
+} from '@/utils/editorBlockActions'
+import BlockActionMenu from './BlockActionMenu.vue'
+import SelectionStylePanels, { type SelectionSubmenuKind } from './SelectionStylePanels.vue'
 import TextAlign from '@tiptap/extension-text-align'
 import Underline from '@tiptap/extension-underline'
 import { Details, DetailsContent, DetailsSummary } from '@tiptap/extension-details'
@@ -92,7 +116,7 @@ import { LIST_TYPES, listIndent } from '@/utils/listIndent'
 const HighlightedCodeBlock = CodeBlockLowlight.extend({
   addNodeView() { return VueNodeViewRenderer(CodeBlockNodeView) },
 })
-const PASTE_COLORS = new Set(['#1f2329', '#646a73', '#d83931', '#de7802', '#2ea121', '#245bdb', '#6425d0', '#fde2e2', '#feead2', '#d9f5d6', '#dbeafe', '#ede2fe'])
+const PASTE_COLORS = DOC_PASTE_COLORS
 
 /** Markdown 标题会裁掉开头空白；用安全实体保留行首缩进，节点结构不变。 */
 const IndentableHeading = Heading.extend({
@@ -150,7 +174,13 @@ function sanitizePastedHtml(source: string): string {
       const [rawName, rawValue] = declaration.split(':', 2)
       const name = rawName?.trim().toLowerCase()
       const value = rawValue?.trim().toLowerCase()
-      if ((name === 'color' || name === 'background-color') && value && PASTE_COLORS.has(value)) kept.push(`${name}:${value}`)
+      if ((name === 'color' || name === 'background-color') && value) {
+        if (PASTE_COLORS.has(value)) kept.push(`${name}:${value}`)
+        else {
+          const safe = safeDocColor(value)
+          if (safe && safe.startsWith('var(--wao-doc-')) kept.push(`${name}:${safe}`)
+        }
+      }
       if (name === 'text-align' && ['left', 'center', 'right'].includes(value ?? '')) kept.push(`${name}:${value}`)
     }
     if (kept.length) element.setAttribute('style', kept.join(';'))
@@ -235,6 +265,8 @@ const props = withDefaults(
     hideToolbar?: boolean
     /** 禁用划词时弹出的浮动格式与选区操作条。 */
     disableSelectionMenu?: boolean
+    /** 划词浮条优先方向：知识库默认向下避让顶栏，小记可向上避让底部发布按钮。 */
+    selectionMenuPlacement?: 'bottom' | 'top'
     /** 宿主在自己的操作栏显示字数时，避免编辑器重复占用一行。 */
     hideImageButton?: boolean
     hideCharacterCount?: boolean
@@ -271,6 +303,7 @@ const props = withDefaults(
     compact: false,
     hideToolbar: false,
     disableSelectionMenu: false,
+    selectionMenuPlacement: 'bottom',
     hideCharacterCount: false,
     menuZIndex: 1000,
     toolbarTarget: null,
@@ -1276,8 +1309,8 @@ const editor = useEditor({
     WholeTableDeletion,
     Underline,
     TextStyle,
-    Color,
-    Highlight.configure({ multicolor: true }),
+    ThemedColor,
+    ThemedHighlight.configure({ multicolor: true }),
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     TableKit.configure({ table: false }),
     createDocumentTable(!!props.markdownLayout).configure({ resizable: true }),
@@ -1329,7 +1362,12 @@ const editor = useEditor({
       },
     },
     transformPastedHTML: sanitizePastedHtml,
-    handlePaste: (_view, event) => consumeImages(event.clipboardData),
+    handlePaste: (view, event) => {
+      if (consumeImages(event.clipboardData)) return true
+      if (handleUrlSelectionPaste(view, event)) return true
+      if (handleSmartMarkdownPaste(view, event)) return true
+      return false
+    },
     handleDrop: (view, event, _slice, moved) => {
       if (moved || view.dragging || props.readonly) return false
       const files = Array.from(event.dataTransfer?.files ?? [])
@@ -1402,6 +1440,7 @@ const editor = useEditor({
       emit('sketch-position', transaction.mapping.map(props.sketchPosition, -1))
     }
     if (transaction.docChanged) {
+      if (!applyingSmartPaste && smartPasteVisible.value) dismissSmartPasteBanner()
       if (applyingExternal) {
         if (metricsTimer != null) { clearTimeout(metricsTimer); metricsTimer = null }
         hasPendingMetrics = false
@@ -1469,26 +1508,159 @@ function focusImageReference(index: number) {
 }
 
 const selectionMenuEl = ref<HTMLElement | null>(null)
+const selectionStylePanels = ref<InstanceType<typeof SelectionStylePanels> | null>(null)
+const selectionBlockTrigger = ref<HTMLButtonElement | null>(null)
+const selectionColorTrigger = ref<HTMLButtonElement | null>(null)
+const selectionSubmenu = ref<SelectionSubmenuKind>(null)
+const selectionSubmenuAnchor = computed<HTMLElement | null>(() =>
+  selectionSubmenu.value === 'block'
+    ? selectionBlockTrigger.value
+    : selectionSubmenu.value === 'color'
+      ? selectionColorTrigger.value
+      : null,
+)
 const selectionImageAction = ref<InstanceType<typeof SelectionImageAction> | null>(null)
 const selectedText = ref('')
 const selectedCharacterCount = computed(() => countCharacters(selectedText.value))
 const selectionCanLink = ref(false)
 const selectionMenuParent = () => window.document.body
-const selectionMenuOptions = {
-  strategy: 'fixed' as const,
-  placement: 'bottom' as const,
-  offset: 8,
-  flip: {
-    fallbackPlacements: ['top' as const],
-    padding: { top: 96, right: 12, bottom: 12, left: 12 },
-  },
-  shift: {
-    padding: { top: 96, right: 12, bottom: 12, left: 12 },
-  },
+const editorBounds = ref<{ left: number; right: number; width: number } | null>(null)
+let editorBoundsObserver: ResizeObserver | null = null
+
+function syncEditorBounds() {
+  const el = shell.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0) return
+  const next = {
+    left: Math.round(rect.left),
+    right: Math.round(rect.right),
+    width: Math.round(rect.width),
+  }
+  const prev = editorBounds.value
+  if (
+    prev &&
+    Math.abs(prev.left - next.left) < 1 &&
+    Math.abs(prev.right - next.right) < 1 &&
+    Math.abs(prev.width - next.width) < 1
+  ) {
+    return
+  }
+  editorBounds.value = next
 }
+
+const selectionMenuMaxWidth = computed(() => {
+  const width = editorBounds.value?.width
+  if (!width) return undefined
+  const bounded = Math.max(220, width - 16)
+  return `min(560px, calc(100vw - 24px), ${bounded}px)`
+})
+const selectionMenuNarrowWrap = computed(
+  () => editorBounds.value != null && editorBounds.value.width < 460,
+)
+
+const selectionMenuOptions = computed(() => {
+  const preferTop = props.selectionMenuPlacement === 'top'
+  const padTop = preferTop ? 8 : 96
+  const padBottom = preferTop ? 64 : 8
+  const bounds = editorBounds.value
+  let boundary: { x: number; y: number; width: number; height: number } | undefined
+  if (bounds && typeof window !== 'undefined') {
+    const x = Math.max(0, bounds.left)
+    const right = Math.min(window.innerWidth, bounds.right)
+    if (right > x) {
+      boundary = { x, y: 0, width: right - x, height: window.innerHeight }
+    }
+  }
+  return {
+    strategy: 'fixed' as const,
+    placement: preferTop ? ('top' as const) : ('bottom' as const),
+    offset: 8,
+    flip: {
+      ...(boundary ? { boundary } : {}),
+      fallbackPlacements: [preferTop ? ('bottom' as const) : ('top' as const)],
+      padding: { top: padTop, right: 8, bottom: padBottom, left: 8 },
+    },
+    shift: {
+      ...(boundary ? { boundary } : {}),
+      padding: { top: padTop, right: 8, bottom: padBottom, left: 8 },
+    },
+  }
+})
 const selectionDismissed = ref(false)
+const selectionRevision = ref(0)
 const tableMenu = ref<{ x: number; y: number; ready: boolean } | null>(null)
 const tableMenuEl = ref<HTMLElement | null>(null)
+
+const activeSelectionBlockType = computed<BlockConvertType>(() => {
+  void selectionRevision.value
+  const e = editor.value
+  if (!e) return 'paragraph'
+  if (e.isActive('heading', { level: 1 })) return 'h1'
+  if (e.isActive('heading', { level: 2 })) return 'h2'
+  if (e.isActive('heading', { level: 3 })) return 'h3'
+  if (e.isActive('taskList')) return 'taskList'
+  if (e.isActive('bulletList')) return 'bulletList'
+  if (e.isActive('orderedList')) return 'orderedList'
+  if (e.isActive('blockquote')) return 'blockquote'
+  return 'paragraph'
+})
+
+const activeSelectionBlockLabel = computed(() => {
+  switch (activeSelectionBlockType.value) {
+    case 'h1': return 'H1'
+    case 'h2': return 'H2'
+    case 'h3': return 'H3'
+    case 'bulletList': return '列表'
+    case 'orderedList': return '编号'
+    case 'taskList': return '待办'
+    case 'blockquote': return '引用'
+    default: return '正文'
+  }
+})
+
+const activeSelectionTextColor = computed(() => {
+  void selectionRevision.value
+  const raw = editor.value?.getAttributes('textStyle')?.color
+  return typeof raw === 'string' && raw ? raw : null
+})
+const activeSelectionHighlightColor = computed(() => {
+  void selectionRevision.value
+  const raw = editor.value?.getAttributes('highlight')?.color
+  return typeof raw === 'string' && raw ? raw : null
+})
+const activeSelectionTextKey = computed(() => docColorKey(DOC_TEXT_COLORS, activeSelectionTextColor.value))
+const activeSelectionHighlightKey = computed(() => docColorKey(DOC_HIGHLIGHT_COLORS, activeSelectionHighlightColor.value))
+const selectionColorPreviewStyle = computed(() => ({
+  color: activeSelectionTextColor.value ? themedTextColor(activeSelectionTextColor.value) : undefined,
+  backgroundColor: activeSelectionHighlightColor.value ? themedHighlightColor(activeSelectionHighlightColor.value) : undefined,
+}))
+
+function toggleSelectionSubmenu(kind: Exclude<SelectionSubmenuKind, null>) {
+  selectionSubmenu.value = selectionSubmenu.value === kind ? null : kind
+}
+
+function applySelectionBlockType(type: BlockConvertType) {
+  const e = editor.value
+  selectionSubmenu.value = null
+  if (!e || props.readonly) return
+  convertBlockType(e, type)
+  e.commands.focus()
+}
+
+function applySelectionTextColor(value: string | null) {
+  const e = editor.value
+  if (!e || props.readonly) return
+  if (value) e.chain().focus().setColor(value).run()
+  else e.chain().focus().unsetColor().run()
+}
+
+function applySelectionHighlightColor(value: string | null) {
+  const e = editor.value
+  if (!e || props.readonly) return
+  if (value) e.chain().focus().setHighlight({ color: value }).run()
+  else e.chain().focus().unsetHighlight().run()
+}
 
 function multipleCells(e: Editor) {
   const selection = e.state.selection
@@ -1511,6 +1683,7 @@ const tableActions: { command: TableCommand; label: string; icon: string; danger
 ]
 
 function hideSelectionMenu() {
+  selectionSubmenu.value = null
   selectionDismissed.value = true
   editor.value?.commands.setMeta('documentSelectionMenu', 'hide')
 }
@@ -1595,12 +1768,24 @@ function preserveTableSelection(event: MouseEvent) {
 
 /** 所有文字与块操作共享一个浮层，图片使用互斥的尺寸编辑器。 */
 function shouldShowSelection({ editor: e, from, to, state }: MenuContext) {
-  if (props.readonly || props.disableSelectionMenu || selectionDismissed.value || tableMenu.value || e.isActive('image') || linkDialog.value || polishDialog.value || slashOpen.value || findOpen.value) return false
-  if (!e.isFocused && !selectionMenuEl.value?.contains(document.activeElement)) return false
+  syncEditorBounds()
+  if (props.readonly || props.disableSelectionMenu || selectionDismissed.value || tableMenu.value || blockMenuOpen.value || e.isActive('image') || linkDialog.value || polishDialog.value || slashOpen.value || findOpen.value) {
+    selectionSubmenu.value = null
+    return false
+  }
+  const activeEl = document.activeElement
+  if (!e.isFocused && !selectionMenuEl.value?.contains(activeEl) && !selectionStylePanels.value?.contains(activeEl)) {
+    selectionSubmenu.value = null
+    return false
+  }
   if (e.state.selection instanceof CellSelection) return props.advanced && multipleCells(e)
-  if (e.isActive('codeBlock') || (e.isActive('table') && from === to)) return false
+  if (e.isActive('codeBlock') || (e.isActive('table') && from === to)) {
+    selectionSubmenu.value = null
+    return false
+  }
   if (hoveredLink.value && from === to && e.isActive('link')) return false
   const text = from !== to && state.doc.textBetween(from, to, '\n').trim().length > 0
+  if (!text) selectionSubmenu.value = null
   return text || (props.linkControls && e.isActive('link'))
 }
 
@@ -1941,6 +2126,7 @@ function changeImageRow(join: boolean) {
 }
 
 function syncSelectionControls(e: Editor) {
+  selectionRevision.value++
   const { from, to } = e.state.selection
   selectedText.value = from === to || e.state.selection instanceof CellSelection ? '' : e.state.doc.textBetween(from, to, '\n').trim()
   selectionCanLink.value = shouldShowLink({ editor: e, from, to, state: e.state })
@@ -2515,18 +2701,264 @@ const imagePicker = ref<HTMLInputElement | null>(null)
 const filePicker = ref<HTMLInputElement | null>(null)
 const blockPosition = ref(-1)
 const blockHeadingLevel = ref<number | null>(null)
+const blockGripEl = ref<HTMLElement | null>(null)
+const blockMenuOpen = ref(false)
+const blockMenuPos = ref(-1)
+const blockMenuState = ref<BlockMenuState | null>(null)
+let blockGripDown: PointerPoint | null = null
+let blockGripDragging = false
+let blockGripSuppressClick = false
+
 function onBlockNodeChange({ node, pos }: { node: { type?: { name?: string }; attrs?: { level?: number } } | null; pos: number }) {
+  if (blockMenuOpen.value) return
   blockPosition.value = pos
   blockHeadingLevel.value = node?.type?.name === 'heading' && typeof node.attrs?.level === 'number'
     ? node.attrs.level
     : null
 }
+
+function onBlockDragStart() {
+  blockGripDragging = true
+  blockGripSuppressClick = true
+  closeBlockMenu(false)
+}
+
+function onBlockDragEnd() {
+  blockGripDragging = false
+  blockGripDown = null
+}
+
+function onBlockGripPointerDown(event: PointerEvent) {
+  if (event.button !== 0 || props.readonly) return
+  blockGripDragging = false
+  blockGripSuppressClick = false
+  blockGripDown = { x: event.clientX, y: event.clientY }
+}
+
+function onBlockGripPointerUp(event: PointerEvent) {
+  if (event.button !== 0 || props.readonly) return
+  const down = blockGripDown
+  blockGripDown = null
+  if (blockGripDragging || !isBlockGripClick(down, { x: event.clientX, y: event.clientY })) {
+    blockGripSuppressClick = true
+    return
+  }
+  blockGripSuppressClick = false
+}
+
+function onBlockGripClick(event: MouseEvent) {
+  if (props.readonly) return
+  if (blockGripSuppressClick || blockGripDragging) {
+    blockGripSuppressClick = false
+    return
+  }
+  event.stopPropagation()
+  if (blockMenuOpen.value) {
+    closeBlockMenu(false)
+    return
+  }
+  openBlockMenu()
+}
+
+function openBlockMenu() {
+  const e = editor.value
+  if (!e || props.readonly || blockPosition.value < 0) return
+  const state = getBlockMenuState(e, blockPosition.value)
+  if (!state) return
+  slashOpen.value = false
+  closeTableMenu()
+  hideSelectionMenu()
+  blockMenuPos.value = state.pos
+  blockMenuState.value = state
+  blockMenuOpen.value = true
+  e.commands.setMeta('lockDragHandle', true)
+}
+
+function closeBlockMenu(restoreEditorFocus = false) {
+  if (!blockMenuOpen.value) return
+  blockMenuOpen.value = false
+  blockMenuState.value = null
+  blockMenuPos.value = -1
+  editor.value?.commands.setMeta('lockDragHandle', false)
+  if (restoreEditorFocus) editor.value?.commands.focus()
+}
+
+function onBlockMenuConvert(type: BlockConvertType) {
+  const e = editor.value
+  const pos = blockMenuPos.value
+  closeBlockMenu(false)
+  if (!e || pos < 0) return
+  convertBlockType(e, type, pos)
+  e.commands.focus()
+}
+
+function onBlockMenuDuplicate() {
+  const e = editor.value
+  const pos = blockMenuPos.value
+  closeBlockMenu(false)
+  if (!e || pos < 0) return
+  duplicateBlock(e, pos)
+  e.commands.focus()
+}
+
+function onBlockMenuMove(direction: -1 | 1) {
+  const e = editor.value
+  const pos = blockMenuPos.value
+  closeBlockMenu(false)
+  if (!e || pos < 0) return
+  moveBlock(e, direction, pos)
+  e.commands.focus()
+}
+
+function onBlockMenuDelete() {
+  const e = editor.value
+  const pos = blockMenuPos.value
+  closeBlockMenu(false)
+  if (!e || pos < 0) return
+  deleteBlock(e, pos)
+  e.commands.focus()
+}
+
+// ---- D1 纯文本 Markdown 智能粘贴与 4 秒「改回纯文本」胶囊 ----
+const SMART_PASTE_DURATION_MS = 4000
+const smartPasteVisible = ref(false)
+let smartPasteTimer: ReturnType<typeof setTimeout> | null = null
+let smartPasteRemaining = SMART_PASTE_DURATION_MS
+let smartPasteStartedAt = 0
+let applyingSmartPaste = false
+
+function clearSmartPasteTimer() {
+  if (smartPasteTimer != null) {
+    clearTimeout(smartPasteTimer)
+    smartPasteTimer = null
+  }
+}
+
+function dismissSmartPasteBanner() {
+  clearSmartPasteTimer()
+  smartPasteVisible.value = false
+  smartPasteRemaining = SMART_PASTE_DURATION_MS
+}
+
+function startSmartPasteTimer(ms = SMART_PASTE_DURATION_MS) {
+  clearSmartPasteTimer()
+  smartPasteRemaining = ms
+  smartPasteStartedAt = Date.now()
+  smartPasteTimer = setTimeout(() => {
+    smartPasteVisible.value = false
+    smartPasteTimer = null
+  }, ms)
+}
+
+function pauseSmartPasteTimer() {
+  if (!smartPasteVisible.value || smartPasteTimer == null) return
+  const elapsed = Date.now() - smartPasteStartedAt
+  smartPasteRemaining = Math.max(300, smartPasteRemaining - elapsed)
+  clearSmartPasteTimer()
+}
+
+function resumeSmartPasteTimer() {
+  if (!smartPasteVisible.value || smartPasteTimer != null) return
+  startSmartPasteTimer(smartPasteRemaining)
+}
+
+function revertSmartPaste() {
+  const e = editor.value
+  dismissSmartPasteBanner()
+  if (!e || e.isDestroyed || props.readonly) return
+  e.chain().focus().undo().run()
+}
+
+function handleUrlSelectionPaste(view: Editor['view'], event: ClipboardEvent): boolean {
+  const e = editor.value
+  if (!e || props.readonly || e.isActive('codeBlock') || e.isActive('code')) return false
+  const { selection } = view.state
+  if (!(selection instanceof TextSelection) || selection.empty) return false
+  const selected = view.state.doc.textBetween(selection.from, selection.to, '').trim()
+  if (!selected) return false
+  const plain = event.clipboardData?.getData('text/plain') ?? ''
+  const url = singleHttpUrl(plain)
+  if (!url) return false
+  event.preventDefault()
+  view.dispatch(closeHistory(view.state.tr))
+  e.chain().focus().setLink({ href: url }).run()
+  view.dispatch(closeHistory(e.state.tr))
+  return true
+}
+
+function handleSmartMarkdownPaste(view: Editor['view'], event: ClipboardEvent): boolean {
+  const e = editor.value
+  if (!e || props.readonly || !e.markdown) return false
+  if (e.isActive('codeBlock') || e.isActive('code')) return false
+  const dt = event.clipboardData
+  if (!dt) return false
+  // 仅当剪贴板为纯文本（不含富 text/html）且命中明确 Markdown 结构特征时接管。
+  if ((dt.getData('text/html') ?? '').trim()) return false
+  const raw = dt.getData('text/plain') ?? ''
+  if (!looksLikeMarkdown(raw)) return false
+
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  const parsed = e.markdown.parse(normalized) as RichDocNode | null
+  if (!parsed || !Array.isArray(parsed.content) || !parsed.content.length) return false
+
+  event.preventDefault()
+  applyingSmartPaste = true
+  try {
+    const { from, to } = view.state.selection
+    // 第一步：先以纯文本落盘并关闭历史边界，保证单步 Cmd/Ctrl+Z 可无损退回原纯文本。
+    view.dispatch(closeHistory(view.state.tr))
+    let plainTr = e.state.tr
+    if (!normalized.includes('\n')) {
+      plainTr = plainTr.insertText(normalized, from, to)
+    } else {
+      const paragraphType = e.state.schema.nodes.paragraph
+      if (!paragraphType) return false
+      const paragraphs = normalized.split('\n').map((line) =>
+        paragraphType.create(null, line ? e.state.schema.text(line) : undefined),
+      )
+      plainTr = plainTr.replaceRange(from, to, new Slice(Fragment.from(paragraphs), 1, 1))
+    }
+    const plainFrom = from
+    const plainTo = plainTr.mapping.map(to, 1)
+    view.dispatch(plainTr)
+
+    // 第二步：独立历史边界，将刚插入的纯文本区间替换为 Markdown 富文本结构。
+    view.dispatch(closeHistory(e.state.tr))
+    const singleParagraph =
+      parsed.content.length === 1 && parsed.content[0]?.type === 'paragraph'
+    const richContent = singleParagraph
+      ? (parsed.content[0]?.content ?? [])
+      : parsed.content
+    e.chain().focus().insertContentAt({ from: plainFrom, to: plainTo }, richContent).run()
+    view.dispatch(closeHistory(e.state.tr))
+
+    smartPasteVisible.value = true
+    startSmartPasteTimer(SMART_PASTE_DURATION_MS)
+  } finally {
+    applyingSmartPaste = false
+  }
+  return true
+}
 const blockInsertPosition = ref<number | null>(null)
 const slashOpen = ref(false)
 const slashMenuEl = ref<HTMLElement | null>(null)
+const slashOptionsEl = ref<HTMLElement | null>(null)
+const slashCanScrollDown = ref(false)
 const slashSearchInput = ref<HTMLInputElement | null>(null)
 const slashMenuId = `editor-slash-${component?.uid ?? 'menu'}`
 const slashPosition = ref({ left: '12px', top: '12px', maxHeight: '360px' })
+
+function syncSlashScrollCue() {
+  const el = slashOptionsEl.value
+  if (!el || !slashOpen.value) {
+    slashCanScrollDown.value = false
+    return
+  }
+  slashCanScrollDown.value =
+    el.scrollHeight > el.clientHeight + 2 &&
+    el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
 function positionSlashMenu(anchor?: HTMLElement) {
   const e = editor.value
   if (!e) return
@@ -2537,12 +2969,66 @@ function positionSlashMenu(anchor?: HTMLElement) {
   const width = Math.min(340, window.innerWidth - 24)
   const below = window.innerHeight - rect.bottom - 20
   const above = rect.top - 20
-  const height = Math.max(48, Math.min(360, Math.max(below, above)))
+  const maxCap = props.compact ? 248 : 360
+  const height = Math.max(48, Math.min(maxCap, Math.max(below, above)))
   slashPosition.value = {
     left: `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`,
     top: `${Math.max(12, below >= height ? rect.bottom + 8 : rect.top - height - 8)}px`,
     maxHeight: `${height}px`,
   }
+}
+
+function dismissToolPalettes(event?: Event) {
+  const host = toolbarEl.value
+  if (!host) return
+  const target = event?.target as Node | null
+  host.querySelectorAll<HTMLDetailsElement>('details.tool-palette[open]').forEach((details) => {
+    if (event?.type === 'pointerdown' && target && details.contains(target)) return
+    details.open = false
+  })
+}
+
+function onToolPaletteToggle(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement | null
+  if (!details) return
+  const panel = details.querySelector<HTMLElement>(':scope > div')
+  if (!details.open) {
+    if (panel) {
+      panel.style.removeProperty('left')
+      panel.style.removeProperty('top')
+    }
+    return
+  }
+  // 展开一个工具栏色板时收起另一个，避免两个弹层互相叠盖。
+  const toolbar = details.closest('.advanced-toolbar')
+  toolbar?.querySelectorAll<HTMLDetailsElement>('details.tool-palette[open]').forEach((other) => {
+    if (other !== details) other.open = false
+  })
+  if (!panel) return
+  // 使用 fixed 定位脱离浮动工具栏的 overflow: auto 裁切，并严格夹紧在「容器 ∩ 视口」内。
+  const triggerRect = details.getBoundingClientRect()
+  const panelWidth = panel.offsetWidth || 248
+  const panelHeight = panel.offsetHeight || 46
+  const edge = 8
+  const containerRect = shell.value?.getBoundingClientRect()
+  const minLeft = containerRect && containerRect.width > 0
+    ? Math.max(edge, containerRect.left + edge)
+    : edge
+  const maxRight = containerRect && containerRect.width > 0
+    ? Math.min(window.innerWidth - edge, containerRect.right - edge)
+    : window.innerWidth - edge
+  const clampedLeft = Math.max(minLeft, Math.min(triggerRect.left, Math.max(minLeft, maxRight - panelWidth)))
+  const spaceBelow = window.innerHeight - triggerRect.bottom - edge
+  const top = spaceBelow < panelHeight + 6 && triggerRect.top > panelHeight + edge + 6
+    ? triggerRect.top - panelHeight - 6
+    : triggerRect.bottom + 6
+  panel.style.left = `${Math.round(clampedLeft)}px`
+  panel.style.top = `${Math.round(top)}px`
+}
+
+function closeToolPaletteFromEvent(event: Event) {
+  const details = (event.currentTarget as HTMLElement | null)?.closest('details.tool-palette') as HTMLDetailsElement | null
+  if (details) details.open = false
 }
 function dismissSlashMenu(event: Event) {
   if (!slashOpen.value) return
@@ -2604,8 +3090,8 @@ interface PendingUpload { id: string; file: File; inlineImage: boolean; state: '
 const pendingUploads = ref<PendingUpload[]>([])
 const pendingFileUploads = computed(() => pendingUploads.value.filter(item => !item.inlineImage))
 const fileUploadAnchors = new Map<string, { editor: Editor; resolve: (release?: boolean) => number | null }>()
-const COLOR_OPTIONS = ['#1f2329', '#646a73', '#d83931', '#de7802', '#2ea121', '#245bdb', '#6425d0']
-const HIGHLIGHT_OPTIONS = ['#fde2e2', '#feead2', '#d9f5d6', '#dbeafe', '#ede2fe']
+const COLOR_OPTIONS = DOC_TEXT_COLORS
+const HIGHLIGHT_OPTIONS = DOC_HIGHLIGHT_COLORS
 
 interface SlashAction {
   id: string
@@ -3017,10 +3503,7 @@ const slashActions = computed<SlashAction[]>(() => [
   { id: 'number', label: '有序列表', hint: '步骤清单', icon: 'ri-list-ordered-2', shortcut: '/yxlb', keywords: 'yxlb lb liebiao ol list', run: () => editor.value?.chain().focus().toggleOrderedList().run() },
   { id: 'task', label: '任务列表', hint: '可勾选事项', icon: 'ri-list-check-3', shortcut: '/db', keywords: 'rwlb db todo daiban check', run: toggleTaskList },
   { id: 'quote', label: '引用', hint: '引用一段文字', icon: 'ri-double-quotes-l', shortcut: '/yy', keywords: 'yy yinyong blockquote', run: () => editor.value?.chain().focus().toggleBlockquote().run() },
-  { id: 'callout-info', label: '信息提示块', hint: '补充说明与背景', icon: 'ri-information-line', shortcut: '/ts', keywords: 'xxts ts tishikuai callout info', run: () => insertCallout('info'), full: true },
-  { id: 'callout-success', label: '成功提示块', hint: '已完成或推荐做法', icon: 'ri-checkbox-circle-line', shortcut: '/cgts', keywords: 'cgts ts tishikuai callout success', run: () => insertCallout('success'), full: true },
-  { id: 'callout-warning', label: '警告提示块', hint: '风险与注意事项', icon: 'ri-alert-line', shortcut: '/jgts', keywords: 'jgts ts tishikuai callout warning', run: () => insertCallout('warning'), full: true },
-  { id: 'callout-danger', label: '危险提示块', hint: '高风险或禁止事项', icon: 'ri-error-warning-line', shortcut: '/wxts', keywords: 'wxts ts tishikuai callout danger', run: () => insertCallout('danger'), full: true },
+  { id: 'callout', label: '提示块', hint: '高亮提示 · 点击图标切换 4 种语义色', icon: 'ri-lightbulb-flash-line', shortcut: '/ts', keywords: 'ts xxts cgts jgts wxts tishikuai callout info success warning danger', run: () => insertCallout('info'), full: true },
   { id: 'table', label: '表格', hint: '3 × 3 可调整表格', icon: 'ri-table-2', shortcut: '/bg', keywords: 'bg biaoge table', run: insertTable, full: true },
   { id: 'code', label: '代码块', hint: '代码编辑 · 语言、高亮与复制', icon: 'ri-code-box-line', shortcut: '/dm', keywords: 'dm dmk daima code', run: () => editor.value?.chain().focus().toggleCodeBlock().run() },
   { id: 'math-inline', label: '行内公式', hint: 'LaTeX 行内公式', icon: 'ri-functions', shortcut: '/gs', keywords: 'hngs gs gongshi math latex', run: () => insertMath(false), full: true },
@@ -3050,6 +3533,7 @@ const filteredSlashActions = computed(() => {
 })
 
 watch([slashOpen, slashIndex, filteredSlashActions], () => nextTick(() => {
+  syncSlashScrollCue()
   const current = editor.value
   if (!current || current.isDestroyed) return
   const body = current.view.dom
@@ -3158,8 +3642,23 @@ function toggleInsertMenu(event?: MouseEvent) {
 }
 
 function onEditorKeydown(event: KeyboardEvent) {
-  if (event.isComposing || composing.value) return
+  if (event.isComposing || composing.value || event.keyCode === 229) return
   if (onSlashKeydown(event)) return
+  const activeEditor = editor.value
+  if (!props.readonly && activeEditor) {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault()
+      event.stopPropagation()
+      moveBlock(activeEditor, event.key === 'ArrowUp' ? -1 : 1)
+      return
+    }
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
+      event.preventDefault()
+      event.stopPropagation()
+      duplicateBlock(activeEditor)
+      return
+    }
+  }
   const imageEditor = editor.value
   if (props.imageContextControls && !props.readonly && imageEditor?.state.selection instanceof NodeSelection && imageEditor.isActive('image')) {
     if (props.imageReferences && ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) {
@@ -3186,6 +3685,25 @@ function onEditorKeydown(event: KeyboardEvent) {
     imageMenuRequested.value = true
   }
   if (event.key === 'Escape') {
+    if (selectionSubmenu.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      selectionSubmenu.value = null
+      editor.value?.commands.focus()
+      return
+    }
+    if (blockMenuOpen.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeBlockMenu(true)
+      return
+    }
+    if (smartPasteVisible.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      dismissSmartPasteBanner()
+      return
+    }
     if (linkDialog.value || tableMenu.value || findOpen.value || helpOpen.value || toolbarOverflowOpen.value) {
       event.preventDefault()
       event.stopPropagation()
@@ -3253,6 +3771,9 @@ function onToolbarKeydown(event: KeyboardEvent) {
 
 function dismissTransientUi() {
   if (previewImage.value) { previewImage.value = null; return true }
+  if (selectionSubmenu.value) { selectionSubmenu.value = null; return true }
+  if (blockMenuOpen.value) { closeBlockMenu(true); return true }
+  if (smartPasteVisible.value) { dismissSmartPasteBanner(); return true }
   const selectedText = !!editor.value && !editor.value.state.selection.empty && !editor.value.isActive('image') && !selectionDismissed.value
   if (!tableMenu.value && !selectedText && !slashOpen.value && !findOpen.value && !helpOpen.value && !imageMenu.value) return false
   closeTableMenu(); hideSelectionMenu()
@@ -3452,6 +3973,9 @@ function runOverflowTool(item: ToolbarTrailingItem) {
 watch([toolbarEl, () => props.toolbarTarget], ([el, target]) => {
   toolbarResizeObserver?.disconnect()
   toolbarResizeObserver = null
+  editorBoundsObserver?.disconnect()
+  editorBoundsObserver = null
+  window.removeEventListener('resize', syncEditorBounds)
   if (toolbarMeasureFrame) {
     cancelAnimationFrame(toolbarMeasureFrame)
     toolbarMeasureFrame = 0
@@ -3478,9 +4002,17 @@ watch(() => toolbarTrailingItems.value.length, () => {
 watch(() => props.peers, scheduleMeasure, { deep: true })
 onMounted(() => {
   scheduleMeasure()
+  syncEditorBounds()
+  if (typeof ResizeObserver !== 'undefined' && shell.value) {
+    editorBoundsObserver = new ResizeObserver(() => syncEditorBounds())
+    editorBoundsObserver.observe(shell.value)
+  }
+  window.addEventListener('resize', syncEditorBounds)
   window.addEventListener('resize', scheduleMeasure)
   window.addEventListener('resize', measureToolbarOverflow)
   document.addEventListener('pointerdown', dismissToolbarOverflow, true)
+  document.addEventListener('pointerdown', dismissToolPalettes, true)
+  window.addEventListener('resize', dismissToolPalettes)
   document.addEventListener('pointerdown', dismissSlashMenu, true)
   document.addEventListener('scroll', dismissSlashMenu, true)
   window.addEventListener('resize', dismissSlashMenu)
@@ -3858,6 +4390,8 @@ watch(
   (ro, wasReadonly) => {
     if (ro && !wasReadonly) flushPendingUpdate(true)
     closeTableMenu()
+    closeBlockMenu(false)
+    dismissSmartPasteBanner()
     if (ro) { slashOpen.value = false; slashFromInput.value = false; blockInsertPosition.value = null }
     editor.value?.setEditable(!ro, false)
     editor.value?.view.dom.setAttribute('aria-readonly', String(ro))
@@ -3871,15 +4405,21 @@ onBeforeUnmount(() => {
   clearUploadedLocalImagePreviews()
   toolbarResizeObserver?.disconnect()
   toolbarResizeObserver = null
+  editorBoundsObserver?.disconnect()
+  editorBoundsObserver = null
+  window.removeEventListener('resize', syncEditorBounds)
   if (toolbarMeasureFrame) {
     cancelAnimationFrame(toolbarMeasureFrame)
     toolbarMeasureFrame = 0
   }
   clearTimeout(findTimer)
+  clearSmartPasteTimer()
   searchCache = null
   window.removeEventListener('resize', scheduleMeasure)
   window.removeEventListener('resize', measureToolbarOverflow)
   document.removeEventListener('pointerdown', dismissToolbarOverflow, true)
+  document.removeEventListener('pointerdown', dismissToolPalettes, true)
+  window.removeEventListener('resize', dismissToolPalettes)
   document.removeEventListener('pointerdown', dismissSlashMenu, true)
   document.removeEventListener('scroll', dismissSlashMenu, true)
   window.removeEventListener('resize', dismissSlashMenu)
@@ -3957,8 +4497,8 @@ onBeforeUnmount(() => {
         />
         <button type="button" title="粗体" :class="{ active: editor.isActive('bold') }" :aria-pressed="editor.isActive('bold')" @click="editor.chain().focus().toggleBold().run()" aria-label="粗体"><i class="ri-bold" aria-hidden="true"></i></button>
         <button type="button" title="斜体" :class="{ active: editor.isActive('italic') }" :aria-pressed="editor.isActive('italic')" @click="editor.chain().focus().toggleItalic().run()" aria-label="斜体"><i class="ri-italic" aria-hidden="true"></i></button>
-        <details class="tool-palette"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div><button v-for="color in COLOR_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`文字颜色 ${color}`" @click="editor.chain().focus().setColor(color).run()"></button></div></details>
-        <details class="tool-palette"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div><button v-for="color in HIGHLIGHT_OPTIONS" :key="color" type="button" :style="{ background: color }" :aria-label="`高亮颜色 ${color}`" @click="editor.chain().focus().toggleHighlight({ color }).run()"></button></div></details>
+        <details class="tool-palette" @toggle="onToolPaletteToggle"><summary title="文字颜色" aria-label="文字颜色"><i class="ri-font-color" aria-hidden="true"></i></summary><div role="group" aria-label="6 色柔和文字"><button type="button" class="tool-swatch tool-swatch-text" :class="{ active: activeSelectionTextKey === null }" title="默认文字色" aria-label="默认文字色" :aria-pressed="activeSelectionTextKey === null" @click="editor.chain().focus().unsetColor().run(); closeToolPaletteFromEvent($event)">A</button><button v-for="item in COLOR_OPTIONS" :key="item.key" type="button" class="tool-swatch tool-swatch-text" :class="{ active: activeSelectionTextKey === item.key }" :style="{ color: `var(${item.token})` }" :title="`文字：${item.label}`" :aria-label="`文字颜色 ${item.label}`" :aria-pressed="activeSelectionTextKey === item.key" @click="editor.chain().focus().setColor(item.value).run(); closeToolPaletteFromEvent($event)">A</button></div></details>
+        <details class="tool-palette" @toggle="onToolPaletteToggle"><summary title="高亮颜色" aria-label="高亮颜色"><i class="ri-mark-pen-line" aria-hidden="true"></i></summary><div role="group" aria-label="6 色柔和荧光高亮"><button type="button" class="tool-swatch tool-swatch-hl is-none" :class="{ active: activeSelectionHighlightKey === null }" title="清除高亮" aria-label="清除高亮" :aria-pressed="activeSelectionHighlightKey === null" @click="editor.chain().focus().unsetHighlight().run(); closeToolPaletteFromEvent($event)"><i class="ri-prohibited-2-line" aria-hidden="true"></i></button><button v-for="item in HIGHLIGHT_OPTIONS" :key="item.key" type="button" class="tool-swatch tool-swatch-hl" :class="{ active: activeSelectionHighlightKey === item.key }" :style="{ backgroundColor: `var(${item.token})` }" :title="`高亮：${item.label}`" :aria-label="`高亮颜色 ${item.label}`" :aria-pressed="activeSelectionHighlightKey === item.key" @click="editor.chain().focus().toggleHighlight({ color: item.value }).run(); closeToolPaletteFromEvent($event)"><span aria-hidden="true">A</span></button></div></details>
         <span v-if="visibleTrailingTools.length" class="tool-sep"></span>
       </div>
       <button v-for="item in visibleTrailingTools" :key="item.id" type="button" :title="item.title" :aria-label="item.ariaLabel" :class="{ active: item.active }" :aria-pressed="item.ariaPressed" :aria-expanded="item.ariaExpanded" :aria-controls="item.ariaControls" @mousedown="item.preventMouseDown ? $event.preventDefault() : undefined" @click="item.run()">
@@ -4025,14 +4565,16 @@ onBeforeUnmount(() => {
           :should-show="shouldShowSelection"
           :options="selectionMenuOptions"
         >
-          <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="hideSelectionMenu(); editor.commands.focus()">
+          <div ref="selectionMenuEl" class="selection-menu" :class="{ 'link-actions': linkSelectionActive, 'is-narrow-wrap': selectionMenuNarrowWrap }" :style="{ maxWidth: selectionMenuMaxWidth }" role="toolbar" :aria-label="multipleCells(editor) ? '选中单元格操作' : '选中文字操作'" @keydown.esc="if (selectionSubmenu) { selectionSubmenu = null } else { hideSelectionMenu() }; editor.commands.focus()">
             <template v-if="advanced && selectedText && !linkSelectionActive">
+            <button ref="selectionBlockTrigger" type="button" class="selection-block-trigger" title="切换段落或标题类型" aria-label="切换段落或标题类型" aria-haspopup="menu" :aria-expanded="selectionSubmenu === 'block'" @mousedown.prevent @click="toggleSelectionSubmenu('block')"><span>{{ activeSelectionBlockLabel }}</span><i class="ri-arrow-down-s-line" aria-hidden="true"></i></button>
+            <span class="selection-divider" aria-hidden="true"></span>
             <button type="button" title="粗体" aria-label="粗体" :aria-pressed="editor.isActive('bold')" @mousedown.prevent @click="editor.chain().focus().toggleBold().run()"><i class="ri-bold" aria-hidden="true"></i></button>
             <button type="button" title="斜体" aria-label="斜体" :aria-pressed="editor.isActive('italic')" @mousedown.prevent @click="editor.chain().focus().toggleItalic().run()"><i class="ri-italic" aria-hidden="true"></i></button>
             <button type="button" title="下划线" aria-label="下划线" :aria-pressed="editor.isActive('underline')" @mousedown.prevent @click="editor.chain().focus().toggleUnderline().run()"><i class="ri-underline" aria-hidden="true"></i></button>
             <button type="button" title="删除线" aria-label="删除线" :aria-pressed="editor.isActive('strike')" @mousedown.prevent @click="editor.chain().focus().toggleStrike().run()"><i class="ri-strikethrough" aria-hidden="true"></i></button>
             <button type="button" title="行内代码" aria-label="行内代码" :aria-pressed="editor.isActive('code')" @mousedown.prevent @click="editor.chain().focus().toggleCode().run()"><i class="ri-code-line" aria-hidden="true"></i></button>
-            <button type="button" class="selection-highlight" title="高亮背景颜色" aria-label="高亮背景颜色" :aria-pressed="editor.isActive('highlight')" @mousedown.prevent @click="editor.chain().focus().toggleHighlight({ color: '#fde2e2' }).run()"><i class="ri-mark-pen-line" aria-hidden="true"></i></button>
+            <button ref="selectionColorTrigger" type="button" class="selection-color-trigger" title="文字颜色与荧光高亮" aria-label="文字颜色与荧光高亮" aria-haspopup="dialog" :aria-expanded="selectionSubmenu === 'color'" :aria-pressed="Boolean(activeSelectionTextKey || activeSelectionHighlightKey)" @mousedown.prevent @click="toggleSelectionSubmenu('color')"><span class="selection-color-glyph" :style="selectionColorPreviewStyle">A</span><i class="ri-arrow-down-s-line" aria-hidden="true"></i></button>
             <button type="button" title="清除格式" aria-label="清除格式"  @mousedown.prevent @click="clearFormatting"><i class="ri-format-clear" aria-hidden="true"></i></button>
             <span class="selection-divider" aria-hidden="true"></span>
             </template>
@@ -4050,6 +4592,21 @@ onBeforeUnmount(() => {
 
           </div>
         </BubbleMenu>
+        <SelectionStylePanels
+          ref="selectionStylePanels"
+          :kind="selectionSubmenu"
+          :anchor="selectionSubmenuAnchor"
+          :boundary-el="shell"
+          :z-index="menuZIndex + 2"
+          :allow-h1="allowH1"
+          :current-block-type="activeSelectionBlockType"
+          :active-text-key="activeSelectionTextKey"
+          :active-highlight-key="activeSelectionHighlightKey"
+          @close="selectionSubmenu = null"
+          @select-block="applySelectionBlockType"
+          @select-text-color="applySelectionTextColor"
+          @select-highlight-color="applySelectionHighlightColor"
+        />
       </div>
       <div v-if="editor && imageControls && !imageContextControls" class="bubble-menu-anchor">
         <BubbleMenu
@@ -4118,11 +4675,60 @@ onBeforeUnmount(() => {
         @mouseleave="scheduleHideHoveredLink(); scheduleHideTableQuickInsert()"
         @scroll.passive="hideHoveredLinkNow(); hideTableQuickInsertNow()"
       />
-      <DragHandle v-if="editor && advanced && !readonly" :editor="editor" :on-node-change="onBlockNodeChange" class="block-drag-handle" :data-heading-level="blockHeadingLevel || undefined">
+      <DragHandle
+        v-if="editor && advanced && !readonly"
+        :editor="editor"
+        :on-node-change="onBlockNodeChange"
+        :on-element-drag-start="onBlockDragStart"
+        :on-element-drag-end="onBlockDragEnd"
+        class="block-drag-handle"
+        :data-heading-level="blockHeadingLevel || undefined"
+      >
         <span v-if="blockHeadingLevel" class="block-heading-badge" aria-hidden="true">H{{ blockHeadingLevel }}</span>
         <button type="button" aria-label="在此块后插入内容" title="插入内容" @mousedown.prevent @click.stop="insertAtBlock"><i class="ri-add-line" aria-hidden="true"></i></button>
-        <span class="block-grip" title="拖动调整段落顺序" aria-hidden="true"><i class="ri-draggable"></i></span>
+        <span
+          ref="blockGripEl"
+          class="block-grip"
+          role="button"
+          tabindex="0"
+          aria-label="块操作菜单"
+          aria-haspopup="menu"
+          :aria-expanded="blockMenuOpen"
+          title="单击打开块操作菜单，拖动调整段落顺序"
+          @pointerdown="onBlockGripPointerDown"
+          @pointerup="onBlockGripPointerUp"
+          @click="onBlockGripClick"
+          @keydown.enter.prevent.stop="openBlockMenu"
+          @keydown.space.prevent.stop="openBlockMenu"
+        ><i class="ri-draggable" aria-hidden="true"></i></span>
       </DragHandle>
+      <BlockActionMenu
+        v-if="blockMenuOpen && blockGripEl && blockMenuState && !readonly"
+        :anchor="blockGripEl"
+        :state="blockMenuState"
+        :allow-h1="allowH1"
+        :compact="compact"
+        :z-index="menuZIndex + 2"
+        @close="closeBlockMenu(false)"
+        @convert="onBlockMenuConvert"
+        @duplicate="onBlockMenuDuplicate"
+        @move="onBlockMenuMove"
+        @delete="onBlockMenuDelete"
+      />
+      <div
+        v-if="smartPasteVisible && !readonly"
+        class="smart-paste-toast"
+        role="status"
+        aria-live="polite"
+        @mouseenter="pauseSmartPasteTimer"
+        @mouseleave="resumeSmartPasteTimer"
+        @focusin="pauseSmartPasteTimer"
+        @focusout="resumeSmartPasteTimer"
+      >
+        <span>已按 Markdown 排版</span>
+        <span class="smart-paste-dot" aria-hidden="true">·</span>
+        <button type="button" class="smart-paste-revert" @mousedown.prevent @click="revertSmartPaste">改回纯文本</button>
+      </div>
       <Teleport to="body">
         <div
           v-if="hoveredLink && !readonly && !linkDialog"
@@ -4174,13 +4780,15 @@ onBeforeUnmount(() => {
         </template>
       </Teleport>
       <Teleport to="body">
-      <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
+      <div v-if="slashOpen && !readonly" ref="slashMenuEl" class="slash-menu" :class="{ 'is-compact': compact }" :style="{ ...slashPosition, zIndex: menuZIndex }" @keydown="onSlashKeydown">
         <div v-if="!slashFromInput" class="slash-search"><i class="ri-search-line" aria-hidden="true"></i><input ref="slashSearchInput" v-model="slashQuery" aria-label="搜索内容块" placeholder="搜索内容块…" role="combobox" aria-autocomplete="list" aria-expanded="true" :aria-controls="slashMenuId" :aria-activedescendant="filteredSlashActions[slashIndex] ? `${slashMenuId}-${filteredSlashActions[slashIndex]!.id}` : undefined" @input="slashIndex = 0" /></div>
         <div v-else class="slash-heading">插入内容<span>{{ filteredSlashActions.length }} 项</span></div>
-        <div :id="slashMenuId" class="slash-options" role="listbox" aria-label="插入内容块">
-          <button v-for="(action, index) in filteredSlashActions" :id="`${slashMenuId}-${action.id}`" :key="action.id" type="button" class="slash-option" :class="{ active: slashIndex === index }" role="option" :aria-selected="slashIndex === index" tabindex="-1" @mousedown.prevent @mousemove="slashIndex = index" @click="chooseSlash(action)">
-            <i :class="action.icon" aria-hidden="true"></i><span class="slash-copy"><b>{{ action.label }}</b><small>{{ action.hint }}</small></span><kbd v-if="action.shortcut" class="slash-shortcut">{{ action.shortcut }}</kbd>
-          </button>
+        <div class="slash-options-wrap" :class="{ 'has-more-below': slashCanScrollDown }">
+          <div :id="slashMenuId" ref="slashOptionsEl" class="slash-options" role="listbox" aria-label="插入内容块" @scroll.passive="syncSlashScrollCue">
+            <button v-for="(action, index) in filteredSlashActions" :id="`${slashMenuId}-${action.id}`" :key="action.id" type="button" class="slash-option" :class="{ active: slashIndex === index }" role="option" :aria-selected="slashIndex === index" tabindex="-1" @mousedown.prevent @mousemove="slashIndex = index" @click="chooseSlash(action)">
+              <i :class="action.icon" aria-hidden="true"></i><span class="slash-copy"><b>{{ action.label }}</b><small>{{ action.hint }}</small></span><kbd v-if="action.shortcut" class="slash-shortcut">{{ action.shortcut }}</kbd>
+            </button>
+          </div>
         </div>
         <div v-if="!filteredSlashActions.length" class="slash-empty">没有匹配的内容块</div>
         <div class="slash-footer" aria-hidden="true"><span>↑↓ 选择</span><span>Enter 插入</span><span>Esc 关闭</span></div>
@@ -4259,6 +4867,7 @@ onBeforeUnmount(() => {
           <span><b>Ctrl/⌘ + U</b><small>下划线</small></span><span><b>Ctrl/⌘ + K</b><small>添加或编辑链接</small></span>
           <span><b>Ctrl/⌘ + Z</b><small>撤销</small></span><span><b>Ctrl/⌘ + Shift + Z</b><small>重做</small></span>
           <span><b>Ctrl/⌘ + F</b><small>查找与替换</small></span><span><b>/</b><small>插入内容块</small></span>
+          <span><b>Option/Alt + ↑ / ↓</b><small>上移 / 下移当前块或列表项</small></span><span><b>Ctrl/⌘ + Shift + D</b><small>复制当前块</small></span>
           <span><b>Tab / Shift + Tab</b><small>当前行或所选行缩进 / 减少缩进；列表调整层级，图片调整位置</small></span><span><b>Ctrl/⌘ + /</b><small>打开本帮助</small></span>
         </div>
       </section>
@@ -4651,21 +5260,46 @@ onBeforeUnmount(() => {
 .tool-palette summary { display: grid; place-items: center; list-style: none; }
 .tool-palette summary::-webkit-details-marker { display: none; }
 .tool-palette > div {
-  position: absolute;
-  z-index: 30;
-  top: 34px;
-  left: 0;
-  width: 154px;
-  padding: 8px;
-  display: flex;
+  position: fixed;
+  z-index: var(--wao-z-popover);
+  display: grid;
+  grid-template-columns: repeat(7, 28px);
   gap: 6px;
-  flex-wrap: wrap;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 8px;
   border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
-  box-shadow: var(--wao-shadow-modal);
+  box-shadow: var(--wao-shadow-pop);
 }
-.tool-palette > div button { width: 28px; min-width: 28px; height: 28px; border: 2px solid var(--wao-bg-card); box-shadow: 0 0 0 1px var(--wao-line-control); }
+.tool-palette > div button.tool-swatch {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: none;
+}
+.tool-palette > div button.tool-swatch:hover {
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-sub);
+  color: inherit;
+}
+.tool-palette > div button.tool-swatch-hl { color: var(--wao-text); font-weight: 500; }
+.tool-palette > div button.tool-swatch-hl.is-none { background: var(--wao-bg-card); color: var(--wao-text-3); }
+.tool-palette > div button.tool-swatch.active {
+  border-color: var(--wao-primary);
+  box-shadow: var(--wao-focus-ring);
+}
 :deep(.content-search-match) { background: var(--wao-warning-bg); color: var(--wao-warning-strong); }
 :deep(.content-search-hit) { background: var(--wao-primary-soft); color: var(--wao-primary-text); outline: 1px solid var(--wao-primary); }
 .find-anchor {
@@ -4708,8 +5342,14 @@ onBeforeUnmount(() => {
 .selection-menu button,.selection-language { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 30px; width: 30px; height: 32px; padding: 0; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .selection-menu button:hover,.selection-language:hover,.selection-menu button[aria-pressed="true"] { background: var(--wao-bg-hover-2); color: var(--wao-text); }
 .selection-menu button.selection-generate { flex-basis: auto; width: auto; gap: 4px; padding: 0 var(--wao-space-1); font-size: var(--wao-font-help); }
+.selection-menu button.selection-block-trigger,
+.selection-menu button.selection-color-trigger { flex-basis: auto; width: auto; gap: 2px; padding: 0 5px; font-size: var(--wao-font-help); font-weight: 500; white-space: nowrap; }
+.selection-menu button.selection-block-trigger i,
+.selection-menu button.selection-color-trigger i { font-size: var(--wao-font-body); color: var(--wao-text-3); }
+.selection-color-glyph { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 3px; border-radius: var(--wao-radius-checkbox); font-weight: 700; line-height: 1; }
+.selection-menu.is-narrow-wrap .selection-divider { display: none; }
 .selection-menu :focus-visible { outline: 2px solid var(--wao-primary); outline-offset: -2px; }
-.selection-divider { flex: 0 0 1px; height: 17px; background: var(--wao-line); margin: 0 4px; }
+.selection-divider { flex: 0 0 1px; width: 1px; height: 16px; background: var(--wao-line-control); margin: 0 2px; }
 .selection-language { position: relative; }
 .selection-language select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .context-toolbar { display:flex; gap:3px; padding:5px; border-radius:9px; background:#292b35; box-shadow:0 8px 24px rgba(0,0,0,.24); }
@@ -4730,7 +5370,19 @@ onBeforeUnmount(() => {
   box-shadow: var(--wao-shadow-pop);
   font: var(--wao-font-body) / 1.5 var(--wao-font);
 }
-.slash-options { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+.slash-menu.is-compact { max-height: 248px; }
+.slash-options-wrap { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.slash-options-wrap.has-more-below::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 8px;
+  bottom: 0;
+  height: 20px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--wao-bg-card));
+}
+.slash-options { overflow-y: auto; overscroll-behavior: contain; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--wao-line-strong) transparent; }
 .slash-option { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px var(--wao-space-1); border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text); font: inherit; text-align: left; cursor: pointer; }
 .slash-option:hover,.slash-option.active { background: var(--wao-bg-hover); color: var(--wao-text); }
 .slash-option > i { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--wao-line); border-radius: var(--wao-radius-control); background: var(--wao-bg-card); font-size: var(--wao-font-section); }
@@ -5520,6 +6172,10 @@ onBeforeUnmount(() => {
   background: var(--wao-link-hover-bg);
   text-decoration: none;
 }
+.md-body :deep(mark) {
+  padding: 1px 3px;
+  border-radius: var(--wao-radius-checkbox);
+}
 .md-body :deep(img) {
   max-width: 100%;
   border-radius: 8px;
@@ -5534,10 +6190,10 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--wao-line);
   margin: 1.5em 0;
 }
-.md-body :deep(aside[data-callout]) { margin: 12px 0; padding: 10px 14px; border-left: 4px solid var(--wao-primary); border-radius: var(--wao-radius-control); background: var(--wao-primary-soft); color: var(--wao-text); }
-.md-body :deep(aside[data-callout] > :first-child) { margin-top: 0; }
-.md-body :deep(aside[data-callout] > :last-child) { margin-bottom: 0; }
-.md-body :deep(aside[data-callout='success']) { border-color:var(--wao-success); background:var(--wao-success-bg); }.md-body :deep(aside[data-callout='warning']) { border-color:var(--wao-warning); background:var(--wao-warning-bg); }.md-body :deep(aside[data-callout='danger']) { border-color:var(--wao-danger); background:var(--wao-danger-bg); }
+.md-body :deep(aside[data-callout]:not(.wao-callout)) { margin: 12px 0; padding: 10px 14px; border-left: 4px solid var(--wao-doc-callout-info-accent); border-radius: var(--wao-radius-control); background: var(--wao-doc-callout-info-bg); color: var(--wao-text); }
+.md-body :deep(aside[data-callout]:not(.wao-callout) > :first-child) { margin-top: 0; }
+.md-body :deep(aside[data-callout]:not(.wao-callout) > :last-child) { margin-bottom: 0; }
+.md-body :deep(aside[data-callout='success']:not(.wao-callout)) { border-color:var(--wao-doc-callout-success-accent); background:var(--wao-doc-callout-success-bg); }.md-body :deep(aside[data-callout='warning']:not(.wao-callout)) { border-color:var(--wao-doc-callout-warning-accent); background:var(--wao-doc-callout-warning-bg); }.md-body :deep(aside[data-callout='danger']:not(.wao-callout)) { border-color:var(--wao-doc-callout-danger-accent); background:var(--wao-doc-callout-danger-bg); }
 .md-body :deep(div[data-columns]:not(.editor-columns)) { display:grid; grid-template-columns:repeat(var(--columns, 2),minmax(0,1fr)); gap:14px; margin:12px 0; }
 .md-body :deep(div[data-columns='2']:not(.editor-columns)) { grid-template-columns:repeat(2,minmax(0,1fr)); }.md-body :deep(div[data-columns='3']:not(.editor-columns)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .md-body :deep(div[data-columns='4']:not(.editor-columns)) { grid-template-columns:repeat(4,minmax(0,1fr)); }
@@ -5709,9 +6365,52 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-section);
 }
 .block-drag-handle button { cursor: pointer; }
-.block-grip { pointer-events: none; }
+.block-grip { pointer-events: auto; cursor: grab; border: 1px solid transparent; box-sizing: border-box; }
+.block-grip:focus-visible { outline: none; box-shadow: var(--wao-focus-ring); }
 .block-drag-handle button:hover, .block-drag-handle:hover .block-grip { color: var(--wao-text); background: var(--wao-bg-hover); }
-.block-drag-handle:active { cursor: grabbing; }
+.block-grip[aria-expanded='true'] { color: var(--wao-primary-text); background: var(--wao-primary-soft); border-color: var(--wao-primary-line); }
+.block-drag-handle:active, .block-grip:active { cursor: grabbing; }
+.smart-paste-toast {
+  position: sticky;
+  bottom: 12px;
+  z-index: 20;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  margin: 8px auto 0;
+  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--wao-doc-toast-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-doc-toast-bg);
+  color: var(--wao-doc-toast-text);
+  box-shadow: var(--wao-doc-toast-shadow);
+  font-family: var(--wao-font);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+.smart-paste-dot { opacity: 0.6; }
+.smart-paste-revert {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-doc-toast-action);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.smart-paste-revert:hover,
+.smart-paste-revert:focus-visible {
+  color: var(--wao-doc-toast-action-hover);
+  outline: none;
+}
+.smart-paste-revert:focus-visible {
+  box-shadow: var(--wao-focus-ring);
+  border-radius: var(--wao-radius-checkbox);
+}
 .writing .image-upload { border: 0; background: transparent; color: var(--wao-text-3); font-size: var(--wao-font-help); }
 .writing .image-upload:hover { color: var(--wao-text); background: var(--wao-bg-hover); }
 @media (hover: none), (max-width: 600px) {
