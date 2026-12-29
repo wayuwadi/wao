@@ -5,6 +5,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
+import { useWeReadStore } from '@/stores/weread'
 import { useConfirmAction } from '@/composables/confirmAction'
 import { toast } from '@/composables/toast'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -51,6 +52,10 @@ const route = useRoute()
 const router = useRouter()
 const dataStore = useDataStore()
 const sessionStore = useSessionStore()
+const weread = useWeReadStore()
+watch(() => sessionStore.readOwner, () => {
+  void weread.loadBinding()
+}, { immediate: true })
 const { confirmation, confirmAction, dismissConfirmation } = useConfirmAction()
 
 // -------- List & Folders State --------
@@ -531,6 +536,11 @@ function confirmDeleteCurrentRecording() {
       toast('已删除录音纪要', 'ri-delete-bin-line')
     },
   })
+}
+
+async function sendRecordingToWeRead() {
+  if (!detail.value) return
+  await weread.sendToWeRead('voice_recording', detail.value.id)
 }
 
 async function handleSubmitArchive(payload: {
@@ -1118,6 +1128,17 @@ onBeforeUnmount(() => {
               <option value="">未分类</option>
               <option v-for="f in folders" :key="f.id" :value="f.id">{{ f.name }}</option>
             </select>
+            <WaoButton
+              v-if="weread.bound"
+              variant="ghost"
+              size="small"
+              :loading="weread.importingKey === `voice_recording:${detail.id}`"
+              :disabled="Boolean(weread.importingKey)"
+              data-testid="voice-send-weread"
+              @click="sendRecordingToWeRead"
+            >
+              <i class="ri-book-open-line" aria-hidden="true" />送到微信读书
+            </WaoButton>
             <WaoButton
               variant="ghost"
               size="small"

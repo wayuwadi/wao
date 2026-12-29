@@ -947,6 +947,18 @@ public class ConversationService {
         return send(me, room, input, upload == null ? List.of() : List.of(upload));
     }
 
+    /** 发送带结构化 meta_json 的成员消息（如微信读书金句分享卡），校验会话成员权限并广播 SSE。 */
+    public long sendWithMeta(String me, String room, String body, String metaJson) {
+        Access a = access(me, room, true);
+        String text = clean(body, 12000);
+        if (text.isEmpty()) throw new BadRequestException("请填写消息");
+        String token = "wrq-" + UUID.randomUUID().toString().replace("-", "");
+        long seq = a.lastSeq() + 1;
+        db.insertWithMeta(room, seq, me, token, text, metaJson);
+        advance(room, seq);
+        return seq;
+    }
+
     public void sendTaskCommentMention(String sender, String recipient, String task, String sub, String comment) {
         if (sender.equals(recipient)) throw new BadRequestException("不能提醒自己");
         String room = create(sender, new Create(List.of(recipient), null, null));

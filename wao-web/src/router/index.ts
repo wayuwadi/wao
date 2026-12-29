@@ -287,6 +287,12 @@ const router = createRouter({
           meta: { module: 'knowledge', tabKind: 'module' },
         },
         {
+          path: 'reading',
+          name: 'reading',
+          component: () => import('@/views/KnowledgeWorkspaceView.vue'),
+          meta: { module: 'knowledge', tabKind: 'module' },
+        },
+        {
           path: 'drawings-new',
           redirect: { name: 'drawings' },
         },

@@ -9,6 +9,8 @@ import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbo
 import { useSessionStore } from '@/stores/session'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 import DirectPresencePill from './DirectPresencePill.vue'
+import WeReadQuoteCard from './WeReadQuoteCard.vue'
+import { fetchWeReadPeerReading, type WeReadPeerReading } from '@/api/weread'
 import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
@@ -243,6 +245,29 @@ function isOrcaTwinMessage(m: im.Message): boolean {
 function isOrcaTwinNotice(m: im.Message): boolean {
   return m.meta?.kind === 'orca_twin_notice'
 }
+function isWeReadQuoteMessage(m: im.Message): boolean {
+  return m.meta?.kind === 'weread_quote'
+}
+const peerReading = ref<WeReadPeerReading | null>(null)
+let peerReadingReq = 0
+watch(
+  [() => isDirectPair.value, () => peer.value?.memberId, () => props.visible],
+  async ([directPair, peerId, visible]) => {
+    if (!directPair || !peerId) {
+      peerReading.value = null
+      return
+    }
+    if (!visible && peerReading.value) return
+    const req = ++peerReadingReq
+    try {
+      const res = await fetchWeReadPeerReading(peerId)
+      if (req === peerReadingReq) peerReading.value = res
+    } catch {
+      if (req === peerReadingReq) peerReading.value = null
+    }
+  },
+  { immediate: true },
+)
 function canOperateTwin(meta?: im.MessageMeta | null): boolean {
   if (!meta) return false
   return Boolean((meta.ownerMemberId && meta.ownerMemberId === me) || (meta.requesterId && meta.requesterId === me))
@@ -1859,7 +1884,7 @@ function canConvertOrcaMessage(m: im.Message, pending?: Outgoing) {
 function canEditMessage(m: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || m.seq
   if (!(seq > 0) || m.recalled || !mine(m)) return false
-  if (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isOrcaTwinNotice(m)) {
+  if (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isOrcaTwinNotice(m) || isWeReadQuoteMessage(m)) {
     return false
   }
   if (messageSegments.value.get(seq)?.[0]?.kind === 'snapshot') return false
@@ -5190,6 +5215,7 @@ onBeforeUnmount(() => {
           :peer="peer"
           :peer-version-tooltip="peerVersionTooltip"
           :own-version="ownVersion"
+          :peer-reading="peerReading"
           @prefill-upgrade="prefillUpgradeReminder"
         />
       </div>
@@ -5376,7 +5402,12 @@ onBeforeUnmount(() => {
                     @save-note="toNote([m])"
                     @followup="quote(m, pending)"
                   />
-                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
+                  <WeReadQuoteCard
+                    v-else-if="isWeReadQuoteMessage(m) && m.meta"
+                    :meta="m.meta"
+                    :author="m.author"
+                  />
+                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isWeReadQuoteMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
                     <ChatMessageText
                       v-if="seg.kind === 'html' || seg.kind === 'text'"
                       :segment="seg"

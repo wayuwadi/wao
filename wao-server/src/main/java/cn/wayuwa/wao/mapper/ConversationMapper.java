@@ -669,6 +669,12 @@ public interface ConversationMapper {
         """)
     void insert(String room, long seq, String me, String nonce, String body, Long reply, String file, String type);
 
+    @Insert("""
+        INSERT INTO im_message(room_id,seq,sender_id,nonce,body,reply_seq,file_name,media_type,meta_json,created_at)
+        VALUES(#{room},#{seq},#{me},#{nonce},#{body},NULL,NULL,NULL,#{metaJson},NOW(6))
+        """)
+    void insertWithMeta(String room, long seq, String me, String nonce, String body, String metaJson);
+
     record OwnEditState(String richBody, int nextAttachmentIdx) {}
 
     @Select("SELECT rich_body, next_attachment_idx FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled")

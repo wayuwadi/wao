@@ -35,6 +35,7 @@ import { isColoredKnowledgeIcon } from '@/utils/knowledgeIcons'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
+import { useWeReadStore } from '@/stores/weread'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
@@ -348,6 +349,15 @@ function exportMarkdown() {
   try { downloadDocumentMarkdown(doc.value.title, body.value) }
   catch { toast('导出失败，请重试；文档内容未改变', 'ri-error-warning-line') }
 }
+const weread = useWeReadStore()
+async function sendCurrentDocToWeRead() {
+  if (!docId.value) return
+  moreMenuOpen.value = false
+  await weread.sendToWeRead('doc', docId.value)
+}
+watch(() => session.readOwner, () => {
+  void weread.loadBinding()
+}, { immediate: true })
 
 const kbId = computed(() => String(route.params.id || route.query.kb || ''))
 let workspaceGeneration = 0
@@ -2221,6 +2231,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
                 <button v-if="pageType === 'document'" @click="moreMenuOpen = false; documentEditor?.openSearch()"><i class="ri-search-line"></i>查找文档内容</button>
                 <button v-if="pageType === 'document'" @click="copyMarkdown"><i class="ri-markdown-line"></i>复制 Markdown</button>
                 <button v-if="pageType === 'document'" @click="exportMarkdown"><i class="ri-download-2-line"></i>导出 Markdown</button>
+                <button v-if="docId && pageType === 'document' && weread.bound" :disabled="Boolean(weread.importingKey)" data-testid="doc-send-weread" @click="sendCurrentDocToWeRead"><i class="ri-book-open-line"></i>送到微信读书</button>
                 <button v-if="pageType === 'document'" @click="moreMenuOpen = false; openSaveTemplate()"><i class="ri-file-copy-2-line"></i>另存为模板</button>
                 <button v-if="pageType === 'document'" @click="moreMenuOpen = false; shortcutsOpen = true"><i class="ri-keyboard-line"></i>快捷键</button>
                 <button class="more-share" @click="copyOriginalLink"><i class="ri-file-text-line"></i>复制知识库原文链接</button>
