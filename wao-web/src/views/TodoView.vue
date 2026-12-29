@@ -39,6 +39,7 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import TaskLabelChip from '@/components/task/TaskLabelChip.vue'
 import TodoSmartIcon from '@/components/todo/TodoSmartIcon.vue'
 import TodoTagDialog from '@/components/todo/TodoTagDialog.vue'
+import TodoUndoBar from '@/components/todo/TodoUndoBar.vue'
 import TaskListDialog from '@/components/todo/TaskListDialog.vue'
 import ProjectSettingsModal from '@/components/overlays/ProjectSettingsModal.vue'
 import type { Project } from '@/types'
@@ -424,6 +425,7 @@ function openDirectoryMenu(event:MouseEvent | KeyboardEvent, project?:Project) {
     @close="recoveryJob=undefined" @submitted="recoveryJob=undefined; toast('指令已存本机，正在重新提交', 'ri-sparkling-2-line')"
     @applied="recoveryJob=undefined; toast('已按 AI 建议更新任务', 'ri-sparkling-2-line')" />
   <ContextActionMenu ref="listMenu" />
+  <TodoUndoBar />
   <TodoTagDialog v-if="tagAction" v-bind="tagAction" :items="personal" :item-refs="projection.refs"
     @close="tagAction=undefined" @saved="tagSaved" />
   <TaskListDialog v-if="listDialog" :project="editingList" @close="listDialog=false" @saved="listSaved" />
