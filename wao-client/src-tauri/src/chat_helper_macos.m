@@ -1000,6 +1000,11 @@ static NSColor *ColorFromHexString(NSString *raw) {
     [self installMenus];
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    config.allowsAirPlayForMediaPlayback = NO;
+    if (@available(macOS 12.3, *)) {
+        config.preferences.elementFullscreenEnabled = YES;
+    }
     self.schemeHandler = [[WaoChatSchemeHandler alloc] initWithPort:self.port token:self.token];
     [config setURLSchemeHandler:self.schemeHandler forURLScheme:kScheme];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
@@ -1180,9 +1185,17 @@ static NSColor *ColorFromHexString(NSString *raw) {
                            decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler
     API_AVAILABLE(macos(12.0)) {
     (void)webView;
-    (void)type;
     if (!decisionHandler) {
         return;
+    }
+    switch (type) {
+        case WKMediaCaptureTypeCamera:
+        case WKMediaCaptureTypeMicrophone:
+        case WKMediaCaptureTypeCameraAndMicrophone:
+            break;
+        default:
+            decisionHandler(WKPermissionDecisionDeny);
+            return;
     }
     if (!origin || !frame || !frame.isMainFrame) {
         decisionHandler(WKPermissionDecisionDeny);
