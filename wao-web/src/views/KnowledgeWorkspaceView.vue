@@ -15,6 +15,7 @@ import {
   updateKnowledgeDocumentKb,
 } from '@/utils/knowledgeResume'
 import { useKnowledgeVisibility } from '@/composables/knowledgeVisibility'
+import { useKbSpaceDragReorder } from '@/composables/kbSpaceDragReorder'
 import { toast } from '@/composables/toast'
 import type { ContextAction } from '@/types/contextAction'
 import { useDataStore } from '@/stores/data'
@@ -79,6 +80,15 @@ watch(removed, items => { if (!items.length) showRemoved.value = false })
 const libraryEntries = computed(() => libraries.value.map(kb => ({
   kb, count: new Set(kb.folders.flatMap(folder => folder.docs)).size,
 })))
+const spaceDrag = useKbSpaceDragReorder({
+  visibleIds: () => libraries.value.map(kb => kb.id),
+  disabled: () => data.reorderingKbs,
+  onReorder: ids => data.reorderKbs(ids),
+})
+function onLibraryClick(id: string) {
+  if (spaceDrag.shouldSuppressClick()) return
+  selectLibrary(id)
+}
 const memory = useTaskViewMemory('knowledge-workspace', () => ({ collapsed: false }))
 const directoryMemory = useTaskViewMemory('knowledge-directory', () => ({ collapsed: false }))
 const defaultLibraryWidth = 208
@@ -739,6 +749,7 @@ watch(selected, () => { documentFocus.value = false; closeMobile() })
 watch(() => data.kbById(selected.value), kb => { if (!kb) documentFocus.value = false }, { flush: 'sync' })
 let createGeneration = 0
 watch(() => `${session.account?.accountId ?? ''}:${session.userId}`, () => {
+  spaceDrag.reset()
   libraryMenu.value?.close()
   trashOpen.value = false; showRemoved.value = false
   folderOpen.value = {}; indexOpen.value = {}; recentLimit.value = 30; documentFocus.value = false; closeMobile()
@@ -792,11 +803,40 @@ async function create() {
         <KnowledgeQuickLinks :shortcuts="shortcuts" @navigate="closeMobile()" />
         <div class="library-separator" />
         <p class="navigation-label">我的知识库 <span>{{ libraries.length }}</span></p>
-        <div v-for="item in libraryEntries" :key="item.kb.id" class="library-entry">
-          <div class="library-heading" :class="{ active: selected === item.kb.id }">
+        <div
+          v-for="item in libraryEntries"
+          :key="item.kb.id"
+          class="library-entry"
+          :class="{
+            'is-dragging': spaceDrag.dragging.value === item.kb.id,
+            'kb-order-before': spaceDrag.over.value?.kbId === item.kb.id && !spaceDrag.over.value.after,
+            'kb-order-after': spaceDrag.over.value?.kbId === item.kb.id && spaceDrag.over.value.after,
+          }"
+          :data-kb-id="item.kb.id"
+        >
+          <div
+            class="library-heading"
+            :class="{ active: selected === item.kb.id, 'is-draggable': spaceDrag.canDragItem(item.kb.id) }"
+            :draggable="spaceDrag.canDragItem(item.kb.id)"
+            @pointerdown="spaceDrag.onPointerDown($event, item.kb.id)"
+            @pointermove="spaceDrag.onPointerMove($event)"
+            @pointerup="spaceDrag.onPointerUp()"
+            @pointercancel="spaceDrag.onPointerCancel()"
+            @dragstart="spaceDrag.onDragStart($event, item.kb.id)"
+            @dragover="spaceDrag.onDragOver($event, item.kb.id)"
+            @dragleave="spaceDrag.onDragLeave($event, item.kb.id)"
+            @drop="spaceDrag.onDrop($event, item.kb.id)"
+            @dragend="spaceDrag.onDragEnd($event)"
+          >
+            <span
+              v-if="spaceDrag.canDragItem(item.kb.id)"
+              class="library-drag-handle"
+              title="拖拽调整知识库顺序"
+              aria-hidden="true"
+            ><i class="ri-draggable" /></span>
             <button type="button" v-on="libraryMenuEvents(item.kb)" class="library-row" :title="item.kb.name" :class="{ active: selected === item.kb.id }"
               :aria-current="selected === item.kb.id ? 'true' : undefined"
-              @click="selectLibrary(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i v-if="item.kb.perm === '仅自己'" class="library-perm ri-lock-line" title="仅自己可见" aria-hidden="true" /><small class="library-count-badge">{{ item.count }}</small></button>
+              @click="onLibraryClick(item.kb.id)"><i :class="item.kb.icon" aria-hidden="true" /><span>{{ item.kb.name }}</span><i v-if="item.kb.perm === '仅自己'" class="library-perm ri-lock-line" title="仅自己可见" aria-hidden="true" /><small class="library-count-badge">{{ item.count }}</small></button>
             <button type="button" class="icon-button library-more" :aria-label="`${item.kb.name}的操作`" title="更多操作" aria-haspopup="menu" @click.stop="showLibraryMenu($event, item.kb)"><i class="ri-more-fill" aria-hidden="true" /></button>
           </div>
         </div>
@@ -987,7 +1027,56 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   .library-more { flex-basis: 44px; min-width: 44px; min-height: 44px; margin-right: 0; }
 }
 .removed-toggle { margin-top: var(--wao-space-2); color: var(--wao-text-3); }
-.library-entry { flex-shrink: 0; min-width: 0; }
+.library-entry { position: relative; flex-shrink: 0; min-width: 0; }
+.library-entry.is-dragging { opacity: .45; }
+.library-entry.is-dragging .library-heading { background: var(--wao-primary-tint); }
+.library-entry.kb-order-before::before,
+.library-entry.kb-order-after::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-primary);
+  pointer-events: none;
+  z-index: 2;
+}
+.library-entry.kb-order-before::before { top: -1px; }
+.library-entry.kb-order-after::after { bottom: -1px; }
+.library-drag-handle {
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 22px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  transition: opacity .12s ease, color .12s ease;
+}
+.library-drag-handle:active { cursor: grabbing; }
+.library-heading.is-draggable:is(:hover, :focus-within) .library-drag-handle,
+.library-entry.is-dragging .library-drag-handle {
+  opacity: .78;
+  pointer-events: auto;
+}
+.library-heading.is-draggable .library-drag-handle:hover {
+  opacity: 1;
+  color: var(--wao-primary-text);
+}
+.library-list:has(.library-entry.is-dragging) .library-more {
+  pointer-events: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .library-drag-handle { display: none; }
+}
 .library-list small, .navigation-label, .navigation-empty, .tree-search-hint { color: var(--wao-text-3); font-size: var(--wao-font-caption); font-weight: 400; }
 .library-list small { font-variant-numeric: tabular-nums; }
 .restore-library small { color: var(--wao-primary-text); flex-shrink: 0; }

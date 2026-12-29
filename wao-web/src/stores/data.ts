@@ -37,6 +37,7 @@ import {
   apiSetPublication,
   apiDeleteJob,
   apiDeleteKb,
+  apiReorderKbs,
   apiDeleteProject,
   apiDeleteVaultGroup,
   apiDeleteVaultItem,
@@ -110,6 +111,7 @@ import { createResourceListLoader } from '@/utils/resourceListLoader'
 import { createReadRecovery } from '@/utils/readRecovery'
 import { isSessionPaused } from '@/utils/sessionRecovery'
 import { subtaskState } from '@/utils/subtaskTree'
+import { mergeKbSpaceOrder } from '@/composables/kbSpaceDragReorder'
 import { useUiStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
 import { DAILY_RITUAL_TODO_ACTIVITY_EVENT } from '@/utils/dailyRituals'
@@ -217,6 +219,7 @@ export const useDataStore = defineStore('data', () => {
   const projects = ref<Project[]>([])
   const tasks = ref<Task[]>([])
   const kbs = ref<KnowledgeBase[]>([])
+  const reorderingKbs = ref(false)
   const docs = reactive<Record<string, Doc>>({})
   let knowledgeCatalogVersion = 0
   /** 各知识库的归档文档 id；正文仍放在 docs 中，便于打开与恢复。 */
@@ -1923,6 +1926,63 @@ export const useDataStore = defineStore('data', () => {
     archivedDocIds.value = remainingArchives
     clearDeletedDocuments(docIds)
     void refreshTrash()
+  }
+
+  /**
+   * 按当前用户乐观重排「我的知识库」显示顺序并持久化到服务端；
+   * 若保存失败立即回滚到拖拽前顺序并给出友好轻提示。
+   */
+  async function reorderKbs(orderedIds: string[]): Promise<boolean> {
+    if (reorderingKbs.value) return false
+    const nonNotes = kbs.value.filter(kb => !kb.notes)
+    const availableIds = nonNotes.map(kb => kb.id)
+    const mergedIds = mergeKbSpaceOrder(availableIds, orderedIds)
+    if (!mergedIds.length) return false
+    if (mergedIds.length === availableIds.length && mergedIds.every((id, idx) => id === availableIds[idx])) {
+      return true
+    }
+
+    const beforeOrder = [...availableIds]
+    const generation = docMemberGeneration
+    const applyOrder = (ids: readonly string[]) => {
+      const currentNonNotes = kbs.value.filter(kb => !kb.notes)
+      const byId = new Map(currentNonNotes.map(kb => [kb.id, kb]))
+      const finalIds = mergeKbSpaceOrder(currentNonNotes.map(kb => kb.id), ids)
+      const notesKbs = kbs.value.filter(kb => kb.notes)
+      kbs.value = [
+        ...finalIds.map(id => byId.get(id)!).filter(Boolean),
+        ...notesKbs,
+      ]
+      knowledgeCatalogVersion++
+    }
+
+    // 乐观更新本地顺序
+    applyOrder(mergedIds)
+    if (!apiLive.value) return true
+
+    reorderingKbs.value = true
+    try {
+      const persisted = await apiReorderKbs(mergedIds)
+      if (generation !== docMemberGeneration) return false
+      if (Array.isArray(persisted) && persisted.length) {
+        applyOrder(persisted)
+      }
+      return true
+    } catch (error) {
+      if (generation === docMemberGeneration) {
+        applyOrder(beforeOrder)
+        const { toast } = await import('@/composables/toast')
+        toast(
+          error instanceof Error && error.message
+            ? `知识库排序保存失败：${error.message}`
+            : '知识库排序保存失败，已恢复原顺序',
+          'ri-error-warning-line',
+        )
+      }
+      return false
+    } finally {
+      reorderingKbs.value = false
+    }
   }
 
   /** Only after server confirmation: cancel queued saves and invalidate in-flight replies. */
@@ -3964,7 +4024,7 @@ export const useDataStore = defineStore('data', () => {
     applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveDoc, moveKnowledgeNode,
     addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc,
     archiveDoc, unarchiveDoc, refreshArchivedDocs,
-    addKb, updateKb, deleteKb, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,
+    addKb, updateKb, deleteKb, reorderingKbs, reorderKbs, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,
     ensureDocsLoaded, refreshDocs, ensureDocLoaded, docLoadErrors,
     patchTask, toggleComplete, toggleStep, reorderTask, addTask, addProject,
     taskMenuOperation, taskRetrying, localSaved, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,

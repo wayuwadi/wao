@@ -7,6 +7,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -19,6 +21,7 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.common.UnauthorizedException;
 import cn.wayuwa.wao.domain.DocEntity;
 import cn.wayuwa.wao.domain.DocTemplateEntity;
 import cn.wayuwa.wao.domain.KbEntity;
@@ -49,6 +52,7 @@ import cn.wayuwa.wao.dto.PatchFolderRequest;
 import cn.wayuwa.wao.dto.PatchKbGroupRequest;
 import cn.wayuwa.wao.dto.PatchKbRequest;
 import cn.wayuwa.wao.dto.ReorderDocsRequest;
+import cn.wayuwa.wao.dto.ReorderKbsRequest;
 import cn.wayuwa.wao.dto.RichDocContentDto;
 import cn.wayuwa.wao.dto.TrashEntryDto;
 import cn.wayuwa.wao.mapper.DocMapper;
@@ -57,6 +61,7 @@ import cn.wayuwa.wao.mapper.KbFolderMapper;
 import cn.wayuwa.wao.mapper.KbGroupMapper;
 import cn.wayuwa.wao.mapper.KbMapper;
 import cn.wayuwa.wao.mapper.MemberMapper;
+import cn.wayuwa.wao.mapper.MemberPreferenceMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -162,6 +167,11 @@ public class KnowledgeService {
 
     /** 小记知识库固定 id（migration 里种下，各节点判等用）。 */
     public static final String NOTES_KB_ID = "kb-notes";
+    /** 按当前成员独立保存「我的知识库」排序的成员偏好键。 */
+    public static final String KB_ORDER_PREFERENCE_KEY = "kb-space-order-v1";
+    private static final int MAX_KB_ORDER_LENGTH = 4000;
+    private static final int MAX_KB_ORDER_ITEMS = 500;
+    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() { };
     /** 点子库自动沉淀调研、方案与验证资产的团队共享知识库。 */
     public static final String IDEA_ASSET_KB_ID = "kb-idea-assets";
     /** 聊天复盘成功报告的共享知识库。 */
@@ -199,6 +209,8 @@ public class KnowledgeService {
     private DrawingFileService drawingFiles;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ConversationConversionService conversationConversions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MemberPreferenceMapper preferenceMapper;
 
     private final KbGroupMapper groupMapper;
     private final KbMapper kbMapper;
@@ -269,7 +281,7 @@ public class KnowledgeService {
 
     // ---------------- 知识库 ----------------
 
-    /** 列出全部知识库（含文件夹与其下文档 id 顺序列表），不含回收站里的。 */
+    /** 列出全部知识库（含文件夹与其下文档 id 顺序列表），不含回收站里的；按当前登录成员的个人顺序排序。 */
     public List<KbDto> listKbs() {
         List<KbEntity> kbs = kbMapper.selectList(aliveKbs().orderByAsc(KbEntity::getOrd));
         List<KbFolderEntity> folders = folderMapper.selectList(aliveFolders().orderByAsc(KbFolderEntity::getOrd));
@@ -283,8 +295,104 @@ public class KnowledgeService {
         Map<String, List<KbFolderEntity>> foldersByKb = folders.stream()
                 .collect(Collectors.groupingBy(KbFolderEntity::getKbId));
 
-        return kbs.stream().filter(kb -> access == null || access.visible(kb)).map(kb -> toDto(kb, foldersByKb.getOrDefault(kb.getId(), List.of()), docIdsByFolder))
+        List<KbEntity> visible = kbs.stream()
+                .filter(kb -> access == null || access.visible(kb))
                 .toList();
+        List<KbEntity> ordered = applyMemberKbOrder(visible);
+        return ordered.stream()
+                .map(kb -> toDto(kb, foldersByKb.getOrDefault(kb.getId(), List.of()), docIdsByFolder))
+                .toList();
+    }
+
+    /**
+     * 确定性知识库排序合并规则（前后端一致）：
+     * 1. 保留偏好序中当前仍存在且可见的 spaceId（自动去重、忽略已删除或无权限旧 ID）；
+     * 2. 新增或不在偏好序中的知识库按既有默认顺序追加到末尾。
+     */
+    public static List<String> mergeKbOrder(List<String> availableIds, List<String> preferredIds) {
+        Set<String> available = new HashSet<>(availableIds);
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        if (preferredIds != null) {
+            for (String raw : preferredIds) {
+                if (raw == null || raw.isBlank()) continue;
+                String id = raw.trim();
+                if (available.contains(id)) {
+                    merged.add(id);
+                }
+            }
+        }
+        merged.addAll(availableIds);
+        return List.copyOf(merged);
+    }
+
+    /** 保存当前登录成员的「我的知识库」排序偏好，严格按成员隔离且不影响其他成员。 */
+    public List<String> reorderKbs(ReorderKbsRequest request, String memberId) {
+        String actor = (memberId != null && !memberId.isBlank()) ? memberId
+                : (access != null && !access.systemCall() ? access.actor() : null);
+        if (actor == null || actor.isBlank()) {
+            throw new UnauthorizedException("请登录后调整知识库顺序");
+        }
+        if (request == null || request.ids() == null) {
+            throw new BadRequestException("知识库顺序不能为空");
+        }
+        if (request.ids().size() > MAX_KB_ORDER_ITEMS) {
+            throw new BadRequestException("知识库顺序项数过多");
+        }
+        List<KbEntity> visibleNonNotes = kbMapper.selectList(aliveKbs().orderByAsc(KbEntity::getOrd)).stream()
+                .filter(kb -> !KnowledgeAccessService.isNotes(kb))
+                .filter(kb -> access == null || access.visible(kb, actor))
+                .toList();
+        Set<String> allowedIds = visibleNonNotes.stream().map(KbEntity::getId).collect(Collectors.toSet());
+        List<String> sanitized = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String raw : request.ids()) {
+            if (raw == null || raw.isBlank()) continue;
+            String id = raw.trim();
+            if (allowedIds.contains(id) && seen.add(id)) {
+                sanitized.add(id);
+            }
+        }
+        String serialized = write(sanitized);
+        if (serialized.length() > MAX_KB_ORDER_LENGTH) {
+            throw new BadRequestException("知识库顺序超出长度限制（最多 " + MAX_KB_ORDER_LENGTH + " 字符）");
+        }
+        if (preferenceMapper != null) {
+            preferenceMapper.upsert(actor, KB_ORDER_PREFERENCE_KEY, serialized);
+        }
+        return mergeKbOrder(visibleNonNotes.stream().map(KbEntity::getId).toList(), sanitized);
+    }
+
+    private List<KbEntity> applyMemberKbOrder(List<KbEntity> visible) {
+        if (visible.size() <= 1 || preferenceMapper == null || access == null || access.systemCall()) {
+            return visible;
+        }
+        String member = access.actor();
+        if (member == null || member.isBlank()) {
+            return visible;
+        }
+        String raw = preferenceMapper.find(member, KB_ORDER_PREFERENCE_KEY);
+        if (raw == null || raw.isBlank()) {
+            return visible;
+        }
+        List<String> preferred = readList(raw, STRING_LIST_TYPE);
+        if (preferred.isEmpty()) {
+            return visible;
+        }
+        Map<String, KbEntity> byId = new LinkedHashMap<>();
+        List<String> availableIds = new ArrayList<>(visible.size());
+        for (KbEntity kb : visible) {
+            byId.put(kb.getId(), kb);
+            availableIds.add(kb.getId());
+        }
+        List<String> mergedIds = mergeKbOrder(availableIds, preferred);
+        List<KbEntity> ordered = new ArrayList<>(mergedIds.size());
+        for (String id : mergedIds) {
+            KbEntity kb = byId.get(id);
+            if (kb != null) {
+                ordered.add(kb);
+            }
+        }
+        return ordered;
     }
 
     /** 按 id 获取单个知识库。 */

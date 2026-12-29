@@ -4,10 +4,18 @@ DROP TABLE IF EXISTS doc_asset_ref;
 DROP TABLE IF EXISTS doc;
 DROP TABLE IF EXISTS kb_folder;
 DROP TABLE IF EXISTS kb;
+DROP TABLE IF EXISTS member_preference;
 DROP TABLE IF EXISTS system_setting;
 
 CREATE TABLE system_setting (
     cfg_key VARCHAR(128) PRIMARY KEY, cfg_value TEXT, updated_at TIMESTAMP NOT NULL
+);
+CREATE TABLE member_preference (
+    member_id VARCHAR(32) NOT NULL,
+    pref_key VARCHAR(64) NOT NULL,
+    pref_value TEXT NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (member_id, pref_key)
 );
 CREATE TABLE workspace_mcp_token (
     id VARCHAR(32) PRIMARY KEY, member_id VARCHAR(32) NOT NULL,

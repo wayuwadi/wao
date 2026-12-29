@@ -11,6 +11,7 @@ import cn.wayuwa.wao.dto.KbDto;
 import cn.wayuwa.wao.dto.PatchFolderRequest;
 import cn.wayuwa.wao.dto.PatchKbRequest;
 import cn.wayuwa.wao.dto.ReorderDocsRequest;
+import cn.wayuwa.wao.dto.ReorderKbsRequest;
 import cn.wayuwa.wao.service.KnowledgeService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -40,6 +41,12 @@ public class KbController {
     @GetMapping
     public ApiResponse<List<KbDto>> list() {
         return ApiResponse.ok(knowledge.listKbs());
+    }
+
+    /** 保存当前登录成员的知识库左侧列表显示顺序（按成员独立持久化）。 */
+    @PutMapping("/order")
+    public ApiResponse<List<String>> reorder(@RequestBody ReorderKbsRequest request, HttpServletRequest http) {
+        return ApiResponse.ok(knowledge.reorderKbs(request, currentMember.id(http)));
     }
 
     @GetMapping("/{id}")
