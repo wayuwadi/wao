@@ -2,11 +2,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   WEREAD_FOCUS_NOTES_EVENT,
+  buildQuickNoteDraftWithAppend,
   createWeReadReaderBridge,
+  deliverWeReadQuickClip,
   dispatchWeReadFocusNotes,
   isAllowedWeReadDeepLink,
   isAllowedWeReadNavigationUrl,
   validateWeReadOpenUrl,
+  type WeReadQuickClipDeliveryDeps,
+  type WeReadQuickClipPayload,
 } from "./wereadReaderBridge";
 
 describe("wereadReaderBridge", () => {
@@ -176,5 +180,115 @@ describe("wereadReaderBridge", () => {
     } finally {
       window.removeEventListener(WEREAD_FOCUS_NOTES_EVENT, listener);
     }
+  });
+
+  it("buildQuickNoteDraftWithAppend 保留既有未保存草稿并安全追加书摘", () => {
+    const fresh = JSON.parse(
+      buildQuickNoteDraftWithAppend(null, "> 新书摘\n\n——《置身事内》", () => "id123456"),
+    );
+    expect(fresh).toEqual({
+      id: "id123456",
+      text: "> 新书摘\n\n——《置身事内》",
+    });
+
+    const merged = JSON.parse(
+      buildQuickNoteDraftWithAppend(
+        JSON.stringify({ id: "keep_id_9", text: "原有草稿内容" }),
+        "> 第二条书摘",
+        () => "unused_id",
+      ),
+    );
+    expect(merged).toEqual({
+      id: "keep_id_9",
+      text: "原有草稿内容\n\n> 第二条书摘",
+    });
+  });
+
+  it("deliverWeReadQuickClip 正确投递到小记与自我对话，并在离线/失败/锁定时安全降级", async () => {
+    const notePayload: WeReadQuickClipPayload = {
+      target: "note",
+      selection: "以人民为中心",
+      title: "置身事内",
+      url: "https://weread.qq.com/web/reader/abc",
+      formattedText: "> 以人民为中心\n\n——《置身事内》\nhttps://weread.qq.com/web/reader/abc",
+    };
+
+    const makeDeps = (overrides: Partial<WeReadQuickClipDeliveryDeps> = {}): WeReadQuickClipDeliveryDeps => ({
+      hasSession: () => true,
+      canSendOnline: () => true,
+      saveNote: vi.fn(async () => "note-1"),
+      prefillNoteDraft: vi.fn(() => true),
+      openQuickNote: vi.fn(),
+      sendToSelfChat: vi.fn(async () => "self-room-1"),
+      openChat: vi.fn(),
+      copyClipboard: vi.fn(async () => true),
+      notify: vi.fn(),
+      onNoteSaved: vi.fn(),
+      onSelfChatSent: vi.fn(),
+      ...overrides,
+    });
+
+    // 1. Note direct save succeeds
+    const depsNoteOk = makeDeps();
+    await expect(deliverWeReadQuickClip(notePayload, depsNoteOk)).resolves.toEqual({
+      delivered: true,
+      mode: "note_saved",
+    });
+    expect(depsNoteOk.saveNote).toHaveBeenCalledWith({
+      title: "置身事内",
+      text: notePayload.formattedText,
+    });
+    expect(depsNoteOk.onNoteSaved).toHaveBeenCalledTimes(1);
+    expect(depsNoteOk.notify).toHaveBeenCalledWith("已将微信读书摘录存入小记", "ri-sticky-note-line");
+
+    // 2. Note direct save fails -> prefills draft + copies clipboard + opens quick note
+    const depsNoteFallback = makeDeps({
+      saveNote: vi.fn(async () => {
+        throw new Error("network");
+      }),
+    });
+    await expect(deliverWeReadQuickClip(notePayload, depsNoteFallback)).resolves.toEqual({
+      delivered: false,
+      mode: "note_draft_fallback",
+    });
+    expect(depsNoteFallback.prefillNoteDraft).toHaveBeenCalledWith(notePayload.formattedText);
+    expect(depsNoteFallback.copyClipboard).toHaveBeenCalledWith(notePayload.formattedText);
+    expect(depsNoteFallback.openQuickNote).toHaveBeenCalledTimes(1);
+
+    // 3. Self-chat direct send succeeds
+    const chatPayload: WeReadQuickClipPayload = {
+      ...notePayload,
+      target: "self_chat",
+    };
+    const depsChatOk = makeDeps();
+    await expect(deliverWeReadQuickClip(chatPayload, depsChatOk)).resolves.toEqual({
+      delivered: true,
+      mode: "self_chat_sent",
+    });
+    expect(depsChatOk.sendToSelfChat).toHaveBeenCalledWith(chatPayload.formattedText);
+    expect(depsChatOk.onSelfChatSent).toHaveBeenCalledTimes(1);
+    expect(depsChatOk.notify).toHaveBeenCalledWith("已发送到自我对话", "ri-send-plane-line");
+
+    // 4. Self-chat offline -> copies clipboard + opens chat + clear toast
+    const depsChatOffline = makeDeps({
+      canSendOnline: () => false,
+      ensureOnline: vi.fn(async () => false),
+    });
+    await expect(deliverWeReadQuickClip(chatPayload, depsChatOffline)).resolves.toEqual({
+      delivered: false,
+      mode: "clipboard_fallback",
+    });
+    expect(depsChatOffline.sendToSelfChat).not.toHaveBeenCalled();
+    expect(depsChatOffline.copyClipboard).toHaveBeenCalledWith(chatPayload.formattedText);
+    expect(depsChatOffline.openChat).toHaveBeenCalledTimes(1);
+
+    // 5. Locked session -> copies clipboard + notifies without touching backend
+    const depsLocked = makeDeps({ hasSession: () => false });
+    await expect(deliverWeReadQuickClip(notePayload, depsLocked)).resolves.toEqual({
+      delivered: false,
+      mode: "clipboard_fallback",
+    });
+    expect(depsLocked.saveNote).not.toHaveBeenCalled();
+    expect(depsLocked.copyClipboard).toHaveBeenCalledWith(notePayload.formattedText);
   });
 });

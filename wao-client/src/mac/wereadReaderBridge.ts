@@ -20,6 +20,37 @@ export interface WeReadReaderBridgeDeps {
 }
 
 export const WEREAD_FOCUS_NOTES_EVENT = "wao-weread-focus-notes";
+export const WEREAD_QUICK_CLIP_EVENT = "wao-weread-quick-clip";
+
+export type WeReadClipTarget = "note" | "self_chat";
+
+export interface WeReadQuickClipPayload {
+  target: WeReadClipTarget;
+  selection: string;
+  title: string;
+  url?: string | null;
+  formattedText: string;
+}
+
+export interface WeReadQuickClipDeliveryDeps {
+  hasSession: () => boolean;
+  canSendOnline: () => boolean;
+  ensureOnline?: () => Promise<boolean>;
+  saveNote: (input: { title: string; text: string }) => Promise<string>;
+  prefillNoteDraft: (text: string) => boolean;
+  openQuickNote: () => Promise<void> | void;
+  sendToSelfChat: (text: string) => Promise<string>;
+  openChat: () => Promise<void> | void;
+  copyClipboard: (text: string) => Promise<boolean>;
+  notify: (message: string, icon?: string) => void;
+  onNoteSaved?: () => void;
+  onSelfChatSent?: () => void;
+}
+
+export interface WeReadQuickClipDeliveryResult {
+  delivered: boolean;
+  mode: "note_saved" | "self_chat_sent" | "note_draft_fallback" | "clipboard_fallback" | "noop";
+}
 
 declare global {
   interface Window {
@@ -187,6 +218,129 @@ export function dispatchWeReadFocusNotes(bookId: string): void {
       detail: { bookId: String(bookId ?? "") },
     }),
   );
+}
+
+/**
+ * Safely merges a clipped WeRead excerpt into an existing quick-note draft JSON payload
+ * without clobbering any unsaved user text.
+ */
+export function buildQuickNoteDraftWithAppend(
+  existingRaw: string | null,
+  appendText: string,
+  newId: () => string,
+): string {
+  const cleanAppend = appendText.trim();
+  let id = newId();
+  let existingText = "";
+  if (existingRaw) {
+    try {
+      const parsed = JSON.parse(existingRaw) as { id?: unknown; text?: unknown };
+      if (typeof parsed.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(parsed.id)) {
+        id = parsed.id;
+      }
+      if (typeof parsed.text === "string" && parsed.text.trim()) {
+        existingText = parsed.text.trimEnd();
+      }
+    } catch {
+      /* Ignore malformed prior draft and create a fresh one. */
+    }
+  }
+  const merged = existingText ? `${existingText}\n\n${cleanAppend}` : cleanAppend;
+  return JSON.stringify({ id, text: merged });
+}
+
+/**
+ * Delivers a compliant WeRead quick-clip payload to WAO Quick Note or Self-Chat.
+ * Never fabricates endpoints or silently swallows errors: if direct persistence is unavailable,
+ * safely falls back to draft prefill and/or clipboard copy with a clear non-blocking toast.
+ */
+export async function deliverWeReadQuickClip(
+  payload: WeReadQuickClipPayload,
+  deps: WeReadQuickClipDeliveryDeps,
+): Promise<WeReadQuickClipDeliveryResult> {
+  const text = typeof payload?.formattedText === "string" ? payload.formattedText.trim() : "";
+  if (!text) {
+    return { delivered: false, mode: "noop" };
+  }
+
+  if (!deps.hasSession()) {
+    const copied = await deps.copyClipboard(text).catch(() => false);
+    deps.notify(
+      copied
+        ? "请先解锁 WAO，微信读书摘录已复制到剪贴板"
+        : "请先解锁 WAO 后再快传微信读书摘录",
+      "ri-lock-line",
+    );
+    return { delivered: false, mode: "clipboard_fallback" };
+  }
+
+  if (payload.target === "note") {
+    const cleanTitle = (payload.title || "微信读书摘录").trim().slice(0, 120);
+    try {
+      await deps.saveNote({ title: cleanTitle, text });
+      deps.onNoteSaved?.();
+      deps.notify("已将微信读书摘录存入小记", "ri-sticky-note-line");
+      return { delivered: true, mode: "note_saved" };
+    } catch {
+      const drafted = (() => {
+        try {
+          return deps.prefillNoteDraft(text);
+        } catch {
+          return false;
+        }
+      })();
+      const copied = await deps.copyClipboard(text).catch(() => false);
+      await Promise.resolve(deps.openQuickNote()).catch(() => {});
+      if (drafted) {
+        deps.notify(
+          copied
+            ? "直接保存小记失败，已预填到小记草稿并复制到剪贴板"
+            : "直接保存小记失败，已预填到小记草稿",
+          "ri-sticky-note-line",
+        );
+        return { delivered: false, mode: "note_draft_fallback" };
+      }
+      deps.notify(
+        copied ? "保存小记失败，摘录已复制到剪贴板" : "保存小记失败，请稍后重试",
+        "ri-error-warning-line",
+      );
+      return { delivered: false, mode: "clipboard_fallback" };
+    }
+  }
+
+  // target === "self_chat"
+  let online = deps.canSendOnline();
+  if (!online && deps.ensureOnline) {
+    online = await deps.ensureOnline().catch(() => false);
+  }
+  if (!online) {
+    const copied = await deps.copyClipboard(text).catch(() => false);
+    await Promise.resolve(deps.openChat()).catch(() => {});
+    deps.notify(
+      copied
+        ? "当前离线，无法直发自我对话，摘录已复制到剪贴板"
+        : "当前离线，无法直发自我对话，请联网后重试",
+      "ri-wifi-off-line",
+    );
+    return { delivered: false, mode: "clipboard_fallback" };
+  }
+
+  try {
+    await deps.sendToSelfChat(text);
+    deps.onSelfChatSent?.();
+    deps.notify("已发送到自我对话", "ri-send-plane-line");
+    return { delivered: true, mode: "self_chat_sent" };
+  } catch {
+    const copied = await deps.copyClipboard(text).catch(() => false);
+    await Promise.resolve(deps.openChat()).catch(() => {});
+    deps.notify(
+      copied
+        ? "发送自我对话失败，摘录已复制到剪贴板"
+        : "发送自我对话失败，请稍后重试",
+      "ri-error-warning-line",
+    );
+    return { delivered: false, mode: "clipboard_fallback" };
+  }
 }
 
 export function createWeReadReaderBridge(deps: WeReadReaderBridgeDeps): WaoWeReadReaderBridge {

@@ -60,9 +60,13 @@ import {
 } from "./directMediaBridge";
 import { createAppIconBridge } from "./appIconBridge";
 import {
+  buildQuickNoteDraftWithAppend,
   createWeReadReaderBridge,
+  deliverWeReadQuickClip,
   dispatchWeReadFocusNotes,
+  type WeReadQuickClipPayload,
 } from "./wereadReaderBridge";
+import { readNoteDraft, writeNoteDraft } from "../../../wao-web/src/utils/noteDraftStorage";
 import {
   clearTransientFailures,
   parsePersistedFailures,
@@ -2898,6 +2902,122 @@ onMounted(() => {
     void listen<{ bookId?: string }>("weread-focus-notes", (e) => {
       if (!session.value || updating.value) return;
       dispatchWeReadFocusNotes(String(e.payload?.bookId ?? ""));
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
+    void listen<WeReadQuickClipPayload>("weread-quick-clip", (e) => {
+      if (updating.value || !e.payload) return;
+      void deliverWeReadQuickClip(e.payload, {
+        hasSession: () => Boolean(session.value),
+        canSendOnline: () =>
+          Boolean(session.value && session.value.profile !== "local" && session.value.online),
+        ensureOnline: async () => {
+          if (!session.value || session.value.profile === "local") return false;
+          if (session.value.online) return true;
+          return ensureConnected(true).catch(() => false);
+        },
+        saveNote: async ({ title, text }) => {
+          if (!session.value || session.value.profile === "local") {
+            throw new Error("当前为本地离线模式，无法直接保存小记");
+          }
+          if (!session.value.online) {
+            const connected = await ensureConnected(true).catch(() => false);
+            if (!connected) throw new Error("当前离线，无法直接保存小记");
+          }
+          const noteId = crypto.randomUUID().replace(/-/g, "");
+          const blocks = text
+            .split(/\n{2,}/)
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .map((part) => ({
+              id: crypto.randomUUID(),
+              type: part.startsWith("> ") ? "quote" : "text",
+              text: part.startsWith("> ") ? part.replace(/^>\s?/gm, "") : part,
+            }));
+          const response = await fetch(`/api/docs/notes/${encodeURIComponent(noteId)}`, {
+            method: "PUT",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title,
+              blocks,
+              content: { version: 1, document: null, markdown: text },
+              tags: ["微信读书"],
+            }),
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const payload = (await response.json()) as { code?: number; data?: { id?: string }; message?: string };
+          if (payload.code !== 0) throw new Error(payload.message || "保存小记失败");
+          return payload.data?.id || noteId;
+        },
+        prefillNoteDraft: (text) => {
+          const member = account.value?.member?.id || session.value?.member || "anonymous";
+          const key = `wao-quick-note-draft-v1:${member}`;
+          const merged = buildQuickNoteDraftWithAppend(
+            readNoteDraft(key),
+            text,
+            () => crypto.randomUUID().replace(/-/g, ""),
+          );
+          writeNoteDraft(key, merged);
+          return true;
+        },
+        openQuickNote: async () => {
+          if (!(await openQuickNote())) {
+            window.dispatchEvent(new CustomEvent("wao-open-notes"));
+          }
+        },
+        sendToSelfChat: async (text) => {
+          const roomRes = await fetch("/api/conversations/self", {
+            method: "POST",
+            credentials: "include",
+          });
+          if (!roomRes.ok) throw new Error(`HTTP ${roomRes.status}`);
+          const roomPayload = (await roomRes.json()) as { code?: number; data?: string; message?: string };
+          const roomId = typeof roomPayload.data === "string" ? roomPayload.data.trim() : "";
+          if (roomPayload.code !== 0 || !roomId) {
+            throw new Error(roomPayload.message || "无法打开自我对话");
+          }
+          const sendRes = await fetch(`/api/conversations/${encodeURIComponent(roomId)}/messages`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              nonce: crypto.randomUUID(),
+              body: text,
+            }),
+          });
+          if (!sendRes.ok) throw new Error(`HTTP ${sendRes.status}`);
+          const sendPayload = (await sendRes.json()) as { code?: number; message?: string };
+          if (sendPayload.code !== 0) {
+            throw new Error(sendPayload.message || "发送自我对话失败");
+          }
+          return roomId;
+        },
+        openChat: () => {
+          window.dispatchEvent(new CustomEvent("wao-open-chat"));
+        },
+        copyClipboard: async (text) => {
+          if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+          return false;
+        },
+        notify: (msg, icon) => {
+          toast(msg, icon);
+        },
+        onNoteSaved: () => {
+          window.dispatchEvent(new CustomEvent("wao-data-changed", { detail: ["note"] }));
+        },
+        onSelfChatSent: () => {
+          window.dispatchEvent(
+            new CustomEvent("wao-local-quick", { detail: "chat-receipt-confirmed" }),
+          );
+        },
+      });
     })
       .then((unlisten) => {
         if (unmounted) unlisten();
