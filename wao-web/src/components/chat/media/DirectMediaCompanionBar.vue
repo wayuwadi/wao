@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useDirectMedia } from '@/stores/directMedia'
+import { useDirectMedia, type DirectMediaPeer } from '@/stores/directMedia'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaReactionBar from './DirectMediaReactionBar.vue'
@@ -8,7 +8,7 @@ import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
 import DirectMediaVideo from './DirectMediaVideo.vue'
 import './directMedia.css'
 
-const props = defineProps<{ roomId: string; peerName: string }>()
+const props = defineProps<{ roomId: string; peerName: string; peer?: DirectMediaPeer }>()
 const media = useDirectMedia()
 const deviceButton = ref<HTMLButtonElement>()
 
@@ -55,6 +55,17 @@ const tilesFocus = computed(() =>
 const noticeIcon = computed(() =>
   media.notice?.tone === 'error' ? 'ri-error-warning-line' : media.notice?.tone === 'warning' ? 'ri-alert-line' : 'ri-information-line',
 )
+
+const screenShareLabel = computed(() => (media.screenOn ? '停止共享屏幕' : '共享屏幕'))
+
+function toggleScreenShare() {
+  if (media.screenOn) {
+    void media.stopScreenShare()
+    return
+  }
+  const peer = props.peer ?? media.peers[props.roomId] ?? media.activePeer ?? undefined
+  void media.startScreenShare(props.roomId, peer)
+}
 
 function stop() {
   if (media.cameraOn) void media.stopCamera()
@@ -133,28 +144,44 @@ function stop() {
               <i :class="media.focusPeer ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
             </span>
           </button>
-          <button
-            v-if="media.cameraOn"
-            type="button"
-            class="dm-tile is-mine"
-            :aria-pressed="media.focusMine"
-            :aria-label="media.focusMine ? '还原并排画面' : '点击切换为主画面：我的摄像头'"
-            :title="media.focusMine ? '还原并排画面' : '点击放大我的画面'"
-            data-testid="dm-mine-tile"
-            @click="media.toggleFocusMine()"
-          >
-            <DirectMediaVideo
-              :stream="media.localCamera"
-              label="我"
-              initial="我"
-              mirrored
-              :speaking="media.speaking.local && media.micOn"
-              :mic-on="media.micOn"
-            />
-            <span class="dm-tile-zoom" aria-hidden="true">
-              <i :class="media.focusMine ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
-            </span>
-          </button>
+          <div v-if="media.cameraOn" class="dm-tile is-mine">
+            <button
+              type="button"
+              class="dm-tile-surface"
+              :aria-pressed="media.focusMine"
+              :aria-label="media.focusMine ? '还原并排画面' : '点击切换为主画面：我的摄像头'"
+              :title="media.focusMine ? '还原并排画面' : '点击放大我的画面'"
+              data-testid="dm-mine-tile"
+              @click="media.toggleFocusMine()"
+            >
+              <DirectMediaVideo
+                :stream="media.localCamera"
+                label="我"
+                initial="我"
+                mirrored
+                :speaking="media.speaking.local && media.micOn"
+                :mic-on="media.micOn"
+              />
+              <span class="dm-tile-zoom" aria-hidden="true">
+                <i :class="media.focusMine ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
+              </span>
+            </button>
+            <button
+              type="button"
+              class="dm-tile-share-btn"
+              :class="{ 'is-active': media.screenOn }"
+              :aria-pressed="media.screenOn"
+              :aria-label="screenShareLabel"
+              :title="media.screenOn ? '停止共享屏幕' : '共享屏幕（需要选择屏幕或窗口）'"
+              :disabled="media.busy === 'screen'"
+              data-testid="dm-camera-screen-toggle"
+              @click.stop="toggleScreenShare"
+            >
+              <span v-if="media.screenOn" class="dm-live-dot is-screen" aria-hidden="true" />
+              <i class="ri-computer-line" aria-hidden="true" />
+              <span class="dm-tile-share-label">{{ media.screenOn ? '停止共享' : '共享屏幕' }}</span>
+            </button>
+          </div>
         </div>
         <DirectMediaReactionLayer :reactions="media.reactions" />
         <div v-if="showMutedHint" class="dm-muted-hint" role="status" data-testid="dm-muted-hint">
@@ -341,7 +368,8 @@ function stop() {
     height 0.2s ease;
 }
 
-.dm-ui .dm-tiles > button.dm-tile[type='button'] {
+.dm-ui .dm-tiles > button.dm-tile[type='button'],
+.dm-ui .dm-tiles .dm-tile > button.dm-tile-surface[type='button'] {
   padding: 0;
   border: 0;
   border-radius: var(--wao-radius-card);
@@ -349,7 +377,15 @@ function stop() {
   cursor: zoom-in;
 }
 
-.dm-ui .dm-tiles > button.dm-tile[type='button']:focus-visible {
+.dm-ui .dm-tiles .dm-tile > button.dm-tile-surface[type='button'] {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.dm-ui .dm-tiles > button.dm-tile[type='button']:focus-visible,
+.dm-ui .dm-tiles .dm-tile > button.dm-tile-surface[type='button']:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 3px;
 }
@@ -359,7 +395,8 @@ function stop() {
   height: 200px;
 }
 
-.dm-ui .dm-tiles.is-focus > button.dm-tile[type='button'] {
+.dm-ui .dm-tiles.is-focus > button.dm-tile[type='button'],
+.dm-ui .dm-tiles.is-focus .dm-tile > button.dm-tile-surface[type='button'] {
   cursor: zoom-out;
 }
 
@@ -378,8 +415,73 @@ function stop() {
   height: 90px;
 }
 
-.dm-ui .dm-tiles.is-focus-mine > button.dm-tile.is-mine[type='button'] {
+.dm-ui .dm-tiles.is-focus-mine .dm-tile.is-mine > button.dm-tile-surface[type='button'] {
   cursor: zoom-out;
+}
+
+.dm-tile.is-mine :deep(.dm-video-label) {
+  max-width: calc(100% - 104px);
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button'] {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--wao-dm-stage-control-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-media-overlay-bg);
+  color: var(--wao-media-overlay-fg);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button'] > i {
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-stage-text-2);
+  background: var(--wao-media-overlay-hover);
+  color: var(--wao-media-overlay-fg);
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button']:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn.is-active[type='button'] {
+  border-color: var(--wao-dm-stop-bg);
+  background: var(--wao-dm-stop-bg);
+  color: var(--wao-dm-on-stop);
+}
+
+.dm-ui .dm-tile.is-mine > button.dm-tile-share-btn.is-active[type='button']:not(:disabled):hover {
+  border-color: var(--wao-dm-stop-hover);
+  background: var(--wao-dm-stop-hover);
+  color: var(--wao-dm-on-stop);
 }
 
 .dm-tile-zoom {
@@ -499,6 +601,16 @@ function stop() {
     width: 120px;
     height: 68px;
   }
+  .dm-tiles.is-focus > .dm-tile.is-mine .dm-tile-share-label {
+    display: none;
+  }
+  .dm-ui .dm-tiles.is-focus > .dm-tile.is-mine > button.dm-tile-share-btn[type='button'] {
+    width: 24px;
+    padding: 0;
+  }
+  .dm-tiles.is-focus > .dm-tile.is-mine :deep(.dm-video-label) {
+    max-width: calc(100% - 42px);
+  }
   .dm-tiles.is-focus-mine > .dm-tile.is-mine {
     width: 260px;
     height: 146px;
@@ -522,11 +634,22 @@ function stop() {
     width: 140px;
     height: 79px;
   }
+  .dm-tile.is-mine .dm-tile-share-label {
+    display: none;
+  }
+  .dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button'] {
+    width: 24px;
+    padding: 0;
+  }
+  .dm-tile.is-mine :deep(.dm-video-label) {
+    max-width: calc(100% - 42px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .dm-tile,
-  .dm-tile-zoom {
+  .dm-tile-zoom,
+  .dm-ui .dm-tile.is-mine > button.dm-tile-share-btn[type='button'] {
     transition: none;
   }
 }
