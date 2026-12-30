@@ -122,6 +122,32 @@ WAO 全部「问 AI」入口（聊天右键一键问 AI、全局 WAO AI 弹窗�
 - `PUT` 提交 `{member, mode, revision}`。成员须与登录身份一致，并发修改冲突后重新读取。变更范围后旧版本的活跃信号失效。
 - `POST` 提交 `{member, window, state, revision}`（可选 `deviceId`、`platform`）。窗口使用临时 UUID，状态不含 `OFFLINE`。桌面端与手机端状态变化时上报，稳定时每 20 秒续期，50 秒过期。版本过期时仅返回新设置。Mac 端在本机将系统空闲时间换算为状态，不上传操作内容或具体空闲时长。纯浏览器会话不再上报在线状态心跳（`/api/conversations/events` SSE 实时消息与数据同步通道保持正常）；服务端对旧版/缓存浏览器仍发来的 `web` 在线心跳与 `/api/conversations/presence/offline` 信号保持向后兼容静默忽略（返回 200 成功响应，不计入在线设备、不影响 `onlineSince` 与 `lastPlatform`）。
 
+## 聊天「分支回复」（`chat-branch-v1`）
+
+0 新建表、0 新建 `im_room` 房间（Flyway `V263__im_message_branch_thread.sql` 仅在 `im_message` 增加 1 可空列 `thread_root_seq BIGINT NULL` 与复合索引 `idx_im_message_room_thread (room_id, thread_root_seq, seq)`）。所有主聊查询（消息列表、`pageStamp`、未读统计、会话最后一条预览、提及筛选与主聊近期上下文）严格过滤 `thread_root_seq IS NULL`，分支消息绝不污染主聊流。未新增工作区令牌、MCP 或 CLI 权限。
+
+- **单层扁平约束**：分支目标根消息 `threadRootSeq` 必须存在于当前 `roomId`、对当前成员可见、未撤回且本身满足 `thread_root_seq IS NULL`；对分支内消息再次发起子分支或读取子分支统一返回 HTTP `400`。
+- **主聊消息 DTO 扩展（向后兼容）**：`Message` 新增可选字段 `threadRootSeq?: number | null` 与 `threadSummary?: ThreadSummary | null`。仅当 `replyCount > 0 || generating` 时返回 `threadSummary`，普通无分支消息为 `null`：
+  ```json
+  {
+    "rootSeq": 6023,
+    "replyCount": 4,
+    "participantNames": ["娃哥（分身）", "娃哥"],
+    "latestReplyAt": "2026-12-30T17:18:00",
+    "boundTwinBotId": "bot-id-or-null",
+    "boundTwinName": "娃哥（分身）",
+    "boundAi": false,
+    "generating": false
+  }
+  ```
+- **`GET /api/conversations/{id}/threads/{rootSeq}/messages?before=&limit=50`**：权限复用 `ConversationService.access(me, id)`，按时间正序分页返回 `{ rootMessage, originQuestion?, messages[], hasMore, threadSummary, reactions[], attachments[], conversions[], aiAsks[] }`。当根消息为 ✨分身 / ✨AI 首答卡且存在可见原提问时，`originQuestion` 返回对应原提问消息。
+- **`POST /api/conversations/{id}/messages`（及 `POST /api/conversations/{id}/files`）**：向后兼容新增可选字段 `threadRootSeq`、`autoContinueTarget`（`'twin' | 'ai' | 'none'`）、`autoContinueTwinBotId`。`autoContinueTarget='twin'` 或 `'ai'` 时免重复 `@` 直接路由至对应数字分身或 `WAO AI`；为 `'none'` 时仅发送普通分支人工消息（正文手敲 `@分身` 仍可唤醒）。
+- **`POST /api/conversations/{id}/messages/{seq}/ask-ai`**：`AskAiRequest` 同步支持可选 `threadRootSeq`；若目标消息本身处于分支内亦自动继承其 `threadRootSeq`，`ChatAskAiService` 严格仅装载 `[原提问 Q（若根为分身/AI 首答卡）] + [根消息 R] + [本分支按 seq 升序历史消息（≤20 条，MAX_CONTEXT_CHARS 预算内）]`，回答落入同一 `thread_root_seq`。
+- **数字分身 100% 纯净分支上下文隔离**：`GroupOrcaTwinService` 在触发消息满足 `thread_root_seq != null` 时严禁调用 `selectRecentGroupContext`，严格按顺序仅装载 `[原提问 Q（若根为分身/AI 首答卡）] + [根消息 R] + [本分支内按 seq 升序近期消息（≤20 条）]`，并仅在同分支内继承 `previousChatId`，回答与状态演化均落入同一 `thread_root_seq`。
+- **SSE 增量事件（复用 `GET /api/conversations/events`）**：
+  - `thread_message`：`{ roomId, rootSeq, message, aiAsk?, action, version }` — 仅实时刷新打开的对应分支抽屉/页面，绝不写入主聊流；
+  - `thread_summary`：`{ roomId, rootSeq, threadSummary, version }` — 实时更新主聊中该根消息正下方的摘要胶囊计数、参与人与 `generating` 呼吸态。
+
 ## 聊天「正在输入中」实时状态（`typing-v1`）
 
 服务端通过纯内存 `ConversationTypingService`（`ConcurrentHashMap`，TTL 固定 `6000ms`，0 数据库表与 0 数据库写入，读写惰性清理过期条目并辅以轻量定时清理）维护各会话的实时输入状态。未新增工作区令牌、MCP 或 CLI 权限。
@@ -530,8 +556,9 @@ Mac 与 Windows 使用同一套成员会话协议。增量页新增可选字段 
 | GET/POST/DELETE `/api/orca/relay-tokens`、GET `/api/orca/relay/verify`、PUT `/api/orca/nodes/heartbeat`、GET `/api/orca/nodes`、GET `/api/orca/targets`、GET `/api/orca/bots`、DELETE `/api/orca/nodes/{deviceId}`、POST/GET `/api/orca/dispatches`、GET `/api/orca/dispatches/{id}`、POST `/api/orca/dispatches/{id}/cancel`、POST `/api/orca/dispatches/claim`、POST `/api/orca/dispatches/{id}/complete`、POST `/api/orca/dispatches/{id}/receipt`、GET `/api/orca/dispatches/{id}/files/{seq}[/{idx}]` | 属主个人 Orca 远程接力节点、共享数字分身目标目录与派发队列（V248/V254/V257，严格按成员隔离）：`relay-tokens` 管理、`nodes` 查询/删除、`targets` 与 `bots` 目录读取、`dispatches` 创建/列表/详情/取消仅允许主站成员会话；`GET /api/orca/nodes` 与 `GET /api/orca/bots` 保持本人名下节点与 Bot 目录语义不变；`GET /api/orca/targets`（可选查询参数 `roomId`）返回当前成员本人 `nodes` 与聊天中已授权给当前成员的他人 `im_bot(bot_kind='orca_twin')` 共享分身清单 `sharedTargets`（包含 `groupBotId`/`orcaBotId`/`botName`/`ownerMemberId`/`ownerName`/`sourceRoomId`/`sourceRoomTitle`/`inCurrentRoom`/`paused`/`online`/`onlineState`，绝不向非属主暴露属主 `deviceId`/`nodeId` 或宿主机名；传 `roomId` 时先校验本人会话权限并二次校验属主同样在当前会话中，按 `(ownerMemberId, orcaBotId)` 去重并优先保留 `inCurrentRoom=true`）；`DELETE /api/orca/nodes/{deviceId}` 仅允许删除当前成员自己的已注册执行节点（不存在或跨成员返回 404）；`POST /api/orca/dispatches` 的 `targetNodeId` 可留空启用按 Bot 自动路由或显式指定本人执行节点；当传入可选 `groupBotId` 时启用共享数字分身私密派发，强校验发起人在源会话的成员与授权资格、分身未暂停、发起人与分身属主双方均在当前 `roomId` 中且全部所选消息与附件均满足 `seq > owner.joinedSeq`，并拒绝与分身绑定冲突的 `botId` 或非属主手动指定的 `targetNodeId`，落库为 `member_id=owner`、`requester_member_id=actor`、`dispatch_kind='handoff'`，由属主节点直接私密投递到对方 Orca 对话且不回发到 WAO 聊天，同时维护发起人在 WAO 的排队/执行/完成/失败状态胶囊；`GET /api/orca/dispatches`、`GET /api/orca/dispatches/{id}` 与 `POST /api/orca/dispatches/{id}/cancel` 允许属主或发起人访问，对非属主响应自动脱敏（隐藏 `targetNodeId`/`claimedNodeId`/`targetChatId`/`resultChatId` 并脱敏 `errorMessage`）；`claim`/`complete`/`receipt`/`heartbeat` 与派发附件下载仍严格限定 `member_id=actor`。`POST /api/orca/dispatches/{id}/complete` 支持可选 `nextStatus`（`delivered` \| `succeeded`，缺省 `succeeded`；`delivered` 不写 `finished_at` 并同步 conversion 状态为 `delivered`）；新增幂等 `POST /api/orca/dispatches/{id}/receipt`（兼容主站会话与 `relay:node` Bearer，接收 `status: needs_you|done|failed` 与可选 `summary`/`errorCode`，`cancelled` 返 `409`，批量更新多选消息胶囊并发 SSE）。V254 新增独立 `orca_relay_token`（前缀 `wao_orca_relay_`，显式 `relay:node` 范围，绝不向旧工作区令牌扩权），允许跨平台无头守护进程（`wao relay start`）与 `wao orca-receipt` 通过 Bearer 令牌调用 `verify`、`heartbeat`、`claim`、`complete`、`receipt` 与派发作用域附件下载端点。附件下载强制校验当前成员归属、未过期 `running` 状态与 `X-Orca-Lease-Token` 租约匹配，且严格限制在本次派发的消息/引用及已勾选附件清单内 |
 | POST 根路径 | members 传其他成员 ID。双人私聊按双方 ID 去重，多人传 title 和稳定 nonce，重复请求不恢复退群者 |
 | PATCH /{id} | pinned、muted 为个人设置。群主及群管理员修改 title、invite、remove，普通群成员只能移除自己。新增成员仅能读取加入后发送的消息 |
-| GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。自动过滤已软删除消息；返回 nextAttachmentIdx 供编辑追加图片分配单调序号（不复用已删序号）；引用原消息主附件被移除时返回 quoteFileIdx 指向首条剩余附件；引用原消息已被软删除时返回 `quoteDeleted: true`、`quote: "原消息已删除"` 并清空 `quoteFileName`/`quoteMediaType`/`quoteFileIdx`。按时间正序排列，引用遵守同一可见边界 |
-| POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。支持图片和视频按序混传，保留 MP4 的媒体类型 `video/mp4`。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
+| GET /{id}/messages | 可选 before 为不包含的序号上界，query 搜正文与附件名。每次最多返回 60 条，本人发送的消息附 nonce 供多次回执去重，其他成员的 nonce 为空。自动过滤已软删除消息与分支消息；返回 nextAttachmentIdx 供编辑追加图片分配单调序号（不复用已删序号）；引用原消息主附件被移除时返回 quoteFileIdx 指向首条剩余附件；引用原消息已被软删除时返回 `quoteDeleted: true`、`quote: "原消息已删除"` 并清空 `quoteFileName`/`quoteMediaType`/`quoteFileIdx`。按时间正序排列，引用遵守同一可见边界 |
+| GET /{id}/threads/{rootSeq}/messages | 聊天「分支回复」（`chat-branch-v1`，V263 `im_message.thread_root_seq`）：权限复用会话访问校验，禁止二级子分支（返 400）；支持可选 `before` 与 `limit`（默认 50，上限 100），按时间正序返回 `{rootMessage, originQuestion?, messages[], hasMore, threadSummary, reactions[], attachments[], conversions[], aiAsks[]}`。未新增工作区令牌、MCP 或 CLI 权限 |
+| POST /{id}/messages 或 /{id}/files | 传 nonce、body、可选 reply 序号，以及可选分支字段 `threadRootSeq`、`autoContinueTarget`（`twin` \| `ai` \| `none`）、`autoContinueTwinBotId`（向后兼容）；文件请求使用 multipart 的 file（可重复，最多 20 个，单件 20 MiB，合计 60 MiB）。支持图片和视频按序混传，保留 MP4 的媒体类型 `video/mp4`。richBody 中的 data-chat-attachment 用从 0 开始的附件序号标记图片位置。相同发送人、会话和 nonce 重试返回原序号 |
 | GET /{id}/files/{seq} 或 /{id}/files/{seq}/{idx} | 再查成员权限，返回禁止缓存的二进制附件。默认返回原件。聊天气泡可附加 `?preview=true`，对超过 96 KiB 的 JPEG、PNG 尝试返回长边至多 768 像素的缩略图，仅在体积减小时采用，其他情况返回原件。预览和原件均检查成员权限及撤回状态。HTML 仍按二进制附件下载，客户端在隔离框内预览，默认禁用脚本，用户可对可信文件启用内嵌脚本。不会创建托管页或写入组织文件库 |
 | PUT /{id}/read/{seq} | 已读位置只前进，不接受未加入期间或未来的消息序号 |
 | PATCH /{id}/messages/{seq} | 作者传 revision 与 body 或 recall，图文编辑传 richBody；可选 removeAttachments 显式指定待移除的图片附件序号（同事务物理删除对应附件及资料库收藏定位，并推进 nextAttachmentIdx 不复用旧序号）。未显式声明 removeAttachments 而缺失原内联图片索引仍返回 409（防旧纯文本客户端误清空图文）。正文和附件全空返回 400。撤回清除全部附件和回应（不能与 removeAttachments 同传）。成功返回后客户端可更新对应消息与引用，无需重读整页 |

@@ -35,6 +35,8 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import MessageConversionBadges from './MessageConversionBadges.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
+import ChatBranchSummaryPill from './ChatBranchSummaryPill.vue'
+import ChatBranchDrawer from './ChatBranchDrawer.vue'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
 import {
@@ -547,6 +549,7 @@ const stream = ref<HTMLElement>(),
 const groupTabActive = ref(false)
 const groupTabs = ref<InstanceType<typeof GroupConversationTabs>>()
 const drawer = ref(''),
+  activeBranchRootSeq = ref<number | null>(null),
   editing = ref<im.Message>(),
   editText = ref(''),
   editHtml = ref<string>(),
@@ -1911,6 +1914,36 @@ async function reactTo(m: im.Message, emoji: string, pending?: Outgoing) {
   })
   syncCachedReactions()
 }
+function canBranchMessage(m: im.Message, pending?: Outgoing) {
+  const seq = pending?.seq || m.seq
+  return seq > 0 && !m.recalled && !isOrcaTwinNotice(m) && !m.threadRootSeq
+}
+const activeBranchRootMessage = computed(() =>
+  activeBranchRootSeq.value === null
+    ? null
+    : rows.value.find((m) => m.seq === activeBranchRootSeq.value) ?? null,
+)
+function openBranchDrawer(m: im.Message, pending?: Outgoing) {
+  if (!canBranchMessage(m, pending)) return
+  const seq = pending?.seq || m.seq
+  if (!(seq > 0)) return
+  drawer.value = ''
+  activeBranchRootSeq.value = seq
+}
+function closeBranchDrawer() {
+  activeBranchRootSeq.value = null
+}
+function onBranchSummaryUpdated(rootSeq: number, summary: im.ThreadSummary | null) {
+  const normalized = summary && (summary.replyCount > 0 || summary.generating) ? summary : null
+  let changed = false
+  const next = rows.value.map((item) => {
+    if (item.seq !== rootSeq) return item
+    changed = true
+    return { ...item, threadSummary: normalized }
+  })
+  if (changed) rows.value = next
+  store.applyThreadSummaryToCache(id, rootSeq, normalized)
+}
 function canConvertTodoMessage(m: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || m.seq
   return seq > 0 && !m.recalled && !isOrcaTwinNotice(m)
@@ -2003,6 +2036,13 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     items.push({ id: 'copy', label: '复制文件名', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
   }
   items.push({ id: 'reply', label: '引用回复', icon: 'ri-reply-line', disabled: !canQuote(m, pending), run: () => quote(m, pending) })
+  items.push({
+    id: 'branch',
+    label: '分支回复',
+    icon: 'ri-chat-3-line',
+    disabled: !canBranchMessage(m, pending) || busy.value,
+    run: () => openBranchDrawer(m, pending),
+  })
   items.push({
     id: 'select',
     label: '多选',
@@ -4611,7 +4651,12 @@ function settings(input: im.Settings) {
   void action(() => im.configure(id, input))
 }
 function panel(key: string) {
-  drawer.value = drawer.value === key ? '' : key
+  if (drawer.value === key) {
+    drawer.value = ''
+  } else {
+    activeBranchRootSeq.value = null
+    drawer.value = key
+  }
   if (drawer.value === 'info') emit('contacts')
   messageMenu.value?.close()
   failure.value = ''
@@ -5125,6 +5170,15 @@ watch(
   (signal) => {
     if (!signal || !active() || signal.roomId !== id) return
     void applyLocalDeletedSeqs(signal.seqs)
+  },
+)
+
+watch(
+  () => store.threadSummaryHint,
+  (hint) => {
+    if (!hint || !active()) return
+    if (hint.roomId !== id) return
+    onBranchSummaryUpdated(hint.rootSeq, hint.threadSummary)
   },
 )
 
@@ -6091,6 +6145,7 @@ onBeforeUnmount(() => {
             own: mine(m),
             continued,
             'is-bot-message': m.senderId.startsWith('bot:') && !isAiAnswerMessage(m) && !isOrcaTwinNotice(m),
+            'is-ai-message': isAiAnswerMessage(m),
             'is-twin-notice': isOrcaTwinNotice(m),
             'im-recalled': m.recalled,
             'im-message-editing': !pending && editing?.seq === m.seq,
@@ -6142,7 +6197,7 @@ onBeforeUnmount(() => {
           </span>
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
-              >{{ m.author }}<span v-if="isOrcaTwinMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-fill" aria-hidden="true" />分身</span><span v-else-if="m.senderId.startsWith('bot:') && !isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
+              >{{ m.author }}<span v-if="isOrcaTwinMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-fill" aria-hidden="true" />分身</span><span v-else-if="isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-line" aria-hidden="true" />AI</span><span v-else-if="m.senderId.startsWith('bot:')" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
               {{ m.revision && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) && !isDirectCallMessage(m) ? ' · 已编辑' : '' }}</small
             >
             <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) && !isDirectCallMessage(m)">已编辑</small>
@@ -6201,7 +6256,8 @@ onBeforeUnmount(() => {
                     :busy="aiActionBusy"
                     @retry="retryAiAskAction"
                     @cancel="cancelAiAskAction"
-                    @followup="quote(m, pending)"
+                    @save-note="toNote([m])"
+                    @branch="openBranchDrawer(m, pending)"
                   />
                   <OrcaTwinMessageView
                     v-else-if="isOrcaTwinMessage(m) && m.meta"
@@ -6212,7 +6268,7 @@ onBeforeUnmount(() => {
                     @cancel="cancelOrcaTwinAction"
                     @retry="retryOrcaTwinAction"
                     @save-note="toNote([m])"
-                    @followup="quote(m, pending)"
+                    @branch="openBranchDrawer(m, pending)"
                   />
                   <WeReadQuoteCard
                     v-else-if="isWeReadQuoteMessage(m) && m.meta"
@@ -6320,6 +6376,12 @@ onBeforeUnmount(() => {
                   <i :class="pending.status === 'queued' ? 'ri-time-line' : 'ri-loader-4-line'" aria-hidden="true" />
                 </span>
               </div>
+              <ChatBranchSummaryPill
+                v-if="!pending && !m.recalled && m.threadSummary && (m.threadSummary.replyCount > 0 || m.threadSummary.generating)"
+                :summary="m.threadSummary"
+                :active="activeBranchRootSeq === m.seq"
+                @open="openBranchDrawer(m)"
+              />
             </template>
             <template v-if="pending?.status === 'failed'">
               <small role="status">发送失败 · {{ pending.error }}</small>
@@ -6333,6 +6395,7 @@ onBeforeUnmount(() => {
             :active-reactions="ownReactionsForItem(m, pending)"
             :reaction-palette-open="isReactionOpen(m, pending)"
             :can-quote="canQuote(m, pending)"
+            :can-branch="canBranchMessage(m, pending)"
             :can-convert-todo="canConvertTodoMessage(m, pending)"
             :can-convert-note="canConvertNoteMessage(m, pending)"
             :todo-converted="Boolean(ownConversionForMessage(pending?.seq || m.seq, 'todo'))"
@@ -6348,6 +6411,7 @@ onBeforeUnmount(() => {
             @react="quickReact(m, $event, pending)"
             @open-reactions="openReactions($event, m, pending)"
             @reply="quote(m, pending)"
+            @branch="openBranchDrawer(m, pending)"
             @convert-todo="toggleTodo({ ...m, seq: pending?.seq || m.seq })"
             @convert-note="toggleNote({ ...m, seq: pending?.seq || m.seq })"
             @convert-orca="openOrcaHandoff([{ ...m, seq: pending?.seq || m.seq }])"
@@ -6704,7 +6768,28 @@ onBeforeUnmount(() => {
       </template>
     </SettingsDialogShell>
   </section>
-  <ChatHistoryPanel v-if="drawer === 'find'" :room="room" :people="people" :rows="rows" :member="me"
+  <ChatBranchDrawer
+    v-if="activeBranchRootSeq !== null"
+    :room-id="id"
+    :root-seq="activeBranchRootSeq"
+    :me="me"
+    :people="people"
+    :initial-root-message="activeBranchRootMessage"
+    :initial-summary="activeBranchRootMessage?.threadSummary ?? null"
+    :can-operate-twin="canOperateTwin"
+    :avatar-for="avatarFor"
+    :format-time="time"
+    :twin-action-busy="twinActionBusy"
+    :ai-action-busy="aiActionBusy"
+    @close="closeBranchDrawer"
+    @summary-updated="onBranchSummaryUpdated"
+    @cancel-twin="cancelOrcaTwinAction"
+    @retry-twin="retryOrcaTwinAction"
+    @cancel-ai="cancelAiAskAction"
+    @retry-ai="retryAiAskAction"
+    @save-note="toNote([$event])"
+  />
+  <ChatHistoryPanel v-else-if="drawer === 'find'" :room="room" :people="people" :rows="rows" :member="me"
     @close="drawer = ''" @locate="locateHistory" />
   <aside v-else-if="drawer" class="im-drawer" :class="drawer === 'ai' ? 'im-drawer-ai' : 'im-scroll'">
     <header class="im-row">

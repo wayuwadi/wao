@@ -96,8 +96,12 @@ function openSettings() {
         <span class="wao-time-pill-state wao-tabular">{{ shortStatus }}</span>
       </template>
       <template v-else-if="props.placement === 'chat-header'">
+        <i
+          class="ri-moon-clear-line wao-time-pill-icon"
+          :class="{ 'is-compact-only': isCyberOn || isOverride }"
+          aria-hidden="true"
+        />
         <span v-if="isCyberOn || isOverride" class="wao-time-pill-name">娃与娃Time</span>
-        <i v-else class="ri-moon-clear-line wao-time-pill-icon" aria-hidden="true" />
       </template>
       <template v-else>
         <i class="ri-moon-clear-line wao-time-pill-icon" aria-hidden="true" />
@@ -262,6 +266,9 @@ function openSettings() {
   font-size: var(--wao-font-section);
   line-height: 1;
 }
+.wao-time-pill-icon.is-compact-only {
+  display: none;
+}
 .wao-time-pill-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -310,13 +317,27 @@ function openSettings() {
   min-height: 36px;
   justify-content: center;
 }
-@container water-heading (max-width: 740px) {
+@container water-heading (max-width: 540px) {
   .wao-time-pill-wrap.is-chat-header .wao-time-pill-name {
     display: none;
   }
+  .wao-time-pill-wrap.is-chat-header .wao-time-pill-icon.is-compact-only {
+    display: inline-flex;
+  }
   .wao-time-pill-wrap.is-chat-header > button.wao-time-pill[type='button'] {
-    padding: 0 7px;
+    width: 28px;
+    height: 28px;
     min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .wao-time-pill-wrap.is-chat-header > button.wao-time-pill > .wao-time-pill-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

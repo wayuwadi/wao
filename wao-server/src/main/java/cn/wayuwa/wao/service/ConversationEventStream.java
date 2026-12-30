@@ -40,6 +40,10 @@ public class ConversationEventStream {
     private ConversationMapper conversationMapper;
     @Autowired(required = false)
     private ObjectProvider<ConversationPresence> presenceProvider;
+    @Autowired(required = false)
+    private ObjectProvider<ConversationService> conversationServiceProvider;
+    @Autowired(required = false)
+    private ObjectProvider<ChatAskAiService> chatAskAiServiceProvider;
     private final ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "conversation-event-heartbeat");
         thread.setDaemon(true);
@@ -186,6 +190,57 @@ public class ConversationEventStream {
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onThreadChanged(ConversationThreadChangedEvent event) {
+        if (event == null || event.roomId() == null || event.rootSeq() <= 0 || clients.isEmpty()) return;
+        List<String> recipients = conversions == null
+                ? (conversationMapper == null
+                        ? List.of()
+                        : conversationMapper.roomActiveParticipantsForSeq(event.roomId(), event.rootSeq()))
+                : conversions.eligibleRecipients(event.roomId(), event.rootSeq());
+        if (recipients == null || recipients.isEmpty()) return;
+
+        ConversationService convService = conversationServiceProvider == null
+                ? null : conversationServiceProvider.getIfAvailable();
+        ChatAskAiService askService = chatAskAiServiceProvider == null
+                ? null : chatAskAiServiceProvider.getIfAvailable();
+
+        for (String member : recipients) {
+            Set<SseEmitter> group = clients.get(member);
+            if (group == null || group.isEmpty()) continue;
+
+            ConversationMapper.Access access = conversationMapper == null
+                    ? null : conversationMapper.access(event.roomId(), member);
+            long joinedSeq = access == null ? 0L : access.joinedSeq();
+
+            if (event.messageSeq() != null && event.messageSeq() > 0 && conversationMapper != null) {
+                ConversationMapper.Message message =
+                        conversationMapper.messageBySeq(event.roomId(), member, event.messageSeq());
+                if (message != null) {
+                    cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto aiAsk = null;
+                    if (askService != null && ("bot:" + ChatAskAiService.BOT_ID).equals(message.senderId())) {
+                        List<cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto> hydrated =
+                                askService.hydrateForPage(member, event.roomId(), List.of(message.seq()));
+                        if (hydrated != null && !hydrated.isEmpty()) {
+                            aiAsk = hydrated.get(0);
+                        }
+                    }
+                    String msgPayload = encodeThreadMessagePayload(event, message, aiAsk);
+                    for (SseEmitter emitter : group) {
+                        send(member, emitter, "thread_message", msgPayload);
+                    }
+                }
+            }
+
+            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary = convService == null
+                    ? null : convService.computeThreadSummary(event.roomId(), joinedSeq, event.rootSeq());
+            String summaryPayload = encodeThreadSummaryPayload(event, summary);
+            for (SseEmitter emitter : group) {
+                send(member, emitter, "thread_summary", summaryPayload);
+            }
+        }
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onOrcaDispatchQueued(OrcaDispatchQueuedEvent event) {
         if (event == null || event.memberId() == null || event.dispatchId() == null) return;
         Set<SseEmitter> group = clients.get(event.memberId());
@@ -313,6 +368,41 @@ public class ConversationEventStream {
             return json.writeValueAsString(body);
         } catch (Exception ex) {
             return "{\"roomId\":\"" + event.roomId() + "\",\"action\":\"refresh\"}";
+        }
+    }
+
+    private String encodeThreadMessagePayload(
+            ConversationThreadChangedEvent event,
+            ConversationMapper.Message message,
+            cn.wayuwa.wao.dto.ChatAskAiDtos.AiAskDto aiAsk) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("roomId", event.roomId());
+        body.put("rootSeq", event.rootSeq());
+        body.put("message", message);
+        if (aiAsk != null) {
+            body.put("aiAsk", aiAsk);
+        }
+        body.put("action", event.action() == null ? "updated" : event.action());
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"roomId\":\"" + event.roomId() + "\",\"rootSeq\":" + event.rootSeq() + "}";
+        }
+    }
+
+    private String encodeThreadSummaryPayload(
+            ConversationThreadChangedEvent event,
+            cn.wayuwa.wao.dto.ChatBranchDtos.ThreadSummary summary) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("roomId", event.roomId());
+        body.put("rootSeq", event.rootSeq());
+        body.put("threadSummary", summary);
+        body.put("version", event.version());
+        try {
+            return json.writeValueAsString(body);
+        } catch (Exception ex) {
+            return "{\"roomId\":\"" + event.roomId() + "\",\"rootSeq\":" + event.rootSeq() + "}";
         }
     }
 

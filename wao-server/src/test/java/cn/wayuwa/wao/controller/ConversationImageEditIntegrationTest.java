@@ -37,7 +37,7 @@ class ConversationImageEditIntegrationTest {
               task_comment_sub_id VARCHAR,task_comment_id VARCHAR,next_attachment_idx INT NOT NULL DEFAULT 0,
               meta_json TEXT NULL,
               deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
-              PRIMARY KEY(room_id,seq))
+              thread_root_seq BIGINT NULL, PRIMARY KEY(room_id,seq))
             """);
         sql.execute("CREATE TABLE member(id VARCHAR,name VARCHAR)");
         sql.execute("INSERT INTO member VALUES ('a','示例')");

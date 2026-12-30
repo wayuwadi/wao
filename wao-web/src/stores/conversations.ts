@@ -30,6 +30,9 @@ import {
   type NotModified,
   type Page,
   type Room,
+  type ThreadMessageEvent,
+  type ThreadSummary,
+  type ThreadSummaryEvent,
   type TypingEvent,
   type TypingMember,
 } from '@/api/conversations'
@@ -285,6 +288,8 @@ export const useConversations = defineStore('conversations', () => {
   const conversionRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   const messageRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   const messageDeleteSignal = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
+  const threadMessageHint = ref<(ThreadMessageEvent & { tick: number }) | null>(null)
+  const threadSummaryHint = ref<(ThreadSummaryEvent & { tick: number }) | null>(null)
   const typingByRoom = ref<Record<string, TypingMember[]>>({})
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const typingReceivedAt = new Map<string, number>()
@@ -292,6 +297,8 @@ export const useConversations = defineStore('conversations', () => {
   let conversionHintTick = 0
   let messageHintTick = 0
   let messageDeleteTick = 0
+  let threadMessageTick = 0
+  let threadSummaryTick = 0
   let optimisticVersion = 0
   let optimisticBridgeQueue: Promise<void> = Promise.resolve()
   let closeConversionEvents: (() => void) | undefined
@@ -1542,6 +1549,8 @@ export const useConversations = defineStore('conversations', () => {
     conversionRefreshHint.value = null
     messageRefreshHint.value = null
     messageDeleteSignal.value = null
+    threadMessageHint.value = null
+    threadSummaryHint.value = null
     ++optimisticVersion
     recent.clear()
     viewportStates.clear()
@@ -1839,6 +1848,17 @@ export const useConversations = defineStore('conversations', () => {
                 clearRoomMessageEtags(scope, roomId)
                 messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
               },
+              onThreadMessage: (event) => {
+                if (scope !== currentScope()) return
+                // 严格隔离：仅推送给已打开的分支抽屉，绝不写入主聊消息流。
+                threadMessageHint.value = { ...event, tick: ++threadMessageTick }
+              },
+              onThreadSummary: (event) => {
+                if (scope !== currentScope()) return
+                clearRoomMessageEtags(scope, event.roomId)
+                applyThreadSummaryToCache(event.roomId, event.rootSeq, event.threadSummary)
+                threadSummaryHint.value = { ...event, tick: ++threadSummaryTick }
+              },
               onPresenceChanged: (event) => {
                 if (scope !== currentScope()) return
                 applyPresenceEvent(event)
@@ -2070,6 +2090,20 @@ export const useConversations = defineStore('conversations', () => {
     receiptConfirmed()
   }
 
+  function applyThreadSummaryToCache(roomId: string, rootSeq: number, summary: ThreadSummary | null) {
+    const entry = recent.get(roomId)
+    if (!entry) return
+    let changed = false
+    const normalized = summary && (summary.replyCount > 0 || summary.generating) ? summary : null
+    const nextMessages = entry.page.messages.map((msg) => {
+      if (msg.seq !== rootSeq) return msg
+      changed = true
+      return { ...msg, threadSummary: normalized }
+    })
+    if (!changed) return
+    recent.set(roomId, { ...entry, page: { ...entry.page, messages: nextMessages } })
+  }
+
   return {
     state,
     presenceFresh,
@@ -2096,6 +2130,9 @@ export const useConversations = defineStore('conversations', () => {
     conversionRefreshHint,
     messageRefreshHint,
     messageDeleteSignal,
+    threadMessageHint,
+    threadSummaryHint,
+    applyThreadSummaryToCache,
     optimisticConversions,
     syncOptimisticConversionsFromBridge,
     notifyPeerConversionsChanged,

@@ -107,6 +107,30 @@
   --wao-conv-orca-done-bg: #d7f7ea;
   --wao-conv-orca-done-line: #5cd4a6;
 
+  /* 聊天「分支回复」摘要胶囊与右侧独立抽屉（浅色 · WCAG AA >= 4.5:1） */
+  --wao-branch-pill-bg: #eef2f7;
+  --wao-branch-pill-hover: #e2e8f0;
+  --wao-branch-pill-border: #d4dce8;
+  --wao-branch-pill-text: #2c3445;
+  --wao-branch-pill-icon: #0d6e85;
+  --wao-branch-pill-active-bg: #e7f5f8;
+  --wao-branch-pill-active-border: #7ec8da;
+  --wao-branch-pill-active-text: #0f5c6e;
+  --wao-branch-drawer-bg: #ffffff;
+  --wao-branch-stream-bg: #f5f7fb;
+  --wao-branch-pin-bg: #f8fafd;
+  --wao-branch-ctx-bg: #e8f6ef;
+  --wao-branch-ctx-text: #16653e;
+  --wao-branch-ctx-border: #c2e5d3;
+  --wao-branch-auto-bg: #edf7fa;
+  --wao-branch-auto-border: #bae0ea;
+  --wao-branch-auto-text: #0e5d70;
+  --wao-branch-backdrop: rgba(15, 23, 42, 0.28);
+  --wao-branch-me-bg: #e4edfc;
+  --wao-branch-me-text: #161d2e;
+  --wao-branch-focus-ring: 0 0 0 2px var(--wao-primary-soft);
+  --wao-branch-stream-fade: linear-gradient(to bottom, var(--wao-branch-stream-bg), transparent);
+
   /* 私聊「我就位了」与「我下线了」状态色 */
   --wao-ready-accent: var(--wao-success-strong);
   --wao-ready-soft: var(--wao-success-bg);
@@ -828,6 +852,30 @@
   --wao-conv-orca-done-bg: #0d3328;
   --wao-conv-orca-done-line: #248a69;
 
+  /* 聊天「分支回复」摘要胶囊与右侧独立抽屉（深色 · WCAG AA >= 4.5:1） */
+  --wao-branch-pill-bg: #222836;
+  --wao-branch-pill-hover: #2b3346;
+  --wao-branch-pill-border: #364057;
+  --wao-branch-pill-text: #dde5f2;
+  --wao-branch-pill-icon: #6bd3ea;
+  --wao-branch-pill-active-bg: #122d36;
+  --wao-branch-pill-active-border: #2c6d82;
+  --wao-branch-pill-active-text: #8ce4f7;
+  --wao-branch-drawer-bg: #171b24;
+  --wao-branch-stream-bg: #11151e;
+  --wao-branch-pin-bg: #1c212d;
+  --wao-branch-ctx-bg: #0f2c22;
+  --wao-branch-ctx-text: #67ebb8;
+  --wao-branch-ctx-border: #1e5946;
+  --wao-branch-auto-bg: #122a33;
+  --wao-branch-auto-border: #245a6b;
+  --wao-branch-auto-text: #83e1f5;
+  --wao-branch-backdrop: rgba(4, 7, 15, 0.56);
+  --wao-branch-me-bg: #23375a;
+  --wao-branch-me-text: #eef3fb;
+  --wao-branch-focus-ring: 0 0 0 2px var(--wao-primary-soft);
+  --wao-branch-stream-fade: linear-gradient(to bottom, var(--wao-branch-stream-bg), transparent);
+
   /* 深色私聊「我就位了」与「我下线了」状态色 */
   --wao-ready-accent: var(--wao-success-strong);
   --wao-ready-soft: rgba(76, 175, 124, 0.16);
@@ -1411,6 +1459,30 @@
   --wao-conv-orca-done-fg: #4ef5bf;
   --wao-conv-orca-done-bg: #073128;
   --wao-conv-orca-done-line: #1ea87c;
+
+  /* 聊天「分支回复」摘要胶囊与右侧独立抽屉（夜幕赛博 · WCAG AA >= 4.5:1） */
+  --wao-branch-pill-bg: #162244;
+  --wao-branch-pill-hover: #1e2e5a;
+  --wao-branch-pill-border: rgba(96, 174, 255, 0.34);
+  --wao-branch-pill-text: #e6f0ff;
+  --wao-branch-pill-icon: #56e4ff;
+  --wao-branch-pill-active-bg: #0e2b38;
+  --wao-branch-pill-active-border: #297a96;
+  --wao-branch-pill-active-text: #87eeff;
+  --wao-branch-drawer-bg: #0e162c;
+  --wao-branch-stream-bg: #090f20;
+  --wao-branch-pin-bg: #121d38;
+  --wao-branch-ctx-bg: #0c2b26;
+  --wao-branch-ctx-text: #67f0c0;
+  --wao-branch-ctx-border: #1d5c50;
+  --wao-branch-auto-bg: #0d2838;
+  --wao-branch-auto-border: #1f5c73;
+  --wao-branch-auto-text: #7cecff;
+  --wao-branch-backdrop: rgba(3, 6, 18, 0.66);
+  --wao-branch-me-bg: #1b3158;
+  --wao-branch-me-text: #edf4ff;
+  --wao-branch-focus-ring: 0 0 0 2px var(--wao-primary-soft);
+  --wao-branch-stream-fade: linear-gradient(to bottom, var(--wao-branch-stream-bg), transparent);
   --wao-ready-accent: #67f0c0;
   --wao-ready-soft: rgba(59, 227, 168, 0.14);
   --wao-ready-line: rgba(103, 240, 192, 0.36);

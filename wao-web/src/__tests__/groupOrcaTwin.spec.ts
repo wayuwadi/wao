@@ -228,8 +228,9 @@ describe('WAO 群聊原生接入 Orca 数字分身 UI', () => {
     expect(toggleBtn.attributes('aria-expanded')).toBe('true')
 
     await wrapper.findAll('button').find((b) => b.text().includes('转小记'))!.trigger('click')
-    await wrapper.findAll('button').find((b) => b.text().includes('引用追问'))!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text().includes('分支回复'))!.trigger('click')
     expect(wrapper.emitted('saveNote')).toHaveLength(1)
+    expect(wrapper.emitted('branch')).toHaveLength(1)
     expect(wrapper.emitted('followup')).toHaveLength(1)
   })
 
@@ -493,12 +494,10 @@ describe('WAO 群聊原生接入 Orca 数字分身 UI', () => {
     await vm.reload?.()
     await flushPromises()
 
-    // P1-1a: 点击折叠成果卡「引用追问」→ 优先展示去 Markdown 后的标题与摘要
-    const cardFollowupBtn = wrapper
-      .get('[data-seq="10"]')
-      .findAll('button')
-      .find((b) => b.text().includes('引用追问'))!
-    await cardFollowupBtn.trigger('click')
+    // P1-1a: 点击折叠成果卡悬停「引用回复」→ 优先展示去 Markdown 后的标题与摘要（底栏 CTA 已升级为「分支回复」）
+    expect(wrapper.get('[data-seq="10"]').text()).toContain('分支回复')
+    const cardQuoteBtn = wrapper.get('[data-seq="10"] button.im-quick-reply')
+    await cardQuoteBtn.trigger('click')
     await flushPromises()
 
     const excerpt1 = wrapper.get('.im-quote-compose .im-quote-excerpt').text()
@@ -510,12 +509,9 @@ describe('WAO 群聊原生接入 Orca 数字分身 UI', () => {
     expect(sentQuoteExcerpt).toBe('AI 四巨头传记对比 李飞飞：《我看见的世界》')
     expect(sentQuoteExcerpt).not.toMatch(/[#*\-]/)
 
-    // P1-1b: 点击无 cardTitle/cardSummary 的短分身回复「引用追问」→ 剥离原始 Markdown
-    const shortFollowupBtn = wrapper
-      .get('[data-seq="11"]')
-      .findAll('button')
-      .find((b) => b.text().includes('引用追问'))!
-    await shortFollowupBtn.trigger('click')
+    // P1-1b: 点击无 cardTitle/cardSummary 的短分身回复悬停「引用回复」→ 剥离原始 Markdown
+    const shortQuoteBtn = wrapper.get('[data-seq="11"] button.im-quick-reply')
+    await shortQuoteBtn.trigger('click')
     await flushPromises()
 
     const excerpt2 = wrapper.get('.im-quote-compose .im-quote-excerpt').text()

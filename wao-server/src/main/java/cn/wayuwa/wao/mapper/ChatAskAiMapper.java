@@ -42,7 +42,8 @@ public interface ChatAskAiMapper {
             String fileName,
             String mediaType,
             boolean recalled,
-            boolean deleted) {
+            boolean deleted,
+            Long threadRootSeq) {
         public ContextMessage(
                 long seq,
                 String senderId,
@@ -53,7 +54,21 @@ public interface ChatAskAiMapper {
                 String fileName,
                 String mediaType,
                 boolean recalled) {
-            this(seq, senderId, author, body, richBody, replySeq, fileName, mediaType, recalled, false);
+            this(seq, senderId, author, body, richBody, replySeq, fileName, mediaType, recalled, false, null);
+        }
+
+        public ContextMessage(
+                long seq,
+                String senderId,
+                String author,
+                String body,
+                String richBody,
+                Long replySeq,
+                String fileName,
+                String mediaType,
+                boolean recalled,
+                boolean deleted) {
+            this(seq, senderId, author, body, richBody, replySeq, fileName, mediaType, recalled, deleted, null);
         }
     }
 
@@ -204,7 +219,8 @@ public interface ChatAskAiMapper {
     @Select("""
             SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
                    COALESCE(m.bot_name, u.name, '成员') AS author,
-                   m.body, m.rich_body, m.reply_seq, m.file_name, m.media_type, m.recalled, m.deleted
+                   m.body, m.rich_body, m.reply_seq, m.file_name, m.media_type, m.recalled, m.deleted,
+                   m.thread_root_seq
             FROM im_message m
             LEFT JOIN member u ON u.id = m.sender_id
             WHERE m.room_id = #{roomId} AND m.seq = #{seq} AND m.seq > #{joinedSeq}
@@ -213,6 +229,29 @@ public interface ChatAskAiMapper {
             @Param("roomId") String roomId,
             @Param("seq") long seq,
             @Param("joinedSeq") long joinedSeq);
+
+    @Select("""
+            SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
+                   COALESCE(m.bot_name, u.name, '成员') AS author,
+                   m.body, m.rich_body, m.reply_seq, m.file_name, m.media_type, m.recalled, m.deleted,
+                   m.thread_root_seq
+            FROM im_message m
+            LEFT JOIN member u ON u.id = m.sender_id
+            WHERE m.room_id = #{roomId}
+              AND m.thread_root_seq = #{rootSeq}
+              AND m.seq > #{joinedSeq}
+              AND m.seq < #{beforeSeq}
+              AND NOT m.recalled
+              AND NOT m.deleted
+            ORDER BY m.seq DESC
+            LIMIT #{limit}
+            """)
+    List<ContextMessage> findThreadContextMessages(
+            @Param("roomId") String roomId,
+            @Param("joinedSeq") long joinedSeq,
+            @Param("rootSeq") long rootSeq,
+            @Param("beforeSeq") long beforeSeq,
+            @Param("limit") int limit);
 
     @Select("""
             SELECT 0 AS idx, m.file_name, m.media_type

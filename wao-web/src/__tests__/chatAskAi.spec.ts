@@ -191,9 +191,11 @@ describe('ChatAiAnswerView', () => {
     })
     expect(doneWrapper.find('[aria-label="切换问答模型"]').exists()).toBe(false)
     expect(doneWrapper.find('.im-ai-md h2').text()).toBe('答案')
-    const buttons = doneWrapper.findAll('button.im-ai-btn')
-    await buttons[1]!.trigger('click')
+    const branchBtn = doneWrapper.findAll('button.im-ai-btn').find((b) => b.text().includes('分支回复'))
+    expect(branchBtn).toBeTruthy()
+    await branchBtn!.trigger('click')
     expect(doneWrapper.emitted('followup')).toHaveLength(1)
+    expect(doneWrapper.emitted('branch')).toHaveLength(1)
   })
 })
 

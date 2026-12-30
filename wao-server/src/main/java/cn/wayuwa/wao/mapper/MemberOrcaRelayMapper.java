@@ -684,6 +684,23 @@ public interface MemberOrcaRelayMapper {
             @Param("groupBotId") String groupBotId);
 
     @Select("""
+            SELECT COALESCE(d.result_chat_id, d.target_chat_id)
+            FROM member_orca_dispatch d
+            JOIN im_message m ON m.room_id = d.room_id AND m.seq = d.status_message_seq
+            WHERE d.room_id = #{roomId}
+              AND d.group_bot_id = #{groupBotId}
+              AND d.dispatch_kind = 'group_mention'
+              AND NOT m.recalled
+              AND (m.thread_root_seq = #{rootSeq} OR m.seq = #{rootSeq})
+            ORDER BY d.updated_at DESC
+            LIMIT 1
+            """)
+    String findLatestThreadTwinChatId(
+            @Param("roomId") String roomId,
+            @Param("rootSeq") long rootSeq,
+            @Param("groupBotId") String groupBotId);
+
+    @Select("""
             SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
                    COALESCE(m.bot_name, a.name, '成员') AS author,
                    m.body, m.rich_body, m.reply_seq,
@@ -708,6 +725,78 @@ public interface MemberOrcaRelayMapper {
             LEFT JOIN im_message q ON q.room_id = m.room_id AND q.seq = m.reply_seq AND q.seq > p.joined_seq
             LEFT JOIN member qa ON qa.id = q.sender_id
             WHERE m.room_id = #{roomId}
+              AND m.seq = #{seq}
+              AND m.seq > p.joined_seq
+              AND NOT m.recalled
+              AND NOT m.deleted
+            """)
+    MessageRow selectSingleContextMessage(
+            @Param("roomId") String roomId,
+            @Param("memberId") String memberId,
+            @Param("seq") long seq);
+
+    @Select("""
+            SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
+                   COALESCE(m.bot_name, a.name, '成员') AS author,
+                   m.body, m.rich_body, m.reply_seq,
+                   CASE WHEN q.recalled THEN '消息已撤回' ELSE q.body END AS quote,
+                   COALESCE(q.bot_name, qa.name) AS quote_author,
+                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+                        (SELECT f.file_name FROM im_message_attachment f
+                         WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
+                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+                        (SELECT f.media_type FROM im_message_attachment f
+                         WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
+                   CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+                        WHEN q.file_name IS NOT NULL THEN 0
+                        ELSE (SELECT f.idx FROM im_message_attachment f
+                              WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
+                   m.file_name, m.media_type, m.created_at
+            FROM im_message m
+            JOIN im_participant p ON p.room_id = m.room_id AND p.member_id = #{memberId}
+            LEFT JOIN member a ON a.id = m.sender_id
+            LEFT JOIN im_message q ON q.room_id = m.room_id AND q.seq = m.reply_seq AND q.seq > p.joined_seq
+            LEFT JOIN member qa ON qa.id = q.sender_id
+            WHERE m.room_id = #{roomId}
+              AND m.thread_root_seq = #{rootSeq}
+              AND m.seq > p.joined_seq
+              AND m.seq < #{beforeSeq}
+              AND NOT m.recalled
+              AND NOT m.deleted
+            ORDER BY m.seq DESC
+            LIMIT #{limit}
+            """)
+    List<MessageRow> selectThreadContextMessages(
+            @Param("roomId") String roomId,
+            @Param("memberId") String memberId,
+            @Param("rootSeq") long rootSeq,
+            @Param("beforeSeq") long beforeSeq,
+            @Param("limit") int limit);
+
+    @Select("""
+            SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
+                   COALESCE(m.bot_name, a.name, '成员') AS author,
+                   m.body, m.rich_body, m.reply_seq,
+                   CASE WHEN q.recalled THEN '消息已撤回' ELSE q.body END AS quote,
+                   COALESCE(q.bot_name, qa.name) AS quote_author,
+                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+                        (SELECT f.file_name FROM im_message_attachment f
+                         WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
+                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+                        (SELECT f.media_type FROM im_message_attachment f
+                         WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
+                   CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+                        WHEN q.file_name IS NOT NULL THEN 0
+                        ELSE (SELECT f.idx FROM im_message_attachment f
+                              WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
+                   m.file_name, m.media_type, m.created_at
+            FROM im_message m
+            JOIN im_participant p ON p.room_id = m.room_id AND p.member_id = #{memberId}
+            LEFT JOIN member a ON a.id = m.sender_id
+            LEFT JOIN im_message q ON q.room_id = m.room_id AND q.seq = m.reply_seq AND q.seq > p.joined_seq
+            LEFT JOIN member qa ON qa.id = q.sender_id
+            WHERE m.room_id = #{roomId}
+              AND m.thread_root_seq IS NULL
               AND m.seq > p.joined_seq
               AND m.seq < #{beforeSeq}
               AND NOT m.recalled

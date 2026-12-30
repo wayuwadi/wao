@@ -63,6 +63,7 @@ public class ChatAskAiService {
 
     private static final int MAX_IMAGES = 4;
     private static final int MAX_REPLY_HOPS = 4;
+    private static final int MAX_BRANCH_HISTORY = 20;
     private static final int MAX_CONTEXT_CHARS = 6_000;
     private static final int MAX_ANSWER_CHARS = 12_000;
     private static final int MAX_INSTRUCTION_CHARS = 2_000;
@@ -106,7 +107,13 @@ public class ChatAskAiService {
         this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    /** 一键提问：默认路由至数字分身中继（支持私聊与群聊），安全兼容忽略旧版 model/agent 参数。 */
+    /** 分支抽屉免 @ 自动续聊 WAO AI 入口（复用 ask 逻辑，统一路由数字分身中继并严格隔离至本分支上下文）。 */
+    public AskAiResponse askInBranch(String me, String roomId, long targetSeq, long threadRootSeq) {
+        String clientRequestId = "br_" + UUID.randomUUID().toString().replace("-", "").substring(0, 28);
+        return ask(me, roomId, targetSeq, new AskAiRequest(clientRequestId, null, true, true, null, null, threadRootSeq));
+    }
+
+    /** 一键提问：默认路由至数字分身中继（支持私聊、群聊与分支内纯净上下文隔离），安全兼容忽略旧版 model/agent 参数。 */
     public AskAiResponse ask(String me, String roomId, long targetSeq, AskAiRequest request) {
         if (request == null || !StringUtils.hasText(request.clientRequestId())
                 || !CLIENT_REQUEST_ID.matcher(request.clientRequestId().trim()).matches()) {
@@ -124,6 +131,8 @@ public class ChatAskAiService {
         if (target == null || target.deleted()) throw new NotFoundException("消息不可见");
         if (target.recalled()) throw new BadRequestException("已撤回的消息无法提问");
 
+        Long effectiveThreadRootSeq = resolveAndValidateBranchRoot(roomId, access, target, request.threadRootSeq());
+
         Row targetAsPlaceholder = asks.findByAnswerSeq(roomId, targetSeq);
         if (targetAsPlaceholder != null && isActiveStatus(targetAsPlaceholder.status())) {
             throw new BadRequestException("这条消息正在生成 AI 回答，请稍候");
@@ -137,7 +146,7 @@ public class ChatAskAiService {
 
         GroupOrcaTwinService twinService = requireGroupOrcaTwins();
         GroupOrcaTwinService.ChatAskRelayResult relayed = twinService.enqueueChatAsk(
-                me, roomId, targetSeq, clientRequestId, instruction);
+                me, roomId, targetSeq, clientRequestId, instruction, effectiveThreadRootSeq);
         return toRelayAskResponse(relayed, targetSeq, me, webSearch, 1);
     }
 
@@ -170,9 +179,11 @@ public class ChatAskAiService {
         }
 
         GroupOrcaTwinService twinService = requireGroupOrcaTwins();
+        Long rawBranchRoot = conversations.messageThreadRootSeq(roomId, row.answerSeq());
+        Long branchRoot = rawBranchRoot != null && rawBranchRoot > 0 ? rawBranchRoot : null;
         String retryRequestId = "retry_" + row.id() + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         GroupOrcaTwinService.ChatAskRelayResult relayed = twinService.enqueueChatAsk(
-                me, roomId, row.targetSeq(), retryRequestId, row.instruction());
+                me, roomId, row.targetSeq(), retryRequestId, row.instruction(), branchRoot);
         return toRelayAskResponse(relayed, row.targetSeq(), me, row.webSearch(), row.attemptCount() + 1);
     }
 
@@ -229,8 +240,8 @@ public class ChatAskAiService {
                 aiRuns.failActive(row.aiRunId(), "已取消本次提问");
             }
             conversations.updateBotMessageBody(roomId, row.answerSeq(), BOT_ID, CANCELLED_TEXT);
-            events.publishEvent(new ConversationMessageUpdatedEvent(
-                    roomId, List.of(row.answerSeq()), "cancelled", System.nanoTime()));
+            Long branchRoot = conversations.messageThreadRootSeq(roomId, row.answerSeq());
+            publishAnswerEvent(roomId, row.answerSeq(), branchRoot, "cancelled", false);
         }
         Row updated = asks.findById(roomId, askId);
         return toDto(updated, me, manager);
@@ -264,8 +275,8 @@ public class ChatAskAiService {
                     row.roomId(), row.answerSeq(), BOT_ID,
                     row.webSearch() ? PLACEHOLDER_SEARCH : PLACEHOLDER_PLAIN);
             if (updated == 1) {
-                events.publishEvent(new ConversationMessageUpdatedEvent(
-                        row.roomId(), List.of(row.answerSeq()), "running", System.nanoTime()));
+                Long branchRoot = conversations.messageThreadRootSeq(row.roomId(), row.answerSeq());
+                publishAnswerEvent(row.roomId(), row.answerSeq(), branchRoot, "running", false);
             }
             return true;
         });
@@ -383,9 +394,8 @@ public class ChatAskAiService {
                 }
                 int updated = conversations.updateBotMessageBody(row.roomId(), row.answerSeq(), BOT_ID, text);
                 if (updated == 1) {
-                    events.publishEvent(new ConversationMessageUpdatedEvent(
-                            row.roomId(), List.of(row.answerSeq()), "succeeded", System.nanoTime()));
-                    events.publishEvent(new IPhonePushService.Message(row.roomId(), row.answerSeq()));
+                    Long branchRoot = conversations.messageThreadRootSeq(row.roomId(), row.answerSeq());
+                    publishAnswerEvent(row.roomId(), row.answerSeq(), branchRoot, "succeeded", true);
                 }
                 return true;
             }
@@ -410,8 +420,8 @@ public class ChatAskAiService {
         int updated = conversations.updateBotMessageBody(
                 row.roomId(), row.answerSeq(), BOT_ID, "AI 暂时未能回答：" + safeError);
         if (updated == 1) {
-            events.publishEvent(new ConversationMessageUpdatedEvent(
-                    row.roomId(), List.of(row.answerSeq()), "failed", System.nanoTime()));
+            Long branchRoot = conversations.messageThreadRootSeq(row.roomId(), row.answerSeq());
+            publishAnswerEvent(row.roomId(), row.answerSeq(), branchRoot, "failed", false);
         }
         return true;
     }
@@ -457,8 +467,102 @@ public class ChatAskAiService {
         return Math.max(askTimeout, localTimeout);
     }
 
+    private Long resolveAndValidateBranchRoot(
+            String roomId, Access access, ContextMessage target, Long requestedThreadRootSeq) {
+        if (requestedThreadRootSeq != null) {
+            if (requestedThreadRootSeq <= access.joinedSeq() || requestedThreadRootSeq > access.lastSeq()) {
+                throw new BadRequestException("分支根消息不存在或不可见");
+            }
+            ConversationMapper.MessageBranchInfo rootInfo =
+                    conversations.messageBranchInfo(roomId, requestedThreadRootSeq);
+            if (rootInfo == null || rootInfo.recalled()) {
+                throw new BadRequestException("分支根消息不存在或已撤回");
+            }
+            if (rootInfo.threadRootSeq() != null) {
+                throw new BadRequestException("不支持二级子分支，请在当前分支内直接回复");
+            }
+            if (target.threadRootSeq() != null && !target.threadRootSeq().equals(requestedThreadRootSeq)) {
+                throw new BadRequestException("目标消息不属于指定分支");
+            }
+            return requestedThreadRootSeq;
+        }
+        return target.threadRootSeq();
+    }
+
+    private void publishAnswerEvent(
+            String roomId, long answerSeq, Long branchRoot, String action, boolean pushApnsOnMain) {
+        if (branchRoot != null && branchRoot > 0) {
+            events.publishEvent(new ConversationThreadChangedEvent(
+                    roomId, branchRoot, answerSeq, action, System.nanoTime()));
+            return;
+        }
+        events.publishEvent(new ConversationMessageUpdatedEvent(
+                roomId, List.of(answerSeq), action, System.nanoTime()));
+        if (pushApnsOnMain) {
+            events.publishEvent(new IPhonePushService.Message(roomId, answerSeq));
+        }
+    }
+
+    /** 分支内追问 WAO AI：100% 纯净上下文（仅含原提问 Q + 根消息 R + 本分支按 seq 升序历史消息，预算内）。 */
+    String buildBranchPrompt(
+            String roomId,
+            long joinedSeq,
+            long threadRootSeq,
+            ContextMessage target,
+            String instruction,
+            boolean webSearch) {
+        List<ContextMessage> chain = collectBranchContext(roomId, joinedSeq, threadRootSeq, target);
+        return formatPromptWithChain(chain, target, instruction, webSearch, true);
+    }
+
+    private List<ContextMessage> collectBranchContext(
+            String roomId, long joinedSeq, long threadRootSeq, ContextMessage target) {
+        List<ContextMessage> result = new ArrayList<>();
+        Set<Long> seen = new LinkedHashSet<>();
+        seen.add(target.seq());
+
+        ContextMessage root = asks.findContextMessage(roomId, threadRootSeq, joinedSeq);
+        if (root != null
+                && !root.recalled()
+                && root.senderId() != null
+                && root.senderId().startsWith("bot:")
+                && root.replySeq() != null
+                && root.replySeq() > joinedSeq
+                && root.replySeq() != threadRootSeq) {
+            ContextMessage origin = asks.findContextMessage(roomId, root.replySeq(), joinedSeq);
+            if (origin != null && !origin.recalled() && seen.add(origin.seq())) {
+                result.add(origin);
+            }
+        }
+        if (root != null && !root.recalled() && seen.add(root.seq())) {
+            result.add(root);
+        }
+
+        List<ContextMessage> branchHistory = asks.findThreadContextMessages(
+                roomId, joinedSeq, threadRootSeq, target.seq(), MAX_BRANCH_HISTORY);
+        if (branchHistory != null && !branchHistory.isEmpty()) {
+            List<ContextMessage> chronological = new ArrayList<>(branchHistory);
+            Collections.reverse(chronological);
+            for (ContextMessage item : chronological) {
+                if (item != null && !item.recalled() && seen.add(item.seq())) {
+                    result.add(item);
+                }
+            }
+        }
+        return result;
+    }
+
     String buildPrompt(String roomId, long joinedSeq, ContextMessage target, String instruction, boolean webSearch) {
         List<ContextMessage> chain = collectReplyChain(roomId, joinedSeq, target);
+        return formatPromptWithChain(chain, target, instruction, webSearch, false);
+    }
+
+    private String formatPromptWithChain(
+            List<ContextMessage> chain,
+            ContextMessage target,
+            String instruction,
+            boolean webSearch,
+            boolean branchIsolated) {
         StringBuilder contextBuilder = new StringBuilder();
         int remaining = MAX_CONTEXT_CHARS;
         for (ContextMessage msg : chain) {
@@ -490,10 +594,13 @@ public class ChatAskAiService {
                 3. 用简洁、清晰、结论先行的中文 Markdown 直接回答，适合在聊天气泡中阅读；不要使用图片语法（![]()）、HTML 标签或非 http/https 协议链接。
                 4. 回答尽量精炼实用，总长度不超过 12,000 字。
                 """);
+        if (branchIsolated) {
+            sb.append("5. 当前处于独立分支回复上下文，仅包含原提问、根消息与本分支历史（0 主聊闲聊），请聚焦本分支问题直接延续解答。\n");
+        }
         if (webSearch) {
-            sb.append("5. 若问题涉及实时信息、最新文档、价格、新闻或不确定事实，请优先使用联网搜索核实；在答案末尾用「参考来源」列出可核对的 `[来源标题](https://...)` 公开链接，不得伪造 URL。\n");
+            sb.append("6. 若问题涉及实时信息、最新文档、价格、新闻或不确定事实，请优先使用联网搜索核实；在答案末尾用「参考来源」列出可核对的 `[来源标题](https://...)` 公开链接，不得伪造 URL。\n");
         } else {
-            sb.append("5. 当前模式未启用联网搜索；涉及实时变化或你不确定的事实时请如实说明边界。\n");
+            sb.append("6. 当前模式未启用联网搜索；涉及实时变化或你不确定的事实时请如实说明边界。\n");
         }
 
         if (contextBuilder.length() > 0) {

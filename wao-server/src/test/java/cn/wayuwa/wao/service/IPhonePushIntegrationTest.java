@@ -39,7 +39,7 @@ class IPhonePushIntegrationTest {
         sql.execute("CREATE TABLE account(id VARCHAR, member_id VARCHAR, status VARCHAR)");
         sql.execute("CREATE TABLE im_room(id VARCHAR PRIMARY KEY, dissolved BOOLEAN NOT NULL DEFAULT FALSE, room_kind VARCHAR(16) NOT NULL DEFAULT 'group')");
         sql.execute("CREATE TABLE im_participant(room_id VARCHAR, member_id VARCHAR, muted BOOLEAN, joined_seq BIGINT, read_seq BIGINT)");
-        sql.execute("CREATE TABLE im_message(room_id VARCHAR, seq BIGINT, sender_id VARCHAR, recalled BOOLEAN, deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL)");
+        sql.execute("CREATE TABLE im_message(room_id VARCHAR, seq BIGINT, sender_id VARCHAR, recalled BOOLEAN, deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL, thread_root_seq BIGINT NULL)");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V235__iphone_push.sql"))
                 .execute(sql.getDataSource());
         sql.execute("INSERT INTO SPRING_SESSION VALUES ('one','s',0,0,300,9999999999999,'a'),('two','t',0,0,300,9999999999999,'b')");

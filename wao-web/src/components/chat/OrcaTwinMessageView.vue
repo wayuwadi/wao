@@ -10,6 +10,7 @@ const props = defineProps<{
   canOperate?: boolean
   busy?: boolean
   defaultExpanded?: boolean
+  inBranch?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -17,7 +18,19 @@ const emit = defineEmits<{
   retry: [dispatchId: string]
   saveNote: []
   followup: []
+  branch: []
 }>()
+
+const contextLabel = computed(() =>
+  props.inBranch || props.meta.branchContextIsolated || props.meta.autoFollowup
+    ? '已仅继承本分支上下文'
+    : '纯净上下文',
+)
+
+function triggerBranchReply() {
+  emit('branch')
+  emit('followup')
+}
 
 const expanded = ref(Boolean(props.defaultExpanded))
 
@@ -194,15 +207,18 @@ async function copyReply() {
         <div class="im-formatted im-ai-md im-twin-md" v-html="renderedHtml" />
       </div>
       <div class="im-twin-card-foot">
-        <button
-          type="button"
-          class="im-twin-expand-btn"
-          :aria-expanded="expanded"
-          @click="expanded = !expanded"
-        >
-          <span>{{ expanded ? '收起全文' : `展开全文（共 ${charCount} 字）` }}</span>
-          <i :class="expanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
-        </button>
+        <div class="im-twin-foot-left">
+          <button
+            type="button"
+            class="im-twin-expand-btn"
+            :aria-expanded="expanded"
+            @click="expanded = !expanded"
+          >
+            <span>{{ expanded ? '收起全文' : `展开全文（共 ${charCount} 字）` }}</span>
+            <i :class="expanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'" aria-hidden="true" />
+          </button>
+          <span class="im-twin-followup-tag">{{ contextLabel }}</span>
+        </div>
         <div class="im-twin-foot-actions">
           <button type="button" class="im-twin-action-btn" @click="copyReply">
             <i class="ri-file-copy-line" aria-hidden="true" />
@@ -212,9 +228,14 @@ async function copyReply() {
             <i class="ri-sticky-note-line" aria-hidden="true" />
             <span>转小记</span>
           </button>
-          <button type="button" class="im-twin-action-btn" @click="emit('followup')">
-            <i class="ri-chat-follow-up-line" aria-hidden="true" />
-            <span>引用追问</span>
+          <button
+            v-if="!inBranch"
+            type="button"
+            class="im-twin-action-btn im-twin-branch-btn"
+            @click="triggerBranchReply"
+          >
+            <i class="ri-chat-3-line" aria-hidden="true" />
+            <span>分支回复</span>
           </button>
         </div>
       </div>
@@ -225,7 +246,7 @@ async function copyReply() {
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div class="im-formatted im-ai-md im-twin-md" v-html="renderedHtml" />
       <div class="im-twin-short-foot">
-        <span v-if="meta.autoFollowup" class="im-twin-followup-tag">已自动继承上下文</span>
+        <span class="im-twin-followup-tag">{{ contextLabel }}</span>
         <div class="im-twin-foot-actions">
           <button type="button" class="im-twin-action-btn" @click="copyReply">
             <i class="ri-file-copy-line" aria-hidden="true" />
@@ -235,9 +256,14 @@ async function copyReply() {
             <i class="ri-sticky-note-line" aria-hidden="true" />
             <span>转小记</span>
           </button>
-          <button type="button" class="im-twin-action-btn" @click="emit('followup')">
-            <i class="ri-chat-follow-up-line" aria-hidden="true" />
-            <span>引用追问</span>
+          <button
+            v-if="!inBranch"
+            type="button"
+            class="im-twin-action-btn im-twin-branch-btn"
+            @click="triggerBranchReply"
+          >
+            <i class="ri-chat-3-line" aria-hidden="true" />
+            <span>分支回复</span>
           </button>
         </div>
       </div>

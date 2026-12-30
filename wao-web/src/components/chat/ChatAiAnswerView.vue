@@ -9,13 +9,23 @@ const props = defineProps<{
   body: string
   ask?: AiAsk
   busy?: boolean
+  inBranch?: boolean
 }>()
 
 const emit = defineEmits<{
   retry: [ask: AiAsk]
   cancel: [ask: AiAsk]
   followup: []
+  branch: []
+  saveNote: []
 }>()
+
+const contextLabel = computed(() => (props.inBranch ? '已仅继承本分支上下文' : '纯净上下文'))
+
+function triggerBranchReply() {
+  emit('branch')
+  emit('followup')
+}
 
 const container = ref<HTMLElement>()
 
@@ -93,44 +103,56 @@ async function onContentClick(event: MouseEvent) {
     <div v-else ref="container" class="im-formatted im-ai-md" @click="onContentClick" v-html="html" />
 
     <div v-if="ask || isDone" class="im-ai-actions">
-      <button
-        v-if="isActive && ask?.canCancel"
-        type="button"
-        class="im-ai-btn"
-        :disabled="busy"
-        @click="emit('cancel', ask)"
-      >
-        <i class="ri-stop-circle-line" aria-hidden="true" />
-        <span>取消</span>
-      </button>
-      <button
-        v-if="(isFailed || isCancelled) && ask?.canRetry"
-        type="button"
-        class="im-ai-btn im-ai-btn-primary"
-        :disabled="busy"
-        @click="emit('retry', ask)"
-      >
-        <i class="ri-refresh-line" aria-hidden="true" />
-        <span>重试</span>
-      </button>
-      <button
-        v-if="isDone"
-        type="button"
-        class="im-ai-btn"
-        @click="copyText(body, '已复制 AI 回答')"
-      >
-        <i class="ri-file-copy-line" aria-hidden="true" />
-        <span>复制</span>
-      </button>
-      <button
-        v-if="isDone"
-        type="button"
-        class="im-ai-btn"
-        @click="emit('followup')"
-      >
-        <i class="ri-chat-follow-up-line" aria-hidden="true" />
-        <span>继续追问</span>
-      </button>
+      <span v-if="isDone" class="im-ai-ctx-tag">{{ contextLabel }}</span>
+      <div class="im-ai-actions-right">
+        <button
+          v-if="isActive && ask?.canCancel"
+          type="button"
+          class="im-ai-btn"
+          :disabled="busy"
+          @click="emit('cancel', ask)"
+        >
+          <i class="ri-stop-circle-line" aria-hidden="true" />
+          <span>取消</span>
+        </button>
+        <button
+          v-if="(isFailed || isCancelled) && ask?.canRetry"
+          type="button"
+          class="im-ai-btn im-ai-btn-primary"
+          :disabled="busy"
+          @click="emit('retry', ask)"
+        >
+          <i class="ri-refresh-line" aria-hidden="true" />
+          <span>重试</span>
+        </button>
+        <button
+          v-if="isDone"
+          type="button"
+          class="im-ai-btn"
+          @click="copyText(body, '已复制 AI 回答')"
+        >
+          <i class="ri-file-copy-line" aria-hidden="true" />
+          <span>复制</span>
+        </button>
+        <button
+          v-if="isDone"
+          type="button"
+          class="im-ai-btn"
+          @click="emit('saveNote')"
+        >
+          <i class="ri-sticky-note-line" aria-hidden="true" />
+          <span>转小记</span>
+        </button>
+        <button
+          v-if="isDone && !inBranch"
+          type="button"
+          class="im-ai-btn im-ai-branch-btn"
+          @click="triggerBranchReply"
+        >
+          <i class="ri-chat-3-line" aria-hidden="true" />
+          <span>分支回复</span>
+        </button>
+      </div>
     </div>
   </div>
 </template>
