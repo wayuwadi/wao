@@ -11,6 +11,7 @@ import {
   canRequestReleaseExperience,
   resolveReleaseAction,
 } from '@/utils/releaseActions'
+import { sanitizeReleaseEdition } from '@/utils/releaseDisplay'
 import type { ReleaseEdition, ReleaseHighlight } from '@/types/featureExplorer'
 
 const ReleaseGuideDialog = defineAsyncComponent(
@@ -38,9 +39,10 @@ const emit = defineEmits<{
 const route = useRoute()
 const tryFeature = useFeatureExperience()
 
-const activeEdition = computed<ReleaseEdition | null>(() =>
-  props.availableVersion ? (props.upcoming ?? null) : CURRENT_RELEASE,
-)
+const activeEdition = computed<ReleaseEdition | null>(() => {
+  const raw = props.availableVersion ? (props.upcoming ?? null) : CURRENT_RELEASE
+  return raw ? sanitizeReleaseEdition(raw) : null
+})
 
 const historyEditions = ref<ReleaseEdition[]>([])
 const loadingHistory = ref(false)
@@ -157,9 +159,9 @@ async function fetchHistory() {
   try {
     const all = await loadReleaseHistory()
     const currentId = activeEdition.value?.id ?? CURRENT_RELEASE.id
-    historyEditions.value = all.filter(
-      (edition) => edition.id !== currentId && edition.highlights.length > 0,
-    )
+    historyEditions.value = all
+      .map(sanitizeReleaseEdition)
+      .filter((edition) => edition.id !== currentId && edition.highlights.length > 0)
   } catch (cause) {
     historyError.value = cause instanceof Error ? cause.message : '历史更新读取失败'
   } finally {

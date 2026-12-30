@@ -136,4 +136,51 @@ describe('通知中心更新标签页', () => {
     expect(wrapper.emitted('update')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('前端防御：过滤纯 iOS 提交、替换旧占位文案并省略空使用步骤区块', async () => {
+    const upcoming: ReleaseEdition = {
+      id: 'upcoming-mixed',
+      publishedOn: '2026-12-30',
+      attention: 'feature',
+      title: '本次发布的全部变化',
+      intro: '以下汇总从上次发布到当前构建的全部功能变化；维护记录保留在「最近更新」。',
+      highlights: [
+        {
+          id: 'ios-pr-414',
+          sourceSubject: 'feat(ios): 重构待办多级子任务树 (#414)',
+          featureId: 'changelog',
+          eyebrow: '功能改进',
+          title: '重构待办多级子任务树',
+          summary: '这项变化尚未附带功能介绍和使用步骤。',
+          points: [],
+        },
+        {
+          id: 'web-pr-413',
+          sourceSubject: 'feat(chat): 落地聊天分支回复协议 (#413)',
+          featureId: 'changelog',
+          eyebrow: '功能改进',
+          title: '落地聊天分支回复协议',
+          summary: '这项变化尚未附带功能介绍和使用步骤。',
+          points: [],
+          steps: [],
+        },
+      ],
+    }
+
+    const wrapper = await mountTab({
+      availableVersion: 'v3',
+      upcoming,
+    })
+    await flushPromises()
+
+    const entries = wrapper.findAll('.edition-section .update-entry')
+    expect(entries).toHaveLength(1)
+    expect(wrapper.text()).toContain('落地聊天分支回复协议')
+    expect(wrapper.text()).toContain('已落地聊天分支回复协议。')
+    expect(wrapper.text()).not.toContain('重构待办多级子任务树')
+    expect(wrapper.text()).not.toContain('这项变化尚未附带功能介绍和使用步骤。')
+    expect(wrapper.find('.edition-section .detail-steps').exists()).toBe(false)
+    expect(wrapper.find('.edition-section .entry-action-btn').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
