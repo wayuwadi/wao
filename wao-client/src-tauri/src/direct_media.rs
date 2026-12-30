@@ -1361,10 +1361,13 @@ fn restore_all_immersive_fullscreen() {
         if let Some(app) = MEDIA_APP.get() {
             for (label, was_fs) in entries {
                 if let Some(win) = app.get_webview_window(&label) {
-                    let _ = win.with_webview(|view| unsafe {
+                    let is_fs = win.is_fullscreen().unwrap_or(false);
+                    let pending_exit = if !was_fs && !is_fs { 1 } else { 0 };
+                    let _ = win.with_webview(move |view| unsafe {
                         wao_set_fullscreen_immersive(view.inner(), 0);
+                        wao_set_fullscreen_pending_exit(view.inner(), pending_exit);
                     });
-                    if !was_fs && win.is_fullscreen().unwrap_or(false) {
+                    if !was_fs && is_fs {
                         let _ = win.set_fullscreen(false);
                     }
                 }

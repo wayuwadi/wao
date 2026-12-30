@@ -738,9 +738,11 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
       await flushPromises()
       expect(store.stageFullscreen).toBe(false)
 
-      // 校验 CSS 解除 .im isolation 隔离、抬升抽屉至 3201 且 WaoPopover 回退层高于全屏舞台
+      // 校验 CSS 解除 .main 与 .im 的 container-type/isolation 隔离、抬升抽屉至 3201 且 WaoPopover 回退层高于全屏舞台
       const dmCss = readFileSync(resolve(mediaDir, 'directMedia.css'), 'utf8')
+      expect(dmCss).toContain('.main:has(.im-thread.dm-immersive.dm-drawer-open)')
       expect(dmCss).toContain('.im:has(.im-thread.dm-immersive.dm-drawer-open)')
+      expect(dmCss).toContain('container-type: normal')
       expect(dmCss).toContain('isolation: auto')
       expect(dmCss).toContain('z-index: 3201')
       const popoverVue = readFileSync(resolve(mediaDir, '../../ui/WaoPopover.vue'), 'utf8')

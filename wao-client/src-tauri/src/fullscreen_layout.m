@@ -13,6 +13,7 @@ void wao_set_fullscreen_changed_callback(WaoFullscreenChangedCallback callback) 
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, assign) BOOL immersive;
 @property(nonatomic, assign) BOOL pendingExit;
+@property(nonatomic, assign) uint64_t pendingExitGen;
 @property(nonatomic, strong, nullable) NSColor *savedBackgroundColor;
 @property(nonatomic, assign) BOOL hasSavedBackgroundColor;
 @end
@@ -60,8 +61,16 @@ void wao_set_fullscreen_changed_callback(WaoFullscreenChangedCallback callback) 
     NSWindow *window = notification.object;
     BOOL entered = [notification.name isEqualToString:NSWindowDidEnterFullScreenNotification];
     BOOL exited = [notification.name isEqualToString:NSWindowDidExitFullScreenNotification];
+    BOOL failedToEnter = [notification.name isEqualToString:@"NSWindowDidFailToEnterFullScreenNotification"];
+    if (failedToEnter) {
+        self.pendingExit = NO;
+        self.pendingExitGen += 1;
+        [self updateForWindow:window];
+        return;
+    }
     if (entered && !self.immersive && self.pendingExit) {
         self.pendingExit = NO;
+        self.pendingExitGen += 1;
         [self updateForWindow:window];
         if (window && (window.styleMask & NSWindowStyleMaskFullScreen)) {
             [window toggleFullScreen:nil];
@@ -70,6 +79,7 @@ void wao_set_fullscreen_changed_callback(WaoFullscreenChangedCallback callback) 
     }
     if (exited) {
         self.pendingExit = NO;
+        self.pendingExitGen += 1;
         if (self.immersive) {
             self.immersive = NO;
         }
@@ -114,7 +124,21 @@ void wao_set_fullscreen_pending_exit(void *webview_ptr, int pending_exit) {
         if (!layout) {
             return;
         }
+        layout.pendingExitGen += 1;
+        uint64_t gen = layout.pendingExitGen;
         layout.pendingExit = (pending_exit != 0);
+        if (layout.pendingExit) {
+            __weak WaoFullscreenLayout *weakLayout = layout;
+            dispatch_after(
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2500 * NSEC_PER_MSEC)),
+                dispatch_get_main_queue(),
+                ^{
+                    WaoFullscreenLayout *strongLayout = weakLayout;
+                    if (strongLayout && strongLayout.pendingExitGen == gen) {
+                        strongLayout.pendingExit = NO;
+                    }
+                });
+        }
     };
     if ([NSThread isMainThread]) {
         work();
@@ -143,6 +167,7 @@ void wao_install_fullscreen_layout(void *ptr) {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:layout selector:@selector(fullscreenChanged:) name:NSWindowDidEnterFullScreenNotification object:window];
     [center addObserver:layout selector:@selector(fullscreenChanged:) name:NSWindowDidExitFullScreenNotification object:window];
+    [center addObserver:layout selector:@selector(fullscreenChanged:) name:@"NSWindowDidFailToEnterFullScreenNotification" object:window];
     [center addObserver:layout selector:@selector(fullscreenChanged:) name:NSWindowDidChangeScreenNotification object:window];
     [center addObserver:layout selector:@selector(fullscreenChanged:) name:NSWindowDidBecomeKeyNotification object:window];
 }

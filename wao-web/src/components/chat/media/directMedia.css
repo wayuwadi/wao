@@ -10,11 +10,17 @@
 
 /*
  * 全屏看屏：共享舞台通过 Teleport 脱离 .im 包含块铺满 100vw×100dvh；
- * 按需展开「边看边聊」时，解除 .im 的堆叠隔离并将右侧聊天抽屉抬升至 3201（高于 3200 全屏舞台）。
+ * 按需展开「边看边聊」时，解除 .main 与 .im 的 container-type/isolation 堆叠与包含块隔离，
+ * 并将右侧聊天抽屉抬升至 3201（高于 3200 全屏舞台）。
+ * 特异性 (0,4,0) 严格高于 AppLayout.vue scoped .main[data-v-*] (0,2,0) 与 .im (0,1,0)。
  */
+.main:has(.im-thread.dm-immersive.dm-drawer-open),
 .im:has(.im-thread.dm-immersive.dm-drawer-open) {
+  position: relative;
+  z-index: 3201;
   isolation: auto;
   overflow: visible;
+  container-type: normal;
 }
 
 .im-thread.dm-immersive {

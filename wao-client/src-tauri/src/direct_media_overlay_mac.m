@@ -681,9 +681,8 @@ static void wao_pip_emit_action(NSString *action) {
 @property(nonatomic, copy, nullable) void (^onClick)(void);
 @property(nonatomic, assign) BOOL clickable;
 @property(nonatomic, assign) NSPoint downScreenPoint;
-@property(nonatomic, assign) NSPoint windowInitialOrigin;
+@property(nonatomic, strong, nullable) NSEvent *downEvent;
 @property(nonatomic, assign) BOOL trackingDrag;
-@property(nonatomic, assign) BOOL draggedBeyondThreshold;
 @end
 
 @implementation WaoPipClickableVideoView
@@ -693,15 +692,18 @@ static void wao_pip_emit_action(NSString *action) {
   return YES;
 }
 
+- (BOOL)mouseDownCanMoveWindow {
+  return NO;
+}
+
 - (void)mouseDown:(NSEvent *)event {
   if (!self.window) {
     [super mouseDown:event];
     return;
   }
   self.downScreenPoint = [self.window convertPointToScreen:event.locationInWindow];
-  self.windowInitialOrigin = self.window.frame.origin;
+  self.downEvent = event;
   self.trackingDrag = YES;
-  self.draggedBeyondThreshold = NO;
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -711,33 +713,28 @@ static void wao_pip_emit_action(NSString *action) {
   NSPoint cur = [self.window convertPointToScreen:event.locationInWindow];
   CGFloat dx = cur.x - self.downScreenPoint.x;
   CGFloat dy = cur.y - self.downScreenPoint.y;
-  if (!self.draggedBeyondThreshold && hypot(dx, dy) >= 4.0) {
-    self.draggedBeyondThreshold = YES;
-  }
-  if (self.draggedBeyondThreshold) {
-    [self.window setFrameOrigin:NSMakePoint(self.windowInitialOrigin.x + dx,
-                                            self.windowInitialOrigin.y + dy)];
-  }
-}
-
-- (void)mouseUp:(NSEvent *)event {
-  (void)event;
-  if (!self.trackingDrag) {
-    return;
-  }
-  BOOL didDrag = self.draggedBeyondThreshold;
-  self.trackingDrag = NO;
-  self.draggedBeyondThreshold = NO;
-  if (didDrag) {
+  if (hypot(dx, dy) >= 4.0) {
+    NSEvent *dragEvent = self.downEvent ?: event;
+    self.trackingDrag = NO;
+    self.downEvent = nil;
+    [self.window performWindowDragWithEvent:dragEvent];
     if ([self.window isKindOfClass:[WaoDirectMediaPipPanel class]]) {
       WaoDirectMediaPipPanel *panel = (WaoDirectMediaPipPanel *)self.window;
       if (panel.onFrameCommitted) {
         panel.onFrameCommitted();
       }
     }
+  }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+  if (!self.trackingDrag) {
     return;
   }
-  if (self.clickable && self.onClick) {
+  self.trackingDrag = NO;
+  self.downEvent = nil;
+  NSPoint localPoint = [self convertPoint:event.locationInWindow fromView:nil];
+  if (self.clickable && self.onClick && NSPointInRect(localPoint, self.bounds)) {
     self.onClick();
   }
 }
@@ -779,6 +776,10 @@ static void wao_pip_emit_action(NSString *action) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
   (void)event;
   return YES;
+}
+
+- (BOOL)mouseDownCanMoveWindow {
+  return NO;
 }
 
 - (void)mouseDown:(NSEvent *)event {

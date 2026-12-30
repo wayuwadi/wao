@@ -1177,6 +1177,12 @@ static NSColor *ColorFromHexString(NSString *raw) {
     }
 }
 
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+    if (window == self.window) {
+        self.dmPendingExitFullscreen = NO;
+    }
+}
+
 - (void)windowDidExitFullScreen:(NSNotification *)notification {
     if (notification.object == self.window) {
         self.dmImmersiveFullscreen = NO;
