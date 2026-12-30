@@ -7,6 +7,8 @@ enum HTTPMethod: String {
 enum APIError: LocalizedError, Equatable {
     case invalidConfiguration, invalidResponse, unauthorized, conflict, notFound
     case preferenceConflict(String)
+    case autoEvolveConflict(String)
+    case autoEvolveForbidden(String)
     case server(String)
     var errorDescription: String? {
         switch self {
@@ -16,6 +18,8 @@ enum APIError: LocalizedError, Equatable {
         case .conflict: return "小记已在别处更新。可保留草稿或另存为新小记。"
         case .notFound: return "当前服务端暂不支持此功能"
         case .preferenceConflict(let message): return message
+        case .autoEvolveConflict(let message): return message
+        case .autoEvolveForbidden(let message): return message
         case .server(let message): return message
         }
     }
@@ -158,6 +162,14 @@ actor APIClient {
         if http.statusCode == 409 && path.hasPrefix("/api/preferences/") {
             let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
             throw APIError.preferenceConflict(failure?.message ?? "账号配置已被其他设备修改，请保留草稿并核对最新配置")
+        }
+        if http.statusCode == 409 && path.hasPrefix("/api/auto-evolve/") {
+            let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
+            throw APIError.autoEvolveConflict(failure?.message ?? "当前已有进行中的自进化会话，请先等待完成或点击一键紧急停止")
+        }
+        if http.statusCode == 403 && path.hasPrefix("/api/auto-evolve/") {
+            let failure = try? JSONDecoder().decode(Envelope<EmptyResponse>.self, from: data)
+            throw APIError.autoEvolveForbidden(failure?.message ?? "无权访问或操作他人的自进化会话")
         }
         if http.statusCode == 404 { throw APIError.notFound }
         guard (200..<300).contains(http.statusCode) else {
@@ -1430,5 +1442,28 @@ extension APIClient {
             throw APIError.invalidConfiguration
         }
         return try await get("/api/voice-recordings/\(encoded)")
+    }
+}
+
+// MARK: - Auto-Evolve Console (auto-evolve-v1)
+
+extension APIClient {
+    func autoEvolveCurrent() async throws -> AutoEvolveCurrentResponse {
+        try await get("/api/auto-evolve/current", as: AutoEvolveCurrentResponse.self)
+    }
+
+    func startAutoEvolve(_ request: StartAutoEvolveRequest) async throws -> AutoEvolveRun {
+        try AutoEvolvePresentation.validateStartRequest(request)
+        return try await send("/api/auto-evolve/runs", method: .post, body: request, as: AutoEvolveRun.self)
+    }
+
+    func stopAutoEvolve(runId: String) async throws -> AutoEvolveRun {
+        let trimmed = runId.trimmed
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..",
+              !trimmed.contains("/"), !trimmed.contains("?"), !trimmed.contains("#"),
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) else {
+            throw APIError.invalidConfiguration
+        }
+        return try await send("/api/auto-evolve/runs/\(encoded)/stop", method: .post, as: AutoEvolveRun.self)
     }
 }

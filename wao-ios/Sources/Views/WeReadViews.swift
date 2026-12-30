@@ -1250,8 +1250,9 @@ struct WeReadBookNotesView: View {
                         speechPlayer.play(tracks: tracks, startingAt: 0)
                     } label: {
                         HStack(spacing: 7) {
-                            Text("🎧")
-                                .font(.subheadline)
+                            Image(systemName: "headphones")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(WeReadPalette.barFill)
                             Text("朗读笔记")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(WeReadPalette.ink)
@@ -1295,8 +1296,9 @@ struct WeReadBookNotesView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Text("🎧")
-                            .font(.subheadline)
+                        Image(systemName: "headphones")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(WeReadPalette.barFill)
                         Text(speechPlayer.state == .playing ? "正在朗读" : "已暂停")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(WeReadPalette.barFill)

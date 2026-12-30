@@ -546,88 +546,92 @@ private struct AiLookupContentView: View {
         let isBookmarked = current.word != nil
 
         VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
                     Text(displayTerm)
                         .font(.headline)
                         .foregroundStyle(Color(red: 15/255, green: 23/255, blue: 42/255))
                         .lineLimit(2)
                         .textSelection(.enabled)
-                    if let ipa {
-                        Text(ipa)
-                            .font(.subheadline.monospaced())
-                            .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
-                            .accessibilityIdentifier("aiLookupIpa")
-                    }
-                }
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                if canSpeak {
+                    if canSpeak {
+                        Button {
+                            speaker.toggleSpeak(displayTerm, language: "en-US")
+                        } label: {
+                            Image(systemName: speaker.isSpeaking ? "stop.circle.fill" : "speaker.wave.2.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.wao)
+                                .frame(width: 34, height: 34)
+                                .background(Color.wao.opacity(0.11), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(speaker.isSpeaking ? "停止朗读" : "朗读英文")
+                        .accessibilityIdentifier("aiLookupSpeak")
+                    }
+
                     Button {
-                        speaker.toggleSpeak(displayTerm, language: "en-US")
+                        Task { await toggleBookmarkCurrent() }
                     } label: {
-                        Image(systemName: speaker.isSpeaking ? "stop.circle.fill" : "speaker.wave.2.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color.wao)
-                            .frame(width: 34, height: 34)
-                            .background(Color.wao.opacity(0.11), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(speaker.isSpeaking ? "停止朗读" : "朗读英文")
-                    .accessibilityIdentifier("aiLookupSpeak")
-                }
-
-                Button {
-                    Task { await toggleBookmarkCurrent() }
-                } label: {
-                    HStack(spacing: 4) {
-                        if bookmarkBusy {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                        HStack(spacing: 4) {
+                            if bookmarkBusy {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            Text(isBookmarked ? "已收藏" : "收藏")
                                 .font(.caption.weight(.semibold))
                         }
-                        Text(isBookmarked ? "已收藏" : "收藏")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(
-                        isBookmarked
-                            ? Color(red: 21/255, green: 128/255, blue: 61/255)
-                            : Color.wao
-                    )
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 32)
-                    .background(
-                        isBookmarked
-                            ? Color(red: 240/255, green: 253/255, blue: 244/255)
-                            : Color.white,
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
+                        .foregroundStyle(
                             isBookmarked
-                                ? Color(red: 187/255, green: 247/255, blue: 208/255)
-                                : Color(red: 199/255, green: 210/255, blue: 254/255),
-                            lineWidth: 0.85
+                                ? Color(red: 21/255, green: 128/255, blue: 61/255)
+                                : Color.wao
                         )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(bookmarkBusy)
-                .accessibilityIdentifier("aiLookupBookmarkToggle")
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .background(
+                            isBookmarked
+                                ? Color(red: 240/255, green: 253/255, blue: 244/255)
+                                : Color.white,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isBookmarked
+                                    ? Color(red: 187/255, green: 247/255, blue: 208/255)
+                                    : Color(red: 199/255, green: 210/255, blue: 254/255),
+                                lineWidth: 0.85
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(bookmarkBusy)
+                    .accessibilityIdentifier("aiLookupBookmarkToggle")
 
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { inlineCollapsed = true }
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
-                        .frame(width: 30, height: 32)
-                        .contentShape(Rectangle())
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { inlineCollapsed = true }
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
+                            .frame(width: 30, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("折叠查词结果")
+                    .accessibilityIdentifier("aiLookupToggleCollapse")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("折叠查词结果")
-                .accessibilityIdentifier("aiLookupToggleCollapse")
+
+                if let ipa {
+                    Text(ipa)
+                        .font(.system(size: 13, weight: .regular, design: .monospaced))
+                        .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("aiLookupIpa")
+                }
             }
 
             Divider()
@@ -782,7 +786,7 @@ private struct AiLookupContentView: View {
 
             // 底部「继续提问」追问栏
             HStack(spacing: 8) {
-                TextField("继续提问（例如：和近义词的区别？）", text: $followUpInput)
+                TextField("继续提问（如近义词辨析…）", text: $followUpInput)
                     .font(.subheadline)
                     .textFieldStyle(.roundedBorder)
                     .focused($followUpFocused)

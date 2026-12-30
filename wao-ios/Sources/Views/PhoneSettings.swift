@@ -38,6 +38,16 @@ struct PhoneSettings: View {
                     }
                 }
                 .accessibilityIdentifier("weReadSettings")
+                NavigationLink {
+                    AutoEvolveConsoleView()
+                } label: {
+                    LabeledContent {
+                        AutoEvolveCompactStatusBadge(badge: space.autoEvolveCompactBadge)
+                    } label: {
+                        Label("✨ 自进化控制台", systemImage: "cpu")
+                    }
+                }
+                .accessibilityIdentifier("autoEvolveConsoleEntry")
                 NavigationLink("通用") { GeneralSettings() }
                     .accessibilityIdentifier("generalSettings")
                 NavigationLink {
@@ -97,6 +107,7 @@ struct PhoneSettings: View {
         .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
         .task {
             await space.refreshWeReadBinding()
+            await space.refreshAutoEvolveStatusQuietly()
         }
     }
 }
