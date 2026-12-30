@@ -6,6 +6,7 @@ struct InboxView: View {
     @AppStorage("showInboxPreview") private var showPreview = true
     @State private var creating = false
     @State private var showingAiLookup = false
+    @State private var showingUnifiedSearch = false
     @State private var showCompleted = false
     @State private var search = ""
     @State private var openingSelfChat = false
@@ -302,6 +303,12 @@ struct InboxView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        showingUnifiedSearch = true
+                    } label: {
+                        Label("全局秒搜", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("openUnifiedSearch")
+                    Button {
                         showingAiLookup = true
                     } label: {
                         Label("AI 解释", systemImage: "lightbulb")
@@ -331,6 +338,10 @@ struct InboxView: View {
             }
             .sheet(item: $history) { item in
                 InboxHistory(search: InboxHistorySearch(term: item.id, rooms: item.rooms))
+                    .preferredColorScheme(.light)
+            }
+            .sheet(isPresented: $showingUnifiedSearch) {
+                UnifiedSearchSheet()
                     .preferredColorScheme(.light)
             }
             .sheet(isPresented: $showingAiLookup) {

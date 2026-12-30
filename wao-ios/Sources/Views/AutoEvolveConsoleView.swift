@@ -13,6 +13,7 @@ enum AutoEvolvePalette {
     static let ink = Color(red: 15/255, green: 23/255, blue: 42/255)                // #0F172A
     static let secondaryInk = Color(red: 51/255, green: 65/255, blue: 85/255)       // #334155
     static let mutedInk = Color(red: 71/255, green: 85/255, blue: 105/255)          // #475569
+    static let placeholderInk = Color(red: 100/255, green: 116/255, blue: 139/255)  // #64748B
 
     static let brand = Color(red: 67/255, green: 88/255, blue: 214/255)             // #4358D6
     static let brandSoft = Color(red: 238/255, green: 242/255, blue: 255/255)       // #EEF2FF
@@ -509,8 +510,14 @@ struct AutoEvolveConsoleView: View {
                 .accessibilityIdentifier("autoEvolveAutoDecideToggle")
 
                 // 可选焦点
-                TextField("可选焦点（留空由 Orca 自主挑选高优短板）", text: $focusPrompt)
+                TextField(
+                    "",
+                    text: $focusPrompt,
+                    prompt: Text("可选焦点（留空由 Orca 自主挑选高优短板）")
+                        .foregroundStyle(AutoEvolvePalette.placeholderInk)
+                )
                     .font(.footnote)
+                    .foregroundStyle(AutoEvolvePalette.ink)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(AutoEvolvePalette.surfaceSub, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -591,8 +598,9 @@ struct AutoEvolveConsoleView: View {
                         Text(rule.title)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(AutoEvolvePalette.ink)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 8)
@@ -962,8 +970,17 @@ struct AutoEvolveConsoleView: View {
     @ViewBuilder
     private var pinnedActionBar: some View {
         VStack(spacing: 0) {
-            Divider().overlay(AutoEvolvePalette.cardBorder)
-            Group {
+            LinearGradient(
+                colors: [AutoEvolvePalette.background.opacity(0), AutoEvolvePalette.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 7)
+            .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                Divider().overlay(AutoEvolvePalette.cardBorder)
+                Group {
                 switch phase {
                 case .idle:
                     Button {
@@ -1050,8 +1067,9 @@ struct AutoEvolveConsoleView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+            }
+            .background(AutoEvolvePalette.card)
         }
-        .background(AutoEvolvePalette.card)
     }
 
     // MARK: - Helpers
@@ -1158,29 +1176,7 @@ struct AutoEvolveConsoleView: View {
     }
 
     private func formattedSummaryLines(for run: AutoEvolveRun) -> [String] {
-        if let raw = run.summaryMarkdown?.trimmed, !raw.isEmpty {
-            let cleaned = raw
-                .components(separatedBy: .newlines)
-                .map { line -> String in
-                    var s = line.trimmed
-                    while s.hasPrefix("#") { s = String(s.dropFirst()).trimmed }
-                    if s.hasPrefix("- ") || s.hasPrefix("* ") { s = String(s.dropFirst(2)).trimmed }
-                    s = s.replacingOccurrences(of: "**", with: "")
-                    s = s.replacingOccurrences(of: "`", with: "")
-                    return s
-                }
-                .filter { !$0.isEmpty && $0 != "WAO 自进化收口战报" }
-            if !cleaned.isEmpty { return cleaned }
-        }
-        var fallback = [
-            "状态：\(run.status.label)\(run.stopReason.map { "（\(AutoEvolvePresentation.formatStopReason($0))）" } ?? "")",
-            "范围：\(run.scope.label) · 完成 \(run.currentRound)/\(run.maxRounds) 轮",
-            "已交付 PR：\(run.deliveredPrs.count) 个"
-        ]
-        if let focus = run.focusPrompt?.trimmed, !focus.isEmpty {
-            fallback.append("本次焦点：\(focus)")
-        }
-        return fallback
+        AutoEvolvePresentation.formattedSummaryLines(for: run)
     }
 
     // MARK: - Actions

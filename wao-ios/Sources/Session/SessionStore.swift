@@ -239,6 +239,7 @@ final class Workspace: ObservableObject {
     @Published var banner: MessageAlert?
     @Published var notificationRoom: String?
     @Published var pendingChatJump: ChatJumpTarget?
+    @Published var pendingTodoJumpId: String?
     @Published var editingNote = false
     @Published var inbox = Inbox(rooms: [], people: [])
     @Published var notes: [Note] = []
@@ -246,6 +247,11 @@ final class Workspace: ObservableObject {
     @Published var notesError: String?
     @Published var loadedInbox = false
     @Published var loadedNotes = false
+    @Published var knowledgeBases: [KnowledgeBase] = []
+    @Published var knowledgeDocs: [KnowledgeDoc] = []
+    @Published var loadedKnowledge = false
+    @Published var knowledgeError: String?
+    @Published var voiceRecordingsCache: [VoiceRecordingSummary] = []
     @Published var localNotes: [NoteDraft] = []
     @Published var draftError: String?
     @Published private(set) var inboxRevision = 0
@@ -2842,5 +2848,185 @@ final class Workspace: ObservableObject {
         let draft = WeReadPresentation.buildNoteDraft(fromQuote: payload, roomId: roomId, seq: seq)
         let (_, synced) = try await saveNoteLocalFirst(draft)
         return synced ? "已收藏到小记" : "已保存本机小记，联网后自动同步"
+    }
+
+    // MARK: - Knowledge Base Read-Only & Unified Search
+
+    func refreshKnowledge() async {
+        guard network.isOnline else {
+            if !loadedKnowledge {
+                knowledgeError = "当前离线，联网后可浏览知识库目录与文档"
+            }
+            return
+        }
+        knowledgeError = nil
+        do {
+            async let kbsReq = api.knowledgeBases()
+            async let docsReq = api.docCatalog()
+            let (kbs, docs) = try await (kbsReq, docsReq)
+            knowledgeBases = KnowledgeTreeBuilder.browsableBases(from: kbs)
+            knowledgeDocs = docs.filter { $0.kbId != "kb-notes" }
+            loadedKnowledge = true
+        } catch {
+            knowledgeError = error.localizedDescription
+        }
+    }
+
+    func loadKnowledgeDoc(id: String) async throws -> KnowledgeDoc {
+        guard network.isOnline else {
+            if let cached = knowledgeDocs.first(where: { $0.id == id }), cached.hasBody {
+                return cached
+            }
+            throw APIError.server("当前离线，无法拉取文档正文")
+        }
+        let doc = try await api.knowledgeDoc(id: id)
+        if let idx = knowledgeDocs.firstIndex(where: { $0.id == doc.id }) {
+            knowledgeDocs[idx] = doc
+        } else {
+            knowledgeDocs.append(doc)
+        }
+        return doc
+    }
+
+    @discardableResult
+    func importDocToWeRead(docId: String) async throws -> WeReadImportFileResponse {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，联网后才能送到微信读书")
+        }
+        if !weReadLoaded {
+            await refreshWeReadBinding()
+        }
+        guard isWeReadBound else {
+            throw APIError.server("尚未连接微信读书，请先在「设置 → 微信读书」完成绑定")
+        }
+        let response = try await api.importToWeRead(sourceType: .doc, sourceId: docId)
+        guard response.ok else {
+            throw APIError.server("导入微信读书失败，请稍后重试")
+        }
+        return response
+    }
+
+    func refreshUnifiedSearchSources() async {
+        guard network.isOnline else { return }
+        await withTaskGroup(of: Void.self) { group in
+            if !loadedInbox {
+                group.addTask { await self.refreshInbox() }
+            }
+            if !loadedNotes {
+                group.addTask { await self.refreshNotes() }
+            }
+            if !loadedTodos {
+                group.addTask {
+                    if let list: [PhoneTodo] = try? await self.api.get("/api/tasks") {
+                        await MainActor.run {
+                            self.todos = list
+                            self.loadedTodos = true
+                        }
+                    }
+                }
+            }
+            if !loadedKnowledge {
+                group.addTask { await self.refreshKnowledge() }
+            }
+            if voiceRecordingsCache.isEmpty {
+                group.addTask {
+                    if let recs = try? await self.api.voiceRecordings() {
+                        await MainActor.run {
+                            self.voiceRecordingsCache = recs
+                        }
+                    }
+                }
+            }
+            group.addTask { await self.refreshWeReadSummaryIfBound() }
+        }
+    }
+
+    func buildUnifiedSearchCorpus() -> UnifiedSearchCorpus {
+        let kbNameById = Dictionary(uniqueKeysWithValues: knowledgeBases.map { ($0.id, $0.name) })
+        var folderNameById: [String: String] = [:]
+        for kb in knowledgeBases {
+            for folder in kb.folders {
+                folderNameById[folder.id] = folder.name
+            }
+        }
+
+        let roomEntries: [UnifiedSearchCorpus.RoomEntry] = inbox.rooms.map { room in
+            UnifiedSearchCorpus.RoomEntry(
+                id: room.id,
+                title: roomTitle(for: room),
+                direct: room.direct,
+                preview: room.previewText,
+                updatedAt: room.updatedAt
+            )
+        }
+
+        let todoEntries: [UnifiedSearchCorpus.TodoEntry] = todos.map { todo in
+            UnifiedSearchCorpus.TodoEntry(
+                id: todo.id,
+                title: todo.title,
+                desc: todo.desc ?? "",
+                projectName: todo.project?.trimmed.isEmpty == false ? todo.project! : "收集箱",
+                status: todo.done ? "已完成" : (todo.status.trimmed.isEmpty ? "进行中" : todo.status),
+                updatedAt: todo.due
+            )
+        }
+
+        let noteEntries: [UnifiedSearchCorpus.NoteEntry] = notes.map { note in
+            UnifiedSearchCorpus.NoteEntry(
+                id: note.id,
+                title: note.heading,
+                body: note.displayBodyText,
+                tags: note.tags ?? [],
+                updatedAt: note.updated
+            )
+        }
+
+        let kbEntries: [UnifiedSearchCorpus.KBDocEntry] = knowledgeDocs.map { doc in
+            let kbId = doc.kbId ?? ""
+            return UnifiedSearchCorpus.KBDocEntry(
+                docId: doc.id,
+                kbId: kbId,
+                kbName: kbNameById[kbId] ?? "知识库",
+                folderName: doc.folderId.flatMap { folderNameById[$0] },
+                title: doc.displayTitle,
+                body: doc.plainExcerpt,
+                tags: doc.tags ?? [],
+                updatedAt: doc.updated
+            )
+        }
+
+        let voiceEntries: [UnifiedSearchCorpus.VoiceEntry] = voiceRecordingsCache.map { rec in
+            UnifiedSearchCorpus.VoiceEntry(
+                id: rec.id,
+                title: rec.title,
+                excerpt: rec.excerpt ?? "",
+                recordedLabel: VoiceRecordingPresentation.formatRecordedAt(ms: rec.recordedAt, fallback: rec.createdAt),
+                updatedAt: rec.createdAt
+            )
+        }
+
+        let wereadEntries: [UnifiedSearchCorpus.WeReadEntry] = (weReadOverview?.books ?? [])
+            .filter { !$0.secret }
+            .map { book in
+                UnifiedSearchCorpus.WeReadEntry(
+                    bookId: book.bookId,
+                    title: book.title,
+                    author: book.author,
+                    noteSummary: book.author.trimmed.isEmpty
+                        ? "微信读书 · \(book.effectiveNoteCount) 条划线笔记"
+                        : "\(book.author) · \(book.effectiveNoteCount) 条划线笔记",
+                    noteCount: book.effectiveNoteCount,
+                    updatedAt: book.updatedAt
+                )
+            }
+
+        return UnifiedSearchCorpus(
+            rooms: roomEntries,
+            todos: todoEntries,
+            notes: noteEntries,
+            kbDocs: kbEntries,
+            voiceRecordings: voiceEntries,
+            wereadBooks: wereadEntries
+        )
     }
 }
