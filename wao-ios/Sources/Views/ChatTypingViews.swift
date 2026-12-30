@@ -5,10 +5,7 @@ enum TypingPalette {
     static let headerText = Color(red: 58/255, green: 78/255, blue: 194/255)       // #3A4EC2 (>= 6.1:1 on #EEF2FF)
     static let headerPillFill = Color(red: 238/255, green: 242/255, blue: 255/255) // #EEF2FF
     static let headerPillBorder = Color(red: 199/255, green: 210/255, blue: 254/255) // #C7D2FE
-    static let bubbleFill = Color.white
-    static let bubbleBorder = Color(red: 226/255, green: 231/255, blue: 245/255)
     static let dotColor = Color.wao
-    static let groupCaptionInk = PresencePalette.secondaryInk
 }
 
 struct TypingDotsView: View {
@@ -90,90 +87,5 @@ struct GroupConversationHeaderTitle: View {
         }
         .frame(maxWidth: 210, minHeight: 44, maxHeight: 44)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: typingText)
-    }
-}
-
-struct ChatTypingBubbleRow: View {
-    let roomId: String
-    let isDirect: Bool
-    let typers: [ActiveTyper]
-    @EnvironmentObject private var space: Workspace
-
-    private var caption: String? {
-        isDirect ? nil : TypingPresentation.bubbleCaption(typers: typers)
-    }
-
-    private var accessibilityText: String {
-        TypingPresentation.headerText(typers: typers, isDirect: isDirect) ?? "正在输入..."
-    }
-
-    @ViewBuilder
-    private var avatarCluster: some View {
-        if typers.count >= 2 && !isDirect {
-            HStack(spacing: -10) {
-                ForEach(Array(typers.prefix(2))) { typer in
-                    let person = space.person(in: roomId, member: typer.memberId)
-                    let displayName = TypingPresentation.displayName(for: typer)
-                    Avatar(
-                        name: displayName,
-                        size: 26,
-                        source: typer.memberId,
-                        version: person?.avatarVersion
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 26 * 0.36, style: .continuous)
-                            .stroke(FeishuSheetPalette.background, lineWidth: 1.5)
-                    )
-                }
-            }
-            .frame(minWidth: 34, alignment: .leading)
-            .accessibilityHidden(true)
-        } else if let first = typers.first {
-            let person = space.person(in: roomId, member: first.memberId)
-            let displayName = TypingPresentation.displayName(for: first)
-            Avatar(
-                name: displayName,
-                size: 34,
-                source: first.memberId,
-                version: person?.avatarVersion
-            )
-            .accessibilityHidden(true)
-        }
-    }
-
-    var body: some View {
-        if !typers.isEmpty {
-            HStack(alignment: isDirect ? .center : .bottom, spacing: 8) {
-                avatarCluster
-                VStack(alignment: .leading, spacing: 4) {
-                    if let caption {
-                        Text(caption)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(TypingPalette.groupCaptionInk)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    HStack(spacing: 0) {
-                        TypingDotsView(dotSize: 6, spacing: 5, color: TypingPalette.dotColor)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 34)
-                    .background(
-                        TypingPalette.bubbleFill,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(TypingPalette.bubbleBorder, lineWidth: 0.75)
-                    )
-                    .shadow(color: Color.black.opacity(0.035), radius: 3, y: 1)
-                }
-                Spacer(minLength: 40)
-            }
-            .padding(.top, 2)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(accessibilityText)
-            .accessibilityIdentifier("chatTypingBubble")
-        }
     }
 }

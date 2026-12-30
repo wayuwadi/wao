@@ -148,17 +148,6 @@ enum TypingPresentation {
     static func inboxPreviewText(typers: [ActiveTyper], isDirect: Bool) -> String? {
         headerText(typers: typers, isDirect: isDirect)
     }
-
-    static func bubbleCaption(typers: [ActiveTyper]) -> String? {
-        guard !typers.isEmpty else { return nil }
-        if typers.count == 1 {
-            return "\(displayName(for: typers[0]))正在输入"
-        }
-        if typers.count == 2 {
-            return "\(displayName(for: typers[0]))、\(displayName(for: typers[1]))正在输入"
-        }
-        return "\(displayName(for: typers[0]))等 \(typers.count) 人正在输入"
-    }
 }
 
 @MainActor

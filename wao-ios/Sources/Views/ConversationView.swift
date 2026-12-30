@@ -8,7 +8,6 @@ struct ConversationView: View {
     let onNavigate: ((Conversation) -> Void)?
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searching = false
     @State private var editing: Message?
     @State private var recalling: Message?
@@ -652,38 +651,24 @@ struct ConversationView: View {
         }
         return ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 0) {
-                    LazyVStack(spacing: 16) {
-                        if timeline.hasEarlier {
-                            Button {
-                                Task { await refresh(earlier: true) }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if loadingEarlier { ProgressView().controlSize(.small) }
-                                    Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
-                                }
+                LazyVStack(spacing: 16) {
+                    if timeline.hasEarlier {
+                        Button {
+                            Task { await refresh(earlier: true) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if loadingEarlier { ProgressView().controlSize(.small) }
+                                Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
                             }
-                            .font(.footnote).disabled(loading)
                         }
-                        ForEach(timeline.messages) { message in
-                            if let rows = grouped[message.seq] { pendingRows(rows) }
-                            messageBubbleRow(message, current: current, botVersions: botVersions)
-                        }
-                        pendingRows(grouped[nil] ?? [])
+                        .font(.footnote).disabled(loading)
                     }
-                    .padding(.horizontal, 16).padding(.top, 12)
-
-                    if !activeTypers.isEmpty {
-                        ChatTypingBubbleRow(
-                            roomId: chat.id,
-                            isDirect: chat.direct,
-                            typers: activeTypers
-                        )
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                    ForEach(timeline.messages) { message in
+                        if let rows = grouped[message.seq] { pendingRows(rows) }
+                        messageBubbleRow(message, current: current, botVersions: botVersions)
                     }
-                    Color.clear.frame(height: 10).id("end")
+                    pendingRows(grouped[nil] ?? [])
+                    Color.clear.frame(height: 2).id("end")
                 }
                 // Lazy rows can appear and disappear during a keyboard relayout.
                 // Read the viewport instead of changing state from row lifecycle callbacks.
@@ -691,6 +676,7 @@ struct ConversationView: View {
                     guard let viewport = content.bounds(of: .scrollView) else { return false }
                     return viewport.maxY >= content.size.height - 1
                 } action: { atEnd = $0 }
+                .padding(.horizontal, 16).padding(.top, 12)
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
@@ -736,9 +722,6 @@ struct ConversationView: View {
             .onChange(of: focused) { if focused && atEnd { jump += 1 } }
             .onChange(of: activeMention != nil) {
                 if activeMention != nil { jump += 1 }
-            }
-            .onChange(of: activeTypers.isEmpty) { _, isEmpty in
-                if !isEmpty && atEnd { jump += 1 }
             }
         }
     }
