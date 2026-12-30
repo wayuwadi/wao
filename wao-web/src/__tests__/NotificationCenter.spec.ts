@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia } from 'pinia'
@@ -7,6 +7,8 @@ import { useUiStore } from '@/stores/ui'
 import type { Task } from '@/types'
 import NotificationCenter from '@/components/notifications/NotificationCenter.vue'
 import type { NotificationCenterSnapshot } from '@/api/notificationCenter'
+import { __resetOrcaHubForTest } from '@/composables/useOrcaHub'
+import type { OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
 
 const api = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -69,7 +71,7 @@ const sample: NotificationCenterSnapshot = {
   ],
 }
 
-async function mounted() {
+async function mounted(props: Record<string, unknown> = {}) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -80,6 +82,8 @@ async function mounted() {
       { path: '/system-reports', component: { template: '<div />' } },
       { path: '/request-monitoring', component: { template: '<div />' } },
       { path: '/settings', component: { template: '<div />' } },
+      { path: '/features', component: { template: '<div />' } },
+      { path: '/communication', component: { template: '<div />' } },
     ],
   })
   await router.push('/')
@@ -89,6 +93,7 @@ async function mounted() {
     router,
     pinia,
     wrapper: mount(NotificationCenter, {
+      props,
       global: { plugins: [router, pinia], stubs: { Teleport: true } },
     }),
   }
@@ -96,9 +101,16 @@ async function mounted() {
 
 describe('通知中心', () => {
   beforeEach(() => {
+    __resetOrcaHubForTest()
+    delete window.waoOrcaBridge
     api.fetch.mockReset().mockResolvedValue(sample)
     api.markRead.mockReset().mockResolvedValue('2026-08-28T10:01:00+08:00')
     api.resetEtag.mockReset()
+  })
+
+  afterEach(() => {
+    __resetOrcaHubForTest()
+    delete window.waoOrcaBridge
   })
 
   it('后台读取真实未读数，打开后支持全部/未读筛选并可一键全部已读', async () => {
@@ -262,7 +274,7 @@ describe('通知中心', () => {
     wrapper.unmount()
   })
 
-  it('Escape 可关闭已经就位的抽屉', async () => {
+  it('Escape 与遮罩外部点击可关闭已经就位的抽屉', async () => {
     const { wrapper } = await mounted()
     await flushPromises()
     await wrapper.find('.notification-trigger').trigger('click')
@@ -272,6 +284,170 @@ describe('通知中心', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    await wrapper.find('.notification-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.find('.notification-mask').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('纯浏览器无 waoOrcaBridge 时平滑隐藏 Orca 区块，零空壳零报错，支持 2 Tab 与底栏权限显隐', async () => {
+    const { wrapper } = await mounted({
+      hasUpdate: true,
+      showAiStats: true,
+      showRequestMonitoring: false,
+      showMemberUsage: true,
+    })
+    await flushPromises()
+
+    await wrapper.find('.notification-trigger').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="orca-hub-bucket"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('通知与动态')
+    expect(wrapper.text()).toContain('动态与通知')
+    expect(wrapper.text()).toContain('更新')
+
+    const footerButtons = wrapper.findAll('.feed-footer button').map((b) => b.text())
+    expect(footerButtons).toContain('AI 统计')
+    expect(footerButtons).toContain('成员使用')
+    expect(footerButtons).not.toContain('请求监控')
+
+    // 标为全部已读后降级到 P4（有更新轻点），切到「更新」Tab 后自动清除 P4 轻点回到 P5
+    await wrapper.find('.mark-all-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.notification-trigger').attributes('data-bell-priority')).toBe('P4')
+    expect(wrapper.find('[data-testid="bell-dot-p4"]').exists()).toBe(true)
+
+    const updatesTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('更新'))!
+    await updatesTab.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.notification-trigger').attributes('data-bell-priority')).toBe('P5')
+    expect(wrapper.find('[data-testid="bell-dot-p4"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('桌面端桥接接入 5 级互斥角标：P1 待决暖琥珀置顶卡、P2 工作中蓝点、0 待决全空闲 1 行折叠展开', async () => {
+    const now = Date.now()
+    const openBot = vi.fn().mockResolvedValue(true)
+    const p1Snapshot: OrcaNeedsYouSnapshot = {
+      installed: true,
+      running: true,
+      updatedAt: now,
+      worktreesUpdatedAt: now,
+      needsYouCount: 2,
+      workingCount: 1,
+      items: [
+        {
+          uid: 'u-1',
+          number: 9,
+          botId: 'bot-1',
+          botName: 'WAO-研发负责人（24h）',
+          title: '确认 **通知中心** 合并方案',
+          status: 'needs_you',
+          lastEventId: 'e1',
+          questionEventId: 'e1',
+          questionGist: '采用方案 A 智能置顶分桶',
+          questionText: '采用方案 A 智能置顶分桶',
+          decisions: [
+            {
+              question: '确认采用方案 A？',
+              multi: false,
+              replies: [{ label: '同意方案 A', recommended: true }],
+            },
+          ],
+          lastActivityAt: now - 60_000,
+          createdAt: now - 60_000,
+          updatedAt: now - 60_000,
+          dedupeKey: 'u-1:e1',
+        },
+      ],
+      bots: [
+        {
+          id: 'bot-1',
+          name: 'WAO-研发负责人（24h）',
+          agent: 'antigravity',
+          paused: false,
+          specialty: '研发',
+          needsYouCount: 2,
+          working: true,
+          state: 'working',
+          unread: true,
+          lastSummary: '执行 `L3` 前端精雕',
+          lastActivityAt: now - 10_000,
+        },
+      ],
+    }
+
+    window.waoOrcaBridge = {
+      listBots: vi.fn(),
+      send: vi.fn(),
+      openBot,
+      getNeedsYouSnapshot: vi.fn().mockResolvedValue(p1Snapshot),
+    }
+
+    const { wrapper } = await mounted()
+    await flushPromises()
+
+    // P1：暖琥珀数字角标 + Tooltip
+    const trigger = wrapper.get('.notification-trigger')
+    expect(trigger.attributes('data-bell-priority')).toBe('P1')
+    expect(trigger.attributes('title')).toBe('Orca 有 2 条待决定（⌘⇧? 直达）')
+    expect(wrapper.get('[data-testid="bell-badge-p1"]').text()).toBe('2')
+
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="orca-decision-card"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('确认 通知中心 合并方案')
+    expect(wrapper.text()).toContain('同意方案 A · 推荐')
+
+    await wrapper.get('.orca-primary-btn').trigger('click')
+    await flushPromises()
+    expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1', botItem: 9 })
+
+    // 推送 P2：0 待决 + 1 Bot 工作中
+    window.dispatchEvent(
+      new CustomEvent('wao-orca-needs-you-updated', {
+        detail: {
+          ...p1Snapshot,
+          needsYouCount: 0,
+          workingCount: 1,
+          items: [],
+        },
+      }),
+    )
+    await flushPromises()
+    expect(trigger.attributes('data-bell-priority')).toBe('P2')
+    expect(trigger.attributes('title')).toBe('1 个 Orca Bot 正在执行')
+    expect(wrapper.find('[data-testid="bell-dot-p2"]').exists()).toBe(true)
+
+    // 推送全空闲：自动收折为 1 行轻态条，点击可平滑展开 Bot 列表
+    window.dispatchEvent(
+      new CustomEvent('wao-orca-needs-you-updated', {
+        detail: {
+          ...p1Snapshot,
+          needsYouCount: 0,
+          workingCount: 0,
+          items: [],
+          bots: [{ ...p1Snapshot.bots[0]!, working: false, state: 'idle', unread: false, needsYouCount: 0 }],
+        },
+      }),
+    )
+    await flushPromises()
+    expect(trigger.attributes('data-bell-priority')).toBe('P3')
+    expect(wrapper.find('[data-testid="orca-idle-collapsed"]').exists()).toBe(true)
+    const toggleBtn = wrapper.get('[data-testid="orca-idle-toggle"]')
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(toggleBtn.text()).toContain('Orca 空闲 · 全部已处理')
+
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    await wrapper.get('#orca-idle-bot-drawer .orca-mini-btn').trigger('click')
+    expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1' })
+
     wrapper.unmount()
   })
 })

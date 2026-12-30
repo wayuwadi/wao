@@ -516,8 +516,24 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   padding: 4px var(--wao-space-2) var(--wao-space-2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-hub-scroll-thumb) transparent;
+}
+.updates-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.updates-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.updates-scroll::-webkit-scrollbar-thumb {
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-hub-scroll-thumb);
+}
+.updates-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--wao-hub-scroll-thumb-hover);
 }
 .loading-box {
   min-height: 140px;

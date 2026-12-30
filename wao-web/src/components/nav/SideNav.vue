@@ -615,12 +615,14 @@ function showLinkMenu(event: MouseEvent | KeyboardEvent, link: ChatLinkTab) {
   gap: var(--wao-space-1);
   flex: none;
   padding: 0 10px 10px;
+  overflow: visible;
 }
 .collapsed .user-row {
   order: 1;
   flex-direction: column-reverse;
-  padding: 6px 8px;
+  padding: 8px;
   border-top: 1px solid var(--wao-line);
+  overflow: visible;
 }
 
 @media (prefers-reduced-motion: reduce) {

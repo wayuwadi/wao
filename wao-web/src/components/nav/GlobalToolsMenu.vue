@@ -3,8 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import VersionUpdateNotice from '@/components/ui/VersionUpdateNotice.vue'
 import NotificationFeedPanel from '@/components/notifications/NotificationFeedPanel.vue'
+import OrcaHubBucket from '@/components/notifications/OrcaHubBucket.vue'
 import ReleaseUpdatesTab from '@/components/release/ReleaseUpdatesTab.vue'
 import { useNotificationCenter } from '@/composables/useNotificationCenter'
+import { resolveNotificationBellState, useOrcaHub } from '@/composables/useOrcaHub'
+import { releaseJustUpdated } from '@/composables/releaseUpdateState'
 import { useOverlayDismiss } from '@/composables/overlayDismiss'
 import { blockCompanions } from '@/composables/quietCompanions'
 import { useConversations } from '@/stores/conversations'
@@ -30,12 +33,15 @@ const router = useRouter()
 const route = useRoute()
 const chats = useConversations()
 const session = useSessionStore()
+const orca = useOrcaHub()
 
 const open = ref(false)
 const activeTab = ref<CenterTab>('notifications')
+const feedViewMode = ref<'events' | 'usage'>('events')
 const updateAvailable = ref(false)
 const justUpdated = ref(false)
 const updateArriving = ref(false)
+const acknowledgedUpdateKey = ref('')
 
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
@@ -54,26 +60,39 @@ const notifications = useNotificationCenter({
 watch(open, (value) => blockCompanions('tools', value), { flush: 'sync' })
 onBeforeUnmount(() => blockCompanions('tools', false))
 
-const hasAlertDot = computed(
-  () => notifications.hasUnread.value || updateAvailable.value || chats.unread > 0,
+const currentUpdateKey = computed(() => {
+  if (updateAvailable.value) return versionNotice.value?.availableVersion || 'available'
+  if (justUpdated.value) return 'just-updated'
+  return ''
+})
+
+const hasUnreadUpdate = computed(
+  () => Boolean(currentUpdateKey.value) && acknowledgedUpdateKey.value !== currentUpdateKey.value,
 )
 
-const triggerLabel = computed(() =>
-  [
-    '通知中心',
-    notifications.hasUnread.value && `${notifications.unreadCount.value} 条未读`,
-    chats.unread > 0 && `消息未读 ${chats.unread}`,
-    updateAvailable.value ? '有新版本可更新' : justUpdated.value && '已更新',
-  ]
-    .filter(Boolean)
-    .join('，'),
+const combinedUnreadCount = computed(() =>
+  notifications.unreadCount.value > 0 ? notifications.unreadCount.value : chats.unread,
+)
+
+const bellState = computed(() =>
+  resolveNotificationBellState({
+    isDesktopBridgeAvailable: orca.isDesktopBridgeAvailable.value,
+    needsYouCount: orca.needsYouCount.value,
+    workingCount: orca.workingCount.value,
+    unreadCount: combinedUnreadCount.value,
+    hasUnreadUpdate: hasUnreadUpdate.value,
+  }),
+)
+
+const isRefreshing = computed(
+  () => notifications.loading.value || notifications.refreshing.value || orca.loading.value,
 )
 
 const position = ref<Record<string, string>>({
   left: '12px',
   top: '12px',
   width: '420px',
-  height: '580px',
+  height: '620px',
 })
 
 function place() {
@@ -86,7 +105,7 @@ function place() {
     return
   }
   const width = Math.min(420, vw - edge * 2)
-  const height = Math.max(320, Math.min(600, vh - edge * 2))
+  const height = Math.max(360, Math.min(640, vh - edge * 2))
   const rect = trigger.value?.getBoundingClientRect()
   if (!rect || (rect.width === 0 && rect.height === 0)) {
     position.value = {
@@ -97,9 +116,11 @@ function place() {
     }
     return
   }
-  const canOpenRight = rect.right + edge + width <= vw - edge
+  const sideRect = trigger.value?.closest<HTMLElement>('.side')?.getBoundingClientRect()
+  const anchorRight = sideRect ? Math.max(rect.right, sideRect.right) : rect.right
+  const canOpenRight = anchorRight + edge + width <= vw - edge
   const left = canOpenRight
-    ? rect.right + edge
+    ? anchorRight + edge
     : Math.max(edge, Math.min(rect.left, vw - width - edge))
   const inLowerHalf = rect.top > vh / 2
   const top = inLowerHalf
@@ -119,18 +140,38 @@ async function toggle() {
     return
   }
   activeTab.value = 'notifications'
+  feedViewMode.value = 'events'
   open.value = true
   await nextTick()
   place()
   closeButton.value?.focus()
   void notifications.load(Boolean(notifications.snapshot.value))
+  if (orca.isDesktopBridgeAvailable.value) {
+    void orca.refresh({ forceRefresh: false, includeWorktrees: true })
+  }
 }
 
 function selectTab(tab: CenterTab) {
   activeTab.value = tab
-  if (tab === 'updates' && updateAvailable.value && !versionNotice.value?.upcoming) {
-    void versionNotice.value?.load?.()
+  if (tab === 'updates') {
+    if (currentUpdateKey.value) {
+      acknowledgedUpdateKey.value = currentUpdateKey.value
+    }
+    if (releaseJustUpdated.value) {
+      releaseJustUpdated.value = false
+    }
+    if (updateAvailable.value && !versionNotice.value?.upcoming) {
+      void versionNotice.value?.load?.()
+    }
   }
+}
+
+async function handleRefreshAll() {
+  const tasks: Promise<unknown>[] = [notifications.refresh()]
+  if (orca.isDesktopBridgeAvailable.value) {
+    tasks.push(orca.refresh({ forceRefresh: true, includeWorktrees: true }))
+  }
+  await Promise.allSettled(tasks)
 }
 
 function openUnreadChat() {
@@ -141,6 +182,11 @@ function openUnreadChat() {
 function openNotificationSettings() {
   close(false)
   void router.push('/settings?tab=notifications')
+}
+
+function openMemberUsageFromUpdates() {
+  feedViewMode.value = 'usage'
+  activeTab.value = 'notifications'
 }
 
 function outside(event: PointerEvent) {
@@ -176,11 +222,19 @@ onBeforeUnmount(() => {
     <button
       ref="trigger"
       class="tools-trigger"
-      :class="{ 'has-update': updateAvailable, 'update-arriving': updateArriving }"
+      :class="[
+        `priority-${bellState.priority.toLowerCase()}`,
+        {
+          'has-update': updateAvailable,
+          'update-arriving': updateArriving && bellState.priority === 'P4',
+          'is-open': open,
+        },
+      ]"
+      :data-bell-priority="bellState.priority"
       data-desktop-action="notifications"
       type="button"
-      :title="triggerLabel"
-      :aria-label="triggerLabel"
+      :title="bellState.tooltip"
+      :aria-label="bellState.ariaLabel"
       aria-haspopup="dialog"
       :aria-expanded="open"
       aria-controls="notification-center-panel"
@@ -188,11 +242,29 @@ onBeforeUnmount(() => {
     >
       <i class="ri-notification-3-line" aria-hidden="true"></i>
       <span
-        v-if="notifications.hasUnread.value"
-        class="notification-badge"
+        v-if="bellState.priority === 'P1'"
+        class="bell-badge is-amber wao-tabular"
+        data-testid="bell-badge-p1"
         aria-hidden="true"
-      >{{ notifications.unreadLabel.value }}</span>
-      <span v-else-if="hasAlertDot" class="tools-dot" aria-hidden="true"></span>
+      >{{ bellState.label }}</span>
+      <span
+        v-else-if="bellState.priority === 'P2'"
+        class="bell-dot is-blue"
+        data-testid="bell-dot-p2"
+        aria-hidden="true"
+      ></span>
+      <span
+        v-else-if="bellState.priority === 'P3'"
+        class="notification-badge wao-tabular"
+        data-testid="bell-badge-p3"
+        aria-hidden="true"
+      >{{ bellState.label }}</span>
+      <span
+        v-else-if="bellState.priority === 'P4'"
+        class="bell-dot is-muted"
+        data-testid="bell-dot-p4"
+        aria-hidden="true"
+      ></span>
     </button>
 
     <VersionUpdateNotice
@@ -206,121 +278,157 @@ onBeforeUnmount(() => {
     />
 
     <Teleport to="body">
-      <section
-        v-if="open"
-        id="notification-center-panel"
-        ref="panel"
-        class="center-panel"
-        :style="position"
-        role="dialog"
-        aria-label="通知中心"
-      >
-        <header class="center-header">
-          <div class="center-tabs" role="tablist" aria-label="通知中心切换">
-            <button
-              type="button"
-              role="tab"
-              class="center-tab"
-              :class="{ active: activeTab === 'notifications' }"
-              :aria-selected="activeTab === 'notifications'"
-              @click="selectTab('notifications')"
-            >
-              <span>通知</span>
-              <span v-if="notifications.hasUnread.value" class="tab-count">
-                {{ notifications.unreadLabel.value }}
-              </span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="center-tab"
-              :class="{ active: activeTab === 'updates' }"
-              :aria-selected="activeTab === 'updates'"
-              @click="selectTab('updates')"
-            >
-              <span>更新</span>
-              <span
-                v-if="updateAvailable || justUpdated"
-                class="tab-dot"
-                :aria-label="updateAvailable ? '有新版本' : '已更新'"
-              ></span>
-            </button>
-          </div>
+      <Transition name="center-pop">
+        <section
+          v-if="open"
+          id="notification-center-panel"
+          ref="panel"
+          class="center-panel"
+          :style="position"
+          role="dialog"
+          aria-labelledby="notification-center-title"
+        >
+          <header class="center-header">
+            <div class="center-header-top">
+              <h2 id="notification-center-title" class="center-title">通知与动态</h2>
+              <div class="center-actions">
+                <button
+                  v-if="activeTab === 'notifications'"
+                  type="button"
+                  class="header-icon-btn"
+                  :disabled="isRefreshing"
+                  aria-label="刷新通知与 Orca 状态"
+                  title="刷新"
+                  @click="handleRefreshAll"
+                >
+                  <i
+                    class="ri-refresh-line"
+                    :class="{ spin: isRefreshing }"
+                    aria-hidden="true"
+                  ></i>
+                </button>
+                <button
+                  type="button"
+                  class="header-icon-btn"
+                  aria-label="打开通知设置"
+                  title="通知设置"
+                  @click="openNotificationSettings"
+                >
+                  <i class="ri-settings-3-line" aria-hidden="true"></i>
+                </button>
+                <button
+                  ref="closeButton"
+                  type="button"
+                  class="header-icon-btn"
+                  aria-label="收起通知中心"
+                  title="关闭"
+                  @click="close()"
+                >
+                  <i class="ri-close-line" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
 
-          <div class="center-actions">
-            <button
-              v-if="activeTab === 'notifications'"
-              type="button"
-              class="header-icon-btn"
-              :disabled="notifications.loading.value || notifications.refreshing.value"
-              aria-label="刷新通知"
-              title="刷新通知"
-              @click="notifications.refresh"
-            >
-              <i
-                :class="notifications.refreshing.value ? 'ri-loader-4-line spin' : 'ri-refresh-line'"
-                aria-hidden="true"
-              ></i>
-            </button>
-            <button
-              type="button"
-              class="header-icon-btn"
-              aria-label="打开通知设置"
-              title="通知设置"
-              @click="openNotificationSettings"
-            >
-              <i class="ri-settings-3-line" aria-hidden="true"></i>
-            </button>
-            <button
-              ref="closeButton"
-              type="button"
-              class="header-icon-btn"
-              aria-label="收起通知中心"
-              title="收起"
-              @click="close()"
-            >
-              <i class="ri-close-line" aria-hidden="true"></i>
-            </button>
-          </div>
-        </header>
+            <div class="center-tabs" role="tablist" aria-label="通知与动态切换">
+              <button
+                type="button"
+                role="tab"
+                class="center-tab"
+                :class="{ active: activeTab === 'notifications' }"
+                :aria-selected="activeTab === 'notifications'"
+                @click="selectTab('notifications')"
+              >
+                <span>动态与通知</span>
+                <span
+                  v-if="bellState.priority === 'P1'"
+                  class="tab-count is-amber wao-tabular"
+                >{{ bellState.label }}</span>
+                <span
+                  v-else-if="bellState.priority === 'P2'"
+                  class="tab-dot is-blue"
+                  aria-hidden="true"
+                ></span>
+                <span
+                  v-else-if="notifications.hasUnread.value"
+                  class="tab-count wao-tabular"
+                >{{ notifications.unreadLabel.value }}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="center-tab"
+                :class="{ active: activeTab === 'updates' }"
+                :aria-selected="activeTab === 'updates'"
+                @click="selectTab('updates')"
+              >
+                <span>更新</span>
+                <span
+                  v-if="hasUnreadUpdate"
+                  class="tab-dot is-muted"
+                  :aria-label="updateAvailable ? '有新版本' : '有新更新记录'"
+                ></span>
+              </button>
+            </div>
+          </header>
 
-        <NotificationFeedPanel
-          v-if="activeTab === 'notifications'"
-          :snapshot="notifications.snapshot.value"
-          :loading="notifications.loading.value"
-          :refreshing="notifications.refreshing.value"
-          :marking-read="notifications.markingRead.value"
-          :load-error="notifications.loadError.value"
-          :read-error="notifications.readError.value"
-          :unread-count="notifications.unreadCount.value"
-          :unread-label="notifications.unreadLabel.value"
-          :has-unread="notifications.hasUnread.value"
-          :is-event-unread="notifications.isEventUnread"
-          :chat-unread-count="chats.unread"
-          @mark-all-read="notifications.markAllRead"
-          @open-event="notifications.openEvent"
-          @open-chat="openUnreadChat"
-          @navigate="notifications.navigate"
-          @retry="notifications.load()"
-          @refresh="notifications.refresh"
-        />
+          <NotificationFeedPanel
+            v-if="activeTab === 'notifications'"
+            :snapshot="notifications.snapshot.value"
+            :loading="notifications.loading.value"
+            :refreshing="notifications.refreshing.value"
+            :marking-read="notifications.markingRead.value"
+            :load-error="notifications.loadError.value"
+            :read-error="notifications.readError.value"
+            :unread-count="notifications.unreadCount.value"
+            :unread-label="notifications.unreadLabel.value"
+            :has-unread="notifications.hasUnread.value"
+            :is-event-unread="notifications.isEventUnread"
+            :chat-unread-count="chats.unread"
+            :initial-view-mode="feedViewMode"
+            @mark-all-read="notifications.markAllRead"
+            @open-event="notifications.openEvent"
+            @open-chat="openUnreadChat"
+            @navigate="notifications.navigate"
+            @retry="notifications.load()"
+            @refresh="notifications.refresh"
+          >
+            <template #priority>
+              <OrcaHubBucket />
+            </template>
+          </NotificationFeedPanel>
 
-        <ReleaseUpdatesTab
-          v-else
-          :available-version="versionNotice?.availableVersion || ''"
-          :upcoming="versionNotice?.upcoming ?? null"
-          :loading-upcoming="Boolean(versionNotice?.loading)"
-          :load-error="versionNotice?.loadError || ''"
-          :save-error="versionNotice?.saveError || ''"
-          :busy="Boolean(versionNotice?.busy)"
-          :busy-label="versionNotice?.busyLabel || ''"
-          :just-updated="justUpdated"
-          @retry-upcoming="versionNotice?.load?.()"
-          @update="versionNotice?.update?.()"
-          @experience="versionNotice?.experience?.($event)"
-          @navigate-history="close(false)"
-        />
-      </section>
+          <template v-else>
+            <ReleaseUpdatesTab
+              :available-version="versionNotice?.availableVersion || ''"
+              :upcoming="versionNotice?.upcoming ?? null"
+              :loading-upcoming="Boolean(versionNotice?.loading)"
+              :load-error="versionNotice?.loadError || ''"
+              :save-error="versionNotice?.saveError || ''"
+              :busy="Boolean(versionNotice?.busy)"
+              :busy-label="versionNotice?.busyLabel || ''"
+              :just-updated="justUpdated"
+              @retry-upcoming="versionNotice?.load?.()"
+              @update="versionNotice?.update?.()"
+              @experience="versionNotice?.experience?.($event)"
+              @navigate-history="close(false)"
+            />
+            <footer class="center-footer" aria-label="统计与记录入口">
+              <button type="button" class="footer-link" @click="notifications.navigate('/dashboard')">
+                <i class="ri-bar-chart-box-line" aria-hidden="true"></i>
+                <span>AI 统计</span>
+              </button>
+              <button type="button" class="footer-link" @click="notifications.navigate('/request-monitoring')">
+                <i class="ri-pulse-line" aria-hidden="true"></i>
+                <span>请求监控</span>
+              </button>
+              <button type="button" class="footer-link" @click="openMemberUsageFromUpdates">
+                <i class="ri-team-line" aria-hidden="true"></i>
+                <span>成员使用</span>
+              </button>
+            </footer>
+          </template>
+        </section>
+      </Transition>
     </Teleport>
   </div>
 </template>
@@ -335,55 +443,102 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   padding: 0;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control);
   background: transparent;
   color: var(--wao-text-2);
   font-size: var(--wao-font-section);
   cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 .tools-trigger:hover,
 .tools-trigger[aria-expanded='true'] {
   background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
   color: var(--wao-primary-text);
+}
+.tools-trigger.priority-p1 {
+  background: var(--wao-orca-amber-bell-bg);
+  border-color: var(--wao-orca-amber-bell-border);
+  color: var(--wao-orca-amber-bell-fg);
+}
+.tools-trigger.priority-p2 {
+  background: var(--wao-orca-working-bg);
+  border-color: var(--wao-orca-working-border);
+  color: var(--wao-orca-working-fg);
 }
 .tools-trigger:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 2px;
 }
-.tools-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--wao-primary);
-}
+.bell-badge,
 .notification-badge {
   position: absolute;
-  top: -2px;
-  right: -4px;
-  min-width: 16px;
-  height: 16px;
+  top: -4px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 4px;
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-primary);
-  color: var(--wao-on-primary);
   box-shadow: var(--wao-nav-badge-ring);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
-  font-variant-numeric: tabular-nums;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
 }
-.tools-trigger.has-update {
+.bell-badge.is-amber {
+  background: var(--wao-orca-amber-badge-bg);
+  color: var(--wao-orca-amber-badge-fg);
+  animation: bellAmberHalo 2.2s ease-in-out infinite;
+}
+.notification-badge {
+  background: var(--wao-primary);
+  color: var(--wao-on-primary);
+}
+.bell-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: var(--wao-nav-badge-ring);
+  pointer-events: none;
+}
+.bell-dot.is-blue {
+  background: var(--wao-orca-working-dot);
+  animation: bellBluePulse 2s ease-in-out infinite;
+}
+.bell-dot.is-muted {
+  width: 7px;
+  height: 7px;
+  background: var(--wao-bell-muted-dot);
+}
+@keyframes bellAmberHalo {
+  0%,
+  100% {
+    box-shadow: var(--wao-orca-amber-pulse-rest);
+  }
+  50% {
+    box-shadow: var(--wao-orca-amber-pulse-peak);
+  }
+}
+@keyframes bellBluePulse {
+  0%,
+  100% {
+    box-shadow: var(--wao-orca-working-pulse-rest);
+  }
+  50% {
+    box-shadow: var(--wao-orca-working-pulse-peak);
+  }
+}
+.tools-trigger.has-update.priority-p4 {
   color: var(--wao-primary-text);
 }
 .tools-trigger.update-arriving > i {
@@ -404,11 +559,6 @@ onBeforeUnmount(() => {
     transform: rotate(-6deg);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .tools-trigger.update-arriving > i {
-    animation: none;
-  }
-}
 .center-panel {
   position: fixed;
   z-index: 1100;
@@ -421,21 +571,45 @@ onBeforeUnmount(() => {
   background: var(--wao-bg-card);
   color: var(--wao-text);
   box-shadow: var(--wao-shadow-modal);
+  color-scheme: inherit;
+}
+.center-pop-enter-active,
+.center-pop-leave-active {
+  transition:
+    opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.center-pop-enter-from,
+.center-pop-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
 }
 .center-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px var(--wao-space-2) 10px;
+  border-bottom: 1px solid var(--wao-line);
+  flex: none;
+}
+.center-header-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
-  padding: 10px 12px 10px var(--wao-space-2);
-  border-bottom: 1px solid var(--wao-line);
-  flex: none;
+}
+.center-title {
+  margin: 0;
+  font-size: var(--wao-font-section);
+  font-weight: var(--wao-weight-heading);
+  line-height: var(--wao-line-heading);
+  color: var(--wao-text);
 }
 .center-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub-2);
 }
@@ -443,16 +617,18 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   min-height: 28px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-control-inner);
   background: transparent;
   color: var(--wao-text-3);
   font-size: var(--wao-font-help);
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 .center-tab:hover {
   color: var(--wao-text);
@@ -472,16 +648,24 @@ onBeforeUnmount(() => {
   color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
-  font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+.tab-count.is-amber {
+  background: var(--wao-orca-amber-badge-bg);
+  color: var(--wao-orca-amber-badge-fg);
 }
 .tab-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--wao-primary);
+}
+.tab-dot.is-blue {
+  background: var(--wao-orca-working-dot);
+}
+.tab-dot.is-muted {
+  background: var(--wao-bell-muted-dot);
 }
 .center-actions {
   display: inline-flex;
@@ -499,6 +683,7 @@ onBeforeUnmount(() => {
   color: var(--wao-text-3);
   font-size: var(--wao-font-body);
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 .header-icon-btn:hover:not(:disabled) {
   background: var(--wao-bg-hover);
@@ -509,16 +694,64 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 .header-icon-btn:focus-visible,
-.center-tab:focus-visible {
+.center-tab:focus-visible,
+.footer-link:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 2px;
 }
 .spin {
-  animation: center-spin 0.9s linear infinite;
+  animation: center-spin 0.85s linear infinite;
 }
 @keyframes center-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+.center-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+  flex: none;
+}
+.footer-link {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.footer-link:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tools-trigger,
+  .center-tab,
+  .header-icon-btn,
+  .footer-link,
+  .center-pop-enter-active,
+  .center-pop-leave-active {
+    transition: none;
+  }
+  .bell-badge.is-amber,
+  .bell-dot.is-blue,
+  .tools-trigger.update-arriving > i,
+  .spin {
+    animation: none;
   }
 }
 @media (max-width: 560px) {
@@ -531,7 +764,8 @@ onBeforeUnmount(() => {
 }
 @media (pointer: coarse) {
   .tools-trigger,
-  .header-icon-btn {
+  .header-icon-btn,
+  .footer-link {
     min-width: 44px;
     min-height: 44px;
   }

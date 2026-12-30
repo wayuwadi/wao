@@ -144,6 +144,28 @@
   --wao-ritual-summary-bg: #f1f4fa;
   --wao-ritual-summary-text: #4c5569;
 
+  /* 统一通知中心与左下角铃铛 5 级互斥角标语义令牌（浅色） */
+  --wao-orca-amber-bg: #fff8eb;
+  --wao-orca-amber-border: #e5b966;
+  --wao-orca-amber-fg: #8f4f05;
+  --wao-orca-amber-badge-bg: #b45309;
+  --wao-orca-amber-badge-hover: #92400e;
+  --wao-orca-amber-badge-fg: #ffffff;
+  --wao-orca-amber-bell-bg: #fef3db;
+  --wao-orca-amber-bell-border: #e5b966;
+  --wao-orca-amber-bell-fg: #9a4e06;
+  --wao-orca-amber-pulse-rest: 0 0 0 0 rgba(180, 83, 9, 0.42);
+  --wao-orca-amber-pulse-peak: 0 0 0 6px rgba(180, 83, 9, 0);
+  --wao-orca-working-bg: #eef2fc;
+  --wao-orca-working-border: #c5cff5;
+  --wao-orca-working-fg: #3446b8;
+  --wao-orca-working-dot: #4358d6;
+  --wao-orca-working-pulse-rest: 0 0 0 0 rgba(67, 88, 214, 0.42);
+  --wao-orca-working-pulse-peak: 0 0 0 5px rgba(67, 88, 214, 0);
+  --wao-bell-muted-dot: #6b7280;
+  --wao-hub-scroll-thumb: rgba(26, 28, 35, 0.18);
+  --wao-hub-scroll-thumb-hover: rgba(26, 28, 35, 0.34);
+
   /* 优先级色（复用语义对） */
   --wao-p0: #bc4141;
   --wao-p0-bg: #fbebeb;
@@ -838,6 +860,28 @@
   --wao-ritual-summary-bg: rgba(255, 255, 255, 0.08);
   --wao-ritual-summary-text: #c6c6c6;
 
+  /* 统一通知中心与左下角铃铛 5 级互斥角标语义令牌（标准深色） */
+  --wao-orca-amber-bg: #2f2410;
+  --wao-orca-amber-border: #6e511e;
+  --wao-orca-amber-fg: #fcd34d;
+  --wao-orca-amber-badge-bg: #f59e0b;
+  --wao-orca-amber-badge-hover: #fbbf24;
+  --wao-orca-amber-badge-fg: #1a1204;
+  --wao-orca-amber-bell-bg: rgba(245, 158, 11, 0.16);
+  --wao-orca-amber-bell-border: rgba(251, 191, 36, 0.42);
+  --wao-orca-amber-bell-fg: #fbbf24;
+  --wao-orca-amber-pulse-rest: 0 0 0 0 rgba(251, 191, 36, 0.48);
+  --wao-orca-amber-pulse-peak: 0 0 0 6px rgba(251, 191, 36, 0);
+  --wao-orca-working-bg: rgba(96, 122, 255, 0.16);
+  --wao-orca-working-border: rgba(130, 152, 255, 0.36);
+  --wao-orca-working-fg: #b0bcff;
+  --wao-orca-working-dot: #7b8cff;
+  --wao-orca-working-pulse-rest: 0 0 0 0 rgba(123, 140, 255, 0.48);
+  --wao-orca-working-pulse-peak: 0 0 0 5px rgba(123, 140, 255, 0);
+  --wao-bell-muted-dot: #9e9e9e;
+  --wao-hub-scroll-thumb: rgba(255, 255, 255, 0.18);
+  --wao-hub-scroll-thumb-hover: rgba(255, 255, 255, 0.32);
+
   /* 优先级色 */
   --wao-p0: #e86e6e;
   --wao-p0-bg: #381515;
@@ -1248,6 +1292,14 @@
   --wao-nav-icon-gleam: rgba(226, 236, 255, 0.22);
   --wao-nav-icon-shadow: drop-shadow(0 1px 2px rgba(4, 8, 20, 0.35));
   --wao-nav-icon-active-shadow: drop-shadow(0 2px 6px rgba(10, 18, 42, 0.5));
+  --wao-orca-amber-bell-bg: rgba(246, 196, 83, 0.16);
+  --wao-orca-amber-bell-border: rgba(246, 196, 83, 0.42);
+  --wao-orca-amber-bell-fg: #ffd67a;
+  --wao-orca-working-bg: rgba(111, 163, 224, 0.18);
+  --wao-orca-working-border: rgba(184, 216, 255, 0.34);
+  --wao-orca-working-fg: #b8d8ff;
+  --wao-orca-working-dot: #7db4ff;
+  --wao-bell-muted-dot: #8399ba;
 }
 .shell:has(.tab-visible .home-rest-welcome.is-wao-time) .site-footer,
 :root[data-theme='dark'] .shell:has(.tab-visible .home-rest-welcome) .site-footer {
@@ -1385,6 +1437,28 @@
   --wao-ritual-dot-shadow-pulse: 0 0 0 5px rgba(246, 196, 83, 0);
   --wao-ritual-summary-bg: rgba(60, 230, 255, 0.12);
   --wao-ritual-summary-text: #b8cae6;
+
+  /* 统一通知中心与左下角铃铛 5 级互斥角标语义令牌（夜幕赛博） */
+  --wao-orca-amber-bg: #292110;
+  --wao-orca-amber-border: rgba(246, 196, 83, 0.44);
+  --wao-orca-amber-fg: #fde07a;
+  --wao-orca-amber-badge-bg: #f6c453;
+  --wao-orca-amber-badge-hover: #ffd67a;
+  --wao-orca-amber-badge-fg: #141004;
+  --wao-orca-amber-bell-bg: rgba(246, 196, 83, 0.16);
+  --wao-orca-amber-bell-border: rgba(246, 196, 83, 0.44);
+  --wao-orca-amber-bell-fg: #ffd67a;
+  --wao-orca-amber-pulse-rest: 0 0 0 0 rgba(246, 196, 83, 0.5);
+  --wao-orca-amber-pulse-peak: 0 0 0 6px rgba(246, 196, 83, 0);
+  --wao-orca-working-bg: rgba(60, 230, 255, 0.13);
+  --wao-orca-working-border: rgba(60, 230, 255, 0.38);
+  --wao-orca-working-fg: #7cecff;
+  --wao-orca-working-dot: #3ce6ff;
+  --wao-orca-working-pulse-rest: 0 0 0 0 rgba(60, 230, 255, 0.52);
+  --wao-orca-working-pulse-peak: 0 0 0 5px rgba(60, 230, 255, 0);
+  --wao-bell-muted-dot: #839bc0;
+  --wao-hub-scroll-thumb: rgba(112, 198, 255, 0.24);
+  --wao-hub-scroll-thumb-hover: rgba(60, 230, 255, 0.44);
   --wao-p0: #ff6e84;
   --wao-p0-bg: #331320;
   --wao-p1: #f6c453;

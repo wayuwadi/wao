@@ -2,9 +2,10 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import GlobalToolsMenu from '@/components/nav/GlobalToolsMenu.vue'
 import { useConversations } from '@/stores/conversations'
+import { __resetOrcaHubForTest } from '@/composables/useOrcaHub'
 import type { NotificationCenterSnapshot } from '@/api/notificationCenter'
 
 const api = vi.hoisted(() => ({
@@ -74,10 +75,17 @@ const sampleSnapshot: NotificationCenterSnapshot = {
 describe('左下角铃铛通知中心直达面板', () => {
   beforeEach(() => {
     localStorage.clear()
+    __resetOrcaHubForTest()
+    delete window.waoOrcaBridge
     setActivePinia(createPinia())
     api.fetch.mockReset().mockResolvedValue(sampleSnapshot)
     api.markRead.mockReset().mockResolvedValue('2026-12-19T11:00:00+08:00')
     historyLoader.loadReleaseHistory.mockReset().mockResolvedValue([])
+  })
+
+  afterEach(() => {
+    __resetOrcaHubForTest()
+    delete window.waoOrcaBridge
   })
 
   it('点击小铃铛一次直达通知面板，支持筛选、全部已读、跳转以及切换到更新标签页', async () => {
@@ -114,7 +122,8 @@ describe('左下角铃铛通知中心直达面板', () => {
 
     const trigger = wrapper.get('.tools-trigger')
     expect(trigger.attributes('data-desktop-action')).toBe('notifications')
-    expect(trigger.attributes('aria-label')).toContain('通知中心')
+    expect(trigger.attributes('data-bell-priority')).toBe('P3')
+    expect(trigger.attributes('aria-label')).toContain('通知与动态')
     expect(wrapper.get('.notification-badge').text()).toBe('2')
 
     // 1 次点击直接打开通知中心，不再有旧“动态”中转菜单或截图/外观项
@@ -149,7 +158,7 @@ describe('左下角铃铛通知中心直达面板', () => {
     expect(trigger.classes()).toContain('update-arriving')
     expect(panel.querySelector('.tab-dot')).not.toBeNull()
 
-    // 切换到「更新」标签页按需加载历史更新
+    // 切换到「更新」标签页按需加载历史更新并自动清除更新未读轻点
     const updateTab = [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((btn) =>
       btn.textContent?.includes('更新'),
     )!
@@ -157,13 +166,14 @@ describe('左下角铃铛通知中心直达面板', () => {
     await flushPromises()
     expect(historyLoader.loadReleaseHistory).toHaveBeenCalledOnce()
     expect(panel.querySelector('.release-updates-tab')).not.toBeNull()
+    expect(trigger.attributes('data-bell-priority')).toBe('P5')
 
-    // 切回通知并测试未读消息快捷条
+    // 切回「动态与通知」并测试未读消息快捷条
     useConversations().state.rooms = [
       { id: 'r1', unread: 3, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
     ]
     const notifyTab = [...panel.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((btn) =>
-      btn.textContent?.includes('通知'),
+      btn.textContent?.includes('动态与通知'),
     )!
     notifyTab.click()
     await flushPromises()

@@ -16,8 +16,7 @@ import {
 import CodexBenefitsPanel from '@/components/ai/CodexBenefitsPanel.vue'
 import HomeTianrenGlance from './HomeTianrenGlance.vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
-import { desktopHost, type OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
-import { plainPreview } from '@/utils/plainPreview'
+import { desktopHost } from '@/utils/desktopHost'
 import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/homeReadSummary'
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
@@ -37,19 +36,13 @@ const stripFadeLeft = ref(false)
 const stripFadeRight = ref(false)
 const codexPanel = ref<HTMLElement>()
 const agyPanel = ref<HTMLElement>()
-const orcaPanel = ref<HTMLElement>()
 const wereadPanel = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
 const agyCloseButton = ref<HTMLButtonElement>()
-const orcaCloseButton = ref<HTMLButtonElement>()
 const wereadCloseButton = ref<HTMLButtonElement>()
 const open = ref(false)
 const agyOpen = ref(false)
-const orcaOpen = ref(false)
 const wereadOpen = ref(false)
-const orcaSnapshot = ref<OrcaNeedsYouSnapshot | null>(null)
-const orcaLoading = ref(false)
-const orcaError = ref('')
 const tianren = ref<InstanceType<typeof HomeTianrenGlance>>()
 const accounts = ref<CodexQuotaAccount[]>([])
 const loading = ref(false)
@@ -63,7 +56,6 @@ let version = 0
 let agyVersion = 0
 let opener: HTMLElement | null = null
 let agyOpener: HTMLElement | null = null
-let orcaOpener: HTMLElement | null = null
 let wereadOpener: HTMLElement | null = null
 
 const wereadCooldownSec = computed(() =>
@@ -118,28 +110,6 @@ function goWeReadSettings() {
   closeWeRead(false)
   void router?.push({ path: '/settings', query: { tab: 'management', field: 'weread' } })
 }
-
-const hasOrcaMonitor = computed(() =>
-  typeof window !== 'undefined' && typeof window.waoOrcaBridge?.getNeedsYouSnapshot === 'function',
-)
-const orcaPillStatus = computed(() => {
-  const snap = orcaSnapshot.value
-  if (!snap) return { label: '—', alert: false, muted: true }
-  if (!snap.installed) return { label: '未安装', alert: false, muted: true }
-  if (!snap.running) return { label: '未运行', alert: false, muted: true }
-  if (snap.needsYouCount > 0) return { label: `待决 ${snap.needsYouCount}`, alert: true, muted: false }
-  if (snap.workingCount > 0) return { label: `工作中 ${snap.workingCount}`, alert: false, muted: false }
-  return { label: '空闲', alert: false, muted: false }
-})
-const orcaTooltip = computed(() => {
-  const snap = orcaSnapshot.value
-  if (!snap) return 'Orca 待我决定（正在读取本机状态）'
-  if (!snap.installed) return '未检测到本机 Orca'
-  if (!snap.running) return 'Orca 当前未运行'
-  if (snap.needsYouCount > 0) return `Orca 有 ${snap.needsYouCount} 条待决定问题（⌘ ⇧ ? 直达）`
-  if (snap.workingCount > 0) return `Orca 有 ${snap.workingCount} 个 Bot 工作中`
-  return 'Orca 空闲 · 暂无待决定问题'
-})
 
 function isRecentSync(lastSyncedAt: string, isFresh: boolean, hasError: boolean) {
   const synced = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(lastSyncedAt) ? lastSyncedAt : `${lastSyncedAt}+08:00`)
@@ -426,44 +396,8 @@ async function loadAgy(localCollect = false) {
 function refreshAgy() {
   return loadAgy(true)
 }
-async function loadOrca(forceRefresh = false, includeWorktrees = false) {
-  const getSnapshot = window.waoOrcaBridge?.getNeedsYouSnapshot
-  if (!getSnapshot || orcaLoading.value) return
-  orcaLoading.value = true
-  orcaError.value = ''
-  try {
-    orcaSnapshot.value = await getSnapshot({ forceRefresh, includeWorktrees })
-  } catch (cause) {
-    orcaError.value = cause instanceof Error ? cause.message : '读取 Orca 状态失败'
-  } finally {
-    orcaLoading.value = false
-  }
-}
-async function openOrcaItem(botId: string, botItem?: number) {
-  const openBot = window.waoOrcaBridge?.openBot
-  if (!openBot) return
-  try {
-    await openBot(botItem ? { botId, botItem } : { botId })
-    closeOrca(false)
-  } catch (cause) {
-    orcaError.value = cause instanceof Error ? cause.message : '打开 Orca 失败'
-  }
-}
-function orcaPlain(text?: string | null) {
-  return plainPreview(text)
-}
-function orcaBotStateLabel(state: string) {
-  if (state === 'working') return '工作中'
-  if (state === 'paused') return '已暂停'
-  if (state === 'offline') return '离线'
-  return '空闲'
-}
-function onOrcaUpdated(event: Event) {
-  const detail = (event as CustomEvent<OrcaNeedsYouSnapshot | undefined>).detail
-  if (detail) orcaSnapshot.value = detail
-}
 function loadAll() {
-  return Promise.all([load(), loadAgy(), loadWeRead(false), ...(hasOrcaMonitor.value ? [loadOrca()] : [])])
+  return Promise.all([load(), loadAgy(), loadWeRead(false)])
 }
 const poller = createVisibilityPoller(loadAll, () => 5 * 60_000)
 watch(owner, identity => {
@@ -481,15 +415,13 @@ watch(owner, identity => {
   agyError.value = ''
   open.value = false
   agyOpen.value = false
-  orcaOpen.value = false
   wereadOpen.value = false
   void load()
   void loadAgy()
   void loadWeRead(false)
-  if (hasOrcaMonitor.value) void loadOrca()
 }, { immediate: true, flush: 'sync' })
 // The home scene clips its animation. Keep long details scrollable within the same bounds.
-watch(() => open.value || agyOpen.value || orcaOpen.value || wereadOpen.value, (visible, _, onCleanup) => {
+watch(() => open.value || agyOpen.value || wereadOpen.value, (visible, _, onCleanup) => {
   const anchor = region.value
   const scene = anchor?.closest('.home-rest-welcome')
   if (!visible || !anchor || !scene) return
@@ -531,7 +463,6 @@ function preserveStripScroll(byKeyboard: boolean) {
 async function showDetails(event: MouseEvent) {
   tianren.value?.close()
   agyOpen.value = false
-  orcaOpen.value = false
   wereadOpen.value = false
   const byKeyboard = event.detail === 0
   if (open.value) { close(); preserveStripScroll(byKeyboard); return }
@@ -545,7 +476,6 @@ async function showDetails(event: MouseEvent) {
 async function showAgyDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
-  orcaOpen.value = false
   wereadOpen.value = false
   const byKeyboard = event.detail === 0
   if (agyOpen.value) { closeAgy(); preserveStripScroll(byKeyboard); return }
@@ -556,26 +486,10 @@ async function showAgyDetails(event: MouseEvent) {
   else agyPanel.value?.focus({ preventScroll: true })
   preserveStripScroll(byKeyboard)
 }
-async function showOrcaDetails(event: MouseEvent) {
-  tianren.value?.close()
-  open.value = false
-  agyOpen.value = false
-  wereadOpen.value = false
-  const byKeyboard = event.detail === 0
-  if (orcaOpen.value) { closeOrca(); preserveStripScroll(byKeyboard); return }
-  orcaOpener = event.currentTarget as HTMLElement
-  orcaOpen.value = true
-  void loadOrca(false, true)
-  await nextTick()
-  if (byKeyboard) orcaCloseButton.value?.focus()
-  else orcaPanel.value?.focus({ preventScroll: true })
-  preserveStripScroll(byKeyboard)
-}
 async function showWeReadDetails(event: MouseEvent) {
   tianren.value?.close()
   open.value = false
   agyOpen.value = false
-  orcaOpen.value = false
   const byKeyboard = event.detail === 0
   if (wereadOpen.value) { closeWeRead(); preserveStripScroll(byKeyboard); return }
   wereadOpener = event.currentTarget as HTMLElement
@@ -596,10 +510,6 @@ function closeAgy(restoreFocus = true) {
   agyOpen.value = false
   if (restoreFocus) agyOpener?.focus()
 }
-function closeOrca(restoreFocus = true) {
-  orcaOpen.value = false
-  if (restoreFocus) orcaOpener?.focus()
-}
 function closeWeRead(restoreFocus = true) {
   wereadOpen.value = false
   if (restoreFocus) wereadOpener?.focus()
@@ -607,14 +517,13 @@ function closeWeRead(restoreFocus = true) {
 function closeAll(restoreFocus = true) {
   if (open.value) close(restoreFocus)
   if (agyOpen.value) closeAgy(restoreFocus)
-  if (orcaOpen.value) closeOrca(restoreFocus)
   if (wereadOpen.value) closeWeRead(restoreFocus)
 }
 function onPointer(event: PointerEvent) {
-  if ((open.value || agyOpen.value || orcaOpen.value || wereadOpen.value) && event.target instanceof Node && !region.value?.contains(event.target)) closeAll(false)
+  if ((open.value || agyOpen.value || wereadOpen.value) && event.target instanceof Node && !region.value?.contains(event.target)) closeAll(false)
 }
 function onKey(event: KeyboardEvent) {
-  if ((open.value || agyOpen.value || orcaOpen.value || wereadOpen.value) && event.key === 'Escape') {
+  if ((open.value || agyOpen.value || wereadOpen.value) && event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
     closeAll(true)
@@ -627,7 +536,7 @@ function resetTime(seconds: number | null, remaining?: number) {
 function onAgySynced() {
   void loadAgy()
 }
-watch([codexReady, agyReady, error, agyError, hasOrcaMonitor, orcaSnapshot, () => weread.bound, () => weread.overview], () => {
+watch([codexReady, agyReady, error, agyError, () => weread.bound, () => weread.overview], () => {
   void nextTick(syncStripFade)
 })
 let clock: ReturnType<typeof setInterval>
@@ -637,7 +546,6 @@ onMounted(() => {
   document.addEventListener('pointerdown', onPointer)
   document.addEventListener('keydown', onKey, true)
   window.addEventListener('wao-agy-quota-synced', onAgySynced)
-  window.addEventListener('wao-orca-needs-you-updated', onOrcaUpdated)
   window.addEventListener('resize', syncStripFade)
   if (typeof ResizeObserver !== 'undefined' && overviewStrip.value) {
     stripResizeObserver = new ResizeObserver(syncStripFade)
@@ -655,7 +563,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onPointer)
   document.removeEventListener('keydown', onKey, true)
   window.removeEventListener('wao-agy-quota-synced', onAgySynced)
-  window.removeEventListener('wao-orca-needs-you-updated', onOrcaUpdated)
   window.removeEventListener('resize', syncStripFade)
 })
 </script>
@@ -714,22 +621,6 @@ onBeforeUnmount(() => {
           <span v-else-if="codexHintText === '历史快照'" class="pill-dot muted" title="历史快照"></span>
         </button>
       </div>
-      <button
-        v-if="hasOrcaMonitor"
-        class="overview-pill"
-        type="button"
-        :aria-expanded="orcaOpen"
-        aria-controls="home-orca-details"
-        :title="orcaTooltip"
-        @pointerdown="rememberStripScroll"
-        @click="showOrcaDetails"
-      >
-        <i class="ri-robot-2-line pill-icon" aria-hidden="true"></i>
-        <span class="pill-label">Orca</span>
-        <strong class="pill-value wao-tabular" :class="{ attention: orcaPillStatus.alert }">{{ orcaPillStatus.label }}</strong>
-        <span v-if="orcaPillStatus.alert" class="pill-dot alert" aria-hidden="true"></span>
-        <span v-else-if="orcaPillStatus.muted" class="pill-dot muted" aria-hidden="true"></span>
-      </button>
       <button
         v-if="weread.bound"
         class="overview-pill weread-pill"
@@ -801,61 +692,6 @@ onBeforeUnmount(() => {
           <p>{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
         </div>
       </article>
-      </div>
-    </section>
-    <section v-if="hasOrcaMonitor" ref="orcaPanel" v-show="orcaOpen" id="home-orca-details" tabindex="-1" class="overview-details orca-details" aria-label="Orca 待我决定与 Bot 状态">
-      <header class="orca-head">
-        <strong class="orca-title">Orca · 待我决定</strong>
-        <div class="orca-head-actions">
-          <button type="button" class="orca-icon-btn" :disabled="orcaLoading" :aria-busy="orcaLoading" aria-label="刷新 Orca 状态" title="刷新 Orca 状态" @click="loadOrca(true, true)">
-            <i class="ri-refresh-line" :class="{ 'is-spinning': orcaLoading }" aria-hidden="true"></i>
-          </button>
-          <button ref="orcaCloseButton" type="button" class="orca-icon-btn" aria-label="关闭 Orca 详情" title="关闭" @click="closeOrca()"><i class="ri-close-line" aria-hidden="true"></i></button>
-        </div>
-      </header>
-      <div class="orca-body">
-        <p v-if="orcaError" class="attention" role="alert">{{ orcaError }}</p>
-        <template v-if="orcaSnapshot && orcaSnapshot.running">
-          <div v-if="orcaSnapshot.items.length" class="orca-section">
-            <p class="orca-section-title">待决定（{{ orcaSnapshot.items.length }}）</p>
-            <article v-for="item in orcaSnapshot.items" :key="item.uid" class="orca-item-card">
-              <div class="orca-item-head">
-                <strong class="orca-item-name">{{ item.botName }} · #{{ item.number }}</strong>
-                <button type="button" class="orca-action-btn" @click="openOrcaItem(item.botId, item.number)">去 Orca 处理</button>
-              </div>
-              <p class="orca-item-title">{{ orcaPlain(item.title) }}</p>
-              <p v-if="orcaPlain(item.questionGist)" class="orca-item-gist">{{ orcaPlain(item.questionGist) }}</p>
-              <div v-if="item.decisions[0]?.replies.length" class="orca-item-options">
-                <span
-                  v-for="opt in item.decisions[0].replies.slice(0, 4)"
-                  :key="opt.label"
-                  class="orca-option-chip"
-                  :class="{ recommended: opt.recommended }"
-                >{{ opt.label }}{{ opt.recommended ? ' · 推荐' : '' }}</span>
-              </div>
-            </article>
-          </div>
-          <p v-else class="orca-empty-hint">当前没有待决定问题。</p>
-          <div v-if="orcaSnapshot.bots.length" class="orca-section">
-            <p class="orca-section-title">Bot 运行状态</p>
-            <article v-for="bot in orcaSnapshot.bots" :key="bot.id" class="orca-bot-row">
-              <div class="orca-bot-main">
-                <div class="orca-bot-line">
-                  <strong class="orca-bot-name">{{ bot.name }}</strong>
-                  <span class="orca-state" :class="`is-${bot.state}`"><i class="orca-state-dot" aria-hidden="true"></i>{{ orcaBotStateLabel(bot.state) }}</span>
-                  <span v-if="bot.needsYouCount" class="orca-badge is-need">待决 {{ bot.needsYouCount }}</span>
-                  <span v-if="bot.unread" class="orca-badge is-unread">未读</span>
-                </div>
-                <p v-if="orcaPlain(bot.lastSummary)" class="orca-bot-summary">{{ orcaPlain(bot.lastSummary) }}</p>
-              </div>
-              <button type="button" class="orca-action-btn orca-open-btn" :aria-label="`打开 ${bot.name} 对话`" :title="`打开 ${bot.name} 对话`" @click="openOrcaItem(bot.id)">
-                <i class="ri-chat-3-line" aria-hidden="true"></i><span class="orca-action-label">打开对话</span>
-              </button>
-            </article>
-          </div>
-        </template>
-        <p v-else-if="orcaSnapshot && !orcaSnapshot.installed" class="orca-empty-hint">未检测到本机 Orca 桌面端。</p>
-        <p v-else class="orca-empty-hint">Orca 当前未运行。</p>
       </div>
     </section>
     <section
@@ -1159,8 +995,6 @@ onBeforeUnmount(() => {
 .overview-details:focus {
   outline: none;
 }
-.orca-section { border-top: 1px solid var(--wao-line); margin-top: 12px; padding-top: 12px; }
-.orca-section-title { margin: 0 0 8px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .orca-empty-hint { margin: 4px 0 2px; color: var(--wao-text-3); }
 /* Orca 面板：标题栏固定，内容区独立滚动；操作按钮永不换行、永不被正文挤压 */
 .orca-details {
@@ -1219,43 +1053,6 @@ onBeforeUnmount(() => {
 }
 .orca-details .orca-action-btn:hover:not(:disabled) { border-color: var(--wao-primary-line); background: var(--wao-primary-soft); }
 .orca-details .orca-action-btn:active:not(:disabled) { background: var(--wao-bg-hover-2); }
-@container (max-width: 340px) {
-  .orca-open-btn { width: 32px; padding: 0; }
-  .orca-open-btn .orca-action-label { display: none; }
-}
-.orca-item-card { padding: 8px 0; }
-.orca-item-card + .orca-item-card { border-top: 1px solid var(--wao-divider); }
-.orca-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.orca-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.orca-item-title { margin: 4px 0 0; color: var(--wao-text); font-weight: var(--wao-weight-heading); overflow-wrap: anywhere; }
-.orca-item-gist, .orca-bot-summary {
-  margin: 4px 0 0;
-  color: var(--wao-text-3);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.orca-item-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.orca-option-chip { padding: 2px 6px; border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-pill); background: var(--wao-bg-sub); color: var(--wao-text-2); font-size: var(--wao-font-caption); }
-.orca-option-chip.recommended { border-color: var(--wao-success-line); background: var(--wao-success-bg); color: var(--wao-success-strong); }
-.orca-bot-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--wao-space-1); padding: 10px 0; }
-.orca-bot-row + .orca-bot-row { border-top: 1px solid var(--wao-divider); }
-.orca-bot-main { flex: 1 1 auto; min-width: 0; }
-.orca-bot-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-.orca-bot-name { min-width: 0; overflow-wrap: anywhere; }
-.orca-state { display: inline-flex; align-items: center; gap: 5px; color: var(--wao-text-2); font-size: var(--wao-font-caption); white-space: nowrap; }
-.orca-state-dot { flex-shrink: 0; box-sizing: border-box; width: 8px; height: 8px; border: 2px solid var(--wao-text-3); border-radius: var(--wao-radius-pill); background: transparent; }
-.orca-state.is-working { color: var(--wao-primary-text); }
-.orca-state.is-working .orca-state-dot { border-color: var(--wao-primary-text); background: var(--wao-primary-text); }
-.orca-state.is-paused .orca-state-dot { border-color: var(--wao-warning-strong); background: var(--wao-warning-strong); }
-.orca-state.is-offline { color: var(--wao-text-3); }
-.orca-state.is-offline .orca-state-dot { border-style: dotted; }
-.orca-badge { display: inline-flex; align-items: center; flex-shrink: 0; padding: 0 6px; border-radius: var(--wao-radius-pill); font-size: var(--wao-font-caption); font-weight: var(--wao-weight-heading); line-height: 1.6; white-space: nowrap; }
-.orca-badge.is-unread { background: var(--wao-primary-soft); color: var(--wao-primary-text); }
-.orca-badge.is-need { background: var(--wao-danger-bg); color: var(--wao-danger-strong); }
 .weread-pill {
   background: var(--wao-weread-accent-soft);
   border-color: var(--wao-weread-accent-line);
