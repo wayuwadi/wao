@@ -699,6 +699,93 @@ describe('OrcaHandoffDialog 交互与容错', () => {
     expect(errorEl?.textContent).toContain('单次最多附带 20 个图片或文件')
     expect(errorEl?.textContent).not.toContain('发送到 Orca 失败，请重试。')
   })
+
+  it('桌面端挂载时静默预热附件、未发送关闭时取消预热，多附件发送中展示准确进度并在失败后可重试', async () => {
+    const warmAttachments = vi.fn().mockResolvedValue({ ok: true, generation: 42 })
+    const cancelWarmAttachments = vi.fn().mockResolvedValue({ ok: true })
+    let resolveSend!: (value: { ok: boolean; error?: string; botId?: string; botName?: string; handoffId?: string }) => void
+    const send = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSend = resolve
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        botId: 'bot-dev',
+        botName: '研发负责人',
+        handoffId: 'wao_retry_done',
+      })
+    vi.stubGlobal('waoOrcaBridge', {
+      listBots: vi.fn().mockResolvedValue({
+        installed: true,
+        running: true,
+        bots: [
+          { id: 'bot-dev', name: '研发负责人', agent: 'codex', paused: false, specialty: '', hasHomeChat: true, chatCount: 1 },
+        ],
+      }),
+      send,
+      openBot: vi.fn().mockResolvedValue(true),
+      warmAttachments,
+      cancelWarmAttachments,
+    })
+
+    const multiPayload = extractChatOrcaPayload({
+      room: { id: '0123456789abcdef0123456789abcdef', direct: true },
+      roomTitle: 'Bob',
+      messages: [
+        msg({ seq: 11, body: '图1', fileName: 'a.png', mediaType: 'image/png' }),
+        msg({ seq: 12, body: '图2', fileName: 'b.png', mediaType: 'image/png' }),
+      ],
+      pageAttachments: [],
+      allRows: [],
+    })
+
+    // 1. 打开后未发送直接关闭 -> 触发 warmAttachments 与 cancelWarmAttachments
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: multiPayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+    expect(warmAttachments).toHaveBeenCalledTimes(1)
+    expect(warmAttachments).toHaveBeenCalledWith([
+      '/api/conversations/0123456789abcdef0123456789abcdef/files/11',
+      '/api/conversations/0123456789abcdef0123456789abcdef/files/12',
+    ])
+    wrapper.unmount()
+    await flushPromises()
+    expect(cancelWarmAttachments).toHaveBeenCalledWith(42)
+    document.body.replaceChildren()
+
+    // 2. 多附件发送挂起期间展示准确同步提示，失败后可重试并最终成功
+    wrapper = mount(OrcaHandoffDialog, {
+      attachTo: document.body,
+      props: { payload: multiPayload, memberId: 'member-1' },
+    })
+    await flushPromises()
+
+    const submitBtn = () =>
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.classList.contains('orca-submit-btn'),
+      )!
+    submitBtn().click()
+    await flushPromises()
+    expect(submitBtn().textContent).toContain('发送中…')
+    expect(document.body.querySelector('.orca-sending-hint')?.textContent).toContain(
+      '正在同步 2 个附件并投递至 Orca…',
+    )
+
+    resolveSend({ ok: false, error: '网络波动导致失败' })
+    await flushPromises()
+    expect(document.body.querySelector('.orca-sending-hint')).toBeNull()
+    expect(document.body.querySelector('.orca-error')?.textContent).toContain('网络波动导致失败')
+
+    submitBtn().click()
+    await flushPromises()
+    expect(wrapper.emitted('sent')).toHaveLength(1)
+  })
 })
 
 describe('formatOrcaDispatchError 错误原因透出与状态码映射', () => {

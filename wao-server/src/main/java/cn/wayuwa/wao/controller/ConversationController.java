@@ -37,7 +37,8 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/conversations")
 public class ConversationController {
     private static final String SERVLET_RESPONSE_ATTR = "wao.conversation.servlet-response";
-    private static final int STREAM_CHUNK_BYTES = 256 * 1024;
+    private static final int STREAM_CHUNK_BYTES = 1024 * 1024;
+    private static final int DIRECT_READ_MAX_BYTES = 8 * 1024 * 1024;
     private static final Duration VERSIONED_AVATAR_MAX_AGE = Duration.ofDays(1);
 
     private final ConversationService service;
@@ -671,7 +672,7 @@ public class ConversationController {
         Resource body;
         if (fallbackBinary != null) {
             body = new ByteArrayResource(fallbackBinary.payload());
-        } else if (playableMedia || info.byteSize() > STREAM_CHUNK_BYTES) {
+        } else if (playableMedia || info.byteSize() > DIRECT_READ_MAX_BYTES) {
             body = info.byteSize() == 0
                     ? new ByteArrayResource(new byte[0])
                     : new SizedInputStreamResource(
@@ -745,7 +746,7 @@ public class ConversationController {
         }
     }
 
-    /** 按 256KB 分片从数据库按需拉取聊天附件字节区间，避免音视频播放与拖动时整文件入堆。 */
+    /** 按 1MB 分片从数据库按需拉取聊天附件字节区间，避免音视频播放与超大文件整文件入堆。 */
     private static final class ChunkedAttachmentInputStream extends InputStream {
         private final ConversationService service;
         private final String member;

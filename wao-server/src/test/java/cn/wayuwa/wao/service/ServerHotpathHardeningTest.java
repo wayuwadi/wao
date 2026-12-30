@@ -16,15 +16,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import cn.wayuwa.wao.common.BadRequestException;
+import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.common.VaultCryptoService;
 import cn.wayuwa.wao.dto.OrcaRelayDtos.CreateDispatchRequest;
 import cn.wayuwa.wao.mapper.CallMapper;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.Row;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.UpsertRow;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
 import cn.wayuwa.wao.mapper.ConversationMapper.Bot;
 import cn.wayuwa.wao.mapper.ConversationMapper.BotRow;
+import cn.wayuwa.wao.mapper.KbMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.DispatchRow;
 import cn.wayuwa.wao.mapper.MemberOrcaRelayMapper.NodeRow;
@@ -32,10 +37,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -126,6 +135,67 @@ class ServerHotpathHardeningTest {
 
         verify(conversionMapper, times(1)).countActiveMessages("room1", List.of(1L, 2L, 3L));
         verify(conversionMapper, never()).isMessageActive(anyString(), anyLong());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void conversionRecordBatchUsesThreeBatchSqlCallsFor26MessagesAndGuardsOwnership() {
+        ConversationMapper conversations = mock(ConversationMapper.class);
+        ConversationConversionMapper conversions = mock(ConversationConversionMapper.class);
+        KbMapper kbs = mock(KbMapper.class);
+        KnowledgeAccessService knowledgeAccess = mock(KnowledgeAccessService.class);
+        ProjectService projects = mock(ProjectService.class);
+        ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+        ConversationConversionService service = new ConversationConversionService(
+                conversations, conversions, kbs, knowledgeAccess, projects, json, events);
+
+        List<Long> seqs = LongStream.rangeClosed(1, 26).boxed().toList();
+        when(conversations.access("room26", "alice")).thenReturn(new Access(0, 30, "alice", false, false));
+        when(conversions.countActiveMessages("room26", seqs)).thenReturn(26);
+        LocalDateTime now = LocalDateTime.now();
+        when(conversions.findByRoomSeqsKindsAndTarget("room26", seqs, List.of("orca"), "wao_batch26"))
+                .thenReturn(List.of(
+                        new Row("existing-1", "room26", 1L, "orca", "alice", "Alice", "wao_batch26", "queued", "{\"label\":\"Bot\"}", now, now)));
+        when(conversions.findByRoomAndSeqs("room26", seqs)).thenReturn(List.of());
+
+        service.recordBatch("alice", "room26", seqs, "orca", "wao_batch26", "succeeded", Map.of("label", "Bot"));
+
+        verify(conversions, times(1)).countActiveMessages("room26", seqs);
+        verify(conversions, times(1)).findByRoomSeqsKindsAndTarget("room26", seqs, List.of("orca"), "wao_batch26");
+        ArgumentCaptor<Collection<UpsertRow>> captor = ArgumentCaptor.forClass(Collection.class);
+        verify(conversions, times(1)).upsertBatch(captor.capture());
+        List<UpsertRow> saved = List.copyOf(captor.getValue());
+        assertThat(saved).hasSize(26);
+        assertThat(saved.get(0).id()).isEqualTo("existing-1");
+        verify(conversions, never()).isMessageActive(anyString(), anyLong());
+        verify(conversions, never()).findByUnique(anyString(), anyLong(), anyString(), anyString());
+        verify(conversions, never()).upsert(any(), any(), anyLong(), any(), any(), any(), any(), any());
+
+        // Cross-member modification of active record must be blocked.
+        when(conversions.findByRoomSeqsKindsAndTarget("room26", List.of(2L), List.of("orca"), "wao_other"))
+                .thenReturn(List.of(
+                        new Row("other-2", "room26", 2L, "orca", "bob", "Bob", "wao_other", "queued", "{\"label\":\"Bot\"}", now, now)));
+        when(conversions.countActiveMessages("room26", List.of(2L))).thenReturn(1);
+        assertThatThrownBy(() -> service.recordBatch("alice", "room26", List.of(2L), "orca", "wao_other", "succeeded", Map.of("label", "Bot")))
+                .isInstanceOf(ForbiddenException.class);
+
+        // todo <-> task legacy kind reuses existing ID when migrating.
+        when(conversions.selectTaskMeta(List.of("task-1")))
+                .thenReturn(List.of(new TaskMeta("task-1", "proj-1", "alice", "Demo", "待办")));
+        when(projects.visibleProjectIds("alice")).thenReturn(Set.of("proj-1"));
+        when(conversions.countActiveMessages("room26", List.of(5L))).thenReturn(1);
+        when(conversions.findByRoomSeqsKindsAndTarget("room26", List.of(5L), Set.of("todo", "task"), "task-1"))
+                .thenReturn(List.of(
+                        new Row("legacy-todo-5", "room26", 5L, "todo", "alice", "Alice", "task-1", "active", null, now, now)));
+        when(conversions.findByRoomAndSeqs("room26", List.of(5L))).thenReturn(List.of());
+
+        service.recordBatch("alice", "room26", List.of(5L), "todo", "task-1", "active", null);
+        ArgumentCaptor<Collection<UpsertRow>> migratedCaptor = ArgumentCaptor.forClass(Collection.class);
+        verify(conversions, times(2)).upsertBatch(migratedCaptor.capture());
+        List<UpsertRow> migrated = List.copyOf(migratedCaptor.getAllValues().get(1));
+        assertThat(migrated).hasSize(1);
+        assertThat(migrated.get(0).id()).isEqualTo("legacy-todo-5");
+        assertThat(migrated.get(0).kind()).isEqualTo("task");
     }
 
     @Test

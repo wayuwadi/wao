@@ -375,6 +375,449 @@ static INFLIGHT_MEDIA_WRITES: std::sync::LazyLock<Arc<MediaWriteTracker>> =
     std::sync::LazyLock::new(|| Arc::new(MediaWriteTracker::default()));
 
 static MEDIA_CACHE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WARM_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Debug, Clone)]
+pub(super) struct ChatFileFetchError {
+    pub(super) message: String,
+    pub(super) retryable: bool,
+}
+
+impl ChatFileFetchError {
+    pub(super) fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+        }
+    }
+
+    pub(super) fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+}
+
+struct InFlightDownloadSlot {
+    result: Mutex<Option<std::result::Result<Vec<u8>, ChatFileFetchError>>>,
+    ready: std::sync::Condvar,
+}
+
+impl InFlightDownloadSlot {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct InFlightChatDownloads {
+    entries: Mutex<std::collections::HashMap<(String, String), Arc<InFlightDownloadSlot>>>,
+}
+
+struct InFlightLeaderGuard<'a> {
+    map: &'a InFlightChatDownloads,
+    key: (String, String),
+    slot: Arc<InFlightDownloadSlot>,
+    completed: bool,
+}
+
+impl<'a> InFlightLeaderGuard<'a> {
+    fn finish(mut self, outcome: std::result::Result<Vec<u8>, ChatFileFetchError>) -> std::result::Result<Vec<u8>, ChatFileFetchError> {
+        self.completed = true;
+        if let Ok(mut entries) = self.map.entries.lock() {
+            entries.remove(&self.key);
+        }
+        if let Ok(mut guard) = self.slot.result.lock() {
+            *guard = Some(outcome.clone());
+            self.slot.ready.notify_all();
+        }
+        outcome
+    }
+}
+
+impl Drop for InFlightLeaderGuard<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let Ok(mut entries) = self.map.entries.lock() {
+            entries.remove(&self.key);
+        }
+        if let Ok(mut guard) = self.slot.result.lock() {
+            if guard.is_none() {
+                *guard = Some(Err(ChatFileFetchError::transient("附件下载被中断，请重试")));
+            }
+            self.slot.ready.notify_all();
+        }
+    }
+}
+
+impl InFlightChatDownloads {
+    fn run_singleflight<F>(
+        &self,
+        profile: &str,
+        path: &str,
+        fetch_fn: F,
+    ) -> std::result::Result<Vec<u8>, ChatFileFetchError>
+    where
+        F: FnOnce() -> std::result::Result<Vec<u8>, ChatFileFetchError>,
+    {
+        let key = (profile.to_owned(), path.to_owned());
+        let (slot, is_leader) = {
+            let mut entries = self
+                .entries
+                .lock()
+                .map_err(|_| ChatFileFetchError::transient("下载去重表状态异常，请重试"))?;
+            if let Some(existing) = entries.get(&key) {
+                (Arc::clone(existing), false)
+            } else {
+                let created = Arc::new(InFlightDownloadSlot::new());
+                entries.insert(key.clone(), Arc::clone(&created));
+                (created, true)
+            }
+        };
+        if is_leader {
+            let guard = InFlightLeaderGuard {
+                map: self,
+                key,
+                slot,
+                completed: false,
+            };
+            let outcome = fetch_fn();
+            return guard.finish(outcome);
+        }
+        let mut guard = slot
+            .result
+            .lock()
+            .map_err(|_| ChatFileFetchError::transient("等待附件下载状态异常，请重试"))?;
+        while guard.is_none() {
+            guard = slot
+                .ready
+                .wait(guard)
+                .map_err(|_| ChatFileFetchError::transient("等待附件下载被中断，请重试"))?;
+        }
+        guard
+            .clone()
+            .unwrap_or_else(|| Err(ChatFileFetchError::transient("附件下载未返回结果，请重试")))
+    }
+}
+
+static INFLIGHT_CHAT_DOWNLOADS: std::sync::LazyLock<Arc<InFlightChatDownloads>> =
+    std::sync::LazyLock::new(|| Arc::new(InFlightChatDownloads::default()));
+
+struct BatchPendingCacheWrite {
+    cache_key: String,
+    content_disposition: String,
+    content_type: String,
+    bytes: Vec<u8>,
+}
+
+pub(super) struct ChatFileBatchSession {
+    state: State,
+    root: PathBuf,
+    profile: String,
+    cookies: Arc<reqwest::cookie::Jar>,
+    client: Option<Client>,
+    client_version: String,
+    media_epoch: u64,
+    cached_entries: std::collections::HashMap<String, (PathBuf, String)>,
+    pending_writes: Mutex<Vec<BatchPendingCacheWrite>>,
+    stale_keys: Mutex<Vec<String>>,
+}
+
+impl ChatFileBatchSession {
+    pub(super) fn uncached_paths(&self, paths: &[String]) -> Vec<String> {
+        paths
+            .iter()
+            .filter(|path| !self.cached_entries.contains_key(*path))
+            .cloned()
+            .collect()
+    }
+
+    fn read_cached(&self, path: &str) -> Option<Vec<u8>> {
+        let (file_path, expected_sha) = self.cached_entries.get(path)?;
+        if let Ok(bytes) = fs::read(file_path) {
+            if !bytes.is_empty() && hash(&bytes) == *expected_sha {
+                return Some(bytes);
+            }
+        }
+        if let Ok(mut stale) = self.stale_keys.lock() {
+            stale.push(path.to_owned());
+        }
+        None
+    }
+
+    pub(super) fn fetch_bytes(
+        &self,
+        path: &str,
+    ) -> std::result::Result<Vec<u8>, ChatFileFetchError> {
+        if !chat_file_path(path) {
+            return Err(ChatFileFetchError::permanent("附件地址无效"));
+        }
+        if let Some(bytes) = self.read_cached(path) {
+            return Ok(bytes);
+        }
+        let client = self
+            .client
+            .as_ref()
+            .ok_or_else(|| ChatFileFetchError::permanent("离线工作中，此功能需要联网登录"))?;
+        let dest = tauri::Url::parse(&format!("https://wao.wayuwa.cn{path}"))
+            .map_err(|_| ChatFileFetchError::permanent("附件地址无效"))?;
+        let mut recorded_write: Option<BatchPendingCacheWrite> = None;
+        let result = INFLIGHT_CHAT_DOWNLOADS.run_singleflight(&self.profile, path, || {
+            let response = client
+                .get(dest)
+                .header("X-WAO-Client-Version", &self.client_version)
+                .header("X-WAO-Client-Platform", client_platform())
+                .timeout(Duration::from_secs(120))
+                .send()
+                .map_err(|err| ChatFileFetchError::transient(format!("网络请求失败：{err}")))?;
+            let status = response.status();
+            let status_code = status.as_u16();
+            if matches!(status_code, 403 | 404) {
+                return Err(ChatFileFetchError::permanent("附件已撤回或访问权限已变化"));
+            }
+            if status_code == 408 || status_code == 429 || status_code >= 500 {
+                return Err(ChatFileFetchError::transient(format!(
+                    "服务端暂不可用（HTTP {status_code}）"
+                )));
+            }
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            let content_disposition = response
+                .headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let has_content_disposition = !content_disposition.is_empty();
+            let bytes = response
+                .bytes()
+                .map_err(|err| ChatFileFetchError::transient(format!("读取附件流失败：{err}")))?
+                .to_vec();
+            if status_code != 200 || bytes.is_empty() || !has_content_disposition {
+                return Err(ChatFileFetchError::permanent(
+                    "未取得附件原件，请检查登录和网络后重试",
+                ));
+            }
+            if !self.state.is_session_matching(&self.profile, &self.cookies) {
+                return Err(ChatFileFetchError::permanent("账号已切换"));
+            }
+            let lower_ct = content_type.trim().to_ascii_lowercase();
+            let should_cache = bytes.len() <= MAX_CACHEABLE_MEDIA_BYTES
+                && !lower_ct.starts_with("application/json")
+                && !(content_disposition.is_empty() && lower_ct.starts_with("text/html"));
+            if should_cache {
+                recorded_write = Some(BatchPendingCacheWrite {
+                    cache_key: path.to_owned(),
+                    content_disposition,
+                    content_type,
+                    bytes: bytes.clone(),
+                });
+            }
+            Ok(bytes)
+        });
+        if let Some(write) = recorded_write {
+            if let Ok(mut pending) = self.pending_writes.lock() {
+                pending.push(write);
+            }
+        }
+        result
+    }
+
+    pub(super) fn flush_cache_writes_async(self) {
+        let writes = self
+            .pending_writes
+            .into_inner()
+            .unwrap_or_default();
+        let stale = self.stale_keys.into_inner().unwrap_or_default();
+        if writes.is_empty() && stale.is_empty() {
+            return;
+        }
+        let state = self.state;
+        let root = self.root;
+        let profile = self.profile;
+        let cookies = self.cookies;
+        let epoch = self.media_epoch;
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::sync::atomic::Ordering;
+            if MEDIA_CACHE_EPOCH.load(Ordering::Acquire) != epoch
+                || !state.is_session_matching(&profile, &cookies)
+            {
+                return;
+            }
+            let mut claims = Vec::with_capacity(writes.len());
+            let mut ready = Vec::with_capacity(writes.len());
+            for item in writes {
+                let Some(claim) = INFLIGHT_MEDIA_WRITES.try_claim(&profile, &item.cache_key) else {
+                    continue;
+                };
+                if let Ok(sha) = write_media_blob(&root, &profile, &item.bytes) {
+                    ready.push((item, sha));
+                    claims.push(claim);
+                }
+            }
+            if ready.is_empty() && stale.is_empty() {
+                return;
+            }
+            let Ok(guard) = state.lock_vault() else {
+                return;
+            };
+            let Some(v) = guard
+                .as_ref()
+                .filter(|v| v.profile == profile && Arc::ptr_eq(&v.cookies, &cookies))
+            else {
+                return;
+            };
+            for key in stale {
+                let _ = v.db.execute("DELETE FROM media_cache WHERE path=?", [key]);
+            }
+            if MEDIA_CACHE_EPOCH.load(Ordering::Acquire) != epoch {
+                let dir = media_cache_dir(&root, &profile);
+                for (_, sha) in ready {
+                    let remaining: i64 = v
+                        .db
+                        .query_row(
+                            "SELECT COUNT(*) FROM media_cache WHERE sha256=?",
+                            [&sha],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    if remaining == 0 {
+                        let _ = fs::remove_file(dir.join(&sha));
+                    }
+                }
+                drop(claims);
+                return;
+            }
+            for (item, sha) in ready {
+                let _ = media_cache_upsert(
+                    &v.db,
+                    &item.cache_key,
+                    &item.content_disposition,
+                    &item.content_type,
+                    item.bytes.len(),
+                    &sha,
+                );
+            }
+            drop(claims);
+        });
+    }
+}
+
+pub(super) fn prepare_chat_file_batch(
+    app: &tauri::AppHandle,
+    label: &str,
+    paths: &[String],
+) -> Result<ChatFileBatchSession> {
+    for path in paths {
+        if !chat_file_path(path) {
+            return Err("附件地址无效".into());
+        }
+    }
+    let state = app.state::<State>().inner().clone();
+    let session = state.http_session().ok_or("请先解锁当前工作区")?;
+    if label != "main" && label != communication_label(&session.profile) {
+        return Err("工作区已切换".into());
+    }
+    for path in paths {
+        INFLIGHT_MEDIA_WRITES.wait_if_inflight(&session.profile, path, Duration::from_millis(500));
+    }
+    let media_epoch = MEDIA_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+    let mut cached_entries = std::collections::HashMap::new();
+    if !paths.is_empty() {
+        let dir = media_cache_dir(&session.root, &session.profile);
+        let guard = state.lock_vault().map_err(|_| "工作区锁定")?;
+        if let Some(v) = guard
+            .as_ref()
+            .filter(|v| v.profile == session.profile && Arc::ptr_eq(&v.cookies, &session.cookies))
+        {
+            for path in paths {
+                if let Ok(Some((sha, _, _))) = media_cache_lookup(&v.db, path) {
+                    cached_entries.insert(path.clone(), (dir.join(&sha), sha));
+                }
+            }
+        }
+    }
+    Ok(ChatFileBatchSession {
+        state,
+        root: session.root,
+        profile: session.profile,
+        cookies: session.cookies,
+        client: session.client,
+        client_version: app.package_info().version.to_string(),
+        media_epoch,
+        cached_entries,
+        pending_writes: Mutex::new(Vec::new()),
+        stale_keys: Mutex::new(Vec::new()),
+    })
+}
+
+pub(super) fn warm_chat_files_background(
+    app: &tauri::AppHandle,
+    label: &str,
+    paths: &[String],
+) -> Result<u64> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let generation = WARM_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    if paths.is_empty() {
+        return Ok(generation);
+    }
+    let batch = prepare_chat_file_batch(app, label, paths)?;
+    let uncached = batch.uncached_paths(paths);
+    if uncached.is_empty() || batch.client.is_none() {
+        return Ok(generation);
+    }
+    let _ = std::thread::Builder::new()
+        .name("wao-orca-warm".into())
+        .spawn(move || {
+            let worker_count = 4usize.min(uncached.len());
+            let next_idx = AtomicUsize::new(0);
+            let run_worker = || loop {
+                if WARM_GENERATION.load(Ordering::Acquire) != generation {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= uncached.len() {
+                    break;
+                }
+                let _ = batch.fetch_bytes(&uncached[idx]);
+            };
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count.saturating_sub(1) {
+                    scope.spawn(run_worker);
+                }
+                run_worker();
+            });
+            batch.flush_cache_writes_async();
+        });
+    Ok(generation)
+}
+
+pub(super) fn cancel_warm_chat_files(generation: Option<u64>) {
+    use std::sync::atomic::Ordering;
+    match generation {
+        Some(gen) => {
+            let _ = WARM_GENERATION.compare_exchange(
+                gen,
+                gen.wrapping_add(1),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+        None => {
+            WARM_GENERATION.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
 
 struct PendingMediaWrite {
     state: State,
@@ -631,6 +1074,7 @@ pub(super) fn allowed_chat_orca_path(method: &str, path: &str) -> bool {
 pub(super) struct FetchedChatFile {
     pub(super) bytes: Vec<u8>,
     pub(super) content_disposition: String,
+    #[allow(dead_code)]
     pub(super) from_local_cache: bool,
 }
 
@@ -685,6 +1129,7 @@ pub(super) fn fetch_chat_file_entry(
     })
 }
 
+#[allow(dead_code)]
 pub(super) fn fetch_chat_file_bytes(
     app: &tauri::AppHandle,
     label: &str,
@@ -2108,5 +2553,64 @@ mod chat_file_tests {
                 .any(|hash| matches!(hash, CspHash::Style(_))),
             "bundled drawio/index.html must not emit style CSP hashes that disable unsafe-inline"
         );
+    }
+
+    #[test]
+    fn inflight_chat_downloads_deduplicates_concurrent_requests_and_recovers_on_error() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Barrier,
+        };
+        use std::thread;
+        use std::time::Duration;
+
+        let tracker = Arc::new(super::InFlightChatDownloads::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+        let t1 = Arc::clone(&tracker);
+        let t2 = Arc::clone(&tracker);
+        let c1 = Arc::clone(&calls);
+        let c2 = Arc::clone(&calls);
+        let b1 = Arc::clone(&barrier);
+        let b2 = Arc::clone(&barrier);
+
+        let h1 = thread::spawn(move || {
+            b1.wait();
+            t1.run_singleflight("prof", "/api/conversations/a/files/1", || {
+                c1.fetch_add(1, Ordering::AcqRel);
+                thread::sleep(Duration::from_millis(40));
+                Ok(b"payload-ok".to_vec())
+            })
+        });
+        let h2 = thread::spawn(move || {
+            b2.wait();
+            t2.run_singleflight("prof", "/api/conversations/a/files/1", || {
+                c2.fetch_add(1, Ordering::AcqRel);
+                thread::sleep(Duration::from_millis(40));
+                Ok(b"payload-ok".to_vec())
+            })
+        });
+        let r1 = h1.join().unwrap().unwrap();
+        let r2 = h2.join().unwrap().unwrap();
+        assert_eq!(r1, b"payload-ok");
+        assert_eq!(r2, b"payload-ok");
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+
+        // Error propagates cleanly and releases waiters without deadlock.
+        let err = tracker
+            .run_singleflight("prof", "/api/conversations/a/files/2", || {
+                Err(super::ChatFileFetchError::transient("boom"))
+            })
+            .unwrap_err();
+        assert!(err.retryable);
+        assert_eq!(err.message, "boom");
+
+        // Subsequent request after error executes freshly.
+        let ok = tracker
+            .run_singleflight("prof", "/api/conversations/a/files/2", || {
+                Ok(b"recovered".to_vec())
+            })
+            .unwrap();
+        assert_eq!(ok, b"recovered");
     }
 }

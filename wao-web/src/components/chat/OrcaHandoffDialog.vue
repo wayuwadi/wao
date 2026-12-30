@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { MessageConversion } from '@/api/conversations'
 import {
   aggregateOrcaBots,
@@ -712,8 +712,43 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+let warmGeneration: number | undefined
+let dialogUnmounted = false
+
+function startAttachmentWarm() {
+  const bridge = window.waoOrcaBridge
+  if (!bridge?.warmAttachments) return
+  const selectedSet = new Set(selectedAttachmentIds.value)
+  const paths = visibleAttachments.value
+    .filter((att) => att.selectable && selectedSet.has(att.id))
+    .map((att) => att.path)
+    .slice(0, MAX_ORCA_ATTACHMENTS)
+  if (!paths.length) return
+  void bridge
+    .warmAttachments(paths)
+    .then((res) => {
+      if (!res?.ok || typeof res.generation !== 'number') return
+      if (dialogUnmounted) {
+        void bridge.cancelWarmAttachments?.(res.generation).catch(() => {})
+        return
+      }
+      warmGeneration = res.generation
+    })
+    .catch(() => {})
+}
+
 onMounted(() => {
+  startAttachmentWarm()
   void fetchBots()
+})
+
+onBeforeUnmount(() => {
+  dialogUnmounted = true
+  if (!sending.value && warmGeneration !== undefined) {
+    const gen = warmGeneration
+    warmGeneration = undefined
+    void window.waoOrcaBridge?.cancelWarmAttachments?.(gen).catch(() => {})
+  }
 })
 
 watch(
@@ -1199,6 +1234,15 @@ watch(
             </WaoButton>
           </div>
         </div>
+
+        <p
+          v-if="sending && !isRemoteMode && !pendingRetry && selectedSelectableAttachmentCount > 0"
+          class="orca-sending-hint"
+          role="status"
+        >
+          <i class="ri-loader-4-line orca-spin" aria-hidden="true" />
+          <span>正在同步 {{ selectedSelectableAttachmentCount }} 个附件并投递至 Orca…</span>
+        </p>
 
         <p v-if="submitError" class="orca-error" role="alert">{{ submitError }}</p>
       </template>
@@ -2199,6 +2243,16 @@ watch(
   font-size: var(--wao-font-help);
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.orca-sending-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
 }
 
 .orca-footer {

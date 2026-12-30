@@ -466,6 +466,22 @@ fn handle_bridge_action(
             Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
         };
     }
+    if path == "/_wao_bridge/orca_warm_attachments" {
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "参数无效" }));
+        };
+        return match super::orca_bridge::warm_attachments(app, label, &args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
+    if path == "/_wao_bridge/orca_cancel_warm_attachments" {
+        let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        return match super::orca_bridge::cancel_warm_attachments(&args) {
+            Ok(data) => json_reply(200, json!({ "code": 0, "data": data })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error.to_string() })),
+        };
+    }
     if path == "/_wao_bridge/receipt_confirmed" {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.emit("quick", "chat-receipt-confirmed");
