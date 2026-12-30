@@ -79,7 +79,7 @@ public interface ConversationMapper {
         JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN member u ON u.id=p.member_id
         WHERE p.member_id=#{me} AND EXISTS (SELECT 1 FROM im_message m WHERE m.room_id=p.room_id
-          AND m.seq>p.joined_seq AND NOT m.recalled AND LOCATE(CONCAT('@',u.name,' '),CONCAT(m.body,' '))>0)
+          AND m.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted AND LOCATE(CONCAT('@',u.name,' '),CONCAT(m.body,' '))>0)
         """)
     List<String> mentionedRooms(String me);
 
@@ -144,13 +144,14 @@ public interface ConversationMapper {
                    String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                    String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
                    boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx,
-                   @com.fasterxml.jackson.annotation.JsonIgnore String metaJson) {
+                   @com.fasterxml.jackson.annotation.JsonIgnore String metaJson,
+                   boolean quoteDeleted) {
         @AutomapConstructor
         public Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
                        String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
                        String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
                        boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx,
-                       String metaJson) {
+                       String metaJson, boolean quoteDeleted) {
             this.seq = seq;
             this.senderId = senderId;
             this.author = author;
@@ -172,6 +173,17 @@ public interface ConversationMapper {
             this.nextAttachmentIdx = nextAttachmentIdx;
             this.quoteFileIdx = quoteFileIdx;
             this.metaJson = metaJson;
+            this.quoteDeleted = quoteDeleted;
+        }
+
+        public Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
+                       String fileName, String mediaType, LocalDateTime createdAt, int revision, boolean recalled,
+                       String nonce, String richBody, String quoteAuthor, String quoteFileName, String quoteMediaType,
+                       boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx,
+                       String metaJson) {
+            this(seq, senderId, author, body, replySeq, quote, fileName, mediaType, createdAt, revision, recalled,
+                    nonce, richBody, quoteAuthor, quoteFileName, quoteMediaType, urgent, taskCommentMention,
+                    nextAttachmentIdx, quoteFileIdx, metaJson, false);
         }
 
         public Message(long seq, String senderId, String author, String body, Long replySeq, String quote,
@@ -180,7 +192,7 @@ public interface ConversationMapper {
                        boolean urgent, boolean taskCommentMention, int nextAttachmentIdx, Integer quoteFileIdx) {
             this(seq, senderId, author, body, replySeq, quote, fileName, mediaType, createdAt, revision, recalled,
                     nonce, richBody, quoteAuthor, quoteFileName, quoteMediaType, urgent, taskCommentMention,
-                    nextAttachmentIdx, quoteFileIdx, null);
+                    nextAttachmentIdx, quoteFileIdx, null, false);
         }
 
         @com.fasterxml.jackson.annotation.JsonProperty("meta")
@@ -201,7 +213,7 @@ public interface ConversationMapper {
         FROM im_urgent_recipient u
         JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
         JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
-        JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled
+        JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled AND NOT m.deleted
         JOIN member a ON a.id=m.sender_id
         WHERE u.member_id=#{me} AND u.acknowledged_at IS NULL
         ORDER BY m.created_at,u.room_id,u.seq LIMIT 50
@@ -223,7 +235,7 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT EXISTS(SELECT 1 FROM im_message
-          WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled)
+          WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND NOT deleted)
         """)
     boolean canUrgentMessage(String room, long seq, String me);
 
@@ -242,14 +254,14 @@ public interface ConversationMapper {
     record InboxRoomStamp(long roomCount, long sumLastSeq, long sumReadSeq, long sumJoinedSeq,
                           LocalDateTime maxUpdatedAt, long sumAvatarVersion, long flagsSum,
                           long sumCompletedSeq, long sumLastMsgRev, long lastMsgRecalledCount,
-                          long metaLen, long unreadCount, long unreadSeqSum) {}
+                          long metaLen, long unreadCount, long unreadSeqSum, long sumVisibleLastSeq) {}
     record InboxPeerStamp(long peerCount, long sumJoinedSeq, long sumReadSeq, long sumAvatarVersion,
                           long groupAdminCount, long sumWaterAt, long sumReadyAt, long sumOfflineAt,
                           long sumMeditateAt, long sumMeditateCount,
                           LocalDateTime maxClientUpdatedAt, long clientMetaLen) {}
     record UrgentStamp(long pendingCount, long seqSum) {}
     record PageStamp(long msgCount, long maxSeq, long minSeq, long sumRevision, long recalledCount,
-                     long sumQuoteRevision, long reactionCount, LocalDateTime maxReactionAt,
+                     long sumQuoteRevision, long quoteDeletedCount, long reactionCount, LocalDateTime maxReactionAt,
                      long attachmentCount, long urgentCount, long conversionCount, LocalDateTime maxConversionAt,
                      long aiAskCount, LocalDateTime maxAiAskAt) {}
 
@@ -274,17 +286,21 @@ public interface ConversationMapper {
                  + CHAR_LENGTH(COALESCE(p.label, '')) + CHAR_LENGTH(COALESCE(r.avatar_text, ''))
                  + CHAR_LENGTH(COALESCE(r.avatar_color, ''))), 0) AS meta_len,
                COALESCE(SUM(COALESCE(u.unread, 0)), 0) AS unread_count,
-               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum
+               COALESCE(SUM(COALESCE(u.seq_sum, 0)), 0) AS unread_seq_sum,
+               COALESCE(SUM(COALESCE(m.seq, 0)), 0) AS sum_visible_last_seq
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
-        LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
+        LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=(
+            SELECT MAX(lm.seq) FROM im_message lm
+            WHERE lm.room_id=r.id AND lm.seq>p.joined_seq AND lm.seq<=r.last_seq AND NOT lm.deleted
+        )
         LEFT JOIN (
             SELECT up.room_id, COUNT(*) AS unread, COALESCE(SUM(um.seq), 0) AS seq_sum
             FROM im_participant up
             JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved AND ur.room_kind<>'topic'
-            JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq
+            JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq AND um.seq<=ur.last_seq
             WHERE up.member_id=#{me} AND up.read_seq < ur.last_seq
-              AND (um.sender_id IS NULL OR um.sender_id<>up.member_id) AND NOT um.recalled
+              AND (um.sender_id IS NULL OR um.sender_id<>up.member_id) AND NOT um.recalled AND NOT um.deleted
             GROUP BY up.room_id
         ) u ON u.room_id=r.id
         WHERE p.member_id=#{me} AND NOT r.dissolved AND r.room_kind<>'topic'
@@ -330,13 +346,13 @@ public interface ConversationMapper {
         FROM im_urgent_recipient u
         JOIN im_participant p ON p.room_id=u.room_id AND p.member_id=u.member_id AND u.seq>p.joined_seq
         JOIN im_room r ON r.id=u.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
-        JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled
+        JOIN im_message m ON m.room_id=u.room_id AND m.seq=u.seq AND NOT m.recalled AND NOT m.deleted
         WHERE u.member_id=#{me} AND u.acknowledged_at IS NULL
         """)
     UrgentStamp pendingUrgentStamp(String me);
 
     @Select("""
-        SELECT w.msg_count, w.max_seq, w.min_seq, w.sum_revision, w.recalled_count, w.sum_quote_revision,
+        SELECT w.msg_count, w.max_seq, w.min_seq, w.sum_revision, w.recalled_count, w.sum_quote_revision, w.quote_deleted_count,
                CASE WHEN w.msg_count = 0 THEN 0 ELSE COALESCE((
                    SELECT COUNT(*) FROM im_reaction r
                    WHERE r.room_id=#{room} AND r.seq>=w.min_seq AND r.seq<=w.max_seq
@@ -375,12 +391,15 @@ public interface ConversationMapper {
                    COALESCE(MIN(t.seq), 0) AS min_seq,
                    COALESCE(SUM(t.revision), 0) AS sum_revision,
                    COALESCE(SUM(CASE WHEN t.recalled THEN 1 ELSE 0 END), 0) AS recalled_count,
-                   COALESCE(SUM(t.quote_revision), 0) AS sum_quote_revision
+                   COALESCE(SUM(t.quote_revision), 0) AS sum_quote_revision,
+                   COALESCE(SUM(CASE WHEN t.quote_deleted THEN 1 ELSE 0 END), 0) AS quote_deleted_count
             FROM (
-                SELECT m.seq, m.revision, m.recalled, COALESCE(q.revision, 0) AS quote_revision
+                SELECT m.seq, m.revision, m.recalled,
+                       COALESCE(q.revision, 0) AS quote_revision,
+                       COALESCE(q.deleted, FALSE) AS quote_deleted
                 FROM im_message m
                 LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>#{joinedSeq}
-                WHERE m.room_id=#{room} AND m.seq>#{joinedSeq} AND m.seq<#{before}
+                WHERE m.room_id=#{room} AND m.seq>#{joinedSeq} AND m.seq<#{before} AND NOT m.deleted
                 ORDER BY m.seq DESC LIMIT 60
             ) t
         ) w
@@ -403,9 +422,10 @@ public interface ConversationMapper {
     }
 
     @Select("""
-        SELECT r.id, r.direct_key IS NOT NULL, r.title, r.owner_id, r.last_seq, r.updated_at,
+        SELECT r.id, r.direct_key IS NOT NULL, r.title, r.owner_id, COALESCE(m.seq, p.joined_seq) AS last_seq, r.updated_at,
                p.joined_seq, p.read_seq, p.pinned, p.muted,
-               CASE WHEN m.recalled THEN '消息已撤回'
+               CASE WHEN m.seq IS NULL THEN NULL
+                    WHEN m.recalled THEN '消息已撤回'
                     WHEN COALESCE(m.media_type,
                          (SELECT f.media_type FROM im_message_attachment f
                           WHERE f.room_id=m.room_id AND f.seq=m.seq ORDER BY f.idx LIMIT 1)) LIKE 'image/%'
@@ -428,7 +448,10 @@ public interface ConversationMapper {
                )) AS is_self_chat
         FROM im_participant p
         JOIN im_room r ON r.id=p.room_id
-        LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=r.last_seq AND m.seq>p.joined_seq
+        LEFT JOIN im_message m ON m.room_id=r.id AND m.seq=(
+            SELECT MAX(lm.seq) FROM im_message lm
+            WHERE lm.room_id=r.id AND lm.seq>p.joined_seq AND lm.seq<=r.last_seq AND NOT lm.deleted
+        )
         LEFT JOIN (
             SELECT up.room_id,
                    COUNT(*) AS unread,
@@ -436,11 +459,12 @@ public interface ConversationMapper {
                    MAX(um.seq) AS latest_unread_seq
             FROM im_participant up
             JOIN im_room ur ON ur.id=up.room_id AND NOT ur.dissolved AND ur.room_kind<>'topic'
-            JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq
+            JOIN im_message um ON um.room_id=up.room_id AND um.seq>up.read_seq AND um.seq<=ur.last_seq
             WHERE up.member_id=#{me}
               AND up.read_seq < ur.last_seq
               AND (um.sender_id IS NULL OR um.sender_id<>up.member_id)
               AND NOT um.recalled
+              AND NOT um.deleted
             GROUP BY up.room_id
         ) u ON u.room_id=r.id
         WHERE p.member_id=#{me} AND NOT r.dissolved AND r.room_kind<>'topic' ORDER BY p.pinned DESC, r.updated_at DESC, r.id
@@ -588,7 +612,8 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT m.seq,COALESCE(m.sender_id,CONCAT('bot:',m.bot_id)) AS sender_id,COALESCE(m.bot_name,a.name) AS author,m.body,q.seq AS reply_seq,
-          CASE WHEN q.recalled THEN '消息已撤回'
+          CASE WHEN q.deleted THEN '原消息已删除'
+               WHEN q.recalled THEN '消息已撤回'
                WHEN COALESCE(q.media_type,
                     (SELECT f.media_type FROM im_message_attachment f
                      WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1)) LIKE 'image/%'
@@ -599,10 +624,10 @@ public interface ConversationMapper {
                      WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1),''),120) END AS quote,
           m.file_name,m.media_type,m.created_at,m.revision,m.recalled,CASE WHEN m.sender_id=#{me} THEN m.nonce END AS nonce,m.rich_body,
           COALESCE(q.bot_name,qa.name) AS quote_author,
-          CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+          CASE WHEN q.deleted OR q.recalled THEN NULL ELSE COALESCE(q.file_name,
                (SELECT f.file_name FROM im_message_attachment f
                 WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
-          CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+          CASE WHEN q.deleted OR q.recalled THEN NULL ELSE COALESCE(q.media_type,
                (SELECT f.media_type FROM im_message_attachment f
                 WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
           NOT m.recalled AND EXISTS (SELECT 1 FROM im_urgent_recipient urgent
@@ -613,16 +638,17 @@ public interface ConversationMapper {
                     CASE WHEN m.file_name IS NOT NULL THEN 1 ELSE 0 END,
                     COALESCE((SELECT MAX(f.idx)+1 FROM im_message_attachment f
                               WHERE f.room_id=m.room_id AND f.seq=m.seq),0)) END AS next_attachment_idx,
-          CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+          CASE WHEN q.seq IS NULL OR q.deleted OR q.recalled THEN NULL
                WHEN q.file_name IS NOT NULL THEN 0
                ELSE (SELECT f.idx FROM im_message_attachment f
                      WHERE f.room_id=q.room_id AND f.seq=q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
-          m.meta_json
+          m.meta_json,
+          COALESCE(q.deleted, FALSE) AS quote_deleted
         FROM im_message m LEFT JOIN member a ON a.id=m.sender_id
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN im_message q ON q.room_id=m.room_id AND q.seq=m.reply_seq AND q.seq>p.joined_seq
         LEFT JOIN member qa ON qa.id=q.sender_id
-        WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before}
+        WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before} AND NOT m.deleted
           AND (#{query}='' OR (NOT m.recalled AND (LOCATE(#{query},m.body)>0 OR LOCATE(#{query},m.file_name)>0
               OR EXISTS (SELECT 1 FROM im_message_attachment f WHERE f.room_id=m.room_id AND f.seq=m.seq
                          AND LOCATE(#{query},f.file_name)>0))))
@@ -638,7 +664,7 @@ public interface ConversationMapper {
 
     @Select("""
         SELECT task_comment_task_id AS task_id, task_comment_sub_id AS sub_id, task_comment_id AS comment_id, sender_id
-        FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled AND task_comment_id IS NOT NULL
+        FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled AND NOT deleted AND task_comment_id IS NOT NULL
         """)
     TaskCommentSource taskCommentSource(String room, long seq);
 
@@ -677,7 +703,7 @@ public interface ConversationMapper {
 
     record OwnEditState(String richBody, int nextAttachmentIdx) {}
 
-    @Select("SELECT rich_body, next_attachment_idx FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled")
+    @Select("SELECT rich_body, next_attachment_idx FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND NOT deleted")
     OwnEditState ownEditState(String room, long seq, String me);
 
     @Update("UPDATE im_message SET rich_body=#{html} WHERE room_id=#{room} AND seq=#{seq}")
@@ -747,7 +773,7 @@ public interface ConversationMapper {
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
-        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         """)
     AttachmentInfo attachmentInfo(String room, String me, long seq);
 
@@ -756,7 +782,7 @@ public interface ConversationMapper {
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
-        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         """)
     AttachmentInfo attachmentExtraInfo(String room, String me, long seq, int idx);
 
@@ -765,7 +791,7 @@ public interface ConversationMapper {
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
-        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         """)
     Slice attachmentSlice(String room, String me, long seq, long pos, int len);
 
@@ -774,7 +800,7 @@ public interface ConversationMapper {
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
-        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         """)
     Slice attachmentExtraSlice(String room, String me, long seq, int idx, long pos, int len);
 
@@ -783,7 +809,7 @@ public interface ConversationMapper {
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
-        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         """)
     Binary attachment(String room, String me, long seq);
 
@@ -792,7 +818,7 @@ public interface ConversationMapper {
         JOIN im_message m ON m.room_id=f.room_id AND m.seq=f.seq
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
-        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled
+        WHERE f.room_id=#{room} AND f.seq=#{seq} AND f.idx=#{idx} AND f.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         """)
     Binary attachmentExtra(String room, String me, long seq, int idx);
 
@@ -800,7 +826,7 @@ public interface ConversationMapper {
         UPDATE im_message SET body=#{body},rich_body=NULL,revision=revision+1,recalled=#{recall},
           file_name=CASE WHEN #{recall} THEN NULL ELSE file_name END,media_type=CASE WHEN #{recall} THEN NULL ELSE media_type END,
           reply_seq=CASE WHEN #{recall} THEN NULL ELSE reply_seq END
-        WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND revision=#{revision}
+        WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND NOT deleted AND revision=#{revision}
         """)
     int change(String room, long seq, String me, int revision, String body, boolean recall);
 
@@ -827,7 +853,7 @@ public interface ConversationMapper {
     @Insert("""
         INSERT IGNORE INTO im_reaction(room_id,seq,member_id,emoji)
         SELECT room_id,seq,#{me},#{emoji} FROM im_message
-        WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled
+        WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled AND NOT deleted
         """)
     int react(String room, long seq, String me, String emoji);
     @Select("SELECT dissolved FROM im_room WHERE id=#{room}")
@@ -907,7 +933,22 @@ public interface ConversationMapper {
             String allowedMemberIdsJson,
             boolean paused) {}
 
-    record ReplyOrigin(long seq, String senderId, String botId, String botName, boolean recalled, String metaJson) {}
+    record ReplyOrigin(long seq, String senderId, String botId, String botName, boolean recalled, boolean deleted, String metaJson) {
+        @AutomapConstructor
+        public ReplyOrigin(long seq, String senderId, String botId, String botName, boolean recalled, boolean deleted, String metaJson) {
+            this.seq = seq;
+            this.senderId = senderId;
+            this.botId = botId;
+            this.botName = botName;
+            this.recalled = recalled;
+            this.deleted = deleted;
+            this.metaJson = metaJson;
+        }
+
+        public ReplyOrigin(long seq, String senderId, String botId, String botName, boolean recalled, String metaJson) {
+            this(seq, senderId, botId, botName, recalled, false, metaJson);
+        }
+    }
 
     record BotSecret(String id, byte[] ciphertext, byte[] nonce) {}
     @Select("SELECT id,token_cipher AS ciphertext,token_nonce AS nonce FROM im_bot WHERE room_id=#{room} AND id=#{bot}")
@@ -1106,7 +1147,7 @@ public interface ConversationMapper {
     String memberName(String memberId);
 
     @Select("""
-        SELECT seq, sender_id, bot_id, bot_name, recalled, meta_json
+        SELECT seq, sender_id, bot_id, bot_name, recalled, deleted, meta_json
         FROM im_message
         WHERE room_id=#{room} AND seq=#{seq}
         """)
@@ -1141,14 +1182,14 @@ public interface ConversationMapper {
     @Update("""
         UPDATE im_message
         SET body=#{body}, rich_body=NULL, revision=revision+1
-        WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled
+        WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled AND NOT deleted
         """)
     int updateBotMessageBody(String room, long seq, String bot, String body);
 
     @Update("""
         UPDATE im_message
         SET body=#{body}, rich_body=NULL, meta_json=#{metaJson}, revision=revision+1
-        WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled
+        WHERE room_id=#{room} AND seq=#{seq} AND sender_id IS NULL AND bot_id=#{bot} AND NOT recalled AND NOT deleted
         """)
     int updateBotMessageBodyAndMeta(
             @Param("room") String room,
@@ -1192,7 +1233,7 @@ public interface ConversationMapper {
     void setAnnouncement(String room,String text);
     @Insert("""
         INSERT INTO im_message_pin(room_id,seq)
-        SELECT room_id,seq FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled
+        SELECT room_id,seq FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND NOT recalled AND NOT deleted
         ON DUPLICATE KEY UPDATE seq=im_message_pin.seq
         """)
     void pinMessage(String room,long seq);
@@ -1213,7 +1254,7 @@ public interface ConversationMapper {
         JOIN im_participant p ON p.room_id=m.room_id AND p.member_id=#{me}
         LEFT JOIN member a ON a.id=m.sender_id
         LEFT JOIN im_message_pin pin ON pin.room_id=m.room_id AND pin.seq=m.seq
-        WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before} AND NOT m.recalled
+        WHERE m.room_id=#{room} AND m.seq>p.joined_seq AND m.seq<#{before} AND NOT m.recalled AND NOT m.deleted
         AND ((#{pins}=TRUE AND pin.seq IS NOT NULL) OR (#{pins}=FALSE AND (m.file_name IS NOT NULL
              OR EXISTS (SELECT 1 FROM im_message_attachment f WHERE f.room_id=m.room_id AND f.seq=m.seq))))
         ORDER BY m.seq DESC LIMIT 60
@@ -1238,15 +1279,46 @@ public interface ConversationMapper {
         """)
     List<String> roomActiveParticipantsForSeq(@Param("room") String room, @Param("minSeq") long minSeq);
 
-    @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{room} AND seq = #{seq} AND NOT recalled)")
+    @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{room} AND seq = #{seq} AND NOT recalled AND NOT deleted)")
     boolean isActiveMessage(@Param("room") String room, @Param("seq") long seq);
 
     @Select("""
         <script>
         SELECT COUNT(*) FROM im_message
-        WHERE room_id = #{room} AND NOT recalled AND seq IN
+        WHERE room_id = #{room} AND NOT recalled AND NOT deleted AND seq IN
         <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
         </script>
         """)
     int countActiveMessages(@Param("room") String room, @Param("seqs") java.util.Collection<Long> seqs);
+
+    record DeleteCandidate(long seq, boolean deleted) {}
+
+    @Select("""
+        <script>
+        SELECT seq, deleted FROM im_message
+        WHERE room_id = #{room} AND seq IN
+        <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+        ORDER BY seq ASC
+        </script>
+        """)
+    List<DeleteCandidate> findDeleteCandidates(@Param("room") String room, @Param("seqs") java.util.Collection<Long> seqs);
+
+    @Update("""
+        <script>
+        UPDATE im_message
+        SET deleted = TRUE, deleted_at = NOW(6), deleted_by = #{me}, revision = revision + 1
+        WHERE room_id = #{room} AND NOT deleted AND seq IN
+        <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+        </script>
+        """)
+    int softDeleteMessages(@Param("room") String room, @Param("me") String me, @Param("seqs") java.util.Collection<Long> seqs);
+
+    @Select("""
+        SELECT COALESCE(MAX(seq), #{joinedSeq}) FROM im_message
+        WHERE room_id = #{room} AND seq > #{joinedSeq} AND NOT deleted
+        """)
+    long latestVisibleSeq(@Param("room") String room, @Param("joinedSeq") long joinedSeq);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{room} AND seq = #{seq} AND deleted)")
+    boolean isMessageDeleted(@Param("room") String room, @Param("seq") long seq);
 }

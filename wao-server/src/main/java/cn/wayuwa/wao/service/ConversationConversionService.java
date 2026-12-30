@@ -316,7 +316,15 @@ public class ConversationConversionService {
                 continue;
             }
             SourceMessageSnippet msg = conversions.findSourceMessageSnippet(ref.roomId(), ref.seq());
-            if (msg == null || msg.recalled()) {
+            if (msg == null) {
+                fallbackReason = "recalled";
+                continue;
+            }
+            if (msg.deleted()) {
+                fallbackReason = "deleted";
+                continue;
+            }
+            if (msg.recalled()) {
                 fallbackReason = "recalled";
                 continue;
             }

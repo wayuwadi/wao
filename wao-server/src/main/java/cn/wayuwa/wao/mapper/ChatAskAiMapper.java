@@ -41,7 +41,21 @@ public interface ChatAskAiMapper {
             Long replySeq,
             String fileName,
             String mediaType,
-            boolean recalled) {}
+            boolean recalled,
+            boolean deleted) {
+        public ContextMessage(
+                long seq,
+                String senderId,
+                String author,
+                String body,
+                String richBody,
+                Long replySeq,
+                String fileName,
+                String mediaType,
+                boolean recalled) {
+            this(seq, senderId, author, body, richBody, replySeq, fileName, mediaType, recalled, false);
+        }
+    }
 
     record AttachmentRef(int idx, String fileName, String mediaType) {}
 
@@ -80,6 +94,7 @@ public interface ChatAskAiMapper {
                    a.web_search, a.instruction, a.status, a.error_message, a.attempt_count,
                    a.created_at, a.updated_at, a.finished_at
             FROM im_ai_ask a
+            JOIN im_message msg ON msg.room_id = a.room_id AND msg.seq = a.answer_seq AND NOT msg.recalled AND NOT msg.deleted
             LEFT JOIN member m ON m.id = a.requester_id
             WHERE a.room_id = #{roomId} AND a.target_seq = #{targetSeq}
               AND a.status IN ('queued', 'running')
@@ -95,7 +110,7 @@ public interface ChatAskAiMapper {
                    a.web_search, a.instruction, a.status, a.error_message, a.attempt_count,
                    a.created_at, a.updated_at, a.finished_at
             FROM im_ai_ask a
-            JOIN im_message msg ON msg.room_id = a.room_id AND msg.seq = a.answer_seq AND NOT msg.recalled
+            JOIN im_message msg ON msg.room_id = a.room_id AND msg.seq = a.answer_seq AND NOT msg.recalled AND NOT msg.deleted
             LEFT JOIN member m ON m.id = a.requester_id
             WHERE a.room_id = #{roomId} AND a.target_seq = #{targetSeq}
               AND a.status = 'succeeded'
@@ -138,7 +153,7 @@ public interface ChatAskAiMapper {
                    a.web_search, a.instruction, a.status, a.error_message, a.attempt_count,
                    a.created_at, a.updated_at, a.finished_at
             FROM im_ai_ask a
-            JOIN im_message msg ON msg.room_id = a.room_id AND msg.seq = a.answer_seq AND NOT msg.recalled
+            JOIN im_message msg ON msg.room_id = a.room_id AND msg.seq = a.answer_seq AND NOT msg.recalled AND NOT msg.deleted
             LEFT JOIN member m ON m.id = a.requester_id
             WHERE a.room_id = #{roomId}
               AND a.answer_seq IN
@@ -189,7 +204,7 @@ public interface ChatAskAiMapper {
     @Select("""
             SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
                    COALESCE(m.bot_name, u.name, '成员') AS author,
-                   m.body, m.rich_body, m.reply_seq, m.file_name, m.media_type, m.recalled
+                   m.body, m.rich_body, m.reply_seq, m.file_name, m.media_type, m.recalled, m.deleted
             FROM im_message m
             LEFT JOIN member u ON u.id = m.sender_id
             WHERE m.room_id = #{roomId} AND m.seq = #{seq} AND m.seq > #{joinedSeq}
@@ -203,13 +218,13 @@ public interface ChatAskAiMapper {
             SELECT 0 AS idx, m.file_name, m.media_type
             FROM im_attachment f
             JOIN im_message m ON m.room_id = f.room_id AND m.seq = f.seq
-            WHERE f.room_id = #{roomId} AND f.seq = #{seq} AND NOT m.recalled
+            WHERE f.room_id = #{roomId} AND f.seq = #{seq} AND NOT m.recalled AND NOT m.deleted
               AND m.media_type IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
             UNION ALL
             SELECT f.idx, f.file_name, f.media_type
             FROM im_message_attachment f
             JOIN im_message m ON m.room_id = f.room_id AND m.seq = f.seq
-            WHERE f.room_id = #{roomId} AND f.seq = #{seq} AND NOT m.recalled
+            WHERE f.room_id = #{roomId} AND f.seq = #{seq} AND NOT m.recalled AND NOT m.deleted
               AND f.media_type IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
             ORDER BY idx
             """)

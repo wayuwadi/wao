@@ -57,8 +57,20 @@ public interface ConversationConversionMapper {
             String fileName,
             String mediaType,
             boolean recalled,
+            boolean deleted,
             String firstAttachmentName,
-            String firstAttachmentMediaType) {}
+            String firstAttachmentMediaType) {
+        public SourceMessageSnippet(
+                long seq,
+                String body,
+                String fileName,
+                String mediaType,
+                boolean recalled,
+                String firstAttachmentName,
+                String firstAttachmentMediaType) {
+            this(seq, body, fileName, mediaType, recalled, false, firstAttachmentName, firstAttachmentMediaType);
+        }
+    }
 
     @Select("""
             <script>
@@ -66,7 +78,7 @@ public interface ConversationConversionMapper {
                    COALESCE(m.name, '成员') AS creator_name,
                    c.target_id, c.status, c.meta_json, c.created_at, c.updated_at
             FROM im_message_conversion c
-            JOIN im_message msg ON msg.room_id = c.room_id AND msg.seq = c.seq AND NOT msg.recalled
+            JOIN im_message msg ON msg.room_id = c.room_id AND msg.seq = c.seq AND NOT msg.recalled AND NOT msg.deleted
             LEFT JOIN member m ON m.id = c.creator_id
             WHERE c.room_id = #{roomId}
               AND c.seq IN
@@ -257,13 +269,13 @@ public interface ConversationConversionMapper {
     @Select("SELECT member_id FROM im_participant WHERE room_id = #{roomId} AND joined_seq < #{minSeq}")
     List<String> eligibleRecipients(@Param("roomId") String roomId, @Param("minSeq") long minSeq);
 
-    @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{roomId} AND seq = #{seq} AND NOT recalled)")
+    @Select("SELECT EXISTS(SELECT 1 FROM im_message WHERE room_id = #{roomId} AND seq = #{seq} AND NOT recalled AND NOT deleted)")
     boolean isMessageActive(@Param("roomId") String roomId, @Param("seq") long seq);
 
     @Select("""
             <script>
             SELECT COUNT(*) FROM im_message
-            WHERE room_id = #{roomId} AND NOT recalled AND seq IN
+            WHERE room_id = #{roomId} AND NOT recalled AND NOT deleted AND seq IN
               <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
             </script>
             """)
@@ -327,6 +339,7 @@ public interface ConversationConversionMapper {
                    m.file_name,
                    m.media_type,
                    m.recalled,
+                   m.deleted,
                    (SELECT f.file_name
                     FROM im_message_attachment f
                     WHERE f.room_id = m.room_id AND f.seq = m.seq

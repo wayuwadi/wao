@@ -31,13 +31,13 @@ class ConversationArchiveWriterTest {
         jdbc.execute("INSERT INTO automation_job VALUES ('conversation-daily-archive','正常')");
         jdbc.execute("CREATE TABLE im_room(id VARCHAR(32), direct_key VARCHAR(64), dissolved BOOLEAN)");
         jdbc.execute("CREATE TABLE im_participant(room_id VARCHAR(32), member_id VARCHAR(32), joined_seq INT)");
-        jdbc.execute("CREATE TABLE im_message(room_id VARCHAR(32), seq BIGINT, sender_id VARCHAR(32), created_at TIMESTAMP, body TEXT, file_name TEXT, recalled BOOLEAN, bot_id TEXT)");
+        jdbc.execute("CREATE TABLE im_message(room_id VARCHAR(32), seq BIGINT, sender_id VARCHAR(32), created_at TIMESTAMP, body TEXT, file_name TEXT, recalled BOOLEAN, bot_id TEXT, deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL)");
         jdbc.execute("CREATE TABLE im_message_attachment(room_id VARCHAR(32), seq BIGINT, idx INT, file_name TEXT)");
         String key = ConversationService.directKey(Set.of("wd", "wg"));
         jdbc.update("INSERT INTO im_room VALUES('pair',?,false),('group',null,false),('other','other',false)", key);
         jdbc.execute("INSERT INTO im_participant VALUES('pair','wg',0),('pair','wd',1),('group','wg',0),('group','wd',0),('other','wg',0),('other','x',0)");
         jdbc.execute("""
-            INSERT INTO im_message VALUES
+            INSERT INTO im_message(room_id, seq, sender_id, created_at, body, file_name, recalled, bot_id) VALUES
             ('pair',1,'wg','2026-12-14 00:00:00','before join',NULL,false,NULL),
             ('pair',2,'wg','2026-12-14 00:00:00','first',NULL,false,NULL),
             ('pair',3,'wd','2026-12-14 23:59:59.999','second','a',false,NULL),

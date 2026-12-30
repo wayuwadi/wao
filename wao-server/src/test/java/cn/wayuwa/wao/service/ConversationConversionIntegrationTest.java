@@ -95,6 +95,7 @@ class ConversationConversionIntegrationTest {
                     task_comment_sub_id VARCHAR(64) NULL, task_comment_id VARCHAR(64) NULL,
                     next_attachment_idx INT NOT NULL DEFAULT 0,
                     meta_json TEXT NULL,
+                    deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
                     PRIMARY KEY (room_id, seq)
                 )
                 """);

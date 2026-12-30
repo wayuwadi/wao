@@ -309,6 +309,11 @@ public class ConversationService {
         public Change(int revision, String body, boolean recall) { this(revision, body, recall, null, List.of()); }
         public Change(int revision, String body, boolean recall, String richBody) { this(revision, body, recall, richBody, List.of()); }
     }
+    public record DeleteMessagesResult(
+            String roomId,
+            List<Long> deletedSeqs,
+            List<Long> alreadyDeletedSeqs,
+            long latestVisibleSeq) {}
     public record Upload(String name, String type, byte[] bytes) {}
 
     public record InboxStamp(String token, List<String> directPeers) {}
@@ -1045,7 +1050,12 @@ public class ConversationService {
         }
         String body = clean(input.body(), 12000);
         if (body.isEmpty() && files.isEmpty()) throw new BadRequestException("请填写消息");
-        if (input.reply() != null) visible(a, input.reply());
+        if (input.reply() != null) {
+            visible(a, input.reply());
+            if (db.isMessageDeleted(room, input.reply())) {
+                throw new BadRequestException("原消息已删除，无法引用回复");
+            }
+        }
         Set<String> urgent = input.urgentRecipients() == null || input.urgentRecipients().isEmpty()
                 ? Set.of() : urgentRecipients(me, room, input.urgentRecipients());
         long seq = a.lastSeq() + 1;
@@ -1241,6 +1251,67 @@ public class ConversationService {
         touchRoom(room);
     }
 
+    private static final int MAX_DELETE_BATCH_SEQS = 100;
+
+    /**
+     * 软删除房间内一条或多条可见消息（私聊、自聊与群聊内所有活跃成员均可删除任意可见消息，不限时间，含已撤回占位行）。
+     * 完整保留数据库原消息正文、附件、回应与转存记录，不回退 {@code im_room.last_seq}。
+     */
+    public DeleteMessagesResult deleteMessages(String me, String room, List<Long> rawSeqs) {
+        if (rawSeqs == null || rawSeqs.isEmpty()) {
+            throw new BadRequestException("请选择要删除的消息");
+        }
+        TreeSet<Long> unique = new TreeSet<>();
+        for (Long seq : rawSeqs) {
+            if (seq == null || seq <= 0) {
+                throw new BadRequestException("请选择要删除的消息");
+            }
+            unique.add(seq);
+        }
+        if (unique.isEmpty() || unique.size() > MAX_DELETE_BATCH_SEQS) {
+            throw new BadRequestException("单次最多删除 " + MAX_DELETE_BATCH_SEQS + " 条消息");
+        }
+        List<Long> seqs = List.copyOf(unique);
+        db.lock(room);
+        Access a = access(me, room, false);
+        if (db.dissolved(room)) {
+            throw new NotFoundException("会话不存在或已退出");
+        }
+        for (Long seq : seqs) {
+            if (seq <= a.joinedSeq() || seq > a.lastSeq()) {
+                throw new NotFoundException("部分消息不存在或不可见");
+            }
+        }
+        List<DeleteCandidate> candidates = Objects.requireNonNullElse(
+                db.findDeleteCandidates(room, seqs), List.of());
+        if (candidates.size() != seqs.size()) {
+            throw new NotFoundException("部分消息不存在或不可见");
+        }
+        List<Long> toDeleteSeqs = new ArrayList<>();
+        List<Long> alreadyDeletedSeqs = new ArrayList<>();
+        for (DeleteCandidate candidate : candidates) {
+            if (candidate.deleted()) {
+                alreadyDeletedSeqs.add(candidate.seq());
+            } else {
+                toDeleteSeqs.add(candidate.seq());
+            }
+        }
+        if (!toDeleteSeqs.isEmpty()) {
+            db.softDeleteMessages(room, me, toDeleteSeqs);
+            if (previewCache != null) {
+                for (Long seq : toDeleteSeqs) {
+                    previewCache.invalidateByPrefix("chat:" + room + ":" + seq + ":");
+                }
+            }
+            touchRoom(room);
+            events.publishEvent(new ConversationMessageUpdatedEvent(
+                    room, List.copyOf(toDeleteSeqs), "deleted", System.currentTimeMillis()));
+        }
+        long latestVisibleSeq = db.latestVisibleSeq(room, a.joinedSeq());
+        return new DeleteMessagesResult(
+                room, List.copyOf(toDeleteSeqs), List.copyOf(alreadyDeletedSeqs), latestVisibleSeq);
+    }
+
     private static final int MAX_OWN_REACTIONS = 20;
 
     private static final Set<String> DEFAULT_REACTIONS = Set.of(
@@ -1252,6 +1323,9 @@ public class ConversationService {
 
     public void react(String me, String room, long seq, String emoji, boolean active) {
         visible(access(me, room, true), seq);
+        if (db.isMessageDeleted(room, seq)) {
+            throw new ConflictException("消息已删除");
+        }
         if (emoji.isEmpty()) {
             db.clearReactions(room, seq, me);
             touchRoom(room);

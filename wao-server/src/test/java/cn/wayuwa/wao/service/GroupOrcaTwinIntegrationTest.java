@@ -112,6 +112,7 @@ class GroupOrcaTwinIntegrationTest {
                     rich_body CLOB NULL, task_comment_task_id VARCHAR(32) NULL,
                     task_comment_sub_id VARCHAR(64) NULL, task_comment_id VARCHAR(64) NULL,
                     next_attachment_idx INT NOT NULL DEFAULT 0,
+                    deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
                     PRIMARY KEY (room_id, seq)
                 )
                 """);

@@ -775,7 +775,7 @@ public class GroupOrcaTwinService {
             String prevChatId = null;
             if (replySeq != null && replySeq > joinedSeq) {
                 ReplyOrigin origin = conversations.messageReplyOrigin(roomId, replySeq);
-                if (origin != null && !origin.recalled()
+                if (origin != null && !origin.recalled() && !origin.deleted()
                         && origin.senderId() == null && bestTwin.id().equals(origin.botId())) {
                     prevChatId = resolvePreviousChatId(roomId, replySeq, bestTwin.id(), origin.metaJson());
                 }
@@ -786,7 +786,8 @@ public class GroupOrcaTwinService {
         // 2. 未显式 @ 分身但引用回复了本群某分身消息：自动免 @ 续聊并继承上一轮 orca_chat_id。
         if (replySeq != null && replySeq > joinedSeq) {
             ReplyOrigin origin = conversations.messageReplyOrigin(roomId, replySeq);
-            if (origin != null && !origin.recalled() && origin.senderId() == null && StringUtils.hasText(origin.botId())) {
+            if (origin != null && !origin.recalled() && !origin.deleted()
+                    && origin.senderId() == null && StringUtils.hasText(origin.botId())) {
                 for (BotRow twin : twins) {
                     if (twin.id().equals(origin.botId())) {
                         String prevChatId = resolvePreviousChatId(roomId, replySeq, twin.id(), origin.metaJson());

@@ -494,15 +494,17 @@ public interface MemberOrcaRelayMapper {
             SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
                    COALESCE(m.bot_name, a.name, '成员') AS author,
                    m.body, m.rich_body, m.reply_seq,
-                   CASE WHEN q.recalled THEN '消息已撤回' ELSE q.body END AS quote,
+                   CASE WHEN q.deleted THEN '原消息已删除'
+                        WHEN q.recalled THEN '消息已撤回'
+                        ELSE q.body END AS quote,
                    COALESCE(q.bot_name, qa.name) AS quote_author,
-                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+                   CASE WHEN q.deleted OR q.recalled THEN NULL ELSE COALESCE(q.file_name,
                         (SELECT f.file_name FROM im_message_attachment f
                          WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
-                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+                   CASE WHEN q.deleted OR q.recalled THEN NULL ELSE COALESCE(q.media_type,
                         (SELECT f.media_type FROM im_message_attachment f
                          WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
-                   CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+                   CASE WHEN q.seq IS NULL OR q.deleted OR q.recalled THEN NULL
                         WHEN q.file_name IS NOT NULL THEN 0
                         ELSE (SELECT f.idx FROM im_message_attachment f
                               WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
@@ -515,6 +517,7 @@ public interface MemberOrcaRelayMapper {
             WHERE m.room_id = #{roomId}
               AND m.seq > p.joined_seq
               AND NOT m.recalled
+              AND NOT m.deleted
               AND m.seq IN
               <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
             ORDER BY m.seq ASC
@@ -684,15 +687,17 @@ public interface MemberOrcaRelayMapper {
             SELECT m.seq, COALESCE(m.sender_id, CONCAT('bot:', m.bot_id)) AS sender_id,
                    COALESCE(m.bot_name, a.name, '成员') AS author,
                    m.body, m.rich_body, m.reply_seq,
-                   CASE WHEN q.recalled THEN '消息已撤回' ELSE q.body END AS quote,
+                   CASE WHEN q.deleted THEN '原消息已删除'
+                        WHEN q.recalled THEN '消息已撤回'
+                        ELSE q.body END AS quote,
                    COALESCE(q.bot_name, qa.name) AS quote_author,
-                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.file_name,
+                   CASE WHEN q.deleted OR q.recalled THEN NULL ELSE COALESCE(q.file_name,
                         (SELECT f.file_name FROM im_message_attachment f
                          WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_file_name,
-                   CASE WHEN q.recalled THEN NULL ELSE COALESCE(q.media_type,
+                   CASE WHEN q.deleted OR q.recalled THEN NULL ELSE COALESCE(q.media_type,
                         (SELECT f.media_type FROM im_message_attachment f
                          WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1)) END AS quote_media_type,
-                   CASE WHEN q.seq IS NULL OR q.recalled THEN NULL
+                   CASE WHEN q.seq IS NULL OR q.deleted OR q.recalled THEN NULL
                         WHEN q.file_name IS NOT NULL THEN 0
                         ELSE (SELECT f.idx FROM im_message_attachment f
                               WHERE f.room_id = q.room_id AND f.seq = q.seq ORDER BY f.idx LIMIT 1) END AS quote_file_idx,
@@ -706,6 +711,7 @@ public interface MemberOrcaRelayMapper {
               AND m.seq > p.joined_seq
               AND m.seq < #{beforeSeq}
               AND NOT m.recalled
+              AND NOT m.deleted
             ORDER BY m.seq DESC
             LIMIT 6
             """)

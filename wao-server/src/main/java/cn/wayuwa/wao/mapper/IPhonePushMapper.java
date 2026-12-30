@@ -36,14 +36,14 @@ public interface IPhonePushMapper {
            JOIN im_room tr ON tr.id=t.room_id AND NOT tr.dissolved AND tr.room_kind<>'topic'
            JOIN im_message u ON u.room_id=t.room_id
            WHERE t.member_id=p.member_id AND NOT t.muted AND u.seq>t.read_seq AND u.seq>t.joined_seq
-             AND NOT u.recalled AND (u.sender_id IS NULL OR u.sender_id<>t.member_id)) AS badge
+             AND NOT u.recalled AND NOT u.deleted AND (u.sender_id IS NULL OR u.sender_id<>t.member_id)) AS badge
         FROM im_message m
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
         JOIN im_participant p ON p.room_id=m.room_id
         JOIN account a ON a.member_id=p.member_id AND a.status='ACTIVE'
         JOIN SPRING_SESSION s ON s.PRINCIPAL_NAME=a.id AND s.EXPIRY_TIME>#{now}
         JOIN im_iphone_push d ON d.session_pk=s.PRIMARY_ID
-        WHERE m.room_id=#{room} AND m.seq=#{seq} AND NOT m.recalled
+        WHERE m.room_id=#{room} AND m.seq=#{seq} AND NOT m.recalled AND NOT m.deleted
           AND (m.sender_id IS NULL OR m.sender_id<>p.member_id)
           AND NOT p.muted AND p.joined_seq<m.seq AND p.read_seq<m.seq
           AND d.topic=#{topic} AND d.environment=#{environment}

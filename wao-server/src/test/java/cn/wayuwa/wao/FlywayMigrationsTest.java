@@ -787,4 +787,22 @@ class FlywayMigrationsTest {
                 .contains("ON DELETE SET NULL")
                 .doesNotContain("DROP TABLE", "DELETE FROM");
     }
+
+    @Test
+    void conversationMessageSoftDeleteMigrationAddsColumnsAndIndexWithoutDestructiveStatements() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V262__conversation_message_soft_delete.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE im_message")
+                .contains("ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE")
+                .contains("ADD COLUMN deleted_at DATETIME(6) NULL")
+                .contains("ADD COLUMN deleted_by VARCHAR(32) NULL")
+                .contains("CREATE INDEX ix_im_message_room_deleted_seq")
+                .contains("ON im_message (room_id, deleted, seq)")
+                .doesNotContain("DROP TABLE", "DELETE FROM", "UPDATE im_message");
+    }
 }

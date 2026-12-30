@@ -836,6 +836,22 @@ public class ConversationController {
         return ApiResponse.ok(null);
     }
 
+    public record DeleteMessagesRequest(List<Long> seqs) {}
+
+    @PostMapping("/{id}/messages/delete")
+    public ApiResponse<DeleteMessagesResult> deleteMessages(
+            HttpServletRequest request, @PathVariable String id,
+            @RequestBody(required = false) DeleteMessagesRequest input) {
+        return ApiResponse.ok(service.deleteMessages(
+                actor(request), id, input == null ? null : input.seqs()));
+    }
+
+    @DeleteMapping("/{id}/messages/{seq}")
+    public ApiResponse<DeleteMessagesResult> deleteMessage(
+            HttpServletRequest request, @PathVariable String id, @PathVariable long seq) {
+        return ApiResponse.ok(service.deleteMessages(actor(request), id, List.of(seq)));
+    }
+
     public record MaterializeImagesRequest(
             String target,
             List<cn.wayuwa.wao.service.ConversationImageMaterializeService.AttachmentRef> attachments) {}

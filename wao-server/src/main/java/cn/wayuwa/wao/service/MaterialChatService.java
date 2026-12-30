@@ -18,7 +18,7 @@ public class MaterialChatService {
     // Keep the same membership, joined sequence and recall boundary as ConversationMapper.attachment.
     private static final String VISIBLE = """
         JOIN im_participant p ON p.member_id=c.member_id AND p.room_id=c.room_id
-        JOIN im_message m ON m.room_id=c.room_id AND m.seq=c.seq AND m.seq>p.joined_seq AND NOT m.recalled
+        JOIN im_message m ON m.room_id=c.room_id AND m.seq=c.seq AND m.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
         LEFT JOIN im_attachment first_file ON c.idx=0 AND first_file.room_id=m.room_id AND first_file.seq=m.seq
         LEFT JOIN im_message_attachment extra ON c.idx>0 AND extra.room_id=m.room_id AND extra.seq=m.seq AND extra.idx=c.idx
         """;
@@ -43,7 +43,7 @@ public class MaterialChatService {
         var count = db.queryForObject("""
             SELECT COUNT(*) FROM im_participant p
             JOIN im_room r ON r.id=p.room_id AND NOT r.dissolved AND r.room_kind<>'topic'
-            JOIN im_message m ON m.room_id=p.room_id AND m.seq>p.joined_seq AND NOT m.recalled
+            JOIN im_message m ON m.room_id=p.room_id AND m.seq>p.joined_seq AND NOT m.recalled AND NOT m.deleted
             LEFT JOIN im_attachment first_file ON first_file.room_id=m.room_id AND first_file.seq=m.seq AND ?=0
             LEFT JOIN im_message_attachment extra ON extra.room_id=m.room_id AND extra.seq=m.seq AND extra.idx=? AND ?>0
             WHERE p.member_id=? AND p.room_id=? AND m.seq=? AND

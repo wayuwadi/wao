@@ -122,7 +122,7 @@ public class ChatAskAiService {
         }
 
         ContextMessage target = asks.findContextMessage(roomId, targetSeq, access.joinedSeq());
-        if (target == null) throw new NotFoundException("消息不可见");
+        if (target == null || target.deleted()) throw new NotFoundException("消息不可见");
         if (target.recalled()) throw new BadRequestException("已撤回的消息无法提问");
 
         Row targetAsPlaceholder = asks.findByAnswerSeq(roomId, targetSeq);
@@ -203,8 +203,12 @@ public class ChatAskAiService {
         }
 
         ContextMessage target = asks.findContextMessage(roomId, row.targetSeq(), access.joinedSeq());
-        if (target == null || target.recalled()) {
-            throw new BadRequestException("原问题消息已撤回或不可见，无法重试");
+        if (target == null || target.recalled() || target.deleted()) {
+            throw new BadRequestException("原问题消息已撤回、已删除或不可见，无法重试");
+        }
+        ContextMessage answerMsg = asks.findContextMessage(roomId, row.answerSeq(), access.joinedSeq());
+        if (answerMsg == null || answerMsg.recalled() || answerMsg.deleted()) {
+            throw new BadRequestException("原回答消息已删除或不可见，无法重试");
         }
         enforceRateLimit(me);
 
@@ -279,11 +283,13 @@ public class ChatAskAiService {
             if (STATUS_RUNNING.equals(row.status())) return true;
             if (!STATUS_QUEUED.equals(row.status())) return false;
             if (asks.markRunning(row.id(), runId) != 1) return false;
-            conversations.updateBotMessageBody(
+            int updated = conversations.updateBotMessageBody(
                     row.roomId(), row.answerSeq(), BOT_ID,
                     row.webSearch() ? PLACEHOLDER_SEARCH : PLACEHOLDER_PLAIN);
-            events.publishEvent(new ConversationMessageUpdatedEvent(
-                    row.roomId(), List.of(row.answerSeq()), "running", System.nanoTime()));
+            if (updated == 1) {
+                events.publishEvent(new ConversationMessageUpdatedEvent(
+                        row.roomId(), List.of(row.answerSeq()), "running", System.nanoTime()));
+            }
             return true;
         });
         return Boolean.TRUE.equals(started);
@@ -306,7 +312,7 @@ public class ChatAskAiService {
         Access access = conversations.access(row.roomId(), row.requesterId());
         if (access == null || access.topic() || row.targetSeq() <= access.joinedSeq()) return List.of();
         ContextMessage target = asks.findContextMessage(row.roomId(), row.targetSeq(), access.joinedSeq());
-        if (target == null || target.recalled()) return List.of();
+        if (target == null || target.recalled() || target.deleted()) return List.of();
 
         List<SeqAttachmentRef> refs = collectImageRefs(row.roomId(), access.joinedSeq(), target);
         List<ReferenceImageService.Content> contents = new ArrayList<>();
@@ -424,10 +430,12 @@ public class ChatAskAiService {
                 ? asks.markCancelled(row.id(), safeError)
                 : asks.markFailed(row.id(), runId, safeError);
         if (marked != 1) return false;
-        conversations.updateBotMessageBody(
+        int updated = conversations.updateBotMessageBody(
                 row.roomId(), row.answerSeq(), BOT_ID, "AI 暂时未能回答：" + safeError);
-        events.publishEvent(new ConversationMessageUpdatedEvent(
-                row.roomId(), List.of(row.answerSeq()), "failed", System.nanoTime()));
+        if (updated == 1) {
+            events.publishEvent(new ConversationMessageUpdatedEvent(
+                    row.roomId(), List.of(row.answerSeq()), "failed", System.nanoTime()));
+        }
         return true;
     }
 
@@ -533,7 +541,7 @@ public class ChatAskAiService {
         int hops = 0;
         while (cursor != null && cursor > joinedSeq && hops < MAX_REPLY_HOPS && seen.add(cursor)) {
             ContextMessage prev = asks.findContextMessage(roomId, cursor, joinedSeq);
-            if (prev == null || prev.recalled()) break;
+            if (prev == null || prev.recalled() || prev.deleted()) break;
             ancestors.add(prev);
             cursor = prev.replySeq();
             hops++;
@@ -550,7 +558,7 @@ public class ChatAskAiService {
         candidateSeqs.add(target.seq());
         if (target.replySeq() != null && target.replySeq() > joinedSeq) {
             ContextMessage parent = asks.findContextMessage(roomId, target.replySeq(), joinedSeq);
-            if (parent != null && !parent.recalled()) {
+            if (parent != null && !parent.recalled() && !parent.deleted()) {
                 candidateSeqs.add(parent.seq());
             }
         }
@@ -582,7 +590,7 @@ public class ChatAskAiService {
     }
 
     private static String extractText(ContextMessage msg) {
-        if (msg == null || msg.recalled()) return "";
+        if (msg == null || msg.recalled() || msg.deleted()) return "";
         if (StringUtils.hasText(msg.body())) return msg.body().strip();
         if (StringUtils.hasText(msg.richBody())) {
             String stripped = HTML_TAG.matcher(msg.richBody()).replaceAll(" ");

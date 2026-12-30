@@ -57,7 +57,7 @@ public interface ConversationDailyArchiveMapper {
             LEFT JOIN im_message_attachment f ON f.room_id=m.room_id AND f.seq=m.seq
             WHERE r.direct_key=#{directKey} AND NOT r.dissolved
               AND NOT EXISTS (SELECT 1 FROM im_participant p WHERE p.room_id=r.id AND p.member_id NOT IN ('wg','wd'))
-              AND m.sender_id IN ('wg','wd') AND m.bot_id IS NULL AND NOT m.recalled
+              AND m.sender_id IN ('wg','wd') AND m.bot_id IS NULL AND NOT m.recalled AND NOT m.deleted
               AND m.created_at>=#{start} AND m.created_at<#{end}
             ORDER BY m.seq, f.idx
             """)
