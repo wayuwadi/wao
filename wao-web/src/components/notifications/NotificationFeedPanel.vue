@@ -584,10 +584,10 @@ defineExpose({
   color: var(--wao-text);
 }
 .source-pill.active {
-  border-color: var(--wao-primary-line);
-  background: var(--wao-primary-soft);
-  color: var(--wao-primary-text);
-  font-weight: var(--wao-weight-heading);
+  border-color: var(--wao-line-strong);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  font-weight: 500;
 }
 .orca-priority-slot.is-focused {
   border-bottom: 1px solid var(--wao-divider);

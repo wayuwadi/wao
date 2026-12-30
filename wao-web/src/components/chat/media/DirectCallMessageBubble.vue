@@ -309,14 +309,16 @@ function openVoiceRecordings() {
 <style scoped>
 .dc-bubble {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+  row-gap: 4px;
+  max-width: 100%;
   min-height: 24px;
   color: var(--wao-text);
   font-size: var(--wao-font-body);
   font-weight: 500;
   line-height: 1.4;
-  white-space: nowrap;
 }
 
 .dc-bubble.is-canceled {
@@ -346,6 +348,7 @@ function openVoiceRecordings() {
 
 .dc-label {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .dc-icon {
@@ -385,9 +388,11 @@ function openVoiceRecordings() {
 
 .dc-ended-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  margin-left: 4px;
+  row-gap: 4px;
+  max-width: 100%;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.16s ease;

@@ -278,6 +278,9 @@
   --wao-dm-stage-control-line: rgba(255, 255, 255, 0.18);
   --wao-dm-stage-active-bg: rgba(255, 255, 255, 0.94);
   --wao-dm-stage-active-text: #11141c;
+  --wao-dm-stage-segment-active-bg: rgba(255, 255, 255, 0.16);
+  --wao-dm-stage-segment-active-line: rgba(255, 255, 255, 0.24);
+  --wao-dm-stage-segment-active-text: #ffffff;
   --wao-dm-stage-shadow: 0 2px 10px rgba(16, 18, 28, 0.12);
   --wao-dm-strip-bg: var(--wao-bg-sub);
   --wao-dm-tile-bg: #1b202b;
@@ -1697,6 +1700,9 @@
   --wao-dm-stage-control-line: rgba(112, 198, 255, 0.28);
   --wao-dm-stage-active-bg: #3ce6ff;
   --wao-dm-stage-active-text: #050914;
+  --wao-dm-stage-segment-active-bg: rgba(60, 230, 255, 0.18);
+  --wao-dm-stage-segment-active-line: rgba(60, 230, 255, 0.42);
+  --wao-dm-stage-segment-active-text: #edf4ff;
   --wao-dm-stage-shadow: 0 0 0 1px rgba(60, 230, 255, 0.12), 0 4px 18px rgba(3, 8, 22, 0.5);
   --wao-dm-tile-bg: #0f1830;
   --wao-dm-tile-line: rgba(60, 230, 255, 0.28);
@@ -1889,6 +1895,8 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #f6fbfa;
   --wao-weread-quote-line: #cde5e1;
+  --wao-weread-mark-bg: #fce8bd;
+  --wao-weread-mark-fg: #1f2329;
 
   /* 合规语音朗读迷你播放器与朗读句高亮语义令牌（浅色） */
   --wao-speech-bg: rgba(255, 255, 255, 0.96);
@@ -2002,6 +2010,8 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #142628;
   --wao-weread-quote-line: #244c4d;
+  --wao-weread-mark-bg: #45351a;
+  --wao-weread-mark-fg: #fde68a;
 
   /* 合规语音朗读迷你播放器与朗读句高亮语义令牌（标准深色） */
   --wao-speech-bg: rgba(31, 34, 42, 0.96);
@@ -2115,6 +2125,8 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #0d202c;
   --wao-weread-quote-line: rgba(94, 242, 197, 0.32);
+  --wao-weread-mark-bg: #123c4e;
+  --wao-weread-mark-fg: #d9fbff;
 
   /* 合规语音朗读迷你播放器与朗读句高亮语义令牌（夜幕赛博深色） */
   --wao-speech-bg: rgba(16, 24, 48, 0.96);

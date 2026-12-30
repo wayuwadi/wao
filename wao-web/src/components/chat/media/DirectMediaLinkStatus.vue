@@ -211,12 +211,25 @@ function toggleDiag() {
         >连接诊断</span>
       </button>
     </span>
-    <WaoPopover v-if="diagOpen && diagButton" :anchor="diagButton" width="300px" @close="diagOpen = false">
+    <WaoPopover
+      v-if="diagOpen && diagButton"
+      :anchor="diagButton"
+      width="300px"
+      :align-start="props.align === 'start'"
+      @close="diagOpen = false"
+    >
       <div class="dm-diag dm-ui" role="group" aria-label="连接诊断" data-testid="dm-diag">
         <div class="dm-diag-head">
           <strong>连接诊断</strong>
           <span :class="`is-${phase}`">{{ PHASE_NAME[phase] }}</span>
         </div>
+        <p
+          v-if="phase === 'reconnecting'"
+          class="dm-diag-note"
+          data-testid="dm-diag-reconnecting-note"
+        >
+          正在恢复媒体链路，重连后自动恢复统计
+        </p>
         <dl v-if="isLiveKit" class="dm-diag-list" data-testid="dm-diag-livekit">
           <div><dt>传输架构</dt><dd data-testid="dm-diag-arch">LiveKit SFU</dd></div>
           <div><dt>房间状态</dt><dd data-testid="dm-diag-room-state">{{ liveKitRoomStateText }}</dd></div>
@@ -393,6 +406,13 @@ function toggleDiag() {
   color: var(--wao-text-2);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.dm-diag-note {
+  margin: 0;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.5;
 }
 
 .dm-diag-advice {

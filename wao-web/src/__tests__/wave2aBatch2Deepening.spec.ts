@@ -233,7 +233,12 @@ describe('Wave 2A Batch 2 闭环深化', () => {
                   chapterUid: 2,
                   chapterTitle: '第二章 杠杆点',
                   items: [
-                    { id: 'n2', markText: '改变系统目标是最高杠杆点', thoughtText: '', createdAt: '2026-12-30' },
+                    {
+                      id: 'n2',
+                      markText: '改变系统目标是最高杠杆点 <img src=x onerror=alert(1)>',
+                      thoughtText: '杠杆点需要结合实践复盘',
+                      createdAt: '2026-12-30',
+                    },
                   ],
                 },
               ],
@@ -272,13 +277,23 @@ describe('Wave 2A Batch 2 闭环深化', () => {
     await flushPromises()
     expect(httpGetSpy).toHaveBeenCalled()
 
-    // 3a. 书内笔记即时关键词搜索
+    // 3a. 书内笔记即时关键词搜索 + XSS 安全 <mark> 高亮（划线正文与想法文本）
     expect(wrapper.findAll('[data-testid="weread-note-item"]')).toHaveLength(2)
     await wrapper.find('[data-testid="weread-note-search-input"]').setValue('杠杆点')
     expect(wrapper.findAll('[data-testid="weread-note-item"]')).toHaveLength(1)
     expect(wrapper.find('[data-testid="weread-note-search-count"]').text()).toContain('命中 1 / 2 条')
+    const marks = wrapper.findAll('[data-testid="weread-note-mark"]')
+    expect(marks).toHaveLength(2)
+    expect(marks[0]!.element.tagName).toBe('MARK')
+    expect(marks[0]!.text()).toBe('杠杆点')
+    expect(marks[1]!.text()).toBe('杠杆点')
+    // XSS 安全校验：原文含 <img onerror=...> 时绝不注入真实 img DOM 节点
+    await wrapper.find('[data-testid="weread-note-search-input"]').setValue('<img src=x')
+    expect(wrapper.find('[data-testid="weread-note-quote"] img').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="weread-note-mark"]').text()).toBe('<img src=x')
     await wrapper.find('[data-testid="weread-note-search-clear"]').trigger('click')
     expect(wrapper.findAll('[data-testid="weread-note-item"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="weread-note-mark"]')).toHaveLength(0)
 
     // 3b. 整章存小记 & 全书存小记
     await wrapper.find('[data-testid="weread-save-chapter-notes-btn"]').trigger('click')
@@ -387,7 +402,8 @@ describe('Wave 2A Batch 2 闭环深化', () => {
       },
     })
 
-    // 默认全部来源：4 条事件 + Orca 桶 + 未读聊天条
+    // 默认全部来源：4 条事件 + Orca 桶 + 未读聊天条，且无多余「5 项来源筛选」标题文案
+    expect(wrapper.text()).not.toContain('5 项来源筛选')
     expect(wrapper.findAll('.event-row')).toHaveLength(4)
     expect(wrapper.find('[data-testid="mock-orca-bucket"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-unread-strip"]').exists()).toBe(true)

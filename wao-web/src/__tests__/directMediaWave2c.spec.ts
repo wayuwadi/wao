@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/directMedia'
 import DirectCallMessageBubble from '@/components/chat/media/DirectCallMessageBubble.vue'
+import DirectMediaLinkStatus from '@/components/chat/media/DirectMediaLinkStatus.vue'
 import DirectMediaScreenStage from '@/components/chat/media/DirectMediaScreenStage.vue'
 import DirectMediaSignal from '@/components/chat/media/DirectMediaSignal.vue'
 import { useConversations } from '@/stores/conversations'
@@ -190,7 +191,33 @@ describe('Wave 2C：LiveKit 看屏轻标注、画质热切换、质量灯与通�
     })
     expect(reconnecting.get('[data-testid="dm-quality-lamp"]').attributes('data-lamp')).toBe('reconnecting')
     expect(reconnecting.get('[data-testid="dm-signal-card"]').text()).toContain('重连中')
+    expect(reconnecting.get('[data-testid="dm-signal-reconnecting-note"]').text()).toContain(
+      '正在恢复媒体链路，重连后自动恢复统计',
+    )
     reconnecting.unmount()
+  })
+
+  it('Wave 3A：重连态诊断浮卡补充 12px 弱色说明，且 align=start 透传给 WaoPopover 避让实时角标', async () => {
+    const store = setupScreenStage('me')
+    store.connection = 'reconnecting'
+    const wrapper = mount(DirectMediaLinkStatus, {
+      props: { tone: 'dark', align: 'start' },
+      global: {
+        stubs: {
+          WaoPopover: {
+            props: ['alignStart', 'width'],
+            template: '<div data-testid="stub-popover" :data-align-start="String(alignStart)"><slot /></div>',
+          },
+        },
+      },
+    })
+    await wrapper.get('[data-testid="dm-diag-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="stub-popover"]').attributes('data-align-start')).toBe('true')
+    expect(wrapper.get('[data-testid="dm-diag-reconnecting-note"]').text()).toContain(
+      '正在恢复媒体链路，重连后自动恢复统计',
+    )
+    wrapper.unmount()
   })
 
   it('DirectCallMessageBubble 仅在 status===ended 展示「记待办 / 录音纪要」微按钮，预填标题并挂接原消息', async () => {
@@ -233,7 +260,9 @@ describe('Wave 2C：LiveKit 看屏轻标注、画质热切换、质量灯与通�
         },
       },
     })
-    expect(ended.find('[data-testid="direct-call-ended-actions"]').exists()).toBe(true)
+    const endedActions = ended.get('[data-testid="direct-call-ended-actions"]')
+    expect(endedActions.classes()).toContain('dc-ended-actions')
+    expect(ended.get('[data-testid="direct-call-bubble"]').classes()).toContain('dc-bubble')
 
     await ended.get('[data-testid="direct-call-action-todo"]').trigger('click')
     await flushPromises()

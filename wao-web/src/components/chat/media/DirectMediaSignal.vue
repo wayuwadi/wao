@@ -110,6 +110,22 @@ const details = computed(() =>
     : [],
 )
 
+const statusHint = computed(() => {
+  if (props.status === 'connected') return ''
+  if (props.status === 'reconnecting' || props.phase === 'reconnecting') {
+    return '正在恢复媒体链路，重连后自动恢复统计'
+  }
+  if (
+    props.status === 'failed' ||
+    props.phase === 'failed' ||
+    props.phase === 'disconnected' ||
+    props.phase === 'nat-failed'
+  ) {
+    return '媒体链路已中断，可点击重试连接恢复通话'
+  }
+  return '正在建立媒体链路，连通后显示实时统计'
+})
+
 function togglePinned() {
   pinned.value = !pinned.value
 }
@@ -179,6 +195,9 @@ onBeforeUnmount(() => {
       <span v-for="item in details" :key="item.label" class="dm-signal-row">
         <span>{{ item.label }}</span>
         <span>{{ item.value }}</span>
+      </span>
+      <span v-if="statusHint" class="dm-signal-note" data-testid="dm-signal-reconnecting-note">
+        {{ statusHint }}
       </span>
     </span>
   </span>
@@ -293,7 +312,7 @@ onBeforeUnmount(() => {
 .dm-signal-card {
   position: absolute;
   top: calc(100% + 8px);
-  left: -8px;
+  left: 0;
   right: auto;
   z-index: 40;
   display: none;
@@ -314,7 +333,7 @@ onBeforeUnmount(() => {
 
 .dm-signal.align-end .dm-signal-card {
   left: auto;
-  right: -8px;
+  right: 0;
 }
 
 .dm-signal.place-above .dm-signal-card {
@@ -363,6 +382,15 @@ onBeforeUnmount(() => {
 .dm-signal-row > span:last-child {
   color: var(--wao-text-2);
   font-variant-numeric: tabular-nums;
+}
+
+.dm-signal-note {
+  margin-top: 2px;
+  max-width: 220px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
+  white-space: normal;
 }
 
 .dm-signal:hover .dm-signal-card,
