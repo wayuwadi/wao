@@ -898,19 +898,19 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(own.waitForExistence(timeout: 6))
         own.press(forDuration: 1)
 
-        let sheet = app.otherElements["messageActionSheet"]
-        XCTAssertTrue(sheet.waitForExistence(timeout: 4))
+        let sheet = app.descendants(matching: .any)["messageActionSheet"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 6))
         let copyBtn = app.buttons["复制文字"]
         let recallBtn = app.buttons["撤回消息"]
-        XCTAssertTrue(copyBtn.exists)
-        XCTAssertTrue(recallBtn.exists)
-        // Copy sits in the top 4-card row, destructive recall sits below in the grouped management list
+        XCTAssertTrue(copyBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(recallBtn.waitForExistence(timeout: 4))
+        // Copy sits above destructive recall in the grouped management list
         XCTAssertLessThan(copyBtn.frame.minY, recallBtn.frame.minY)
 
         snapshot("MessageActionSheet")
         copyBtn.tap()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["已复制文字"].waitForExistence(timeout: 4))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 4))
 
         // Quick reaction bar adds reaction in 1 tap
         own.press(forDuration: 1)
@@ -1976,6 +1976,80 @@ final class WAOFlowTests: XCTestCase {
         saveShot("03-quick-reactions-top3.png")
 
         app.terminate()
+    }
+
+    func testW1DavinciP1P2PolishSpotcheck() {
+        let spotcheckDir = ProcessInfo.processInfo.environment["WAO_W1_POLISH_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !spotcheckDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: spotcheckDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        // 01: TodoDetailSheet with L3 guide-line fix (no dangling col-0 line), unobstructed 44pt drag handle, deepened L2/L3 & hint text
+        let detailApp = launch(
+            "-todoTickTickFixture",
+            "-openTabTodos",
+            "-todoOpenDetail",
+            account: fixtureAccount + "-w1-polish-detail"
+        )
+        XCTAssertTrue(detailApp.buttons["closeTodoDetail"].waitForExistence(timeout: 8))
+        XCTAssertTrue(detailApp.descendants(matching: .any)["subtaskDragHandle-s2-2-1"].waitForExistence(timeout: 6))
+        XCTAssertFalse(detailApp.buttons["移除子任务"].exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("01-todo-detail-guide-and-drag.png")
+        detailApp.terminate()
+
+        // 02: PhoneTodosView expanded list with deepened L2/L3 contrast, divider after last subtask, and >=12pt undo capsule clearance
+        let listApp = launch(
+            "-todoTickTickFixture",
+            "-openTabTodos",
+            "-todoExpandAll",
+            "-todoPreviewUndo",
+            account: fixtureAccount + "-w1-polish-list"
+        )
+        XCTAssertTrue(listApp.buttons["同步 Q1 研发排期与人天基线"].waitForExistence(timeout: 8))
+        XCTAssertTrue(listApp.descendants(matching: .any)["todoUndoCapsule"].waitForExistence(timeout: 6))
+        XCTAssertEqual(listApp.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("02-todo-list-contrast-and-divider.png")
+        listApp.terminate()
+
+        // 03 & 04: InboxView 46pt self-chat alignment + MessageActionSheet unified active icons & deepened 「常用」 label
+        let chatApp = launch(account: fixtureAccount + "-w1-polish-chat")
+        let selfEntry = chatApp.buttons["selfChatEntry"]
+        XCTAssertTrue(selfEntry.waitForExistence(timeout: 8))
+        XCTAssertTrue(chatApp.buttons["room-chat"].waitForExistence(timeout: 6))
+        XCTAssertEqual(chatApp.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("04-inbox-self-chat-aligned.png")
+
+        tap(chatApp.buttons["room-chat"])
+        let own = chatApp.staticTexts["好呀，下午两点在河边见吧。"]
+        XCTAssertTrue(own.waitForExistence(timeout: 6))
+
+        own.press(forDuration: 1.0)
+        tap(chatApp.buttons["messageAction-collect"])
+        XCTAssertTrue(chatApp.buttons["messageAction-collect"].waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.35)
+
+        own.press(forDuration: 1.0)
+        tap(chatApp.buttons["messageAction-note"])
+        XCTAssertTrue(chatApp.buttons["messageAction-note"].waitForNonExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.4)
+
+        own.press(forDuration: 1.0)
+        let sheet = chatApp.descendants(matching: .any)["messageActionSheet"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 6))
+        XCTAssertTrue(chatApp.buttons["取消转待办"].waitForExistence(timeout: 5))
+        XCTAssertTrue(chatApp.buttons["取消转小记"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("03-inbox-and-action-sheet-aligned.png")
+
+        chatApp.terminate()
     }
 }
 #endif

@@ -318,6 +318,6 @@ enum DirectCallColorTokens {
     static let captionInk: (r: Int, g: Int, b: Int) = (78, 86, 102)
     /// Conversation list active call preview "[视频通话中]" (#15803D: 5.01:1 on white, 4.70:1 on pinned row)
     static let activePreviewInk: (r: Int, g: Int, b: Int) = (21, 128, 61)
-    /// Soft emerald live status dot (#16A34A)
-    static let liveDotGreen: (r: Int, g: Int, b: Int) = (22, 163, 74)
+    /// Deep emerald live status dot (#15803D: 5.01:1 on white, 3.89:1 on outgoing #DEE1F3)
+    static let liveDotGreen: (r: Int, g: Int, b: Int) = (21, 128, 61)
 }

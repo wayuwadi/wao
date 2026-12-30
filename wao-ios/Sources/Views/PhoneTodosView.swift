@@ -524,7 +524,7 @@ struct PhoneTodosView: View {
     private func undoCapsuleOverlay(_ banner: TodoUndoBanner) -> some View {
         VStack {
             Spacer()
-            HStack {
+            HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Image(systemName: "checkmark.circle.fill")
@@ -577,10 +577,10 @@ struct PhoneTodosView: View {
                 .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
                 .accessibilityIdentifier("todoUndoCapsule")
 
-                Spacer().frame(width: 72) // Safe clearance for 54pt '+' FAB
+                Spacer().frame(width: 68) // 54pt '+' FAB + 14pt (>= 12pt) clean clearance
             }
             .padding(.leading, 16)
-            .padding(.trailing, 12)
+            .padding(.trailing, 20)
             .padding(.bottom, 22)
         }
     }
@@ -942,7 +942,8 @@ struct PhoneTodosView: View {
                 .listRowBackground(TodoTheme.cardBackground)
 
             if !collapsed {
-                ForEach(treeNodes) { node in
+                ForEach(Array(treeNodes.enumerated()), id: \.element.id) { index, node in
+                    let followedByRootTask = index + 1 < treeNodes.count && treeNodes[index + 1].depth == 0
                     switch node {
                     case .task(let row, let depth, let orphanParentTitle, let childDone, let childTotal, let isExpanded, let isLastSibling, let ancestorLines):
                         let pending = pendingIds.contains(row.id)
@@ -979,7 +980,11 @@ struct PhoneTodosView: View {
                         )
                         .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 14))
                         .listRowBackground(TodoTheme.cardBackground)
-                        .listRowSeparator(depth > 0 ? .hidden : .visible)
+                        .listRowSeparator(depth == 0 ? .visible : .hidden, edges: .top)
+                        .listRowSeparator(
+                            (depth == 0 && !isExpanded) || (depth > 0 && followedByRootTask) ? .visible : .hidden,
+                            edges: .bottom
+                        )
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 deleteCandidate = row
@@ -994,7 +999,7 @@ struct PhoneTodosView: View {
                                 } label: {
                                     Label("优先级", systemImage: "flag.fill")
                                 }
-                                .tint(.orange)
+                                .tint(TodoTheme.swipePriorityAmber)
 
                                 Button {
                                     moveProjectTask = row
@@ -1053,7 +1058,8 @@ struct PhoneTodosView: View {
                         )
                         .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 14))
                         .listRowBackground(TodoTheme.cardBackground)
-                        .listRowSeparator(.hidden)
+                        .listRowSeparator(.hidden, edges: .top)
+                        .listRowSeparator(followedByRootTask ? .visible : .hidden, edges: .bottom)
                     }
                 }
             }

@@ -33,17 +33,30 @@ enum DirectCallBubblePalette {
 /// soft gentle breathing halo during live active calls.
 private struct DirectCallLiveDot: View {
     let animate: Bool
+    var onTintedBubble: Bool = false
     @State private var pulse = false
 
     var body: some View {
         ZStack {
             Circle()
-                .fill(DirectCallBubblePalette.liveDotGreen.opacity(animate ? (pulse ? 0.08 : 0.22) : 0.16))
+                .fill(
+                    DirectCallBubblePalette.liveDotGreen.opacity(
+                        animate
+                            ? (pulse ? 0.08 : (onTintedBubble ? 0.14 : 0.20))
+                            : (onTintedBubble ? 0.13 : 0.16)
+                    )
+                )
                 .frame(width: 12, height: 12)
                 .scaleEffect(animate && pulse ? 1.18 : 1.0)
             Circle()
                 .fill(DirectCallBubblePalette.liveDotGreen)
                 .frame(width: 6.5, height: 6.5)
+                .overlay {
+                    if onTintedBubble {
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.68), lineWidth: 0.75)
+                    }
+                }
         }
         .frame(width: 12, height: 12)
         .onAppear {
@@ -115,7 +128,7 @@ struct DirectCallBubbleView: View {
         if record.status == .active {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 0) {
-                    DirectCallLiveDot(animate: animateLiveDot)
+                    DirectCallLiveDot(animate: animateLiveDot, onTintedBubble: mine)
                     Spacer().frame(width: 7)
                     Text(record.bubblePrimaryText(now: now))
                         .font(.callout.weight(.medium))

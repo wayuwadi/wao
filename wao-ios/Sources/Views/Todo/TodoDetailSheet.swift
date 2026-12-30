@@ -31,7 +31,13 @@ struct TodoDetailSheet: View {
     // Drag-and-drop state for sibling subtasks & independent child tasks
     @State private var draggingSubId: String?
     @State private var draggingChildTaskId: String?
+    @State private var swipedSubtaskId: String?
     @State private var localNotice: String?
+
+    // 4-second undo capsule for swipe-deleted subtasks (PR #414 P1-2)
+    @State private var subtaskUndoBanner: TodoSubtaskUndoBanner?
+    @State private var subtaskUndoProgress: CGFloat = 1.0
+    @State private var subtaskUndoTask: Task<Void, Never>?
 
     private enum AutoSaveStatus: Equatable {
         case idle
@@ -127,7 +133,8 @@ struct TodoDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            ZStack(alignment: .bottom) {
+                ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let problem {
                         ErrorBanner(message: problem)
@@ -195,6 +202,13 @@ struct TodoDetailSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(TodoTheme.pageBackground)
+
+                if let banner = subtaskUndoBanner {
+                    subtaskUndoOverlay(banner)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .zIndex(10)
+                }
+            }
             .navigationTitle(draft.version == nil ? "新建待办" : "待办详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -223,6 +237,7 @@ struct TodoDetailSheet: View {
         }
         .onDisappear {
             debounceTask?.cancel()
+            subtaskUndoTask?.cancel()
             if hasUnsavedChanges && !deleting && !draft.title.trimmed.isEmpty {
                 let snapshot = draft
                 let ws = space
@@ -694,7 +709,7 @@ struct TodoDetailSheet: View {
                 if !currentSubs.isEmpty {
                     Text(canDrag ? "长按右侧手柄可排序" : "离线暂不可拖拽排序")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(TodoTheme.hintInk)
                 }
             }
 
@@ -732,12 +747,25 @@ struct TodoDetailSheet: View {
         let metrics = TodoHierarchyMetrics.forDepth(visualDepth)
         let isDragging = draggingSubId == node.id
 
+        let dragHandle = Image(systemName: "line.3.horizontal")
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(canDrag ? Color(.systemGray2) : Color(.systemGray4))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !space.network.isOnline {
+                    showLocalNotice("离线状态下暂不支持拖拽排序，请联网后重试")
+                }
+            }
+            .accessibilityLabel("拖拽排序手柄")
+            .accessibilityIdentifier("subtaskDragHandle-\(node.id)")
+
         let rowContent = HStack(alignment: .center, spacing: 6) {
             TodoCheckbox(
                 done: node.subtask.done,
                 priority: TodoPriority.from(node.subtask.pr),
                 size: visualDepth == 0 ? 17 : 15,
-                hitSize: 26
+                hitSize: 28
             ) {
                 toggleSubtask(id: node.id)
             }
@@ -748,60 +776,61 @@ struct TodoDetailSheet: View {
                     weight: visualDepth == 0 ? .medium : .regular
                 ))
                 .foregroundStyle(
-                    node.subtask.done
-                        ? .secondary
-                        : (visualDepth >= 2 ? .secondary : .primary)
+                    TodoTheme.detailSubtaskTitleColor(forVisualDepth: visualDepth, done: node.subtask.done)
                 )
                 .strikethrough(node.subtask.done)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .multilineTextAlignment(.leading)
 
-            Button {
-                removeSubtask(id: node.id)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color(.systemGray3))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("移除子任务")
-
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(canDrag ? Color(.systemGray2) : Color(.systemGray4))
-                .frame(width: 24, height: 26)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if !space.network.isOnline {
-                        showLocalNotice("离线状态下暂不支持拖拽排序，请联网后重试")
+            if canDrag {
+                dragHandle
+                    .onDrag {
+                        swipedSubtaskId = nil
+                        draggingSubId = node.id
+                        TodoHaptics.lightTap()
+                        return NSItemProvider(object: node.id as NSString)
                     }
-                }
-                .accessibilityLabel("拖拽排序手柄")
-                .accessibilityIdentifier("subtaskDragHandle-\(node.id)")
+            } else {
+                dragHandle
+            }
         }
         .padding(.leading, CGFloat(metrics.indent))
-        .padding(.vertical, 5)
+        .frame(minHeight: 44)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isDragging ? Color.wao.opacity(0.08) : Color.clear)
+                .fill(isDragging ? Color.wao.opacity(0.08) : TodoTheme.cardBackground)
         )
         .overlay(alignment: .leading) {
             TodoTreeGuideLines(
                 depth: visualDepth,
                 isLastSibling: node.isLastSibling,
                 ancestorLines: node.ancestorLines,
-                branchY: 18
+                branchY: 22
             )
+        }
+
+        let swipeableRow = SubtaskSwipeToDeleteRow(
+            isOpen: Binding(
+                get: { swipedSubtaskId == node.id },
+                set: { open in
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                        swipedSubtaskId = open ? node.id : (swipedSubtaskId == node.id ? nil : swipedSubtaskId)
+                    }
+                }
+            ),
+            onDelete: {
+                removeSubtaskWithUndo(id: node.id)
+            }
+        ) {
+            rowContent
+        }
+        .accessibilityAction(named: "删除子任务") {
+            removeSubtaskWithUndo(id: node.id)
         }
 
         return Group {
             if canDrag {
-                rowContent
-                    .onDrag {
-                        draggingSubId = node.id
-                        TodoHaptics.lightTap()
-                        return NSItemProvider(object: node.id as NSString)
-                    }
+                swipeableRow
                     .onDrop(
                         of: [UTType.text],
                         delegate: SubtaskReorderDropDelegate(
@@ -813,9 +842,65 @@ struct TodoDetailSheet: View {
                         )
                     )
             } else {
-                rowContent
+                swipeableRow
             }
         }
+    }
+
+    private func subtaskUndoOverlay(_ banner: TodoSubtaskUndoBanner) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "trash.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.96, green: 0.56, blue: 0.45))
+
+                Text("已删除子任务《\(banner.title)》")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 1, height: 14)
+
+                Button {
+                    restoreDeletedSubtask(banner)
+                } label: {
+                    Text("撤回")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(Color(red: 0.62, green: 0.69, blue: 1.0))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("subtaskUndoButton")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(Color.wao.opacity(0.85))
+                    .frame(width: max(0, geo.size.width * subtaskUndoProgress), height: 2.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 2.5)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(red: 0.12, green: 0.13, blue: 0.17).opacity(0.92))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+        )
+        .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .accessibilityIdentifier("subtaskUndoCapsule")
     }
 
     // MARK: - Independent Child Tasks Card (PUT /api/tasks/{id}/children/order)
@@ -1048,12 +1133,54 @@ struct TodoDetailSheet: View {
         markDirtyAndScheduleSave()
     }
 
-    private func removeSubtask(id: String) {
-        var list = draft.subs ?? []
+    private func removeSubtaskWithUndo(id: String) {
+        let previousSubs = draft.subs ?? []
+        guard let target = previousSubs.first(where: { $0.id == id }) else { return }
+        var list = previousSubs
         list.removeAll { $0.id == id }
-        draft.subs = list
-        draft.subsModified = true
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            swipedSubtaskId = nil
+            draft.subs = list
+            draft.subsModified = true
+        }
         markDirtyAndScheduleSave()
+        TodoHaptics.lightTap()
+        triggerSubtaskUndoBanner(deletedId: id, title: target.text, previousSubs: previousSubs)
+    }
+
+    private func triggerSubtaskUndoBanner(deletedId: String, title: String, previousSubs: [TodoSubtask]) {
+        subtaskUndoTask?.cancel()
+        let banner = TodoSubtaskUndoBanner(
+            deletedSubtaskId: deletedId,
+            title: title,
+            previousSubs: previousSubs
+        )
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            subtaskUndoBanner = banner
+            subtaskUndoProgress = 1.0
+        }
+        withAnimation(.linear(duration: banner.duration)) {
+            subtaskUndoProgress = 0.0
+        }
+        subtaskUndoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(banner.duration))
+            guard !Task.isCancelled, subtaskUndoBanner?.id == banner.id else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                subtaskUndoBanner = nil
+            }
+        }
+    }
+
+    private func restoreDeletedSubtask(_ banner: TodoSubtaskUndoBanner) {
+        subtaskUndoTask?.cancel()
+        subtaskUndoTask = nil
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            subtaskUndoBanner = nil
+            draft.subs = banner.previousSubs
+            draft.subsModified = true
+        }
+        markDirtyAndScheduleSave()
+        TodoHaptics.lightTap()
     }
 
     private func appendSubtask() {
@@ -1192,6 +1319,61 @@ struct TodoDetailSheet: View {
         await onDeleted(draft.id)
         try? space.drafts.keep(draft, discard: true)
         dismiss()
+    }
+}
+
+private struct SubtaskSwipeToDeleteRow<Content: View>: View {
+    @Binding var isOpen: Bool
+    let onDelete: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var dragOffset: CGFloat = 0
+    private let actionWidth: CGFloat = 72
+
+    private var effectiveOffset: CGFloat {
+        let base: CGFloat = isOpen ? -actionWidth : 0
+        return min(0, max(-actionWidth - 24, base + dragOffset))
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Text("删除")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: actionWidth, height: 40)
+                        .background(Color.red, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除子任务")
+            }
+            .opacity(effectiveOffset < -4 ? 1 : 0)
+
+            content()
+                .offset(x: effectiveOffset)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 18, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.25 else { return }
+                            dragOffset = value.translation.width
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let projected = (isOpen ? -actionWidth : 0) + dx
+                            dragOffset = 0
+                            if projected < -actionWidth * 0.5 {
+                                isOpen = true
+                            } else {
+                                isOpen = false
+                            }
+                        }
+                )
+        }
+        .clipped()
     }
 }
 

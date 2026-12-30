@@ -80,6 +80,78 @@ struct TodoTickTickBatch1Tests {
         #expect(tree[6].depth == 0 && tree[6].effectiveParentId == nil)
     }
 
+    @Test func detailSubtaskAncestorLinesDoNotDrawDanglingColumnZeroLineAfterClosedBranch() {
+        // Mirrors TodoDetailSheet fixture: s2 has sibling s3, s2-2 is the LAST child of s2,
+        // and s2-2-1 is nested under s2-2. Because s2 is at depth 0 (no outer rail in detail view)
+        // and s2-2 already closed the column-0 branch, s2-2-1 must have ancestorLines == [false].
+        let subs = [
+            TodoSubtask(id: "s1", text: "第一项", done: true, parentId: nil),
+            TodoSubtask(id: "s2", text: "第二项", done: false, parentId: nil),
+            TodoSubtask(id: "s2-1", text: "第二项子 1", done: true, parentId: "s2"),
+            TodoSubtask(id: "s2-2", text: "第二项子 2（末项）", done: false, parentId: "s2"),
+            TodoSubtask(id: "s2-2-1", text: "孙子项", done: false, parentId: "s2-2"),
+            TodoSubtask(id: "s3", text: "第三项", done: false, parentId: nil)
+        ]
+
+        let detailTree = TodoHierarchy.buildSubtaskTree(subs)
+        let byId = Dictionary(uniqueKeysWithValues: detailTree.map { ($0.id, $0) })
+        #expect(byId["s2"]?.depth == 0)
+        #expect(byId["s2"]?.ancestorLines == [])
+        #expect(byId["s2"]?.rootHasMoreSiblings == true)
+        #expect(byId["s2-1"]?.depth == 1)
+        #expect(byId["s2-1"]?.isLastSibling == false)
+        #expect(byId["s2-1"]?.ancestorLines == [])
+        #expect(byId["s2-2"]?.depth == 1)
+        #expect(byId["s2-2"]?.isLastSibling == true)
+        #expect(byId["s2-2"]?.ancestorLines == [])
+        #expect(byId["s2-2-1"]?.depth == 2)
+        #expect(byId["s2-2-1"]?.isLastSibling == true)
+        #expect(byId["s2-2-1"]?.ancestorLines == [false])
+        #expect(byId["s2-2-1"]?.rootHasMoreSiblings == true)
+
+        // Meanwhile in PhoneTodosView (where s2 is at list depth 1 under parent task),
+        // s2-2-1 is at list depth 3: column-0 continues to s3 (true), column-1 closed at s2-2 (false).
+        let parent = makeTask(id: "p1", title: "父任务", subs: subs)
+        let sectionTree = TodoHierarchy.buildSectionTree(
+            sectionTasks: [parent],
+            allTasks: [parent],
+            expandedTaskIds: ["p1"]
+        )
+        let grandchild = sectionTree.first { $0.id == "sub:p1:s2-2-1" }
+        if case .subtask(_, _, let depth, let isLast, let ancestors) = grandchild {
+            #expect(depth == 3)
+            #expect(isLast == true)
+            #expect(ancestors == [true, false])
+        } else {
+            Issue.record("Expected s2-2-1 in expanded section tree")
+        }
+    }
+
+    @Test func subtaskUndoBannerAndLightModeColorTokensMeetWCAGAA() {
+        let originalSubs = [
+            TodoSubtask(id: "a", text: "子任务 A", done: false),
+            TodoSubtask(id: "b", text: "子任务 B", done: false)
+        ]
+        let banner = TodoSubtaskUndoBanner(
+            deletedSubtaskId: "a",
+            title: "子任务 A",
+            previousSubs: originalSubs
+        )
+        #expect(banner.duration == 4.0)
+        #expect(banner.previousSubs == originalSubs)
+
+        let white = TodoColorTokens.cardBackground
+        let l2Ratio = ChatSemanticColor.wcagContrastRatio(foreground: TodoColorTokens.l2TitleInk, background: white)
+        let l3Ratio = ChatSemanticColor.wcagContrastRatio(foreground: TodoColorTokens.l3TitleInk, background: white)
+        let hintRatio = ChatSemanticColor.wcagContrastRatio(foreground: TodoColorTokens.hintInk, background: white)
+        let placeholderRatio = ChatSemanticColor.wcagContrastRatio(foreground: TodoColorTokens.placeholderInk, background: white)
+        #expect(l2Ratio >= 7.0)
+        #expect(l3Ratio >= 4.5)
+        #expect(hintRatio >= 4.5)
+        #expect(placeholderRatio >= 4.5)
+        #expect(TodoColorTokens.swipePriorityAmber == (217, 119, 6))
+    }
+
     @Test func sectionTreeNestsIndependentChildrenAndLabelsOrphans() {
         let parent = makeTask(
             id: "p1",

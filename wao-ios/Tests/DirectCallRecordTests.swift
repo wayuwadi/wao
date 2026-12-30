@@ -498,5 +498,18 @@ struct DirectCallRecordTests {
         )
         #expect(activePreviewOnWhite >= 4.5)
         #expect(activePreviewOnPinned >= 4.5)
+
+        // PR #401 P2-5: Active live dot deepened to #15803D for clean contrast on #DEE1F3 outgoing bubble
+        #expect(DirectCallColorTokens.liveDotGreen == (21, 128, 61))
+        let liveDotOnOutgoing = ChatSemanticColor.wcagContrastRatio(
+            foreground: DirectCallColorTokens.liveDotGreen,
+            background: outgoingBg
+        )
+        let liveDotOnIncoming = ChatSemanticColor.wcagContrastRatio(
+            foreground: DirectCallColorTokens.liveDotGreen,
+            background: incomingBg
+        )
+        #expect(liveDotOnOutgoing >= 3.5)
+        #expect(liveDotOnIncoming >= 4.5)
     }
 }
