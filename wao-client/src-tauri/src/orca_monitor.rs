@@ -35,7 +35,6 @@ const TRIGGER_COLD_WAIT_BUDGET: Duration = Duration::from_millis(2500);
 const CLI_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_CONCURRENT_ITEM_LISTS: usize = 6;
 const MAX_SEEN_KEYS: usize = 200;
-const MAX_TRAY_ITEMS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1190,21 +1189,13 @@ fn build_snapshot(
     }
 }
 
-fn tray_menu_signature(snapshot: &OrcaNeedsYouSnapshot) -> String {
-    let mut parts = vec![format!("{}:{}", snapshot.running, snapshot.needs_you_count)];
-    for item in snapshot.items.iter().take(MAX_TRAY_ITEMS) {
-        parts.push(format!("{}:{}:{}", item.bot_id, item.number, item.title));
-    }
-    parts.join("|")
-}
-
 pub(super) fn sync_tray(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<OrcaMonitorState>() else {
         return;
     };
     let snapshot = state.snapshot.read().map(|s| s.clone()).unwrap_or_default();
     let prefs = state.prefs.read().map(|p| p.clone()).unwrap_or_default();
-    let (menu_title, tooltip, rebuild_menu) = {
+    let (menu_title, tooltip, rebuild_menu, entries) = {
         let Ok(mut cache) = state.cache.lock() else {
             return;
         };
@@ -1229,7 +1220,8 @@ pub(super) fn sync_tray(app: &tauri::AppHandle) {
         } else {
             tooltip_parts.join(" · ")
         };
-        let sig = tray_menu_signature(&snapshot);
+        let entries = super::build_tray_menu_entries(app, Some(&snapshot));
+        let sig = super::tray_hub::tray_menu_signature(&entries);
         let should_rebuild = cache.last_tray_signature != sig;
         if should_rebuild {
             cache.last_tray_signature = sig;
@@ -1242,7 +1234,7 @@ pub(super) fn sync_tray(app: &tauri::AppHandle) {
             cache.last_tooltip = Some(tooltip.clone());
             tooltip
         });
-        (title_out, tooltip_out, should_rebuild)
+        (title_out, tooltip_out, should_rebuild, entries)
     };
     let Some(tray) = app.tray_by_id("mac") else {
         return;
@@ -1254,7 +1246,7 @@ pub(super) fn sync_tray(app: &tauri::AppHandle) {
         let _ = tray.set_tooltip(Some(tip));
     }
     if rebuild_menu {
-        if let Ok(menu) = super::build_tray_menu(app, Some(&snapshot)) {
+        if let Ok(menu) = super::tray_hub::materialize_tray_menu(app, &entries) {
             let _ = tray.set_menu(Some(menu));
         }
     }

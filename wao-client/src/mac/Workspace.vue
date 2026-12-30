@@ -2145,6 +2145,23 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     window.dispatchEvent(new CustomEvent("wao-open-voice-recordings"));
     return;
   }
+  if (kind === "tray-update-restart") {
+    if (updating.value) return;
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (updating.value || !session.value) return;
+    if (updater.state.phase !== "ready" && updater.state.phase !== "available") {
+      await updater.check(true);
+    }
+    if (updater.state.phase === "ready" || updater.state.phase === "available") {
+      void updater.restart();
+    } else {
+      settings.value = true;
+    }
+    return;
+  }
   if (kind.startsWith("file-")) {
     window.dispatchEvent(new CustomEvent("wao-file-open", { detail: kind.slice(5) }))
     return
@@ -2859,6 +2876,15 @@ onMounted(() => {
     })
     .catch(() => {});
   void listen<string>("quick", (e) => void quick(e.payload, { fromGlobalShortcut: false }));
+  void listen<{ ok?: boolean; message?: string }>("auto-evolve-tray-stop", (e) => {
+    const msg = e.payload?.message?.trim();
+    if (msg) toast(msg, e.payload?.ok ? "ri-stop-circle-line" : "ri-information-line");
+  })
+    .then((unlisten) => {
+      if (unmounted) unlisten();
+      else cleanups.push(unlisten);
+    })
+    .catch(() => {});
   void listen<{ roomId?: string; seqs?: number[] }>("chat-conversions-changed", (e) => {
     if (session.value) {
       window.dispatchEvent(new CustomEvent("wao-chat-conversions-changed", { detail: e.payload }));

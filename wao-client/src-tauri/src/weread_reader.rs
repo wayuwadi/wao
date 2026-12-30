@@ -1144,6 +1144,87 @@ pub async fn weread_reader_dock_beside_main(
     Ok(dock_beside_main_window(&app))
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn open_companion_from_tray(app: &AppHandle) -> Result<bool, String> {
+    let native_status = native::status();
+    if native_status.open != 0 && native_status.hidden != 0 {
+        let restored = !native::set_boss_hidden(false);
+        if let Ok(mut guard) = app.state::<WeReadReaderState>().inner.lock() {
+            guard.open = true;
+            guard.hidden = false;
+        }
+        return Ok(restored);
+    }
+
+    let profile = active_profile(app);
+    let owner_uuid = store_uuid_for_profile(&profile);
+    let (plan, prefs, book_id, title) = {
+        let state = app.state::<WeReadReaderState>();
+        let mut guard = state.inner.lock().map_err(|_| "微信读书窗口状态不可用")?;
+        let url = if !guard.url.trim().is_empty() && validate_open_url(&guard.url).is_ok() {
+            guard.url.clone()
+        } else {
+            "https://weread.qq.com/".to_owned()
+        };
+        let options = WaoWeReadOpenOptions {
+            book_id: guard.book_id.clone(),
+            title: if guard.title.trim().is_empty() {
+                "微信读书".to_owned()
+            } else {
+                guard.title.clone()
+            },
+            url,
+            mode: Some(guard.mode),
+            dock_beside_main: Some(false),
+        };
+        let plan = guard.plan_open(&options)?;
+        (plan, guard.prefs, guard.book_id.clone(), guard.title.clone())
+    };
+
+    let target_frame = if !plan.reused {
+        prefs.frame.and_then(|saved| {
+            let screens = native::query_visible_screens(app);
+            clamp_frame_to_visible_frames(saved, &screens)
+        })
+    } else {
+        None
+    };
+
+    let opened = native::open_window(
+        &owner_uuid,
+        &book_id,
+        &title,
+        &plan.normalized_url,
+        plan.mode,
+        prefs,
+        target_frame,
+    )?;
+    if !opened {
+        if let Ok(mut guard) = app.state::<WeReadReaderState>().inner.lock() {
+            guard.mark_closed();
+        }
+    }
+    Ok(opened)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn toggle_boss_hide_from_tray(app: &AppHandle) -> Result<bool, String> {
+    let native_status = native::status();
+    let state = app.state::<WeReadReaderState>();
+    let mut guard = state.inner.lock().map_err(|_| "微信读书窗口状态不可用")?;
+    guard.open = native_status.open != 0;
+    guard.hidden = native_status.open != 0 && native_status.hidden != 0;
+    let decision = guard.toggle_boss_hide();
+    drop(guard);
+
+    let hidden = match decision.action {
+        BossHideAction::NoOp => false,
+        BossHideAction::Hide => native::set_boss_hidden(true),
+        BossHideAction::Restore => native::set_boss_hidden(false),
+    };
+    Ok(hidden)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

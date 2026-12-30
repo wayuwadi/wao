@@ -1,3 +1,4 @@
+use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,6 +15,7 @@ use super::{
         self, build_handoff_complete_payload, format_relay_bearer_header, ClaimedDispatch,
         CompleteDispatchPayload, RelayWakeup,
     },
+    tray_hub::{AutoEvolveTraySnapshot, AutoEvolveTrayStatus},
     HOST,
 };
 
@@ -245,6 +247,18 @@ pub(crate) enum SseHandleOutcome {
     InvalidPayload(String),
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedAutoEvolveState(pub(crate) Arc<Mutex<AutoEvolveRelayState>>);
+
+impl SharedAutoEvolveState {
+    pub(crate) fn snapshot(&self) -> AutoEvolveTraySnapshot {
+        match self.0.lock() {
+            Ok(guard) => guard.snapshot(),
+            Err(poisoned) => poisoned.into_inner().snapshot(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct AutoEvolveRelayState {
     seen_events: HashSet<(String, String, i32)>,
@@ -253,9 +267,71 @@ pub(crate) struct AutoEvolveRelayState {
     dispatched_order: VecDeque<(String, i32)>,
     pending_runs: HashSet<String>,
     braked_runs: HashSet<String>,
+    active_snapshot: AutoEvolveTraySnapshot,
 }
 
 impl AutoEvolveRelayState {
+    pub(crate) fn snapshot(&self) -> AutoEvolveTraySnapshot {
+        self.active_snapshot.clone()
+    }
+
+    pub(crate) fn sync_from_current_run(&mut self, active: Option<&AutoEvolveCurrentRun>) -> bool {
+        let next = match active {
+            Some(run) => {
+                let run_id = run.id.trim().to_owned();
+                let status_upper = run.status.trim().to_ascii_uppercase();
+                let tray_status = match status_upper.as_str() {
+                    STATUS_RUNNING => AutoEvolveTrayStatus::Running,
+                    STATUS_STOPPING => AutoEvolveTrayStatus::Stopping,
+                    _ => AutoEvolveTrayStatus::Idle,
+                };
+                if tray_status == AutoEvolveTrayStatus::Idle || !is_valid_run_id(&run_id) {
+                    AutoEvolveTraySnapshot::default()
+                } else {
+                    if tray_status == AutoEvolveTrayStatus::Stopping {
+                        self.braked_runs.insert(run_id.clone());
+                        self.pending_runs.remove(&run_id);
+                    }
+                    let stop_at_epoch_secs = run
+                        .stop_at
+                        .as_deref()
+                        .and_then(parse_stop_at_epoch_secs)
+                        .or_else(|| {
+                            (self.active_snapshot.run_id.as_deref() == Some(run_id.as_str()))
+                                .then_some(self.active_snapshot.stop_at_epoch_secs)
+                                .flatten()
+                        });
+                    AutoEvolveTraySnapshot {
+                        run_id: Some(run_id),
+                        status: tray_status,
+                        current_round: run.current_round.max(0),
+                        max_rounds: (run.max_rounds > 0).then_some(run.max_rounds),
+                        stop_at_epoch_secs,
+                        last_notice: None,
+                    }
+                }
+            }
+            None => AutoEvolveTraySnapshot::default(),
+        };
+        let changed = self.active_snapshot != next;
+        self.active_snapshot = next;
+        changed
+    }
+
+    pub(crate) fn mark_offline(&mut self) -> bool {
+        if self.active_snapshot.status == AutoEvolveTrayStatus::Offline {
+            return false;
+        }
+        if !self.active_snapshot.is_active() {
+            self.active_snapshot = AutoEvolveTraySnapshot {
+                status: AutoEvolveTrayStatus::Offline,
+                ..Default::default()
+            };
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn handle_sse_updated_json(&mut self, raw_data: &str) -> SseHandleOutcome {
         let trimmed = raw_data.trim();
         if trimmed.is_empty() {
@@ -285,12 +361,45 @@ impl AutoEvolveRelayState {
         if !self.insert_seen_event(dedupe_key) {
             return SseHandleOutcome::Duplicate;
         }
+        let same_run = self.active_snapshot.run_id.as_deref() == Some(run_id.as_str());
+        let preserved_stop_at = if same_run {
+            self.active_snapshot.stop_at_epoch_secs
+        } else {
+            None
+        };
+        let preserved_max_rounds = parsed
+            .max_rounds
+            .filter(|&m| m > 0)
+            .or_else(|| if same_run { self.active_snapshot.max_rounds } else { None });
+
         if is_brake_status(&status) {
             let cleared_pending = self.brake_run(&run_id);
+            if status == STATUS_STOPPING {
+                self.active_snapshot = AutoEvolveTraySnapshot {
+                    run_id: Some(run_id.clone()),
+                    status: AutoEvolveTrayStatus::Stopping,
+                    current_round: parsed.current_round.max(0),
+                    max_rounds: preserved_max_rounds,
+                    stop_at_epoch_secs: preserved_stop_at,
+                    last_notice: parsed.stop_reason.clone(),
+                };
+            } else if same_run || self.active_snapshot.run_id.is_none() {
+                self.active_snapshot = AutoEvolveTraySnapshot::default();
+            }
             return SseHandleOutcome::KillSwitchBraked {
                 run_id,
                 status,
                 cleared_pending,
+            };
+        }
+        if status == STATUS_RUNNING {
+            self.active_snapshot = AutoEvolveTraySnapshot {
+                run_id: Some(run_id.clone()),
+                status: AutoEvolveTrayStatus::Running,
+                current_round: parsed.current_round.max(0),
+                max_rounds: preserved_max_rounds,
+                stop_at_epoch_secs: preserved_stop_at,
+                last_notice: None,
             };
         }
         SseHandleOutcome::AcceptedRunning {
@@ -338,6 +447,11 @@ impl AutoEvolveRelayState {
         let clean = run_id.trim().to_owned();
         if !clean.is_empty() {
             self.braked_runs.insert(clean.clone());
+            if self.active_snapshot.run_id.as_deref() == Some(clean.as_str())
+                && self.active_snapshot.status == AutoEvolveTrayStatus::Running
+            {
+                self.active_snapshot.status = AutoEvolveTrayStatus::Stopping;
+            }
             self.pending_runs.remove(&clean)
         } else {
             false
@@ -358,20 +472,20 @@ pub(crate) fn handle_sse_frame(
     frame: &SseFrame,
     state: &Arc<Mutex<AutoEvolveRelayState>>,
     wakeup: &RelayWakeup,
-) {
+) -> bool {
     if frame.event == SSE_EVENT_ORCA_DISPATCH_QUEUED {
         wakeup.notify();
-        return;
+        return false;
     }
     if frame.event != SSE_EVENT_AUTO_EVOLVE_UPDATED {
-        return;
+        return false;
     }
     let outcome = match state.lock() {
         Ok(mut guard) => guard.handle_sse_updated_json(&frame.data),
         Err(poisoned) => poisoned.into_inner().handle_sse_updated_json(&frame.data),
     };
     match outcome {
-        SseHandleOutcome::Duplicate => {}
+        SseHandleOutcome::Duplicate => false,
         SseHandleOutcome::AcceptedRunning {
             run_id,
             current_round,
@@ -380,6 +494,7 @@ pub(crate) fn handle_sse_frame(
                 "[auto-evolve-relay] sse=auto_evolve_updated action=wakeup runId={run_id} status=RUNNING round={current_round}"
             );
             wakeup.notify();
+            true
         }
         SseHandleOutcome::KillSwitchBraked {
             run_id,
@@ -392,10 +507,241 @@ pub(crate) fn handle_sse_frame(
             if status == STATUS_STOPPING {
                 wakeup.notify();
             }
+            true
         }
         SseHandleOutcome::InvalidPayload(reason) => {
             eprintln!("[auto-evolve-relay] sse=auto_evolve_updated action=degrade reason={reason}");
+            false
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AutoEvolveCurrentRun {
+    pub(crate) id: String,
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) current_round: i32,
+    #[serde(default)]
+    pub(crate) max_rounds: i32,
+    #[serde(default)]
+    pub(crate) stop_at: Option<String>,
+    #[serde(default)]
+    pub(crate) stop_reason: Option<String>,
+}
+
+/// Parses server `stopAt` timestamp (`ISO_LOCAL_DATE_TIME` in Asia/Shanghai `+08:00`,
+/// or RFC3339 with explicit offset / `Z`) into Unix epoch seconds.
+pub(crate) fn parse_stop_at_epoch_secs(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.timestamp());
+    }
+    let shanghai = FixedOffset::east_opt(8 * 3600)?;
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            if let Some(dt) = naive.and_local_timezone(shanghai).single() {
+                return Some(dt.timestamp());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn current_url(base_api_url: &str) -> String {
+    format!("{}/auto-evolve/current", base_api_url.trim_end_matches('/'))
+}
+
+pub(crate) fn stop_url(base_api_url: &str, run_id: &str) -> String {
+    format!(
+        "{}/auto-evolve/runs/{}/stop",
+        base_api_url.trim_end_matches('/'),
+        run_id.trim()
+    )
+}
+
+pub(crate) fn parse_current_api_response(
+    body: &Value,
+) -> std::result::Result<Option<AutoEvolveCurrentRun>, String> {
+    let code = body["code"]
+        .as_i64()
+        .ok_or_else(|| "自进化状态接口响应缺少 code 字段".to_owned())?;
+    if code != 0 {
+        let msg = body["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("自进化状态接口返回业务错误");
+        return Err(format!("自进化状态接口失败(code={code}): {msg}"));
+    }
+    let active_val = &body["data"]["active"];
+    if active_val.is_null() {
+        return Ok(None);
+    }
+    serde_json::from_value::<AutoEvolveCurrentRun>(active_val.clone())
+        .map(Some)
+        .map_err(|err| format!("自进化状态响应载荷畸形: {err}"))
+}
+
+pub(crate) fn parse_stop_api_response(
+    body: &Value,
+) -> std::result::Result<AutoEvolveCurrentRun, String> {
+    let code = body["code"]
+        .as_i64()
+        .ok_or_else(|| "自进化急停接口响应缺少 code 字段".to_owned())?;
+    if code != 0 {
+        let msg = body["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("自进化急停接口返回业务错误");
+        return Err(format!("自进化急停接口失败(code={code}): {msg}"));
+    }
+    if body["data"].is_null() {
+        return Err("自进化急停接口响应 data 为空".to_owned());
+    }
+    serde_json::from_value::<AutoEvolveCurrentRun>(body["data"].clone())
+        .map_err(|err| format!("自进化急停响应载荷畸形: {err}"))
+}
+
+pub(crate) fn request_current_auto_evolve(
+    client: &Client,
+    base_api_url: &str,
+) -> std::result::Result<Option<AutoEvolveCurrentRun>, String> {
+    let resp = client
+        .get(current_url(base_api_url))
+        .timeout(HEARTBEAT_TIMEOUT)
+        .send()
+        .map_err(|err| format!("拉取自进化状态网络异常（已降级）: {err}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("拉取自进化状态返回 HTTP {}", status.as_u16()));
+    }
+    let body: Value = resp
+        .json()
+        .map_err(|err| format!("拉取自进化状态 JSON 解析失败: {err}"))?;
+    parse_current_api_response(&body)
+}
+
+pub(crate) fn request_emergency_stop(
+    client: &Client,
+    base_api_url: &str,
+    run_id: &str,
+) -> std::result::Result<AutoEvolveCurrentRun, String> {
+    if !is_valid_run_id(run_id) {
+        return Err("runId 非法，取消急停请求".to_owned());
+    }
+    let resp = client
+        .post(stop_url(base_api_url, run_id))
+        .timeout(HEARTBEAT_TIMEOUT)
+        .send()
+        .map_err(|err| format!("自进化急停请求网络异常（已触发本机刹车）: {err}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("自进化急停接口返回 HTTP {}", status.as_u16()));
+    }
+    let body: Value = resp
+        .json()
+        .map_err(|err| format!("自进化急停响应 JSON 解析失败: {err}"))?;
+    parse_stop_api_response(&body)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EmergencyStopOutcome {
+    NoActiveRun,
+    Stopped {
+        run_id: String,
+        status: String,
+    },
+    LocalBrakedOffline {
+        run_id: String,
+    },
+    LocalBrakedRemoteFailed {
+        run_id: String,
+        reason: String,
+    },
+}
+
+pub(crate) fn trigger_emergency_stop_with_deps<FS>(
+    state: &Arc<Mutex<AutoEvolveRelayState>>,
+    online: bool,
+    mut stop_fn: FS,
+) -> EmergencyStopOutcome
+where
+    FS: FnMut(&str) -> std::result::Result<AutoEvolveCurrentRun, String>,
+{
+    let run_id = {
+        let mut guard = match state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(id) = guard
+            .active_snapshot
+            .run_id
+            .clone()
+            .filter(|id| is_valid_run_id(id) && guard.active_snapshot.is_active())
+        else {
+            return EmergencyStopOutcome::NoActiveRun;
+        };
+        // 无论远端是否可达，第一时间触发本机急停刹车，防止继续派发新一轮。
+        guard.brake_run(&id);
+        id
+    };
+
+    if !online {
+        eprintln!(
+            "[auto-evolve-relay] tray_emergency_stop runId={run_id} action=local_braked_offline"
+        );
+        return EmergencyStopOutcome::LocalBrakedOffline { run_id };
+    }
+
+    match stop_fn(&run_id) {
+        Ok(run) => {
+            let status = run.status.trim().to_ascii_uppercase();
+            match state.lock() {
+                Ok(mut guard) => {
+                    guard.sync_from_current_run(Some(&run));
+                }
+                Err(poisoned) => {
+                    poisoned.into_inner().sync_from_current_run(Some(&run));
+                }
+            }
+            eprintln!(
+                "[auto-evolve-relay] tray_emergency_stop runId={run_id} action=stopped status={status}"
+            );
+            EmergencyStopOutcome::Stopped { run_id, status }
+        }
+        Err(reason) => {
+            eprintln!(
+                "[auto-evolve-relay] tray_emergency_stop runId={run_id} action=local_braked_remote_failed reason={reason}"
+            );
+            EmergencyStopOutcome::LocalBrakedRemoteFailed { run_id, reason }
+        }
+    }
+}
+
+pub(crate) fn trigger_emergency_stop(
+    state: &Arc<Mutex<AutoEvolveRelayState>>,
+    client: Option<&Client>,
+) -> EmergencyStopOutcome {
+    match client {
+        Some(http) => {
+            trigger_emergency_stop_with_deps(state, true, |run_id| {
+                request_emergency_stop(http, HOST, run_id)
+            })
+        }
+        None => trigger_emergency_stop_with_deps(state, false, |_| {
+            Err("当前未联网".to_owned())
+        }),
     }
 }
 
@@ -1272,5 +1618,161 @@ mod tests {
         );
         assert!(!touched_hb);
         assert!(!touched_deliver);
+    }
+
+    #[test]
+    fn parses_stop_at_formats_and_syncs_tray_snapshot() {
+        // Asia/Shanghai ISO_LOCAL_DATE_TIME 与 RFC3339 均正确解析为同一 Unix 秒
+        let shanghai_local = parse_stop_at_epoch_secs("2026-12-30T23:30:00").unwrap();
+        let shanghai_rfc = parse_stop_at_epoch_secs("2026-12-30T23:30:00+08:00").unwrap();
+        let utc_rfc = parse_stop_at_epoch_secs("2026-12-30T15:30:00Z").unwrap();
+        let space_fmt = parse_stop_at_epoch_secs("2026-12-30 23:30:00").unwrap();
+        assert_eq!(shanghai_local, shanghai_rfc);
+        assert_eq!(shanghai_local, utc_rfc);
+        assert_eq!(shanghai_local, space_fmt);
+        assert_eq!(parse_stop_at_epoch_secs("invalid"), None);
+        assert_eq!(parse_stop_at_epoch_secs(""), None);
+
+        let mut state = AutoEvolveRelayState::default();
+        assert_eq!(state.snapshot().status, AutoEvolveTrayStatus::Idle);
+
+        // 从 current API 同步运行态（含 stopAt 与 maxRounds）
+        let run = AutoEvolveCurrentRun {
+            id: "run-tray-1".to_owned(),
+            status: "RUNNING".to_owned(),
+            current_round: 1,
+            max_rounds: 4,
+            stop_at: Some("2026-12-30T23:30:00".to_owned()),
+            stop_reason: None,
+        };
+        assert!(state.sync_from_current_run(Some(&run)));
+        let snap = state.snapshot();
+        assert_eq!(snap.run_id.as_deref(), Some("run-tray-1"));
+        assert_eq!(snap.status, AutoEvolveTrayStatus::Running);
+        assert_eq!(snap.current_round, 1);
+        assert_eq!(snap.max_rounds, Some(4));
+        assert_eq!(snap.stop_at_epoch_secs, Some(shanghai_local));
+
+        // SSE 推送轮次推进时保留既有 stopAt
+        let _ = state.handle_sse_updated_json(
+            r#"{"runId":"run-tray-1","status":"RUNNING","currentRound":2,"maxRounds":4}"#,
+        );
+        let snap2 = state.snapshot();
+        assert_eq!(snap2.current_round, 2);
+        assert_eq!(snap2.stop_at_epoch_secs, Some(shanghai_local));
+
+        // SSE 推送 STOPPED 后回到空闲态
+        let _ = state.handle_sse_updated_json(
+            r#"{"runId":"run-tray-1","status":"STOPPED","currentRound":2}"#,
+        );
+        assert_eq!(state.snapshot().status, AutoEvolveTrayStatus::Idle);
+        assert_eq!(state.snapshot().run_id, None);
+    }
+
+    #[test]
+    fn tray_emergency_stop_triggers_remote_stop_and_degrades_gracefully_offline() {
+        let state = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+
+        // 空闲态点击急停 -> NoActiveRun
+        assert_eq!(
+            trigger_emergency_stop_with_deps(&state, true, |_| Err("unreachable".to_owned())),
+            EmergencyStopOutcome::NoActiveRun
+        );
+
+        // 1. 正常在线急停：先本地刹车，再调用 POST /api/auto-evolve/runs/{id}/stop 并更新状态
+        state
+            .lock()
+            .unwrap()
+            .sync_from_current_run(Some(&AutoEvolveCurrentRun {
+                id: "run-stop-ok".to_owned(),
+                status: "RUNNING".to_owned(),
+                current_round: 2,
+                max_rounds: 5,
+                stop_at: Some("2026-12-30T23:30:00".to_owned()),
+                stop_reason: None,
+            }));
+        assert_eq!(
+            stop_url("https://wao.wayuwa.cn/api", "run-stop-ok"),
+            "https://wao.wayuwa.cn/api/auto-evolve/runs/run-stop-ok/stop"
+        );
+        let mut called_id = String::new();
+        let outcome = trigger_emergency_stop_with_deps(&state, true, |id| {
+            called_id = id.to_owned();
+            Ok(AutoEvolveCurrentRun {
+                id: id.to_owned(),
+                status: "STOPPING".to_owned(),
+                current_round: 2,
+                max_rounds: 5,
+                stop_at: Some("2026-12-30T23:30:00".to_owned()),
+                stop_reason: Some("MANUAL_STOP".to_owned()),
+            })
+        });
+        assert_eq!(called_id, "run-stop-ok");
+        assert_eq!(
+            outcome,
+            EmergencyStopOutcome::Stopped {
+                run_id: "run-stop-ok".to_owned(),
+                status: "STOPPING".to_owned(),
+            }
+        );
+        assert!(state.lock().unwrap().is_run_braked("run-stop-ok"));
+        assert_eq!(
+            state.lock().unwrap().snapshot().status,
+            AutoEvolveTrayStatus::Stopping
+        );
+
+        // 2. 远端网络失败：本机仍保持刹车态，安全降级返回 LocalBrakedRemoteFailed
+        state
+            .lock()
+            .unwrap()
+            .sync_from_current_run(Some(&AutoEvolveCurrentRun {
+                id: "run-stop-net-err".to_owned(),
+                status: "RUNNING".to_owned(),
+                current_round: 1,
+                max_rounds: 3,
+                stop_at: None,
+                stop_reason: None,
+            }));
+        let err_outcome = trigger_emergency_stop_with_deps(&state, true, |_| {
+            Err("connection timed out".to_owned())
+        });
+        assert_eq!(
+            err_outcome,
+            EmergencyStopOutcome::LocalBrakedRemoteFailed {
+                run_id: "run-stop-net-err".to_owned(),
+                reason: "connection timed out".to_owned(),
+            }
+        );
+        assert!(state.lock().unwrap().is_run_braked("run-stop-net-err"));
+        assert_eq!(
+            state.lock().unwrap().snapshot().status,
+            AutoEvolveTrayStatus::Stopping
+        );
+
+        // 3. 完全离线：仍立即触发本机急停刹车，不调用网络，返回 LocalBrakedOffline
+        state
+            .lock()
+            .unwrap()
+            .sync_from_current_run(Some(&AutoEvolveCurrentRun {
+                id: "run-stop-offline".to_owned(),
+                status: "RUNNING".to_owned(),
+                current_round: 1,
+                max_rounds: 3,
+                stop_at: None,
+                stop_reason: None,
+            }));
+        let mut called_offline = false;
+        let off_outcome = trigger_emergency_stop_with_deps(&state, false, |_| {
+            called_offline = true;
+            Err("unreachable".to_owned())
+        });
+        assert!(!called_offline);
+        assert_eq!(
+            off_outcome,
+            EmergencyStopOutcome::LocalBrakedOffline {
+                run_id: "run-stop-offline".to_owned(),
+            }
+        );
+        assert!(state.lock().unwrap().is_run_braked("run-stop-offline"));
     }
 }

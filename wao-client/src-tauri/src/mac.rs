@@ -111,6 +111,10 @@ mod orca_relay;
 mod auto_evolve_relay;
 
 #[cfg(target_os = "macos")]
+#[path = "tray_hub.rs"]
+mod tray_hub;
+
+#[cfg(target_os = "macos")]
 #[path = "orca_picker.rs"]
 mod orca_picker;
 
@@ -3141,70 +3145,38 @@ fn restore_window_state(label: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn build_tray_menu_entries(
+    app: &tauri::AppHandle,
+    orca_snapshot: Option<&orca_monitor::OrcaNeedsYouSnapshot>,
+) -> Vec<tray_hub::TrayMenuEntry> {
+    let auto_evolve = app
+        .try_state::<auto_evolve_relay::SharedAutoEvolveState>()
+        .map(|s| s.snapshot())
+        .unwrap_or_default();
+    let current_version = app.package_info().version.to_string();
+    let update = match app.path().home_dir() {
+        Ok(home) => tray_hub::read_main_build_snapshot(&home, &current_version),
+        Err(_) => tray_hub::MainBuildUpdateSnapshot::up_to_date(current_version),
+    };
+    let now_epoch_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    tray_hub::build_tray_menu_entries(orca_snapshot, &auto_evolve, &update, now_epoch_secs)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn refresh_tray_menu(app: &tauri::AppHandle) {
+    orca_monitor::sync_tray(app);
+}
+
+#[cfg(target_os = "macos")]
 fn build_tray_menu(
     app: &tauri::AppHandle,
     orca_snapshot: Option<&orca_monitor::OrcaNeedsYouSnapshot>,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{MenuBuilder, MenuItem};
-    let mut builder = MenuBuilder::new(app)
-        .text("open", "打开 WAO")
-        .text("communication", "打开消息")
-        .separator();
-
-    if let Some(snap) = orca_snapshot {
-        if !snap.running {
-            builder = builder.item(&MenuItem::with_id(app, "orca-status", "Orca 未运行", false, None::<&str>)?);
-        } else if snap.items.is_empty() {
-            builder = builder.item(&MenuItem::with_id(app, "orca-status", "Orca · 暂无待决定", false, None::<&str>)?);
-        } else {
-            builder = builder.item(&MenuItem::with_id(
-                app,
-                "orca-status",
-                format!("Orca 待我决定（{}）", snap.needs_you_count),
-                false,
-                None::<&str>,
-            )?);
-            for item in snap.items.iter().take(8) {
-                let short_title: String = item.title.chars().take(28).collect();
-                let origin = match item
-                    .server_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(server) => format!("{} · {}", item.bot_name, server),
-                    None => item.bot_name.clone(),
-                };
-                let label = format!("[{origin}] {short_title} #{}", item.number);
-                builder = builder.text(format!("orca-item:{}:{}", item.bot_id, item.number), label);
-            }
-            if snap.items.len() > 8 {
-                builder = builder.text(
-                    "orca-picker-open",
-                    format!("查看全部 {} 条…（⌘⇧?）", snap.items.len()),
-                );
-            }
-        }
-        builder = builder.separator();
-    }
-
-    builder
-        .text("screenshot", "截图")
-        .text("pin-clipboard", "贴图剪贴板")
-        .text("togglePins", "隐藏或显示所有贴图")
-        .text("restoreLast", "恢复上一个隐藏贴图")
-        .text("recoverPins", "关闭所有贴图的鼠标穿透")
-        .separator()
-        .text("note", "小记输入框")
-        .text("task", "添加任务")
-        .text("todo", "打开任务（待办）")
-        .text("drawing", "打开画板（草图）")
-        .text("vault", "打开密码本")
-        .text("calendar", "打开日程（日历）")
-        .text("lookup", "查词")
-        .separator()
-        .quit()
-        .build()
+    let entries = build_tray_menu_entries(app, orca_snapshot);
+    tray_hub::materialize_tray_menu(app, &entries)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -3235,6 +3207,7 @@ pub fn run() {
     let builder = builder
         .manage(orca_monitor::OrcaMonitorState::default())
         .manage(orca_picker::OrcaPickerState::default())
+        .manage(auto_evolve_relay::SharedAutoEvolveState::default())
         .manage(wetype_voice_sync::WeTypeVoiceSyncState::default());
     builder
         .register_asynchronous_uri_scheme_protocol("tauri", web_protocol::serve)
@@ -3451,6 +3424,61 @@ pub fn run() {
                         let _ = orca_picker::show(app);
                         return;
                     }
+                    #[cfg(target_os = "macos")]
+                    if event_id == "weread-reader" {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(error) = weread_reader::open_companion_from_tray(&app) {
+                                eprintln!("托盘打开微信读书伴随窗失败: {error}");
+                            }
+                        });
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if event_id == "weread-boss-hide" {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(error) = weread_reader::toggle_boss_hide_from_tray(&app) {
+                                eprintln!("托盘老板键切换失败: {error}");
+                            }
+                        });
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if event_id == "auto-evolve-emergency-stop" {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let ae_state = Arc::clone(
+                                &app.state::<auto_evolve_relay::SharedAutoEvolveState>().0,
+                            );
+                            let client = app.state::<State>().http_session().and_then(|s| s.client);
+                            let outcome = auto_evolve_relay::trigger_emergency_stop(
+                                &ae_state,
+                                client.as_ref(),
+                            );
+                            refresh_tray_menu(&app);
+                            let (ok, message) = match outcome {
+                                auto_evolve_relay::EmergencyStopOutcome::NoActiveRun => {
+                                    (false, "当前无运行中的自进化任务".to_owned())
+                                }
+                                auto_evolve_relay::EmergencyStopOutcome::Stopped { .. } => {
+                                    (true, "已发送自进化紧急停止指令并触发本机刹车".to_owned())
+                                }
+                                auto_evolve_relay::EmergencyStopOutcome::LocalBrakedOffline { .. } => {
+                                    (true, "当前离线：已触发本机自进化急停刹车".to_owned())
+                                }
+                                auto_evolve_relay::EmergencyStopOutcome::LocalBrakedRemoteFailed { .. } => {
+                                    (true, "远端急停请求暂未送达，已触发本机急停刹车".to_owned())
+                                }
+                            };
+                            let _ = app.emit_to(
+                                "main",
+                                "auto-evolve-tray-stop",
+                                json!({ "ok": ok, "message": message }),
+                            );
+                        });
+                        return;
+                    }
                     let action = match event_id {
                         id @ ("screenshot" | "pin-clipboard" | "togglePins" | "restoreLast" | "recoverPins") => {
                             screenshot::trigger_from_tray(app, id);
@@ -3472,7 +3500,7 @@ pub fn run() {
                             }
                             return;
                         }
-                        id @ ("open" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
+                        id @ ("open" | "home" | "voice-recordings" | "tray-update-restart" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
                         _ => return,
                     };
                     show_main_for_quick_action(app, action);
