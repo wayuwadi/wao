@@ -141,6 +141,14 @@ const compactSubThumb = computed(() => {
   }
 })
 
+/** 私聊页激活时由顶栏/伴随横幅统一展示静音提醒，浮窗内不重复渲染；离页后再由浮窗内展示。 */
+const showPipMutedHint = computed(() => media.mutedSpeechHint && !media.surfaceVisible)
+/** 仅在有视频或共享画面时允许全屏/放大；纯语音态禁用并给出明确提示。 */
+const canFullscreenPip = computed(() => workspace.value || Boolean(preview.value))
+const fullscreenTooltip = computed(() =>
+  canFullscreenPip.value ? (workspace.value ? '全屏查看' : '展开画面') : '开启视频或共享后可全屏',
+)
+
 const activePosition = computed(() =>
   media.pipMinimized ? media.pipMinimizedPosition : media.pipPosition,
 )
@@ -306,6 +314,7 @@ function onDockClick() {
 }
 
 function onFullscreenClick() {
+  if (!canFullscreenPip.value) return
   if (workspace.value) {
     void dockWorkspace(true)
     return
@@ -670,7 +679,7 @@ onBeforeUnmount(() => {
             />
             <DirectMediaReactionLayer :reactions="media.reactions" />
             <span
-              v-if="media.mutedSpeechHint"
+              v-if="showPipMutedHint"
               class="dm-pip-muted-pill"
               role="status"
               data-testid="dm-pip-muted-hint"
@@ -752,7 +761,7 @@ onBeforeUnmount(() => {
           </button>
           <DirectMediaReactionLayer :reactions="media.reactions" />
           <button
-            v-if="media.mutedSpeechHint"
+            v-if="showPipMutedHint"
             type="button"
             class="dm-pip-muted-pill"
             role="status"
@@ -766,13 +775,13 @@ onBeforeUnmount(() => {
         <div
           v-else
           class="dm-pip-media is-audio-only"
-          :class="{ 'has-muted-hint': media.mutedSpeechHint }"
+          :class="{ 'has-muted-hint': showPipMutedHint }"
           title="双击回到聊天"
           data-testid="dm-pip-audio-placeholder"
           @dblclick="onMediaDblClick"
         >
           <button
-            v-if="media.mutedSpeechHint"
+            v-if="showPipMutedHint"
             type="button"
             class="dm-pip-muted-pill"
             role="status"
@@ -835,13 +844,15 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="dm-dock-btn"
-            :aria-label="workspace ? '全屏查看' : '展开大视图'"
-            :title="workspace ? '全屏查看' : '展开大视图'"
+            :class="{ 'is-disabled': !canFullscreenPip }"
+            :aria-disabled="!canFullscreenPip"
+            :aria-label="fullscreenTooltip"
+            :title="fullscreenTooltip"
             data-testid="dm-pip-fullscreen"
             @click="onFullscreenClick"
           >
             <i class="ri-fullscreen-line" aria-hidden="true" />
-            <span class="dm-dock-tip" role="tooltip">{{ workspace ? '全屏查看' : '展开画面' }}</span>
+            <span class="dm-dock-tip" role="tooltip">{{ fullscreenTooltip }}</span>
           </button>
           <button
             type="button"
@@ -897,7 +908,7 @@ onBeforeUnmount(() => {
   z-index: 2600;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   width: 324px;
   padding: 4px 10px 10px;
   border: 1px solid var(--wao-dm-pip-line);
@@ -1244,11 +1255,16 @@ onBeforeUnmount(() => {
   font-size: var(--wao-font-caption);
 }
 
+.dm-pip-media :deep(.dm-video.is-compact .dm-video-label) {
+  left: 8px;
+  bottom: 8px;
+}
+
 /* 非工作区双摄画中画副窗 */
 .dm-ui .dm-pip-media > button.dm-pip-sub-thumb[type='button'] {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
+  right: 10px;
+  bottom: 10px;
   z-index: 4;
   width: 88px;
   height: 50px;
@@ -1258,11 +1274,13 @@ onBeforeUnmount(() => {
   background: transparent;
   box-shadow: var(--wao-dm-tile-shadow);
   cursor: pointer;
+  transition: box-shadow 0.16s ease;
 }
 
+.dm-ui .dm-pip-media > button.dm-pip-sub-thumb[type='button']:hover,
 .dm-ui .dm-pip-media > button.dm-pip-sub-thumb[type='button']:focus-visible {
-  outline: 2px solid var(--wao-dm-pip-text);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--wao-dm-subthumb-focus-ring);
 }
 
 /* 静音开口琥珀微胶囊提醒 */
@@ -1294,11 +1312,11 @@ onBeforeUnmount(() => {
   background: var(--wao-dm-amber-hover);
 }
 
-/* 居中悬浮磨砂纯图标 5 键胶囊底栏 dock */
+/* 居中悬浮磨砂纯图标 5 键胶囊底栏 dock（顶部预留呼吸间距，保证 Tooltip 与视频底角零重叠） */
 .dm-pip-dock-wrap {
   display: flex;
   justify-content: center;
-  padding-top: 2px;
+  padding-top: 12px;
 }
 
 .dm-pip-dock {
@@ -1369,6 +1387,17 @@ onBeforeUnmount(() => {
   background: var(--wao-dm-dock-hangup-hover);
 }
 
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-disabled[type='button'],
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-disabled[type='button']:hover {
+  cursor: not-allowed;
+  transform: none;
+  background: var(--wao-dm-dock-btn-bg);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-disabled[type='button'] > i {
+  opacity: 0.36;
+}
+
 .dm-ui .dm-pip-dock > button.dm-dock-btn[type='button']:focus-visible {
   outline: 2px solid var(--wao-dm-pip-text);
   outline-offset: 2px;
@@ -1379,13 +1408,13 @@ onBeforeUnmount(() => {
   transform: rotate(135deg);
 }
 
-/* 悬停 Tooltip（零重叠、高对比） */
+/* 悬停 Tooltip（高度 20-22px，悬于视频与底栏呼吸间隙内，零重叠、零裁切、高对比） */
 .dm-dock-tip {
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 4px);
   z-index: 20;
-  padding: 4px 8px;
+  padding: 2px 7px;
   border: 1px solid var(--wao-dm-tooltip-line);
   border-radius: var(--wao-radius-control);
   background: var(--wao-dm-tooltip-bg);
@@ -1409,6 +1438,28 @@ onBeforeUnmount(() => {
 .dm-dock-btn:focus-visible > .dm-dock-tip {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+/* 首/末底栏按钮 Tooltip 适度内收对齐，确保窄屏下不越出浮窗边界 */
+.dm-pip-dock > button.dm-dock-btn:first-child > .dm-dock-tip {
+  left: 0;
+  transform: translateY(3px);
+}
+
+.dm-pip-dock > button.dm-dock-btn:first-child:hover > .dm-dock-tip,
+.dm-pip-dock > button.dm-dock-btn:first-child:focus-visible > .dm-dock-tip {
+  transform: translateY(0);
+}
+
+.dm-pip-dock > button.dm-dock-btn:last-child > .dm-dock-tip {
+  left: auto;
+  right: 0;
+  transform: translateY(3px);
+}
+
+.dm-pip-dock > button.dm-dock-btn:last-child:hover > .dm-dock-tip,
+.dm-pip-dock > button.dm-dock-btn:last-child:focus-visible > .dm-dock-tip {
+  transform: translateY(0);
 }
 
 /* 顶栏右侧按钮的 Tooltip 右对齐，防止超出浮窗右缘 */

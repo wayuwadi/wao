@@ -1044,39 +1044,67 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     store.watching = true
     store.surfaces = [ROOM]
 
-    // 1. 私聊顶栏常驻醒目绿色「语音通话中 · 静音 · 挂断」胶囊条
+    // 1. 私聊顶栏常驻醒目绿色「语音通话中 · 静音 · 挂断」胶囊条（无孤立尾点，竖线分隔）
     const topbar = mount(DirectMediaTopbarControls, { props: { roomId: ROOM, peer: PEER, visible: true } })
     await flushPromises()
     const audioBar = topbar.get('[data-testid="dm-audio-only-bar"]')
     expect(audioBar.text()).toContain('语音通话中')
     expect(audioBar.text()).toContain('静音')
     expect(audioBar.text()).toContain('挂断')
+    expect(audioBar.find('.dm-audio-pill-divider').exists()).toBe(true)
+    expect(audioBar.find('.dm-audio-pill-sep').exists()).toBe(false)
+    // 静音状态无尾部孤立「·」
+    store.micOn = false
+    await flushPromises()
+    expect(audioBar.get('.dm-audio-pill-status').text()).toBe('语音通话中 · 已静音')
     const stopAll = vi.spyOn(store, 'stopAll').mockResolvedValue()
     await topbar.get('[data-testid="dm-audio-bar-hangup"]').trigger('click')
     expect(stopAll).toHaveBeenCalledWith('user')
     stopAll.mockRestore()
     topbar.unmount()
 
-    // 2. 纯语音无视频展开浮窗：柔和圆形首字头像占位 + 静音开口琥珀微胶囊提醒
-    store.surfaces = []
+    // 2. 私聊页激活时双静音提示去重 + 措辞统一：伴随横幅展示，浮窗不重复渲染；离页后由浮窗内展示
+    store.surfaces = [ROOM]
+    store.layoutMode = 'corner'
     store.micOn = false
     store.mutedSpeechHint = true
     store.pipMinimized = false
+    const audioComp = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name } })
     const pip = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    expect(audioComp.get('[data-testid="dm-muted-hint"]').text()).toContain('你当前处于静音状态 · 点击开麦')
+    expect(pip.find('[data-testid="dm-pip-muted-hint"]').exists()).toBe(false)
+
+    // 纯语音无视频展开浮窗：第 4 枚全屏按钮为明确禁用弱化态并提供清晰提示，点击不触发跳转
+    const fsBtn = pip.get('[data-testid="dm-pip-fullscreen"]')
+    expect(fsBtn.attributes('aria-disabled')).toBe('true')
+    expect(fsBtn.classes()).toContain('is-disabled')
+    expect(fsBtn.attributes('title')).toBe('开启视频或共享后可全屏')
+    await fsBtn.trigger('click')
+    expect(push).not.toHaveBeenCalled()
+
+    // 切离私聊页后：由浮窗展示柔和圆形首字头像占位与统一措辞静音开口提醒
+    store.surfaces = []
     await flushPromises()
     const placeholder = pip.get('[data-testid="dm-pip-audio-placeholder"]')
     expect(placeholder.text()).toContain('娃')
-    expect(pip.get('[data-testid="dm-pip-muted-hint"]').text()).toContain('你当前处于静音状态')
+    expect(pip.get('[data-testid="dm-pip-muted-hint"]').text()).toContain('你当前处于静音状态 · 点击开麦')
+    audioComp.unmount()
     pip.unmount()
 
-    // 3. 伴随栏设备设置弹窗：可读可切悬浮视频框显示范围，纯浏览器环境下显示轻提示
+    // 3. 伴随栏无视频流时右卡「我」头像占位补齐首字，与左卡「娃」对称；设置弹窗含 scope 切换与浏览器轻提示
     engageLocally(store, { peerCamera: true })
     store.explicitAudioOnly = false
+    store.localCamera = null
+    store.remoteCamera = null
     store.surfaces = [ROOM]
+    store.layoutMode = 'docked'
     vi.spyOn(store, 'refreshDevices').mockResolvedValue()
     vi.spyOn(store, 'refreshMicrophoneAccess').mockResolvedValue()
     const comp = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name }, attachTo: document.body })
     await flushPromises()
+    expect(comp.get('[data-testid="dm-peer-tile"] .dm-video-avatar').text()).toBe('娃')
+    expect(comp.get('[data-testid="dm-mine-tile"] .dm-video-avatar').text()).toBe('我')
     store.devicePanelOpen = true
     await flushPromises()
     const scopeSetting = document.querySelector('[data-testid="dm-scope-setting"]') as HTMLElement

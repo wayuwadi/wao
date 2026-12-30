@@ -80,7 +80,7 @@ function stop() {
       data-testid="dm-muted-hint"
     >
       <i class="ri-mic-off-line" aria-hidden="true" />
-      <span class="dm-muted-banner-text">你当前处于静音状态，点击开麦即可讲话</span>
+      <span class="dm-muted-banner-text">你当前处于静音状态 · 点击开麦</span>
       <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
       <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
         <i class="ri-close-line" aria-hidden="true" />
@@ -146,7 +146,7 @@ function stop() {
         <DirectMediaReactionLayer :reactions="media.reactions" />
         <div v-if="showMutedHint" class="dm-muted-hint" role="status" data-testid="dm-muted-hint">
           <i class="ri-mic-off-line" aria-hidden="true" />
-          <span>你当前处于静音状态</span>
+          <span>你当前处于静音状态 · 点击开麦</span>
           <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
           <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
             <i class="ri-close-line" aria-hidden="true" />

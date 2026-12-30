@@ -108,26 +108,28 @@ function watchPeer() {
     >
       <span class="dm-audio-pill-dot" aria-hidden="true" />
       <span class="dm-audio-pill-status">{{ media.micOn ? '语音通话中' : '语音通话中 · 已静音' }}</span>
-      <span class="dm-audio-pill-sep" aria-hidden="true">·</span>
-      <button
-        type="button"
-        class="dm-audio-pill-btn"
-        :aria-pressed="!media.micOn"
-        data-testid="dm-audio-bar-mic"
-        @click="media.toggleMicrophone()"
-      >
-        <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
-        {{ media.micOn ? '静音' : '开麦' }}
-      </button>
-      <button
-        type="button"
-        class="dm-audio-pill-btn is-hangup"
-        data-testid="dm-audio-bar-hangup"
-        @click="media.stopAll('user')"
-      >
-        <i class="ri-phone-fill dm-hangup-glyph" aria-hidden="true" />
-        挂断
-      </button>
+      <span class="dm-audio-pill-divider" aria-hidden="true" />
+      <div class="dm-audio-pill-actions">
+        <button
+          type="button"
+          class="dm-audio-pill-btn"
+          :aria-pressed="!media.micOn"
+          data-testid="dm-audio-bar-mic"
+          @click="media.toggleMicrophone()"
+        >
+          <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
+          {{ media.micOn ? '静音' : '开麦' }}
+        </button>
+        <button
+          type="button"
+          class="dm-audio-pill-btn is-hangup"
+          data-testid="dm-audio-bar-hangup"
+          @click="media.stopAll('user')"
+        >
+          <i class="ri-phone-fill dm-hangup-glyph" aria-hidden="true" />
+          挂断
+        </button>
+      </div>
     </div>
 
     <div class="dm-segment" :class="{ 'is-live': cameraOn || screenOn || audioOnlyActive }">
@@ -281,9 +283,9 @@ function watchPeer() {
 .dm-audio-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 4px 0 10px;
+  gap: 8px;
+  height: 30px;
+  padding: 4px 5px 4px 10px;
   border: 1px solid var(--wao-dm-audio-bar-line);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-dm-audio-bar-bg);
@@ -316,45 +318,59 @@ function watchPeer() {
 
 .dm-audio-pill-status {
   white-space: nowrap;
+  line-height: 1;
 }
 
-.dm-audio-pill-sep {
-  opacity: 0.72;
+.dm-audio-pill-divider {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--wao-dm-audio-bar-divider);
 }
 
-.dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button'] {
+.dm-audio-pill-actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 22px;
+}
+
+.dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
   padding: 0 8px;
-  border: 0;
+  border: 1px solid var(--wao-dm-audio-bar-btn-line);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-dm-audio-bar-btn-bg);
-  color: var(--wao-dm-audio-bar-text);
+  color: var(--wao-dm-audio-bar-btn-text);
   font-family: inherit;
   font-size: var(--wao-font-caption);
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
-  transition: background-color 0.16s ease;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease;
 }
 
-.dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button']:not(:disabled):hover {
+.dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn[type='button']:not(:disabled):hover {
   background: var(--wao-dm-audio-bar-btn-hover);
-  color: var(--wao-dm-audio-bar-text);
+  color: var(--wao-dm-audio-bar-btn-text);
 }
 
-.dm-ui .dm-audio-pill > button.dm-audio-pill-btn.is-hangup[type='button'] {
+.dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn.is-hangup[type='button'] {
+  border-color: var(--wao-dm-audio-bar-hangup-line);
   background: var(--wao-dm-audio-bar-hangup-bg);
-  color: var(--wao-dm-audio-bar-text);
+  color: var(--wao-dm-audio-bar-hangup-text);
 }
 
-.dm-ui .dm-audio-pill > button.dm-audio-pill-btn.is-hangup[type='button']:not(:disabled):hover {
+.dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn.is-hangup[type='button']:not(:disabled):hover {
   background: var(--wao-dm-audio-bar-hangup-hover);
-  color: var(--wao-dm-audio-bar-text);
+  color: var(--wao-dm-audio-bar-hangup-text);
 }
 
-.dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button']:focus-visible {
+.dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn[type='button']:focus-visible {
   outline: 2px solid var(--wao-dm-audio-bar-text);
   outline-offset: 1px;
 }
@@ -367,7 +383,7 @@ function watchPeer() {
 .dm-segment {
   display: inline-flex;
   align-items: center;
-  height: 28px;
+  height: 30px;
   overflow: hidden;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-pill);
@@ -480,7 +496,7 @@ function watchPeer() {
 
 @media (prefers-reduced-motion: reduce) {
   .dm-ui .dm-segment > button.dm-seg-btn[type='button'],
-  .dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button'] {
+  .dm-ui .dm-audio-pill .dm-audio-pill-actions > button.dm-audio-pill-btn[type='button'] {
     transition: none;
   }
   .dm-audio-pill-dot::after {
