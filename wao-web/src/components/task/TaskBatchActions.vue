@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDataStore } from '@/stores/data'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { useSessionStore } from '@/stores/session'
+import { useTodoUndoStore, type UndoBatchItem } from '@/stores/todoUndo'
+import { subtaskState } from '@/utils/subtaskTree'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import type { Task, Priority } from '@/types'
@@ -11,8 +13,8 @@ import { deadlineFeedback, type DeadlineChange } from '@/composables/taskChangeF
 import { toast } from '@/composables/toast'
 const props = defineProps<{ selectedIds: string[]; items: Task[]; itemRefs: ProjectItemRefs }>()
 const emit = defineEmits<{ 'update:selectedIds': [ids: string[]] }>()
-const data = useDataStore(), labels = useTaskLabelsStore(), session = useSessionStore()
-const mode = ref<'' | 'tags' | 'priority' | 'complete' | 'move' | 'date'>('')
+const data = useDataStore(), labels = useTaskLabelsStore(), session = useSessionStore(), todoUndo = useTodoUndoStore()
+const mode = ref<'' | 'tags' | 'priority' | 'complete' | 'move' | 'date' | 'delete'>('')
 const tagText = ref(''), removeTags = ref(false), priority = ref<Priority>('P2'), project = ref('')
 const due=ref('')
 const snapshot=ref<{id:string;source:{taskId:string;subId?:string};title:string}[]>([])
@@ -39,6 +41,10 @@ async function apply() {
   saving.value = true; errors.value = []
   const succeeded = new Set<string>()
   const dateChanges:DeadlineChange[]=[]
+  const completeUndoMap = new Map<string, UndoBatchItem>()
+  const rescheduleUndoMap = new Map<string, UndoBatchItem>()
+  if (operation === 'complete') todoUndo.setMuted(true)
+  try {
   for (const item of selected) {
     if (!current()) break
     try {
@@ -49,6 +55,21 @@ async function apply() {
         if (!labels.ready) throw new Error('标签尚未读取成功，请稍后重试')
         const current = labels.get(taskId, subId)
         await labels.save({ ...current, tags: removing ? current.tags.filter(tag => !tags.includes(tag)) : [...new Set([...current.tags, ...tags])] })
+      } else if (operation === 'delete') {
+        if (subId) {
+          if (data.taskSaveState(taskId)==='saving' || (data.taskSaveState(taskId)==='error' && attempted.has(taskId))) await data.flushTask(taskId)
+          if (!current()) break
+          if (data.taskSaveState(taskId) === 'error') throw new Error('已有未保存或冲突的修改，请先在详情中处理')
+          attempted.add(taskId)
+          data.removeSub(taskId, subId)
+          await data.flushTask(taskId)
+          if (!current()) return
+          if (data.taskSaveState(taskId) === 'error') throw new Error(data.taskSaveError(taskId) || '删除失败，修改已保留')
+        } else {
+          const ok = await data.deleteTask(taskId)
+          if (!current()) return
+          if (!ok) throw new Error('删除失败，任务已保留，请重试')
+        }
       } else {
         if (data.taskSaveState(taskId)==='saving' || (data.taskSaveState(taskId)==='error' && attempted.has(taskId))) await data.flushTask(taskId)
         if (!current()) break
@@ -59,12 +80,27 @@ async function apply() {
           else data.patchTask(taskId, { pr: priorityValue })
         } else if (operation === 'date') {
           if(!originalDates.has(item.id)) originalDates.set(item.id,{taskId,subId,before:subId?data.subById(taskId,subId)?.due:task.due,after:dueValue})
-          dateChanges.push({...originalDates.get(item.id)!,after:dueValue})
+          const original = originalDates.get(item.id)!
+          dateChanges.push({...original,after:dueValue})
+          rescheduleUndoMap.set(item.id, { taskId, subId, title: item.title, prevDue: original.before ?? '' })
           if(subId) data.updateSub(taskId,subId,{due:dueValue})
           else data.patchTask(taskId,{due:dueValue})
         } else if (operation === 'complete') {
-          if (subId) data.setSubState(taskId, subId, '已完成')
-          else data.patchTask(taskId, { status: '已完成' })
+          if (subId) {
+            const sub = data.subById(taskId, subId)
+            if (sub && subtaskState(sub) !== '已完成') {
+              completeUndoMap.set(item.id, { taskId, subId, title: item.title, prevState: subtaskState(sub) })
+            }
+            data.setSubState(taskId, subId, '已完成')
+          } else {
+            if (task.status !== '已完成') {
+              const openSubs = (task.subs ?? [])
+                .map((sub, idx) => ({ subId: sub.id || `${taskId}-s${idx}`, state: subtaskState(sub) }))
+                .filter(entry => entry.state !== '已完成')
+              completeUndoMap.set(item.id, { taskId, title: item.title, prevStatus: task.status, cascaded: openSubs })
+            }
+            data.patchTask(taskId, { status: '已完成' })
+          }
         } else if (operation === 'move') {
           if (!projectValue && task.owner !== session.userId) throw new Error('仅能把自己负责的任务移入个人收集箱')
           data.patchTask(taskId, { project: projectValue, groupId: '' })
@@ -77,12 +113,40 @@ async function apply() {
       succeeded.add(item.id)
     } catch (error) { if (current()) errors.value.push(`${item.title}：${error instanceof Error ? error.message : '未保存，请重试'}`) }
   }
+  } finally {
+    if (operation === 'complete') todoUndo.setMuted(false)
+  }
   if (!current()) return
   saving.value = false
   emit('update:selectedIds', props.selectedIds.filter(id => !succeeded.has(id)))
   snapshot.value=snapshot.value.filter(item=>!succeeded.has(item.id))
-  if(operation==='date')deadlineFeedback(dateChanges.filter(change=>selected.some(item=>succeeded.has(item.id)&&item.source.taskId===change.taskId&&item.source.subId===change.subId)))
-  if (succeeded.size && operation!=='date') toast(`已更新 ${succeeded.size} 项任务，筛选和四象限已同步`, 'ri-check-line')
+  if(operation==='date'){
+    const confirmedDateChanges = dateChanges.filter(change=>selected.some(item=>succeeded.has(item.id)&&item.source.taskId===change.taskId&&item.source.subId===change.subId))
+    deadlineFeedback(confirmedDateChanges)
+    const undoItems = selected.filter(item => succeeded.has(item.id)).map(item => rescheduleUndoMap.get(item.id)).filter((v): v is UndoBatchItem => !!v)
+    if (undoItems.length) {
+      todoUndo.recordBatch({
+        batchAction: 'reschedule',
+        title: dueValue ? `已将 ${undoItems.length} 项任务改期至 ${dueValue}` : `已清除 ${undoItems.length} 项任务的截止日期`,
+        items: undoItems,
+      })
+    }
+  } else if (operation === 'complete') {
+    const undoItems = selected.filter(item => succeeded.has(item.id)).map(item => completeUndoMap.get(item.id)).filter((v): v is UndoBatchItem => !!v)
+    if (undoItems.length) {
+      todoUndo.recordBatch({
+        batchAction: 'complete',
+        title: `已批量完成 ${undoItems.length} 项任务`,
+        items: undoItems,
+      })
+    } else if (succeeded.size) {
+      toast(`已更新 ${succeeded.size} 项任务，筛选和四象限已同步`, 'ri-check-line')
+    }
+  } else if (operation === 'delete') {
+    if (succeeded.size) toast(`已删除 ${succeeded.size} 项任务`, 'ri-delete-bin-line')
+  } else if (succeeded.size) {
+    toast(`已更新 ${succeeded.size} 项任务，筛选和四象限已同步`, 'ri-check-line')
+  }
   if (!errors.value.length) mode.value = ''
 }
 </script>
@@ -93,15 +157,17 @@ async function apply() {
     <WaoButton :disabled="!selectedIds.length" @click="open('priority')">优先级</WaoButton>
     <WaoButton :disabled="!selectedIds.length" @click="open('complete')">完成任务</WaoButton>
     <WaoButton :disabled="!selectedIds.length || !movable" title="内嵌子项随主任务移动；有关联父子关系的任务需先解除关系" @click="open('move')">移动清单</WaoButton>
-    <SettingsDialogShell v-if="mode" :title="`批量${{date:'修改截止日期',tags:'设置标签',priority:'修改优先级',complete:'完成任务',move:'移动清单'}[mode]}`" width="480px" height="auto" @close="!saving && (mode='')">
+    <WaoButton variant="danger" :disabled="!selectedIds.length" @click="open('delete')">删除</WaoButton>
+    <SettingsDialogShell v-if="mode" :title="`批量${{date:'修改截止日期',tags:'设置标签',priority:'修改优先级',complete:'完成任务',move:'移动清单',delete:'删除任务'}[mode]}`" width="480px" height="auto" @close="!saving && (mode='')">
       <form @submit.prevent="apply">
-        <p v-if="mode!=='move'">将处理 {{ snapshot.length }} 项选中的任务；未选中的子任务保持原状。</p>
+        <p v-if="mode==='delete'">确定删除已选中的 {{ snapshot.length }} 项任务？此操作不可撤回。</p>
+        <p v-else-if="mode!=='move'">将处理 {{ snapshot.length }} 项选中的任务；未选中的子任务保持原状。</p>
         <label v-if="mode==='date'">截止日期<input v-model="due" aria-label="批量截止日期" type="date" :disabled="saving" /><small>留空清除截止日期，不改变执行安排。</small></label>
         <template v-if="mode==='tags'"><label>标签<input v-model="tagText" :disabled="saving" aria-label="批量标签" placeholder="用逗号分隔多个标签" maxlength="820" /></label><label><input v-model="removeTags" :disabled="saving" type="checkbox" />移除这些标签（默认追加）</label></template>
         <label v-if="mode==='priority'">优先级<select v-model="priority" :disabled="saving"><option value="P0">P0 · 重要紧急</option><option value="P1">P1 · 重要不紧急</option><option value="P2">P2 · 不重要紧急</option><option value="P3">P3 · 不重要不紧急</option></select></label>
         <label v-if="mode==='move'">目标清单<select v-model="project" :disabled="saving"><option value="">收集箱</option><option v-for="p in data.projects" :key="p.id" :value="p.id">{{ p.name }}</option></select><small>内嵌子项会随主任务一起移动。</small></label>
         <ul v-if="errors.length" role="alert"><li v-for="error in errors" :key="error">{{ error }}</li></ul>
-        <footer><WaoButton type="button" :disabled="saving" @click="mode=''">取消</WaoButton><WaoButton type="submit" :disabled="saving || !selectedIds.length">{{ saving?'保存中…':errors.length?'重试剩余任务':'确认' }}</WaoButton></footer>
+        <footer><WaoButton type="button" :disabled="saving" @click="mode=''">取消</WaoButton><WaoButton type="submit" :variant="mode==='delete' ? 'danger' : 'primary'" :disabled="saving || !selectedIds.length">{{ saving?'保存中…':errors.length?'重试剩余任务':mode==='delete'?'确认删除':'确认' }}</WaoButton></footer>
       </form>
     </SettingsDialogShell>
   </div>

@@ -2,8 +2,15 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 import { useTodoUndoStore } from '@/stores/todoUndo'
 
+const props = withDefaults(defineProps<{ elevated?: boolean }>(), { elevated: false })
 const undo = useTodoUndoStore()
 const entry = computed(() => undo.top)
+const entryIcon = computed(() => {
+  if (entry.value?.kind === 'batch') {
+    return entry.value.batchAction === 'reschedule' ? 'ri-calendar-check-line' : 'ri-checkbox-multiple-line'
+  }
+  return 'ri-checkbox-circle-fill'
+})
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
 const shortcutLabel = isMac ? '⌘Z' : 'Ctrl+Z'
 let listening = false
@@ -32,11 +39,12 @@ onBeforeUnmount(() => { detach(); undo.clear() })
 
 <template>
   <Teleport to="body">
-    <div v-if="entry" class="todo-undo-bar" role="status" aria-live="polite"
+    <div v-if="entry" class="todo-undo-bar" :class="{ 'is-elevated': props.elevated }" role="status" aria-live="polite"
       @mouseenter="undo.pause('pointer', true)" @mouseleave="undo.pause('pointer', false)"
       @focusin="undo.pause('focus', true)" @focusout="undo.pause('focus', false)">
-      <i class="ri-checkbox-circle-fill todo-undo-icon" aria-hidden="true" />
-      <span class="todo-undo-text" :title="entry.title">已完成「<span class="todo-undo-title">{{ entry.title }}</span>」</span>
+      <i :class="[entryIcon, 'todo-undo-icon']" aria-hidden="true" />
+      <span v-if="entry.kind === 'batch'" class="todo-undo-text" :title="entry.title"><span class="todo-undo-title">{{ entry.title }}</span></span>
+      <span v-else class="todo-undo-text" :title="entry.title">已完成「<span class="todo-undo-title">{{ entry.title }}</span>」</span>
       <button type="button" class="todo-undo-action" :disabled="undo.busy" :title="`撤回（${shortcutLabel}）`" @click="undo.undo()">
         {{ undo.busy ? '撤回中…' : '撤回' }}
       </button>
@@ -56,6 +64,9 @@ onBeforeUnmount(() => { detach(); undo.clear() })
   background: var(--wao-bg-card); box-shadow: var(--wao-shadow-pop); color: var(--wao-text);
   font: 400 var(--wao-font-body)/1.5 var(--wao-font);
 }
+.todo-undo-bar.is-elevated {
+  bottom: calc(76px + env(safe-area-inset-bottom));
+}
 .todo-undo-icon { flex: none; color: var(--wao-primary-text); }
 .todo-undo-text { display: flex; min-width: 0; white-space: nowrap; }
 .todo-undo-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -66,5 +77,8 @@ onBeforeUnmount(() => { detach(); undo.clear() })
 .todo-undo-action:disabled { opacity: .6; cursor: default; }
 .todo-undo-close { width: 28px; height: 28px; display: grid; place-items: center; }
 .todo-undo-close:hover { background: var(--wao-bg-hover); color: var(--wao-text); }
-@media (max-width: 760px) { .todo-undo-bar { bottom: calc(54px + var(--wao-space-4) + env(safe-area-inset-bottom)); } }
+@media (max-width: 760px) {
+  .todo-undo-bar { bottom: calc(54px + var(--wao-space-4) + env(safe-area-inset-bottom)); }
+  .todo-undo-bar.is-elevated { bottom: calc(116px + env(safe-area-inset-bottom)); }
+}
 </style>
