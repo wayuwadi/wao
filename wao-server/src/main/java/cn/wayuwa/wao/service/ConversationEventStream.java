@@ -222,6 +222,32 @@ public class ConversationEventStream {
         return delivered;
     }
 
+    /**
+     * 向指定成员的全部 SSE 连接推送 {@code typing} 事件（聊天「正在输入中」实时状态）。
+     *
+     * @param member  接收成员 id（调用方已排除发送者本人）
+     * @param payload 事件载荷 {@code {roomId,memberId,memberName,typing,expiresAt}}
+     * @return 已尝试投递的连接数；成员当前无 SSE 连接或序列化失败时返回 0
+     */
+    public int publishTyping(String member, Object payload) {
+        if (member == null || member.isBlank() || payload == null) return 0;
+        Set<SseEmitter> group = clients.get(member);
+        if (group == null || group.isEmpty()) return 0;
+        String encoded;
+        try {
+            encoded = json.writeValueAsString(payload);
+        } catch (Exception ex) {
+            log.warn("Failed to encode typing event for {}: {}", member, ex.getMessage());
+            return 0;
+        }
+        int delivered = 0;
+        for (SseEmitter emitter : group) {
+            send(member, emitter, "typing", encoded);
+            delivered++;
+        }
+        return delivered;
+    }
+
     public void heartbeat() {
         try {
             clients.forEach((member, group) -> {

@@ -321,16 +321,20 @@
   gap: 8px;
   min-width: 0;
 }
-@container water-heading (max-width: 519px) {
+@container water-heading (max-width: 640px) {
   .im-title-wrap.is-direct-presence {
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
-    gap: 1px;
+    gap: 2px;
     padding-inline: 2px;
   }
   .im-title-wrap.is-direct-presence > button.im-name {
-    line-height: 1.25;
+    line-height: 1.2;
+  }
+  .im-title-wrap.is-direct-presence .im-presence-pill {
+    min-height: 22px;
+    padding: 0 7px;
   }
 }
 .im button.im-name {
@@ -2775,5 +2779,107 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
   .im-twin-short-foot .im-twin-foot-actions {
     margin-inline-start: 0;
     justify-content: flex-start;
+  }
+}
+
+/* 聊天「正在输入中」实时状态（typing-v1）：0px 布局抖动、零硬编码色值、支持减少动态效果 */
+.im .im-preview.im-preview-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--wao-typing-text);
+  font-weight: 500;
+  line-height: 1.65;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.im-preview-typing-dots {
+  flex: none;
+}
+
+.im-preview-typing-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.im-header-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--wao-typing-pill-border);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-typing-pill-bg);
+  color: var(--wao-typing-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.im-composer-typing-slot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 20px;
+  min-height: 20px;
+  margin-bottom: 4px;
+  padding: 0 4px;
+  overflow: hidden;
+}
+
+.im-composer-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-typing-hint-bg);
+  color: var(--wao-typing-hint-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  animation: im-typing-fade-in 0.16s ease;
+}
+
+@keyframes im-typing-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@container water-heading (max-width: 519px) {
+  .im-header-typing {
+    max-width: 168px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .im-header-typing {
+    transition: none;
+  }
+  .im-composer-typing {
+    animation: none;
   }
 }

@@ -9,8 +9,14 @@ import { useConversationOutbox, type Outgoing } from '@/stores/conversationOutbo
 import { useSessionStore } from '@/stores/session'
 import ConversationDailyArchiveSettings from '@/components/capabilities/ConversationDailyArchiveSettings.vue'
 import DirectPresencePill from './DirectPresencePill.vue'
+import TypingIndicatorDots from './TypingIndicatorDots.vue'
 import WeReadQuoteCard from './WeReadQuoteCard.vue'
 import { fetchWeReadPeerReading, type WeReadPeerReading } from '@/api/weread'
+import {
+  createNativeTypingPoller,
+  createTypingSender,
+  formatTypingText,
+} from '@/utils/chatTyping'
 import { drinkBody, drinkHtml } from '@/stores/waterReminder'
 import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
@@ -248,26 +254,6 @@ function isOrcaTwinNotice(m: im.Message): boolean {
 function isWeReadQuoteMessage(m: im.Message): boolean {
   return m.meta?.kind === 'weread_quote'
 }
-const peerReading = ref<WeReadPeerReading | null>(null)
-let peerReadingReq = 0
-watch(
-  [() => isDirectPair.value, () => peer.value?.memberId, () => props.visible],
-  async ([directPair, peerId, visible]) => {
-    if (!directPair || !peerId) {
-      peerReading.value = null
-      return
-    }
-    if (!visible && peerReading.value) return
-    const req = ++peerReadingReq
-    try {
-      const res = await fetchWeReadPeerReading(peerId)
-      if (req === peerReadingReq) peerReading.value = res
-    } catch {
-      if (req === peerReadingReq) peerReading.value = null
-    }
-  },
-  { immediate: true },
-)
 function canOperateTwin(meta?: im.MessageMeta | null): boolean {
   if (!meta) return false
   return Boolean((meta.ownerMemberId && meta.ownerMemberId === me) || (meta.requesterId && meta.requesterId === me))
@@ -634,6 +620,26 @@ const avatarFor = (member: string) => {
 }
 const peer = computed(() =>
   props.room.direct ? props.people.find((p) => p.memberId !== me) : undefined,
+)
+const peerReading = ref<WeReadPeerReading | null>(null)
+let peerReadingReq = 0
+watch(
+  [() => isDirectPair.value, () => peer.value?.memberId, () => props.visible],
+  async ([directPair, peerId, visible]) => {
+    if (!directPair || !peerId) {
+      peerReading.value = null
+      return
+    }
+    if (!visible && peerReading.value) return
+    const req = ++peerReadingReq
+    try {
+      const res = await fetchWeReadPeerReading(peerId)
+      if (req === peerReadingReq) peerReading.value = res
+    } catch {
+      if (req === peerReadingReq) peerReading.value = null
+    }
+  },
+  { immediate: true },
 )
 const selfParticipant = computed(() => props.people.find(person => person.memberId === me))
 // 双人伴随摄像头与共享屏幕仅用于双人私聊：群聊、自我对话与话题房一律不显示入口。
@@ -2522,6 +2528,69 @@ watch(
   },
   { flush: 'sync' },
 )
+const roomTypers = computed(() => (isSelfChat.value ? [] : store.typingForRoom(id)))
+const headerTypingText = computed(() =>
+  formatTypingText(roomTypers.value, { direct: props.room.direct, placement: 'header' }),
+)
+const composerTypingText = computed(() =>
+  formatTypingText(roomTypers.value, { direct: props.room.direct, placement: 'composer' }),
+)
+const windowFocused = ref(typeof document === 'undefined' ? true : document.hasFocus())
+const typingSender = createTypingSender({
+  enabled: () =>
+    alive &&
+    !isSelfChat.value &&
+    props.visible &&
+    (typeof document === 'undefined' || !document.hidden),
+  send: (typing, opts) => im.sendTyping(id, typing, opts),
+})
+const nativeTypingPoller = createNativeTypingPoller({
+  enabled: () =>
+    alive &&
+    isNativeChatProtocol() &&
+    !isSelfChat.value &&
+    props.visible &&
+    windowFocused.value &&
+    (typeof document === 'undefined' || !document.hidden),
+  fetch: async () => (await im.fetchRoomTyping(id)).typers,
+  onResult: (typers) => {
+    store.applyRoomTypingSnapshot(id, typers)
+  },
+})
+watch(
+  [draft, subject],
+  ([nextDraft, nextSubject], [prevDraft, prevSubject]) => {
+    if (nextDraft === prevDraft && nextSubject === prevSubject) return
+    const hasText = Boolean(nextDraft.trim() || nextSubject.trim())
+    typingSender.onDraftChanged(hasText)
+  },
+)
+watch(
+  () => props.visible,
+  (visible) => {
+    if (!visible) typingSender.stop()
+    nativeTypingPoller.sync()
+  },
+)
+let maxSeenMessageSeq = rows.value.reduce((max, item) => Math.max(max, item.seq), props.room.joinedSeq)
+watch(
+  rows,
+  (list) => {
+    let nextMax = maxSeenMessageSeq
+    for (const msg of list) {
+      if (msg.seq > maxSeenMessageSeq) {
+        if (msg.seq > nextMax) nextMax = msg.seq
+        if (msg.senderId && msg.senderId !== me) {
+          store.clearMemberTyping(id, msg.senderId)
+        }
+      }
+    }
+    maxSeenMessageSeq = nextMax
+  },
+)
+function stopTypingBeforeUnload() {
+  typingSender.stop({ keepalive: true })
+}
 let attachmentsTouched = false
 let restoringAttachments = false
 const attachmentDraftIssue = ref('')
@@ -3801,6 +3870,7 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
     },
     files.length ? files : undefined,
   )
+  typingSender.stop()
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
   draftFilePool.clear()
@@ -4999,9 +5069,14 @@ defineExpose({ openLatest, jumpToLatest, focusComposer, reopenMessage })
 let blurredAtSeq = props.room.lastSeq
 function leaveWindow() {
   blurredAtSeq = props.room.lastSeq
+  windowFocused.value = false
+  typingSender.stop()
+  nativeTypingPoller.sync()
   resetIntent()
 }
 function focusWindow() {
+  windowFocused.value = true
+  nativeTypingPoller.sync()
   const native = isNativeChatProtocol()
   const canRead = readingSurface()
   const stickyBottom = !away.value && !pendingAnchor && pageEnd.value === undefined
@@ -5027,6 +5102,7 @@ function focusWindow() {
 }
 function visibilityChanged() {
   if (document.hidden) {
+    typingSender.stop()
     resetIntent()
     saveCurrentViewport(true)
   } else if (readingSurface()) {
@@ -5044,6 +5120,7 @@ function visibilityChanged() {
   } else if (!document.hidden && props.visible && !away.value && !pendingAnchor && pageEnd.value === undefined) {
     followLatest()
   }
+  nativeTypingPoller.sync()
   updateReadingLock()
 }
 // Signal the visible conversation across main and detached windows without storing a stale focus flag.
@@ -5096,8 +5173,11 @@ onMounted(() => {
   window.addEventListener('blur', updateReadingLock)
   document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('blur', leaveWindow)
+  window.addEventListener('beforeunload', stopTypingBeforeUnload)
+  window.addEventListener('pagehide', stopTypingBeforeUnload)
   window.addEventListener('resize', syncEditorSize)
   window.addEventListener('keydown', onWindowKeydown)
+  nativeTypingPoller.sync()
   const needsAnchorWindowFetch =
     Boolean(pendingAnchor && !props.focusMessage && !rows.value.some((m) => m.seq === pendingAnchor!.seq))
   if (pendingAnchor && !props.focusMessage) {
@@ -5127,12 +5207,16 @@ onBeforeUnmount(() => {
   closeReactions()
   clearTimeout(highlightTimer)
   alive = false
+  typingSender.dispose()
+  nativeTypingPoller.stop()
   resetIntent()
   releaseReading?.()
   window.removeEventListener('focus', focusWindow)
   window.removeEventListener('blur', updateReadingLock)
   document.removeEventListener('visibilitychange', visibilityChanged)
   window.removeEventListener('blur', leaveWindow)
+  window.removeEventListener('beforeunload', stopTypingBeforeUnload)
+  window.removeEventListener('pagehide', stopTypingBeforeUnload)
   window.removeEventListener('resize', syncEditorSize)
   window.removeEventListener('keydown', onWindowKeydown)
   draftFilePool.clear()
@@ -5206,6 +5290,17 @@ onBeforeUnmount(() => {
         >
           {{ people.length }} 人
         </button>
+        <span
+          v-if="isGroupRoom && headerTypingText"
+          class="im-header-typing"
+          role="status"
+          aria-live="polite"
+          :title="headerTypingText"
+          data-testid="group-header-typing"
+        >
+          <TypingIndicatorDots size="sm" />
+          <span class="im-clip">{{ headerTypingText }}</span>
+        </span>
         <DirectPresencePill
           v-else-if="room.direct && !isSelfChat"
           :room-id="room.id"
@@ -5216,6 +5311,7 @@ onBeforeUnmount(() => {
           :peer-version-tooltip="peerVersionTooltip"
           :own-version="ownVersion"
           :peer-reading="peerReading"
+          :typing-text="headerTypingText"
           @prefill-upgrade="prefillUpgradeReminder"
         />
       </div>
@@ -5609,6 +5705,24 @@ onBeforeUnmount(() => {
       class="im-compose-wrap"
       :class="{ 'im-compose-wrap-multiline': composeMultiline, 'im-compose-wrap-expanded': expanded }"
     >
+    <div
+      v-if="!isSelfChat && !expanded"
+      class="im-composer-typing-slot"
+      :class="{ 'is-active': Boolean(composerTypingText) }"
+      data-testid="composer-typing-slot"
+    >
+      <span
+        v-if="composerTypingText"
+        class="im-composer-typing"
+        role="status"
+        aria-live="polite"
+        :title="composerTypingText"
+        data-testid="composer-typing-indicator"
+      >
+        <TypingIndicatorDots size="xs" />
+        <span class="im-clip">{{ composerTypingText }}</span>
+      </span>
+    </div>
     <footer
       ref="composeRef"
       class="im-compose"

@@ -7,8 +7,10 @@ import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useConversations, initialRoom } from '@/stores/conversations'
 import PresenceBadge from '@/components/chat/PresenceBadge.vue'
+import TypingIndicatorDots from '@/components/chat/TypingIndicatorDots.vue'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
+import { formatTypingText } from '@/utils/chatTyping'
 import {
   avatarUrl,
   filteredRooms,
@@ -167,6 +169,10 @@ const name = (r: Room) => {
   if (!r.direct) return r.title
   if (isSelfRoom(r)) return people(r.id).find((p) => p.memberId === me.value)?.name || selfDisplayName.value
   return directPeer(r)?.name || '私聊'
+}
+const roomTypingText = (r: Room) => {
+  if (isSelfRoom(r)) return ''
+  return formatTypingText(store.typingForRoom(r.id), { direct: r.direct, placement: 'list' })
 }
 const selfRoom = computed(() => store.state.rooms.find((r) => isSelfRoom(r)))
 const openingSelf = ref(false)
@@ -686,7 +692,16 @@ onBeforeUnmount(() => {
                 ><small class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
               </span>
               <span class="im-contact-foot">
-                <small class="im-clip im-preview">{{ plainPreview(store.roomPreview(r)) || (isSelfRoom(r) ? '起草消息、记灵感或 @ 我的分身' : '开始聊天吧') }}</small>
+                <small
+                  v-if="roomTypingText(r)"
+                  class="im-clip im-preview im-preview-typing"
+                  :title="roomTypingText(r)"
+                  data-testid="room-list-typing"
+                >
+                  <TypingIndicatorDots size="xs" class="im-preview-typing-dots" />
+                  <span class="im-preview-typing-text">{{ roomTypingText(r) }}</span>
+                </small>
+                <small v-else class="im-clip im-preview">{{ plainPreview(store.roomPreview(r)) || (isSelfRoom(r) ? '起草消息、记灵感或 @ 我的分身' : '开始聊天吧') }}</small>
                 <span v-if="r.pinned || r.muted || r.unread || r.manualUnread" class="im-status"
                   ><i
                     v-if="r.pinned"

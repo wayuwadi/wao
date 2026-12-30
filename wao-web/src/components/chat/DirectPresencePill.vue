@@ -4,6 +4,7 @@ import type { Participant } from '@/api/conversations'
 import type { Activity, MemberPresence } from '@/api/presence'
 import type { WeReadPeerReading } from '@/api/weread'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
+import TypingIndicatorDots from './TypingIndicatorDots.vue'
 import { useWallClock } from '@/composables/now'
 import { absoluteTime } from '@/utils/time'
 import {
@@ -25,6 +26,7 @@ const props = defineProps<{
   peerVersionTooltip?: string
   ownVersion?: { label: string; title: string }
   peerReading?: WeReadPeerReading | null
+  typingText?: string
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +51,7 @@ const summary = computed(() => formatPresenceHeaderSummary(normalizedPresence.va
 
 const isOnline = computed(() => summary.value.status === 'online')
 const isOffline = computed(() => summary.value.status === 'offline')
+const isTyping = computed(() => Boolean(props.typingText?.trim()))
 
 const activeDevices = computed(() => normalizedPresence.value?.devices ?? [])
 
@@ -57,6 +60,9 @@ const triggerTooltip = computed(() =>
 )
 
 const triggerAriaLabel = computed(() => {
+  if (isTyping.value) {
+    return `${props.title} · ${props.typingText}，点击查看在线设备与上下线时间`
+  }
   const parts = [props.title, summary.value.primaryText]
   if (summary.value.secondaryText) parts.push(summary.value.secondaryText)
   return `${parts.join(' · ')}，点击查看在线设备与上下线时间`
@@ -108,7 +114,7 @@ function handleUpgradeClick() {
       class="im-presence-pill im-device"
       :class="[
         `is-${summary.status}`,
-        { 'is-open': open, 'is-outdated': peer?.clientOutdated },
+        { 'is-open': open, 'is-outdated': peer?.clientOutdated, 'is-typing': isTyping },
       ]"
       :title="triggerTooltip"
       :aria-label="triggerAriaLabel"
@@ -117,20 +123,26 @@ function handleUpgradeClick() {
       data-testid="direct-presence-pill"
       @click.stop="open = !open"
     >
-      <span class="im-presence-dot-indicator" :class="`is-${summary.status}`" aria-hidden="true" />
-      <span class="im-presence-pill-main">{{ summary.primaryText }}</span>
-      <span
-        v-if="summary.secondaryText"
-        class="im-presence-pill-sub wao-tabular"
-        :class="{ 'is-online-sub': isOnline, 'is-offline-sub': isOffline }"
-      >
-        · {{ summary.secondaryText }}
-      </span>
-      <i
-        v-if="peer?.clientOutdated"
-        class="ri-arrow-up-circle-line im-presence-outdated-icon"
-        aria-hidden="true"
-      />
+      <template v-if="isTyping">
+        <TypingIndicatorDots size="sm" />
+        <span class="im-presence-pill-main im-presence-typing-text" role="status" aria-live="polite" data-testid="direct-header-typing">{{ typingText }}</span>
+      </template>
+      <template v-else>
+        <span class="im-presence-dot-indicator" :class="`is-${summary.status}`" aria-hidden="true" />
+        <span class="im-presence-pill-main">{{ summary.primaryText }}</span>
+        <span
+          v-if="summary.secondaryText"
+          class="im-presence-pill-sub wao-tabular"
+          :class="{ 'is-online-sub': isOnline, 'is-offline-sub': isOffline }"
+        >
+          · {{ summary.secondaryText }}
+        </span>
+        <i
+          v-if="peer?.clientOutdated"
+          class="ri-arrow-up-circle-line im-presence-outdated-icon"
+          aria-hidden="true"
+        />
+      </template>
     </button>
     <span
       v-if="peerReading?.visible && peerReading.book"
@@ -353,6 +365,18 @@ function handleUpgradeClick() {
 .im-presence-wrap > button.im-presence-pill[type='button'].is-offline {
   background: var(--wao-bg-sub);
   color: var(--wao-text-3);
+}
+
+.im-presence-wrap > button.im-presence-pill[type='button'].is-typing,
+.im-presence-wrap > button.im-presence-pill[type='button'].is-typing:hover {
+  background: var(--wao-typing-pill-bg);
+  border-color: var(--wao-typing-pill-border);
+  color: var(--wao-typing-text);
+}
+
+.im-presence-typing-text {
+  color: var(--wao-typing-text);
+  font-weight: 500;
 }
 
 .im-presence-wrap > button.im-presence-pill[type='button'].is-open,

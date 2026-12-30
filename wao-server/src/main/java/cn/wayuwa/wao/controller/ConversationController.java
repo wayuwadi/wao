@@ -59,6 +59,12 @@ public class ConversationController {
     private cn.wayuwa.wao.service.ChatAskAiService chatAskAi;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.wayuwa.wao.service.GroupOrcaTwinService groupOrcaTwins;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.service.ConversationTypingService typing;
+
+    void setTypingService(cn.wayuwa.wao.service.ConversationTypingService typing) {
+        this.typing = typing;
+    }
 
     public ConversationController(ConversationService service, CurrentMember current, AiAssistantService ai,
                                   ConversationCallService calls, ConversationPresence presence) {
@@ -195,13 +201,16 @@ public class ConversationController {
             if (stamp != null) {
                 Map<String, ConversationPresence.Activity> activity = presence.refresh(me, stamp.directPeers(), phone);
                 Map<String, ConversationPresence.MemberPresence> details = presence.snapshot(me, stamp.directPeers());
-                String etag = quotedHashEtag("inbox-v2:" + me + ":" + stamp.token() + ":" + presenceSignature(activity, details));
+                Map<String, List<cn.wayuwa.wao.service.ConversationTypingService.TyperDto>> typingByRoom =
+                        typing == null ? Map.of() : typing.snapshotForMember(me);
+                String etag = quotedHashEtag("inbox-v2:" + me + ":" + stamp.token() + ":" + presenceSignature(activity, details)
+                        + typingSignature(typingByRoom));
                 if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
                     ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
                     applyCacheControl(request, notModified, cacheControl);
                     return notModified.build();
                 }
-                Inbox inbox = service.inbox(me).withPresence(activity, details);
+                Inbox inbox = service.inbox(me).withPresence(activity, details).withTyping(typingByRoom);
                 ResponseEntity.BodyBuilder ok = ResponseEntity.ok().eTag(etag);
                 applyCacheControl(request, ok, cacheControl);
                 return ok.body(ApiResponse.ok(inbox));
@@ -210,10 +219,15 @@ public class ConversationController {
             Map<String, ConversationPresence.Activity> activity = presence.refresh(me, raw, phone);
             List<String> directPeers = directPeerIds(me, raw);
             Map<String, ConversationPresence.MemberPresence> details = presence.snapshot(me, directPeers);
-            Inbox inbox = raw.withPresence(activity, details);
+            Set<String> roomIds = raw.rooms() == null ? Set.of() : raw.rooms().stream()
+                    .map(cn.wayuwa.wao.mapper.ConversationMapper.Room::id)
+                    .collect(java.util.stream.Collectors.toSet());
+            Map<String, List<cn.wayuwa.wao.service.ConversationTypingService.TyperDto>> typingByRoom =
+                    typing == null ? Map.of() : typing.snapshotForMember(me, roomIds);
+            Inbox inbox = raw.withPresence(activity, details).withTyping(typingByRoom);
             String etag = quotedHashEtag("inbox-v2-fallback:" + me + ":" + inbox.rooms() + ":" + inbox.people()
                     + ":" + inbox.calls() + ":" + inbox.latestClientVersion() + ":" + inbox.urgent()
-                    + ":" + presenceSignature(activity, details));
+                    + ":" + presenceSignature(activity, details) + typingSignature(typingByRoom));
             if (HttpMediaHeaders.matchesIfNoneMatch(ifNoneMatch, etag)) {
                 ResponseEntity.BodyBuilder notModified = ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag);
                 applyCacheControl(request, notModified, cacheControl);
@@ -254,6 +268,43 @@ public class ConversationController {
             }
         }
         return sb.toString();
+    }
+
+    private static String typingSignature(
+            Map<String, List<cn.wayuwa.wao.service.ConversationTypingService.TyperDto>> typingByRoom) {
+        if (typingByRoom == null || typingByRoom.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("#typing:");
+        for (var entry : new TreeMap<>(typingByRoom).entrySet()) {
+            sb.append(entry.getKey()).append('=');
+            for (var typer : entry.getValue()) {
+                sb.append(typer.memberId()).append(':').append(typer.expiresAt()).append(',');
+            }
+            sb.append(';');
+        }
+        return sb.toString();
+    }
+
+    @PostMapping("/{id}/typing")
+    public ApiResponse<cn.wayuwa.wao.service.ConversationTypingService.TypingStatusResponse> updateTyping(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @RequestBody(required = false) cn.wayuwa.wao.service.ConversationTypingService.TypingRequest input) {
+        String me = authenticatedMember(request);
+        if (typing == null) {
+            return ApiResponse.ok(new cn.wayuwa.wao.service.ConversationTypingService.TypingStatusResponse(id, false, 0L));
+        }
+        return ApiResponse.ok(typing.updateTyping(me, id, input));
+    }
+
+    @GetMapping("/{id}/typing")
+    public ApiResponse<cn.wayuwa.wao.service.ConversationTypingService.RoomTypingResponse> getTyping(
+            HttpServletRequest request,
+            @PathVariable String id) {
+        String me = authenticatedMember(request);
+        if (typing == null) {
+            return ApiResponse.ok(new cn.wayuwa.wao.service.ConversationTypingService.RoomTypingResponse(id, List.of()));
+        }
+        return ApiResponse.ok(typing.getRoomTyping(me, id));
     }
 
     @PostMapping("/{id}/water")
