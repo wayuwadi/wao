@@ -60,6 +60,9 @@ mod notification_sound;
 #[path = "app_icon.rs"]
 mod app_icon;
 
+#[path = "weread_reader.rs"]
+mod weread_reader;
+
 #[cfg(windows)]
 #[path = "windows_screenshot.rs"]
 mod windows_screenshot;
@@ -2543,6 +2546,7 @@ async fn workspace(
             drawing_window::clear(&app);
             floating_window::clear(&app);
             lookup::clear(&app);
+            weread_reader::clear(&app);
             for (name, w) in app.webview_windows() {
                 if name.starts_with("chat-") && name != label { let _ = w.destroy(); }
             }
@@ -2703,6 +2707,7 @@ async fn workspace(
             drawing_window::clear(&app);
             floating_window::clear(&app);
             lookup::clear(&app);
+            weread_reader::clear(&app);
             return Ok(Value::Null);
         }
         #[cfg(target_os = "macos")]
@@ -2780,6 +2785,7 @@ async fn workspace(
             drawing_window::clear(&app);
             floating_window::clear(&app);
             lookup::clear(&app);
+            weread_reader::clear(&app);
             screenshot::lock_cleanup(&app);
             app.state::<global_shortcuts::GlobalShortcutState>()
                 .set_last_hidden_chat_surface(None);
@@ -3139,6 +3145,7 @@ pub fn run() {
         .manage(State::default())
         .manage(global_shortcuts::GlobalShortcutState::default())
         .manage(lookup::LookupState::default())
+        .manage(weread_reader::WeReadReaderState::default())
         .manage(screenshot::ScreenshotState::default());
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -3226,6 +3233,10 @@ pub fn run() {
             app_icon::apply_app_icon,
             app_icon::reset_app_icon,
             app_icon::get_persisted_icon,
+            weread_reader::weread_reader_open,
+            weread_reader::weread_reader_toggle_boss_hide,
+            weread_reader::weread_reader_is_open,
+            weread_reader::weread_reader_dock_beside_main,
         ])
         .setup(|app| {
             use tauri::tray::TrayIconBuilder;
@@ -3252,6 +3263,7 @@ pub fn run() {
                 };
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 app_icon::restore_on_startup(app.handle());
+                weread_reader::init(app.handle());
                 let menu = app.menu().ok_or("应用菜单不可用")?;
                 let items = menu.items()?;
                 let app_menu = items.first().and_then(|item| item.as_submenu()).ok_or("应用菜单不可用")?;
@@ -3487,6 +3499,7 @@ pub fn run() {
                 }
                 tauri::RunEvent::Exit => {
                     direct_media::on_app_exit();
+                    weread_reader::clear(app);
                     wetype_voice_sync::on_session_locked(app);
                     app.state::<State>().trigger_presence_offline(
                         presence_offline::OfflineReason::AppExit,
