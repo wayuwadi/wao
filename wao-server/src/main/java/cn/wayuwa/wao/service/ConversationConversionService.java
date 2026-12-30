@@ -14,6 +14,7 @@ import cn.wayuwa.wao.mapper.ConversationConversionMapper.Row;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.SourceMessageSnippet;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.SourceRoomAccess;
 import cn.wayuwa.wao.mapper.ConversationConversionMapper.TaskMeta;
+import cn.wayuwa.wao.mapper.ConversationConversionMapper.UpsertRow;
 import cn.wayuwa.wao.mapper.ConversationMapper;
 import cn.wayuwa.wao.mapper.ConversationMapper.Access;
 import cn.wayuwa.wao.mapper.KbMapper;
@@ -406,9 +407,9 @@ public class ConversationConversionService {
             if (seq <= access.joinedSeq() || seq > access.lastSeq()) {
                 throw new NotFoundException("消息不可见");
             }
-            if (!conversions.isMessageActive(roomId, seq)) {
-                throw new NotFoundException("消息已撤回或不存在");
-            }
+        }
+        if (conversions.countActiveMessages(roomId, seqs) != seqs.size()) {
+            throw new NotFoundException("消息已撤回或不存在");
         }
         String kind = normalizeKind(rawKind);
         String targetId = normalizeTargetId(rawTargetId);
@@ -448,14 +449,32 @@ public class ConversationConversionService {
             metaJson = encodeSanitizedMeta(rawMeta);
         }
 
+        Collection<String> lookupKinds = TASK_KINDS.contains(canonicalKind)
+                ? TASK_KINDS
+                : List.of(canonicalKind);
+        List<Row> existingRows = conversions.findByRoomSeqsKindsAndTarget(roomId, seqs, lookupKinds, targetId);
+        Map<Long, Row> exactBySeq = new HashMap<>();
+        Map<Long, Row> altBySeq = new HashMap<>();
+        if (existingRows != null) {
+            for (Row row : existingRows) {
+                if (row == null) continue;
+                if (canonicalKind.equals(row.kind())) {
+                    exactBySeq.put(row.seq(), row);
+                } else {
+                    altBySeq.putIfAbsent(row.seq(), row);
+                }
+            }
+        }
+        List<UpsertRow> toUpsert = new ArrayList<>(seqs.size());
         for (Long seq : seqs) {
-            Row existing = findExistingForUpsert(roomId, seq, canonicalKind, targetId);
+            Row existing = exactBySeq.getOrDefault(seq, altBySeq.get(seq));
             if (existing != null && !Objects.equals(existing.creatorId(), actor) && !REVOKED_STATUS.equals(existing.status())) {
                 throw new ForbiddenException("不能修改其他成员的转存记录");
             }
             String id = existing != null ? existing.id() : UUID.randomUUID().toString().replace("-", "");
-            conversions.upsert(id, roomId, seq, canonicalKind, actor, targetId, status, metaJson);
+            toUpsert.add(new UpsertRow(id, roomId, seq, canonicalKind, actor, targetId, status, metaJson));
         }
+        conversions.upsertBatch(toUpsert);
         publish(roomId, seqs, "upsert", canonicalKind);
         return hydrateForPage(actor, roomId, seqs);
     }

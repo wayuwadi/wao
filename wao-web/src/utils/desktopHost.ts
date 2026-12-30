@@ -226,6 +226,8 @@ export interface WaoOrcaBridge {
   listBots(): Promise<OrcaStatusAndBots>
   send(request: OrcaSendRequest): Promise<OrcaSendResult>
   openBot(request: OrcaOpenBotRequest): Promise<boolean>
+  warmAttachments?(paths: string[]): Promise<{ ok: boolean; generation?: number }>
+  cancelWarmAttachments?(generation?: number): Promise<{ ok: boolean }>
   getNeedsYouSnapshot?(options?: { forceRefresh?: boolean; includeWorktrees?: boolean }): Promise<OrcaNeedsYouSnapshot>
   triggerNeedsYou?(): Promise<{ action: 'noop' | 'tip' | 'opened' | 'picker'; tipKind?: OrcaPickerTipKind; count: number; botId?: string; botItem?: number }>
   getItemDetail?(itemUid: string): Promise<Record<string, unknown>>

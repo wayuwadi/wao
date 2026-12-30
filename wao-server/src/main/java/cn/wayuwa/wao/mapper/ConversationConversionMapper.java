@@ -26,6 +26,16 @@ public interface ConversationConversionMapper {
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {}
 
+    record UpsertRow(
+            String id,
+            String roomId,
+            long seq,
+            String kind,
+            String creatorId,
+            String targetId,
+            String status,
+            String metaJson) {}
+
     record DocMeta(String id, String kbId, String authorId, String title, LocalDateTime deletedAt) {}
 
     record TaskMeta(String id, String projectId, String ownerId, String title, String status) {}
@@ -90,6 +100,39 @@ public interface ConversationConversionMapper {
             @Param("seq") long seq,
             @Param("kind") String kind,
             @Param("targetId") String targetId);
+
+    @Select("""
+            <script>
+            SELECT c.id, c.room_id, c.seq, c.kind, c.creator_id,
+                   COALESCE(m.name, '成员') AS creator_name,
+                   c.target_id, c.status, c.meta_json, c.created_at, c.updated_at
+            FROM im_message_conversion c
+            LEFT JOIN member m ON m.id = c.creator_id
+            WHERE c.room_id = #{roomId}
+              AND c.seq IN
+              <foreach collection="seqs" item="seq" open="(" close=")" separator=",">#{seq}</foreach>
+              AND c.kind IN
+              <foreach collection="kinds" item="kind" open="(" close=")" separator=",">#{kind}</foreach>
+              AND c.target_id = #{targetId}
+            </script>
+            """)
+    List<Row> findByRoomSeqsKindsAndTarget(
+            @Param("roomId") String roomId,
+            @Param("seqs") Collection<Long> seqs,
+            @Param("kinds") Collection<String> kinds,
+            @Param("targetId") String targetId);
+
+    @Insert("""
+            <script>
+            INSERT INTO im_message_conversion (id, room_id, seq, kind, creator_id, target_id, status, meta_json, created_at, updated_at)
+            VALUES
+            <foreach collection="rows" item="row" separator=",">
+              (#{row.id}, #{row.roomId}, #{row.seq}, #{row.kind}, #{row.creatorId}, #{row.targetId}, #{row.status}, #{row.metaJson}, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))
+            </foreach>
+            ON DUPLICATE KEY UPDATE kind = VALUES(kind), creator_id = VALUES(creator_id), status = VALUES(status), meta_json = VALUES(meta_json), updated_at = CURRENT_TIMESTAMP(6)
+            </script>
+            """)
+    void upsertBatch(@Param("rows") Collection<UpsertRow> rows);
 
     @Insert("""
             INSERT INTO im_message_conversion (id, room_id, seq, kind, creator_id, target_id, status, meta_json, created_at, updated_at)

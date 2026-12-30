@@ -410,6 +410,34 @@ class ConversationControllerTest {
         verify(materializer).materialize("me", "r1", "todo", refs);
     }
 
+    @Test void largePngWithinDirectThresholdReadsOnceAndOversizeUses1MbChunks() throws Exception {
+        when(current.id(request)).thenReturn("me");
+        byte[] twoMb = new byte[2 * 1024 * 1024];
+        twoMb[0] = (byte) 0x89;
+        twoMb[1] = 0x50;
+        when(rooms.fileInfo("me", "r", 40L, 0)).thenReturn(new AttachmentInfo("retina.png", "image/png", twoMb.length));
+        when(rooms.file("me", "r", 40L, 0)).thenReturn(new cn.wayuwa.wao.mapper.ConversationMapper.Binary("retina.png", "image/png", twoMb));
+
+        var directRes = controller.download(request, "r", 40L, false);
+        assertThat(directRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(directRes.getHeaders().getContentLength()).isEqualTo(twoMb.length);
+        assertThat(bodyBytes(directRes)).hasSize(twoMb.length);
+        verify(rooms, times(1)).file("me", "r", 40L, 0);
+        verify(rooms, never()).fileChunk(anyString(), anyString(), anyLong(), anyInt(), anyLong(), anyInt());
+
+        int nineMb = 9 * 1024 * 1024;
+        int oneMb = 1024 * 1024;
+        byte[] chunk = new byte[oneMb];
+        when(rooms.fileInfo("me", "r", 41L, 0)).thenReturn(new AttachmentInfo("huge.bin", "application/octet-stream", nineMb));
+        when(rooms.fileChunk(eq("me"), eq("r"), eq(41L), eq(0), anyLong(), eq(oneMb))).thenReturn(chunk);
+
+        var streamRes = controller.download(request, "r", 41L, false);
+        assertThat(streamRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(bodyBytes(streamRes)).hasSize(nineMb);
+        verify(rooms, never()).file("me", "r", 41L, 0);
+        verify(rooms, times(9)).fileChunk(eq("me"), eq("r"), eq(41L), eq(0), anyLong(), eq(oneMb));
+    }
+
     private static byte[] largeJpeg() throws IOException {
         var image = new java.awt.image.BufferedImage(1800, 1200, java.awt.image.BufferedImage.TYPE_INT_RGB);
         var pixels = ((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData();

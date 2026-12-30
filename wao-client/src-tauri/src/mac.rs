@@ -1886,7 +1886,7 @@ async fn workspace(
     let label = window.label().to_owned();
     if label != "main"
         && !(label.starts_with("reader-") && action == "read")
-        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot"))
+        && !(label.starts_with("chat-") && matches!(action.as_str(), "chat_file_save" | "chat_copy_media" | "chat_conversions" | "sync_appearance" | "open_external_link" | "preview_link_head" | "orca_bots" | "orca_send" | "orca_open_bot" | "orca_warm_attachments" | "orca_cancel_warm_attachments"))
     {
         return Err("此窗口仅供阅读".into());
     }
@@ -2267,6 +2267,14 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "orca_open_bot" {
             return orca_bridge::open_bot(&app, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_warm_attachments" {
+            return orca_bridge::warm_attachments(&app, &label, &args);
+        }
+        #[cfg(target_os = "macos")]
+        if action == "orca_cancel_warm_attachments" {
+            return orca_bridge::cancel_warm_attachments(&args);
         }
         #[cfg(target_os = "macos")]
         if action == "orca_needs_you_snapshot" {

@@ -127,6 +127,8 @@ if (isBridgeChat || /Mac/.test(navigator.platform)) {
     listBots: () => orcaBridgeCall('orca_bots', {}),
     send: request => orcaBridgeCall('orca_send', request),
     openBot: request => orcaBridgeCall('orca_open_bot', request),
+    warmAttachments: paths => orcaBridgeCall('orca_warm_attachments', { paths }),
+    cancelWarmAttachments: generation => orcaBridgeCall('orca_cancel_warm_attachments', { generation }),
     getNeedsYouSnapshot: (options = {}) => orcaBridgeCall('orca_needs_you_snapshot', options),
     triggerNeedsYou: () => orcaBridgeCall('orca_needs_you_trigger', {}),
     getItemDetail: itemUid => orcaBridgeCall('orca_needs_you_item_detail', { itemUid }),

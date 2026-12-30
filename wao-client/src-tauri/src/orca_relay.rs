@@ -2439,7 +2439,28 @@ fn execute_claimed(
     let (subject, body, attachments) = build_relay_prompt_and_attachments(&claimed);
     let handoff_id = orca_bridge::generate_handoff_id()
         .unwrap_or_else(|_| format!("wao_{}", &dispatch_id[..dispatch_id.len().min(24)]));
-    let staged = match orca_bridge::stage_chat_files_for_orca(app, "main", home, &handoff_id, &attachments) {
+    let estimated_chars = body.chars().count().saturating_add(attachments.len().saturating_mul(140));
+    let (staged_res, preloaded) = if attachments.is_empty() {
+        (Ok(Vec::new()), orca_bridge::PreloadedDeliverContext::default())
+    } else {
+        thread::scope(|scope| {
+            let preload_handle = scope.spawn(|| {
+                orca_bridge::preload_deliver_context(
+                    &exe,
+                    home,
+                    &claimed.dispatch.mode,
+                    &claimed.dispatch.bot_id,
+                    &claimed.dispatch.bot_name,
+                    estimated_chars,
+                )
+            });
+            let stage_res =
+                orca_bridge::stage_chat_files_for_orca(app, "main", home, &handoff_id, &attachments);
+            let preloaded = preload_handle.join().unwrap_or_default();
+            (stage_res, preloaded)
+        })
+    };
+    let staged = match staged_res {
         Ok(items) => items,
         Err(err) => {
             report_complete(
@@ -2465,7 +2486,7 @@ fn execute_claimed(
         prompt,
         retry_request_id: None,
     };
-    let mut result = orca_bridge::deliver_to_orca(&exe, home, &req);
+    let mut result = orca_bridge::deliver_to_orca_with_preloaded(&exe, home, &req, preloaded);
     if let Ok(ref resp) = result {
         if resp["ok"].as_bool() != Some(true) && resp["retryable"].as_bool() == Some(true) {
             if let Some(rid) = resp["retryRequestId"]
@@ -2556,7 +2577,7 @@ fn spawn_sse_wakeup_listener(state: State, wakeup: Arc<RelayWakeup>) {
                     }
                 }
             }
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(200));
         });
 }
 
@@ -2570,15 +2591,18 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
         .spawn(move || {
             let mut cache = LocalBotCache::default();
             let mut has_pending = false;
+            let mut woken_fast = false;
             loop {
                 let Some(client) = state.http_session().and_then(|s| s.client) else {
                     has_pending = false;
+                    woken_fast = false;
                     let _ = wakeup.wait_for(Duration::from_secs(NO_SESSION_SLEEP_SECS));
                     continue;
                 };
                 let idle = orca_monitor::desktop_idle_seconds();
                 let cache_age = cache.fetched_at.map(|t| t.elapsed().as_secs());
-                if !has_pending {
+                let skip_cli = woken_fast && cache.fetched_at.is_some() && cache.running;
+                if !has_pending && !skip_cli {
                     let _ = refresh_cache_from_monitor(&app, &mut cache);
                 }
                 let decision = decide_heartbeat_poll(
@@ -2587,11 +2611,12 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                     cache.fetched_at.is_some(),
                     cache_age,
                 );
-                if decision.allow_cli_refresh {
+                if decision.allow_cli_refresh && !skip_cli {
                     refresh_cache_from_cli(&home, &mut cache);
                 }
+                woken_fast = false;
                 let Some(pending) = send_heartbeat(&client, &device_id, &label, &cache) else {
-                    let _ = wakeup.wait_for(Duration::from_secs(ERROR_BACKOFF_SECS));
+                    woken_fast = wakeup.wait_for(Duration::from_secs(ERROR_BACKOFF_SECS));
                     continue;
                 };
                 if should_spawn_cli_for_tick(pending, false) && cache.running {
@@ -2602,7 +2627,7 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                     }
                 }
                 has_pending = pending > 0;
-                let _ = wakeup.wait_for(Duration::from_secs(decision.interval_secs));
+                woken_fast = wakeup.wait_for(Duration::from_secs(decision.interval_secs));
             }
         });
 }

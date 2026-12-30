@@ -28,11 +28,13 @@ const STAGING_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 const MAX_ORCA_ATTACHMENTS: usize = 60;
 const MAX_ORCA_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ORCA_TOTAL_ATTACHMENT_BYTES: usize = 200 * 1024 * 1024;
-const ATTACHMENT_DOWNLOAD_CONCURRENCY: usize = 4;
+const ATTACHMENT_DOWNLOAD_CONCURRENCY: usize = 6;
+const ATTACHMENT_RETRY_DELAY: Duration = Duration::from_millis(150);
+const ATTACHMENT_MAX_TRANSIENT_RETRIES: usize = 1;
 const AGENT_SEND_MAX_PROMPT_CHARS: usize = 20_000;
 pub(crate) const INBOX_LOOKUP_LIMIT: usize = 30;
 pub(crate) const INBOX_LOOKUP_MAX_ATTEMPTS: usize = 3;
-pub(crate) const INBOX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(200);
+pub(crate) const INBOX_LOOKUP_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 const ONE_WAY_NOTE: &str = "> 说明：此消息由 WAO 客户端单向转交，无需调用 orca orchestration reply 回复发件人，直接在当前对话响应并按正常流程推进即可。";
 
@@ -258,6 +260,7 @@ pub(crate) fn run_orca_command(
     let stderr_handle = spawn_bounded_reader(stderr, MAX_STDERR_BYTES);
 
     let deadline = Instant::now() + timeout;
+    let mut poll_step: usize = 0;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -268,7 +271,17 @@ pub(crate) fn run_orca_command(
                 let _ = stderr_handle.join();
                 return Err(RunError::Timeout);
             }
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let delay_ms = if poll_step < 5 {
+                    5
+                } else if poll_step < 15 {
+                    10
+                } else {
+                    20
+                };
+                poll_step = poll_step.saturating_add(1);
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -450,6 +463,26 @@ pub(super) fn cleanup_old_handoff_dirs(root: &Path, now: SystemTime, max_age: Du
     }
 }
 
+static HANDOFF_CLEANUP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn spawn_cleanup_old_handoff_dirs(root: PathBuf) {
+    if HANDOFF_CLEANUP_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let spawned = thread::Builder::new()
+        .name("wao-orca-cleanup".into())
+        .spawn(move || {
+            cleanup_old_handoff_dirs(&root, SystemTime::now(), STAGING_RETENTION);
+            HANDOFF_CLEANUP_RUNNING.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        HANDOFF_CLEANUP_RUNNING.store(false, Ordering::Release);
+    }
+}
+
 fn ensure_private_dir(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
@@ -542,17 +575,20 @@ pub(super) fn stage_bytes_into_handoff(
     )
 }
 
-fn stage_chat_files_with_fetcher<F>(
+fn stage_chat_files_with_retry_fetcher<F>(
     root: &Path,
     handoff_id: &str,
     attachments: &[StageAttachmentInput],
     concurrency: usize,
     max_single_bytes: usize,
     max_total_bytes: usize,
+    max_retries: usize,
+    retry_delay: Duration,
     fetch_bytes: F,
 ) -> Result<Vec<StagedAttachment>>
 where
-    F: Fn(&StageAttachmentInput) -> std::result::Result<Vec<u8>, String> + Sync,
+    F: Fn(&StageAttachmentInput) -> std::result::Result<Vec<u8>, web_protocol::ChatFileFetchError>
+        + Sync,
 {
     if attachments.len() > MAX_ORCA_ATTACHMENTS {
         return Err("单次最多附带 60 个图片或文件".into());
@@ -569,12 +605,18 @@ where
         }
     }
 
+    ensure_private_dir(root)?;
+    spawn_cleanup_old_handoff_dirs(root.to_path_buf());
+    let handoff_dir = root.join(handoff_id);
+    ensure_private_dir(&handoff_dir)?;
+
     let worker_count = concurrency.max(1).min(attachments.len());
     let next_idx = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
     let total_bytes = AtomicUsize::new(0);
     let first_error: Mutex<Option<String>> = Mutex::new(None);
-    let slots: Vec<Mutex<Option<Vec<u8>>>> = (0..attachments.len()).map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<StagedAttachment>>> =
+        (0..attachments.len()).map(|_| Mutex::new(None)).collect();
 
     let run_worker = || loop {
         if cancelled.load(Ordering::Acquire) {
@@ -585,15 +627,27 @@ where
             break;
         }
         let att = &attachments[idx];
-        let bytes = match fetch_bytes(att) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                record_first_error(
-                    &cancelled,
-                    &first_error,
-                    format!("未能读取附件「{}」：{err}", att.file_name),
-                );
-                break;
+        let mut attempts = 0usize;
+        let bytes = loop {
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            match fetch_bytes(att) {
+                Ok(bytes) => break bytes,
+                Err(err) if err.retryable && attempts < max_retries && !cancelled.load(Ordering::Acquire) => {
+                    attempts += 1;
+                    if !retry_delay.is_zero() {
+                        thread::sleep(retry_delay);
+                    }
+                }
+                Err(err) => {
+                    record_first_error(
+                        &cancelled,
+                        &first_error,
+                        format!("未能读取附件「{}」：{}", att.file_name, err.message),
+                    );
+                    return;
+                }
             }
         };
         if cancelled.load(Ordering::Acquire) {
@@ -624,8 +678,28 @@ where
             );
             break;
         }
+        let safe_name = sanitize_filename(&att.file_name, idx + 1);
+        let target_name = format!("{:02}-{safe_name}", idx + 1);
+        let target_path = handoff_dir.join(&target_name);
+        if let Err(err) = fs::File::create(&target_path).and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.flush()
+        }) {
+            record_first_error(
+                &cancelled,
+                &first_error,
+                format!("暂存附件「{}」失败：{err}", att.file_name),
+            );
+            break;
+        }
+        drop(bytes);
+        let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600));
         if let Ok(mut slot) = slots[idx].lock() {
-            *slot = Some(bytes);
+            *slot = Some(StagedAttachment {
+                marker: att.marker.clone(),
+                file_name: safe_name,
+                local_path: target_path.to_string_lossy().into_owned(),
+            });
         }
     };
 
@@ -638,31 +712,51 @@ where
 
     if let Ok(mut guard) = first_error.lock() {
         if let Some(err) = guard.take() {
+            let _ = fs::remove_dir_all(&handoff_dir);
             return Err(err.into());
         }
     }
 
-    let mut downloaded = Vec::with_capacity(attachments.len());
-    for (att, slot) in attachments.iter().zip(slots) {
-        let bytes = slot
-            .into_inner()
-            .map_err(|_| "附件暂存线程状态异常，请重试")?
-            .ok_or("附件下载被中断，请重试")?;
-        downloaded.push((
-            StageAttachmentMeta {
-                marker: att.marker.clone(),
-                file_name: att.file_name.clone(),
-            },
-            bytes,
-        ));
+    let mut staged = Vec::with_capacity(attachments.len());
+    for slot in slots {
+        let item = match slot.into_inner() {
+            Ok(Some(item)) => item,
+            Ok(None) => {
+                let _ = fs::remove_dir_all(&handoff_dir);
+                return Err("附件下载被中断，请重试".into());
+            }
+            Err(_) => {
+                let _ = fs::remove_dir_all(&handoff_dir);
+                return Err("附件暂存线程状态异常，请重试".into());
+            }
+        };
+        staged.push(item);
     }
+    Ok(staged)
+}
 
-    stage_bytes_into_handoff_with_limits(
+fn stage_chat_files_with_fetcher<F>(
+    root: &Path,
+    handoff_id: &str,
+    attachments: &[StageAttachmentInput],
+    concurrency: usize,
+    max_single_bytes: usize,
+    max_total_bytes: usize,
+    fetch_bytes: F,
+) -> Result<Vec<StagedAttachment>>
+where
+    F: Fn(&StageAttachmentInput) -> std::result::Result<Vec<u8>, String> + Sync,
+{
+    stage_chat_files_with_retry_fetcher(
         root,
         handoff_id,
-        downloaded,
+        attachments,
+        concurrency,
         max_single_bytes,
         max_total_bytes,
+        0,
+        Duration::ZERO,
+        |att| fetch_bytes(att).map_err(web_protocol::ChatFileFetchError::permanent),
     )
 }
 
@@ -673,15 +767,54 @@ pub(super) fn stage_chat_files_for_orca(
     handoff_id: &str,
     attachments: &[StageAttachmentInput],
 ) -> Result<Vec<StagedAttachment>> {
-    stage_chat_files_with_fetcher(
+    if attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths: Vec<String> = attachments.iter().map(|a| a.path.clone()).collect();
+    let batch = web_protocol::prepare_chat_file_batch(app, label, &paths)?;
+    let result = stage_chat_files_with_retry_fetcher(
         &handoffs_root(home),
         handoff_id,
         attachments,
         ATTACHMENT_DOWNLOAD_CONCURRENCY,
         MAX_ORCA_ATTACHMENT_BYTES,
         MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
-        |att| web_protocol::fetch_chat_file_bytes(app, label, &att.path).map_err(|err| err.to_string()),
-    )
+        ATTACHMENT_MAX_TRANSIENT_RETRIES,
+        ATTACHMENT_RETRY_DELAY,
+        |att| batch.fetch_bytes(&att.path),
+    );
+    batch.flush_cache_writes_async();
+    result
+}
+
+pub(super) fn warm_attachments(
+    app: &tauri::AppHandle,
+    label: &str,
+    args: &Value,
+) -> Result<Value> {
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+    if let Some(items) = args["paths"].as_array() {
+        for item in items {
+            if paths.len() >= MAX_ORCA_ATTACHMENTS {
+                break;
+            }
+            let Some(raw) = item.as_str().map(str::trim) else {
+                continue;
+            };
+            if web_protocol::chat_file_path(raw) && seen.insert(raw.to_owned()) {
+                paths.push(raw.to_owned());
+            }
+        }
+    }
+    let generation = web_protocol::warm_chat_files_background(app, label, &paths)?;
+    Ok(json!({ "ok": true, "generation": generation }))
+}
+
+pub(super) fn cancel_warm_attachments(args: &Value) -> Result<Value> {
+    let generation = args["generation"].as_u64();
+    web_protocol::cancel_warm_chat_files(generation);
+    Ok(json!({ "ok": true }))
 }
 
 pub(super) fn build_final_prompt(
@@ -1482,18 +1615,49 @@ pub(crate) fn build_orchestration_send_args(
     args
 }
 
-fn send_via_orchestration_with_runner<F>(
+#[derive(Debug, Clone, Default)]
+pub(super) struct PreloadedDeliverContext {
+    pub(super) home_chat_id: Option<Option<String>>,
+    pub(super) before_non_home_chats: Option<HashSet<String>>,
+}
+
+pub(super) fn preload_deliver_context(
+    exe: &Path,
+    home: &Path,
+    mode: &str,
+    bot_id: &str,
+    bot_name: &str,
+    estimated_prompt_chars: usize,
+) -> PreloadedDeliverContext {
+    let mut ctx = PreloadedDeliverContext::default();
+    if mode == "home" && estimated_prompt_chars <= AGENT_SEND_MAX_PROMPT_CHARS {
+        let mut runner = |args: &[String], timeout: Duration| run_orca_command(exe, home, args, timeout);
+        if let Ok(found) = find_home_chat_id_with_runner(&mut runner, bot_name) {
+            ctx.home_chat_id = Some(found);
+        }
+    } else if mode == "new_chat" {
+        let mut runner = |args: &[String], timeout: Duration| run_orca_command(exe, home, args, timeout);
+        ctx.before_non_home_chats = fetch_non_home_chat_ids_with_runner(&mut runner, bot_id);
+    }
+    ctx
+}
+
+fn send_via_orchestration_with_runner_and_preloaded<F>(
     run_cli: &mut F,
     req: &DeliverRequest,
     inbox_max_attempts: usize,
     inbox_retry_delay: Duration,
+    preloaded_before_non_home: Option<HashSet<String>>,
 ) -> Result<Value>
 where
     F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
     let is_new_chat = req.mode == "new_chat";
     let before_non_home_chats = if is_new_chat {
-        fetch_non_home_chat_ids_with_runner(run_cli, &req.bot_id)
+        match preloaded_before_non_home {
+            Some(cached) => Some(cached),
+            None => fetch_non_home_chat_ids_with_runner(run_cli, &req.bot_id),
+        }
     } else {
         None
     };
@@ -1558,10 +1722,11 @@ where
     Ok(extract_error_response(&out))
 }
 
-fn deliver_to_orca_with_options<F>(
+fn deliver_to_orca_with_options_and_preloaded<F>(
     req: &DeliverRequest,
     inbox_max_attempts: usize,
     inbox_retry_delay: Duration,
+    preloaded: PreloadedDeliverContext,
     mut run_cli: F,
 ) -> Result<Value>
 where
@@ -1583,7 +1748,11 @@ where
     }
 
     if req.mode == "home" && req.prompt.chars().count() <= AGENT_SEND_MAX_PROMPT_CHARS {
-        if let Some(chat_id) = find_home_chat_id_with_runner(&mut run_cli, &req.bot_name)? {
+        let home_chat_id = match preloaded.home_chat_id {
+            Some(cached) => cached,
+            None => find_home_chat_id_with_runner(&mut run_cli, &req.bot_name)?,
+        };
+        if let Some(chat_id) = home_chat_id {
             let mut args = vec![
                 "agent".to_owned(),
                 "send".to_owned(),
@@ -1632,7 +1801,31 @@ where
         }
     }
 
-    send_via_orchestration_with_runner(&mut run_cli, req, inbox_max_attempts, inbox_retry_delay)
+    send_via_orchestration_with_runner_and_preloaded(
+        &mut run_cli,
+        req,
+        inbox_max_attempts,
+        inbox_retry_delay,
+        preloaded.before_non_home_chats,
+    )
+}
+
+fn deliver_to_orca_with_options<F>(
+    req: &DeliverRequest,
+    inbox_max_attempts: usize,
+    inbox_retry_delay: Duration,
+    run_cli: F,
+) -> Result<Value>
+where
+    F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
+{
+    deliver_to_orca_with_options_and_preloaded(
+        req,
+        inbox_max_attempts,
+        inbox_retry_delay,
+        PreloadedDeliverContext::default(),
+        run_cli,
+    )
 }
 
 fn deliver_to_orca_with_runner<F>(req: &DeliverRequest, run_cli: F) -> Result<Value>
@@ -1647,8 +1840,23 @@ where
     )
 }
 
+pub(super) fn deliver_to_orca_with_preloaded(
+    exe: &Path,
+    home: &Path,
+    req: &DeliverRequest,
+    preloaded: PreloadedDeliverContext,
+) -> Result<Value> {
+    deliver_to_orca_with_options_and_preloaded(
+        req,
+        INBOX_LOOKUP_MAX_ATTEMPTS,
+        INBOX_LOOKUP_RETRY_DELAY,
+        preloaded,
+        |args, timeout| run_orca_command(exe, home, args, timeout),
+    )
+}
+
 pub(super) fn deliver_to_orca(exe: &Path, home: &Path, req: &DeliverRequest) -> Result<Value> {
-    deliver_to_orca_with_runner(req, |args, timeout| run_orca_command(exe, home, args, timeout))
+    deliver_to_orca_with_preloaded(exe, home, req, PreloadedDeliverContext::default())
 }
 
 fn parse_stage_attachments(raw: &Value) -> Result<Vec<StageAttachmentInput>> {
@@ -1734,30 +1942,54 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
         .ok_or("未检测到本机 Orca，请先安装官方 Orca 桌面端。")?;
     let root = handoffs_root(&home);
 
-    let (handoff_id, staged) = if retry_request_id.is_some() {
+    let (handoff_id, staged, preloaded) = if retry_request_id.is_some() {
         let reused_id = args["retryHandoffId"]
             .as_str()
             .filter(|id| is_valid_handoff_id(id))
             .map(str::to_owned);
         let reused_files = parse_retry_staged_files(&root, &args["retryStagedFiles"]);
         match (reused_id, reused_files) {
-            (Some(id), Some(files)) => (id, files),
+            (Some(id), Some(files)) => (id, files, PreloadedDeliverContext::default()),
             _ => {
                 let id = generate_handoff_id()?;
                 let inputs = parse_stage_attachments(&args["attachments"])?;
-                let files = stage_chat_files_for_orca(app, label, &home, &id, &inputs)?;
-                (id, files)
+                let estimated_chars = body.chars().count().saturating_add(inputs.len().saturating_mul(140));
+                let (files_res, preloaded) = if inputs.is_empty() {
+                    (Ok(Vec::new()), PreloadedDeliverContext::default())
+                } else {
+                    thread::scope(|scope| {
+                        let preload_handle = scope.spawn(|| {
+                            preload_deliver_context(&exe, &home, mode, bot_id, bot_name, estimated_chars)
+                        });
+                        let stage_res = stage_chat_files_for_orca(app, label, &home, &id, &inputs);
+                        let preloaded = preload_handle.join().unwrap_or_default();
+                        (stage_res, preloaded)
+                    })
+                };
+                (id, files_res?, preloaded)
             }
         }
     } else {
         let id = generate_handoff_id()?;
         let inputs = parse_stage_attachments(&args["attachments"])?;
-        let files = stage_chat_files_for_orca(app, label, &home, &id, &inputs)?;
-        (id, files)
+        let estimated_chars = body.chars().count().saturating_add(inputs.len().saturating_mul(140));
+        let (files_res, preloaded) = if inputs.is_empty() {
+            (Ok(Vec::new()), PreloadedDeliverContext::default())
+        } else {
+            thread::scope(|scope| {
+                let preload_handle = scope.spawn(|| {
+                    preload_deliver_context(&exe, &home, mode, bot_id, bot_name, estimated_chars)
+                });
+                let stage_res = stage_chat_files_for_orca(app, label, &home, &id, &inputs);
+                let preloaded = preload_handle.join().unwrap_or_default();
+                (stage_res, preloaded)
+            })
+        };
+        (id, files_res?, preloaded)
     };
 
     let prompt = build_final_prompt(body, &staged, mode == "new_chat");
-    let mut response = deliver_to_orca(
+    let mut response = deliver_to_orca_with_preloaded(
         &exe,
         &home,
         &DeliverRequest {
@@ -1768,6 +2000,7 @@ pub(super) fn send_to_orca(app: &tauri::AppHandle, label: &str, args: &Value) ->
             prompt,
             retry_request_id,
         },
+        preloaded,
     )?;
 
     if let Some(obj) = response.as_object_mut() {
@@ -2818,11 +3051,11 @@ mod tests {
     }
 
     #[test]
-    fn stage_chat_files_supports_60_attachments_with_4_way_concurrency_and_preserves_order() {
+    fn stage_chat_files_supports_60_attachments_with_6_way_concurrency_and_preserves_order() {
         assert_eq!(MAX_ORCA_ATTACHMENTS, 60);
         assert_eq!(MAX_ORCA_ATTACHMENT_BYTES, 20 * 1024 * 1024);
         assert_eq!(MAX_ORCA_TOTAL_ATTACHMENT_BYTES, 200 * 1024 * 1024);
-        assert_eq!(ATTACHMENT_DOWNLOAD_CONCURRENCY, 4);
+        assert_eq!(ATTACHMENT_DOWNLOAD_CONCURRENCY, 6);
 
         let dir = tempfile::tempdir().unwrap();
         let inputs = make_stage_inputs(60);
@@ -2840,7 +3073,7 @@ mod tests {
                 let current = active.fetch_add(1, Ordering::AcqRel) + 1;
                 max_active.fetch_max(current, Ordering::AcqRel);
                 let idx = att.path.rsplit('/').next().unwrap().parse::<usize>().unwrap();
-                let delay_ms = if idx <= 4 { 20 } else { 8 };
+                let delay_ms = if idx <= 6 { 20 } else { 8 };
                 thread::sleep(Duration::from_millis(delay_ms));
                 active.fetch_sub(1, Ordering::AcqRel);
                 Ok(format!("PNG-{idx}").into_bytes())
@@ -2849,7 +3082,7 @@ mod tests {
         .expect("60 attachments should stage cleanly");
 
         let peak = max_active.load(Ordering::Acquire);
-        assert!((2..=4).contains(&peak), "expected bounded concurrency in [2,4], got {peak}");
+        assert!((2..=6).contains(&peak), "expected bounded concurrency in [2,6], got {peak}");
         assert_eq!(staged.len(), 60);
         assert_eq!(staged[0].marker, "[图1]");
         assert_eq!(staged[20].marker, "[图21]");
@@ -2991,7 +3224,225 @@ mod tests {
             calls <= ATTACHMENT_DOWNLOAD_CONCURRENCY,
             "expected at most {ATTACHMENT_DOWNLOAD_CONCURRENCY} fetch calls, got {calls}"
         );
-        assert!(!dir.path().join("wao_abort_fast").exists());
+        assert!(
+            !dir.path().join("wao_abort_fast").exists(),
+            "handoff directory must be cleaned on failure"
+        );
+    }
+
+    #[test]
+    fn stage_chat_files_11_attachments_benchmark_6_way_beats_4_way_and_serial_with_full_integrity() {
+        let inputs = make_stage_inputs(11);
+        let latency = Duration::from_millis(40);
+        let run_case = |dir_name: &str, concurrency: usize| {
+            let dir = tempfile::tempdir().unwrap();
+            let start = Instant::now();
+            let staged = stage_chat_files_with_retry_fetcher(
+                dir.path(),
+                dir_name,
+                &inputs,
+                concurrency,
+                MAX_ORCA_ATTACHMENT_BYTES,
+                MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+                0,
+                Duration::ZERO,
+                |att| {
+                    let idx = att.path.rsplit('/').next().unwrap().parse::<usize>().unwrap();
+                    thread::sleep(latency);
+                    Ok(format!("IMG-DATA-{idx:02}").into_bytes())
+                },
+            )
+            .expect("11 attachments should stage completely");
+            let elapsed = start.elapsed();
+            assert_eq!(staged.len(), 11);
+            for (idx, item) in staged.iter().enumerate() {
+                let n = idx + 1;
+                assert_eq!(item.marker, format!("[图{n}]"));
+                assert_eq!(item.file_name, format!("shot-{n}.png"));
+                assert!(item.local_path.ends_with(&format!("{n:02}-shot-{n}.png")));
+                assert_eq!(
+                    fs::read(&item.local_path).unwrap(),
+                    format!("IMG-DATA-{n:02}").into_bytes()
+                );
+            }
+            elapsed
+        };
+
+        let serial_ms = run_case("wao_bench_serial", 1).as_millis();
+        let four_way_ms = run_case("wao_bench_4way", 4).as_millis();
+        let six_way_ms = run_case("wao_bench_6way", ATTACHMENT_DOWNLOAD_CONCURRENCY).as_millis();
+        println!(
+            "BENCH_11_ATTACHMENTS_40MS: serial={}ms, 4way={}ms, 6way={}ms",
+            serial_ms, four_way_ms, six_way_ms
+        );
+        assert!(
+            six_way_ms < serial_ms / 3,
+            "expected 6-way ({six_way_ms}ms) << serial ({serial_ms}ms)"
+        );
+        assert!(
+            six_way_ms < four_way_ms,
+            "expected 6-way ({six_way_ms}ms) < 4-way ({four_way_ms}ms)"
+        );
+    }
+
+    #[test]
+    fn stage_chat_files_retries_transient_error_and_fails_fast_on_permanent_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = make_stage_inputs(11);
+        let attempt_5 = AtomicUsize::new(0);
+
+        let staged = stage_chat_files_with_retry_fetcher(
+            dir.path(),
+            "wao_retry_ok",
+            &inputs,
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            1,
+            Duration::from_millis(5),
+            |att| {
+                let idx = att.path.rsplit('/').next().unwrap().parse::<usize>().unwrap();
+                if idx == 5 && attempt_5.fetch_add(1, Ordering::AcqRel) == 0 {
+                    return Err(web_protocol::ChatFileFetchError::transient("502 bad gateway"));
+                }
+                Ok(format!("OK-{idx}").into_bytes())
+            },
+        )
+        .expect("transient error on attachment 5 should retry and succeed");
+        assert_eq!(attempt_5.load(Ordering::Acquire), 2);
+        assert_eq!(staged.len(), 11);
+        for (idx, item) in staged.iter().enumerate() {
+            let n = idx + 1;
+            assert_eq!(item.marker, format!("[图{n}]"));
+            assert_eq!(fs::read(&item.local_path).unwrap(), format!("OK-{n}").into_bytes());
+        }
+
+        let attempt_3 = AtomicUsize::new(0);
+        let err = stage_chat_files_with_retry_fetcher(
+            dir.path(),
+            "wao_perm_fail",
+            &inputs,
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ORCA_ATTACHMENT_BYTES,
+            MAX_ORCA_TOTAL_ATTACHMENT_BYTES,
+            2,
+            Duration::from_millis(5),
+            |att| {
+                let idx = att.path.rsplit('/').next().unwrap().parse::<usize>().unwrap();
+                if idx == 3 {
+                    attempt_3.fetch_add(1, Ordering::AcqRel);
+                    return Err(web_protocol::ChatFileFetchError::permanent("附件已撤回或访问权限已变化"));
+                }
+                thread::sleep(Duration::from_millis(20));
+                Ok(vec![1u8; 8])
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("附件已撤回或访问权限已变化"));
+        assert_eq!(attempt_3.load(Ordering::Acquire), 1, "permanent error must not retry");
+        assert!(!dir.path().join("wao_perm_fail").exists());
+    }
+
+    #[test]
+    fn deliver_to_orca_with_preloaded_skips_bot_chats_queries() {
+        let home_req = DeliverRequest {
+            bot_id: "bot_dev_1".to_owned(),
+            bot_name: "研发负责人".to_owned(),
+            mode: "home".to_owned(),
+            subject: "预加载测试".to_owned(),
+            prompt: "正文".to_owned(),
+            retry_request_id: None,
+        };
+        let mut home_calls = Vec::new();
+        let home_resp = deliver_to_orca_with_options_and_preloaded(
+            &home_req,
+            3,
+            Duration::ZERO,
+            PreloadedDeliverContext {
+                home_chat_id: Some(Some("preloaded-home-chat".to_owned())),
+                before_non_home_chats: None,
+            },
+            |args, _| {
+                home_calls.push(args.to_vec());
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": { "status": "accepted", "receipt": { "requestId": "req-p1", "delivery": "queued" } }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            },
+        )
+        .expect("preloaded home delivery should succeed");
+        assert_eq!(home_resp["ok"], true);
+        assert_eq!(home_resp["chatId"], "preloaded-home-chat");
+        assert_eq!(home_calls.len(), 1);
+        assert_eq!(home_calls[0][0], "agent");
+
+        let new_req = DeliverRequest {
+            bot_id: "bot_dev_1".to_owned(),
+            bot_name: "研发负责人".to_owned(),
+            mode: "new_chat".to_owned(),
+            subject: "新对话预加载".to_owned(),
+            prompt: "正文".to_owned(),
+            retry_request_id: None,
+        };
+        let mut before = HashSet::new();
+        before.insert("old-non-home".to_owned());
+        let mut new_calls = Vec::new();
+        let new_resp = deliver_to_orca_with_options_and_preloaded(
+            &new_req,
+            1,
+            Duration::ZERO,
+            PreloadedDeliverContext {
+                home_chat_id: None,
+                before_non_home_chats: Some(before),
+            },
+            |args, _| {
+                new_calls.push(args.to_vec());
+                if args.get(1).map(String::as_str) == Some("send") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({ "ok": true, "result": { "messageId": "msg_preload" } }).to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                if args.get(1).map(String::as_str) == Some("inbox") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({ "ok": true, "result": { "messages": [] } }).to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                if args.first().map(String::as_str) == Some("bot") {
+                    return Ok(CommandOutput {
+                        success: true,
+                        stdout: json!({
+                            "ok": true,
+                            "result": {
+                                "chats": [
+                                    { "id": "old-non-home", "home": false, "closed": false },
+                                    { "id": "brand-new-chat", "home": false, "closed": false }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                        stderr: String::new(),
+                    });
+                }
+                panic!("unexpected call: {args:?}");
+            },
+        )
+        .expect("preloaded new_chat delivery should succeed");
+        assert_eq!(new_resp["ok"], true);
+        assert_eq!(new_resp["chatId"], "brand-new-chat");
+        assert_eq!(
+            new_calls.iter().filter(|c| c.first().map(String::as_str) == Some("bot")).count(),
+            1,
+            "should skip pre-send bot chats call and only run post-send diff"
+        );
     }
 
     #[test]

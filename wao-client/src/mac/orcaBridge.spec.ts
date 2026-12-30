@@ -105,4 +105,61 @@ describe("orcaBridgeCall", () => {
       ),
     ).rejects.toThrow("单次最多附带 60 个图片或文件");
   });
+
+  it("支持附件静默预热与取消预热的 Tauri 与独立消息窗调用", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ ok: true, generation: 7 })
+      .mockResolvedValueOnce({ ok: true });
+
+    const warmRes = await orcaBridgeCall("orca_warm_attachments", {
+      paths: ["/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/1"],
+    });
+    expect(warmRes).toEqual({ ok: true, generation: 7 });
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "workspace", {
+      action: "orca_warm_attachments",
+      profile: "",
+      args: { paths: ["/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/1"] },
+    });
+
+    const cancelRes = await orcaBridgeCall("orca_cancel_warm_attachments", { generation: 7 });
+    expect(cancelRes).toEqual({ ok: true });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "workspace", {
+      action: "orca_cancel_warm_attachments",
+      profile: "",
+      args: { generation: 7 },
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: { ok: true, generation: 9 } }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 0, data: { ok: true } }), { status: 200 }),
+      );
+    expect(
+      await orcaBridgeCall(
+        "orca_warm_attachments",
+        { paths: ["/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/2"] },
+        { isBridgeChat: true, fetchImpl: fetchMock },
+      ),
+    ).toEqual({ ok: true, generation: 9 });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/_wao_bridge/orca_warm_attachments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths: ["/api/conversations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/files/2"] }),
+    });
+    expect(
+      await orcaBridgeCall(
+        "orca_cancel_warm_attachments",
+        { generation: 9 },
+        { isBridgeChat: true, fetchImpl: fetchMock },
+      ),
+    ).toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/_wao_bridge/orca_cancel_warm_attachments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ generation: 9 }),
+    });
+  });
 });
