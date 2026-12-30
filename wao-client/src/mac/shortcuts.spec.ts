@@ -5,8 +5,10 @@ import {
   commands,
   DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT,
   applyShortcuts,
+  applyShortcutsDetailed,
   applyQuickOpenShortcutConfig,
   resetQuickOpenShortcutConfig,
+  resetAllShortcutsToDefault,
   readQuickOpenShortcutConfig,
   readShortcuts,
   isShortcutRecordingPaused,
@@ -765,4 +767,46 @@ it("weread-reader-v1: 老板键默认注册 CommandOrControl+Shift+B（不与画
   const resetRes = await resetDesktopCustomShortcuts("weread_boss_hide", quick);
   expect(resetRes.ok).toBe(true);
   expect(readShortcuts()[bossIdx]).toBe("CommandOrControl+Shift+B");
+});
+
+it("wave5: 系统占用冲突返回结构化中文提示（含键位、原因与建议），一键恢复默认清空残留冲突与暂停态", async () => {
+  const quick = vi.fn();
+  const lookupIdx = indexOf("lookup");
+  const keys = readShortcuts();
+  keys[lookupIdx] = "CommandOrControl+Alt+K";
+
+  // 模拟系统/其他应用占用 CommandOrControl+Alt+K
+  vi.mocked(register).mockImplementation(async (key) => {
+    if (key === "CommandOrControl+Alt+K") {
+      throw new Error("HotKey already registered by another app");
+    }
+  });
+
+  const detailed = await applyShortcutsDetailed(keys, quick);
+  expect(detailed.ok).toBe(false);
+  const conflict = detailed.conflictsById.lookup;
+  expect(conflict).toBeDefined();
+  expect(conflict?.label).toBe("查词");
+  expect(conflict?.displayShortcut).toBe("⌘ ⌥ K");
+  expect(conflict?.reason).toContain("已被系统或其他应用占用");
+  expect(conflict?.suggestion).toContain("恢复全部默认快捷键");
+  expect(conflict?.restoredPrevious).toBe(true);
+  expect(detailed.message).toContain("⌘ ⌥ K");
+  expect(detailed.message).toContain("建议");
+
+  // 故意进入录制暂停态 + 修改其他快捷键 + 修改应用内快捷键
+  await setShortcutRecordingPaused(true, quick, false);
+  expect(isShortcutRecordingPaused()).toBe(true);
+  applyInAppShortcutConfig({ chat_latest: "CommandOrControl+Alt+9" });
+  expect(readInAppShortcutConfig().chat_latest).toBe("CommandOrControl+Alt+9");
+
+  // 解除外部占用后一键恢复全部默认
+  vi.mocked(register).mockResolvedValue(undefined);
+  const resetRes = await resetAllShortcutsToDefault(quick);
+  expect(resetRes.ok).toBe(true);
+  expect(resetRes.message).toBe("");
+  expect(Object.keys(resetRes.conflictsById)).toHaveLength(0);
+  expect(isShortcutRecordingPaused()).toBe(false);
+  expect(readShortcuts()[lookupIdx]).toBe("CommandOrControl+Shift+C");
+  expect(readInAppShortcutConfig().chat_latest).toBe("CommandOrControl+0");
 });

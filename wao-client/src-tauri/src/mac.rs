@@ -199,6 +199,7 @@ extern "C" fn on_mac_power_event(event_kind: libc::c_int) {
         }
         2 => {
             app.state::<State>().reset_presence_offline_dedup();
+            orca_relay::notify_system_wake();
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.eval(
                     "if (!document.hidden && navigator.onLine) { \
@@ -2087,6 +2088,16 @@ async fn workspace(
             }
             return Ok(Value::Null);
         }
+        if action == "quick_shortcut_reset_defaults" {
+            let shortcut_state = app.state::<global_shortcuts::GlobalShortcutState>();
+            let (_default_cfg, default_in_app) = shortcut_state.reset_to_defaults();
+            let json_str = default_in_app.to_json_string();
+            sync_in_app_shortcuts_to_chat_windows(&app, &json_str);
+            return Ok(json!({
+                "ok": true,
+                "inApp": { "chat_latest": default_in_app.chat_latest }
+            }));
+        }
         if action == "in_app_shortcuts_config" {
             let shortcut_state = app.state::<global_shortcuts::GlobalShortcutState>();
             let has_update = args
@@ -3500,7 +3511,7 @@ pub fn run() {
                             }
                             return;
                         }
-                        id @ ("open" | "home" | "voice-recordings" | "tray-update-restart" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
+                        id @ ("open" | "home" | "global-search" | "daily-review" | "voice-recordings" | "tray-update-restart" | "task" | "todo" | "note" | "drawing" | "vault" | "calendar" | "lookup") => id,
                         _ => return,
                     };
                     show_main_for_quick_action(app, action);

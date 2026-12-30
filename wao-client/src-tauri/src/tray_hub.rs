@@ -289,6 +289,8 @@ pub(crate) fn build_tray_menu_entries(
     // 1. 菜单栏快捷中控（高频模块一键直达）
     entries.push(TrayMenuEntry::enabled("open", "打开 WAO"));
     entries.push(TrayMenuEntry::enabled("home", "打开主页"));
+    entries.push(TrayMenuEntry::enabled("global-search", "全局搜索（⌘K）"));
+    entries.push(TrayMenuEntry::enabled("daily-review", "今日复盘"));
     entries.push(TrayMenuEntry::enabled("communication", "打开消息"));
     entries.push(TrayMenuEntry::enabled("note", "快捷小记"));
     entries.push(TrayMenuEntry::enabled("weread-reader", "微信读书伴随窗"));
@@ -511,6 +513,8 @@ mod tests {
         assert_unique_ids_and_no_sensitive_leaks(&idle_entries);
         let idle_tree = render_tray_menu_tree(&idle_entries);
         assert!(idle_tree.contains("(home) 打开主页"));
+        assert!(idle_tree.contains("[action] (global-search) 全局搜索（⌘K）"));
+        assert!(idle_tree.contains("[action] (daily-review) 今日复盘"));
         assert!(idle_tree.contains("(note) 快捷小记"));
         assert!(idle_tree.contains("(weread-reader) 微信读书伴随窗"));
         assert!(idle_tree.contains("(weread-boss-hide) 老板键切换（⌘⇧B）"));
@@ -750,7 +754,61 @@ mod tests {
         ] {
             assert_unique_ids_and_no_sensitive_leaks(entries);
             let tree = render_tray_menu_tree(entries);
+            assert!(tree.contains("[action] (global-search) 全局搜索（⌘K）"));
+            assert!(tree.contains("[action] (daily-review) 今日复盘"));
             println!("=== TRAY MENU [{name}] ===\n{tree}\n");
         }
+    }
+
+    #[test]
+    fn tray_menu_exposes_global_search_and_daily_review_as_enabled_top_shortcuts() {
+        let now = 1_798_640_000_i64;
+        let entries = build_tray_menu_entries(
+            None,
+            &AutoEvolveTraySnapshot::default(),
+            &MainBuildUpdateSnapshot::up_to_date("2.0.0-alpha.2016"),
+            now,
+        );
+        assert_unique_ids_and_no_sensitive_leaks(&entries);
+
+        let search_pos = entries
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    TrayMenuEntry::Item {
+                        id,
+                        label,
+                        enabled: true
+                    } if id == "global-search" && label == "全局搜索（⌘K）"
+                )
+            })
+            .expect("global-search tray entry must exist and be enabled");
+        let review_pos = entries
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    TrayMenuEntry::Item {
+                        id,
+                        label,
+                        enabled: true
+                    } if id == "daily-review" && label == "今日复盘"
+                )
+            })
+            .expect("daily-review tray entry must exist and be enabled");
+        let first_sep = entries
+            .iter()
+            .position(|e| matches!(e, TrayMenuEntry::Separator))
+            .expect("first separator must exist");
+
+        assert!(
+            search_pos < first_sep && review_pos < first_sep,
+            "global-search and daily-review must reside in the top quick-hub section"
+        );
+        assert!(
+            search_pos < review_pos,
+            "global-search should appear before daily-review"
+        );
     }
 }

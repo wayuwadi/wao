@@ -8,7 +8,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -25,6 +28,10 @@ const ACTIVE_POLL_SECS: u64 = 5;
 const LOCKED_POLL_SECS: u64 = 12;
 const PENDING_POLL_SECS: u64 = 2;
 const ERROR_BACKOFF_SECS: u64 = 15;
+const MAX_ERROR_BACKOFF_SECS: u64 = 60;
+const SSE_RECONNECT_BASE_SECS: u64 = 1;
+const SSE_RECONNECT_MAX_SECS: u64 = 60;
+const SSE_HEALTHY_RESET_SECS: u64 = 5;
 const NO_SESSION_SLEEP_SECS: u64 = 5;
 const BOT_CACHE_TTL_SECS: u64 = 300;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -2783,59 +2790,263 @@ impl RelayWakeup {
     }
 }
 
+/// 指数退避控制器：避免休眠唤醒、Wi-Fi 切换或服务端短暂抖动时产生紧循环重连风暴。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReconnectBackoff {
+    base: Duration,
+    max: Duration,
+    attempt: u32,
+}
+
+impl ReconnectBackoff {
+    pub(crate) fn new(base: Duration, max: Duration) -> Self {
+        let safe_base = base.max(Duration::from_millis(100));
+        let safe_max = max.max(safe_base);
+        Self {
+            base: safe_base,
+            max: safe_max,
+            attempt: 0,
+        }
+    }
+
+    pub(crate) fn next_delay(&mut self) -> Duration {
+        let shift = self.attempt.min(16);
+        let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+        self.attempt = self.attempt.saturating_add(1);
+        self.base.saturating_mul(factor).min(self.max)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.attempt = 0;
+    }
+
+    /// 仅当连接稳定维持超过阈值或收到有效事件时重置退避，防止瞬断后 200ms 紧循环。
+    pub(crate) fn record_stream_closed(&mut self, connected_for: Duration, received_valid_frame: bool) {
+        if received_valid_frame || connected_for >= Duration::from_secs(SSE_HEALTHY_RESET_SECS) {
+            self.reset();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attempt(&self) -> u32 {
+        self.attempt
+    }
+}
+
+/// 代际 + 取消 + 重入防护守卫：确保休眠唤醒/断网重连不会重复拉起多个并行 SSE 或轮询循环，
+/// 并在切代/退出时优雅通知旧循环终止并回收资源。
+pub(crate) struct RelayLifecycleGuard {
+    generation: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
+    started: AtomicBool,
+    active_loops: Arc<AtomicUsize>,
+    wakeup: Arc<RelayWakeup>,
+}
+
+impl Default for RelayLifecycleGuard {
+    fn default() -> Self {
+        Self {
+            generation: Arc::new(AtomicU64::new(0)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            started: AtomicBool::new(false),
+            active_loops: Arc::new(AtomicUsize::new(0)),
+            wakeup: Arc::new(RelayWakeup::default()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RelayGenerationToken {
+    my_generation: u64,
+    current_generation: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
+    active_loops: Arc<AtomicUsize>,
+    wakeup: Arc<RelayWakeup>,
+}
+
+pub(crate) struct RelayLoopGuard {
+    active_loops: Arc<AtomicUsize>,
+}
+
+impl Drop for RelayLoopGuard {
+    fn drop(&mut self) {
+        self.active_loops.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl RelayGenerationToken {
+    pub(crate) fn is_active(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+            && self.current_generation.load(Ordering::Acquire) == self.my_generation
+    }
+
+    pub(crate) fn enter_loop(&self) -> Option<RelayLoopGuard> {
+        if !self.is_active() {
+            return None;
+        }
+        self.active_loops.fetch_add(1, Ordering::AcqRel);
+        if !self.is_active() {
+            self.active_loops.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(RelayLoopGuard {
+            active_loops: Arc::clone(&self.active_loops),
+        })
+    }
+
+    pub(crate) fn wakeup(&self) -> &Arc<RelayWakeup> {
+        &self.wakeup
+    }
+
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.my_generation
+    }
+}
+
+impl RelayLifecycleGuard {
+    /// 幂等启动入口：若已有活跃中继循环则仅唤醒而不重复派生线程，返回 `None`。
+    pub(crate) fn try_start_singleton(&self) -> Option<RelayGenerationToken> {
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.wakeup.notify();
+            return None;
+        }
+        self.cancelled.store(false, Ordering::Release);
+        let gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        Some(RelayGenerationToken {
+            my_generation: gen,
+            current_generation: Arc::clone(&self.generation),
+            cancelled: Arc::clone(&self.cancelled),
+            active_loops: Arc::clone(&self.active_loops),
+            wakeup: Arc::clone(&self.wakeup),
+        })
+    }
+
+    /// 切代重启（如测试或显式重建）：递增代际并立即唤醒旧循环优雅退出。
+    #[cfg(test)]
+    pub(crate) fn restart_generation(&self) -> RelayGenerationToken {
+        self.started.store(true, Ordering::Release);
+        self.cancelled.store(false, Ordering::Release);
+        let gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.wakeup.notify();
+        RelayGenerationToken {
+            my_generation: gen,
+            current_generation: Arc::clone(&self.generation),
+            cancelled: Arc::clone(&self.cancelled),
+            active_loops: Arc::clone(&self.active_loops),
+            wakeup: Arc::clone(&self.wakeup),
+        }
+    }
+
+    /// 优雅取消所有活跃代际循环并唤醒阻塞等待。
+    #[cfg(test)]
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.started.store(false, Ordering::Release);
+        self.wakeup.notify();
+    }
+
+    pub(crate) fn notify_wake(&self) {
+        self.wakeup.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_loop_count(&self) -> usize {
+        self.active_loops.load(Ordering::Acquire)
+    }
+}
+
+static RELAY_LIFECYCLE: OnceLock<Arc<RelayLifecycleGuard>> = OnceLock::new();
+
+fn global_relay_lifecycle() -> &'static Arc<RelayLifecycleGuard> {
+    RELAY_LIFECYCLE.get_or_init(|| Arc::new(RelayLifecycleGuard::default()))
+}
+
+/// macOS 休眠唤醒时调用：安全唤醒既有唯一中继循环立即恢复同步，绝不重复派生并行线程。
+pub(super) fn notify_system_wake() {
+    global_relay_lifecycle().notify_wake();
+}
+
 fn spawn_sse_wakeup_listener(
     app: tauri::AppHandle,
     state: State,
-    wakeup: Arc<RelayWakeup>,
+    token: RelayGenerationToken,
     auto_evolve_state: Arc<Mutex<AutoEvolveRelayState>>,
 ) {
     let _ = thread::Builder::new()
         .name("wao-orca-relay-sse".into())
-        .spawn(move || loop {
-            let Some(client) = state.http_session().and_then(|s| s.client) else {
-                thread::sleep(Duration::from_secs(NO_SESSION_SLEEP_SECS));
-                continue;
+        .spawn(move || {
+            let Some(_loop_guard) = token.enter_loop() else {
+                return;
             };
-            let resp = client
-                .get(format!("{HOST}/conversations/events"))
-                .header("Accept", "text/event-stream")
-                .timeout(Duration::from_secs(75))
-                .send();
-            let Ok(resp) = resp else {
-                thread::sleep(Duration::from_secs(10));
-                continue;
-            };
-            if !resp.status().is_success() {
-                thread::sleep(Duration::from_secs(15));
-                continue;
-            }
-            let mut reader = BufReader::new(resp);
-            let mut line = String::new();
-            let mut sse_parser = auto_evolve_relay::SseEventParser::default();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if trimmed == "event:orca_dispatch_queued"
-                            || trimmed == "event: orca_dispatch_queued"
-                        {
-                            wakeup.notify();
-                        }
-                        if let Some(frame) = sse_parser.push_line(&line) {
-                            if auto_evolve_relay::handle_sse_frame(
-                                &frame,
-                                &auto_evolve_state,
-                                &wakeup,
-                            ) {
-                                super::refresh_tray_menu(&app);
+            let wakeup = Arc::clone(token.wakeup());
+            let mut backoff = ReconnectBackoff::new(
+                Duration::from_secs(SSE_RECONNECT_BASE_SECS),
+                Duration::from_secs(SSE_RECONNECT_MAX_SECS),
+            );
+            while token.is_active() {
+                let Some(client) = state.http_session().and_then(|s| s.client) else {
+                    backoff.reset();
+                    let _ = wakeup.wait_for(Duration::from_secs(NO_SESSION_SLEEP_SECS));
+                    continue;
+                };
+                let resp = client
+                    .get(format!("{HOST}/conversations/events"))
+                    .header("Accept", "text/event-stream")
+                    .timeout(Duration::from_secs(75))
+                    .send();
+                let Ok(resp) = resp else {
+                    let delay = backoff.next_delay();
+                    let _ = wakeup.wait_for(delay);
+                    continue;
+                };
+                if !resp.status().is_success() {
+                    let delay = backoff.next_delay();
+                    let _ = wakeup.wait_for(delay);
+                    continue;
+                }
+                let connected_at = Instant::now();
+                let mut received_valid_frame = false;
+                let mut reader = BufReader::new(resp);
+                let mut line = String::new();
+                let mut sse_parser = auto_evolve_relay::SseEventParser::default();
+                while token.is_active() {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim();
+                            if trimmed == "event:orca_dispatch_queued"
+                                || trimmed == "event: orca_dispatch_queued"
+                            {
+                                received_valid_frame = true;
+                                wakeup.notify();
+                            }
+                            if let Some(frame) = sse_parser.push_line(&line) {
+                                received_valid_frame = true;
+                                if auto_evolve_relay::handle_sse_frame(
+                                    &frame,
+                                    &auto_evolve_state,
+                                    &wakeup,
+                                ) {
+                                    super::refresh_tray_menu(&app);
+                                }
                             }
                         }
                     }
                 }
+                sse_parser.reset();
+                if !token.is_active() {
+                    break;
+                }
+                backoff.record_stream_closed(connected_at.elapsed(), received_valid_frame);
+                let delay = backoff.next_delay();
+                let _ = wakeup.wait_for(delay);
             }
-            thread::sleep(Duration::from_millis(200));
         });
 }
 
@@ -2843,28 +3054,40 @@ const AUTO_EVOLVE_SYNC_ACTIVE_SECS: u64 = 15;
 const AUTO_EVOLVE_SYNC_IDLE_SECS: u64 = 30;
 
 pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
+    let Some(token) = global_relay_lifecycle().try_start_singleton() else {
+        eprintln!("[orca-relay] start skipped: relay loop already running (woke existing loop)");
+        return;
+    };
     let device_id = load_or_create_device_id(&home);
     let label = device_label();
-    let wakeup = Arc::new(RelayWakeup::default());
     let auto_evolve_state = Arc::clone(&app.state::<SharedAutoEvolveState>().0);
     spawn_sse_wakeup_listener(
         app.clone(),
         state.clone(),
-        Arc::clone(&wakeup),
+        token.clone(),
         Arc::clone(&auto_evolve_state),
     );
     let _ = thread::Builder::new()
         .name("wao-orca-relay".into())
         .spawn(move || {
+            let Some(_loop_guard) = token.enter_loop() else {
+                return;
+            };
+            let wakeup = Arc::clone(token.wakeup());
             let mut cache = LocalBotCache::default();
             let mut has_pending = false;
             let mut woken_fast = false;
             let mut last_ae_sync: Option<Instant> = None;
-            loop {
+            let mut error_backoff = ReconnectBackoff::new(
+                Duration::from_secs(ERROR_BACKOFF_SECS),
+                Duration::from_secs(MAX_ERROR_BACKOFF_SECS),
+            );
+            while token.is_active() {
                 let Some(client) = state.http_session().and_then(|s| s.client) else {
                     has_pending = false;
                     woken_fast = false;
                     last_ae_sync = None;
+                    error_backoff.reset();
                     let offline_changed = match auto_evolve_state.lock() {
                         Ok(mut guard) => guard.mark_offline(),
                         Err(poisoned) => poisoned.into_inner().mark_offline(),
@@ -2922,9 +3145,11 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                 }
                 woken_fast = false;
                 let Some(pending) = send_heartbeat(&client, &device_id, &label, &cache) else {
-                    woken_fast = wakeup.wait_for(Duration::from_secs(ERROR_BACKOFF_SECS));
+                    let delay = error_backoff.next_delay();
+                    woken_fast = wakeup.wait_for(delay);
                     continue;
                 };
+                error_backoff.reset();
                 if should_spawn_cli_for_tick(pending, false) && cache.running {
                     if let Some(claimed) = claim_dispatch(&client, &device_id, &cache.bots) {
                         execute_claimed(
@@ -5149,5 +5374,98 @@ mod tests {
         println!("LIVE_REPLY={reply}");
         assert!(!working, "expected reply turn to be finished");
         assert!(!reply.is_empty(), "expected non-empty reply");
+    }
+
+    #[test]
+    fn relay_lifecycle_guard_blocks_duplicate_spawns_and_cleanly_cancels_previous_generation() {
+        let guard = Arc::new(RelayLifecycleGuard::default());
+
+        // 1. 重入锁：连续两次 try_start_singleton 仅放行一次，绝不重复起多个并行循环
+        let token1 = guard
+            .try_start_singleton()
+            .expect("first singleton start must succeed");
+        assert_eq!(token1.generation(), 1);
+        assert!(token1.is_active());
+        assert!(
+            guard.try_start_singleton().is_none(),
+            "second singleton start must be blocked to prevent parallel relay loops"
+        );
+
+        // 模拟 SSE + 轮询双循环进入并受代际令牌保护
+        let t1_sse = token1.clone();
+        let t1_poll = token1.clone();
+        let h_sse = thread::spawn(move || {
+            let _g = t1_sse.enter_loop().expect("gen1 sse enters");
+            while t1_sse.is_active() {
+                let _ = t1_sse.wakeup().wait_for(Duration::from_secs(5));
+            }
+        });
+        let h_poll = thread::spawn(move || {
+            let _g = t1_poll.enter_loop().expect("gen1 poll enters");
+            while t1_poll.is_active() {
+                let _ = t1_poll.wakeup().wait_for(Duration::from_secs(5));
+            }
+        });
+
+        let wait_start = Instant::now();
+        while guard.active_loop_count() < 2 && wait_start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(guard.active_loop_count(), 2);
+
+        // 2. 切代重启（如休眠唤醒强制重建）：旧代际立即失效并优雅退出，活跃计数归零
+        let token2 = guard.restart_generation();
+        assert_eq!(token2.generation(), 2);
+        assert!(!token1.is_active());
+        assert!(token2.is_active());
+        h_sse.join().expect("gen1 sse exits cleanly");
+        h_poll.join().expect("gen1 poll exits cleanly");
+        assert_eq!(guard.active_loop_count(), 0);
+        assert!(
+            token1.enter_loop().is_none(),
+            "stale generation token must never re-enter loop"
+        );
+
+        // 3. 显式 cancel 后允许重新 singleton 启动
+        guard.cancel();
+        assert!(!token2.is_active());
+        let token3 = guard
+            .try_start_singleton()
+            .expect("singleton start succeeds after cancel");
+        assert_eq!(token3.generation(), 3);
+        assert!(token3.is_active());
+    }
+
+    #[test]
+    fn reconnect_backoff_grows_exponentially_caps_safely_and_resets_only_after_healthy_stream() {
+        let mut backoff = ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(30));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(2));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(4));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(8));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(16));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(30));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(30));
+
+        // 短暂断流且未收到有效帧：不重置退避，避免唤醒/断网紧循环风暴
+        let attempt_before = backoff.attempt();
+        backoff.record_stream_closed(Duration::from_millis(200), false);
+        assert_eq!(backoff.attempt(), attempt_before);
+        assert_eq!(backoff.next_delay(), Duration::from_secs(30));
+
+        // 稳定连接超过阈值或收到有效帧后才重置退避
+        backoff.record_stream_closed(Duration::from_secs(SSE_HEALTHY_RESET_SECS), false);
+        assert_eq!(backoff.attempt(), 0);
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+
+        // 收到有效帧即使连接时间短也会重置退避
+        let _ = backoff.next_delay();
+        backoff.record_stream_closed(Duration::from_millis(300), true);
+        assert_eq!(backoff.attempt(), 0);
+
+        // 极大重试次数下不溢出
+        for _ in 0..100 {
+            assert!(backoff.next_delay() <= Duration::from_secs(30));
+        }
     }
 }

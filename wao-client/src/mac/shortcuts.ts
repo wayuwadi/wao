@@ -54,10 +54,84 @@ export const commands = [
 
 export type CommandId = (typeof commands)[number]["id"];
 
+export interface ShortcutConflictDetail {
+  id: CommandId;
+  label: string;
+  shortcut: string;
+  displayShortcut: string;
+  reason: string;
+  suggestion: string;
+  restoredPrevious: boolean;
+  message: string;
+}
+
 export interface ApplyShortcutsDetailedResult {
   ok: boolean;
   message: string;
   errorsById: Partial<Record<CommandId, string>>;
+  conflictsById: Partial<Record<CommandId, ShortcutConflictDetail>>;
+}
+
+export function formatShortcutConflictDetail(params: {
+  id: CommandId;
+  label: string;
+  shortcut: string;
+  kind: "invalid" | "os_occupied" | "duplicate";
+  otherLabel?: string;
+  restoredPrevious?: boolean;
+  isMac?: boolean;
+}): ShortcutConflictDetail {
+  const displayShortcut = formatShortcutDisplay(params.shortcut, params.isMac ?? true);
+  const keyTag = displayShortcut ? `（${displayShortcut}）` : "";
+  const restoredPrevious = Boolean(params.restoredPrevious);
+
+  if (params.kind === "duplicate") {
+    const other = params.otherLabel || "其他功能";
+    const reason = `与「${other}」使用了相同快捷键`;
+    const suggestion = "建议：为其中一项更换组合键，或点击「恢复全部默认快捷键」";
+    return {
+      id: params.id,
+      label: params.label,
+      shortcut: params.shortcut,
+      displayShortcut,
+      reason,
+      suggestion,
+      restoredPrevious: true,
+      message: `${params.label}快捷键${keyTag}${reason}，未应用更改。${suggestion}`,
+    };
+  }
+
+  if (params.kind === "invalid") {
+    const reason = "格式无效或不受系统支持";
+    const suggestion = restoredPrevious
+      ? "已保留原快捷键。建议：使用含 ⌘ / ⌥ / ⌃ 的组合键，或点击「恢复全部默认快捷键」"
+      : "建议：更换为含 ⌘ / ⌥ / ⌃ 的组合键，或点击「恢复全部默认快捷键」";
+    return {
+      id: params.id,
+      label: params.label,
+      shortcut: params.shortcut,
+      displayShortcut,
+      reason,
+      suggestion,
+      restoredPrevious,
+      message: `${params.label}快捷键${keyTag}${reason}${restoredPrevious ? "，已保留原快捷键" : "，请更换"}。${suggestion}`,
+    };
+  }
+
+  const reason = "已被系统或其他应用占用";
+  const suggestion = restoredPrevious
+    ? "已保留原快捷键。建议：退出占用该快捷键的应用后重试、更换其他组合键，或点击「恢复全部默认快捷键」"
+    : "建议：退出占用该快捷键的应用后重试、更换其他组合键，或点击「恢复全部默认快捷键」";
+  return {
+    id: params.id,
+    label: params.label,
+    shortcut: params.shortcut,
+    displayShortcut,
+    reason,
+    suggestion,
+    restoredPrevious,
+    message: `${params.label}快捷键${keyTag}无效或${reason}${restoredPrevious ? "，已保留原快捷键" : "，请更换"}。${suggestion}`,
+  };
 }
 
 const HELD_REPEAT_GUARD_MS = 180;
@@ -208,22 +282,41 @@ async function applyShortcutsDetailedUnlocked(
     const owner = conflicts.get(bindId);
     const current = commands[index]!;
     if (owner) {
-      const display = formatShortcutDisplay(key);
-      const message = `${owner.label}与${current.label}使用了相同快捷键${display ? `（${display}）` : ""}，未应用更改`;
+      const currentConflict = formatShortcutConflictDetail({
+        id: current.id,
+        label: current.label,
+        shortcut: key,
+        kind: "duplicate",
+        otherLabel: owner.label,
+      });
+      const ownerConflict = formatShortcutConflictDetail({
+        id: owner.id,
+        label: owner.label,
+        shortcut: key,
+        kind: "duplicate",
+        otherLabel: current.label,
+      });
+      const display = currentConflict.displayShortcut;
+      const message = `${owner.label}与${current.label}使用了相同快捷键${display ? `（${display}）` : ""}，未应用更改。建议：为其中一项更换组合键，或点击「恢复全部默认快捷键」`;
       const errorsById: Partial<Record<CommandId, string>> = {
-        [current.id]: `与「${owner.label}」快捷键冲突`,
-        [owner.id]: `与「${current.label}」快捷键冲突`,
+        [current.id]: currentConflict.message,
+        [owner.id]: ownerConflict.message,
+      };
+      const conflictsById: Partial<Record<CommandId, ShortcutConflictDetail>> = {
+        [current.id]: currentConflict,
+        [owner.id]: ownerConflict,
       };
       if (wasPaused) {
         await applyShortcutsDetailedUnlocked(previous, quick);
       }
-      return { ok: false, message, errorsById };
+      return { ok: false, message, errorsById, conflictsById };
     }
     conflicts.set(bindId, { id: current.id, label: current.label });
   }
 
   const errors: string[] = [];
   const errorsById: Partial<Record<CommandId, string>> = {};
+  const conflictsById: Partial<Record<CommandId, ShortcutConflictDetail>> = {};
   const bound = new Set<string>();
   const finalQuickConfig = cloneQuickOpenConfig(currentQuickConfig);
 
@@ -292,12 +385,16 @@ async function applyShortcutsDetailedUnlocked(
           /* also occupied */
         }
       }
-      const display = formatShortcutDisplay(key);
-      const itemError = invalidFormat
-        ? `${command.label}快捷键${display ? `（${display}）` : ""}格式无效${restored ? "，已保留原快捷键" : "，请更换"}`
-        : `${command.label}快捷键${display ? `（${display}）` : ""}无效或已被系统/其他应用占用${restored ? "，已保留原快捷键" : "，请更换"}`;
-      errorsById[command.id] = itemError;
-      errors.push(itemError);
+      const conflict = formatShortcutConflictDetail({
+        id: command.id,
+        label: command.label,
+        shortcut: key,
+        kind: invalidFormat ? "invalid" : "os_occupied",
+        restoredPrevious: restored,
+      });
+      conflictsById[command.id] = conflict;
+      errorsById[command.id] = conflict.message;
+      errors.push(conflict.message);
     }
   }
 
@@ -308,11 +405,12 @@ async function applyShortcutsDetailedUnlocked(
   writeQuickOpenConfig(finalQuickConfig, localStorage);
   notifyQuickOpenShortcutsChanged();
 
-  const message = errors.join("。");
+  const message = errors.join("；");
   return {
     ok: errors.length === 0,
     message,
     errorsById,
+    conflictsById,
   };
 }
 
@@ -462,6 +560,50 @@ export async function resetQuickOpenShortcutConfig(
   options?: { registerNative?: boolean },
 ): Promise<QuickOpenShortcutApplyResult> {
   return applyQuickOpenShortcutConfig(createDefaultQuickOpenConfig(), quick, options);
+}
+
+/**
+ * 一键恢复全部桌面快捷键为默认配置（含全局快捷打开、辅助快捷键、悬浮开关与应用内快捷键），
+ * 同时清理录制暂停态与冲突残留，避免冲突后卡死在无效状态。
+ */
+export async function resetAllShortcutsToDefault(
+  quick: (id: string) => void,
+  options?: { registerNative?: boolean },
+): Promise<ApplyShortcutsDetailedResult> {
+  return serializeShortcutOp(async () => {
+    const registerNative = options?.registerNative !== false;
+    setRecordingPausedFlag(false);
+    heldShortcuts.clear();
+
+    const defaultQuick = createDefaultQuickOpenConfig();
+    const defaultInApp = createDefaultInAppShortcutConfig();
+    const defaultKeys = commands.map((cmd) =>
+      isQuickOpenShortcutId(cmd.id) ? defaultQuick[cmd.id].shortcut : cmd.fallback,
+    );
+
+    // 先写入默认配置与应用内快捷键，确保即使某个默认键被外部应用占用也不会卡死在旧的非法/冲突态。
+    for (const [idx, cmd] of commands.entries()) {
+      safeWriteStorage(cmd.key, defaultKeys[idx] ?? "");
+    }
+    safeWriteStorage("wao-shot-keys-v2", "1");
+    safeWriteStorage("wao-quick-keys-v3", "1");
+    safeWriteStorage("wao-quick-keys-v4", "1");
+    safeWriteStorage(QUICK_OPEN_MIGRATION_KEY, "1");
+    writeQuickOpenConfig(defaultQuick, localStorage);
+    writeInAppShortcutConfig(defaultInApp);
+
+    if (!registerNative) {
+      notifyQuickOpenShortcutsChanged();
+      return {
+        ok: true,
+        message: "",
+        errorsById: {},
+        conflictsById: {},
+      };
+    }
+
+    return applyShortcutsDetailedUnlocked(defaultKeys, quick);
+  });
 }
 
 // ============================================================================
