@@ -833,6 +833,8 @@ onBeforeUnmount(() => {
 }
 
 .dm-stage-badge {
+  flex: 0 1 auto;
+  max-width: clamp(140px, 24cqi, 220px);
   overflow: hidden;
   min-width: 0;
   color: var(--wao-dm-stage-text);
@@ -840,6 +842,10 @@ onBeforeUnmount(() => {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dm-stage-title :deep(.dm-link:not(.is-nat-failed):not(.is-failed):not(.is-disconnected)) {
+  flex: none;
 }
 
 .dm-stage-wait,

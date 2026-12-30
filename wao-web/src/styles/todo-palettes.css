@@ -44,7 +44,8 @@
 }
 @media(pointer:fine) {
   .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] { margin-inline-end:-12px; }
-  .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] .checklist-row { margin-inline-end:20px; }
+  .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] .checklist-row,
+  .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] .group-header { margin-inline-end:20px; }
   .task-workspace[data-todo-palette] .checklist-tasks[data-task-scroll='list'] .row-actions {
     display:flex; align-items:center; flex-shrink:0; margin-inline-end:-20px;
   }

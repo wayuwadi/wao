@@ -9,8 +9,14 @@ import WaoButton from '@/components/ui/WaoButton.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import type { Task, Priority } from '@/types'
 import type { ProjectItemRefs } from '@/utils/projectWorkItems'
-import { deadlineFeedback, type DeadlineChange } from '@/composables/taskChangeFeedback'
+import type { DeadlineChange } from '@/composables/taskChangeFeedback'
 import { toast } from '@/composables/toast'
+
+function formatChineseDate(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim())
+  if (!match) return iso
+  return `${match[1]}年${Number(match[2])}月${Number(match[3])}日`
+}
 const props = defineProps<{ selectedIds: string[]; items: Task[]; itemRefs: ProjectItemRefs }>()
 const emit = defineEmits<{ 'update:selectedIds': [ids: string[]] }>()
 const data = useDataStore(), labels = useTaskLabelsStore(), session = useSessionStore(), todoUndo = useTodoUndoStore()
@@ -40,7 +46,6 @@ async function apply() {
   if (operation === 'move' && !selected.every(item=>{const task=data.taskById(item.source.taskId);return task && !item.source.subId && !task.parentTaskId && !data.tasks.some(child=>child.parentTaskId===task.id)})) { errors.value = ['有关联父子关系的任务请先解除关系；内嵌子项随主任务移动']; return }
   saving.value = true; errors.value = []
   const succeeded = new Set<string>()
-  const dateChanges:DeadlineChange[]=[]
   const completeUndoMap = new Map<string, UndoBatchItem>()
   const rescheduleUndoMap = new Map<string, UndoBatchItem>()
   if (operation === 'complete') todoUndo.setMuted(true)
@@ -81,7 +86,6 @@ async function apply() {
         } else if (operation === 'date') {
           if(!originalDates.has(item.id)) originalDates.set(item.id,{taskId,subId,before:subId?data.subById(taskId,subId)?.due:task.due,after:dueValue})
           const original = originalDates.get(item.id)!
-          dateChanges.push({...original,after:dueValue})
           rescheduleUndoMap.set(item.id, { taskId, subId, title: item.title, prevDue: original.before ?? '' })
           if(subId) data.updateSub(taskId,subId,{due:dueValue})
           else data.patchTask(taskId,{due:dueValue})
@@ -121,13 +125,23 @@ async function apply() {
   emit('update:selectedIds', props.selectedIds.filter(id => !succeeded.has(id)))
   snapshot.value=snapshot.value.filter(item=>!succeeded.has(item.id))
   if(operation==='date'){
-    const confirmedDateChanges = dateChanges.filter(change=>selected.some(item=>succeeded.has(item.id)&&item.source.taskId===change.taskId&&item.source.subId===change.subId))
-    deadlineFeedback(confirmedDateChanges)
-    const undoItems = selected.filter(item => succeeded.has(item.id)).map(item => rescheduleUndoMap.get(item.id)).filter((v): v is UndoBatchItem => !!v)
+    const undoItems: UndoBatchItem[] = []
+    for (const item of selected) {
+      if (!succeeded.has(item.id)) continue
+      const entry = rescheduleUndoMap.get(item.id)
+      if (!entry || (entry.prevDue ?? '') === dueValue) continue
+      undoItems.push({
+        ...entry,
+        afterDue: dueValue,
+        expectedVersion: data.taskById(entry.taskId)?.editVersion,
+      })
+    }
     if (undoItems.length) {
       todoUndo.recordBatch({
         batchAction: 'reschedule',
-        title: dueValue ? `已将 ${undoItems.length} 项任务改期至 ${dueValue}` : `已清除 ${undoItems.length} 项任务的截止日期`,
+        title: dueValue
+          ? `已将 ${undoItems.length} 项任务改期至 ${formatChineseDate(dueValue)}`
+          : `已清除 ${undoItems.length} 项任务的截止日期`,
         items: undoItems,
       })
     }

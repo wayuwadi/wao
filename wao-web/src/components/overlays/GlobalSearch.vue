@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { projectCompletionLabel } from '@/utils/projectCompletion'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSearchDocumentsStore } from '@/stores/searchDocuments'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
@@ -70,6 +70,7 @@ interface SearchItem {
   locationPath: string
   moduleLabel: string
   badge: string
+  badgeAccent?: boolean
   snippet?: HitSnippet
   isCommand?: boolean
   go: () => void
@@ -113,7 +114,23 @@ const cache = useSearchDocumentsStore()
 const { state: documentState } = storeToRefs(cache)
 const panel = ref<HTMLElement>()
 const inputEl = ref<HTMLInputElement | null>(null)
+const resultsEl = ref<HTMLElement | null>(null)
+const filterChipsEl = ref<HTMLElement | null>(null)
+const resultsCanScrollBottom = ref(false)
+const chipsCanScrollRight = ref(false)
 const activeResult = ref(0)
+let scrollFadeObserver: ResizeObserver | undefined
+
+function syncScrollFades() {
+  const list = resultsEl.value
+  resultsCanScrollBottom.value = Boolean(
+    list && list.scrollHeight - list.clientHeight - list.scrollTop > 4,
+  )
+  const chips = filterChipsEl.value
+  chipsCanScrollRight.value = Boolean(
+    chips && chips.scrollWidth - chips.clientWidth - chips.scrollLeft > 4,
+  )
+}
 
 const commandMode = computed(() => isCommandQuery(q.value))
 const commandQuery = computed(() => stripCommandPrefix(q.value))
@@ -169,14 +186,39 @@ watch([q, scope], async () => {
   documentLimit.value = 50
   expandedGroups.value = {}
   await nextTick()
-  const list = panel.value?.querySelector<HTMLElement>('.results')
+  const list = resultsEl.value ?? panel.value?.querySelector<HTMLElement>('.results')
   if (list) list.scrollTop = 0
+  syncScrollFades()
+})
+
+watch([commandMode, filterChipsEl], async () => {
+  await nextTick()
+  if (scrollFadeObserver) {
+    scrollFadeObserver.disconnect()
+    if (resultsEl.value) scrollFadeObserver.observe(resultsEl.value)
+    if (filterChipsEl.value) scrollFadeObserver.observe(filterChipsEl.value)
+  }
+  syncScrollFades()
 })
 
 onMounted(() => {
   void nav.loadMenus()
   void data.ensureDomainsLoaded?.(['files'])
-  void nextTick(() => nextTick(() => inputEl.value?.focus()))
+  if (typeof ResizeObserver !== 'undefined') {
+    scrollFadeObserver = new ResizeObserver(() => syncScrollFades())
+    if (resultsEl.value) scrollFadeObserver.observe(resultsEl.value)
+    if (filterChipsEl.value) scrollFadeObserver.observe(filterChipsEl.value)
+  }
+  void nextTick(() =>
+    nextTick(() => {
+      inputEl.value?.focus()
+      syncScrollFades()
+    }),
+  )
+})
+
+onBeforeUnmount(() => {
+  scrollFadeObserver?.disconnect()
 })
 
 function close() {
@@ -382,27 +424,35 @@ const allSearchGroups = computed<
 
   // 2) 聊天会话与消息
   if (chatMatches.value.length) {
-    const allChat = chatMatches.value.map<SearchItem>((entry) => ({
-      key: entry.key,
-      icon: entry.seq ? 'ri-chat-3-line' : 'ri-discuss-line',
-      iconColor: 'var(--wao-primary)',
-      title: entry.roomTitle,
-      summary: entry.summary,
-      previewText: entry.summary,
-      locationPath: entry.locationPath,
-      moduleLabel: '聊天',
-      badge: entry.badge,
-      snippet: entry.snippet,
-      go: () => {
-        close()
-        void router.push({
-          path: '/communication',
-          query: entry.seq
-            ? { room: entry.roomId, message: String(entry.seq) }
-            : { room: entry.roomId },
-        })
-      },
-    }))
+    const allChat = chatMatches.value.map<SearchItem>((entry) => {
+      const isMessage = entry.kind === 'message'
+      return {
+        key: entry.key,
+        icon: isMessage ? 'ri-chat-3-line' : 'ri-discuss-line',
+        iconColor: 'var(--wao-primary)',
+        title: isMessage
+          ? entry.author
+            ? `${entry.author} · ${entry.roomTitle}`
+            : `${entry.roomTitle} · #${entry.seq}`
+          : entry.roomTitle,
+        summary: entry.summary,
+        previewText: entry.summary,
+        locationPath: entry.locationPath,
+        moduleLabel: isMessage ? '聊天 · 消息' : '聊天 · 会话',
+        badge: entry.badge,
+        badgeAccent: isMessage,
+        snippet: entry.snippet,
+        go: () => {
+          close()
+          void router.push({
+            path: '/communication',
+            query: entry.seq
+              ? { room: entry.roomId, message: String(entry.seq) }
+              : { room: entry.roomId },
+          })
+        },
+      }
+    })
     const items = allChat.slice(0, groupLimit('chat'))
     gs.push({
       kind: 'chat',
@@ -727,8 +777,10 @@ const groups = computed<SearchGroup[]>(() => {
 const results = computed(() => groups.value.flatMap((group) => group.items))
 const selectedItem = computed(() => results.value[activeResult.value] ?? null)
 
-watch(results, () => {
+watch(results, async () => {
   activeResult.value = Math.min(activeResult.value, Math.max(0, results.value.length - 1))
+  await nextTick()
+  syncScrollFades()
 })
 
 watch(activeResult, async () => {
@@ -894,9 +946,10 @@ async function enterCommandMode() {
             <i class="ri-close-circle-line" aria-hidden="true"></i>
           </button>
           <button
-            v-if="!commandMode && !compactViewport"
+            v-if="!commandMode"
             type="button"
             class="cmd-trigger"
+            aria-label="进入快捷指令模式"
             title="输入 > 切换快捷指令模式"
             @click="enterCommandMode"
           >
@@ -920,7 +973,12 @@ async function enterCommandMode() {
           role="region"
           aria-label="搜索范围筛选"
         >
-          <div class="filter-chips">
+          <div
+            ref="filterChipsEl"
+            class="filter-chips"
+            :class="{ 'fade-right': chipsCanScrollRight }"
+            @scroll.passive="syncScrollFades"
+          >
             <button
               v-for="(option, index) in SCOPE_OPTIONS"
               :key="option.value"
@@ -997,7 +1055,9 @@ async function enterCommandMode() {
       <div class="search-body">
         <div
           id="global-search-results"
+          ref="resultsEl"
           class="results"
+          :class="{ 'has-bottom-fade': resultsCanScrollBottom }"
           role="listbox"
           aria-label="搜索结果"
           :aria-busy="
@@ -1005,6 +1065,7 @@ async function enterCommandMode() {
             (incompleteDomains.some((domain) => data.loadStates[domain] !== 'error') ||
               (needsDocs && documentState === 'loading'))
           "
+          @scroll.passive="syncScrollFades"
         >
           <template v-for="g in groups" :key="g.kind">
             <div class="g-label">
@@ -1041,7 +1102,7 @@ async function enterCommandMode() {
                 <span v-else-if="it.summary" class="r-sub">{{ it.summary }}</span>
               </span>
               <span class="r-tail">
-                <span class="r-badge">{{ it.badge }}</span>
+                <span class="r-badge" :class="{ 'is-message': it.badgeAccent }">{{ it.badge }}</span>
                 <kbd class="r-key" aria-hidden="true">↵</kbd>
               </span>
             </button>
@@ -1149,12 +1210,6 @@ async function enterCommandMode() {
                 </button>
               </div>
             </div>
-
-            <div class="preview-shortcuts" aria-hidden="true">
-              <span class="preview-shortcut"><kbd class="hint-kbd">↵</kbd> {{ selectedItem.isCommand ? '执行' : '打开' }}</span>
-              <span v-if="!commandMode" class="preview-shortcut"><kbd class="hint-kbd">Tab</kbd> 切分类</span>
-              <span class="preview-shortcut"><kbd class="hint-kbd">Esc</kbd> 关闭</span>
-            </div>
           </template>
 
           <div v-else class="preview-empty">
@@ -1177,11 +1232,12 @@ async function enterCommandMode() {
                 : '仅检索当前可访问内容'
           }}
         </span>
-        <div class="footer-hints" aria-hidden="true">
+        <div class="footer-hints" :class="{ 'is-command': commandMode }" aria-hidden="true">
           <span class="hint"><kbd class="hint-kbd">↵</kbd> {{ commandMode ? '执行' : '打开' }}</span>
           <span class="hint"><kbd class="hint-kbd">↑↓</kbd> 移动</span>
           <span v-if="!commandMode" class="hint"><kbd class="hint-kbd">Tab</kbd> 切分类</span>
-          <span class="hint"><kbd class="hint-kbd">&gt;</kbd> 指令</span>
+          <span v-if="!commandMode" class="hint"><kbd class="hint-kbd">&gt;</kbd> 指令</span>
+          <span v-else class="hint hint-command-return"><kbd class="hint-kbd">⌫</kbd> 返回搜索</span>
           <span class="hint"><kbd class="hint-kbd">Esc</kbd> 关闭</span>
         </div>
       </div>
@@ -1379,6 +1435,11 @@ async function enterCommandMode() {
   display: none;
 }
 
+.filter-chips.fade-right {
+  -webkit-mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, var(--wao-text) calc(100% - 20px), transparent 100%);
+}
+
 .filter-chip {
   flex: none;
   display: inline-flex;
@@ -1515,8 +1576,13 @@ async function enterCommandMode() {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px 16px 12px;
+  padding: 8px 16px 14px;
   scrollbar-gutter: stable;
+}
+
+.results.has-bottom-fade {
+  -webkit-mask-image: linear-gradient(to bottom, var(--wao-text) calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--wao-text) calc(100% - 22px), transparent 100%);
 }
 
 .g-label {
@@ -1630,6 +1696,13 @@ async function enterCommandMode() {
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.3;
+}
+
+.r-badge.is-message {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-variant-numeric: tabular-nums;
 }
 
 .result.selected .r-badge {
@@ -1808,20 +1881,6 @@ async function enterCommandMode() {
 .preview-open-kbd {
   font-family: var(--wao-font-mono);
   font-size: var(--wao-font-caption);
-}
-
-.preview-shortcuts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  font-size: var(--wao-font-caption);
-  color: var(--wao-text-3);
-}
-
-.preview-shortcut {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .preview-empty {
@@ -2013,6 +2072,14 @@ async function enterCommandMode() {
   .preview-pane {
     display: none;
   }
+  .cmd-trigger {
+    min-width: 28px;
+    padding: 0 7px;
+    justify-content: center;
+  }
+  .cmd-trigger span {
+    display: none;
+  }
 }
 
 @media (max-width: 650px) {
@@ -2020,7 +2087,7 @@ async function enterCommandMode() {
     padding: max(12px, env(safe-area-inset-top)) 14px 10px;
   }
   .results {
-    padding: 8px 14px 12px;
+    padding: 8px 14px 14px;
   }
   .mobile-close {
     display: inline-grid;
@@ -2041,6 +2108,12 @@ async function enterCommandMode() {
     padding: 8px 14px max(10px, env(safe-area-inset-bottom));
   }
   .footer-hints {
+    display: none;
+  }
+  .footer-hints.is-command {
+    display: inline-flex;
+  }
+  .footer-hints.is-command .hint:not(.hint-command-return) {
     display: none;
   }
 }

@@ -192,7 +192,7 @@ describe('Wave 2C：LiveKit 看屏轻标注、画质热切换、质量灯与通�
     expect(reconnecting.get('[data-testid="dm-quality-lamp"]').attributes('data-lamp')).toBe('reconnecting')
     expect(reconnecting.get('[data-testid="dm-signal-card"]').text()).toContain('重连中')
     expect(reconnecting.get('[data-testid="dm-signal-reconnecting-note"]').text()).toContain(
-      '正在恢复媒体链路，重连后自动恢复统计',
+      '正在恢复媒体链路，重连后恢复统计',
     )
     reconnecting.unmount()
   })
@@ -215,7 +215,7 @@ describe('Wave 2C：LiveKit 看屏轻标注、画质热切换、质量灯与通�
     await flushPromises()
     expect(wrapper.get('[data-testid="stub-popover"]').attributes('data-align-start')).toBe('true')
     expect(wrapper.get('[data-testid="dm-diag-reconnecting-note"]').text()).toContain(
-      '正在恢复媒体链路，重连后自动恢复统计',
+      '正在恢复媒体链路，重连后恢复统计',
     )
     wrapper.unmount()
   })

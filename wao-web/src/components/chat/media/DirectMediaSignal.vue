@@ -113,7 +113,7 @@ const details = computed(() =>
 const statusHint = computed(() => {
   if (props.status === 'connected') return ''
   if (props.status === 'reconnecting' || props.phase === 'reconnecting') {
-    return '正在恢复媒体链路，重连后自动恢复统计'
+    return '正在恢复媒体链路，重连后恢复统计'
   }
   if (
     props.status === 'failed' ||
@@ -318,7 +318,7 @@ onBeforeUnmount(() => {
   display: none;
   flex-direction: column;
   gap: 4px;
-  min-width: 188px;
+  min-width: 220px;
   padding: 10px 12px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
@@ -386,7 +386,7 @@ onBeforeUnmount(() => {
 
 .dm-signal-note {
   margin-top: 2px;
-  max-width: 220px;
+  max-width: 240px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   line-height: 1.45;

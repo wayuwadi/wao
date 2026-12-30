@@ -199,15 +199,22 @@ describe('Wave 3C · PC 端 TODO 拉齐 iOS 嘀嗒清单手感', () => {
     })
     try {
       await batch.findAll('button').find(b => b.text() === '修改日期')!.trigger('click')
-      await batch.get('[aria-label="批量截止日期"]').setValue('2027-01-10')
+      await batch.get('[aria-label="批量截止日期"]').setValue('2027-01-02')
       await batch.get('form').trigger('submit')
       await flushPromises()
-      expect(data.taskById('t1')!.due).toBe('2027-01-10')
-      expect(data.taskById('t2')!.due).toBe('2027-01-10')
-      expect(undo.top).toMatchObject({ kind: 'batch', batchAction: 'reschedule', durationMs: BATCH_UNDO_BAR_MS })
+      expect(data.taskById('t1')!.due).toBe('2027-01-02')
+      expect(data.taskById('t2')!.due).toBe('2027-01-02')
+      expect(useToastHost().items).toHaveLength(0)
+      expect(undo.top).toMatchObject({
+        kind: 'batch',
+        batchAction: 'reschedule',
+        title: '已将 2 项任务改期至 2027年1月2日',
+        durationMs: BATCH_UNDO_BAR_MS,
+      })
       await undo.undo()
       expect(data.taskById('t1')!.due).toBe('2026-12-30')
       expect(data.taskById('t2')!.due).toBe('2026-12-31')
+      clearToasts()
 
       await batch.setProps({ selectedIds: ['t1', 't2'] })
       await batch.findAll('button').find(b => b.text() === '完成任务')!.trigger('click')
@@ -215,6 +222,7 @@ describe('Wave 3C · PC 端 TODO 拉齐 iOS 嘀嗒清单手感', () => {
       await flushPromises()
       expect(data.taskById('t1')!.status).toBe('已完成')
       expect(data.taskById('t2')!.status).toBe('已完成')
+      expect(useToastHost().items).toHaveLength(0)
       expect(undo.entries).toHaveLength(1)
       expect(undo.top).toMatchObject({ kind: 'batch', batchAction: 'complete', durationMs: BATCH_UNDO_BAR_MS })
 

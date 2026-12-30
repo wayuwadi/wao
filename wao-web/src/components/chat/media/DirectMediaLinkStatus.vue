@@ -228,7 +228,7 @@ function toggleDiag() {
           class="dm-diag-note"
           data-testid="dm-diag-reconnecting-note"
         >
-          正在恢复媒体链路，重连后自动恢复统计
+          正在恢复媒体链路，重连后恢复统计
         </p>
         <dl v-if="isLiveKit" class="dm-diag-list" data-testid="dm-diag-livekit">
           <div><dt>传输架构</dt><dd data-testid="dm-diag-arch">LiveKit SFU</dd></div>
