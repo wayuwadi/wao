@@ -526,8 +526,18 @@ describe('useDirectMedia + LiveKit SFU 集成、桥接契约与诊断面板', ()
     expect(store.connectionError).toBeUndefined()
     expect(last(pipStates)?.connectionError).toBeUndefined()
 
-    // 关闭最后一个本地视频轨（非显式纯语音）：自动静麦、彻底退场并递增 epoch 杜绝幽灵弹框
+    // 通话活跃态关闭本端摄像头：仅取消发布摄像头轨，保持 LiveKit 连接、麦与浮窗存活
     await store.stopCamera()
+    await flushPromises()
+    expect(store.cameraOn).toBe(false)
+    expect(store.micOn).toBe(true)
+    expect(store.engaged).toBe(true)
+    expect(store.activeRoomId).toBe(ROOM_ID)
+    expect(store.connection).toBe('connected')
+    expect(closedEpochs).toHaveLength(0)
+
+    // 点击明确挂断入口（stopAll）：彻底退场、断开 LiveKit 并递增 epoch 杜绝幽灵弹框
+    await store.stopAll('user')
     await flushPromises()
     expect(store.cameraOn).toBe(false)
     expect(store.micOn).toBe(false)

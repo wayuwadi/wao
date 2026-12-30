@@ -1156,16 +1156,16 @@ describe('useDirectMedia · direct-media-pip-v2（防幽灵弹窗 / 显式纯语
     clearToasts()
   })
 
-  it('关闭最后一个本地视频/共享轨（即使麦仍开着且非显式纯语音）自动静麦并 stopAll 彻底退场，切【待办】零幽灵弹窗', async () => {
+  it('纯单人本地预览（无远端且未开麦、未共享屏幕）：关闭摄像头正常退出预览，切【待办】零幽灵弹窗', async () => {
     const store = useDirectMedia()
     store.attachSurface(ROOM, PEER)
     await store.startCamera(ROOM, PEER)
-    await store.toggleMicrophone()
     expect(store.cameraOn).toBe(true)
-    expect(store.micOn).toBe(true)
+    expect(store.micOn).toBe(false)
+    expect(store.screenOn).toBe(false)
     expect(store.explicitAudioOnly).toBe(false)
 
-    // 关闭唯一摄像头：自动联动静麦并 stopAll 退场
+    // 纯单人本地摄像头预览：关闭摄像头顺畅退出预览态
     await store.stopCamera()
     expect(store.cameraOn).toBe(false)
     expect(store.micOn).toBe(false)
@@ -1176,18 +1176,151 @@ describe('useDirectMedia · direct-media-pip-v2（防幽灵弹窗 / 显式纯语
     store.detachSurface(ROOM)
     expect(store.showFloatingPip).toBe(false)
 
-    // 共享屏幕 + 开麦场景：关闭共享屏幕同样自动静麦并 stopAll 退场
+    // 纯单人共享屏幕预览（无远端且未开麦、未开摄像头）：停止共享顺畅退出，切【待办】零幽灵弹窗
     store.attachSurface(ROOM, PEER)
     await store.startScreenShare(ROOM, PEER)
-    await store.toggleMicrophone()
     expect(store.screenOn).toBe(true)
-    expect(store.micOn).toBe(true)
+    expect(store.micOn).toBe(false)
     await store.stopScreenShare()
     expect(store.screenOn).toBe(false)
-    expect(store.micOn).toBe(false)
     expect(store.engaged).toBe(false)
     expect(store.activeRoomId).toBe('')
     store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(false)
+  })
+
+  it('通话中对方共享屏幕+摄像头+音频且本端静音：关闭摄像头仅关本地摄像头，通话/远端画面与音频保持连接且可重新开启', async () => {
+    const pipListeners: Array<(action: Parameters<NonNullable<WaoDirectMediaBridge['onFloatingPipAction']>>[0] extends (a: infer A) => void ? A : never) => void> = []
+    const openFloatingPip = vi.fn(async () => true)
+    const updateFloatingPip = vi.fn(async () => true)
+    const closeFloatingPip = vi.fn(async () => undefined)
+    installBridge({
+      getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, nativeFloatingPip: true })),
+      openFloatingPip,
+      updateFloatingPip,
+      closeFloatingPip,
+      onFloatingPipAction: vi.fn((cb) => {
+        pipListeners.push(cb)
+        return () => undefined
+      }),
+    })
+
+    const peerActive = state([
+      {
+        memberId: 'bob',
+        sessionId: 'bob-s1',
+        cameraOn: true,
+        screenOn: true,
+        audioOn: true,
+        watching: true,
+        updatedAt: Date.now(),
+      },
+    ])
+    vi.mocked(api.readDirectMediaState).mockResolvedValue(peerActive)
+    vi.mocked(api.reportDirectMediaPresence).mockResolvedValue(peerActive)
+
+    const store = useDirectMedia()
+    await settle(2)
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    await settle(2)
+
+    expect(store.cameraOn).toBe(true)
+    expect(store.micOn).toBe(false)
+    expect(store.screenOwner).toBe('peer')
+    expect(store.peerCameraVisible).toBe(true)
+    expect(store.engaged).toBe(true)
+    expect(FakePeerConnection.instances.length).toBeGreaterThanOrEqual(1)
+    const pcBefore = FakePeerConnection.instances[FakePeerConnection.instances.length - 1]!
+
+    // 1. 直接点击关闭摄像头：仅取消发布并停止本端摄像头轨，绝不 stopAll 或断开连接
+    await store.stopCamera()
+    await settle(2)
+    expect(store.cameraOn).toBe(false)
+    expect(store.localCamera).toBeNull()
+    expect(store.engaged).toBe(true)
+    expect(store.watching).toBe(true)
+    expect(store.activeRoomId).toBe(ROOM)
+    expect(store.screenOwner).toBe('peer')
+    expect(store.peerCameraVisible).toBe(true)
+    expect(pcBefore.closed).toBe(false)
+    expect(closeFloatingPip).not.toHaveBeenCalled()
+
+    // 2. 再次开启摄像头，再通过原生浮窗 IPC 'toggle-camera' 关闭：同样保持通话连接
+    await store.startCamera(ROOM, PEER)
+    await settle(2)
+    expect(store.cameraOn).toBe(true)
+    store.detachSurface(ROOM)
+    await settle(2)
+    expect(store.nativeFloatingPipActive).toBe(true)
+    const epochWhileActive = store.pipSyncEpoch
+
+    for (const cb of [...pipListeners]) cb('toggle-camera')
+    await settle(3)
+    expect(store.cameraOn).toBe(false)
+    expect(store.engaged).toBe(true)
+    expect(store.screenOwner).toBe('peer')
+    expect(store.nativeFloatingPipActive).toBe(true)
+    expect(store.nativeFloatingPipState.cameraOn).toBe(false)
+    expect(closeFloatingPip).not.toHaveBeenCalled()
+
+    // 3. 明确点击挂断（stopAll）：彻底退场并推进单调递增 epoch，切【待办】零幽灵
+    await store.stopAll('user')
+    await settle(2)
+    expect(store.engaged).toBe(false)
+    expect(store.activeRoomId).toBe('')
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.pipSyncEpoch).toBeGreaterThan(epochWhileActive)
+    expect(closeFloatingPip).toHaveBeenCalledWith(store.pipSyncEpoch)
+  })
+
+  it('双方语音+视频通话中：关闭本端摄像头仍保持语音与通话连接，离页不断麦，点击明确挂断后彻底退场', async () => {
+    const peerVoiceVideo = state([
+      {
+        memberId: 'bob',
+        sessionId: 'bob-s2',
+        cameraOn: true,
+        screenOn: false,
+        audioOn: true,
+        watching: true,
+        updatedAt: Date.now(),
+      },
+    ])
+    vi.mocked(api.readDirectMediaState).mockResolvedValue(peerVoiceVideo)
+    vi.mocked(api.reportDirectMediaPresence).mockResolvedValue(peerVoiceVideo)
+
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    await store.toggleMicrophone()
+    await settle(2)
+    expect(store.cameraOn).toBe(true)
+    expect(store.micOn).toBe(true)
+    expect(store.engaged).toBe(true)
+    const pcBefore = FakePeerConnection.instances[FakePeerConnection.instances.length - 1]!
+
+    // 关闭本端摄像头：保持麦克风与通话连接不断开
+    await store.stopCamera()
+    await settle(2)
+    expect(store.cameraOn).toBe(false)
+    expect(store.micOn).toBe(true)
+    expect(store.engaged).toBe(true)
+    expect(store.activeRoomId).toBe(ROOM)
+    expect(pcBefore.closed).toBe(false)
+
+    // 切离聊天页（如切到【待办】）：不误释放麦克风，浮窗持续存活
+    store.detachSurface(ROOM)
+    await settle(2)
+    expect(store.micOn).toBe(true)
+    expect(store.engaged).toBe(true)
+    expect(store.showFloatingPip).toBe(true)
+
+    // 明确挂断：彻底清零，无幽灵通话条
+    await store.stopAll('user')
+    await settle(2)
+    expect(store.micOn).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(store.activeRoomId).toBe('')
     expect(store.showFloatingPip).toBe(false)
   })
 

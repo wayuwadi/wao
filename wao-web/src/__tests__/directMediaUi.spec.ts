@@ -1322,4 +1322,74 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
 
     wrapper.unmount()
   })
+
+  it('关闭摄像头与挂断彻底解耦：屏幕共享底栏/伴随控制栏/顶栏/浮窗关闭摄像头保持通话并切为「开启摄像头」，显式挂断才调用 stopAll', async () => {
+    const store = useDirectMedia()
+    // 1. 报障场景：对方共享屏幕 + 摄像头 + 语音，本端开摄像头且静音
+    store.peers = { [ROOM]: PEER }
+    store.roomStates = { [ROOM]: peerState({ cameraOn: true, screenOn: true, audioOn: true, watching: true }) }
+    store.activeRoomId = ROOM
+    store.cameraOn = true
+    store.micOn = false
+    store.watching = true
+    store.surfaces = [ROOM]
+
+    const stopAllSpy = vi.spyOn(store, 'stopAll').mockResolvedValue()
+    const startCameraSpy = vi.spyOn(store, 'startCamera').mockResolvedValue()
+    const stage = mount(DirectMediaScreenStage, { props: { roomId: ROOM, peerName: PEER.name } })
+    await flushPromises()
+
+    const stageCamBtn = stage.get('[data-testid="dm-stage-camera"]')
+    expect(stageCamBtn.text()).toContain('关闭摄像头')
+    await stageCamBtn.trigger('click')
+    await flushPromises()
+    // 仅关闭本地摄像头，绝不触发 stopAll，舞台与开麦按钮维持存活且按钮切为「开启摄像头」
+    expect(store.cameraOn).toBe(false)
+    expect(store.engaged).toBe(true)
+    expect(stopAllSpy).not.toHaveBeenCalled()
+    expect(stage.get('[data-testid="dm-stage-camera"]').text()).toContain('开启摄像头')
+    expect(stage.find('[data-testid="dm-stage-mic"]').exists()).toBe(true)
+    // 再次点击可重新开启摄像头
+    await stage.get('[data-testid="dm-stage-camera"]').trigger('click')
+    expect(startCameraSpy).toHaveBeenCalledWith(ROOM, PEER)
+    // 显式点击「退出观看」才调用 stopAll('user')
+    await stage.get('[data-testid="dm-stage-hangup"]').trigger('click')
+    expect(stopAllSpy).toHaveBeenCalledWith('user')
+    stage.unmount()
+
+    // 2. 伴随控制栏（双摄像头通话）：关闭摄像头保留对方画面并切为「开启摄像头」，独立「挂断」按钮调用 stopAll
+    stopAllSpy.mockClear()
+    startCameraSpy.mockClear()
+    store.roomStates = { [ROOM]: peerState({ cameraOn: true, screenOn: false, audioOn: true, watching: true }) }
+    store.cameraOn = true
+    store.micOn = true
+    const comp = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name, peer: PEER } })
+    await flushPromises()
+    expect(comp.get('[data-testid="dm-stop-camera"]').text()).toContain('关闭摄像头')
+    await comp.get('[data-testid="dm-stop-camera"]').trigger('click')
+    await flushPromises()
+    expect(store.cameraOn).toBe(false)
+    expect(store.micOn).toBe(true)
+    expect(stopAllSpy).not.toHaveBeenCalled()
+    expect(comp.find('[data-testid="dm-companion"]').exists()).toBe(true)
+    expect(comp.get('[data-testid="dm-stop-camera"]').text()).toContain('开启摄像头')
+    await comp.get('[data-testid="dm-stop-camera"]').trigger('click')
+    expect(startCameraSpy).toHaveBeenCalledWith(ROOM, PEER)
+    await comp.get('[data-testid="dm-hangup"]').trigger('click')
+    expect(stopAllSpy).toHaveBeenCalledWith('user')
+    comp.unmount()
+
+    // 3. 双方语音通话中关闭最后一个摄像头（无远端视频/屏幕）：顶栏展示语音通话中胶囊与显式挂断
+    stopAllSpy.mockClear()
+    store.roomStates = { [ROOM]: peerState({ cameraOn: false, screenOn: false, audioOn: true, watching: true }) }
+    store.cameraOn = false
+    store.micOn = true
+    store.explicitAudioOnly = false
+    const topbar = mount(DirectMediaTopbarControls, { props: { roomId: ROOM, peer: PEER, visible: true } })
+    await flushPromises()
+    expect(topbar.find('[data-testid="dm-audio-only-bar"]').exists()).toBe(true)
+    await topbar.get('[data-testid="dm-audio-bar-hangup"]').trigger('click')
+    expect(stopAllSpy).toHaveBeenCalledWith('user')
+    topbar.unmount()
+  })
 })

@@ -543,6 +543,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
     return roomId ? roomStates.value[roomId]?.participants ?? [] : []
   }
 
+  function hasRemoteLiveStream(): boolean {
+    return (
+      (!!remoteCamera.value && !hasEndedStream(remoteCamera.value)) ||
+      (!!remoteScreen.value && !hasEndedStream(remoteScreen.value)) ||
+      (!!remoteAudio.value && !hasEndedStream(remoteAudio.value))
+    )
+  }
+
   function peerHasActiveMedia(state: DirectMediaParticipant | null): boolean {
     return !!state && (state.cameraOn || state.screenOn || state.audioOn)
   }
@@ -1031,12 +1039,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
     companionFocus.value = null
     await engine?.setLocalTrack('camera', null)
     stopTrack(track)
-    // 视/屏伴随态关闭最后一个本地视频/共享轨且非显式纯语音：自动静麦并彻底退场，杜绝幽灵浮窗。
-    if (!cameraOn.value && !screenOn.value && !explicitAudioOnly.value) {
-      await stopAll('user')
-      return
-    }
-    if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
+    const hasRemoteActive =
+      peerHasActiveMedia(peerStateFor(activeRoomId.value)) || hasRemoteLiveStream()
+    // 仅纯单人本地摄像头预览（无远端活跃媒体/轨道且本端未开麦、未共享屏幕）时顺畅退出预览态；
+    // 任何通话活跃态下关闭摄像头只取消发布本地摄像头轨，绝不触发 stopAll() 断话。
+    if (!hasLocalActiveMedia.value && !hasRemoteActive) {
       await stopAll('user')
       return
     }
@@ -1412,12 +1419,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   async function stopScreenShare(options: { silent?: boolean } = {}) {
     if (!screenOn.value && !screenTrack.value) return
     await releaseScreen()
-    // 主动关闭最后一个本地视频/共享轨且非显式纯语音：自动静麦并彻底退场，杜绝幽灵浮窗。
-    if (!options.silent && !cameraOn.value && !screenOn.value && !explicitAudioOnly.value) {
-      await stopAll('user')
-      return
-    }
-    if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
+    const hasRemoteActive =
+      peerHasActiveMedia(peerStateFor(activeRoomId.value)) || hasRemoteLiveStream()
+    if (!hasLocalActiveMedia.value && !hasRemoteActive) {
       await stopAll('user')
       return
     }
@@ -1777,15 +1781,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
       releaseMicrophone()
       explicitAudioOnly.value = false
     }
-    if (!cameraOn.value && !screenOn.value && !explicitAudioOnly.value && micOn.value) {
-      releaseMicrophone()
-    }
     const peer = peerStateFor(roomId)
-    const remoteStreamLive =
-      (!!remoteCamera.value && !hasEndedStream(remoteCamera.value)) ||
-      (!!remoteScreen.value && !hasEndedStream(remoteScreen.value)) ||
-      (!!remoteAudio.value && !hasEndedStream(remoteAudio.value))
-    const peerActive = peerHasActiveMedia(peer) || remoteStreamLive
+    const peerActive = peerHasActiveMedia(peer) || hasRemoteLiveStream()
     return hasLocalActiveMedia.value || (watching.value && peerActive)
   }
 
@@ -1805,9 +1802,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
         void stopAll('peer-ended')
         return
       }
-      // 显式纯语音态且双方无画面：离页默认以 1 行隐私微胶囊伴随而非黑屏视频框
+      // 纯语音态且双方无画面：离页默认以 1 行隐私微胶囊伴随而非黑屏视频框
       if (
-        explicitAudioOnly.value &&
+        (explicitAudioOnly.value || micOn.value) &&
         !cameraOn.value &&
         !screenOn.value &&
         !peerCameraVisible.value &&

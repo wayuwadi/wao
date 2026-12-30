@@ -159,7 +159,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 function toggleCamera() {
-  const peer = media.peers[props.roomId]
+  const peer = media.peers[props.roomId] ?? media.activePeer ?? undefined
   if (media.cameraOn) void media.stopCamera()
   else if (peer) void media.startCamera(props.roomId, peer)
 }
@@ -486,6 +486,16 @@ onBeforeUnmount(() => {
           >
             <i class="ri-stop-circle-line" aria-hidden="true" />停止共享
           </button>
+          <button
+            v-else
+            type="button"
+            class="dm-ctl on-dark is-stop"
+            title="挂断并退出观看"
+            data-testid="dm-stage-hangup"
+            @click="media.stopAll('user')"
+          >
+            <i class="ri-phone-fill" aria-hidden="true" />退出观看
+          </button>
         </div>
       </header>
 
@@ -621,6 +631,8 @@ onBeforeUnmount(() => {
             type="button"
             class="dm-ctl on-dark"
             :aria-pressed="media.cameraOn"
+            :disabled="media.busy === 'camera'"
+            data-testid="dm-stage-camera"
             @click="toggleCamera"
           >
             <i :class="media.cameraOn ? 'ri-video-off-line' : 'ri-video-on-line'" aria-hidden="true" />
