@@ -58,8 +58,39 @@ function relativeAge(timestamp: number) {
   return `${Math.floor(diffHour / 24)} 天前`
 }
 
+type ExtendedDecision = OrcaNeedsYouItem['decisions'][number] & { answered?: boolean }
+type ExtendedItem = OrcaNeedsYouItem & { serverName?: string | null; environment?: string | null }
+
+function itemServerName(item: OrcaNeedsYouItem) {
+  const ext = item as ExtendedItem
+  const server = typeof ext.serverName === 'string' ? ext.serverName.trim() : ''
+  if (server) return server
+  const env = typeof ext.environment === 'string' ? ext.environment.trim() : ''
+  return env && env.toLowerCase() !== 'local' ? env : ''
+}
+
+function itemDecisions(item: OrcaNeedsYouItem): ExtendedDecision[] {
+  return Array.isArray(item.decisions) ? (item.decisions as ExtendedDecision[]) : []
+}
+
+function decisionAnswered(decision: ExtendedDecision) {
+  return decision.answered === true
+}
+
+function activeDecision(item: OrcaNeedsYouItem): ExtendedDecision | undefined {
+  const list = itemDecisions(item)
+  return list.find(d => !decisionAnswered(d)) ?? list[0]
+}
+
+function decisionProgressLabel(item: OrcaNeedsYouItem) {
+  const list = itemDecisions(item)
+  if (list.length <= 1) return ''
+  const answered = list.filter(decisionAnswered).length
+  return `${answered}/${list.length} 问`
+}
+
 function previewPrompt(item: OrcaNeedsYouItem) {
-  return plainPreview(item.decisions[0]?.question || item.questionGist || item.questionText)
+  return plainPreview(activeDecision(item)?.question || item.questionGist || item.questionText)
 }
 
 function applySnapshot(next: OrcaNeedsYouSnapshot | null | undefined) {
@@ -283,15 +314,17 @@ onBeforeUnmount(() => {
           <kbd v-if="index < 9" class="row-key wao-tabular">{{ index + 1 }}</kbd>
           <span v-else class="row-key muted wao-tabular">·</span>
           <span class="row-bot">{{ item.botName }}</span>
+          <span v-if="itemServerName(item)" class="row-server">{{ itemServerName(item) }}</span>
           <span class="row-title">{{ plainPreview(item.title) }}</span>
+          <span v-if="decisionProgressLabel(item)" class="row-progress wao-tabular">{{ decisionProgressLabel(item) }}</span>
           <span class="row-num wao-tabular">#{{ item.number }}</span>
           <span v-if="item.lastActivityAt" class="row-age">{{ relativeAge(item.lastActivityAt) }}</span>
         </div>
-        <div v-if="index === clampedIndex && (previewPrompt(item) || item.decisions[0]?.replies.length)" class="row-preview">
+        <div v-if="index === clampedIndex && (previewPrompt(item) || activeDecision(item)?.replies.length)" class="row-preview">
           <p v-if="previewPrompt(item)" class="preview-text">{{ previewPrompt(item) }}</p>
-          <div v-if="item.decisions[0]?.replies.length" class="preview-options">
+          <div v-if="activeDecision(item)?.replies.length" class="preview-options">
             <span
-              v-for="(opt, optIdx) in item.decisions[0].replies.slice(0, 4)"
+              v-for="(opt, optIdx) in activeDecision(item)!.replies.slice(0, 4)"
               :key="opt.label"
               class="preview-chip"
               :class="{ recommended: opt.recommended }"
@@ -531,6 +564,29 @@ onBeforeUnmount(() => {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
   font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.row-server {
+  padding: 1px 6px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.row-progress {
+  padding: 1px 6px;
+  border: 1px solid var(--wao-warning-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
   white-space: nowrap;
   flex-shrink: 0;
 }

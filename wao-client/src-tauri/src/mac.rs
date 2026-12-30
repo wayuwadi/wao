@@ -2281,7 +2281,7 @@ async fn workspace(
         #[cfg(target_os = "macos")]
         if action == "orca_needs_you_item_detail" {
             let home = app.path().home_dir()?;
-            return orca_monitor::item_detail(&home, &args);
+            return orca_monitor::item_detail(&app, &home, &args);
         }
         #[cfg(target_os = "macos")]
         if action == "orca_needs_you_prefs" {
@@ -2973,7 +2973,16 @@ fn build_tray_menu(
             )?);
             for item in snap.items.iter().take(8) {
                 let short_title: String = item.title.chars().take(28).collect();
-                let label = format!("[{}] {} #{}", item.bot_name, short_title, item.number);
+                let origin = match item
+                    .server_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(server) => format!("{} · {}", item.bot_name, server),
+                    None => item.bot_name.clone(),
+                };
+                let label = format!("[{origin}] {short_title} #{}", item.number);
                 builder = builder.text(format!("orca-item:{}:{}", item.bot_id, item.number), label);
             }
             if snap.items.len() > 8 {
