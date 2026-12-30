@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import AppLayout from '@/layouts/AppLayout.vue'
 import SiteFooter from '@/components/SiteFooter.vue'
+const IntroView = defineAsyncComponent(() => import('@/views/IntroView.vue'))
 const route = useRoute(),
   session = useSessionStore()
+const publicIntro = computed(() => route.name === 'home' && !session.authed)
 const publicCenter = computed(() => route.meta.module === 'capabilities' && !session.authed)
 </script>
 <template>
-  <div v-if="publicCenter" class="cap-public-shell">
+  <IntroView v-if="publicIntro" />
+  <div v-else-if="publicCenter" class="cap-public-shell">
     <header class="cap-public-header">
       <RouterLink class="cap-public-brand" to="/capabilities">WAO · 能力中心</RouterLink
       ><RouterLink :to="{ path: '/login', query: { redirect: route.fullPath } }"
