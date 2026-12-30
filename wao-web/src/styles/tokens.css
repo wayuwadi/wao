@@ -256,11 +256,63 @@
   --wao-dm-signal-off: rgba(120, 126, 140, 0.32);
   --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
   --wao-dm-signal-poor-dark: #ff7a7a;
-  --wao-dm-pip-bg: rgba(20, 23, 32, 0.96);
+  --wao-dm-pip-bg: rgba(20, 24, 34, 0.94);
   --wao-dm-pip-line: rgba(255, 255, 255, 0.14);
   --wao-dm-pip-text: #f2f4f8;
   --wao-dm-pip-text-2: #c4cad6;
-  --wao-dm-pip-shadow: 0 16px 40px rgba(16, 18, 28, 0.28);
+  --wao-dm-pip-radius: 14px;
+  --wao-dm-pip-media-radius: 10px;
+  --wao-dm-pip-shadow:
+    0 20px 44px rgba(15, 23, 42, 0.34),
+    0 4px 14px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --wao-dm-pip-topbtn-hover: rgba(255, 255, 255, 0.12);
+  --wao-dm-pip-pin-bg: #1d4ed8;
+  --wao-dm-pip-pin-hover: #1e40af;
+  --wao-dm-pip-pin-line: rgba(147, 197, 253, 0.56);
+  --wao-dm-pip-pin-text: #ffffff;
+  --wao-dm-dock-bg: rgba(28, 33, 46, 0.86);
+  --wao-dm-dock-line: rgba(255, 255, 255, 0.15);
+  --wao-dm-dock-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --wao-dm-dock-btn-bg: rgba(255, 255, 255, 0.11);
+  --wao-dm-dock-btn-hover: rgba(255, 255, 255, 0.2);
+  --wao-dm-dock-btn-text: #f8fafc;
+  --wao-dm-dock-muted-bg: rgba(220, 38, 38, 0.26);
+  --wao-dm-dock-muted-hover: rgba(220, 38, 38, 0.36);
+  --wao-dm-dock-muted-line: rgba(248, 113, 113, 0.56);
+  --wao-dm-dock-muted-text: #fecaca;
+  --wao-dm-dock-hangup-bg: #c81e1e;
+  --wao-dm-dock-hangup-hover: #a81818;
+  --wao-dm-dock-hangup-text: #ffffff;
+  --wao-dm-tooltip-bg: rgba(15, 23, 42, 0.96);
+  --wao-dm-tooltip-line: rgba(255, 255, 255, 0.16);
+  --wao-dm-tooltip-text: #f8fafc;
+  --wao-dm-tooltip-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+  --wao-dm-amber-bg: rgba(180, 83, 9, 0.95);
+  --wao-dm-amber-hover: rgba(146, 64, 14, 0.98);
+  --wao-dm-amber-line: rgba(253, 224, 71, 0.38);
+  --wao-dm-amber-text: #ffffff;
+  --wao-dm-placeholder-bg: radial-gradient(circle at 30% 20%, #2a3956 0%, #1a2438 62%, #131b2b 100%);
+  --wao-dm-avatar-ring: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 8px 20px rgba(8, 12, 24, 0.34);
+  --wao-dm-subthumb-focus-ring:
+    0 0 0 1.5px rgba(255, 255, 255, 0.56),
+    0 4px 14px rgba(15, 23, 42, 0.34);
+  --wao-dm-audio-bar-bg: var(--wao-success-bg);
+  --wao-dm-audio-bar-line: rgba(22, 163, 74, 0.38);
+  --wao-dm-audio-bar-text: #116634;
+  --wao-dm-audio-bar-dot: #16a34a;
+  --wao-dm-audio-bar-divider: rgba(17, 102, 52, 0.22);
+  --wao-dm-audio-bar-btn-bg: rgba(255, 255, 255, 0.78);
+  --wao-dm-audio-bar-btn-line: rgba(22, 163, 74, 0.28);
+  --wao-dm-audio-bar-btn-hover: #ffffff;
+  --wao-dm-audio-bar-btn-text: #116634;
+  --wao-dm-audio-bar-hangup-bg: rgba(220, 38, 38, 0.11);
+  --wao-dm-audio-bar-hangup-line: rgba(220, 38, 38, 0.34);
+  --wao-dm-audio-bar-hangup-hover: rgba(220, 38, 38, 0.2);
+  --wao-dm-audio-bar-hangup-text: #b91c1c;
+  --wao-dm-audio-bar-shadow: 0 1px 4px rgba(21, 128, 61, 0.1);
   --wao-dm-drawer-shadow: 4px 0 24px rgba(16, 18, 28, 0.16);
   --wao-dm-immersive-bg: #000000;
   --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
@@ -806,9 +858,36 @@
   --wao-dm-signal-off: rgba(200, 200, 200, 0.24);
   --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
   --wao-dm-signal-poor-dark: #f06262;
-  --wao-dm-pip-bg: rgba(28, 28, 30, 0.96);
-  --wao-dm-pip-line: rgba(255, 255, 255, 0.12);
-  --wao-dm-pip-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  --wao-dm-pip-bg: rgba(26, 29, 36, 0.95);
+  --wao-dm-pip-line: rgba(255, 255, 255, 0.13);
+  --wao-dm-pip-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.58),
+    0 4px 16px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --wao-dm-dock-bg: rgba(36, 40, 50, 0.88);
+  --wao-dm-dock-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --wao-dm-tooltip-bg: rgba(12, 14, 19, 0.96);
+  --wao-dm-placeholder-bg: radial-gradient(circle at 30% 20%, #283349 0%, #19202e 62%, #131722 100%);
+  --wao-dm-avatar-ring: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 20px rgba(0, 0, 0, 0.45);
+  --wao-dm-subthumb-focus-ring:
+    0 0 0 1.5px rgba(255, 255, 255, 0.52),
+    0 4px 14px rgba(0, 0, 0, 0.48);
+  --wao-dm-audio-bar-bg: rgba(22, 163, 74, 0.18);
+  --wao-dm-audio-bar-line: rgba(52, 211, 153, 0.44);
+  --wao-dm-audio-bar-text: #bbf7d0;
+  --wao-dm-audio-bar-dot: #34d399;
+  --wao-dm-audio-bar-divider: rgba(187, 247, 208, 0.24);
+  --wao-dm-audio-bar-btn-bg: rgba(255, 255, 255, 0.1);
+  --wao-dm-audio-bar-btn-line: rgba(187, 247, 208, 0.24);
+  --wao-dm-audio-bar-btn-hover: rgba(255, 255, 255, 0.18);
+  --wao-dm-audio-bar-btn-text: #ecfdf5;
+  --wao-dm-audio-bar-hangup-bg: rgba(239, 68, 68, 0.2);
+  --wao-dm-audio-bar-hangup-line: rgba(248, 113, 113, 0.48);
+  --wao-dm-audio-bar-hangup-hover: rgba(239, 68, 68, 0.34);
+  --wao-dm-audio-bar-hangup-text: #fecaca;
+  --wao-dm-audio-bar-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   --wao-dm-drawer-shadow: 4px 0 28px rgba(0, 0, 0, 0.44);
   --wao-dm-immersive-bg: #000000;
   --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(0, 0, 0, 0.82), rgba(0, 0, 0, 0));
@@ -1422,11 +1501,60 @@
   --wao-dm-signal-off: rgba(131, 155, 192, 0.3);
   --wao-dm-signal-off-dark: rgba(184, 202, 230, 0.36);
   --wao-dm-signal-poor-dark: #ff6e84;
-  --wao-dm-pip-bg: rgba(10, 16, 34, 0.96);
+  --wao-dm-pip-bg: rgba(9, 15, 32, 0.95);
   --wao-dm-pip-line: rgba(60, 230, 255, 0.28);
   --wao-dm-pip-text: #edf4ff;
   --wao-dm-pip-text-2: #b8cae6;
-  --wao-dm-pip-shadow: 0 0 0 1px rgba(60, 230, 255, 0.12), 0 16px 44px rgba(2, 6, 18, 0.7);
+  --wao-dm-pip-shadow:
+    0 0 0 1px rgba(60, 230, 255, 0.18),
+    0 20px 48px rgba(2, 6, 18, 0.74),
+    inset 0 1px 0 rgba(112, 198, 255, 0.18);
+  --wao-dm-pip-topbtn-hover: rgba(60, 230, 255, 0.14);
+  --wao-dm-pip-pin-bg: #0369a1;
+  --wao-dm-pip-pin-hover: #075985;
+  --wao-dm-pip-pin-line: rgba(60, 230, 255, 0.62);
+  --wao-dm-pip-pin-text: #ffffff;
+  --wao-dm-dock-bg: rgba(14, 24, 48, 0.88);
+  --wao-dm-dock-line: rgba(60, 230, 255, 0.26);
+  --wao-dm-dock-shadow:
+    0 8px 24px rgba(2, 6, 18, 0.62),
+    inset 0 1px 0 rgba(112, 198, 255, 0.2);
+  --wao-dm-dock-btn-bg: rgba(60, 230, 255, 0.12);
+  --wao-dm-dock-btn-hover: rgba(60, 230, 255, 0.22);
+  --wao-dm-dock-btn-text: #edf4ff;
+  --wao-dm-dock-muted-bg: rgba(225, 29, 72, 0.28);
+  --wao-dm-dock-muted-hover: rgba(225, 29, 72, 0.4);
+  --wao-dm-dock-muted-line: rgba(255, 110, 132, 0.56);
+  --wao-dm-dock-muted-text: #ffd6de;
+  --wao-dm-dock-hangup-bg: #be123c;
+  --wao-dm-dock-hangup-hover: #9f1239;
+  --wao-dm-dock-hangup-text: #ffffff;
+  --wao-dm-tooltip-bg: rgba(5, 10, 24, 0.96);
+  --wao-dm-tooltip-line: rgba(60, 230, 255, 0.3);
+  --wao-dm-tooltip-text: #edf4ff;
+  --wao-dm-amber-bg: rgba(154, 74, 8, 0.95);
+  --wao-dm-amber-hover: rgba(133, 62, 6, 0.98);
+  --wao-dm-amber-line: rgba(246, 196, 83, 0.44);
+  --wao-dm-amber-text: #fffbeb;
+  --wao-dm-placeholder-bg: radial-gradient(circle at 30% 20%, #182b54 0%, #0d1936 62%, #081026 100%);
+  --wao-dm-avatar-ring: 0 0 0 1px rgba(60, 230, 255, 0.32), 0 8px 22px rgba(2, 6, 18, 0.56);
+  --wao-dm-subthumb-focus-ring:
+    0 0 0 1.5px rgba(60, 230, 255, 0.62),
+    0 0 12px rgba(60, 230, 255, 0.24);
+  --wao-dm-audio-bar-bg: rgba(16, 185, 129, 0.18);
+  --wao-dm-audio-bar-line: rgba(59, 227, 168, 0.48);
+  --wao-dm-audio-bar-text: #c8fce8;
+  --wao-dm-audio-bar-dot: #3be3a8;
+  --wao-dm-audio-bar-divider: rgba(59, 227, 168, 0.28);
+  --wao-dm-audio-bar-btn-bg: rgba(59, 227, 168, 0.12);
+  --wao-dm-audio-bar-btn-line: rgba(59, 227, 168, 0.28);
+  --wao-dm-audio-bar-btn-hover: rgba(59, 227, 168, 0.22);
+  --wao-dm-audio-bar-btn-text: #e6fff5;
+  --wao-dm-audio-bar-hangup-bg: rgba(244, 63, 94, 0.22);
+  --wao-dm-audio-bar-hangup-line: rgba(255, 110, 132, 0.52);
+  --wao-dm-audio-bar-hangup-hover: rgba(244, 63, 94, 0.36);
+  --wao-dm-audio-bar-hangup-text: #ffd6de;
+  --wao-dm-audio-bar-shadow: 0 0 0 1px rgba(59, 227, 168, 0.16), 0 4px 16px rgba(2, 6, 18, 0.48);
   --wao-dm-drawer-shadow: 4px 0 32px rgba(2, 6, 18, 0.6);
   --wao-dm-immersive-bg: #000000;
   --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(2, 6, 18, 0.84), rgba(2, 6, 18, 0));

@@ -12,7 +12,7 @@ import DirectMediaScreenPickerModal from '@/components/chat/media/DirectMediaScr
 import DirectMediaScreenStage from '@/components/chat/media/DirectMediaScreenStage.vue'
 import DirectMediaSignal from '@/components/chat/media/DirectMediaSignal.vue'
 import DirectMediaTopbarControls from '@/components/chat/media/DirectMediaTopbarControls.vue'
-import { resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
+import { DIRECT_MEDIA_PIP_SCOPE_KEY, resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
 import { useSessionStore } from '@/stores/session'
 
 const push = vi.fn()
@@ -885,5 +885,236 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
       delete window.waoDirectMedia
       vi.useRealTimers()
     }
+  })
+
+  it('direct-media-pip-v2：1 行隐私微胶囊隐藏画面并暂停原生帧推送，双击微胶囊还原；双坐标独立记忆与 20px 边缘磁吸', async () => {
+    localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    store.surfaces = []
+
+    const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+
+    // 展开态：32px 顶栏含 📌 与 −，底栏为居中 5 键纯图标胶囊 dock
+    expect(wrapper.get('[data-testid="dm-pip-scope"]').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.findAll('[data-testid="dm-pip-dock-bar"] > button')).toHaveLength(5)
+    expect(wrapper.find('[data-testid="dm-pip-media"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dm-pip-sub-thumb"]').exists()).toBe(true)
+
+    // 拖拽展开态松手距左/顶边缘 <= 20px：自动磁吸留 16px 边距并记住展开态坐标
+    const panelEl = wrapper.get('[data-testid="dm-floating-pip"]').element as HTMLElement
+    Object.defineProperty(panelEl, 'offsetWidth', { configurable: true, value: 324 })
+    Object.defineProperty(panelEl, 'offsetHeight', { configurable: true, value: 244 })
+    vi.spyOn(panelEl, 'getBoundingClientRect').mockReturnValue({
+      left: 300,
+      top: 200,
+      right: 624,
+      bottom: 444,
+      width: 324,
+      height: 244,
+      x: 300,
+      y: 200,
+      toJSON: () => ({}),
+    })
+    const handle = wrapper.get('.dm-pip-handle')
+    handle.element.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 320, clientY: 210, bubbles: true }))
+    handle.element.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 32, clientY: 20, bubbles: true }))
+    handle.element.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 32, clientY: 20, bubbles: true }))
+    await flushPromises()
+    expect(store.pipPosition).toEqual({ x: 16, y: 16 })
+
+    // 点击 📌 切换 scope 并持久化
+    await wrapper.get('[data-testid="dm-pip-scope"]').trigger('click')
+    expect(store.pipScope).toBe('always-on-top')
+    expect(localStorage.getItem(DIRECT_MEDIA_PIP_SCOPE_KEY)).toBe('always-on-top')
+    expect(wrapper.get('[data-testid="dm-pip-scope"]').attributes('aria-pressed')).toBe('true')
+
+    // 点击 − 最小化为 1 行隐私微胶囊：隐藏全部视频画面，保留不断流状态
+    await wrapper.get('[data-testid="dm-pip-minimize"]').trigger('click')
+    await flushPromises()
+    expect(store.pipMinimized).toBe(true)
+    expect(wrapper.get('[data-testid="dm-floating-pip"]').attributes('data-minimized')).toBe('true')
+    expect(wrapper.find('[data-testid="dm-pip-micropill"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dm-pip-media"]').exists()).toBe(false)
+    expect(wrapper.find('video').exists()).toBe(false)
+
+    // 独立拖动微胶囊态：写入 pipMinimizedPosition，不覆盖展开态 pipPosition
+    const minHandle = wrapper.get('[data-testid="dm-pip-micropill"]')
+    Object.defineProperty(panelEl, 'offsetWidth', { configurable: true, value: 236 })
+    Object.defineProperty(panelEl, 'offsetHeight', { configurable: true, value: 34 })
+    vi.spyOn(panelEl, 'getBoundingClientRect').mockReturnValue({
+      left: 500,
+      top: 400,
+      right: 736,
+      bottom: 434,
+      width: 236,
+      height: 34,
+      x: 500,
+      y: 400,
+      toJSON: () => ({}),
+    })
+    minHandle.element.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 0, clientX: 520, clientY: 410, bubbles: true }))
+    minHandle.element.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, clientX: 420, clientY: 310, bubbles: true }))
+    await flushPromises()
+    expect(store.pipMinimizedPosition).toEqual({ x: 400, y: 300 })
+    expect(store.pipPosition).toEqual({ x: 16, y: 16 })
+
+    // 双击微胶囊还原展开态，恢复展开态坐标
+    await minHandle.trigger('dblclick')
+    await flushPromises()
+    expect(store.pipMinimized).toBe(false)
+    expect(wrapper.find('[data-testid="dm-pip-media"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="dm-floating-pip"]').attributes('style')).toContain('left: 16px')
+
+    wrapper.unmount()
+    localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
+  })
+
+  it('direct-media-pip-v2：minimized === true 立即停止向原生浮窗推帧，展开后恢复推帧', async () => {
+    vi.useFakeTimers()
+    const pushFloatingPipFrame = vi.fn(async () => undefined)
+    const openFloatingPip = vi.fn(async () => true)
+    window.waoDirectMedia = {
+      getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, nativeFloatingPip: true })),
+      openFloatingPip,
+      updateFloatingPip: openFloatingPip,
+      closeFloatingPip: vi.fn(async () => undefined),
+      pushFloatingPipFrame,
+      onFloatingPipAction: vi.fn(() => () => undefined),
+    }
+
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = origCreateElement(tag)
+      if (tag === 'video') {
+        Object.defineProperty(el, 'videoWidth', { configurable: true, get: () => 640 })
+        Object.defineProperty(el, 'videoHeight', { configurable: true, get: () => 360 })
+        Object.defineProperty(el, 'readyState', { configurable: true, get: () => 2 })
+        Object.defineProperty(el, 'play', { configurable: true, value: () => Promise.resolve() })
+      } else if (tag === 'canvas') {
+        Object.defineProperty(el, 'getContext', { configurable: true, value: () => ({ drawImage: vi.fn() }) })
+        Object.defineProperty(el, 'toDataURL', { configurable: true, value: () => 'data:image/jpeg;base64,RkFLRQ==' })
+      }
+      return el
+    }) as typeof document.createElement)
+
+    try {
+      const store = useDirectMedia()
+      engageLocally(store, { peerCamera: true })
+      store.remoteCamera = { id: 'remote-cam', getTracks: () => [] } as unknown as MediaStream
+      store.surfaces = []
+      const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+      await flushPromises()
+
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      expect(pushFloatingPipFrame.mock.calls.length).toBeGreaterThan(0)
+
+      // 切换为最小化隐私微胶囊：立刻停止帧采样推送
+      store.setPipMinimized(true)
+      await flushPromises()
+      const countWhenMinimized = pushFloatingPipFrame.mock.calls.length
+      vi.advanceTimersByTime(500)
+      await flushPromises()
+      expect(pushFloatingPipFrame.mock.calls.length).toBe(countWhenMinimized)
+
+      // 恢复展开态：重新开始推送
+      store.setPipMinimized(false)
+      await flushPromises()
+      vi.advanceTimersByTime(150)
+      await flushPromises()
+      expect(pushFloatingPipFrame.mock.calls.length).toBeGreaterThan(countWhenMinimized)
+
+      wrapper.unmount()
+    } finally {
+      delete window.waoDirectMedia
+      vi.useRealTimers()
+    }
+  })
+
+  it('direct-media-pip-v2：私聊顶栏显式纯语音绿色条、伴随栏设置 scope 切换与浏览器轻提示、无视频柔和首字头像与静音开口提醒', async () => {
+    localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
+    const store = useDirectMedia()
+    store.peers = { [ROOM]: PEER }
+    store.roomStates = { [ROOM]: peerState() }
+    store.activeRoomId = ROOM
+    store.explicitAudioOnly = true
+    store.micOn = true
+    store.watching = true
+    store.surfaces = [ROOM]
+
+    // 1. 私聊顶栏常驻醒目绿色「语音通话中 · 静音 · 挂断」胶囊条（无孤立尾点，竖线分隔）
+    const topbar = mount(DirectMediaTopbarControls, { props: { roomId: ROOM, peer: PEER, visible: true } })
+    await flushPromises()
+    const audioBar = topbar.get('[data-testid="dm-audio-only-bar"]')
+    expect(audioBar.text()).toContain('语音通话中')
+    expect(audioBar.text()).toContain('静音')
+    expect(audioBar.text()).toContain('挂断')
+    expect(audioBar.find('.dm-audio-pill-divider').exists()).toBe(true)
+    expect(audioBar.find('.dm-audio-pill-sep').exists()).toBe(false)
+    // 静音状态无尾部孤立「·」
+    store.micOn = false
+    await flushPromises()
+    expect(audioBar.get('.dm-audio-pill-status').text()).toBe('语音通话中 · 已静音')
+    const stopAll = vi.spyOn(store, 'stopAll').mockResolvedValue()
+    await topbar.get('[data-testid="dm-audio-bar-hangup"]').trigger('click')
+    expect(stopAll).toHaveBeenCalledWith('user')
+    stopAll.mockRestore()
+    topbar.unmount()
+
+    // 2. 私聊页激活时双静音提示去重 + 措辞统一：伴随横幅展示，浮窗不重复渲染；离页后由浮窗内展示
+    store.surfaces = [ROOM]
+    store.layoutMode = 'corner'
+    store.micOn = false
+    store.mutedSpeechHint = true
+    store.pipMinimized = false
+    const audioComp = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name } })
+    const pip = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    expect(audioComp.get('[data-testid="dm-muted-hint"]').text()).toContain('你当前处于静音状态 · 点击开麦')
+    expect(pip.find('[data-testid="dm-pip-muted-hint"]').exists()).toBe(false)
+
+    // 纯语音无视频展开浮窗：第 4 枚全屏按钮为明确禁用弱化态并提供清晰提示，点击不触发跳转
+    const fsBtn = pip.get('[data-testid="dm-pip-fullscreen"]')
+    expect(fsBtn.attributes('aria-disabled')).toBe('true')
+    expect(fsBtn.classes()).toContain('is-disabled')
+    expect(fsBtn.attributes('title')).toBe('开启视频或共享后可全屏')
+    await fsBtn.trigger('click')
+    expect(push).not.toHaveBeenCalled()
+
+    // 切离私聊页后：由浮窗展示柔和圆形首字头像占位与统一措辞静音开口提醒
+    store.surfaces = []
+    await flushPromises()
+    const placeholder = pip.get('[data-testid="dm-pip-audio-placeholder"]')
+    expect(placeholder.text()).toContain('娃')
+    expect(pip.get('[data-testid="dm-pip-muted-hint"]').text()).toContain('你当前处于静音状态 · 点击开麦')
+    audioComp.unmount()
+    pip.unmount()
+
+    // 3. 伴随栏无视频流时右卡「我」头像占位补齐首字，与左卡「娃」对称；设置弹窗含 scope 切换与浏览器轻提示
+    engageLocally(store, { peerCamera: true })
+    store.explicitAudioOnly = false
+    store.localCamera = null
+    store.remoteCamera = null
+    store.surfaces = [ROOM]
+    store.layoutMode = 'docked'
+    vi.spyOn(store, 'refreshDevices').mockResolvedValue()
+    vi.spyOn(store, 'refreshMicrophoneAccess').mockResolvedValue()
+    const comp = mount(DirectMediaCompanionBar, { props: { roomId: ROOM, peerName: PEER.name }, attachTo: document.body })
+    await flushPromises()
+    expect(comp.get('[data-testid="dm-peer-tile"] .dm-video-avatar').text()).toBe('娃')
+    expect(comp.get('[data-testid="dm-mine-tile"] .dm-video-avatar').text()).toBe('我')
+    store.devicePanelOpen = true
+    await flushPromises()
+    const scopeSetting = document.querySelector('[data-testid="dm-scope-setting"]') as HTMLElement
+    expect(scopeSetting).not.toBeNull()
+    expect(document.querySelector('[data-testid="dm-scope-browser-hint"]')?.textContent).toContain('桌面客户端')
+    ;(document.querySelector('[data-testid="dm-scope-always-on-top"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(store.pipScope).toBe('always-on-top')
+    expect(localStorage.getItem(DIRECT_MEDIA_PIP_SCOPE_KEY)).toBe('always-on-top')
+    comp.unmount()
+    localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
   })
 })

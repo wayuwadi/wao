@@ -158,11 +158,12 @@ export async function pushNativeFloatingPipFrame(slot: DirectMediaPipSlot, dataB
   }
 }
 
-export async function closeNativeFloatingPip(): Promise<void> {
+export async function closeNativeFloatingPip(epoch?: number): Promise<void> {
   const bridge = getDirectMediaBridge()
   if (!bridge || typeof bridge.closeFloatingPip !== 'function') return
   try {
-    await bridge.closeFloatingPip()
+    if (typeof epoch === 'number' && epoch > 0) await bridge.closeFloatingPip(epoch)
+    else await bridge.closeFloatingPip()
   } catch {
     /* 浮窗已关闭 */
   }

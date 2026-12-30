@@ -26,6 +26,7 @@ const showNotice = computed(
   () => !!media.notice && (active.value || media.surfaces.includes(props.roomId)) && !media.screenOwner,
 )
 const showMutedHint = computed(() => active.value && media.mutedSpeechHint && !media.screenOwner)
+const showStandaloneMutedHint = computed(() => showMutedHint.value && !showStrip.value)
 const peerInitial = computed(() => props.peerName.slice(0, 1))
 
 const statusText = computed(() => {
@@ -68,6 +69,20 @@ function stop() {
         打开系统设置
       </button>
       <button type="button" class="dm-ctl is-icon" aria-label="关闭提示" title="关闭提示" @click="media.clearNotice()">
+        <i class="ri-close-line" aria-hidden="true" />
+      </button>
+    </div>
+
+    <div
+      v-if="showStandaloneMutedHint"
+      class="dm-muted-banner"
+      role="status"
+      data-testid="dm-muted-hint"
+    >
+      <i class="ri-mic-off-line" aria-hidden="true" />
+      <span class="dm-muted-banner-text">你当前处于静音状态 · 点击开麦</span>
+      <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
+      <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
         <i class="ri-close-line" aria-hidden="true" />
       </button>
     </div>
@@ -131,7 +146,7 @@ function stop() {
         <DirectMediaReactionLayer :reactions="media.reactions" />
         <div v-if="showMutedHint" class="dm-muted-hint" role="status" data-testid="dm-muted-hint">
           <i class="ri-mic-off-line" aria-hidden="true" />
-          <span>你当前处于静音状态</span>
+          <span>你当前处于静音状态 · 点击开麦</span>
           <button type="button" class="dm-ctl" @click="media.toggleMicrophone()">开麦</button>
           <button type="button" class="dm-ctl is-icon" aria-label="忽略提醒" title="忽略" @click="media.dismissMutedHint()">
             <i class="ri-close-line" aria-hidden="true" />
@@ -248,6 +263,27 @@ function stop() {
 }
 
 .dm-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.dm-muted-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px 16px;
+  border-bottom: 1px solid var(--wao-warning-line);
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-help);
+}
+
+.dm-muted-banner:last-child {
+  border-bottom: 0;
+}
+
+.dm-muted-banner-text {
   flex: 1;
   min-width: 0;
 }

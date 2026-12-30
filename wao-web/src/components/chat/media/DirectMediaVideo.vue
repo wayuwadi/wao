@@ -195,13 +195,13 @@ const mediaStyle = computed(() => {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: var(--wao-dm-tile-bg);
+  background: var(--wao-dm-placeholder-bg);
   color: var(--wao-dm-stage-text-2);
   font-size: var(--wao-font-caption);
 }
 
 .dm-video.is-contain .dm-video-placeholder {
-  background: var(--wao-dm-stage-surface);
+  background: var(--wao-dm-placeholder-bg);
 }
 
 .dm-video-resume {
@@ -232,6 +232,7 @@ const mediaStyle = computed(() => {
   border-radius: 50%;
   background: var(--wao-dm-avatar-bg);
   color: var(--wao-dm-avatar-text);
+  box-shadow: var(--wao-dm-avatar-ring);
   font-size: var(--wao-font-section);
   font-weight: 600;
 }

@@ -4,7 +4,13 @@ import type { AuthSession } from '@/api/auth'
 import * as api from '@/api/directMedia'
 import { confirmDialog } from '@/composables/confirmAction'
 import { clearToasts, useToastHost } from '@/composables/toast'
-import { DIRECT_MEDIA_HEARTBEAT_MS, REACTION_LIFETIME_MS, useDirectMedia } from '@/stores/directMedia'
+import {
+  DIRECT_MEDIA_HEARTBEAT_MS,
+  DIRECT_MEDIA_PIP_SCOPE_KEY,
+  NATIVE_PIP_HEARTBEAT_MS,
+  REACTION_LIFETIME_MS,
+  useDirectMedia,
+} from '@/stores/directMedia'
 import { useSessionStore } from '@/stores/session'
 import type { DirectMediaParticipant, DirectMediaState } from '@/api/directMedia'
 import type { WaoDirectMediaBridge } from '@/types/directMedia'
@@ -1114,5 +1120,239 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
     for (const cb of [...pipListeners]) cb('watchdog-closed')
     expect(store.nativeFloatingPipActive).toBe(false)
     expect(store.showFloatingPip).toBe(true)
+  })
+})
+
+describe('useDirectMedia · direct-media-pip-v2（防幽灵弹窗 / 显式纯语音 / 单调 epoch / 最小化 / scope 持久化）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
+    FakePeerConnection.instances = []
+    vi.stubGlobal('MediaStream', FakeStream)
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection)
+    localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
+    media = createMediaDevices()
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: media })
+    readState.mockResolvedValue(state([]))
+    presence.mockResolvedValue(null)
+    signal.mockResolvedValue()
+    inbox.mockResolvedValue({ cursor: 0, events: [], state: null })
+    confirm.mockResolvedValue(true)
+    clearToasts()
+  })
+
+  afterEach(() => {
+    try {
+      useDirectMedia().$dispose()
+    } catch {
+      /* 已释放 */
+    }
+    delete window.waoDirectMedia
+    localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined })
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+    vi.useRealTimers()
+    clearToasts()
+  })
+
+  it('关闭最后一个本地视频/共享轨（即使麦仍开着且非显式纯语音）自动静麦并 stopAll 彻底退场，切【待办】零幽灵弹窗', async () => {
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    await store.toggleMicrophone()
+    expect(store.cameraOn).toBe(true)
+    expect(store.micOn).toBe(true)
+    expect(store.explicitAudioOnly).toBe(false)
+
+    // 关闭唯一摄像头：自动联动静麦并 stopAll 退场
+    await store.stopCamera()
+    expect(store.cameraOn).toBe(false)
+    expect(store.micOn).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.activeRoomId).toBe('')
+    // 模拟切去【待办】：严禁弹出幽灵浮窗
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(false)
+
+    // 共享屏幕 + 开麦场景：关闭共享屏幕同样自动静麦并 stopAll 退场
+    store.attachSurface(ROOM, PEER)
+    await store.startScreenShare(ROOM, PEER)
+    await store.toggleMicrophone()
+    expect(store.screenOn).toBe(true)
+    expect(store.micOn).toBe(true)
+    await store.stopScreenShare()
+    expect(store.screenOn).toBe(false)
+    expect(store.micOn).toBe(false)
+    expect(store.engaged).toBe(false)
+    expect(store.activeRoomId).toBe('')
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(false)
+  })
+
+  it('显式纯语音态：单点麦克风进入 explicitAudioOnly，静音不断开，离开聊天页自动缩为 1 行隐私微胶囊', async () => {
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await store.startAudioCall(ROOM, PEER)
+    expect(store.explicitAudioOnly).toBe(true)
+    expect(store.micOn).toBe(true)
+    expect(store.engaged).toBe(true)
+    expect(store.showFloatingPip).toBe(false)
+
+    // 显式纯语音中点静音：保持通话不断线，便于再次开麦或点击挂断
+    await store.toggleMicrophone()
+    expect(store.micOn).toBe(false)
+    expect(store.explicitAudioOnly).toBe(true)
+    expect(store.engaged).toBe(true)
+
+    // 离开聊天页：自动以 1 行隐私微胶囊伴随而非黑屏视频框
+    store.detachSurface(ROOM)
+    expect(store.showFloatingPip).toBe(true)
+    expect(store.pipMinimized).toBe(true)
+
+    // 挂断后彻底清零
+    await store.stopAll('user')
+    expect(store.explicitAudioOnly).toBe(false)
+    expect(store.pipMinimized).toBe(false)
+    expect(store.showFloatingPip).toBe(false)
+  })
+
+  it('离页强校验防幽灵：已 ended 本地轨道、孤立非显式麦与残留 watching 在 detachSurface 时全部清理，绝不弹浮窗', async () => {
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    const camTrack = media.tracks[0]!
+    // 模拟底层轨道悄然 ended 但未触发 onended
+    camTrack.onended = null
+    camTrack.readyState = 'ended'
+    store.detachSurface(ROOM)
+    await settle(2)
+    expect(store.cameraOn).toBe(false)
+    expect(store.watching).toBe(false)
+    expect(store.showFloatingPip).toBe(false)
+    expect(store.activeRoomId).toBe('')
+
+    // 残留 watching 且远端无活跃媒体：离页立即清理
+    store.attachSurface(ROOM, PEER)
+    store.activeRoomId = ROOM
+    store.watching = true
+    store.roomStates = { [ROOM]: state([]) }
+    store.detachSurface(ROOM)
+    await settle(2)
+    expect(store.watching).toBe(false)
+    expect(store.showFloatingPip).toBe(false)
+  })
+
+  it('单调递增 pipSyncEpoch 防复活：open/close 严格递增，stopAll 立即停 5s 心跳并传 epoch 给 closeFloatingPip', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let resolveSlowOpen: ((ok: boolean) => void) | undefined
+    const openFloatingPip = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSlowOpen = resolve
+        }),
+    )
+    const updateFloatingPip = vi.fn(async () => true)
+    const closeFloatingPip = vi.fn(async () => undefined)
+    installBridge({
+      getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, nativeFloatingPip: true })),
+      openFloatingPip,
+      updateFloatingPip,
+      closeFloatingPip,
+    })
+
+    const store = useDirectMedia()
+    await settle(2)
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    store.detachSurface(ROOM)
+
+    expect(store.nativeFloatingPipActive).toBe(true)
+    const openEpoch1 = store.pipSyncEpoch
+    expect(openEpoch1).toBeGreaterThan(0)
+    expect(openFloatingPip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        visible: true,
+        epoch: openEpoch1,
+        minimized: false,
+        scope: 'wao-only',
+        peerInitial: '娃',
+      }),
+    )
+
+    // 在异步 openFloatingPip 尚未返回前立刻 stopAll：自增 epoch 并传给 closeFloatingPip
+    await store.stopAll('user')
+    const closeEpoch1 = store.pipSyncEpoch
+    expect(closeEpoch1).toBeGreaterThan(openEpoch1)
+    expect(closeFloatingPip).toHaveBeenCalledWith(closeEpoch1)
+
+    // 迟到的异步 open 回调返回 + 推进 5s 心跳：绝不复活浮窗，也不再发送心跳 update
+    resolveSlowOpen?.(true)
+    await settle(2)
+    const updatesAfterClose = updateFloatingPip.mock.calls.length
+    await vi.advanceTimersByTimeAsync(NATIVE_PIP_HEARTBEAT_MS * 3)
+    expect(updateFloatingPip.mock.calls.length).toBe(updatesAfterClose)
+    expect(store.nativeFloatingPipActive).toBe(false)
+
+    // 第二轮重新开启：epoch 继续严格大于 closeEpoch1
+    openFloatingPip.mockImplementation(async () => true)
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    store.detachSurface(ROOM)
+    expect(store.pipSyncEpoch).toBeGreaterThan(closeEpoch1)
+    expect(openFloatingPip).toHaveBeenLastCalledWith(
+      expect.objectContaining({ epoch: store.pipSyncEpoch }),
+    )
+  })
+
+  it('scope 默认 wao-only、localStorage 持久化与 toggle-minimize / toggle-scope / hangup / swap-streams 桥接动作', async () => {
+    const pipListeners: Array<(action: Parameters<NonNullable<WaoDirectMediaBridge['onFloatingPipAction']>>[0] extends (a: infer A) => void ? A : never) => void> = []
+    installBridge({
+      getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, nativeFloatingPip: true })),
+      openFloatingPip: vi.fn(async () => true),
+      updateFloatingPip: vi.fn(async () => true),
+      closeFloatingPip: vi.fn(async () => undefined),
+      onFloatingPipAction: vi.fn((cb) => {
+        pipListeners.push(cb)
+        return () => undefined
+      }),
+    })
+
+    const store = useDirectMedia()
+    await settle(2)
+    expect(store.pipScope).toBe('wao-only')
+    expect(store.pipMinimized).toBe(false)
+
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    store.detachSurface(ROOM)
+
+    // 桥接动作 toggle-scope：切换并持久化到 localStorage
+    for (const cb of [...pipListeners]) cb('toggle-scope')
+    expect(store.pipScope).toBe('always-on-top')
+    expect(localStorage.getItem(DIRECT_MEDIA_PIP_SCOPE_KEY)).toBe('always-on-top')
+    expect(store.nativeFloatingPipState.scope).toBe('always-on-top')
+
+    // 桥接动作 toggle-minimize：切为 1 行隐私微胶囊态，通话不断流
+    for (const cb of [...pipListeners]) cb('toggle-minimize')
+    expect(store.pipMinimized).toBe(true)
+    expect(store.nativeFloatingPipState.minimized).toBe(true)
+    expect(store.cameraOn).toBe(true)
+    for (const cb of [...pipListeners]) cb('toggle-minimize')
+    expect(store.pipMinimized).toBe(false)
+
+    // 桥接动作 hangup：彻底结束通话，但保留已持久化的 scope 偏好
+    for (const cb of [...pipListeners]) cb('hangup')
+    await settle(2)
+    expect(store.engaged).toBe(false)
+    expect(store.pipScope).toBe('always-on-top')
+    store.$dispose()
+
+    // 新 Pinia 实例自动恢复 localStorage 中的 always-on-top 偏好
+    setActivePinia(createPinia())
+    useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
+    const restored = useDirectMedia()
+    expect(restored.pipScope).toBe('always-on-top')
   })
 })
