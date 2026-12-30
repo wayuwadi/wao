@@ -25,6 +25,22 @@ struct RootView: View {
         if path.last?.id != chat.id { path = [chat] }
     }
 
+    private func openPendingChatJump() {
+        guard !workspace.editingNote, let target = workspace.pendingChatJump else { return }
+        workspace.banner = nil
+        tab = 0
+        if let chat = workspace.inbox.destination(target.roomId, me: workspace.me) {
+            if path.last?.id != chat.id { path = [chat] }
+        } else {
+            Task {
+                await workspace.refreshInbox()
+                if let resolved = workspace.inbox.destination(target.roomId, me: workspace.me) {
+                    if path.last?.id != resolved.id { path = [resolved] }
+                }
+            }
+        }
+    }
+
     private func receivedInbox() {
         guard phase == .active else { return }
         let inbox = workspace.inbox
@@ -45,6 +61,11 @@ struct RootView: View {
         self.session = session
         self.profile = profile
         _workspace = StateObject(wrappedValue: Workspace(profile: profile, api: session.api, network: session.network))
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-openTabTodos") {
+            _tab = State(initialValue: 3)
+        }
+        #endif
     }
 
     var body: some View {
@@ -78,7 +99,8 @@ struct RootView: View {
         }
         .onChange(of: visible) { if visible == workspace.banner?.room { workspace.banner = nil } }
         .onChange(of: workspace.notificationRoom) { openRequestedChat() }
-        .onChange(of: workspace.editingNote) { openRequestedChat() }
+        .onChange(of: workspace.pendingChatJump) { openPendingChatJump() }
+        .onChange(of: workspace.editingNote) { openRequestedChat(); openPendingChatJump() }
         .onChange(of: workspace.inboxRevision) { receivedInbox() }
         .task(id: "\(phase == .active)-\(session.network.isOnline)") {
             if phase == .active {

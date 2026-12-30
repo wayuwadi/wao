@@ -1888,5 +1888,22 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["branchAutoContinueOnButton"].exists)
         app.terminate()
     }
+
+    func testTodoTickTickSwipeActions() {
+        let app = launch("-todoTickTickFixture", "-openTabTodos")
+        let rowButton = app.buttons["同步 Q1 研发排期与人天基线"]
+        XCTAssertTrue(rowButton.waitForExistence(timeout: 8))
+        rowButton.swipeLeft()
+        XCTAssertTrue(app.buttons["移清单"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["优先级"].exists)
+        XCTAssertTrue(app.buttons["删除"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-todo-swipe-actions")
+        if let outPath = ProcessInfo.processInfo.environment["WAO_SWIPE_SHOT_PATH"], !outPath.isEmpty {
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: URL(fileURLWithPath: outPath))
+        }
+        app.terminate()
+    }
 }
 #endif

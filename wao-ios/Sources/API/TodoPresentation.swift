@@ -761,4 +761,394 @@ enum TodoPresentation {
         let hasToday = comments.contains { ($0.time ?? "").hasPrefix(today) }
         return TodoCommentBadge(count: comments.count, hasTodayComment: hasToday)
     }
+
+    static func undoRestoreDraft(
+        for task: PhoneTodo,
+        pendingLookup: (String) -> TodoDraft? = { _ in nil },
+        previousStatus: String = "待办"
+    ) -> TodoDraft {
+        var draft = pendingLookup(task.id) ?? TodoDraft(task)
+        draft.status = previousStatus
+        draft.operation = UUID().uuidString.lowercased()
+        return draft
+    }
+}
+
+// MARK: - Hierarchy Tree & Visual Ladder (P0-1)
+
+struct TodoHierarchyMetrics: Equatable {
+    let indent: Double
+    let checkboxSize: Double
+    let titleFontSize: Double
+    let usesMediumWeight: Bool
+    let usesSecondaryTitleColor: Bool
+
+    static func forDepth(_ depth: Int) -> TodoHierarchyMetrics {
+        switch max(0, depth) {
+        case 0:
+            return TodoHierarchyMetrics(indent: 0, checkboxSize: 20, titleFontSize: 15.5, usesMediumWeight: true, usesSecondaryTitleColor: false)
+        case 1:
+            return TodoHierarchyMetrics(indent: 22, checkboxSize: 16, titleFontSize: 13.5, usesMediumWeight: false, usesSecondaryTitleColor: false)
+        case 2:
+            return TodoHierarchyMetrics(indent: 40, checkboxSize: 15, titleFontSize: 13, usesMediumWeight: false, usesSecondaryTitleColor: true)
+        default:
+            return TodoHierarchyMetrics(indent: 54, checkboxSize: 15, titleFontSize: 13, usesMediumWeight: false, usesSecondaryTitleColor: true)
+        }
+    }
+}
+
+struct TodoSubtaskTreeNode: Identifiable, Equatable {
+    let subtask: TodoSubtask
+    let depth: Int
+    let effectiveParentId: String?
+    let isLastSibling: Bool
+    let ancestorLines: [Bool]
+
+    var id: String { subtask.id }
+}
+
+enum TodoListTreeNode: Identifiable, Equatable {
+    case task(
+        task: PhoneTodo,
+        depth: Int,
+        orphanParentTitle: String?,
+        childDone: Int,
+        childTotal: Int,
+        isExpanded: Bool,
+        isLastSibling: Bool,
+        ancestorLines: [Bool]
+    )
+    case subtask(
+        parentTask: PhoneTodo,
+        subtask: TodoSubtask,
+        depth: Int,
+        isLastSibling: Bool,
+        ancestorLines: [Bool]
+    )
+
+    var id: String {
+        switch self {
+        case .task(let task, _, _, _, _, _, _, _):
+            return "task:\(task.id)"
+        case .subtask(let parent, let sub, _, _, _):
+            return "sub:\(parent.id):\(sub.id)"
+        }
+    }
+
+    var depth: Int {
+        switch self {
+        case .task(_, let d, _, _, _, _, _, _): return d
+        case .subtask(_, _, let d, _, _): return d
+        }
+    }
+}
+
+struct TodoUndoBanner: Identifiable, Equatable {
+    let id: UUID
+    let taskId: String
+    let title: String
+    let previousStatus: String
+    let createdAt: Date
+    let duration: TimeInterval
+
+    init(
+        id: UUID = UUID(),
+        taskId: String,
+        title: String,
+        previousStatus: String = "待办",
+        createdAt: Date = .now,
+        duration: TimeInterval = 4.0
+    ) {
+        self.id = id
+        self.taskId = taskId
+        self.title = title
+        self.previousStatus = previousStatus
+        self.createdAt = createdAt
+        self.duration = duration
+    }
+}
+
+enum TodoHierarchy {
+    /// Builds a flat DFS list of embedded subtasks with cycle protection and orphan-to-root fallback.
+    static func buildSubtaskTree(_ subs: [TodoSubtask]) -> [TodoSubtaskTreeNode] {
+        guard !subs.isEmpty else { return [] }
+        let validIds = Set(subs.map(\.id))
+
+        // Normalize parentId: missing/empty/self/non-existent -> nil (root).
+        var rawParent: [String: String?] = [:]
+        for sub in subs {
+            let pid = sub.parentId?.trimmed
+            if let pid, !pid.isEmpty, pid != sub.id, validIds.contains(pid) {
+                rawParent[sub.id] = pid
+            } else {
+                rawParent[sub.id] = nil
+            }
+        }
+
+        // Break cycles by promoting any node whose ancestor chain loops back to itself.
+        var effectiveParent: [String: String?] = [:]
+        for sub in subs {
+            var seen: Set<String> = [sub.id]
+            var cursor = rawParent[sub.id] ?? nil
+            var hasCycle = false
+            while let current = cursor {
+                if seen.contains(current) {
+                    hasCycle = true
+                    break
+                }
+                seen.insert(current)
+                cursor = rawParent[current] ?? nil
+            }
+            effectiveParent[sub.id] = hasCycle ? nil : (rawParent[sub.id] ?? nil)
+        }
+
+        var childrenByParent: [String?: [TodoSubtask]] = [:]
+        for sub in subs {
+            let pid = effectiveParent[sub.id] ?? nil
+            childrenByParent[pid, default: []].append(sub)
+        }
+
+        var output: [TodoSubtaskTreeNode] = []
+        var emitted: Set<String> = []
+
+        func visit(_ list: [TodoSubtask], parentId: String?, depth: Int, ancestorLines: [Bool]) {
+            for (idx, sub) in list.enumerated() {
+                guard !emitted.contains(sub.id) else { continue }
+                emitted.insert(sub.id)
+                let isLast = idx == list.count - 1
+                output.append(TodoSubtaskTreeNode(
+                    subtask: sub,
+                    depth: depth,
+                    effectiveParentId: parentId,
+                    isLastSibling: isLast,
+                    ancestorLines: ancestorLines
+                ))
+                let kids = childrenByParent[sub.id] ?? []
+                if !kids.isEmpty {
+                    visit(kids, parentId: sub.id, depth: depth + 1, ancestorLines: ancestorLines + [!isLast])
+                }
+            }
+        }
+
+        visit(childrenByParent[nil] ?? [], parentId: nil, depth: 0, ancestorLines: [])
+
+        // Fallback safety: if any node remained unemitted (e.g. disconnected cycle), emit at root.
+        let remaining = subs.filter { !emitted.contains($0.id) }
+        if !remaining.isEmpty {
+            visit(remaining, parentId: nil, depth: 0, ancestorLines: [])
+        }
+        return output
+    }
+
+    /// Reorders two sibling subtasks sharing the same effective parent; descendants follow atomically.
+    /// Returns the new flat `[TodoSubtask]`, the normalized `parentSubId`, and the ordered sibling IDs.
+    static func reorderSiblingSubtasks(
+        _ subs: [TodoSubtask],
+        movingId: String,
+        targetId: String
+    ) -> (reordered: [TodoSubtask], parentSubId: String?, orderedIds: [String])? {
+        guard movingId != targetId else { return nil }
+        let nodes = buildSubtaskTree(subs)
+        guard let movingNode = nodes.first(where: { $0.id == movingId }),
+              let targetNode = nodes.first(where: { $0.id == targetId }),
+              movingNode.effectiveParentId == targetNode.effectiveParentId else {
+            return nil
+        }
+
+        let sharedParent = movingNode.effectiveParentId
+        let parentById = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.effectiveParentId) })
+
+        var childrenByParent: [String?: [TodoSubtask]] = [:]
+        for node in nodes {
+            childrenByParent[node.effectiveParentId, default: []].append(node.subtask)
+        }
+
+        guard var siblings = childrenByParent[sharedParent],
+              let fromIdx = siblings.firstIndex(where: { $0.id == movingId }),
+              let toIdx = siblings.firstIndex(where: { $0.id == targetId }) else {
+            return nil
+        }
+
+        let moved = siblings.remove(at: fromIdx)
+        siblings.insert(moved, at: toIdx)
+        childrenByParent[sharedParent] = siblings
+
+        var flattened: [TodoSubtask] = []
+        var visited: Set<String> = []
+        func flatten(_ parentId: String?) {
+            for item in childrenByParent[parentId] ?? [] {
+                guard !visited.contains(item.id) else { continue }
+                visited.insert(item.id)
+                flattened.append(item)
+                flatten(item.id)
+            }
+        }
+        flatten(nil)
+        for sub in subs where !visited.contains(sub.id) {
+            flattened.append(sub)
+        }
+
+        let orderedIds = siblings.map { $0.serverId ?? $0.id }
+        _ = parentById
+        return (flattened, sharedParent, orderedIds)
+    }
+
+    /// Reorders two independent child tasks under the same parent task.
+    static func reorderSiblingChildTasks(
+        _ children: [PhoneTodo],
+        movingId: String,
+        targetId: String
+    ) -> (reordered: [PhoneTodo], orderedIds: [String])? {
+        guard movingId != targetId,
+              let fromIdx = children.firstIndex(where: { $0.id == movingId }),
+              let toIdx = children.firstIndex(where: { $0.id == targetId }) else {
+            return nil
+        }
+        var updated = children
+        let moved = updated.remove(at: fromIdx)
+        updated.insert(moved, at: toIdx)
+        return (updated, updated.map(\.id))
+    }
+
+    /// Builds the flattened display tree for a single section in `PhoneTodosView`.
+    /// - Independent child tasks whose parent is in `sectionTasks` nest under that parent.
+    /// - Independent child tasks whose parent is outside `sectionTasks` stay at depth 0 with `orphanParentTitle`.
+    /// - Expanding a parent task reveals both its embedded `activeSubs` tree and its nested independent child tasks.
+    static func buildSectionTree(
+        sectionTasks: [PhoneTodo],
+        allTasks: [PhoneTodo],
+        expandedTaskIds: Set<String>
+    ) -> [TodoListTreeNode] {
+        guard !sectionTasks.isEmpty else { return [] }
+        let sectionIds = Set(sectionTasks.map(\.id))
+        let allById = Dictionary(uniqueKeysWithValues: allTasks.map { ($0.id, $0) })
+
+        // Determine effective parent within section with cycle protection.
+        var rawParent: [String: String?] = [:]
+        for task in sectionTasks {
+            let pid = task.parentTaskId?.trimmed
+            if let pid, !pid.isEmpty, pid != task.id, sectionIds.contains(pid) {
+                rawParent[task.id] = pid
+            } else {
+                rawParent[task.id] = nil
+            }
+        }
+
+        var effectiveParent: [String: String?] = [:]
+        for task in sectionTasks {
+            var seen: Set<String> = [task.id]
+            var cursor = rawParent[task.id] ?? nil
+            var hasCycle = false
+            while let current = cursor {
+                if seen.contains(current) {
+                    hasCycle = true
+                    break
+                }
+                seen.insert(current)
+                cursor = rawParent[current] ?? nil
+            }
+            effectiveParent[task.id] = hasCycle ? nil : (rawParent[task.id] ?? nil)
+        }
+
+        var childrenByParent: [String?: [PhoneTodo]] = [:]
+        for task in sectionTasks {
+            let pid = effectiveParent[task.id] ?? nil
+            childrenByParent[pid, default: []].append(task)
+        }
+
+        func childProgress(for task: PhoneTodo) -> (done: Int, total: Int) {
+            let activeSubs = task.activeSubs
+            let directChildTasks = childrenByParent[task.id] ?? []
+            let total = activeSubs.count + directChildTasks.count
+            let done = activeSubs.filter(\.done).count + directChildTasks.filter(\.done).count
+            return (done, total)
+        }
+
+        var output: [TodoListTreeNode] = []
+        var emitted: Set<String> = []
+
+        func visitTasks(_ list: [PhoneTodo], depth: Int, ancestorLines: [Bool]) {
+            for (idx, task) in list.enumerated() {
+                guard !emitted.contains(task.id) else { continue }
+                emitted.insert(task.id)
+                let isLast = idx == list.count - 1
+                let progress = childProgress(for: task)
+                let isExpanded = progress.total > 0 && expandedTaskIds.contains(task.id)
+
+                let orphanTitle: String?
+                if depth == 0,
+                   let pid = task.parentTaskId?.trimmed,
+                   !pid.isEmpty,
+                   !sectionIds.contains(pid) {
+                    orphanTitle = allById[pid]?.title ?? "上级任务"
+                } else {
+                    orphanTitle = nil
+                }
+
+                output.append(.task(
+                    task: task,
+                    depth: depth,
+                    orphanParentTitle: orphanTitle,
+                    childDone: progress.done,
+                    childTotal: progress.total,
+                    isExpanded: isExpanded,
+                    isLastSibling: isLast,
+                    ancestorLines: ancestorLines
+                ))
+
+                if isExpanded {
+                    let subTree = buildSubtaskTree(task.activeSubs)
+                    let directChildTasks = childrenByParent[task.id] ?? []
+                    let childAncestorBase = depth == 0 ? [] : (ancestorLines + [!isLast])
+
+                    if !subTree.isEmpty {
+                        let hasFollowingTasks = !directChildTasks.isEmpty
+                        for subNode in subTree {
+                            let subIsLast = subNode.depth == 0
+                                ? (subNode.isLastSibling && !hasFollowingTasks)
+                                : subNode.isLastSibling
+                            var subAncestors = childAncestorBase
+                            if subNode.depth > 0 {
+                                // Replace root continuation flag if independent tasks follow.
+                                var adjusted = subNode.ancestorLines
+                                if hasFollowingTasks, !adjusted.isEmpty {
+                                    adjusted[0] = true
+                                }
+                                subAncestors.append(contentsOf: adjusted)
+                            }
+                            output.append(.subtask(
+                                parentTask: task,
+                                subtask: subNode.subtask,
+                                depth: depth + 1 + subNode.depth,
+                                isLastSibling: subIsLast,
+                                ancestorLines: subAncestors
+                            ))
+                        }
+                    }
+
+                    if !directChildTasks.isEmpty {
+                        visitTasks(directChildTasks, depth: depth + 1, ancestorLines: childAncestorBase)
+                    }
+                } else {
+                    // Mark descendants of a collapsed parent as accounted for so they stay hidden.
+                    func markHidden(_ parentId: String) {
+                        for child in childrenByParent[parentId] ?? [] {
+                            if emitted.insert(child.id).inserted {
+                                markHidden(child.id)
+                            }
+                        }
+                    }
+                    markHidden(task.id)
+                }
+            }
+        }
+
+        visitTasks(childrenByParent[nil] ?? [], depth: 0, ancestorLines: [])
+
+        let remaining = sectionTasks.filter { !emitted.contains($0.id) }
+        if !remaining.isEmpty {
+            visitTasks(remaining, depth: 0, ancestorLines: [])
+        }
+        return output
+    }
 }

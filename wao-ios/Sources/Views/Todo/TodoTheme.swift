@@ -76,6 +76,7 @@ struct TodoCheckbox: View {
     let done: Bool
     let priority: TodoPriority
     var size: CGFloat = 20
+    var hitSize: CGFloat = 34
     var disabled: Bool = false
     let action: () -> Void
 
@@ -107,7 +108,7 @@ struct TodoCheckbox: View {
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: hitSize, height: hitSize)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -115,5 +116,68 @@ struct TodoCheckbox: View {
         .opacity(disabled ? 0.45 : 1)
         .accessibilityLabel(done ? "重新打开" : "标为完成")
         .animation(.spring(response: 0.22, dampingFraction: 0.78), value: done)
+    }
+}
+
+/// Renders soft 1.5pt vertical tree guide lines aligned to parent checkbox axes plus a short horizontal branch connector.
+struct TodoTreeGuideLines: View {
+    let depth: Int
+    let isLastSibling: Bool
+    let ancestorLines: [Bool]
+    var branchY: CGFloat = 18
+    var lineColor: Color = Color.wao.opacity(0.24)
+
+    static func guideX(forParentDepth parentDepth: Int) -> CGFloat {
+        switch max(0, parentDepth) {
+        case 0: return 14
+        case 1: return 33
+        default: return 48
+        }
+    }
+
+    var body: some View {
+        let indent = CGFloat(TodoHierarchyMetrics.forDepth(depth).indent)
+        if depth > 0 {
+            Canvas { context, size in
+                let lineWidth: CGFloat = 1.5
+                let topOverflow: CGFloat = -8
+                let bottomOverflow: CGFloat = size.height + 8
+                // Continuous vertical lines for open ancestor levels
+                let maxAncestor = min(depth - 1, ancestorLines.count)
+                for level in 0..<maxAncestor where ancestorLines[level] {
+                    let x = Self.guideX(forParentDepth: level)
+                    var path = Path()
+                    path.move(to: CGPoint(x: x, y: topOverflow))
+                    path.addLine(to: CGPoint(x: x, y: bottomOverflow))
+                    context.stroke(path, with: .color(lineColor), lineWidth: lineWidth)
+                }
+
+                // Immediate parent vertical + short horizontal L-connector
+                let parentLevel = min(depth - 1, 2)
+                let x = Self.guideX(forParentDepth: parentLevel)
+                let y = min(branchY, size.height * 0.5)
+                var branch = Path()
+                branch.move(to: CGPoint(x: x, y: topOverflow))
+                if isLastSibling {
+                    branch.addLine(to: CGPoint(x: x, y: max(0, y - 4)))
+                    branch.addQuadCurve(
+                        to: CGPoint(x: min(indent - 2, x + 4), y: y),
+                        control: CGPoint(x: x, y: y)
+                    )
+                    branch.addLine(to: CGPoint(x: indent - 2, y: y))
+                } else {
+                    branch.addLine(to: CGPoint(x: x, y: bottomOverflow))
+                    branch.move(to: CGPoint(x: x, y: y))
+                    branch.addLine(to: CGPoint(x: indent - 2, y: y))
+                }
+                context.stroke(
+                    branch,
+                    with: .color(lineColor),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+                )
+            }
+            .frame(width: indent)
+            .allowsHitTesting(false)
+        }
     }
 }

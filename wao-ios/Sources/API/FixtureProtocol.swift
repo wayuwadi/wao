@@ -1039,13 +1039,87 @@ final class FixtureProtocol: URLProtocol {
             return ""
         }
     }()
-    private static var todos: [Object] = [
-        ["id":"tdemo","title":"整理阅读笔记","owner":"demo","project":"","status":"待办","editVersion":"initial",
-         "due": anchorScenario == nil ? WorkDate.day() : WorkDate.day(CalendarClock.now, offset: 1),
-         "comments":[["text":"保留备注"]]],
-        ["id":"hidden","title":"隐藏清单","owner":"demo","project":"hidden","status":"待办"],
-        ["id":"other","title":"他人任务","owner":"other","project":"shared","status":"待办"]
-    ]
+    private static var todos: [Object] = {
+        if ProcessInfo.processInfo.arguments.contains("-todoTickTickFixture") {
+            let today = WorkDate.day()
+            return [
+                [
+                    "id": "t-root",
+                    "title": "重构 iOS 待办层级树与嘀嗒体验",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P0",
+                    "due": today,
+                    "start": today,
+                    "startAt": "\(today)T14:00",
+                    "endAt": "\(today)T15:30",
+                    "desc": "对标嘀嗒清单交互节奏，完成列表多级缩进、贴键盘 1 秒快添、4 秒撤回胶囊与原消息跳转。",
+                    "editVersion": "v-root-1",
+                    "subs": [
+                        ["id": "s1", "text": "完成 4 维阶梯视觉与引导竖线", "done": true, "pr": "P1"] as Object,
+                        ["id": "s2", "text": "落地子任务拖拽持久化排序", "done": false, "pr": "P0"] as Object,
+                        ["id": "s2-1", "text": "同父级兄弟重排原子跟随子树", "done": true, "pr": "P1", "parentId": "s2"] as Object,
+                        ["id": "s2-2", "text": "离线态禁拖与失败自动回滚", "done": false, "pr": "P2", "parentId": "s2"] as Object,
+                        ["id": "s2-2-1", "text": "核对 ReorderSubtasksRequest 契约", "done": false, "pr": "P3", "parentId": "s2-2"] as Object,
+                        ["id": "s3", "text": "补齐单测与 393pt 模拟器走查", "done": false, "pr": "P2"] as Object
+                    ],
+                    "comments": [
+                        ["id": "c1", "who": "demo", "time": "\(today)T10:20:00", "text": "已核对服务端 subs/order 与 source-message 契约"] as Object
+                    ]
+                ],
+                [
+                    "id": "t-child-1",
+                    "title": "核验原消息跳转与滚动高亮定位",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P1",
+                    "due": today,
+                    "parentTaskId": "t-root",
+                    "editVersion": "v-child-1"
+                ],
+                [
+                    "id": "t-simple-1",
+                    "title": "同步 Q1 研发排期与人天基线",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "待办",
+                    "pr": "P1",
+                    "due": today,
+                    "editVersion": "v-simple-1"
+                ],
+                [
+                    "id": "t-simple-2",
+                    "title": "回复产品经理交互走查意见",
+                    "owner": "demo",
+                    "project": "",
+                    "status": "待办",
+                    "pr": "P2",
+                    "due": today,
+                    "editVersion": "v-simple-2"
+                ],
+                [
+                    "id": "t-done-1",
+                    "title": "确认 iOS 待办视觉走查清单",
+                    "owner": "demo",
+                    "project": "p-read",
+                    "status": "已完成",
+                    "pr": "P2",
+                    "due": today,
+                    "completedAt": "\(today)T09:40:00",
+                    "editVersion": "v-done-1"
+                ]
+            ]
+        }
+        return [
+            ["id":"tdemo","title":"整理阅读笔记","owner":"demo","project":"","status":"待办","editVersion":"initial",
+             "due": anchorScenario == nil ? WorkDate.day() : WorkDate.day(CalendarClock.now, offset: 1),
+             "comments":[["text":"保留备注"]]],
+            ["id":"hidden","title":"隐藏清单","owner":"demo","project":"hidden","status":"待办"],
+            ["id":"other","title":"他人任务","owner":"other","project":"shared","status":"待办"]
+        ]
+    }()
     private static var operations: [String: Object] = [:]
     private static var agenda: [Object] = {
         guard anchorScenario != nil else { return [] }
@@ -2377,6 +2451,72 @@ final class FixtureProtocol: URLProtocol {
             return (200, NSNull())
         }
         if path.hasPrefix("/api/tasks/") {
+            if method == "GET", path.hasSuffix("/source-message") {
+                let parts = path.split(separator: "/").map(String.init)
+                if parts.count >= 3 {
+                    let taskId = parts[2]
+                    if taskId == "t-root" || taskId == "tdemo" {
+                        return (200, [
+                            "accessible": true,
+                            "roomId": "group",
+                            "seq": 2,
+                            "roomTitle": "产品研发核心群",
+                            "snippet": "待办详情需要支持一键跳回原聊天消息并高亮定位",
+                            "reason": NSNull()
+                        ] as Object)
+                    }
+                    if taskId == "t-inaccessible" {
+                        return (200, [
+                            "accessible": false,
+                            "roomId": NSNull(),
+                            "seq": NSNull(),
+                            "roomTitle": NSNull(),
+                            "snippet": NSNull(),
+                            "reason": "RECALLED"
+                        ] as Object)
+                    }
+                    return (200, NSNull())
+                }
+            }
+            if method == "PUT", path.hasSuffix("/subs/order"), let orderedIds = json["orderedIds"] as? [String] {
+                let parts = path.split(separator: "/").map(String.init)
+                if parts.count >= 3 {
+                    let taskId = parts[2]
+                    let parentSubId = json["parentSubId"] as? String
+                    if let idx = todos.firstIndex(where: { $0["id"] as? String == taskId }) {
+                        let rawSubs = (todos[idx]["subs"] as? [Object]) ?? []
+                        var byId: [String: Object] = [:]
+                        for item in rawSubs {
+                            if let sid = item["id"] as? String { byId[sid] = item }
+                        }
+                        let orderedSet = Set(orderedIds)
+                        var reordered: [Object] = []
+                        var inserted = false
+                        for item in rawSubs {
+                            let sid = item["id"] as? String ?? ""
+                            let pid = item["parentId"] as? String
+                            let sameParent = (pid ?? "") == (parentSubId ?? "")
+                            if sameParent && orderedSet.contains(sid) {
+                                if !inserted {
+                                    for oid in orderedIds {
+                                        if let found = byId[oid] { reordered.append(found) }
+                                    }
+                                    inserted = true
+                                }
+                            } else {
+                                reordered.append(item)
+                            }
+                        }
+                        todos[idx]["subs"] = reordered
+                        todos[idx]["editVersion"] = String.requestID
+                        return (200, todos[idx])
+                    }
+                }
+            }
+            if method == "PUT", path.hasSuffix("/children/order"), let orderedIds = json["orderedIds"] as? [String] {
+                let result = orderedIds.compactMap { cid in todos.first { $0["id"] as? String == cid } }
+                return (200, result)
+            }
             if method == "DELETE" {
                 let id = String(path.split(separator: "/").last ?? "")
                 todos.removeAll { $0["id"] as? String == id }

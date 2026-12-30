@@ -86,6 +86,7 @@ struct ConversationView: View {
     @State private var lastAppliedThreadSummaryTick = 0
     @State private var lastObservedDraftText = ""
     @State private var activeBranch: ChatBranchDestination?
+    @State private var highlightedJumpSeq: Int?
 
     init(
         chat: Conversation,
@@ -723,6 +724,17 @@ struct ConversationView: View {
         ) {
             beginReply(to: message)
         }
+        .padding(.vertical, highlightedJumpSeq == message.seq ? 4 : 0)
+        .padding(.horizontal, highlightedJumpSeq == message.seq ? 6 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(highlightedJumpSeq == message.seq ? Color.wao.opacity(0.14) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(highlightedJumpSeq == message.seq ? Color.wao.opacity(0.45) : Color.clear, lineWidth: 1.2)
+        )
+        .animation(.easeInOut(duration: 0.25), value: highlightedJumpSeq == message.seq)
         .id(message.seq)
     }
 
@@ -815,11 +827,24 @@ struct ConversationView: View {
                 guard ready else { return }
                 Task { @MainActor in
                     await Task.yield()
+                    if let target = space.pendingChatJump, target.roomId == chat.id {
+                        applyPendingChatJump(target, proxy: proxy)
+                        return
+                    }
                     proxy.scrollTo("end", anchor: .bottom)
                     try? await Task.sleep(for: .milliseconds(200))
-                    if atEnd {
+                    if atEnd && highlightedJumpSeq == nil {
                         proxy.scrollTo("end", anchor: .bottom)
                     }
+                }
+            }
+            .onChange(of: space.pendingChatJump) { _, target in
+                guard ready, let target, target.roomId == chat.id else { return }
+                applyPendingChatJump(target, proxy: proxy)
+            }
+            .onAppear {
+                if ready, let target = space.pendingChatJump, target.roomId == chat.id {
+                    applyPendingChatJump(target, proxy: proxy)
                 }
             }
             .onChange(of: scrollID) {
@@ -828,6 +853,27 @@ struct ConversationView: View {
             .onChange(of: focused) { if focused && atEnd { jump += 1 } }
             .onChange(of: activeMention != nil) {
                 if activeMention != nil { jump += 1 }
+            }
+        }
+    }
+
+    private func applyPendingChatJump(_ target: Workspace.ChatJumpTarget, proxy: ScrollViewProxy) {
+        space.pendingChatJump = nil
+        let targetSeq = target.seq
+        withAnimation(.easeInOut(duration: 0.25)) {
+            proxy.scrollTo(targetSeq, anchor: .center)
+            highlightedJumpSeq = targetSeq
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(targetSeq, anchor: .center)
+            }
+            try? await Task.sleep(for: .seconds(2.2))
+            if highlightedJumpSeq == targetSeq {
+                withAnimation(.easeOut(duration: 0.35)) {
+                    highlightedJumpSeq = nil
+                }
             }
         }
     }
