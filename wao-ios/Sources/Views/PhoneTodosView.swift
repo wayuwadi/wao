@@ -779,7 +779,7 @@ struct PhoneTodosView: View {
                 batchBarButton(
                     title: "批量完成",
                     symbol: "checkmark.circle",
-                    tint: Color(red: 0.13, green: 0.59, blue: 0.33),
+                    tint: TodoTheme.batchCompleteGreen,
                     enabled: hasSelection && hasOpenSelected,
                     id: "batchActionComplete"
                 ) {
@@ -789,7 +789,7 @@ struct PhoneTodosView: View {
                 batchBarButton(
                     title: "删除",
                     symbol: "trash",
-                    tint: Color.red,
+                    tint: TodoTheme.overdueText,
                     enabled: hasSelection,
                     id: "batchActionDelete"
                 ) {
@@ -1593,15 +1593,15 @@ struct PhoneTodosView: View {
                 HStack(spacing: 7) {
                     if isOverdue {
                         Circle()
-                            .fill(Color.red)
+                            .fill(TodoTheme.overdueText)
                             .frame(width: 7, height: 7)
                     }
                     Text(section.title)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isOverdue ? .red : (isCompleted ? .secondary : .primary))
+                        .foregroundStyle(isOverdue ? TodoTheme.overdueText : (isCompleted ? .secondary : .primary))
                     Text("\(section.tasks.count)")
                         .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(isOverdue ? Color.red.opacity(0.85) : .secondary)
+                        .foregroundStyle(isOverdue ? TodoTheme.overdueText : .secondary)
                     Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(.tertiary)
@@ -1612,7 +1612,7 @@ struct PhoneTodosView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("sectionHeader-\(section.id)")
 
-            if section.allowsPostponeToToday {
+            if section.allowsPostponeToToday && !isBatchMode {
                 Button {
                     Task { await postponeAllOverdue(section.tasks) }
                 } label: {
@@ -1626,10 +1626,10 @@ struct PhoneTodosView: View {
                         Text("顺延到今天")
                             .font(.caption.weight(.semibold))
                     }
-                    .foregroundStyle(.red)
+                    .foregroundStyle(TodoTheme.overdueText)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Color.red.opacity(0.11), in: Capsule())
+                    .background(TodoTheme.overdueText.opacity(0.10), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(postponing)

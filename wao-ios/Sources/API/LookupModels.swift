@@ -494,3 +494,45 @@ struct AiLookupInitialInput: Identifiable, Equatable {
         )
     }
 }
+
+/// Pure presentation state for the inline lookup card directly beneath the search box.
+enum AiLookupInlineCardDisplay: Equatable {
+    case hidden
+    case loading(term: String)
+    case error(message: String)
+    case collapsed(term: String, preview: String)
+    case expanded(term: String, result: LookupResult)
+
+    static func resolve(
+        queryText: String,
+        activeTerm: String,
+        busy: Bool,
+        error: String?,
+        result: LookupResult?,
+        isCollapsed: Bool
+    ) -> AiLookupInlineCardDisplay {
+        let cleanQuery = queryText.trimmed
+        if cleanQuery.isEmpty && !busy && error == nil && result == nil {
+            return .hidden
+        }
+        let term = activeTerm.trimmed.isEmpty ? cleanQuery : activeTerm.trimmed
+        if busy && result == nil {
+            return .loading(term: term)
+        }
+        if let error, !error.trimmed.isEmpty, result == nil {
+            return .error(message: error)
+        }
+        guard let result else {
+            return .hidden
+        }
+        if isCollapsed {
+            let parsed = LookupDefinitionParser.parse(result.answer)
+            let rawPreview = (parsed.meaning.isEmpty ? result.answer : parsed.meaning)
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmed
+            let preview = rawPreview.count > 42 ? String(rawPreview.prefix(42)) + "…" : rawPreview
+            return .collapsed(term: term, preview: preview)
+        }
+        return .expanded(term: term, result: result)
+    }
+}

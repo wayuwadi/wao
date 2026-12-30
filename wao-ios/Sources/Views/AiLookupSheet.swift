@@ -122,6 +122,7 @@ private struct AiLookupContentView: View {
     @State private var result: LookupResult?
     @State private var busy = false
     @State private var error: String?
+    @State private var inlineCollapsed = false
     @State private var copiedToast: String?
     @State private var bookmarkBusy = false
 
@@ -166,12 +167,20 @@ private struct AiLookupContentView: View {
 
     private var trimmedQuery: String { queryText.trimmed }
 
+    private var inlineCardDisplay: AiLookupInlineCardDisplay {
+        AiLookupInlineCardDisplay.resolve(
+            queryText: queryText,
+            activeTerm: activeTerm,
+            busy: busy,
+            error: error,
+            result: result,
+            isCollapsed: inlineCollapsed
+        )
+    }
+
     var body: some View {
         List {
             modeAndInputSection
-            if busy || error != nil || result != nil {
-                resultSection
-            }
             bottomSwitchSection
             if bottomTab == .recent {
                 recentHistorySection
@@ -227,6 +236,16 @@ private struct AiLookupContentView: View {
         }
         .onChange(of: wordbookFrequent) {
             Task { await loadWordbook(reset: true) }
+        }
+        .onChange(of: queryText) { _, newValue in
+            if newValue.trimmed.isEmpty && !busy {
+                result = nil
+                error = nil
+                inlineCollapsed = false
+                followUpAnswer = nil
+                followUpError = nil
+                speaker.stop()
+            }
         }
         .onDisappear {
             speaker.stop()
@@ -366,6 +385,11 @@ private struct AiLookupContentView: View {
                         Button {
                             queryText = ""
                             error = nil
+                            result = nil
+                            inlineCollapsed = false
+                            followUpAnswer = nil
+                            followUpError = nil
+                            speaker.stop()
                         } label: {
                             Label("清空", systemImage: "xmark.circle")
                                 .font(.caption.weight(.medium))
@@ -398,77 +422,216 @@ private struct AiLookupContentView: View {
                     .disabled(trimmedQuery.isEmpty || busy)
                     .accessibilityIdentifier("aiLookupSubmit")
                 }
+
+                if inlineCardDisplay != .hidden {
+                    inlineResultContainer
+                        .padding(.top, 4)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
             .padding(.vertical, 2)
         }
     }
 
-    // MARK: - Section 2: Result & Follow-up
+    // MARK: - Inline Result Card (Directly Beneath Search Input)
 
-    private var resultSection: some View {
-        Section {
-            if busy && result == nil {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("AI 正在解读，请稍候…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 6)
+    @ViewBuilder
+    private var inlineResultContainer: some View {
+        switch inlineCardDisplay {
+        case .hidden:
+            EmptyView()
+        case .loading(let term):
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(term.isEmpty ? "AI 正在解读，请稍候…" : "AI 正在解读「\(term)」…")
+                    .font(.subheadline)
+                    .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
+            .padding(12)
+            .background(Color(red: 248/255, green: 250/255, blue: 252/255), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color(red: 226/255, green: 232/255, blue: 240/255), lineWidth: 0.9)
+            )
+            .accessibilityIdentifier("aiLookupInlineLoading")
 
-            if let error {
-                VStack(alignment: .leading, spacing: 8) {
-                    ErrorBanner(message: error)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+        case .error(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                ErrorBanner(message: message)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                HStack {
                     Button("重试") {
                         Task { await runLookup(refresh: false) }
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.wao)
+                    Spacer()
+                    Button("收起") {
+                        error = nil
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                 }
             }
+            .padding(12)
+            .background(Color(red: 254/255, green: 242/255, blue: 242/255), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color(red: 252/255, green: 165/255, blue: 165/255), lineWidth: 0.85)
+            )
+            .accessibilityIdentifier("aiLookupInlineError")
 
-            if let result {
-                resultCardContent(result)
+        case .collapsed(let term, let preview):
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { inlineCollapsed = false }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.wao)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(term)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color(red: 15/255, green: 23/255, blue: 42/255))
+                            .lineLimit(1)
+                        if !preview.isEmpty {
+                            Text(preview)
+                                .font(.caption)
+                                .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: 3) {
+                        Text("展开")
+                            .font(.caption.weight(.semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(Color.wao)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color(red: 238/255, green: 242/255, blue: 255/255), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color(red: 199/255, green: 210/255, blue: 254/255), lineWidth: 0.9)
+                )
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("aiLookupInlineCollapsedBar")
+
+        case .expanded(let term, let current):
+            resultCardContent(current, displayTerm: term)
+                .padding(13)
+                .background(Color(red: 248/255, green: 250/255, blue: 252/255), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color(red: 199/255, green: 210/255, blue: 254/255), lineWidth: 1.0)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("aiLookupInlineCard")
         }
     }
 
     @ViewBuilder
-    private func resultCardContent(_ current: LookupResult) -> some View {
+    private func resultCardContent(_ current: LookupResult, displayTerm: String) -> some View {
         let parsed = LookupDefinitionParser.parse(current.answer)
         let ipa = LookupDefinitionParser.normalizeIpa(current.ipa) ?? parsed.ipa
-        let showEnglishHeader = LookupDefinitionParser.isShortEnglish(activeTerm) || ipa != nil
+        let canSpeak = LookupDefinitionParser.isShortEnglish(displayTerm) || ipa != nil
+        let isBookmarked = current.word != nil
 
-        VStack(alignment: .leading, spacing: 12) {
-            if showEnglishHeader {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(activeTerm)
-                            .font(.headline)
-                            .textSelection(.enabled)
-                        if let ipa {
-                            Text(ipa)
-                                .font(.subheadline.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayTerm)
+                        .font(.headline)
+                        .foregroundStyle(Color(red: 15/255, green: 23/255, blue: 42/255))
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                    if let ipa {
+                        Text(ipa)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
+                            .accessibilityIdentifier("aiLookupIpa")
                     }
-                    Spacer()
+                }
+                Spacer(minLength: 4)
+
+                if canSpeak {
                     Button {
-                        speaker.toggleSpeak(activeTerm, language: "en-US")
+                        speaker.toggleSpeak(displayTerm, language: "en-US")
                     } label: {
                         Image(systemName: speaker.isSpeaking ? "stop.circle.fill" : "speaker.wave.2.fill")
-                            .font(.title3)
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(Color.wao)
-                            .frame(width: 36, height: 36)
-                            .background(Color.wao.opacity(0.10), in: Circle())
+                            .frame(width: 34, height: 34)
+                            .background(Color.wao.opacity(0.11), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(speaker.isSpeaking ? "停止朗读" : "朗读英文")
                     .accessibilityIdentifier("aiLookupSpeak")
                 }
+
+                Button {
+                    Task { await toggleBookmarkCurrent() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if bookmarkBusy {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+                                .font(.caption.weight(.semibold))
+                        }
+                        Text(isBookmarked ? "已收藏" : "收藏")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(
+                        isBookmarked
+                            ? Color(red: 21/255, green: 128/255, blue: 61/255)
+                            : Color.wao
+                    )
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(
+                        isBookmarked
+                            ? Color(red: 240/255, green: 253/255, blue: 244/255)
+                            : Color.white,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isBookmarked
+                                ? Color(red: 187/255, green: 247/255, blue: 208/255)
+                                : Color(red: 199/255, green: 210/255, blue: 254/255),
+                            lineWidth: 0.85
+                        )
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(bookmarkBusy)
+                .accessibilityIdentifier("aiLookupBookmarkToggle")
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { inlineCollapsed = true }
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
+                        .frame(width: 30, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("折叠查词结果")
+                .accessibilityIdentifier("aiLookupToggleCollapse")
             }
+
+            Divider()
+                .overlay(Color(red: 226/255, green: 232/255, blue: 240/255))
 
             if parsed.hasStructuredFields {
                 VStack(alignment: .leading, spacing: 8) {
@@ -483,31 +646,41 @@ private struct AiLookupContentView: View {
                                     .background(Color.wao.opacity(0.12), in: Capsule())
                             }
                             Text(verbatim: parsed.meaning)
-                                .font(.body)
-                                .lineSpacing(5)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(Color(red: 15/255, green: 23/255, blue: 42/255))
+                                .lineSpacing(4)
                                 .textSelection(.enabled)
                         }
                     }
                     if !parsed.explain.isEmpty {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("解释")
+                            Text("释义")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
                             Text(verbatim: parsed.explain)
                                 .font(.subheadline)
+                                .foregroundStyle(Color(red: 30/255, green: 41/255, blue: 59/255))
                                 .lineSpacing(4)
                                 .textSelection(.enabled)
                         }
                     }
                     if !parsed.example.isEmpty {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("搭配")
+                            Text("例句 / 搭配")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
                             Text(verbatim: parsed.example)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(red: 51/255, green: 65/255, blue: 85/255))
                                 .lineSpacing(4)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Color(red: 226/255, green: 232/255, blue: 240/255), lineWidth: 0.75)
+                                )
                                 .textSelection(.enabled)
                         }
                     }
@@ -515,6 +688,7 @@ private struct AiLookupContentView: View {
             } else {
                 Text(verbatim: current.answer)
                     .font(.body)
+                    .foregroundStyle(Color(red: 15/255, green: 23/255, blue: 42/255))
                     .lineSpacing(5)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("aiLookupAnswer")
@@ -539,7 +713,7 @@ private struct AiLookupContentView: View {
                 .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
 
-            // 操作栏：复制 / 加入单词本 / 举个例子 / 重新解读
+            // 操作栏：复制 / 举个例子 / 重新解读（收藏生词切换已置顶于卡片头部）
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     actionChip(title: "复制", systemImage: "doc.on.doc") {
@@ -548,30 +722,13 @@ private struct AiLookupContentView: View {
                     }
 
                     if let word = current.word {
-                        Label("已收录（查过 \(word.hits) 次）", systemImage: "bookmark.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color(red: 0.08, green: 0.50, blue: 0.24))
+                        Label("已查 \(word.hits) 次", systemImage: "chart.bar")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(Color(red: 71/255, green: 85/255, blue: 105/255))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Color.green.opacity(0.11), in: Capsule())
-                    } else {
-                        Button {
-                            Task { await bookmarkCurrent() }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if bookmarkBusy { ProgressView().controlSize(.mini) }
-                                else { Image(systemName: "bookmark") }
-                                Text("加入单词本")
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.wao)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.wao.opacity(0.10), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(bookmarkBusy)
-                        .accessibilityIdentifier("aiLookupBookmark")
+                            .background(Color.white, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color(red: 226/255, green: 232/255, blue: 240/255), lineWidth: 0.75))
                     }
 
                     actionChip(title: "举个例子", systemImage: "text.bubble") {
@@ -924,6 +1081,7 @@ private struct AiLookupContentView: View {
         activeTerm = clean
         busy = true
         error = nil
+        inlineCollapsed = false
         followUpAnswer = nil
         followUpError = nil
         followUpInput = ""
@@ -980,6 +1138,28 @@ private struct AiLookupContentView: View {
             }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func toggleBookmarkCurrent() async {
+        guard let current = result, !bookmarkBusy else { return }
+        if let existing = current.word {
+            guard space.network.isOnline else {
+                error = "当前离线，联网后才能更新单词本"
+                return
+            }
+            bookmarkBusy = true
+            defer { bookmarkBusy = false }
+            do {
+                try await space.api.deleteWordbook(id: existing.id, revision: existing.revision)
+                result = LookupResult(answer: current.answer, word: nil, pending: false, ipa: current.ipa)
+                wordbook.removeAll { $0.id == existing.id }
+                copiedToast = "已取消收藏生词"
+            } catch {
+                self.error = error.localizedDescription
+            }
+        } else {
+            await bookmarkCurrent()
         }
     }
 
@@ -1040,6 +1220,7 @@ private struct AiLookupContentView: View {
         activeRequestId = UUID().uuidString.lowercased()
         chatContext = item.context
         error = nil
+        inlineCollapsed = false
         followUpAnswer = nil
         followUpError = nil
         result = LookupResult(answer: item.answer, word: nil, pending: false, ipa: item.ipa)
@@ -1057,6 +1238,7 @@ private struct AiLookupContentView: View {
         activeTerm = entry.term
         activeRequestId = UUID().uuidString.lowercased()
         error = nil
+        inlineCollapsed = false
         followUpAnswer = nil
         followUpError = nil
         let parsed = LookupDefinitionParser.parse(entry.meaning)

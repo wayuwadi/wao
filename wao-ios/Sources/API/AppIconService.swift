@@ -37,7 +37,7 @@ enum AppIconPreset: String, CaseIterable, Identifiable, Sendable, Equatable {
         switch self {
         case .classic: return "默认"
         case .indigo: return "高辨识"
-        case .obsidian: return "暗黑"
+        case .obsidian: return "沉稳"
         case .aurora: return "灵动"
         case .ink: return "克制"
         }

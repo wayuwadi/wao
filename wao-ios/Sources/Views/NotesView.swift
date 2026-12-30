@@ -14,6 +14,7 @@ struct NotesView: View {
     @State private var deleteError: String?
     @State private var showingAiLookup = false
     @State private var showingWeReadStudy = false
+    @State private var showingVoiceRecordings = false
     @State private var importingWeReadNoteID: String?
     @State private var weReadError: String?
 
@@ -62,6 +63,14 @@ struct NotesView: View {
                     showingWeReadStudy = true
                 }
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            if search.isEmpty && tag == nil {
+                VoiceRecordingsEntryBar {
+                    showingVoiceRecordings = true
+                }
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             }
@@ -191,6 +200,9 @@ struct NotesView: View {
         }
         .navigationDestination(isPresented: $showingWeReadStudy) {
             WeReadStudyView()
+        }
+        .navigationDestination(isPresented: $showingVoiceRecordings) {
+            VoiceRecordingsListView()
         }
         .sheet(item: $shareTarget) { target in
             NoteChatShareSheet(noteID: target.id) { notice = $0 }

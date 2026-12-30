@@ -1409,3 +1409,26 @@ extension APIClient {
         return WeReadShareQuoteResponse(ok: true, seq: nil, roomId: request.roomId)
     }
 }
+
+// MARK: - Voice Recordings (Read-Only List & Detail)
+
+extension APIClient {
+    func voiceRecordings(keyword: String? = nil) async throws -> [VoiceRecordingSummary] {
+        var path = "/api/voice-recordings"
+        if let keyword = keyword?.trimmed, !keyword.isEmpty,
+           let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path += "?keyword=\(encoded)"
+        }
+        return try await get(path)
+    }
+
+    func voiceRecordingDetail(id: String) async throws -> VoiceRecordingDetail {
+        let trimmed = id.trimmed
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..",
+              !trimmed.contains("/"), !trimmed.contains("?"), !trimmed.contains("#"),
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) else {
+            throw APIError.invalidConfiguration
+        }
+        return try await get("/api/voice-recordings/\(encoded)")
+    }
+}

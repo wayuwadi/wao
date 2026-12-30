@@ -225,7 +225,7 @@ struct TodoQuadrantView: View {
                     if let dueBadge {
                         Text(dueBadge.text)
                             .font(.system(size: 11))
-                            .foregroundStyle(dueBadge.isOverdue ? .red : (dueBadge.isToday ? Color.wao : .secondary))
+                            .foregroundStyle(dueBadge.isOverdue ? TodoTheme.overdueText : (dueBadge.isToday ? Color.wao : .secondary))
                     }
                 }
                 .padding(.vertical, 4)
