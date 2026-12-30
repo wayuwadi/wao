@@ -8,6 +8,7 @@ struct ConversationView: View {
     let onNavigate: ((Conversation) -> Void)?
     @EnvironmentObject private var space: Workspace
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searching = false
     @State private var editing: Message?
     @State private var recalling: Message?
@@ -77,6 +78,7 @@ struct ConversationView: View {
     @State private var twinActionBusy = false
     @State private var showingPresenceDetail = false
     @State private var lastAppliedConversionTick = 0
+    @State private var lastObservedDraftText = ""
 
     init(
         chat: Conversation,
@@ -95,6 +97,14 @@ struct ConversationView: View {
 
     private var status: ChatStatus {
         ChatStatus(chat, inbox: space.inbox, me: space.me)
+    }
+
+    private var activeTypers: [ActiveTyper] {
+        space.activeTypers(in: chat.id)
+    }
+
+    private var headerTypingText: String? {
+        TypingPresentation.headerText(typers: activeTypers, isDirect: chat.direct)
     }
 
     private var conversation: some View {
@@ -406,11 +416,19 @@ struct ConversationView: View {
                             presence: space.inboxError == nil ? status.presence : nil,
                             fallbackOnline: space.inboxError == nil ? status.online : nil,
                             fallbackActivity: space.inboxError == nil ? status.activity : nil,
+                            typingText: headerTypingText,
                             onTap: {
                                 focused = false
                                 emojis = false
                                 showingPresenceDetail = true
                             }
+                        )
+                    }
+                } else if !chat.direct {
+                    ToolbarItem(placement: .principal) {
+                        GroupConversationHeaderTitle(
+                            title: chat.name,
+                            typingText: headerTypingText
                         )
                     }
                 }
@@ -424,7 +442,11 @@ struct ConversationView: View {
         .task(id: "\(phase == .active)-\(space.network.isOnline)") {
             guard phase == .active else { return }
             if restoring {
-                do { draft = try space.restoreChat(chat.id); restoring = false }
+                do {
+                    draft = try space.restoreChat(chat.id)
+                    lastObservedDraftText = draft.text
+                    restoring = false
+                }
                 catch { storageError = "无法读取本机草稿，请稍后重新打开对话" }
             }
             guard space.network.isOnline else { return }
@@ -437,6 +459,10 @@ struct ConversationView: View {
                     : PollingBackoff.conversationSeconds(unchangedRounds: unchangedRounds)
                 try? await Task.sleep(for: .seconds(delay))
             }
+        }
+        .task(id: "\(chat.id)-\(phase == .active)-\(space.network.isOnline)-\(status.isSelfChat)-typing") {
+            guard !status.isSelfChat, phase == .active, space.network.isOnline else { return }
+            await space.refreshRoomTyping(roomId: chat.id)
         }
         .onChange(of: space.inboxRevision) {
             guard visible, phase == .active, space.network.isOnline,
@@ -504,6 +530,7 @@ struct ConversationView: View {
         }
         .onDisappear {
             audio.stop()
+            space.stopOutgoingTyping(roomId: chat.id)
             space.thumbnails.cancelPending(prefix: "received/\(chat.id)/")
             persist()
             visible = false
@@ -516,12 +543,32 @@ struct ConversationView: View {
             }
             if !Task.isCancelled && !draft.isEmpty { persist() }
         }
+        .onChange(of: draft.text) { _, newValue in
+            guard visible, !restoring, phase == .active, newValue != lastObservedDraftText else { return }
+            lastObservedDraftText = newValue
+            space.handleDraftTypingChanged(
+                roomId: chat.id,
+                text: newValue,
+                isComposing: composing,
+                isSelfChat: status.isSelfChat
+            )
+        }
+        .onChange(of: composing) { _, isComposing in
+            guard visible, !restoring, phase == .active else { return }
+            space.handleDraftTypingChanged(
+                roomId: chat.id,
+                text: draft.text,
+                isComposing: isComposing,
+                isSelfChat: status.isSelfChat
+            )
+        }
         .onChange(of: draft.isEmpty) { if draft.isEmpty { persist() } }
         .onChange(of: phase) {
             if phase != .active {
                 focused = false
                 actionTarget = nil
                 audio.stop()
+                space.stopOutgoingTyping(roomId: chat.id)
                 persist()
             }
         }
@@ -605,24 +652,38 @@ struct ConversationView: View {
         }
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 16) {
-                    if timeline.hasEarlier {
-                        Button {
-                            Task { await refresh(earlier: true) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if loadingEarlier { ProgressView().controlSize(.small) }
-                                Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
+                VStack(spacing: 0) {
+                    LazyVStack(spacing: 16) {
+                        if timeline.hasEarlier {
+                            Button {
+                                Task { await refresh(earlier: true) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if loadingEarlier { ProgressView().controlSize(.small) }
+                                    Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
+                                }
                             }
+                            .font(.footnote).disabled(loading)
                         }
-                        .font(.footnote).disabled(loading)
+                        ForEach(timeline.messages) { message in
+                            if let rows = grouped[message.seq] { pendingRows(rows) }
+                            messageBubbleRow(message, current: current, botVersions: botVersions)
+                        }
+                        pendingRows(grouped[nil] ?? [])
                     }
-                    ForEach(timeline.messages) { message in
-                        if let rows = grouped[message.seq] { pendingRows(rows) }
-                        messageBubbleRow(message, current: current, botVersions: botVersions)
+                    .padding(.horizontal, 16).padding(.top, 12)
+
+                    if !activeTypers.isEmpty {
+                        ChatTypingBubbleRow(
+                            roomId: chat.id,
+                            isDirect: chat.direct,
+                            typers: activeTypers
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                     }
-                    pendingRows(grouped[nil] ?? [])
-                    Color.clear.frame(height: 2).id("end")
+                    Color.clear.frame(height: 10).id("end")
                 }
                 // Lazy rows can appear and disappear during a keyboard relayout.
                 // Read the viewport instead of changing state from row lifecycle callbacks.
@@ -630,7 +691,6 @@ struct ConversationView: View {
                     guard let viewport = content.bounds(of: .scrollView) else { return false }
                     return viewport.maxY >= content.size.height - 1
                 } action: { atEnd = $0 }
-                .padding(.horizontal, 16).padding(.top, 12)
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
@@ -676,6 +736,9 @@ struct ConversationView: View {
             .onChange(of: focused) { if focused && atEnd { jump += 1 } }
             .onChange(of: activeMention != nil) {
                 if activeMention != nil { jump += 1 }
+            }
+            .onChange(of: activeTypers.isEmpty) { _, isEmpty in
+                if !isEmpty && atEnd { jump += 1 }
             }
         }
     }
@@ -1643,7 +1706,9 @@ struct ConversationView: View {
         let outbound = draft
         do {
             try space.enqueue(outbound, in: chat.id)
+            space.stopOutgoingTyping(roomId: chat.id)
             draft = ChatDraft()
+            lastObservedDraftText = ""
             photoOrigins.removeAll()
             lastStoredNonce = draft.nonce
             sendError = nil
@@ -1669,8 +1734,10 @@ struct ConversationView: View {
             }
         }
         let revision = reactionRevision
+        let wasReady = ready
         let first = timeline.messages.first?.seq
         let latest = timeline.messages.last?.seq
+        let previousMaxSeq = latest ?? 0
         do {
             let page: MessagePage
             if earlier {
@@ -1699,10 +1766,18 @@ struct ConversationView: View {
             next.merge(page, earlier: earlier)
             let changed = next != timeline
             if changed { timeline = next }
+            if !earlier && wasReady {
+                let arrived = page.messages.filter { $0.seq > previousMaxSeq }
+                if !arrived.isEmpty {
+                    space.clearTypingForArrivedMessages(arrived, in: chat.id)
+                }
+            }
             space.storeTimeline(timeline, in: chat.id)
             space.reconcile(page.messages, in: chat.id)
             if !draft.isEmpty, page.messages.contains(where: { $0.senderId == space.me && $0.nonce == draft.nonce }) {
+                space.stopOutgoingTyping(roomId: chat.id)
                 draft = ChatDraft()
+                lastObservedDraftText = ""
                 photoOrigins.removeAll()
                 sendError = nil
             }

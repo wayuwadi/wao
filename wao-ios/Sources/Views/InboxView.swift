@@ -59,6 +59,10 @@ struct InboxView: View {
     private func roomRow(_ room: Room) -> some View {
         let name = space.roomTitle(for: room)
         let peer = space.peer(in: room.id)
+        let typingText = TypingPresentation.inboxPreviewText(
+            typers: space.activeTypers(in: room.id),
+            isDirect: room.direct
+        )
         return Button {
             path.append(Conversation(id: room.id, name: name, direct: room.direct))
         } label: {
@@ -80,8 +84,21 @@ struct InboxView: View {
                             Label("发送失败", systemImage: "exclamationmark.circle.fill")
                                 .font(.caption).foregroundStyle(.red)
                         }
-                        Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
-                            .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
+                        if let typingText {
+                            HStack(spacing: 5) {
+                                TypingDotsView(dotSize: 3.5, spacing: 2, color: TypingPalette.accent)
+                                Text(typingText)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(TypingPalette.accent)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("roomTypingPreview-\(room.id)")
+                        } else {
+                            Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
+                                .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
+                        }
                         Spacer()
                         if room.unread > 0 {
                             Text(room.unread > 99 ? "99+" : "\(room.unread)")

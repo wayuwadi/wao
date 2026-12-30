@@ -148,6 +148,31 @@ final class FixtureProtocol: URLProtocol {
     }()
     private static let orcaReceipt = ProcessInfo.processInfo.arguments.contains("-orcaReceipt")
     private static let weReadFixture = ProcessInfo.processInfo.arguments.contains("-weread")
+    private static let chatTyping = ProcessInfo.processInfo.arguments.contains("-chatTyping")
+    private static let chatTypingScene: String = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-chatTypingScene"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return "dm"
+    }()
+    private static let chatTypingGroupMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "peer", "author": "小雨",
+            "body": "这周末的书单大家想先聊哪本？",
+            "createdAt": "2026-12-30T09:12:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "demo", "author": "阿林",
+            "body": "我想先聊《系统之美》第三章的反馈回路。",
+            "createdAt": "2026-12-30T09:14:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 3, "senderId": "u3", "author": "陈默",
+            "body": "没问题，我也顺便带上上次的读书笔记。",
+            "createdAt": "2026-12-30T09:16:00", "revision": 0, "recalled": false
+        ]
+    ]
     private static var weReadBound = true
     private static var weReadKeyHint: String? = "wrk-••••3f9a"
     private static var weReadShareEnabled = true
@@ -928,14 +953,24 @@ final class FixtureProtocol: URLProtocol {
         ]
         var person: Object = ["memberId":"peer","roomId":"chat","name":"小雨","joinedSeq":0,"readSeq":2]
         if chatPhotos { person["avatarVersion"] = 1 }
-        let inboxPeople: [Object] = groupOrcaTwin
-            ? [
+        let inboxPeople: [Object]
+        if chatTyping && chatTypingScene == "group" {
+            inboxPeople = [
+                person,
+                ["memberId": "demo", "roomId": "group", "name": "阿林", "joinedSeq": 0, "readSeq": 6, "groupAdmin": true],
+                ["memberId": "peer", "roomId": "group", "name": "小雨", "joinedSeq": 0, "readSeq": 6],
+                ["memberId": "u3", "roomId": "group", "name": "陈默", "joinedSeq": 0, "readSeq": 6]
+            ]
+        } else if groupOrcaTwin {
+            inboxPeople = [
                 person,
                 ["memberId": "demo", "roomId": "group", "name": "阿林", "joinedSeq": 0, "readSeq": 6, "groupAdmin": true],
                 ["memberId": "peer", "roomId": "group", "name": "小雨", "joinedSeq": 0, "readSeq": 6],
                 ["memberId": "m3", "roomId": "group", "name": "陈默", "joinedSeq": 0, "readSeq": 6]
             ]
-            : [person]
+        } else {
+            inboxPeople = [person]
+        }
         switch (method, path) {
         case ("GET", "/api/auth/session"):
             #if os(iOS)
@@ -1063,6 +1098,23 @@ final class FixtureProtocol: URLProtocol {
                 ]
             } else if !args.contains("-legacyInbox") {
                 result["onlineByMember"] = ["peer": !args.contains("-peerOffline")]
+            }
+            if chatTyping {
+                let expiresAt = nowMs + TypingConstants.localSafetyTTLMs
+                if chatTypingScene == "group" {
+                    result["typingByRoom"] = [
+                        "group": [
+                            ["memberId": "peer", "memberName": "小雨", "expiresAt": expiresAt] as Object,
+                            ["memberId": "u3", "memberName": "陈默", "expiresAt": expiresAt] as Object
+                        ]
+                    ] as Object
+                } else {
+                    result["typingByRoom"] = [
+                        "chat": [
+                            ["memberId": "peer", "memberName": "小雨", "expiresAt": expiresAt] as Object
+                        ]
+                    ] as Object
+                }
             }
             return (200, result)
         case ("POST", "/api/conversations/chat/ready"):
@@ -1435,6 +1487,9 @@ final class FixtureProtocol: URLProtocol {
             if path.contains("/group/"), groupOrcaTwin {
                 let items = groupOrcaTwinScene == "card" ? groupOrcaTwinCardMessages : groupOrcaTwinStatusMessages
                 return (200, ["messages": items, "attachments": [] as [Object], "reactions": [] as [Object], "conversions": [] as [Object]])
+            }
+            if path.contains("/group/"), chatTyping, chatTypingScene == "group" {
+                return (200, ["messages": chatTypingGroupMessages, "attachments": [] as [Object], "reactions": [] as [Object], "conversions": [] as [Object]])
             }
             if path.contains("/chat/"), hasInlineMediaFixture {
                 return (200, [
@@ -1890,6 +1945,31 @@ final class FixtureProtocol: URLProtocol {
             return (200, receipt)
         }
         if method == "PUT" && path.contains("/read/") { return (200, NSNull()) }
+        if let match = path.wholeMatch(of: #/^\/api\/conversations\/([^\/]+)\/typing$/#) {
+            let roomId = String(match.1)
+            let nowMs = DirectRhythmEngine.epochMillis(Date())
+            let expiresAt = nowMs + TypingConstants.localSafetyTTLMs
+            if method == "POST" {
+                let typing = json["typing"] as? Bool ?? false
+                return (200, ["roomId": roomId, "typing": typing, "expiresAt": typing ? expiresAt : 0] as Object)
+            }
+            if method == "GET" {
+                var typers: [Object] = []
+                if chatTyping {
+                    if chatTypingScene == "group" && roomId == "group" {
+                        typers = [
+                            ["memberId": "peer", "memberName": "小雨", "expiresAt": expiresAt] as Object,
+                            ["memberId": "u3", "memberName": "陈默", "expiresAt": expiresAt] as Object
+                        ]
+                    } else if chatTypingScene != "group" && roomId == "chat" {
+                        typers = [
+                            ["memberId": "peer", "memberName": "小雨", "expiresAt": expiresAt] as Object
+                        ]
+                    }
+                }
+                return (200, ["roomId": roomId, "typers": typers] as Object)
+            }
+        }
         if method == "PUT", path.hasSuffix("/reaction"),
            let seq = Int(path.split(separator: "/").dropLast().last ?? ""),
            let url = lastRequest?.url,
