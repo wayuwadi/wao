@@ -3095,7 +3095,7 @@ describe('聊天发送与阅读', () => {
       expect(addNote.mock.calls[0]?.[5]).not.toHaveProperty('autoImage')
       expect(w.find('[data-seq="1"] .im-bubble .im-bubble-meta-row .im-conv-chip.is-note').exists()).toBe(true)
       expect(w.get('[data-seq="1"] .im-conv-chip.is-note').text()).toBe('小记')
-      expect(useToastHost().items.map((item) => item.text)).toContain('已存为小记')
+      expect(useToastHost().items.map((item) => item.text)).toContain('已保存到小记')
 
       await w.get('[data-seq="2"]').trigger('contextmenu', { clientX: 80, clientY: 120 })
       await flushPromises()

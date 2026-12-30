@@ -541,4 +541,88 @@ class ConversationConversionIntegrationTest {
         assertThat(peerView.status()).isEqualTo("done");
         assertThat(peerView.meta()).containsEntry("label", "WAO研发").containsKey("doneAt").doesNotContainKey("summary");
     }
+
+    @Test
+    void toggleCancelTodoAndNoteEnforcesOwnerIdempotencyAndAllowsRecreate() throws Exception {
+        // 准备第二次创建和手工删除场景所需的任务与小记
+        jdbc.update("INSERT INTO task (id, title, project_id, status, owner_id) VALUES ('todo-a-2', '重新创建的待办', '', '待办', 'a')");
+        jdbc.update("INSERT INTO task (id, title, project_id, status, owner_id) VALUES ('todo-a-gone', '将被手工删掉的待办', '', '待办', 'a')");
+        jdbc.update("INSERT INTO doc (id, kb_id, title, author_id) VALUES ('note-a-2', 'kb-notes', '重新创建的小记', 'a')");
+        jdbc.update("INSERT INTO doc (id, kb_id, title, author_id) VALUES ('note-a-gone', 'kb-notes', '已被手工删掉的小记', 'a')");
+
+        AtomicReference<String> actor = new AtomicReference<>("a");
+        CurrentMember current = mock(CurrentMember.class);
+        when(current.id(any())).thenAnswer(inv -> actor.get());
+
+        TaskService taskService = mock(TaskService.class);
+        KnowledgeService knowledgeService = mock(KnowledgeService.class);
+        ConversationController controller = new ConversationController(conversationService, current, null, null, null);
+        ReflectionTestUtils.setField(controller, "conversions", conversionService);
+        ReflectionTestUtils.setField(controller, "tasks", taskService);
+        ReflectionTestUtils.setField(controller, "knowledge", knowledgeService);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new cn.wayuwa.wao.common.GlobalExceptionHandler())
+                .build();
+
+        // 1. 首次创建 todo 与 note 转存记录
+        String todoCid = conversionService.record("a", "r1", 2, "todo", "todo-a", "active", null)
+                .stream().filter(i -> "todo-a".equals(i.targetId())).findFirst().orElseThrow().id();
+        String noteCid = conversionService.record("a", "r1", 2, "note", "note-a", "active", null)
+                .stream().filter(i -> "note-a".equals(i.targetId())).findFirst().orElseThrow().id();
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).hasSize(2);
+
+        // 2. 非本人 b 尝试连带取消 -> 403 拒绝，不删除目标且不撤销 a 的记录
+        actor.set("b");
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + todoCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isForbidden());
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + noteCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(taskService, knowledgeService);
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).hasSize(2);
+
+        // 3. 本人 a 二次点击取消 -> 200 成功，撤销转存记录并联动删除对应待办/小记
+        actor.set("a");
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + todoCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isOk());
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + noteCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(taskService).delete("todo-a", "a");
+        org.mockito.Mockito.verify(knowledgeService).deleteDoc("note-a", "a");
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).isEmpty();
+
+        // 4a. 重复取消已撤销记录 -> 幂等 200，不重复调用删除
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + todoCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verifyNoMoreInteractions(taskService);
+
+        // 4b. 目标小记已在模块内被手工删除（deleteDoc 抛 NotFoundException）-> 仍幂等 200 并解除消息侧徽标
+        String goneNoteCid = conversionService.record("a", "r1", 2, "note", "note-a-gone", "active", null)
+                .stream().filter(i -> "note-a-gone".equals(i.targetId())).findFirst().orElseThrow().id();
+        org.mockito.Mockito.doThrow(new NotFoundException("文档不存在：note-a-gone"))
+                .when(knowledgeService).deleteDoc("note-a-gone", "a");
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + goneNoteCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isOk());
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).isEmpty();
+
+        // 4c. 目标待办已在模块内被手工硬删导致转存记录已被级联清除 -> 仍幂等 200 不报 404 卡死
+        String goneTodoCid = conversionService.record("a", "r1", 2, "todo", "todo-a-gone", "active", null)
+                .stream().filter(i -> "todo-a-gone".equals(i.targetId())).findFirst().orElseThrow().id();
+        conversionService.removeTaskTarget("todo-a-gone");
+        mvc.perform(delete("/api/conversations/r1/messages/2/conversions/" + goneTodoCid)
+                        .param("deleteTarget", "true"))
+                .andExpect(status().isOk());
+
+        // 5. 取消后第三次点击重新创建 todo 与 note -> 正常创建且可再次读取
+        var recreatedTodo = conversionService.record("a", "r1", 2, "todo", "todo-a-2", "active", null);
+        var recreatedNote = conversionService.record("a", "r1", 2, "note", "note-a-2", "active", null);
+        assertThat(recreatedTodo.stream().map(MessageConversionDto::targetId)).contains("todo-a-2");
+        assertThat(recreatedNote.stream().map(MessageConversionDto::targetId)).contains("note-a-2");
+        assertThat(conversionService.listForSeqs("a", "r1", List.of(2L))).hasSize(2);
+    }
 }

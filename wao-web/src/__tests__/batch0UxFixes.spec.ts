@@ -393,7 +393,7 @@ describe('B0-3 消息悬停快捷操作条瘦身重构、3 表情记忆与单键
     expect(toolbar.find('button[aria-label="引用回复"] .im-ht-kbd').text()).toBe('T')
     expect(toolbar.find('button[aria-label="转发文字"]').exists()).toBe(false)
     expect(toolbar.find('button[aria-label="转待办"] .im-ht-kbd').text()).toBe('A')
-    expect(toolbar.find('button[aria-label="添加小记"]').exists()).toBe(true)
+    expect(toolbar.find('button[aria-label="转小记"]').exists()).toBe(true)
     expect(toolbar.find('button[aria-label="转到 Orca"]').exists()).toBe(true)
     expect(toolbar.find('button[aria-label="编辑消息"]').exists()).toBe(true)
     expect(toolbar.find('button[aria-label="更多操作"]').exists()).toBe(true)

@@ -294,14 +294,14 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     expect(wrapper.find('.im-hover-tools button[aria-label="转发文字"]').exists()).toBe(false)
     expect(wrapper.find('.im-hover-tools .ri-share-forward-line').exists()).toBe(false)
 
-    // 2. 他人消息：显示转待办 / 添加小记 / 转到 Orca，自动隐藏编辑消息
+    // 2. 他人消息：显示转待办 / 转小记 / 转到 Orca，自动隐藏编辑消息
     expect(otherRow.find('.im-hover-tools button[aria-label="转待办"]').exists()).toBe(true)
-    expect(otherRow.find('.im-hover-tools button[aria-label="添加小记"]').exists()).toBe(true)
+    expect(otherRow.find('.im-hover-tools button[aria-label="转小记"]').exists()).toBe(true)
     expect(otherRow.find('.im-hover-tools button[aria-label="转到 Orca"]').exists()).toBe(true)
     expect(otherRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(false)
 
-    // 3. 本人可编辑消息：显示添加小记 / 转到 Orca / 编辑消息
-    expect(ownRow.find('.im-hover-tools button[aria-label="添加小记"]').exists()).toBe(true)
+    // 3. 本人可编辑消息：显示转小记 / 转到 Orca / 编辑消息
+    expect(ownRow.find('.im-hover-tools button[aria-label="转小记"]').exists()).toBe(true)
     expect(ownRow.find('.im-hover-tools button[aria-label="转到 Orca"]').exists()).toBe(true)
     expect(ownRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(true)
 
@@ -309,8 +309,8 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     expect(recalledRow.find('.im-hover-tools').exists()).toBe(false)
     expect(nonEditableOwnRow.find('.im-hover-tools button[aria-label="编辑消息"]').exists()).toBe(false)
 
-    // 5. 点击「添加小记」复用既有 toNote 处理器
-    await otherRow.get('.im-hover-tools button[aria-label="添加小记"]').trigger('click')
+    // 5. 点击「转小记」复用既有 toNote 处理器
+    await otherRow.get('.im-hover-tools button[aria-label="转小记"]').trigger('click')
     await flushPromises()
     expect(addNoteSpy).toHaveBeenCalledTimes(1)
 
@@ -436,7 +436,7 @@ describe('RoomThread 悬浮快捷栏集成：动态前 3、跟随鼠标与防追
     const el = toolbar.element as HTMLElement
     expect(el.style.left).toBe('184px')
     expect(el.style.right).toBe('auto')
-    expect(toolbar.find('button[aria-label="添加小记"]').exists()).toBe(true)
+    expect(toolbar.find('button[aria-label="转小记"]').exists()).toBe(true)
     expect(toolbar.find('button[aria-label="转到 Orca"]').exists()).toBe(false)
     expect(toolbar.find('button[aria-label="编辑消息"]').exists()).toBe(false)
     expect(toolbar.find('button[aria-label="转发文字"]').exists()).toBe(false)

@@ -556,8 +556,18 @@ export const submitConversionReceipt = (
       input,
     ),
   )
-export const deleteConversion = (id: string, seq: number, conversionId: string) =>
-  data<void>(http.delete(path + '/' + id + '/messages/' + seq + '/conversions/' + conversionId))
+export const deleteConversion = (
+  id: string,
+  seq: number,
+  conversionId: string,
+  options?: { deleteTarget?: boolean },
+) =>
+  data<void>(
+    http.delete(
+      path + '/' + id + '/messages/' + seq + '/conversions/' + encodeURIComponent(conversionId),
+      options?.deleteTarget ? { params: { deleteTarget: true } } : undefined,
+    ),
+  )
 export const askAi = (
   id: string,
   seq: number,
