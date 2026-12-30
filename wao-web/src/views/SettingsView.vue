@@ -9,6 +9,7 @@ import DigitalProfileFacts from '@/components/settings/DigitalProfileFacts.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
 import NoteDiscoveryPreference from '@/components/notes/NoteDiscoveryPreference.vue'
 import PageLayoutPreference from '@/components/settings/PageLayoutPreference.vue'
+import AppIconPreference from '@/components/settings/AppIconPreference.vue'
 import NotificationSoundPreference from '@/components/settings/NotificationSoundPreference.vue'
 import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import { usePresence } from '@/stores/presence'
@@ -677,6 +678,7 @@ async function bindFeishu() {
                 <div class="pref-main"><label class="pref-name" for="surface-theme">工作区底色</label><div class="pref-desc">主题与底色在当前设备上立即生效。</div></div>
                 <WaoSelect id="surface-theme" v-model="theme.surface.value" class="settings-select" size="compact" align="end" aria-label="工作区底色" :options="[{ value: 'mist', label: '雾蓝灰' }, { value: 'neutral', label: '中性灰' }]" />
               </div>
+              <AppIconPreference data-field="app-icon" />
               <div class="pref-row" data-field="wao-time">
                 <div class="pref-main">
                   <div class="pref-name">娃与娃Time · 夜幕赛博</div>
