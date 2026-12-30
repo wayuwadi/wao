@@ -41,6 +41,7 @@ struct PhoneTodosView: View {
     @State private var rescheduleDate = Date.now
     @State private var deleteCandidate: PhoneTodo?
     @State private var review: NoteDraft?
+    @State private var showingDailyReview = false
 
     @State private var undoBanner: TodoUndoBanner?
     @State private var undoProgress: CGFloat = 1.0
@@ -417,6 +418,18 @@ struct PhoneTodosView: View {
                 } else {
                     Button {
                         TodoHaptics.lightTap()
+                        showingDailyReview = true
+                    } label: {
+                        Image(systemName: "chart.bar.doc.horizontal")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("今日复盘")
+                    .accessibilityIdentifier("todosDailyReview")
+
+                    Button {
+                        TodoHaptics.lightTap()
                         withAnimation(.easeInOut(duration: 0.2)) {
                             if showSearchBar {
                                 query = ""
@@ -441,6 +454,10 @@ struct PhoneTodosView: View {
                     moreMenu
                 }
             }
+        }
+        .sheet(isPresented: $showingDailyReview) {
+            DailyReviewSheet()
+                .preferredColorScheme(.light)
         }
         .sheet(item: $detailTarget, onDismiss: { Task { await load() } }) { target in
             TodoDetailSheet(

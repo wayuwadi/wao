@@ -1763,22 +1763,35 @@ final class FixtureProtocol: URLProtocol {
             weReadShareEnabled = false
             return (200, NSNull())
         case ("GET", "/api/weread/overview"):
-            let bars: [Object] = [
-                ["date": "2026-12-23", "label": "一", "durationSec": 1920],
-                ["date": "2026-12-24", "label": "二", "durationSec": 3480],
-                ["date": "2026-12-25", "label": "三", "durationSec": 1200],
-                ["date": "2026-12-26", "label": "四", "durationSec": 0],
-                ["date": "2026-12-27", "label": "五", "durationSec": 4320],
-                ["date": "2026-12-28", "label": "六", "durationSec": 3720],
-                ["date": "2026-12-29", "label": "日", "durationSec": 4080]
-            ]
+            let today = WorkDate.day()
+            let bars: [Object]
+            if ProcessInfo.processInfo.arguments.contains("-dailyReview") {
+                let offsets = [-6, -5, -4, -3, -2, -1, 0]
+                let durations = [2400, 3120, 1860, 2700, 3600, 2940, 3480]
+                bars = zip(offsets, durations).map { offset, dur in
+                    let dayStr = WorkDate.day(.now, offset: offset)
+                    let wd = WorkDate.weekdayShort(dayStr).replacingOccurrences(of: "周", with: "")
+                    return ["date": dayStr, "label": wd.isEmpty ? "日" : wd, "durationSec": dur]
+                }
+            } else {
+                bars = [
+                    ["date": "2026-12-23", "label": "一", "durationSec": 1920],
+                    ["date": "2026-12-24", "label": "二", "durationSec": 3480],
+                    ["date": "2026-12-25", "label": "三", "durationSec": 1200],
+                    ["date": "2026-12-26", "label": "四", "durationSec": 0],
+                    ["date": "2026-12-27", "label": "五", "durationSec": 4320],
+                    ["date": "2026-12-28", "label": "六", "durationSec": 3720],
+                    ["date": today, "label": "日", "durationSec": 4080]
+                ]
+            }
+            let weeklyTotal = ProcessInfo.processInfo.arguments.contains("-dailyReview") ? 20100 : 18720
             return (200, [
                 "stale": false,
                 "error": NSNull(),
-                "weeklyDurationSec": 18720,
+                "weeklyDurationSec": weeklyTotal,
                 "weeklyCompareSec": 4320,
-                "weeklyActiveDays": 6,
-                "streakDays": 12,
+                "weeklyActiveDays": 7,
+                "streakDays": 14,
                 "dailyBars": bars,
                 "shelfTotalCount": 42,
                 "ebookCount": 36,
@@ -1803,7 +1816,11 @@ final class FixtureProtocol: URLProtocol {
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
         case ("POST", "/api/conversations/self"): return (200, "self-chat")
-        case ("GET", "/api/tasks"): return (200, todos)
+        case ("GET", "/api/tasks"):
+            if ProcessInfo.processInfo.arguments.contains("-dailyReview") {
+                return (200, Self.dailyReviewTodosFixture() + todos)
+            }
+            return (200, todos)
         case ("GET", "/api/projects"):
             return (200, [
                 ["id":"p-read","name":"阅读计划","area":"成长","status":"进行中","progress":40] as Object,
@@ -2214,6 +2231,11 @@ final class FixtureProtocol: URLProtocol {
             messages.append(["seq":messages.count + 1,"senderId":"demo","author":"阿林","body":text,"quote":"",
                              "createdAt":"2026-11-19T09:40:00","revision":1,"recalled":false,"nonce":nonce])
             return (200, messages.count)
+        case ("POST", "/api/conversations/self-chat/messages"):
+            guard let text = json["body"] as? String, let nonce = json["nonce"] as? String else { return (400, NSNull()) }
+            messages.append(["seq": messages.count + 1, "senderId": "demo", "author": "阿林", "body": text, "quote": "",
+                             "createdAt": WorkDate.time(.now), "revision": 0, "recalled": false, "nonce": nonce])
+            return (200, messages.count)
         case ("POST", "/api/conversations/chat/files"):
             if chatPhotos, let draft = sentPhoto {
                 // No GET fixture for this file. Its bubble must render from the local upload.
@@ -2229,7 +2251,8 @@ final class FixtureProtocol: URLProtocol {
             return (200, Self.knowledgeBasesFixture)
         case ("GET", "/api/docs/catalog"):
             let baseNotes = ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes
-            return (200, baseNotes + Self.knowledgeDocsCatalogFixture)
+            let reviewNotes = ProcessInfo.processInfo.arguments.contains("-dailyReview") ? Self.dailyReviewNotesFixture() : []
+            return (200, reviewNotes + baseNotes + Self.knowledgeDocsCatalogFixture)
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)
         case ("POST", "/api/lookup"):
             let text = (json["text"] as? String ?? "").trimmed
@@ -2313,11 +2336,20 @@ final class FixtureProtocol: URLProtocol {
             }
             return (200, list)
         case ("GET", "/api/voice-recordings"):
+            if ProcessInfo.processInfo.arguments.contains("-dailyReview") {
+                return (200, Self.dailyReviewVoiceFixture())
+            }
             return (200, Self.voiceRecordingsFixture)
         case ("GET", "/api/auto-evolve/current"):
+            let recentRuns: [Object]
+            if ProcessInfo.processInfo.arguments.contains("-dailyReview") && Self.autoEvolveRecent.isEmpty {
+                recentRuns = [Self.dailyReviewAutoEvolveFixture()]
+            } else {
+                recentRuns = Self.autoEvolveRecent
+            }
             let payload: Object = [
                 "active": Self.autoEvolveActive ?? NSNull(),
-                "recent": Self.autoEvolveRecent,
+                "recent": recentRuns,
                 "quotaHint": [
                     "agyWeeklyRemainPct": 68,
                     "agyFiveHourRemainPct": 82,
@@ -3207,6 +3239,229 @@ final class FixtureProtocol: URLProtocol {
             copy["bodyLoaded"] = true
             return copy
         }
+    }
+
+    // MARK: - Wave 5 Daily / Weekly Review Rich Chinese Fixtures
+
+    private static func dailyReviewTodosFixture() -> [Object] {
+        let today = WorkDate.day()
+        let d1 = WorkDate.day(.now, offset: -1)
+        let d2 = WorkDate.day(.now, offset: -2)
+        let d4 = WorkDate.day(.now, offset: -4)
+        return [
+            [
+                "id": "dr-todo-1",
+                "title": "清零 PR #435 知识库阅读页 4 项 P2 体验精修",
+                "owner": "demo",
+                "project": "WAO iOS",
+                "status": "已完成",
+                "pr": "P0",
+                "due": today,
+                "completedAt": "\(today)T11:25:00",
+                "updatedAt": "\(today)T11:25:00",
+                "editVersion": "v-dr-1"
+            ],
+            [
+                "id": "dr-todo-2",
+                "title": "完成今日 / 本周复盘轻卡聚合与三动作导出联调",
+                "owner": "demo",
+                "project": "WAO iOS",
+                "status": "已完成",
+                "pr": "P1",
+                "due": today,
+                "completedAt": "\(today)T16:40:00",
+                "updatedAt": "\(today)T16:40:00",
+                "editVersion": "v-dr-2"
+            ],
+            [
+                "id": "dr-todo-3",
+                "title": "核对 iPhone 16 393pt 浅色锁定与 5 Tab 底栏基线",
+                "owner": "demo",
+                "project": "质量门禁",
+                "status": "已完成",
+                "pr": "P1",
+                "due": today,
+                "completedAt": "\(today)T18:10:00",
+                "updatedAt": "\(today)T18:10:00",
+                "editVersion": "v-dr-3"
+            ],
+            [
+                "id": "dr-todo-4",
+                "title": "验收 Wave 4 跨模块统一秒搜 7 分类高亮命中",
+                "owner": "demo",
+                "project": "WAO iOS",
+                "status": "已完成",
+                "pr": "P0",
+                "due": d1,
+                "completedAt": "\(d1)T20:15:00",
+                "updatedAt": "\(d1)T20:15:00",
+                "editVersion": "v-dr-4"
+            ],
+            [
+                "id": "dr-todo-5",
+                "title": "整理冬季读书会核心书摘并同步知识库目录树",
+                "owner": "demo",
+                "project": "阅读计划",
+                "status": "已完成",
+                "pr": "P2",
+                "due": d2,
+                "completedAt": "\(d2)T21:30:00",
+                "updatedAt": "\(d2)T21:30:00",
+                "editVersion": "v-dr-5"
+            ],
+            [
+                "id": "dr-todo-6",
+                "title": "梳理自进化控制台 V1.1 护栏与急停回执单测",
+                "owner": "demo",
+                "project": "自进化",
+                "status": "已完成",
+                "pr": "P1",
+                "due": d4,
+                "completedAt": "\(d4)T17:50:00",
+                "updatedAt": "\(d4)T17:50:00",
+                "editVersion": "v-dr-6"
+            ]
+        ]
+    }
+
+    private static func dailyReviewNotesFixture() -> [Object] {
+        let today = WorkDate.day()
+        let d1 = WorkDate.day(.now, offset: -1)
+        let d3 = WorkDate.day(.now, offset: -3)
+        return [
+            [
+                "id": "dr-note-1",
+                "title": "Wave 5 收官设计手记",
+                "created": "\(today)T10:15:00",
+                "updated": "\(today)T10:20:00",
+                "author": "demo",
+                "kbId": "kb-notes",
+                "rev": 2,
+                "tags": ["iOS", "复盘"],
+                "blocks": [["p": "复盘轻卡只展示有数据的模块，空模块优雅收折不留空白壳，底栏固定三枚高对比度一键动作。"]]
+            ],
+            [
+                "id": "dr-note-2",
+                "title": "关于减少移动端视觉噪音",
+                "created": "\(today)T15:05:00",
+                "updated": "\(today)T15:10:00",
+                "author": "demo",
+                "kbId": "kb-notes",
+                "rev": 1,
+                "tags": ["设计", "浅色"],
+                "blocks": [["p": "统一品牌蓝胶囊与 SF Symbol 线宽后，文档查阅页的信息层次更克制、阅读呼吸感明显提升。"]]
+            ],
+            [
+                "id": "dr-note-3",
+                "title": "跨端统一秒搜命中排序观察",
+                "created": "\(d1)T19:40:00",
+                "updated": "\(d1)T19:45:00",
+                "author": "demo",
+                "kbId": "kb-notes",
+                "rev": 1,
+                "tags": ["秒搜"],
+                "blocks": [["p": "标题完全命中置顶、正文片段居中截断，配合 7 分类计数徽标能让手机端单手 3 秒定位历史资料。"]]
+            ],
+            [
+                "id": "dr-note-4",
+                "title": "《深度工作》章节摘录",
+                "created": "\(d3)T22:10:00",
+                "updated": "\(d3)T22:12:00",
+                "author": "demo",
+                "kbId": "kb-notes",
+                "rev": 1,
+                "tags": ["阅读"],
+                "blocks": [["p": "每天结束前用五分钟收口待办与笔记，大脑才能真正退出工作上下文，进入高质量休息。"]]
+            ]
+        ]
+    }
+
+    private static func dailyReviewVoiceFixture() -> [Object] {
+        let nowMs = Int64(Date.now.timeIntervalSince1970 * 1000)
+        let twoDaysAgoMs = Int64(Date.now.addingTimeInterval(-2 * 86400).timeIntervalSince1970 * 1000)
+        let today = WorkDate.day()
+        let d2 = WorkDate.day(.now, offset: -2)
+        return [
+            [
+                "id": "vr-dr-today",
+                "folderId": NSNull(),
+                "source": "mac_sync",
+                "externalVoiceId": "ext-vr-dr1",
+                "externalVersion": 1,
+                "title": "Wave 5 收官评审与视觉门禁对齐",
+                "recordedAt": nowMs - 3600 * 1000,
+                "durationMs": 840_000,
+                "excerpt": "确认今日 / 本周复盘轻卡聚合口径与 PR #435 4 项 P2 清零标准，确保 393pt 浅色无截断。",
+                "hasRawHtml": false,
+                "hasAnalysis": true,
+                "userEdited": false,
+                "waoTemplateId": "review",
+                "archivedDocId": NSNull(),
+                "createdAt": "\(today)T14:20:00",
+                "updatedAt": "\(today)T14:35:00"
+            ],
+            [
+                "id": "vr-dr-week",
+                "folderId": NSNull(),
+                "source": "wetype",
+                "externalVoiceId": "ext-vr-dr2",
+                "externalVersion": 1,
+                "title": "周中产品节奏与读书会主题口述",
+                "recordedAt": twoDaysAgoMs,
+                "durationMs": 420_000,
+                "excerpt": "沉淀个人域自进化周报模板，周末读书会聚焦《如何阅读一本书》的主题阅读章节。",
+                "hasRawHtml": false,
+                "hasAnalysis": true,
+                "userEdited": false,
+                "waoTemplateId": "idea",
+                "archivedDocId": NSNull(),
+                "createdAt": "\(d2)T18:10:00",
+                "updatedAt": "\(d2)T18:18:00"
+            ]
+        ]
+    }
+
+    private static func dailyReviewAutoEvolveFixture() -> Object {
+        let today = WorkDate.day()
+        return [
+            "id": "ae-run-wave5-summary",
+            "ownerMemberId": "demo",
+            "status": "COMPLETED",
+            "scope": "ios",
+            "focusPrompt": "Wave 5 收官：原生今日/本周复盘轻卡与 PR #435 P2 清零",
+            "autoDecide": true,
+            "stopAt": "\(today)T23:00:00+08:00",
+            "maxRounds": 5,
+            "currentRound": 5,
+            "minQuotaPct": 15,
+            "dispatchId": "disp_ae_wave5",
+            "stopReason": "ALL_ROUNDS_COMPLETED",
+            "deliveredPrs": [
+                [
+                    "number": 436,
+                    "title": "Wave 3E 视觉交互抛光清零",
+                    "url": "https://github.com/wayuwadi/wao/pull/436",
+                    "sha": "caa33d51"
+                ] as Object,
+                [
+                    "number": 435,
+                    "title": "跨模块统一秒搜与知识库轻查阅",
+                    "url": "https://github.com/wayuwadi/wao/pull/435",
+                    "sha": "caaef814"
+                ] as Object
+            ] as [Object],
+            "events": [] as [Object],
+            "summaryMarkdown": """
+            ### WAO 自进化收口战报
+            - **状态**：已完成（5/5 轮全部过门禁）
+            - **覆盖**：iOS 浅色基线与 5 Tab 零回归
+            """,
+            "startedAt": "\(today)T09:00:00+08:00",
+            "endedAt": "\(today)T18:30:00+08:00",
+            "updatedAt": "\(today)T18:30:00+08:00",
+            "orcaOnline": true,
+            "notice": NSNull()
+        ]
     }
 }
 #endif

@@ -3029,4 +3029,46 @@ final class Workspace: ObservableObject {
             wereadBooks: wereadEntries
         )
     }
+
+    // MARK: - Daily / Weekly Review Aggregation & Actions
+
+    func refreshDailyReviewSources() async {
+        guard network.isOnline else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                if let list: [PhoneTodo] = try? await self.api.get("/api/tasks") {
+                    await MainActor.run {
+                        self.todos = list
+                        self.loadedTodos = true
+                    }
+                }
+            }
+            group.addTask { await self.refreshNotes() }
+            group.addTask { await self.refreshWeReadSummaryIfBound() }
+            group.addTask {
+                if let recs = try? await self.api.voiceRecordings() {
+                    await MainActor.run {
+                        self.voiceRecordingsCache = recs
+                    }
+                }
+            }
+            group.addTask { _ = try? await self.refreshAutoEvolveCurrent() }
+        }
+    }
+
+    @discardableResult
+    func saveDailyReviewAsNote(_ snapshot: DailyReviewSnapshot) async throws -> String {
+        let draft = DailyReviewFormatter.noteDraft(for: snapshot)
+        let (_, synced) = try await saveNoteLocalFirst(draft)
+        return synced ? "已存为复盘小记" : "已存本机复盘小记，联网后自动同步"
+    }
+
+    func sendDailyReviewToSelf(_ snapshot: DailyReviewSnapshot) async throws {
+        guard network.isOnline else {
+            throw APIError.server("当前处于离线状态，联网后才能发送到「我」")
+        }
+        let roomId = try await api.ensureSelfChat()
+        let body = DailyReviewFormatter.selfChatMessage(for: snapshot)
+        _ = try await api.sendPresetMessage(in: roomId, body: body)
+    }
 }

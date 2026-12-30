@@ -189,7 +189,7 @@ struct UnifiedSearchSheet: View {
                                 .padding(.horizontal, 5.5)
                                 .padding(.vertical, 1)
                                 .background(
-                                    isActive ? Color.white.opacity(0.22) : SearchPalette.surfaceSub,
+                                    isActive ? Color.black.opacity(0.20) : SearchPalette.surfaceSub,
                                     in: Capsule()
                                 )
                         }
