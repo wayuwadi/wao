@@ -2601,3 +2601,65 @@ it("主窗口挂载 window.waoDirectMedia 完整 7 方法、同步可信源、�
   }
   expect(window.waoDirectMedia).toBeUndefined();
 });
+
+it("主窗口挂载 window.waoAppIcon 并正确转发 applyIcon/resetIcon/getPersistedIcon，卸载后清理且非主窗口不挂载", async () => {
+  native.mockReturnValue(true);
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+  remote.mockImplementation(async (cmd: string) => {
+    if (cmd === "apply_app_icon") return { applied: true };
+    if (cmd === "reset_app_icon") return null;
+    if (cmd === "get_persisted_icon") {
+      return { mode: "custom", presetId: "indigo", hasCustomFile: true };
+    }
+    return null;
+  });
+
+  const mainView = mount(Workspace);
+  try {
+    await flushPromises();
+    expect(window.waoAppIcon).toBeDefined();
+    await expect(
+      window.waoAppIcon!.applyIcon({
+        mode: "custom",
+        presetId: "indigo",
+        pngBase64: "data:image/png;base64,iVBORw0KGgo=",
+      }),
+    ).resolves.toEqual({ applied: true });
+    expect(remote).toHaveBeenCalledWith("apply_app_icon", {
+      payload: {
+        mode: "custom",
+        presetId: "indigo",
+        pngBase64: "data:image/png;base64,iVBORw0KGgo=",
+      },
+    });
+    await expect(window.waoAppIcon!.getPersistedIcon()).resolves.toEqual({
+      mode: "custom",
+      presetId: "indigo",
+      hasCustomFile: true,
+    });
+    expect(remote).toHaveBeenCalledWith("get_persisted_icon");
+    await expect(window.waoAppIcon!.resetIcon()).resolves.toBeUndefined();
+    expect(remote).toHaveBeenCalledWith("reset_app_icon");
+  } finally {
+    vi.unstubAllGlobals();
+    mainView.unmount();
+  }
+  expect(window.waoAppIcon).toBeUndefined();
+
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "drawing-1" } },
+  });
+  const peerView = mount(Workspace);
+  try {
+    await flushPromises();
+    expect(window.waoAppIcon).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+    peerView.unmount();
+  }
+  expect(window.waoAppIcon).toBeUndefined();
+});

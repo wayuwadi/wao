@@ -13,6 +13,8 @@ fn main() {
         println!("cargo:rerun-if-changed=src/drawing_navigation.m");
         println!("cargo:rerun-if-changed=src/fullscreen_layout.m");
         println!("cargo:rerun-if-changed=src/window_appearance_mac.m");
+        println!("cargo:rerun-if-changed=src/app_icon_mac.h");
+        println!("cargo:rerun-if-changed=src/app_icon_mac.m");
         println!("cargo:rerun-if-changed=src/window_focus_mac.m");
         println!("cargo:rerun-if-changed=src/close_tab_mac.m");
         println!("cargo:rerun-if-changed=src/drawing-frame.html");
@@ -54,6 +56,7 @@ fn main() {
             .file("src/drawing_navigation.m")
             .file("src/fullscreen_layout.m")
             .file("src/window_appearance_mac.m")
+            .file("src/app_icon_mac.m")
             .file("src/window_focus_mac.m")
             .file("src/close_tab_mac.m")
             .file("src/screenshot_mac.m")

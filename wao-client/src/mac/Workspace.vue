@@ -47,6 +47,7 @@ import {
   createDirectMediaController,
   type DirectMediaScreenFrame,
 } from "./directMediaBridge";
+import { createAppIconBridge } from "./appIconBridge";
 import {
   clearTransientFailures,
   parsePersistedFailures,
@@ -2510,6 +2511,9 @@ const directMediaController = createDirectMediaController({
     session.value && session.value.profile !== "local" ? session.value.profile : null,
   isUpdating: () => updating.value,
 });
+const appIconBridge = createAppIconBridge({
+  isSupported: () => !windows && isTauri(),
+});
 function isMainDesktopWindow() {
   if (windows || typeof window === "undefined") return false;
   if (!isTauri()) return true;
@@ -2522,6 +2526,7 @@ function isMainDesktopWindow() {
 if (isMainDesktopWindow()) {
   window.waoVoiceSync = voiceSyncController.api;
   window.waoDirectMedia = directMediaController.api;
+  window.waoAppIcon = appIconBridge;
 }
 const cleanups: (() => void)[] = [];
 let unmounted = false;
@@ -2534,6 +2539,7 @@ onBeforeUnmount(() => {
     if (win.waoOpenQuickNote === openQuickNote) delete win.waoOpenQuickNote;
     if (window.waoVoiceSync === voiceSyncController.api) delete window.waoVoiceSync;
     if (window.waoDirectMedia === directMediaController.api) delete window.waoDirectMedia;
+    if (window.waoAppIcon === appIconBridge) delete window.waoAppIcon;
   }
   clearAutoSyncTimer();
   stopShortcutRecord();
@@ -2957,6 +2963,7 @@ defineExpose({
   macCalendar: windows ? undefined : desktopMacCalendar,
   voiceSync: windows ? undefined : voiceSyncController.api,
   directMedia: windows ? undefined : directMediaController.api,
+  appIcon: windows ? undefined : appIconBridge,
   syncDirectMediaOrigin: windows ? undefined : directMediaController.syncTrustedOrigin,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,

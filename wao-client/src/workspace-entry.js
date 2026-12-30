@@ -229,6 +229,7 @@ if (isBridgeChat || params.has('communicationWindow') || location.pathname === '
     window.waoLocalFile = host.localFile
     window.waoVoiceSync = host.voiceSync
     window.waoDirectMedia = host.directMedia
+    window.waoAppIcon = host.appIcon
     window.waoDesktopIdleSeconds = () => invoke('desktop_idle_seconds')
   }
   installTransport(http, host, network)
