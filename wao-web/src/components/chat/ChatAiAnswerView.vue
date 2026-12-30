@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { AiAsk } from '@/api/conversations'
-import AskAiModelPicker from '@/components/ai/AskAiModelPicker.vue'
 import { renderChatAiMarkdown } from '@/utils/markdown'
 import { copyText } from '@/utils/clipboard'
 import { noteAiRecoveryMessage } from '@/utils/noteAiRecoveryMessage'
@@ -132,14 +131,6 @@ async function onContentClick(event: MouseEvent) {
         <i class="ri-chat-follow-up-line" aria-hidden="true" />
         <span>继续追问</span>
       </button>
-      <AskAiModelPicker
-        v-if="!isActive"
-        compact
-        above
-        align-start
-        :disabled="busy"
-        aria-label="切换问答模型"
-      />
     </div>
   </div>
 </template>

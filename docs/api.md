@@ -1,5 +1,12 @@
 # 接口入口
 
+## 聊天「问 AI」数字分身中继（2026-12-30）
+
+聊天「问 AI」接口（`POST /api/conversations/{id}/messages/{seq}/ask-ai`）与历史失败 `WAO AI` 卡片重试接口（`POST /api/conversations/{id}/ai-asks/{askId}/retry`）统一路由至 `GroupOrcaTwinService` 数字分身中继，同时支持私聊与群聊，100% 复用既有 `wao-client` `orca_relay` 任务结构与标准 `✨分身` 卡片展示、流式状态与取消能力（不新增 Flyway 迁移，不改动 `wao-client/`，不扩展旧令牌权限）：
+
+- **在线分身选取优先级**：① 优先当前触发者本人在线数字分身（先匹配本会话已绑定分身，再匹配本人在线节点可用分身）；② 其次当前会话内已授权的在线数字分身；③ 若均无在线分身，返回 `400`（`ORCA_TWIN_OFFLINE`）与明确中文引导：`当前没有在线数字分身，请保持电脑端 WAO 在线并绑定分身后再使用`（绝不回退服务端本机 Orca 模型池）。
+- **请求兼容性**：被点击的原消息作为引用消息入队，未传自定义 `instruction` 时注入简洁默认提问指令，传入自定义 `instruction` 则保留使用；旧版可选 `model` / `agent` 参数安全兼容忽略。
+
 ## WAO「问 AI」多厂商 Orca 模型池与自动故障切换（2026-12-30）
 
 WAO 全部「问 AI」入口（聊天右键一键问 AI、全局 WAO AI 弹窗、小记伴读「继续聊」）默认切换至 **Orca 多厂商模型池**，通过 `orca agent installed --json` 与 `orca agent models --json` 动态发现全部已安装厂商及可用模型（严禁写死模型列表），支持用户自主选模与按 `(agent, modelId)` 维度的实时健康冷却熔断和跨厂商自动切换重试；同时保留原 Codex 独立执行路径作为一键回滚兜底。不新增数据库表或 Flyway 迁移，也不扩展工作区 MCP 或 CLI 旧令牌权限。

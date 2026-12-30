@@ -168,10 +168,12 @@ describe('ChatAiAnswerView', () => {
     canCancel: false,
   }
 
-  it('emits retry, cancel and followup events by status', async () => {
+  it('emits retry, cancel and followup events by status and never renders AskAiModelPicker', async () => {
     const failedWrapper = mount(ChatAiAnswerView, {
       props: { body: 'AI 暂时未能回答', ask: baseAsk },
     })
+    expect(failedWrapper.find('[aria-label="切换问答模型"]').exists()).toBe(false)
+    expect(failedWrapper.text()).not.toContain('自动优选')
     await failedWrapper.get('button.im-ai-btn-primary').trigger('click')
     expect(failedWrapper.emitted('retry')?.[0]).toEqual([baseAsk])
 
@@ -187,6 +189,7 @@ describe('ChatAiAnswerView', () => {
     const doneWrapper = mount(ChatAiAnswerView, {
       props: { body: '## 答案\n详见 [来源](https://example.com)', ask: doneAsk },
     })
+    expect(doneWrapper.find('[aria-label="切换问答模型"]').exists()).toBe(false)
     expect(doneWrapper.find('.im-ai-md h2').text()).toBe('答案')
     const buttons = doneWrapper.findAll('button.im-ai-btn')
     await buttons[1]!.trigger('click')
@@ -339,7 +342,7 @@ describe('RoomThread ask-ai integration', () => {
     // 有进行中 AI 任务时轮询周期收紧到 1500ms
     expect(pollerDelayCapture.getDelay?.()).toBe(1500)
 
-    // 点击悬浮「更多」菜单中的「问 AI」，防连点：第二次点击不重复发请求
+    // 点击悬浮「更多」菜单中的「问 AI」，防连点：第二次点击不重复发请求，且不传旧版 model 参数
     await wrapper.get('[data-seq="1"] .im-hover-tools button[aria-label="更多操作"]').trigger('click')
     await flushPromises()
     const askItem = askMenuItems.find((item) => item.label === '问 AI')
@@ -349,6 +352,7 @@ describe('RoomThread ask-ai integration', () => {
     await flushPromises()
     expect(askSpy).toHaveBeenCalledTimes(1)
     expect(askSpy).toHaveBeenCalledWith('r1', 1, expect.objectContaining({ webSearch: true, forceNew: false }))
+    expect(askSpy.mock.calls[0]?.[2]).not.toHaveProperty('model')
 
     resolveAsk({
       askId: 'ask-live',
@@ -372,5 +376,113 @@ describe('RoomThread ask-ai integration', () => {
     expect(pollerDelayCapture.getDelay?.()).toBe(4500)
     expect(pollerDelayCapture.reschedule).toHaveBeenCalled()
     expect(wrapper.get('[data-seq="2"]').text()).not.toContain('已编辑')
+  })
+
+  it('retries legacy failed WAO AI card via twin relay without model picker and surfaces offline twin guidance', async () => {
+    const failedAsk: im.AiAsk = {
+      id: 'ask-legacy-failed',
+      targetSeq: 1,
+      answerSeq: 2,
+      requesterId: 'wg',
+      requesterName: '娃哥',
+      status: 'failed',
+      webSearch: true,
+      modelLabel: 'gpt-6-luna',
+      errorMessage: 'Orca 模型池当前无可用模型',
+      attemptCount: 1,
+      canRetry: true,
+      canCancel: false,
+    }
+    vi.spyOn(im, 'messages').mockResolvedValue({
+      messages: [questionMsg, { ...aiMsg, body: 'AI 暂时未能回答：Orca 模型池当前无可用模型' }],
+      reactions: [],
+      attachments: [],
+      conversions: [],
+      aiAsks: [failedAsk],
+    })
+    const offlineMsg = '当前没有在线数字分身，请保持电脑端 WAO 在线并绑定分身后再使用'
+    const retrySpy = vi.spyOn(im, 'retryAiAsk')
+      .mockRejectedValueOnce(new Error(offlineMsg))
+      .mockResolvedValueOnce({
+        askId: 'dispatch-twin-1',
+        answerSeq: 3,
+        status: 'queued',
+        alreadyExists: false,
+        ask: {
+          ...failedAsk,
+          id: 'dispatch-twin-1',
+          answerSeq: 3,
+          status: 'queued',
+          modelLabel: '娃哥·分身',
+          canRetry: false,
+          canCancel: true,
+        },
+      })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.account = {
+      accountId: 'acc-1',
+      member: { id: 'wg', name: '娃哥', initial: '哥', color: '#4358d6', role: '管理员' },
+    } as typeof session.account
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/communication', name: 'communication', component: { template: '<div />' } }],
+    })
+    await router.push('/communication')
+
+    const wrapper = mount(RoomThread, {
+      props: { room, people, contacts: [], title: '娃弟', visible: true },
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          ContextActionMenu: { template: '<div />', methods: { close() {}, openAt() {} } },
+          ChatAvatarImage: true,
+          ChatRichEditor: true,
+          GroupConversationTabs: true,
+          GroupMembers: true,
+          GroupProfile: true,
+          GroupAvatar: true,
+          GroupBots: true,
+          ConversationDailyArchiveSettings: true,
+          WaterMessageEffect: true,
+          DirectRhythmBar: true,
+          DirectWaterStatus: true,
+          DirectReadyStatus: true,
+          WaoTimeStatusPill: true,
+          MessageReadReceipt: true,
+          ChatHistoryPanel: true,
+          ChatEmojiPicker: true,
+          ChatImageViewer: true,
+          ChatShareDialog: true,
+          ConfirmActionDialog: true,
+          SettingsDialogShell: true,
+        },
+      },
+    })
+
+    const vm = wrapper.vm as unknown as { reload?: () => Promise<void> }
+    await vm.reload?.()
+    await flushPromises()
+
+    // 历史失败 WAO AI 卡片不渲染模型选择下拉
+    expect(wrapper.find('[aria-label="切换问答模型"]').exists()).toBe(false)
+
+    // 第一次点击重试：无在线分身 → 清晰中文引导 toast
+    await wrapper.get('[data-seq="2"] button.im-ai-btn-primary').trigger('click')
+    await flushPromises()
+    expect(retrySpy).toHaveBeenNthCalledWith(1, 'r1', 'ask-legacy-failed')
+    expect(toastMock).toHaveBeenCalledWith(
+      offlineMsg,
+      'ri-error-warning-line',
+      expect.objectContaining({ tone: 'error' }),
+    )
+
+    // 第二次点击重试：分身在线 → 走数字分身中继成功
+    await wrapper.get('[data-seq="2"] button.im-ai-btn-primary').trigger('click')
+    await flushPromises()
+    expect(retrySpy).toHaveBeenNthCalledWith(2, 'r1', 'ask-legacy-failed')
+    expect(toastMock).toHaveBeenCalledWith('已转交数字分身重新回答', 'ri-sparkling-2-line')
   })
 })
