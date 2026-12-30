@@ -202,4 +202,22 @@ describe('AskAiModelPicker & Orca model pool UX', () => {
     expect(failWrapper.find('.im-ai-error').text()).toContain('已依次尝试 3 个可用模型')
     expect(failWrapper.find('.im-ai-error').text()).not.toContain('ChatGPT 登录')
   })
+
+  it('normalizes stale snapshot notice text to avoid mid-word wrapping', async () => {
+    vi.mocked(fetchAskAiModels).mockResolvedValue({
+      ...sampleCatalog,
+      healthy: false,
+      stale: true,
+      statusMessage: 'Orca 模型目录暂时无法刷新，当前展示最近可用快照（服务重启中）',
+    })
+    const wrapper = mount(AskAiModelPicker, { attachTo: document.body })
+    try {
+      await wrapper.get('.ask-model-trigger').trigger('click')
+      await flushPromises()
+      const notice = document.body.querySelector('.ask-model-notice')
+      expect(notice?.textContent).toContain('Orca 模型目录暂不可刷新，当前显示最近快照（服务重启中）')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
