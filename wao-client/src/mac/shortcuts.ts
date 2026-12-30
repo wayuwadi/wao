@@ -29,6 +29,8 @@ export const commands = [
   { id: "drawing", label: "画板（草图）", key: "wao-quick-drawing", fallback: "CommandOrControl+Shift+H" },
   { id: "vault", label: "密码本", key: "wao-quick-vault", fallback: "CommandOrControl+Shift+M" },
   { id: "calendar", label: "日程（日历）", key: "wao-quick-calendar", fallback: "CommandOrControl+Shift+R" },
+  { id: "home", label: "快速打开 WAO 首页", key: "wao-quick-home", fallback: "CommandOrControl+Shift+1" },
+  { id: "reading", label: "快速进入阅读状态", key: "wao-quick-reading", fallback: "CommandOrControl+Shift+2" },
   { id: "voice-recordings", label: "打开录音纪要", key: "wao-quick-voice", fallback: "CommandOrControl+Shift+Y" },
   { id: "screenshot", label: "屏幕截图", key: "wao-quick-screenshot", fallback: "F1" },
   { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "F3" },
@@ -457,4 +459,512 @@ export async function resetQuickOpenShortcutConfig(
   options?: { registerNative?: boolean },
 ): Promise<QuickOpenShortcutApplyResult> {
   return applyQuickOpenShortcutConfig(createDefaultQuickOpenConfig(), quick, options);
+}
+
+// ============================================================================
+// In-App Shortcuts (NEVER registered with OS-level global shortcut plugin)
+// ============================================================================
+
+export type DesktopShortcutScope = "global" | "chat_window";
+export type InAppShortcutId = "chat_latest";
+export type DesktopCustomShortcutId = "home" | "reading" | "chat_latest";
+
+export interface InAppShortcutDefinition {
+  readonly id: InAppShortcutId;
+  readonly label: string;
+  readonly description: string;
+  readonly scope: "chat_window";
+  readonly scopeLabel: string;
+  readonly storageKey: string;
+  readonly defaultShortcut: string;
+}
+
+export type InAppShortcutConfig = Record<InAppShortcutId, string>;
+
+export interface InAppShortcutApplyResult {
+  ok: boolean;
+  config: InAppShortcutConfig;
+  errors: Partial<Record<InAppShortcutId, string>>;
+  message: string;
+}
+
+export interface DesktopCustomShortcutDefinition {
+  readonly id: DesktopCustomShortcutId;
+  readonly label: string;
+  readonly description: string;
+  readonly scope: DesktopShortcutScope;
+  readonly scopeLabel: string;
+  readonly defaultShortcut: string;
+  readonly route?: string;
+}
+
+export interface DesktopCustomShortcutState extends DesktopCustomShortcutDefinition {
+  shortcut: string;
+  error?: string;
+}
+
+export interface DesktopCustomShortcutApplyResult {
+  ok: boolean;
+  items: DesktopCustomShortcutState[];
+  errors: Partial<Record<DesktopCustomShortcutId, string>>;
+  message: string;
+}
+
+export const IN_APP_SHORTCUTS_STORAGE_KEY = "wao-inapp-shortcuts-v1";
+export const IN_APP_SHORTCUTS_CHANGED_EVENT = "wao-in-app-shortcuts-changed";
+export const CHAT_LATEST_STORAGE_KEY = "wao-inapp-chat-latest";
+export const DEFAULT_CHAT_LATEST_SHORTCUT = "CommandOrControl+0";
+
+export const IN_APP_SHORTCUTS: readonly InAppShortcutDefinition[] = [
+  {
+    id: "chat_latest",
+    label: "聊天滚动到最新消息",
+    description: "在主窗口聊天页或独立聊天窗口内快速跳回最新消息，不占用其他应用快捷键",
+    scope: "chat_window",
+    scopeLabel: "仅聊天窗口内",
+    storageKey: CHAT_LATEST_STORAGE_KEY,
+    defaultShortcut: DEFAULT_CHAT_LATEST_SHORTCUT,
+  },
+] as const;
+
+export const DESKTOP_CUSTOM_SHORTCUTS: readonly DesktopCustomShortcutDefinition[] = [
+  {
+    id: "home",
+    label: "快速打开 WAO 首页",
+    description: "从任意应用唤起 WAO 主窗口并切换到首页",
+    scope: "global",
+    scopeLabel: "全局",
+    defaultShortcut: "CommandOrControl+Shift+1",
+    route: "/",
+  },
+  {
+    id: "reading",
+    label: "快速进入阅读状态",
+    description: "从任意应用唤起 WAO 主窗口并进入阅读书房",
+    scope: "global",
+    scopeLabel: "全局",
+    defaultShortcut: "CommandOrControl+Shift+2",
+    route: "/reading",
+  },
+  {
+    id: "chat_latest",
+    label: "聊天滚动到最新消息",
+    description: "在主窗口聊天页或独立聊天窗口内快速滚动到最新消息（仅聊天窗口内生效）",
+    scope: "chat_window",
+    scopeLabel: "仅聊天窗口内",
+    defaultShortcut: DEFAULT_CHAT_LATEST_SHORTCUT,
+  },
+] as const;
+
+const IN_APP_BY_ID = new Map<InAppShortcutId, InAppShortcutDefinition>(
+  IN_APP_SHORTCUTS.map((item) => [item.id, item]),
+);
+
+export function isInAppShortcutId(value: string): value is InAppShortcutId {
+  return IN_APP_BY_ID.has(value as InAppShortcutId);
+}
+
+export function createDefaultInAppShortcutConfig(): InAppShortcutConfig {
+  return {
+    chat_latest: DEFAULT_CHAT_LATEST_SHORTCUT,
+  };
+}
+
+function safeReadStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* ignore storage write failure */
+  }
+}
+
+export function readInAppShortcutConfig(): InAppShortcutConfig {
+  const result = createDefaultInAppShortcutConfig();
+  let storedItems: Partial<Record<InAppShortcutId, string>> | null = null;
+  const rawJson = safeReadStorage(IN_APP_SHORTCUTS_STORAGE_KEY);
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as { items?: Record<string, unknown> };
+      if (parsed && typeof parsed === "object" && parsed.items && typeof parsed.items === "object") {
+        storedItems = {};
+        for (const def of IN_APP_SHORTCUTS) {
+          const val = parsed.items[def.id];
+          if (typeof val === "string") {
+            storedItems[def.id] = val;
+          }
+        }
+      }
+    } catch {
+      storedItems = null;
+    }
+  }
+
+  const globalOccupied = new Set(readShortcuts().map(shortcutBindingId).filter(Boolean));
+  const usedInApp = new Set<string>();
+
+  for (const def of IN_APP_SHORTCUTS) {
+    const raw =
+      storedItems && typeof storedItems[def.id] === "string"
+        ? storedItems[def.id]!
+        : safeReadStorage(def.storageKey);
+
+    if (raw !== null && raw !== undefined) {
+      const trimmed = raw.trim();
+      if (trimmed === "") {
+        result[def.id] = "";
+        continue;
+      }
+      const check = validateQuickOpenShortcut(trimmed);
+      if (check.valid) {
+        result[def.id] = check.normalized;
+        usedInApp.add(shortcutBindingId(check.normalized));
+        continue;
+      }
+    }
+
+    const defBind = shortcutBindingId(def.defaultShortcut);
+    if (defBind && !globalOccupied.has(defBind) && !usedInApp.has(defBind)) {
+      result[def.id] = def.defaultShortcut;
+      usedInApp.add(defBind);
+    } else {
+      result[def.id] = "";
+    }
+  }
+  return result;
+}
+
+export function writeInAppShortcutConfig(config: InAppShortcutConfig): void {
+  const payload = {
+    version: 1,
+    items: {
+      chat_latest: config.chat_latest,
+    },
+  };
+  safeWriteStorage(IN_APP_SHORTCUTS_STORAGE_KEY, JSON.stringify(payload));
+  for (const def of IN_APP_SHORTCUTS) {
+    safeWriteStorage(def.storageKey, config[def.id] ?? "");
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(IN_APP_SHORTCUTS_CHANGED_EVENT, {
+        detail: { ...payload.items },
+      }),
+    );
+  }
+}
+
+export function applyInAppShortcutConfig(
+  nextConfig: Partial<InAppShortcutConfig>,
+): InAppShortcutApplyResult {
+  const current = readInAppShortcutConfig();
+  const candidate: InAppShortcutConfig = { ...current };
+  const errors: Partial<Record<InAppShortcutId, string>> = {};
+
+  for (const def of IN_APP_SHORTCUTS) {
+    if (!(def.id in nextConfig)) continue;
+    const raw = nextConfig[def.id] ?? "";
+    const check = validateQuickOpenShortcut(raw);
+    if (!check.valid) {
+      errors[def.id] = check.error;
+    } else {
+      candidate[def.id] = check.normalized;
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return {
+      ok: false,
+      config: current,
+      errors,
+      message: Object.values(errors).join("；"),
+    };
+  }
+
+  // Check conflicts against active OS-global shortcuts and sibling in-app shortcuts.
+  const globalKeys = readShortcuts();
+  const owners = new Map<string, { id: string; label: string }>();
+  commands.forEach((cmd, idx) => {
+    const key = globalKeys[idx] ?? "";
+    const bind = shortcutBindingId(key);
+    if (bind) owners.set(bind, { id: cmd.id, label: cmd.label });
+  });
+
+  for (const def of IN_APP_SHORTCUTS) {
+    const shortcut = candidate[def.id];
+    if (!shortcut) continue;
+    const bind = shortcutBindingId(shortcut);
+    const existing = owners.get(bind);
+    if (existing && existing.id !== def.id) {
+      const display = formatQuickOpenShortcutDisplay(shortcut);
+      errors[def.id] = `与「${existing.label}」快捷键（${display}）冲突`;
+    } else {
+      owners.set(bind, { id: def.id, label: def.label });
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return {
+      ok: false,
+      config: current,
+      errors,
+      message: Object.values(errors)[0] || "应用内快捷键存在冲突，未应用更改",
+    };
+  }
+
+  writeInAppShortcutConfig(candidate);
+  return {
+    ok: true,
+    config: candidate,
+    errors: {},
+    message: "",
+  };
+}
+
+export function resetInAppShortcutConfig(id?: InAppShortcutId): InAppShortcutApplyResult {
+  if (id) {
+    const def = IN_APP_BY_ID.get(id);
+    if (!def) {
+      const current = readInAppShortcutConfig();
+      return { ok: false, config: current, errors: {}, message: "未知的应用内快捷键" };
+    }
+    return applyInAppShortcutConfig({ [id]: def.defaultShortcut });
+  }
+  return applyInAppShortcutConfig(createDefaultInAppShortcutConfig());
+}
+
+/**
+ * Matches a DOM KeyboardEvent against an accelerator string (e.g. "CommandOrControl+0").
+ * Strictly ignores IME composition, repeated keydown, and already-prevented events.
+ */
+export function matchesShortcutKeyboardEvent(
+  event: KeyboardEvent,
+  accelerator: string,
+  isMac = true,
+): boolean {
+  if (
+    !accelerator ||
+    event.defaultPrevented ||
+    event.repeat ||
+    event.isComposing ||
+    event.keyCode === 229
+  ) {
+    return false;
+  }
+  const trimmed = accelerator.trim();
+  if (!trimmed) return false;
+  const parts = trimmed
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return false;
+
+  const key = parts.pop()!.toLowerCase();
+  let needMeta = false;
+  let needCtrl = false;
+  let needAlt = false;
+  let needShift = false;
+  for (const mod of parts) {
+    const lower = mod.toLowerCase();
+    if (lower === "commandorcontrol" || lower === "cmdorctrl") {
+      if (isMac) needMeta = true;
+      else needCtrl = true;
+    } else if (lower === "command" || lower === "cmd" || lower === "super" || lower === "meta") {
+      needMeta = true;
+    } else if (lower === "control" || lower === "ctrl") {
+      needCtrl = true;
+    } else if (lower === "alt" || lower === "option") {
+      needAlt = true;
+    } else if (lower === "shift") {
+      needShift = true;
+    } else {
+      return false;
+    }
+  }
+
+  if (!(needMeta || needCtrl || needAlt)) return false;
+  if (
+    Boolean(event.metaKey) !== needMeta ||
+    Boolean(event.ctrlKey) !== needCtrl ||
+    Boolean(event.altKey) !== needAlt ||
+    Boolean(event.shiftKey) !== needShift
+  ) {
+    return false;
+  }
+
+  const code = event.code || "";
+  if (/^[a-z]$/.test(key)) return code === `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key)) return code === `Digit${key}`;
+  if (key === "slash" || key === "/" || key === "?") return code === "Slash";
+  if (/^f([1-9]|1[0-9]|20)$/.test(key)) return code.toLowerCase() === key;
+  return false;
+}
+
+export function readDesktopCustomShortcutStates(
+  errors: Partial<Record<DesktopCustomShortcutId, string>> = {},
+): DesktopCustomShortcutState[] {
+  const globalKeys = readShortcuts();
+  const inApp = readInAppShortcutConfig();
+  return DESKTOP_CUSTOM_SHORTCUTS.map((def) => {
+    let shortcut = "";
+    if (def.scope === "chat_window") {
+      shortcut = inApp[def.id as InAppShortcutId] ?? "";
+    } else {
+      const idx = commands.findIndex((cmd) => cmd.id === def.id);
+      shortcut = idx >= 0 ? (globalKeys[idx] ?? "") : "";
+    }
+    return {
+      ...def,
+      shortcut,
+      ...(errors[def.id] ? { error: errors[def.id] } : {}),
+    };
+  });
+}
+
+export async function applyDesktopCustomShortcuts(
+  patch: Partial<Record<DesktopCustomShortcutId, string>>,
+  quick: (id: string) => void,
+  options?: { registerNative?: boolean },
+): Promise<DesktopCustomShortcutApplyResult> {
+  return serializeShortcutOp(async () => {
+    const wasPaused = recordingPaused;
+    const registerNative = options?.registerNative !== false;
+    const restorePausedIfNeeded = async () => {
+      if (!wasPaused) return;
+      setRecordingPausedFlag(false);
+      if (registerNative) {
+        await applyShortcutsDetailedUnlocked(readShortcuts(), quick);
+      }
+    };
+
+    const currentGlobal = readShortcuts();
+    const currentInApp = readInAppShortcutConfig();
+    const nextGlobal = [...currentGlobal];
+    const nextInApp: InAppShortcutConfig = { ...currentInApp };
+    const validationErrors: Partial<Record<DesktopCustomShortcutId, string>> = {};
+
+    for (const def of DESKTOP_CUSTOM_SHORTCUTS) {
+      if (!(def.id in patch)) continue;
+      const raw = patch[def.id] ?? "";
+      const check = validateQuickOpenShortcut(raw);
+      if (!check.valid) {
+        validationErrors[def.id] = check.error;
+        continue;
+      }
+      if (def.scope === "chat_window") {
+        nextInApp[def.id as InAppShortcutId] = check.normalized;
+      } else {
+        const idx = commands.findIndex((cmd) => cmd.id === def.id);
+        if (idx >= 0) nextGlobal[idx] = check.normalized;
+      }
+    }
+
+    if (Object.keys(validationErrors).length > 0) {
+      await restorePausedIfNeeded();
+      return {
+        ok: false,
+        items: readDesktopCustomShortcutStates(validationErrors),
+        errors: validationErrors,
+        message: Object.values(validationErrors).join("；"),
+      };
+    }
+
+    // Conflict check across ALL global shortcuts + in-app shortcuts.
+    const conflictErrors: Partial<Record<DesktopCustomShortcutId, string>> = {};
+    const owners = new Map<string, { id: string; label: string }>();
+    commands.forEach((cmd, idx) => {
+      const key = nextGlobal[idx] ?? "";
+      const bind = shortcutBindingId(key);
+      if (!bind) return;
+      const existing = owners.get(bind);
+      if (existing && existing.id !== cmd.id) {
+        const display = formatQuickOpenShortcutDisplay(key);
+        if (cmd.id === "home" || cmd.id === "reading") {
+          conflictErrors[cmd.id] = `与「${existing.label}」快捷键（${display}）冲突`;
+        }
+        if (existing.id === "home" || existing.id === "reading") {
+          conflictErrors[existing.id] = `与「${cmd.label}」快捷键（${display}）冲突`;
+        }
+      } else {
+        owners.set(bind, { id: cmd.id, label: cmd.label });
+      }
+    });
+    for (const def of IN_APP_SHORTCUTS) {
+      const key = nextInApp[def.id];
+      const bind = shortcutBindingId(key);
+      if (!bind) continue;
+      const existing = owners.get(bind);
+      if (existing && existing.id !== def.id) {
+        const display = formatQuickOpenShortcutDisplay(key);
+        conflictErrors[def.id] = `与「${existing.label}」快捷键（${display}）冲突`;
+        if (existing.id === "home" || existing.id === "reading") {
+          conflictErrors[existing.id] = `与「${def.label}」快捷键（${display}）冲突`;
+        }
+      } else {
+        owners.set(bind, { id: def.id, label: def.label });
+      }
+    }
+
+    if (Object.keys(conflictErrors).length > 0) {
+      await restorePausedIfNeeded();
+      return {
+        ok: false,
+        items: readDesktopCustomShortcutStates(conflictErrors),
+        errors: conflictErrors,
+        message: Object.values(conflictErrors)[0] || "快捷键存在冲突，未应用更改",
+      };
+    }
+
+    const globalChanged = nextGlobal.some((key, idx) => key !== currentGlobal[idx]);
+    const errors: Partial<Record<DesktopCustomShortcutId, string>> = {};
+    let message = "";
+
+    // Persist in-app shortcuts first (NEVER registered as OS-level global shortcuts).
+    if (nextInApp.chat_latest !== currentInApp.chat_latest || "chat_latest" in patch) {
+      writeInAppShortcutConfig(nextInApp);
+    }
+
+    if (globalChanged || wasPaused) {
+      if (registerNative) {
+        const detailed = await applyShortcutsDetailedUnlocked(nextGlobal, quick);
+        if (detailed.errorsById.home) errors.home = detailed.errorsById.home;
+        if (detailed.errorsById.reading) errors.reading = detailed.errorsById.reading;
+        message = detailed.message;
+      } else {
+        setRecordingPausedFlag(false);
+        for (const id of ["home", "reading"] as const) {
+          const idx = commands.findIndex((cmd) => cmd.id === id);
+          if (idx >= 0) safeWriteStorage(commands[idx]!.key, nextGlobal[idx] ?? "");
+        }
+      }
+    }
+
+    return {
+      ok: Object.keys(errors).length === 0 && !message,
+      items: readDesktopCustomShortcutStates(errors),
+      errors,
+      message,
+    };
+  });
+}
+
+export async function resetDesktopCustomShortcuts(
+  id: DesktopCustomShortcutId | undefined,
+  quick: (id: string) => void,
+  options?: { registerNative?: boolean },
+): Promise<DesktopCustomShortcutApplyResult> {
+  const patch: Partial<Record<DesktopCustomShortcutId, string>> = {};
+  for (const def of DESKTOP_CUSTOM_SHORTCUTS) {
+    if (!id || def.id === id) {
+      patch[def.id] = def.defaultShortcut;
+    }
+  }
+  return applyDesktopCustomShortcuts(patch, quick, options);
 }

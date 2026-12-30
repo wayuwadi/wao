@@ -24,6 +24,17 @@ import {
   setShortcutRecordingPaused,
   formatShortcutDisplay,
   shortcutFromKeyboardEvent,
+  IN_APP_SHORTCUTS,
+  IN_APP_SHORTCUTS_CHANGED_EVENT,
+  readInAppShortcutConfig,
+  applyInAppShortcutConfig,
+  resetInAppShortcutConfig,
+  matchesShortcutKeyboardEvent,
+  readDesktopCustomShortcutStates,
+  applyDesktopCustomShortcuts,
+  resetDesktopCustomShortcuts,
+  type DesktopCustomShortcutId,
+  type InAppShortcutId,
 } from "./shortcuts";
 import {
   getQuickOpenDefinition,
@@ -221,10 +232,15 @@ const recovery = ref(""),
 const backupStatus = ref("");
 const shortcutKeys = ref(readShortcuts());
 const shortcutStatus = ref("");
+const inAppShortcuts = ref(readInAppShortcutConfig());
+const inAppShortcutStatus = ref("");
 const bindingKeys = ref(false);
 const recordingShortcutId = ref<string | null>(null);
+const recordingInAppId = ref<InAppShortcutId | null>(null);
 const activeMainRoute = { module: null as string | null, path: "" };
 const inFlightQuickToggles = new Set<string>();
+const homeIndex = commands.findIndex((item) => item.id === "home");
+const readingIndex = commands.findIndex((item) => item.id === "reading");
 const triggerGlobalQuick = (id: string) => {
   void quick(id, { fromGlobalShortcut: true });
 };
@@ -263,15 +279,75 @@ function startShortcutRecord(id: string, event: MouseEvent) {
   if (isTauri()) void setShortcutRecordingPaused(true, triggerGlobalQuick, false);
 }
 function stopShortcutRecord() {
-  if (!recordingShortcutId.value && !isShortcutRecordingPaused()) return;
+  if (!recordingShortcutId.value && !recordingInAppId.value && !isShortcutRecordingPaused()) return;
   recordingShortcutId.value = null;
+  recordingInAppId.value = null;
   if (isTauri()) void setShortcutRecordingPaused(false, triggerGlobalQuick, import.meta.env.PROD);
 }
+function startInAppShortcutRecord(id: InAppShortcutId, event: MouseEvent) {
+  (event.currentTarget as HTMLButtonElement).focus();
+  recordingShortcutId.value = null;
+  recordingInAppId.value = id;
+  inAppShortcutStatus.value = "";
+  if (isTauri()) void setShortcutRecordingPaused(true, triggerGlobalQuick, false);
+}
+function recordInAppShortcutKey(id: InAppShortcutId, event: KeyboardEvent) {
+  if (recordingInAppId.value !== id || event.key === "Tab") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Escape") {
+    stopShortcutRecord();
+    return;
+  }
+  if (event.key === "Backspace" || event.key === "Delete") {
+    recordingInAppId.value = null;
+    applyInAppShortcutAndSync(id, "");
+    return;
+  }
+  const combo = shortcutFromKeyboardEvent(event);
+  if (!combo) {
+    inAppShortcutStatus.value = "请按住 ⌘、⌥ 或 ⌃ 再按一个字母、数字、/ 或功能键";
+    return;
+  }
+  recordingInAppId.value = null;
+  applyInAppShortcutAndSync(id, combo);
+}
+function applyInAppShortcutAndSync(id: InAppShortcutId, shortcut: string) {
+  const result = applyInAppShortcutConfig({ [id]: shortcut });
+  inAppShortcuts.value = result.config;
+  inAppShortcutStatus.value = result.ok
+    ? shortcut
+      ? "聊天窗口内快捷键已生效"
+      : "已停用该聊天窗口内快捷键"
+    : result.message || "应用内快捷键保存失败";
+  if (result.ok) syncQuickConfigToNative();
+  if (isTauri() && isShortcutRecordingPaused()) {
+    void setShortcutRecordingPaused(false, triggerGlobalQuick, import.meta.env.PROD);
+  }
+}
+function resetInAppShortcutAndSync(id: InAppShortcutId) {
+  const result = resetInAppShortcutConfig(id);
+  inAppShortcuts.value = result.config;
+  inAppShortcutStatus.value = result.ok
+    ? "已恢复默认聊天窗口内快捷键"
+    : result.message || "恢复默认失败";
+  if (result.ok) syncQuickConfigToNative();
+}
+async function restoreDefaultCommandShortcut(index: number) {
+  if (index < 0 || bindingKeys.value) return;
+  shortcutKeys.value[index] = commands[index]!.fallback;
+  await shortcuts();
+}
+async function disableCommandShortcut(index: number) {
+  if (index < 0 || bindingKeys.value) return;
+  shortcutKeys.value[index] = "";
+  await shortcuts();
+}
 function onShortcutWindowInterrupt() {
-  if (recordingShortcutId.value) stopShortcutRecord();
+  if (recordingShortcutId.value || recordingInAppId.value) stopShortcutRecord();
 }
 function onShortcutVisibilityChange() {
-  if (document.hidden && recordingShortcutId.value) stopShortcutRecord();
+  if (document.hidden && (recordingShortcutId.value || recordingInAppId.value)) stopShortcutRecord();
 }
 function recordShortcutKey(index: number, event: KeyboardEvent) {
   if (recordingShortcutId.value !== commands[index]?.id || event.key === "Tab") return;
@@ -1966,11 +2042,18 @@ if (!windows && typeof window !== "undefined") {
 }
 function syncQuickConfigToNative() {
   if (!isTauri()) return;
-  const items = readQuickOpenShortcutConfig();
+  const quickItems = readQuickOpenShortcutConfig();
+  const allKeys = readShortcuts();
+  const inApp = readInAppShortcutConfig();
+  const items = {
+    ...quickItems,
+    home: { shortcut: homeIndex >= 0 ? (allKeys[homeIndex] ?? "") : "", floating: false },
+    reading: { shortcut: readingIndex >= 0 ? (allKeys[readingIndex] ?? "") : "", floating: false },
+  };
   void invoke("workspace", {
     action: "quick_shortcut_config",
     profile: "",
-    args: { items },
+    args: { items, inApp },
   }).catch(() => {});
 }
 
@@ -2100,6 +2183,70 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     closeSettingsDialogIfIdle();
     window.dispatchEvent(new CustomEvent("wao-local-quick", { detail: { kind: "toggle-chat", floating: false } }));
     return;
+  }
+
+  // Handle desktop-shortcuts-v2 main-window global shortcuts: home (/) and reading (/reading).
+  if (kind === "home" || kind === "reading") {
+    if (updating.value) return;
+    if (fromGlobalShortcut) {
+      if (inFlightQuickToggles.has(kind)) return;
+      inFlightQuickToggles.add(kind);
+      if (typeof window !== "undefined") {
+        (window as Window & { __WAO_LAST_GLOBAL_SHORTCUT_AT__?: number }).__WAO_LAST_GLOBAL_SHORTCUT_AT__ = Date.now();
+      }
+    }
+    const targetRoute = kind === "home" ? "/" : "/reading";
+    const targetModule = kind === "home" ? "home" : "knowledge";
+    try {
+      if (!session.value) {
+        const w = getCurrentWindow();
+        await w.show();
+        await w.unminimize();
+        await w.setFocus();
+        return;
+      }
+      if (!windows && isTauri() && fromGlobalShortcut) {
+        const mainRoute = currentMainRouteForToggle();
+        const decision = await invoke<{ action?: string }>("workspace", {
+          action: "quick_main_toggle",
+          profile: "",
+          args: {
+            kind,
+            toggle: true,
+            settingsOpen: syncSettingsDialogOpenState(),
+            activeModule: mainRoute.module,
+            activePath: mainRoute.path,
+          },
+        }).catch(() => null);
+        if (decision?.action === "hidden" || decision?.action === "ignore") {
+          return;
+        }
+        if (decision?.action === "show") {
+          closeSettingsDialogIfIdle();
+          syncActiveModule({ module: targetModule, path: targetRoute });
+          window.dispatchEvent(
+            new CustomEvent("wao-local-quick", {
+              detail: { kind, route: targetRoute, floating: false },
+            }),
+          );
+          return;
+        }
+      }
+      const w = getCurrentWindow();
+      await w.show();
+      await w.unminimize();
+      await w.setFocus();
+      closeSettingsDialogIfIdle();
+      syncActiveModule({ module: targetModule, path: targetRoute });
+      window.dispatchEvent(
+        new CustomEvent("wao-local-quick", {
+          detail: { kind, route: targetRoute, floating: false },
+        }),
+      );
+      return;
+    } finally {
+      if (fromGlobalShortcut) inFlightQuickToggles.delete(kind);
+    }
   }
 
   // Handle the 7 configurable quick-open modules with dual-mode (floating vs main window) dispatch.
@@ -2401,6 +2548,67 @@ const quickShortcuts = {
     await setShortcutRecordingPaused(paused, triggerGlobalQuick, true);
   },
 };
+const desktopShortcuts = {
+  read() {
+    return readDesktopCustomShortcutStates();
+  },
+  async save(patch: Partial<Record<DesktopCustomShortcutId, string>>) {
+    if (bindingKeys.value) {
+      if (isTauri() && isShortcutRecordingPaused()) {
+        await setShortcutRecordingPaused(false, triggerGlobalQuick, true);
+      }
+      return {
+        ok: false,
+        items: readDesktopCustomShortcutStates(),
+        errors: {},
+        message: "正在应用快捷键，请稍后重试",
+      };
+    }
+    bindingKeys.value = true;
+    try {
+      const result = await applyDesktopCustomShortcuts(patch, triggerGlobalQuick, {
+        registerNative: isTauri(),
+      });
+      shortcutKeys.value = readShortcuts();
+      inAppShortcuts.value = readInAppShortcutConfig();
+      shortcutStatus.value = result.message || "快捷键已生效";
+      syncQuickConfigToNative();
+      return result;
+    } finally {
+      bindingKeys.value = false;
+    }
+  },
+  async reset(id?: DesktopCustomShortcutId) {
+    if (bindingKeys.value) {
+      if (isTauri() && isShortcutRecordingPaused()) {
+        await setShortcutRecordingPaused(false, triggerGlobalQuick, true);
+      }
+      return {
+        ok: false,
+        items: readDesktopCustomShortcutStates(),
+        errors: {},
+        message: "正在应用快捷键，请稍后重试",
+      };
+    }
+    bindingKeys.value = true;
+    try {
+      const result = await resetDesktopCustomShortcuts(id, triggerGlobalQuick, {
+        registerNative: isTauri(),
+      });
+      shortcutKeys.value = readShortcuts();
+      inAppShortcuts.value = readInAppShortcutConfig();
+      shortcutStatus.value = result.message || "快捷键已恢复默认并生效";
+      syncQuickConfigToNative();
+      return result;
+    } finally {
+      bindingKeys.value = false;
+    }
+  },
+  async setRecordingPaused(paused: boolean) {
+    if (!isTauri()) return;
+    await setShortcutRecordingPaused(paused, triggerGlobalQuick, true);
+  },
+};
 async function shortcuts() {
   if (bindingKeys.value) {
     if (isTauri() && isShortcutRecordingPaused()) {
@@ -2489,6 +2697,46 @@ function foregroundShotKey(event: KeyboardEvent) {
   event.stopPropagation();
   void quick(command.id);
 }
+function isMainChatViewActive(): boolean {
+  if (activeMainRoute.module === "communication") return true;
+  if (
+    activeMainRoute.path === "/communication" ||
+    activeMainRoute.path.startsWith("/communication/")
+  ) {
+    return true;
+  }
+  const livePath =
+    typeof window !== "undefined" && typeof window.location?.pathname === "string"
+      ? window.location.pathname
+      : "";
+  return livePath === "/communication" || livePath.startsWith("/communication/");
+}
+function handleInAppChatLatestKeydown(event: KeyboardEvent) {
+  if (
+    !session.value ||
+    updating.value ||
+    settings.value ||
+    recordingShortcutId.value !== null ||
+    recordingInAppId.value !== null ||
+    isShortcutRecordingPaused()
+  ) {
+    return;
+  }
+  if (!isMainChatViewActive()) return;
+  const combo = inAppShortcuts.value.chat_latest;
+  if (!combo || !matchesShortcutKeyboardEvent(event, combo, !windows)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  (window as Window & { waoPendingChatJumpLatest?: boolean }).waoPendingChatJumpLatest = true;
+  window.dispatchEvent(
+    new CustomEvent("wao-chat-jump-latest", {
+      detail: { source: "in-app-shortcut", id: "chat_latest" },
+    }),
+  );
+}
+function onInAppShortcutsExternalChange() {
+  inAppShortcuts.value = readInAppShortcutConfig();
+}
 function openSettings(event: KeyboardEvent) {
   if (event.code !== "Comma" || !event.ctrlKey || event.altKey || event.metaKey ||
       event.shiftKey || event.isComposing || !session.value || updating.value) return;
@@ -2546,7 +2794,9 @@ onBeforeUnmount(() => {
   releaseQuickNote()
   if (answer) finishDecision(false);
   window.removeEventListener("keydown", foregroundShotKey, true);
+  window.removeEventListener("keydown", handleInAppChatLatestKeydown, true);
   window.removeEventListener("keydown", openSettings, true);
+  window.removeEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, onInAppShortcutsExternalChange);
   window.removeEventListener("blur", onShortcutWindowInterrupt);
   window.removeEventListener("pagehide", onShortcutWindowInterrupt);
   document.removeEventListener("visibilitychange", onShortcutVisibilityChange);
@@ -2556,6 +2806,8 @@ onMounted(() => {
   window.addEventListener("blur", onShortcutWindowInterrupt);
   window.addEventListener("pagehide", onShortcutWindowInterrupt);
   document.addEventListener("visibilitychange", onShortcutVisibilityChange);
+  window.addEventListener("keydown", handleInAppChatLatestKeydown, true);
+  window.addEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, onInAppShortcutsExternalChange);
   if (windows) window.addEventListener("keydown", openSettings, true);
   if (!isTauri()) return;
   if (!windows) window.addEventListener("keydown", foregroundShotKey, true);
@@ -2957,6 +3209,7 @@ defineExpose({
   pinClipboard: pinDesktopClipboard,
   lookupSettings,
   quickShortcuts,
+  desktopShortcuts,
   syncAgyQuota: windows ? undefined : () => call("sync_agy_quota"),
   screenshotPermissions: getDesktopScreenshotPermissions,
   openScreenshotPermissions: openDesktopScreenshotPermissions,
@@ -3201,21 +3454,70 @@ defineExpose({
       <p v-if="windows">CommandOrControl 表示 Ctrl。</p>
       <p v-else>CommandOrControl 表示 ⌘，Alt 表示 ⌥，Shift 表示 ⇧。</p>
       <label class="shortcut-row" v-for="(command, index) in commands" :key="command.id">
-        <span>{{ command.label }}<small v-if="shortcutKeys[index]">（{{ displayShortcutKey(shortcutKeys[index]!) }}）</small></span>
+        <span>
+          {{ command.label }}
+          <span v-if="command.id === 'home' || command.id === 'reading'" class="shortcut-scope-badge">全局</span>
+          <small v-if="shortcutKeys[index]">（{{ displayShortcutKey(shortcutKeys[index]!) }}）</small>
+        </span>
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
-        <WaoButton
-          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'orca-needs-you' || command.id === 'voice-recordings')"
-          :disabled="bindingKeys"
-          @click="startShortcutRecord(command.id, $event)"
-          @keydown.capture="recordShortcutKey(index, $event)"
-          @blur="stopShortcutRecord"
-        >{{ recordingShortcutId === command.id ? "请按组合键 · Esc 取消" : "录制" }}</WaoButton>
+        <div
+          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'home' || command.id === 'reading' || command.id === 'orca-needs-you' || command.id === 'voice-recordings')"
+          class="shortcut-row-actions"
+        >
+          <WaoButton
+            :disabled="bindingKeys"
+            @click="startShortcutRecord(command.id, $event)"
+            @keydown.capture="recordShortcutKey(index, $event)"
+            @blur="stopShortcutRecord"
+          >{{ recordingShortcutId === command.id ? "请按组合键 · Esc 取消" : "录制" }}</WaoButton>
+          <WaoButton
+            v-if="command.id === 'home' || command.id === 'reading'"
+            :disabled="bindingKeys || shortcutKeys[index] === command.fallback"
+            @click="restoreDefaultCommandShortcut(index)"
+          >恢复默认</WaoButton>
+          <WaoButton
+            v-if="command.id === 'home' || command.id === 'reading'"
+            :disabled="bindingKeys || !shortcutKeys[index]"
+            @click="disableCommandShortcut(index)"
+          >停用</WaoButton>
+        </div>
       </label>
       <p v-if="!windows">F1 截图，F3 贴出选区或剪贴板。若功能键控制亮度或调度中心，请同时按住 fn。遇到冲突可退出占用的应用后重新应用。</p>
       <p v-if="!windows">Orca 待我决定默认使用 ⌘ ⇧ ?（CommandOrControl+Shift+Slash）。若被 macOS 帮助菜单搜索或其他应用占用，请在下方或此处改绑。</p>
       <p v-if="!windows">查词默认使用 ⌘ ⇧ C（CommandOrControl+Shift+C），支持跨应用选区查询与主窗口查询。首次读取其他应用选区需要辅助功能权限，无法读取时可直接粘贴。</p>
       <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
       <p role="status">{{ shortcutStatus }}</p>
+      <h4 class="shortcut-subhead">聊天窗口内快捷键（不注册系统全局快捷键）</h4>
+      <label class="shortcut-row" v-for="item in IN_APP_SHORTCUTS" :key="item.id">
+        <span>
+          {{ item.label }}
+          <span class="shortcut-scope-badge is-inapp">{{ item.scopeLabel }}</span>
+          <small v-if="inAppShortcuts[item.id]">（{{ displayShortcutKey(inAppShortcuts[item.id]) }}）</small>
+        </span>
+        <input
+          :value="inAppShortcuts[item.id]"
+          :disabled="bindingKeys"
+          :placeholder="item.defaultShortcut"
+          @change="applyInAppShortcutAndSync(item.id, ($event.target as HTMLInputElement).value.trim())"
+        />
+        <div class="shortcut-row-actions">
+          <WaoButton
+            :disabled="bindingKeys"
+            @click="startInAppShortcutRecord(item.id, $event)"
+            @keydown.capture="recordInAppShortcutKey(item.id, $event)"
+            @blur="stopShortcutRecord"
+          >{{ recordingInAppId === item.id ? "请按组合键 · Esc 取消" : "录制" }}</WaoButton>
+          <WaoButton
+            :disabled="bindingKeys || inAppShortcuts[item.id] === item.defaultShortcut"
+            @click="resetInAppShortcutAndSync(item.id)"
+          >恢复默认</WaoButton>
+          <WaoButton
+            :disabled="bindingKeys || !inAppShortcuts[item.id]"
+            @click="applyInAppShortcutAndSync(item.id, '')"
+          >停用</WaoButton>
+        </div>
+      </label>
+      <p v-if="inAppShortcutStatus" role="status">{{ inAppShortcutStatus }}</p>
       <template v-if="!windows && orcaIndex >= 0">
         <h3 data-mac-setting="mac-orca" tabindex="-1">Orca 待我决定</h3>
         <p>
@@ -3467,6 +3769,28 @@ defineExpose({
   margin-block: var(--wao-space-1);
 }
 .shortcut-row input { min-width: 0; }
+.shortcut-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shortcut-subhead {
+  margin-block: var(--wao-space-2) var(--wao-space-1);
+  font-size: 0.92rem;
+}
+.shortcut-scope-badge {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  background: var(--wao-surface-subtle, rgba(67, 88, 214, 0.12));
+  color: var(--wao-text-secondary);
+}
+.shortcut-scope-badge.is-inapp {
+  background: rgba(16, 185, 129, 0.14);
+}
 .shot-perm-actions {
   display: flex;
   flex-wrap: wrap;
