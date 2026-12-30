@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Static lexical and contract tests for Windows2 auto-deploy & monitoring PowerShell scripts."""
+"""Static lexical, contract, and PowerShell 5.1 behavioral tests for Windows2 auto-deploy scripts."""
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,6 +16,16 @@ INSTALLER = ROOT / 'deploy/scripts/install-windows-main-autodeploy-task.ps1'
 OPERATIONS = ROOT / 'deploy/scripts/watch-windows-operations.ps1'
 BUILD_DEPLOY = ROOT / 'deploy/jenkins/windows-build-deploy.ps1'
 EXAMPLE_CONFIG = ROOT / 'deploy/scripts/windows-main-autodeploy.config.example.json'
+WAO_WEB_PACKAGE = ROOT / 'wao-web/package.json'
+
+
+def find_windows_powershell():
+    if os.name != 'nt':
+        return None
+    system_ps = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    if system_ps.is_file():
+        return str(system_ps)
+    return shutil.which('powershell.exe')
 
 
 def scan_powershell(text):
@@ -126,8 +141,12 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
             with self.subTest(script=path.name):
                 content = self.read_utf8(path)
                 bare = scan_powershell(content)
-                for forbidden in ('??', '&&', '||', '-AsHashtable'):
+                for forbidden in ('??=', '??', '&&', '||', '-AsHashtable'):
                     self.assertNotIn(forbidden, bare, f'{path.name} uses PS7-only token {forbidden}')
+                self.assertIsNone(
+                    re.search(r'(?<!\$)\?\s+[^=\r\n]+\s+:', bare),
+                    f'{path.name} must not use PS7 ternary ? : syntax',
+                )
                 self.assertIsNone(
                     re.search(r'https://(?:open\.)?(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/[0-9a-fA-F-]{36}', content),
                     f'{path.name} must not contain Feishu webhook credentials',
@@ -146,6 +165,7 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
         ):
             self.assertIn(key, cfg)
         self.assertEqual('', cfg['gitProxy'])
+        self.assertEqual(20, cfg['debounceSeconds'])
         self.assertIn('deploy/ai-runner/', cfg['deployablePaths'])
         self.assertNotIn('open.feishu.cn', raw)
         self.assertNotIn('password', raw.lower())
@@ -156,6 +176,10 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
         for required in (
             '[switch]$RunOnce',
             '[switch]$DryRun',
+            '[switch]$SkipDebounce',
+            "Get-Prop $config 'debounceSeconds' 20",
+            '(-not $SkipDebounce) -and ($debounceElapsed -lt $debounceSeconds)',
+            '-SkipDebounce:$SkipDebounce',
             'autodeploy.lock',
             'autodeploy-state.json',
             "'http.proxy=' + $GitProxy",
@@ -174,6 +198,7 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
             'FAILURE',
         ):
             self.assertIn(required, text)
+        self.assertNotIn("Get-Prop $config 'debounceSeconds' 120", text)
         # Ensure daemon never sets global HTTP_PROXY / HTTPS_PROXY env vars.
         self.assertNotRegex(text, r'\$env:HTTP_PROXY\s*=')
         self.assertNotRegex(text, r'\$env:HTTPS_PROXY\s*=')
@@ -184,6 +209,7 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
         text = self.read_utf8(INSTALLER)
         for required in (
             "TaskName = 'WAO-Main-AutoDeploy'",
+            '[ValidateRange(1,60)][int]$IntervalMinutes = 2',
             'NT AUTHORITY\\SYSTEM',
             '-LogonType ServiceAccount',
             '-LogonType S4U',
@@ -192,6 +218,7 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
             'MultipleInstances IgnoreNew',
         ):
             self.assertIn(required, text)
+        self.assertNotIn('$IntervalMinutes = 5', text)
         self.assertNotIn('-LogonType Interactive', text)
 
     def test_operations_monitor_contracts(self):
@@ -223,6 +250,266 @@ class WindowsAutodeployScriptsTest(unittest.TestCase):
         self.assertIn('deploy/ai-runner/wao-ai-runner.py', text)
         self.assertIn('AddMinutes($DeployTimeoutMinutes)', text)
         self.assertNotIn('AddMinutes(6)', text)
+
+    def test_windows_build_deploy_incremental_reuse_and_fallback_contracts(self):
+        text = self.read_utf8(BUILD_DEPLOY)
+        for required in (
+            'function Test-PreviousBackendReusable',
+            'function Get-VerifiedPreviousPrefixFiles',
+            'function Copy-VerifiedRelativeFiles',
+            '$prevFiles.PSObject.Properties',
+            'if($verified.Count -eq 0){return $null}',
+            '-- wao-server wao-gateway pom.xml deploy/ai-runner/wao-ai-runner.py',
+            '-- wao-game',
+            '-- wao-web',
+            "-Prefix 'games/'",
+            "-Prefix 'web/'",
+            'skipping mvn clean verify',
+            'skipping npm ci and game builds',
+            'skipping install, tests and build',
+            'falling back to full backend build',
+            'falling back to full wao-game build',
+            'falling back to full wao-web build',
+            "javaTests='passed'",
+            "source='GitHub main'",
+            'backendSha=$backendSha',
+            'backendChanged=$backendChanged',
+            'V33__task_completed_at_and_webhook_switch.sql',
+        ):
+            self.assertIn(required, text)
+
+    def test_windows_build_deploy_lockfile_cache_contracts(self):
+        text = self.read_utf8(BUILD_DEPLOY)
+        for required in (
+            'function Get-ComponentLockHash',
+            'function Ensure-NodeModules',
+            'package-lock.json',
+            'scripts/patch-excalidraw-text.mjs',
+            '.wao-lock-sha256',
+            "'--prefer-offline'",
+            "'--registry=https://registry.npmmirror.com'",
+            '"--cache=$NpmCacheDir"',
+            "'--no-audit'",
+            "'--no-fund'",
+        ):
+            self.assertIn(required, text)
+
+    def test_windows_build_deploy_parallel_web_gate_and_timing_contracts(self):
+        text = self.read_utf8(BUILD_DEPLOY)
+        for required in (
+            "$env:UV_THREADPOOL_SIZE='4'",
+            'function Get-MergedVitestArguments',
+            'function Invoke-ParallelNodeTasks',
+            "@('test:stability','test:resources','test:task-experience')",
+            'node_modules/vitest/vitest.mjs',
+            'node_modules/vue-tsc/bin/vue-tsc.js',
+            'node_modules/vite/bin/vite.js',
+            'Start-Process',
+            '-RedirectStandardOutput',
+            '-RedirectStandardError',
+            '[void]$proc.Handle',
+            '$item.proc.WaitForExit()',
+            'wao-web parallel gate failed:',
+            'Stage timing summary: backend={0} ({1}s), game={2} ({3}s), web={4} ({5}s), total={6}s',
+            "if($backendChanged){'rebuilt'}else{'reused'}",
+            "if($gameChanged){'rebuilt'}else{'reused'}",
+            "if($webChanged){'rebuilt'}else{'reused'}",
+        ):
+            self.assertIn(required, text)
+
+        pkg = json.loads(self.read_utf8(WAO_WEB_PACKAGE))
+        scripts = pkg['scripts']
+        for name in ('test:stability', 'test:resources', 'test:task-experience'):
+            self.assertIn(name, scripts)
+            self.assertTrue(scripts[name].startswith('vitest run '), f'{name} must start with vitest run')
+
+    def test_powershell_51_ast_parse_on_windows(self):
+        ps = find_windows_powershell()
+        if not ps:
+            self.skipTest('Windows PowerShell 5.1 not available on this platform')
+        scripts = [str(BUILD_DEPLOY), str(AUTODEPLOY), str(INSTALLER)]
+        ps_code = (
+            "$ErrorActionPreference='Stop'; "
+            "$files = @(" + ",".join(f"'{p}'" for p in scripts) + "); "
+            "foreach ($f in $files) { "
+            "  $tokens = $null; $errors = $null; "
+            "  [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$tokens, [ref]$errors); "
+            "  if ($errors -and $errors.Count -gt 0) { "
+            "    $msg = ($errors | ForEach-Object { $_.ToString() }) -join '; '; "
+            "    throw ('Parse error in ' + $f + ': ' + $msg) "
+            "  } "
+            "}"
+        )
+        proc = subprocess.run([ps, '-NoProfile', '-Command', ps_code], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f'AST parse failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}')
+
+    def test_windows_build_deploy_helpers_behavioral_on_windows(self):
+        ps = find_windows_powershell()
+        if not ps:
+            self.skipTest('Windows PowerShell 5.1 not available on this platform')
+
+        text = self.read_utf8(BUILD_DEPLOY)
+        # Extract helper function definitions before the main try block.
+        marker = '\ntry {'
+        idx = text.find(marker)
+        self.assertGreater(idx, 0, 'Expected main try block in windows-build-deploy.ps1')
+        helpers_start = text.find('function Get-Prop(')
+        self.assertGreater(helpers_start, 0)
+        helpers_code = text[helpers_start:idx]
+
+        pkg = json.loads(self.read_utf8(WAO_WEB_PACKAGE))
+        expected_specs = []
+        for name in ('test:stability', 'test:resources', 'test:task-experience'):
+            for tok in pkg['scripts'][name].split()[2:]:
+                if not tok.startswith('-') and tok not in expected_specs:
+                    expected_specs.append(tok)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            helpers_file = tmp_path / 'helpers.ps1'
+            helpers_file.write_text(helpers_code, encoding='utf-8')
+
+            # Build fake previous release directory with valid & invalid cases.
+            prev_id = 'a' * 40 + '-20261230000000000'
+            rel_dir = tmp_path / 'base' / 'releases' / prev_id
+            files_content = {
+                'server.jar': b'fake-server-jar',
+                'gateway.jar': b'fake-gateway-jar',
+                'web/index.html': b'<html>web</html>',
+                'web/edge-bootstrap.js': b'console.log(1)',
+                'games/dino/index.html': b'dino',
+                'games/rift/index.html': b'rift',
+                'games/starfield/index.html': b'starfield',
+                'games/beasts/index.html': b'beasts',
+                'games/camp/index.html': b'camp',
+            }
+            hashes = {}
+            for rel, data in files_content.items():
+                p = rel_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+                hashes[rel] = hashlib.sha256(data).hexdigest().upper()
+
+            prev_manifest = {
+                'id': prev_id,
+                'sha': 'a' * 40,
+                'serverHash': hashes['server.jar'],
+                'gatewayHash': hashes['gateway.jar'],
+                'files': hashes,
+            }
+            (tmp_path / 'prev_ok.json').write_text(json.dumps(prev_manifest), encoding='utf-8')
+
+            prev_empty_games = {
+                **prev_manifest,
+                'files': {k: v for k, v in hashes.items() if not k.startswith('games/')},
+            }
+            (tmp_path / 'prev_empty_games.json').write_text(json.dumps(prev_empty_games), encoding='utf-8')
+
+            prev_empty_web = {
+                **prev_manifest,
+                'files': {k: v for k, v in hashes.items() if not k.startswith('web/')},
+            }
+            (tmp_path / 'prev_empty_web.json').write_text(json.dumps(prev_empty_web), encoding='utf-8')
+
+            prev_bad_hash = {
+                **prev_manifest,
+                'serverHash': '0' * 64,
+                'files': {**hashes, 'web/index.html': '0' * 64},
+            }
+            (tmp_path / 'prev_bad_hash.json').write_text(json.dumps(prev_bad_hash), encoding='utf-8')
+
+            # Fake lockfile + patch script for lock hash test.
+            web_dir = tmp_path / 'wao-web'
+            (web_dir / 'scripts').mkdir(parents=True)
+            (web_dir / 'package-lock.json').write_text('{"lock":1}', encoding='utf-8')
+            (web_dir / 'scripts' / 'patch-excalidraw-text.mjs').write_text('// patch v1', encoding='utf-8')
+
+            driver = tmp_path / 'driver.ps1'
+            driver.write_text(
+                f"""$ErrorActionPreference = 'Stop'
+. '{helpers_file}'
+$baseDir = '{tmp_path / 'base'}'
+$prevOk = Get-Content -LiteralPath '{tmp_path / 'prev_ok.json'}' -Raw | ConvertFrom-Json
+$prevEmptyGames = Get-Content -LiteralPath '{tmp_path / 'prev_empty_games.json'}' -Raw | ConvertFrom-Json
+$prevEmptyWeb = Get-Content -LiteralPath '{tmp_path / 'prev_empty_web.json'}' -Raw | ConvertFrom-Json
+$prevBad = Get-Content -LiteralPath '{tmp_path / 'prev_bad_hash.json'}' -Raw | ConvertFrom-Json
+
+$reqGames = @('games/dino/index.html','games/rift/index.html','games/starfield/index.html','games/beasts/index.html','games/camp/index.html')
+$reqWeb = @('web/index.html','web/edge-bootstrap.js')
+
+$backendOk = Test-PreviousBackendReusable -BaseDir $baseDir -Previous $prevOk
+$backendBad = Test-PreviousBackendReusable -BaseDir $baseDir -Previous $prevBad
+$backendMissing = Test-PreviousBackendReusable -BaseDir $baseDir -Previous ([pscustomobject]@{{}})
+
+$gamesOk = Get-VerifiedPreviousPrefixFiles -BaseDir $baseDir -Previous $prevOk -Prefix 'games/' -RequiredFiles $reqGames
+$gamesEmpty = Get-VerifiedPreviousPrefixFiles -BaseDir $baseDir -Previous $prevEmptyGames -Prefix 'games/' -RequiredFiles $reqGames
+$webOk = Get-VerifiedPreviousPrefixFiles -BaseDir $baseDir -Previous $prevOk -Prefix 'web/' -RequiredFiles $reqWeb
+$webEmpty = Get-VerifiedPreviousPrefixFiles -BaseDir $baseDir -Previous $prevEmptyWeb -Prefix 'web/' -RequiredFiles $reqWeb
+$webBad = Get-VerifiedPreviousPrefixFiles -BaseDir $baseDir -Previous $prevBad -Prefix 'web/' -RequiredFiles $reqWeb
+
+$hash1 = Get-ComponentLockHash -ComponentDir '{web_dir}' -ComponentName 'wao-web'
+[IO.File]::WriteAllText('{web_dir / 'scripts' / 'patch-excalidraw-text.mjs'}', '// patch v2')
+$hash2 = Get-ComponentLockHash -ComponentDir '{web_dir}' -ComponentName 'wao-web'
+
+$vitestArgs = Get-MergedVitestArguments '{WAO_WEB_PACKAGE}'
+
+# Test parallel runner failure blocking using powershell.exe as dummy executable.
+$parallelPassed = $false
+Invoke-ParallelNodeTasks -WorkingDirectory '{tmp_path}' -NodeExe '{ps}' -Tasks @(
+  @{{ name='ok1'; args=@('-NoProfile','-Command','exit 0') }},
+  @{{ name='ok2'; args=@('-NoProfile','-Command','exit 0') }}
+)
+$parallelPassed = $true
+
+$parallelBlocked = $false
+try {{
+  Invoke-ParallelNodeTasks -WorkingDirectory '{tmp_path}' -NodeExe '{ps}' -Tasks @(
+    @{{ name='ok1'; args=@('-NoProfile','-Command','exit 0') }},
+    @{{ name='fail1'; args=@('-NoProfile','-Command','Write-Error boom; exit 7') }}
+  )
+}} catch {{
+  if ($_.Exception.Message -like '*fail1(7)*') {{ $parallelBlocked = $true }}
+}}
+
+[pscustomobject]@{{
+  backendOk = $backendOk
+  backendBad = $backendBad
+  backendMissing = $backendMissing
+  gamesOkCount = if ($null -eq $gamesOk) {{ 0 }} else {{ $gamesOk.Count }}
+  gamesEmptyNull = ($null -eq $gamesEmpty)
+  webOkCount = if ($null -eq $webOk) {{ 0 }} else {{ $webOk.Count }}
+  webEmptyNull = ($null -eq $webEmpty)
+  webBadNull = ($null -eq $webBad)
+  lockHashChangedOnPatch = ($hash1 -ne $hash2)
+  vitestArgs = $vitestArgs
+  parallelPassed = $parallelPassed
+  parallelBlocked = $parallelBlocked
+}} | ConvertTo-Json -Depth 5 -Compress
+""",
+                encoding='utf-8',
+            )
+            proc = subprocess.run([ps, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(driver)], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f'Behavioral test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}')
+            # Last line of stdout is our JSON object.
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            result = json.loads(lines[-1])
+            self.assertTrue(result['backendOk'])
+            self.assertFalse(result['backendBad'])
+            self.assertFalse(result['backendMissing'])
+            self.assertEqual(5, result['gamesOkCount'])
+            self.assertTrue(result['gamesEmptyNull'])
+            self.assertEqual(2, result['webOkCount'])
+            self.assertTrue(result['webEmptyNull'])
+            self.assertTrue(result['webBadNull'])
+            self.assertTrue(result['lockHashChangedOnPatch'])
+            self.assertTrue(result['parallelPassed'])
+            self.assertTrue(result['parallelBlocked'])
+
+            vitest_args = result['vitestArgs']
+            self.assertEqual(['node_modules/vitest/vitest.mjs', 'run'], vitest_args[:2])
+            self.assertIn('--maxWorkers=2', vitest_args)
+            for spec in expected_specs:
+                self.assertIn(spec, vitest_args)
 
 
 if __name__ == '__main__':

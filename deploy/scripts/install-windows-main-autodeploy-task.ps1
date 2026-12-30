@@ -1,7 +1,7 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$ConfigPath,
     [string]$TaskName = 'WAO-Main-AutoDeploy',
-    [ValidateRange(1,60)][int]$IntervalMinutes = 5,
+    [ValidateRange(1,60)][int]$IntervalMinutes = 2,
     [ValidateRange(5,120)][int]$ExecutionTimeLimitMinutes = 45,
     [string]$RunAsUser = '',
     [string]$InstallDirectory = '',
