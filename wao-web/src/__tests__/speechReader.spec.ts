@@ -169,11 +169,26 @@ describe('合规语音朗读引擎与悬浮迷你播放器', () => {
     const bar = document.body.querySelector('[data-testid="speech-mini-bar"]')
     expect(bar).not.toBeNull()
 
-    // 展开语音/倍速/定时关闭 Popover 并选择 2.0× 与 30分
+    // 展开语音/倍速/定时关闭 Popover，验证去工程词标题、无原生 select、自绘语音列表可切换，以及选择 2.0× 与 30分
     const trigger = document.body.querySelector<HTMLButtonElement>('[data-testid="speech-controls-trigger"]')!
     trigger.click()
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="speech-controls-popover"]')).not.toBeNull()
+    const popoverEl = document.body.querySelector('[data-testid="speech-controls-popover"]')
+    expect(popoverEl).not.toBeNull()
+    expect(popoverEl!.textContent).toContain('语音朗读设置')
+    expect(popoverEl!.textContent).not.toContain('合规')
+    expect(popoverEl!.querySelector('select')).toBeNull()
+
+    const voiceTrigger = document.body.querySelector<HTMLButtonElement>('[data-testid="speech-voice-trigger"]')!
+    expect(voiceTrigger.textContent).toContain('晓晓')
+    voiceTrigger.click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="speech-voice-list"]')).not.toBeNull()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="speech-voice-opt-zh-basic"]')?.click()
+    await flushPromises()
+    expect(speech.selectedVoiceURI).toBe('zh-basic')
+    expect(document.body.querySelector('[data-testid="speech-voice-list"]')).toBeNull()
+
     document.body.querySelector<HTMLButtonElement>('[data-testid="speech-rate-opt-2"]')?.click()
     document.body.querySelector<HTMLButtonElement>('[data-testid="speech-sleep-opt-30"]')?.click()
     await flushPromises()

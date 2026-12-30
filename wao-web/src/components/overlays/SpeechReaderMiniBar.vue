@@ -9,6 +9,7 @@ import {
   useSpeechReaderStore,
   type SleepTimerMinutes,
   type SpeechRate,
+  type SpeechVoiceOption,
 } from '@/stores/speechReader'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
 
@@ -16,12 +17,65 @@ const speech = useSpeechReaderStore()
 const router = useRouter()
 
 const controlsOpen = ref(false)
+const voiceListOpen = ref(false)
 const controlsBtnRef = ref<HTMLElement | null>(null)
 
 const chineseVoices = computed(() => speech.voices.filter(v => v.isChinese))
 const otherVoices = computed(() => speech.voices.filter(v => !v.isChinese))
 
 const progressPercent = computed(() => `${Math.round(speech.progressRatio * 100)}%`)
+
+const KNOWN_VOICE_LABELS: Array<[RegExp, string]> = [
+  [/xiaoxiao/i, '晓晓 · 自然女声'],
+  [/yunxi/i, '云希 · 自然男声'],
+  [/yunyang/i, '云扬 · 沉稳男声'],
+  [/xiaoyi/i, '晓伊 · 温和女声'],
+  [/yunjian/i, '云健 · 朗润男声'],
+  [/ting[\s-]*ting/i, '婷婷 · 清晰女声'],
+  [/meijia/i, '美佳 · 柔和女声'],
+  [/sinji/i, '善怡 · 温和女声'],
+  [/yaoyao/i, '瑶瑶 · 清晰女声'],
+  [/huihui/i, '慧慧 · 经典女声'],
+  [/kangkang/i, '康康 · 经典男声'],
+]
+
+function formatVoiceDisplayName(voice: SpeechVoiceOption): string {
+  const rawName = (voice.name || '').trim()
+  for (const [pattern, friendly] of KNOWN_VOICE_LABELS) {
+    if (pattern.test(rawName)) return friendly
+  }
+  const cleaned = rawName
+    .replace(/^(?:Microsoft|Google|Apple)\s+/i, '')
+    .replace(/\bOnline\s*\(Natural\)/gi, '')
+    .replace(/\(Natural\)/gi, '')
+    .replace(/\s*-\s*Chinese\s*\([^)]*\)/gi, '')
+    .replace(/\s*\((?:zh[-_][A-Za-z]+|Chinese[^)]*)\)/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return cleaned || rawName || '系统默认中文语音'
+}
+
+function formatVoiceRegionTag(voice: SpeechVoiceOption): string {
+  const lang = (voice.lang || '').toLowerCase()
+  if (lang === 'zh-cn' || lang === 'zh_cn' || lang.startsWith('zh-hans')) return '普通话'
+  if (lang === 'zh-hk' || lang.startsWith('zh-yue')) return '粤语'
+  if (lang === 'zh-tw' || lang.startsWith('zh-hant')) return '国语'
+  if (lang.startsWith('zh')) return '中文'
+  return voice.lang || '其他'
+}
+
+const currentVoiceOption = computed<SpeechVoiceOption | null>(() => {
+  if (!speech.voices.length) return null
+  return speech.voices.find(v => v.voiceURI === speech.selectedVoiceURI) ?? speech.voices[0] ?? null
+})
+
+const currentVoiceDisplayName = computed(() =>
+  currentVoiceOption.value ? formatVoiceDisplayName(currentVoiceOption.value) : '系统默认中文语音',
+)
+
+const currentVoiceRegion = computed(() =>
+  currentVoiceOption.value ? formatVoiceRegionTag(currentVoiceOption.value) : '普通话',
+)
 
 const subtitleText = computed(() => {
   if (speech.isUnsupported) {
@@ -47,11 +101,25 @@ function sleepLabel(mins: SleepTimerMinutes): string {
   return mins === 0 ? '关' : `${mins}分`
 }
 
+function closeControls() {
+  controlsOpen.value = false
+  voiceListOpen.value = false
+}
+
 function toggleControls() {
   if (!controlsOpen.value) {
     speech.refreshVoices()
+    controlsOpen.value = true
+  } else {
+    closeControls()
   }
-  controlsOpen.value = !controlsOpen.value
+}
+
+function toggleVoiceList() {
+  if (!voiceListOpen.value) {
+    speech.refreshVoices()
+  }
+  voiceListOpen.value = !voiceListOpen.value
 }
 
 function openSourceRoute() {
@@ -59,9 +127,9 @@ function openSourceRoute() {
   void router.push(speech.sourceRoute)
 }
 
-function onSelectVoice(event: Event) {
-  const target = event.target as HTMLSelectElement
-  speech.setVoice(target.value)
+function onPickVoice(voiceURI: string) {
+  speech.setVoice(voiceURI)
+  voiceListOpen.value = false
 }
 
 function onPickRate(nextRate: SpeechRate) {
@@ -83,7 +151,7 @@ onMounted(() => {
       v-if="speech.active"
       class="speech-mini-host"
       role="region"
-      aria-label="合规语音朗读播放器"
+      aria-label="语音朗读播放器"
       data-testid="speech-mini-bar"
     >
       <div class="speech-mini-bar" :class="{ 'is-unsupported': speech.isUnsupported }">
@@ -189,7 +257,7 @@ onMounted(() => {
             aria-label="停止并关闭朗读播放器"
             title="停止并关闭"
             data-testid="speech-stop-btn"
-            @click="controlsOpen = false; speech.stop()"
+            @click="closeControls(); speech.stop()"
           >
             <i class="ri-close-line" aria-hidden="true" />
           </button>
@@ -201,45 +269,104 @@ onMounted(() => {
         :anchor="controlsBtnRef"
         width="340px"
         :above="true"
-        :offset="20"
-        aria-label="语音朗读控制面板"
+        :offset="29"
+        aria-label="语音朗读设置"
         data-testid="speech-controls-popover"
-        @close="controlsOpen = false"
+        @close="closeControls"
       >
         <div class="speech-pop">
           <div class="speech-pop-head">
-            <strong class="speech-pop-title">合规语音朗读控制</strong>
+            <strong class="speech-pop-title">语音朗读设置</strong>
             <span class="speech-pop-count wao-tabular">{{ speech.currentIndex + 1 }} / {{ speech.segments.length }} 段</span>
           </div>
 
           <section class="speech-pop-section">
-            <label class="speech-pop-label" for="wao-speech-voice-select">
+            <div class="speech-pop-label">
               <i class="ri-voiceprint-line" aria-hidden="true" />
               <span>中文朗读语音</span>
-            </label>
+            </div>
             <div v-if="speech.isUnsupported" class="speech-pop-fallback" role="status">
               {{ speech.unsupportedReason }}
             </div>
-            <select
-              v-else
-              id="wao-speech-voice-select"
-              class="speech-voice-select"
-              :value="speech.selectedVoiceURI"
-              data-testid="speech-voice-select"
-              @change="onSelectVoice"
-            >
-              <option v-if="!speech.voices.length" value="">系统默认中文语音</option>
-              <optgroup v-if="chineseVoices.length" label="推荐中文语音">
-                <option v-for="v in chineseVoices" :key="v.voiceURI" :value="v.voiceURI">
-                  {{ v.name }} ({{ v.lang }})
-                </option>
-              </optgroup>
-              <optgroup v-if="otherVoices.length" label="其他可用语音">
-                <option v-for="v in otherVoices" :key="v.voiceURI" :value="v.voiceURI">
-                  {{ v.name }} ({{ v.lang }})
-                </option>
-              </optgroup>
-            </select>
+            <div v-else class="speech-voice-picker">
+              <button
+                type="button"
+                class="speech-voice-trigger"
+                :class="{ open: voiceListOpen }"
+                :aria-expanded="voiceListOpen"
+                aria-haspopup="listbox"
+                data-testid="speech-voice-trigger"
+                @click="toggleVoiceList"
+              >
+                <span class="speech-voice-trigger-name">{{ currentVoiceDisplayName }}</span>
+                <span class="speech-voice-trigger-right">
+                  <span class="speech-voice-region">{{ currentVoiceRegion }}</span>
+                  <i
+                    :class="voiceListOpen ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'"
+                    aria-hidden="true"
+                  />
+                </span>
+              </button>
+
+              <div
+                v-if="voiceListOpen"
+                class="speech-voice-list"
+                role="listbox"
+                aria-label="选择朗读语音"
+                data-testid="speech-voice-list"
+              >
+                <div v-if="!speech.voices.length" class="speech-voice-empty">
+                  使用系统默认中文语音
+                </div>
+                <template v-else>
+                  <div v-if="chineseVoices.length" class="speech-voice-group-label">推荐中文语音</div>
+                  <button
+                    v-for="v in chineseVoices"
+                    :key="v.voiceURI"
+                    type="button"
+                    role="option"
+                    class="speech-voice-option"
+                    :class="{ active: speech.selectedVoiceURI === v.voiceURI }"
+                    :aria-selected="speech.selectedVoiceURI === v.voiceURI"
+                    :data-testid="`speech-voice-opt-${v.voiceURI}`"
+                    @click="onPickVoice(v.voiceURI)"
+                  >
+                    <span class="speech-voice-option-main">
+                      <span class="speech-voice-option-name">{{ formatVoiceDisplayName(v) }}</span>
+                      <span class="speech-voice-option-tag">{{ formatVoiceRegionTag(v) }}</span>
+                    </span>
+                    <i
+                      v-if="speech.selectedVoiceURI === v.voiceURI"
+                      class="ri-check-line speech-voice-check"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <div v-if="otherVoices.length" class="speech-voice-group-label">其他可用语音</div>
+                  <button
+                    v-for="v in otherVoices"
+                    :key="v.voiceURI"
+                    type="button"
+                    role="option"
+                    class="speech-voice-option"
+                    :class="{ active: speech.selectedVoiceURI === v.voiceURI }"
+                    :aria-selected="speech.selectedVoiceURI === v.voiceURI"
+                    :data-testid="`speech-voice-opt-${v.voiceURI}`"
+                    @click="onPickVoice(v.voiceURI)"
+                  >
+                    <span class="speech-voice-option-main">
+                      <span class="speech-voice-option-name">{{ formatVoiceDisplayName(v) }}</span>
+                      <span class="speech-voice-option-tag">{{ formatVoiceRegionTag(v) }}</span>
+                    </span>
+                    <i
+                      v-if="speech.selectedVoiceURI === v.voiceURI"
+                      class="ri-check-line speech-voice-check"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </template>
+              </div>
+            </div>
           </section>
 
           <section class="speech-pop-section">
@@ -326,9 +453,9 @@ onMounted(() => {
 
 .speech-progress-track {
   position: absolute;
-  left: 18px;
-  right: 18px;
-  bottom: 0;
+  left: 30px;
+  right: 30px;
+  bottom: 2px;
   height: 2px;
   background: var(--wao-speech-progress-track);
   border-radius: var(--wao-radius-pill);
@@ -338,6 +465,7 @@ onMounted(() => {
 .speech-progress-fill {
   height: 100%;
   background: var(--wao-speech-progress-fill);
+  border-radius: var(--wao-radius-pill);
   transition: width 0.24s ease;
 }
 
@@ -556,16 +684,145 @@ onMounted(() => {
   line-height: 1.5;
 }
 
-.speech-voice-select {
+/* 三主题一致自绘语音选择控件（原位折叠滚动列表，避免浮层套浮层） */
+.speech-voice-picker {
+  display: grid;
+  gap: 6px;
+}
+
+.speech-voice-trigger {
   width: 100%;
-  min-height: 34px;
+  min-height: 36px;
   padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-input);
+  background: var(--wao-bg-sub);
   color: var(--wao-text);
   font: inherit;
   font-size: var(--wao-font-help);
+  text-align: left;
+  cursor: pointer;
+}
+
+.speech-voice-trigger:hover,
+.speech-voice-trigger.open {
+  border-color: var(--wao-speech-pill-active-line);
+  background: var(--wao-bg-card);
+}
+
+.speech-voice-trigger-name {
+  min-width: 0;
+  flex: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.speech-voice-trigger-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--wao-text-3);
+}
+
+.speech-voice-region {
+  padding: 1px 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-speech-pill-bg);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+}
+
+.speech-voice-list {
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 4px;
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.speech-voice-empty {
+  padding: 8px 10px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+.speech-voice-group-label {
+  padding: 4px 8px 2px;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  color: var(--wao-text-3);
+}
+
+.speech-voice-option {
+  width: 100%;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control-inner);
+  background: transparent;
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.speech-voice-option:hover {
+  background: var(--wao-speech-pill-hover);
+  color: var(--wao-text);
+}
+
+.speech-voice-option.active {
+  background: var(--wao-speech-pill-active-bg);
+  border-color: var(--wao-speech-pill-active-line);
+  color: var(--wao-speech-pill-active-fg);
+  font-weight: 600;
+}
+
+.speech-voice-option-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.speech-voice-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speech-voice-option-tag {
+  flex-shrink: 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  font-weight: 500;
+}
+
+.speech-voice-option.active .speech-voice-option-tag {
+  color: var(--wao-speech-pill-active-fg);
+}
+
+.speech-voice-check {
+  flex-shrink: 0;
+  font-size: var(--wao-font-body);
 }
 
 .speech-option-grid {

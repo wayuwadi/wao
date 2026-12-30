@@ -432,7 +432,7 @@ function handleReadBookNotes(startNoteId?: string) {
     return
   }
 
-  if (!startNoteId && isSpeakingCurrentBook.value) {
+  if ((!startNoteId && isSpeakingCurrentBook.value) || (startNoteId && isNoteSpeaking(startNoteId))) {
     speech.togglePlayPause()
     return
   }
@@ -625,7 +625,7 @@ function bookInitials(title: string): string {
       <WaoEmptyState
         icon="ri-book-open-line"
         title="连接你的微信读书书房"
-        description="绑定微信读书官方 Skill API Key 后，即可在此浏览书架、官方有声书与章节划线、一键转小记/待办/问 AI、分享书摘金句卡，并开启合规语音朗读。"
+        description="绑定微信读书官方 Skill API Key 后，即可在此浏览书架、官方有声书与章节划线、一键转小记/待办/问 AI、分享书摘金句卡，并开启语音朗读。"
       >
         <template #actions>
           <WaoButton variant="primary" @click="goSettings">前往设置绑定微信读书</WaoButton>
@@ -768,8 +768,9 @@ function bookInitials(title: string): string {
                       v-if="item.book.secret === 1"
                       class="secret-chip"
                       title="私密阅读书籍，仅本人可见且不可外部分享"
+                      aria-label="私密阅读书籍"
                       data-testid="weread-secret-badge"
-                    >🔒</span>
+                    ><i class="ri-lock-line" aria-hidden="true" /></span>
                   </div>
                   <div class="book-card-meta">
                     <span class="book-card-author">{{ item.book.author || '未知作者' }}</span>
@@ -869,13 +870,19 @@ function bookInitials(title: string): string {
             <div class="book-header-main">
               <div class="book-header-title-row">
                 <h1 class="book-header-title">《{{ selectedAlbum.title }}》</h1>
-                <span class="audio-pill">🎧 官方微信听书专辑</span>
-                <span v-if="selectedAlbum.secret === 1" class="secret-pill">🔒 私密专辑</span>
+                <span class="audio-pill">
+                  <i class="ri-headphone-line" aria-hidden="true" />
+                  <span>官方微信听书专辑</span>
+                </span>
+                <span v-if="selectedAlbum.secret === 1" class="secret-pill">
+                  <i class="ri-lock-line" aria-hidden="true" />
+                  <span>私密专辑</span>
+                </span>
               </div>
               <div class="book-header-meta">
                 <span>{{ selectedAlbum.author || '微信读书官方有声书' }}</span>
-                <span>·</span>
-                <span>复用官方播放链接 · 切回消息与待办音频不断流</span>
+                <span>复用官方播放链接</span>
+                <span>切回消息与待办音频不断流</span>
               </div>
             </div>
             <div class="book-header-actions">
@@ -903,11 +910,11 @@ function bookInitials(title: string): string {
 
           <div class="album-compliance-card">
             <div class="album-compliance-head">
-              <i class="ri-shield-check-line" aria-hidden="true" />
-              <strong>合规双引擎听书说明</strong>
+              <i class="ri-headphone-line" aria-hidden="true" />
+              <strong>官方微信听书说明</strong>
             </div>
             <p class="album-compliance-text">
-              在 Mac 桌面端点击「播放官方有声书」将通过独立原生阅读窗（<code>weread.qq.com</code>）合规播放，切回【消息】或【待办】时音频持续不断流，并支持 <code>⌘⇧B</code> 老板键一键隐匿/唤回；纯浏览器环境将优雅在新标签直达微信读书官方网页播放器。
+              在 Mac 桌面端点击「播放官方有声书」将通过独立原生阅读窗（<code>weread.qq.com</code>）播放，切回【消息】或【待办】时音频持续不断流，并支持 <code>⌘⇧B</code> 老板键一键隐匿/唤回；纯浏览器环境将优雅在新标签直达微信读书官方网页播放器。
             </p>
           </div>
         </template>
@@ -936,18 +943,14 @@ function bookInitials(title: string): string {
               <div class="book-header-title-row">
                 <h1 class="book-header-title">《{{ selectedBook.title }}》</h1>
                 <span v-if="isSelectedBookSecret" class="secret-pill" data-testid="weread-detail-secret-pill">
-                  🔒 私密书籍 · 禁止分享
+                  <i class="ri-lock-line" aria-hidden="true" />
+                  <span>私密书籍 · 禁止分享</span>
                 </span>
               </div>
               <div class="book-header-meta wao-tabular">
                 <span>{{ selectedBook.author || '未知作者' }}</span>
-                <span>·</span>
                 <span>已读 {{ selectedBook.progress }}%</span>
-                <template v-if="selectedBook.readingTimeSec > 0">
-                  <span>·</span>
-                  <span>累计 {{ formatWeReadDurationLong(selectedBook.readingTimeSec) }}</span>
-                </template>
-                <span>·</span>
+                <span v-if="selectedBook.readingTimeSec > 0">累计 {{ formatWeReadDurationLong(selectedBook.readingTimeSec) }}</span>
                 <span>{{ totalNotesInCurrentBook }} 条可导出划线与想法</span>
               </div>
               <div class="book-header-progress" aria-hidden="true">
@@ -1021,12 +1024,12 @@ function bookInitials(title: string): string {
                 data-testid="weread-note-item"
               >
                 <div v-if="isNoteSpeaking(item.id)" class="note-speaking-indicator" data-testid="weread-note-speaking-badge">
-                  <i class="ri-volume-up-line" aria-hidden="true" />
-                  <span>正在朗读此条笔记</span>
+                  <i :class="speech.isPlaying ? 'ri-volume-up-line' : 'ri-pause-circle-line'" aria-hidden="true" />
+                  <span>{{ speech.isPlaying ? '正在朗读此条笔记' : '朗读已暂停' }}</span>
                 </div>
                 <blockquote v-if="item.markText" class="note-quote">「{{ item.markText }}」</blockquote>
                 <div v-if="item.thoughtText" class="note-thought">
-                  <span class="note-thought-label">💭 我的想法：</span>{{ item.thoughtText }}
+                  <span class="note-thought-label"><i class="ri-chat-quote-line" aria-hidden="true" />我的想法：</span>{{ item.thoughtText }}
                 </div>
                 <footer class="note-card-foot">
                   <span class="note-date wao-tabular">{{ item.createdAt || '' }}</span>
@@ -1073,11 +1076,26 @@ function bookInitials(title: string): string {
                       type="button"
                       class="note-act-btn"
                       :class="{ 'is-speaking-btn': isNoteSpeaking(item.id) }"
-                      :title="isNoteSpeaking(item.id) ? '正在朗读此条' : '从本条开始朗读'"
+                      :title="
+                        isNoteSpeaking(item.id)
+                          ? (speech.isPlaying ? '暂停朗读' : '继续朗读')
+                          : '从本条开始朗读'
+                      "
                       data-testid="weread-action-speak"
                       @click="handleReadBookNotes(item.id)"
                     >
-                      <i class="ri-headphone-line" aria-hidden="true" />朗读
+                      <i
+                        :class="
+                          isNoteSpeaking(item.id)
+                            ? (speech.isPlaying ? 'ri-pause-circle-line' : 'ri-play-circle-line')
+                            : 'ri-headphone-line'
+                        "
+                        aria-hidden="true"
+                      />{{
+                        isNoteSpeaking(item.id)
+                          ? (speech.isPlaying ? '暂停' : '继续')
+                          : '朗读'
+                      }}
                     </button>
                   </div>
                 </footer>
@@ -1440,8 +1458,11 @@ function bookInitials(title: string): string {
 
 .secret-chip {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: var(--wao-font-caption);
-  padding: 0 4px;
+  padding: 2px 5px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-warning-bg);
   color: var(--wao-warning-strong);
@@ -1547,11 +1568,13 @@ function bookInitials(title: string): string {
   font-size: var(--wao-font-section);
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
+  text-wrap: balance;
 }
 
 .secret-pill {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 2px 8px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-warning-bg);
@@ -1564,6 +1587,7 @@ function bookInitials(title: string): string {
 .audio-pill {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 2px 9px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-speech-audio-bg);
@@ -1577,7 +1601,7 @@ function bookInitials(title: string): string {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 12px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
@@ -1762,6 +1786,9 @@ function bookInitials(title: string): string {
 }
 
 .note-thought-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 600;
   color: var(--wao-text);
 }

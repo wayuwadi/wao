@@ -2193,7 +2193,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             <span v-else-if="base?.updated && pageType !== 'drawing'" class="document-save-status" :title="absoluteTime(base.updated)">更新于 {{ updatedLabel }}</span>
             <button v-if="pageType === 'document' && !reading" type="button" class="icon-act" aria-label="格式工具栏" :title="showFormatting ? '收起格式工具栏' : '展开格式工具栏'" :aria-expanded="showFormatting" @mousedown.prevent @click="showFormatting = !showFormatting"><i class="ri-font-size" aria-hidden="true"></i></button>
             <button v-if="pageType === 'document'" ref="modeTrigger" type="button" class="document-mode" :class="{ selected: reading }" :aria-label="reading ? '编辑文档' : '阅读文档'" :aria-pressed="reading" @click="toggleReading"><i :class="reading ? 'ri-edit-line' : 'ri-book-open-line'" aria-hidden="true"></i><span>{{ reading ? '编辑' : '阅读' }}</span></button>
-            <button v-if="pageType === 'document'" type="button" class="document-mode doc-tts-btn" :class="{ selected: isSpeakingCurrentDoc && speech.isPlaying }" :aria-label="isSpeakingCurrentDoc && speech.isPlaying ? '暂停朗读正文' : '朗读正文'" :aria-pressed="isSpeakingCurrentDoc && speech.isPlaying" title="合规语音朗读当前文档正文" data-testid="kb-doc-tts-btn" @click="toggleReadCurrentDoc"><i :class="isSpeakingCurrentDoc && speech.isPlaying ? 'ri-pause-circle-line' : 'ri-headphone-line'" aria-hidden="true"></i><span>{{ isSpeakingCurrentDoc && speech.isPlaying ? '朗读中' : '朗读正文' }}</span></button>
+            <button v-if="pageType === 'document'" type="button" class="document-mode doc-tts-btn" :class="{ selected: isSpeakingCurrentDoc && speech.isPlaying }" :aria-label="isSpeakingCurrentDoc && speech.isPlaying ? '暂停朗读正文' : '朗读正文'" :aria-pressed="isSpeakingCurrentDoc && speech.isPlaying" title="朗读当前文档正文" data-testid="kb-doc-tts-btn" @click="toggleReadCurrentDoc"><i :class="isSpeakingCurrentDoc && speech.isPlaying ? 'ri-pause-circle-line' : 'ri-headphone-line'" aria-hidden="true"></i><span>{{ isSpeakingCurrentDoc && speech.isPlaying ? '朗读中' : '朗读正文' }}</span></button>
             <button v-if="pageType === 'document'" ref="focusTrigger" type="button" class="icon-act focus-toggle" :title="focused ? '退出专注（Esc）' : '专注模式（Alt + Shift + F）'" :aria-label="focused ? '退出专注' : '专注模式'" :aria-pressed="focused" @click="toggleFocus"><i :class="focused ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true"></i></button>
 
             <!-- 协同：只有此刻真的打开着这篇文档的人才会出现 -->
@@ -3884,6 +3884,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
   border-radius: var(--wao-radius-control);
   box-shadow: var(--wao-speech-highlight-ring);
   padding-inline: var(--wao-space-1);
+  margin-inline: calc(var(--wao-space-1) * -1);
   transition: background-color 0.2s ease, box-shadow 0.2s ease;
 }
 </style>

@@ -290,7 +290,9 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="weread-shelf-count"]').text()).toContain('书架共 48 个条目')
-    expect(wrapper.get('[data-testid="weread-secret-badge"]').text()).toContain('🔒')
+    const secretBadge = wrapper.get('[data-testid="weread-secret-badge"]')
+    expect(secretBadge.find('i.ri-lock-line').exists()).toBe(true)
+    expect(secretBadge.attributes('aria-label')).toContain('私密')
 
     // 公开书：存小记 & 转待办 & 发金句卡可用
     await wrapper.get('[data-testid="weread-action-note"]').trigger('click')
@@ -729,6 +731,74 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     expect(speech.sourceId).toBe('b1')
     expect(wrapper.get('[data-testid="weread-note-item"]').classes()).toContain('is-speaking')
     expect(wrapper.find('[data-testid="weread-note-speaking-badge"]').exists()).toBe(true)
+    speech.stop()
+  })
+
+  it('当前朗读笔记卡操作按钮支持 播放中(暂停) → 暂停(继续) → 继续(暂停) 且不重建队列', async () => {
+    const mockSpeak = vi.fn()
+    const mockCancel = vi.fn()
+    class FakeUtterance {
+      text: string
+      lang = ''
+      rate = 1
+      voice: SpeechSynthesisVoice | null = null
+      onend: (() => void) | null = null
+      onerror: ((e: { error: string }) => void) | null = null
+      constructor(text: string) { this.text = text }
+    }
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      writable: true,
+      value: { speak: mockSpeak, cancel: mockCancel, getVoices: () => [], addEventListener: vi.fn() },
+    })
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+      configurable: true,
+      writable: true,
+      value: FakeUtterance,
+    })
+
+    const { pinia } = setupPinia()
+    const speech = useSpeechReaderStore()
+    const startQueueSpy = vi.spyOn(speech, 'startQueue')
+    const toggleSpy = vi.spyOn(speech, 'togglePlayPause')
+
+    vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+    vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+    vi.mocked(fetchWeReadBookNotes).mockResolvedValue(publicNotes)
+
+    const wrapper = mount(WeReadStudyView, { global: { plugins: [pinia] } })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const speakBtn = wrapper.get('[data-testid="weread-action-speak"]')
+    expect(speakBtn.text()).toContain('朗读')
+
+    // 1. 首次点击：启动朗读队列，按钮切换为「暂停」+ ri-pause-circle-line
+    await speakBtn.trigger('click')
+    await flushPromises()
+    expect(startQueueSpy).toHaveBeenCalledTimes(1)
+    expect(speech.status).toBe('playing')
+    expect(speakBtn.text()).toContain('暂停')
+    expect(speakBtn.find('i.ri-pause-circle-line').exists()).toBe(true)
+
+    // 2. 再次点击活跃卡片按钮：直接 togglePlayPause 暂停，不重建队列，按钮切为「继续」+ ri-play-circle-line
+    await speakBtn.trigger('click')
+    await flushPromises()
+    expect(startQueueSpy).toHaveBeenCalledTimes(1)
+    expect(toggleSpy).toHaveBeenCalledTimes(1)
+    expect(speech.status).toBe('paused')
+    expect(speakBtn.text()).toContain('继续')
+    expect(speakBtn.find('i.ri-play-circle-line').exists()).toBe(true)
+
+    // 3. 第三次点击活跃卡片按钮：继续播放，仍不重建队列，按钮回到「暂停」
+    await speakBtn.trigger('click')
+    await flushPromises()
+    expect(startQueueSpy).toHaveBeenCalledTimes(1)
+    expect(toggleSpy).toHaveBeenCalledTimes(2)
+    expect(speech.status).toBe('playing')
+    expect(speakBtn.text()).toContain('暂停')
+    expect(speakBtn.find('i.ri-pause-circle-line').exists()).toBe(true)
+
     speech.stop()
   })
 
