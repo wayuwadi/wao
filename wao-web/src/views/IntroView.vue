@@ -2,23 +2,26 @@
 import { computed, ref } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import SiteFooter from '@/components/SiteFooter.vue'
+import IntroAmbientLayer from '@/components/intro/IntroAmbientLayer.vue'
 import IntroHeroWindow from '@/components/intro/IntroHeroWindow.vue'
-import IntroAiAndWorkflows from '@/components/intro/IntroAiAndWorkflows.vue'
-import IntroEcosystemAndBento from '@/components/intro/IntroEcosystemAndBento.vue'
+import IntroCoreHub from '@/components/intro/IntroCoreHub.vue'
+import IntroFlowsStage from '@/components/intro/IntroFlowsStage.vue'
+import IntroDetailsGallery from '@/components/intro/IntroDetailsGallery.vue'
 import IntroInspectModal from '@/components/intro/IntroInspectModal.vue'
+import { useIntroStageEngine } from '@/composables/useIntroStageEngine'
 import {
   BRAND_LOGO_URL,
-  COMPARE_TRADITIONAL,
-  COMPARE_WAO,
   FAQ_ITEMS,
+  HERO_METRICS,
+  INTRO_ACTS,
   INTRO_THEMES,
   INTRO_THEME_STORAGE_KEY,
-  NAV_ANCHORS,
   type BentoDetailItem,
   type IntroTheme,
 } from '@/data/introLanding'
 
 const session = useSessionStore()
+const pageRef = ref<HTMLElement | null>(null)
 
 function readSavedIntroTheme(): IntroTheme {
   try {
@@ -45,6 +48,21 @@ const isAuthed = computed(() => session.authed)
 const inspectingItem = ref<BentoDetailItem | null>(null)
 const openFaqIds = ref<string[]>([FAQ_ITEMS[0]?.id ?? 'what-is-wao'])
 
+const navActs = computed(() => INTRO_ACTS.filter((act) => Boolean(act.navLabel)))
+
+const {
+  activeActIndex,
+  scrollProgress,
+  scrollPercentLabel,
+  scrollSpeed,
+  reducedMotion,
+  jumpToAct,
+} = useIntroStageEngine({
+  rootRef: pageRef,
+  actCount: INTRO_ACTS.length,
+  isModalOpen: () => inspectingItem.value !== null,
+})
+
 function toggleFaq(id: string) {
   if (openFaqIds.value.includes(id)) {
     openFaqIds.value = openFaqIds.value.filter((item) => item !== id)
@@ -59,280 +77,335 @@ function isFaqOpen(id: string) {
 </script>
 
 <template>
-  <div class="intro-page" :data-intro-theme="introTheme" data-testid="intro-page">
+  <div
+    ref="pageRef"
+    class="intro-page"
+    :data-intro-theme="introTheme"
+    :data-reduced-motion="reducedMotion ? 'true' : 'false'"
+    data-testid="intro-page"
+  >
     <div class="intro-ambient-glow" aria-hidden="true" />
-    <div class="intro-ambient-grid" aria-hidden="true" />
+    <IntroAmbientLayer
+      :progress="scrollProgress"
+      :scroll-speed="scrollSpeed"
+      :reduced-motion="reducedMotion"
+      :theme="introTheme"
+    />
 
-    <!-- Section 1A: Minimal Sticky Topbar -->
-    <header class="intro-nav">
-      <div class="intro-nav-inner">
-        <RouterLink to="/intro" class="intro-brand" aria-label="WAO 官网首页">
+    <!-- Centered Floating Glass Nav Island -->
+    <header class="nav-wrap">
+      <nav class="nav-island" aria-label="WAO 官网主导航" data-testid="intro-nav-island">
+        <RouterLink
+          to="/intro"
+          class="nav-brand"
+          aria-label="WAO 官网首页"
+          @click.prevent="jumpToAct(0)"
+        >
           <img
             :src="BRAND_LOGO_URL"
             alt=""
             class="brand-mark"
-            width="24"
-            height="24"
+            width="22"
+            height="22"
             aria-hidden="true"
           />
           <span class="brand-word">WAO</span>
-          <span class="brand-tag wao-mono">Life OS</span>
         </RouterLink>
 
-        <nav class="intro-anchors" aria-label="官网导航">
-          <a v-for="anchor in NAV_ANCHORS" :key="anchor.href" :href="anchor.href">
-            {{ anchor.label }}
-          </a>
-        </nav>
-
-        <div class="intro-nav-actions">
-          <div class="theme-seg" role="group" aria-label="官网主题切换">
-            <button
-              v-for="item in INTRO_THEMES"
-              :key="item.id"
-              type="button"
-              class="theme-btn"
-              :class="{ active: introTheme === item.id }"
-              :aria-pressed="introTheme === item.id"
-              :data-testid="`intro-theme-${item.id}`"
-              @click="setIntroTheme(item.id)"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-
-          <RouterLink
-            to="/download"
-            class="intro-btn intro-btn-ghost nav-secondary-cta"
-            data-testid="nav-download-cta"
+        <div class="nav-links">
+          <button
+            v-for="act in navActs"
+            :key="act.id"
+            type="button"
+            class="nav-link"
+            :class="{ active: activeActIndex === act.index }"
+            :data-testid="`nav-jump-${act.index}`"
+            @click="jumpToAct(act.index)"
           >
-            下载桌面端
-          </RouterLink>
-
-          <RouterLink
-            v-if="isAuthed"
-            to="/"
-            class="intro-btn intro-btn-primary"
-            data-testid="nav-primary-cta"
-          >
-            返回工作台
-          </RouterLink>
-          <RouterLink
-            v-else
-            to="/login"
-            class="intro-btn intro-btn-primary"
-            data-testid="nav-primary-cta"
-          >
-            登录
-          </RouterLink>
+            {{ act.navLabel }}
+          </button>
         </div>
-      </div>
+
+        <span class="nav-sep" aria-hidden="true" />
+
+        <div class="theme-seg" role="group" aria-label="官网主题切换">
+          <button
+            v-for="item in INTRO_THEMES"
+            :key="item.id"
+            type="button"
+            class="theme-btn"
+            :class="{ active: introTheme === item.id }"
+            :aria-pressed="introTheme === item.id"
+            :data-testid="`intro-theme-${item.id}`"
+            @click="setIntroTheme(item.id)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+
+        <RouterLink
+          v-if="isAuthed"
+          to="/"
+          class="nav-cta"
+          data-testid="nav-primary-cta"
+        >
+          返回工作台
+        </RouterLink>
+        <RouterLink
+          v-else
+          to="/login"
+          class="nav-cta"
+          data-testid="nav-primary-cta"
+        >
+          登录
+        </RouterLink>
+      </nav>
     </header>
 
-    <main class="intro-container">
-      <!-- Section 1B: Hero & Interactive macOS Window -->
-      <section class="intro-hero">
-        <div class="hero-eyebrow">
-          <span class="eyebrow-dot" aria-hidden="true" />
-          <span class="wao-mono">Web · macOS 桌面 · iOS 原生三端同源</span>
-        </div>
+    <!-- Right Vernier Telemetry Rail -->
+    <aside class="vernier-rail" aria-label="滚动目录游标" data-testid="vernier-rail">
+      <div class="vernier-pct wao-mono wao-tabular" data-testid="vernier-pct">
+        {{ scrollPercentLabel }}
+      </div>
+      <button
+        v-for="act in INTRO_ACTS"
+        :key="act.id"
+        type="button"
+        class="vernier-dot"
+        :class="{ active: activeActIndex === act.index }"
+        :aria-current="activeActIndex === act.index ? 'location' : undefined"
+        :data-testid="`vernier-dot-${act.index}`"
+        @click="jumpToAct(act.index)"
+      >
+        <span class="vernier-lbl wao-mono">{{ act.code }}</span>
+        <span class="vernier-pip" aria-hidden="true" />
+      </button>
+    </aside>
 
-        <h1 class="hero-title">
-          把沟通、思考、创作与 <span class="nowrap-phrase">AI&nbsp;队友，</span><br />融进同一个克制的空间
-        </h1>
+    <main class="intro-main">
+      <!-- ACT 01: COCKPIT -->
+      <section id="top" class="act" data-act-index="0" data-act-snap="full">
+        <div class="act-inner">
+          <div class="kicker wao-mono">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>AI-NATIVE LIFE OS</span>
+          </div>
 
-        <p class="hero-lead">
-          WAO 是为个人与亲密小团队打造的 AI 原生 <span class="nowrap-phrase">Life&nbsp;OS</span>。
-          <br />
-          从一条聊天消息出发，自然长出待办、飞书级文档、无框导图、录音纪要、书摘与 Orca 结单回执。
-        </p>
-
-        <div class="hero-cta-row">
-          <RouterLink
-            v-if="isAuthed"
-            to="/"
-            class="intro-btn intro-btn-primary intro-btn-lg"
-            data-testid="hero-primary-cta"
-          >
-            返回工作台
-          </RouterLink>
-          <RouterLink
-            v-else
-            to="/login"
-            class="intro-btn intro-btn-primary intro-btn-lg"
-            data-testid="hero-primary-cta"
-          >
-            登录进入 WAO
-          </RouterLink>
-          <RouterLink
-            to="/download"
-            class="intro-btn intro-btn-ghost intro-btn-lg"
-            data-testid="hero-download-cta"
-          >
-            下载桌面端
-          </RouterLink>
-        </div>
-
-        <IntroHeroWindow />
-      </section>
-
-      <!-- Sections 2 & 3: AI Teammates + Core Workflow 6 Modules -->
-      <IntroAiAndWorkflows />
-
-      <!-- Sections 4 & 5: Open Ecosystem / Dual Device + 12-tile Bento -->
-      <IntroEcosystemAndBento @inspect="inspectingItem = $event" />
-
-      <!-- Section 6: Product Philosophy Comparison -->
-      <section id="philosophy" class="intro-section">
-        <div class="sec-head">
-          <div class="sec-kicker">Philosophy</div>
-          <h2 class="sec-title">为一体化而生，而非生硬拼接</h2>
-          <p class="sec-desc">
-            少切五个窗口，多保十分专注。所有灵感、讨论、任务与 AI 交付都在同一套上下文里自然衔接。
+          <h1 class="hero-title">一个空间，把沟通、知识与 AI 织成日常</h1>
+          <p class="act-sub">
+            私密即时协同、飞书级文档画板、录音书摘与数字分身，融于同一座安静驾驶舱。
           </p>
-        </div>
 
-        <div class="compare-grid">
-          <article class="compare-card">
-            <div class="compare-head">
-              <span class="compare-badge">传统割裂工具</span>
-              <span class="compare-sub wao-mono">6 Apps · 频繁复制</span>
-            </div>
-            <ul class="compare-list">
-              <li v-for="(item, idx) in COMPARE_TRADITIONAL" :key="idx">
-                <span class="cmp-mark cmp-mark-muted" aria-hidden="true">×</span>
-                <span>{{ item }}</span>
-              </li>
-            </ul>
-          </article>
-
-          <article class="compare-card compare-card-wao">
-            <div class="compare-head">
-              <span class="compare-badge compare-badge-brand">WAO 一体化 Life OS</span>
-              <span class="compare-sub wao-mono">1 Space · 0 上下文丢失</span>
-            </div>
-            <ul class="compare-list compare-list-wao">
-              <li v-for="(item, idx) in COMPARE_WAO" :key="idx">
-                <span class="cmp-mark cmp-mark-brand" aria-hidden="true">✓</span>
-                <span>{{ item }}</span>
-              </li>
-            </ul>
-          </article>
-        </div>
-      </section>
-
-      <!-- Section 7: FAQ Accordion -->
-      <section id="faq" class="intro-section">
-        <div class="sec-head">
-          <div class="sec-kicker">Frequently Asked Questions</div>
-          <h2 class="sec-title">常见问题</h2>
-          <p class="sec-desc">关于定位、隐私安全、平台支持与 AI 接入的真实说明。</p>
-        </div>
-
-        <div class="faq-list" data-testid="intro-faq-list">
-          <div
-            v-for="faq in FAQ_ITEMS"
-            :key="faq.id"
-            class="faq-item"
-            :class="{ open: isFaqOpen(faq.id) }"
-          >
+          <div class="hero-actions">
+            <RouterLink
+              v-if="isAuthed"
+              to="/"
+              class="intro-btn intro-btn-primary"
+              data-testid="hero-primary-cta"
+            >
+              返回工作台
+            </RouterLink>
+            <RouterLink
+              v-else
+              to="/login"
+              class="intro-btn intro-btn-primary"
+              data-testid="hero-primary-cta"
+            >
+              立即进入工作区
+            </RouterLink>
             <button
               type="button"
-              class="faq-trigger"
-              :aria-expanded="isFaqOpen(faq.id)"
-              :aria-controls="`faq-panel-${faq.id}`"
-              :data-testid="`faq-trigger-${faq.id}`"
-              @click="toggleFaq(faq.id)"
+              class="intro-btn intro-btn-ghost"
+              data-testid="hero-explore-btn"
+              @click="jumpToAct(1)"
             >
-              <span class="faq-q-text">{{ faq.question }}</span>
-              <span class="faq-plus" aria-hidden="true">{{ isFaqOpen(faq.id) ? '−' : '+' }}</span>
+              探索智能光核 ↓
             </button>
-            <div
-              v-show="isFaqOpen(faq.id)"
-              :id="`faq-panel-${faq.id}`"
-              class="faq-panel"
-              :data-testid="`faq-panel-${faq.id}`"
-            >
-              {{ faq.answer }}
+          </div>
+
+          <IntroHeroWindow />
+
+          <div class="hero-metrics">
+            <div v-for="metric in HERO_METRICS" :key="metric.value" class="metric-item">
+              <div class="metric-val wao-mono">{{ metric.value }}</div>
+              <div class="metric-lbl">{{ metric.label }}</div>
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- ACT 02: CORE HUB -->
+      <section id="hub" class="act" data-act-index="1" data-act-snap="full">
+        <div class="act-inner">
+          <div class="kicker wao-mono">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>02 · CORE HUB</span>
+          </div>
+
+          <h2 class="act-title">一颗智能光核，串联你的全部输入与行动</h2>
+          <p class="act-sub">悬停或点击 4 枚能力节点观察光束汇聚，按住中央光核体验脉冲共鸣。</p>
+
+          <IntroCoreHub :reduced-motion="reducedMotion" :theme="introTheme" />
+        </div>
+      </section>
+
+      <!-- ACT 03: FLOWS -->
+      <section id="flows" class="act" data-act-index="2" data-act-snap="full">
+        <div class="act-inner">
+          <div class="kicker wao-mono">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>03 · CORE FLOWS</span>
+          </div>
+
+          <h2 class="act-title">四条自然闭环，取代十几个碎片工具</h2>
+          <p class="act-sub">高频日常在同一上下文自然衔接，零切换损耗。</p>
+
+          <IntroFlowsStage />
+        </div>
+      </section>
+
+      <!-- ACT 04: DETAILS GALLERY -->
+      <section id="gallery" class="act" data-act-index="3" data-act-snap="entry">
+        <div class="act-inner">
+          <div class="kicker wao-mono">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>04 · CRAFTED DETAILS</span>
+          </div>
+
+          <h2 class="act-title">打磨到像素级的日常细节</h2>
+          <p class="act-sub">横滑浏览 6 项高频工艺，点击卡片检视详情。</p>
+
+          <IntroDetailsGallery @inspect="inspectingItem = $event" />
+        </div>
+      </section>
+
+      <!-- ACT 05: START -->
+      <section id="start" class="act act-start" data-act-index="4" data-act-snap="full">
+        <div class="start-glow" aria-hidden="true" />
+        <div class="act-inner">
+          <div class="kicker wao-mono">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>05 · START WITH WAO</span>
+          </div>
+
+          <h2 class="act-title">私密、克制，只为高频日常而建</h2>
+          <p class="act-sub">三端同源接力，打开浏览器或桌面端即可开始。</p>
+
+          <div class="start-cards">
+            <article class="start-card start-card-primary">
+              <div class="start-card-tag wao-mono">WEB</div>
+              <h3 class="start-card-title">Web 工作台</h3>
+              <p class="start-card-desc">
+                即开即用聊天、文档、导图、待办、录音与书房。
+              </p>
+              <RouterLink
+                v-if="isAuthed"
+                to="/"
+                class="intro-btn intro-btn-primary"
+                data-testid="bottom-primary-cta"
+              >
+                返回工作台
+              </RouterLink>
+              <RouterLink
+                v-else
+                to="/login"
+                class="intro-btn intro-btn-primary"
+                data-testid="bottom-primary-cta"
+              >
+                立即进入 WAO
+              </RouterLink>
+            </article>
+
+            <article class="start-card">
+              <div class="start-card-tag wao-mono">MACOS · IOS</div>
+              <h3 class="start-card-title">macOS &amp; iOS 原生协同</h3>
+              <p class="start-card-desc">
+                伴随视频浮窗、全局查词、⌘⇧Y 录音与 Orca 中继。
+              </p>
+              <RouterLink
+                to="/download"
+                class="intro-btn intro-btn-ghost"
+                data-testid="bottom-download-cta"
+              >
+                下载桌面端
+              </RouterLink>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAIL 06: FREE SCROLL FAQ + FOOTER -->
+      <section id="faq" class="faq-section" data-act-index="5" data-act-snap="free">
+        <div class="faq-inner">
+          <div class="kicker wao-mono">
+            <span class="kicker-dot" aria-hidden="true" />
+            <span>06 · FAQ</span>
+          </div>
+          <h2 class="act-title">常见问题</h2>
+
+          <div class="faq-list" data-testid="intro-faq-list">
+            <div
+              v-for="faq in FAQ_ITEMS"
+              :key="faq.id"
+              class="faq-item"
+              :class="{ open: isFaqOpen(faq.id) }"
+            >
+              <button
+                type="button"
+                class="faq-trigger"
+                :aria-expanded="isFaqOpen(faq.id)"
+                :aria-controls="`faq-panel-${faq.id}`"
+                :data-testid="`faq-trigger-${faq.id}`"
+                @click="toggleFaq(faq.id)"
+              >
+                <span class="faq-q-text">{{ faq.question }}</span>
+                <span class="faq-plus wao-mono" aria-hidden="true">
+                  {{ isFaqOpen(faq.id) ? '−' : '+' }}
+                </span>
+              </button>
+              <div
+                v-show="isFaqOpen(faq.id)"
+                :id="`faq-panel-${faq.id}`"
+                class="faq-panel"
+                :data-testid="`faq-panel-${faq.id}`"
+              >
+                {{ faq.answer }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="intro-footer">
+          <div class="intro-footer-inner">
+            <div class="footer-left">
+              <img
+                :src="BRAND_LOGO_URL"
+                alt=""
+                class="footer-logo"
+                width="18"
+                height="18"
+                aria-hidden="true"
+              />
+              <span>WAO Life OS · 克制、本质、常伴左右</span>
+            </div>
+
+            <nav class="footer-links" aria-label="页脚导航">
+              <button type="button" class="footer-top-btn" @click="jumpToAct(0)">回到顶部</button>
+              <RouterLink to="/download" data-testid="nav-download-cta">桌面端下载</RouterLink>
+              <RouterLink to="/breathe" data-testid="footer-breathe-link">呼吸片刻</RouterLink>
+              <RouterLink :to="isAuthed ? '/' : '/login'">
+                {{ isAuthed ? '返回工作台' : '登录' }}
+              </RouterLink>
+            </nav>
+          </div>
+
+          <div class="intro-site-footer-wrap">
+            <SiteFooter />
+          </div>
+        </footer>
       </section>
     </main>
 
-    <!-- Section 8: Bottom CTA & Minimalist Footer -->
-    <section class="intro-cta-band">
-      <div class="intro-cta-glow" aria-hidden="true" />
-      <div class="cta-inner">
-        <div class="cta-emblem" aria-hidden="true">
-          <img
-            :src="BRAND_LOGO_URL"
-            alt=""
-            class="cta-logo"
-            width="36"
-            height="36"
-          />
-        </div>
-        <h2 class="cta-title">开启你的 WAO 空间</h2>
-        <p class="cta-desc">克制、顺手、由内而外为高频思考与 AI 协同打磨。</p>
-        <div class="hero-cta-row cta-actions">
-          <RouterLink
-            v-if="isAuthed"
-            to="/"
-            class="intro-btn intro-btn-primary intro-btn-lg"
-            data-testid="bottom-primary-cta"
-          >
-            返回工作台
-          </RouterLink>
-          <RouterLink
-            v-else
-            to="/login"
-            class="intro-btn intro-btn-primary intro-btn-lg"
-            data-testid="bottom-primary-cta"
-          >
-            立即进入 WAO
-          </RouterLink>
-          <RouterLink
-            to="/download"
-            class="intro-btn intro-btn-ghost intro-btn-lg"
-            data-testid="bottom-download-cta"
-          >
-            下载桌面端
-          </RouterLink>
-        </div>
-      </div>
-    </section>
-
-    <footer class="intro-footer">
-      <div class="intro-footer-inner">
-        <div class="footer-left">
-          <img
-            :src="BRAND_LOGO_URL"
-            alt=""
-            class="footer-logo"
-            width="18"
-            height="18"
-            aria-hidden="true"
-          />
-          <span>WAO Life OS · 克制、本质、常伴左右</span>
-        </div>
-
-        <nav class="footer-links" aria-label="页脚导航">
-          <RouterLink to="/intro">产品介绍</RouterLink>
-          <RouterLink to="/download">桌面端下载</RouterLink>
-          <RouterLink to="/breathe" data-testid="footer-breathe-link">呼吸片刻</RouterLink>
-          <RouterLink :to="isAuthed ? '/' : '/login'">
-            {{ isAuthed ? '返回工作台' : '登录' }}
-          </RouterLink>
-        </nav>
-      </div>
-
-      <div class="intro-site-footer-wrap">
-        <SiteFooter />
-      </div>
-    </footer>
-
-    <!-- 12-tile Bento Detail Inspect Modal -->
     <IntroInspectModal :item="inspectingItem" @close="inspectingItem = null" />
   </div>
 </template>
@@ -346,6 +419,9 @@ function isFaqOpen(id: string) {
   overflow-x: clip;
   font-family: var(--wao-font);
   line-height: 1.6;
+  transition:
+    background-color 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .intro-ambient-glow {
@@ -353,130 +429,126 @@ function isFaqOpen(id: string) {
   top: 0;
   left: 0;
   right: 0;
-  height: 580px;
+  height: 540px;
   background: var(--wao-intro-brand-glow);
   pointer-events: none;
   z-index: 0;
 }
 
-.intro-ambient-grid {
-  position: absolute;
-  top: 0;
+/* Floating Centered Glass Capsule Nav */
+.nav-wrap {
+  position: fixed;
+  top: 14px;
   left: 0;
   right: 0;
-  height: 520px;
-  background-image: radial-gradient(var(--wao-intro-grid-dot) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: linear-gradient(to bottom, var(--wao-intro-bg) 0%, transparent 100%);
-  pointer-events: none;
-  z-index: 0;
-}
-
-/* Sticky Topbar */
-.intro-nav {
-  position: sticky;
-  top: 0;
   z-index: var(--wao-z-sticky);
-  background: var(--wao-intro-nav-bg);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--wao-intro-border);
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
 }
 
-.intro-nav-inner {
-  max-width: 1140px;
-  margin: 0 auto;
-  padding: 12px 24px;
+.nav-island {
+  pointer-events: auto;
+  height: 50px;
+  padding: 5px 7px 5px 16px;
+  border-radius: var(--wao-intro-radius-pill);
+  background: var(--wao-intro-nav-bg);
+  border: 1px solid var(--wao-intro-border-strong);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: var(--wao-intro-nav-shadow);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
+  max-width: 100%;
 }
 
-.intro-brand {
+.nav-brand {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   color: var(--wao-intro-text);
   text-decoration: none;
   flex-shrink: 0;
 }
 
-.intro-brand:hover {
+.nav-brand:hover {
   color: var(--wao-intro-text);
   text-decoration: none;
 }
 
 .brand-mark {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
 .brand-word {
-  font-size: var(--wao-intro-text-md);
+  font-size: var(--wao-intro-text-base);
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.04em;
 }
 
-.brand-tag {
-  padding: 2px 7px;
-  border-radius: var(--wao-intro-radius-pill);
-  border: 1px solid var(--wao-intro-border-strong);
-  background: var(--wao-intro-surface-2);
-  color: var(--wao-intro-text-2);
-  font-size: var(--wao-intro-text-2xs);
-  font-weight: 600;
-}
-
-.intro-anchors {
+.nav-links {
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 3px;
 }
 
-.intro-anchors a {
+.nav-link {
+  border: 0;
+  background: transparent;
   color: var(--wao-intro-text-2);
-  text-decoration: none;
-  font-size: var(--wao-intro-text-sm);
+  font-size: var(--wao-intro-text-xs);
   font-weight: 500;
-  transition: color 0.15s ease;
+  padding: 6px 11px;
+  border-radius: var(--wao-intro-radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease;
 }
 
-.intro-anchors a:hover {
+.nav-link:hover,
+.nav-link.active {
   color: var(--wao-intro-text);
-  text-decoration: none;
+  background: var(--wao-intro-surface-hover);
 }
 
-.intro-nav-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.nav-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--wao-intro-border-strong);
   flex-shrink: 0;
 }
 
 .theme-seg {
   display: inline-flex;
   align-items: center;
-  padding: 2px;
   gap: 2px;
   background: var(--wao-intro-surface-2);
   border: 1px solid var(--wao-intro-border);
-  border-radius: var(--wao-intro-radius-sm);
+  border-radius: var(--wao-intro-radius-pill);
+  padding: 2px;
+  flex-shrink: 0;
 }
 
 .theme-btn {
   border: 0;
   background: transparent;
-  color: var(--wao-intro-text-3);
-  padding: 4px 8px;
-  border-radius: var(--wao-intro-radius-xs);
+  color: var(--wao-intro-text-2);
   font-size: var(--wao-intro-text-2xs);
   font-weight: 500;
+  padding: 4px 9px;
+  border-radius: var(--wao-intro-radius-pill);
   cursor: pointer;
+  white-space: nowrap;
   line-height: 1.3;
   transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+    background-color 0.18s ease,
+    color 0.18s ease;
 }
 
 .theme-btn:hover {
@@ -484,9 +556,208 @@ function isFaqOpen(id: string) {
 }
 
 .theme-btn.active {
-  background: var(--wao-intro-surface-3);
-  color: var(--wao-intro-text);
+  background: var(--wao-intro-seg-active-bg);
+  color: var(--wao-intro-seg-active-fg);
   font-weight: 600;
+}
+
+.nav-cta {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: var(--wao-intro-radius-pill);
+  background: var(--wao-intro-btn-primary-bg);
+  color: var(--wao-intro-btn-primary-fg);
+  font-size: var(--wao-intro-text-xs);
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: var(--wao-intro-btn-primary-shadow);
+  transition:
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+    filter 0.2s ease;
+}
+
+.nav-cta:hover {
+  color: var(--wao-intro-btn-primary-fg);
+  text-decoration: none;
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+
+/* Right Vernier Rail */
+.vernier-rail {
+  position: fixed;
+  right: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: var(--wao-z-sticky);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 10px 6px;
+}
+
+.vernier-pct {
+  font-size: var(--wao-intro-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--wao-intro-vernier-pct);
+  margin-bottom: 4px;
+  user-select: none;
+}
+
+.vernier-dot {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  color: var(--wao-intro-vernier-label);
+  font-size: var(--wao-intro-text-2xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: color 0.24s ease;
+}
+
+.vernier-lbl {
+  opacity: 0;
+  transform: translateX(8px);
+  transition:
+    opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  white-space: nowrap;
+}
+
+.vernier-rail:hover .vernier-lbl,
+.vernier-dot:focus-visible .vernier-lbl,
+.vernier-dot.active .vernier-lbl {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.vernier-pip {
+  width: 14px;
+  height: 2px;
+  border-radius: var(--wao-intro-radius-pill);
+  background: var(--wao-intro-vernier-pip);
+  transition:
+    width 0.34s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.24s ease,
+    box-shadow 0.24s ease;
+}
+
+.vernier-dot:hover .vernier-pip {
+  width: 22px;
+  background: var(--wao-intro-vernier-pip-hover);
+}
+
+.vernier-dot.active {
+  color: var(--wao-intro-vernier-label-active);
+  font-weight: 700;
+}
+
+.vernier-dot.active .vernier-pip {
+  width: 30px;
+  background: var(--wao-intro-vernier-pip-active);
+  box-shadow: var(--wao-intro-vernier-pip-shadow);
+}
+
+/* Acts Stage Layout */
+.intro-main {
+  position: relative;
+  z-index: 2;
+}
+
+.act {
+  min-height: 100vh;
+  width: 100%;
+  padding: 82px 116px 40px 116px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  position: relative;
+}
+
+.act-inner {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  z-index: 1;
+}
+
+.kicker {
+  font-size: var(--wao-intro-text-2xs);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--wao-intro-brand-text);
+  margin-bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.kicker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-intro-brand);
+  box-shadow: var(--wao-intro-vernier-pip-shadow);
+}
+
+.hero-title,
+.act-title {
+  margin: 0;
+  text-align: center;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  font-weight: 700;
+  color: var(--wao-intro-text);
+  background: var(--wao-intro-heading-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.hero-title {
+  font-size: var(--wao-intro-text-hero);
+  max-width: 960px;
+  text-wrap: balance;
+}
+
+.act-title {
+  font-size: var(--wao-intro-text-h2);
+  max-width: 780px;
+}
+
+.act-sub {
+  margin: 12px 0 0;
+  font-size: var(--wao-intro-text-md);
+  color: var(--wao-intro-text-2);
+  text-align: center;
+  max-width: 620px;
+  line-height: 1.65;
+}
+
+/* Shared Buttons */
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 20px 0 24px;
 }
 
 .intro-btn {
@@ -494,17 +765,18 @@ function isFaqOpen(id: string) {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 7px 14px;
-  border-radius: var(--wao-intro-radius-sm);
-  font-size: var(--wao-intro-text-sm);
+  padding: 10px 22px;
+  border-radius: var(--wao-intro-radius-pill);
+  font-size: var(--wao-intro-text-base);
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    transform 0.15s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease;
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    filter 0.2s ease;
 }
 
 .intro-btn:hover {
@@ -513,9 +785,10 @@ function isFaqOpen(id: string) {
 }
 
 .intro-btn-primary {
+  border: 1px solid transparent;
   background: var(--wao-intro-btn-primary-bg);
   color: var(--wao-intro-btn-primary-fg);
-  border: 1px solid transparent;
+  box-shadow: var(--wao-intro-btn-primary-shadow);
 }
 
 .intro-btn-primary:hover {
@@ -524,9 +797,9 @@ function isFaqOpen(id: string) {
 }
 
 .intro-btn-ghost {
+  border: 1px solid var(--wao-intro-border-strong);
   background: var(--wao-intro-btn-ghost-bg);
   color: var(--wao-intro-text);
-  border: 1px solid var(--wao-intro-border-strong);
 }
 
 .intro-btn-ghost:hover {
@@ -535,222 +808,124 @@ function isFaqOpen(id: string) {
   color: var(--wao-intro-text);
 }
 
-.intro-btn-lg {
-  padding: 10px 20px;
-  font-size: var(--wao-intro-text-base);
-}
-
-/* Main Container */
-.intro-container {
-  max-width: 1140px;
-  margin: 0 auto;
-  padding: 0 24px;
-  position: relative;
-  z-index: 1;
-}
-
-/* Hero */
-.intro-hero {
-  text-align: center;
-  padding: 38px 0 54px;
-}
-
-.nowrap-phrase {
-  white-space: nowrap;
-}
-
-.hero-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 13px;
-  border-radius: var(--wao-intro-radius-pill);
-  border: 1px solid var(--wao-intro-border-strong);
-  background: var(--wao-intro-surface);
-  color: var(--wao-intro-text-2);
-  font-size: var(--wao-intro-text-xs);
-  margin-bottom: 18px;
-}
-
-.eyebrow-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--wao-intro-brand);
-}
-
-.hero-title {
-  margin: 0 auto 14px;
-  max-width: 820px;
-  font-size: var(--wao-intro-text-hero);
-  line-height: 1.14;
-  letter-spacing: -0.036em;
-  font-weight: 700;
-  color: var(--wao-intro-text);
-}
-
-.hero-lead {
-  margin: 0 auto 24px;
-  max-width: 720px;
-  font-size: var(--wao-intro-text-md);
-  color: var(--wao-intro-text-2);
-  line-height: 1.68;
-}
-
-.hero-cta-row {
+/* Act 01 Metrics */
+.hero-metrics {
+  margin-top: 22px;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   justify-content: center;
-  gap: 10px;
-  margin-bottom: 34px;
+  gap: 40px;
 }
 
-/* Shared Section Chrome */
-.intro-section {
-  padding: 72px 0;
-  border-top: 1px solid var(--wao-intro-border);
+.metric-item {
+  text-align: center;
 }
 
-.sec-head {
-  max-width: 660px;
-  margin-bottom: 30px;
-}
-
-.sec-kicker {
-  font-size: var(--wao-intro-text-xs);
-  font-family: var(--wao-font-mono);
-  color: var(--wao-intro-brand-text);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  margin-bottom: 8px;
-  font-weight: 600;
-}
-
-.sec-title {
-  margin: 0 0 10px;
-  font-size: var(--wao-intro-text-h2);
-  line-height: 1.18;
-  letter-spacing: -0.028em;
-  color: var(--wao-intro-text);
-  font-weight: 700;
-}
-
-.sec-desc {
-  margin: 0;
+.metric-val {
   font-size: var(--wao-intro-text-md);
-  color: var(--wao-intro-text-2);
-  line-height: 1.65;
+  font-weight: 700;
+  color: var(--wao-intro-text);
 }
 
-/* Philosophy Compare */
-.compare-grid {
+.metric-lbl {
+  font-size: var(--wao-intro-text-xs);
+  color: var(--wao-intro-text-3);
+  margin-top: 2px;
+}
+
+/* Act 05 Start */
+.act-start {
+  overflow: hidden;
+}
+
+.start-glow {
+  position: absolute;
+  inset: 0;
+  background: var(--wao-intro-cta-glow);
+  pointer-events: none;
+}
+
+.start-cards {
+  margin-top: 30px;
+  width: 100%;
+  max-width: 780px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 18px;
 }
 
-.compare-card {
-  border: 1px solid var(--wao-intro-border);
-  background: var(--wao-intro-surface);
+.start-card {
   border-radius: var(--wao-intro-radius-lg);
-  padding: 22px 24px;
-  display: grid;
-  gap: 16px;
-  align-content: start;
+  background: var(--wao-intro-bg-elev);
+  border: 1px solid var(--wao-intro-border-strong);
+  box-shadow: var(--wao-intro-shadow-card);
+  backdrop-filter: blur(18px);
+  padding: 26px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
 }
 
-.compare-card-wao {
+.start-card-primary {
   border-color: var(--wao-intro-brand-line);
   background: var(--wao-intro-compare-wao-bg);
-  box-shadow: var(--wao-intro-shadow-card);
 }
 
-.compare-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.compare-badge {
-  padding: 4px 10px;
-  border-radius: var(--wao-intro-radius-pill);
-  border: 1px solid var(--wao-intro-border-strong);
-  background: var(--wao-intro-surface-2);
-  color: var(--wao-intro-text-2);
-  font-size: var(--wao-intro-text-xs);
+.start-card-tag {
+  font-size: var(--wao-intro-text-2xs);
+  color: var(--wao-intro-brand-text);
+  letter-spacing: 0.1em;
   font-weight: 600;
 }
 
-.compare-badge-brand {
-  border-color: var(--wao-intro-brand-line);
-  background: var(--wao-intro-brand-soft);
-  color: var(--wao-intro-brand-text);
-}
-
-.compare-sub {
-  font-size: var(--wao-intro-text-2xs);
-  color: var(--wao-intro-text-3);
-}
-
-.compare-list {
+.start-card-title {
   margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 12px;
-  font-size: var(--wao-intro-text-base);
-  color: var(--wao-intro-text-2);
-  line-height: 1.6;
-}
-
-.compare-list-wao {
+  font-size: var(--wao-intro-text-xl);
+  font-weight: 700;
   color: var(--wao-intro-text);
 }
 
-.compare-list li {
+.start-card-desc {
+  margin: 0 0 10px;
+  font-size: var(--wao-intro-text-sm);
+  color: var(--wao-intro-text-2);
+  line-height: 1.65;
+  flex: 1;
+}
+
+/* Tail 06: Free-Scroll FAQ + Footer */
+.faq-section {
+  width: 100%;
+  border-top: 1px solid var(--wao-intro-border);
+  padding: 68px 116px 0 116px;
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  text-wrap: pretty;
+  flex-direction: column;
+  align-items: center;
 }
 
-.cmp-mark {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  display: inline-grid;
-  place-items: center;
-  font-size: var(--wao-intro-text-2xs);
-  font-weight: 700;
-  margin-top: 3px;
-  flex-shrink: 0;
+.faq-inner {
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
-.cmp-mark-muted {
-  background: var(--wao-intro-surface-3);
-  color: var(--wao-intro-text-3);
-}
-
-.cmp-mark-brand {
-  background: var(--wao-intro-success-soft);
-  color: var(--wao-intro-success);
-}
-
-/* FAQ Accordion */
 .faq-list {
+  width: 100%;
+  margin-top: 26px;
   display: grid;
   gap: 10px;
 }
 
 .faq-item {
   border: 1px solid var(--wao-intro-border);
-  background: var(--wao-intro-surface);
+  background: var(--wao-intro-bg-elev);
   border-radius: var(--wao-intro-radius-md);
   overflow: hidden;
-  transition: border-color 0.16s ease;
+  transition: border-color 0.18s ease;
 }
 
 .faq-item.open {
@@ -762,7 +937,7 @@ function isFaqOpen(id: string) {
   border: 0;
   background: transparent;
   color: var(--wao-intro-text);
-  padding: 16px 18px;
+  padding: 15px 18px;
   text-align: left;
   font-size: var(--wao-intro-text-md);
   font-weight: 600;
@@ -781,9 +956,9 @@ function isFaqOpen(id: string) {
   width: 24px;
   height: 24px;
   border-radius: var(--wao-intro-radius-xs);
-  border: 1px solid var(--wao-intro-border);
+  border: 1px solid var(--wao-intro-border-strong);
   background: var(--wao-intro-surface-2);
-  color: var(--wao-intro-text-2);
+  color: var(--wao-intro-brand-text);
   display: inline-grid;
   place-items: center;
   font-size: var(--wao-intro-text-base);
@@ -791,88 +966,27 @@ function isFaqOpen(id: string) {
 }
 
 .faq-panel {
-  padding: 0 18px 18px;
-  font-size: var(--wao-intro-text-base);
+  padding: 0 18px 16px;
+  font-size: var(--wao-intro-text-sm);
   color: var(--wao-intro-text-2);
   line-height: 1.7;
 }
 
-/* Bottom CTA Band */
-.intro-cta-band {
-  position: relative;
-  border-top: 1px solid var(--wao-intro-border);
-  padding: 68px 24px;
-  text-align: center;
-  overflow: hidden;
-}
-
-.intro-cta-glow {
-  position: absolute;
-  inset: 0;
-  background: var(--wao-intro-cta-glow);
-  pointer-events: none;
-}
-
-.cta-inner {
-  position: relative;
-  z-index: 1;
-  max-width: 600px;
-  margin: 0 auto;
-  display: grid;
-  justify-items: center;
-  gap: 12px;
-}
-
-.cta-emblem {
-  width: 60px;
-  height: 60px;
-  border-radius: var(--wao-intro-radius-lg);
-  border: 1px solid var(--wao-intro-brand-line);
-  background: var(--wao-intro-surface);
-  box-shadow: var(--wao-intro-shadow-card);
-  display: grid;
-  place-items: center;
-  margin-bottom: 4px;
-}
-
-.cta-logo {
-  width: 34px;
-  height: 34px;
-}
-
-.cta-title {
-  margin: 0;
-  font-size: var(--wao-intro-text-cta);
-  letter-spacing: -0.028em;
-  color: var(--wao-intro-text);
-  font-weight: 700;
-}
-
-.cta-desc {
-  margin: 0 0 8px;
-  font-size: var(--wao-intro-text-md);
-  color: var(--wao-intro-text-2);
-}
-
-.cta-actions {
-  margin-bottom: 0;
-}
-
 /* Footer */
 .intro-footer {
+  width: 100%;
+  max-width: 760px;
+  margin-top: 44px;
   border-top: 1px solid var(--wao-intro-border);
-  background: var(--wao-intro-surface);
 }
 
 .intro-footer-inner {
-  max-width: 1140px;
-  margin: 0 auto;
-  padding: 22px 24px 12px;
+  padding: 20px 0 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   font-size: var(--wao-intro-text-xs);
   color: var(--wao-intro-text-3);
 }
@@ -892,17 +1006,23 @@ function isFaqOpen(id: string) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 16px;
 }
 
-.footer-links a {
+.footer-links a,
+.footer-top-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
   color: var(--wao-intro-text-2);
   text-decoration: none;
   font-size: var(--wao-intro-text-xs);
+  cursor: pointer;
 }
 
-.footer-links a:hover {
-  color: var(--wao-intro-text);
+.footer-links a:hover,
+.footer-top-btn:hover {
+  color: var(--wao-intro-brand-text);
   text-decoration: underline;
 }
 
@@ -914,92 +1034,83 @@ function isFaqOpen(id: string) {
   border-top: 1px solid var(--wao-intro-border);
 }
 
-@media (max-width: 860px) {
-  .intro-anchors {
+@media (max-width: 1023px) {
+  .vernier-rail,
+  .nav-links,
+  .nav-sep {
     display: none;
   }
 
-  .compare-grid {
+  .act {
+    min-height: auto;
+    padding: 86px 20px 48px;
+  }
+
+  .faq-section {
+    padding: 56px 20px 0;
+  }
+
+  .start-cards {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 640px) {
-  .intro-nav-inner {
-    padding: 10px 14px;
+  .nav-wrap {
+    top: 10px;
+    padding: 0 10px;
+  }
+
+  .nav-island {
+    height: 46px;
+    padding: 4px 6px 4px 12px;
     gap: 8px;
   }
 
-  .brand-tag,
-  .nav-secondary-cta {
-    display: none;
-  }
-
-  .theme-btn {
-    padding: 4px 6px;
-    font-size: var(--wao-intro-text-2xs);
-  }
-
-  .intro-btn {
-    min-height: 36px;
-    padding: 7px 14px;
-    font-size: var(--wao-intro-text-xs);
-  }
-
-  .intro-btn-lg {
-    min-height: 44px;
-    padding: 10px 18px;
+  .brand-word {
     font-size: var(--wao-intro-text-sm);
   }
 
-  .intro-container {
-    padding: 0 16px;
+  .theme-btn {
+    padding: 4px 7px;
   }
 
-  .intro-hero {
-    padding: 34px 0 44px;
+  .nav-cta {
+    height: 34px;
+    padding: 0 12px;
+    font-size: var(--wao-intro-text-xs);
   }
 
-  .hero-lead {
-    text-wrap: balance;
+  .hero-title {
+    font-size: var(--wao-intro-text-hero-mobile);
+    line-height: 1.24;
   }
 
-  .hero-lead br {
-    display: none;
+  .act-sub {
+    font-size: var(--wao-intro-text-base);
   }
 
-  .intro-section {
-    padding: 52px 0;
-  }
-
-  .compare-card {
-    padding: 18px;
+  .hero-metrics {
+    gap: 20px;
   }
 
   .faq-trigger {
-    padding: 14px 15px;
+    padding: 14px;
     font-size: var(--wao-intro-text-base);
   }
 
   .faq-panel {
-    padding: 0 15px 15px;
-    font-size: var(--wao-intro-text-sm);
-  }
-
-  .intro-cta-band {
-    padding: 48px 16px;
-  }
-
-  .intro-footer-inner {
-    padding: 18px 16px 10px;
+    padding: 0 14px 14px;
   }
 }
 
-@media (max-width: 480px) {
-  .hero-title {
-    font-size: var(--wao-intro-text-hero-mobile);
-    letter-spacing: -0.025em;
-    line-height: 1.24;
+@media (prefers-reduced-motion: reduce) {
+  .intro-page,
+  .vernier-lbl,
+  .vernier-pip,
+  .intro-btn,
+  .nav-cta {
+    transition: none;
   }
 }
 </style>

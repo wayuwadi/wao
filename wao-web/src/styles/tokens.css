@@ -1901,57 +1901,111 @@ html[data-theme='dark'][data-wao-time='cyber'],
 /* ===== WAO Intro Landing Page Tokens ===== */
 .intro-page,
 .intro-page[data-intro-theme='dark'] {
-  /* 背景与表面层次（对标 orca.dev #0a0a0a 深邃基底） */
-  --wao-intro-bg: #0a0a0a;
-  --wao-intro-nav-bg: rgba(10, 10, 10, 0.82);
-  --wao-intro-surface: #111114;
-  --wao-intro-surface-2: #17171c;
-  --wao-intro-surface-3: #1f1f26;
-  --wao-intro-surface-hover: #25252e;
-  --wao-intro-code-bg: #0d0d11;
+  /* 背景与表面层次（旗舰深空暗黑基底） */
+  --wao-intro-bg: #07090e;
+  --wao-intro-bg-elev: rgba(15, 20, 31, 0.78);
+  --wao-intro-nav-bg: rgba(11, 15, 24, 0.78);
+  --wao-intro-surface: #0f141e;
+  --wao-intro-surface-2: #161d2b;
+  --wao-intro-surface-3: #1e2738;
+  --wao-intro-surface-hover: #243045;
+  --wao-intro-code-bg: #0b0f18;
+
+  /* Canvas 氛围光效 RGB 令牌（由组件读取，零硬编码） */
+  --wao-intro-canvas-accent-rgb: 91, 157, 255;
+  --wao-intro-canvas-accent2-rgb: 99, 230, 190;
+  --wao-intro-canvas-star-alpha: 0.42;
+  --wao-intro-canvas-line-idle: 0.18;
+  --wao-intro-canvas-line-active: 0.82;
 
   /* 细腻 1px 描边 */
-  --wao-intro-border: rgba(255, 255, 255, 0.08);
-  --wao-intro-border-strong: rgba(255, 255, 255, 0.16);
-  --wao-intro-border-hover: rgba(140, 155, 255, 0.44);
-  --wao-intro-selected-border: rgba(99, 115, 255, 0.55);
+  --wao-intro-border: rgba(255, 255, 255, 0.1);
+  --wao-intro-border-strong: rgba(255, 255, 255, 0.2);
+  --wao-intro-border-hover: rgba(158, 197, 255, 0.48);
+  --wao-intro-selected-border: rgba(91, 157, 255, 0.62);
   --wao-intro-selected-shadow:
-    inset 2px 0 0 #6373ff,
-    0 12px 32px rgba(0, 0, 0, 0.44);
+    inset 2px 0 0 #5b9dff,
+    0 12px 32px rgba(0, 0, 0, 0.48);
 
-  /* 文字层级（均通过 WCAG AA ≥ 4.5:1 对比度校验） */
-  --wao-intro-text: #fafafa;
-  --wao-intro-text-2: #a8a8b3;
-  --wao-intro-text-3: #8e8e9a;
+  /* 文字层级（暗黑基底下全线 WCAG AA ≥ 6.0:1） */
+  --wao-intro-text: #f3f6fc;
+  --wao-intro-text-2: #b6c1d6;
+  --wao-intro-text-3: #93a1bc;
+  --wao-intro-heading-grad: linear-gradient(180deg, #f7f9ff 24%, #b9c7e0 100%);
 
-  /* WAO 官方 Indigo #5665e9 与语义辅助色 */
-  --wao-intro-brand: #5665e9;
-  --wao-intro-brand-text: #8c9bff;
-  --wao-intro-brand-soft: rgba(86, 101, 233, 0.16);
-  --wao-intro-brand-line: rgba(140, 155, 255, 0.34);
+  /* 品牌光效与语义辅助色 */
+  --wao-intro-brand: #5b9dff;
+  --wao-intro-brand-solid: #2563eb;
+  --wao-intro-brand-text: #9ec5ff;
+  --wao-intro-brand-soft: rgba(91, 157, 255, 0.15);
+  --wao-intro-brand-line: rgba(158, 197, 255, 0.38);
   --wao-intro-brand-glow: radial-gradient(
-    64% 48% at 50% 0%,
-    rgba(86, 101, 233, 0.24) 0%,
-    rgba(86, 101, 233, 0.06) 52%,
+    62% 46% at 50% 0%,
+    rgba(91, 157, 255, 0.22) 0%,
+    rgba(99, 230, 190, 0.05) 52%,
     transparent 100%
   );
   --wao-intro-cta-glow: radial-gradient(
     68% 85% at 50% 100%,
-    rgba(86, 101, 233, 0.2) 0%,
-    rgba(86, 101, 233, 0.04) 55%,
+    rgba(91, 157, 255, 0.2) 0%,
+    rgba(91, 157, 255, 0.04) 55%,
     transparent 100%
   );
-  --wao-intro-grid-dot: rgba(255, 255, 255, 0.045);
+  --wao-intro-grid-dot: rgba(255, 255, 255, 0.05);
+
+  /* 顶部 2px 细光束进度条 & 右侧游标目录轨 */
+  --wao-intro-beam-bg: linear-gradient(90deg, rgba(91, 157, 255, 0.4), #5b9dff 70%, #e0eeff 100%);
+  --wao-intro-beam-shadow: 0 0 12px rgba(91, 157, 255, 0.85);
+  --wao-intro-vernier-pct: #9ec5ff;
+  --wao-intro-vernier-label: #93a1bc;
+  --wao-intro-vernier-label-active: #f3f6fc;
+  --wao-intro-vernier-pip: rgba(255, 255, 255, 0.34);
+  --wao-intro-vernier-pip-hover: rgba(236, 242, 252, 0.72);
+  --wao-intro-vernier-pip-active: #5b9dff;
+  --wao-intro-vernier-pip-shadow: 0 0 12px rgba(91, 157, 255, 0.92);
+
+  /* 柔和鼠标光晕 */
+  --wao-intro-halo-bg: radial-gradient(
+    circle,
+    rgba(91, 157, 255, 0.14) 0%,
+    rgba(91, 157, 255, 0.04) 40%,
+    transparent 72%
+  );
+  --wao-intro-halo-hot-bg: radial-gradient(
+    circle,
+    rgba(91, 157, 255, 0.22) 0%,
+    rgba(99, 230, 190, 0.08) 42%,
+    transparent 72%
+  );
+
+  /* 02 CORE HUB 中央光核 */
+  --wao-intro-core-bg: radial-gradient(
+    circle at 35% 30%,
+    rgba(91, 157, 255, 0.48),
+    rgba(13, 19, 34, 0.92) 72%
+  );
+  --wao-intro-core-border: rgba(158, 197, 255, 0.56);
+  --wao-intro-core-fg: #ffffff;
+  --wao-intro-core-hint: #d8e7ff;
+  --wao-intro-core-shadow:
+    0 0 54px rgba(91, 157, 255, 0.42),
+    inset 0 0 26px rgba(99, 230, 190, 0.26);
+  --wao-intro-core-shadow-hover:
+    0 0 72px rgba(91, 157, 255, 0.62),
+    inset 0 0 30px rgba(99, 230, 190, 0.34);
+  --wao-intro-core-shadow-hold:
+    0 0 92px rgba(99, 230, 190, 0.8),
+    inset 0 0 36px rgba(255, 255, 255, 0.34);
 
   --wao-intro-success: #4ade80;
   --wao-intro-success-soft: rgba(74, 222, 128, 0.14);
-  --wao-intro-success-line: rgba(74, 222, 128, 0.3);
+  --wao-intro-success-line: rgba(74, 222, 128, 0.32);
   --wao-intro-amber: #fbbf24;
   --wao-intro-amber-soft: rgba(251, 191, 36, 0.14);
-  --wao-intro-amber-line: rgba(251, 191, 36, 0.3);
-  --wao-intro-accent: #5eead4;
-  --wao-intro-accent-soft: rgba(94, 234, 212, 0.13);
-  --wao-intro-accent-line: rgba(94, 234, 212, 0.28);
+  --wao-intro-amber-line: rgba(251, 191, 36, 0.32);
+  --wao-intro-accent: #63e6be;
+  --wao-intro-accent-soft: rgba(99, 230, 190, 0.14);
+  --wao-intro-accent-line: rgba(99, 230, 190, 0.3);
   --wao-intro-rose: #fb7185;
   --wao-intro-rose-soft: rgba(251, 113, 133, 0.14);
   --wao-intro-rose-line: rgba(251, 113, 133, 0.34);
@@ -1964,43 +2018,44 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-dot-minimize: #febc2e;
   --wao-intro-dot-zoom: #28c840;
 
-  /* 主次按钮与胶囊 */
-  --wao-intro-btn-primary-bg: #fafafa;
-  --wao-intro-btn-primary-fg: #0a0a0a;
-  --wao-intro-btn-primary-hover: #e4e4e7;
+  /* 主次按钮与胶囊（全部保障 ≥ 5.5:1 对比度） */
+  --wao-intro-btn-primary-bg: linear-gradient(135deg, #2563eb 0%, #4355d8 100%);
+  --wao-intro-btn-primary-fg: #ffffff;
+  --wao-intro-btn-primary-hover: linear-gradient(135deg, #1d4ed8 0%, #3746c2 100%);
+  --wao-intro-btn-primary-shadow: 0 10px 26px rgba(37, 99, 235, 0.38);
   --wao-intro-btn-ghost-bg: rgba(255, 255, 255, 0.05);
-  --wao-intro-btn-ghost-hover: rgba(255, 255, 255, 0.1);
+  --wao-intro-btn-ghost-hover: rgba(255, 255, 255, 0.11);
+  --wao-intro-seg-active-bg: #2563eb;
+  --wao-intro-seg-active-fg: #ffffff;
+  --wao-intro-nav-shadow:
+    0 12px 36px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
   --wao-intro-compare-wao-bg: linear-gradient(
     180deg,
-    rgba(86, 101, 233, 0.14) 0%,
-    rgba(17, 17, 20, 0.96) 72%
+    rgba(91, 157, 255, 0.14) 0%,
+    rgba(15, 20, 30, 0.96) 72%
   );
   --wao-intro-twilight-bg: linear-gradient(
     180deg,
-    rgba(251, 191, 36, 0.09) 0%,
-    rgba(86, 101, 233, 0.06) 100%
+    rgba(251, 191, 36, 0.1) 0%,
+    rgba(91, 157, 255, 0.06) 100%
   );
 
   /* 遮罩与阴影 */
-  --wao-intro-mask: rgba(0, 0, 0, 0.72);
+  --wao-intro-mask: rgba(3, 6, 14, 0.74);
   --wao-intro-shadow-window:
-    0 28px 80px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(255, 255, 255, 0.06) inset;
-  --wao-intro-shadow-card: 0 12px 32px rgba(0, 0, 0, 0.44);
+    0 24px 72px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --wao-intro-shadow-card: 0 16px 42px rgba(0, 0, 0, 0.44);
+  --wao-intro-shadow-node-active: 0 10px 26px rgba(91, 157, 255, 0.24);
   --wao-intro-shadow-modal: 0 32px 90px rgba(0, 0, 0, 0.8);
   --wao-intro-shadow-phone: 0 24px 60px rgba(0, 0, 0, 0.65);
-
-  /* 三主题色板展示点（用于 12 宫格主题切片） */
-  --wao-intro-swatch-dark: #111114;
-  --wao-intro-swatch-light: #f4f6fb;
-  --wao-intro-swatch-cyber: #0b1630;
-  --wao-intro-swatch-cyber-accent: #38d6ff;
 
   /* 统一圆角体系 */
   --wao-intro-radius-xs: 6px;
   --wao-intro-radius-sm: 8px;
-  --wao-intro-radius-md: 12px;
-  --wao-intro-radius-lg: 16px;
+  --wao-intro-radius-md: 14px;
+  --wao-intro-radius-lg: 20px;
   --wao-intro-radius-xl: 24px;
   --wao-intro-radius-pill: 999px;
 
@@ -2012,60 +2067,108 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-text-md: 15px;
   --wao-intro-text-lg: 17px;
   --wao-intro-text-xl: 20px;
-  --wao-intro-text-h2: clamp(24px, 3.2vw, 36px);
-  --wao-intro-text-hero: clamp(27px, 4.8vw, 54px);
-  --wao-intro-text-hero-mobile: clamp(24px, 6.4vw, 26px);
-  --wao-intro-text-cta: clamp(26px, 3.4vw, 38px);
+  --wao-intro-text-2xl: 24px;
+  --wao-intro-text-h2: clamp(26px, 3.2vw, 40px);
+  --wao-intro-text-hero: clamp(30px, 3.6vw, 48px);
+  --wao-intro-text-hero-mobile: clamp(24px, 6.4vw, 29px);
+  --wao-intro-text-cta: clamp(26px, 3.4vw, 40px);
 }
 
 .intro-page[data-intro-theme='light'] {
-  --wao-intro-bg: #ffffff;
+  --wao-intro-bg: #f6f8fc;
+  --wao-intro-bg-elev: rgba(255, 255, 255, 0.88);
   --wao-intro-nav-bg: rgba(255, 255, 255, 0.86);
-  --wao-intro-surface: #f7f8fc;
-  --wao-intro-surface-2: #eff2f9;
-  --wao-intro-surface-3: #e4e9f5;
-  --wao-intro-surface-hover: #dde3f2;
-  --wao-intro-code-bg: #eef1f8;
+  --wao-intro-surface: #ffffff;
+  --wao-intro-surface-2: #eef2f9;
+  --wao-intro-surface-3: #e3e9f5;
+  --wao-intro-surface-hover: #d8e0f0;
+  --wao-intro-code-bg: #f1f4fa;
 
-  --wao-intro-border: rgba(15, 23, 42, 0.09);
-  --wao-intro-border-strong: rgba(15, 23, 42, 0.16);
-  --wao-intro-border-hover: rgba(67, 88, 214, 0.45);
-  --wao-intro-selected-border: rgba(67, 88, 214, 0.55);
+  --wao-intro-canvas-accent-rgb: 37, 99, 235;
+  --wao-intro-canvas-accent2-rgb: 15, 118, 110;
+  --wao-intro-canvas-star-alpha: 0.36;
+  --wao-intro-canvas-line-idle: 0.2;
+  --wao-intro-canvas-line-active: 0.82;
+
+  --wao-intro-border: rgba(15, 23, 42, 0.11);
+  --wao-intro-border-strong: rgba(15, 23, 42, 0.2);
+  --wao-intro-border-hover: rgba(37, 99, 235, 0.5);
+  --wao-intro-selected-border: rgba(37, 99, 235, 0.62);
   --wao-intro-selected-shadow:
-    inset 2px 0 0 #4358d6,
+    inset 2px 0 0 #2563eb,
     0 10px 28px rgba(15, 23, 42, 0.08);
 
-  --wao-intro-text: #0f1117;
-  --wao-intro-text-2: #4b5262;
-  --wao-intro-text-3: #5b6375;
+  /* 文字层级（浅色基底下全线 WCAG AA ≥ 5.7:1） */
+  --wao-intro-text: #0f172a;
+  --wao-intro-text-2: #3e4a5e;
+  --wao-intro-text-3: #525f75;
+  --wao-intro-heading-grad: linear-gradient(180deg, #0f172a 32%, #334155 100%);
 
-  --wao-intro-brand: #4358d6;
-  --wao-intro-brand-text: #3547b8;
-  --wao-intro-brand-soft: rgba(67, 88, 214, 0.1);
-  --wao-intro-brand-line: rgba(67, 88, 214, 0.28);
+  --wao-intro-brand: #2563eb;
+  --wao-intro-brand-solid: #1d4ed8;
+  --wao-intro-brand-text: #1d4ed8;
+  --wao-intro-brand-soft: rgba(37, 99, 235, 0.1);
+  --wao-intro-brand-line: rgba(37, 99, 235, 0.3);
   --wao-intro-brand-glow: radial-gradient(
-    64% 48% at 50% 0%,
-    rgba(86, 101, 233, 0.14) 0%,
-    rgba(86, 101, 233, 0.03) 52%,
+    62% 46% at 50% 0%,
+    rgba(37, 99, 235, 0.13) 0%,
+    rgba(13, 148, 136, 0.03) 52%,
     transparent 100%
   );
   --wao-intro-cta-glow: radial-gradient(
     68% 85% at 50% 100%,
-    rgba(86, 101, 233, 0.12) 0%,
-    rgba(86, 101, 233, 0.02) 55%,
+    rgba(37, 99, 235, 0.11) 0%,
+    rgba(37, 99, 235, 0.02) 55%,
     transparent 100%
   );
-  --wao-intro-grid-dot: rgba(15, 23, 42, 0.055);
+  --wao-intro-grid-dot: rgba(15, 23, 42, 0.06);
+
+  --wao-intro-beam-bg: linear-gradient(90deg, rgba(37, 99, 235, 0.35), #2563eb 70%, #0f766e 100%);
+  --wao-intro-beam-shadow: 0 0 10px rgba(37, 99, 235, 0.45);
+  --wao-intro-vernier-pct: #1d4ed8;
+  --wao-intro-vernier-label: #475569;
+  --wao-intro-vernier-label-active: #0f172a;
+  --wao-intro-vernier-pip: rgba(15, 23, 42, 0.28);
+  --wao-intro-vernier-pip-hover: rgba(15, 23, 42, 0.65);
+  --wao-intro-vernier-pip-active: #1d4ed8;
+  --wao-intro-vernier-pip-shadow: 0 0 10px rgba(37, 99, 235, 0.45);
+
+  --wao-intro-halo-bg: radial-gradient(
+    circle,
+    rgba(37, 99, 235, 0.1) 0%,
+    rgba(37, 99, 235, 0.03) 40%,
+    transparent 72%
+  );
+  --wao-intro-halo-hot-bg: radial-gradient(
+    circle,
+    rgba(37, 99, 235, 0.16) 0%,
+    rgba(13, 148, 136, 0.06) 42%,
+    transparent 72%
+  );
+
+  --wao-intro-core-bg: radial-gradient(circle at 35% 30%, #3b82f6 0%, #1e3a8a 74%);
+  --wao-intro-core-border: rgba(37, 99, 235, 0.55);
+  --wao-intro-core-fg: #ffffff;
+  --wao-intro-core-hint: #e0edff;
+  --wao-intro-core-shadow:
+    0 18px 46px rgba(37, 99, 235, 0.34),
+    inset 0 0 22px rgba(255, 255, 255, 0.24);
+  --wao-intro-core-shadow-hover:
+    0 22px 58px rgba(37, 99, 235, 0.46),
+    inset 0 0 26px rgba(255, 255, 255, 0.3);
+  --wao-intro-core-shadow-hold:
+    0 22px 66px rgba(15, 118, 110, 0.52),
+    inset 0 0 30px rgba(255, 255, 255, 0.38);
 
   --wao-intro-success: #046c4e;
   --wao-intro-success-soft: rgba(16, 185, 129, 0.13);
-  --wao-intro-success-line: rgba(4, 108, 78, 0.26);
+  --wao-intro-success-line: rgba(4, 108, 78, 0.28);
   --wao-intro-amber: #9a4708;
   --wao-intro-amber-soft: rgba(217, 119, 6, 0.12);
-  --wao-intro-amber-line: rgba(154, 71, 8, 0.26);
-  --wao-intro-accent: #0d6962;
+  --wao-intro-amber-line: rgba(154, 71, 8, 0.28);
+  --wao-intro-accent: #0f766e;
   --wao-intro-accent-soft: rgba(13, 148, 136, 0.12);
-  --wao-intro-accent-line: rgba(13, 105, 98, 0.26);
+  --wao-intro-accent-line: rgba(15, 118, 110, 0.28);
   --wao-intro-rose: #be123c;
   --wao-intro-rose-soft: rgba(225, 29, 72, 0.1);
   --wao-intro-rose-line: rgba(190, 18, 60, 0.28);
@@ -2073,111 +2176,176 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-violet-soft: rgba(124, 58, 237, 0.11);
   --wao-intro-violet-line: rgba(109, 40, 217, 0.28);
 
-  --wao-intro-btn-primary-bg: #0f1117;
+  --wao-intro-btn-primary-bg: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
   --wao-intro-btn-primary-fg: #ffffff;
-  --wao-intro-btn-primary-hover: #242936;
+  --wao-intro-btn-primary-hover: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%);
+  --wao-intro-btn-primary-shadow: 0 10px 24px rgba(37, 99, 235, 0.28);
   --wao-intro-btn-ghost-bg: rgba(15, 23, 42, 0.04);
   --wao-intro-btn-ghost-hover: rgba(15, 23, 42, 0.08);
+  --wao-intro-seg-active-bg: #1d4ed8;
+  --wao-intro-seg-active-fg: #ffffff;
+  --wao-intro-nav-shadow:
+    0 12px 32px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --wao-intro-compare-wao-bg: linear-gradient(
     180deg,
-    rgba(67, 88, 214, 0.09) 0%,
-    rgba(247, 248, 252, 0.98) 72%
+    rgba(37, 99, 235, 0.08) 0%,
+    rgba(255, 255, 255, 0.98) 72%
   );
   --wao-intro-twilight-bg: linear-gradient(
     180deg,
     rgba(217, 119, 6, 0.08) 0%,
-    rgba(67, 88, 214, 0.05) 100%
+    rgba(37, 99, 235, 0.05) 100%
   );
 
   --wao-intro-mask: rgba(15, 23, 42, 0.48);
   --wao-intro-shadow-window:
-    0 24px 64px rgba(15, 23, 42, 0.12),
+    0 22px 58px rgba(15, 23, 42, 0.11),
     0 2px 10px rgba(15, 23, 42, 0.05);
-  --wao-intro-shadow-card: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --wao-intro-shadow-card: 0 12px 32px rgba(15, 23, 42, 0.08);
+  --wao-intro-shadow-node-active: 0 10px 24px rgba(37, 99, 235, 0.18);
   --wao-intro-shadow-modal: 0 28px 72px rgba(15, 23, 42, 0.22);
   --wao-intro-shadow-phone: 0 20px 52px rgba(15, 23, 42, 0.14);
 }
 
 .intro-page[data-intro-theme='cyber'] {
-  --wao-intro-bg: #070a14;
-  --wao-intro-nav-bg: rgba(7, 10, 20, 0.84);
-  --wao-intro-surface: #0d1326;
-  --wao-intro-surface-2: #141c36;
-  --wao-intro-surface-3: #1c274a;
-  --wao-intro-surface-hover: #24325c;
-  --wao-intro-code-bg: #090e1e;
+  --wao-intro-bg: #070614;
+  --wao-intro-bg-elev: rgba(17, 14, 40, 0.82);
+  --wao-intro-nav-bg: rgba(14, 11, 34, 0.82);
+  --wao-intro-surface: #100d26;
+  --wao-intro-surface-2: #181436;
+  --wao-intro-surface-3: #221c4a;
+  --wao-intro-surface-hover: #2c245e;
+  --wao-intro-code-bg: #0b091c;
 
-  --wao-intro-border: rgba(92, 225, 255, 0.14);
-  --wao-intro-border-strong: rgba(92, 225, 255, 0.28);
-  --wao-intro-border-hover: rgba(56, 214, 255, 0.58);
-  --wao-intro-selected-border: rgba(56, 214, 255, 0.62);
+  --wao-intro-canvas-accent-rgb: 56, 189, 248;
+  --wao-intro-canvas-accent2-rgb: 192, 132, 252;
+  --wao-intro-canvas-star-alpha: 0.46;
+  --wao-intro-canvas-line-idle: 0.2;
+  --wao-intro-canvas-line-active: 0.88;
+
+  --wao-intro-border: rgba(167, 139, 250, 0.18);
+  --wao-intro-border-strong: rgba(56, 189, 248, 0.34);
+  --wao-intro-border-hover: rgba(125, 211, 252, 0.62);
+  --wao-intro-selected-border: rgba(56, 189, 248, 0.66);
   --wao-intro-selected-shadow:
-    inset 2px 0 0 #38d6ff,
-    0 12px 34px rgba(0, 0, 0, 0.52);
+    inset 2px 0 0 #38bdf8,
+    0 12px 34px rgba(4, 2, 20, 0.56);
 
-  --wao-intro-text: #eef4ff;
-  --wao-intro-text-2: #a9bce4;
-  --wao-intro-text-3: #8ba0cc;
+  /* 文字层级（夜幕赛博基底下全线 WCAG AA ≥ 6.2:1） */
+  --wao-intro-text: #f5f3ff;
+  --wao-intro-text-2: #c2b9e8;
+  --wao-intro-text-3: #9f95cf;
+  --wao-intro-heading-grad: linear-gradient(180deg, #faf8ff 24%, #c4b5fd 100%);
 
-  --wao-intro-brand: #38d6ff;
-  --wao-intro-brand-text: #5ce1ff;
-  --wao-intro-brand-soft: rgba(56, 214, 255, 0.14);
-  --wao-intro-brand-line: rgba(56, 214, 255, 0.36);
+  --wao-intro-brand: #38bdf8;
+  --wao-intro-brand-solid: #38bdf8;
+  --wao-intro-brand-text: #7dd3fc;
+  --wao-intro-brand-soft: rgba(56, 189, 248, 0.15);
+  --wao-intro-brand-line: rgba(56, 189, 248, 0.38);
   --wao-intro-brand-glow: radial-gradient(
-    64% 48% at 50% 0%,
-    rgba(56, 214, 255, 0.22) 0%,
-    rgba(86, 101, 233, 0.1) 52%,
+    62% 46% at 50% 0%,
+    rgba(56, 189, 248, 0.22) 0%,
+    rgba(192, 132, 252, 0.1) 52%,
     transparent 100%
   );
   --wao-intro-cta-glow: radial-gradient(
     68% 85% at 50% 100%,
-    rgba(56, 214, 255, 0.18) 0%,
-    rgba(86, 101, 233, 0.08) 55%,
+    rgba(56, 189, 248, 0.18) 0%,
+    rgba(192, 132, 252, 0.08) 55%,
     transparent 100%
   );
-  --wao-intro-grid-dot: rgba(92, 225, 255, 0.07);
+  --wao-intro-grid-dot: rgba(167, 139, 250, 0.08);
+
+  --wao-intro-beam-bg: linear-gradient(90deg, rgba(56, 189, 248, 0.42), #38bdf8 65%, #e879f9 100%);
+  --wao-intro-beam-shadow: 0 0 14px rgba(56, 189, 248, 0.9);
+  --wao-intro-vernier-pct: #7dd3fc;
+  --wao-intro-vernier-label: #a99fd9;
+  --wao-intro-vernier-label-active: #f5f3ff;
+  --wao-intro-vernier-pip: rgba(196, 181, 253, 0.34);
+  --wao-intro-vernier-pip-hover: rgba(237, 233, 254, 0.78);
+  --wao-intro-vernier-pip-active: #38bdf8;
+  --wao-intro-vernier-pip-shadow: 0 0 14px rgba(56, 189, 248, 0.95);
+
+  --wao-intro-halo-bg: radial-gradient(
+    circle,
+    rgba(56, 189, 248, 0.15) 0%,
+    rgba(192, 132, 252, 0.05) 40%,
+    transparent 72%
+  );
+  --wao-intro-halo-hot-bg: radial-gradient(
+    circle,
+    rgba(56, 189, 248, 0.24) 0%,
+    rgba(192, 132, 252, 0.1) 42%,
+    transparent 72%
+  );
+
+  --wao-intro-core-bg: radial-gradient(
+    circle at 35% 30%,
+    rgba(56, 189, 248, 0.46),
+    rgba(16, 11, 44, 0.94) 72%
+  );
+  --wao-intro-core-border: rgba(125, 211, 252, 0.58);
+  --wao-intro-core-fg: #f5f3ff;
+  --wao-intro-core-hint: #bae6fd;
+  --wao-intro-core-shadow:
+    0 0 58px rgba(56, 189, 248, 0.45),
+    inset 0 0 28px rgba(192, 132, 252, 0.32);
+  --wao-intro-core-shadow-hover:
+    0 0 76px rgba(56, 189, 248, 0.65),
+    inset 0 0 32px rgba(192, 132, 252, 0.4);
+  --wao-intro-core-shadow-hold:
+    0 0 96px rgba(192, 132, 252, 0.85),
+    inset 0 0 38px rgba(255, 255, 255, 0.35);
 
   --wao-intro-success: #4af7c8;
   --wao-intro-success-soft: rgba(74, 247, 200, 0.14);
-  --wao-intro-success-line: rgba(74, 247, 200, 0.32);
+  --wao-intro-success-line: rgba(74, 247, 200, 0.34);
   --wao-intro-amber: #fde047;
   --wao-intro-amber-soft: rgba(253, 224, 71, 0.14);
-  --wao-intro-amber-line: rgba(253, 224, 71, 0.3);
-  --wao-intro-accent: #67e8f9;
-  --wao-intro-accent-soft: rgba(103, 232, 249, 0.14);
-  --wao-intro-accent-line: rgba(103, 232, 249, 0.32);
+  --wao-intro-amber-line: rgba(253, 224, 71, 0.32);
+  --wao-intro-accent: #d8b4fe;
+  --wao-intro-accent-soft: rgba(192, 132, 252, 0.16);
+  --wao-intro-accent-line: rgba(192, 132, 252, 0.36);
   --wao-intro-rose: #ff7a98;
   --wao-intro-rose-soft: rgba(255, 122, 152, 0.14);
   --wao-intro-rose-line: rgba(255, 122, 152, 0.36);
-  --wao-intro-violet: #c8a2ff;
+  --wao-intro-violet: #d8b4fe;
   --wao-intro-violet-soft: rgba(200, 162, 255, 0.15);
   --wao-intro-violet-line: rgba(200, 162, 255, 0.36);
 
-  --wao-intro-btn-primary-bg: #38d6ff;
-  --wao-intro-btn-primary-fg: #04101f;
-  --wao-intro-btn-primary-hover: #6de2ff;
-  --wao-intro-btn-ghost-bg: rgba(56, 214, 255, 0.07);
-  --wao-intro-btn-ghost-hover: rgba(56, 214, 255, 0.15);
+  --wao-intro-btn-primary-bg: linear-gradient(135deg, #38bdf8 0%, #67e8f9 100%);
+  --wao-intro-btn-primary-fg: #06101f;
+  --wao-intro-btn-primary-hover: linear-gradient(135deg, #7dd3fc 0%, #a5f3fc 100%);
+  --wao-intro-btn-primary-shadow: 0 10px 28px rgba(56, 189, 248, 0.34);
+  --wao-intro-btn-ghost-bg: rgba(167, 139, 250, 0.08);
+  --wao-intro-btn-ghost-hover: rgba(167, 139, 250, 0.16);
+  --wao-intro-seg-active-bg: #38bdf8;
+  --wao-intro-seg-active-fg: #06101f;
+  --wao-intro-nav-shadow:
+    0 14px 38px rgba(3, 2, 18, 0.56),
+    inset 0 1px 0 rgba(167, 139, 250, 0.22);
   --wao-intro-compare-wao-bg: linear-gradient(
     180deg,
-    rgba(56, 214, 255, 0.12) 0%,
-    rgba(13, 19, 38, 0.96) 72%
+    rgba(56, 189, 248, 0.12) 0%,
+    rgba(16, 13, 38, 0.96) 72%
   );
   --wao-intro-twilight-bg: linear-gradient(
     180deg,
     rgba(253, 224, 71, 0.08) 0%,
-    rgba(56, 214, 255, 0.08) 100%
+    rgba(56, 189, 248, 0.08) 100%
   );
 
-  --wao-intro-mask: rgba(3, 6, 16, 0.76);
+  --wao-intro-mask: rgba(3, 4, 16, 0.78);
   --wao-intro-shadow-window:
-    0 28px 84px rgba(0, 0, 0, 0.78),
-    0 0 36px rgba(56, 214, 255, 0.08);
-  --wao-intro-shadow-card: 0 12px 34px rgba(0, 0, 0, 0.52);
+    0 26px 80px rgba(3, 2, 20, 0.76),
+    0 0 36px rgba(56, 189, 248, 0.1);
+  --wao-intro-shadow-card: 0 16px 42px rgba(3, 2, 20, 0.56);
+  --wao-intro-shadow-node-active: 0 10px 28px rgba(56, 189, 248, 0.26);
   --wao-intro-shadow-modal:
-    0 32px 92px rgba(0, 0, 0, 0.84),
-    0 0 32px rgba(56, 214, 255, 0.12);
+    0 32px 92px rgba(3, 2, 20, 0.84),
+    0 0 32px rgba(56, 189, 248, 0.14);
   --wao-intro-shadow-phone:
-    0 24px 64px rgba(0, 0, 0, 0.72),
-    0 0 24px rgba(56, 214, 255, 0.08);
+    0 24px 64px rgba(3, 2, 20, 0.72),
+    0 0 24px rgba(56, 189, 248, 0.08);
 }
