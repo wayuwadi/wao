@@ -189,7 +189,8 @@ struct ChatStatus {
         direct = chat.direct
         mine = inbox.people.first { $0.roomId == chat.id && $0.memberId == me }
         peers = inbox.people.filter { $0.roomId == chat.id && $0.memberId != me }
-        isSelfChat = chat.direct && peers.isEmpty
+        let roomIsSelf = inbox.rooms.first(where: { $0.id == chat.id })?.isSelfChat == true
+        isSelfChat = roomIsSelf || (chat.direct && peers.isEmpty)
         if chat.direct && peers.count == 1 {
             let single = peers[0]
             let normalizedPresence = inbox.presenceByMember?[single.memberId]?.normalizedForDisplay()
@@ -238,6 +239,7 @@ struct Room: Identifiable, Codable, Equatable {
     let completed: Bool?
     let roomKind: String?
     let ownerId: String?
+    let isSelfChat: Bool?
 
     init(
         id: String,
@@ -256,7 +258,8 @@ struct Room: Identifiable, Codable, Equatable {
         avatarVersion: Int?,
         completed: Bool? = nil,
         roomKind: String? = nil,
-        ownerId: String? = nil
+        ownerId: String? = nil,
+        isSelfChat: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -275,6 +278,7 @@ struct Room: Identifiable, Codable, Equatable {
         self.completed = completed
         self.roomKind = roomKind
         self.ownerId = ownerId
+        self.isSelfChat = isSelfChat
     }
 
     var isLegacyTopic: Bool { roomKind == "topic" }

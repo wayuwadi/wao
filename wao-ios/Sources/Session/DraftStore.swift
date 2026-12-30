@@ -88,6 +88,15 @@ struct DraftStore {
         try write(keys, key: "recent-emoji")
     }
 
+    func quickReactionState() -> QuickReactionState? {
+        guard let data = try? Data(contentsOf: file("quick-reactions-v2")) else { return nil }
+        return try? JSONDecoder().decode(QuickReactionState.self, from: data)
+    }
+
+    func storeQuickReactionState(_ state: QuickReactionState) throws {
+        try write(state, key: "quick-reactions-v2")
+    }
+
     func cachedInbox() -> Inbox? {
         guard let data = try? Data(contentsOf: file("cache-inbox")) else { return nil }
         return try? JSONDecoder().decode(Inbox.self, from: data)

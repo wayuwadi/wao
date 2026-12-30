@@ -258,6 +258,10 @@ actor APIClient {
         return try await send("/api/conversations", method: .post,
                               body: Start(members: people, title: title, nonce: nonce, group: people.count > 1))
     }
+
+    func ensureSelfChat() async throws -> String {
+        try await send("/api/conversations/self", method: .post, as: String.self)
+    }
     private func messagesPath(_ room: String, before: Int? = nil, query: String = "") throws -> String {
         var params = before.map { ["before=\($0)"] } ?? []
         if !query.trimmed.isEmpty {
@@ -371,6 +375,26 @@ actor APIClient {
         return try await send("/api/conversations/\(room)/messages/\(seq)/conversions",
                               method: .post,
                               body: Payload(kind: kind.rawValue, targetId: targetId))
+    }
+
+    func deleteConversion(
+        roomId: String,
+        seq: Int,
+        conversionId: String,
+        deleteTarget: Bool = true
+    ) async throws {
+        let trimmedRoom = try Self.validatedRoomID(roomId)
+        let trimmedId = conversionId.trimmed
+        guard seq > 0,
+              trimmedId.wholeMatch(of: #/[A-Za-z0-9_.:-]{1,128}/#) != nil,
+              trimmedId != ".",
+              trimmedId != ".." else {
+            throw APIError.invalidConfiguration
+        }
+        let encodedId = trimmedId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedId
+        let query = deleteTarget ? "?deleteTarget=true" : ""
+        let path = "/api/conversations/\(trimmedRoom)/messages/\(seq)/conversions/\(encodedId)\(query)"
+        _ = try await send(path, method: .delete, as: EmptyResponse.self)
     }
 
     @discardableResult

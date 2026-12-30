@@ -1631,6 +1631,7 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/conversations/contacts"):
             return (200, [["id":"peer","name":"小雨","initial":"雨","color":"#4358d6","role":"成员"]])
         case ("POST", "/api/conversations"): return (200, "chat")
+        case ("POST", "/api/conversations/self"): return (200, "self-chat")
         case ("GET", "/api/tasks"): return (200, todos)
         case ("GET", "/api/projects"):
             return (200, [
@@ -1853,12 +1854,15 @@ final class FixtureProtocol: URLProtocol {
             let kind = json["kind"] as? String ?? "todo"
             let targetId = json["targetId"] as? String ?? "t1"
             let seq = Int(path.split(separator: "/").dropLast().last ?? "1") ?? 1
-            return (200, [[
+            let item: Object = [
                 "id": "conv-\(seq)-\(kind)", "seq": seq, "kind": kind, "status": "active",
                 "creatorId": "demo", "creatorName": "阿林", "mine": true, "accessible": true,
                 "targetId": targetId, "targetTitle": kind == "note" ? "小记" : "待办",
                 "targetRoute": kind == "note" ? "/notes?note=\(targetId)" : "/todo?task=\(targetId)"
-            ] as Object])
+            ]
+            orcaConversions.removeAll { ($0["id"] as? String) == "conv-\(seq)-\(kind)" }
+            orcaConversions.append(item)
+            return (200, orcaConversions.filter { ($0["seq"] as? Int) == seq })
         case ("GET", "/api/conversations/group/bots"):
             return (200, groupOrcaTwin ? groupBotsFixture : [])
         case ("GET", "/api/conversations/chat/bots"):
@@ -2338,6 +2342,15 @@ final class FixtureProtocol: URLProtocol {
                 "alreadyDeletedSeqs": alreadyDeleted,
                 "latestVisibleSeq": latestVisible
             ] as Object)
+        }
+        if method == "DELETE",
+           let match = path.wholeMatch(of: #/^\/api\/conversations\/[^\/]+\/messages\/(\d+)\/conversions\/([^\/]+)$/#),
+           let seq = Int(match.1) {
+            let conversionId = String(match.2)
+            orcaConversions.removeAll { conv in
+                (conv["id"] as? String) == conversionId && (conv["seq"] as? Int) == seq
+            }
+            return (200, NSNull())
         }
         if method == "POST",
            let match = path.wholeMatch(of: #/^\/api\/conversations\/[^\/]+\/messages\/(\d+)\/conversions\/([^\/]+)\/receipt$/#),

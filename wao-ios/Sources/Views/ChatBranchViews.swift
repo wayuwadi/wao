@@ -357,9 +357,8 @@ struct ChatBranchView: View {
         }
         .sheet(item: $actionTarget, onDismiss: runPendingMenuFollowUp) { target in
             let serverConvs = threadConversions[target.seq] ?? []
-            let effectiveConvs = space.effectiveConversions(in: destination.roomId, seq: target.seq, server: serverConvs)
             let ownTodo = space.hasOwnTodo(in: destination.roomId, seq: target.seq, server: serverConvs)
-            let ownNote = effectiveConvs.contains { $0.mine && $0.kind == .note && $0.status != "revoked" }
+            let ownNote = space.hasOwnNote(in: destination.roomId, seq: target.seq, server: serverConvs)
             let files = ChatConversionPayload.attachments(for: target, in: threadFiles)
             MessageActionSheet(
                 message: target,
@@ -367,12 +366,12 @@ struct ChatBranchView: View {
                 files: files,
                 reactions: threadReactions[target.seq] ?? [],
                 me: space.me,
-                recentEmoji: space.recentEmoji,
+                quickReactions: space.quickReactions,
                 hasOwnTodo: ownTodo,
                 hasOwnNote: ownNote,
                 allowBranchReply: false,
                 onQuickReact: { emoji in
-                    space.rememberEmoji(emoji)
+                    space.rememberQuickReaction(emoji)
                     actionTarget = nil
                     Task { await react(to: target, emoji: emoji.reaction) }
                 },
@@ -1192,6 +1191,22 @@ struct ChatBranchView: View {
     private func saveToNote(_ message: Message) async {
         guard processing.insert(message.seq).inserted else { return }
         defer { processing.remove(message.seq) }
+        let serverConvs = threadConversions[message.seq] ?? []
+        if space.hasOwnNote(in: destination.roomId, seq: message.seq, server: serverConvs) {
+            do {
+                let msg = try await space.cancelMessageConversion(
+                    room: destination.roomId,
+                    seq: message.seq,
+                    kind: .note,
+                    serverConversions: serverConvs
+                )
+                threadConversions[message.seq] = serverConvs.filter { !($0.mine && $0.kind == .note) }
+                showToast(msg)
+            } catch {
+                showToast("取消转小记失败：" + error.localizedDescription)
+            }
+            return
+        }
         do {
             let msg = try await space.collectMessagesToNote(
                 [message],
@@ -1208,6 +1223,22 @@ struct ChatBranchView: View {
     private func collectToTodo(_ message: Message) async {
         guard processing.insert(message.seq).inserted else { return }
         defer { processing.remove(message.seq) }
+        let serverConvs = threadConversions[message.seq] ?? []
+        if space.hasOwnTodo(in: destination.roomId, seq: message.seq, server: serverConvs) {
+            do {
+                let msg = try await space.cancelMessageConversion(
+                    room: destination.roomId,
+                    seq: message.seq,
+                    kind: .todo,
+                    serverConversions: serverConvs
+                )
+                threadConversions[message.seq] = serverConvs.filter { !($0.mine && ($0.kind == .todo || $0.kind == .task)) }
+                showToast(msg)
+            } catch {
+                showToast("取消转待办失败：" + error.localizedDescription)
+            }
+            return
+        }
         do {
             let msg = try await space.collectMessageToTodo(
                 message,

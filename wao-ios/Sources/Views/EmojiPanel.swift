@@ -73,7 +73,11 @@ struct EmojiPanel: View {
         let value = responding ? emoji.reaction : emoji.draftToken
         return Button {
             if displayedRecent == nil { displayedRecent = space.recentEmoji }
-            space.rememberEmoji(emoji)
+            if responding {
+                space.rememberQuickReaction(emoji)
+            } else {
+                space.rememberEmoji(emoji)
+            }
             choose(value)
         } label: {
             Group {

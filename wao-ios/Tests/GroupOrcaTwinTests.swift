@@ -368,7 +368,7 @@ private final class GroupOrcaTwinStubProtocol: URLProtocol {
         #expect(directVisible.map(\.id) == ["t1"])
 
         let selfChatVisible = OrcaTwinPresentation.visibleBots(bots, isDirect: true, isSelfChat: true)
-        #expect(selfChatVisible.isEmpty)
+        #expect(selfChatVisible.map(\.id) == ["t1"])
 
         let groupVisible = OrcaTwinPresentation.visibleBots(bots, isDirect: false, isSelfChat: false)
         #expect(groupVisible.map(\.id) == ["t1", "wb1"])
@@ -384,7 +384,7 @@ private final class GroupOrcaTwinStubProtocol: URLProtocol {
         ]
         #expect(ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: false, bots: []))
         #expect(ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: false, bots: webhookOnly))
-        #expect(!ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: true, bots: []))
+        #expect(ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: true, isSelfChat: true, bots: []))
         #expect(!ChatMentionEngine.shouldShowDirectTwinEmptyGuide(isDirect: false, isSelfChat: false, bots: []))
 
         let emptyDirectCandidates = ChatMentionEngine.candidates(
@@ -410,7 +410,7 @@ private final class GroupOrcaTwinStubProtocol: URLProtocol {
             query: "", isGroup: false, isDirect: true, isSelfChat: true,
             bots: twins, participants: people, me: "me"
         )
-        #expect(selfChatCandidates.allSatisfy { !$0.isTwin })
+        #expect(selfChatCandidates.filter(\.isTwin).map(\.id) == ["twin:d1", "twin:d2"])
     }
 
     @Test func directChatPolicyCopyOwnerProtectionAndErrorNormalization() {
@@ -487,11 +487,11 @@ private final class GroupOrcaTwinStubProtocol: URLProtocol {
             isGroup: false, isDirect: true, isSelfChat: false, viewerId: "m1"
         ) == nil)
 
-        // Self chat never triggers direct twin followup
+        // Self chat also supports owner twin followup
         #expect(OrcaTwinPresentation.followupTwin(
             for: twinMsg, groupBots: [sharedTwin],
             isGroup: false, isDirect: true, isSelfChat: true, viewerId: "m1"
-        ) == nil)
+        )?.name == "娃哥·分身")
     }
 }
 #endif

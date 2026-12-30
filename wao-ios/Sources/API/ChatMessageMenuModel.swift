@@ -63,6 +63,7 @@ struct ChatMessageMenuItem: Equatable, Identifiable {
     let systemImage: String
     let isDestructive: Bool
     let isDisabled: Bool
+    let isActive: Bool
     let copyKind: ChatMessageCopyKind?
 
     var id: ChatMessageActionKind { kind }
@@ -74,6 +75,7 @@ struct ChatMessageMenuItem: Equatable, Identifiable {
         systemImage: String,
         isDestructive: Bool = false,
         isDisabled: Bool = false,
+        isActive: Bool = false,
         copyKind: ChatMessageCopyKind? = nil
     ) {
         self.kind = kind
@@ -82,6 +84,7 @@ struct ChatMessageMenuItem: Equatable, Identifiable {
         self.systemImage = systemImage
         self.isDestructive = isDestructive
         self.isDisabled = isDisabled
+        self.isActive = isActive
         self.copyKind = copyKind
     }
 }
@@ -183,17 +186,20 @@ enum ChatMessageMenuModel {
             ),
             ChatMessageMenuItem(
                 kind: .collect,
-                title: hasOwnTodo ? "已转待办" : "转待办",
+                title: hasOwnTodo ? "取消转待办" : "转待办",
+                shortTitle: hasOwnTodo ? "取消转待办" : "转待办",
                 systemImage: hasOwnTodo ? "checkmark.circle.fill" : "checkmark.square",
-                isDisabled: hasOwnTodo
+                isActive: hasOwnTodo
             )
         ]
 
         if canConvertToNote {
             quickCards.append(ChatMessageMenuItem(
                 kind: .note,
-                title: hasOwnNote ? "再次转小记" : "转小记",
-                systemImage: "note.text"
+                title: hasOwnNote ? "取消转小记" : "转小记",
+                shortTitle: hasOwnNote ? "取消转小记" : "转小记",
+                systemImage: hasOwnNote ? "note.text" : "note.text",
+                isActive: hasOwnNote
             ))
         } else {
             quickCards.append(ChatMessageMenuItem(
