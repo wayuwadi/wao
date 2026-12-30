@@ -107,6 +107,10 @@ mod orca_monitor;
 mod orca_relay;
 
 #[cfg(target_os = "macos")]
+#[path = "auto_evolve_relay.rs"]
+mod auto_evolve_relay;
+
+#[cfg(target_os = "macos")]
 #[path = "orca_picker.rs"]
 mod orca_picker;
 

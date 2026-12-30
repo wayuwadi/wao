@@ -14,6 +14,7 @@ use std::{
 };
 
 use super::{
+    auto_evolve_relay::{self, AutoEvolveRelayState},
     orca_bridge::{self, CommandOutput, DeliverRequest, RunError, StageAttachmentInput},
     orca_monitor, random, State, HOST,
 };
@@ -2578,10 +2579,22 @@ fn execute_claimed(
     home: &Path,
     client: &Client,
     device_id: &str,
+    auto_evolve_state: &Arc<Mutex<AutoEvolveRelayState>>,
     claimed: ClaimedDispatch,
 ) {
     let dispatch_id = claimed.dispatch.id.clone();
     let lease_token = claimed.lease_token.clone();
+    if auto_evolve_relay::is_auto_evolve_dispatch(&claimed) {
+        let payload = auto_evolve_relay::execute_auto_evolve_dispatch(
+            home,
+            client,
+            auto_evolve_state,
+            device_id,
+            &claimed,
+        );
+        report_complete(client, &dispatch_id, &payload);
+        return;
+    }
     let is_group_mention = is_group_mention_dispatch(&claimed);
 
     let Some(exe) = orca_bridge::resolve_orca_executable(home) else {
@@ -2768,7 +2781,11 @@ impl RelayWakeup {
     }
 }
 
-fn spawn_sse_wakeup_listener(state: State, wakeup: Arc<RelayWakeup>) {
+fn spawn_sse_wakeup_listener(
+    state: State,
+    wakeup: Arc<RelayWakeup>,
+    auto_evolve_state: Arc<Mutex<AutoEvolveRelayState>>,
+) {
     let _ = thread::Builder::new()
         .name("wao-orca-relay-sse".into())
         .spawn(move || loop {
@@ -2791,6 +2808,7 @@ fn spawn_sse_wakeup_listener(state: State, wakeup: Arc<RelayWakeup>) {
             }
             let mut reader = BufReader::new(resp);
             let mut line = String::new();
+            let mut sse_parser = auto_evolve_relay::SseEventParser::default();
             loop {
                 line.clear();
                 match reader.read_line(&mut line) {
@@ -2801,6 +2819,13 @@ fn spawn_sse_wakeup_listener(state: State, wakeup: Arc<RelayWakeup>) {
                             || trimmed == "event: orca_dispatch_queued"
                         {
                             wakeup.notify();
+                        }
+                        if let Some(frame) = sse_parser.push_line(&line) {
+                            auto_evolve_relay::handle_sse_frame(
+                                &frame,
+                                &auto_evolve_state,
+                                &wakeup,
+                            );
                         }
                     }
                 }
@@ -2813,7 +2838,12 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
     let device_id = load_or_create_device_id(&home);
     let label = device_label();
     let wakeup = Arc::new(RelayWakeup::default());
-    spawn_sse_wakeup_listener(state.clone(), Arc::clone(&wakeup));
+    let auto_evolve_state = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+    spawn_sse_wakeup_listener(
+        state.clone(),
+        Arc::clone(&wakeup),
+        Arc::clone(&auto_evolve_state),
+    );
     let _ = thread::Builder::new()
         .name("wao-orca-relay".into())
         .spawn(move || {
@@ -2849,7 +2879,14 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
                 };
                 if should_spawn_cli_for_tick(pending, false) && cache.running {
                     if let Some(claimed) = claim_dispatch(&client, &device_id, &cache.bots) {
-                        execute_claimed(&app, &home, &client, &device_id, claimed);
+                        execute_claimed(
+                            &app,
+                            &home,
+                            &client,
+                            &device_id,
+                            &auto_evolve_state,
+                            claimed,
+                        );
                         has_pending = pending > 1;
                         continue;
                     }
