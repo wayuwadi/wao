@@ -116,7 +116,7 @@ describe('chatTyping utilities (sending throttle, idle stop, native 2s polling, 
     vi.useRealTimers()
   })
 
-  it('formats direct and group typing labels consistently across header, composer, and list', () => {
+  it('formats direct and group typing labels consistently across header and list', () => {
     const one: TypingMember[] = [{ memberId: 'bob', memberName: '娃弟', expiresAt: 1000 }]
     const multi: TypingMember[] = [
       { memberId: 'bob', memberName: '娃弟', expiresAt: 1000 },
@@ -125,15 +125,12 @@ describe('chatTyping utilities (sending throttle, idle stop, native 2s polling, 
     ]
     expect(formatTypingText([], { direct: true, placement: 'header' })).toBe('')
     expect(formatTypingText(one, { direct: true, placement: 'header' })).toBe('对方正在输入...')
-    expect(formatTypingText(one, { direct: true, placement: 'composer' })).toBe('对方正在输入...')
     expect(formatTypingText(one, { direct: true, placement: 'list' })).toBe('正在输入...')
 
     expect(formatTypingText(one, { direct: false, placement: 'header' })).toBe('娃弟正在输入...')
-    expect(formatTypingText(one, { direct: false, placement: 'composer' })).toBe('娃弟正在输入...')
     expect(formatTypingText(one, { direct: false, placement: 'list' })).toBe('娃弟正在输入...')
 
     expect(formatTypingText(multi, { direct: false, placement: 'header' })).toBe('娃弟等 3 人正在输入...')
-    expect(formatTypingText(multi, { direct: false, placement: 'composer' })).toBe('娃弟等 3 人正在输入...')
     expect(formatTypingText(multi, { direct: false, placement: 'list' })).toBe('娃弟等 3 人正在输入...')
   })
 
@@ -347,7 +344,7 @@ describe('CommunicationView & RoomThread typing UI (main window + standalone win
     vi.useRealTimers()
   })
 
-  it('renders direct and group multi-typer labels across list, header, and composer in both main and standalone windows', async () => {
+  it('renders direct and group multi-typer labels across list and header (without duplicate composer indicator) in both main and standalone windows', async () => {
     const session = useSessionStore()
     session.account = {
       accountId: 'acc-1',
@@ -383,7 +380,7 @@ describe('CommunicationView & RoomThread typing UI (main window + standalone win
     })
     await flushPromises()
 
-    // Direct chat: Bob starts typing -> left list, header pill, and composer micro-hint all update
+    // Direct chat: Bob starts typing -> left list and header pill update; no duplicate composer indicator
     store.applyTypingEvent({
       roomId: 'dm-1',
       memberId: 'bob',
@@ -395,7 +392,8 @@ describe('CommunicationView & RoomThread typing UI (main window + standalone win
 
     expect(wrapper.find('[data-testid="room-list-typing"]').text()).toContain('正在输入...')
     expect(wrapper.find('[data-testid="direct-header-typing"]').text()).toContain('对方正在输入...')
-    expect(wrapper.find('[data-testid="composer-typing-indicator"]').text()).toContain('对方正在输入...')
+    expect(wrapper.find('[data-testid="composer-typing-slot"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-typing-indicator"]').exists()).toBe(false)
 
     // Bob stops typing -> restores preview and online status
     store.applyTypingEvent({
@@ -409,6 +407,7 @@ describe('CommunicationView & RoomThread typing UI (main window + standalone win
 
     expect(wrapper.find('[data-testid="room-list-typing"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="direct-header-typing"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-typing-slot"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="composer-typing-indicator"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('午饭吃什么')
 
@@ -434,7 +433,8 @@ describe('CommunicationView & RoomThread typing UI (main window + standalone win
 
     expect(wrapper.find('[data-testid="room-list-typing"]').text()).toContain('娃弟等 2 人正在输入...')
     expect(wrapper.find('[data-testid="group-header-typing"]').text()).toContain('娃弟等 2 人正在输入...')
-    expect(wrapper.find('[data-testid="composer-typing-indicator"]').text()).toContain('娃弟等 2 人正在输入...')
+    expect(wrapper.find('[data-testid="composer-typing-slot"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-typing-indicator"]').exists()).toBe(false)
 
     wrapper.unmount()
   })

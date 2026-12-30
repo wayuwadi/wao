@@ -2549,9 +2549,6 @@ const roomTypers = computed(() => (isSelfChat.value ? [] : store.typingForRoom(i
 const headerTypingText = computed(() =>
   formatTypingText(roomTypers.value, { direct: props.room.direct, placement: 'header' }),
 )
-const composerTypingText = computed(() =>
-  formatTypingText(roomTypers.value, { direct: props.room.direct, placement: 'composer' }),
-)
 const windowFocused = ref(typeof document === 'undefined' ? true : document.hasFocus())
 const typingSender = createTypingSender({
   enabled: () =>
@@ -5745,24 +5742,6 @@ onBeforeUnmount(() => {
       class="im-compose-wrap"
       :class="{ 'im-compose-wrap-multiline': composeMultiline, 'im-compose-wrap-expanded': expanded }"
     >
-    <div
-      v-if="!isSelfChat && !expanded"
-      class="im-composer-typing-slot"
-      :class="{ 'is-active': Boolean(composerTypingText) }"
-      data-testid="composer-typing-slot"
-    >
-      <span
-        v-if="composerTypingText"
-        class="im-composer-typing"
-        role="status"
-        aria-live="polite"
-        :title="composerTypingText"
-        data-testid="composer-typing-indicator"
-      >
-        <TypingIndicatorDots size="xs" />
-        <span class="im-clip">{{ composerTypingText }}</span>
-      </span>
-    </div>
     <footer
       ref="composeRef"
       class="im-compose"
