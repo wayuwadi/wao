@@ -50,10 +50,11 @@ function retryGatewayRequest(
   )
 }
 
-/** 解析 WAO 后端的 token/done/error SSE 事件，供长时 AI 接口复用。 */
+/** 解析 WAO 后端的 token/meta/done/error SSE 事件，供长时 AI 接口复用。 */
 export interface StreamTextOptions {
   signal?: AbortSignal
   idleTimeoutMs?: number
+  onMeta?: (meta: Record<string, unknown>) => void
 }
 
 export async function* streamTextEvents(
@@ -128,7 +129,14 @@ export async function* streamTextEvents(
         }
         const payload = payloadLines.join('\n')
         if (eventName === 'token' && payload) yield payload
-        else if (eventName === 'done') return
+        else if (eventName === 'meta' && payload) {
+          try {
+            const parsed = JSON.parse(payload) as Record<string, unknown>
+            if (parsed && typeof parsed === 'object') options.onMeta?.(parsed)
+          } catch {
+            /* 忽略格式不兼容的元信息事件 */
+          }
+        } else if (eventName === 'done') return
         else if (eventName === 'error') throw new Error(payload)
       }
     }

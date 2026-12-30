@@ -22,25 +22,35 @@ public record AssistantChatRequest(
         /** 可选：本次固定使用的 AI 能力；省略时使用本地 Codex。 */
         @Size(max = 64) String aiCapabilityId,
         /** 可选：当前成员私有参考图库中的原图，最多四张。 */
-        @Size(max = 4) List<@Pattern(regexp = "[a-f0-9]{32}") String> referenceImageIds) {
+        @Size(max = 4) List<@Pattern(regexp = "[a-f0-9]{32}") String> referenceImageIds,
+        /** 可选：问答模型选择（默认 auto，或 <agent>:<modelId>）。 */
+        @Size(max = 128) String model,
+        /** 可选：问答模型厂商/Agent（如 antigravity / codex）。 */
+        @Size(max = 64) String agent) {
 
     public AssistantChatRequest(String message, List<ChatMessage> history, String pageContext) {
-        this(message, history, pageContext, null, null, null, null);
+        this(message, history, pageContext, null, null, null, null, null, null);
     }
 
     public AssistantChatRequest(String message, List<ChatMessage> history, String pageContext,
             String conversationId) {
-        this(message, history, pageContext, conversationId, null, null, null);
+        this(message, history, pageContext, conversationId, null, null, null, null, null);
     }
 
     public AssistantChatRequest(String message, List<ChatMessage> history, String pageContext,
             String conversationId, AssistantSourceFilter sourceFilter) {
-        this(message, history, pageContext, conversationId, sourceFilter, null, null);
+        this(message, history, pageContext, conversationId, sourceFilter, null, null, null, null);
     }
 
     public AssistantChatRequest(String message, List<ChatMessage> history, String pageContext,
             String conversationId, AssistantSourceFilter sourceFilter, String aiCapabilityId) {
-        this(message, history, pageContext, conversationId, sourceFilter, aiCapabilityId, null);
+        this(message, history, pageContext, conversationId, sourceFilter, aiCapabilityId, null, null, null);
+    }
+
+    public AssistantChatRequest(String message, List<ChatMessage> history, String pageContext,
+            String conversationId, AssistantSourceFilter sourceFilter, String aiCapabilityId,
+            List<String> referenceImageIds) {
+        this(message, history, pageContext, conversationId, sourceFilter, aiCapabilityId, referenceImageIds, null, null);
     }
 
     public record ChatMessage(

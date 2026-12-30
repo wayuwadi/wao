@@ -357,4 +357,52 @@ class ChatAskAiServiceTest {
                 .andExpect(jsonPath("$.data.status").value("queued"))
                 .andExpect(jsonPath("$.data.ask.attemptCount").value(2));
     }
+
+    @Test
+    void askWithExplicitModelPropagatesSelectionAndHydratesFallbackMetadata() {
+        OrcaModelPoolService orcaPool = mock(OrcaModelPoolService.class);
+        ReflectionTestUtils.setField(service, "orcaModelPool", orcaPool);
+        when(assistant.enqueueChatAskJob(anyString(), anyString(), anyBoolean(), anyString())).thenAnswer(inv -> {
+            String runId = "ac_run_" + runSeq.incrementAndGet();
+            AiAssistantRunEntity run = new AiAssistantRunEntity();
+            run.setId(runId);
+            run.setMemberId("internal-" + inv.getArgument(0, String.class));
+            run.setAiCapabilityId("local-notes-test");
+            run.setRequestedModel(inv.getArgument(3, String.class));
+            run.setReasoningEffort("medium");
+            run.setUsagePurpose("CHAT_ASK_AI");
+            run.setWebSearchEnabled(inv.getArgument(2, Boolean.class));
+            run.setStatus("secure_queued");
+            run.setPromptText(inv.getArgument(1, String.class));
+            runMapper.insertReadOnlyQueued(run);
+            return new AiAssistantService.ChatAskDispatch(runId, "local-codex", "GPT-6-Luna", inv.getArgument(2, Boolean.class));
+        });
+
+        AskAiResponse res = service.ask("a", "r1", 2,
+                new AskAiRequest("req_model_0001", null, true, false, "codex:gpt-6-luna", null));
+        verify(assistant).enqueueChatAskJob(anyString(), anyString(), anyBoolean(), org.mockito.ArgumentMatchers.eq("codex:gpt-6-luna"));
+
+        when(orcaPool.executionMeta("ac_run_1")).thenReturn(
+                new cn.wayuwa.wao.dto.AskAiModelDtos.AskAiExecutionMetaDto(
+                        "codex:gpt-6-luna",
+                        "antigravity",
+                        "gemini-4-neon",
+                        "Gemini Neon",
+                        true,
+                        "quota_exhausted",
+                        "已自动切换至 Gemini Neon（原模型额度受限）"));
+        jdbc.update("UPDATE ai_assistant_run SET status='succeeded', response_text='## 结论\\n已自动切换回答' WHERE id='ac_run_1'");
+        service.onAiRunFinished("ac_run_1");
+
+        List<AiAskDto> hydrated = service.hydrateForPage("a", "r1", List.of(res.answerSeq()));
+        assertThat(hydrated).hasSize(1);
+        AiAskDto dto = hydrated.get(0);
+        assertThat(dto.modelLabel()).isEqualTo("Gemini Neon");
+        assertThat(dto.usedAgent()).isEqualTo("antigravity");
+        assertThat(dto.usedModel()).isEqualTo("gemini-4-neon");
+        assertThat(dto.usedModelLabel()).isEqualTo("Gemini Neon");
+        assertThat(dto.fallbackTriggered()).isTrue();
+        assertThat(dto.fallbackReason()).isEqualTo("quota_exhausted");
+        assertThat(dto.fallbackNotice()).isEqualTo("已自动切换至 Gemini Neon（原模型额度受限）");
+    }
 }

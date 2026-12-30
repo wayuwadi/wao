@@ -28,6 +28,8 @@ public class NoteAiCompanionService {
     private ObjectProvider<TextPolishJobService> polishJobs;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private ObjectProvider<ArticleImageService> imageJobs;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private OrcaModelPoolService orcaModelPool;
     public NoteAiCompanionService(JdbcTemplate db,ObjectMapper json,NoteAiSettingsService settings,
             ObjectProvider<KnowledgeService> knowledge,ObjectProvider<LocalNoteAiService> local,
             AiAssistantConversationService conversations,AiAssistantRunMapper runs,NoteTagService tags) {
@@ -55,7 +57,7 @@ public class NoteAiCompanionService {
         db.update("INSERT INTO note_ai_companion_preference(member_id,result_mode,version) VALUES(?,?,1) ON DUPLICATE KEY UPDATE result_mode=VALUES(result_mode),version=version+1",member,mode);return preference(member);}
     /** 返回执行目录锁真实状态和持久队列；不推测登录或剩余配额。 */
     public Map<String,Object> overview(String member){var p=new LinkedHashMap<String,Object>(preference(member));var executor=local.getObject();p.put("available",executor.ready());
-        p.put("message",executor.ready()?"本机执行器已就绪 · 单个任务依次执行":"执行器尚未就绪，原文已保留；检查服务主机后重试");
+        p.put("message",executor.ready()?(executor.useOrcaForAsk()?"Orca 多厂商模型池已就绪 · 支持自主选模与故障自动切换":"本机执行器已就绪 · 单个任务依次执行"):"执行器尚未就绪，原文已保留；检查服务主机后重试");
         p.put("queued",db.queryForObject("SELECT COUNT(*) FROM ai_assistant_run WHERE member_id=? AND status IN ('secure_queued','provider_queued')",Long.class,member));
         p.put("running",db.queryForObject("SELECT COUNT(*) FROM ai_assistant_run WHERE member_id=? AND status IN ('provider_running','secure_running')",Long.class,member));
         p.put("unread",db.queryForObject("SELECT COUNT(*) FROM note_ai_artifact a JOIN doc d ON d.id=a.doc_id WHERE a.member_id=? AND a.seen_at IS NULL AND a.application<>'NOT_NEEDED' AND d.author_id=? AND d.deleted_at IS NULL AND d.archived_at IS NULL",Long.class,member,member));p.put("capabilityVersion",1);return p;}
@@ -167,7 +169,11 @@ public class NoteAiCompanionService {
     @Transactional
     public void cancel(String member,String doc,Integer rev){settings.lockMember(member);DocDto current=owned(member,doc);if(!Objects.equals(rev,current.rev()))throw new ConflictException("小记已更新，请重新读取");
         db.update("UPDATE note_ai_stage_attempt SET cancel_requested=1,message=CASE WHEN state='PENDING' THEN '已取消排队' ELSE '正在停止；迟到结果不会采用' END,state=CASE WHEN state='PENDING' THEN 'SKIPPED' ELSE state END,reason_code='CANCEL_REQUESTED' WHERE member_id=? AND doc_id=? AND state IN ('PENDING','RUNNING')",member,doc);}
-    public record ChatInput(String message,Integer expectedRev,String requestId,List<String> selectedSourceIds){}
+    public record ChatInput(String message,Integer expectedRev,String requestId,List<String> selectedSourceIds,String model,String agent){
+        public ChatInput(String message,Integer expectedRev,String requestId,List<String> selectedSourceIds){
+            this(message,expectedRev,requestId,selectedSourceIds,null,null);
+        }
+    }
     public record TransferInput(String messageId,String docId,boolean existing,Integer expectedRev,String title,
             RichDocContentDto content,List<DocBlockDto> blocks,List<String> tags,Boolean autoPolishDisabled) {
         public TransferInput(String messageId,String docId,boolean existing,Integer expectedRev,String title,
@@ -196,7 +202,23 @@ public class NoteAiCompanionService {
     public Map<String,Object> conversation(String member,String doc){owned(member,doc);var bound=one("SELECT * FROM note_ai_conversation WHERE member_id=? AND doc_id=?",member,doc);if(bound==null)return Map.of("messages",List.of(),"runs",List.of(),"sources",List.of());
         var requests=db.queryForList("SELECT * FROM note_ai_chat_request WHERE member_id=? AND doc_id=? ORDER BY created_at DESC LIMIT 200",member,doc);var referenced=new HashSet<String>();for(var request:requests)for(JsonNode s:read(str(request,"sources_json"),JsonNode.class))referenced.add(s.path("id").asText());for(String id:referenced)if(one("SELECT id FROM doc WHERE id=? AND author_id=? AND kb_id='kb-notes' AND deleted_at IS NULL AND archived_at IS NULL",id,member)==null)throw new NotFoundException("对话的原文来源已不可访问");
         var detail=conversations.detail(str(bound,"conversation_id"),member);
-        return Map.of("messages",detail.messages(),"sources",read(str(bound,"sources_json"),JsonNode.class),"runs",db.queryForList("SELECT r.id,r.user_message_id AS userMessageId,r.status,r.error_text AS error,c.sources_json AS sourcesJson FROM ai_assistant_run r JOIN note_ai_chat_request c ON c.run_id=r.id WHERE c.member_id=? AND c.doc_id=? ORDER BY c.created_at DESC LIMIT 200",member,doc));}
+        var rawRuns=db.queryForList("SELECT r.id,r.user_message_id AS userMessageId,r.status,r.error_text AS error,c.sources_json AS sourcesJson FROM ai_assistant_run r JOIN note_ai_chat_request c ON c.run_id=r.id WHERE c.member_id=? AND c.doc_id=? ORDER BY c.created_at DESC LIMIT 200",member,doc);
+        var enrichedRuns=new ArrayList<Map<String,Object>>(rawRuns.size());
+        for(var row:rawRuns){
+            var copy=new LinkedHashMap<String,Object>(row);
+            var meta=orcaModelPool==null?null:orcaModelPool.executionMeta(str(row,"id"));
+            if(meta!=null){
+                copy.put("requestedModel",meta.requestedModel());
+                copy.put("usedAgent",meta.usedAgent());
+                copy.put("usedModel",meta.usedModel());
+                copy.put("usedModelLabel",meta.usedModelLabel());
+                copy.put("fallbackTriggered",meta.fallbackTriggered());
+                copy.put("fallbackReason",meta.fallbackReason());
+                copy.put("fallbackNotice",meta.fallbackNotice());
+            }
+            enrichedRuns.add(copy);
+        }
+        return Map.of("messages",detail.messages(),"sources",read(str(bound,"sources_json"),JsonNode.class),"runs",enrichedRuns);}
     private void validateSources(String member,String encoded){for(JsonNode s:read(encoded,JsonNode.class))owned(member,s.path("id").asText());}
     private String quoteSource(String member,String id){DocDto doc=owned(member,id);return doc.title()+"\n"+body(doc);}
     /** 执行与发表前重验来源，回答中的编号必须属于服务端固定来源。 */
@@ -220,7 +242,15 @@ public class NoteAiCompanionService {
         var bound=one("SELECT * FROM note_ai_conversation WHERE member_id=? AND doc_id=? FOR UPDATE",member,doc);String cv=bound==null?conversations.create(member).id():str(bound,"conversation_id");
         if(bound!=null){validateSources(member,str(bound,"sources_json"));if(json.valueToTree(sources).equals(read(str(bound,"sources_json"),JsonNode.class)))for(var message:conversations.recentHistory(cv,member))context.append(message.role()).append(": ").append(message.content()).append('\n');}
         if(one("SELECT id FROM ai_assistant_run WHERE conversation_id=? AND status IN ('secure_queued','provider_running') LIMIT 1",cv)!=null)throw new ConflictException("上一条消息仍在执行，请等待结束");
-        var executor=local.getObject();executor.requireCapacity();var config=settings.get(member).settings();var run=new AiAssistantRunEntity();run.setId("ac"+UUID.randomUUID().toString().replace("-","").substring(0,24));run.setMemberId(member);run.setAiCapabilityId(executor.capabilityId());run.setRequestedModel(config.model().isBlank()?"gpt-6-astra":config.model());run.setReasoningEffort(executor.reasoningEffort(member,run.getRequestedModel()));run.setUsagePurpose("NOTE_CONVERSATION");run.setStatus("secure_queued");run.setWebSearchEnabled(false);run.setPromptText(context+"\n用户问题："+input.message());run.setCreatedAt(LocalDateTime.now());run.setUpdatedAt(run.getCreatedAt());
+        var executor=local.getObject();executor.requireCapacity();var config=settings.get(member).settings();var run=new AiAssistantRunEntity();run.setId("ac"+UUID.randomUUID().toString().replace("-","").substring(0,24));run.setMemberId(member);run.setAiCapabilityId(executor.capabilityId());
+        if(executor.useOrcaForAsk()){
+            run.setRequestedModel(OrcaModelPoolService.normalizeRequestedModel(input.model(),input.agent()));
+            run.setReasoningEffort("medium");
+        } else {
+            run.setRequestedModel(config.model().isBlank()?"gpt-6-astra":config.model());
+            run.setReasoningEffort(executor.reasoningEffort(member,run.getRequestedModel()));
+        }
+        run.setUsagePurpose("NOTE_CONVERSATION");run.setStatus("secure_queued");run.setWebSearchEnabled(false);run.setPromptText(context+"\n用户问题："+input.message());run.setCreatedAt(LocalDateTime.now());run.setUpdatedAt(run.getCreatedAt());
         conversations.enqueue(run,cv,member,input.message());String encoded=settings.write(sources);db.update("INSERT INTO note_ai_conversation VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE sources_json=VALUES(sources_json)",member,doc,cv,encoded);db.update("INSERT INTO note_ai_chat_request(id,member_id,doc_id,input_hash,run_id,sources_json) VALUES(?,?,?,?,?,?)",input.requestId(),member,doc,hash,run.getId(),encoded);return conversation(member,doc);
     }
 }

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { AiAsk } from '@/api/conversations'
+import AskAiModelPicker from '@/components/ai/AskAiModelPicker.vue'
 import { renderChatAiMarkdown } from '@/utils/markdown'
 import { copyText } from '@/utils/clipboard'
+import { noteAiRecoveryMessage } from '@/utils/noteAiRecoveryMessage'
 
 const props = defineProps<{
   body: string
@@ -27,6 +29,17 @@ const html = computed(() => (isDone.value ? renderChatAiMarkdown(props.body) : '
 const sourceLabel = computed(() => {
   if (!props.ask) return ''
   return props.ask.webSearch ? '联网查找' : '未联网'
+})
+const displayModelLabel = computed(() => props.ask?.usedModelLabel || props.ask?.modelLabel || '')
+const fallbackNoticeText = computed(() => {
+  if (!props.ask?.fallbackTriggered) return ''
+  if (props.ask.fallbackNotice?.trim()) return props.ask.fallbackNotice.trim()
+  const target = displayModelLabel.value || '可用模型'
+  return `已自动切换至 ${target}（原模型暂不可用）`
+})
+const errorText = computed(() => {
+  const raw = props.ask?.errorMessage || props.body
+  return noteAiRecoveryMessage(raw) || raw
 })
 const statusLabel = computed(() => {
   if (status.value === 'queued') return props.ask?.webSearch ? '排队联网中' : '排队思考中'
@@ -58,8 +71,13 @@ async function onContentClick(event: MouseEvent) {
         <i class="ri-sparkling-2-line" aria-hidden="true" />
         <span>{{ sourceLabel || 'WAO AI' }}</span>
       </span>
-      <span v-if="ask?.modelLabel" class="im-ai-model">{{ ask.modelLabel }}</span>
+      <span v-if="displayModelLabel" class="im-ai-model">{{ displayModelLabel }}</span>
       <span v-if="statusLabel" class="im-ai-status" role="status">{{ statusLabel }}</span>
+    </div>
+
+    <div v-if="fallbackNoticeText" class="im-ai-fallback-notice" role="status">
+      <i class="ri-shuffle-line" aria-hidden="true" />
+      <span>{{ fallbackNoticeText }}</span>
     </div>
 
     <div v-if="isActive" class="im-ai-skeleton" aria-busy="true">
@@ -69,7 +87,7 @@ async function onContentClick(event: MouseEvent) {
     </div>
 
     <div v-else-if="isFailed || isCancelled" class="im-ai-error">
-      <p>{{ ask?.errorMessage || body }}</p>
+      <p>{{ errorText }}</p>
     </div>
 
     <!-- eslint-disable-next-line vue/no-v-html -->
@@ -114,6 +132,14 @@ async function onContentClick(event: MouseEvent) {
         <i class="ri-chat-follow-up-line" aria-hidden="true" />
         <span>继续追问</span>
       </button>
+      <AskAiModelPicker
+        v-if="!isActive"
+        compact
+        above
+        align-start
+        :disabled="busy"
+        aria-label="切换问答模型"
+      />
     </div>
   </div>
 </template>

@@ -209,6 +209,13 @@ export interface AiAsk {
   canRetry: boolean
   canCancel: boolean
   updatedAt?: string | null
+  requestedModel?: string | null
+  usedAgent?: string | null
+  usedModel?: string | null
+  usedModelLabel?: string | null
+  fallbackTriggered?: boolean
+  fallbackReason?: string | null
+  fallbackNotice?: string | null
 }
 export interface AskAiResponse {
   askId: string
@@ -216,6 +223,13 @@ export interface AskAiResponse {
   status: AiAskStatus
   alreadyExists: boolean
   ask: AiAsk
+  requestedModel?: string | null
+  usedAgent?: string | null
+  usedModel?: string | null
+  usedModelLabel?: string | null
+  fallbackTriggered?: boolean
+  fallbackReason?: string | null
+  fallbackNotice?: string | null
 }
 export interface Settings {
   pinned?: boolean
@@ -547,10 +561,22 @@ export const deleteConversion = (id: string, seq: number, conversionId: string) 
 export const askAi = (
   id: string,
   seq: number,
-  input: { clientRequestId: string; instruction?: string; webSearch?: boolean; forceNew?: boolean },
+  input: {
+    clientRequestId: string
+    instruction?: string
+    webSearch?: boolean
+    forceNew?: boolean
+    model?: string
+    agent?: string
+  },
 ) => data<AskAiResponse>(http.post(path + '/' + id + '/messages/' + seq + '/ask-ai', input))
-export const retryAiAsk = (id: string, askId: string) =>
-  data<AskAiResponse>(http.post(path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/retry'))
+export const retryAiAsk = (id: string, askId: string, input?: { model?: string; agent?: string }) =>
+  data<AskAiResponse>(
+    http.post(
+      path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/retry',
+      input && (input.model || input.agent) ? input : undefined,
+    ),
+  )
 export const cancelAiAsk = (id: string, askId: string) =>
   data<AiAsk>(http.post(path + '/' + id + '/ai-asks/' + encodeURIComponent(askId) + '/cancel'))
 export const cancelGroupOrcaTwinDispatch = (roomId: string, dispatchId: string) =>

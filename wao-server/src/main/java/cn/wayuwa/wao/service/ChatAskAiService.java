@@ -77,6 +77,9 @@ public class ChatAskAiService {
     private final Environment environment;
     private final TransactionTemplate requiresNewTx;
 
+    @Autowired(required = false)
+    private OrcaModelPoolService orcaModelPool;
+
     @Autowired
     public ChatAskAiService(
             ChatAskAiMapper asks,
@@ -153,8 +156,12 @@ public class ChatAskAiService {
 
         String askId = UUID.randomUUID().toString().replace("-", "");
         String prompt = buildPrompt(roomId, access.joinedSeq(), target, instruction, webSearch);
-        AiAssistantService.ChatAskDispatch dispatch =
-                assistant.enqueueChatAskJob("chat-ask-" + askId + "-1", prompt, webSearch);
+        String requestedSpec = hasModelSelection(request.model(), request.agent())
+                ? OrcaModelPoolService.normalizeRequestedModel(request.model(), request.agent())
+                : null;
+        AiAssistantService.ChatAskDispatch dispatch = requestedSpec == null
+                ? assistant.enqueueChatAskJob("chat-ask-" + askId + "-1", prompt, webSearch)
+                : assistant.enqueueChatAskJob("chat-ask-" + askId + "-1", prompt, webSearch, requestedSpec);
 
         long answerSeq = access.lastSeq() + 1;
         String placeholder = dispatch.webSearch() ? PLACEHOLDER_SEARCH : PLACEHOLDER_PLAIN;
@@ -178,6 +185,11 @@ public class ChatAskAiService {
 
     /** 房间成员重试失败或已取消的提问：复用原 answer_seq 占位气泡，不制造垃圾消息，不触发 APNs。 */
     public AskAiResponse retry(String me, String roomId, String askId) {
+        return retry(me, roomId, askId, null, null);
+    }
+
+    /** 支持在重试时显式指定新模型（或留空沿用自动优选/原策略）。 */
+    public AskAiResponse retry(String me, String roomId, String askId, String model, String agent) {
         conversations.lock(roomId);
         Access access = requireAccess(me, roomId);
         Row row = asks.findById(roomId, askId);
@@ -198,8 +210,12 @@ public class ChatAskAiService {
 
         int nextAttempt = row.attemptCount() + 1;
         String prompt = buildPrompt(roomId, access.joinedSeq(), target, row.instruction(), row.webSearch());
-        AiAssistantService.ChatAskDispatch dispatch =
-                assistant.enqueueChatAskJob("chat-ask-" + row.id() + "-" + nextAttempt, prompt, row.webSearch());
+        String requestedSpec = hasModelSelection(model, agent)
+                ? OrcaModelPoolService.normalizeRequestedModel(model, agent)
+                : null;
+        AiAssistantService.ChatAskDispatch dispatch = requestedSpec == null
+                ? assistant.enqueueChatAskJob("chat-ask-" + row.id() + "-" + nextAttempt, prompt, row.webSearch())
+                : assistant.enqueueChatAskJob("chat-ask-" + row.id() + "-" + nextAttempt, prompt, row.webSearch(), requestedSpec);
 
         if (asks.requeue(row.id(), dispatch.runId(), dispatch.capabilityId(),
                 trimModelLabel(dispatch.modelLabel()), dispatch.webSearch()) != 1) {
@@ -376,6 +392,12 @@ public class ChatAskAiService {
                     return failLocked(row, runId, "AI 未返回有效回答，请点击重试");
                 }
                 if (asks.markSucceeded(row.id(), runId) != 1) return false;
+                if (orcaModelPool != null) {
+                    var meta = orcaModelPool.executionMeta(runId);
+                    if (meta != null && StringUtils.hasText(meta.usedModelLabel())) {
+                        asks.updateModelLabel(row.id(), runId, trimModelLabel(meta.usedModelLabel()));
+                    }
+                }
                 int updated = conversations.updateBotMessageBody(row.roomId(), row.answerSeq(), BOT_ID, text);
                 if (updated == 1) {
                     events.publishEvent(new ConversationMessageUpdatedEvent(
@@ -600,10 +622,20 @@ public class ChatAskAiService {
         return compact.length() > MAX_ERROR_CHARS ? compact.substring(0, MAX_ERROR_CHARS) : compact;
     }
 
-    private static AiAskDto toDto(Row row, String viewerId, boolean isGroupManager) {
+    private static boolean hasModelSelection(String model, String agent) {
+        return StringUtils.hasText(model) || StringUtils.hasText(agent);
+    }
+
+    private AiAskDto toDto(Row row, String viewerId, boolean isGroupManager) {
         boolean canRetry = STATUS_FAILED.equals(row.status()) || STATUS_CANCELLED.equals(row.status());
         boolean canCancel = isActiveStatus(row.status())
                 && (row.requesterId().equals(viewerId) || isGroupManager);
+        var meta = (orcaModelPool == null || !StringUtils.hasText(row.aiRunId()))
+                ? null
+                : orcaModelPool.executionMeta(row.aiRunId());
+        String effectiveLabel = (meta != null && StringUtils.hasText(meta.usedModelLabel()))
+                ? meta.usedModelLabel()
+                : row.modelLabel();
         return new AiAskDto(
                 row.id(),
                 row.targetSeq(),
@@ -612,11 +644,18 @@ public class ChatAskAiService {
                 row.requesterName(),
                 row.status(),
                 row.webSearch(),
-                row.modelLabel(),
+                effectiveLabel,
                 row.errorMessage(),
                 row.attemptCount(),
                 canRetry,
                 canCancel,
-                row.updatedAt());
+                row.updatedAt(),
+                meta == null ? null : meta.requestedModel(),
+                meta == null ? null : meta.usedAgent(),
+                meta == null ? null : meta.usedModel(),
+                effectiveLabel,
+                meta != null && meta.fallbackTriggered(),
+                meta == null ? null : meta.fallbackReason(),
+                meta == null ? null : meta.fallbackNotice());
     }
 }

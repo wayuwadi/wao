@@ -210,9 +210,51 @@ describe('AiAssistantPanel', () => {
         dateTo: '2026-07-31',
       }),
       '', undefined, expect.any(AbortSignal),
+      'auto', expect.any(Function),
     )
     expect(document.body.textContent).toContain('找到了')
     wrapper.unmount()
+  })
+
+  it('支持模型自动切换回退提示渲染', async () => {
+    vi.mocked(fetchAssistantStatus).mockResolvedValue({ configured: true, message: '已连接 Orca 模型池' })
+    vi.mocked(fetchAssistantConversations).mockResolvedValue([])
+    vi.mocked(createAssistantConversation).mockResolvedValue({
+      id: 'cv-fb', title: '新对话', updatedAt: '2026-12-30T10:00:00',
+    })
+    vi.mocked(streamChat).mockImplementation(async function* (
+      _m, _h, _ctx, _cid, _sf, _cap, _refs, _sig, _model, onMeta,
+    ) {
+      yield '这是备用模型完成的答案'
+      onMeta?.({
+        requestedModel: 'codex:gpt-6-luna',
+        usedAgent: 'antigravity',
+        usedModel: 'gemini-4-neon',
+        usedModelLabel: 'Gemini Neon',
+        fallbackTriggered: true,
+        fallbackReason: 'quota_exhausted',
+        fallbackNotice: '已自动切换至 Gemini Neon（原模型额度受限）',
+      })
+    })
+    const testRouter = await router()
+    const wrapper = mount(AiAssistantPanel, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia(), testRouter] },
+      attachTo: document.body,
+    })
+    try {
+      await flushPromises()
+      const textarea = document.querySelector<HTMLTextAreaElement>('.assistant-input textarea')!
+      textarea.value = '测试回退提示'
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('.send-btn')!.click()
+      await flushPromises()
+      expect(document.body.textContent).toContain('已自动切换至 Gemini Neon（原模型额度受限）')
+      expect(document.body.textContent).toContain('这是备用模型完成的答案')
+    } finally {
+      wrapper.unmount()
+    }
   })
   it('外部截图只接收一次，保留当前问题且不自动上传或发送', async () => {
     vi.stubGlobal('URL', class extends URL {

@@ -1,5 +1,108 @@
 # 接口入口
 
+## WAO「问 AI」多厂商 Orca 模型池与自动故障切换（2026-12-30）
+
+WAO 全部「问 AI」入口（聊天右键一键问 AI、全局 WAO AI 弹窗、小记伴读「继续聊」）默认切换至 **Orca 多厂商模型池**，通过 `orca agent installed --json` 与 `orca agent models --json` 动态发现全部已安装厂商及可用模型（严禁写死模型列表），支持用户自主选模与按 `(agent, modelId)` 维度的实时健康冷却熔断和跨厂商自动切换重试；同时保留原 Codex 独立执行路径作为一键回滚兜底。不新增数据库表或 Flyway 迁移，也不扩展工作区 MCP 或 CLI 旧令牌权限。
+
+### 1. 模型目录与实时健康接口（需登录会话，`Cache-Control: no-store`）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/assistant/ask-models` | 返回动态模型目录与各模型实时可用/冷却状态（内置 TTL 缓存，默认 300s；刷新失败时保留最近可用快照并明确标出 `healthy: false, stale: true`）。严禁返回本机路径、配对码或登录凭据。 |
+| `POST /api/assistant/ask-models/refresh` | 忽略缓存 TTL 立即手动刷新 Orca 模型目录，返回与 `GET` 相同结构。 |
+
+响应 `ApiResponse.data` 结构：
+
+```json
+{
+  "provider": "orca",
+  "defaultSelection": "auto",
+  "healthy": true,
+  "stale": false,
+  "updatedAt": "2026-12-30T03:00:00Z",
+  "statusMessage": "已连接 Orca 模型池（2 个厂商 · 10 个模型）",
+  "groups": [
+    {
+      "agent": "antigravity",
+      "label": "Antigravity",
+      "isDefault": false,
+      "models": [
+        {
+          "key": "antigravity:gemini-4-neon",
+          "agent": "antigravity",
+          "agentLabel": "Antigravity",
+          "modelId": "gemini-4-neon",
+          "label": "Gemini Neon",
+          "description": "",
+          "isDefault": true,
+          "defaultEffort": "high",
+          "efforts": ["low", "medium", "high", "xhigh"],
+          "status": "available",
+          "available": true,
+          "cooldownUntil": null,
+          "cooldownRemainingSeconds": 0,
+          "cooldownReason": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+### 2. 问答请求与响应新增字段（完全向后兼容旧前端）
+
+- **请求新增可选字段**（适用于 `POST /api/conversations/{id}/messages/{seq}/ask-ai`、`POST /api/conversations/{id}/ai-asks/{askId}/retry`、`POST /api/assistant/chat`、`POST /api/assistant/chat/stream`、`POST /api/docs/notes/{docId}/ai-conversation`）：
+  - `model`：可选，默认 `"auto"`（自动优选，按厂商池交错择优），或显式 `"<agent>:<modelId>"`（如 `"antigravity:gemini-4-neon"`、`"codex:gpt-6-luna"`）。
+  - `agent`：可选，若与裸 `model` 分开传递则自动规范化为 `"<agent>:<modelId>"`。
+- **响应新增执行元信息字段**（写入 `AskAiResponse` / `AiAskDto`、`AssistantReplyDto`、SSE `event: meta` JSON 帧与小记伴读 `runs[]`）：
+  - `requestedModel`：规范化后的本次请求模型（`"auto"` 或 `"<agent>:<modelId>"`）。
+  - `usedAgent`：实际完成本次回答的厂商 Agent（如 `"antigravity"` / `"codex"`）。
+  - `usedModel`：实际完成的模型 ID（如 `"gemini-4-neon"`）。
+  - `usedModelLabel`：实际完成的模型展示名（如 `"Gemini Neon"`），并同步回填至 `im_ai_ask.model_label`。
+  - `fallbackTriggered`：布尔值，首选/指定模型因冷却、额度耗尽、登录失效、超时或执行异常切换至其他可用模型时为 `true`。
+  - `fallbackReason`：标准化回退原因枚举（`quota_exhausted` / `auth_required` / `timeout` / `execution_error` / `cooling_down` / `unavailable`）。
+  - `fallbackNotice`：前端直接展示的轻量中文回退提示（如 `已自动切换至 Gemini Neon（原模型额度受限）`）。
+
+### 3. 配置项与环境变量
+
+| 配置项（`application.yml`） | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `wao.ai.local-notes.provider` | `WAO_AI_LOCAL_NOTES_PROVIDER` | `auto` | `auto`（Orca 可用时走多厂商模型池，不可用时兜底 Codex）\| `orca` \| `codex`（一键回滚） |
+| `wao.ai.orca.executable` | `WAO_AI_ORCA_EXECUTABLE` | `orca` | Orca CLI 可执行命令或绝对路径 |
+| `wao.ai.orca.pairing-code` | `WAO_AI_ORCA_PAIRING_CODE` | 空 | 跨账户配对码；**仅通过子进程环境变量 `ORCA_PAIRING_CODE` 注入，严禁进入命令行参数、日志、异常或 API 响应** |
+| `wao.ai.orca.environment` | `WAO_AI_ORCA_ENVIRONMENT` | 空 | 已保存远端/本机环境选择器，注入子进程 `ORCA_ENVIRONMENT` |
+| `wao.ai.orca.worktree` | `WAO_AI_ORCA_WORKTREE` | 空 | 专用空/小记问答工作区选择器（如 `folder:<id>` 或 `path:<dir>`），隔离问答上下文 |
+| `wao.ai.orca.timeout-seconds` | `WAO_AI_ORCA_TIMEOUT_SECONDS` | `180` | 单次问答总超时预算（秒，范围 10–600） |
+| `wao.ai.orca.model-cache-ttl-seconds` | `WAO_AI_ORCA_MODEL_CACHE_TTL_SECONDS` | `300` | 模型目录内存缓存 TTL（秒，范围 5–3600） |
+| `wao.ai.orca.cooldown-seconds` | `WAO_AI_ORCA_COOLDOWN_SECONDS` | `180` | 额度受限等故障基础冷却时间（秒，连续失败阶梯递增，最高 15 分钟） |
+| `wao.ai.orca.auth-cooldown-seconds` | `WAO_AI_ORCA_AUTH_COOLDOWN_SECONDS` | `300` | 未登录/鉴权失败基础冷却时间（秒） |
+
+### 4. `windows2` `LocalService` ↔ `wobus` 跨账户启用与回滚步骤
+
+在 `windows2` 生产主机上，`WAO-Runtime` 服务运行在 `NT AUTHORITY\LocalService`，桌面 Orca 运行在 `wobus` 用户会话；两者无法直接共享桌面 IPC，需通过 Orca 原生回环配对跨账户通信：
+
+1. **创建专用问答空工作区**（在 `wobus` 会话执行一次，隔离仓库代码与私有文件）：
+   - 在本机建立专用空目录（如 `C:\Users\wobus\orca-ask-ai-sandbox`）并添加到 Orca 文件夹工作区，通过 `orca worktree list --json` 记录其选择器（如 `folder:<id>` 或 `path:C:/Users/wobus/orca-ask-ai-sandbox`）。
+2. **仅回环配对获取配对码**（在 `wobus` 会话执行一次）：
+   ```powershell
+   orca pair --address 127.0.0.1 --json
+   ```
+   - 仅绑定/拨号回环地址 `127.0.0.1`，并在 Windows 防火墙确认未向公网/局域网暴露 Orca 监听端口（不传 `--grant-desktop-control`）。
+   - 如需吊销或轮换，在 `wobus` 会话执行 `orca pair --address 127.0.0.1 --rotate --json` 或 `orca pair devices` / `orca pair revoke <id>`。
+3. **在 `WAO-Runtime` 私有环境变量中启用 Orca 模型池**（不写入 Git）：
+   ```powershell
+   WAO_AI_LOCAL_NOTES_PROVIDER=orca
+   WAO_AI_ORCA_EXECUTABLE=orca
+   WAO_AI_ORCA_PAIRING_CODE=<第 2 步获取的 orca://pair?... 配对码>
+   WAO_AI_ORCA_WORKTREE=<第 1 步获取的专用空工作区选择器>
+   ```
+   重启 `WAO-Runtime` 后，访问 `GET /api/assistant/ask-models` 验证返回 `healthy: true` 与多厂商模型列表。
+4. **一键回滚至原 Codex 通道**（无需改代码或重启 Orca）：
+   - 将 `WAO-Runtime` 环境变量修改为单行配置并重启服务：
+     ```powershell
+     WAO_AI_LOCAL_NOTES_PROVIDER=codex
+     ```
+
 ## 会话读回执与在线状态
 
 登录成员请求 `GET /api/conversations` 时，响应中的 `people` 按会话提供成员的 `joinedSeq` 和 `readSeq`。对自己发出的第 `seq` 条消息，只计算同会话中 `joinedSeq < seq` 的其他成员。`readSeq >= seq` 表示已读。撤回的消息不显示回执。

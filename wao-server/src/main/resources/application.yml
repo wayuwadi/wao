@@ -114,6 +114,19 @@ wao:
     # 回退时可设 WAO_CHAT_REVIEW_PROCESSING_ENABLED=false 停止新的后台推进，已归档和报告不删除。
     processing-enabled: ${WAO_CHAT_REVIEW_PROCESSING_ENABLED:true}
   ai:
+    local-notes:
+      # 问答模型提供方：auto（默认，Orca 可用时走多厂商模型池，不可用时兜底 Codex）| orca | codex（一键回滚）
+      provider: ${WAO_AI_LOCAL_NOTES_PROVIDER:auto}
+    orca:
+      # Orca 多厂商模型池（支持 LocalService ↔ wobus 回环配对，pairing-code 仅注入子进程 ORCA_PAIRING_CODE 环境变量）
+      executable: ${WAO_AI_ORCA_EXECUTABLE:orca}
+      pairing-code: ${WAO_AI_ORCA_PAIRING_CODE:}
+      environment: ${WAO_AI_ORCA_ENVIRONMENT:}
+      worktree: ${WAO_AI_ORCA_WORKTREE:}
+      timeout-seconds: ${WAO_AI_ORCA_TIMEOUT_SECONDS:180}
+      model-cache-ttl-seconds: ${WAO_AI_ORCA_MODEL_CACHE_TTL_SECONDS:300}
+      cooldown-seconds: ${WAO_AI_ORCA_COOLDOWN_SECONDS:180}
+      auth-cooldown-seconds: ${WAO_AI_ORCA_AUTH_COOLDOWN_SECONDS:300}
     discoveries:
       # 只在经过本机验收的执行主机显式开启；成员仍须在个人设置另行同意。
       enabled: ${WAO_NOTE_DISCOVERIES_ENABLED:false}

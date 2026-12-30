@@ -89,7 +89,7 @@ final class LocalNoteCodexProcess {
             if (process.isAlive())
                 throw new IllegalStateException("本机 AI 执行超时；原文已保留，请稍后重试");
             if (process.exitValue() != 0)
-                throw new IllegalStateException("本机 Codex 执行失败，请检查 ChatGPT 登录、网络和额度后重试；原文已保留");
+                throw new IllegalStateException("模型执行失败，请稍后重试或在模型选择器中切换其他可用模型；原文已保留");
             if (image) {
                 Long[] usage = usage(events);
                 return new Result(null, generatedPng(events), usage[0], usage[1], usage[2], version);

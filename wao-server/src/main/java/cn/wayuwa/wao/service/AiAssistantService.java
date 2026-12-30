@@ -105,6 +105,9 @@ public class AiAssistantService {
     @Autowired
     private LocalCodexModelService localModels;
 
+    @Autowired(required = false)
+    private OrcaModelPoolService orcaModelPool;
+
     private final AiAssistantRunMapper mapper;
     private final AiRunnerNodeMapper runnerMapper;
     private final AiRunService aiRunService;
@@ -167,8 +170,15 @@ public class AiAssistantService {
     public List<AiCapabilityDto> capabilities() {
         var result = new java.util.ArrayList<AiCapabilityDto>();
         var local = localCodexStatus();
-        result.add(new AiCapabilityDto(LOCAL_CODEX_CAPABILITY, "本机 Codex", "codex", DEFAULT_NOTE_MODEL,
-                "LOCAL_CODEX", local.configured(), local.message()));
+        boolean usingOrca = localNotes != null && localNotes.enabled() && localNotes.useOrcaForAsk();
+        result.add(new AiCapabilityDto(
+                LOCAL_CODEX_CAPABILITY,
+                usingOrca ? "Orca 多厂商模型池" : "本机 Codex",
+                usingOrca ? "orca" : "codex",
+                usingOrca ? OrcaModelPoolService.AUTO_MODEL : DEFAULT_NOTE_MODEL,
+                "LOCAL_CODEX",
+                local.configured(),
+                local.message()));
         result.addAll(accountService.assistantCapabilities().stream()
                 .filter(capability -> "SERVER_API".equals(capability.executionMode())).toList());
         return List.copyOf(result);
@@ -177,12 +187,25 @@ public class AiAssistantService {
     private AssistantStatusDto localCodexStatus() {
         try {
             if (localNotes == null || !localNotes.enabled())
-                throw new BadRequestException("本机 Codex 尚未启用，请在服务主机启用已有登录");
+                throw new BadRequestException("本机 Codex 尚未启用（请在服务主机启用 Orca 模型池或本机执行服务）");
             localNotes.requireAvailable();
+            if (localNotes.useOrcaForAsk()) {
+                OrcaModelPoolService pool = orcaModelPool != null ? orcaModelPool : localNotes.orcaModelPool();
+                var catalog = pool == null ? null : pool.catalog();
+                if (OrcaModelPoolService.hasAnyModel(catalog)) {
+                    return new AssistantStatusDto(true, catalog.statusMessage(), LOCAL_CODEX_CAPABILITY, "Orca 模型池");
+                }
+                if (pool != null && OrcaModelPoolService.PROVIDER_ORCA.equals(pool.providerMode())) {
+                    String msg = catalog != null && StringUtils.hasText(catalog.statusMessage())
+                            ? catalog.statusMessage()
+                            : "Orca 模型池当前无可用模型，请检查 Orca 服务与账号登录";
+                    return new AssistantStatusDto(false, msg, LOCAL_CODEX_CAPABILITY, "Orca 模型池");
+                }
+            }
             resolveLocalSelection(DEFAULT_NOTE_MODEL, null);
             return new AssistantStatusDto(true, "本机 Codex 已就绪", LOCAL_CODEX_CAPABILITY, "本机 Codex");
         } catch (BadRequestException error) {
-            return new AssistantStatusDto(false, error.getMessage(), LOCAL_CODEX_CAPABILITY, "本机 Codex");
+            return new AssistantStatusDto(false, error.getMessage(), LOCAL_CODEX_CAPABILITY, "本机 AI");
         }
     }
 
@@ -290,12 +313,16 @@ public class AiAssistantService {
             AiAssistantRunEntity result = waitForResult(runId, memberId, emitter);
             if ("succeeded".equals(result.getStatus())) {
                 String content = StringUtils.hasText(result.getResponseText())
-                        ? result.getResponseText() : "Codex 没有返回文字内容";
+                        ? result.getResponseText() : "AI 没有返回文字内容";
                 emitter.send(SseEmitter.event().name("token").data(content, MediaType.TEXT_PLAIN));
+                var meta = resolveExecutionMeta(runId);
+                if (meta != null) {
+                    emitter.send(SseEmitter.event().name("meta").data(meta, MediaType.APPLICATION_JSON));
+                }
                 emitter.send(SseEmitter.event().name("done").data(content));
             } else {
                 sendError(emitter, StringUtils.hasText(result.getErrorText())
-                        ? result.getErrorText() : "Codex 问答执行失败，请重试");
+                        ? result.getErrorText() : "AI 问答执行失败，请稍后重试或切换可用模型");
             }
         } catch (Exception ex) {
             sendError(emitter, ex.getMessage() == null ? "AI 助手请求失败" : ex.getMessage());
@@ -306,15 +333,46 @@ public class AiAssistantService {
 
     /** 不支持 SSE 时同步等待同一条持久助手队列。 */
     public String chatOnce(AssistantChatRequest request, String memberId) {
+        return chatOnceReply(request, memberId).content();
+    }
+
+    /** 同步问答并返回包含模型回退元信息的结构化回复 DTO。 */
+    public cn.wayuwa.wao.dto.AssistantReplyDto chatOnceReply(AssistantChatRequest request, String memberId) {
+        String replyId = UUID.randomUUID().toString();
         try {
-            AiAssistantRunEntity result = waitForResult(
-                    enqueue(request, memberId, null, true).getId(), memberId);
-            return "succeeded".equals(result.getStatus())
-                    ? result.getResponseText()
-                    : "AI 助手执行失败：" + text(result.getErrorText(), "未知错误");
+            AiAssistantRunEntity queued = enqueue(request, memberId, null, true);
+            AiAssistantRunEntity result = waitForResult(queued.getId(), memberId);
+            if ("succeeded".equals(result.getStatus())) {
+                var meta = resolveExecutionMeta(queued.getId());
+                return new cn.wayuwa.wao.dto.AssistantReplyDto(
+                        replyId,
+                        result.getResponseText(),
+                        "ok",
+                        meta == null ? null : meta.requestedModel(),
+                        meta == null ? null : meta.usedAgent(),
+                        meta == null ? null : meta.usedModel(),
+                        meta == null ? null : meta.usedModelLabel(),
+                        meta != null && meta.fallbackTriggered(),
+                        meta == null ? null : meta.fallbackReason(),
+                        meta == null ? null : meta.fallbackNotice());
+            }
+            return new cn.wayuwa.wao.dto.AssistantReplyDto(
+                    replyId,
+                    "AI 助手执行失败：" + text(result.getErrorText(), "未知错误"),
+                    "error");
         } catch (RuntimeException ex) {
-            return "AI 助手暂不可用：" + ex.getMessage();
+            boolean configured = status(request.aiCapabilityId()).configured();
+            return new cn.wayuwa.wao.dto.AssistantReplyDto(
+                    replyId,
+                    "AI 助手暂不可用：" + ex.getMessage(),
+                    configured ? "error" : "no_config");
         }
+    }
+
+    private cn.wayuwa.wao.dto.AskAiModelDtos.AskAiExecutionMetaDto resolveExecutionMeta(String runId) {
+        OrcaModelPoolService pool = orcaModelPool != null ? orcaModelPool
+                : (localNotes == null ? null : localNotes.orcaModelPool());
+        return pool == null ? null : pool.executionMeta(runId);
     }
 
     /**
@@ -745,11 +803,23 @@ public class AiAssistantService {
                 resolved.id(), DeepSeekPurpose.ASSISTANT, null, true).getId();
     }
 
-    /** 聊天一键「问 AI」入队：本机 Codex 启用时强制走 --search 快模型且不静默回退付费 API；未启用时才回退已配置服务端 API 并标注未联网。 */
+    /** 聊天一键「问 AI」入队：优先走 Orca 多厂商模型池（支持自动优选与故障切换），未启用时兼容 Codex/服务端 API。 */
     public ChatAskDispatch enqueueChatAskJob(String operationKey, String prompt, boolean webSearch) {
+        return enqueueChatAskJob(operationKey, prompt, webSearch, null);
+    }
+
+    public ChatAskDispatch enqueueChatAskJob(String operationKey, String prompt, boolean webSearch, String requestedModel) {
         if (!StringUtils.hasText(prompt)) throw new BadRequestException("提问内容不能为空");
         if (localNotes != null && localNotes.enabled()) {
             localNotes.requireCapacity();
+            if (localNotes.useOrcaForAsk()) {
+                String normalizedModel = OrcaModelPoolService.normalizeRequestedModel(requestedModel, null);
+                OrcaModelPoolService pool = orcaModelPool != null ? orcaModelPool : localNotes.orcaModelPool();
+                String previewLabel = pool == null ? "自动优选" : pool.previewModelLabel(normalizedModel);
+                String runId = localNotes.enqueueChatAsk(
+                        internalMemberId(operationKey), prompt, normalizedModel, "medium", webSearch);
+                return new ChatAskDispatch(runId, LOCAL_CODEX_CAPABILITY, previewLabel, webSearch);
+            }
             LocalCodexSelection selection = selectFastLocalModel();
             String runId = localNotes.enqueueChatAsk(
                     internalMemberId(operationKey), prompt, selection.model(), selection.effort(), webSearch);
@@ -757,11 +827,11 @@ public class AiAssistantService {
         }
         String fallback = defaultCapabilityId(DeepSeekPurpose.ASSISTANT);
         if (LOCAL_CODEX_CAPABILITY.equals(fallback)) {
-            throw new BadRequestException("本机 Codex AI 尚未启用，请在服务主机启用已登录的 Codex");
+            throw new BadRequestException("本机 AI 执行器尚未启用，请在服务主机启用 Orca 模型池或本机执行服务");
         }
         AiRunAccountDto account = selectedAccount(fallback);
         if (!isProviderApi(account)) {
-            throw new BadRequestException("本机 Codex AI 尚未启用，且无可用服务端 AI API");
+            throw new BadRequestException("本机 AI 执行器尚未启用，且无可用服务端 AI API");
         }
         deepSeekApi.requireAllowed(account.provider(), DeepSeekPurpose.ASSISTANT);
         AiAssistantRunEntity run = enqueueReadOnlyJob(internalMemberId(operationKey), prompt,
@@ -1202,9 +1272,14 @@ public class AiAssistantService {
         run.setMemberId(memberId);
         run.setAiCapabilityId(local ? localNotes.capabilityId() : capabilityId);
         if (local) {
-            LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(DEFAULT_NOTE_MODEL, null);
-            run.setRequestedModel(selection.model());
-            run.setReasoningEffort(selection.reasoningEffort());
+            if (localNotes.useOrcaForAsk() && imageIds.isEmpty()) {
+                run.setRequestedModel(OrcaModelPoolService.normalizeRequestedModel(request.model(), request.agent()));
+                run.setReasoningEffort("medium");
+            } else {
+                LocalCodexModelService.ResolvedSelection selection = resolveLocalSelection(DEFAULT_NOTE_MODEL, null);
+                run.setRequestedModel(selection.model());
+                run.setReasoningEffort(selection.reasoningEffort());
+            }
         }
         run.setUsagePurpose(purpose.name());
         boolean webSearchEnabled = false; // Runner 联网阶段已下线，不再写入无人领取的队列。
