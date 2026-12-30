@@ -69,11 +69,14 @@ public class LocalNoteAiService {
     private final ExecutorService executions;
     private final Set<String> dispatched = ConcurrentHashMap.newKeySet();
     private volatile boolean ready;
-    private String unavailable = "本机小记 AI 尚未启用，请在服务主机启用已登录的 Codex";
+    private String unavailable = "本机 AI 执行器尚未启用，请在服务主机启用 Orca 模型池或本机执行服务";
     private Path directory;
     private String capability;
     private FileChannel lockChannel;
     private FileLock lock;
+
+    @Autowired(required = false)
+    private OrcaModelPoolService orcaModelPool;
 
     @Autowired
     private LocalCodexConversationCompletion conversationCompletion;
@@ -159,11 +162,28 @@ public class LocalNoteAiService {
         return enqueueRun(memberId, prompt, purpose, resolved.model(), resolved.reasoningEffort());
     }
 
+    /** 是否通过 Orca 多厂商模型池执行问答（支持 auto / orca / codex 一键回滚）。 */
+    public boolean useOrcaForAsk() {
+        return orcaModelPool != null && orcaModelPool.shouldUseOrca();
+    }
+
+    /** 暴露 Orca 模型池服务引用供上层查询执行元信息（未启用时可为 null）。 */
+    public OrcaModelPoolService orcaModelPool() {
+        return orcaModelPool;
+    }
+
     /** 聊天一键「问 AI」专用入队：显式控制联网开关，提交后再唤醒调度线程减少等待。 */
     public String enqueueChatAsk(String memberId, String prompt, String model, String effort, boolean webSearch) {
         requireCapacity();
-        LocalCodexModelService.ResolvedSelection resolved = resolveSelection(model, effort == null ? "low" : effort);
         String id = "ac" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        if (useOrcaForAsk()) {
+            String normalizedModel = OrcaModelPoolService.normalizeRequestedModel(model, null);
+            String normalizedEffort = effort == null || effort.isBlank() ? "medium" : effort.strip();
+            enqueueRun(id, memberId, prompt, CHAT_ASK_PURPOSE, normalizedModel, normalizedEffort, null, webSearch);
+            wakeAfterCommit();
+            return id;
+        }
+        LocalCodexModelService.ResolvedSelection resolved = resolveSelection(model, effort == null ? "low" : effort);
         enqueueRun(id, memberId, prompt, CHAT_ASK_PURPOSE, resolved.model(), resolved.reasoningEffort(), null, webSearch);
         wakeAfterCommit();
         return id;
@@ -356,7 +376,7 @@ public class LocalNoteAiService {
             discoveryError = "CALL_FAILED";
             log.warn("本机小记 AI 执行失败：{}", exception.getClass().getSimpleName());
             String error = exception instanceof IllegalStateException || exception instanceof BadRequestException || exception instanceof cn.wayuwa.wao.common.ConflictException || exception instanceof cn.wayuwa.wao.common.NotFoundException ? exception.getMessage()
-                    : "本机 AI 执行中断或结果无效；原文已保留，请检查本机 Codex 后点击重试";
+                    : "本机 AI 执行中断或结果无效；原文已保留，请稍后重试或在模型选择器中切换其他可用模型";
             runs.completeProviderFailed(run.getId(), claim, error);
             if (run.getConversationId() == null) {
                 if (isChatAsk) notifyChatAskFinished(run.getId());
@@ -412,12 +432,38 @@ public class LocalNoteAiService {
                 || TianrenVisualService.IMAGE_PURPOSE.equals(purpose)
                 || DigitalMemberService.IMAGE_PURPOSE.equals(purpose);
         boolean webSearch = CHAT_ASK_PURPOSE.equals(purpose) && Boolean.TRUE.equals(run.getWebSearchEnabled());
-        var result = webSearch
-                ? callCodex(model, effort, prompt, remaining, image, true, references, run)
-                : callCodex(model, effort, prompt, remaining, image, references, run);
+        boolean preferOrca = useOrcaForAsk()
+                && !image
+                && (references.isEmpty() || OrcaModelPoolService.PROVIDER_ORCA.equals(orcaModelPool.providerMode()));
+        LocalNoteCodexProcess.Result result;
+        if (preferOrca) {
+            OrcaModelPoolService.ExecutionResult orcaResult = callOrca(run, model, effort, prompt, remaining);
+            result = new LocalNoteCodexProcess.Result(orcaResult.text(), null);
+        } else {
+            result = webSearch
+                    ? callCodex(model, effort, prompt, remaining, image, true, references, run)
+                    : callCodex(model, effort, prompt, remaining, image, references, run);
+            if (orcaModelPool != null && !image) {
+                orcaModelPool.recordExecutionMeta(run.getId(),
+                        new cn.wayuwa.wao.dto.AskAiModelDtos.AskAiExecutionMetaDto(
+                                model, "codex", model, model, false, null, null));
+            }
+        }
         return plan == null ? result : new LocalNoteCodexProcess.Result(result.text(),result.png(),
                 sumTokens(plan.inputTokens(),result.inputTokens()),sumTokens(plan.cachedInputTokens(),result.cachedInputTokens()),
                 sumTokens(plan.outputTokens(),result.outputTokens()),result.cliVersion());
+    }
+
+    OrcaModelPoolService.ExecutionResult callOrca(
+            AiAssistantRunEntity run, String model, String effort, String prompt, Duration timeout) {
+        return orcaModelPool.executeWithFailover(
+                run.getId(),
+                prompt,
+                model,
+                effort,
+                timeout,
+                () -> (managedNotes != null && managedNotes.getObject().cancellationRequested(run.getId()))
+                        || (CHAT_ASK_PURPOSE.equals(run.getUsagePurpose()) && isChatAskCancelled(run.getId())));
     }
 
     private static Long sumTokens(Long first,Long second) {

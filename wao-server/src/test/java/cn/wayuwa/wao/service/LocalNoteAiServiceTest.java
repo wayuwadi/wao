@@ -124,6 +124,34 @@ class LocalNoteAiServiceTest {
         verifyNoInteractions(runs, images);
     }
 
+    @Test void routesTextRunsToOrcaWhenEnabledAndFallsBackToCodexOnRollbackSwitch() throws Exception {
+        var orcaPool = mock(OrcaModelPoolService.class);
+        ReflectionTestUtils.setField(service, "orcaModelPool", orcaPool);
+        var run = run();
+        run.setUsagePurpose(LocalNoteAiService.CHAT_ASK_PURPOSE);
+        run.setRequestedModel("auto");
+
+        // Orca 启用时走 Orca 多厂商模型池（不触碰 Codex）
+        when(orcaPool.shouldUseOrca()).thenReturn(true);
+        when(orcaPool.providerMode()).thenReturn(OrcaModelPoolService.PROVIDER_ORCA);
+        when(orcaPool.executeWithFailover(eq("ac-test"), eq("合成验收正文"), eq("auto"), any(), any(), any()))
+                .thenReturn(new OrcaModelPoolService.ExecutionResult(
+                        "Orca 回答",
+                        new cn.wayuwa.wao.dto.AskAiModelDtos.AskAiExecutionMetaDto(
+                                "auto", "antigravity", "gemini-4-neon", "Gemini Neon", false, null, null)));
+
+        var orcaOut = service.execute(run, "auto", Duration.ofSeconds(120));
+        assertThat(orcaOut.text()).isEqualTo("Orca 回答");
+        verify(service, never()).callCodex(anyString(), any(), anyString(), any(), anyBoolean(), anyBoolean(), anyList(), eq(run));
+
+        // 切回 codex 一键回滚开关时走原 Codex 路径
+        when(orcaPool.shouldUseOrca()).thenReturn(false);
+        doReturn(new LocalNoteCodexProcess.Result("Codex 回滚回答", null))
+                .when(service).callCodex(eq("gpt-6-astra"), any(), anyString(), any(), eq(false), eq(java.util.List.of()), eq(run));
+        var codexOut = service.execute(run, "gpt-6-astra", Duration.ofSeconds(120));
+        assertThat(codexOut.text()).isEqualTo("Codex 回滚回答");
+    }
+
     @Test void explicitTianrenEffortNeverReadsNoteSettings() {
         ReflectionTestUtils.setField(service, "ready", true);
         ReflectionTestUtils.setField(service, "capability", "local-notes-test");

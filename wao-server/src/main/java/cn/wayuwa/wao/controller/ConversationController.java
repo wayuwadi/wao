@@ -941,8 +941,12 @@ public class ConversationController {
 
     @PostMapping("/{id}/ai-asks/{askId}/retry")
     public ApiResponse<cn.wayuwa.wao.dto.ChatAskAiDtos.AskAiResponse> retryAiAsk(
-            HttpServletRequest request, @PathVariable String id, @PathVariable String askId) {
-        return ApiResponse.ok(requireChatAskAi().retry(actor(request), id, askId));
+            HttpServletRequest request, @PathVariable String id, @PathVariable String askId,
+            @RequestBody(required = false) cn.wayuwa.wao.dto.ChatAskAiDtos.RetryAiAskRequest input) {
+        return ApiResponse.ok(requireChatAskAi().retry(
+                actor(request), id, askId,
+                input == null ? null : input.model(),
+                input == null ? null : input.agent()));
     }
 
     @PostMapping("/{id}/ai-asks/{askId}/cancel")

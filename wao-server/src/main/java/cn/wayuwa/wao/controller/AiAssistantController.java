@@ -117,8 +117,6 @@ public class AiAssistantController {
     @PostMapping("/chat")
     public ApiResponse<AssistantReplyDto> chat(@Valid @RequestBody AssistantChatRequest request,
             HttpServletRequest http) {
-        String content = service.chatOnce(request, currentMember.idOr(http, "unknown"));
-        String status = service.status(request.aiCapabilityId()).configured() ? "ok" : "no_config";
-        return ApiResponse.ok(new AssistantReplyDto(java.util.UUID.randomUUID().toString(), content, status));
+        return ApiResponse.ok(service.chatOnceReply(request, currentMember.idOr(http, "unknown")));
     }
 }

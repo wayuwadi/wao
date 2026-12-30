@@ -2,6 +2,9 @@
 import { confirmDialog } from '@/composables/confirmAction'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import WaoPopover from '@/components/ui/WaoPopover.vue'
+import AskAiModelPicker from '@/components/ai/AskAiModelPicker.vue'
+import type { AskAiExecutionMeta } from '@/api/askAiModels'
+import { useAskAiModelPool } from '@/composables/useAskAiModelPool'
 import { useRouter } from 'vue-router'
 import {
   createAssistantConversation,
@@ -32,6 +35,7 @@ interface Msg {
   role: 'user' | 'assistant'
   content: string
   streaming?: boolean
+  meta?: AskAiExecutionMeta
 }
 
 const props = defineProps<{ modelValue: boolean; embedded?: boolean; title?: string }>()
@@ -147,6 +151,13 @@ const capabilityId = ref(initialCapability())
 // The assistant API accepts reference images only on Local Codex.
 // Keep the user's preferred capability unchanged for text-only questions.
 const effectiveCapability = computed(() => shot.value ? 'local-codex' : capabilityId.value)
+const askModelPool = useAskAiModelPool()
+const usingLocalModelPool = computed(() => {
+  if (shot.value) return false
+  if (!capabilityId.value || capabilityId.value === 'local-codex') return true
+  const found = capabilities.value.find((item) => item.id === capabilityId.value)
+  return found?.executionMode === 'LOCAL_CODEX'
+})
 const listRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 let statusRefreshTimer: ReturnType<typeof setInterval> | null = null
@@ -427,8 +438,21 @@ async function send(text?: string, context?: string) {
     messages.value.push(assistantMsg)
     scrollToBottom()
     try {
-      for await (const token of streamChat(msg, history, context, conversationId,
-        currentSourceFilter(), attachment ? 'local-codex' : capabilityId.value, attachment?.reference ? [attachment.reference] : undefined, controller.signal)) {
+      const requestedModel = usingLocalModelPool.value ? askModelPool.selectedModel.value : undefined
+      for await (const token of streamChat(
+        msg,
+        history,
+        context,
+        conversationId,
+        currentSourceFilter(),
+        attachment ? 'local-codex' : capabilityId.value,
+        attachment?.reference ? [attachment.reference] : undefined,
+        controller.signal,
+        requestedModel,
+        (meta) => {
+          assistantMsg.meta = meta
+        },
+      )) {
         assistantMsg.content += token
         scrollToBottom()
       }
@@ -655,6 +679,26 @@ onBeforeUnmount(stopStatusRefresh)
                 <article v-for="(message, index) in messages" :key="message.id || index" class="msg" :class="message.role">
                   <div v-if="message.role === 'assistant'" class="avatar"><i class="ri-robot-2-line"></i></div>
                   <div class="bubble">
+                    <div
+                      v-if="message.role === 'assistant' && message.meta?.fallbackTriggered"
+                      class="assistant-fallback-notice"
+                      role="status"
+                    >
+                      <i class="ri-shuffle-line" aria-hidden="true" />
+                      <span>
+                        {{
+                          message.meta.fallbackNotice ||
+                          `已自动切换至 ${message.meta.usedModelLabel || '可用模型'}（原模型暂不可用）`
+                        }}
+                      </span>
+                    </div>
+                    <div
+                      v-else-if="message.role === 'assistant' && message.meta?.usedModelLabel"
+                      class="assistant-model-badge"
+                    >
+                      <i class="ri-sparkling-2-line" aria-hidden="true" />
+                      <span>{{ message.meta.usedModelLabel }}</span>
+                    </div>
                     <div v-if="message.role === 'assistant'" class="md" v-html="renderMarkdown(message.content)"></div>
                     <template v-else>
                       <pre class="user-text">{{ userText(message.content) }}</pre>
@@ -737,16 +781,26 @@ onBeforeUnmount(stopStatusRefresh)
                 </template>
               </WaoPopover>
               <div class="assistant-input" :class="{ disabled: !assistantStatus.configured }">
-                <label class="capability-picker">
-                  <i class="ri-sparkling-2-line"></i>
-                  <span v-if="shot">本地 Codex · 识图</span>
-                  <select v-else v-model="capabilityId" :disabled="sending" aria-label="本次 AI 能力">
-                    <option value="">统一默认 AI</option>
-                    <option v-for="capability in capabilities" :key="capability.id" :value="capability.id">
-                      {{ capability.label }}{{ capability.model ? ` · ${capability.model}` : '' }}{{ capability.available ? '' : ' · 当前不可用' }}
-                    </option>
-                  </select>
-                </label>
+                <div class="assistant-input-tools">
+                  <label class="capability-picker">
+                    <i class="ri-sparkling-2-line"></i>
+                    <span v-if="shot">本地 Codex · 识图</span>
+                    <select v-else v-model="capabilityId" :disabled="sending" aria-label="本次 AI 能力">
+                      <option value="">统一默认 AI</option>
+                      <option v-for="capability in capabilities" :key="capability.id" :value="capability.id">
+                        {{ capability.label }}{{ capability.model ? ` · ${capability.model}` : '' }}{{ capability.available ? '' : ' · 当前不可用' }}
+                      </option>
+                    </select>
+                  </label>
+                  <AskAiModelPicker
+                    v-if="usingLocalModelPool"
+                    compact
+                    above
+                    align-start
+                    :disabled="sending"
+                    aria-label="选择问答模型"
+                  />
+                </div>
                 <button ref="sourceButton" aria-haspopup="dialog" :aria-expanded="sourcePanelOpen" class="source-summary" :class="{ active: sourcePanelOpen || activeFilterCount }" @click="sourcePanelOpen = !sourcePanelOpen">
                   <i class="ri-database-2-line"></i><span>{{ sourceSummary }}</span>
                   <em v-if="activeFilterCount">{{ activeFilterCount }}</em>
@@ -975,6 +1029,10 @@ onBeforeUnmount(stopStatusRefresh)
 .assistant-input.disabled { opacity: .68; }
 .assistant-input textarea { width: 100%; min-height: 48px; max-height: 140px; resize: none; border: 0; outline: 0; background: transparent; color: var(--wao-text); font-family: inherit; font-size: var(--wao-font-help); line-height: 1.55; }
 .capability-picker { max-width: 100%; margin-bottom: 4px; color: var(--wao-primary-text); font-size: var(--wao-font-caption); display: flex; align-items: center; gap: 5px; }
+.assistant-input-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--wao-space-1); margin-bottom: 4px; }
+.assistant-input-tools .capability-picker { margin-bottom: 0; }
+.assistant-fallback-notice { display: inline-flex; align-items: center; gap: 6px; margin-bottom: var(--wao-space-1); padding: 4px var(--wao-space-1); border: 1px solid var(--wao-warning-line); border-radius: var(--wao-radius-control); background: var(--wao-warning-bg); color: var(--wao-warning-strong); font-size: var(--wao-font-caption); line-height: 1.45; }
+.assistant-model-badge { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 4px; color: var(--wao-text-3); font-size: var(--wao-font-caption); }
 .capability-picker select { min-width: 0; max-width: 280px; border: 0; outline: 0; background: transparent; color: var(--wao-text-2); font-family: inherit; font-size: var(--wao-font-caption); cursor: pointer; }
 .source-summary { max-width: 100%; margin: -2px 0 5px; padding: 4px 7px; border: 0; border-radius: var(--wao-radius-control); background: transparent; color: var(--wao-text-weak); cursor: pointer; font-size: var(--wao-font-caption); display: flex; align-items: center; gap: 5px; }
 .source-summary:hover, .source-summary.active { background: color-mix(in srgb, var(--wao-primary) 8%, transparent); color: var(--wao-primary-text); }

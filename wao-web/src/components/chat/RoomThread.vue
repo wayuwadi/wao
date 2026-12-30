@@ -34,6 +34,7 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import MessageConversionBadges from './MessageConversionBadges.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
+import { useAskAiModelPool } from '@/composables/useAskAiModelPool'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
 import {
@@ -319,6 +320,7 @@ function clearCurrentRoomEtags() {
     : ''
   if (etagScope) im.clearRoomMessageEtags(etagScope, id)
 }
+const askAiModelPool = useAskAiModelPool()
 async function askMessageAi(m: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || m.seq
   if (!active() || !canAskAi(m, pending)) return
@@ -328,6 +330,7 @@ async function askMessageAi(m: im.Message, pending?: Outgoing) {
       clientRequestId: newAiRequestId(),
       webSearch: true,
       forceNew: false,
+      model: askAiModelPool.selectedModel.value,
     })
     if (!active()) return
     if (res.ask) upsertLocalAiAsk(res.ask)
@@ -354,7 +357,7 @@ async function retryAiAskAction(ask: im.AiAsk) {
   if (!active() || aiActionBusy.value) return
   aiActionBusy.value = true
   try {
-    const res = await im.retryAiAsk(id, ask.id)
+    const res = await im.retryAiAsk(id, ask.id, { model: askAiModelPool.selectedModel.value })
     if (!active()) return
     if (res.ask) upsertLocalAiAsk(res.ask)
     clearCurrentRoomEtags()

@@ -1,5 +1,6 @@
 import { http, streamTextEvents, type ApiResponse } from './http'
 import { waitForPolish, type PolishJobOptions } from './polishJobs'
+import type { AskAiExecutionMeta } from './askAiModels'
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
@@ -16,7 +17,7 @@ export interface AssistantStatus {
 export interface AiCapability {
   id: string
   label: string
-  provider: 'codex' | 'deepseek' | 'model_gateway'
+  provider: 'orca' | 'codex' | 'deepseek' | 'model_gateway'
   model?: string | null
   executionMode: 'LOCAL_CODEX' | 'RUNNER' | 'SERVER_API'
   available: boolean
@@ -113,12 +114,14 @@ export const sendChat = async (
   history: ChatMessage[],
   pageContext?: string,
   sourceFilter?: AssistantSourceFilter,
+  model?: string,
 ): Promise<string> => {
   const res = await http.post('/api/assistant/chat', {
     message,
     history,
     pageContext,
     sourceFilter,
+    ...(model ? { model } : {}),
   })
   return res.data.data.content
 }
@@ -133,6 +136,8 @@ export async function* streamChat(
   aiCapabilityId?: string,
   referenceImageIds?: string[],
   signal?: AbortSignal,
+  model?: string,
+  onMeta?: (meta: AskAiExecutionMeta) => void,
 ): AsyncGenerator<string> {
   yield* streamTextEvents('/api/assistant/chat/stream', {
     message,
@@ -142,5 +147,9 @@ export async function* streamChat(
     sourceFilter,
     aiCapabilityId,
     referenceImageIds,
-  }, { signal })
+    ...(model ? { model } : {}),
+  }, {
+    signal,
+    onMeta: onMeta ? (raw) => onMeta(raw as AskAiExecutionMeta) : undefined,
+  })
 }

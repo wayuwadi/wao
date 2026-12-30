@@ -257,6 +257,16 @@ public interface ChatAskAiMapper {
 
     @Update("""
             UPDATE im_ai_ask
+            SET model_label = #{modelLabel}, updated_at = CURRENT_TIMESTAMP(6)
+            WHERE id = #{id} AND ai_run_id = #{aiRunId}
+            """)
+    int updateModelLabel(
+            @Param("id") String id,
+            @Param("aiRunId") String aiRunId,
+            @Param("modelLabel") String modelLabel);
+
+    @Update("""
+            UPDATE im_ai_ask
             SET status = 'failed', error_message = #{errorMessage},
                 finished_at = CURRENT_TIMESTAMP(6), updated_at = CURRENT_TIMESTAMP(6)
             WHERE id = #{id} AND ai_run_id = #{aiRunId} AND status IN ('queued', 'running')

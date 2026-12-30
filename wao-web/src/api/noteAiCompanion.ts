@@ -71,6 +71,13 @@ export interface NoteChat {
     sourcesJson?: string
     status: string
     error: string | null
+    requestedModel?: string | null
+    usedAgent?: string | null
+    usedModel?: string | null
+    usedModelLabel?: string | null
+    fallbackTriggered?: boolean
+    fallbackReason?: string | null
+    fallbackNotice?: string | null
   }[]
 }
 const root = '/api/docs/notes'
@@ -95,6 +102,7 @@ export const askNoteChat = (
   expectedRev: number,
   requestId: string,
   selectedSourceIds: string[],
+  model?: string,
 ) =>
   unwrap<NoteChat>(
     http.post(`${root}/${id}/ai-conversation`, {
@@ -102,6 +110,7 @@ export const askNoteChat = (
       expectedRev,
       requestId,
       selectedSourceIds,
+      ...(model ? { model } : {}),
     }),
   )
 export const saveCompanionDraft = (input: {

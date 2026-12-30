@@ -22,6 +22,9 @@ import {
 import { fetchDiscoveryCurrent, type DiscoveryCurrent } from '@/api/noteDiscoveries'
 import NoteDiscoveryInline from './NoteDiscoveryInline.vue'
 import NoteDiscoveryPreference from './NoteDiscoveryPreference.vue'
+import AskAiModelPicker from '@/components/ai/AskAiModelPicker.vue'
+import { useAskAiModelPool } from '@/composables/useAskAiModelPool'
+import { noteAiRecoveryMessage } from '@/utils/noteAiRecoveryMessage'
 import { copyText } from '@/utils/clipboard'
 const props = defineProps<{
   notes: Doc[]
@@ -208,6 +211,7 @@ const activeRuns = computed(
 const chatRunning = computed(() =>
   chat.value?.runs.some((r) => ['secure_queued', 'provider_running'].includes(r.status)),
 )
+const askModelPool = useAskAiModelPool()
 const messageSources = computed(() => {
   const out: Record<string, ChatSource[]> = {}
   let sources: ChatSource[] = []
@@ -220,6 +224,38 @@ const messageSources = computed(() => {
         sources = []
       }
     } else out[message.id] = sources
+  }
+  return out
+})
+const messageRunMeta = computed(() => {
+  const out: Record<
+    string,
+    {
+      usedModelLabel?: string | null
+      fallbackTriggered?: boolean
+      fallbackNotice?: string | null
+    }
+  > = {}
+  let currentMeta:
+    | {
+        usedModelLabel?: string | null
+        fallbackTriggered?: boolean
+        fallbackNotice?: string | null
+      }
+    | undefined
+  for (const message of chat.value?.messages ?? []) {
+    if (message.role === 'user') {
+      const run = chat.value?.runs.find((r) => r.userMessageId === message.id)
+      currentMeta = run
+        ? {
+            usedModelLabel: run.usedModelLabel,
+            fallbackTriggered: run.fallbackTriggered,
+            fallbackNotice: run.fallbackNotice,
+          }
+        : undefined
+    } else if (currentMeta) {
+      out[message.id] = currentMeta
+    }
   }
   return out
 })
@@ -446,6 +482,7 @@ async function ask() {
       pendingChat.rev,
       pendingChat.id,
       pendingChat.sources,
+      askModelPool.selectedModel.value,
     )
     if (mine === generation) {
       chat.value = value
@@ -813,7 +850,25 @@ defineExpose({ refresh, seedThinkingQuestion })
               class="chat-message"
               :class="message.role"
             >
-              <small>{{ message.role === 'user' ? '我' : 'AI 伴读' }}</small>
+              <small>
+                {{ message.role === 'user' ? '我' : 'AI 伴读' }}
+                <span v-if="message.role === 'assistant' && messageRunMeta[message.id]?.usedModelLabel" class="chat-model-tag">
+                  · {{ messageRunMeta[message.id]?.usedModelLabel }}
+                </span>
+              </small>
+              <div
+                v-if="message.role === 'assistant' && messageRunMeta[message.id]?.fallbackTriggered"
+                class="chat-fallback-notice"
+                role="status"
+              >
+                <i class="ri-shuffle-line" aria-hidden="true" />
+                <span>
+                  {{
+                    messageRunMeta[message.id]?.fallbackNotice ||
+                    `已自动切换至 ${messageRunMeta[message.id]?.usedModelLabel || '可用模型'}（原模型暂不可用）`
+                  }}
+                </span>
+              </div>
               <p>{{ message.content }}</p>
               <div v-if="messageSources[message.id]?.length" class="chat-sources">
                 <span>这条回答的原文依据：</span
@@ -847,21 +902,30 @@ defineExpose({ refresh, seedThinkingQuestion })
               :key="r.id"
               class="companion-error"
             >
-              {{ r.error }}
+              {{ noteAiRecoveryMessage(r.error || undefined) || r.error }}
             </p>
             <p v-if="chatError" class="companion-error" role="alert">{{ chatError }}</p>
-            <p v-if="note" class="scope-hint">
-              本轮范围：{{ note.title
-              }}{{
-                selectedSources.length
-                  ? '；' +
-                    ownNotes
-                      .filter((n) => selectedSources.includes(n.id))
-                      .map((n) => n.title)
-                      .join('；')
-                  : '（仅当前小记）'
-              }}
-            </p>
+            <div v-if="note" class="chat-model-bar">
+              <span class="scope-hint">
+                本轮范围：{{ note.title
+                }}{{
+                  selectedSources.length
+                    ? '；' +
+                      ownNotes
+                        .filter((n) => selectedSources.includes(n.id))
+                        .map((n) => n.title)
+                        .join('；')
+                    : '（仅当前小记）'
+                }}
+              </span>
+              <AskAiModelPicker
+                compact
+                above
+                :align-start="false"
+                :disabled="busy || chatRunning || blocked"
+                aria-label="选择小记问答模型"
+              />
+            </div>
             <form v-if="note" class="chat-form" @submit.prevent="ask">
               <textarea
                 v-model="question"
@@ -1406,5 +1470,9 @@ pre,
 .focused-note-title { margin:8px 0; color:var(--wao-text); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .focused-details { color:var(--wao-text-3); font-size:12px; padding:4px 0; }
 .focused-details summary { cursor:pointer; }
+.chat-model-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--wao-space-1); }
+.chat-model-bar .scope-hint { margin: 0; }
+.chat-model-tag { color: var(--wao-text-3); font-weight: 500; }
+.chat-fallback-notice { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0; padding: 4px var(--wao-space-1); border: 1px solid var(--wao-warning-line); border-radius: var(--wao-radius-control); background: var(--wao-warning-bg); color: var(--wao-warning-strong); font-size: var(--wao-font-caption); line-height: 1.45; }
 @media(max-width:760px){.focused.reader-overlay{inset:0;width:100%;height:100dvh;max-height:100dvh;border-radius:0;padding:max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom));box-sizing:border-box}}
 </style>

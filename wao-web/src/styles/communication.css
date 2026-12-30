@@ -1526,6 +1526,19 @@
   color: var(--wao-text-weak);
   font-size: var(--wao-font-caption);
 }
+.im-ai-fallback-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px var(--wao-space-1);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-warning-bg);
+  border: 1px solid var(--wao-warning-line);
+  color: var(--wao-warning-strong);
+  font-size: var(--wao-font-caption);
+  line-height: 1.45;
+}
 .im-ai-skeleton {
   display: flex;
   flex-direction: column;
