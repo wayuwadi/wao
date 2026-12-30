@@ -298,6 +298,13 @@ function togglePipCamera() {
   else if (roomId && peer) void media.startCamera(roomId, peer)
 }
 
+function togglePipScreen() {
+  const roomId = media.activeRoomId
+  const peer = roomId ? media.peers[roomId] : undefined
+  if (media.screenOn) void media.stopScreenShare()
+  else if (roomId && peer) void media.startScreenShare(roomId, peer)
+}
+
 async function dockWorkspace(fullscreen = false) {
   const roomId = media.activeRoomId
   const needsRoute = !media.surfaceVisible && !!roomId
@@ -827,6 +834,20 @@ onBeforeUnmount(() => {
           >
             <i :class="media.cameraOn ? 'ri-video-on-line' : 'ri-video-off-line'" aria-hidden="true" />
             <span class="dm-dock-tip" role="tooltip">{{ media.cameraOn ? '关摄像头' : '开摄像头' }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-dock-btn"
+            :class="{ 'is-active': media.screenOn }"
+            :aria-pressed="media.screenOn"
+            :aria-label="media.screenOn ? '停止共享屏幕' : '共享屏幕'"
+            :title="media.screenOn ? '停止共享屏幕' : '共享屏幕'"
+            :disabled="media.busy === 'screen'"
+            data-testid="dm-pip-screen"
+            @click="togglePipScreen"
+          >
+            <i class="ri-computer-line" aria-hidden="true" />
+            <span class="dm-dock-tip" role="tooltip">{{ media.screenOn ? '停止共享' : '共享屏幕' }}</span>
           </button>
           <button
             type="button"

@@ -5371,7 +5371,12 @@ onBeforeUnmount(() => {
       </button>
     </header>
     <DirectMediaScreenStage v-if="directMediaPeer" :room-id="room.id" :peer-name="directMediaPeer.name" />
-    <DirectMediaCompanionBar v-if="directMediaPeer" :room-id="room.id" :peer-name="directMediaPeer.name" />
+    <DirectMediaCompanionBar
+      v-if="directMediaPeer"
+      :room-id="room.id"
+      :peer-name="directMediaPeer.name"
+      :peer="directMediaPeer"
+    />
     <GroupConversationTabs v-if="isGroupRoom" ref="groupTabs" :room="id" :can-manage="canManage" @active="groupTabActive=$event" @locate="jump" />
     <div
       ref="stream"

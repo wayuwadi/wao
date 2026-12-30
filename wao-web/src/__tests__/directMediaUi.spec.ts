@@ -91,7 +91,7 @@ describe('双人私聊伴随媒体界面', () => {
     ).toBeNull()
   })
 
-  it('顶栏双入口 + 对方开启摄像头的非对称轻提示，无弹窗；可见时登记私聊页面', async () => {
+  it('顶栏精简为单摄像头入口 + 对方开启摄像头的非对称轻提示，无弹窗；可见时登记私聊页面', async () => {
     vi.mocked(api.readDirectMediaState).mockResolvedValue(peerState({ cameraOn: true, watching: true }))
     const store = useDirectMedia()
     const watchPeer = vi.spyOn(store, 'watchPeer').mockResolvedValue()
@@ -100,7 +100,8 @@ describe('双人私聊伴随媒体界面', () => {
     expect(store.surfaces).toEqual([ROOM])
     expect(wrapper.get('[data-testid="dm-topbar"]').attributes('data-tauri-drag-region')).toBe('false')
     expect(wrapper.get('[data-testid="dm-camera-toggle"]').text()).toContain('摄像头')
-    expect(wrapper.get('[data-testid="dm-screen-toggle"]').text()).toContain('共享屏幕')
+    expect(wrapper.find('[data-testid="dm-audio-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dm-screen-toggle"]').exists()).toBe(false)
     const invite = wrapper.get('[data-testid="dm-invite-camera"]')
     expect(invite.text()).toContain('对方已开启摄像头')
     expect(invite.attributes('role')).toBe('status')
@@ -112,22 +113,51 @@ describe('双人私聊伴随媒体界面', () => {
     wrapper.unmount()
   })
 
-  it('开启中的顶栏：摄像头绿灯「摄像头中」、共享红灯「共享中」，点击即停止', async () => {
+  it('开启中的顶栏：摄像头绿灯「摄像头中」点击即停止；仅共享屏幕进行中时显示状态与展开/停止入口', async () => {
     const store = useDirectMedia()
     engageLocally(store)
-    store.screenOn = true
     const stopCamera = vi.spyOn(store, 'stopCamera').mockResolvedValue()
+    const stopScreenShare = vi.spyOn(store, 'stopScreenShare').mockResolvedValue()
     const wrapper = mount(DirectMediaTopbarControls, { props: { roomId: ROOM, peer: PEER, visible: true } })
     await flushPromises()
     const camera = wrapper.get('[data-testid="dm-camera-toggle"]')
     expect(camera.attributes('aria-pressed')).toBe('true')
     expect(camera.text()).toContain('摄像头中')
     expect(camera.find('.dm-live-dot').exists()).toBe(true)
-    const screen = wrapper.get('[data-testid="dm-screen-toggle"]')
-    expect(screen.text()).toContain('共享中')
-    expect(screen.find('.dm-live-dot.is-screen').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dm-screen-active-chip"]').exists()).toBe(false)
     await camera.trigger('click')
     expect(stopCamera).toHaveBeenCalled()
+
+    // 仅共享屏幕进行中（摄像头关闭）：保留清晰状态与展开/停止出口，避免找不到退出
+    store.cameraOn = false
+    store.screenOn = true
+    store.stageFloating = true
+    await flushPromises()
+    const chip = wrapper.get('[data-testid="dm-screen-active-chip"]')
+    expect(chip.text()).toContain('共享中')
+    expect(chip.find('.dm-live-dot.is-screen').exists()).toBe(true)
+    await wrapper.get('[data-testid="dm-screen-expand"]').trigger('click')
+    expect(store.stageFloating).toBe(false)
+    await wrapper.get('[data-testid="dm-screen-stop"]').trigger('click')
+    expect(stopScreenShare).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('摄像头开启后伴随画面本地卡右下角提供「共享屏幕」入口，点击不误触焦点放大，同时保留开麦/静音按钮', async () => {
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    const startScreenShare = vi.spyOn(store, 'startScreenShare').mockResolvedValue()
+    const wrapper = mount(DirectMediaCompanionBar, {
+      props: { roomId: ROOM, peerName: PEER.name, peer: PEER },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dm-mic-toggle"]').exists()).toBe(true)
+    const shareBtn = wrapper.get('[data-testid="dm-camera-screen-toggle"]')
+    expect(shareBtn.text()).toContain('共享屏幕')
+    expect(shareBtn.attributes('aria-pressed')).toBe('false')
+    await shareBtn.trigger('click')
+    expect(startScreenShare).toHaveBeenCalledWith(ROOM, PEER)
+    expect(store.focusMine).toBe(false)
     wrapper.unmount()
   })
 
@@ -896,9 +926,13 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
     await flushPromises()
 
-    // 展开态：32px 顶栏含 📌 与 −，底栏为居中 5 键纯图标胶囊 dock
+    // 展开态：32px 顶栏含 📌 与 −，底栏为居中 6 键纯图标胶囊 dock（含共享屏幕切换）
     expect(wrapper.get('[data-testid="dm-pip-scope"]').attributes('aria-pressed')).toBe('false')
-    expect(wrapper.findAll('[data-testid="dm-pip-dock-bar"] > button')).toHaveLength(5)
+    expect(wrapper.findAll('[data-testid="dm-pip-dock-bar"] > button')).toHaveLength(6)
+    const startScreenShare = vi.spyOn(store, 'startScreenShare').mockResolvedValue()
+    await wrapper.get('[data-testid="dm-pip-screen"]').trigger('click')
+    expect(startScreenShare).toHaveBeenCalledWith(ROOM, PEER)
+    startScreenShare.mockRestore()
     expect(wrapper.find('[data-testid="dm-pip-media"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="dm-pip-sub-thumb"]').exists()).toBe(true)
 
