@@ -159,7 +159,7 @@ struct TodoRowView: View {
                     Text(dueBadge.text)
                 }
                 .foregroundStyle(
-                    dueBadge.isOverdue ? Color.red : (dueBadge.isToday && !task.done ? Color.wao : Color.secondary)
+                    dueBadge.isOverdue ? TodoTheme.overdueText : (dueBadge.isToday && !task.done ? Color.wao : Color.secondary)
                 )
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -189,7 +189,7 @@ struct TodoRowView: View {
                     }
                     .foregroundStyle(
                         childDone == childTotal
-                            ? Color.green
+                            ? TodoTheme.batchCompleteGreen
                             : (isExpanded ? Color.wao : Color.secondary)
                     )
                     .padding(.horizontal, 7)

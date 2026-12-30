@@ -6,6 +6,9 @@ struct AppIconPickerSection: View {
 
     private static let brandBlue = Color(red: 67/255, green: 88/255, blue: 214/255) // #4358D6
     private static let brandBlueSoft = Color(red: 238/255, green: 242/255, blue: 255/255) // #EEF2FF
+    private static let brandBlueBorder = Color(red: 199/255, green: 210/255, blue: 254/255) // #C7D2FE
+    private static let neutralBadgeBg = Color(red: 241/255, green: 245/255, blue: 249/255) // #F1F5F9
+    private static let neutralBadgeBorder = Color(red: 226/255, green: 232/255, blue: 240/255) // #E2E8F0
     private static let inkPrimary = Color(red: 15/255, green: 23/255, blue: 42/255) // #0F172A
     private static let inkSecondary = Color(red: 71/255, green: 85/255, blue: 105/255) // #475569
     private static let borderSubtle = Color(red: 15/255, green: 23/255, blue: 42/255).opacity(0.12)
@@ -88,15 +91,25 @@ struct AppIconPickerSection: View {
                             Button {
                                 handleResetToClassic()
                             } label: {
-                                Text("恢复经典默认")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Self.brandBlue)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(Self.brandBlueSoft)
-                                    )
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("恢复经典默认")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(Self.brandBlue)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(Self.brandBlueSoft)
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(Self.brandBlueBorder, lineWidth: 0.85)
+                                        )
+                                )
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.borderless)
                             .disabled(store.isSwitching)
@@ -128,12 +141,16 @@ struct AppIconPickerSection: View {
             Spacer(minLength: 8)
             Text("\(store.selectedPreset.title) · \(store.selectedPreset.badge)")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(Self.brandBlue)
+                .foregroundStyle(Self.inkSecondary)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 3)
+                .padding(.vertical, 3.5)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Self.brandBlueSoft)
+                        .fill(Self.neutralBadgeBg)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Self.neutralBadgeBorder, lineWidth: 0.75)
+                        )
                 )
                 .accessibilityIdentifier("appIconCurrentBadge")
         }

@@ -61,21 +61,25 @@ enum TodoTheme {
         return visualDepth == 0 ? l2TitleInk : l3TitleInk
     }
 
+    /// WCAG AA (>= 4.5:1) semantic text colors on light & tinted surfaces.
+    static let overdueText = Color(red: 185/255, green: 28/255, blue: 28/255)        // #B91C1C
+    static let batchCompleteGreen = Color(red: 21/255, green: 128/255, blue: 61/255) // #15803D
+
     static func priorityColor(_ priority: TodoPriority) -> Color {
         switch priority {
-        case .p0: return Color(red: 0.90, green: 0.28, blue: 0.30) // 重要且紧急 = 红
-        case .p1: return Color(red: 0.92, green: 0.56, blue: 0.14) // 重要不紧急 = 橙/黄
-        case .p2: return Color(red: 0.24, green: 0.52, blue: 0.94) // 不重要紧急 = 蓝
-        case .p3: return Color(.systemGray)                       // 默认 / 不重要不紧急 = 柔和灰
+        case .p0: return Color(red: 200/255, green: 30/255, blue: 30/255)  // #C81E1E 重要且紧急
+        case .p1: return Color(red: 180/255, green: 83/255, blue: 9/255)   // #B45309 重要不紧急
+        case .p2: return Color(red: 29/255, green: 78/255, blue: 216/255)  // #1D4ED8 不重要紧急
+        case .p3: return Color(red: 71/255, green: 85/255, blue: 105/255)  // #475569 默认 / 柔和灰
         }
     }
 
     static func quadrantAccent(_ priority: TodoPriority) -> Color {
         switch priority {
-        case .p0: return Color(red: 0.90, green: 0.28, blue: 0.30)
-        case .p1: return Color(red: 0.92, green: 0.56, blue: 0.14)
-        case .p2: return Color(red: 0.24, green: 0.52, blue: 0.94)
-        case .p3: return Color(red: 0.22, green: 0.62, blue: 0.52)
+        case .p0: return Color(red: 200/255, green: 30/255, blue: 30/255)  // #C81E1E 象限 I
+        case .p1: return Color(red: 180/255, green: 83/255, blue: 9/255)   // #B45309 象限 II
+        case .p2: return Color(red: 29/255, green: 78/255, blue: 216/255)  // #1D4ED8 象限 III
+        case .p3: return Color(red: 15/255, green: 118/255, blue: 110/255) // #0F766E 象限 IV
         }
     }
 

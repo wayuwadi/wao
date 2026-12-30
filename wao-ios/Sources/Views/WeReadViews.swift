@@ -36,6 +36,8 @@ enum WeReadPalette {
     static let secretBorder = Color(red: 245/255, green: 196/255, blue: 104/255)  // #F5C468
 
     static let chipFill = Color(red: 243/255, green: 245/255, blue: 248/255)      // #F3F5F8
+    static let ttsHighlightFill = Color(red: 243/255, green: 245/255, blue: 255/255) // #F3F5FF
+    static let ttsHighlightBorder = Color(red: 199/255, green: 210/255, blue: 254/255) // #C7D2FE
 }
 
 // MARK: - 1. Settings View (SecureField Only, Zero Local API Key Persistence)
@@ -411,6 +413,7 @@ struct WeReadStudyView: View {
     @EnvironmentObject private var space: Workspace
     @State private var loading = false
     @State private var errorMessage: String?
+    @State private var shelfFilter: WeReadShelfFilter = .all
 
     private var overview: WeReadOverview? { space.weReadOverview }
 
@@ -632,30 +635,56 @@ struct WeReadStudyView: View {
     }
 
     private func booksSection(_ overview: WeReadOverview) -> some View {
-        let books = overview.displayBooks
+        let books = WeReadPresentation.filteredBooks(for: shelfFilter, overview: overview)
+        let albums = WeReadPresentation.filteredAlbums(for: shelfFilter, overview: overview)
+        let isEmpty = books.isEmpty && albums.isEmpty
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("最近在读与书目进度")
+                Text("书架与阅读进度")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(WeReadPalette.secondaryInk)
                 Spacer()
-                Text("点按查看章节笔记")
+                Text(shelfFilter == .album ? "已同步有声书" : "点按查看章节笔记")
                     .font(.caption)
                     .foregroundStyle(WeReadPalette.mutedInk)
             }
             .padding(.horizontal, 4)
 
-            if books.isEmpty {
-                Text("暂无可展示的书目")
-                    .font(.subheadline)
-                    .foregroundStyle(WeReadPalette.mutedInk)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                    .background(WeReadPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.9)
-                    )
+            shelfFilterBar(overview)
+
+            if isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: shelfFilter == .album ? "headphones" : "books.vertical")
+                        .font(.title3)
+                        .foregroundStyle(WeReadPalette.mutedInk)
+                    Text("「\(shelfFilter.label)」分类下暂无内容")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(WeReadPalette.secondaryInk)
+                    if shelfFilter != .all {
+                        Button("查看全部") {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                shelfFilter = .all
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(WeReadPalette.barFill)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(WeReadPalette.ttsHighlightFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.8))
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("wereadFilterReset")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 26)
+                .background(WeReadPalette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.9)
+                )
+                .accessibilityIdentifier("wereadFilterEmptyState")
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
@@ -667,7 +696,18 @@ struct WeReadStudyView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("wereadBook-\(book.bookId)")
 
-                        if index < books.count - 1 {
+                        if index < books.count - 1 || !albums.isEmpty {
+                            Divider()
+                                .overlay(WeReadPalette.divider)
+                                .padding(.leading, 72)
+                        }
+                    }
+
+                    ForEach(Array(albums.enumerated()), id: \.element.id) { index, album in
+                        WeReadAlbumRow(album: album)
+                            .accessibilityIdentifier("wereadAlbum-\(album.albumId)")
+
+                        if index < albums.count - 1 {
                             Divider()
                                 .overlay(WeReadPalette.divider)
                                 .padding(.leading, 72)
@@ -681,6 +721,49 @@ struct WeReadStudyView: View {
                 )
             }
         }
+    }
+
+    private func shelfFilterBar(_ overview: WeReadOverview) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(WeReadShelfFilter.allCases) { option in
+                    let active = shelfFilter == option
+                    let count = WeReadPresentation.shelfFilterCount(option, overview: overview)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            shelfFilter = option
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(option.label)
+                                .font(.caption.weight(active ? .semibold : .medium))
+                            Text("\(count)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(active ? Color.white.opacity(0.92) : WeReadPalette.mutedInk)
+                        }
+                        .foregroundStyle(active ? .white : WeReadPalette.secondaryInk)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(
+                            active ? WeReadPalette.barFill : WeReadPalette.card,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                active ? WeReadPalette.barFill : WeReadPalette.cardBorder,
+                                lineWidth: 0.85
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? [.isButton, .isSelected] : [.isButton])
+                    .accessibilityIdentifier("wereadFilter-\(option.rawValue)")
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wereadShelfFilterBar")
     }
 
     private func load(refresh: Bool) async {
@@ -733,6 +816,12 @@ private struct WeReadBookRow: View {
                             .foregroundStyle(WeReadPalette.mutedInk)
                             .lineLimit(1)
                     }
+                    if book.hasNotes {
+                        Text("· \(book.effectiveNoteCount) 条笔记")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(WeReadPalette.accent)
+                            .lineLimit(1)
+                    }
                 }
 
                 if let progress = book.progress {
@@ -759,6 +848,76 @@ private struct WeReadBookRow: View {
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(WeReadPalette.mutedInk)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct WeReadAlbumRow: View {
+    let album: WeReadAlbum
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let externalURL = WeReadPresentation.safeExternalURL(album.readerLink)
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(WeReadPalette.ttsHighlightFill)
+                Image(systemName: "headphones")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(WeReadPalette.barFill)
+            }
+            .frame(width: 46, height: 62)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.8)
+            )
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(album.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(WeReadPalette.ink)
+                        .lineLimit(1)
+                    Text("有声书")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(WeReadPalette.barFill)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(WeReadPalette.ttsHighlightFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.7))
+                        .fixedSize()
+                    Spacer(minLength: 0)
+                }
+
+                if !album.author.trimmed.isEmpty {
+                    Text(album.author)
+                        .font(.caption)
+                        .foregroundStyle(WeReadPalette.mutedInk)
+                        .lineLimit(1)
+                }
+
+                if let updated = WeReadPresentation.formatTimestamp(album.readUpdateTime) {
+                    Text("最近收听 \(updated)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(WeReadPalette.mutedInk)
+                }
+            }
+
+            if let externalURL {
+                Button {
+                    openURL(externalURL)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(WeReadPalette.accent)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("在微信读书中打开有声书")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -844,6 +1003,7 @@ struct WeReadBookNotesView: View {
     let book: WeReadBook
     @EnvironmentObject private var space: Workspace
     @Environment(\.openURL) private var openURL
+    @StateObject private var speechPlayer = WeReadSpeechPlayer.makeDefault()
     @State private var detail: WeReadBookNotes?
     @State private var loading = false
     @State private var errorMessage: String?
@@ -851,6 +1011,8 @@ struct WeReadBookNotesView: View {
     @State private var busyNoteItemID: String?
     @State private var busyTodoItemID: String?
     @State private var shareContext: ShareQuoteContext?
+    @State private var searchQuery = ""
+    @FocusState private var searchFocused: Bool
 
     private struct ShareQuoteContext: Identifiable {
         let id: String
@@ -861,6 +1023,19 @@ struct WeReadBookNotesView: View {
 
     private var activeBook: WeReadBook { detail?.book ?? book }
     private var canShare: Bool { WeReadPresentation.canShareQuote(for: activeBook) }
+    private var allChapters: [WeReadBookChapter] { detail?.chapters ?? [] }
+    private var filteredChapters: [WeReadBookChapter] {
+        WeReadPresentation.filterChapters(allChapters, query: searchQuery)
+    }
+    private var filteredTracks: [WeReadSpeechTrack] {
+        WeReadPresentation.speechTracks(from: filteredChapters)
+    }
+    private var totalFilteredCount: Int {
+        WeReadPresentation.totalNoteCount(in: filteredChapters)
+    }
+    private var totalAllCount: Int {
+        WeReadPresentation.totalNoteCount(in: allChapters)
+    }
 
     var body: some View {
         ScrollView {
@@ -893,6 +1068,11 @@ struct WeReadBookNotesView: View {
                 }
 
                 if let detail {
+                    if !detail.chapters.isEmpty {
+                        notesSearchBar
+                        speechPlayerBar
+                    }
+
                     if detail.chapters.isEmpty {
                         ContentUnavailableView(
                             "暂无划线与想法",
@@ -900,8 +1080,36 @@ struct WeReadBookNotesView: View {
                             description: Text("在微信读书中记录划线或想法后，下拉即可同步。")
                         )
                         .padding(.top, 24)
+                    } else if filteredChapters.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.title3)
+                                .foregroundStyle(WeReadPalette.mutedInk)
+                            Text("没有找到包含「\(searchQuery.trimmed)」的笔记")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(WeReadPalette.secondaryInk)
+                                .multilineTextAlignment(.center)
+                            Button("清除搜索") {
+                                searchQuery = ""
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(WeReadPalette.barFill)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(WeReadPalette.ttsHighlightFill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.8))
+                            .buttonStyle(.plain)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 28)
+                        .background(WeReadPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.9)
+                        )
+                        .accessibilityIdentifier("wereadNotesSearchEmpty")
                     } else {
-                        ForEach(detail.chapters) { chapter in
+                        ForEach(filteredChapters) { chapter in
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(alignment: .firstTextBaseline) {
                                     Text(chapter.chapterTitle)
@@ -935,6 +1143,7 @@ struct WeReadBookNotesView: View {
             .padding(.vertical, 14)
         }
         .background(WeReadPalette.background)
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("书摘与笔记")
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.light)
@@ -958,6 +1167,12 @@ struct WeReadBookNotesView: View {
             try? await Task.sleep(for: .seconds(2.2))
             toast = nil
         }
+        .onChange(of: searchQuery) { _, _ in
+            speechPlayer.syncTracks(filteredTracks)
+        }
+        .onDisappear {
+            speechPlayer.stop()
+        }
         .sheet(item: $shareContext) { ctx in
             WeReadShareQuoteSheet(
                 book: ctx.book,
@@ -968,6 +1183,209 @@ struct WeReadBookNotesView: View {
                 toast = message
             }
             .preferredColorScheme(.light)
+        }
+    }
+
+    private var notesSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(WeReadPalette.mutedInk)
+
+            TextField("搜索划线、想法或章节…", text: $searchQuery)
+                .font(.subheadline)
+                .foregroundStyle(WeReadPalette.ink)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+                .accessibilityIdentifier("wereadNotesSearchField")
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                    searchFocused = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(WeReadPalette.mutedInk)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除关键词")
+                .accessibilityIdentifier("wereadNotesSearchClear")
+            }
+
+            Text(searchQuery.trimmed.isEmpty ? "共 \(totalAllCount) 条" : "命中 \(totalFilteredCount) 条")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(searchQuery.trimmed.isEmpty ? WeReadPalette.mutedInk : WeReadPalette.barFill)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    searchQuery.trimmed.isEmpty ? WeReadPalette.chipFill : WeReadPalette.ttsHighlightFill,
+                    in: Capsule()
+                )
+                .fixedSize()
+                .accessibilityIdentifier("wereadNotesHitCount")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(WeReadPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.9)
+        )
+    }
+
+    @ViewBuilder
+    private var speechPlayerBar: some View {
+        let tracks = filteredTracks
+        if !tracks.isEmpty {
+            if speechPlayer.state == .idle {
+                HStack(spacing: 10) {
+                    Button {
+                        searchFocused = false
+                        speechPlayer.play(tracks: tracks, startingAt: 0)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Text("🎧")
+                                .font(.subheadline)
+                            Text("朗读笔记")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(WeReadPalette.ink)
+                            Text("· 顺序连读 \(tracks.count) 条")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(WeReadPalette.mutedInk)
+                                .lineLimit(1)
+                        }
+                        .frame(minHeight: 36, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("wereadTtsPlayButton")
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        speechPlayer.cycleRate()
+                    } label: {
+                        Text(speechPlayer.rate.label)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(WeReadPalette.barFill)
+                            .padding(.horizontal, 9)
+                            .frame(minHeight: 30)
+                            .background(WeReadPalette.ttsHighlightFill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("切换朗读倍速")
+                    .accessibilityIdentifier("wereadTtsRateButton")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(WeReadPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.9)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("wereadTtsMiniPlayer")
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("🎧")
+                            .font(.subheadline)
+                        Text(speechPlayer.state == .playing ? "正在朗读" : "已暂停")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(WeReadPalette.barFill)
+                        Text("\(speechPlayer.currentIndex + 1)/\(max(1, speechPlayer.totalCount))")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(WeReadPalette.secondaryInk)
+                        if let current = speechPlayer.currentTrack {
+                            Text(current.previewText)
+                                .font(.caption)
+                                .foregroundStyle(WeReadPalette.secondaryInk)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            speechPlayer.togglePlayPause(tracks: tracks)
+                        } label: {
+                            Label(
+                                speechPlayer.state == .playing ? "暂停" : "继续",
+                                systemImage: speechPlayer.state == .playing ? "pause.fill" : "play.fill"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .frame(minHeight: 32)
+                            .background(WeReadPalette.barFill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("wereadTtsPlayPause")
+
+                        Button {
+                            speechPlayer.next()
+                        } label: {
+                            Label("下一条", systemImage: "forward.end.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(speechPlayer.hasNext ? WeReadPalette.barFill : WeReadPalette.mutedInk)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 32)
+                                .background(Color.white, in: Capsule())
+                                .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.85))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!speechPlayer.hasNext)
+                        .accessibilityIdentifier("wereadTtsNext")
+
+                        Button {
+                            speechPlayer.cycleRate()
+                        } label: {
+                            Text(speechPlayer.rate.label)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(WeReadPalette.barFill)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 32)
+                                .background(Color.white, in: Capsule())
+                                .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.85))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换朗读倍速")
+                        .accessibilityIdentifier("wereadTtsRateButton")
+
+                        Spacer(minLength: 0)
+
+                        Button {
+                            speechPlayer.stop()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(WeReadPalette.downText)
+                                .frame(width: 32, height: 32)
+                                .background(WeReadPalette.downFill, in: Circle())
+                                .overlay(Circle().strokeBorder(WeReadPalette.downBorder, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("停止朗读")
+                        .accessibilityIdentifier("wereadTtsStop")
+                    }
+                }
+                .padding(12)
+                .background(WeReadPalette.ttsHighlightFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(WeReadPalette.barFill.opacity(0.45), lineWidth: 1.1)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("wereadTtsMiniPlayer")
+            }
         }
     }
 
@@ -1033,6 +1451,7 @@ struct WeReadBookNotesView: View {
         let isThought = item.type == .thought
         let savingNote = busyNoteItemID == item.id
         let savingTodo = busyTodoItemID == item.id
+        let isSpeakingThis = speechPlayer.state != .idle && speechPlayer.currentTrackID == item.id
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
                 Text(item.type.label)
@@ -1041,6 +1460,21 @@ struct WeReadBookNotesView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(isThought ? WeReadPalette.secretFill : WeReadPalette.accentSoft, in: Capsule())
+
+                if isSpeakingThis {
+                    HStack(spacing: 4) {
+                        Image(systemName: speechPlayer.state == .playing ? "speaker.wave.2.fill" : "pause.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(speechPlayer.state == .playing ? "朗读中" : "已暂停")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(WeReadPalette.barFill)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Color.white, in: Capsule())
+                    .overlay(Capsule().strokeBorder(WeReadPalette.ttsHighlightBorder, lineWidth: 0.8))
+                    .accessibilityIdentifier("wereadSpeakingBadge-\(item.id)")
+                }
 
                 if let date = WeReadPresentation.formatTimestamp(item.createdAt) {
                     Text(date)
@@ -1133,11 +1567,18 @@ struct WeReadBookNotesView: View {
             }
         }
         .padding(14)
-        .background(WeReadPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(
+            isSpeakingThis ? WeReadPalette.ttsHighlightFill : WeReadPalette.card,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.9)
+                .strokeBorder(
+                    isSpeakingThis ? WeReadPalette.barFill : WeReadPalette.cardBorder,
+                    lineWidth: isSpeakingThis ? 1.5 : 0.9
+                )
         )
+        .animation(.easeInOut(duration: 0.18), value: isSpeakingThis)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wereadNoteItem-\(item.id)")
     }

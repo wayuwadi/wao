@@ -98,9 +98,24 @@ struct WeReadBook: Codable, Equatable, Hashable, Identifiable {
     let deepLink: String?
     let updatedAt: String?
     let noteCount: Int?
+    let reviewCount: Int?
+    let bookmarkCount: Int?
+    let totalNoteCount: Int?
     let finished: Bool?
 
     var id: String { bookId }
+
+    /// Total number of notes/reviews/bookmarks for shelf filtering ("有笔记").
+    var effectiveNoteCount: Int {
+        if let totalNoteCount {
+            return max(0, totalNoteCount)
+        }
+        return max(0, (noteCount ?? 0) + (reviewCount ?? 0) + (bookmarkCount ?? 0))
+    }
+
+    var hasNotes: Bool {
+        effectiveNoteCount > 0
+    }
 
     init(
         bookId: String,
@@ -114,6 +129,9 @@ struct WeReadBook: Codable, Equatable, Hashable, Identifiable {
         deepLink: String? = nil,
         updatedAt: String? = nil,
         noteCount: Int? = nil,
+        reviewCount: Int? = nil,
+        bookmarkCount: Int? = nil,
+        totalNoteCount: Int? = nil,
         finished: Bool? = nil
     ) {
         self.bookId = bookId
@@ -127,6 +145,9 @@ struct WeReadBook: Codable, Equatable, Hashable, Identifiable {
         self.deepLink = deepLink
         self.updatedAt = updatedAt
         self.noteCount = noteCount.map { max(0, $0) }
+        self.reviewCount = reviewCount.map { max(0, $0) }
+        self.bookmarkCount = bookmarkCount.map { max(0, $0) }
+        self.totalNoteCount = totalNoteCount.map { max(0, $0) }
         self.finished = finished
     }
 
@@ -143,7 +164,73 @@ struct WeReadBook: Codable, Equatable, Hashable, Identifiable {
         deepLink = try c.decodeIfPresent(String.self, forKey: .deepLink)
         updatedAt = WeReadDecoding.decodeFlexibleString(c, forKey: .updatedAt)
         noteCount = WeReadDecoding.decodeInt(c, forKey: .noteCount).map { max(0, $0) }
+        reviewCount = WeReadDecoding.decodeInt(c, forKey: .reviewCount).map { max(0, $0) }
+        bookmarkCount = WeReadDecoding.decodeInt(c, forKey: .bookmarkCount).map { max(0, $0) }
+        totalNoteCount = WeReadDecoding.decodeInt(c, forKey: .totalNoteCount).map { max(0, $0) }
         finished = WeReadDecoding.decodeFlexibleBool(c, forKey: .finished)
+    }
+}
+
+struct WeReadAlbum: Codable, Equatable, Hashable, Identifiable {
+    let albumId: String
+    let title: String
+    let author: String
+    let cover: String?
+    let secret: Bool
+    let readerLink: String?
+    let deepLink: String?
+    let readUpdateTime: String?
+
+    var id: String { albumId }
+
+    init(
+        albumId: String,
+        title: String,
+        author: String = "",
+        cover: String? = nil,
+        secret: Bool = false,
+        readerLink: String? = nil,
+        deepLink: String? = nil,
+        readUpdateTime: String? = nil
+    ) {
+        self.albumId = albumId
+        self.title = title
+        self.author = author
+        self.cover = cover
+        self.secret = secret
+        self.readerLink = readerLink
+        self.deepLink = deepLink
+        self.readUpdateTime = readUpdateTime
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        albumId = WeReadDecoding.decodeFlexibleString(c, forKey: .albumId) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        cover = try c.decodeIfPresent(String.self, forKey: .cover)
+        secret = WeReadDecoding.decodeFlexibleBool(c, forKey: .secret) ?? false
+        readerLink = try c.decodeIfPresent(String.self, forKey: .readerLink)
+        deepLink = try c.decodeIfPresent(String.self, forKey: .deepLink)
+        readUpdateTime = WeReadDecoding.decodeFlexibleString(c, forKey: .readUpdateTime)
+    }
+}
+
+enum WeReadShelfFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case all
+    case ebook
+    case album
+    case withNotes
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "全部"
+        case .ebook: return "电子书"
+        case .album: return "有声书"
+        case .withNotes: return "有笔记"
+        }
     }
 }
 
@@ -161,6 +248,7 @@ struct WeReadOverview: Codable, Equatable {
     let mpCount: Int
     let topBooks: [WeReadBook]
     let books: [WeReadBook]
+    let albums: [WeReadAlbum]
 
     var primaryCurrentBook: WeReadBook? {
         topBooks.first ?? books.first
@@ -183,7 +271,8 @@ struct WeReadOverview: Codable, Equatable {
         albumCount: Int = 0,
         mpCount: Int = 0,
         topBooks: [WeReadBook] = [],
-        books: [WeReadBook] = []
+        books: [WeReadBook] = [],
+        albums: [WeReadAlbum] = []
     ) {
         self.stale = stale
         self.error = error
@@ -198,6 +287,7 @@ struct WeReadOverview: Codable, Equatable {
         self.mpCount = max(0, mpCount)
         self.topBooks = topBooks
         self.books = books
+        self.albums = albums
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +305,7 @@ struct WeReadOverview: Codable, Equatable {
         mpCount = max(0, WeReadDecoding.decodeInt(c, forKey: .mpCount) ?? 0)
         topBooks = try c.decodeIfPresent([WeReadBook].self, forKey: .topBooks) ?? []
         books = try c.decodeIfPresent([WeReadBook].self, forKey: .books) ?? []
+        albums = try c.decodeIfPresent([WeReadAlbum].self, forKey: .albums) ?? []
     }
 }
 
@@ -583,6 +674,96 @@ enum WeReadPresentation {
             ("有声书", max(0, overview.albumCount)),
             ("文章收藏", max(0, overview.mpCount))
         ]
+    }
+
+    static func filteredBooks(for filter: WeReadShelfFilter, overview: WeReadOverview) -> [WeReadBook] {
+        switch filter {
+        case .all, .ebook:
+            return overview.displayBooks
+        case .album:
+            return []
+        case .withNotes:
+            return overview.displayBooks.filter(\.hasNotes)
+        }
+    }
+
+    static func filteredAlbums(for filter: WeReadShelfFilter, overview: WeReadOverview) -> [WeReadAlbum] {
+        switch filter {
+        case .all, .album:
+            return overview.albums
+        case .ebook, .withNotes:
+            return []
+        }
+    }
+
+    static func shelfFilterCount(_ filter: WeReadShelfFilter, overview: WeReadOverview) -> Int {
+        switch filter {
+        case .all:
+            return overview.displayBooks.count + overview.albums.count
+        case .ebook:
+            return overview.displayBooks.count
+        case .album:
+            return overview.albums.count
+        case .withNotes:
+            return overview.displayBooks.filter(\.hasNotes).count
+        }
+    }
+
+    static func filterChapters(_ chapters: [WeReadBookChapter], query: String) -> [WeReadBookChapter] {
+        let needle = query.trimmed
+        guard !needle.isEmpty else { return chapters }
+        return chapters.compactMap { chapter in
+            let chapterMatches = chapter.chapterTitle.localizedCaseInsensitiveContains(needle)
+            if chapterMatches {
+                return chapter.items.isEmpty ? nil : chapter
+            }
+            let matchedItems = chapter.items.filter { item in
+                item.markText.localizedCaseInsensitiveContains(needle)
+                    || (item.thoughtText?.localizedCaseInsensitiveContains(needle) == true)
+            }
+            guard !matchedItems.isEmpty else { return nil }
+            return WeReadBookChapter(
+                chapterUid: chapter.chapterUid,
+                chapterTitle: chapter.chapterTitle,
+                items: matchedItems
+            )
+        }
+    }
+
+    static func totalNoteCount(in chapters: [WeReadBookChapter]) -> Int {
+        chapters.reduce(0) { $0 + $1.items.count }
+    }
+
+    static func speechTracks(from chapters: [WeReadBookChapter]) -> [WeReadSpeechTrack] {
+        var result: [WeReadSpeechTrack] = []
+        for chapter in chapters {
+            for item in chapter.items {
+                let mark = item.markText.trimmed
+                let thought = item.thoughtText?.trimmed ?? ""
+                var segments: [String] = []
+                if !mark.isEmpty {
+                    segments.append(mark)
+                }
+                if !thought.isEmpty {
+                    segments.append("想法：\(thought)")
+                }
+                let spoken = segments.joined(separator: "。")
+                guard !spoken.isEmpty else { continue }
+                let previewSource = mark.isEmpty ? thought : mark
+                let preview = previewSource.count > 28
+                    ? String(previewSource.prefix(28)) + "…"
+                    : previewSource
+                result.append(
+                    WeReadSpeechTrack(
+                        id: item.id,
+                        chapterTitle: chapter.chapterTitle,
+                        spokenText: spoken,
+                        previewText: preview
+                    )
+                )
+            }
+        }
+        return result
     }
 
     static func canShareQuote(for book: WeReadBook) -> Bool {

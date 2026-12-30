@@ -538,19 +538,78 @@ final class FixtureProtocol: URLProtocol {
         [
             "bookId": "book_design", "title": "设计心理学", "author": "唐纳德·诺曼",
             "progress": 68, "readingTimeSec": 12600, "secret": false,
+            "noteCount": 8, "reviewCount": 3, "bookmarkCount": 1, "totalNoteCount": 12,
             "readerLink": "https://weread.qq.com/web/reader/book_design"
         ],
         [
             "bookId": "book_secret", "title": "个人随笔与思考录", "author": "阿林",
-            "progress": 42, "readingTimeSec": 6120, "secret": true
+            "progress": 42, "readingTimeSec": 6120, "secret": true,
+            "noteCount": 3, "reviewCount": 1, "bookmarkCount": 0, "totalNoteCount": 4
         ],
         [
             "bookId": "book_clean", "title": "系统之美", "author": "德内拉·梅多斯",
-            "progress": 27, "readingTimeSec": 4500, "secret": false
+            "progress": 27, "readingTimeSec": 4500, "secret": false,
+            "noteCount": 0, "reviewCount": 0, "bookmarkCount": 0, "totalNoteCount": 0
         ],
         [
             "bookId": "book_write", "title": "风格的要素", "author": "威廉·斯特伦克",
-            "progress": 91, "readingTimeSec": 8400, "secret": false
+            "progress": 91, "readingTimeSec": 8400, "secret": false,
+            "noteCount": 5, "reviewCount": 2, "bookmarkCount": 0, "totalNoteCount": 7
+        ]
+    ]
+    private static let weReadAlbumsFixture: [Object] = [
+        [
+            "albumId": "album_design_talk", "title": "设计心理学（精讲有声版）", "author": "得到听书",
+            "secret": false,
+            "readerLink": "https://weread.qq.com/web/reader/album_design_talk",
+            "readUpdateTime": 1798548000
+        ],
+        [
+            "albumId": "album_systems", "title": "系统思维与日常决策", "author": "极客播客",
+            "secret": false,
+            "readUpdateTime": 1798461600
+        ]
+    ]
+    private static let voiceRecordingsFixture: [Object] = [
+        [
+            "id": "vr-wave2b-review",
+            "folderId": NSNull(),
+            "source": "mac_sync",
+            "externalVoiceId": "ext-vr-101",
+            "externalVersion": 2,
+            "title": "Wave 2B iOS 体验拉齐评审纪要",
+            "recordedAt": 1798611600000,
+            "durationMs": 1104000,
+            "excerpt": "明确了微信读书 4 档筛选与原生朗读条、查词内联卡片展开，以及小记页内轻查阅录音纪要的交互边界。",
+            "hasRawHtml": false,
+            "hasAnalysis": true,
+            "userEdited": false,
+            "waoTemplateId": "review",
+            "archivedDocId": NSNull(),
+            "transcriptText": "今天快速对齐一下 iOS Wave 2B 第二批体验拉齐。第一块是微信读书书房，顶部加上全部、电子书、有声书和有笔记四档轻筛选，进到书内笔记页支持关键词实时搜索，并做一个基于原生 AVSpeechSynthesizer 的朗读笔记迷你条，支持倍速切换和当前卡片高亮。\n\n第二块是查词体验，不要再多跳一层，结果直接在搜索框正下方以内联卡片展开，展示音标、发音、释义、例句和收藏切换，清空或折叠后下面历史记录保持干净。\n\n第三块是录音纪要轻查阅，记住底部依然保持五个 Tab，入口克制地放在小记页里面，点进去能看 AI 总结、把行动项一键转待办，还能一键复制完整转写原文。",
+            "waoAnalysisJson": #"{"category":"需求评审","summary":"明确了 iOS Wave 2B 四项拉齐范围：保持浅色模式与 5 Tab 底栏不变，落地微信读书筛选与朗读、查词内联卡片及小记内录音纪要轻查阅。","sections":[{"id":"sec-1","type":"keypoints","title":"核心结论与要点","items":[{"id":"kp-1","text":"微信读书书房增加 4 档轻筛选，书内笔记支持搜索与原生 TTS 顺序连读"},{"id":"kp-2","text":"查词结果在搜索框下方内联展开，支持折叠与生词本一键收藏切换"},{"id":"kp-3","text":"录音纪要轻入口收口在小记页内，严格守住底部 5 Tab 基线"}]},{"id":"sec-2","type":"actions","title":"行动项与待办","actions":[{"id":"act-1","text":"完成 iPhone 16 浅色模式 4 张核心截图自检","done":false,"todoTaskId":null},{"id":"act-2","text":"核对 Todo 四象限浅底对比度与多选隐藏顺延按钮","done":false,"todoTaskId":null},{"id":"act-3","text":"提交 Wave 2B iOS 交付报告并交由设计经理过门禁","done":false,"todoTaskId":null}]}]}"#,
+            "createdAt": "2026-12-30T14:20:00",
+            "updatedAt": "2026-12-30T14:38:00"
+        ],
+        [
+            "id": "vr-weekend-plan",
+            "folderId": NSNull(),
+            "source": "wetype",
+            "externalVoiceId": "ext-vr-102",
+            "externalVersion": 1,
+            "title": "周末家庭出游与采购清单口述",
+            "recordedAt": 1798534800000,
+            "durationMs": 265000,
+            "excerpt": "周六上午十点出发去植物园，提前备好野餐垫、保温杯和水果，晚上顺路补充下周咖啡豆。",
+            "hasRawHtml": false,
+            "hasAnalysis": true,
+            "userEdited": false,
+            "waoTemplateId": "idea",
+            "archivedDocId": NSNull(),
+            "transcriptText": "周六天气不错，打算上午十点出发去植物园走一走，记得带野餐垫、保温杯和洗好的草莓。回程顺路去咖啡馆买两袋浅烘手冲豆。",
+            "waoAnalysisJson": #"{"category":"个人灵感","summary":"周六上午十点植物园轻出游，提前准备野餐物资并顺路补购手冲咖啡豆。","sections":[{"id":"sec-1","type":"actions","title":"行动项与待办","actions":[{"id":"act-w1","text":"准备野餐垫、保温杯和水果","done":false,"todoTaskId":null}]}]}"#,
+            "createdAt": "2026-12-29T17:00:00",
+            "updatedAt": "2026-12-29T17:05:00"
         ]
     ]
     private static let orcaReceiptData: (messages: [Object], conversions: [Object]) = {
@@ -1709,7 +1768,8 @@ final class FixtureProtocol: URLProtocol {
                 "albumCount": 5,
                 "mpCount": 1,
                 "topBooks": [weReadBooksFixture[0]],
-                "books": weReadBooksFixture
+                "books": weReadBooksFixture,
+                "albums": weReadAlbumsFixture
             ] as Object)
         case ("POST", "/api/weread/import-file"):
             let sourceId = json["sourceId"] as? String ?? ""
@@ -2230,8 +2290,18 @@ final class FixtureProtocol: URLProtocol {
                 list.sort { ($0["hits"] as? Int ?? 0) > ($1["hits"] as? Int ?? 0) }
             }
             return (200, list)
+        case ("GET", "/api/voice-recordings"):
+            return (200, Self.voiceRecordingsFixture)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if method == "GET",
+           let match = path.wholeMatch(of: #/^\/api\/voice-recordings\/([^\/]+)$/#) {
+            let recId = String(match.1)
+            if let found = Self.voiceRecordingsFixture.first(where: { ($0["id"] as? String) == recId }) {
+                return (200, found)
+            }
+            return (404, NSNull())
         }
         if method == "GET",
            let match = path.wholeMatch(of: #/^\/api\/weread\/books\/([^\/]+)\/notes$/#) {

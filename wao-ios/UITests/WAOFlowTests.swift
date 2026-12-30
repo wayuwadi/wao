@@ -2184,5 +2184,106 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(classic.isSelected)
         app.terminate()
     }
+
+    // MARK: - Wave 2B iOS Parity L2 Review Snapshots (4 Core 393pt Light-Mode PNGs)
+
+    func testWave2BParitySnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE2B_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch("-weread", account: fixtureAccount + "-wave2b")
+        // Verify 5-Tab bar invariant
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.tabBars.buttons["小记"])
+
+        // 1. WeRead Shelf 4-tier filter capsules
+        let bar = app.buttons["wereadBreathingBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 6))
+        tap(bar)
+        XCTAssertTrue(app.buttons["wereadFilter-all"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["wereadFilter-ebook"].exists)
+        XCTAssertTrue(app.buttons["wereadFilter-album"].exists)
+        XCTAssertTrue(app.buttons["wereadFilter-withNotes"].exists)
+        // Scroll slightly so the 4 filter capsules & books are prominently framed
+        app.swipeUp()
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("01-weread-shelf-filters.png")
+
+        // 2. WeRead book notes search + TTS mini player + highlighted note card
+        tap(app.buttons["wereadBook-book_secret"])
+        let searchField = app.textFields["wereadNotesSearchField"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 6))
+        tap(searchField)
+        searchField.typeText("专注")
+        XCTAssertTrue(app.staticTexts["wereadNotesHitCount"].waitForExistence(timeout: 4))
+        // Dismiss keyboard cleanly before starting TTS
+        app.navigationBars.firstMatch.tap()
+        Thread.sleep(forTimeInterval: 0.25)
+
+        let ttsPlay = app.buttons["wereadTtsPlayButton"]
+        XCTAssertTrue(ttsPlay.waitForExistence(timeout: 5))
+        tap(ttsPlay)
+        XCTAssertTrue(app.buttons["wereadTtsPlayPause"].waitForExistence(timeout: 5))
+        // Cycle rate to 1.25x so active state + rate badge + highlighted card are all visible
+        tap(app.buttons["wereadTtsRateButton"])
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("02-weread-book-notes-search-tts.png")
+
+        // Stop TTS and navigate back to Notes
+        tap(app.buttons["wereadTtsStop"])
+        tap(app.navigationBars.buttons.element(boundBy: 0))
+        XCTAssertTrue(app.buttons["wereadFilter-all"].waitForExistence(timeout: 5))
+        tap(app.navigationBars.buttons.element(boundBy: 0))
+        XCTAssertTrue(app.buttons["notesVoiceRecordingsEntry"].waitForExistence(timeout: 5))
+
+        // 3. AI Lookup inline result card directly below search input (Translate/Dictionary mode with IPA, meaning, example, bookmark toggle)
+        tap(app.buttons["notesAiLookup"])
+        let translateSegment = app.buttons["翻译与查词"]
+        if translateSegment.waitForExistence(timeout: 4) {
+            tap(translateSegment)
+        }
+        let lookupInput = app.textViews["aiLookupInput"].exists
+            ? app.textViews["aiLookupInput"]
+            : app.textFields["aiLookupInput"]
+        XCTAssertTrue(lookupInput.waitForExistence(timeout: 6))
+        tap(lookupInput)
+        lookupInput.typeText("idempotent")
+        tap(app.buttons["aiLookupSubmit"])
+        XCTAssertTrue(app.descendants(matching: .any)["aiLookupInlineCard"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["aiLookupSpeak"].exists)
+        XCTAssertTrue(app.buttons["aiLookupBookmarkToggle"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("03-ai-lookup-inline-card.png")
+
+        // Close AI Lookup sheet
+        tap(app.buttons["closeAiLookup"])
+        XCTAssertTrue(app.buttons["notesVoiceRecordingsEntry"].waitForExistence(timeout: 5))
+
+        // 4. Notes -> Voice Recordings -> Detail (AI Summary + Action-to-Todo + Copy Transcript)
+        tap(app.buttons["notesVoiceRecordingsEntry"])
+        let firstRecording = app.buttons["voiceRecordingRow-vr-wave2b-review"]
+        XCTAssertTrue(firstRecording.waitForExistence(timeout: 6))
+        tap(firstRecording)
+        XCTAssertTrue(app.descendants(matching: .any)["voiceRecordingSummaryCard"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["voiceActionToTodo-act-1"].waitForExistence(timeout: 5))
+        // Tap first action-to-todo to show live converted feedback
+        tap(app.buttons["voiceActionToTodo-act-1"])
+        Thread.sleep(forTimeInterval: 0.4)
+        // Gentle scroll so AI summary action items AND transcript copy section are both visible above the 5-tab bar
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("04-notes-voice-recordings-detail.png")
+
+        app.terminate()
+    }
 }
 #endif
