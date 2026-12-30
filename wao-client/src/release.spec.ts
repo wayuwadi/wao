@@ -92,7 +92,7 @@ describe("release artifacts", () => {
     expect(macDirectives).toContain("default-src 'self'");
     expect(macDirectives).toContain("script-src 'self'");
     expect(macDirectives).toContain(
-      "connect-src 'self' data: blob: ipc: http://ipc.localhost wss://wao.wayuwa.cn wss://*.livekit.cloud",
+      "connect-src 'self' data: blob: ipc: http://ipc.localhost wss://wao.wayuwa.cn wss://*.livekit.cloud wss://windows2.wayuwa.cn:7443",
     );
     const macConnectTokens = macDirectives
       .find(directive => directive.startsWith("connect-src "))!
@@ -100,6 +100,7 @@ describe("release artifacts", () => {
       .slice(1);
     expect(macConnectTokens).toContain("wss://wao.wayuwa.cn");
     expect(macConnectTokens).toContain("wss://*.livekit.cloud");
+    expect(macConnectTokens).toContain("wss://windows2.wayuwa.cn:7443");
     expect(macConnectTokens).not.toContain("wss:");
     expect(macConnectTokens).not.toContain("*");
     expect(config.identifier).toBe("cn.wayuwa.wao.mac");
@@ -115,6 +116,7 @@ describe("release artifacts", () => {
     expect(devConnectTokens).toContain("blob:");
     expect(devConnectTokens).toContain("wss://wao.wayuwa.cn");
     expect(devConnectTokens).toContain("wss://*.livekit.cloud");
+    expect(devConnectTokens).toContain("wss://windows2.wayuwa.cn:7443");
     expect(devConnectTokens).not.toContain("wss:");
     expect(devConnectTokens).not.toContain("*");
     for (const window of [main, dev.app.windows[0]]) {
@@ -131,7 +133,7 @@ describe("release artifacts", () => {
     expect(directives).toContain("default-src 'self'");
     expect(directives).toContain("script-src 'self'");
     expect(directives).toContain(
-      "connect-src ipc: http://ipc.localhost https://wao.wayuwa.cn wss://wao.wayuwa.cn wss://*.livekit.cloud",
+      "connect-src ipc: http://ipc.localhost https://wao.wayuwa.cn wss://wao.wayuwa.cn wss://*.livekit.cloud wss://windows2.wayuwa.cn:7443",
     );
     expect(directives).toContain("img-src 'self' data:");
     expect(directives).toContain("style-src 'self' 'unsafe-inline'");
@@ -144,6 +146,7 @@ describe("release artifacts", () => {
       .slice(1);
     expect(connectTokens).toContain("wss://wao.wayuwa.cn");
     expect(connectTokens).toContain("wss://*.livekit.cloud");
+    expect(connectTokens).toContain("wss://windows2.wayuwa.cn:7443");
     expect(connectTokens).not.toContain("wss:");
     expect(connectTokens).not.toContain("*");
   });
