@@ -13,8 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use tauri::Manager;
+
 use super::{
-    auto_evolve_relay::{self, AutoEvolveRelayState},
+    auto_evolve_relay::{self, AutoEvolveRelayState, SharedAutoEvolveState},
     orca_bridge::{self, CommandOutput, DeliverRequest, RunError, StageAttachmentInput},
     orca_monitor, random, State, HOST,
 };
@@ -2782,6 +2784,7 @@ impl RelayWakeup {
 }
 
 fn spawn_sse_wakeup_listener(
+    app: tauri::AppHandle,
     state: State,
     wakeup: Arc<RelayWakeup>,
     auto_evolve_state: Arc<Mutex<AutoEvolveRelayState>>,
@@ -2821,11 +2824,13 @@ fn spawn_sse_wakeup_listener(
                             wakeup.notify();
                         }
                         if let Some(frame) = sse_parser.push_line(&line) {
-                            auto_evolve_relay::handle_sse_frame(
+                            if auto_evolve_relay::handle_sse_frame(
                                 &frame,
                                 &auto_evolve_state,
                                 &wakeup,
-                            );
+                            ) {
+                                super::refresh_tray_menu(&app);
+                            }
                         }
                     }
                 }
@@ -2834,12 +2839,16 @@ fn spawn_sse_wakeup_listener(
         });
 }
 
+const AUTO_EVOLVE_SYNC_ACTIVE_SECS: u64 = 15;
+const AUTO_EVOLVE_SYNC_IDLE_SECS: u64 = 30;
+
 pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
     let device_id = load_or_create_device_id(&home);
     let label = device_label();
     let wakeup = Arc::new(RelayWakeup::default());
-    let auto_evolve_state = Arc::new(Mutex::new(AutoEvolveRelayState::default()));
+    let auto_evolve_state = Arc::clone(&app.state::<SharedAutoEvolveState>().0);
     spawn_sse_wakeup_listener(
+        app.clone(),
         state.clone(),
         Arc::clone(&wakeup),
         Arc::clone(&auto_evolve_state),
@@ -2850,13 +2859,52 @@ pub(super) fn start(app: tauri::AppHandle, home: PathBuf, state: State) {
             let mut cache = LocalBotCache::default();
             let mut has_pending = false;
             let mut woken_fast = false;
+            let mut last_ae_sync: Option<Instant> = None;
             loop {
                 let Some(client) = state.http_session().and_then(|s| s.client) else {
                     has_pending = false;
                     woken_fast = false;
+                    last_ae_sync = None;
+                    let offline_changed = match auto_evolve_state.lock() {
+                        Ok(mut guard) => guard.mark_offline(),
+                        Err(poisoned) => poisoned.into_inner().mark_offline(),
+                    };
+                    if offline_changed {
+                        super::refresh_tray_menu(&app);
+                    }
                     let _ = wakeup.wait_for(Duration::from_secs(NO_SESSION_SLEEP_SECS));
                     continue;
                 };
+                let ae_is_active = match auto_evolve_state.lock() {
+                    Ok(guard) => guard.snapshot().is_active(),
+                    Err(poisoned) => poisoned.into_inner().snapshot().is_active(),
+                };
+                let ae_sync_due = woken_fast
+                    || last_ae_sync.is_none_or(|t| {
+                        t.elapsed().as_secs()
+                            >= if ae_is_active {
+                                AUTO_EVOLVE_SYNC_ACTIVE_SECS
+                            } else {
+                                AUTO_EVOLVE_SYNC_IDLE_SECS
+                            }
+                    });
+                if ae_sync_due {
+                    last_ae_sync = Some(Instant::now());
+                    match auto_evolve_relay::request_current_auto_evolve(&client, HOST) {
+                        Ok(active_run) => {
+                            let _ = match auto_evolve_state.lock() {
+                                Ok(mut guard) => guard.sync_from_current_run(active_run.as_ref()),
+                                Err(poisoned) => poisoned
+                                    .into_inner()
+                                    .sync_from_current_run(active_run.as_ref()),
+                            };
+                            super::refresh_tray_menu(&app);
+                        }
+                        Err(err) => {
+                            eprintln!("[auto-evolve-relay] sync_current_degrade reason={err}");
+                        }
+                    }
+                }
                 let idle = orca_monitor::desktop_idle_seconds();
                 let cache_age = cache.fetched_at.map(|t| t.elapsed().as_secs());
                 let skip_cli = woken_fast && cache.fetched_at.is_some() && cache.running;
