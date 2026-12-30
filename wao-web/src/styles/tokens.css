@@ -1509,6 +1509,14 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #f6fbfa;
   --wao-weread-quote-line: #cde5e1;
+
+  /* 聊天「正在输入中」实时状态语义令牌（浅色） */
+  --wao-typing-text: #4358d6;
+  --wao-typing-dot: #4c62e0;
+  --wao-typing-pill-bg: rgba(67, 88, 214, 0.09);
+  --wao-typing-pill-border: rgba(67, 88, 214, 0.24);
+  --wao-typing-hint-bg: rgba(67, 88, 214, 0.06);
+  --wao-typing-hint-text: #4358d6;
 }
 
 /* 文档 6 色、提示块语义色、智能粘贴胶囊（深色）：柔和深底配高亮文字，不出现刺眼白块。 */
@@ -1592,6 +1600,14 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #142628;
   --wao-weread-quote-line: #244c4d;
+
+  /* 聊天「正在输入中」实时状态语义令牌（标准深色） */
+  --wao-typing-text: #9fb0ff;
+  --wao-typing-dot: #8fa3ff;
+  --wao-typing-pill-bg: rgba(114, 137, 255, 0.16);
+  --wao-typing-pill-border: rgba(143, 163, 255, 0.34);
+  --wao-typing-hint-bg: rgba(114, 137, 255, 0.1);
+  --wao-typing-hint-text: #9fb0ff;
 }
 
 /* 文档 6 色、提示块语义色、智能粘贴胶囊（夜幕赛博）：午夜蓝底上的冷光文字与低亮度荧光底。 */
@@ -1675,4 +1691,12 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #0d202c;
   --wao-weread-quote-line: rgba(94, 242, 197, 0.32);
+
+  /* 聊天「正在输入中」实时状态语义令牌（夜幕赛博深色） */
+  --wao-typing-text: #7cecff;
+  --wao-typing-dot: #3ce6ff;
+  --wao-typing-pill-bg: rgba(60, 230, 255, 0.14);
+  --wao-typing-pill-border: rgba(60, 230, 255, 0.38);
+  --wao-typing-hint-bg: rgba(60, 230, 255, 0.09);
+  --wao-typing-hint-text: #7cecff;
 }

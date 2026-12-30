@@ -95,6 +95,44 @@ public class ConversationService {
     private org.springframework.beans.factory.ObjectProvider<ChatAskAiService> chatAskAi;
     @Autowired(required = false)
     private GroupOrcaTwinService groupOrcaTwins;
+    @Autowired(required = false)
+    private ConversationTypingService typingService;
+
+    void setTypingService(ConversationTypingService typingService) {
+        this.typingService = typingService;
+    }
+
+    private void clearTypingAfterCommit(String room, String senderId, boolean selfChat) {
+        if (selfChat || typingService == null || room == null || senderId == null) return;
+        ConversationTypingService target = typingService;
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            target.clearOnMessageSent(room, senderId);
+                        }
+                    });
+        } else {
+            target.clearOnMessageSent(room, senderId);
+        }
+    }
+
+    private void clearRoomTypingAfterCommit(String room) {
+        if (typingService == null || room == null) return;
+        ConversationTypingService target = typingService;
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            target.clearRoom(room);
+                        }
+                    });
+        } else {
+            target.clearRoom(room);
+        }
+    }
 
     @org.springframework.transaction.event.TransactionalEventListener(
             phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT,
@@ -203,11 +241,18 @@ public class ConversationService {
     public record Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
                         List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
                         Map<String, ConversationPresence.Activity> activityByMember,
-                        Map<String, ConversationPresence.MemberPresence> presenceByMember) {
+                        Map<String, ConversationPresence.MemberPresence> presenceByMember,
+                        Map<String, List<ConversationTypingService.TyperDto>> typingByRoom) {
+        public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
+                     List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
+                     Map<String, ConversationPresence.Activity> activityByMember,
+                     Map<String, ConversationPresence.MemberPresence> presenceByMember) {
+            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, presenceByMember, Map.of());
+        }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls, String latestClientVersion,
                      List<UrgentNotice> urgent, Map<String, Boolean> onlineByMember,
                      Map<String, ConversationPresence.Activity> activityByMember) {
-            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, Map.of());
+            this(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, Map.of(), Map.of());
         }
         public Inbox withPresence(Map<String, ConversationPresence.Activity> activity) {
             return withPresence(activity, Map.of());
@@ -220,10 +265,15 @@ public class ConversationService {
             }
             Map<String, ConversationPresence.Activity> safeActivity = activity == null ? Map.of() : activity;
             Map<String, ConversationPresence.MemberPresence> safePresence = presenceByMember == null ? Map.of() : presenceByMember;
-            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, safeActivity, safePresence);
+            Map<String, List<ConversationTypingService.TyperDto>> safeTyping = typingByRoom == null ? Map.of() : typingByRoom;
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, online, safeActivity, safePresence, safeTyping);
+        }
+        public Inbox withTyping(Map<String, List<ConversationTypingService.TyperDto>> typingByRoom) {
+            Map<String, List<ConversationTypingService.TyperDto>> safeTyping = typingByRoom == null ? Map.of() : typingByRoom;
+            return new Inbox(rooms, people, calls, latestClientVersion, urgent, onlineByMember, activityByMember, presenceByMember, safeTyping);
         }
         public Inbox(List<Room> rooms, List<Person> people, List<CallMapper.Ring> calls) {
-            this(rooms, people, calls, null, List.of(), Map.of(), Map.of(), Map.of());
+            this(rooms, people, calls, null, List.of(), Map.of(), Map.of(), Map.of(), Map.of());
         }
     }
     public record Page(List<Message> messages, List<Reaction> reactions, List<AttachmentMeta> attachments,
@@ -614,6 +664,7 @@ public class ConversationService {
         db.removeParticipants(room);
         db.dissolve(room);
         touchRoom(room);
+        clearRoomTypingAfterCommit(room);
     }
     public List<Bot> bots(String me, String room) {
         Access a = access(me, room, false);
@@ -956,6 +1007,7 @@ public class ConversationService {
         long seq = a.lastSeq() + 1;
         db.insertWithMeta(room, seq, me, token, text, metaJson);
         advance(room, seq);
+        clearTypingAfterCommit(room, me, a.selfChat());
         return seq;
     }
 
@@ -969,6 +1021,7 @@ public class ConversationService {
         db.insert(room, seq, sender, token, "任务评论提及", null, null, null);
         db.setTaskCommentSource(room, seq, task, sub, comment);
         advance(room, seq);
+        clearTypingAfterCommit(room, sender, access.selfChat());
     }
 
     @Transactional(readOnly = true)
@@ -1010,6 +1063,7 @@ public class ConversationService {
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         advance(room, seq);
+        clearTypingAfterCommit(room, me, a.selfChat());
         if (!a.topic() && groupOrcaTwins != null) {
             groupOrcaTwins.onHumanGroupMessage(me, room, seq, body, input.reply(), a.joinedSeq());
         }

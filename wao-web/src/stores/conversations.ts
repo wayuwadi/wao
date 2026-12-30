@@ -28,8 +28,11 @@ import {
   type NotModified,
   type Page,
   type Room,
+  type TypingEvent,
+  type TypingMember,
 } from '@/api/conversations'
 import { connectConversationEvents } from '@/api/conversationEvents'
+import { TYPING_LOCAL_EXPIRY_MS } from '@/utils/chatTyping'
 import { dispatchDirectMediaEvent } from '@/api/directMedia'
 import { recordOrcaConversion, type OrcaConversionStatus } from '@/utils/chatOrcaHandoff'
 import { chatImageType, detectImageMime, parseChatFileUrl } from '@/utils/chatImage'
@@ -279,6 +282,9 @@ export const useConversations = defineStore('conversations', () => {
   const conversionSignal = ref<{ roomId: string; seqs: number[]; items: MessageConversion[]; tick: number } | null>(null)
   const conversionRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
   const messageRefreshHint = ref<{ roomId: string; seqs: number[]; tick: number } | null>(null)
+  const typingByRoom = ref<Record<string, TypingMember[]>>({})
+  const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const typingReceivedAt = new Map<string, number>()
   let conversionTick = 0
   let conversionHintTick = 0
   let messageHintTick = 0
@@ -426,7 +432,13 @@ export const useConversations = defineStore('conversations', () => {
 
   function rememberPage(room: Room, page: Page) {
     if (!state.value.rooms.some(r => r.id === room.id && r.joinedSeq === room.joinedSeq)) return
+    const prevLastSeq = recentPage(room)?.lastSeq ?? room.joinedSeq
     page = applyRecalls(room, page)
+    for (const msg of page.messages) {
+      if (msg.seq > prevLastSeq && msg.senderId && msg.senderId !== session.userId) {
+        clearMemberTyping(room.id, msg.senderId)
+      }
+    }
     const lastSeq = page.messages[page.messages.length - 1]?.seq ?? room.joinedSeq
     if ((recentPage(room)?.lastSeq ?? 0) > lastSeq) return
     const fetchedAt = Date.now()
@@ -1229,8 +1241,136 @@ export const useConversations = defineStore('conversations', () => {
     }
   }
 
+  function typingKey(roomId: string, memberId: string): string {
+    return `${roomId}\0${memberId}`
+  }
+
+  function resolveTypingMemberName(roomId: string, memberId: string, fallback?: string): string {
+    const cleaned = fallback?.trim()
+    if (cleaned) return cleaned
+    const person = state.value.people.find((p) => p.roomId === roomId && p.memberId === memberId)
+    return person?.name?.trim() || memberId
+  }
+
+  function clearMemberTyping(roomId: string, memberId: string) {
+    if (!roomId || !memberId) return
+    const key = typingKey(roomId, memberId)
+    const timer = typingTimers.get(key)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      typingTimers.delete(key)
+    }
+    typingReceivedAt.delete(key)
+    const existing = typingByRoom.value[roomId]
+    if (!existing?.length) return
+    const nextList = existing.filter((item) => item.memberId !== memberId)
+    if (nextList.length === existing.length) return
+    const nextMap = { ...typingByRoom.value }
+    if (nextList.length) nextMap[roomId] = nextList
+    else delete nextMap[roomId]
+    typingByRoom.value = nextMap
+  }
+
+  function clearAllTyping() {
+    for (const timer of typingTimers.values()) clearTimeout(timer)
+    typingTimers.clear()
+    typingReceivedAt.clear()
+    if (Object.keys(typingByRoom.value).length) {
+      typingByRoom.value = {}
+    }
+  }
+
+  function upsertTypingMember(roomId: string, item: TypingMember, receivedAt = Date.now()) {
+    if (!roomId || !item.memberId || item.memberId === session.userId) return
+    const key = typingKey(roomId, item.memberId)
+    const prevTimer = typingTimers.get(key)
+    if (prevTimer !== undefined) clearTimeout(prevTimer)
+    typingReceivedAt.set(key, receivedAt)
+    const memberName = resolveTypingMemberName(roomId, item.memberId, item.memberName)
+    const entry: TypingMember = {
+      memberId: item.memberId,
+      memberName,
+      expiresAt: item.expiresAt,
+    }
+    const existing = typingByRoom.value[roomId] ?? []
+    const idx = existing.findIndex((t) => t.memberId === item.memberId)
+    const nextList = idx >= 0
+      ? existing.map((t, i) => (i === idx ? entry : t))
+      : [...existing, entry]
+    typingByRoom.value = { ...typingByRoom.value, [roomId]: nextList }
+    const timer = setTimeout(() => {
+      typingTimers.delete(key)
+      clearMemberTyping(roomId, item.memberId)
+    }, TYPING_LOCAL_EXPIRY_MS)
+    typingTimers.set(key, timer)
+  }
+
+  function applyTypingEvent(event: TypingEvent) {
+    if (!event.roomId || !event.memberId) return
+    if (event.memberId === session.userId) return
+    if (!event.typing) {
+      clearMemberTyping(event.roomId, event.memberId)
+      return
+    }
+    upsertTypingMember(event.roomId, {
+      memberId: event.memberId,
+      memberName: event.memberName,
+      expiresAt: event.expiresAt,
+    })
+  }
+
+  function applyRoomTypingSnapshot(roomId: string, typers: TypingMember[]) {
+    if (!roomId) return
+    const filtered = typers.filter((item) => item.memberId && item.memberId !== session.userId)
+    const nextIds = new Set(filtered.map((item) => item.memberId))
+    const existing = typingByRoom.value[roomId] ?? []
+    for (const prev of existing) {
+      if (!nextIds.has(prev.memberId)) {
+        clearMemberTyping(roomId, prev.memberId)
+      }
+    }
+    const now = Date.now()
+    for (const item of filtered) {
+      upsertTypingMember(roomId, item, now)
+    }
+  }
+
+  function hydrateTypingFromInbox(
+    snapshot: Record<string, TypingMember[]> | undefined,
+    requestStartedAt: number,
+  ) {
+    if (!snapshot || typeof snapshot !== 'object') return
+    const now = Date.now()
+    const seen = new Set<string>()
+    for (const [roomId, list] of Object.entries(snapshot)) {
+      if (!roomId || !Array.isArray(list)) continue
+      for (const item of list) {
+        if (!item?.memberId || item.memberId === session.userId) continue
+        seen.add(typingKey(roomId, item.memberId))
+        upsertTypingMember(roomId, item, now)
+      }
+    }
+    for (const [roomId, list] of Object.entries(typingByRoom.value)) {
+      for (const item of list) {
+        const key = typingKey(roomId, item.memberId)
+        if (seen.has(key)) continue
+        const lastReceived = typingReceivedAt.get(key) ?? 0
+        if (lastReceived < requestStartedAt) {
+          clearMemberTyping(roomId, item.memberId)
+        }
+      }
+    }
+  }
+
+  function typingForRoom(roomId: string): TypingMember[] {
+    const list = typingByRoom.value[roomId]
+    if (!list?.length) return []
+    return list.filter((item) => item.memberId !== session.userId)
+  }
+
   function clearRooms() {
     expirePresence()
+    clearAllTyping()
     closeConversionEvents?.()
     closeConversionEvents = undefined
     stopCrossWindowConversions?.()
@@ -1536,6 +1676,10 @@ export const useConversations = defineStore('conversations', () => {
                 if (scope !== currentScope()) return
                 dispatchDirectMediaEvent(event)
               },
+              onTyping: (event) => {
+                if (scope !== currentScope()) return
+                applyTypingEvent(event)
+              },
             },
           )
         }
@@ -1548,6 +1692,7 @@ export const useConversations = defineStore('conversations', () => {
     const key = ++request
     const scope = currentScope()
     if (!session.userId || session.recoveryRequired) return
+    const refreshStartedAt = Date.now()
     try {
       const raw = await withConversationEtag(
         scope,
@@ -1563,7 +1708,11 @@ export const useConversations = defineStore('conversations', () => {
         error.value = ''
         return
       }
-      const { inbox: value } = normalizeInbox(raw)
+      if (raw.typingByRoom !== undefined) {
+        hydrateTypingFromInbox(raw.typingByRoom, refreshStartedAt)
+      }
+      const { typingByRoom: _transientTyping, ...rawWithoutTyping } = raw
+      const { inbox: value } = normalizeInbox(rawWithoutTyping)
       const fullSignature = inboxFullSignature(value)
       if (ready.value && fullSignature === lastAppliedInboxSignature) {
         clearTimeout(expiry)
@@ -1756,6 +1905,13 @@ export const useConversations = defineStore('conversations', () => {
     presenceFor,
     presenceDetailFor,
     applyPresenceEvent,
+    typingByRoom,
+    typingForRoom,
+    applyTypingEvent,
+    applyRoomTypingSnapshot,
+    hydrateTypingFromInbox,
+    clearMemberTyping,
+    clearAllTyping,
     ready,
     error,
     refresh,

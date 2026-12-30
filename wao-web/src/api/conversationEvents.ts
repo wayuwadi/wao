@@ -1,4 +1,5 @@
 import type { MemberPresence, PresenceChangedEvent } from './presence'
+import type { TypingEvent } from './conversations'
 import { parseDirectMediaEvent, type DirectMediaEvent } from './directMedia'
 import { detectClientPlatform, getPresenceDeviceId, isDesktopClientEnvironment } from '@/utils/presenceClient'
 
@@ -12,6 +13,7 @@ export interface ConversationEventHandlers {
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
   onPresenceChanged?: (event: PresenceChangedEvent) => void
   onDirectMedia?: (event: DirectMediaEvent) => void
+  onTyping?: (event: TypingEvent) => void
 }
 
 export function isNativeChatProtocol(): boolean {
@@ -70,6 +72,33 @@ function parsePresenceEvent(event?: Event): PresenceChangedEvent | null {
     hidden,
     presence,
     version,
+  }
+}
+
+function parseTypingEvent(event?: Event): TypingEvent | null {
+  const payload = parseGenericJsonEvent(event)
+  if (
+    !payload ||
+    typeof payload.roomId !== 'string' ||
+    !payload.roomId.trim() ||
+    typeof payload.memberId !== 'string' ||
+    !payload.memberId.trim() ||
+    typeof payload.typing !== 'boolean'
+  ) {
+    return null
+  }
+  const memberName =
+    typeof payload.memberName === 'string' && payload.memberName.trim()
+      ? payload.memberName.trim()
+      : payload.memberId.trim()
+  const expiresAt =
+    typeof payload.expiresAt === 'number' && Number.isFinite(payload.expiresAt) ? payload.expiresAt : 0
+  return {
+    roomId: payload.roomId.trim(),
+    memberId: payload.memberId.trim(),
+    memberName,
+    typing: payload.typing,
+    expiresAt,
   }
 }
 
@@ -188,12 +217,19 @@ export function connectConversationEvents(
     if (payload) handlers.onDirectMedia(payload)
   }
 
+  const onTyping = (event?: Event) => {
+    if (!handlers.onTyping) return
+    const payload = parseTypingEvent(event)
+    if (payload) handlers.onTyping(payload)
+  }
+
   stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
   stream.addEventListener('message_updated', onMsgUpdated)
   stream.addEventListener('orca_dispatch_queued', onOrcaDispatchQueued)
   stream.addEventListener('presence_changed', onPresenceChanged)
   stream.addEventListener('direct-media', onDirectMedia)
+  stream.addEventListener('typing', onTyping)
   return () => {
     stream.removeEventListener?.('ready', onReady)
     stream.removeEventListener?.('conversion_changed', onChanged)
@@ -201,6 +237,7 @@ export function connectConversationEvents(
     stream.removeEventListener?.('orca_dispatch_queued', onOrcaDispatchQueued)
     stream.removeEventListener?.('presence_changed', onPresenceChanged)
     stream.removeEventListener?.('direct-media', onDirectMedia)
+    stream.removeEventListener?.('typing', onTyping)
     stream.close()
     clearTimeout(timer)
     clearTimeout(messageTimer)

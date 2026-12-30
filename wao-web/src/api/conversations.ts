@@ -48,10 +48,32 @@ export interface Participant {
   lastMeditateAt?: number | null
   meditateTodayCount?: number
 }
+export interface TypingMember {
+  memberId: string
+  memberName: string
+  expiresAt: number
+}
+export interface TypingStatusResponse {
+  roomId: string
+  typing: boolean
+  expiresAt: number
+}
+export interface RoomTypingResponse {
+  roomId: string
+  typers: TypingMember[]
+}
+export interface TypingEvent {
+  roomId: string
+  memberId: string
+  memberName: string
+  typing: boolean
+  expiresAt: number
+}
 export interface Inbox {
   onlineByMember?: Record<string, boolean>
   activityByMember?: Record<string, import('./presence').Activity>
   presenceByMember?: Record<string, import('./presence').MemberPresence>
+  typingByRoom?: Record<string, TypingMember[]>
   rooms: Room[]
   people: Participant[]
   calls: Ring[]
@@ -320,6 +342,35 @@ export const recordReady = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/ready', { member }))
 export const recordOffline = (id: string, member: string) =>
   data<number>(http.post(path + '/' + id + '/offline', { member }))
+export async function sendTyping(
+  id: string,
+  typing: boolean,
+  options?: { keepalive?: boolean },
+): Promise<TypingStatusResponse | null> {
+  const url = path + '/' + encodeURIComponent(id) + '/typing'
+  if (options?.keepalive && typeof fetch === 'function') {
+    try {
+      await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          ...presenceRequestHeaders(),
+        },
+        body: JSON.stringify({ typing }),
+      })
+    } catch {
+      /* 卸载期输入态清除静默容错 */
+    }
+    return null
+  }
+  return data<TypingStatusResponse>(
+    http.post(url, { typing }, { headers: presenceRequestHeaders() }),
+  )
+}
+export const fetchRoomTyping = (id: string) =>
+  data<RoomTypingResponse>(http.get(path + '/' + encodeURIComponent(id) + '/typing'))
 export const createRoom = (members: string[], title: string, nonce: string, group = false) =>
   data<string>(http.post(path, { members, title, nonce, group }))
 export const ensureSelfRoom = () => data<string>(http.post(path + '/self'))
