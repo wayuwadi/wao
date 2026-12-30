@@ -21,6 +21,7 @@ import {
 } from '@/utils/globalSearchCommands'
 
 const mockAutoEvolveOpen = vi.fn()
+const mockPersonalRecapOpen = vi.fn()
 
 vi.mock('@/api/board', () => ({
   fetchSearchDocuments: vi.fn(async () => []),
@@ -35,6 +36,9 @@ vi.mock('@/api/system', () => ({
 }))
 vi.mock('@/composables/useAutoEvolve', () => ({
   useAutoEvolve: () => ({ openModal: mockAutoEvolveOpen }),
+}))
+vi.mock('@/composables/usePersonalRecap', () => ({
+  usePersonalRecap: () => ({ openModal: mockPersonalRecapOpen }),
 }))
 vi.mock('@/api/voiceRecordings', () => ({
   fetchVoiceRecordings: vi.fn(async () => []),
@@ -451,6 +455,19 @@ describe('Wave 3B `>` / `》` 快捷指令模式', () => {
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/settings')
     expect(router.currentRoute.value.query).toEqual({ tab: 'common', field: 'app-icon' })
+
+    // 4) 今日复盘与本周复盘直达对应时间维度
+    await wrapper.get('input').setValue('>今日复盘')
+    expect(wrapper.findAll('.result')).toHaveLength(1)
+    expect(wrapper.get('.result').text()).toContain('今日复盘')
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+    expect(mockPersonalRecapOpen).toHaveBeenCalledWith('today')
+
+    await wrapper.get('input').setValue('>本周复盘')
+    expect(wrapper.findAll('.result')).toHaveLength(1)
+    expect(wrapper.get('.result').text()).toContain('本周复盘')
+    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+    expect(mockPersonalRecapOpen).toHaveBeenCalledWith('week')
 
     wrapper.unmount()
   })

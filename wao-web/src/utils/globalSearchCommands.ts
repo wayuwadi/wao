@@ -3,6 +3,7 @@ import type { Router } from 'vue-router'
 import { setCyberThemeActive, useTheme } from '@/composables/theme'
 import { previewCyber } from '@/composables/waoTimeGlobal'
 import { useAutoEvolve } from '@/composables/useAutoEvolve'
+import { usePersonalRecap } from '@/composables/usePersonalRecap'
 import { requestWritingFocus } from '@/composables/writingJourney'
 
 export interface HighlightSegment {
@@ -132,6 +133,36 @@ export function buildGlobalSearchCommands(ctx: CommandContext): GlobalSearchComm
       execute: () => {
         ctx.close()
         useAutoEvolve().openModal()
+      },
+    },
+    {
+      id: 'cmd:recap-today',
+      icon: 'ri-quill-pen-line',
+      iconColor: 'var(--wao-primary)',
+      title: '今日复盘',
+      description: '打开个人复盘聚合卡并直切「今日」维度，一键存为复盘小记或发到自我对话。',
+      category: '快捷指令',
+      locationPath: '快捷指令 › 个人复盘 › 今日',
+      keywords: ['今日复盘', '个人复盘', '复盘', '日报', '今日总结', 'recap', 'today', 'fupan', 'jinrifupan'],
+      badge: '复盘',
+      execute: () => {
+        ctx.close()
+        usePersonalRecap().openModal('today')
+      },
+    },
+    {
+      id: 'cmd:recap-week',
+      icon: 'ri-calendar-check-line',
+      iconColor: 'var(--wao-primary)',
+      title: '本周复盘',
+      description: '打开个人复盘聚合卡并直切「本周」维度，汇总一周待办、沉淀、阅读与自进化战报。',
+      category: '快捷指令',
+      locationPath: '快捷指令 › 个人复盘 › 本周',
+      keywords: ['本周复盘', '个人复盘', '复盘', '周报', '本周总结', 'recap', 'week', 'weekly', 'fupan', 'benzhoufupan'],
+      badge: '复盘',
+      execute: () => {
+        ctx.close()
+        usePersonalRecap().openModal('week')
       },
     },
     {
