@@ -447,6 +447,16 @@ pub struct DirectMediaPipSyncState {
     pub main_swappable: bool,
     #[serde(default)]
     pub thumb_swappable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_speech_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_initial: Option<String>,
 }
 
 pub const MAX_PIP_TITLE_LEN: usize = 256;
@@ -463,6 +473,16 @@ pub fn validate_pip_sync_state(state: &DirectMediaPipSyncState) -> Result<(), St
         || state.thumb_source.len() > MAX_PIP_ENUM_LEN
     {
         return Err("悬浮窗状态字段超出长度限制".into());
+    }
+    if let Some(scope) = state.scope.as_deref() {
+        if !matches!(scope, "wao-only" | "always-on-top") {
+            return Err("无效的悬浮窗作用域，仅支持 wao-only 或 always-on-top".into());
+        }
+    }
+    if let Some(peer_initial) = state.peer_initial.as_deref() {
+        if peer_initial.len() > MAX_PIP_ENUM_LEN {
+            return Err("悬浮窗头像首字超出长度限制".into());
+        }
     }
     Ok(())
 }
@@ -494,8 +514,59 @@ impl PipFrameSlot {
 pub fn is_valid_pip_action(raw: &str) -> bool {
     matches!(
         raw,
-        "dock" | "fullscreen" | "toggle-mic" | "toggle-camera" | "swap-focus" | "stop"
+        "dock"
+            | "fullscreen"
+            | "toggle-mic"
+            | "toggle-camera"
+            | "swap-focus"
+            | "toggle-minimize"
+            | "toggle-scope"
+            | "stop"
     )
+}
+
+#[derive(Debug, Default)]
+pub struct PipEpochGuard {
+    closed_epoch: u64,
+    minimized: bool,
+}
+
+impl PipEpochGuard {
+    pub fn is_stale(&self, epoch: Option<u64>) -> bool {
+        epoch.is_some_and(|ep| ep > 0 && ep <= self.closed_epoch)
+    }
+
+    pub fn should_accept_sync(&mut self, state: &DirectMediaPipSyncState) -> bool {
+        if !state.visible {
+            self.record_close(state.epoch);
+            return false;
+        }
+        if self.is_stale(state.epoch) {
+            return false;
+        }
+        if let Some(minimized) = state.minimized {
+            self.minimized = minimized;
+        }
+        true
+    }
+
+    pub fn should_accept_frame(&self, epoch: Option<u64>) -> bool {
+        !self.is_stale(epoch) && !self.minimized
+    }
+
+    pub fn record_close(&mut self, epoch: Option<u64>) {
+        if let Some(ep) = epoch {
+            if ep > 0 {
+                self.closed_epoch = self.closed_epoch.max(ep);
+            }
+        }
+        self.minimized = false;
+    }
+
+    #[cfg(test)]
+    pub fn closed_epoch(&self) -> u64 {
+        self.closed_epoch
+    }
 }
 
 #[derive(Debug, Default)]
@@ -881,12 +952,13 @@ extern "C" {
     fn wao_set_fullscreen_pending_exit(view: *mut std::ffi::c_void, pending_exit: libc::c_int);
     fn wao_dm_pip_set_action_callback(cb: PipActionCallbackFn);
     fn wao_dm_pip_sync_json(state_json: *const libc::c_char) -> libc::c_int;
-    fn wao_dm_pip_push_jpeg_frame(
+    fn wao_dm_pip_push_jpeg_frame_epoch(
         slot: libc::c_int,
         jpeg_bytes: *const u8,
         jpeg_len: usize,
+        epoch: u64,
     ) -> libc::c_int;
-    fn wao_dm_pip_close();
+    fn wao_dm_pip_close_epoch(epoch: u64);
     fn wao_dm_set_app_activity_active(active: libc::c_int);
     fn wao_direct_media_get_capabilities() -> *mut libc::c_char;
     fn wao_direct_media_open_privacy_settings(kind: libc::c_int) -> libc::c_int;
@@ -1157,6 +1229,7 @@ impl FullscreenStateTracker {
 
 static FULLSCREEN_TRACKER: OnceLock<FullscreenStateTracker> = OnceLock::new();
 static PIP_WATCHDOG: OnceLock<Mutex<PipWatchdogTracker>> = OnceLock::new();
+static PIP_EPOCH_GUARD: OnceLock<Mutex<PipEpochGuard>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static PIP_WATCHDOG_THREAD_STARTED: OnceLock<()> = OnceLock::new();
 
@@ -1166,6 +1239,10 @@ fn fullscreen_tracker() -> &'static FullscreenStateTracker {
 
 fn pip_watchdog() -> &'static Mutex<PipWatchdogTracker> {
     PIP_WATCHDOG.get_or_init(|| Mutex::new(PipWatchdogTracker::default()))
+}
+
+fn pip_epoch_guard() -> &'static Mutex<PipEpochGuard> {
+    PIP_EPOCH_GUARD.get_or_init(|| Mutex::new(PipEpochGuard::default()))
 }
 
 fn sync_power_activity_state() {
@@ -1218,8 +1295,11 @@ fn ensure_pip_watchdog_thread() {
                     }
                 });
                 if let Some(owner) = expired_owner {
+                    if let Ok(mut guard) = pip_epoch_guard().lock() {
+                        guard.record_close(None);
+                    }
                     unsafe {
-                        wao_dm_pip_close();
+                        wao_dm_pip_close_epoch(0);
                     }
                     sync_power_activity_state();
                     emit_pip_action_to_owner(&owner, "watchdog-closed");
@@ -1263,7 +1343,7 @@ extern "C" fn on_native_pip_action(action_ptr: *const libc::c_char) {
     emit_pip_action_to_owner(&owner, action);
 
     if needs_focus {
-        close_floating_pip_native();
+        close_floating_pip_native(None);
     }
 }
 
@@ -1273,7 +1353,14 @@ pub fn sync_floating_pip_native(
 ) -> Result<bool, String> {
     validate_pip_sync_state(state)?;
     if !state.visible {
-        close_floating_pip_native();
+        close_floating_pip_native(state.epoch);
+        return Ok(false);
+    }
+    let accepted = pip_epoch_guard()
+        .lock()
+        .map(|mut guard| guard.should_accept_sync(state))
+        .unwrap_or(false);
+    if !accepted {
         return Ok(false);
     }
     #[cfg(target_os = "macos")]
@@ -1302,10 +1389,21 @@ pub fn sync_floating_pip_native(
     }
 }
 
-pub fn push_floating_pip_frame_native(slot: &str, data_base64: &str) -> Result<(), String> {
+pub fn push_floating_pip_frame_native(
+    slot: &str,
+    data_base64: &str,
+    epoch: Option<u64>,
+) -> Result<(), String> {
     let parsed_slot = PipFrameSlot::parse(slot)?;
     if data_base64.is_empty() || data_base64.len() > MAX_PIP_FRAME_BASE64_BYTES {
         return Err("悬浮窗视频帧超出大小限制".into());
+    }
+    let accepted = pip_epoch_guard()
+        .lock()
+        .map(|guard| guard.should_accept_frame(epoch))
+        .unwrap_or(false);
+    if !accepted {
+        return Ok(());
     }
     #[cfg(target_os = "macos")]
     {
@@ -1316,7 +1414,12 @@ pub fn push_floating_pip_frame_native(slot: &str, data_base64: &str) -> Result<(
             return Err("悬浮窗视频帧解码后超出大小限制".into());
         }
         let _ = unsafe {
-            wao_dm_pip_push_jpeg_frame(parsed_slot.native_code(), decoded.as_ptr(), decoded.len())
+            wao_dm_pip_push_jpeg_frame_epoch(
+                parsed_slot.native_code(),
+                decoded.as_ptr(),
+                decoded.len(),
+                epoch.unwrap_or(0),
+            )
         };
         Ok(())
     }
@@ -1327,14 +1430,17 @@ pub fn push_floating_pip_frame_native(slot: &str, data_base64: &str) -> Result<(
     }
 }
 
-pub fn close_floating_pip_native() {
+pub fn close_floating_pip_native(epoch: Option<u64>) {
+    if let Ok(mut guard) = pip_epoch_guard().lock() {
+        guard.record_close(epoch);
+    }
     if let Ok(mut w) = pip_watchdog().lock() {
         w.mark_inactive();
     }
     #[cfg(target_os = "macos")]
     {
         unsafe {
-            wao_dm_pip_close();
+            wao_dm_pip_close_epoch(epoch.unwrap_or(0));
         }
     }
     sync_power_activity_state();
@@ -1396,14 +1502,14 @@ pub unsafe fn install_main_ui_delegate(webview_ptr: *mut std::ffi::c_void) {
 
 pub fn on_system_stop(reason: SystemStopReason) {
     restore_all_immersive_fullscreen();
-    close_floating_pip_native();
+    close_floating_pip_native(None);
     runtime_manager().trigger_system_stop(reason);
     sync_power_activity_state();
 }
 
 pub fn on_app_exit() {
     restore_all_immersive_fullscreen();
-    close_floating_pip_native();
+    close_floating_pip_native(None);
     // Never acquire `op_lock` on the main thread during exit (prevents AB-BA deadlock with start_capture).
     runtime_manager().force_stop_without_op_lock();
     sync_power_activity_state();
@@ -1678,20 +1784,22 @@ pub fn direct_media_pip_frame(
     app_state: tauri::State<'_, super::State>,
     slot: String,
     data_base64: String,
+    epoch: Option<u64>,
 ) -> Result<(), String> {
     require_trusted_media_window(&window)?;
     require_logged_in_session(app_state.inner())?;
-    push_floating_pip_frame_native(&slot, &data_base64)
+    push_floating_pip_frame_native(&slot, &data_base64, epoch)
 }
 
 #[tauri::command]
 pub fn direct_media_pip_close(
     window: WebviewWindow,
     app_state: tauri::State<'_, super::State>,
+    epoch: Option<u64>,
 ) -> Result<(), String> {
     require_trusted_media_window(&window)?;
     require_logged_in_session(app_state.inner())?;
-    close_floating_pip_native();
+    close_floating_pip_native(epoch);
     Ok(())
 }
 
@@ -2281,16 +2389,25 @@ mod tests {
         assert_eq!(PipFrameSlot::parse("thumb").unwrap(), PipFrameSlot::Thumb);
         assert!(PipFrameSlot::parse("other").is_err());
 
-        for valid in ["dock", "fullscreen", "toggle-mic", "toggle-camera", "swap-focus", "stop"] {
+        for valid in [
+            "dock",
+            "fullscreen",
+            "toggle-mic",
+            "toggle-camera",
+            "swap-focus",
+            "toggle-minimize",
+            "toggle-scope",
+            "stop",
+        ] {
             assert!(is_valid_pip_action(valid));
         }
         assert!(!is_valid_pip_action("eval:alert(1)"));
         assert!(!is_valid_pip_action(""));
 
         let oversized = "A".repeat(MAX_PIP_FRAME_BASE64_BYTES + 1);
-        assert!(push_floating_pip_frame_native("main", &oversized).is_err());
-        assert!(push_floating_pip_frame_native("main", "").is_err());
-        assert!(push_floating_pip_frame_native("invalid", "AAAA").is_err());
+        assert!(push_floating_pip_frame_native("main", &oversized, None).is_err());
+        assert!(push_floating_pip_frame_native("main", "", None).is_err());
+        assert!(push_floating_pip_frame_native("invalid", "AAAA", None).is_err());
 
         // String field length validation rejects oversized pip sync payloads
         let too_long_state = DirectMediaPipSyncState {
@@ -2311,6 +2428,11 @@ mod tests {
             thumb_mirrored: false,
             main_swappable: false,
             thumb_swappable: false,
+            epoch: None,
+            minimized: None,
+            scope: None,
+            muted_speech_hint: None,
+            peer_initial: None,
         };
         assert!(validate_pip_sync_state(&too_long_state).is_err());
         assert!(sync_floating_pip_native("main", &too_long_state).is_err());
@@ -2320,6 +2442,105 @@ mod tests {
         tracker.renew_if_active(t0 + Duration::from_secs(10));
         assert!(!tracker.check_expired(t0 + Duration::from_secs(20), PIP_WATCHDOG_TTL));
         assert!(tracker.check_expired(t0 + Duration::from_secs(25), PIP_WATCHDOG_TTL));
+    }
+
+    #[test]
+    fn pip_v2_serde_validation_and_monotonic_epoch_guard() {
+        // v1 legacy JSON without new optional fields deserializes cleanly and omits None on serialize.
+        let v1_json = r#"{
+            "visible": true,
+            "title": "通话中",
+            "placeholder": "等待画面…",
+            "dockLabel": "返回私聊",
+            "stopLabel": "结束通话",
+            "quality": "good",
+            "mainSource": "remote-camera",
+            "thumbSource": "",
+            "screenOn": false,
+            "micOn": true,
+            "cameraOn": true,
+            "canFullscreen": false,
+            "hasThumb": false,
+            "mainMirrored": false,
+            "thumbMirrored": false,
+            "mainSwappable": false
+        }"#;
+        let v1: DirectMediaPipSyncState = serde_json::from_str(v1_json).unwrap();
+        assert!(validate_pip_sync_state(&v1).is_ok());
+        assert_eq!(v1.epoch, None);
+        assert_eq!(v1.minimized, None);
+        assert_eq!(v1.scope, None);
+        assert_eq!(v1.muted_speech_hint, None);
+        assert_eq!(v1.peer_initial, None);
+        let reserialized = serde_json::to_string(&v1).unwrap();
+        assert!(!reserialized.contains("\"epoch\""));
+        assert!(!reserialized.contains("\"scope\""));
+
+        // v2 full payload validates and round-trips cleanly.
+        let v2_json = r#"{
+            "visible": true,
+            "title": "与林溪通话中",
+            "epoch": 7,
+            "minimized": true,
+            "scope": "always-on-top",
+            "mutedSpeechHint": true,
+            "peerInitial": "林"
+        }"#;
+        let mut v2: DirectMediaPipSyncState = serde_json::from_str(v2_json).unwrap();
+        assert!(validate_pip_sync_state(&v2).is_ok());
+        assert_eq!(v2.epoch, Some(7));
+        assert_eq!(v2.minimized, Some(true));
+        assert_eq!(v2.scope.as_deref(), Some("always-on-top"));
+        assert_eq!(v2.muted_speech_hint, Some(true));
+        assert_eq!(v2.peer_initial.as_deref(), Some("林"));
+
+        v2.scope = Some("wao-only".into());
+        assert!(validate_pip_sync_state(&v2).is_ok());
+        v2.scope = Some("invalid-scope".into());
+        assert!(validate_pip_sync_state(&v2).is_err());
+        v2.scope = Some("wao-only".into());
+        v2.peer_initial = Some("x".repeat(MAX_PIP_ENUM_LEN + 1));
+        assert!(validate_pip_sync_state(&v2).is_err());
+        v2.peer_initial = Some("林".into());
+
+        // Monotonic closed_epoch guard blocks stale sync/frame and never regresses.
+        let mut guard = PipEpochGuard::default();
+        guard.record_close(Some(5));
+        assert_eq!(guard.closed_epoch(), 5);
+        guard.record_close(Some(3));
+        assert_eq!(guard.closed_epoch(), 5);
+
+        for stale in 1..=5 {
+            v2.epoch = Some(stale);
+            v2.visible = true;
+            assert!(!guard.should_accept_sync(&v2));
+            assert!(!guard.should_accept_frame(Some(stale)));
+        }
+        // Unversioned calls stay compatible after an epoch-scoped close.
+        assert!(guard.should_accept_frame(None));
+
+        // Newer epoch is accepted and minimized suppresses frame acceptance.
+        v2.epoch = Some(6);
+        v2.minimized = Some(true);
+        assert!(guard.should_accept_sync(&v2));
+        assert!(!guard.should_accept_frame(Some(6)));
+
+        v2.minimized = Some(false);
+        assert!(guard.should_accept_sync(&v2));
+        assert!(guard.should_accept_frame(Some(6)));
+
+        // Closing via visible=false with epoch=8 advances closed_epoch to 8 and resets minimized.
+        v2.visible = false;
+        v2.epoch = Some(8);
+        v2.minimized = Some(true);
+        assert!(!guard.should_accept_sync(&v2));
+        assert_eq!(guard.closed_epoch(), 8);
+        assert!(!guard.should_accept_frame(Some(8)));
+        assert!(guard.should_accept_frame(Some(9)));
+
+        // record_close(None) does not bump closed_epoch.
+        guard.record_close(None);
+        assert_eq!(guard.closed_epoch(), 8);
     }
 
     #[test]
