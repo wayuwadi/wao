@@ -1668,7 +1668,7 @@ final class WAOFlowTests: XCTestCase {
         let dmHeader = dmApp.staticTexts["chatHeaderTyping"]
         XCTAssertTrue(dmHeader.waitForExistence(timeout: 6))
         XCTAssertEqual(dmHeader.label, "正在输入...")
-        XCTAssertTrue(dmApp.descendants(matching: .any)["chatTypingBubble"].waitForExistence(timeout: 6))
+        XCTAssertFalse(dmApp.descendants(matching: .any)["chatTypingBubble"].exists)
         XCTAssertTrue(dmApp.staticTexts["没问题，我带上借你的书。"].waitForExistence(timeout: 6))
         Thread.sleep(forTimeInterval: 0.35)
         snapshot("01-dm-typing-header-and-bubble")
@@ -1679,7 +1679,7 @@ final class WAOFlowTests: XCTestCase {
         let groupHeader = groupApp.staticTexts["chatHeaderTyping"]
         XCTAssertTrue(groupHeader.waitForExistence(timeout: 6))
         XCTAssertEqual(groupHeader.label, "小雨等 2 人正在输入...")
-        XCTAssertTrue(groupApp.descendants(matching: .any)["chatTypingBubble"].waitForExistence(timeout: 6))
+        XCTAssertFalse(groupApp.descendants(matching: .any)["chatTypingBubble"].exists)
         XCTAssertTrue(groupApp.staticTexts["没问题，我也顺便带上上次的读书笔记。"].waitForExistence(timeout: 6))
         Thread.sleep(forTimeInterval: 0.35)
         snapshot("02-group-multi-typing")

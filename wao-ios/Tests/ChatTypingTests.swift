@@ -374,9 +374,5 @@ struct ChatTypingTests {
         #expect(TypingPresentation.inboxPreviewText(typers: [t1], isDirect: true) == "正在输入...")
         #expect(TypingPresentation.inboxPreviewText(typers: [t1], isDirect: false) == "小雨正在输入...")
         #expect(TypingPresentation.inboxPreviewText(typers: [t1, t2], isDirect: false) == "小雨等 2 人正在输入...")
-
-        #expect(TypingPresentation.bubbleCaption(typers: [t1]) == "小雨正在输入")
-        #expect(TypingPresentation.bubbleCaption(typers: [t1, t2]) == "小雨、陈默正在输入")
-        #expect(TypingPresentation.bubbleCaption(typers: [t1, t2, t3]) == "小雨等 3 人正在输入")
     }
 }
