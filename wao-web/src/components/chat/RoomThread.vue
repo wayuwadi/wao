@@ -36,7 +36,12 @@ import MessageConversionBadges from './MessageConversionBadges.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
-import { copyChatMessageWithToast, extractChatMessageCopyPlan } from '@/utils/chatMessageClipboard'
+import {
+  copyChatMarkdownWithToast,
+  copyChatMessageWithToast,
+  copyChatPlainTextWithToast,
+  extractChatMessageCopyPlan,
+} from '@/utils/chatMessageClipboard'
 import type { ContextAction } from '@/types/contextAction'
 import { useConfirmAction } from '@/composables/confirmAction'
 import ConfirmActionDialog from '@/components/ui/ConfirmActionDialog.vue'
@@ -73,7 +78,7 @@ import ChatAvatarImage from './ChatAvatarImage.vue'
 import GroupBots from './GroupBots.vue'
 import { useSaveBeforeRefresh } from '@/composables/saveBeforeRefresh'
 import { accessAttachmentDraft, type StoredAttachmentDraft } from '@/utils/chatAttachmentDrafts'
-import { safeChatHtml } from '@/utils/chatFormatting'
+import { safeChatHtml, stripMarkdownForPreview } from '@/utils/chatFormatting'
 import { plainPreview } from '@/utils/plainPreview'
 import { useMessageLinks } from '@/composables/messageLinks'
 import ChatMessageText from './ChatMessageText.vue'
@@ -1487,7 +1492,7 @@ function forward(target: im.Room) {
     item,
     imageAttachmentsFor(item).map((att) => att.idx),
   )
-  const preview = truncateForwardPreview(forwardData.body)
+  const preview = truncateForwardPreview(stripMarkdownForPreview(forwardData.body) || forwardData.body)
   const suffix = forwardData.omittedImageCount
     ? `\n（已省略 ${forwardData.omittedImageCount} 张图片，仅转发文字）`
     : ''
@@ -1912,10 +1917,19 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
   const items: ContextAction[] = []
   if (copyPlan.mode === 'rich') {
     items.push({ id: 'copy-rich', label: '复制图文', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
+    if (copyPlan.hasFormattedText) {
+      items.push({ id: 'copy-plain', label: '复制纯文本（去符号）', icon: 'ri-file-text-line', run: () => copyChatPlainTextWithToast(copyPlan) })
+      items.push({ id: 'copy-markdown', label: '复制 Markdown 原文', icon: 'ri-markdown-line', run: () => copyChatMarkdownWithToast(copyPlan) })
+    }
   } else if (copyPlan.mode === 'image') {
     items.push({ id: 'copy-image', label: '复制图片', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
   } else if (copyPlan.mode === 'text') {
-    items.push({ id: 'copy', label: '复制文字', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
+    if (copyPlan.hasFormattedText) {
+      items.push({ id: 'copy-plain', label: '复制纯文本（去符号）', icon: 'ri-file-text-line', run: () => copyChatPlainTextWithToast(copyPlan) })
+      items.push({ id: 'copy-markdown', label: '复制 Markdown 原文', icon: 'ri-markdown-line', run: () => copyChatMarkdownWithToast(copyPlan) })
+    } else {
+      items.push({ id: 'copy', label: '复制文字', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
+    }
   } else if (copyPlan.mode === 'filename') {
     items.push({ id: 'copy', label: '复制文件名', icon: 'ri-file-copy-line', run: () => copyChatMessageWithToast(copyPlan) })
   }
@@ -3967,6 +3981,24 @@ function keydown(e: KeyboardEvent) {
   }
   if (selectMention(e)) return
   if (selectSlash(e)) return
+  if (!formatted.value && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    const fmtKey = e.key.toLowerCase()
+    if (fmtKey === 'b' || fmtKey === 'i' || fmtKey === 'u') {
+      e.preventDefault()
+      e.stopPropagation()
+      const start = editor.value?.selectionStart ?? draft.value.length
+      const end = editor.value?.selectionEnd ?? start
+      formatted.value = true
+      showFormat.value = true
+      void nextTick(() => {
+        rich.value?.selectPlainRange(start, end)
+        if (fmtKey === 'b') rich.value?.toggleBold()
+        else if (fmtKey === 'i') rich.value?.toggleItalic()
+        else rich.value?.toggleUnderline()
+      })
+      return
+    }
+  }
   if (isEnterKey) {
     const isCoarsePointer = matchMedia('(pointer:coarse)').matches
     if (!isCoarsePointer && e.shiftKey === shiftSend.value) {

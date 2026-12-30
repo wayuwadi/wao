@@ -933,7 +933,9 @@ public class ConversationService {
         Long last = db.lastSeq(hook.roomId());
         if (last == null || db.hook(hash) == null) throw new NotFoundException("Webhook 不可用");
         long seq = last + 1;
-        db.insertNotification(hook.roomId(),seq,hook.id(),hook.name(),UUID.randomUUID().toString(),body,richBody);
+        String safeRichBody = ChatRichBodySanitizer.sanitize(richBody);
+        db.insertNotification(hook.roomId(),seq,hook.id(),hook.name(),UUID.randomUUID().toString(),body,
+                safeRichBody.isEmpty() ? null : safeRichBody);
         advance(hook.roomId(), seq);
         return seq;
     }
@@ -1050,8 +1052,9 @@ public class ConversationService {
         Upload primary = files.isEmpty() ? null : files.get(0);
         db.insert(room, seq, me, token, body, input.reply(),
                 primary == null ? null : primary.name(), primary == null ? null : primary.type());
-        if (input.richBody() != null && !input.richBody().isBlank()) {
-            db.setRichBody(room, seq, clean(input.richBody(), 96000));
+        String safeRichBody = ChatRichBodySanitizer.sanitize(input.richBody());
+        if (!safeRichBody.isEmpty()) {
+            db.setRichBody(room, seq, safeRichBody);
         }
         if (primary != null) {
             db.attach(room, seq, primary.bytes());
@@ -1133,7 +1136,7 @@ public class ConversationService {
         if (!input.recall() && db.taskCommentSource(room, seq) != null)
             throw new BadRequestException("请到原任务编辑评论");
         String text = input.recall() ? "" : clean(input.body(), 12000);
-        String html = input.recall() ? "" : clean(input.richBody(), 96000);
+        String html = input.recall() ? "" : ChatRichBodySanitizer.sanitize(input.richBody());
         int first = 0;
         int nextIdx = 0;
         Set<Integer> removeSet = new LinkedHashSet<>();
