@@ -9,6 +9,7 @@
  */
 import { defineStore } from 'pinia'
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import type { DirectCallMode } from '@/api/conversations'
 import {
   directMediaEventSeq,
   isScreenShareConflict,
@@ -235,6 +236,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const peers = ref<Record<string, DirectMediaPeer>>({})
   const roomStates = ref<Record<string, DirectMediaState>>({})
   const surfaces = ref<string[]>([])
+  const lastStateEvent = ref<{ seq: number; roomId: string; state: DirectMediaState } | null>(null)
+  let stateEventSeq = 0
 
   /* ---------------- 本地采集 ---------------- */
   const cameraOn = ref(false)
@@ -556,9 +559,12 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   function peerStateFor(roomId: string): DirectMediaParticipant | null {
-    const peer = roomId ? peers.value[roomId] : undefined
-    if (!peer) return null
-    const all = participantsFor(roomId).filter((item) => item.memberId === peer.memberId)
+    if (!roomId) return null
+    const peer = peers.value[roomId]
+    const me = myId()
+    const all = peer
+      ? participantsFor(roomId).filter((item) => item.memberId === peer.memberId)
+      : participantsFor(roomId).filter((item) => item.memberId && item.memberId !== me)
     return all.find((item) => item.cameraOn || item.screenOn || item.audioOn || item.watching) ?? all[0] ?? null
   }
 
@@ -570,26 +576,89 @@ export const useDirectMedia = defineStore('directMedia', () => {
     return !!roomId && activeRoomId.value === roomId && engaged.value
   }
 
-  /** 顶栏非对称提示：对方开启、而本端尚未观看时展示柔和胶囊。 */
-  function peerInvite(roomId: string): { camera: boolean; screen: boolean } {
+  /** 顶栏非对称提示：对方开启（语音 / 视频 / 共享屏幕）、而本端尚未观看/加入时展示柔和胶囊。 */
+  function peerInvite(roomId: string): {
+    audio: boolean
+    camera: boolean
+    screen: boolean
+    mode: DirectCallMode | null
+    callId: string | null
+    startedAt: number | null
+  } {
+    const roomState = roomId ? roomStates.value[roomId] : undefined
     const state = peerStateFor(roomId)
-    if (!state) return { camera: false, screen: false }
+    if (!state) {
+      return {
+        audio: false,
+        camera: false,
+        screen: false,
+        mode: null,
+        callId: roomState?.callId ?? null,
+        startedAt: roomState?.startedAt ?? null,
+      }
+    }
     const viewing = isActiveRoom(roomId) && watching.value
-    return { camera: state.cameraOn && !viewing, screen: state.screenOn && !viewing }
+    const screen = state.screenOn && !viewing
+    const camera = state.cameraOn && !viewing
+    const audio = state.audioOn && !state.cameraOn && !state.screenOn && !viewing
+    const mode: DirectCallMode | null = screen ? 'screen' : camera ? 'video' : audio ? 'audio' : null
+    return {
+      audio,
+      camera,
+      screen,
+      mode,
+      callId: roomState?.callId ?? null,
+      startedAt: roomState?.startedAt ?? null,
+    }
+  }
+
+  /** 房间实时通话模式（用于左侧会话列表低噪微标：共享中 > 视频中 > 语音中）。 */
+  function roomLiveCallMode(roomId: string): DirectCallMode | null {
+    if (!roomId) return null
+    const list = participantsFor(roomId)
+    const activeHere = isActiveRoom(roomId)
+    if ((activeHere && screenOn.value) || list.some((p) => p.screenOn)) return 'screen'
+    if ((activeHere && cameraOn.value) || list.some((p) => p.cameraOn)) return 'video'
+    if ((activeHere && (micOn.value || explicitAudioOnly.value)) || list.some((p) => p.audioOn)) return 'audio'
+    return null
+  }
+
+  function roomCallMeta(roomId: string): {
+    callId: string | null
+    startedAt: number | null
+    mode: DirectCallMode | null
+    peerActive: boolean
+    joined: boolean
+  } {
+    const state = roomId ? roomStates.value[roomId] : undefined
+    const peer = peerStateFor(roomId)
+    return {
+      callId: state?.callId ?? null,
+      startedAt: state?.startedAt ?? null,
+      mode: roomLiveCallMode(roomId),
+      peerActive: peerHasActiveMedia(peer),
+      joined: isActiveRoom(roomId) && (hasLocalActiveMedia.value || watching.value),
+    }
   }
 
   /* ================= 服务端状态 ================= */
-  function applyState(roomId: string, state: DirectMediaState) {
+  function applyState(roomId: string, state: DirectMediaState, fromEvent = false) {
     const previous = roomStates.value[roomId]
     const resolvedTransportMode = state.transportMode ?? previous?.transportMode ?? 'p2p'
+    const normalized: DirectMediaState = {
+      roomId,
+      participants: state.participants,
+      iceServers: state.iceServers.length ? state.iceServers : previous?.iceServers ?? [],
+      transportMode: resolvedTransportMode,
+      callId: state.callId ?? null,
+      startedAt: state.startedAt ?? null,
+    }
     roomStates.value = {
       ...roomStates.value,
-      [roomId]: {
-        roomId,
-        participants: state.participants,
-        iceServers: state.iceServers.length ? state.iceServers : previous?.iceServers ?? [],
-        transportMode: resolvedTransportMode,
-      },
+      [roomId]: normalized,
+    }
+    if (fromEvent) {
+      lastStateEvent.value = { seq: ++stateEventSeq, roomId, state: normalized }
     }
     if (roomId === activeRoomId.value) reconcileActiveRoom()
   }
@@ -1822,7 +1891,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     // SSE 与信箱补拉双通道：同一 seq 只处理一次。
     if (!rememberSignal(directMediaEventSeq(event))) return
     if (event.event === 'state') {
-      applyState(event.roomId, event.data)
+      applyState(event.roomId, event.data, true)
       return
     }
     if (event.event === 'takeover') {
@@ -2121,6 +2190,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     peers,
     roomStates,
     surfaces,
+    lastStateEvent,
     cameraOn,
     screenOn,
     micOn,
@@ -2190,6 +2260,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     // 查询
     peerStateFor,
     peerInvite,
+    roomLiveCallMode,
+    roomCallMeta,
     isActiveRoom,
     // 操作
     attachSurface,

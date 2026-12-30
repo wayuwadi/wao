@@ -27,6 +27,10 @@ export interface DirectMediaState {
   signalCursor?: number
   /** 当前生效的媒体传输架构：`livekit`（SFU）或 `p2p`（默认回退）。 */
   transportMode?: DirectMediaTransportMode
+  /** 当前活跃通话唯一 ID（direct-call-v1）；无活跃通话为 null。 */
+  callId?: string | null
+  /** 当前活跃通话开始时间戳（epoch ms）；无活跃通话为 null。 */
+  startedAt?: number | null
 }
 
 export interface LiveKitTokenResponse {
@@ -138,12 +142,20 @@ export function normalizeDirectMediaState(value: unknown, fallbackRoomId = ''): 
     : []
   const cursor = seqOf(raw.signalCursor)
   const mode = raw.transportMode === 'livekit' ? 'livekit' : raw.transportMode === 'p2p' ? 'p2p' : undefined
+  const callIdText = text(raw.callId)
+  const callId = callIdText ? callIdText : null
+  const startedAt =
+    typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) && raw.startedAt > 0
+      ? raw.startedAt
+      : null
   return {
     roomId: text(raw.roomId) || fallbackRoomId,
     participants,
     iceServers: normalizeIceServers(raw.iceServers),
     ...(cursor !== undefined ? { signalCursor: cursor } : {}),
     ...(mode !== undefined ? { transportMode: mode } : {}),
+    callId,
+    startedAt,
   }
 }
 

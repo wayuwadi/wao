@@ -65,6 +65,8 @@ describe('direct-media 信令契约', () => {
           { memberId: 'bob', sessionId: 's', cameraOn: true, screenOn: false, audioOn: false, watching: true, updatedAt: 3 },
         ],
         iceServers: [{ urls: ['stun:a'] }, { urls: 'turn:b', username: 'u', credential: 'c' }],
+        callId: null,
+        startedAt: null,
       },
     })
     expect(
@@ -81,7 +83,13 @@ describe('direct-media 信令契约', () => {
     expect(parseDirectMediaEvent({ roomId: 'r1', event: 'signal', data: { fromSessionId: 'a', kind: 'hack' } })).toBeNull()
     expect(parseDirectMediaEvent({ roomId: '', event: 'state', data: {} })).toBeNull()
     expect(parseDirectMediaEvent({ roomId: 'r1', event: 'takeover', data: {} })).toBeNull()
-    expect(normalizeDirectMediaState(null, 'r9')).toEqual({ roomId: 'r9', participants: [], iceServers: [] })
+    expect(normalizeDirectMediaState(null, 'r9')).toEqual({
+      roomId: 'r9',
+      participants: [],
+      iceServers: [],
+      callId: null,
+      startedAt: null,
+    })
   })
 
   it('复用 /api/conversations/events 总线：监听 direct-media 事件并在关闭时解绑', () => {

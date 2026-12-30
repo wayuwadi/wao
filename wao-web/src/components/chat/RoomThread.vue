@@ -22,6 +22,7 @@ import WaterMessageEffect from './WaterMessageEffect.vue'
 import ChatHistoryPanel from './ChatHistoryPanel.vue'
 import DirectRhythmBar from './DirectRhythmBar.vue'
 import DirectMediaTopbarControls from './media/DirectMediaTopbarControls.vue'
+import DirectCallMessageBubble from './media/DirectCallMessageBubble.vue'
 import DirectMediaCompanionBar from './media/DirectMediaCompanionBar.vue'
 import DirectMediaScreenStage from './media/DirectMediaScreenStage.vue'
 import { resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
@@ -259,6 +260,9 @@ function isOrcaTwinNotice(m: im.Message): boolean {
 }
 function isWeReadQuoteMessage(m: im.Message): boolean {
   return m.meta?.kind === 'weread_quote'
+}
+function isDirectCallMessage(m: im.Message): boolean {
+  return m.meta?.kind === 'direct_call'
 }
 function canOperateTwin(meta?: im.MessageMeta | null): boolean {
   if (!meta) return false
@@ -663,7 +667,7 @@ const directMediaImmersive = computed(
 const directMediaHasInvite = computed(() => {
   if (!directMediaPeer.value) return false
   const inv = directMedia.peerInvite(props.room.id)
-  return inv.camera || inv.screen
+  return inv.audio || inv.camera || inv.screen
 })
 const ownVersion = computed(() => {
   const host = window.waoDesktop
@@ -1925,7 +1929,7 @@ function canConvertOrcaMessage(m: im.Message, pending?: Outgoing) {
 function canEditMessage(m: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || m.seq
   if (!(seq > 0) || m.recalled || !mine(m)) return false
-  if (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isOrcaTwinNotice(m) || isWeReadQuoteMessage(m)) {
+  if (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isOrcaTwinNotice(m) || isWeReadQuoteMessage(m) || isDirectCallMessage(m)) {
     return false
   }
   if (messageSegments.value.get(seq)?.[0]?.kind === 'snapshot') return false
@@ -6142,9 +6146,9 @@ onBeforeUnmount(() => {
           <div v-if="!m.recalled" class="im-packet">
             <small v-if="!continued"
               >{{ m.author }}<span v-if="isOrcaTwinMessage(m)" class="im-bot-badge"><i class="ri-sparkling-2-fill" aria-hidden="true" />分身</span><span v-else-if="m.senderId.startsWith('bot:') && !isAiAnswerMessage(m)" class="im-bot-badge"><i class="ri-robot-2-line" aria-hidden="true" />Bot</span>　{{ time(m.createdAt) }}
-              {{ m.revision && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) ? ' · 已编辑' : '' }}</small
+              {{ m.revision && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) && !isDirectCallMessage(m) ? ' · 已编辑' : '' }}</small
             >
-            <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m)">已编辑</small>
+            <small v-else-if="m.revision && !m.recalled && !isAiAnswerMessage(m) && !isOrcaTwinMessage(m) && !isDirectCallMessage(m)">已编辑</small>
             <InlineMessageEditor v-if="!pending && editing?.seq === m.seq"
               :text="editText" :html="editHtml" :saving="editSaving" :can-save="canSaveEdit"
               :error="editBlocker || editError" :emoji-history-scope="emojiHistoryScope"
@@ -6163,7 +6167,15 @@ onBeforeUnmount(() => {
                 <WaterMessageEffect v-if="room.direct && !pending && m.body === drinkBody && m.richBody === drinkHtml"
                   :scope="JSON.stringify([account, me, id, room.joinedSeq])" :seq="m.seq"
                   :visible="visible && !expanded && !previewSource && !urgentOpen && !streamCovered" />
-                <div class="im-bubble" :tabindex="pending ? undefined : 0" @keydown.shift.f10="!pending && showMessageMenu($event, m)">
+                <div
+                  class="im-bubble"
+                  :class="{
+                    'im-bubble-call': isDirectCallMessage(m),
+                    'im-bubble-call-live': isDirectCallMessage(m) && m.meta?.status === 'active',
+                  }"
+                  :tabindex="pending ? undefined : 0"
+                  @keydown.shift.f10="!pending && showMessageMenu($event, m)"
+                >
                   <small v-if="m.urgent" class="im-urgent-label"><i class="ri-alarm-warning-line" aria-hidden="true" /> 加急</small>
                   <button
                     v-if="m.replySeq"
@@ -6210,7 +6222,15 @@ onBeforeUnmount(() => {
                     :meta="m.meta"
                     :author="m.author"
                   />
-                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isWeReadQuoteMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
+                  <DirectCallMessageBubble
+                    v-else-if="isDirectCallMessage(m) && m.meta"
+                    :meta="m.meta"
+                    :room-id="id"
+                    :mine="mine(m)"
+                    :peer="directMediaPeer"
+                    :fallback-body="m.body"
+                  />
+                  <template v-for="(seg, segIdx) in (m.taskCommentMention || isAiAnswerMessage(m) || isOrcaTwinMessage(m) || isWeReadQuoteMessage(m) || isDirectCallMessage(m)) ? [] : renderedSegments ?? []" :key="segIdx">
                     <ChatMessageText
                       v-if="seg.kind === 'html' || seg.kind === 'text'"
                       :segment="seg"

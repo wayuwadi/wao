@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -73,37 +74,62 @@ public class DirectMediaSignalingService {
     private final DirectMediaProperties properties;
     private final LiveKitMediaProperties liveKitProperties;
     private final MemberMapper memberMapper;
+    private final ConversationService conversationService;
     private final ObjectMapper json;
     private final Clock clock;
     private final ConcurrentHashMap<String, RoomState> rooms = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ArrayDeque<InboxItem>> inboxes = new ConcurrentHashMap<>();
     private final AtomicLong signalSeq = new AtomicLong();
 
+    static final String CALL_META_KIND = "direct_call";
+    static final int CALL_META_VERSION = 1;
+    static final long CANCELED_THRESHOLD_SEC = 5L;
+
     @Autowired
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
             DirectMediaProperties properties, LiveKitMediaProperties liveKitProperties,
+            MemberMapper memberMapper, ConversationService conversationService, ObjectMapper json) {
+        this(conversations, stream, properties, liveKitProperties, memberMapper, conversationService, json,
+                Clock.systemUTC());
+    }
+
+    public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
+            DirectMediaProperties properties, LiveKitMediaProperties liveKitProperties,
             MemberMapper memberMapper, ObjectMapper json) {
-        this(conversations, stream, properties, liveKitProperties, memberMapper, json, Clock.systemUTC());
+        this(conversations, stream, properties, liveKitProperties, memberMapper, null, json, Clock.systemUTC());
     }
 
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
             DirectMediaProperties properties, ObjectMapper json) {
-        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, json, Clock.systemUTC());
+        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, null, json, Clock.systemUTC());
     }
 
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
             DirectMediaProperties properties, ObjectMapper json, Clock clock) {
-        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, json, clock);
+        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, null, json, clock);
+    }
+
+    public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
+            DirectMediaProperties properties, ConversationService conversationService, ObjectMapper json, Clock clock) {
+        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, conversationService, json,
+                clock);
     }
 
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
             DirectMediaProperties properties, LiveKitMediaProperties liveKitProperties,
             MemberMapper memberMapper, ObjectMapper json, Clock clock) {
+        this(conversations, stream, properties, liveKitProperties, memberMapper, null, json, clock);
+    }
+
+    public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
+            DirectMediaProperties properties, LiveKitMediaProperties liveKitProperties,
+            MemberMapper memberMapper, ConversationService conversationService, ObjectMapper json, Clock clock) {
         this.conversations = conversations;
         this.stream = stream;
         this.properties = properties == null ? DirectMediaProperties.defaults() : properties;
         this.liveKitProperties = liveKitProperties == null ? LiveKitMediaProperties.defaults() : liveKitProperties;
         this.memberMapper = memberMapper;
+        this.conversationService = conversationService;
         this.json = json;
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
@@ -142,12 +168,14 @@ public class DirectMediaSignalingService {
         rooms.computeIfPresent(roomId, (id, room) -> {
             room.members = ctx.members();
             m.changed = expire(room, now);
-            m.members = room.members;
-            m.participants = snapshot(room);
+            maybeFinalizeExpiredCall(room, now, m);
+            captureRoomSnapshot(room, m);
             return room.entries.isEmpty() ? null : room;
         });
-        if (m.changed) broadcastState(roomId, m.members, m.participants);
-        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), signalCursor(me), transportMode());
+        persistCallMutations(roomId, m);
+        if (m.changed) broadcastState(roomId, m.members, m.participants, m.callId, m.startedAt);
+        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), signalCursor(me), transportMode(),
+                m.callId, m.startedAt);
     }
 
     // ---------------------------------------------------------------- inbox
@@ -190,6 +218,7 @@ public class DirectMediaSignalingService {
             RoomState room = existing == null ? new RoomState() : existing;
             room.members = ctx.members();
             m.changed = expire(room, now);
+            maybeFinalizeExpiredCall(room, now, m);
             Entry mine = room.entries.get(me);
             Entry theirs = room.entries.get(ctx.peer());
             if (offline) {
@@ -211,11 +240,12 @@ public class DirectMediaSignalingService {
                         request.audioOn(), request.watching(), now));
                 m.changed = true;
             }
-            m.members = room.members;
-            m.participants = snapshot(room);
+            reconcileCallState(room, me, now, m);
+            captureRoomSnapshot(room, m);
             return room.entries.isEmpty() ? null : room;
         });
 
+        persistCallMutations(roomId, m);
         if (m.replacedSessionId != null) {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("memberId", me);
@@ -226,11 +256,12 @@ public class DirectMediaSignalingService {
         }
         // 游标必须在广播之前读取：对方收到本次状态后才会发起协商，其信令 seq 必然大于该游标。
         long cursor = signalCursor(me);
-        if (m.changed) broadcastState(roomId, m.members, m.participants);
+        if (m.changed) broadcastState(roomId, m.members, m.participants, m.callId, m.startedAt);
         if (m.screenBusy) {
             throw new ConflictException("direct_media_screen_busy", "对方正在共享屏幕，可确认接管共享");
         }
-        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), cursor, transportMode());
+        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), cursor, transportMode(),
+                m.callId, m.startedAt);
     }
 
     // --------------------------------------------------------------- signal
@@ -291,11 +322,12 @@ public class DirectMediaSignalingService {
                 Mutation m = new Mutation();
                 rooms.computeIfPresent(roomId, (id, room) -> {
                     m.changed = expire(room, now);
-                    m.members = room.members;
-                    m.participants = snapshot(room);
+                    maybeFinalizeExpiredCall(room, now, m);
+                    captureRoomSnapshot(room, m);
                     return room.entries.isEmpty() ? null : room;
                 });
-                if (m.changed) broadcastState(roomId, m.members, m.participants);
+                persistCallMutations(roomId, m);
+                if (m.changed) broadcastState(roomId, m.members, m.participants, m.callId, m.startedAt);
             } catch (RuntimeException ex) {
                 log.warn("Direct media sweep failed for room {}: {}", roomId, ex.getMessage());
             }
@@ -366,18 +398,242 @@ public class DirectMediaSignalingService {
         while (!box.isEmpty() && now - box.peekFirst().createdAt() > INBOX_TTL_MS) box.removeFirst();
     }
 
+    private static final class CallSession {
+        private final String callId;
+        private final String initiatorId;
+        private final long startedAt;
+        private String mode;
+        private boolean peerJoined;
+        private long stateVersion;
+        private final Object persistLock = new Object();
+        private Long messageSeq;
+        private long persistedVersion;
+        private boolean finalized;
+
+        CallSession(String callId, String initiatorId, long startedAt, String mode, boolean peerJoined) {
+            this.callId = callId;
+            this.initiatorId = initiatorId;
+            this.startedAt = startedAt;
+            this.mode = mode;
+            this.peerJoined = peerJoined;
+            this.stateVersion = 1L;
+        }
+    }
+
+    private record CallSnapshot(
+            CallSession session,
+            long version,
+            String mode,
+            String status,
+            long startedAt,
+            Long endedAt,
+            long durationSec,
+            boolean peerJoined,
+            String initiatorId) {}
+
     private static final class RoomState {
         private List<String> members = List.of();
         private final Map<String, Entry> entries = new LinkedHashMap<>();
+        private CallSession activeCall;
     }
 
-    /** 单次 compute 的结果载体，在锁外用于广播与响应。 */
+    /** 单次 compute 的结果载体，在锁外用于广播、持久化通话消息与响应。 */
     private static final class Mutation {
         private boolean changed;
         private boolean screenBusy;
         private String replacedSessionId;
         private List<String> members = List.of();
         private List<DirectMediaStateDto.Participant> participants = List.of();
+        private String callId;
+        private Long startedAt;
+        private CallSnapshot endedCall;
+        private CallSnapshot upsertCall;
+    }
+
+    private static void captureRoomSnapshot(RoomState room, Mutation m) {
+        m.members = room.members;
+        m.participants = snapshot(room);
+        if (room.activeCall != null) {
+            m.callId = room.activeCall.callId;
+            m.startedAt = room.activeCall.startedAt;
+        } else {
+            m.callId = null;
+            m.startedAt = null;
+        }
+    }
+
+    private static int modeRank(String mode) {
+        if ("screen".equals(mode)) return 3;
+        if ("video".equals(mode)) return 2;
+        if ("audio".equals(mode)) return 1;
+        return 0;
+    }
+
+    private static String highestMode(RoomState room) {
+        String best = null;
+        int bestRank = 0;
+        for (Entry entry : room.entries.values()) {
+            String candidate = entry.screenOn() ? "screen"
+                    : entry.cameraOn() ? "video"
+                    : entry.audioOn() ? "audio"
+                    : null;
+            int rank = modeRank(candidate);
+            if (rank > bestRank) {
+                best = candidate;
+                bestRank = rank;
+            }
+        }
+        return best;
+    }
+
+    private static String resolveInitiator(RoomState room, String actor) {
+        Entry actorEntry = room.entries.get(actor);
+        if (actorEntry != null && (actorEntry.screenOn() || actorEntry.cameraOn() || actorEntry.audioOn())) {
+            return actor;
+        }
+        for (Entry entry : room.entries.values()) {
+            if (entry.screenOn() || entry.cameraOn() || entry.audioOn()) {
+                return entry.memberId();
+            }
+        }
+        return actor;
+    }
+
+    private static boolean hasOtherMember(RoomState room, String initiatorId) {
+        for (String memberId : room.entries.keySet()) {
+            if (!memberId.equals(initiatorId)) return true;
+        }
+        return false;
+    }
+
+    private static CallSnapshot activeSnapshot(CallSession call) {
+        return new CallSnapshot(call, call.stateVersion, call.mode, "active", call.startedAt, null, 0L,
+                call.peerJoined, call.initiatorId);
+    }
+
+    private static CallSnapshot finalizeCall(RoomState room, long now) {
+        CallSession call = room.activeCall;
+        if (call == null) return null;
+        room.activeCall = null;
+        long endedAt = Math.max(now, call.startedAt);
+        long durationSec = Math.max(0L, (endedAt - call.startedAt) / 1000L);
+        String status = (!call.peerJoined && durationSec < CANCELED_THRESHOLD_SEC) ? "canceled" : "ended";
+        call.stateVersion++;
+        return new CallSnapshot(call, call.stateVersion, call.mode, status, call.startedAt, endedAt, durationSec,
+                call.peerJoined, call.initiatorId);
+    }
+
+    private static void maybeFinalizeExpiredCall(RoomState room, long now, Mutation m) {
+        if (room.activeCall != null && room.entries.isEmpty()) {
+            m.endedCall = finalizeCall(room, now);
+        }
+    }
+
+    private static void reconcileCallState(RoomState room, String actor, long now, Mutation m) {
+        if (room.entries.isEmpty()) {
+            if (room.activeCall != null) {
+                m.endedCall = finalizeCall(room, now);
+            }
+            return;
+        }
+        if (room.activeCall == null) {
+            String initialMode = highestMode(room);
+            if (initialMode == null) return;
+            String initiator = resolveInitiator(room, actor);
+            boolean peerJoined = hasOtherMember(room, initiator);
+            CallSession call = new CallSession(UUID.randomUUID().toString(), initiator, now, initialMode, peerJoined);
+            room.activeCall = call;
+            m.upsertCall = activeSnapshot(call);
+            return;
+        }
+        CallSession call = room.activeCall;
+        boolean dirty = false;
+        String observed = highestMode(room);
+        // 优先级 screen > video > audio；兼容 PR #397：关摄像头切回纯语音或仍有成员在线时绝不降级。
+        if (observed != null && modeRank(observed) > modeRank(call.mode)) {
+            call.mode = observed;
+            dirty = true;
+        }
+        if (!call.peerJoined && hasOtherMember(room, call.initiatorId)) {
+            call.peerJoined = true;
+            dirty = true;
+        }
+        if (dirty) {
+            call.stateVersion++;
+            m.upsertCall = activeSnapshot(call);
+        }
+    }
+
+    private void persistCallMutations(String roomId, Mutation m) {
+        if (m.endedCall != null) persistCallSnapshot(roomId, m.endedCall);
+        if (m.upsertCall != null) persistCallSnapshot(roomId, m.upsertCall);
+    }
+
+    private void persistCallSnapshot(String roomId, CallSnapshot snap) {
+        if (conversationService == null || snap == null) return;
+        CallSession session = snap.session();
+        synchronized (session.persistLock) {
+            if (session.finalized || snap.version() <= session.persistedVersion) return;
+            boolean terminal = !"active".equals(snap.status());
+            String body = formatCallBody(snap);
+            String metaJson = encodeCallMeta(snap);
+            try {
+                if (session.messageSeq == null) {
+                    session.messageSeq = conversationService.createDirectCallMessage(
+                            snap.initiatorId(), roomId, session.callId, body, metaJson);
+                } else {
+                    conversationService.updateDirectCallMessage(
+                            snap.initiatorId(), roomId, session.messageSeq, body, metaJson);
+                }
+                session.persistedVersion = snap.version();
+                if (terminal) session.finalized = true;
+            } catch (RuntimeException ex) {
+                log.warn("Failed to persist direct_call message for room {} call {}: {}",
+                        roomId, session.callId, ex.getMessage());
+            }
+        }
+    }
+
+    static String formatDuration(long durationSec) {
+        long safe = Math.max(0L, durationSec);
+        long minutes = safe / 60L;
+        long seconds = safe % 60L;
+        return String.format("%02d:%02d", minutes, seconds);
+    }
+
+    static String formatCallBody(CallSnapshot snap) {
+        if ("active".equals(snap.status())) {
+            if ("screen".equals(snap.mode())) return "共享屏幕中";
+            if ("video".equals(snap.mode())) return "视频通话中";
+            return "语音通话中";
+        }
+        if ("canceled".equals(snap.status())) {
+            return "已取消";
+        }
+        String mmss = formatDuration(snap.durationSec());
+        if ("screen".equals(snap.mode())) return "共享屏幕 " + mmss;
+        if (snap.peerJoined()) return "通话时长 " + mmss;
+        if ("video".equals(snap.mode())) return "伴随视频 " + mmss;
+        return "伴随语音 " + mmss;
+    }
+
+    private String encodeCallMeta(CallSnapshot snap) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("kind", CALL_META_KIND);
+        meta.put("version", CALL_META_VERSION);
+        meta.put("callId", snap.session().callId);
+        meta.put("mode", snap.mode());
+        meta.put("status", snap.status());
+        meta.put("startedAt", snap.startedAt());
+        meta.put("endedAt", snap.endedAt());
+        meta.put("durationSec", snap.durationSec());
+        meta.put("peerJoined", snap.peerJoined());
+        meta.put("initiatorId", snap.initiatorId());
+        try {
+            return json.writeValueAsString(meta);
+        } catch (Exception ex) {
+            throw new IllegalStateException("无法序列化 direct_call 元数据", ex);
+        }
     }
 
     private boolean expire(RoomState room, long now) {
@@ -393,11 +649,12 @@ public class DirectMediaSignalingService {
                 .toList();
     }
 
-    private void broadcastState(String roomId, List<String> members, List<DirectMediaStateDto.Participant> participants) {
+    private void broadcastState(String roomId, List<String> members, List<DirectMediaStateDto.Participant> participants,
+            String callId, Long startedAt) {
         String mode = transportMode();
         for (String member : members) {
             DirectMediaStateDto state = new DirectMediaStateDto(roomId, participants, iceServersFor(member),
-                    signalCursor(member), mode);
+                    signalCursor(member), mode, callId, startedAt);
             stream.publishDirectMedia(member, envelope(roomId, "state", state));
         }
     }

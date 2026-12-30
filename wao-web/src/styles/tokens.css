@@ -323,6 +323,22 @@
   --wao-dm-immersive-dock-scrim: linear-gradient(to top, rgba(0, 0, 0, 0.84), rgba(0, 0, 0, 0));
   --wao-dm-immersive-pip-shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
   --wao-dm-thumb-bg: var(--wao-bg-sub-2);
+  /* 微信风复合通话图标、3 层克制通知感知与消息流通话气泡（浅色） */
+  --wao-dm-call-live-bg: var(--wao-success-bg);
+  --wao-dm-call-live-line: rgba(21, 128, 61, 0.34);
+  --wao-dm-call-live-text: #146c37;
+  --wao-dm-call-join-bg: #15803d;
+  --wao-dm-call-join-hover: #166534;
+  --wao-dm-call-join-text: #ffffff;
+  --wao-dm-call-badge-bg: #e7f6ed;
+  --wao-dm-call-badge-line: rgba(21, 128, 61, 0.28);
+  --wao-dm-call-badge-text: #146c37;
+  --wao-dm-call-banner-bg: #ffffff;
+  --wao-dm-call-banner-line: rgba(21, 128, 61, 0.36);
+  --wao-dm-call-banner-text: #111827;
+  --wao-dm-call-banner-sub: #4b5563;
+  --wao-dm-call-banner-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --wao-dm-call-bubble-live-ring: 0 0 0 1.5px rgba(21, 128, 61, 0.38);
   --wao-shadow-dialog: var(--wao-shadow-modal);
 
   /* 阴影 */
@@ -904,6 +920,22 @@
   --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(0, 0, 0, 0.82), rgba(0, 0, 0, 0));
   --wao-dm-immersive-dock-scrim: linear-gradient(to top, rgba(0, 0, 0, 0.86), rgba(0, 0, 0, 0));
   --wao-dm-immersive-pip-shadow: 0 14px 36px rgba(0, 0, 0, 0.64);
+  /* 微信风复合通话图标、3 层克制通知感知与消息流通话气泡（标准深色） */
+  --wao-dm-call-live-bg: rgba(22, 163, 74, 0.18);
+  --wao-dm-call-live-line: rgba(74, 222, 128, 0.42);
+  --wao-dm-call-live-text: #86efac;
+  --wao-dm-call-join-bg: #15803d;
+  --wao-dm-call-join-hover: #166534;
+  --wao-dm-call-join-text: #ffffff;
+  --wao-dm-call-badge-bg: rgba(22, 163, 74, 0.2);
+  --wao-dm-call-badge-line: rgba(74, 222, 128, 0.38);
+  --wao-dm-call-badge-text: #86efac;
+  --wao-dm-call-banner-bg: #1b202b;
+  --wao-dm-call-banner-line: rgba(74, 222, 128, 0.42);
+  --wao-dm-call-banner-text: #f3f5fa;
+  --wao-dm-call-banner-sub: #b5bfd1;
+  --wao-dm-call-banner-shadow: 0 18px 46px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(74, 222, 128, 0.14);
+  --wao-dm-call-bubble-live-ring: 0 0 0 1.5px rgba(74, 222, 128, 0.48);
 
   /* 深色侧栏交互表面与双色立体图标 Token */
   --wao-nav-hover-bg: rgba(255, 255, 255, 0.07);
@@ -1576,6 +1608,22 @@
   --wao-dm-immersive-bar-scrim: linear-gradient(to bottom, rgba(2, 6, 18, 0.84), rgba(2, 6, 18, 0));
   --wao-dm-immersive-dock-scrim: linear-gradient(to top, rgba(2, 6, 18, 0.88), rgba(2, 6, 18, 0));
   --wao-dm-immersive-pip-shadow: 0 0 0 1px rgba(60, 230, 255, 0.16), 0 14px 36px rgba(2, 6, 18, 0.72);
+  /* 微信风复合通话图标、3 层克制通知感知与消息流通话气泡（夜幕赛博） */
+  --wao-dm-call-live-bg: rgba(16, 185, 129, 0.2);
+  --wao-dm-call-live-line: rgba(59, 227, 168, 0.48);
+  --wao-dm-call-live-text: #8af7cf;
+  --wao-dm-call-join-bg: #0f766e;
+  --wao-dm-call-join-hover: #115e59;
+  --wao-dm-call-join-text: #ffffff;
+  --wao-dm-call-badge-bg: rgba(16, 185, 129, 0.2);
+  --wao-dm-call-badge-line: rgba(59, 227, 168, 0.44);
+  --wao-dm-call-badge-text: #8af7cf;
+  --wao-dm-call-banner-bg: #0f1730;
+  --wao-dm-call-banner-line: rgba(59, 227, 168, 0.46);
+  --wao-dm-call-banner-text: #eef4ff;
+  --wao-dm-call-banner-sub: #b8cae6;
+  --wao-dm-call-banner-shadow: 0 0 0 1px rgba(60, 230, 255, 0.22), 0 20px 50px rgba(2, 6, 18, 0.76);
+  --wao-dm-call-bubble-live-ring: 0 0 0 1.5px rgba(59, 227, 168, 0.52);
 }
 :root[data-wao-time='cyber'] .shell > .side {
   border-right-color: var(--wao-cyber-side-edge);

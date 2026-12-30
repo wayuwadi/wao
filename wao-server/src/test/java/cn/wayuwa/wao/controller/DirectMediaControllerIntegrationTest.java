@@ -436,4 +436,34 @@ class DirectMediaControllerIntegrationTest {
                 .get("data").get("events").get(0).get("data").get("seq").asLong();
         assertThat(inboxSeq).isEqualTo(sseSeq).isPositive();
     }
+
+    @Test
+    void presenceBroadcastsCallIdAndStartedAtOverSseAndClearsAfterEnd() throws Exception {
+        MvcResult bob = subscribe("bob");
+        long t0 = clock.millis();
+
+        MvcResult startedRes = mvc.perform(post("/api/conversations/{r}/media/presence", ROOM)
+                        .header("X-Test-Member", "alice")
+                        .contentType("application/json")
+                        .content(presenceBody("a1", true, false, false, true, "")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.callId").isString())
+                .andExpect(jsonPath("$.data.startedAt").value(t0))
+                .andReturn();
+        String callId = json.readTree(startedRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .get("data").get("callId").asText();
+
+        List<Sse> bobEvents = events(bob, "direct-media");
+        assertThat(bobEvents).hasSize(1);
+        JsonNode sseData = bobEvents.get(0).body(json).get("data");
+        assertThat(sseData.get("callId").asText()).isEqualTo(callId);
+        assertThat(sseData.get("startedAt").asLong()).isEqualTo(t0);
+
+        // 结束后状态快照与 SSE 均不再包含 callId
+        presence("alice", presenceBody("a1", false, false, false, false, ""), 200);
+        mvc.perform(get("/api/conversations/{r}/media/state", ROOM).header("X-Test-Member", "bob"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.callId").doesNotExist())
+                .andExpect(jsonPath("$.data.startedAt").doesNotExist());
+    }
 }

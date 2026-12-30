@@ -551,4 +551,248 @@ class DirectMediaSignalingServiceTest {
         assertThat(toBob.get("signalCursor").asLong()).isPositive();
         assertThat(sentTo("bob", "signal").get(0).body().get("data").get("seq").asLong()).isPositive();
     }
+
+    // --------------------------------------------------- direct-call-v1 lifecycle
+
+    private record CallWrite(String op, String initiator, String room, Long seq, String callId, String body, JsonNode meta) {}
+
+    private DirectMediaSignalingService newServiceWithCallRecorder(List<CallWrite> writes) {
+        ConversationService conv = mock(ConversationService.class);
+        java.util.concurrent.atomic.AtomicLong seqGen = new java.util.concurrent.atomic.AtomicLong(100);
+        when(conv.createDirectCallMessage(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            long seq = seqGen.incrementAndGet();
+            writes.add(new CallWrite("create", inv.getArgument(0), inv.getArgument(1), seq,
+                    inv.getArgument(2), inv.getArgument(3), json.readTree((String) inv.getArgument(4))));
+            return seq;
+        });
+        when(conv.updateDirectCallMessage(any(), any(), any(Long.class), any(), any())).thenAnswer(inv -> {
+            writes.add(new CallWrite("update", inv.getArgument(0), inv.getArgument(1), inv.getArgument(2),
+                    null, inv.getArgument(3), json.readTree((String) inv.getArgument(4))));
+            return true;
+        });
+        return new DirectMediaSignalingService(mapper, stream, DirectMediaProperties.defaults(), conv, json, clock);
+    }
+
+    @Test
+    void directCallCreatesOneMessageUpgradesInPlaceKeepsActiveOnCameraOffAndEndsWithDuration() {
+        List<CallWrite> writes = new ArrayList<>();
+        service = newServiceWithCallRecorder(writes);
+        long t0 = clock.millis();
+
+        // 1. 发起纯语音通话 -> 插入 1 条消息，SSE & REST 返回 callId / startedAt
+        DirectMediaStateDto started = service.presence("alice", ROOM, req("a1", false, false, true, true, null));
+        assertThat(started.callId()).isNotBlank();
+        assertThat(started.startedAt()).isEqualTo(t0);
+        String callId = started.callId();
+        JsonNode sseStarted = sentTo("bob", "state").get(0).body().get("data");
+        assertThat(sseStarted.get("callId").asText()).isEqualTo(callId);
+        assertThat(sseStarted.get("startedAt").asLong()).isEqualTo(t0);
+        assertThat(writes).hasSize(1);
+        assertThat(writes.get(0).op()).isEqualTo("create");
+        assertThat(writes.get(0).initiator()).isEqualTo("alice");
+        assertThat(writes.get(0).body()).isEqualTo("语音通话中");
+        assertThat(writes.get(0).meta().get("kind").asText()).isEqualTo("direct_call");
+        assertThat(writes.get(0).meta().get("version").asInt()).isEqualTo(1);
+        assertThat(writes.get(0).meta().get("callId").asText()).isEqualTo(callId);
+        assertThat(writes.get(0).meta().get("mode").asText()).isEqualTo("audio");
+        assertThat(writes.get(0).meta().get("status").asText()).isEqualTo("active");
+        assertThat(writes.get(0).meta().get("peerJoined").asBoolean()).isFalse();
+        assertThat(writes.get(0).meta().get("initiatorId").asText()).isEqualTo("alice");
+        long msgSeq = writes.get(0).seq();
+
+        // 2. 同模式心跳不重复写库
+        clock.advance(5_000);
+        service.presence("alice", ROOM, req("a1", false, false, true, true, null));
+        assertThat(writes).hasSize(1);
+
+        // 3. 对方加入（纯观看/接听） -> 原地更新同一条消息，peerJoined=true，不新增气泡
+        clock.advance(5_000);
+        DirectMediaStateDto joined = service.presence("bob", ROOM, req("b1", false, false, false, true, null));
+        assertThat(joined.callId()).isEqualTo(callId);
+        assertThat(writes).hasSize(2);
+        assertThat(writes.get(1).op()).isEqualTo("update");
+        assertThat(writes.get(1).seq()).isEqualTo(msgSeq);
+        assertThat(writes.get(1).meta().get("peerJoined").asBoolean()).isTrue();
+        assertThat(writes.get(1).meta().get("mode").asText()).isEqualTo("audio");
+
+        // 4. 升级视频通话 -> 原地更新为 video
+        clock.advance(5_000);
+        service.presence("alice", ROOM, req("a1", true, false, true, true, null));
+        assertThat(writes).hasSize(3);
+        assertThat(writes.get(2).op()).isEqualTo("update");
+        assertThat(writes.get(2).seq()).isEqualTo(msgSeq);
+        assertThat(writes.get(2).body()).isEqualTo("视频通话中");
+        assertThat(writes.get(2).meta().get("mode").asText()).isEqualTo("video");
+
+        // 5. PR #397 兼容：本端关摄像头切回纯语音（甚至静音仅 watching）绝不降级 mode，也不误结束通话
+        clock.advance(5_000);
+        DirectMediaStateDto camOff = service.presence("alice", ROOM, req("a1", false, false, false, true, null));
+        assertThat(camOff.callId()).isEqualTo(callId);
+        assertThat(writes).hasSize(3); // mode 不降级、peerJoined 未变，无多余写库
+
+        // 6. 双方持续保活后挂断（总时长 846s = 14:06） -> 原地定格 ended + 通话时长 14:06
+        for (int i = 0; i < 41; i++) {
+            clock.advance(20_000);
+            service.presence("alice", ROOM, req("a1", false, false, false, true, null));
+            service.presence("bob", ROOM, req("b1", false, false, false, true, null));
+        }
+        clock.advance(6_000);
+        service.presence("alice", ROOM, req("a1", false, false, false, false, null));
+        assertThat(writes).hasSize(3); // bob 仍在房内，不能提前结束
+        DirectMediaStateDto ended = service.presence("bob", ROOM, req("b1", false, false, false, false, null));
+        assertThat(ended.callId()).isNull();
+        assertThat(ended.startedAt()).isNull();
+        assertThat(writes).hasSize(4);
+        CallWrite endWrite = writes.get(3);
+        assertThat(endWrite.op()).isEqualTo("update");
+        assertThat(endWrite.seq()).isEqualTo(msgSeq);
+        assertThat(endWrite.body()).isEqualTo("通话时长 14:06");
+        assertThat(endWrite.meta().get("status").asText()).isEqualTo("ended");
+        assertThat(endWrite.meta().get("mode").asText()).isEqualTo("video");
+        assertThat(endWrite.meta().get("durationSec").asLong()).isEqualTo(846L);
+        assertThat(endWrite.meta().get("endedAt").asLong()).isEqualTo(t0 + 846_000L);
+        assertThat(endWrite.meta().get("peerJoined").asBoolean()).isTrue();
+    }
+
+    @Test
+    void directCallScreenUpgradeFormatsEndedBodyAsScreenShare() {
+        List<CallWrite> writes = new ArrayList<>();
+        service = newServiceWithCallRecorder(writes);
+        service.presence("alice", ROOM, req("a1", true, false, false, true, null));
+        clock.advance(3_000);
+        service.presence("bob", ROOM, req("b1", false, false, false, true, null));
+        clock.advance(5_000);
+        // 升级到共享屏幕
+        service.presence("alice", ROOM, req("a1", true, true, false, true, null));
+        assertThat(writes.get(writes.size() - 1).body()).isEqualTo("共享屏幕中");
+        assertThat(writes.get(writes.size() - 1).meta().get("mode").asText()).isEqualTo("screen");
+        // 停止共享仅留摄像头：绝不降级
+        clock.advance(10_000);
+        service.presence("alice", ROOM, req("a1", true, false, false, true, null));
+        for (int i = 0; i < 23; i++) {
+            clock.advance(20_000);
+            service.presence("alice", ROOM, req("a1", true, false, false, true, null));
+            service.presence("bob", ROOM, req("b1", false, false, false, true, null));
+        }
+        clock.advance(17_000); // total 495s = 08:15
+        service.presence("alice", ROOM, req("a1", false, false, false, false, null));
+        service.presence("bob", ROOM, req("b1", false, false, false, false, null));
+        CallWrite last = writes.get(writes.size() - 1);
+        assertThat(last.body()).isEqualTo("共享屏幕 08:15");
+        assertThat(last.meta().get("mode").asText()).isEqualTo("screen");
+        assertThat(last.meta().get("status").asText()).isEqualTo("ended");
+        assertThat(last.meta().get("durationSec").asLong()).isEqualTo(495L);
+    }
+
+    @Test
+    void directCallSoloCompanionOver5SecFormatsCompanionLabelAndUnder5SecIsCanceled() {
+        List<CallWrite> writes = new ArrayList<>();
+        service = newServiceWithCallRecorder(writes);
+
+        // 独自伴随视频 42s -> 伴随视频 00:42
+        service.presence("alice", ROOM, req("a1", true, false, false, true, null));
+        clock.advance(20_000);
+        service.presence("alice", ROOM, req("a1", true, false, false, true, null));
+        clock.advance(22_000);
+        service.presence("alice", ROOM, req("a1", false, false, false, false, null));
+        CallWrite soloVideo = writes.get(writes.size() - 1);
+        assertThat(soloVideo.body()).isEqualTo("伴随视频 00:42");
+        assertThat(soloVideo.meta().get("status").asText()).isEqualTo("ended");
+        assertThat(soloVideo.meta().get("peerJoined").asBoolean()).isFalse();
+
+        // 独自伴随语音 30s -> 伴随语音 00:30
+        writes.clear();
+        service.presence("alice", ROOM, req("a2", false, false, true, true, null));
+        clock.advance(20_000);
+        service.presence("alice", ROOM, req("a2", false, false, true, true, null));
+        clock.advance(10_000);
+        service.presence("alice", ROOM, req("a2", false, false, false, false, null));
+        CallWrite soloAudio = writes.get(writes.size() - 1);
+        assertThat(soloAudio.body()).isEqualTo("伴随语音 00:30");
+        assertThat(soloAudio.meta().get("status").asText()).isEqualTo("ended");
+
+        // 独自共享屏幕 70s -> 共享屏幕 01:10
+        writes.clear();
+        service.presence("alice", ROOM, req("a2b", false, true, false, true, null));
+        for (int i = 0; i < 3; i++) {
+            clock.advance(20_000);
+            service.presence("alice", ROOM, req("a2b", false, true, false, true, null));
+        }
+        clock.advance(10_000);
+        service.presence("alice", ROOM, req("a2b", false, false, false, false, null));
+        CallWrite soloScreen = writes.get(writes.size() - 1);
+        assertThat(soloScreen.body()).isEqualTo("共享屏幕 01:10");
+        assertThat(soloScreen.meta().get("status").asText()).isEqualTo("ended");
+        assertThat(soloScreen.meta().get("peerJoined").asBoolean()).isFalse();
+
+        // 独自发起 < 5s 挂断 -> status=canceled, body=已取消
+        writes.clear();
+        service.presence("alice", ROOM, req("a3", true, false, false, true, null));
+        clock.advance(4_000);
+        service.presence("alice", ROOM, req("a3", false, false, false, false, null));
+        CallWrite canceled = writes.get(writes.size() - 1);
+        assertThat(canceled.body()).isEqualTo("已取消");
+        assertThat(canceled.meta().get("status").asText()).isEqualTo("canceled");
+        assertThat(canceled.meta().get("durationSec").asLong()).isEqualTo(4L);
+        assertThat(canceled.meta().get("peerJoined").asBoolean()).isFalse();
+    }
+
+    @Test
+    void sweepExpiredFinalizesDirectCallMessageAndClearsStateCallId() {
+        List<CallWrite> writes = new ArrayList<>();
+        service = newServiceWithCallRecorder(writes);
+        long t0 = clock.millis();
+
+        DirectMediaStateDto started = service.presence("alice", ROOM, req("a1", true, false, false, true, null));
+        assertThat(started.callId()).isNotBlank();
+        assertThat(writes).hasSize(1);
+        long msgSeq = writes.get(0).seq();
+
+        clock.advance(31_000);
+        sent.clear();
+        service.sweepExpired();
+
+        assertThat(service.roomCount()).isZero();
+        assertThat(writes).hasSize(2);
+        CallWrite endWrite = writes.get(1);
+        assertThat(endWrite.op()).isEqualTo("update");
+        assertThat(endWrite.seq()).isEqualTo(msgSeq);
+        assertThat(endWrite.body()).isEqualTo("伴随视频 00:31");
+        assertThat(endWrite.meta().get("status").asText()).isEqualTo("ended");
+        assertThat(endWrite.meta().get("endedAt").asLong()).isEqualTo(t0 + 31_000L);
+        assertThat(endWrite.meta().get("durationSec").asLong()).isEqualTo(31L);
+        assertThat(sentTo("bob", "state").get(0).body().get("data").has("callId")).isFalse();
+        assertThat(service.state("bob", ROOM).callId()).isNull();
+    }
+
+    @Test
+    void conversationServicePersistsAndBroadcastsMessageUpdatedForDirectCall() {
+        List<Object> published = new ArrayList<>();
+        ConversationService realConv = new ConversationService(mapper, null, null, null, published::add);
+        when(mapper.access(ROOM, "alice")).thenReturn(new Access(0L, 10L, "alice", true, false, "direct", false));
+        when(mapper.sent(ROOM, "alice", "dcall-call-uuid-1")).thenReturn(null);
+        when(mapper.updateMemberMessageBodyAndMeta(eq(ROOM), eq(11L), eq("alice"), eq("通话时长 01:05"), any()))
+                .thenReturn(1);
+
+        long seq = realConv.createDirectCallMessage("alice", ROOM, "call-uuid-1", "视频通话中", "{\"kind\":\"direct_call\"}");
+        assertThat(seq).isEqualTo(11L);
+        verify(mapper).insertWithMeta(eq(ROOM), eq(11L), eq("alice"), eq("dcall-call-uuid-1"), eq("视频通话中"), any());
+        assertThat(published).anySatisfy(ev -> {
+            assertThat(ev).isInstanceOf(ConversationMessageUpdatedEvent.class);
+            ConversationMessageUpdatedEvent updated = (ConversationMessageUpdatedEvent) ev;
+            assertThat(updated.roomId()).isEqualTo(ROOM);
+            assertThat(updated.seqs()).containsExactly(11L);
+            assertThat(updated.action()).isEqualTo("direct_call");
+        });
+
+        published.clear();
+        boolean ok = realConv.updateDirectCallMessage("alice", ROOM, 11L, "通话时长 01:05", "{\"kind\":\"direct_call\",\"status\":\"ended\"}");
+        assertThat(ok).isTrue();
+        verify(mapper).updateMemberMessageBodyAndMeta(eq(ROOM), eq(11L), eq("alice"), eq("通话时长 01:05"), any());
+        assertThat(published).singleElement().isInstanceOfSatisfying(ConversationMessageUpdatedEvent.class, updated -> {
+            assertThat(updated.roomId()).isEqualTo(ROOM);
+            assertThat(updated.seqs()).containsExactly(11L);
+            assertThat(updated.action()).isEqualTo("direct_call");
+        });
+    }
 }

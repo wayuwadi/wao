@@ -210,7 +210,14 @@ describe('useDirectMedia · 双人私聊伴随媒体', () => {
     const store = useDirectMedia()
     store.attachSurface(ROOM, PEER)
     await settle(2)
-    expect(store.peerInvite(ROOM)).toEqual({ camera: true, screen: false })
+    expect(store.peerInvite(ROOM)).toEqual({
+      audio: false,
+      camera: true,
+      screen: false,
+      mode: 'video',
+      callId: null,
+      startedAt: null,
+    })
     expect(media.getUserMedia).not.toHaveBeenCalled()
     store.handleEvent({
       roomId: ROOM,
@@ -232,7 +239,14 @@ describe('useDirectMedia · 双人私聊伴随媒体', () => {
     expect(FakePeerConnection.instances).toHaveLength(1)
     expect(FakePeerConnection.instances[0]!.config.iceServers).toEqual([{ urls: 'stun:stun.example.com:3478' }])
     expect(media.getUserMedia).not.toHaveBeenCalled()
-    expect(store.peerInvite(ROOM)).toEqual({ camera: false, screen: false })
+    expect(store.peerInvite(ROOM)).toEqual({
+      audio: false,
+      camera: false,
+      screen: false,
+      mode: null,
+      callId: null,
+      startedAt: null,
+    })
   })
 
   it('用户点击开麦才申请麦克风（AEC/NS/AGC），静音走 replaceTrack(null) 不重协商', async () => {

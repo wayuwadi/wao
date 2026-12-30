@@ -701,6 +701,18 @@ public interface ConversationMapper {
         """)
     void insertWithMeta(String room, long seq, String me, String nonce, String body, String metaJson);
 
+    @Update("""
+        UPDATE im_message
+        SET body=#{body}, meta_json=#{metaJson}, revision=revision+1
+        WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{senderId} AND NOT recalled
+        """)
+    int updateMemberMessageBodyAndMeta(
+            @Param("room") String room,
+            @Param("seq") long seq,
+            @Param("senderId") String senderId,
+            @Param("body") String body,
+            @Param("metaJson") String metaJson);
+
     record OwnEditState(String richBody, int nextAttachmentIdx) {}
 
     @Select("SELECT rich_body, next_attachment_idx FROM im_message WHERE room_id=#{room} AND seq=#{seq} AND sender_id=#{me} AND NOT recalled AND NOT deleted")
