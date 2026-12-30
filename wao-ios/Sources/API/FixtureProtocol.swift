@@ -151,6 +151,117 @@ final class FixtureProtocol: URLProtocol {
     private static let chatTyping = ProcessInfo.processInfo.arguments.contains("-chatTyping")
     private static let chatRichTextMd = ProcessInfo.processInfo.arguments.contains("-chatRichTextMd")
     private static let directCallFixture = ProcessInfo.processInfo.arguments.contains("-directCall")
+    private static let chatBranchFixture = ProcessInfo.processInfo.arguments.contains("-chatBranch")
+    private static var chatBranchMessages: [Object] = [
+        [
+            "seq": 1, "senderId": "demo", "author": "阿林",
+            "body": "@娃哥（分身） 帮我梳理一下聊天分支回复的 L3 验收要点",
+            "createdAt": "2026-12-30T17:10:00", "revision": 0, "recalled": false
+        ],
+        [
+            "seq": 2, "senderId": "bot:gbot_branch_twin", "author": "娃哥（分身）",
+            "body": "### 聊天「分支回复」核心要点\n- **白底青边分身卡**：保留顶部标识、Markdown 排版与「复制 / 转小记」。\n- **纯净分支上下文**：深入追问收口至独立分支页，默认免重复 @ 自动续聊。",
+            "createdAt": "2026-12-30T17:11:00", "revision": 2, "recalled": false,
+            "meta": [
+                "kind": "orca_twin",
+                "state": "succeeded",
+                "dispatchId": "disp_branch_root_2",
+                "groupBotId": "gbot_branch_twin",
+                "orcaBotId": "bot_dev_1",
+                "botName": "娃哥（分身）",
+                "ownerMemberId": "demo",
+                "requesterId": "demo",
+                "targetSeq": 1,
+                "charCount": 96,
+                "collapsible": false
+            ] as Object,
+            "threadSummary": [
+                "rootSeq": 2,
+                "replyCount": 4,
+                "participantNames": ["娃哥（分身）", "阿林"],
+                "latestReplyAt": "2026-12-30T17:18:00Z",
+                "boundTwinBotId": "gbot_branch_twin",
+                "boundTwinName": "娃哥（分身）",
+                "boundAi": false,
+                "generating": false
+            ] as Object
+        ],
+        [
+            "seq": 3, "senderId": "peer", "author": "小雨",
+            "body": "这版交互很干净，顺便看下生成中呼吸态和纯人工讨论模式。",
+            "createdAt": "2026-12-30T17:16:00", "revision": 0, "recalled": false,
+            "threadSummary": [
+                "rootSeq": 3,
+                "replyCount": 2,
+                "participantNames": ["娃哥（分身）", "小雨"],
+                "latestReplyAt": "2026-12-30T17:19:00Z",
+                "boundTwinBotId": "gbot_branch_twin",
+                "boundTwinName": "娃哥（分身）",
+                "boundAi": false,
+                "generating": true
+            ] as Object
+        ],
+        [
+            "seq": 4, "senderId": "demo", "author": "阿林",
+            "body": "好的，纯人工分支我也一并核对完成。",
+            "createdAt": "2026-12-30T17:19:00", "revision": 0, "recalled": false
+        ]
+    ]
+    private static var chatBranchThreadRepliesByRoot: [Int: [Object]] = [
+        2: [
+            [
+                "seq": 101, "senderId": "demo", "author": "阿林",
+                "body": "SSE 增量推送回来后，主聊天的汇总胶囊和当前分支页都会原地刷新吗？",
+                "createdAt": "2026-12-30T17:12:00", "revision": 0, "recalled": false,
+                "threadRootSeq": 2
+            ],
+            [
+                "seq": 102, "senderId": "bot:gbot_branch_twin", "author": "娃哥（分身）",
+                "body": "是的，双路实时同步且自动去重：\n- **主聊天流**：汇总胶囊会原地刷新回复人数、条数与生成状态。\n- **分支详情页**：新回复实时合入当前分支流，无需手动下拉刷新。",
+                "createdAt": "2026-12-30T17:13:00", "revision": 2, "recalled": false,
+                "threadRootSeq": 2,
+                "meta": [
+                    "kind": "orca_twin",
+                    "state": "succeeded",
+                    "dispatchId": "disp_branch_reply_102",
+                    "groupBotId": "gbot_branch_twin",
+                    "orcaBotId": "bot_dev_1",
+                    "botName": "娃哥（分身）",
+                    "ownerMemberId": "demo",
+                    "requesterId": "demo",
+                    "targetSeq": 101,
+                    "charCount": 112,
+                    "collapsible": false
+                ] as Object
+            ],
+            [
+                "seq": 103, "senderId": "peer", "author": "小雨",
+                "body": "如果我们在分支里只想自己先讨论两句，不想每次发消息都唤醒分身怎么办？",
+                "createdAt": "2026-12-30T17:15:00", "revision": 0, "recalled": false,
+                "threadRootSeq": 2
+            ],
+            [
+                "seq": 104, "senderId": "bot:wao-ai", "author": "WAO AI",
+                "body": "点击底部输入框上方的 **仅人工讨论** 即可一键切换，切换后本分支发言仅作人工交流，不会自动唤醒分身或 AI。",
+                "createdAt": "2026-12-30T17:18:00", "revision": 2, "recalled": false,
+                "threadRootSeq": 2
+            ]
+        ],
+        3: [
+            [
+                "seq": 201, "senderId": "peer", "author": "小雨",
+                "body": "正在生成状态在浅色模式下要保持克制柔和，并且遵循系统的减少动态效果设置。",
+                "createdAt": "2026-12-30T17:17:00", "revision": 0, "recalled": false,
+                "threadRootSeq": 3
+            ],
+            [
+                "seq": 202, "senderId": "demo", "author": "阿林",
+                "body": "收到，已经接入 Reduce Motion 开关，关闭动效时保持静止高亮状态。",
+                "createdAt": "2026-12-30T17:18:00", "revision": 0, "recalled": false,
+                "threadRootSeq": 3
+            ]
+        ]
+    ]
     private static let directCallScene: String = {
         let args = ProcessInfo.processInfo.arguments
         if let idx = args.firstIndex(of: "-directCallScene"), idx + 1 < args.count {
@@ -514,14 +625,14 @@ final class FixtureProtocol: URLProtocol {
         ]
         return (msgs, convs)
     }()
-    private static var messages: [Object] = directCallFixture ? directCallMessages : (chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
+    private static var messages: [Object] = chatBranchFixture ? chatBranchMessages : (directCallFixture ? directCallMessages : (chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
          "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
-    ]))))
+    ])))))
     private static var deletedSeqsByRoom: [String: Set<Int>] = [:]
     private static let quoteDeletedFixture = ProcessInfo.processInfo.arguments.contains("-quoteDeleted")
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
@@ -991,7 +1102,7 @@ final class FixtureProtocol: URLProtocol {
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture || chatRichTextMd || directCallFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture || chatRichTextMd || directCallFixture || chatBranchFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
@@ -1677,6 +1788,27 @@ final class FixtureProtocol: URLProtocol {
         case ("GET", "/api/conversations/group/bots"):
             return (200, groupOrcaTwin ? groupBotsFixture : [])
         case ("GET", "/api/conversations/chat/bots"):
+            if chatBranchFixture {
+                return (200, [[
+                    "id": "gbot_branch_twin",
+                    "name": "娃哥（分身）",
+                    "description": "Orca 数字分身 · 分支续聊",
+                    "avatarColor": "#14748a",
+                    "avatarVersion": 0,
+                    "botKind": "orca_twin",
+                    "ownerMemberId": "demo",
+                    "ownerName": "阿林",
+                    "orcaBotId": "bot_dev_1",
+                    "preferredNodeId": "mac_home_1111",
+                    "preferredNodeLabel": "Home-Mac",
+                    "invokePolicy": "all_members",
+                    "allowedMemberIds": [],
+                    "paused": false,
+                    "online": true,
+                    "onlineState": "online",
+                    "canInvoke": true
+                ] as Object])
+            }
             guard directOrcaTwin else { return (200, [] as [Object]) }
             if directOrcaTwinScene == "empty" {
                 return (200, [
@@ -1791,6 +1923,38 @@ final class FixtureProtocol: URLProtocol {
             let attachments: [Object] = chatPhotos ? [["seq":3, "idx":1, "fileName":"sample.png", "mediaType":"image/png"]] : []
             return (200, ["messages":messages,"attachments":attachments, "reactions":reactions, "conversions":orcaConversions])
         case ("POST", "/api/conversations/chat/messages"):
+            if let rootSeq = (json["threadRootSeq"] as? Int) ?? (json["threadRootSeq"] as? NSNumber)?.intValue, rootSeq > 0 {
+                guard let text = json["body"] as? String, let nonce = json["nonce"] as? String else { return (400, NSNull()) }
+                var list = chatBranchThreadRepliesByRoot[rootSeq] ?? []
+                if let existing = list.first(where: { ($0["nonce"] as? String) == nonce }), let existingSeq = existing["seq"] as? Int {
+                    return (200, existingSeq)
+                }
+                let nextSeq = max((list.compactMap { $0["seq"] as? Int }.max() ?? (rootSeq * 100)) + 1, 300)
+                let newMsg: Object = [
+                    "seq": nextSeq, "senderId": "demo", "author": "阿林",
+                    "body": text, "createdAt": "2026-12-30T17:22:00",
+                    "revision": 0, "recalled": false, "nonce": nonce,
+                    "threadRootSeq": rootSeq
+                ]
+                list.append(newMsg)
+                chatBranchThreadRepliesByRoot[rootSeq] = list
+                if let rootIdx = messages.firstIndex(where: { ($0["seq"] as? Int) == rootSeq }) {
+                    var summary = (messages[rootIdx]["threadSummary"] as? Object) ?? [
+                        "rootSeq": rootSeq,
+                        "replyCount": 0,
+                        "participantNames": [] as [String],
+                        "boundAi": false,
+                        "generating": false
+                    ]
+                    summary["replyCount"] = list.count
+                    var names = (summary["participantNames"] as? [String]) ?? []
+                    if !names.contains("阿林") { names.append("阿林") }
+                    summary["participantNames"] = names
+                    summary["latestReplyAt"] = "2026-12-30T17:22:00Z"
+                    messages[rootIdx]["threadSummary"] = summary
+                }
+                return (200, nextSeq)
+            }
             if let old = messages.first(where: { $0["nonce"] as? String == json["nonce"] as? String }) {
                 return (200, old["seq"]!)
             }
@@ -2033,6 +2197,32 @@ final class FixtureProtocol: URLProtocol {
                 groupBotsFixture.removeAll { ($0["id"] as? String) == botId }
             }
             return (200, NSNull())
+        }
+        if method == "GET",
+           let match = path.wholeMatch(of: #/^\/api\/conversations\/([^\/]+)\/threads\/(\d+)\/messages$/#),
+           let rootSeq = Int(match.2) {
+            guard let rootMsg = messages.first(where: { ($0["seq"] as? Int) == rootSeq }) else {
+                return (404, NSNull())
+            }
+            let replies = chatBranchThreadRepliesByRoot[rootSeq] ?? []
+            let originSeq = ((rootMsg["meta"] as? Object)?["targetSeq"] as? Int) ?? (rootMsg["replySeq"] as? Int)
+            let originMsg: Any = originSeq.flatMap { target in messages.first(where: { ($0["seq"] as? Int) == target }) } ?? NSNull()
+            let summaryObj: Any = rootMsg["threadSummary"] ?? [
+                "rootSeq": rootSeq,
+                "replyCount": replies.count,
+                "participantNames": [] as [String],
+                "boundTwinBotId": NSNull(),
+                "boundTwinName": NSNull(),
+                "boundAi": false,
+                "generating": false
+            ] as Object
+            return (200, [
+                "rootMessage": rootMsg,
+                "originQuestion": originMsg,
+                "messages": replies,
+                "hasMore": false,
+                "threadSummary": summaryObj
+            ] as Object)
         }
         if method == "POST",
            let match = path.wholeMatch(of: #/^\/api\/conversations\/([A-Za-z0-9_.:-]+)\/messages\/delete$/#) {

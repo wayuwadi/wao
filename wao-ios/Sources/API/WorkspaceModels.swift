@@ -316,11 +316,14 @@ struct Message: Identifiable, Codable, Equatable {
     var replySeq: Int?
     var meta: MessageMeta? = nil
     var quoteDeleted: Bool? = nil
+    var threadSummary: MessageThreadSummary? = nil
+    var threadRootSeq: Int? = nil
 
     private enum CodingKeys: String, CodingKey {
         case seq, senderId, author, body, createdAt, richBody
         case quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce
         case recalled, revision, taskCommentMention, replySeq, meta, quoteDeleted
+        case threadSummary, threadRootSeq
         case metaJson, meta_json
     }
 
@@ -344,12 +347,18 @@ struct Message: Identifiable, Codable, Equatable {
         try container.encodeIfPresent(replySeq, forKey: .replySeq)
         try container.encodeIfPresent(meta, forKey: .meta)
         try container.encodeIfPresent(quoteDeleted, forKey: .quoteDeleted)
+        try container.encodeIfPresent(threadSummary, forKey: .threadSummary)
+        try container.encodeIfPresent(threadRootSeq, forKey: .threadRootSeq)
     }
 
     var id: Int { seq }
     var isQuoteDeleted: Bool { quoteDeleted == true }
     var isOrcaTwinMessage: Bool { meta?.kind == "orca_twin" }
     var isOrcaTwinNotice: Bool { meta?.kind == "orca_twin_notice" }
+    var isAiAnswerMessage: Bool {
+        senderId == "bot:wao-ai" || meta?.kind == "ai_answer" || meta?.kind == "chat_ai"
+    }
+    var isAssistantCardMessage: Bool { isOrcaTwinMessage || isAiAnswerMessage }
     var directCallRecord: DirectCallRecord? { meta?.directCallRecord() }
     var isDirectCallMessage: Bool { directCallRecord != nil }
     var copyableText: String { directCallRecord?.copyText ?? body }
@@ -419,6 +428,19 @@ extension Message {
         replySeq = (try? container.decodeIfPresent(Int.self, forKey: .replySeq)) ?? nil
         meta = Self.decodeMeta(from: container)
         quoteDeleted = (try? container.decodeIfPresent(Bool.self, forKey: .quoteDeleted)) ?? nil
+        var decodedSummary = (try? container.decodeIfPresent(MessageThreadSummary.self, forKey: .threadSummary)) ?? nil
+        if var summary = decodedSummary, summary.rootSeq <= 0 {
+            summary.rootSeq = seq
+            decodedSummary = summary
+        }
+        threadSummary = decodedSummary
+        if let rootSeqInt = try? container.decodeIfPresent(Int.self, forKey: .threadRootSeq) {
+            threadRootSeq = rootSeqInt
+        } else if let rootSeqInt64 = try? container.decodeIfPresent(Int64.self, forKey: .threadRootSeq) {
+            threadRootSeq = Int(rootSeqInt64)
+        } else {
+            threadRootSeq = nil
+        }
     }
 }
 
@@ -682,6 +704,20 @@ struct Timeline: Codable, Equatable {
         return changed
     }
 
+    @discardableResult
+    mutating func applyThreadSummary(_ event: ThreadSummaryEvent) -> Bool {
+        let targetSeq = event.rootSeq > 0 ? event.rootSeq : event.threadSummary.rootSeq
+        guard targetSeq > 0,
+              let index = messages.firstIndex(where: { $0.seq == targetSeq }) else {
+            return false
+        }
+        var summary = event.threadSummary
+        if summary.rootSeq <= 0 { summary.rootSeq = targetSeq }
+        guard messages[index].threadSummary != summary else { return false }
+        messages[index].threadSummary = summary
+        return true
+    }
+
     mutating func setReaction(_ value: Reaction, active: Bool) {
         guard messages.contains(where: { $0.seq == value.seq && !$0.recalled }) else { return }
         reactions[value.seq, default: []].removeAll { $0 == value }
@@ -850,7 +886,14 @@ struct Timeline: Codable, Equatable {
         hasConversions: Bool
     ) {
         for message in incoming {
-            if let old = byID[message.seq], old.revision > message.revision { continue }
+            if let old = byID[message.seq], old.revision > message.revision {
+                if let incomingSummary = message.threadSummary, old.threadSummary != incomingSummary {
+                    var patched = old
+                    patched.threadSummary = incomingSummary
+                    byID[message.seq] = patched
+                }
+                continue
+            }
             byID[message.seq] = message
             reactions[message.seq] = message.recalled ? [] : responses[message.seq] ?? []
             if hasConversions {

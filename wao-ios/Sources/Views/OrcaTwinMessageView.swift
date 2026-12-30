@@ -3,10 +3,15 @@ import SwiftUI
 import UIKit
 
 enum OrcaTwinPalette {
-    static let cardBorder = Color(red: 218/255, green: 223/255, blue: 236/255)
-    static let subtleBorder = Color(red: 229/255, green: 231/255, blue: 235/255)
-    static let bubbleBorder = Color(red: 235/255, green: 237/255, blue: 240/255)
-    static let runningBorder = Color(red: 212/255, green: 220/255, blue: 242/255)
+    // Signature WAO cyan tokens aligned with wao-web tokens.css (--wao-conv-orca-*)
+    static let cyanInk = Color(red: 20/255, green: 116/255, blue: 138/255)      // #14748A (5.30:1 on white)
+    static let cyanFill = Color(red: 231/255, green: 245/255, blue: 248/255)    // #E7F5F8
+    static let cyanBorder = Color(red: 188/255, green: 226/255, blue: 235/255)  // #BCE2EB
+    static let cyanFooterBg = Color(red: 245/255, green: 251/255, blue: 252/255) // #F5FBFC
+    static let cardBorder = cyanBorder
+    static let subtleBorder = Color(red: 226/255, green: 232/255, blue: 240/255)
+    static let bubbleBorder = Color(red: 232/255, green: 238/255, blue: 242/255)
+    static let runningBorder = cyanBorder
     static let warnBorder = Color(red: 240/255, green: 213/255, blue: 168/255)
     static let warnTint = Color(red: 168/255, green: 98/255, blue: 12/255)
     static let warnBg = Color(red: 255/255, green: 249/255, blue: 236/255)
@@ -14,13 +19,28 @@ enum OrcaTwinPalette {
     static let failTint = Color(red: 185/255, green: 45/255, blue: 45/255)
     static let failBg = Color(red: 254/255, green: 245/255, blue: 245/255)
     static let noticeBg = Color(red: 242/255, green: 243/255, blue: 245/255)
-    static let noticeInk = Color(red: 107/255, green: 114/255, blue: 128/255)
-    static let chipBg = Color(red: 245/255, green: 246/255, blue: 248/255)
+    static let noticeInk = Color(red: 82/255, green: 92/255, blue: 106/255)
+    static let chipBg = Color(red: 246/255, green: 248/255, blue: 250/255)
+    static let codeBg = Color(red: 244/255, green: 246/255, blue: 249/255)
     static let onlineGreen = Color(red: 34/255, green: 197/255, blue: 94/255)
     static let offlineGray = Color(red: 156/255, green: 163/255, blue: 175/255)
     static let ink = Color(red: 31/255, green: 35/255, blue: 41/255)
-    static let secondaryInk = Color(red: 82/255, green: 88/255, blue: 102/255)
-    static let mutedInk = Color(red: 134/255, green: 141/255, blue: 153/255)
+    static let secondaryInk = Color(red: 71/255, green: 85/255, blue: 105/255)  // #475569 (7.58:1 on white)
+    static let mutedInk = Color(red: 94/255, green: 108/255, blue: 124/255)     // #5E6C7C (5.30:1 on white)
+}
+
+enum AssistantCardBadgeKind: Equatable {
+    case twin
+    case ai
+
+    var label: String {
+        switch self {
+        case .twin: return "分身"
+        case .ai: return "AI"
+        }
+    }
+
+    var systemImage: String { "sparkles" }
 }
 
 /// 极轻灰色单行系统提示：未授权成员 @ 分身（零派发，不打扰群主与主人）。
@@ -48,11 +68,13 @@ struct OrcaTwinNoticeRow: View {
     }
 }
 
-/// 原生群聊 Orca 数字分身消息视图（单层外框，无卡片套卡片）。
+/// 原生 ✨分身 / ✨AI 白底青边旗舰卡片视图（单层外框，保留顶部标识、Markdown、复制/转小记，底栏升级为「纯净上下文 · 分支回复」）。
 struct OrcaTwinMessageView: View {
     let seq: Int
     let bodyText: String
     let meta: MessageMeta
+    var badgeKind: AssistantCardBadgeKind = .twin
+    var inThreadContext: Bool = false
     let canOperate: Bool
     let viewerId: String
     let busy: Bool
@@ -61,7 +83,7 @@ struct OrcaTwinMessageView: View {
     let onRetry: (String) -> Void
     let onCopy: () -> Void
     let onSaveNote: () -> Void
-    let onFollowup: () -> Void
+    let onBranchReply: () -> Void
 
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -90,7 +112,7 @@ struct OrcaTwinMessageView: View {
         } else if isCollapsible {
             collapsibleCard
         } else {
-            shortBubble
+            shortCard
         }
     }
 
@@ -160,12 +182,12 @@ struct OrcaTwinMessageView: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
-        .background(bgColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(bgColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(borderColor, lineWidth: 0.9)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(borderColor, lineWidth: 1)
         }
-        .frame(maxWidth: 308, alignment: .leading)
+        .frame(maxWidth: 306, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("twinStatus-\(seq)")
     }
@@ -189,22 +211,56 @@ struct OrcaTwinMessageView: View {
         }
     }
 
-    // MARK: - 2. >300 字结构化可折叠线框成果卡（单层白底细边框，无嵌套套壳）
+    // MARK: - Top ✨分身 / ✨AI Badge Bar
+
+    private func cardTopBadgeBar(showCharCount: Bool) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 3.5) {
+                Image(systemName: badgeKind.systemImage)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(badgeKind.label)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(OrcaTwinPalette.cyanInk)
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 2.5)
+            .background(OrcaTwinPalette.cyanFill, in: Capsule())
+            .overlay {
+                Capsule().stroke(OrcaTwinPalette.cyanBorder, lineWidth: 0.75)
+            }
+            .accessibilityIdentifier("assistantCardBadge-\(seq)")
+
+            if let node = meta.nodeLabel?.trimmed, !node.isEmpty, badgeKind == .twin {
+                Text(node)
+                    .font(.caption2)
+                    .foregroundStyle(OrcaTwinPalette.mutedInk)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            if showCharCount {
+                Text("共 \(charCount) 字")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(OrcaTwinPalette.mutedInk)
+                    .fixedSize()
+            }
+        }
+    }
+
+    // MARK: - 2. >300 字结构化可折叠白底青边成果卡
 
     private var collapsibleCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(cardTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OrcaTwinPalette.ink)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("共 \(charCount) 字")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(OrcaTwinPalette.mutedInk)
-                        .fixedSize()
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                cardTopBadgeBar(showCharCount: true)
+
+                Text(cardTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(OrcaTwinPalette.ink)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
                 if let summary = cardSummary, !expanded {
                     Text(summary)
                         .font(.caption)
@@ -218,7 +274,7 @@ struct OrcaTwinMessageView: View {
             .padding(.bottom, 9)
 
             Divider()
-                .background(OrcaTwinPalette.bubbleBorder)
+                .overlay(OrcaTwinPalette.cyanBorder.opacity(0.65))
 
             ZStack(alignment: .bottom) {
                 OrcaTwinMarkdownView(markdown: previewBody, linksEnabled: linksEnabled)
@@ -228,7 +284,7 @@ struct OrcaTwinMessageView: View {
 
                 if !expanded {
                     LinearGradient(
-                        colors: [Color.white.opacity(0), Color.white.opacity(0.94)],
+                        colors: [Color.white.opacity(0), Color.white.opacity(0.95)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -237,83 +293,139 @@ struct OrcaTwinMessageView: View {
                 }
             }
 
-            Divider()
-                .background(OrcaTwinPalette.bubbleBorder)
-
-            VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         expanded.toggle()
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(expanded ? "收起" : "展开全文（共 \(charCount) 字）")
+                        Text(expanded ? "收起" : "展开全文")
                             .font(.caption.weight(.semibold))
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .font(.caption2.weight(.semibold))
                     }
-                    .foregroundStyle(Color.wao)
-                    .padding(.horizontal, 10)
+                    .foregroundStyle(OrcaTwinPalette.cyanInk)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(Color.wao.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(OrcaTwinPalette.cyanFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color.wao.opacity(0.24), lineWidth: 0.8)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(OrcaTwinPalette.cyanBorder, lineWidth: 0.75)
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("twinExpand-\(seq)")
 
-                actionChipsRow
+                Spacer(minLength: 4)
+
+                utilityChipsRow
             }
             .padding(.horizontal, 13)
-            .padding(.vertical, 9)
+            .padding(.bottom, 9)
+
+            if !inThreadContext {
+                branchCardFooter
+            }
         }
         .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(OrcaTwinPalette.cardBorder, lineWidth: 1)
+                .stroke(OrcaTwinPalette.cyanBorder, lineWidth: 1)
         }
-        .frame(maxWidth: 304, alignment: .leading)
+        .frame(maxWidth: 306, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("twinCard-\(seq)")
     }
 
-    // MARK: - 3. ≤300 字标准群消息气泡（无多余卡片套壳）
+    // MARK: - 3. ≤300 字标准白底青边 ✨分身 / ✨AI 卡片
 
-    private var shortBubble: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            OrcaTwinMarkdownView(markdown: bodyText, linksEnabled: linksEnabled)
+    private var shortCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                cardTopBadgeBar(showCharCount: false)
 
-            Divider()
-                .background(OrcaTwinPalette.bubbleBorder)
+                OrcaTwinMarkdownView(markdown: bodyText, linksEnabled: linksEnabled)
 
-            VStack(alignment: .leading, spacing: 6) {
-                if meta.autoFollowup == true {
-                    Text("已自动继承上下文")
-                        .font(.caption2)
-                        .foregroundStyle(OrcaTwinPalette.mutedInk)
+                HStack(spacing: 6) {
+                    utilityChipsRow
+                    Spacer(minLength: 0)
                 }
-                actionChipsRow
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 13)
+            .padding(.top, 10)
+            .padding(.bottom, 9)
+
+            if !inThreadContext {
+                branchCardFooter
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(OrcaTwinPalette.bubbleBorder, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(OrcaTwinPalette.cyanBorder, lineWidth: 1)
         }
-        .frame(maxWidth: 300, alignment: .leading)
+        .frame(maxWidth: 306, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("twinShort-\(seq)")
     }
 
-    private var actionChipsRow: some View {
+    // MARK: - Footer Utility Chips & Branch Reply Strip
+
+    private var utilityChipsRow: some View {
         HStack(spacing: 6) {
             chipButton(title: "复制", systemImage: "doc.on.doc", id: "twinCopy-\(seq)", action: onCopy)
             chipButton(title: "转小记", systemImage: "note.text", id: "twinNote-\(seq)", action: onSaveNote)
-            chipButton(title: "引用追问", systemImage: "arrowshape.turn.up.left", id: "twinFollowup-\(seq)", action: onFollowup)
+        }
+    }
+
+    private var branchCardFooter: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(OrcaTwinPalette.cyanBorder.opacity(0.65))
+                .frame(height: 0.75)
+
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "leaf")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(OrcaTwinPalette.cyanInk.opacity(0.85))
+                    Text("分支纯净上下文")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(OrcaTwinPalette.mutedInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                }
+                .accessibilityIdentifier("twinContextCue-\(seq)")
+
+                Spacer(minLength: 6)
+
+                Button(action: onBranchReply) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.branch")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("分支回复")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(OrcaTwinPalette.cyanInk)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(OrcaTwinPalette.cyanFill, in: Capsule())
+                    .overlay {
+                        Capsule().stroke(OrcaTwinPalette.cyanBorder, lineWidth: 0.85)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("分支回复")
+                .accessibilityIdentifier("twinBranchReply-\(seq)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(OrcaTwinPalette.cyanFooterBg)
         }
     }
 
@@ -346,20 +458,20 @@ private struct OrcaTwinPulseDot: View {
 
     var body: some View {
         Circle()
-            .fill(Color.wao)
+            .fill(OrcaTwinPalette.cyanInk)
             .frame(width: 8, height: 8)
             .scaleEffect(pulsing ? 0.78 : 1.0)
             .opacity(pulsing ? 0.38 : 1.0)
             .onAppear {
                 guard animate else { return }
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) {
                     pulsing = true
                 }
             }
     }
 }
 
-/// 轻量结构化 Markdown 渲染器（浅色克制排版，零 WebView 开销）。
+/// 轻量结构化 Markdown 渲染器（浅色克制排版，支持标题/列表/引用/代码块，零 WebView 开销）。
 struct OrcaTwinMarkdownView: View {
     let markdown: String
     var linksEnabled: Bool = true
@@ -369,6 +481,7 @@ struct OrcaTwinMarkdownView: View {
         case bullet(id: Int, text: String)
         case ordered(id: Int, marker: String, text: String)
         case quote(id: Int, text: String)
+        case codeBlock(id: Int, code: String)
         case paragraph(id: Int, text: String)
 
         var id: Int {
@@ -377,6 +490,7 @@ struct OrcaTwinMarkdownView: View {
                  .bullet(let id, _),
                  .ordered(let id, _, _),
                  .quote(let id, _),
+                 .codeBlock(let id, _),
                  .paragraph(let id, _):
                 return id
             }
@@ -390,9 +504,34 @@ struct OrcaTwinMarkdownView: View {
             .components(separatedBy: "\n")
         var result: [Block] = []
         var nextId = 0
+        var inCodeFence = false
+        var codeLines: [String] = []
+
+        func flushCode() {
+            let joined = codeLines.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if !joined.isEmpty {
+                result.append(.codeBlock(id: nextId, code: joined))
+                nextId += 1
+            }
+            codeLines.removeAll()
+        }
+
         for raw in lines {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("```") { continue }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                if inCodeFence {
+                    flushCode()
+                    inCodeFence = false
+                } else {
+                    inCodeFence = true
+                }
+                continue
+            }
+            if inCodeFence {
+                codeLines.append(raw)
+                continue
+            }
+            if trimmed.isEmpty { continue }
             if let heading = trimmed.prefixMatch(of: #/^(#{1,4})\s+(.+)$/#) {
                 result.append(.heading(id: nextId, level: heading.1.count, text: String(heading.2)))
             } else if let bullet = trimmed.prefixMatch(of: #/^[-*+•]\s+(.+)$/#) {
@@ -406,6 +545,9 @@ struct OrcaTwinMarkdownView: View {
                 result.append(.paragraph(id: nextId, text: trimmed))
             }
             nextId += 1
+        }
+        if inCodeFence {
+            flushCode()
         }
         return result
     }
@@ -426,7 +568,7 @@ struct OrcaTwinMarkdownView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 5.5) {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
@@ -438,7 +580,7 @@ struct OrcaTwinMarkdownView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("•")
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(OrcaTwinPalette.mutedInk)
+                            .foregroundStyle(OrcaTwinPalette.cyanInk)
                         Text(inline(text))
                             .font(.footnote)
                             .foregroundStyle(OrcaTwinPalette.ink)
@@ -463,8 +605,23 @@ struct OrcaTwinMarkdownView: View {
                         .lineSpacing(2.5)
                         .padding(.leading, 8)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(Color.wao.opacity(0.42)).frame(width: 2.5)
+                            Capsule().fill(OrcaTwinPalette.cyanInk.opacity(0.45)).frame(width: 2.5)
                         }
+                case .codeBlock(_, let code):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(OrcaTwinPalette.ink)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(OrcaTwinPalette.codeBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(OrcaTwinPalette.subtleBorder, lineWidth: 0.75)
+                    }
                 case .paragraph(_, let text):
                     Text(inline(text))
                         .font(.footnote)

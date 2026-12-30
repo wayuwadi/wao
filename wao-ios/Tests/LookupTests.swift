@@ -228,9 +228,9 @@ private final class LookupSpyProtocol: URLProtocol {
         // Top 4 quick cards untouched.
         #expect(layout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
         #expect(layout.quickCards.map(\.shortTitle) == ["回复", "转到 Orca", "转待办", "转小记"])
-        // Section 1 primary includes select and aiExplain.
+        // Section 1 primary includes branchReply, select and aiExplain.
         #expect(layout.sections.first?.id == "primary")
-        #expect(layout.sections.first?.items.map(\.kind) == [.select, .aiExplain])
+        #expect(layout.sections.first?.items.map(\.kind) == [.branchReply, .select, .aiExplain])
         #expect(layout.sections.first?.items.last?.title == "AI 解释")
         #expect(layout.sections.first?.items.last?.systemImage == "lightbulb")
 

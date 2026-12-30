@@ -42,6 +42,7 @@ enum ChatMessageActionKind: String, Equatable, Identifiable {
     case copy
     case copyMarkdown
     case reply
+    case branchReply
     case orca
     case select
     case aiExplain
@@ -142,7 +143,8 @@ enum ChatMessageMenuModel {
         files: [Attachment],
         hasOwnTodo: Bool,
         hasOwnNote: Bool,
-        selecting: Bool
+        selecting: Bool,
+        allowBranchReply: Bool = true
     ) -> ChatMessageMenuLayout {
         guard !selecting, message.seq > 0 else {
             return ChatMessageMenuLayout(quickCards: [], sections: [])
@@ -203,8 +205,15 @@ enum ChatMessageMenuModel {
 
         var sections: [ChatMessageMenuSection] = []
 
-        // Section 1: Batch selection & AI explain (immediately visible in medium detent).
+        // Section 1: Branch reply, batch selection & AI explain (immediately visible in medium detent).
         var primaryItems: [ChatMessageMenuItem] = []
+        if allowBranchReply {
+            primaryItems.append(ChatMessageMenuItem(
+                kind: .branchReply,
+                title: "分支回复",
+                systemImage: "arrow.branch"
+            ))
+        }
         if !promotedSelectToCard {
             primaryItems.append(ChatMessageMenuItem(
                 kind: .select,
@@ -288,7 +297,8 @@ enum ChatMessageMenuModel {
         files: [Attachment],
         hasOwnTodo: Bool,
         hasOwnNote: Bool,
-        selecting: Bool
+        selecting: Bool,
+        allowBranchReply: Bool = true
     ) -> [ChatMessageMenuItem] {
         layout(
             for: message,
@@ -296,7 +306,8 @@ enum ChatMessageMenuModel {
             files: files,
             hasOwnTodo: hasOwnTodo,
             hasOwnNote: hasOwnNote,
-            selecting: selecting
+            selecting: selecting,
+            allowBranchReply: allowBranchReply
         ).allItems
     }
 }

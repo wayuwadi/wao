@@ -207,6 +207,12 @@ final class Workspace: ObservableObject {
     private var conversionUpdateHistory: [(tick: Int, update: ConversionUpdate)] = []
     @Published private(set) var messageUpdateTick = 0
     @Published private(set) var lastMessageUpdateEvent: APIClient.ConversationEvent?
+    @Published private(set) var threadSummaryTick = 0
+    @Published private(set) var lastThreadSummaryEvent: ThreadSummaryEvent?
+    private var threadSummaryHistory: [(tick: Int, event: ThreadSummaryEvent)] = []
+    @Published private(set) var threadMessageTick = 0
+    @Published private(set) var lastThreadMessageEvent: ThreadMessageEvent?
+    private var threadMessageHistory: [(tick: Int, event: ThreadMessageEvent)] = []
     static let maxOrcaSelectMessages = 60
     @Published private(set) var orcaNodes: [OrcaNode] = []
     @Published private(set) var orcaSharedTargets: [OrcaSharedTarget] = []
@@ -1454,6 +1460,42 @@ final class Workspace: ObservableObject {
         return detail.hasPrefix("删除失败") ? detail : "删除失败：\(detail)"
     }
 
+    func threadSummaryUpdates(for roomId: String, after tick: Int) -> [(tick: Int, event: ThreadSummaryEvent)] {
+        threadSummaryHistory.filter { $0.tick > tick && $0.event.roomId == roomId }
+    }
+
+    func threadMessageUpdates(for roomId: String, rootSeq: Int, after tick: Int) -> [(tick: Int, event: ThreadMessageEvent)] {
+        threadMessageHistory.filter {
+            $0.tick > tick && $0.event.roomId == roomId && $0.event.rootSeq == rootSeq
+        }
+    }
+
+    func recordThreadSummaryEvent(_ event: ThreadSummaryEvent) {
+        if var cached = cachedTimeline(event.roomId) {
+            if cached.applyThreadSummary(event) {
+                storeTimeline(cached, in: event.roomId)
+            }
+        }
+        let nextTick = threadSummaryTick + 1
+        threadSummaryHistory.append((tick: nextTick, event: event))
+        if threadSummaryHistory.count > 64 {
+            threadSummaryHistory.removeFirst(threadSummaryHistory.count - 64)
+        }
+        lastThreadSummaryEvent = event
+        threadSummaryTick = nextTick
+    }
+
+    func recordThreadMessageEvent(_ event: ThreadMessageEvent) {
+        clearTyping(in: event.roomId, memberId: event.message.senderId)
+        let nextTick = threadMessageTick + 1
+        threadMessageHistory.append((tick: nextTick, event: event))
+        if threadMessageHistory.count > 64 {
+            threadMessageHistory.removeFirst(threadMessageHistory.count - 64)
+        }
+        lastThreadMessageEvent = event
+        threadMessageTick = nextTick
+    }
+
     func handleConversationEvent(_ event: APIClient.ConversationEvent) async {
         guard network.isOnline else { return }
         switch event.kind {
@@ -1483,6 +1525,14 @@ final class Workspace: ObservableObject {
         case .typing:
             if let typingEvent = event.typingEvent {
                 applyTypingEvent(typingEvent)
+            }
+        case .threadMessage:
+            if let threadEvent = event.threadMessageEvent {
+                recordThreadMessageEvent(threadEvent)
+            }
+        case .threadSummary:
+            if let summaryEvent = event.threadSummaryEvent {
+                recordThreadSummaryEvent(summaryEvent)
             }
         }
     }

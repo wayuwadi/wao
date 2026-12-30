@@ -19,6 +19,7 @@ struct MessageActionSheet: View {
     let recentEmoji: [ChatEmoji]
     let hasOwnTodo: Bool
     let hasOwnNote: Bool
+    var allowBranchReply: Bool = true
     let onQuickReact: (ChatEmoji) -> Void
     let onMoreEmoji: () -> Void
     let onSelectAction: (ChatMessageMenuItem) -> Void
@@ -40,7 +41,8 @@ struct MessageActionSheet: View {
             files: files,
             hasOwnTodo: hasOwnTodo,
             hasOwnNote: hasOwnNote,
-            selecting: false
+            selecting: false,
+            allowBranchReply: allowBranchReply
         )
     }
 
@@ -52,7 +54,7 @@ struct MessageActionSheet: View {
         if message.recalled {
             return [.height(140), .medium]
         }
-        return hasDualCopy ? [.fraction(0.60), .large] : [.medium, .large]
+        return hasDualCopy ? [.fraction(0.68), .large] : [.fraction(0.62), .large]
     }
 
     var body: some View {

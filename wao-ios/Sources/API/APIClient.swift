@@ -262,6 +262,63 @@ actor APIClient {
     func messagesConditional(_ room: String, before: Int? = nil, query: String = "", etag: String? = nil) async throws -> ConditionalGet<MessagePage> {
         try await getConditional(try messagesPath(room, before: before, query: query), etag: etag, as: MessagePage.self)
     }
+
+    // MARK: - chat-branch-v1 Thread APIs
+
+    func threadMessages(
+        roomId: String,
+        rootSeq: Int,
+        before: Int? = nil,
+        limit: Int = 50
+    ) async throws -> ThreadMessagesPage {
+        let trimmedRoom = try Self.validatedRoomID(roomId)
+        guard rootSeq > 0 else { throw APIError.invalidConfiguration }
+        let clampedLimit = max(1, min(limit, 100))
+        var params = ["limit=\(clampedLimit)"]
+        if let before, before > 0 {
+            params.insert("before=\(before)", at: 0)
+        }
+        let path = "/api/conversations/\(trimmedRoom)/threads/\(rootSeq)/messages?" + params.joined(separator: "&")
+        return try await get(path, as: ThreadMessagesPage.self)
+    }
+
+    @discardableResult
+    func sendThreadMessage(
+        roomId: String,
+        rootSeq: Int,
+        body: String,
+        autoContinueTarget: ThreadAutoContinueTarget,
+        autoContinueTwinBotId: String? = nil,
+        reply: Int? = nil,
+        nonce: String = .requestID
+    ) async throws -> Int {
+        let trimmedRoom = try Self.validatedRoomID(roomId)
+        guard rootSeq > 0 else { throw APIError.invalidConfiguration }
+        let (text, markup) = ChatEmoji.outgoing(body)
+        guard !text.trimmed.isEmpty else {
+            throw APIError.server("请输入回复内容")
+        }
+        let requestBody = SendThreadMessageRequest(
+            nonce: nonce,
+            body: text,
+            reply: reply,
+            richBody: markup,
+            threadRootSeq: rootSeq,
+            autoContinueTarget: autoContinueTarget,
+            autoContinueTwinBotId: autoContinueTwinBotId
+        )
+        let payload = try JSONEncoder().encode(requestBody)
+        let raw = try await load("/api/conversations/\(trimmedRoom)/messages", method: .post, payload: payload)
+        if let seq = try? decode(raw, as: Int.self) {
+            return seq
+        }
+        struct SeqWrapper: Decodable { let seq: Int }
+        if let wrapped = try? decode(raw, as: SeqWrapper.self) {
+            return wrapped.seq
+        }
+        let message = try decode(raw, as: Message.self)
+        return message.seq
+    }
     func read(_ room: String, through seq: Int) async throws {
         _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)
     }
@@ -611,6 +668,8 @@ actor APIClient {
             case messageUpdated
             case presenceChanged
             case typing
+            case threadMessage
+            case threadSummary
         }
         let kind: Kind
         let roomId: String
@@ -622,6 +681,8 @@ actor APIClient {
         let updatedMeta: MessageMeta?
         let presenceEvent: PresenceChangedEvent?
         let typingEvent: TypingEvent?
+        let threadMessageEvent: ThreadMessageEvent?
+        let threadSummaryEvent: ThreadSummaryEvent?
 
         init(
             kind: Kind = .conversionChanged,
@@ -633,7 +694,9 @@ actor APIClient {
             updatedBody: String? = nil,
             updatedMeta: MessageMeta? = nil,
             presenceEvent: PresenceChangedEvent? = nil,
-            typingEvent: TypingEvent? = nil
+            typingEvent: TypingEvent? = nil,
+            threadMessageEvent: ThreadMessageEvent? = nil,
+            threadSummaryEvent: ThreadSummaryEvent? = nil
         ) {
             self.kind = kind
             self.roomId = roomId
@@ -645,10 +708,41 @@ actor APIClient {
             self.updatedMeta = updatedMeta
             self.presenceEvent = presenceEvent
             self.typingEvent = typingEvent
+            self.threadMessageEvent = threadMessageEvent
+            self.threadSummaryEvent = threadSummaryEvent
         }
     }
 
     static func parseSSEEvent(event: String, data: String) -> ConversationEvent? {
+        if event == "thread_message" {
+            guard let bytes = data.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(ThreadMessageEvent.self, from: bytes),
+                  !decoded.roomId.isEmpty,
+                  decoded.rootSeq > 0,
+                  decoded.message.seq > 0 else {
+                return nil
+            }
+            return ConversationEvent(
+                kind: .threadMessage,
+                roomId: decoded.roomId,
+                seqs: Array(Set([decoded.rootSeq, decoded.message.seq])).sorted(),
+                threadMessageEvent: decoded
+            )
+        }
+        if event == "thread_summary" {
+            guard let bytes = data.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(ThreadSummaryEvent.self, from: bytes),
+                  !decoded.roomId.isEmpty,
+                  decoded.rootSeq > 0 else {
+                return nil
+            }
+            return ConversationEvent(
+                kind: .threadSummary,
+                roomId: decoded.roomId,
+                seqs: [decoded.rootSeq],
+                threadSummaryEvent: decoded
+            )
+        }
         if event == "typing" {
             guard let bytes = data.data(using: .utf8),
                   let decoded = try? JSONDecoder().decode(TypingEvent.self, from: bytes),
