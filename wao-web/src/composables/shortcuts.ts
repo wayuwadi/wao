@@ -23,37 +23,63 @@ const GO_ROUTES: Record<string, string> = {
   s: '/settings',
 }
 
-/** 快捷键分组，供帮助浮层展示（label 与实现保持一致）。 */
+/** 快捷键分组，供帮助浮层与单测引用（6 大模块与实现保持一致）。 */
 export const SHORTCUT_GROUPS: { title: string; items: [keys: string, desc: string][] }[] = [
   {
-    title: '固定快捷键',
+    title: '全局中枢',
     items: [
-      ['⌘/Ctrl K', '打开 / 关闭搜索'],
-      ['⌘/Ctrl S', '拦截浏览器另存为'],
-      ['/', '打开搜索'],
-      ['Shift N', '新建清单'],
-      ['?', '显示 / 隐藏快捷键'],
-      ['Esc', '逐层关闭浮层'],
+      ['⌘/Ctrl K', '打开 / 关闭全站超级中枢'],
+      ['⌘/Ctrl K >', '快捷指令模式（主题 / 新建 / 自进化）'],
+      ['⌘/Ctrl /', '打开 / 关闭快捷键速查卡'],
+      ['?', '显示 / 隐藏快捷键速查卡'],
+      ['⌘/Ctrl ⇧ ?', 'Orca 待决定快捷直达'],
+      ['G H / P / K / F / S', '顺序跳转：首页 / 项目 / 知识库 / 文件 / 设置'],
+      ['Esc', '逐层关闭浮层与抽屉'],
     ],
   },
   {
-    title: '任务列表（焦点在任务行）',
-    items: [['↑ / ↓', '选择上一项 / 下一项'], ['Home / End', '选择首项 / 末项'], ['Enter', '编辑所选任务'], ['空格', '完成任务或批量选择'], ['⌘/Ctrl Enter', '完成所选任务'], ['Shift F10', '打开任务菜单'], ['Esc', '从详情返回任务行']],
-  },
-  {
-    title: '页签',
-    items: [['⌘/Ctrl W', '关闭当前页签']],
-  },
-  {
-    title: '跳转（先按 G）',
+    title: '聊天与分支',
     items: [
-      ['G H', '首页'],
-      ['G P', '项目'],
-      ['G K', '知识库'],
-      ['G F', '文件与图床'],
-      ['G A', '自动化'],
-      ['G V', '密码库'],
-      ['G S', '设置'],
+      ['Enter / Shift Enter', '发送消息 / 换行输入'],
+      ['Esc', '关闭分支回复抽屉'],
+      ['⌘/Ctrl 0', '跳到最新消息（聊天窗口内）'],
+      ['⌘/Ctrl W', '关闭当前页签'],
+    ],
+  },
+  {
+    title: '文档与画板',
+    items: [
+      ['/', '打开文档斜杠菜单'],
+      ['⌥/Alt ↑ / ↓', '块级上下移动'],
+      ['⌘/Ctrl F', '文档与代码块内搜索'],
+      ['⌘/Ctrl S', '立即保存并拦截浏览器另存为'],
+    ],
+  },
+  {
+    title: '待办整理',
+    items: [
+      ['Enter', '快添自然语言解析（日期 / 优先级 / 标签）'],
+      ['Shift Click', '批量多选任务行'],
+      ['Esc', '退出批量选择或返回任务行'],
+      ['⌘/Ctrl Z', '4 秒内撤回完成或批量改期'],
+      ['↑ / ↓', '选择上一项 / 下一项'],
+      ['空格', '完成任务或批量选择'],
+    ],
+  },
+  {
+    title: '阅读书房与录音',
+    items: [
+      ['⌘/Ctrl ⇧ 2', '阅读书房全局直达'],
+      ['⌘/Ctrl ⇧ B', '微信读书阅读窗老板键'],
+      ['⌘/Ctrl ⇧ Y', '录音纪要满屏通读直达'],
+    ],
+  },
+  {
+    title: '自进化与通知',
+    items: [
+      ['⌘/Ctrl K > 自进化', '打开自进化控制台'],
+      ['⌘/Ctrl K > 主题', '切换浅色 / 深色 / 夜幕赛博模式'],
+      ['⌘/Ctrl ⇧ ?', '通知与 Orca 中心快捷直达'],
     ],
   },
 ]
@@ -143,6 +169,25 @@ export function useShortcuts() {
       if (configured) {
         e.preventDefault()
         runConfiguredAction(configured.id)
+        return
+      }
+    }
+    // ⌘/（Windows/Linux 为 Ctrl+/）：全站唤起/关闭快捷键速查卡。
+    // 非可编辑输入区触发；速查卡已打开且焦点位于其内部搜索框时，再按 ⌘/ 也可直接关闭。
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      (e.key === '/' || e.code === 'Slash')
+    ) {
+      if (e.defaultPrevented || e.isComposing) return
+      const inHelpDialog =
+        ui.helpOpen &&
+        e.target instanceof Element &&
+        Boolean(e.target.closest('[data-shortcuts-help-dialog]'))
+      if (!isEditable(e.target) || inHelpDialog) {
+        e.preventDefault()
+        if (!e.repeat) ui.toggleHelp()
         return
       }
     }
