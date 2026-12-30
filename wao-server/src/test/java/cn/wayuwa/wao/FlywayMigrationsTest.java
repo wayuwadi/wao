@@ -805,4 +805,17 @@ class FlywayMigrationsTest {
                 .contains("ON im_message (room_id, deleted, seq)")
                 .doesNotContain("DROP TABLE", "DELETE FROM", "UPDATE im_message");
     }
+
+    @Test
+    void vaultItemWidenSiteMigrationWidensSiteColumnLosslessly() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V264__vault_item_widen_site.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("ALTER TABLE vault_item MODIFY COLUMN site VARCHAR(2048) NULL")
+                .doesNotContain("DROP TABLE", "DELETE FROM", "TRUNCATE", "UPDATE vault_item");
+    }
 }
