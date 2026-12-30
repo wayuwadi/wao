@@ -15,9 +15,13 @@ struct TodoRowView: View {
     var isExpanded: Bool = false
     var isLastSibling: Bool = true
     var ancestorLines: [Bool] = []
+    var isBatchMode: Bool = false
+    var isSelected: Bool = false
+    var showManualDragHandle: Bool = false
     let onToggle: () -> Void
     let onOpen: () -> Void
     var onToggleExpand: (() -> Void)? = nil
+    var onToggleSelect: (() -> Void)? = nil
 
     private var metrics: TodoHierarchyMetrics {
         TodoHierarchyMetrics.forDepth(depth)
@@ -45,15 +49,32 @@ struct TodoRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
-            TodoCheckbox(
-                done: task.done,
-                priority: task.priority,
-                size: CGFloat(metrics.checkboxSize),
-                hitSize: depth == 0 ? 28 : 24,
-                disabled: !canToggle,
-                action: onToggle
-            )
-            .padding(.top, depth == 0 ? (orphanParentTitle == nil ? -2 : 13) : -1)
+            if isBatchMode && depth == 0 {
+                Button {
+                    TodoHaptics.selection()
+                    onToggleSelect?()
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 21, weight: .medium))
+                        .foregroundStyle(isSelected ? Color.wao : TodoTheme.hintInk)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, orphanParentTitle == nil ? -2 : 13)
+                .accessibilityLabel(isSelected ? "取消选中" : "选中待办")
+                .accessibilityIdentifier("batchSelect-\(task.id)")
+            } else {
+                TodoCheckbox(
+                    done: task.done,
+                    priority: task.priority,
+                    size: CGFloat(metrics.checkboxSize),
+                    hitSize: depth == 0 ? 28 : 24,
+                    disabled: !canToggle,
+                    action: onToggle
+                )
+                .padding(.top, depth == 0 ? (orphanParentTitle == nil ? -2 : 13) : -1)
+            }
 
             VStack(alignment: .leading, spacing: depth == 0 ? 4 : 3) {
                 if let orphanParentTitle, !orphanParentTitle.isEmpty {
@@ -63,7 +84,14 @@ struct TodoRowView: View {
                         .lineLimit(1)
                 }
 
-                Button(action: onOpen) {
+                Button(action: {
+                    if isBatchMode && depth == 0 {
+                        TodoHaptics.selection()
+                        onToggleSelect?()
+                    } else {
+                        onOpen()
+                    }
+                }) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(task.title)
                             .font(.system(
@@ -90,7 +118,7 @@ struct TodoRowView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!canEdit)
+                .disabled(!isBatchMode && !canEdit)
 
                 if hasMetadata {
                     metadataStrip
@@ -98,6 +126,16 @@ struct TodoRowView: View {
             }
             .padding(.vertical, depth == 0 ? 1 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if showManualDragHandle && depth == 0 && !isBatchMode {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(TodoTheme.hintInk)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("长按拖拽排序")
+                    .accessibilityIdentifier("manualSortHandle-\(task.id)")
+            }
         }
         .padding(.leading, CGFloat(metrics.indent))
         .padding(.vertical, depth == 0 ? 5 : 4)

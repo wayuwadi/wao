@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Compact keyboard-hugging 1-second quick-add bar (P0-2).
+/// Compact keyboard-hugging 1-second quick-add bar (P0-2) with real-time lightweight NLP highlight (Batch 2).
 /// Presented as a bottom overlay over `PhoneTodosView` with a soft scrim above it.
 struct TodoQuickAddSheet: View {
     @State private var draft: TodoQuickAddDraft
@@ -18,6 +18,17 @@ struct TodoQuickAddSheet: View {
     @State private var submitting = false
     @State private var errorMessage: String?
 
+    // Batch 2: Real-time lightweight NLP state
+    @State private var nlpResult = TodoQuickAddNLPResult(dateMatch: nil, priorityMatch: nil)
+    @State private var preNLPDatePreset: TodoQuickDatePreset
+    @State private var preNLPPriority: TodoPriority
+    @State private var isDateAutoFilled = false
+    @State private var isPriorityAutoFilled = false
+    @State private var dismissedDateToken: String?
+    @State private var dismissedPriorityToken: String?
+    @State private var userManuallySetDate = false
+    @State private var userManuallySetPriority = false
+
     init(
         initial: TodoQuickAddDraft,
         projects: [TodoProject],
@@ -26,6 +37,8 @@ struct TodoQuickAddSheet: View {
         onDismiss: @escaping () -> Void = {}
     ) {
         _draft = State(initialValue: initial)
+        _preNLPDatePreset = State(initialValue: initial.datePreset)
+        _preNLPPriority = State(initialValue: initial.priority)
         self.projects = projects
         self.now = now
         self.onCreate = onCreate
@@ -39,6 +52,36 @@ struct TodoQuickAddSheet: View {
     private var selectedProjectName: String {
         if draft.projectId.isEmpty { return "收集箱" }
         return projects.first { $0.id == draft.projectId }?.name ?? "项目"
+    }
+
+    private var highlightedTitlePreview: AttributedString {
+        var attributed = AttributedString(draft.title)
+        attributed.foregroundColor = TodoTheme.l2TitleInk
+
+        if let dateMatch = nlpResult.dateMatch,
+           let lower = AttributedString.Index(dateMatch.range.lowerBound, within: attributed),
+           let upper = AttributedString.Index(dateMatch.range.upperBound, within: attributed) {
+            let isActive = isDateAutoFilled && dismissedDateToken != dateMatch.token
+            attributed[lower..<upper].foregroundColor = isActive ? Color.wao : TodoTheme.hintInk
+            attributed[lower..<upper].backgroundColor = isActive ? Color.wao.opacity(0.14) : TodoTheme.chipBackground
+            if !isActive {
+                attributed[lower..<upper].strikethroughStyle = .single
+            }
+        }
+
+        if let prioMatch = nlpResult.priorityMatch,
+           let lower = AttributedString.Index(prioMatch.range.lowerBound, within: attributed),
+           let upper = AttributedString.Index(prioMatch.range.upperBound, within: attributed) {
+            let isActive = isPriorityAutoFilled && dismissedPriorityToken != prioMatch.token
+            let tint = TodoTheme.priorityColor(prioMatch.value)
+            attributed[lower..<upper].foregroundColor = isActive ? tint : TodoTheme.hintInk
+            attributed[lower..<upper].backgroundColor = isActive ? tint.opacity(0.14) : TodoTheme.chipBackground
+            if !isActive {
+                attributed[lower..<upper].strikethroughStyle = .single
+            }
+        }
+
+        return attributed
     }
 
     var body: some View {
@@ -65,14 +108,17 @@ struct TodoQuickAddSheet: View {
                         TextField(
                             "",
                             text: $draft.title,
-                            prompt: Text("准备做些什么？").foregroundStyle(TodoTheme.placeholderInk)
+                            prompt: Text("准备做些什么？试试“明天 高优”").foregroundStyle(TodoTheme.placeholderInk)
                         )
-                            .font(.system(size: 16.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .focused($titleFocused)
-                            .submitLabel(.done)
-                            .onSubmit { submit() }
-                            .accessibilityIdentifier("todoTitle")
+                        .font(.system(size: 16.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .focused($titleFocused)
+                        .submitLabel(.done)
+                        .onSubmit { submit() }
+                        .onChange(of: draft.title) { _, newValue in
+                            applyRealtimeNLP(for: newValue)
+                        }
+                        .accessibilityIdentifier("todoTitle")
 
                         if continuousMode && addedCount > 0 {
                             Text("已添 \(addedCount)")
@@ -82,6 +128,11 @@ struct TodoQuickAddSheet: View {
                                 .padding(.vertical, 3)
                                 .background(Color.wao.opacity(0.12), in: Capsule())
                         }
+                    }
+
+                    if nlpResult.hasAnyMatch {
+                        nlpHighlightStrip
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
                     if showNote || !draft.desc.isEmpty {
@@ -105,6 +156,8 @@ struct TodoQuickAddSheet: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("完成") {
+                                userManuallySetDate = true
+                                isDateAutoFilled = false
                                 draft.datePreset = .custom(WorkDate.day(customDate))
                                 withAnimation(.easeInOut(duration: 0.18)) {
                                     showDatePicker = false
@@ -129,6 +182,8 @@ struct TodoQuickAddSheet: View {
                         .frame(height: 138)
                         .clipped()
                         .onChange(of: customDate) { _, value in
+                            userManuallySetDate = true
+                            isDateAutoFilled = false
                             draft.datePreset = .custom(WorkDate.day(value))
                         }
                     }
@@ -187,6 +242,7 @@ struct TodoQuickAddSheet: View {
                 .shadow(color: Color.black.opacity(0.14), radius: 14, y: -4)
                 .ignoresSafeArea(edges: .bottom)
             )
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("todoQuickAddBar")
         }
         .preferredColorScheme(.light)
@@ -194,14 +250,171 @@ struct TodoQuickAddSheet: View {
             if let existing = WorkDate.date(draft.datePreset.resolvedDay(now: now)) {
                 customDate = existing
             }
+            if !draft.title.isEmpty {
+                applyRealtimeNLP(for: draft.title)
+            }
             // Zero-delay focus for 1-second capture.
             titleFocused = true
+        }
+    }
+
+    // MARK: - Lightweight NLP Highlight & One-Tap Undo/Restore Strip
+
+    private var nlpHighlightStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.wao)
+                Text(highlightedTitlePreview)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.wao.opacity(0.06))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.wao.opacity(0.16), lineWidth: 0.7)
+                    )
+            )
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let dateMatch = nlpResult.dateMatch {
+                        let isActive = isDateAutoFilled && dismissedDateToken != dateMatch.token
+                        Button {
+                            toggleDateNLP(dateMatch)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isActive ? "calendar.badge.checkmark" : "arrow.uturn.backward")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(isActive ? "日期：\(dateMatch.displayLabel)" : "恢复日期（\(dateMatch.token)）")
+                                    .font(.caption2.weight(.semibold))
+                                if isActive {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                }
+                            }
+                            .foregroundStyle(isActive ? Color.wao : TodoTheme.hintInk)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                Capsule().fill(isActive ? Color.wao.opacity(0.12) : TodoTheme.chipBackground)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("quickAddNLPDateChip")
+                    }
+
+                    if let prioMatch = nlpResult.priorityMatch {
+                        let isActive = isPriorityAutoFilled && dismissedPriorityToken != prioMatch.token
+                        let tint = TodoTheme.priorityColor(prioMatch.value)
+                        Button {
+                            togglePriorityNLP(prioMatch)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isActive ? "flag.fill" : "arrow.uturn.backward")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(isActive ? "优先级：\(prioMatch.displayLabel)" : "恢复优先级（\(prioMatch.token)）")
+                                    .font(.caption2.weight(.semibold))
+                                if isActive {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                }
+                            }
+                            .foregroundStyle(isActive ? tint : TodoTheme.hintInk)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                Capsule().fill(isActive ? tint.opacity(0.12) : TodoTheme.chipBackground)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("quickAddNLPPriorityChip")
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("quickAddNLPBar")
+    }
+
+    private func applyRealtimeNLP(for text: String) {
+        let parsed = TodoQuickAddNLP.parse(text, now: now)
+        nlpResult = parsed
+
+        if let dateMatch = parsed.dateMatch {
+            if dismissedDateToken != dateMatch.token && !userManuallySetDate {
+                if !isDateAutoFilled {
+                    preNLPDatePreset = draft.datePreset
+                }
+                draft.datePreset = dateMatch.value
+                isDateAutoFilled = true
+            }
+        } else {
+            if isDateAutoFilled && !userManuallySetDate {
+                draft.datePreset = preNLPDatePreset
+                isDateAutoFilled = false
+            }
+            dismissedDateToken = nil
+        }
+
+        if let prioMatch = parsed.priorityMatch {
+            if dismissedPriorityToken != prioMatch.token && !userManuallySetPriority {
+                if !isPriorityAutoFilled {
+                    preNLPPriority = draft.priority
+                }
+                draft.priority = prioMatch.value
+                isPriorityAutoFilled = true
+            }
+        } else {
+            if isPriorityAutoFilled && !userManuallySetPriority {
+                draft.priority = preNLPPriority
+                isPriorityAutoFilled = false
+            }
+            dismissedPriorityToken = nil
+        }
+    }
+
+    private func toggleDateNLP(_ match: TodoNLPMatch<TodoQuickDatePreset>) {
+        TodoHaptics.selection()
+        if isDateAutoFilled && dismissedDateToken != match.token {
+            dismissedDateToken = match.token
+            isDateAutoFilled = false
+            draft.datePreset = preNLPDatePreset
+        } else {
+            dismissedDateToken = nil
+            userManuallySetDate = false
+            preNLPDatePreset = draft.datePreset
+            draft.datePreset = match.value
+            isDateAutoFilled = true
+        }
+    }
+
+    private func togglePriorityNLP(_ match: TodoNLPMatch<TodoPriority>) {
+        TodoHaptics.selection()
+        if isPriorityAutoFilled && dismissedPriorityToken != match.token {
+            dismissedPriorityToken = match.token
+            isPriorityAutoFilled = false
+            draft.priority = preNLPPriority
+        } else {
+            dismissedPriorityToken = nil
+            userManuallySetPriority = false
+            preNLPPriority = draft.priority
+            draft.priority = match.value
+            isPriorityAutoFilled = true
         }
     }
 
     private var dateMenu: some View {
         Menu {
             Button {
+                userManuallySetDate = true
+                isDateAutoFilled = false
                 draft.datePreset = .today
                 showDatePicker = false
                 TodoHaptics.selection()
@@ -209,6 +422,8 @@ struct TodoQuickAddSheet: View {
                 Label("今天", systemImage: "sun.max")
             }
             Button {
+                userManuallySetDate = true
+                isDateAutoFilled = false
                 draft.datePreset = .tomorrow
                 showDatePicker = false
                 TodoHaptics.selection()
@@ -216,6 +431,8 @@ struct TodoQuickAddSheet: View {
                 Label("明天", systemImage: "sunrise")
             }
             Button {
+                userManuallySetDate = true
+                isDateAutoFilled = false
                 draft.datePreset = .nextWeek
                 showDatePicker = false
                 TodoHaptics.selection()
@@ -232,6 +449,8 @@ struct TodoQuickAddSheet: View {
             }
             Divider()
             Button(role: .destructive) {
+                userManuallySetDate = true
+                isDateAutoFilled = false
                 draft.datePreset = .none
                 showDatePicker = false
             } label: {
@@ -251,6 +470,12 @@ struct TodoQuickAddSheet: View {
                 (draft.datePreset.hasDate ? Color.wao.opacity(0.12) : TodoTheme.chipBackground),
                 in: Capsule()
             )
+            .overlay(
+                Capsule().strokeBorder(
+                    isDateAutoFilled ? Color.wao.opacity(0.45) : Color.clear,
+                    lineWidth: 1
+                )
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("quickDate")
@@ -260,6 +485,8 @@ struct TodoQuickAddSheet: View {
         Menu {
             ForEach(TodoPriority.allCases) { item in
                 Button {
+                    userManuallySetPriority = true
+                    isPriorityAutoFilled = false
                     draft.priority = item
                     TodoHaptics.selection()
                 } label: {
@@ -286,6 +513,12 @@ struct TodoQuickAddSheet: View {
             .background(
                 (draft.priority == .p3 ? TodoTheme.chipBackground : TodoTheme.priorityColor(draft.priority).opacity(0.13)),
                 in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    isPriorityAutoFilled ? TodoTheme.priorityColor(draft.priority).opacity(0.5) : Color.clear,
+                    lineWidth: 1
+                )
             )
         }
         .buttonStyle(.plain)
@@ -404,6 +637,13 @@ struct TodoQuickAddSheet: View {
                     addedCount += 1
                     draft.title = ""
                     draft.desc = ""
+                    nlpResult = TodoQuickAddNLPResult(dateMatch: nil, priorityMatch: nil)
+                    isDateAutoFilled = false
+                    isPriorityAutoFilled = false
+                    dismissedDateToken = nil
+                    dismissedPriorityToken = nil
+                    userManuallySetDate = false
+                    userManuallySetPriority = false
                     submitting = false
                     titleFocused = true
                 } else {
