@@ -105,6 +105,7 @@ private struct HistoryResults: View {
     let live: [Message]
     @EnvironmentObject private var space: Workspace
     @State private var matches: [HistoryHit] = []
+    @State private var deletedSeqs: Set<Int> = []
     @State private var before: Int?
     @State private var loading = true
     @State private var problem: String?
@@ -112,6 +113,7 @@ private struct HistoryResults: View {
     private var visible: [HistoryHit] {
         let current = Dictionary(uniqueKeysWithValues: live.map { ($0.seq, $0) })
         return matches.filter { hit in
+            guard !deletedSeqs.contains(hit.id) else { return false }
             guard let row = current[hit.id] else { return true }
             return !row.recalled && row.revision <= hit.message.revision
         }
@@ -158,6 +160,12 @@ private struct HistoryResults: View {
                 problem = error.localizedDescription
             }
             loading = false
+        }
+        .onChange(of: space.messageUpdateTick) {
+            guard let event = space.lastMessageUpdateEvent,
+                  event.roomId == room,
+                  event.action == "deleted" else { return }
+            deletedSeqs.formUnion(event.seqs)
         }
     }
 }
@@ -237,8 +245,12 @@ struct HistoryContext: View {
                             Text(message.author + " · " + message.createdAt.replacingOccurrences(of: "T", with: " ").prefix(16))
                                 .font(.caption).foregroundStyle(.secondary)
                             if message.seq == seq { Text("匹配消息").foregroundStyle(Color.wao).font(.caption.bold()) }
-                            if !message.recalled, let quote = message.quotePreview {
-                                Text(quote).lineLimit(3).font(.footnote).foregroundStyle(.secondary)
+                            if !message.recalled {
+                                if message.isQuoteDeleted {
+                                    Text("原消息已删除").lineLimit(1).font(.footnote).italic().foregroundStyle(.secondary)
+                                } else if let quote = message.quotePreview {
+                                    Text(quote).lineLimit(3).font(.footnote).foregroundStyle(.secondary)
+                                }
                             }
                             if !message.recalled {
                                 let files = timeline.files[message.seq] ?? []
@@ -372,10 +384,10 @@ struct HistoryContext: View {
             let page = try await space.api.messages(room, before: before)
             try Task.checkCancellation()
             if direction == nil && !page.messages.contains(where: { $0.seq == seq && !$0.recalled }) {
-                problem = "这条消息已撤回或无法查看"
+                problem = "这条消息已撤回、已删除或无法查看"
                 return
             }
-            timeline.merge(page, earlier: direction == .earlier)
+            timeline.merge(page, earlier: direction == .earlier, before: before)
         } catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
 }

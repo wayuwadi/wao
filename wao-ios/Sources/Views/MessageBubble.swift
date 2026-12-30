@@ -29,6 +29,7 @@ struct MessageBubble: View {
     var onCopyTwin: (() -> Void)? = nil
     var collectingWeReadQuote: Bool = false
     var onCollectWeReadQuote: ((WeReadQuoteCardPayload) -> Void)? = nil
+    var onDeletedQuoteTap: (() -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -91,12 +92,63 @@ struct MessageBubble: View {
 
     var body: some View {
         if message.recalled {
-            HStack {
-                Text((mine ? "你" : message.author) + "撤回了一条消息").foregroundStyle(.secondary)
-                if mine && canRestore { Button("重新编辑") { action(.restore) } }
-            }.font(.footnote)
+            HStack(spacing: 8) {
+                if selecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? Color.wao : Color.secondary)
+                        .accessibilityLabel(isSelected ? "已选" : "未选")
+                        .accessibilityIdentifier("select-\(message.seq)")
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    Text((mine ? "你" : message.author) + "撤回了一条消息").foregroundStyle(.secondary)
+                    if !selecting && mine && canRestore { Button("重新编辑") { action(.restore) } }
+                }
+                .font(.footnote)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    (isActionHighlighted || (selecting && isSelected)) ? Color.wao.opacity(0.10) : Color.clear,
+                    in: Capsule()
+                )
+                .background(
+                    BubbleLongPressTrigger(
+                        enabled: !selecting && message.seq > 0
+                    ) {
+                        onOpenMenu?()
+                    }
+                )
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                TapGesture().onEnded { onToggleSelect?() },
+                including: selecting ? .gesture : .subviews
+            )
         } else if isTwinNotice {
-            OrcaTwinNoticeRow(text: message.body)
+            HStack(spacing: 8) {
+                if selecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? Color.wao : Color.secondary)
+                        .accessibilityLabel(isSelected ? "已选" : "未选")
+                        .accessibilityIdentifier("select-\(message.seq)")
+                }
+                OrcaTwinNoticeRow(text: message.body)
+                    .background(
+                        BubbleLongPressTrigger(
+                            enabled: !selecting && message.seq > 0
+                        ) {
+                            onOpenMenu?()
+                        }
+                    )
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                TapGesture().onEnded { onToggleSelect?() },
+                including: selecting ? .gesture : .subviews
+            )
         } else {
             HStack(alignment: .top, spacing: 8) {
                 if selecting {
@@ -233,7 +285,22 @@ struct MessageBubble: View {
 
     private var bubbleContentCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-                        if let quote = message.quotePreview {
+                        if message.isQuoteDeleted {
+                            Text("原消息已删除")
+                                .font(.footnote)
+                                .italic()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.leading, 8)
+                                .overlay(alignment: .leading) {
+                                    Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 3)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    onDeletedQuoteTap?()
+                                }
+                                .accessibilityIdentifier("deletedQuote-\(message.seq)")
+                        } else if let quote = message.quotePreview {
                             Text(quote)
                                 .font(.footnote)
                                 .foregroundStyle(

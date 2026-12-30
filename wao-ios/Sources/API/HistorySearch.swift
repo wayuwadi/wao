@@ -83,12 +83,18 @@ struct HistoryFilter: Hashable {
             try Task.checkCancellation()
             let mid = low + (high - low) / 2
             let page = try await fetch(mid + 1, "")
-            guard let first = page.messages.first, page.messages.last?.seq == mid else { return nil }
+            guard let first = page.messages.first, let pageLast = page.messages.last else {
+                low = mid
+                continue
+            }
+            guard first.seq <= pageLast.seq, pageLast.seq <= mid else { return nil }
             if let match = page.messages.last(where: { $0.createdAt.prefix(10) <= day }) {
-                if match.seq < mid { return match.seq + 1 }
+                if match.seq < pageLast.seq { return match.seq + 1 }
                 low = mid
             } else {
-                high = first.seq
+                let nextHigh = min(first.seq, mid)
+                if nextHigh <= low { return nextHigh }
+                high = nextHigh
             }
         }
         return high == last + 1 ? nil : high

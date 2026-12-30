@@ -110,6 +110,61 @@ import Testing
         #expect(sectionItems.contains { $0.kind == .copy })
         #expect(sectionItems.contains { $0.kind == .copyLink })
         #expect(Set(layout.allItems.map(\.kind)).count == layout.allItems.count)
+
+        // Delete item sits at the very bottom of manage with destructive styling
+        let manageItems = try #require(layout.sections.last?.items)
+        #expect(layout.sections.last?.id == "manage")
+        let deleteItem = try #require(manageItems.last)
+        #expect(deleteItem.kind == .delete)
+        #expect(deleteItem.title == "删除")
+        #expect(deleteItem.systemImage == "trash")
+        #expect(deleteItem.isDestructive)
+
+        // Peer message & bot message keep top 4 cards untouched and expose destructive delete at bottom of manage
+        for candidate in [
+            makeMessage(seq: 11, senderId: "peer", author: "小雨", body: "别人的消息"),
+            makeMessage(seq: 12, senderId: "bot:assistant", author: "助手", body: "机器人通知")
+        ] {
+            let candidateLayout = ChatMessageMenuModel.layout(
+                for: candidate,
+                mine: false,
+                files: [],
+                hasOwnTodo: false,
+                hasOwnNote: false,
+                selecting: false
+            )
+            #expect(candidateLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
+            let lastManage = try #require(candidateLayout.sections.last?.items.last)
+            #expect(lastManage.kind == .delete)
+            #expect(lastManage.isDestructive)
+            #expect(!candidateLayout.allItems.contains { $0.kind == .recall })
+        }
+
+        // Recalled placeholder exposes only destructive delete in manage (no quick cards)
+        let recalledMsg = makeMessage(seq: 13, senderId: "peer", author: "小雨", body: "", recalled: true)
+        let recalledLayout = ChatMessageMenuModel.layout(
+            for: recalledMsg,
+            mine: false,
+            files: [],
+            hasOwnTodo: false,
+            hasOwnNote: false,
+            selecting: false
+        )
+        #expect(recalledLayout.quickCards.isEmpty)
+        #expect(recalledLayout.sections.map(\.id) == ["manage"])
+        #expect(recalledLayout.sections[0].items.map(\.kind) == [.delete])
+        #expect(recalledLayout.sections[0].items[0].isDestructive)
+
+        // Local unpersisted pending message (seq <= 0) exposes no menu actions
+        let pendingMsg = makeMessage(seq: 0, body: "发送中的消息")
+        #expect(ChatMessageMenuModel.layout(
+            for: pendingMsg,
+            mine: true,
+            files: [],
+            hasOwnTodo: false,
+            hasOwnNote: false,
+            selecting: false
+        ).isEmpty)
     }
 
     // MARK: - 4. Legacy Topic Cache Decoding & Cold-Start Filtering

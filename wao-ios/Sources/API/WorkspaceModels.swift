@@ -314,14 +314,16 @@ struct Message: Identifiable, Codable, Equatable {
     var taskCommentMention: Bool?
     var replySeq: Int?
     var meta: MessageMeta? = nil
+    var quoteDeleted: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
         case seq, senderId, author, body, createdAt, richBody
         case quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce
-        case recalled, revision, taskCommentMention, replySeq, meta
+        case recalled, revision, taskCommentMention, replySeq, meta, quoteDeleted
     }
 
     var id: Int { seq }
+    var isQuoteDeleted: Bool { quoteDeleted == true }
     var isOrcaTwinMessage: Bool { meta?.kind == "orca_twin" }
     var isOrcaTwinNotice: Bool { meta?.kind == "orca_twin_notice" }
     var weReadQuotePayload: WeReadQuoteCardPayload? { meta?.weReadQuotePayload(fallbackBody: body) }
@@ -335,6 +337,9 @@ struct Message: Identifiable, Codable, Equatable {
         return fileName ?? "附件"
     }
     var quotePreview: String? {
+        if quoteDeleted == true {
+            return "原消息已删除"
+        }
         // 普通消息的 quote 可能是空字符串。
         guard let rawContent = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {
             return nil
@@ -366,6 +371,41 @@ extension Message {
         taskCommentMention = (try? container.decodeIfPresent(Bool.self, forKey: .taskCommentMention)) ?? nil
         replySeq = (try? container.decodeIfPresent(Int.self, forKey: .replySeq)) ?? nil
         meta = (try? container.decodeIfPresent(MessageMeta.self, forKey: .meta)) ?? nil
+        quoteDeleted = (try? container.decodeIfPresent(Bool.self, forKey: .quoteDeleted)) ?? nil
+    }
+}
+
+struct DeleteMessagesRequest: Encodable, Equatable {
+    let seqs: [Int]
+}
+
+struct DeleteMessagesResult: Codable, Equatable {
+    let roomId: String
+    let deletedSeqs: [Int]
+    let alreadyDeletedSeqs: [Int]
+    let latestVisibleSeq: Int
+
+    init(roomId: String, deletedSeqs: [Int], alreadyDeletedSeqs: [Int], latestVisibleSeq: Int) {
+        self.roomId = roomId
+        self.deletedSeqs = deletedSeqs
+        self.alreadyDeletedSeqs = alreadyDeletedSeqs
+        self.latestVisibleSeq = latestVisibleSeq
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case roomId, deletedSeqs, alreadyDeletedSeqs, latestVisibleSeq
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        roomId = try container.decode(String.self, forKey: .roomId)
+        deletedSeqs = try container.decodeIfPresent([Int].self, forKey: .deletedSeqs) ?? []
+        alreadyDeletedSeqs = try container.decodeIfPresent([Int].self, forKey: .alreadyDeletedSeqs) ?? []
+        latestVisibleSeq = try container.decodeIfPresent(Int.self, forKey: .latestVisibleSeq) ?? 0
+    }
+
+    var allRemovedSeqs: Set<Int> {
+        Set(deletedSeqs).union(alreadyDeletedSeqs)
     }
 }
 struct Attachment: Identifiable, Codable, Equatable {
@@ -566,25 +606,173 @@ struct Timeline: Codable, Equatable {
         reactions[value.seq, default: []].removeAll { $0 == value }
         if active { reactions[value.seq, default: []].append(value) }
     }
-    mutating func merge(_ page: MessagePage, earlier: Bool = false) {
+    @discardableResult
+    mutating func removeDeleted(seqs: Set<Int>) -> Bool {
+        let targets = seqs.filter { $0 > 0 }
+        guard !targets.isEmpty else { return false }
+        var changed = false
+        let beforeCount = messages.count
+        messages.removeAll { targets.contains($0.seq) }
+        if messages.count != beforeCount { changed = true }
+        for seq in targets {
+            if files.removeValue(forKey: seq) != nil { changed = true }
+            if reactions.removeValue(forKey: seq) != nil { changed = true }
+            if conversions.removeValue(forKey: seq) != nil { changed = true }
+        }
+        for i in messages.indices {
+            guard let replySeq = messages[i].replySeq, targets.contains(replySeq) else { continue }
+            if messages[i].quoteDeleted != true
+                || messages[i].quote != "原消息已删除"
+                || messages[i].quoteFileName != nil {
+                messages[i].quoteDeleted = true
+                messages[i].quote = "原消息已删除"
+                messages[i].quoteFileName = nil
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    mutating func upsert(_ page: MessagePage) {
         let responses = Dictionary(grouping: page.reactions ?? [], by: \.seq)
         let grouped = Dictionary(grouping: page.attachments ?? [], by: \.seq)
         let groupedConversions = Dictionary(grouping: page.conversions ?? [], by: \.seq)
-        if earlier || messages.isEmpty { hasEarlier = page.messages.count == 60 }
+        var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.seq, $0) })
+        applyIncomingMessages(
+            page.messages,
+            into: &byID,
+            responses: responses,
+            grouped: grouped,
+            groupedConversions: groupedConversions,
+            hasConversions: page.conversions != nil
+        )
+        messages = byID.values.sorted { $0.seq < $1.seq }
+    }
+
+    mutating func merge(_ page: MessagePage, earlier: Bool = false, before: Int? = nil) {
+        let responses = Dictionary(grouping: page.reactions ?? [], by: \.seq)
+        let grouped = Dictionary(grouping: page.attachments ?? [], by: \.seq)
+        let groupedConversions = Dictionary(grouping: page.conversions ?? [], by: \.seq)
+        let persistedIncoming = page.messages.filter { $0.seq > 0 }
+        let incomingSeqs = Set(persistedIncoming.map(\.seq))
+        let incomingNonces = Set(persistedIncoming.compactMap { $0.nonce?.trimmed }.filter { !$0.isEmpty })
+        let pageMinSeq = persistedIncoming.map(\.seq).min()
+        let pageMaxSeq = persistedIncoming.map(\.seq).max()
+
+        // Preserve local optimistic/unpersisted pending rows (seq <= 0) whose nonce has not yet landed.
+        let preservedPending = messages.filter { msg in
+            guard msg.seq <= 0 else { return false }
+            if let nonce = msg.nonce?.trimmed, !nonce.isEmpty, incomingNonces.contains(nonce) {
+                return false
+            }
+            return true
+        }
+
+        let hadPersisted = messages.contains { $0.seq > 0 }
+        let lastPersistedSeq = messages.last(where: { $0.seq > 0 })?.seq
+
         // Reconnect after a long gap: don't splice two disjoint pages together.
-        if !earlier, let first = page.messages.first, let last = messages.last, first.seq > last.seq + 1 {
-            messages = []
+        var didResetForGap = false
+        if !earlier, before == nil, let first = pageMinSeq, let last = lastPersistedSeq, first > last + 1 {
+            messages = preservedPending
             files = [:]
             reactions = [:]
             conversions = [:]
             hasEarlier = true
+            didResetForGap = true
         }
+
+        if earlier || !hadPersisted {
+            hasEarlier = persistedIncoming.count == 60
+        } else if !didResetForGap && !earlier && before == nil && persistedIncoming.count < 60 {
+            hasEarlier = false
+        }
+
         var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.seq, $0) })
-        for message in page.messages {
+
+        for (seq, existing) in byID where seq <= 0 {
+            if let nonce = existing.nonce?.trimmed, !nonce.isEmpty, incomingNonces.contains(nonce) {
+                byID.removeValue(forKey: seq)
+            }
+        }
+
+        // Prune persisted messages (seq > 0) that disappeared inside the returned server window.
+        if !didResetForGap {
+            let pruneRange: ClosedRange<Int>?
+            if !earlier && before == nil {
+                if persistedIncoming.isEmpty {
+                    pruneRange = 1...Int.max
+                } else if persistedIncoming.count == 60, let minSeq = pageMinSeq {
+                    pruneRange = minSeq...Int.max
+                } else {
+                    pruneRange = 1...Int.max
+                }
+            } else if earlier {
+                let upper: Int? = before.map { $0 - 1 } ?? pageMaxSeq
+                if let upper, upper >= 1 {
+                    let lower = (persistedIncoming.count == 60 ? pageMinSeq : nil) ?? 1
+                    pruneRange = lower <= upper ? lower...upper : nil
+                } else {
+                    pruneRange = nil
+                }
+            } else if let before {
+                let upper = max(before - 1, pageMaxSeq ?? 0)
+                if upper >= 1 {
+                    let lower = (persistedIncoming.count == 60 ? pageMinSeq : nil) ?? 1
+                    pruneRange = lower <= upper ? lower...upper : nil
+                } else {
+                    pruneRange = nil
+                }
+            } else {
+                pruneRange = nil
+            }
+
+            if let range = pruneRange {
+                var prunedSeqs = Set<Int>()
+                for seq in Array(byID.keys) where seq > 0 && range.contains(seq) && !incomingSeqs.contains(seq) {
+                    byID.removeValue(forKey: seq)
+                    files.removeValue(forKey: seq)
+                    reactions.removeValue(forKey: seq)
+                    conversions.removeValue(forKey: seq)
+                    prunedSeqs.insert(seq)
+                }
+                if !prunedSeqs.isEmpty {
+                    for (seq, var existing) in byID {
+                        if let replySeq = existing.replySeq, prunedSeqs.contains(replySeq) {
+                            existing.quoteDeleted = true
+                            existing.quote = "原消息已删除"
+                            existing.quoteFileName = nil
+                            byID[seq] = existing
+                        }
+                    }
+                }
+            }
+        }
+
+        applyIncomingMessages(
+            page.messages,
+            into: &byID,
+            responses: responses,
+            grouped: grouped,
+            groupedConversions: groupedConversions,
+            hasConversions: page.conversions != nil
+        )
+        messages = byID.values.sorted { $0.seq < $1.seq }
+    }
+
+    private mutating func applyIncomingMessages(
+        _ incoming: [Message],
+        into byID: inout [Int: Message],
+        responses: [Int: [Reaction]],
+        grouped: [Int: [Attachment]],
+        groupedConversions: [Int: [MessageConversionItem]],
+        hasConversions: Bool
+    ) {
+        for message in incoming {
             if let old = byID[message.seq], old.revision > message.revision { continue }
             byID[message.seq] = message
             reactions[message.seq] = message.recalled ? [] : responses[message.seq] ?? []
-            if page.conversions != nil {
+            if hasConversions {
                 conversions[message.seq] = message.recalled ? [] : (groupedConversions[message.seq] ?? []).filter(\.isVisible)
             } else if message.recalled {
                 conversions[message.seq] = []
@@ -596,7 +784,6 @@ struct Timeline: Codable, Equatable {
             }
             files[message.seq] = message.recalled ? [] : attachments
         }
-        messages = byID.values.sorted { $0.seq < $1.seq }
     }
 }
 

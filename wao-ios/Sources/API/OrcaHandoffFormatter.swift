@@ -248,7 +248,12 @@ enum OrcaHandoffFormatter {
         let activeMessages = messages.filter { !$0.recalled && $0.seq > 0 }
         let activeSeqs = Set(activeMessages.map(\.seq))
         let quoteSeqs: Set<Int> = includeQuotes
-            ? Set(activeMessages.compactMap(\.replySeq).filter { $0 > 0 && !activeSeqs.contains($0) })
+            ? Set(activeMessages.compactMap { msg -> Int? in
+                guard !msg.isQuoteDeleted, let replySeq = msg.replySeq, replySeq > 0, !activeSeqs.contains(replySeq) else {
+                    return nil
+                }
+                return replySeq
+            })
             : []
 
         for msg in activeMessages {
@@ -390,6 +395,10 @@ enum OrcaHandoffFormatter {
             var quoteLines: [String] = []
             for msg in valid {
                 guard let replySeq = msg.replySeq, replySeq > 0 else { continue }
+                if msg.isQuoteDeleted {
+                    quoteLines.append("> 原消息已删除")
+                    continue
+                }
                 let quotedRow = quotedMessages[replySeq].flatMap { $0.recalled ? nil : $0 }
                 let quotedAtts = quotedRow.map { q in
                     collectAttachments(for: [q], attachments: attachments, includeQuotes: false)

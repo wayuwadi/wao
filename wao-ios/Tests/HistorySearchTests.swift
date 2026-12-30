@@ -80,5 +80,54 @@ struct HistorySearchTests {
         #expect(batch.before == nil)
         #expect(calls < 16)
     }
+
+    @Test func dayEndHandlesDeletedSeqHolesWithoutAbortOrLoop() async throws {
+        // 1) Deleted holes at binary-search midpoints and right across the day boundary [103...260]
+        let deleted = Set((103...260)).union([500, 1500, 7500, 15015, 15016, 15017])
+        let filter = HistoryFilter(term: "书店", day: "2026-12-02")
+        var calls = 0
+        let batch = try await filter.load(before: nil, joined: 31, last: 30_000) { before, term in
+            calls += 1
+            #expect(calls <= 24)
+            let end = try #require(before)
+            if !term.isEmpty {
+                #expect(term == "书店")
+                #expect(end >= 103 && end <= 261)
+                return MessagePage(reactions: nil, messages: [row(98, "书店")], attachments: nil)
+            }
+            var pageMessages: [Message] = []
+            var seq = end - 1
+            while seq > 31 && pageMessages.count < 60 {
+                if !deleted.contains(seq) {
+                    pageMessages.append(row(seq, day: seq <= 102 ? "2026-12-02" : "2026-12-03"))
+                }
+                seq -= 1
+            }
+            pageMessages.reverse()
+            return MessagePage(reactions: nil, messages: pageMessages, attachments: nil)
+        }
+        #expect(batch.hits.map(\.id) == [98])
+        #expect(batch.before == nil)
+        #expect(calls < 20)
+
+        // 2) All messages before 500 deleted (empty early pages during binary search)
+        var emptyProbeCalls = 0
+        let emptyPrefixBatch = try await HistoryFilter(term: "目标", day: "2026-12-02").load(before: nil, joined: 0, last: 1000) { before, term in
+            emptyProbeCalls += 1
+            #expect(emptyProbeCalls <= 20)
+            let end = before ?? 1001
+            if !term.isEmpty {
+                let upper = min(end, 651)
+                let hits = upper > 601 ? (601..<upper).filter { $0 == 620 }.map { row($0, "目标", day: "2026-12-02") } : []
+                return MessagePage(reactions: nil, messages: hits, attachments: nil)
+            }
+            let visible = end > 601 ? (601..<end).suffix(60).map { seq in
+                row(seq, day: seq <= 650 ? "2026-12-02" : "2026-12-03")
+            } : []
+            return MessagePage(reactions: nil, messages: Array(visible), attachments: nil)
+        }
+        #expect(emptyPrefixBatch.hits.map(\.id) == [620])
+        #expect(emptyPrefixBatch.before == nil)
+    }
 }
 #endif

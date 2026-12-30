@@ -329,7 +329,7 @@ import UIKit
                 for: plainMsg, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false
             )
             let manage = layout.sections.first { $0.id == "manage" }?.items ?? []
-            #expect(manage.map(\.kind) == [.copy, .copyLink])
+            #expect(manage.map(\.kind) == [.copy, .copyLink, .delete])
             #expect(manage[0].title == "复制文字")
             #expect(!manage.contains { $0.kind == .copyMarkdown })
         }
@@ -341,7 +341,7 @@ import UIKit
             for: mdMsg, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false
         )
         let mdManage = mdLayout.sections.first { $0.id == "manage" }?.items ?? []
-        #expect(mdManage.map(\.kind) == [.copy, .copyMarkdown, .copyLink])
+        #expect(mdManage.map(\.kind) == [.copy, .copyMarkdown, .copyLink, .delete])
         #expect(mdManage[0].title == "复制纯文本（去符号）")
         #expect(mdManage[0].copyKind == .plainTextStripped)
         #expect(mdManage[1].title == "复制 Markdown 原文")
@@ -362,7 +362,7 @@ import UIKit
             for: richMsg, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false
         )
         let richManage = richLayout.sections.first { $0.id == "manage" }?.items ?? []
-        #expect(richManage.map(\.kind) == [.copy, .copyMarkdown, .copyLink, .edit, .recall])
+        #expect(richManage.map(\.kind) == [.copy, .copyMarkdown, .copyLink, .edit, .recall, .delete])
         #expect(richManage[0].title == "复制纯文本（去符号）")
         #expect(richManage[1].title == "复制 Markdown 原文")
         #expect(ChatRichTextMarkdown.markdownForCopy(for: richMsg) == "**重点** 说明\n\n- 一条\n- 二条")

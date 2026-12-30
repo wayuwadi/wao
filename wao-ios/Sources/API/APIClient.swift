@@ -266,6 +266,23 @@ actor APIClient {
         _ = try await send("/api/conversations/\(room)/read/\(seq)", method: .put, as: EmptyResponse.self)
     }
 
+    func deleteMessages(roomId: String, seqs: [Int]) async throws -> DeleteMessagesResult {
+        let trimmedRoom = try Self.validatedRoomID(roomId)
+        let valid = Array(Set(seqs.filter { $0 > 0 })).sorted()
+        guard !valid.isEmpty else {
+            throw APIError.server("请选择要删除的消息")
+        }
+        guard valid.count <= 100 else {
+            throw APIError.server("单次最多删除 100 条消息")
+        }
+        return try await send(
+            "/api/conversations/\(trimmedRoom)/messages/delete",
+            method: .post,
+            body: DeleteMessagesRequest(seqs: valid),
+            as: DeleteMessagesResult.self
+        )
+    }
+
     func conversions(in room: String, seqs: [Int]) async throws -> [MessageConversionItem] {
         let valid = Array(Set(seqs.filter { $0 > 0 })).sorted()
         guard !valid.isEmpty else { return [] }

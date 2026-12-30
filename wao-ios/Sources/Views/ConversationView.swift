@@ -11,6 +11,12 @@ struct ConversationView: View {
     @State private var searching = false
     @State private var editing: Message?
     @State private var recalling: Message?
+    private struct DeleteConfirmation: Equatable {
+        let seqs: [Int]
+        let isBatch: Bool
+    }
+    @State private var deleteConfirmation: DeleteConfirmation?
+    @State private var deletingMessages = false
     @State private var conversionDetail: [MessageConversionItem]?
     @State private var openingNoteID: String?
     @State private var openingTodoDraft: TodoDraft?
@@ -18,7 +24,7 @@ struct ConversationView: View {
     @State private var selectedSeqs: Set<Int> = []
     @State private var orcaPayload: OrcaDispatchPayload?
     @State private var aiLookupInput: AiLookupInitialInput?
-    private enum BatchAction { case note, todo }
+    private enum BatchAction { case note, todo, delete }
     @State private var batchBusy = false
     @State private var batchAction: BatchAction? = nil
     @State private var toast: String? = nil
@@ -306,6 +312,34 @@ struct ConversationView: View {
             Button("撤回", role: .destructive) { Task { await perform(.recall, on: message) } }
             Button("取消", role: .cancel) {}
         } message: { _ in Text("所有成员将无法再查看这条消息和附件。") }
+        .alert(
+            deleteConfirmation?.isBatch == true ? "删除选中的消息" : "删除消息",
+            isPresented: Binding(
+                get: { deleteConfirmation != nil },
+                set: { if !$0 { deleteConfirmation = nil } }
+            ),
+            presenting: deleteConfirmation
+        ) { confirmation in
+            Button("删除", role: .destructive) {
+                Task { await performDelete(confirmation) }
+            }
+            .disabled(deletingMessages)
+            Button("取消", role: .cancel) {}
+        } message: { confirmation in
+            if confirmation.isBatch {
+                Text(
+                    chat.direct
+                        ? "确定删除选中的 \(confirmation.seqs.count) 条消息？删除后将在双方聊天界面不再显示，原始记录仍会在服务端保留。"
+                        : "确定删除选中的 \(confirmation.seqs.count) 条消息？删除后将在群内所有成员聊天界面不再显示，原始记录仍会在服务端保留。"
+                )
+            } else {
+                Text(
+                    chat.direct
+                        ? "删除后，双方聊天界面将不再显示该消息，原始记录仍会在服务端保留。"
+                        : "删除后，群内所有成员聊天界面将不再显示该消息，原始记录仍会在服务端保留。"
+                )
+            }
+        }
         .alert(notice ?? "", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("好", role: .cancel) {}
         }
@@ -465,8 +499,9 @@ struct ConversationView: View {
         }
         .onChange(of: space.inboxRevision) {
             guard visible, phase == .active, space.network.isOnline,
-                  let room = space.inbox.rooms.first(where: { $0.id == chat.id }),
-                  room.lastSeq > (timeline.messages.last?.seq ?? 0) else { return }
+                  let room = space.inbox.rooms.first(where: { $0.id == chat.id }) else { return }
+            let localLast = timeline.messages.last?.seq ?? 0
+            guard room.lastSeq > localLast || (ready && room.lastSeq < localLast) else { return }
             if loading { refreshRequested = true }
             else { Task { await refresh() } }
         }
@@ -512,6 +547,15 @@ struct ConversationView: View {
         }
         .onChange(of: space.messageUpdateTick) {
             guard visible, phase == .active, let event = space.lastMessageUpdateEvent, event.roomId == chat.id else { return }
+            if event.action == "deleted" {
+                let removed = Set(event.seqs.filter { $0 > 0 })
+                if !removed.isEmpty {
+                    reactionRevision += 1
+                    timeline.removeDeleted(seqs: removed)
+                    space.storeTimeline(timeline, in: chat.id)
+                    handleRemovedMessages(removed)
+                }
+            }
             latestPageEtag = nil
             if loading { refreshRequested = true }
             else { Task { await refresh() } }
@@ -635,6 +679,9 @@ struct ConversationView: View {
             collectingWeReadQuote: processing.contains(message.seq),
             onCollectWeReadQuote: { payload in
                 Task { await collectWeReadQuote(payload, message: message) }
+            },
+            onDeletedQuoteTap: {
+                showToast("原消息已删除")
             }
         ) {
             beginReply(to: message)
@@ -760,6 +807,12 @@ struct ConversationView: View {
         }
     }
 
+    private var deletableSelectedMessages: [Message] {
+        timeline.messages
+            .filter { selectedSeqs.contains($0.seq) && $0.seq > 0 }
+            .sorted { $0.seq < $1.seq }
+    }
+
     private var selectedMessages: [Message] {
         timeline.messages
             .filter { selectedSeqs.contains($0.seq) && !$0.recalled && $0.seq > 0 }
@@ -786,7 +839,7 @@ struct ConversationView: View {
     }
 
     private func openActionMenu(for message: Message) {
-        guard !selecting, !message.recalled, message.seq > 0, !restoring else { return }
+        guard !selecting, message.seq > 0, !restoring else { return }
         if focused {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
                                             to: nil, from: nil, for: nil)
@@ -884,6 +937,72 @@ struct ConversationView: View {
             scheduleAfterActionSheet {
                 handle(.recall, message: message)
             }
+        case .delete:
+            scheduleAfterActionSheet {
+                guard message.seq > 0, !deletingMessages, !processing.contains(message.seq) else { return }
+                focused = false
+                emojis = false
+                deleteConfirmation = DeleteConfirmation(seqs: [message.seq], isBatch: false)
+            }
+        }
+    }
+
+    private func handleRemovedMessages(_ removedSeqs: Set<Int>) {
+        guard !removedSeqs.isEmpty else { return }
+        selectedSeqs.subtract(removedSeqs)
+        if let editingTarget = editing, removedSeqs.contains(editingTarget.seq) {
+            editing = nil
+            showToast("正在编辑的消息已删除")
+        }
+        if let action = actionTarget, removedSeqs.contains(action.seq) {
+            actionTarget = nil
+        }
+        if let reaction = reactionTarget, removedSeqs.contains(reaction.seq) {
+            reactionTarget = nil
+        }
+        if let recall = recalling, removedSeqs.contains(recall.seq) {
+            recalling = nil
+        }
+        if let replySeq = draft.reply, removedSeqs.contains(replySeq) {
+            draft.reply = nil
+            draft.quote = nil
+            draft.revise()
+            persist()
+            showToast("原消息已删除，已取消引用")
+        }
+    }
+
+    private func performDelete(_ confirmation: DeleteConfirmation) async {
+        let targets = Array(Set(confirmation.seqs.filter { $0 > 0 })).sorted()
+        guard !targets.isEmpty, !deletingMessages else { return }
+        deletingMessages = true
+        if confirmation.isBatch {
+            batchBusy = true
+            batchAction = .delete
+        }
+        processing.formUnion(targets)
+        defer {
+            deletingMessages = false
+            if confirmation.isBatch {
+                batchBusy = false
+                batchAction = nil
+            }
+            processing.subtract(targets)
+        }
+        do {
+            let result = try await space.deleteMessages(in: chat.id, seqs: targets)
+            let removed = result.allRemovedSeqs.isEmpty ? Set(targets) : result.allRemovedSeqs
+            latestPageEtag = nil
+            reactionRevision += 1
+            timeline.removeDeleted(seqs: removed)
+            space.storeTimeline(timeline, in: chat.id)
+            handleRemovedMessages(removed)
+            if confirmation.isBatch || selecting {
+                exitSelection()
+            }
+            showToast(removed.count > 1 ? "已删除 \(removed.count) 条消息" : "已删除消息")
+        } catch {
+            notice = Workspace.deleteErrorMessage(for: error)
         }
     }
 
@@ -896,10 +1015,13 @@ struct ConversationView: View {
     private var selectionBar: some View {
         let actionable = actionableSelectedMessages
         let orcaBatch = selectedMessages
-        return HStack(spacing: 8) {
+        let deletable = deletableSelectedMessages
+        let isBusy = batchBusy || deletingMessages
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return HStack(spacing: 6) {
             Button {
                 let batch = actionable
-                guard !batch.isEmpty, !batchBusy else { return }
+                guard !batch.isEmpty, !isBusy else { return }
                 batchBusy = true
                 batchAction = .note
                 Task {
@@ -926,22 +1048,29 @@ struct ConversationView: View {
                         ProgressView().controlSize(.small).tint(.white)
                     } else {
                         Image(systemName: "note.text")
+                            .font(.system(size: 15, weight: .medium))
                     }
                     Text("转小记 (\(actionable.count))")
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.75)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.horizontal, 4)
+                .background(
+                    (actionable.isEmpty || isBusy) ? Color.wao.opacity(0.38) : Color.wao,
+                    in: shape
+                )
+                .contentShape(shape)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.wao)
-            .disabled(actionable.isEmpty || batchBusy)
+            .buttonStyle(.plain)
+            .disabled(actionable.isEmpty || isBusy)
             .accessibilityIdentifier("batchSaveToNote")
 
             Button {
                 let batch = actionable
-                guard !batch.isEmpty, !batchBusy else { return }
+                guard !batch.isEmpty, !isBusy else { return }
                 batchBusy = true
                 batchAction = .todo
                 Task {
@@ -968,37 +1097,78 @@ struct ConversationView: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "checkmark.square")
+                            .font(.system(size: 15, weight: .medium))
                     }
                     Text("转任务 (\(actionable.count))")
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.75)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle((actionable.isEmpty || isBusy) ? Color.secondary : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.horizontal, 4)
+                .background(Color(.secondarySystemFill), in: shape)
+                .contentShape(shape)
             }
-            .buttonStyle(.bordered)
-            .disabled(actionable.isEmpty || batchBusy)
+            .buttonStyle(.plain)
+            .disabled(actionable.isEmpty || isBusy)
             .accessibilityIdentifier("batchSaveToTodo")
 
             Button {
                 let batch = orcaBatch
-                guard !batch.isEmpty, !batchBusy else { return }
+                guard !batch.isEmpty, !isBusy else { return }
                 orcaPayload = OrcaDispatchPayload(messages: batch)
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: "terminal")
+                        .font(.system(size: 15, weight: .medium))
                     Text("转 Orca (\(orcaBatch.count))")
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.75)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle((orcaBatch.isEmpty || isBusy) ? Color.secondary : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.horizontal, 4)
+                .background(Color(.secondarySystemFill), in: shape)
+                .contentShape(shape)
             }
-            .buttonStyle(.bordered)
-            .disabled(orcaBatch.isEmpty || batchBusy)
+            .buttonStyle(.plain)
+            .disabled(orcaBatch.isEmpty || isBusy)
             .accessibilityIdentifier("batchSendToOrca")
+
+            Button {
+                let batch = deletable
+                guard !batch.isEmpty, !isBusy else { return }
+                deleteConfirmation = DeleteConfirmation(seqs: batch.map(\.seq), isBatch: true)
+            } label: {
+                let disabled = deletable.isEmpty || isBusy
+                VStack(spacing: 3) {
+                    if batchBusy && batchAction == .delete {
+                        ProgressView().controlSize(.small).tint(FeishuSheetPalette.destructive)
+                    } else {
+                        Image(systemName: "trash")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    Text("删除 (\(deletable.count))")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .foregroundStyle(disabled ? FeishuSheetPalette.destructive.opacity(0.42) : FeishuSheetPalette.destructive)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.horizontal, 4)
+                .background(FeishuSheetPalette.destructive.opacity(disabled ? 0.06 : 0.11), in: shape)
+                .overlay {
+                    shape.stroke(FeishuSheetPalette.destructive.opacity(disabled ? 0.14 : 0.28), lineWidth: 0.75)
+                }
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .disabled(deletable.isEmpty || isBusy)
+            .accessibilityIdentifier("batchDeleteMessages")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(.background)
         .overlay(alignment: .top) { Divider() }
@@ -1095,10 +1265,17 @@ struct ConversationView: View {
     // Older edits can fall outside the latest page returned by polling.
     private func reloadMessage(_ seq: Int) async {
         latestPageEtag = nil
-        guard let page = try? await space.api.messages(chat.id, before: seq + 1),
-              let current = page.messages.first(where: { $0.seq == seq }) else { return }
+        guard let page = try? await space.api.messages(chat.id, before: seq + 1) else { return }
+        guard let current = page.messages.first(where: { $0.seq == seq }) else {
+            reactionRevision += 1
+            if timeline.removeDeleted(seqs: [seq]) {
+                space.storeTimeline(timeline, in: chat.id)
+                handleRemovedMessages([seq])
+            }
+            return
+        }
         reactionRevision += 1
-        timeline.merge(MessagePage(reactions: page.reactions, messages: [current], attachments: page.attachments))
+        timeline.upsert(MessagePage(reactions: page.reactions, messages: [current], attachments: page.attachments))
         space.storeTimeline(timeline, in: chat.id)
     }
 
@@ -1755,11 +1932,18 @@ struct ConversationView: View {
             }
             try Task.checkCancellation()
             guard revision == reactionRevision else { return false }
+            let previousSeqs = Set(timeline.messages.map(\.seq).filter { $0 > 0 })
             var next = timeline
-            next.merge(page, earlier: earlier)
+            next.merge(page, earlier: earlier, before: earlier ? first : nil)
             let changed = next != timeline
             if changed { timeline = next }
             if !earlier && wasReady {
+                let nextSeqs = Set(next.messages.map(\.seq).filter { $0 > 0 })
+                let disappeared = previousSeqs.subtracting(nextSeqs)
+                let isGapReset = (page.messages.first?.seq ?? 0) > previousMaxSeq + 1
+                if !isGapReset && !disappeared.isEmpty {
+                    handleRemovedMessages(disappeared)
+                }
                 let arrived = page.messages.filter { $0.seq > previousMaxSeq }
                 if !arrived.isEmpty {
                     space.clearTypingForArrivedMessages(arrived, in: chat.id)

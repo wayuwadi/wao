@@ -1413,6 +1413,47 @@ final class Workspace: ObservableObject {
         typingReporter.stopAll()
     }
 
+    @discardableResult
+    func applyDeletedMessages(_ seqs: Set<Int>, in roomId: String) -> Bool {
+        let targets = Set(seqs.filter { $0 > 0 })
+        guard !targets.isEmpty, !roomId.trimmed.isEmpty else { return false }
+        var changed = false
+        if var cached = cachedTimeline(roomId) {
+            if cached.removeDeleted(seqs: targets) {
+                storeTimeline(cached, in: roomId)
+                changed = true
+            }
+        }
+        for seq in targets {
+            clearConversions(room: roomId, seq: seq)
+            try? drafts.storeEdit(nil, room: roomId, seq: seq)
+        }
+        return changed
+    }
+
+    func deleteMessages(in roomId: String, seqs: [Int]) async throws -> DeleteMessagesResult {
+        guard network.isOnline else {
+            throw APIError.server("当前离线，无法删除消息")
+        }
+        let result = try await api.deleteMessages(roomId: roomId, seqs: seqs)
+        let removed = result.allRemovedSeqs.isEmpty ? Set(seqs.filter { $0 > 0 }) : result.allRemovedSeqs
+        applyDeletedMessages(removed, in: roomId)
+        inboxEtag = nil
+        await refreshInbox()
+        return result
+    }
+
+    nonisolated static func deleteErrorMessage(for error: Error) -> String {
+        if error.isNotFoundError {
+            return "删除失败，请确认服务端已更新或稍后重试"
+        }
+        let detail = error.localizedDescription.trimmed
+        if detail.isEmpty {
+            return "删除失败，请稍后重试"
+        }
+        return detail.hasPrefix("删除失败") ? detail : "删除失败：\(detail)"
+    }
+
     func handleConversationEvent(_ event: APIClient.ConversationEvent) async {
         guard network.isOnline else { return }
         switch event.kind {
@@ -1426,8 +1467,15 @@ final class Workspace: ObservableObject {
                 )
             }
         case .messageUpdated:
+            if event.action == "deleted" {
+                applyDeletedMessages(Set(event.seqs), in: event.roomId)
+            }
             lastMessageUpdateEvent = event
             messageUpdateTick += 1
+            if event.action == "deleted" {
+                inboxEtag = nil
+                await refreshInbox()
+            }
         case .presenceChanged:
             if let presenceEvent = event.presenceEvent {
                 applyPresenceChanged(presenceEvent)

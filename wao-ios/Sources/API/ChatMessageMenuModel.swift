@@ -50,6 +50,7 @@ enum ChatMessageActionKind: String, Equatable, Identifiable {
     case copyLink
     case edit
     case recall
+    case delete
 
     var id: String { rawValue }
 }
@@ -140,8 +141,22 @@ enum ChatMessageMenuModel {
         hasOwnNote: Bool,
         selecting: Bool
     ) -> ChatMessageMenuLayout {
-        guard !selecting, !message.recalled, message.seq > 0 else {
+        guard !selecting, message.seq > 0 else {
             return ChatMessageMenuLayout(quickCards: [], sections: [])
+        }
+
+        let deleteItem = ChatMessageMenuItem(
+            kind: .delete,
+            title: "删除",
+            systemImage: "trash",
+            isDestructive: true
+        )
+
+        if message.recalled {
+            return ChatMessageMenuLayout(
+                quickCards: [],
+                sections: [ChatMessageMenuSection(id: "manage", items: [deleteItem])]
+            )
         }
 
         let copy = copyKind(for: message, files: files)
@@ -256,6 +271,7 @@ enum ChatMessageMenuModel {
                 isDestructive: true
             ))
         }
+        manageItems.append(deleteItem)
         if !manageItems.isEmpty {
             sections.append(ChatMessageMenuSection(id: "manage", items: manageItems))
         }

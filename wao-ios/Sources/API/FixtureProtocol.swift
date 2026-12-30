@@ -372,6 +372,8 @@ final class FixtureProtocol: URLProtocol {
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
     ])))
+    private static var deletedSeqsByRoom: [String: Set<Int>] = [:]
+    private static let quoteDeletedFixture = ProcessInfo.processInfo.arguments.contains("-quoteDeleted")
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
     private static let groupOrcaTwinScene: String = {
         let args = ProcessInfo.processInfo.arguments
@@ -995,8 +997,10 @@ final class FixtureProtocol: URLProtocol {
         let member: Object = ["id":"demo","name":"阿林","initial":"林","color":"#4358d6","role":"成员"]
         let account = ProcessInfo.processInfo.environment["WAO_FIXTURE_ACCOUNT"] ?? "fixture"
         let profile: Object = ["accountId":account, "member":member]
-        var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
-                            "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":chatRichTextMd ? chatRichTextMdPreview : messages.last!["body"]!]
+        let lastChatSeq = (messages.last?["seq"] as? Int) ?? 0
+        let lastChatPreview: Any = chatRichTextMd ? chatRichTextMdPreview : (messages.last?["body"] ?? NSNull())
+        var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":lastChatSeq,
+                            "direct":true,"pinned":true,"muted":false,"readSeq":min(1, lastChatSeq),"unread":lastChatSeq > 1 ? 1 : 0,"preview":lastChatPreview]
         let group: Object = [
             "id": "group",
             "title": groupOrcaTwin ? "产品研发协同群" : "周末读书会",
@@ -1588,6 +1592,23 @@ final class FixtureProtocol: URLProtocol {
                 ]
                 return (200, ["messages":messages, "attachments":pictures, "reactions":reactions])
             }
+            if quoteDeletedFixture {
+                let sample: [Object] = [
+                    [
+                        "seq": 2, "senderId": "demo", "author": "阿林",
+                        "body": "好呀，下午两点在河边见吧。",
+                        "replySeq": 1, "quoteAuthor": "小雨",
+                        "quote": "原消息已删除", "quoteDeleted": true,
+                        "createdAt": "2026-11-19T09:37:00", "revision": 1, "recalled": false
+                    ],
+                    [
+                        "seq": 3, "senderId": "peer", "author": "小雨",
+                        "body": "没问题，我带上借你的书。",
+                        "createdAt": "2026-11-19T09:38:00", "revision": 1, "recalled": false
+                    ]
+                ]
+                return (200, ["messages": sample, "attachments": [] as [Object], "reactions": [] as [Object]])
+            }
             let attachments: [Object] = chatPhotos ? [["seq":3, "idx":1, "fileName":"sample.png", "mediaType":"image/png"]] : []
             return (200, ["messages":messages,"attachments":attachments, "reactions":reactions, "conversions":orcaConversions])
         case ("POST", "/api/conversations/chat/messages"):
@@ -1833,6 +1854,47 @@ final class FixtureProtocol: URLProtocol {
                 groupBotsFixture.removeAll { ($0["id"] as? String) == botId }
             }
             return (200, NSNull())
+        }
+        if method == "POST",
+           let match = path.wholeMatch(of: #/^\/api\/conversations\/([A-Za-z0-9_.:-]+)\/messages\/delete$/#) {
+            let roomId = String(match.1)
+            let rawSeqs = (json["seqs"] as? [Int]) ?? (json["seqs"] as? [NSNumber])?.map(\.intValue) ?? []
+            let validSeqs = Array(Set(rawSeqs.filter { $0 > 0 })).sorted()
+            guard !validSeqs.isEmpty, validSeqs.count <= 100 else {
+                return (400, NSNull())
+            }
+            var alreadyDeleted: [Int] = []
+            var deleted: [Int] = []
+            var deletedSet = deletedSeqsByRoom[roomId] ?? []
+            for seq in validSeqs {
+                if deletedSet.contains(seq) {
+                    alreadyDeleted.append(seq)
+                } else if messages.contains(where: { ($0["seq"] as? Int) == seq }) {
+                    deleted.append(seq)
+                    deletedSet.insert(seq)
+                } else {
+                    return (404, NSNull())
+                }
+            }
+            deletedSeqsByRoom[roomId] = deletedSet
+            if !deleted.isEmpty {
+                let removed = Set(deleted)
+                messages.removeAll { removed.contains(($0["seq"] as? Int) ?? -1) }
+                for idx in messages.indices {
+                    if let replySeq = messages[idx]["replySeq"] as? Int, removed.contains(replySeq) {
+                        messages[idx]["quoteDeleted"] = true
+                        messages[idx]["quote"] = "原消息已删除"
+                        messages[idx].removeValue(forKey: "quoteFileName")
+                    }
+                }
+            }
+            let latestVisible = messages.compactMap { $0["seq"] as? Int }.max() ?? 0
+            return (200, [
+                "roomId": roomId,
+                "deletedSeqs": deleted,
+                "alreadyDeletedSeqs": alreadyDeleted,
+                "latestVisibleSeq": latestVisible
+            ] as Object)
         }
         if method == "POST",
            let match = path.wholeMatch(of: #/^\/api\/conversations\/[^\/]+\/messages\/(\d+)\/conversions\/([^\/]+)\/receipt$/#),

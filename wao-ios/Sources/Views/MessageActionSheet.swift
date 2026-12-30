@@ -48,12 +48,21 @@ struct MessageActionSheet: View {
         menuLayout.allItems.contains { $0.kind == .copyMarkdown }
     }
 
+    private var detents: Set<PresentationDetent> {
+        if message.recalled {
+            return [.height(140), .medium]
+        }
+        return hasDualCopy ? [.fraction(0.60), .large] : [.medium, .large]
+    }
+
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 10) {
-                quickReactionRow
-                    .padding(.top, 16)
-                    .padding(.bottom, 4)
+                if !message.recalled {
+                    quickReactionRow
+                        .padding(.top, 16)
+                        .padding(.bottom, 4)
+                }
 
                 if !menuLayout.quickCards.isEmpty {
                     quickCardGrid
@@ -63,13 +72,14 @@ struct MessageActionSheet: View {
                     groupedCard(section)
                 }
             }
+            .padding(.top, message.recalled ? 20 : 0)
             .padding(.horizontal, 14)
             .padding(.bottom, 24)
         }
         .background(FeishuSheetPalette.background.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("messageActionSheet")
-        .presentationDetents(hasDualCopy ? [.fraction(0.60), .large] : [.medium, .large])
+        .presentationDetents(detents)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(20)
         .presentationBackground(FeishuSheetPalette.background)

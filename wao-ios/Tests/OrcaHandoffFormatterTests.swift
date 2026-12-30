@@ -292,25 +292,27 @@ struct OrcaHandoffFormatterTests {
         #expect(ownLayout.quickCards.map(\.shortTitle) == ["回复", "转到 Orca", "转待办", "转小记"])
         #expect(ownLayout.sections.map(\.id) == ["primary", "manage"])
         #expect(ownLayout.sections[0].items.map(\.kind) == [.select, .aiExplain])
-        #expect(ownLayout.sections[1].items.map(\.kind) == [.copy, .copyLink, .edit, .recall])
+        #expect(ownLayout.sections[1].items.map(\.kind) == [.copy, .copyLink, .edit, .recall, .delete])
         #expect(ownLayout.sections[1].items.first?.title == "复制文字")
         #expect(ownLayout.sections[1].items.first?.shortTitle == "复制")
-        #expect(ownLayout.sections[1].items.last?.title == "撤回消息")
+        #expect(ownLayout.sections[1].items.dropLast().last?.title == "撤回消息")
+        #expect(ownLayout.sections[1].items.dropLast().last?.isDestructive == true)
+        #expect(ownLayout.sections[1].items.last?.title == "删除")
         #expect(ownLayout.sections[1].items.last?.isDestructive == true)
         #expect(Set(ownLayout.allItems.map(\.kind)).count == ownLayout.allItems.count)
 
         // Own non-editable (task mention / snapshot card): no edit
         let mention = makeMessage(seq: 2, body: "评论", taskCommentMention: true)
         let mentionItems = ChatMessageMenuModel.items(for: mention, mine: true, files: [], hasOwnTodo: true, hasOwnNote: true, selecting: false)
-        #expect(mentionItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .aiExplain, .copy, .copyLink, .recall])
+        #expect(mentionItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .aiExplain, .copy, .copyLink, .recall, .delete])
         #expect(mentionItems.first { $0.kind == .collect }?.title == "已转待办")
         #expect(mentionItems.first { $0.kind == .collect }?.isDisabled == true)
         #expect(mentionItems.first { $0.kind == .note }?.title == "再次转小记")
 
-        // Peer text: no edit, no recall
+        // Peer text: no edit, no recall, delete available
         let peerText = makeMessage(seq: 3, senderId: "peer", author: "小雨", body: "收到")
         let peerItems = ChatMessageMenuModel.items(for: peerText, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
-        #expect(peerItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .aiExplain, .copy, .copyLink])
+        #expect(peerItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .aiExplain, .copy, .copyLink, .delete])
 
         // Image only: copy image in manage section next to copyLink
         let imageAtt = [Attachment(seq: 4, idx: 0, fileName: "pic.png", mediaType: "image/png")]
@@ -340,18 +342,18 @@ struct OrcaHandoffFormatterTests {
         let voiceOnly = makeMessage(seq: 7, body: "", fileName: "voice-4s.m4a", mediaType: "audio/mp4")
         let voiceLayout = ChatMessageMenuModel.layout(for: voiceOnly, mine: true, files: voiceAtt, hasOwnTodo: false, hasOwnNote: false, selecting: false)
         #expect(voiceLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .note])
-        #expect(voiceLayout.allItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .copyLink, .recall])
+        #expect(voiceLayout.allItems.map(\.kind) == [.reply, .orca, .collect, .note, .select, .copyLink, .recall, .delete])
 
         // Empty body & no files: note unsupported, select promoted to 4th quick card and not duplicated below
         let emptyOnly = makeMessage(seq: 8, body: "   ")
         let emptyLayout = ChatMessageMenuModel.layout(for: emptyOnly, mine: false, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false)
         #expect(emptyLayout.quickCards.map(\.kind) == [.reply, .orca, .collect, .select])
         #expect(emptyLayout.sections.map(\.id) == ["manage"])
-        #expect(emptyLayout.sections[0].items.map(\.kind) == [.copyLink])
+        #expect(emptyLayout.sections[0].items.map(\.kind) == [.copyLink, .delete])
         #expect(Set(emptyLayout.allItems.map(\.kind)).count == emptyLayout.allItems.count)
 
-        // Recalled, seq<=0, selecting mode -> empty
-        #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 9, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
+        // Recalled placeholder supports only delete; seq<=0 & selecting mode -> empty
+        #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 9, recalled: true), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).map(\.kind) == [.delete])
         #expect(ChatMessageMenuModel.items(for: makeMessage(seq: 0, body: "草稿"), mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: false).isEmpty)
         #expect(ChatMessageMenuModel.items(for: ownText, mine: true, files: [], hasOwnTodo: false, hasOwnNote: false, selecting: true).isEmpty)
     }
