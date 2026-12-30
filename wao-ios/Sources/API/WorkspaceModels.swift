@@ -286,7 +286,8 @@ struct Room: Identifiable, Codable, Equatable {
         if value.hasPrefix("video-") && value.hasSuffix(".mp4") { return "[视频]" }
         if value.hasPrefix("voice-") && value.hasSuffix("s.m4a") { return "[语音]" }
         if value.hasPrefix("语音-") && ["m4a","webm","ogg","mp4","mpeg"].contains((value as NSString).pathExtension) { return "[语音]" }
-        return value
+        let cleaned = ChatRichTextMarkdown.stripForPreview(value)
+        return cleaned.isEmpty ? value : cleaned
     }
 }
 
@@ -313,6 +314,13 @@ struct Message: Identifiable, Codable, Equatable {
     var taskCommentMention: Bool?
     var replySeq: Int?
     var meta: MessageMeta? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, senderId, author, body, createdAt, richBody
+        case quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce
+        case recalled, revision, taskCommentMention, replySeq, meta
+    }
+
     var id: Int { seq }
     var isOrcaTwinMessage: Bool { meta?.kind == "orca_twin" }
     var isOrcaTwinNotice: Bool { meta?.kind == "orca_twin_notice" }
@@ -331,9 +339,33 @@ struct Message: Identifiable, Codable, Equatable {
         guard let rawContent = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {
             return nil
         }
-        let content = OrcaTwinPresentation.cleanEmbeddedQuote(rawContent)
+        let stripped = ChatRichTextMarkdown.stripForPreview(rawContent)
+        let content = stripped.isEmpty ? rawContent : stripped
         guard let author = quoteAuthor?.trimmed, !author.isEmpty else { return content }
         return "\(author) · \(content)"
+    }
+}
+
+extension Message {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try container.decode(Int.self, forKey: .seq)
+        senderId = try container.decode(String.self, forKey: .senderId)
+        author = try container.decode(String.self, forKey: .author)
+        body = try container.decode(String.self, forKey: .body)
+        createdAt = try container.decode(String.self, forKey: .createdAt)
+        richBody = (try? container.decodeIfPresent(String.self, forKey: .richBody)) ?? nil
+        quote = (try? container.decodeIfPresent(String.self, forKey: .quote)) ?? nil
+        quoteAuthor = (try? container.decodeIfPresent(String.self, forKey: .quoteAuthor)) ?? nil
+        quoteFileName = (try? container.decodeIfPresent(String.self, forKey: .quoteFileName)) ?? nil
+        fileName = (try? container.decodeIfPresent(String.self, forKey: .fileName)) ?? nil
+        mediaType = (try? container.decodeIfPresent(String.self, forKey: .mediaType)) ?? nil
+        nonce = (try? container.decodeIfPresent(String.self, forKey: .nonce)) ?? nil
+        recalled = try container.decode(Bool.self, forKey: .recalled)
+        revision = try container.decode(Int.self, forKey: .revision)
+        taskCommentMention = (try? container.decodeIfPresent(Bool.self, forKey: .taskCommentMention)) ?? nil
+        replySeq = (try? container.decodeIfPresent(Int.self, forKey: .replySeq)) ?? nil
+        meta = (try? container.decodeIfPresent(MessageMeta.self, forKey: .meta)) ?? nil
     }
 }
 struct Attachment: Identifiable, Codable, Equatable {

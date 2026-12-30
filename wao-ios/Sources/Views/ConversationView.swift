@@ -835,6 +835,12 @@ struct ConversationView: View {
             case .text:
                 ChatMessageClipboard.copyText(message.body)
                 showToast("已复制文字")
+            case .plainTextStripped:
+                ChatMessageClipboard.copyPlainText(for: message)
+                showToast("已复制纯文本")
+            case .markdownSource:
+                ChatMessageClipboard.copyMarkdown(for: message)
+                showToast("已复制 Markdown 原文")
             case .image:
                 guard let imageAtt = files.first(where: \.isImage) else { return }
                 Task {
@@ -855,6 +861,10 @@ struct ConversationView: View {
                 ChatMessageClipboard.copyText(name)
                 showToast("已复制文件名")
             }
+        case .copyMarkdown:
+            actionTarget = nil
+            ChatMessageClipboard.copyMarkdown(for: message)
+            showToast("已复制 Markdown 原文")
         case .copyLink:
             actionTarget = nil
             if let url = ChatMessageMenuModel.messageLinkURL(baseURL: space.api.baseURL, roomId: chat.id, seq: message.seq) {

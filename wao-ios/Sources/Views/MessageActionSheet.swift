@@ -44,6 +44,10 @@ struct MessageActionSheet: View {
         )
     }
 
+    private var hasDualCopy: Bool {
+        menuLayout.allItems.contains { $0.kind == .copyMarkdown }
+    }
+
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 10) {
@@ -65,7 +69,7 @@ struct MessageActionSheet: View {
         .background(FeishuSheetPalette.background.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("messageActionSheet")
-        .presentationDetents([.medium, .large])
+        .presentationDetents(hasDualCopy ? [.fraction(0.60), .large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(20)
         .presentationBackground(FeishuSheetPalette.background)

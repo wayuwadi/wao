@@ -358,7 +358,7 @@ enum OrcaTwinPresentation {
     private static let imageMarkdownRegex = try! NSRegularExpression(pattern: #"!\[([^\]]*)\]\([^)]*\)"#)
     private static let linkMarkdownRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#)
     private static let italicStarRegex = try! NSRegularExpression(pattern: #"(?<!\*)\*([^*\n]+)\*(?!\*)"#)
-    private static let italicUnderscoreRegex = try! NSRegularExpression(pattern: #"(?<!_)_([^_\n]+)_(?!_)"#)
+    private static let italicUnderscoreRegex = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])"#)
     private static let headingExactRegex = try! NSRegularExpression(pattern: #"^#{1,3}\s+"#)
 
     static func charCount(body: String, meta: MessageMeta) -> Int {
@@ -515,13 +515,13 @@ enum OrcaTwinPresentation {
                 return truncate(title, maxChars: maxLength)
             }
         }
-        let clean = stripMarkdown(message.summary)
+        let clean = ChatRichTextMarkdown.stripForPreview(message: message)
         let fallback = clean.isEmpty ? message.summary.trimmed : clean
         return truncate(fallback, maxChars: maxLength)
     }
 
     static func cleanEmbeddedQuote(_ raw: String) -> String {
-        let clean = stripMarkdown(raw)
+        let clean = ChatRichTextMarkdown.stripForPreview(raw)
         return clean.isEmpty ? raw.trimmed : clean
     }
 
