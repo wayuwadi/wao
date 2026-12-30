@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import HomeOverviewCard from '@/components/home/HomeOverviewCard.vue'
+import { resetPersonalRecapStateForTest, usePersonalRecap } from '@/composables/usePersonalRecap'
 import { useSessionStore } from '@/stores/session'
 import { fetchCodexMemberships } from '@/api/codexMemberships'
 import { fetchAgyQuotas, type AgyQuotaAccount } from '@/api/agyQuota'
@@ -78,7 +79,7 @@ beforeEach(() => {
   vi.mocked(savePreference).mockReset().mockResolvedValue()
   delete window.waoDesktop
 })
-afterEach(() => { delete window.waoDesktop; wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
+afterEach(() => { delete window.waoDesktop; resetPersonalRecapStateForTest(); wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers() })
 
 describe('首页概览胶囊', () => {
   it('额度浮层按首页可见空间调整，切换额度继续适配，关闭时停止测量', async () => {
@@ -370,5 +371,17 @@ describe('首页概览胶囊', () => {
     } finally {
       delete window.waoOrcaBridge
     }
+  })
+
+  it('顶栏尾端提供克制个人复盘轻胶囊，点击一键唤起复盘聚合卡', async () => {
+    const { wrapper } = setup()
+    await flushPromises()
+    const recapPill = wrapper.get('[data-testid="home-personal-recap-pill"]')
+    expect(recapPill.text()).toContain('个人复盘')
+    const recap = usePersonalRecap()
+    expect(recap.modalOpen.value).toBe(false)
+    await recapPill.trigger('click')
+    expect(recap.modalOpen.value).toBe(true)
+    expect(recap.period.value).toBe('today')
   })
 })

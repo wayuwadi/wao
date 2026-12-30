@@ -38,6 +38,7 @@ const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalF
 const FileReferences = defineAsyncComponent(() => import('@/components/reader/FileReferences.vue'))
 const WritingEntryTransition = defineAsyncComponent(() => import('@/components/home/WritingEntryTransition.vue'))
 const AutoEvolveModal = defineAsyncComponent(() => import('@/components/autoEvolve/AutoEvolveModal.vue'))
+const PersonalRecapModal = defineAsyncComponent(() => import('@/components/home/PersonalRecapModal.vue'))
 const { effective } = useTheme()
 const session = useSessionStore()
 const preferences = usePreferenceStore()
@@ -217,6 +218,7 @@ onBeforeUnmount(() => {
       <DirectMediaFloatingPip />
       <DirectMediaScreenPickerModal />
       <AutoEvolveModal />
+      <PersonalRecapModal />
     </template>
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />
     <div v-if="waoTime.entryAuraActive.value" class="wao-time-entry-aura" aria-hidden="true" />

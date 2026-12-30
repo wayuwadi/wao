@@ -22,11 +22,13 @@ import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
 import { useWeReadStore } from '@/stores/weread'
 import { useAutoEvolve } from '@/composables/useAutoEvolve'
+import { usePersonalRecap } from '@/composables/usePersonalRecap'
 
 const router = useRouter()
 const session = useSessionStore()
 const weread = useWeReadStore()
 const autoEvolve = useAutoEvolve()
+const personalRecap = usePersonalRecap()
 const owner = computed(() => session.readOwner)
 const codexReady = ref(false)
 const agyReady = ref(false)
@@ -115,6 +117,11 @@ function goWeReadSettings() {
 function openAutoEvolveFromQuota() {
   closeAll(false)
   autoEvolve.openModal()
+}
+function openPersonalRecap() {
+  tianren.value?.close()
+  closeAll(false)
+  personalRecap.openModal('today')
 }
 
 function isRecentSync(lastSyncedAt: string, isFresh: boolean, hasError: boolean) {
@@ -646,6 +653,17 @@ onBeforeUnmount(() => {
         <strong class="pill-value wao-tabular weread-pill-value">{{ wereadPillDuration }}</strong>
         <span v-if="weread.overview?.stale" class="pill-dot muted" title="历史快照"></span>
       </button>
+      <button
+        class="overview-pill recap-pill"
+        type="button"
+        title="打开今日 / 本周个人复盘聚合卡"
+        data-testid="home-personal-recap-pill"
+        @pointerdown="rememberStripScroll"
+        @click="openPersonalRecap"
+      >
+        <i class="ri-quill-pen-line pill-icon recap-pill-icon" aria-hidden="true"></i>
+        <span class="pill-label">个人复盘</span>
+      </button>
     </section>
     <p v-if="attention" class="overview-attention" role="status">{{ attention }}</p>
     <section ref="codexPanel" v-show="open" id="home-codex-details" tabindex="-1" class="overview-details orca-details" aria-label="Codex 额度与权益详情">
@@ -1096,6 +1114,17 @@ onBeforeUnmount(() => {
 .weread-pill-icon,
 .weread-pill-value {
   color: var(--wao-weread-accent);
+}
+.recap-pill {
+  color: var(--wao-text-2);
+}
+.recap-pill:hover {
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary-line);
+}
+.recap-pill:hover .recap-pill-icon,
+.recap-pill:hover .pill-label {
+  color: var(--wao-primary-text);
 }
 .weread-details {
   width: min(600px, calc(100vw - 24px));
