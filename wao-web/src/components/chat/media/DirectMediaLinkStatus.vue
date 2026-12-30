@@ -35,8 +35,10 @@ const PHASE_TEXT: Record<DirectMediaLinkPhase, string> = {
   'waiting-peer': '',
   signaling: '信令协商中…',
   ice: 'ICE 穿透中…',
+  connecting: '正在连接 LiveKit SFU…',
   connected: '',
   reconnecting: '网络波动，正在重新连接…',
+  disconnected: '连接已断开',
   'nat-failed': 'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN',
   failed: '连接已中断',
 }
@@ -46,10 +48,20 @@ const PHASE_NAME: Record<DirectMediaLinkPhase, string> = {
   'waiting-peer': '等待对方加入',
   signaling: '信令协商中',
   ice: 'ICE 穿透中',
+  connecting: '连接中',
   connected: '已连接',
   reconnecting: '正在重新连接',
+  disconnected: '已断开',
   'nat-failed': 'NAT 穿透失败',
   failed: '连接已中断',
+}
+
+const ROOM_STATE_LABEL: Record<string, string> = {
+  connected: '已连接',
+  connecting: '连接中',
+  reconnecting: '重连中',
+  signalReconnecting: '信令重连中',
+  disconnected: '已断开',
 }
 
 const CANDIDATE_LABEL: Record<DirectMediaCandidateType, string> = {
@@ -60,13 +72,51 @@ const CANDIDATE_LABEL: Record<DirectMediaCandidateType, string> = {
 }
 
 const phase = computed(() => media.linkPhase)
+const diag = computed(() => media.diagnostics)
+const isLiveKit = computed(() => diag.value.transportMode === 'livekit' || media.transportMode === 'livekit')
 const text = computed(() => {
   if (phase.value === 'waiting-peer') return media.screenOwner === 'me' ? '本地画面已就绪 · 等待对方观看' : '等待对方加入'
+  if (phase.value === 'connecting') return isLiveKit.value ? '正在连接 LiveKit SFU…' : '正在连接…'
+  if ((phase.value === 'failed' || phase.value === 'disconnected') && media.connectionError) {
+    return media.connectionError
+  }
   return PHASE_TEXT[phase.value]
 })
-const canRetry = computed(() => phase.value === 'nat-failed' || phase.value === 'failed')
+const canRetry = computed(() => phase.value === 'nat-failed' || phase.value === 'failed' || phase.value === 'disconnected')
 const canDiagnose = computed(() => phase.value !== 'idle' && phase.value !== 'waiting-peer')
-const diag = computed(() => media.diagnostics)
+
+const liveKitRoomStateText = computed(() => {
+  const raw = diag.value.roomState ?? (phase.value === 'connected' ? 'connected' : phase.value)
+  return ROOM_STATE_LABEL[raw] ?? raw
+})
+
+const liveKitProtocolText = computed(() => {
+  if (diag.value.protocol) return diag.value.protocol
+  return phase.value === 'failed' || phase.value === 'disconnected' ? '—' : '检测中'
+})
+
+const liveKitVideoMetrics = computed(() => {
+  const res = diag.value.resolution
+  const fps = diag.value.fps ?? media.quality.fps
+  if (res && fps !== null) return `${res} · ${fps} fps`
+  if (res) return res
+  if (fps !== null) return `${fps} fps`
+  return '—'
+})
+
+const liveKitBitrateText = computed(() =>
+  diag.value.bitrateKbps !== null && diag.value.bitrateKbps !== undefined ? `${diag.value.bitrateKbps} kbps` : '—',
+)
+
+const liveKitNetworkMetrics = computed(() => {
+  const rtt = diag.value.rttMs ?? media.quality.rttMs
+  const loss = diag.value.lossPct ?? media.quality.lossPct
+  const parts: string[] = []
+  if (rtt !== null && rtt !== undefined) parts.push(`${rtt} ms`)
+  if (loss !== null && loss !== undefined) parts.push(`${loss}%`)
+  if (parts.length) return parts.join(' · ')
+  return phase.value === 'failed' || phase.value === 'disconnected' ? '—' : '检测中'
+})
 
 function counts(side: 'localCandidates' | 'remoteCandidates') {
   const value = diag.value[side]
@@ -77,7 +127,13 @@ function counts(side: 'localCandidates' | 'remoteCandidates') {
 }
 
 const advice = computed(() => {
-  if (phase.value !== 'nat-failed' && phase.value !== 'failed') return ''
+  if (phase.value !== 'nat-failed' && phase.value !== 'failed' && phase.value !== 'disconnected') return ''
+  if (isLiveKit.value) {
+    const reason = diag.value.failureReason || media.connectionError
+    return reason
+      ? `${reason}。请检查当前网络或代理设置后点击「重试连接」。`
+      : '与 LiveKit SFU 媒体节点的连接已中断，请检查网络后点击「重试连接」。'
+  }
   if (!diag.value.turnConfigured) {
     return '双方没有可用的直连路径（对称 NAT / CGNAT / 代理或 TUN 拦截 UDP）。请联系管理员部署 TURN 中继，或关闭代理后点击「重试连接」。'
   }
@@ -160,7 +216,15 @@ function toggleDiag() {
           <strong>连接诊断</strong>
           <span :class="`is-${phase}`">{{ PHASE_NAME[phase] }}</span>
         </div>
-        <dl class="dm-diag-list">
+        <dl v-if="isLiveKit" class="dm-diag-list" data-testid="dm-diag-livekit">
+          <div><dt>传输架构</dt><dd data-testid="dm-diag-arch">LiveKit SFU</dd></div>
+          <div><dt>房间状态</dt><dd data-testid="dm-diag-room-state">{{ liveKitRoomStateText }}</dd></div>
+          <div><dt>实时传输协议</dt><dd data-testid="dm-diag-protocol">{{ liveKitProtocolText }}</dd></div>
+          <div><dt>分辨率 / 帧率</dt><dd data-testid="dm-diag-video">{{ liveKitVideoMetrics }}</dd></div>
+          <div><dt>码率</dt><dd data-testid="dm-diag-bitrate">{{ liveKitBitrateText }}</dd></div>
+          <div><dt>RTT / 丢包率</dt><dd data-testid="dm-diag-net">{{ liveKitNetworkMetrics }}</dd></div>
+        </dl>
+        <dl v-else class="dm-diag-list">
           <div><dt>ICE 状态</dt><dd>{{ diag.iceState }}</dd></div>
           <div><dt>本端候选</dt><dd data-testid="dm-diag-local">{{ counts('localCandidates') }}</dd></div>
           <div><dt>对端候选</dt><dd data-testid="dm-diag-remote">{{ counts('remoteCandidates') }}</dd></div>
@@ -206,7 +270,8 @@ function toggleDiag() {
 }
 
 .dm-link.is-nat-failed,
-.dm-link.is-failed {
+.dm-link.is-failed,
+.dm-link.is-disconnected {
   flex-wrap: wrap;
   row-gap: 4px;
 }
@@ -216,7 +281,8 @@ function toggleDiag() {
 }
 
 .dm-link.is-nat-failed .dm-link-text,
-.dm-link.is-failed .dm-link-text {
+.dm-link.is-failed .dm-link-text,
+.dm-link.is-disconnected .dm-link-text {
   flex: 1 1 auto;
   overflow: visible;
   color: var(--wao-danger-strong);
@@ -227,7 +293,8 @@ function toggleDiag() {
 }
 
 .dm-link.tone-dark.is-nat-failed .dm-link-text,
-.dm-link.tone-dark.is-failed .dm-link-text {
+.dm-link.tone-dark.is-failed .dm-link-text,
+.dm-link.tone-dark.is-disconnected .dm-link-text {
   color: var(--wao-dm-signal-poor-dark);
 }
 
@@ -297,7 +364,8 @@ function toggleDiag() {
 }
 
 .dm-diag-head > span.is-nat-failed,
-.dm-diag-head > span.is-failed {
+.dm-diag-head > span.is-failed,
+.dm-diag-head > span.is-disconnected {
   background: var(--wao-danger-bg);
   color: var(--wao-danger-strong);
 }

@@ -35,14 +35,16 @@ const statusText = computed(() => {
   if (media.cameraOn) return peerState.value?.watching ? `${props.peerName}正在观看` : `等待${props.peerName}观看`
   return `正在观看${props.peerName}`
 })
-const isLinkAlert = computed(() => media.linkPhase === 'nat-failed' || media.linkPhase === 'failed')
+const isLinkAlert = computed(
+  () => media.linkPhase === 'nat-failed' || media.linkPhase === 'failed' || media.linkPhase === 'disconnected',
+)
 const liveDotTone = computed<'error' | 'reconnecting' | 'live'>(() => {
-  if (media.linkPhase === 'nat-failed' || media.linkPhase === 'failed') return 'error'
+  if (media.linkPhase === 'nat-failed' || media.linkPhase === 'failed' || media.linkPhase === 'disconnected') return 'error'
   if (media.linkPhase === 'reconnecting') return 'reconnecting'
   return 'live'
 })
 const peerTilePlaceholder = computed(() => {
-  if (media.linkPhase === 'nat-failed' || media.linkPhase === 'failed') return '连接失败'
+  if (media.linkPhase === 'nat-failed' || media.linkPhase === 'failed' || media.linkPhase === 'disconnected') return '连接失败'
   if (media.linkPhase === 'reconnecting') return '重新连接中…'
   return '正在接通画面…'
 })

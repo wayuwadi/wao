@@ -15,6 +15,7 @@ import {
   readDirectMediaSignals,
   readDirectMediaState,
   reportDirectMediaPresence,
+  requestLiveKitToken,
   sendDirectMediaOfflineKeepalive,
   sendDirectMediaSignal,
   subscribeDirectMediaEvents,
@@ -57,8 +58,14 @@ import type {
   DirectMediaScreenSource,
   DirectMediaSystemStopReason,
   DirectMediaTrackKind,
+  DirectMediaTransportMode,
 } from '@/types/directMedia'
-import { buildDirectMediaPipTitle, directMediaLinkError, emptyDiagnostics } from '@/types/directMedia'
+import {
+  buildDirectMediaPipTitle,
+  clampDirectMediaConnectionError,
+  directMediaLinkError,
+  emptyDiagnostics,
+} from '@/types/directMedia'
 import {
   acquireCameraTrack,
   acquireDisplayTrack,
@@ -73,6 +80,7 @@ import {
   type MediaDeviceInventory,
   type MediaFailureKind,
 } from '@/utils/directMediaEngine'
+import { LiveKitMediaTransport, type RemoteControlChannel } from '@/utils/liveKitMediaTransport'
 import { useSessionStore } from './session'
 
 export const DIRECT_MEDIA_HEARTBEAT_MS = 10_000
@@ -254,6 +262,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const remoteScreen = shallowRef<MediaStream | null>(null)
   const remoteAudio = shallowRef<MediaStream | null>(null)
   const connection = ref<DirectMediaConnectionStatus>('idle')
+  const connectionError = ref<string | undefined>(undefined)
   const quality = ref<DirectMediaQuality>({ level: 'good', rttMs: null, lossPct: null, fps: null })
   const diagnostics = shallowRef<DirectMediaDiagnostics>(emptyDiagnostics())
   /** 浏览器拦截对方声音自动播放（NotAllowedError）时展示「轻点恢复」。 */
@@ -262,10 +271,16 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const mutedSpeechHint = ref(false)
   let mutedHintTimer: ReturnType<typeof setTimeout> | undefined
   let mutedHintShownAt = 0
-  let engine: DirectMediaEngine | null = null
+  let engine: DirectMediaEngine | LiveKitMediaTransport | null = null
   let engineTarget = ''
   let engineCid = ''
   let peerCid = ''
+
+  function isLiveKitTransport(
+    transport: DirectMediaEngine | LiveKitMediaTransport | null,
+  ): transport is LiveKitMediaTransport {
+    return !!transport && 'transportMode' in transport && transport.transportMode === 'livekit'
+  }
   let signalCursor: number | null = null
   let signalTimer: ReturnType<typeof setTimeout> | undefined
   let signalPolling = false
@@ -404,10 +419,28 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (requested === 'my-camera' && cameraOn.value) return 'my-camera'
     return 'screen'
   })
+  const transportMode = computed<DirectMediaTransportMode>(() => {
+    const state = activeRoomId.value ? roomStates.value[activeRoomId.value] : undefined
+    return state?.transportMode === 'livekit' ? 'livekit' : 'p2p'
+  })
   /** 与远端连接解耦的界面阶段。 */
   const linkPhase = computed<DirectMediaLinkPhase>(() => {
     if (!engaged.value) return 'idle'
     const diag = diagnostics.value
+    if (transportMode.value === 'livekit' || diag.transportMode === 'livekit') {
+      switch (connection.value) {
+        case 'idle':
+          return 'waiting-peer'
+        case 'connected':
+          return 'connected'
+        case 'reconnecting':
+          return 'reconnecting'
+        case 'failed':
+          return 'failed'
+        default:
+          return 'connecting'
+      }
+    }
     switch (connection.value) {
       case 'idle':
         return 'waiting-peer'
@@ -460,7 +493,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const thumbSwappable =
       !!thumbSource && (workspace || (peerCameraVisible.value && cameraOn.value))
     const currentLinkPhase = linkPhase.value
-    const currentConnectionError = directMediaLinkError(currentLinkPhase)
+    const currentConnectionError = directMediaLinkError(currentLinkPhase, connectionError.value)
     return {
       visible: nativeFloatingPipActive.value,
       title: pipTitle,
@@ -540,12 +573,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
   /* ================= 服务端状态 ================= */
   function applyState(roomId: string, state: DirectMediaState) {
     const previous = roomStates.value[roomId]
+    const resolvedTransportMode = state.transportMode ?? previous?.transportMode ?? 'p2p'
     roomStates.value = {
       ...roomStates.value,
       [roomId]: {
         roomId,
         participants: state.participants,
         iceServers: state.iceServers.length ? state.iceServers : previous?.iceServers ?? [],
+        transportMode: resolvedTransportMode,
       },
     }
     if (roomId === activeRoomId.value) reconcileActiveRoom()
@@ -614,6 +649,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     remoteAudio.value = null
     voice.detach('remote')
     connection.value = 'idle'
+    connectionError.value = undefined
     quality.value = { level: 'good', rttMs: null, lossPct: null, fps: null }
     diagnostics.value = emptyDiagnostics()
     audioBlocked.value = false
@@ -627,8 +663,57 @@ export const useDirectMedia = defineStore('directMedia', () => {
       if (engine) closeEngine()
       return
     }
-    if (engine && engineTarget === state.sessionId) return
+    if (transportMode.value === 'livekit') {
+      if (isLiveKitTransport(engine) && engineTarget === roomId) return
+      createLiveKitTransport(roomId)
+      return
+    }
+    if (engine && !isLiveKitTransport(engine) && engineTarget === state.sessionId) return
     createEngine(roomId, peer, state.sessionId)
+  }
+
+  function createLiveKitTransport(roomId: string) {
+    if (engine) closeEngine()
+    const created = new LiveKitMediaTransport({
+      myMemberId: myId(),
+      fetchToken: () => requestLiveKitToken(roomId),
+      onRemoteStreams(streams) {
+        if (engine !== created) return
+        remoteCamera.value = streams.camera ?? null
+        remoteScreen.value = streams.screen ?? null
+        remoteAudio.value = streams.audio ?? null
+        voice.attach('remote', remoteAudio.value)
+      },
+      onStatus(status) {
+        if (engine !== created) return
+        connection.value = status
+        if (status === 'connected' || status === 'reconnecting' || status === 'connecting' || status === 'idle') {
+          connectionError.value = undefined
+        }
+      },
+      onQuality(value) {
+        if (engine === created) quality.value = value
+      },
+      onDiagnostics(value) {
+        if (engine === created) diagnostics.value = value
+      },
+      onFailureReason(reason) {
+        if (engine === created) connectionError.value = clampDirectMediaConnectionError(reason)
+      },
+    })
+    engine = markRaw(created)
+    engineTarget = roomId
+    engineCid = ''
+    connection.value = 'connecting'
+    connectionError.value = undefined
+    diagnostics.value = created.diagnostics
+    if (cameraTrack.value) void created.setLocalTrack('camera', cameraTrack.value)
+    if (screenTrack.value) void created.setLocalTrack('screen', screenTrack.value)
+    if (micTrack.value && micOn.value) void created.setLocalTrack('audio', micTrack.value)
+  }
+
+  function getRemoteControlChannel(): RemoteControlChannel | null {
+    return isLiveKitTransport(engine) ? engine.remoteControl : null
   }
 
   function createEngine(roomId: string, peer: DirectMediaPeer, peerSessionId: string) {
@@ -1766,6 +1851,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     }
     // 隐私：未主动开启或观看时，任何来信都不会创建连接。
     if (roomId !== activeRoomId.value || !engaged.value || !peer) return
+    // LiveKit SFU 模式下媒体信令由 LiveKit 接管，忽略旧 P2P offer/answer/ice/bye 信令。
+    if (transportMode.value === 'livekit' || isLiveKitTransport(engine)) return
     if (data.kind === 'bye') {
       if (data.fromSessionId === engineTarget) closeEngine()
       void refreshRoomState(roomId)
@@ -1778,7 +1865,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
       createEngine(roomId, peer, data.fromSessionId)
     }
     if (cid && (data.kind === 'offer' || data.kind === 'answer')) peerCid = cid
-    void engine?.handleSignal(data.kind, data.payload)
+    if (!isLiveKitTransport(engine)) void engine?.handleSignal(data.kind, data.payload)
   }
 
   /* ================= 生命周期护栏 ================= */
@@ -2052,6 +2139,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     screenSourceLabel,
     localScreenReady,
     connection,
+    connectionError,
+    transportMode,
     quality,
     diagnostics,
     audioBlocked,
@@ -2129,6 +2218,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     switchMicrophone,
     switchSpeaker,
     retryConnection,
+    getRemoteControlChannel,
     setStageZoom,
     cycleStageZoom,
     setStagePan,

@@ -4,14 +4,19 @@ import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.ConflictException;
 import cn.wayuwa.wao.common.ForbiddenException;
 import cn.wayuwa.wao.common.NotFoundException;
+import cn.wayuwa.wao.common.ServiceUnavailableException;
 import cn.wayuwa.wao.config.DirectMediaProperties;
+import cn.wayuwa.wao.config.LiveKitMediaProperties;
+import cn.wayuwa.wao.domain.MemberEntity;
 import cn.wayuwa.wao.dto.DirectMediaInboxDto;
 import cn.wayuwa.wao.dto.DirectMediaPresenceRequest;
 import cn.wayuwa.wao.dto.DirectMediaSignalReceipt;
 import cn.wayuwa.wao.dto.DirectMediaSignalRequest;
 import cn.wayuwa.wao.dto.DirectMediaStateDto;
 import cn.wayuwa.wao.dto.IceServerDto;
+import cn.wayuwa.wao.dto.LiveKitTokenDto;
 import cn.wayuwa.wao.mapper.ConversationMapper;
+import cn.wayuwa.wao.mapper.MemberMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -66,6 +71,8 @@ public class DirectMediaSignalingService {
     private final ConversationMapper conversations;
     private final ConversationEventStream stream;
     private final DirectMediaProperties properties;
+    private final LiveKitMediaProperties liveKitProperties;
+    private final MemberMapper memberMapper;
     private final ObjectMapper json;
     private final Clock clock;
     private final ConcurrentHashMap<String, RoomState> rooms = new ConcurrentHashMap<>();
@@ -74,17 +81,56 @@ public class DirectMediaSignalingService {
 
     @Autowired
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
+            DirectMediaProperties properties, LiveKitMediaProperties liveKitProperties,
+            MemberMapper memberMapper, ObjectMapper json) {
+        this(conversations, stream, properties, liveKitProperties, memberMapper, json, Clock.systemUTC());
+    }
+
+    public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
             DirectMediaProperties properties, ObjectMapper json) {
-        this(conversations, stream, properties, json, Clock.systemUTC());
+        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, json, Clock.systemUTC());
     }
 
     public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
             DirectMediaProperties properties, ObjectMapper json, Clock clock) {
+        this(conversations, stream, properties, LiveKitMediaProperties.defaults(), null, json, clock);
+    }
+
+    public DirectMediaSignalingService(ConversationMapper conversations, ConversationEventStream stream,
+            DirectMediaProperties properties, LiveKitMediaProperties liveKitProperties,
+            MemberMapper memberMapper, ObjectMapper json, Clock clock) {
         this.conversations = conversations;
         this.stream = stream;
         this.properties = properties == null ? DirectMediaProperties.defaults() : properties;
+        this.liveKitProperties = liveKitProperties == null ? LiveKitMediaProperties.defaults() : liveKitProperties;
+        this.memberMapper = memberMapper;
         this.json = json;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    /** 当前生效的媒体传输模式：{@code "livekit"} 或 {@code "p2p"}。 */
+    public String transportMode() {
+        return liveKitProperties.transportMode();
+    }
+
+    // --------------------------------------------------------- livekit token
+
+    /**
+     * 为当前双人私聊签发短期 LiveKit SFU AccessToken（HS256 JWT）。
+     * 严格校验登录态与会话成员资格（非成员返回 403，防 IDOR）；未启用或配置不全时返回 503 清晰语义码。
+     */
+    public LiveKitTokenDto issueLiveKitToken(String me, String conversationId) {
+        verifyForLiveKitToken(me, conversationId);
+        if (!liveKitProperties.enabled()) {
+            throw new ServiceUnavailableException("livekit_disabled", "LiveKit 媒体服务未启用，当前使用 P2P 模式");
+        }
+        if (!liveKitProperties.isConfigured()) {
+            log.warn("LiveKit media is enabled but configuration is incomplete; falling back to p2p ({})",
+                    liveKitProperties);
+            throw new ServiceUnavailableException("livekit_not_configured", "LiveKit 媒体服务配置不完整，已回退 P2P 模式");
+        }
+        String displayName = resolveDisplayName(me);
+        return LiveKitTokenService.issueToken(liveKitProperties, json, clock, conversationId, me, displayName);
     }
 
     // ---------------------------------------------------------------- state
@@ -101,7 +147,7 @@ public class DirectMediaSignalingService {
             return room.entries.isEmpty() ? null : room;
         });
         if (m.changed) broadcastState(roomId, m.members, m.participants);
-        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), signalCursor(me));
+        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), signalCursor(me), transportMode());
     }
 
     // ---------------------------------------------------------------- inbox
@@ -184,7 +230,7 @@ public class DirectMediaSignalingService {
         if (m.screenBusy) {
             throw new ConflictException("direct_media_screen_busy", "对方正在共享屏幕，可确认接管共享");
         }
-        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), cursor);
+        return new DirectMediaStateDto(roomId, m.participants, iceServersFor(me), cursor, transportMode());
     }
 
     // --------------------------------------------------------------- signal
@@ -348,9 +394,10 @@ public class DirectMediaSignalingService {
     }
 
     private void broadcastState(String roomId, List<String> members, List<DirectMediaStateDto.Participant> participants) {
+        String mode = transportMode();
         for (String member : members) {
             DirectMediaStateDto state = new DirectMediaStateDto(roomId, participants, iceServersFor(member),
-                    signalCursor(member));
+                    signalCursor(member), mode);
             stream.publishDirectMedia(member, envelope(roomId, "state", state));
         }
     }
@@ -382,6 +429,44 @@ public class DirectMediaSignalingService {
         if (members.size() != 2) throw new BadRequestException("该私聊成员异常，暂时无法使用伴随摄像头与共享屏幕");
         String peer = members.get(0).equals(me) ? members.get(1) : members.get(0);
         return new RoomContext(peer, members);
+    }
+
+    /** 校验 LiveKit 令牌签发权限：非成员或无效会话统一返回 403，严格防 IDOR。 */
+    private RoomContext verifyForLiveKitToken(String me, String conversationId) {
+        if (me == null || me.isBlank()) throw new ForbiddenException("livekit_forbidden", "请先登录");
+        if (conversationId == null || conversationId.isBlank() || conversationId.length() > MAX_ID_LENGTH) {
+            throw new ForbiddenException("livekit_forbidden", "无权访问该会话的媒体房间");
+        }
+        List<String> active = conversations.roomActiveParticipants(conversationId);
+        if (active == null || !active.contains(me)) {
+            throw new ForbiddenException("livekit_forbidden", "无权访问该会话的媒体房间");
+        }
+        ConversationMapper.Access access = conversations.access(conversationId, me);
+        if (access == null) {
+            throw new ForbiddenException("livekit_forbidden", "无权访问该会话的媒体房间");
+        }
+        List<String> members = active.stream().distinct().sorted().toList();
+        if (access.selfChat()) {
+            throw new BadRequestException("自我对话不支持伴随摄像头与共享屏幕");
+        }
+        if (access.topic()) throw new BadRequestException("话题房不支持伴随摄像头与共享屏幕");
+        if (!access.direct()) throw new BadRequestException("仅双人私聊支持伴随摄像头与共享屏幕，群聊暂不支持");
+        if (members.size() != 2) throw new BadRequestException("该私聊成员异常，暂时无法使用伴随摄像头与共享屏幕");
+        String peer = members.get(0).equals(me) ? members.get(1) : members.get(0);
+        return new RoomContext(peer, members);
+    }
+
+    private String resolveDisplayName(String memberId) {
+        if (memberMapper == null) return memberId;
+        try {
+            MemberEntity entity = memberMapper.selectById(memberId);
+            if (entity != null && entity.getName() != null && !entity.getName().isBlank()) {
+                return entity.getName().trim();
+            }
+        } catch (RuntimeException ex) {
+            log.debug("Failed to resolve member display name for {}: {}", memberId, ex.getMessage());
+        }
+        return memberId;
     }
 
     private static String requireId(String value, String field) {

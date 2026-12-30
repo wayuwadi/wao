@@ -1,4 +1,5 @@
 import { http, type ApiResponse } from './http'
+import type { DirectMediaTransportMode } from '@/types/directMedia'
 
 /** 双人私聊媒体信令（服务端内存态，复用 /api/conversations/events SSE 推送 `direct-media`）。 */
 
@@ -24,6 +25,16 @@ export interface DirectMediaState {
   iceServers: DirectMediaIceServer[]
   /** 接收方信令信箱游标；开启/观看时记下，用于补拉 SSE 不可达时错过的信令。 */
   signalCursor?: number
+  /** 当前生效的媒体传输架构：`livekit`（SFU）或 `p2p`（默认回退）。 */
+  transportMode?: DirectMediaTransportMode
+}
+
+export interface LiveKitTokenResponse {
+  url: string
+  token: string
+  roomName: string
+  identity: string
+  expiresAt: number
 }
 
 export interface DirectMediaPresenceRequest {
@@ -126,11 +137,13 @@ export function normalizeDirectMediaState(value: unknown, fallbackRoomId = ''): 
     ? raw.participants.map(normalizeParticipant).filter((item): item is DirectMediaParticipant => !!item)
     : []
   const cursor = seqOf(raw.signalCursor)
+  const mode = raw.transportMode === 'livekit' ? 'livekit' : raw.transportMode === 'p2p' ? 'p2p' : undefined
   return {
     roomId: text(raw.roomId) || fallbackRoomId,
     participants,
     iceServers: normalizeIceServers(raw.iceServers),
     ...(cursor !== undefined ? { signalCursor: cursor } : {}),
+    ...(mode !== undefined ? { transportMode: mode } : {}),
   }
 }
 
@@ -210,6 +223,21 @@ export async function reportDirectMediaPresence(
 
 export async function sendDirectMediaSignal(roomId: string, body: DirectMediaSignalRequest): Promise<void> {
   await http.post<ApiResponse<null>>(`${base(roomId)}/signal`, body)
+}
+
+/** 申请当前双人私聊的短期 LiveKit SFU AccessToken（HS256 JWT）。 */
+export async function requestLiveKitToken(roomId: string): Promise<LiveKitTokenResponse> {
+  const response = await http.post<ApiResponse<unknown>>(`${base(roomId)}/livekit-token`)
+  const raw = record(response.data?.data) ?? {}
+  const url = text(raw.url)
+  const token = text(raw.token)
+  const roomName = text(raw.roomName)
+  const identity = text(raw.identity)
+  const expiresAt = typeof raw.expiresAt === 'number' && Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0
+  if (!url || !token) {
+    throw new Error('LiveKit 令牌响应不完整')
+  }
+  return { url, token, roomName, identity, expiresAt }
 }
 
 /**
