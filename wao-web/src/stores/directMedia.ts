@@ -58,7 +58,7 @@ import type {
   DirectMediaSystemStopReason,
   DirectMediaTrackKind,
 } from '@/types/directMedia'
-import { directMediaLinkError, emptyDiagnostics } from '@/types/directMedia'
+import { buildDirectMediaPipTitle, directMediaLinkError, emptyDiagnostics } from '@/types/directMedia'
 import {
   acquireCameraTrack,
   acquireDisplayTrack,
@@ -424,14 +424,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
   })
   const nativeFloatingPipCoreState = computed<Omit<DirectMediaPipState, 'epoch'>>(() => {
     const peerName = activePeer.value?.name ?? '对方'
-    const parts: string[] = []
-    if (screenOn.value) parts.push('正在共享屏幕')
-    if (cameraOn.value) parts.push('摄像头已开启')
-    if (explicitAudioOnly.value && !parts.length) parts.push('语音通话中')
-    if (micOn.value && !parts.length) parts.push('麦克风已开启')
-    if (!parts.length) {
-      parts.push(screenOwner.value === 'peer' ? `正在查看${peerName}的屏幕` : `正在观看${peerName}`)
-    }
+    const pipTitle = buildDirectMediaPipTitle({
+      peerName,
+      screenOwner: screenOwner.value,
+      screenOn: screenOn.value,
+      cameraOn: cameraOn.value,
+      micOn: micOn.value,
+      explicitAudioOnly: explicitAudioOnly.value,
+    })
     const workspace = !!screenOwner.value
     let mainSource = ''
     let thumbSource = ''
@@ -463,7 +463,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const currentConnectionError = directMediaLinkError(currentLinkPhase)
     return {
       visible: nativeFloatingPipActive.value,
-      title: parts.join(' · '),
+      title: pipTitle,
       placeholder:
         mainSource === 'local-screen'
           ? localScreenReady.value

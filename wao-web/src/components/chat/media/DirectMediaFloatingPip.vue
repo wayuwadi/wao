@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { toast } from '@/composables/toast'
 import { pushNativeFloatingPipFrame } from '@/services/directMediaBridge'
 import { useDirectMedia, type StageFocus } from '@/stores/directMedia'
-import type { DirectMediaPipSlot } from '@/types/directMedia'
+import { buildDirectMediaPipTitle, type DirectMediaPipSlot } from '@/types/directMedia'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
 import DirectMediaSignal from './DirectMediaSignal.vue'
@@ -58,17 +58,16 @@ const isPinned = computed(() => media.pipScope === 'always-on-top')
 /** 整个共享屏幕工作区收进悬浮小窗：主画面 + 可互换的摄像头小画中画 + 快捷控制。 */
 const workspace = computed(() => media.stageFloating && !!media.screenOwner)
 const { main: workspaceMain, thumbs: workspaceThumbs } = useStageTiles(media, () => peerName.value)
-const title = computed(() => {
-  const parts: string[] = []
-  if (media.screenOn) parts.push('正在共享屏幕')
-  if (media.cameraOn) parts.push('摄像头已开启')
-  if (media.explicitAudioOnly && !parts.length) parts.push('语音通话中')
-  if (media.micOn && !parts.length) parts.push('麦克风已开启')
-  if (!parts.length) {
-    parts.push(media.screenOwner === 'peer' ? `正在查看${peerName.value}的屏幕` : `正在观看${peerName.value}`)
-  }
-  return parts.join(' · ')
-})
+const title = computed(() =>
+  buildDirectMediaPipTitle({
+    peerName: peerName.value,
+    screenOwner: media.screenOwner,
+    screenOn: media.screenOn,
+    cameraOn: media.cameraOn,
+    micOn: media.micOn,
+    explicitAudioOnly: media.explicitAudioOnly,
+  }),
+)
 
 const minimizedTitle = computed(() => {
   if (media.explicitAudioOnly && !media.cameraOn && !media.screenOn && !media.peerCameraVisible) {

@@ -1190,5 +1190,31 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     expect(document.querySelector('[data-testid="dm-diag"]')).not.toBeNull()
 
     wrapper.unmount()
+
+    // 4. DOM 悬浮小窗标题优先级与 Mac 原生 PipTitleResolver 对齐：观看远端屏幕时开摄像头不覆写看屏语义
+    store.roomStates[ROOM] = {
+      roomId: ROOM,
+      iceServers: [],
+      participants: [
+        {
+          sessionId: 'peer-s1',
+          memberId: PEER.memberId,
+          cameraOn: false,
+          screenOn: true,
+          audioOn: false,
+          watching: true,
+          updatedAt: Date.now(),
+        },
+      ],
+    }
+    store.cameraOn = true
+    store.screenOn = false
+    store.watching = true
+    store.stageFloating = true
+    store.pipMinimized = false
+    const pip = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    expect(pip.get('.dm-pip-title').text()).toBe('正在查看娃弟的屏幕 · 摄像头已开启')
+    pip.unmount()
   })
 })
