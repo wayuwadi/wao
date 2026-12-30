@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { OrcaBotRuntime, OrcaNeedsYouItem } from '@/utils/desktopHost'
 import { formatOrcaRelativeTime, orcaShortcutLabel, useOrcaHub } from '@/composables/useOrcaHub'
+import { useAutoEvolve } from '@/composables/useAutoEvolve'
 import { plainPreview } from '@/utils/plainPreview'
 import { toast } from '@/composables/toast'
 
@@ -10,6 +11,7 @@ const emit = defineEmits<{
 }>()
 
 const orca = useOrcaHub()
+const autoEvolve = useAutoEvolve()
 const idleExpanded = ref(false)
 const extraBotsExpanded = ref(false)
 const busyActionKey = ref('')
@@ -135,6 +137,11 @@ async function handleLaunchOrca() {
     busyActionKey.value = ''
   }
 }
+
+function handleOpenAutoEvolve() {
+  autoEvolve.openModal()
+  emit('interacted')
+}
 </script>
 
 <template>
@@ -144,6 +151,25 @@ async function handleLaunchOrca() {
     data-testid="orca-hub-bucket"
     aria-label="Orca 待决与执行状态"
   >
+    <div class="orca-hub-topbar">
+      <span class="orca-hub-title">
+        <i class="ri-robot-2-line" aria-hidden="true"></i>
+        <span>Orca 中心</span>
+      </span>
+      <button
+        type="button"
+        class="orca-evolve-pill"
+        :class="{ 'is-active': autoEvolve.isActive.value }"
+        data-testid="orca-auto-evolve-pill"
+        :title="autoEvolve.isActive.value ? '查看自进化实时进度与急停' : '启动 WAO 自主进化'"
+        @click="handleOpenAutoEvolve"
+      >
+        <span v-if="autoEvolve.isActive.value" class="orca-evolve-pulse" aria-hidden="true"></span>
+        <i v-else class="ri-sparkling-2-line" aria-hidden="true"></i>
+        <span class="wao-tabular">{{ autoEvolve.compactCapsuleLabel.value }}</span>
+      </button>
+    </div>
+
     <div v-if="orca.error.value" class="orca-inline-error" role="alert">
       <span>{{ orca.error.value }}</span>
       <button type="button" class="orca-retry-btn" @click="orca.refresh({ forceRefresh: true, includeWorktrees: true })">
@@ -411,6 +437,60 @@ async function handleLaunchOrca() {
   gap: var(--wao-space-1);
   padding: 12px var(--wao-space-2) 10px;
   border-bottom: 1px solid var(--wao-divider);
+  flex: none;
+}
+
+.orca-hub-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+
+.orca-hub-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+}
+
+.orca-evolve-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.orca-evolve-pill:hover {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft-2);
+}
+
+.orca-evolve-pill.is-active {
+  border-color: var(--wao-orca-working-dot);
+  background: var(--wao-orca-working-bg);
+  color: var(--wao-orca-working-fg);
+}
+
+.orca-evolve-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-orca-working-dot);
+  box-shadow: var(--wao-orca-working-pulse-rest);
+  animation: orcaWorkingPulse 2s ease-in-out infinite;
   flex: none;
 }
 

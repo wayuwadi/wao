@@ -25,6 +25,7 @@ export interface ConversationEventHandlers {
   onThreadMessage?: (event: ThreadMessageEvent) => void
   onThreadSummary?: (event: ThreadSummaryEvent) => void
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
+  onAutoEvolveUpdated?: (payload: Record<string, unknown>) => void
   onPresenceChanged?: (event: PresenceChangedEvent) => void
   onDirectMedia?: (event: DirectMediaEvent) => void
   onTyping?: (event: TypingEvent) => void
@@ -308,6 +309,12 @@ export function connectConversationEvents(
     if (payload) handlers.onOrcaDispatchQueued(payload)
   }
 
+  const onAutoEvolveUpdated = (event?: Event) => {
+    if (!handlers.onAutoEvolveUpdated) return
+    const payload = parseGenericJsonEvent(event)
+    if (payload) handlers.onAutoEvolveUpdated(payload)
+  }
+
   const onPresenceChanged = (event?: Event) => {
     if (!handlers.onPresenceChanged) return
     const payload = parsePresenceEvent(event)
@@ -344,6 +351,7 @@ export function connectConversationEvents(
   stream.addEventListener('thread_message', onThreadMessage)
   stream.addEventListener('thread_summary', onThreadSummary)
   stream.addEventListener('orca_dispatch_queued', onOrcaDispatchQueued)
+  stream.addEventListener('auto_evolve_updated', onAutoEvolveUpdated)
   stream.addEventListener('presence_changed', onPresenceChanged)
   stream.addEventListener('direct-media', onDirectMedia)
   stream.addEventListener('typing', onTyping)
@@ -354,6 +362,7 @@ export function connectConversationEvents(
     stream.removeEventListener?.('thread_message', onThreadMessage)
     stream.removeEventListener?.('thread_summary', onThreadSummary)
     stream.removeEventListener?.('orca_dispatch_queued', onOrcaDispatchQueued)
+    stream.removeEventListener?.('auto_evolve_updated', onAutoEvolveUpdated)
     stream.removeEventListener?.('presence_changed', onPresenceChanged)
     stream.removeEventListener?.('direct-media', onDirectMedia)
     stream.removeEventListener?.('typing', onTyping)

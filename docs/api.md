@@ -676,3 +676,14 @@ iPhone 原生版将未确认的消息与草稿分开保存，失败后手动重�
 | `POST /api/weread/import-file` | 提交 `{ sourceType: "doc"|"note"|"voice_recording", sourceId }`，校验归属与可读权限后渲染 `.md` 调官方 `/file/import`（校验 `errcode == 0` 且 `status` 为 0/1/3） |
 | `GET /api/weread/peer/{memberId}/reading` | 校验共同私聊且对方 `bound && shareReadingEnabled`，服务端强制过滤 `secret == 1`，仅返回 7 天内最新 1 本公开在读书 |
 | `POST /api/weread/share-quote` | 提交 `{ roomId, bookId, bookTitle, chapterTitle?, quote, thought? }`，校验会话成员权限并强制拦截 `secret == 1`（返 HTTP 403），发送带 `meta_json: { kind: "weread_quote", ... }` 的聊天消息并广播 SSE |
+
+## 自进化（Auto-Evolve · `auto-evolve-v1`）
+
+100% 复用既有 `MemberOrcaRelayService` + `AgyQuotaService` + `CodexQuotaService` + `/api/conversations/events` SSE 通道（0 新守护进程、0 新令牌体系），严格按 `CurrentMember` 属主私密隔离（跨人访问返回 HTTP `403`）。
+
+| 路径 | 行为 |
+| --- | --- |
+| `GET /api/auto-evolve/current` | 返回 `{ active, recent, quotaHint: { agyWeeklyRemainPct?, agyFiveHourRemainPct?, codexRemainPct? }, orcaOnline }` |
+| `POST /api/auto-evolve/runs` | 启动自进化会话 `{ durationMinutes?, stopAt?, maxRounds, minQuotaPct, scope, focusPrompt?, autoDecide }`；单活防重入（已有 `RUNNING`/`STOPPING` 返回 `409`），`maxRounds` 硬上限 `10`，`scope` 硬锁白名单 `all`/`pc`/`ios`/`polish`；落库后通过既有 Orca 中继下发结构化指令（桌面离线时返回友好 `notice` 而不报 `500`）并广播 SSE `auto_evolve_updated` |
+| `POST /api/auto-evolve/runs/{id}/stop` | 一键急停（Kill Switch）：置 `STOPPING/STOPPED`（`stopReason = MANUAL_STOP`），通过既有中继发送急停指令，生成收口战报并广播 SSE `auto_evolve_updated` |
+| `POST /api/auto-evolve/runs/{id}/heartbeat` | 供既有 `relay:node` Bearer 令牌或当前登录态上报每轮进展、已交付 PR 与收口战报；服务端实时校验 4 闸门（`status != RUNNING`、`now >= stopAt`、`currentRound >= maxRounds`、剩余额度 `<= minQuotaPct`），任一命中即自动刹车返回 `{ shouldContinue: false, stopReason, run }` 并收敛状态 |

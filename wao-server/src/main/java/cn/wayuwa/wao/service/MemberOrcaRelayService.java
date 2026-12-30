@@ -76,6 +76,9 @@ public class MemberOrcaRelayService {
     public static final long MAX_TOTAL_ATTACHMENT_BYTES = 200L * 1024 * 1024;
     private static final int MAX_RAW_ATTACHMENTS_SCAN = 500;
     public static final int MAX_INSTRUCTION_CHARS = 2000;
+    public static final String DISPATCH_KIND_AUTO_EVOLVE = "auto_evolve";
+    public static final String DISPATCH_KIND_AUTO_EVOLVE_STOP = "auto_evolve_stop";
+    private static final String AUTO_EVOLVE_ROOM_SENTINEL = "00000000000000000000000000000000";
     private static final int MAX_SNAPSHOT_BYTES = 256 * 1024;
     private static final Duration ONLINE_THRESHOLD = Duration.ofSeconds(90);
     private static final Duration STALE_THRESHOLD = Duration.ofMinutes(5);
@@ -316,6 +319,88 @@ public class MemberOrcaRelayService {
         if ("online".equals(state)) return 3;
         if ("sleeping_or_stale".equals(state)) return 2;
         return 1;
+    }
+
+    public record AutoEvolveDispatchResult(String dispatchId, boolean dispatched, boolean orcaOnline, String notice) {
+        public static AutoEvolveDispatchResult offline(String notice) {
+            return new AutoEvolveDispatchResult(null, false, false, notice);
+        }
+    }
+
+    /** 检查当前成员名下是否存在在线的本机 Orca 执行节点。 */
+    @Transactional(readOnly = true)
+    public boolean hasOnlineNode(String actor) {
+        requireActor(actor);
+        LocalDateTime now = LocalDateTime.now();
+        return mapper.findNodesByMember(actor).stream()
+                .map(row -> toNodeDto(row, now))
+                .anyMatch(node -> "online".equals(node.onlineState()));
+    }
+
+    /**
+     * 复用既有个人 Orca 中继队列下发自进化启动或急停指令（0 新守护进程、0 新令牌体系）。
+     * 本机 Orca 桌面端离线时优雅返回离线提示，不抛 500。
+     */
+    @Transactional
+    public AutoEvolveDispatchResult dispatchAutoEvolve(
+            String actor, String dispatchKind, String instruction, String clientReqId) {
+        requireActor(actor);
+        LocalDateTime now = LocalDateTime.now();
+        reconcileExpired(actor, now);
+        List<OrcaBotDirectoryItemDto> bots = listBots(actor);
+        OrcaBotDirectoryItemDto target = bots.stream()
+                .filter(b -> !b.paused() && "online".equals(b.onlineState()))
+                .filter(b -> b.botName().contains("娃哥") || b.botName().toLowerCase(Locale.ROOT).contains("wao"))
+                .findFirst()
+                .orElseGet(() -> bots.stream()
+                        .filter(b -> !b.paused() && "online".equals(b.onlineState()))
+                        .findFirst()
+                        .orElse(null));
+        if (target == null) {
+            boolean anyOnline = hasOnlineNode(actor);
+            String msg = anyOnline
+                    ? "当前在线的 Orca 节点未检测到可用个人域 WAO 协调 Bot，任务已记录但暂未下发。"
+                    : "需本机 Orca 桌面端在线承接：当前未检测到在线节点，任务已记录但暂未下发。";
+            return new AutoEvolveDispatchResult(null, false, anyOnline, msg);
+        }
+
+        String safeClientReqId = truncate(clientReqId, 64, "ae_" + newId().substring(0, 24));
+        DispatchRow existing = mapper.findByClientRequestId(actor, safeClientReqId);
+        if (existing != null) {
+            return new AutoEvolveDispatchResult(existing.id(), true, true, null);
+        }
+
+        String id = newId();
+        LocalDateTime expiresAt = now.plus(DISPATCH_TTL);
+        String safeInstruction = truncate(instruction, MAX_INSTRUCTION_CHARS, "");
+        try {
+            mapper.insertDispatch(
+                    id,
+                    actor,
+                    safeClientReqId,
+                    target.nodeId(),
+                    target.botId(),
+                    truncate(target.botName(), 120, target.botId()),
+                    "home",
+                    AUTO_EVOLVE_ROOM_SENTINEL,
+                    "[]",
+                    false,
+                    null,
+                    safeInstruction,
+                    expiresAt,
+                    now,
+                    dispatchKind,
+                    null);
+        } catch (DuplicateKeyException dup) {
+            DispatchRow raced = mapper.findByClientRequestId(actor, safeClientReqId);
+            if (raced != null) {
+                return new AutoEvolveDispatchResult(raced.id(), true, true, null);
+            }
+            throw dup;
+        }
+        DispatchRow created = mapper.findByIdAndMember(id, actor);
+        publishQueued(actor, created, List.of());
+        return new AutoEvolveDispatchResult(id, true, true, null);
     }
 
     @Transactional
@@ -637,10 +722,25 @@ public class MemberOrcaRelayService {
         for (DispatchRow candidate : candidates) {
             if (req.availableBotIds() != null && !availableBots.contains(candidate.botId())) continue;
             boolean isGroupMention = GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION.equals(candidate.dispatchKind());
+            boolean isAutoEvolve = DISPATCH_KIND_AUTO_EVOLVE.equals(candidate.dispatchKind())
+                    || DISPATCH_KIND_AUTO_EVOLVE_STOP.equals(candidate.dispatchKind());
             String leaseToken = newId();
             LocalDateTime leaseUntil = now.plus(isGroupMention ? GroupOrcaTwinService.GROUP_MENTION_LEASE : LEASE_DURATION);
             if (mapper.tryClaim(candidate.id(), actor, deviceId, leaseToken, leaseUntil, now) != 1) {
                 continue;
+            }
+            if (isAutoEvolve) {
+                DispatchRow claimed = mapper.findByIdAndMember(candidate.id(), actor);
+                return new ClaimedDispatchDto(
+                        toDispatchDto(claimed, actor),
+                        leaseToken,
+                        candidate.instruction(),
+                        "WAO 自进化",
+                        false,
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        null);
             }
             RoomHeader header = mapper.selectRoomHeader(candidate.roomId(), actor);
             List<Long> seqs = readSeqs(candidate.seqsJson());

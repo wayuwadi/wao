@@ -251,6 +251,30 @@ public class ConversationEventStream {
         }
     }
 
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onAutoEvolveUpdated(AutoEvolveUpdatedEvent event) {
+        if (event == null || event.memberId() == null || event.runId() == null) return;
+        Set<SseEmitter> group = clients.get(event.memberId());
+        if (group == null || group.isEmpty()) return;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("runId", event.runId());
+        body.put("status", event.status());
+        body.put("stopReason", event.stopReason());
+        body.put("currentRound", event.currentRound());
+        body.put("maxRounds", event.maxRounds());
+        body.put("deliveredPrCount", event.deliveredPrCount());
+        body.put("ts", event.ts());
+        String payload;
+        try {
+            payload = json.writeValueAsString(body);
+        } catch (Exception ex) {
+            payload = "{\"runId\":\"" + event.runId() + "\",\"status\":\"" + event.status() + "\"}";
+        }
+        for (SseEmitter emitter : group) {
+            send(event.memberId(), emitter, "auto_evolve_updated", payload);
+        }
+    }
+
     /**
      * 向指定成员的全部 SSE 连接推送 {@code direct-media} 事件（双人私聊伴随媒体的 state/signal/takeover）。
      *

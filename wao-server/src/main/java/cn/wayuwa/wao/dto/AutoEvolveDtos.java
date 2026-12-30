@@ -1,0 +1,76 @@
+package cn.wayuwa.wao.dto;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/** WAO「自进化（Auto-Evolve）」冻结跨端契约（auto-evolve-v1）请求与响应 DTO。 */
+public final class AutoEvolveDtos {
+    private AutoEvolveDtos() {}
+
+    public record QuotaHintDto(
+            Integer agyWeeklyRemainPct,
+            Integer agyFiveHourRemainPct,
+            Integer codexRemainPct) {}
+
+    public record DeliveredPrDto(
+            int number,
+            String title,
+            String url,
+            String sha) {}
+
+    public record AutoEvolveEventDto(
+            String at,
+            String stage,
+            String summary) {}
+
+    public record AutoEvolveRunDto(
+            String id,
+            String ownerMemberId,
+            String status,
+            String scope,
+            String focusPrompt,
+            boolean autoDecide,
+            LocalDateTime stopAt,
+            int maxRounds,
+            int currentRound,
+            int minQuotaPct,
+            String dispatchId,
+            String stopReason,
+            List<DeliveredPrDto> deliveredPrs,
+            List<AutoEvolveEventDto> events,
+            String summaryMarkdown,
+            LocalDateTime startedAt,
+            LocalDateTime endedAt,
+            LocalDateTime updatedAt,
+            boolean orcaOnline,
+            String notice) {}
+
+    public record AutoEvolveCurrentResponse(
+            AutoEvolveRunDto active,
+            List<AutoEvolveRunDto> recent,
+            QuotaHintDto quotaHint,
+            boolean orcaOnline) {}
+
+    public record StartAutoEvolveRequest(
+            Integer durationMinutes,
+            String stopAt,
+            Integer maxRounds,
+            Integer minQuotaPct,
+            String scope,
+            String focusPrompt,
+            Boolean autoDecide) {}
+
+    public record AutoEvolveHeartbeatRequest(
+            Integer currentRound,
+            String stage,
+            String summary,
+            List<DeliveredPrDto> deliveredPrs,
+            String summaryMarkdown,
+            Boolean completed,
+            String failedReason) {}
+
+    public record AutoEvolveHeartbeatResponse(
+            boolean shouldContinue,
+            String stopReason,
+            AutoEvolveRunDto run) {}
+}
