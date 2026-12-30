@@ -445,6 +445,7 @@ function handleOpenAutoEvolve() {
   align-items: center;
   justify-content: space-between;
   gap: var(--wao-space-1);
+  margin-bottom: 4px;
 }
 
 .orca-hub-title {

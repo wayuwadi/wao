@@ -130,7 +130,7 @@ describe('AutoEvolveModal', () => {
 
     expect(wrapper.get('[data-testid="ae-round-progress"]').text()).toContain('2 / 5 轮')
     expect(wrapper.get('[data-testid="ae-pr-list"]').text()).toContain('#421')
-    expect(wrapper.get('[data-testid="ae-event-timeline"]').text()).toContain('ROUND_2')
+    expect(wrapper.get('[data-testid="ae-event-timeline"]').text()).toContain('第 2 轮')
 
     await wrapper.get('[data-testid="ae-kill-switch-btn"]').trigger('click')
     await flushPromises()

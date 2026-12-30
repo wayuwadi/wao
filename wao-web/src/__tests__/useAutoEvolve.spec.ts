@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AUTO_EVOLVE_GUARDRAILS,
+  formatAutoEvolveEventStage,
   formatAutoEvolveStopReason,
   formatRemainingShort,
   resetAutoEvolveStateForTest,
@@ -36,6 +37,12 @@ describe('useAutoEvolve', () => {
     expect(formatRemainingShort('2026-12-30T21:45:00+08:00', base)).toBe('45m')
     expect(formatAutoEvolveStopReason('MANUAL_STOP')).toBe('手动一键急停')
     expect(formatAutoEvolveStopReason('QUOTA_FLOOR_REACHED')).toBe('触及剩余额度保护底线')
+    expect(formatAutoEvolveEventStage('STARTED')).toBe('已启动')
+    expect(formatAutoEvolveEventStage('ROUND_1')).toBe('第 1 轮')
+    expect(formatAutoEvolveEventStage('ROUND_10')).toBe('第 10 轮')
+    expect(formatAutoEvolveEventStage('HEARTBEAT')).toBe('心跳上报')
+    expect(formatAutoEvolveEventStage('COMPLETED')).toBe('已完成')
+    expect(formatAutoEvolveEventStage('FAILED')).toBe('异常中止')
   })
 
   it('loads current run, computes compact capsule label, and handles start + kill switch stop', async () => {

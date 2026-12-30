@@ -675,7 +675,7 @@ onBeforeUnmount(() => {
         <CodexBenefitsPanel neutral @attention="attention = $event" />
       </details>
       <div class="ae-quota-bar">
-        <span class="ae-quota-copy">额度充裕时，可在护栏内自动迭代个人域 WAO</span>
+        <span class="ae-quota-copy">{{ autoEvolve.isActive.value ? '自进化运行中，点右侧查看或急停' : '护栏内自动迭代个人域 WAO' }}</span>
         <button
           type="button"
           class="orca-action-btn ae-quota-shortcut"
@@ -712,7 +712,7 @@ onBeforeUnmount(() => {
         </div>
       </article>
       <div class="ae-quota-bar">
-        <span class="ae-quota-copy">额度充裕时，可在护栏内自动迭代个人域 WAO</span>
+        <span class="ae-quota-copy">{{ autoEvolve.isActive.value ? '自进化运行中，点右侧查看或急停' : '护栏内自动迭代个人域 WAO' }}</span>
         <button
           type="button"
           class="orca-action-btn ae-quota-shortcut"

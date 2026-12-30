@@ -6,6 +6,7 @@ import type { AutoEvolveScope } from '@/api/autoEvolve'
 import {
   AUTO_EVOLVE_GUARDRAILS,
   AUTO_EVOLVE_SCOPE_OPTIONS,
+  formatAutoEvolveEventStage,
   formatAutoEvolveScope,
   formatAutoEvolveStopReason,
   formatRemainingShort,
@@ -152,7 +153,7 @@ async function handleStop() {
     title="自进化（Auto-Evolve）"
     description="在额度盈余窗口内，按安全护栏自动编排个人域 WAO 持续深化迭代"
     icon="ri-sparkling-2-line"
-    width="680px"
+    width="720px"
     height="min(820px, calc(100dvh - 36px))"
     data-testid="auto-evolve-modal"
     @close="autoEvolve.closeModal()"
@@ -278,7 +279,7 @@ async function handleStop() {
             <ul v-if="reversedEvents.length" class="ae-timeline" data-testid="ae-event-timeline">
               <li v-for="(ev, idx) in reversedEvents" :key="`${ev.at}-${idx}`" class="ae-timeline-item">
                 <span class="ae-timeline-time wao-tabular">{{ formatClock(ev.at) }}</span>
-                <span class="ae-timeline-stage">{{ ev.stage }}</span>
+                <span class="ae-timeline-stage">{{ formatAutoEvolveEventStage(ev.stage) }}</span>
                 <span class="ae-timeline-text">{{ ev.summary }}</span>
               </li>
             </ul>
@@ -490,7 +491,8 @@ async function handleStop() {
 .ae-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  padding: 12px 26px;
 }
 
 .ae-status-strip {
@@ -801,7 +803,7 @@ async function handleStop() {
 .ae-live-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .ae-live-head {
@@ -901,8 +903,8 @@ async function handleStop() {
 .ae-kpi-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px;
+  gap: 3px;
+  padding: 10px 12px;
   border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
@@ -1032,6 +1034,11 @@ async function handleStop() {
 
 .ae-timeline-stage {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
   font-weight: var(--wao-weight-heading);
 }

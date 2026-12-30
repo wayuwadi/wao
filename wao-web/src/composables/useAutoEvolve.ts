@@ -46,6 +46,41 @@ export function formatAutoEvolveScope(scope: AutoEvolveScope | string): string {
   return AUTO_EVOLVE_SCOPE_OPTIONS.find((item) => item.value === scope)?.label ?? 'WAO 全端（PC + iOS）'
 }
 
+export function formatAutoEvolveEventStage(stage: string | null | undefined): string {
+  const clean = (stage ?? '').trim()
+  if (!clean) return '进度更新'
+  const roundMatch = clean.match(/^ROUND_(\d+)$/i)
+  if (roundMatch) return `第 ${roundMatch[1]} 轮`
+  switch (clean.toUpperCase()) {
+    case 'STARTED':
+      return '已启动'
+    case 'HEARTBEAT':
+      return '心跳上报'
+    case 'STOPPING':
+      return '正在停止'
+    case 'STOPPED':
+      return '已停止'
+    case 'COMPLETED':
+      return '已完成'
+    case 'FAILED':
+      return '异常中止'
+    case 'MANUAL_STOP':
+      return '一键急停'
+    case 'DEADLINE_REACHED':
+      return '到时收口'
+    case 'MAX_ROUNDS_REACHED':
+      return '满轮收口'
+    case 'QUOTA_FLOOR_REACHED':
+      return '额度刹车'
+    case 'ORCA_OFFLINE':
+      return '桌面离线'
+    case 'BRAKE_STATUS':
+      return '状态刹车'
+    default:
+      return clean
+  }
+}
+
 export function parseAutoEvolveTime(raw: string | null | undefined): number {
   if (!raw) return Number.NaN
   const normalized = /(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? raw : `${raw}+08:00`
