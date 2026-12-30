@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { desktopHost } from '@/utils/desktopHost'
+import {
+  desktopHost,
+  type DesktopCustomShortcutId,
+  type DesktopCustomShortcutState,
+} from '@/utils/desktopHost'
 import {
   QUICK_OPEN_CHANGED_EVENT,
   QUICK_OPEN_SHORTCUTS,
@@ -23,9 +27,12 @@ import WaoCard from '@/components/ui/WaoCard.vue'
 
 const desktop = desktopHost()
 const nativeBridge = computed(() => desktop?.quickShortcuts)
+const desktopShortcutsBridge = computed(() => desktop?.desktopShortcuts)
 const isMac = computed(() =>
   typeof navigator === 'undefined' ? true : !/Windows/i.test(navigator.userAgent),
 )
+
+const IN_APP_SHORTCUTS_CHANGED_EVENT = 'wao-in-app-shortcuts-changed'
 
 const items = ref<QuickOpenShortcutItemState[]>([])
 const rowErrors = ref<Partial<Record<QuickOpenShortcutId, string>>>({})
@@ -34,6 +41,201 @@ const globalError = ref('')
 const busy = ref(false)
 const recordingId = ref<QuickOpenShortcutId | null>(null)
 let pauseActive = false
+
+const desktopItems = ref<DesktopCustomShortcutState[]>([])
+const desktopRowErrors = ref<Partial<Record<DesktopCustomShortcutId, string>>>({})
+const desktopStatusMessage = ref('')
+const desktopGlobalError = ref('')
+const desktopBusy = ref(false)
+const desktopRecordingId = ref<DesktopCustomShortcutId | null>(null)
+let desktopPauseActive = false
+
+const DESKTOP_SHORTCUT_ICONS: Record<DesktopCustomShortcutId, string> = {
+  home: 'ri-home-5-line',
+  reading: 'ri-book-open-line',
+  chat_latest: 'ri-chat-forward-line',
+}
+
+function desktopItemIcon(id: DesktopCustomShortcutId): string {
+  return DESKTOP_SHORTCUT_ICONS[id] || 'ri-keyboard-line'
+}
+
+function refreshDesktopShortcuts(preserveErrors = false) {
+  if (!desktopShortcutsBridge.value) {
+    desktopItems.value = []
+    if (!preserveErrors) desktopRowErrors.value = {}
+    return
+  }
+  const next = desktopShortcutsBridge.value.read()
+  desktopItems.value = next
+  if (!preserveErrors) {
+    const seeded: Partial<Record<DesktopCustomShortcutId, string>> = {}
+    for (const item of next) {
+      if (item.error) seeded[item.id] = item.error
+    }
+    desktopRowErrors.value = seeded
+  }
+}
+
+const hasAnyDesktopNonDefault = computed(() =>
+  desktopItems.value.some((item) => item.shortcut !== item.defaultShortcut),
+)
+
+function isDesktopItemDefault(item: DesktopCustomShortcutState): boolean {
+  return item.shortcut === item.defaultShortcut
+}
+
+async function setDesktopPaused(paused: boolean) {
+  if (desktopPauseActive === paused) return
+  desktopPauseActive = paused
+  if (!desktopShortcutsBridge.value) return
+  try {
+    await desktopShortcutsBridge.value.setRecordingPaused(paused)
+  } catch {
+    if (paused) desktopPauseActive = false
+  }
+}
+
+async function beginDesktopRecord(id: DesktopCustomShortcutId, event: MouseEvent) {
+  if (desktopBusy.value || !desktopShortcutsBridge.value) return
+  if (recordingId.value || pauseActive) await cancelRecord(true)
+  const button = event.currentTarget as HTMLButtonElement
+  button.focus()
+  desktopRecordingId.value = id
+  desktopRowErrors.value = { ...desktopRowErrors.value, [id]: undefined }
+  desktopGlobalError.value = ''
+  desktopStatusMessage.value = ''
+  await setDesktopPaused(true)
+}
+
+async function cancelDesktopRecord(resume = true) {
+  if (!desktopRecordingId.value && !desktopPauseActive) return
+  desktopRecordingId.value = null
+  if (resume) await setDesktopPaused(false)
+}
+
+async function commitDesktopPatch(
+  patch: Partial<Record<DesktopCustomShortcutId, string>>,
+  successText = '快捷键设置已保存并立即生效',
+) {
+  if (!desktopShortcutsBridge.value) return
+  if (desktopBusy.value) {
+    if (desktopPauseActive) await setDesktopPaused(false)
+    return
+  }
+  desktopBusy.value = true
+  desktopGlobalError.value = ''
+  desktopStatusMessage.value = ''
+  try {
+    const result = await desktopShortcutsBridge.value.save(patch)
+    desktopItems.value = result.items
+    desktopRowErrors.value = { ...result.errors }
+    if (result.ok) {
+      desktopStatusMessage.value = result.message || successText
+    } else {
+      desktopGlobalError.value =
+        result.message || Object.values(result.errors)[0] || '快捷键保存失败，请检查冲突提示'
+    }
+  } catch (cause) {
+    desktopGlobalError.value = cause instanceof Error ? cause.message : '保存快捷键失败，请重试'
+  } finally {
+    desktopBusy.value = false
+    if (desktopPauseActive) await setDesktopPaused(false)
+  }
+}
+
+async function onDesktopRecordKeydown(id: DesktopCustomShortcutId, event: KeyboardEvent) {
+  if (desktopRecordingId.value !== id || event.key === 'Tab') return
+  event.preventDefault()
+  event.stopPropagation()
+
+  if (event.key === 'Escape') {
+    await cancelDesktopRecord(true)
+    return
+  }
+
+  if (event.key === 'Backspace' || event.key === 'Delete') {
+    desktopRecordingId.value = null
+    await commitDesktopPatch({ [id]: '' }, '已停用该快捷键')
+    return
+  }
+
+  if (event.repeat || ['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return
+
+  const combo = recordQuickOpenShortcutFromEvent(event)
+  if (!combo) {
+    desktopRowErrors.value = {
+      ...desktopRowErrors.value,
+      [id]: '请按住 ⌘、⌥ 或 ⌃（可搭配 ⇧）再按一个字母、数字、/ 或功能键',
+    }
+    return
+  }
+
+  const check = validateQuickOpenShortcut(combo)
+  if (!check.valid) {
+    desktopRowErrors.value = { ...desktopRowErrors.value, [id]: check.error }
+    return
+  }
+
+  desktopRecordingId.value = null
+  await commitDesktopPatch({ [id]: check.normalized })
+}
+
+async function clearDesktopItemShortcut(id: DesktopCustomShortcutId) {
+  if (desktopBusy.value || !desktopShortcutsBridge.value) return
+  desktopRecordingId.value = null
+  await commitDesktopPatch({ [id]: '' }, '已清空并停用该快捷键')
+}
+
+async function resetDesktopItem(id: DesktopCustomShortcutId) {
+  if (desktopBusy.value || !desktopShortcutsBridge.value) return
+  desktopRecordingId.value = null
+  desktopBusy.value = true
+  desktopGlobalError.value = ''
+  desktopStatusMessage.value = ''
+  try {
+    const result = await desktopShortcutsBridge.value.reset(id)
+    desktopItems.value = result.items
+    desktopRowErrors.value = { ...result.errors }
+    if (result.ok) {
+      const target = result.items.find((entry) => entry.id === id)
+      desktopStatusMessage.value =
+        result.message || (target ? `已恢复「${target.label}」默认快捷键` : '已恢复默认快捷键')
+    } else {
+      desktopGlobalError.value =
+        result.message || Object.values(result.errors)[0] || '恢复默认快捷键失败，请检查冲突提示'
+    }
+  } catch (cause) {
+    desktopGlobalError.value = cause instanceof Error ? cause.message : '恢复默认失败，请重试'
+  } finally {
+    desktopBusy.value = false
+    if (desktopPauseActive) await setDesktopPaused(false)
+  }
+}
+
+async function resetDesktopAll() {
+  if (desktopBusy.value || !desktopShortcutsBridge.value) return
+  desktopRecordingId.value = null
+  desktopBusy.value = true
+  desktopGlobalError.value = ''
+  desktopStatusMessage.value = ''
+  try {
+    const result = await desktopShortcutsBridge.value.reset()
+    desktopItems.value = result.items
+    desktopRowErrors.value = { ...result.errors }
+    if (result.ok) {
+      desktopStatusMessage.value = result.message || '已一键恢复全部 3 项默认快捷键'
+    } else {
+      desktopGlobalError.value =
+        result.message || Object.values(result.errors)[0] || '部分默认快捷键已被占用，请按提示调整'
+    }
+  } catch (cause) {
+    desktopGlobalError.value = cause instanceof Error ? cause.message : '恢复默认失败，请重试'
+  } finally {
+    desktopBusy.value = false
+    if (desktopPauseActive) await setDesktopPaused(false)
+  }
+}
 
 function readCurrentConfig(): QuickOpenShortcutConfig {
   if (nativeBridge.value) {
@@ -85,6 +287,7 @@ async function setPaused(paused: boolean) {
 
 async function beginRecord(id: QuickOpenShortcutId, event: MouseEvent) {
   if (busy.value) return
+  if (desktopRecordingId.value || desktopPauseActive) await cancelDesktopRecord(true)
   const button = event.currentTarget as HTMLButtonElement
   button.focus()
   recordingId.value = id
@@ -262,19 +465,24 @@ async function resetAll() {
 
 function onExternalChange() {
   if (!busy.value && !recordingId.value) refresh(true)
+  if (!desktopBusy.value && !desktopRecordingId.value) refreshDesktopShortcuts(true)
 }
 
 function onWindowInterrupt() {
   if (recordingId.value || pauseActive) void cancelRecord(true)
+  if (desktopRecordingId.value || desktopPauseActive) void cancelDesktopRecord(true)
 }
 
 function onVisibilityChange() {
   if (document.hidden && (recordingId.value || pauseActive)) void cancelRecord(true)
+  if (document.hidden && (desktopRecordingId.value || desktopPauseActive)) void cancelDesktopRecord(true)
 }
 
 onMounted(() => {
   refresh()
+  refreshDesktopShortcuts()
   window.addEventListener(QUICK_OPEN_CHANGED_EVENT, onExternalChange)
+  window.addEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, onExternalChange)
   window.addEventListener('storage', onExternalChange)
   window.addEventListener('blur', onWindowInterrupt)
   window.addEventListener('pagehide', onWindowInterrupt)
@@ -283,11 +491,13 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, onExternalChange)
+  window.removeEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, onExternalChange)
   window.removeEventListener('storage', onExternalChange)
   window.removeEventListener('blur', onWindowInterrupt)
   window.removeEventListener('pagehide', onWindowInterrupt)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   if (recordingId.value || pauseActive) void cancelRecord(true)
+  if (desktopRecordingId.value || desktopPauseActive) void cancelDesktopRecord(true)
 })
 </script>
 
@@ -402,6 +612,105 @@ onBeforeUnmount(() => {
 
     <p v-if="globalError" class="panel-feedback error" role="alert">{{ globalError }}</p>
     <p v-else-if="statusMessage" class="panel-feedback ok" role="status">{{ statusMessage }}</p>
+
+    <section
+      v-if="desktopShortcutsBridge"
+      class="desktop-shortcuts-section"
+      aria-label="桌面端自定义快捷键"
+    >
+      <div class="panel-head">
+        <div class="panel-head-text">
+          <strong class="panel-title">桌面端自定义快捷键</strong>
+          <p class="panel-desc">
+            自定义首页、阅读书房与聊天跳最新快捷键；「全局」跨应用生效，「仅聊天窗口内」绝不占用其他应用热键。
+          </p>
+        </div>
+        <WaoButton
+          variant="ghost"
+          :disabled="desktopBusy || !hasAnyDesktopNonDefault"
+          @mousedown.prevent
+          @click="resetDesktopAll"
+        >
+          恢复全部默认
+        </WaoButton>
+      </div>
+
+      <WaoCard class="shortcuts-card">
+        <div
+          v-for="item in desktopItems"
+          :key="item.id"
+          class="desktop-shortcut-item"
+          :data-desktop-shortcut-id="item.id"
+        >
+          <div class="shortcut-main">
+            <span class="item-icon"><i :class="desktopItemIcon(item.id)" aria-hidden="true" /></span>
+            <div class="item-text">
+              <div class="item-title-row">
+                <strong class="item-label">{{ item.label }}</strong>
+                <span
+                  class="scope-badge"
+                  :class="item.scope === 'global' ? 'global' : 'chat-window'"
+                  :data-scope="item.scope"
+                >
+                  {{ item.scopeLabel }}
+                </span>
+              </div>
+              <small class="item-hint">{{ item.description }}</small>
+              <p v-if="desktopRowErrors[item.id] || item.error" class="row-error" role="alert">
+                {{ desktopRowErrors[item.id] || item.error }}
+              </p>
+            </div>
+          </div>
+
+          <div class="shortcut-controls">
+            <button
+              type="button"
+              class="record-btn"
+              :class="{ recording: desktopRecordingId === item.id, empty: !item.shortcut }"
+              :disabled="desktopBusy"
+              :aria-label="`录制${item.label}快捷键`"
+              @click="beginDesktopRecord(item.id, $event)"
+              @keydown.capture="onDesktopRecordKeydown(item.id, $event)"
+              @blur="desktopRecordingId === item.id && cancelDesktopRecord(true)"
+            >
+              {{
+                desktopRecordingId === item.id
+                  ? '请按组合键 · Esc 取消'
+                  : formatKey(item.shortcut) || '未启用 · 点击录制'
+              }}
+            </button>
+
+            <div class="item-ops">
+              <button
+                type="button"
+                class="op-btn"
+                :disabled="desktopBusy || !item.shortcut"
+                :title="`清空并停用${item.label}快捷键`"
+                :aria-label="`清空${item.label}快捷键`"
+                @mousedown.prevent
+                @click="clearDesktopItemShortcut(item.id)"
+              >
+                清空
+              </button>
+              <button
+                type="button"
+                class="op-btn"
+                :disabled="desktopBusy || isDesktopItemDefault(item)"
+                :title="`恢复${item.label}默认快捷键`"
+                :aria-label="`恢复${item.label}默认`"
+                @mousedown.prevent
+                @click="resetDesktopItem(item.id)"
+              >
+                恢复默认
+              </button>
+            </div>
+          </div>
+        </div>
+      </WaoCard>
+
+      <p v-if="desktopGlobalError" class="panel-feedback error" role="alert">{{ desktopGlobalError }}</p>
+      <p v-else-if="desktopStatusMessage" class="panel-feedback ok" role="status">{{ desktopStatusMessage }}</p>
+    </section>
   </div>
 </template>
 
@@ -433,11 +742,17 @@ onBeforeUnmount(() => {
   color: var(--wao-text-3);
   line-height: 1.55;
 }
+.desktop-shortcuts-section {
+  display: grid;
+  gap: var(--wao-space-1);
+  margin-top: var(--wao-space-2);
+}
 .shortcuts-card {
   display: grid;
   padding: 0 16px;
 }
-.shortcut-item {
+.shortcut-item,
+.desktop-shortcut-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -446,7 +761,8 @@ onBeforeUnmount(() => {
   padding: 14px 0;
   border-bottom: 1px solid var(--wao-divider);
 }
-.shortcut-item:last-child {
+.shortcut-item:last-child,
+.desktop-shortcut-item:last-child {
   border-bottom: 0;
 }
 .shortcut-main {
@@ -497,6 +813,27 @@ onBeforeUnmount(() => {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
   border-color: var(--wao-primary-line);
+}
+.scope-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+}
+.scope-badge.global {
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  border-color: var(--wao-primary-line);
+}
+.scope-badge.chat-window {
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  border-color: var(--wao-line-control);
 }
 .item-hint {
   font-size: var(--wao-font-caption);
