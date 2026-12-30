@@ -1,12 +1,9 @@
-import type { PracticeSnapshot } from './breathingSession'
-import { readPracticeSnapshot } from './breathingSession'
-
-const KEY = 'wao-breathing-auth:v1'
+const KEY = 'wao-auth-handoff:v1'
 const TTL = 10 * 60_000
-let pending: { target: string; practice: PracticeSnapshot | null; expires: number } | null = null
+let pending: { target: string; expires: number } | null = null
 
 /** 只允许本应用内部目标，避免外部跳转及认证循环。 */
-export function safeAuthTarget(value: unknown, fallback = '/breathe'): string {
+export function safeAuthTarget(value: unknown, fallback = '/'): string {
   if (
     typeof value !== 'string' ||
     !value.startsWith('/') ||
@@ -20,7 +17,7 @@ export function safeAuthTarget(value: unknown, fallback = '/breathe'): string {
     if (
       url.origin !== 'https://wao.invalid' ||
       url.pathname.startsWith('/auth/') ||
-      ['/login', '/connection-recovery'].includes(url.pathname)
+      ['/login', '/breathe', '/connection-recovery'].includes(url.pathname)
     )
       return fallback
     return url.pathname + url.search + url.hash
@@ -30,11 +27,7 @@ export function safeAuthTarget(value: unknown, fallback = '/breathe'): string {
 }
 
 /** 仅在真实 OAuth 离站前调用；没有密码、账号资料或令牌。 */
-export function saveAuthHandoff(
-  target: string,
-  practice: PracticeSnapshot | null,
-  authorizationUrl: string,
-): boolean {
+export function saveAuthHandoff(target: string, authorizationUrl: string): boolean {
   try {
     const state = new URL(authorizationUrl).searchParams.get('state')
     if (!state) return false
@@ -42,7 +35,6 @@ export function saveAuthHandoff(
       KEY,
       JSON.stringify({
         target: safeAuthTarget(target),
-        practice,
         state,
         expires: Date.now() + TTL,
       }),
@@ -71,7 +63,6 @@ export function receiveAuthHandoff(state: string): void {
       return
     pending = {
       target: safeAuthTarget(data.target),
-      practice: readPracticeSnapshot(data.practice),
       expires: data.expires,
     }
   } catch {
@@ -79,21 +70,17 @@ export function receiveAuthHandoff(state: string): void {
   }
 }
 
-export function setInAppAuthTarget(target: string, practice: PracticeSnapshot | null = null) {
+export function setInAppAuthTarget(target: string) {
   pending = {
     target: safeAuthTarget(target),
-    practice: readPracticeSnapshot(practice),
     expires: Date.now() + TTL,
   }
 }
+
 export function authReturnTarget() {
   return pending && pending.expires >= Date.now() ? pending.target : '/'
 }
-export function consumeAuthPractice(): PracticeSnapshot | null {
-  const value =
-    pending && pending.expires >= Date.now() && pending.target.split('?')[0] === '/breathe'
-      ? pending.practice
-      : null
+
+export function clearAuthHandoff() {
   pending = null
-  return value
 }

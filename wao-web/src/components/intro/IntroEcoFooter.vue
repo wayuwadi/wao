@@ -197,9 +197,6 @@ onBeforeUnmount(() => {
           <RouterLink to="/download" class="eco-footer-link" data-testid="nav-download-cta">
             桌面端下载
           </RouterLink>
-          <RouterLink to="/breathe" class="eco-footer-link" data-testid="footer-breathe-link">
-            呼吸片刻
-          </RouterLink>
           <RouterLink :to="isAuthed ? '/' : '/login'" class="eco-footer-link">
             {{ isAuthed ? '返回工作台' : '登录' }}
           </RouterLink>

@@ -9,7 +9,6 @@ import {
   writingJourneyRequested,
   writingJourneys,
 } from '@/composables/writingJourney'
-import { restJourneyRequested } from '@/composables/restJourney'
 
 const push = vi.fn()
 const currentRoute = ref({ path: '/', fullPath: '/' })
@@ -49,7 +48,6 @@ beforeEach(() => {
     currentRoute.value = { path: '/notes', fullPath: '/notes' }
   })
   writingFocusPending.value = 0
-  restJourneyRequested.value = false
   completeWritingJourney()
   document.body.innerHTML = '<div id="app"></div>'
 })
@@ -80,9 +78,6 @@ describe('首页写作入场', () => {
     }
     expect(seen.size).toBe(3)
     completeWritingJourney()
-    restJourneyRequested.value = true
-    requestWritingJourney()
-    expect(writingJourneyRequested.value).toBeNull()
   })
   it.each(writingJourneys)('$name 自动抵达小记并请求一次焦点', async (journey) => {
     wrapper = mount(WritingEntryTransition, { props: { journey }, attachTo: document.body })

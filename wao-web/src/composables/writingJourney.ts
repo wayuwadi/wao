@@ -1,6 +1,5 @@
 import { ref } from 'vue'
 import { rememberHomeJourney } from './homeJourneyExperience'
-import { restJourneyRequested } from './restJourney'
 
 export const writingJourneys = [
   {
@@ -31,7 +30,7 @@ let last = -1
 let serial = 0
 
 export function requestWritingJourney() {
-  if (writingJourneyRequested.value || restJourneyRequested.value) return
+  if (writingJourneyRequested.value) return
   const candidates = writingJourneys.filter((_, index) => index !== last)
   const chosen = candidates[Math.floor(Math.random() * candidates.length)]!
   last = writingJourneys.indexOf(chosen)

@@ -226,11 +226,10 @@ describe('手机底栏、设置、登录与仪表盘', () => {
     expect(template(panel)).not.toContain('{{ entry.account.lastSyncedAt }}')
   })
 
-  it('LoginView 底部与页脚不低于 12px，不再用 text-faint 承载页脚，呼吸页不使用 11px', () => {
+  it('LoginView 底部与页脚不低于 12px，不再用 text-faint 承载页脚', () => {
     const css = style(read('src/views/LoginView.vue'))
     expect(css).not.toMatch(/font-size:\s*(9|10|11)px/)
     expect(css).not.toMatch(/\.entry-footer[^{]*\{[^}]*text-faint/s)
     expect(css).toMatch(/\.entry-footer\.site-footer[\s\S]*color:\s*var\(--muted, var\(--wao-text-3\)\)/)
-    expect(read('src/components/home/restfulBreathing.css')).not.toMatch(/font-size:\s*(9|10|11)px/)
   })
 })

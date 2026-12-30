@@ -111,7 +111,7 @@ it('二维码过期清理旧二维码并给出刷新入口', async () => {
   await flushPromises()
   expect(cleanup).toHaveBeenCalledOnce()
   expect(wrapper!.text()).toContain('二维码已过期')
-  await wrapper!.get('.qr-error button').trigger('click')
+  await wrapper!.get('.qr-retry').trigger('click')
   await flushPromises()
   expect(mountFeishuQr).toHaveBeenCalledTimes(2)
 })

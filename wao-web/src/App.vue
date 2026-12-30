@@ -22,7 +22,6 @@ import LookupHost from '@/components/lookup/LookupHost.vue'
 import WebScreenshotHost from '@/components/screenshot/WebScreenshotHost.vue'
 import SessionRecovery from '@/components/login/SessionRecovery.vue'
 import { SESSION_EXPIRED_EVENT } from '@/utils/sessionRecovery'
-import { restJourneyRequested } from '@/composables/restJourney'
 import { writingJourneyRequested } from '@/composables/writingJourney'
 import { createWorkspaceReloader } from '@/utils/workspaceReload'
 import { listenLookupOpenPanel } from '@/composables/lookup'
@@ -34,7 +33,6 @@ let stopLookupOpenPanel: (() => void) | undefined
 const localFiles = !!window.waoLocalFile
 const LocalFiles = defineAsyncComponent(() => import('@/components/reader/LocalFiles.vue'))
 const FileReferences = defineAsyncComponent(() => import('@/components/reader/FileReferences.vue'))
-const RestEntryTransition = defineAsyncComponent(() => import('@/components/relax/RestEntryTransition.vue'))
 const WritingEntryTransition = defineAsyncComponent(() => import('@/components/home/WritingEntryTransition.vue'))
 const { effective } = useTheme()
 const session = useSessionStore()
@@ -200,7 +198,6 @@ onBeforeUnmount(() => {
       <DirectMediaFloatingPip />
       <DirectMediaScreenPickerModal />
     </template>
-    <RestEntryTransition v-if="restJourneyRequested" />
     <WritingEntryTransition v-if="writingJourneyRequested" :journey="writingJourneyRequested" />
     <div v-if="waoTime.entryAuraActive.value" class="wao-time-entry-aura" aria-hidden="true" />
   </ConfigProvider>

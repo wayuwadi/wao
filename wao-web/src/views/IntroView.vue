@@ -117,7 +117,7 @@ function isFaqOpen(id: string) {
     <header class="nav-wrap">
       <nav class="nav-island" aria-label="WAO 官网主导航" data-testid="intro-nav-island">
         <RouterLink
-          to="/intro"
+          to="/"
           class="nav-brand"
           aria-label="WAO 官网首页"
           @click.prevent="jumpToAct(0)"

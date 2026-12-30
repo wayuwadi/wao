@@ -139,7 +139,7 @@ async function loadQr() {
           props.beforeNavigate(url)
         } catch (reason) {
           inAppError.value =
-            reason instanceof Error ? reason.message : '无法暂存练习，请使用邮箱登录。'
+            reason instanceof Error ? reason.message : '无法暂存认证状态，请使用邮箱登录。'
           return false
         }
       },
@@ -260,7 +260,7 @@ async function unlockDesktop(profile: string) {
     await session.recover()
     dialog.value?.close()
     emit('authenticated')
-    await router.replace(props.target === '/breathe' ? '/' : safeAuthTarget(props.target))
+    await router.replace(safeAuthTarget(props.target))
   } catch (reason) {
     error.value = String(reason)
   } finally { busy.value = false }
@@ -281,7 +281,7 @@ async function submitEmail() {
     if (disposed || !opened.value) return
     dialog.value?.close()
     emit('authenticated')
-    if (!props.recovery && props.target !== '/breathe')
+    if (!props.recovery)
       await router.replace(safeAuthTarget(props.target))
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : desktop && typeof reason === 'string' ? reason : '登录失败，请稍后重试。'
@@ -311,7 +311,7 @@ async function tryInApp() {
         rememberLoginMethod('feishu')
         dialog.value?.close()
         emit('authenticated')
-        if (!props.recovery && props.target !== '/breathe')
+        if (!props.recovery)
           await router.replace(safeAuthTarget(props.target))
       }
       return

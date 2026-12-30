@@ -10,10 +10,10 @@ import IntroView from '@/views/IntroView.vue'
 
 vi.mock('@/api/system', () => ({
   fetchPublicSiteInfo: vi.fn().mockResolvedValue({
-    siteName: 'WAO',
-    description: 'AI 原生工作与生活空间',
-    icpNumber: '',
-    icpUrl: '',
+    siteName: 'WAO Life OS',
+    description: '个人事务与 AI 协作系统',
+    icpNumber: '豫ICP备2024105476号-1',
+    icpUrl: 'https://beian.miit.gov.cn',
   }),
 }))
 
@@ -21,10 +21,8 @@ function createTestRouter() {
   return createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/', name: 'home', component: { template: '<div />' } },
-      { path: '/intro', name: 'intro', component: IntroView },
+      { path: '/', name: 'home', component: IntroView },
       { path: '/login', name: 'login', component: { template: '<div />' } },
-      { path: '/breathe', name: 'breathe', component: { template: '<div />' } },
       { path: '/download', name: 'download', component: { template: '<div />' } },
     ],
   })
@@ -87,7 +85,7 @@ describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页
 
   async function mountIntro(authed = false) {
     const router = createTestRouter()
-    await router.push('/intro')
+    await router.push('/')
     await router.isReady()
     if (authed) {
       useSessionStore().account = {
@@ -134,7 +132,7 @@ describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页
     expect(document.documentElement.style.colorScheme).toBe('light')
   })
 
-  it('未登录与已登录展示对应鉴权感知 CTA，保留胶囊导航、下载、呼吸片刻与 Eco Footer 屏保入口', async () => {
+  it('未登录与已登录展示对应鉴权感知 CTA，保留胶囊导航、下载、ICP 备案与 Eco Footer 屏保入口，且无一呼吸链接', async () => {
     const guest = await mountIntro(false)
     expect(guest.find('[data-testid="intro-nav-island"]').exists()).toBe(true)
     expect(guest.find('[data-testid="intro-scroll-beam"]').exists()).toBe(true)
@@ -142,10 +140,13 @@ describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页
     expect(guest.get('[data-testid="nav-primary-cta"]').attributes('href')).toBe('/login')
     expect(guest.get('[data-testid="bottom-primary-cta"]').text()).toBe('立即进入 WAO')
     expect(guest.get('[data-testid="bottom-download-cta"]').attributes('href')).toBe('/download')
-    expect(guest.get('[data-testid="footer-breathe-link"]').attributes('href')).toBe('/breathe')
+    expect(guest.find('[data-testid="footer-breathe-link"]').exists()).toBe(false)
+    expect(guest.find('a[href="/breathe"]').exists()).toBe(false)
     expect(guest.find('[data-testid="intro-eco-footer"]').exists()).toBe(true)
     expect(guest.find('[data-testid="eco-footer-canvas"]').exists()).toBe(true)
     expect(guest.get('[data-testid="footer-preview-screensaver"]').text()).toContain('预览屏保')
+    expect(guest.text()).toContain('豫ICP备2024105476号-1')
+    expect(guest.get('a[href="https://beian.miit.gov.cn"]').text()).toBe('豫ICP备2024105476号-1')
     guest.unmount()
 
     const authed = await mountIntro(true)
