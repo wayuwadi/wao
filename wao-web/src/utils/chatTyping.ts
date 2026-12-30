@@ -5,7 +5,7 @@ export const TYPING_IDLE_STOP_MS = 3500
 export const TYPING_NATIVE_POLL_MS = 2000
 export const TYPING_LOCAL_EXPIRY_MS = 6500
 
-export type TypingPlacement = 'header' | 'composer' | 'list'
+export type TypingPlacement = 'header' | 'list'
 
 export function formatTypingText(
   typers: readonly TypingMember[],

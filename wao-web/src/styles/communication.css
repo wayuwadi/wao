@@ -3070,46 +3070,6 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
     color 0.16s ease;
 }
 
-.im-composer-typing-slot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  height: 20px;
-  min-height: 20px;
-  margin-bottom: 4px;
-  padding: 0 4px;
-  overflow: hidden;
-}
-
-.im-composer-typing {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  min-width: 0;
-  padding: 1px 8px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-typing-hint-bg);
-  color: var(--wao-typing-hint-text);
-  font-size: var(--wao-font-caption);
-  font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  animation: im-typing-fade-in 0.16s ease;
-}
-
-@keyframes im-typing-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(2px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @container water-heading (max-width: 519px) {
   .im-header-typing {
     max-width: 168px;
@@ -3119,8 +3079,5 @@ body:has(.wao-context-menu) .im .im-message .im-hover-tools {
 @media (prefers-reduced-motion: reduce) {
   .im-header-typing {
     transition: none;
-  }
-  .im-composer-typing {
-    animation: none;
   }
 }
