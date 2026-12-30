@@ -2,12 +2,16 @@ import Foundation
 
 enum ChatMessageCopyKind: Equatable {
     case text
+    case plainTextStripped
+    case markdownSource
     case image
     case fileName
 
     var title: String {
         switch self {
         case .text: return "复制文字"
+        case .plainTextStripped: return "复制纯文本（去符号）"
+        case .markdownSource: return "复制 Markdown 原文"
         case .image: return "复制图片"
         case .fileName: return "复制文件名"
         }
@@ -16,6 +20,8 @@ enum ChatMessageCopyKind: Equatable {
     var shortTitle: String {
         switch self {
         case .text: return "复制"
+        case .plainTextStripped: return "复制纯文本"
+        case .markdownSource: return "复制 Markdown"
         case .image: return "复制图片"
         case .fileName: return "复制文件名"
         }
@@ -24,6 +30,8 @@ enum ChatMessageCopyKind: Equatable {
     var systemImage: String {
         switch self {
         case .text: return "doc.on.doc"
+        case .plainTextStripped: return "doc.on.doc"
+        case .markdownSource: return "doc.plaintext"
         case .image: return "photo.on.rectangle"
         case .fileName: return "doc.on.doc"
         }
@@ -32,6 +40,7 @@ enum ChatMessageCopyKind: Equatable {
 
 enum ChatMessageActionKind: String, Equatable, Identifiable {
     case copy
+    case copyMarkdown
     case reply
     case orca
     case select
@@ -96,6 +105,9 @@ struct ChatMessageMenuLayout: Equatable {
 enum ChatMessageMenuModel {
     static func copyKind(for message: Message, files: [Attachment]) -> ChatMessageCopyKind? {
         guard !message.recalled else { return nil }
+        if ChatRichTextMarkdown.supportsDualCopy(for: message) {
+            return .plainTextStripped
+        }
         if !message.body.trimmed.isEmpty {
             return .text
         }
@@ -199,13 +211,30 @@ enum ChatMessageMenuModel {
         // Section 2: Copy & message management group (peeks in medium detent, full on pull-up).
         var manageItems: [ChatMessageMenuItem] = []
         if let copy {
-            manageItems.append(ChatMessageMenuItem(
-                kind: .copy,
-                title: copy.title,
-                shortTitle: copy.shortTitle,
-                systemImage: copy.systemImage,
-                copyKind: copy
-            ))
+            if copy == .plainTextStripped {
+                manageItems.append(ChatMessageMenuItem(
+                    kind: .copy,
+                    title: ChatMessageCopyKind.plainTextStripped.title,
+                    shortTitle: ChatMessageCopyKind.plainTextStripped.shortTitle,
+                    systemImage: ChatMessageCopyKind.plainTextStripped.systemImage,
+                    copyKind: .plainTextStripped
+                ))
+                manageItems.append(ChatMessageMenuItem(
+                    kind: .copyMarkdown,
+                    title: ChatMessageCopyKind.markdownSource.title,
+                    shortTitle: ChatMessageCopyKind.markdownSource.shortTitle,
+                    systemImage: ChatMessageCopyKind.markdownSource.systemImage,
+                    copyKind: .markdownSource
+                ))
+            } else {
+                manageItems.append(ChatMessageMenuItem(
+                    kind: .copy,
+                    title: copy.title,
+                    shortTitle: copy.shortTitle,
+                    systemImage: copy.systemImage,
+                    copyKind: copy
+                ))
+            }
         }
         manageItems.append(ChatMessageMenuItem(
             kind: .copyLink,

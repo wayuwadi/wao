@@ -1685,5 +1685,74 @@ final class WAOFlowTests: XCTestCase {
         snapshot("02-group-multi-typing")
         groupApp.terminate()
     }
+
+    // MARK: - Chat Rich Text, Markdown & Dual-Mode Copy Snapshots (Strictly 3 Core Light-Mode PNGs)
+
+    func testChatRichTextMarkdownReviewSnapshots() {
+        let mdApp = launch("-chatRichTextMd", "-chatRichTextMdScene", "markdown", "-presenceMultiDevice", account: fixtureAccount + "-richtext-md")
+        let chatRow = mdApp.buttons["room-chat"]
+        XCTAssertTrue(chatRow.waitForExistence(timeout: 8))
+        XCTAssertEqual(mdApp.tabBars.buttons.count, 5)
+        XCTAssertTrue(chatRow.label.contains("迭代发布检查清单"))
+        XCTAssertFalse(chatRow.label.contains("###"))
+        XCTAssertFalse(chatRow.label.contains("**"))
+
+        tap(chatRow)
+        let heading = mdApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "迭代发布检查清单")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 6))
+        XCTAssertTrue(mdApp.staticTexts["1. 先这样"].waitForExistence(timeout: 4))
+        XCTAssertTrue(mdApp.staticTexts["- 好的，参数名保持 foo_bar_baz 不变"].waitForExistence(timeout: 4))
+        XCTAssertFalse(mdApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "###")).firstMatch.exists)
+        XCTAssertFalse(mdApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "**")).firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("01-chat-markdown-rendering")
+
+        // Long-press Markdown message -> verify dual-copy items in exact order and adjacent
+        heading.press(forDuration: 1.0)
+        let sheet = mdApp.descendants(matching: .any)["messageActionSheet"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        let plainBtn = mdApp.buttons["复制纯文本（去符号）"]
+        let mdBtn = mdApp.buttons["复制 Markdown 原文"]
+        XCTAssertTrue(plainBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(mdBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(plainBtn.isHittable)
+        XCTAssertTrue(mdBtn.isHittable)
+        XCTAssertLessThan(plainBtn.frame.minY, mdBtn.frame.minY)
+        XCTAssertLessThan(mdBtn.frame.minY - plainBtn.frame.maxY, 8)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-message-action-sheet-dual-copy")
+
+        // Functional check of both copy buttons + plain message single copy
+        plainBtn.tap()
+        XCTAssertTrue(mdApp.staticTexts["已复制纯文本"].waitForExistence(timeout: 4))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 4))
+        heading.press(forDuration: 1.0)
+        tap(mdApp.buttons["复制 Markdown 原文"])
+        XCTAssertTrue(mdApp.staticTexts["已复制 Markdown 原文"].waitForExistence(timeout: 4))
+
+        mdApp.staticTexts["1. 先这样"].press(forDuration: 1.0)
+        XCTAssertTrue(mdApp.buttons["复制文字"].waitForExistence(timeout: 4))
+        XCTAssertFalse(mdApp.buttons["复制纯文本（去符号）"].exists)
+        XCTAssertFalse(mdApp.buttons["复制 Markdown 原文"].exists)
+        mdApp.terminate()
+
+        // Scene 2: PC-sent richBody with 3 semantic sizes (sm/md/lg), 6 semantic colors & XSS stripped
+        let richApp = launch("-chatRichTextMd", "-chatRichTextMdScene", "richtext", "-presenceMultiDevice", account: fixtureAccount + "-richtext-html")
+        let richRow = richApp.buttons["room-chat"]
+        XCTAssertTrue(richRow.waitForExistence(timeout: 8))
+        XCTAssertTrue(richRow.label.contains("大号字（lg）版本播报"))
+        XCTAssertFalse(richRow.label.contains("<p>"))
+        XCTAssertFalse(richRow.label.contains("<strong>"))
+
+        tap(richRow)
+        XCTAssertTrue(richApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "大号字（lg）版本播报")).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(richApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "六套浅色语义强调色")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(richApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "浅色对比度很清晰")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(richApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "alert")).firstMatch.exists)
+        XCTAssertFalse(richApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "xss")).firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("02-chat-richtext-size-color")
+        richApp.terminate()
+    }
 }
 #endif

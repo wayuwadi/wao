@@ -21,6 +21,20 @@ enum ChatMessageClipboard {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
+    @discardableResult
+    static func copyPlainText(for message: Message) -> String {
+        let stripped = ChatRichTextMarkdown.plainTextForCopy(for: message)
+        copyText(stripped)
+        return stripped
+    }
+
+    @discardableResult
+    static func copyMarkdown(for message: Message) -> String {
+        let markdown = ChatRichTextMarkdown.markdownForCopy(for: message)
+        copyText(markdown)
+        return markdown
+    }
+
     static func copyImage(_ image: UIImage) {
         UIPasteboard.general.image = image
         UIImpactFeedbackGenerator(style: .light).impactOccurred()

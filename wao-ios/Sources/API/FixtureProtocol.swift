@@ -149,6 +149,63 @@ final class FixtureProtocol: URLProtocol {
     private static let orcaReceipt = ProcessInfo.processInfo.arguments.contains("-orcaReceipt")
     private static let weReadFixture = ProcessInfo.processInfo.arguments.contains("-weread")
     private static let chatTyping = ProcessInfo.processInfo.arguments.contains("-chatTyping")
+    private static let chatRichTextMd = ProcessInfo.processInfo.arguments.contains("-chatRichTextMd")
+    private static let chatRichTextMdScene: String = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-chatRichTextMdScene"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return "markdown"
+    }()
+    private static let chatRichTextMdPreview: String = {
+        if chatRichTextMdScene == "richtext" {
+            return #"<p><span data-chat-size="lg"><strong>大号字（lg）版本播报</strong></span></p>"#
+        }
+        return "### 迭代发布检查清单\n已完成 **iOS 聊天富文本** 核对"
+    }()
+    private static let chatRichTextMdMessages: [Object] = {
+        if chatRichTextMdScene == "richtext" {
+            return [
+                [
+                    "seq": 1, "senderId": "peer", "author": "小雨",
+                    "body": "大号字（lg）版本播报\n常规（md）：加粗 · 斜体 · 下划线 · 删除线\n小号字（sm）：辅助说明与内联样式已剥离",
+                    "richBody": #"<p><span data-chat-size="lg" style="color:#ff00ff;font-size:48px"><strong>大号字（lg）版本播报</strong></span><script>alert('xss')</script></p><p><span data-chat-size="md">常规（md）：<strong>加粗</strong> · <em>斜体</em> · <u>下划线</u> · <s>删除线</s></span></p><p><span data-chat-size="sm">小号字（sm）：辅助说明与内联样式已剥离</span></p>"#,
+                    "createdAt": "2026-12-30T09:10:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 2, "senderId": "peer", "author": "小雨",
+                    "body": "六套浅色语义强调色\n灰色说明 gray 红色风险 red\n橙色提醒 orange 绿色通过 green\n蓝色链接 blue 紫色亮点 purple",
+                    "richBody": #"<p><strong>六套浅色语义强调色</strong></p><p><span data-chat-color="gray">灰色说明 gray</span>　<span data-chat-color="red">红色风险 red</span><br><span data-chat-color="orange">橙色提醒 orange</span>　<span data-chat-color="green">绿色通过 green</span><br><span data-chat-color="blue">蓝色链接 blue</span>　<span data-chat-color="purple">紫色亮点 purple</span></p>"#,
+                    "createdAt": "2026-12-30T09:12:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 3, "senderId": "demo", "author": "阿林",
+                    "body": "收到，浅色对比度很清晰 · 斜体 · 下划线 · 旧值",
+                    "richBody": #"<p>收到，<span data-chat-color="green"><strong>浅色对比度很清晰</strong></span> · <span data-chat-color="blue"><em>斜体</em></span> · <span data-chat-color="purple"><u>下划线</u></span> · <span data-chat-color="red"><s>旧值</s></span></p>"#,
+                    "createdAt": "2026-12-30T09:14:00", "revision": 0, "recalled": false
+                ]
+            ]
+        }
+        return [
+            [
+                "seq": 1, "senderId": "peer", "author": "小雨",
+                "body": "### 迭代发布检查清单\n请核对 **核心排版**、*斜体强调*、`code` 与 ~~旧文案~~。\n- 保留 393pt 浅色锁定\n- 参考 [设计规范](https://wao.wayuwa.cn/docs/spec)\n> 仅在命中严格结构时渲染 Markdown\n---\n1. 核对双模式复制\n2. 核对预览摘要去符号",
+                "createdAt": "2026-12-30T09:10:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 2, "senderId": "demo", "author": "阿林",
+                "body": "1. 先这样",
+                "replySeq": 1, "quoteAuthor": "小雨",
+                "quote": "### 迭代发布检查清单\n已完成 **iOS 聊天富文本** 核对",
+                "createdAt": "2026-12-30T09:12:00", "revision": 0, "recalled": false
+            ],
+            [
+                "seq": 3, "senderId": "peer", "author": "小雨",
+                "body": "- 好的，参数名保持 foo_bar_baz 不变",
+                "createdAt": "2026-12-30T09:14:00", "revision": 0, "recalled": false
+            ]
+        ]
+    }()
     private static let chatTypingScene: String = {
         let args = ProcessInfo.processInfo.arguments
         if let idx = args.firstIndex(of: "-chatTypingScene"), idx + 1 < args.count {
@@ -307,14 +364,14 @@ final class FixtureProtocol: URLProtocol {
         ]
         return (msgs, convs)
     }()
-    private static var messages: [Object] = weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
+    private static var messages: [Object] = chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
          "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
-    ]))
+    ])))
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
     private static let groupOrcaTwinScene: String = {
         let args = ProcessInfo.processInfo.arguments
@@ -782,7 +839,7 @@ final class FixtureProtocol: URLProtocol {
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture || chatRichTextMd) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
@@ -939,7 +996,7 @@ final class FixtureProtocol: URLProtocol {
         let account = ProcessInfo.processInfo.environment["WAO_FIXTURE_ACCOUNT"] ?? "fixture"
         let profile: Object = ["accountId":account, "member":member]
         var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":messages.count,
-                            "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":messages.last!["body"]!]
+                            "direct":true,"pinned":true,"muted":false,"readSeq":1,"unread":1,"preview":chatRichTextMd ? chatRichTextMdPreview : messages.last!["body"]!]
         let group: Object = [
             "id": "group",
             "title": groupOrcaTwin ? "产品研发协同群" : "周末读书会",

@@ -186,6 +186,24 @@ struct LinkableMessageText: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        let document = ChatRichTextMarkdown.parseDocument(body: bodyText, richBody: richBody)
+        if document.kind != .plain && !document.blocks.isEmpty {
+            ChatFormattedMessageView(
+                document: document,
+                linksEnabled: linksEnabled,
+                tone: tone
+            )
+        } else {
+            plainMessageView
+        }
+        #else
+        plainMessageView
+        #endif
+    }
+
+    @ViewBuilder
+    private var plainMessageView: some View {
         let hasEmoji = ChatEmoji.parts(bodyText, rich: richBody).contains { $0.1?.image != nil }
         let base = ChatEmoji.message(bodyText, rich: richBody, linksEnabled: linksEnabled, tone: tone)
             .tint(tone.color)
@@ -202,6 +220,372 @@ struct LinkableMessageText: View {
         }
     }
 }
+
+#if os(iOS)
+struct ChatFormattedMessageView: View {
+    let document: ChatFormattedDocument
+    let linksEnabled: Bool
+    let tone: LinkTextTone
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private static let bodyInk = Color(red: 31/255, green: 35/255, blue: 41/255)      // #1F2329
+    private static let quoteInk = Color(red: 78/255, green: 89/255, blue: 105/255)    // #4E5969
+    private static let markerInk = Color(red: 87/255, green: 96/255, blue: 106/255)   // #57606A
+    private static let ruleColor = Color(red: 222/255, green: 226/255, blue: 232/255) // #DEE2E8
+    private static let codeBgIncoming = Color(red: 245/255, green: 246/255, blue: 248/255)
+    private static let codeBorder = Color(red: 226/255, green: 230/255, blue: 236/255)
+    private static let inlineCodeBgIncoming = Color(red: 238/255, green: 241/255, blue: 246/255)
+
+    private var basePointSize: Double {
+        let size = Double(UIFont.preferredFont(forTextStyle: .body).pointSize)
+        return size > 0 ? size : 17.0
+    }
+
+    var body: some View {
+        let base = basePointSize
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(document.blocks.enumerated()), id: \.offset) { index, block in
+                blockView(block, index: index, basePointSize: base)
+            }
+        }
+        .tint(tone.color)
+        .environment(\.openURL, OpenURLAction { url in
+            guard linksEnabled, TextLinkParser.isSafeOpenableURL(url, allowMailto: true) else {
+                return .discarded
+            }
+            return .systemAction
+        })
+        // Re-evaluate typography when dynamicTypeSize changes.
+        .id(dynamicTypeSize)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: ChatFormattedBlock, index: Int, basePointSize: Double) -> some View {
+        switch block {
+        case .heading(let level, let inlines):
+            let scale: Double = level == 1 ? 1.24 : (level == 2 ? 1.12 : 1.03)
+            let weight: Font.Weight = level == 1 ? .bold : .semibold
+            renderInlines(
+                inlines,
+                basePointSize: (basePointSize * scale).rounded(),
+                defaultColor: Self.bodyInk,
+                defaultWeight: weight
+            )
+            .lineSpacing(2.5)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, index > 0 ? 4 : 0)
+
+        case .paragraph(let inlines):
+            renderInlines(inlines, basePointSize: basePointSize, defaultColor: Self.bodyInk)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .unorderedListItem(let inlines, let checked):
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                if let checked {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .font(.system(size: max(13, basePointSize * 0.85), weight: .medium))
+                        .foregroundStyle(checked ? Color.wao : Self.markerInk)
+                } else {
+                    Text("•")
+                        .font(.system(size: basePointSize, weight: .semibold))
+                        .foregroundStyle(Self.markerInk)
+                }
+                renderInlines(inlines, basePointSize: basePointSize, defaultColor: Self.bodyInk)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .orderedListItem(let number, let inlines):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(number).")
+                    .font(.system(size: max(14, (basePointSize * 0.94).rounded()), weight: .medium).monospacedDigit())
+                    .foregroundStyle(Self.markerInk)
+                renderInlines(inlines, basePointSize: basePointSize, defaultColor: Self.bodyInk)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .blockquote(let inlines):
+            renderInlines(inlines, basePointSize: basePointSize, defaultColor: Self.quoteInk)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 10)
+                .padding(.vertical, 2)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.wao.opacity(tone == .outgoingBubble ? 0.58 : 0.48))
+                        .frame(width: 3)
+                }
+
+        case .codeBlock(let language, let code):
+            VStack(alignment: .leading, spacing: 4) {
+                if let language, !language.isEmpty {
+                    Text(language)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Self.markerInk)
+                }
+                Text(code)
+                    .font(.system(size: 13.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(Self.bodyInk)
+                    .lineSpacing(2.5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                tone == .outgoingBubble ? Color.white.opacity(0.75) : Self.codeBgIncoming,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Self.codeBorder, lineWidth: 0.75)
+            }
+
+        case .horizontalRule:
+            Rectangle()
+                .fill(Self.ruleColor)
+                .frame(height: 1)
+                .padding(.vertical, 4)
+        }
+    }
+
+    private func renderInlines(
+        _ inlines: [ChatFormattedInline],
+        basePointSize: Double,
+        defaultColor: Color,
+        defaultWeight: Font.Weight = .regular
+    ) -> Text {
+        var combined = Text("")
+        for item in inlines {
+            switch item {
+            case .lineBreak:
+                combined = combined + Text("\n")
+            case .emoji(let key, _, let fallback):
+                if let image = ChatEmoji.byKey[key]?.image {
+                    combined = combined + Text(Image(uiImage: image)).baselineOffset(-4)
+                } else {
+                    combined = combined + styledText(
+                        fallback,
+                        style: ChatInlineStyle(),
+                        basePointSize: basePointSize,
+                        defaultColor: defaultColor,
+                        defaultWeight: defaultWeight
+                    )
+                }
+            case .imageBadge(_, let number, _):
+                combined = combined + styledText(
+                    "[图片 #\(number)]",
+                    style: ChatInlineStyle(),
+                    basePointSize: basePointSize,
+                    defaultColor: tone.color,
+                    defaultWeight: .medium
+                )
+            case .link(let display, let url, let style):
+                combined = combined + styledLinkText(
+                    display: display,
+                    url: url,
+                    style: style,
+                    basePointSize: basePointSize,
+                    defaultWeight: defaultWeight
+                )
+            case .text(let raw, let style):
+                if style.code {
+                    combined = combined + inlineCodeText(raw, style: style, basePointSize: basePointSize)
+                } else {
+                    let linkSegments = TextLinkParser.segments(from: raw, parseMarkdown: false, allowMailto: true)
+                    for seg in linkSegments {
+                        switch seg {
+                        case .text(let plain):
+                            let emojiParts = ChatEmoji.parts(plain)
+                            for part in emojiParts {
+                                if let emoji = part.1, let image = emoji.image {
+                                    combined = combined + Text(Image(uiImage: image)).baselineOffset(-4)
+                                } else {
+                                    combined = combined + plainTextWithMentions(
+                                        part.0,
+                                        style: style,
+                                        basePointSize: basePointSize,
+                                        defaultColor: defaultColor,
+                                        defaultWeight: defaultWeight
+                                    )
+                                }
+                            }
+                        case .link(let display, let url):
+                            combined = combined + styledLinkText(
+                                display: display,
+                                url: url,
+                                style: style,
+                                basePointSize: basePointSize,
+                                defaultWeight: defaultWeight
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return combined
+    }
+
+    private func resolvedFont(
+        size: Double,
+        weight: Font.Weight,
+        italic: Bool,
+        containsNonASCII: Bool
+    ) -> Font {
+        guard italic else {
+            return .system(size: size, weight: weight)
+        }
+        guard containsNonASCII else {
+            return .system(size: size, weight: weight).italic()
+        }
+        let uiWeight: UIFont.Weight
+        let postScriptName: String
+        switch weight {
+        case .bold, .semibold, .heavy, .black:
+            uiWeight = .semibold
+            postScriptName = "PingFangSC-Semibold"
+        case .medium:
+            uiWeight = .medium
+            postScriptName = "PingFangSC-Medium"
+        default:
+            uiWeight = .regular
+            postScriptName = "PingFangSC-Regular"
+        }
+        let baseFont = UIFont(name: postScriptName, size: CGFloat(size))
+            ?? UIFont.systemFont(ofSize: CGFloat(size), weight: uiWeight)
+        // Positive c leans glyph tops rightward ~12 deg in CoreText (PingFang SC has no italic face).
+        let obliqueMatrix = CGAffineTransform(a: 1, b: 0, c: 0.22, d: 1, tx: 0, ty: 0)
+        let obliqueDescriptor = baseFont.fontDescriptor.withMatrix(obliqueMatrix)
+        return Font(UIFont(descriptor: obliqueDescriptor, size: CGFloat(size)))
+    }
+
+    private func inlineCodeText(_ raw: String, style: ChatInlineStyle, basePointSize: Double) -> Text {
+        let codeSize = max(13, (basePointSize * 0.88).rounded())
+        var attr = AttributedString("\u{200A}\(raw)\u{200A}")
+        attr.font = .system(size: codeSize, weight: style.bold ? .semibold : .regular, design: .monospaced)
+        attr.foregroundColor = style.color.map { Color(uiColor: $0.uiColor) } ?? Color(red: 36/255, green: 41/255, blue: 47/255)
+        attr.backgroundColor = tone == .outgoingBubble ? Color.white.opacity(0.78) : Self.inlineCodeBgIncoming
+        if style.strikethrough {
+            attr.strikethroughStyle = .single
+        }
+        return Text(attr)
+    }
+
+    private func styledLinkText(
+        display: String,
+        url: URL,
+        style: ChatInlineStyle,
+        basePointSize: Double,
+        defaultWeight: Font.Weight
+    ) -> Text {
+        let ptSize = style.fontSize?.pointSize(base: basePointSize) ?? basePointSize
+        let weight: Font.Weight = style.bold ? .bold : defaultWeight
+        var attr = AttributedString(display)
+        attr.font = resolvedFont(
+            size: ptSize,
+            weight: weight,
+            italic: style.italic,
+            containsNonASCII: !display.allSatisfy(\.isASCII)
+        )
+        attr.foregroundColor = style.color.map { Color(uiColor: $0.uiColor) } ?? tone.color
+        attr.underlineStyle = .single
+        if style.strikethrough {
+            attr.strikethroughStyle = .single
+        }
+        if linksEnabled {
+            attr.link = url
+        }
+        return Text(attr)
+    }
+
+    private func plainTextWithMentions(
+        _ raw: String,
+        style: ChatInlineStyle,
+        basePointSize: Double,
+        defaultColor: Color,
+        defaultWeight: Font.Weight
+    ) -> Text {
+        let mentions = ChatRichMedia.mentionRanges(in: raw)
+        guard !mentions.isEmpty else {
+            return styledText(
+                raw,
+                style: style,
+                basePointSize: basePointSize,
+                defaultColor: defaultColor,
+                defaultWeight: defaultWeight
+            )
+        }
+        var result = Text("")
+        var cursor = raw.startIndex
+        for range in mentions {
+            if cursor < range.lowerBound {
+                result = result + styledText(
+                    String(raw[cursor..<range.lowerBound]),
+                    style: style,
+                    basePointSize: basePointSize,
+                    defaultColor: defaultColor,
+                    defaultWeight: defaultWeight
+                )
+            }
+            let mentionStyle = style
+            if mentionStyle.color == nil && defaultWeight == .regular && !mentionStyle.bold {
+                result = result + styledText(
+                    String(raw[range]),
+                    style: mentionStyle,
+                    basePointSize: basePointSize,
+                    defaultColor: tone.color,
+                    defaultWeight: .medium
+                )
+            } else {
+                result = result + styledText(
+                    String(raw[range]),
+                    style: mentionStyle,
+                    basePointSize: basePointSize,
+                    defaultColor: defaultColor,
+                    defaultWeight: defaultWeight
+                )
+            }
+            cursor = range.upperBound
+        }
+        if cursor < raw.endIndex {
+            result = result + styledText(
+                String(raw[cursor...]),
+                style: style,
+                basePointSize: basePointSize,
+                defaultColor: defaultColor,
+                defaultWeight: defaultWeight
+            )
+        }
+        return result
+    }
+
+    private func styledText(
+        _ raw: String,
+        style: ChatInlineStyle,
+        basePointSize: Double,
+        defaultColor: Color,
+        defaultWeight: Font.Weight
+    ) -> Text {
+        guard !raw.isEmpty else { return Text("") }
+        let ptSize = style.fontSize?.pointSize(base: basePointSize) ?? basePointSize
+        let weight: Font.Weight = style.bold ? .bold : defaultWeight
+        let fg: Color = style.color.map { Color(uiColor: $0.uiColor) } ?? defaultColor
+        var piece = Text(raw)
+            .font(resolvedFont(
+                size: ptSize,
+                weight: weight,
+                italic: style.italic,
+                containsNonASCII: !raw.allSatisfy(\.isASCII)
+            ))
+            .foregroundColor(fg)
+        if style.underline { piece = piece.underline() }
+        if style.strikethrough { piece = piece.strikethrough() }
+        return piece
+    }
+}
+#endif
 
 struct DetectedLinksStrip: View {
     let texts: [String]
