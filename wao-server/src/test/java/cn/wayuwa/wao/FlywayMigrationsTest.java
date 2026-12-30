@@ -818,4 +818,23 @@ class FlywayMigrationsTest {
                 .contains("ALTER TABLE vault_item MODIFY COLUMN site VARCHAR(2048) NULL")
                 .doesNotContain("DROP TABLE", "DELETE FROM", "TRUNCATE", "UPDATE vault_item");
     }
+
+    @Test
+    void autoEvolveSessionMigrationCreatesIsolatedSessionTableAndIndex() throws Exception {
+        Path migration = migrations().stream()
+                .filter(path -> path.getFileName().toString()
+                        .equals("V265__auto_evolve_session.sql"))
+                .findFirst().orElseThrow();
+        String sql = Files.readString(migration);
+
+        assertThat(sql)
+                .contains("CREATE TABLE auto_evolve_session")
+                .contains("owner_member_id")
+                .contains("min_quota_pct")
+                .contains("delivered_prs_json")
+                .contains("events_json")
+                .contains("summary_markdown")
+                .contains("idx_auto_evolve_owner_updated")
+                .doesNotContain("DROP TABLE", "DELETE FROM", "TRUNCATE");
+    }
 }

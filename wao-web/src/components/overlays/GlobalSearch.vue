@@ -11,6 +11,7 @@ import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { useNavStore } from '@/stores/nav'
 import { useViewportQuery } from '@/composables/viewport'
+import { useAutoEvolve } from '@/composables/useAutoEvolve'
 import {
   NAVIGATION_CATALOG,
   functionDescription,
@@ -172,6 +173,13 @@ function matchesVoiceRecordings(query: string) {
   if (kw.length < 2) return false
   return ['录音纪要', '录音', 'voice recordings'].some((word) => word.includes(kw))
 }
+function matchesAutoEvolve(query: string) {
+  const kw = query.trim().toLowerCase()
+  if (!kw) return false
+  return ['自进化', 'auto-evolve', 'autoevolve', 'evolve', '进化', 'orca 自进化'].some((word) =>
+    word.includes(kw),
+  )
+}
 function groupLimit(kind: Exclude<SearchScope, 'all'>) {
   if (!q.value.trim() && scope.value === 'all' && !expandedGroups.value[kind]) return 4
   return documentLimit.value
@@ -233,7 +241,23 @@ const rawGroups = computed(() => {
         },
       ]
     : []
-  const allFunctions = [...navFunctions, ...voiceFunctions]
+  const autoEvolveFunctions: SearchItem[] = matchesAutoEvolve(q.value)
+    ? [
+        {
+          key: 'fn:auto-evolve',
+          icon: 'ri-sparkling-2-line',
+          iconColor: 'var(--wao-primary)',
+          title: '自进化（Auto-Evolve）',
+          summary: '在额度盈余窗口内自动编排个人域 WAO 持续深化迭代，支持一键急停。',
+          badge: 'Orca 中心',
+          go: () => {
+            close()
+            useAutoEvolve().openModal()
+          },
+        },
+      ]
+    : []
+  const allFunctions = [...autoEvolveFunctions, ...navFunctions, ...voiceFunctions]
   if (allFunctions.length) {
     const items = allFunctions.slice(0, groupLimit('functions'))
     gs.push({

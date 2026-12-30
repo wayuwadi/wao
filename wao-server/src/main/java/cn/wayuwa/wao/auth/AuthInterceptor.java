@@ -41,6 +41,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/receipt$");
     private static final Pattern ORCA_RELAY_DISPATCH_FILE_PATH =
             Pattern.compile("^/api/orca/dispatches/[a-f0-9]{32}/files/\\d+(?:/\\d+)?$");
+    private static final Pattern AUTO_EVOLVE_HEARTBEAT_PATH =
+            Pattern.compile("^/api/auto-evolve/runs/[A-Za-z0-9_-]{8,36}/heartbeat$");
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
@@ -132,7 +134,8 @@ public class AuthInterceptor implements HandlerInterceptor {
                     || ("GET".equals(method) && path.equals("/api/orca/relay/verify"))
                     || ("POST".equals(method) && (path.equals("/api/orca/dispatches/claim")
                         || ORCA_RELAY_COMPLETE_PATH.matcher(path).matches()
-                        || ORCA_RELAY_RECEIPT_PATH.matcher(path).matches()))
+                        || ORCA_RELAY_RECEIPT_PATH.matcher(path).matches()
+                        || AUTO_EVOLVE_HEARTBEAT_PATH.matcher(path).matches()))
                     || ("GET".equals(method) && ORCA_RELAY_DISPATCH_FILE_PATH.matcher(path).matches()))) {
             return true;
         }

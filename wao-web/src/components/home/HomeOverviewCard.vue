@@ -21,10 +21,12 @@ import { clearHomeSummaries, readHomeSummary, saveHomeSummary } from '@/utils/ho
 import { readAccessDenied } from '@/utils/readRecovery'
 import { useSessionStore } from '@/stores/session'
 import { useWeReadStore } from '@/stores/weread'
+import { useAutoEvolve } from '@/composables/useAutoEvolve'
 
 const router = useRouter()
 const session = useSessionStore()
 const weread = useWeReadStore()
+const autoEvolve = useAutoEvolve()
 const owner = computed(() => session.readOwner)
 const codexReady = ref(false)
 const agyReady = ref(false)
@@ -109,6 +111,10 @@ function goWeReadStudy() {
 function goWeReadSettings() {
   closeWeRead(false)
   void router?.push({ path: '/settings', query: { tab: 'management', field: 'weread' } })
+}
+function openAutoEvolveFromQuota() {
+  closeAll(false)
+  autoEvolve.openModal()
 }
 
 function isRecentSync(lastSyncedAt: string, isFresh: boolean, hasError: boolean) {
@@ -668,6 +674,19 @@ onBeforeUnmount(() => {
       <details class="manual-benefits"><summary>手工补充记录（不参与上方统计）</summary>
         <CodexBenefitsPanel neutral @attention="attention = $event" />
       </details>
+      <div class="ae-quota-bar">
+        <span class="ae-quota-copy">{{ autoEvolve.isActive.value ? '自进化运行中，点右侧查看或急停' : '护栏内自动迭代个人域 WAO' }}</span>
+        <button
+          type="button"
+          class="orca-action-btn ae-quota-shortcut"
+          :class="{ 'is-active': autoEvolve.isActive.value }"
+          data-testid="home-codex-auto-evolve-btn"
+          @click="openAutoEvolveFromQuota"
+        >
+          <i class="ri-sparkling-2-line" aria-hidden="true"></i>
+          <span class="wao-tabular">{{ autoEvolve.compactCapsuleLabel.value }}</span>
+        </button>
+      </div>
       </div>
     </section>
     <section ref="agyPanel" v-show="agyOpen" id="home-agy-details" tabindex="-1" class="overview-details orca-details" aria-label="AGY 额度详情">
@@ -692,6 +711,19 @@ onBeforeUnmount(() => {
           <p>{{ resetTime(bucket.resetsAt, bucket.remaining) }}</p>
         </div>
       </article>
+      <div class="ae-quota-bar">
+        <span class="ae-quota-copy">{{ autoEvolve.isActive.value ? '自进化运行中，点右侧查看或急停' : '护栏内自动迭代个人域 WAO' }}</span>
+        <button
+          type="button"
+          class="orca-action-btn ae-quota-shortcut"
+          :class="{ 'is-active': autoEvolve.isActive.value }"
+          data-testid="home-agy-auto-evolve-btn"
+          @click="openAutoEvolveFromQuota"
+        >
+          <i class="ri-sparkling-2-line" aria-hidden="true"></i>
+          <span class="wao-tabular">{{ autoEvolve.compactCapsuleLabel.value }}</span>
+        </button>
+      </div>
       </div>
     </section>
     <section
@@ -1270,5 +1302,34 @@ onBeforeUnmount(() => {
 .weread-read-link:hover {
   border-color: var(--wao-weread-accent-line);
   color: var(--wao-weread-accent);
+}
+.ae-quota-bar {
+  margin-top: var(--wao-space-1);
+  padding-top: var(--wao-space-1);
+  border-top: 1px solid var(--wao-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+}
+.ae-quota-copy {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+.ae-quota-shortcut {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.ae-quota-shortcut:hover {
+  border-color: var(--wao-primary);
+  background: var(--wao-primary-soft-2);
+}
+.ae-quota-shortcut.is-active {
+  border-color: var(--wao-orca-working-dot);
+  background: var(--wao-orca-working-bg);
+  color: var(--wao-orca-working-fg);
 }
 </style>
