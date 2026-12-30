@@ -318,9 +318,17 @@ describe('Wave 3B 跨模块秒搜（聊天 / 录音 / 书房 / 查词）与实�
     await wrapper.get('input').setValue('星辰')
     await flushPromises()
 
-    // Chat hit & XSS-safe preview
+    // Chat hit & XSS-safe preview; distinguish room-level vs message-level hits
     await wrapper.get('[data-scope="chat"]').trigger('click')
-    expect(wrapper.findAll('.result').length).toBeGreaterThanOrEqual(2)
+    const chatRows = wrapper.findAll('.result')
+    expect(chatRows.length).toBeGreaterThanOrEqual(2)
+    expect(chatRows[0]!.get('.r-title').text()).toBe('产品研发群')
+    expect(chatRows[0]!.get('.r-badge').text()).toContain('会话')
+    expect(chatRows[0]!.get('.r-badge').classes()).not.toContain('is-message')
+    expect(chatRows[1]!.get('.r-title').text()).toContain('林小星 · 产品研发群')
+    expect(chatRows[1]!.get('.r-badge').text()).toBe('消息 #41')
+    expect(chatRows[1]!.get('.r-badge').classes()).toContain('is-message')
+    expect(wrapper.find('.preview-shortcuts').exists()).toBe(false)
     // Select the message result (second item)
     await wrapper.get('input').trigger('keydown', { key: 'ArrowDown' })
     await flushPromises()
@@ -403,6 +411,10 @@ describe('Wave 3B `>` / `》` 快捷指令模式', () => {
     await wrapper.get('input').setValue('>')
     expect(wrapper.find('#global-search-filters').exists()).toBe(false)
     expect(wrapper.find('.command-bar').exists()).toBe(true)
+    expect(wrapper.find('.preview-shortcuts').exists()).toBe(false)
+    expect(wrapper.get('.footer-hints').text()).toContain('⌫')
+    expect(wrapper.get('.footer-hints').text()).toContain('返回搜索')
+    expect(wrapper.get('.footer-hints').text()).not.toContain('> 指令')
     expect(wrapper.findAll('.result').length).toBeGreaterThanOrEqual(10)
 
     // 1) 拼音过滤自进化并执行

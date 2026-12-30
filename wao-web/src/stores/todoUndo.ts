@@ -21,6 +21,8 @@ export interface UndoBatchItem {
   prevStatus?: TaskStatus
   prevState?: SubtaskState
   prevDue?: string
+  afterDue?: string
+  expectedVersion?: string
   cascaded?: UndoCascade[]
 }
 
@@ -154,6 +156,23 @@ export const useTodoUndoStore = defineStore('todoUndo', () => {
         muted = true
         try {
           if (entry.batchAction === 'reschedule') {
+            for (const item of items) {
+              const task = data.taskById(item.taskId)
+              const sub = item.subId ? data.subById(item.taskId, item.subId) : undefined
+              if (!task || (item.subId && !sub)) continue
+              const currentDue = item.subId ? sub?.due || '' : task.due || ''
+              const versionChanged =
+                item.expectedVersion !== undefined && task.editVersion !== item.expectedVersion
+              const dueChanged = item.afterDue !== undefined && currentDue !== item.afterDue
+              if (
+                versionChanged ||
+                dueChanged ||
+                (data.apiLive && ['saving', 'error'].includes(data.taskSaveState(item.taskId)))
+              ) {
+                fail(entry, '任务已有后续修改，请在详情中调整日期')
+                return false
+              }
+            }
             for (const item of items) {
               const task = data.taskById(item.taskId)
               if (!task) continue

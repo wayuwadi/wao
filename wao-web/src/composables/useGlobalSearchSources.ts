@@ -21,6 +21,7 @@ export interface SourceHitSnippet {
 
 export interface ChatSearchItem {
   key: string
+  kind: 'room' | 'message'
   roomId: string
   roomTitle: string
   seq?: number
@@ -386,10 +387,11 @@ export function useGlobalSearchSources(queryRef: Ref<string>, isCommandMode: Ref
         seen.add(key)
         items.push({
           key,
+          kind: 'room',
           roomId: room.id,
           roomTitle: room.title || '未命名会话',
           summary: room.preview || (room.direct ? '私聊会话' : '群聊会话'),
-          badge: room.direct ? '私聊' : '群聊',
+          badge: room.direct ? '私聊会话' : '群聊会话',
           locationPath: `聊天 › ${room.title || '未命名会话'}`,
         })
       }
@@ -409,11 +411,12 @@ export function useGlobalSearchSources(queryRef: Ref<string>, isCommandMode: Ref
           seen.add(key)
           items.push({
             key,
+            kind: 'room',
             roomId: room.id,
             roomTitle,
             seq: previewHit && room.lastSeq ? room.lastSeq : undefined,
             summary: room.preview || (members.length ? `成员：${members.slice(0, 4).join('、')}` : '会话'),
-            badge: titleHit ? (room.direct ? '私聊' : '群聊') : memberHit ? '聊天 · 成员命中' : '聊天 · 最近消息',
+            badge: titleHit ? (room.direct ? '私聊会话' : '群聊会话') : memberHit ? '会话 · 成员' : '会话 · 最近消息',
             locationPath: `聊天 › ${roomTitle}`,
             snippet: compactSnippet(previewHit || memberHit || titleHit),
           })
@@ -432,12 +435,13 @@ export function useGlobalSearchSources(queryRef: Ref<string>, isCommandMode: Ref
         seen.add(key)
         items.push({
           key,
+          kind: 'message',
           roomId: room.id,
           roomTitle,
           seq: msg.seq,
           author: msg.author,
           summary: msg.author ? `${msg.author}：${text}` : text,
-          badge: `${roomTitle} · #${msg.seq}`,
+          badge: `消息 #${msg.seq}`,
           locationPath: `聊天 › ${roomTitle} › #${msg.seq}`,
           snippet: compactSnippet(hit),
         })
@@ -455,12 +459,13 @@ export function useGlobalSearchSources(queryRef: Ref<string>, isCommandMode: Ref
       const roomTitle = room.title || '未命名会话'
       items.push({
         key,
+        kind: 'message',
         roomId: room.id,
         roomTitle,
         seq: message.seq,
         author: message.author,
         summary: message.author ? `${message.author}：${text}` : text,
-        badge: `${roomTitle} · #${message.seq}`,
+        badge: `消息 #${message.seq}`,
         locationPath: `聊天 › ${roomTitle} › #${message.seq}`,
         snippet: compactSnippet(hit),
       })

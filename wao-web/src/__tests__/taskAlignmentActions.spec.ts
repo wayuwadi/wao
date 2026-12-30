@@ -5,9 +5,10 @@ import { seedDataStore } from './helpers/seedDataStore'
 import { useUiStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
+import { useTodoUndoStore } from '@/stores/todoUndo'
 import { useTaskLabelsStore } from '@/stores/taskLabels'
 import { projectWorkItems } from '@/utils/projectWorkItems'
-import { clearToasts, useToastHost, runToastAction } from '@/composables/toast'
+import { clearToasts, useToastHost } from '@/composables/toast'
 import ProjectChecklistView from '@/components/task/ProjectChecklistView.vue'
 import TaskContextMenu from '@/components/task/TaskContextMenu.vue'
 import type { Task } from '@/types'
@@ -53,7 +54,9 @@ describe('任务操作完整流程',()=>{
     expect(data.taskById('a')?.due).toBe('2026-11-06')
     expect(data.taskById('b')?.due).toBe('2026-11-08')
     expect(w.emitted('update:selectedIds')?.[0]).toEqual([['b']])
-    await runToastAction(useToastHost().items.slice(-1)[0]!.id)
+    expect(useToastHost().items).toHaveLength(0)
+    expect(useTodoUndoStore().top?.title).toBe('已将 1 项任务改期至 2026年11月10日')
+    await useTodoUndoStore().undo()
     expect(data.subById('a','child')?.due).toBe('2026-11-07')
   })
   it('批量部分失败保留失败选择，撤销拒绝覆盖后续修改',async()=>{
@@ -65,8 +68,9 @@ describe('任务操作完整流程',()=>{
     await w.get('form').trigger('submit');await flushPromises()
     expect(w.emitted('update:selectedIds')?.[0]).toEqual([['b']])
     expect(w.get('[role=alert]').text()).toContain('第二项')
+    expect(useToastHost().items).toHaveLength(0)
     data.patchTask('a',{due:'2026-11-12'})
-    await runToastAction(useToastHost().items.slice(-1)[0]!.id)
+    await useTodoUndoStore().undo()
     expect(data.taskById('a')?.due).toBe('2026-11-12')
     expect(useToastHost().items.slice(-1)[0]?.text).toContain('后续修改')
   })
