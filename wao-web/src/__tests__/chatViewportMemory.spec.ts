@@ -482,4 +482,392 @@ describe('CommunicationView 聊天离开位置记忆与旧深链不回弹', () =
     expect(scrollTop).toBe(35 * rowHeight + 260 - 300)
     expect(wrapper.text()).not.toContain('回到最新')
   })
+
+  it('贴底状态下展开/收起 Aa 工具栏或输入区增高（含先 scroll 后 ResizeObserver 竞态）仍保持贴底且不误弹回到最新', async () => {
+    const roomA = makeRoom('room-a', '娃哥', 30)
+    const store = useConversations()
+    store.state = { rooms: [roomA], people: [], calls: [] }
+    store.ready = true
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(api, 'messages').mockResolvedValue(makePage(1, 30))
+
+    const resizeCallbacks: ResizeObserverCallback[] = []
+    class MockResizeObserver {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb
+        resizeCallbacks.push(cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      trigger() {
+        this.cb([], this as unknown as ResizeObserver)
+      }
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication' })
+    await router.isReady()
+
+    const visible = ref(true)
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        provide: {
+          [pageVisibleKey as symbol]: computed(() => visible.value),
+        },
+      },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let clientHeight = 500
+    let scrollTop = 30 * rowHeight - clientHeight // 1300
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight,
+        configurable: true,
+      },
+      clientHeight: {
+        get: () => clientHeight,
+        configurable: true,
+      },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight - clientHeight)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, clientHeight)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) return new DOMRect(0, 100 + (seq - 1) * rowHeight - scrollTop, 360, rowHeight)
+      return new DOMRect()
+    })
+
+    // 模拟用户曾上翻又手动滚回最底部（历史上 pinnedTop 曾被清空）
+    scrollTop = 600
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(wrapper.text()).toContain('回到最新')
+
+    scrollTop = 30 * rowHeight - clientHeight // 1300
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+    expect(wrapper.text()).not.toContain('回到最新')
+
+    // 1. 点击 Aa 展开富文本格式工具栏：.im-stream 高度缩小 140px（500 -> 360），且浏览器先触发 scroll 再触发 ResizeObserver
+    const formatBtn = wrapper.get('button[aria-label="文本格式"]')
+    await formatBtn.trigger('click')
+    clientHeight = 360 // distanceToBottom 骤增为 140 > 72
+    await wrapper.get('[role="log"]').trigger('scroll')
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+
+    expect(scrollTop).toBe(30 * rowHeight - 360)
+    expect(wrapper.text()).not.toContain('回到最新')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 2. 再次点击 Aa 收起工具栏：.im-stream 恢复 500px，浏览器把 scrollTop 回夹到 1300 并触发 scroll
+    await formatBtn.trigger('click')
+    clientHeight = 500
+    scrollTop = 30 * rowHeight - 500
+    await wrapper.get('[role="log"]').trigger('scroll')
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+
+    expect(scrollTop).toBe(30 * rowHeight - 500)
+    expect(wrapper.text()).not.toContain('回到最新')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 3. 收起后再次缩高（如窗口缩放或富文本换行增高，不经按钮点击）：仍先 scroll 后 ResizeObserver，依旧贴底
+    clientHeight = 340
+    await wrapper.get('[role="log"]').trigger('scroll')
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+
+    expect(scrollTop).toBe(30 * rowHeight - 340)
+    expect(wrapper.text()).not.toContain('回到最新')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 4. 在未达最末像素但处于贴底阈值内（distanceToBottom = 20 <= 72，非 away）时再次缩高，仍跟随贴底
+    clientHeight = 500
+    scrollTop = 30 * rowHeight - 500 - 20
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(wrapper.text()).not.toContain('回到最新')
+
+    clientHeight = 350
+    await wrapper.get('[role="log"]').trigger('scroll')
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+
+    expect(scrollTop).toBe(30 * rowHeight - 350)
+    expect(wrapper.text()).not.toContain('回到最新')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+  })
+
+  it('贴底状态下输入多行换行增高（含 textarea height=auto 临时回弹）仍保持贴底不误弹回到最新', async () => {
+    const roomA = makeRoom('room-a', '娃哥', 30)
+    const store = useConversations()
+    store.state = { rooms: [roomA], people: [], calls: [] }
+    store.ready = true
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(api, 'messages').mockResolvedValue(makePage(1, 30))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication' })
+    await router.isReady()
+
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let clientHeight = 500
+    let scrollTop = 30 * rowHeight - clientHeight
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight,
+        configurable: true,
+      },
+      clientHeight: {
+        get: () => clientHeight,
+        configurable: true,
+      },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight - clientHeight)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, clientHeight)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) return new DOMRect(0, 100 + (seq - 1) * rowHeight - scrollTop, 360, rowHeight)
+      return new DOMRect()
+    })
+
+    // 先在贴底态确认 bottom
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+
+    // 模拟多行输入触发 syncEditorSize：height='auto' 读取 scrollHeight 时 .im-stream 临时缩高并产生 scrollTop 夹紧与缩高竞态
+    const textarea = wrapper.get<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
+    Object.defineProperty(textarea.element, 'scrollHeight', {
+      get: () => {
+        clientHeight = 360
+        return 144
+      },
+      configurable: true,
+    })
+    await textarea.setValue('第一行\n第二行\n第三行\n第四行\n第五行')
+    await flushPromises()
+    await wrapper.get('[role="log"]').trigger('scroll')
+
+    expect(scrollTop).toBe(30 * rowHeight - 360)
+    expect(wrapper.text()).not.toContain('回到最新')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('bottom')
+  })
+
+  it('非贴底（手滚上翻看历史）状态下展开 Aa 工具栏或输入区增高，不被强行拉回底部', async () => {
+    const roomA = makeRoom('room-a', '娃哥', 30)
+    const store = useConversations()
+    store.state = { rooms: [roomA], people: [], calls: [] }
+    store.ready = true
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(api, 'messages').mockResolvedValue(makePage(1, 30))
+
+    const resizeCallbacks: ResizeObserverCallback[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          resizeCallbacks.push(cb)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication' })
+    await router.isReady()
+
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let clientHeight = 500
+    let scrollTop = 30 * rowHeight - clientHeight
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight,
+        configurable: true,
+      },
+      clientHeight: {
+        get: () => clientHeight,
+        configurable: true,
+      },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight - clientHeight)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, clientHeight)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) return new DOMRect(0, 100 + (seq - 1) * rowHeight - scrollTop, 360, rowHeight)
+      return new DOMRect()
+    })
+
+    // 用户手滚上翻查看历史消息（seq=8，scrollTop = 420）
+    await wrapper.get('[role="log"]').trigger('wheel')
+    scrollTop = 7 * rowHeight
+    await wrapper.get('[role="log"]').trigger('scroll')
+    expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
+    expect(wrapper.text()).toContain('回到最新')
+
+    // 展开 Aa 工具栏导致 .im-stream 缩高，绝不能把用户拉回底部
+    await wrapper.get('button[aria-label="文本格式"]').trigger('click')
+    clientHeight = 360
+    await wrapper.get('[role="log"]').trigger('scroll')
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+
+    expect(scrollTop).toBe(7 * rowHeight)
+    expect(store.getRoomViewport(roomA)?.mode).toBe('anchor')
+    expect(wrapper.text()).toContain('回到最新')
+  })
+
+  it('处于旧历史分页（hasNewer = true）时展开 Aa 工具栏不强拉到底部', async () => {
+    const longRoom = makeRoom('room-long', '娃哥', 180)
+    const store = useConversations()
+    store.state = { rooms: [longRoom], people: [], calls: [] }
+    store.ready = true
+    store.saveRoomViewport(longRoom, {
+      mode: 'anchor',
+      seq: 25,
+      offsetTop: 0,
+      scrollTop: 24 * 60,
+      pageEnd: 60,
+      snapshot: { page: makePage(1, 60), hasOlder: false, pageEnd: 60 },
+    })
+    vi.spyOn(store, 'refresh').mockResolvedValue()
+    vi.spyOn(api, 'messages').mockImplementation(async (_id, before) => {
+      if (before && before <= 61) return makePage(1, 60)
+      return makePage(121, 180)
+    })
+
+    const resizeCallbacks: ResizeObserverCallback[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          resizeCallbacks.push(cb)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/communication', name: 'communication', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'communication' })
+    await router.isReady()
+
+    wrapper = mount(CommunicationView, {
+      attachTo: document.body,
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+
+    const rowHeight = 60
+    const log = wrapper.get<HTMLElement>('[role="log"]').element
+    let clientHeight = 500
+    let scrollTop = 24 * rowHeight
+    Object.defineProperties(log, {
+      scrollHeight: {
+        get: () => log.querySelectorAll('article[data-seq]').length * rowHeight,
+        configurable: true,
+      },
+      clientHeight: {
+        get: () => clientHeight,
+        configurable: true,
+      },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, log.querySelectorAll('article[data-seq]').length * rowHeight - clientHeight)
+          scrollTop = Math.max(0, Math.min(v, max))
+        },
+        configurable: true,
+      },
+    })
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 100, 400, clientHeight)
+      const seq = Number(this.dataset.seq)
+      if (seq > 0) return new DOMRect(0, 100 + (seq - 1) * rowHeight - scrollTop, 360, rowHeight)
+      return new DOMRect()
+    })
+
+    // 先完成初始 anchor 恢复，再将用户滚到旧分页末尾（seq=60，但 hasNewer 仍为 true）
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+    await wrapper.get('[role="log"]').trigger('wheel')
+    scrollTop = 60 * rowHeight - clientHeight // 3100
+    await wrapper.get('[role="log"]').trigger('scroll')
+    const scrollTopBefore = scrollTop
+
+    // 在旧历史分页展开 Aa 工具栏导致 .im-stream 高度缩小：不得强拉到底部，也不得退出历史分页
+    await wrapper.get('button[aria-label="文本格式"]').trigger('click')
+    clientHeight = 360
+    await wrapper.get('[role="log"]').trigger('scroll')
+    for (const cb of resizeCallbacks) cb([], {} as ResizeObserver)
+    await flushPromises()
+
+    expect(scrollTop).toBe(scrollTopBefore)
+    expect(wrapper.find('[data-seq="60"]').exists()).toBe(true)
+    expect(wrapper.find('[data-seq="180"]').exists()).toBe(false)
+  })
 })

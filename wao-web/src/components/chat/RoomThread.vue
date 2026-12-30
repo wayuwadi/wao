@@ -1573,6 +1573,8 @@ function syncEditorSize() {
     el.style.height = ''
     return
   }
+  const shouldKeepBottom =
+    props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(stream.value)
   el.style.height = 'auto'
   const height = el.scrollHeight
   // A wrapping placeholder shrinks when the toolbar moves below it. Never let it cycle layouts.
@@ -1580,6 +1582,12 @@ function syncEditorSize() {
     multilineWrapped.value = true
   }
   el.style.height = `${Math.max(24, height)}px`
+  if (shouldKeepBottom) {
+    bottom()
+    if (sameLogin() && ready.value) {
+      store.saveRoomViewport(props.room, { mode: 'bottom' })
+    }
+  }
   const viewport = el.parentElement
   if (viewport && document.activeElement === el && el.selectionStart === el.value.length) {
     viewport.scrollTop = viewport.scrollHeight
@@ -2662,6 +2670,12 @@ useSaveBeforeRefresh(async () => {
   }
 })
 let pinnedTop: number | undefined
+let lastStreamClientHeight: number | undefined
+let lastStreamScrollHeight: number | undefined
+let lastStreamScrollTop: number | undefined
+let layoutBottomGuard = false
+let layoutBottomGuardToken = 0
+let layoutBottomGuardRaf: number | undefined
 let pendingBottomRestore = false
 let bottomSettlePending = false
 let pendingBottomSettleToken = 0
@@ -2687,6 +2701,81 @@ const MAX_VIEWPORT_SNAPSHOT_MESSAGES = 240
 
 function hasUsableStreamLayout(el: HTMLElement | undefined): el is HTMLElement {
   return Boolean(el && el.clientHeight > 0 && el.scrollHeight > 0 && el.getClientRects().length > 0)
+}
+
+function canFollowBottom(): boolean {
+  return (
+    !away.value &&
+    !hasNewer.value &&
+    !editing.value &&
+    !pendingAnchor &&
+    !props.focusMessage &&
+    pageEnd.value === undefined &&
+    !older.value
+  )
+}
+
+function recordStreamGeometry(el: HTMLElement | undefined) {
+  if (!hasUsableStreamLayout(el)) return
+  lastStreamClientHeight = el.clientHeight
+  lastStreamScrollHeight = el.scrollHeight
+  lastStreamScrollTop = el.scrollTop
+}
+
+function cancelLayoutBottomGuard() {
+  layoutBottomGuard = false
+  ++layoutBottomGuardToken
+  if (layoutBottomGuardRaf !== undefined) {
+    cancelAnimationFrame(layoutBottomGuardRaf)
+    layoutBottomGuardRaf = undefined
+  }
+}
+
+function armLayoutBottomGuard() {
+  if (!active() || !props.visible || document.hidden || !canFollowBottom()) return
+  const el = stream.value
+  if (!hasUsableStreamLayout(el)) return
+  if (lastStreamClientHeight === undefined) {
+    recordStreamGeometry(el)
+  }
+  cancelLayoutBottomGuard()
+  layoutBottomGuard = true
+  const token = ++layoutBottomGuardToken
+  const settle = (finish: boolean) => {
+    if (!active() || token !== layoutBottomGuardToken) return
+    if (!props.visible || document.hidden || !canFollowBottom()) {
+      if (finish) cancelLayoutBottomGuard()
+      return
+    }
+    const target = stream.value
+    if (hasUsableStreamLayout(target)) {
+      const distanceToBottom = target.scrollHeight - target.scrollTop - target.clientHeight
+      if (distanceToBottom > 1 || lastStreamClientHeight !== target.clientHeight) {
+        bottom()
+        if (sameLogin() && ready.value) {
+          store.saveRoomViewport(props.room, { mode: 'bottom' })
+        }
+      } else {
+        pinnedTop = target.scrollTop
+        recordStreamGeometry(target)
+      }
+    }
+    if (finish) {
+      layoutBottomGuard = false
+    }
+  }
+  void nextTick(() => {
+    if (!active() || token !== layoutBottomGuardToken) return
+    if (typeof requestAnimationFrame !== 'function') {
+      settle(true)
+      return
+    }
+    settle(false)
+    layoutBottomGuardRaf = requestAnimationFrame(() => {
+      layoutBottomGuardRaf = undefined
+      settle(true)
+    })
+  })
 }
 
 function captureTopVisibleAnchor(el: HTMLElement): { seq: number; offsetTop: number; scrollTop: number } | undefined {
@@ -2880,8 +2969,10 @@ function applyAnchorScroll(el: HTMLElement, anchor: PendingAnchorRestore): boole
       : Math.max(0, Math.round(targetTop))
   applyingViewportRestore = true
   try {
+    cancelLayoutBottomGuard()
     pinnedTop = undefined
     el.scrollTop = clamped
+    recordStreamGeometry(el)
     if (hasNewer.value) {
       away.value = true
     } else if (el.scrollHeight > 0 && el.clientHeight > 0) {
@@ -2938,6 +3029,7 @@ function bottom() {
       try {
         el.scrollTop = el.scrollHeight
         pinnedTop = el.scrollTop
+        recordStreamGeometry(el)
       } finally {
         queueMicrotask(() => {
           applyingViewportRestore = false
@@ -2953,7 +3045,7 @@ function bottom() {
   newCount.value = 0
 }
 function followLatest() {
-  if (!away.value && !editing.value && !pendingAnchor && pageEnd.value === undefined && !older.value) bottom()
+  if (canFollowBottom()) bottom()
 }
 function jumpToBottom() {
   cancelPendingAnchorRestore()
@@ -3136,6 +3228,7 @@ function scrollIntent() {
   if (pendingAnchor) cancelPendingAnchorRestore()
   if (pendingBottomRestore) pendingBottomRestore = false
   if (bottomSettlePending) cancelPendingBottomSettle()
+  if (layoutBottomGuard) cancelLayoutBottomGuard()
   if (readingSurface(true)) intentUntil = Date.now() + 2500
 }
 function resetIntent() {
@@ -3278,18 +3371,51 @@ function scrolled() {
   const el = stream.value
   if (!el || !props.visible || document.hidden || !hasUsableStreamLayout(el)) return
   if (applyingViewportRestore || pendingAnchor || pendingBottomRestore) return
+  const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+  const clientHeightShrank =
+    lastStreamClientHeight !== undefined && el.clientHeight < lastStreamClientHeight - 0.5
+  const scrollHeightGrew =
+    lastStreamScrollHeight !== undefined && el.scrollHeight > lastStreamScrollHeight + 0.5
+  const scrolledUpFromLast =
+    lastStreamScrollTop !== undefined && el.scrollTop < lastStreamScrollTop - 1.5
   // A queued scroll event can arrive after an image grows, before its load handler,
+  // after the composer/toolbar shrinks the stream viewport before ResizeObserver runs,
   // or with fractional Retina scrollTop rounding. Only an actual scroll movement away
   // from the pinned bottom position means the reader has moved away.
   const stillPinned =
     pinnedTop !== undefined && Math.abs(el.scrollTop - pinnedTop) <= 1.5
-  if (stillPinned) {
-    if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
-      followLatest()
-      return
+  const layoutShiftedWhilePinned =
+    canFollowBottom() &&
+    (stillPinned ||
+      ((clientHeightShrank || scrollHeightGrew) && !scrolledUpFromLast) ||
+      (layoutBottomGuard && !scrolledUpFromLast))
+  if (stillPinned || layoutShiftedWhilePinned) {
+    if (distanceToBottom > 4) {
+      if (canFollowBottom()) {
+        bottom()
+        if (sameLogin() && ready.value) {
+          store.saveRoomViewport(props.room, { mode: 'bottom' })
+        }
+        return
+      }
+      if (stillPinned) {
+        followLatest()
+        recordStreamGeometry(el)
+        return
+      }
     }
     away.value = false
     newCount.value = 0
+    if (
+      distanceToBottom <= 4 &&
+      !hasNewer.value &&
+      pageEnd.value === undefined &&
+      !pendingAnchor &&
+      !props.focusMessage
+    ) {
+      pinnedTop = el.scrollTop
+    }
+    recordStreamGeometry(el)
     saveCurrentViewport(false)
     if ((Date.now() <= intentUntil && readingSurface(true)) || readingSurface()) {
       engaged = true
@@ -3298,11 +3424,25 @@ function scrolled() {
     }
     return
   }
-  pinnedTop = undefined
-  const nextAway = el.scrollHeight - el.scrollTop - el.clientHeight > 72
-  if (nextAway) cancelPendingBottomSettle()
+  const nextAway = distanceToBottom > 72
+  if (nextAway) {
+    pinnedTop = undefined
+    cancelPendingBottomSettle()
+    cancelLayoutBottomGuard()
+  } else if (
+    distanceToBottom <= 4 &&
+    !hasNewer.value &&
+    pageEnd.value === undefined &&
+    !pendingAnchor &&
+    !props.focusMessage
+  ) {
+    pinnedTop = el.scrollTop
+  } else {
+    pinnedTop = undefined
+  }
   away.value = nextAway
   if (!away.value) newCount.value = 0
+  recordStreamGeometry(el)
   saveCurrentViewport(false)
   if ((Date.now() <= intentUntil && readingSurface(true)) || (!away.value && readingSurface())) {
     engaged = true
@@ -3694,6 +3834,8 @@ async function locateHistory(seq: number) {
 }
 async function jump(seq: number, imageIndex?: number, keepPanel = false) {
   cancelPendingAnchorRestore()
+  cancelLayoutBottomGuard()
+  pinnedTop = undefined
   const key = ++jumpRequest
   clearTimeout(highlightTimer)
   highlight.value = 0
@@ -5103,6 +5245,7 @@ watch(
     if (!visible) {
       pendingBottomRestore = false
       cancelPendingBottomSettle()
+      cancelLayoutBottomGuard()
       saveCurrentViewport(true)
       return
     }
@@ -5331,6 +5474,28 @@ watch([away, drawer, groupTabActive, expanded, () => props.visible, () => router
   updateReadingLock()
   autoReadVisible()
 }, { flush: 'post' })
+watch(
+  [
+    showFormat,
+    formatted,
+    composeMultiline,
+    expanded,
+    reply,
+    pendingReplyNonce,
+    () => attachments.value.length,
+    choosing,
+    customComposeHeight,
+    captureHelp,
+    failure,
+    attachmentDraftIssue,
+    draft,
+    richBody,
+  ],
+  () => {
+    armLayoutBottomGuard()
+  },
+  { flush: 'sync' },
+)
 let streamResize: ResizeObserver | undefined
 function onStreamMediaLoad(event: Event) {
   if (!(event.target instanceof HTMLImageElement)) return
@@ -5338,17 +5503,26 @@ function onStreamMediaLoad(event: Event) {
 }
 onMounted(() => {
   stream.value?.addEventListener('load', onStreamMediaLoad, true)
+  recordStreamGeometry(stream.value)
   if (stream.value && typeof ResizeObserver !== 'undefined') {
     streamResize = new ResizeObserver(() => {
       syncStreamVisibility()
+      const el = stream.value
       if (pendingAnchor && props.visible) void restoreSavedViewport()
       else if ((pendingBottomRestore || bottomSettlePending) && props.visible && !away.value && pageEnd.value === undefined) {
-        if (hasUsableStreamLayout(stream.value)) {
+        if (hasUsableStreamLayout(el)) {
           bottom()
           autoReadVisible()
           bottomSettlePending = false
         }
-      } else followLatest()
+      } else if (props.visible && !document.hidden && canFollowBottom() && hasUsableStreamLayout(el)) {
+        bottom()
+        if (sameLogin() && ready.value) {
+          store.saveRoomViewport(props.room, { mode: 'bottom' })
+        }
+      } else if (hasUsableStreamLayout(el)) {
+        recordStreamGeometry(el)
+      }
       placeTools()
     })
     streamResize.observe(stream.value)
@@ -5389,6 +5563,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   pendingBottomRestore = false
   cancelPendingBottomSettle()
+  cancelLayoutBottomGuard()
   saveCurrentViewport(true)
   stream.value?.removeEventListener('load', onStreamMediaLoad, true)
   streamResize?.disconnect()
