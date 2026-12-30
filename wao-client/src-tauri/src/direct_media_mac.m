@@ -225,6 +225,7 @@ char *wao_direct_media_get_capabilities(void) {
       @"nativeScreenCapture" : @(nativeScreenCapture),
       @"nativeWindowFullscreen" : @YES,
       @"nativeShareBorder" : @YES,
+      @"nativeFloatingPip" : @YES,
       @"cameraPermission" : cameraPermission,
       @"microphonePermission" : microphonePermission,
       @"screenPermission" : screenPermission,
@@ -994,9 +995,10 @@ API_AVAILABLE(macos(12.3))
     }
   }
 
-  // Always dismiss the green border synchronously with SCStream teardown (outside stateLock).
+  // Always dismiss the green border and clear any retained local screen pixel buffer synchronously.
   if (shouldHideBorder) {
     wao_dm_border_hide();
+    wao_dm_pip_clear_local_screen();
   }
 
   if (streamToStop) {
@@ -1268,6 +1270,9 @@ API_AVAILABLE(macos(12.3))
         return;
       }
 
+      // Zero-copy local screen preview directly into the native floating PiP panel when visible.
+      wao_dm_pip_present_local_screen_pixel_buffer((void *)pixelBuffer);
+
       NSData *jpegData = wao_dm_encode_pixel_buffer_jpeg(pixelBuffer, 0.75);
       if (!jpegData.length) {
         atomic_fetch_add(&_encodeFailCount, 1);
@@ -1314,6 +1319,7 @@ API_AVAILABLE(macos(12.3))
     [self signalFirstFrameWaiterLocked];
   }
   wao_dm_border_hide();
+  wao_dm_pip_clear_local_screen();
   [stream removeStreamOutput:self type:SCStreamOutputTypeScreen error:nil];
 
   if (stoppedCb && captureId.length > 0) {
@@ -1416,9 +1422,10 @@ void wao_direct_media_update_excluded_windows(void) {
 }
 
 - (void)handleHardStopWithCode:(int)code {
-  // Immediately terminate any active SCStream and share border natively without waiting on JS.
+  // Immediately terminate any active SCStream, share border, and floating PiP natively without waiting on JS.
   wao_direct_media_stop_capture(NULL);
   wao_dm_border_hide();
+  wao_dm_pip_close();
   WaoDirectMediaLifecycleCallback cb = self.callback;
   if (cb) {
     cb(code);

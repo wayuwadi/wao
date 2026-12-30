@@ -30,20 +30,26 @@ import { toast } from '@/composables/toast'
 import {
   canOpenPrivacySettings,
   canSetNativeWindowFullscreen,
+  canUseNativeFloatingPip,
+  closeNativeFloatingPip,
   detectNativeScreenCapture,
   listNativeScreenSources,
+  listenNativeFloatingPipAction,
   listenNativeFullscreenChanged,
   listenSystemStop,
   openPrivacySettings,
   readDirectMediaCapabilities,
   setNativeWindowFullscreen,
   startNativeScreenCapture,
+  syncNativeFloatingPip,
   type NativeScreenCapture,
 } from '@/services/directMediaBridge'
 import type {
   DirectMediaConnectionStatus,
   DirectMediaDiagnostics,
   DirectMediaLinkPhase,
+  DirectMediaPipAction,
+  DirectMediaPipState,
   DirectMediaPrivacyKind,
   DirectMediaQuality,
   DirectMediaReaction,
@@ -70,6 +76,7 @@ import { useSessionStore } from './session'
 
 export const DIRECT_MEDIA_HEARTBEAT_MS = 10_000
 export const DIRECT_MEDIA_POLL_MS = 5_000
+export const NATIVE_PIP_HEARTBEAT_MS = 5_000
 export const REACTION_LIFETIME_MS = 1_600
 export const MUTED_HINT_MS = 4_000
 export const MUTED_HINT_COOLDOWN_MS = 20_000
@@ -259,8 +266,13 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const chatDrawerOpen = ref(false)
   const devicePanelOpen = ref(false)
   const nativeWindowFullscreenCap = ref<boolean | undefined>(undefined)
+  const nativeFloatingPipCap = ref<boolean | undefined>(undefined)
+  const pipNavigationRequest = ref<{ seq: number; roomId: string; fullscreen: boolean } | null>(null)
   let nativeWindowFullscreenActive = false
   let suppressNativeFullscreenSync = false
+  let nativePipOpen = false
+  let nativePipHeartbeat: ReturnType<typeof setInterval> | undefined
+  let pipNavSeq = 0
   const reactions = ref<FloatingReaction[]>([])
   const notice = ref<DirectMediaNotice | null>(null)
   const picker = ref<ScreenPickerState>({
@@ -304,6 +316,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
       (hasLocalActiveMedia.value || (watching.value && hasPeerActiveMedia.value)) &&
       (!surfaceVisible.value || layoutMode.value === 'corner' || (stageFloating.value && !!screenOwner.value)),
   )
+  const nativeFloatingPipActive = computed(
+    () => showFloatingPip.value && canUseNativeFloatingPip() && nativeFloatingPipCap.value !== false,
+  )
   const screenOwner = computed<'me' | 'peer' | null>(() => {
     if (screenOn.value) return 'me'
     if (watching.value && activePeerState.value?.screenOn) return 'peer'
@@ -320,6 +335,62 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (requested === 'peer-camera' && peerCameraVisible.value) return 'peer-camera'
     if (requested === 'my-camera' && cameraOn.value) return 'my-camera'
     return 'screen'
+  })
+  const nativeFloatingPipState = computed<DirectMediaPipState>(() => {
+    const peerName = activePeer.value?.name ?? '对方'
+    const parts: string[] = []
+    if (screenOn.value) parts.push('正在共享屏幕')
+    if (cameraOn.value) parts.push('摄像头已开启')
+    if (micOn.value && !parts.length) parts.push('麦克风已开启')
+    if (!parts.length) {
+      parts.push(screenOwner.value === 'peer' ? `正在查看${peerName}的屏幕` : `正在观看${peerName}`)
+    }
+    const workspace = !!screenOwner.value
+    let mainSource = ''
+    let thumbSource = ''
+    if (workspace) {
+      const screenSrc = screenOwner.value === 'me' ? 'local-screen' : 'remote-screen'
+      if (stageFocus.value === 'peer-camera') {
+        mainSource = 'remote-camera'
+        thumbSource = screenSrc
+      } else if (stageFocus.value === 'my-camera') {
+        mainSource = 'local-camera'
+        thumbSource = screenSrc
+      } else {
+        mainSource = screenSrc
+        thumbSource = peerCameraVisible.value ? 'remote-camera' : cameraOn.value ? 'local-camera' : ''
+      }
+    } else {
+      if (peerCameraVisible.value) {
+        mainSource = 'remote-camera'
+        thumbSource = cameraOn.value ? 'local-camera' : ''
+      } else if (cameraOn.value) {
+        mainSource = 'local-camera'
+      }
+    }
+    return {
+      visible: nativeFloatingPipActive.value,
+      title: parts.join(' · '),
+      placeholder:
+        mainSource === 'local-screen'
+          ? localScreenReady.value
+            ? '本地预览 · 实时'
+            : '正在获取屏幕画面…'
+          : '等待画面…',
+      dockLabel: workspace ? '还原停靠' : surfaceVisible.value ? '停靠回顶栏' : '返回私聊',
+      stopLabel: workspace ? (screenOwner.value === 'me' ? '停止共享' : '退出观看') : '全部停止',
+      quality: quality.value.level,
+      mainSource,
+      thumbSource,
+      screenOn: screenOn.value,
+      micOn: micOn.value,
+      cameraOn: cameraOn.value,
+      canFullscreen: workspace,
+      hasThumb: !!thumbSource,
+      mainMirrored: mainSource === 'local-camera',
+      thumbMirrored: thumbSource === 'local-camera',
+      mainSwappable: workspace && stageFocus.value !== 'screen',
+    }
   })
   /** 与远端连接解耦的界面阶段。 */
   const linkPhase = computed<DirectMediaLinkPhase>(() => {
@@ -1043,6 +1114,12 @@ export const useDirectMedia = defineStore('directMedia', () => {
     screenPresenceConfirmed = false
     stageZoom.value = 100
     stagePan.value = { x: 0, y: 0 }
+    // Mac 原生悬浮窗可用时，本端启动屏幕共享自动切出为独立置顶悬浮窗（可随时点「还原停靠」）。
+    if (canUseNativeFloatingPip() && nativeFloatingPipCap.value !== false) {
+      stageFullscreen.value = false
+      stageFloating.value = true
+      layoutMode.value = 'corner'
+    }
     notice.value = null
     try {
       await pushPresence(force)
@@ -1181,6 +1258,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
     layoutMode.value = 'docked'
     pipPosition.value = null
     devicePanelOpen.value = false
+    if (nativePipHeartbeat !== undefined) {
+      clearInterval(nativePipHeartbeat)
+      nativePipHeartbeat = undefined
+    }
+    if (nativePipOpen || (wasEngaged && canUseNativeFloatingPip())) {
+      nativePipOpen = false
+      void closeNativeFloatingPip()
+    }
     if (picker.value.open) closeScreenPicker()
     for (const timer of reactionTimers) clearTimeout(timer)
     reactionTimers.clear()
@@ -1467,6 +1552,54 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   /* ================= 生命周期护栏 ================= */
+  function stopNativePipHeartbeat() {
+    if (nativePipHeartbeat !== undefined) {
+      clearInterval(nativePipHeartbeat)
+      nativePipHeartbeat = undefined
+    }
+  }
+
+  function handleNativePipAction(action: DirectMediaPipAction) {
+    if (action === 'dock' || action === 'fullscreen') {
+      const roomId = activeRoomId.value
+      const wantFs = action === 'fullscreen' && !!screenOwner.value
+      const needsRoute = !surfaceVisible.value && !!roomId
+      stageFloating.value = false
+      layoutMode.value = 'docked'
+      if (needsRoute) {
+        pipNavigationRequest.value = { seq: ++pipNavSeq, roomId, fullscreen: wantFs }
+      } else if (wantFs) {
+        toggleStageFullscreen(true)
+      }
+      return
+    }
+    if (action === 'toggle-mic') {
+      void toggleMicrophone()
+      return
+    }
+    if (action === 'toggle-camera') {
+      const roomId = activeRoomId.value
+      const peer = roomId ? peers.value[roomId] : undefined
+      if (cameraOn.value) void stopCamera()
+      else if (roomId && peer) void startCamera(roomId, peer)
+      return
+    }
+    if (action === 'swap-focus') {
+      if (!screenOwner.value) return
+      if (stageFocus.value === 'screen') {
+        if (peerCameraVisible.value) setStageFocus('peer-camera')
+        else if (cameraOn.value) setStageFocus('my-camera')
+      } else {
+        setStageFocus('screen')
+      }
+      return
+    }
+    if (action === 'stop') {
+      if (screenOwner.value === 'me') void stopScreenShare()
+      else void stopAll('user')
+    }
+  }
+
   const unsubscribeEvents = subscribeDirectMediaEvents(handleEvent)
   const stopSystemListener = listenSystemStop((reason) => {
     if (!engaged.value && !cameraTrack.value && !screenTrack.value && !micTrack.value) return
@@ -1483,10 +1616,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
       }
     }
   })
-  if (canSetNativeWindowFullscreen()) {
+  const stopPipActionListener = listenNativeFloatingPipAction(handleNativePipAction)
+  if (canSetNativeWindowFullscreen() || canUseNativeFloatingPip()) {
     void readDirectMediaCapabilities().then((caps) => {
       if (typeof caps.nativeWindowFullscreen === 'boolean') {
         nativeWindowFullscreenCap.value = caps.nativeWindowFullscreen
+      }
+      if (typeof caps.nativeFloatingPip === 'boolean') {
+        nativeFloatingPipCap.value = caps.nativeFloatingPip
       }
     })
   }
@@ -1536,6 +1673,31 @@ export const useDirectMedia = defineStore('directMedia', () => {
     { flush: 'sync' },
   )
 
+  watch(
+    nativeFloatingPipState,
+    (state) => {
+      if (state.visible) {
+        const wasOpen = nativePipOpen
+        nativePipOpen = true
+        void syncNativeFloatingPip(state, wasOpen)
+        if (nativePipHeartbeat === undefined) {
+          nativePipHeartbeat = setInterval(() => {
+            if (!nativeFloatingPipActive.value) {
+              stopNativePipHeartbeat()
+              return
+            }
+            void syncNativeFloatingPip(nativeFloatingPipState.value, true)
+          }, NATIVE_PIP_HEARTBEAT_MS)
+        }
+      } else if (nativePipOpen) {
+        nativePipOpen = false
+        stopNativePipHeartbeat()
+        void closeNativeFloatingPip()
+      }
+    },
+    { flush: 'sync' },
+  )
+
   watch(connection, () => {
     // 连接状态变化时按新节奏重排补拉（连上后放慢，断开后加快）。
     if (signalTimer !== undefined && !signalPolling) {
@@ -1565,6 +1727,12 @@ export const useDirectMedia = defineStore('directMedia', () => {
     unsubscribeEvents()
     stopSystemListener()
     stopFullscreenListener()
+    stopPipActionListener()
+    stopNativePipHeartbeat()
+    if (nativePipOpen) {
+      nativePipOpen = false
+      void closeNativeFloatingPip()
+    }
     if (poller !== undefined) clearInterval(poller)
     poller = undefined
     if (typeof window !== 'undefined') {
@@ -1630,6 +1798,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
     activePeerState,
     surfaceVisible,
     showFloatingPip,
+    nativeFloatingPipActive,
+    nativeFloatingPipState,
+    pipNavigationRequest,
     screenOwner,
     stageStream,
     peerCameraVisible,

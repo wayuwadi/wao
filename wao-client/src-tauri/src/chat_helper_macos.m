@@ -544,6 +544,7 @@ static BOOL WaoOriginMatchesTrusted(
 @property(nonatomic, strong) id sleepObserver;
 @property(nonatomic, strong) id sessionResignObserver;
 @property(nonatomic, strong) id screenLockObserver;
+@property(nonatomic, strong, nullable) id<NSObject> dmActivityToken;
 @property(nonatomic) NSTimeInterval activatingUntil;
 @property(nonatomic) BOOL desiredFloating;
 @property(nonatomic) BOOL dmImmersiveFullscreen;
@@ -788,6 +789,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
           [reason isEqualToString:@"logout"])) {
         return;
     }
+    [self setDirectMediaActivityEnabled:NO];
     if (!self.webView) {
         return;
     }
@@ -796,6 +798,38 @@ static NSColor *ColorFromHexString(NSString *raw) {
         @"window.dispatchEvent(new CustomEvent('wao-direct-media-system-stop', { detail: { reason: %@ } })); void 0",
         escaped];
     [self.webView evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)dispatchDirectMediaPipAction:(NSString *)action {
+    if (!([action isEqualToString:@"dock"] ||
+          [action isEqualToString:@"fullscreen"] ||
+          [action isEqualToString:@"toggle-mic"] ||
+          [action isEqualToString:@"toggle-camera"] ||
+          [action isEqualToString:@"swap-focus"] ||
+          [action isEqualToString:@"stop"])) {
+        return;
+    }
+    if (!self.webView) {
+        return;
+    }
+    NSString *escaped = JsonStringLiteral(action);
+    NSString *script = [NSString stringWithFormat:
+        @"window.dispatchEvent(new CustomEvent('wao-direct-media-pip-action', { detail: { action: %@ } })); void 0",
+        escaped];
+    [self.webView evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)setDirectMediaActivityEnabled:(BOOL)enabled {
+    if (enabled) {
+        if (!self.dmActivityToken) {
+            self.dmActivityToken = [[NSProcessInfo processInfo]
+                beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                  reason:@"WAO Direct Media"];
+        }
+    } else if (self.dmActivityToken) {
+        [[NSProcessInfo processInfo] endActivity:self.dmActivityToken];
+        self.dmActivityToken = nil;
+    }
 }
 
 - (void)installDirectMediaLifecycleObservers {
@@ -951,6 +985,18 @@ static NSColor *ColorFromHexString(NSString *raw) {
                     stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self dispatchDirectMediaSystemStop:reason];
+                });
+            } else if ([line hasPrefix:@"DIRECT-MEDIA-PIP-ACTION:"]) {
+                NSString *action = [[line substringFromIndex:24]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self dispatchDirectMediaPipAction:action];
+                });
+            } else if ([line isEqualToString:@"DIRECT-MEDIA-ACTIVITY:1"] ||
+                       [line isEqualToString:@"DIRECT-MEDIA-ACTIVITY:0"]) {
+                BOOL enableActivity = [line isEqualToString:@"DIRECT-MEDIA-ACTIVITY:1"];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self setDirectMediaActivityEnabled:enableActivity];
                 });
             } else if ([line hasPrefix:@"TRUSTED-ORIGIN:"]) {
                 NSString *originStr = [[line substringFromIndex:15]
@@ -1167,6 +1213,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
 
 - (void)windowWillClose:(NSNotification *)notification {
     if (notification.object == self.window) {
+        [self setDirectMediaActivityEnabled:NO];
         [self dispatchDirectMediaSystemStop:@"window-close"];
         WriteChatClosedSignal();
         [self removeDirectMediaLifecycleObservers];
@@ -1177,6 +1224,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
+    [self setDirectMediaActivityEnabled:NO];
     [self dispatchDirectMediaSystemStop:@"window-close"];
     WriteChatClosedSignal();
     [self removeDirectMediaLifecycleObservers];

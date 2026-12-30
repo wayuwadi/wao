@@ -8,6 +8,9 @@
 import type {
   DirectMediaCapabilities,
   DirectMediaCaptureHandle,
+  DirectMediaPipAction,
+  DirectMediaPipSlot,
+  DirectMediaPipState,
   DirectMediaPrivacyKind,
   DirectMediaScreenFrame,
   DirectMediaScreenSource,
@@ -34,6 +37,9 @@ export async function readDirectMediaCapabilities(): Promise<DirectMediaCapabili
         : {}),
       ...(typeof caps?.nativeShareBorder === 'boolean'
         ? { nativeShareBorder: caps.nativeShareBorder }
+        : {}),
+      ...(typeof caps?.nativeFloatingPip === 'boolean'
+        ? { nativeFloatingPip: caps.nativeFloatingPip }
         : {}),
       ...(caps?.cameraPermission ? { cameraPermission: caps.cameraPermission } : {}),
       ...(caps?.microphonePermission ? { microphonePermission: caps.microphonePermission } : {}),
@@ -114,6 +120,53 @@ export function listenNativeFullscreenChanged(cb: (fullscreen: boolean) => void)
   if (!bridge || typeof bridge.onFullscreenChanged !== 'function') return () => undefined
   try {
     const off = bridge.onFullscreenChanged(cb)
+    return typeof off === 'function' ? off : () => undefined
+  } catch {
+    return () => undefined
+  }
+}
+
+export function canUseNativeFloatingPip(): boolean {
+  const bridge = getDirectMediaBridge()
+  return !!bridge && typeof bridge.openFloatingPip === 'function' && typeof bridge.closeFloatingPip === 'function'
+}
+
+export async function syncNativeFloatingPip(state: DirectMediaPipState, isUpdate = false): Promise<boolean> {
+  const bridge = getDirectMediaBridge()
+  const fn = isUpdate ? bridge?.updateFloatingPip ?? bridge?.openFloatingPip : bridge?.openFloatingPip
+  if (typeof fn !== 'function') return false
+  try {
+    return Boolean(await fn(state))
+  } catch {
+    return false
+  }
+}
+
+export async function pushNativeFloatingPipFrame(slot: DirectMediaPipSlot, dataBase64: string): Promise<void> {
+  const bridge = getDirectMediaBridge()
+  if (!bridge || typeof bridge.pushFloatingPipFrame !== 'function' || !dataBase64) return
+  try {
+    await bridge.pushFloatingPipFrame(slot, dataBase64)
+  } catch {
+    /* 单帧投递失败静默降级 */
+  }
+}
+
+export async function closeNativeFloatingPip(): Promise<void> {
+  const bridge = getDirectMediaBridge()
+  if (!bridge || typeof bridge.closeFloatingPip !== 'function') return
+  try {
+    await bridge.closeFloatingPip()
+  } catch {
+    /* 浮窗已关闭 */
+  }
+}
+
+export function listenNativeFloatingPipAction(cb: (action: DirectMediaPipAction) => void): () => void {
+  const bridge = getDirectMediaBridge()
+  if (!bridge || typeof bridge.onFloatingPipAction !== 'function') return () => undefined
+  try {
+    const off = bridge.onFloatingPipAction(cb)
     return typeof off === 'function' ? off : () => undefined
   } catch {
     return () => undefined

@@ -397,12 +397,128 @@ pub struct DirectMediaCapabilities {
     pub native_window_fullscreen: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_share_border: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_floating_pip: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_permission: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone_permission: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_permission: Option<String>,
+}
+
+pub const PIP_WATCHDOG_TTL: Duration = Duration::from_secs(15);
+pub const MAX_PIP_FRAME_BASE64_BYTES: usize = 520_000;
+pub const MAX_PIP_FRAME_DECODED_BYTES: usize = 384 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectMediaPipSyncState {
+    pub visible: bool,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub dock_label: String,
+    #[serde(default)]
+    pub stop_label: String,
+    #[serde(default)]
+    pub quality: String,
+    #[serde(default)]
+    pub main_source: String,
+    #[serde(default)]
+    pub thumb_source: String,
+    #[serde(default)]
+    pub screen_on: bool,
+    #[serde(default)]
+    pub mic_on: bool,
+    #[serde(default)]
+    pub camera_on: bool,
+    #[serde(default)]
+    pub can_fullscreen: bool,
+    #[serde(default)]
+    pub has_thumb: bool,
+    #[serde(default)]
+    pub main_mirrored: bool,
+    #[serde(default)]
+    pub thumb_mirrored: bool,
+    #[serde(default)]
+    pub main_swappable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipFrameSlot {
+    Main,
+    Thumb,
+}
+
+impl PipFrameSlot {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "main" => Ok(Self::Main),
+            "thumb" => Ok(Self::Thumb),
+            _ => Err("无效的悬浮窗画面槽位，仅支持 main 或 thumb".into()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_code(self) -> libc::c_int {
+        match self {
+            Self::Main => 0,
+            Self::Thumb => 1,
+        }
+    }
+}
+
+pub fn is_valid_pip_action(raw: &str) -> bool {
+    matches!(
+        raw,
+        "dock" | "fullscreen" | "toggle-mic" | "toggle-camera" | "swap-focus" | "stop"
+    )
+}
+
+#[derive(Debug, Default)]
+pub struct PipWatchdogTracker {
+    active: bool,
+    owner_window: String,
+    last_heartbeat: Option<Instant>,
+}
+
+impl PipWatchdogTracker {
+    pub fn mark_active(&mut self, owner_window: &str, now: Instant) {
+        self.active = true;
+        self.owner_window = owner_window.to_owned();
+        self.last_heartbeat = Some(now);
+    }
+
+    pub fn mark_inactive(&mut self) {
+        self.active = false;
+        self.last_heartbeat = None;
+    }
+
+    pub fn owner_window(&self) -> String {
+        if self.owner_window.is_empty() {
+            "main".to_owned()
+        } else {
+            self.owner_window.clone()
+        }
+    }
+
+    pub fn check_expired(&mut self, now: Instant, ttl: Duration) -> bool {
+        if !self.active {
+            return false;
+        }
+        let Some(last) = self.last_heartbeat else {
+            self.mark_inactive();
+            return true;
+        };
+        if now.saturating_duration_since(last) >= ttl {
+            self.mark_inactive();
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -709,6 +825,8 @@ type FrameCallbackFn = extern "C" fn(
 type StreamStoppedCallbackFn = extern "C" fn(*const libc::c_char, *const libc::c_char);
 #[cfg(target_os = "macos")]
 type FullscreenChangedCallbackFn = extern "C" fn(libc::c_int);
+#[cfg(target_os = "macos")]
+type PipActionCallbackFn = extern "C" fn(*const libc::c_char);
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -716,6 +834,14 @@ extern "C" {
     fn wao_direct_media_install_lifecycle_observer(cb: LifecycleCallbackFn);
     fn wao_set_fullscreen_changed_callback(cb: FullscreenChangedCallbackFn);
     fn wao_set_fullscreen_immersive(view: *mut std::ffi::c_void, immersive: libc::c_int);
+    fn wao_dm_pip_set_action_callback(cb: PipActionCallbackFn);
+    fn wao_dm_pip_sync_json(state_json: *const libc::c_char) -> libc::c_int;
+    fn wao_dm_pip_push_jpeg_frame(
+        slot: libc::c_int,
+        jpeg_bytes: *const u8,
+        jpeg_len: usize,
+    ) -> libc::c_int;
+    fn wao_dm_pip_close();
     fn wao_direct_media_get_capabilities() -> *mut libc::c_char;
     fn wao_direct_media_open_privacy_settings(kind: libc::c_int) -> libc::c_int;
     fn wao_direct_media_list_sources() -> *mut libc::c_char;
@@ -979,9 +1105,161 @@ impl FullscreenStateTracker {
 }
 
 static FULLSCREEN_TRACKER: OnceLock<FullscreenStateTracker> = OnceLock::new();
+static PIP_WATCHDOG: OnceLock<Mutex<PipWatchdogTracker>> = OnceLock::new();
+static PIP_WATCHDOG_THREAD_STARTED: OnceLock<()> = OnceLock::new();
 
 fn fullscreen_tracker() -> &'static FullscreenStateTracker {
     FULLSCREEN_TRACKER.get_or_init(FullscreenStateTracker::default)
+}
+
+fn pip_watchdog() -> &'static Mutex<PipWatchdogTracker> {
+    PIP_WATCHDOG.get_or_init(|| Mutex::new(PipWatchdogTracker::default()))
+}
+
+fn ensure_pip_watchdog_thread() {
+    PIP_WATCHDOG_THREAD_STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("wao-direct-media-pip-watchdog".into())
+            .spawn(|| loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let expired = pip_watchdog()
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut w| w.check_expired(Instant::now(), PIP_WATCHDOG_TTL));
+                if expired {
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        wao_dm_pip_close();
+                    }
+                    #[cfg(target_os = "macos")]
+                    super::chat_bridge::notify_direct_media_activity(false);
+                }
+            });
+    });
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_native_pip_action(action_ptr: *const libc::c_char) {
+    if action_ptr.is_null() {
+        return;
+    }
+    let Ok(action) = unsafe { std::ffi::CStr::from_ptr(action_ptr) }.to_str() else {
+        return;
+    };
+    if !is_valid_pip_action(action) {
+        return;
+    }
+    let owner = pip_watchdog()
+        .lock()
+        .ok()
+        .map(|w| w.owner_window())
+        .unwrap_or_else(|| "main".to_owned());
+
+    let needs_focus = matches!(action, "dock" | "fullscreen");
+    if needs_focus {
+        if owner == "chat-helper" {
+            super::chat_bridge::restore_chat_helper_focus();
+        } else if let Some(app) = MEDIA_APP.get() {
+            if owner == "main" {
+                super::show_main_window_for_direct_media(app);
+            } else if let Some(win) = app.get_webview_window(&owner) {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
+    }
+
+    if owner == "chat-helper" {
+        super::chat_bridge::notify_direct_media_pip_action(action);
+    } else if let Some(app) = MEDIA_APP.get() {
+        let payload = json!({ "action": action });
+        if let Some(win) = app.get_webview_window(&owner) {
+            let _ = win.emit("direct-media-pip-action", &payload);
+        } else if let Some(main) = app.get_webview_window("main") {
+            let _ = main.emit("direct-media-pip-action", &payload);
+        }
+    }
+
+    if needs_focus {
+        close_floating_pip_native();
+    }
+}
+
+pub fn sync_floating_pip_native(
+    owner_window: &str,
+    state: &DirectMediaPipSyncState,
+) -> Result<bool, String> {
+    if !state.visible {
+        close_floating_pip_native();
+        return Ok(false);
+    }
+    ensure_pip_watchdog_thread();
+    if let Ok(mut w) = pip_watchdog().lock() {
+        w.mark_active(owner_window, Instant::now());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if owner_window == "chat-helper" {
+            super::chat_bridge::notify_direct_media_activity(true);
+        }
+        let json_str = serde_json::to_string(state)
+            .map_err(|e| format!("序列化悬浮窗状态失败：{e}"))?;
+        let c_str = std::ffi::CString::new(json_str)
+            .map_err(|_| "悬浮窗状态包含非法字符".to_string())?;
+        let shown = unsafe { wao_dm_pip_sync_json(c_str.as_ptr()) };
+        if shown == 0 {
+            if let Ok(mut w) = pip_watchdog().lock() {
+                w.mark_inactive();
+            }
+        }
+        Ok(shown != 0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (owner_window, state);
+        Ok(false)
+    }
+}
+
+pub fn push_floating_pip_frame_native(slot: &str, data_base64: &str) -> Result<(), String> {
+    let parsed_slot = PipFrameSlot::parse(slot)?;
+    if data_base64.is_empty() || data_base64.len() > MAX_PIP_FRAME_BASE64_BYTES {
+        return Err("悬浮窗视频帧超出大小限制".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let decoded = STANDARD
+            .decode(data_base64.as_bytes())
+            .map_err(|_| "悬浮窗视频帧编码无效".to_string())?;
+        if decoded.is_empty() || decoded.len() > MAX_PIP_FRAME_DECODED_BYTES {
+            return Err("悬浮窗视频帧解码后超出大小限制".into());
+        }
+        let _ = unsafe {
+            wao_dm_pip_push_jpeg_frame(parsed_slot.native_code(), decoded.as_ptr(), decoded.len())
+        };
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = parsed_slot;
+        Ok(())
+    }
+}
+
+pub fn close_floating_pip_native() {
+    if let Ok(mut w) = pip_watchdog().lock() {
+        w.mark_inactive();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe {
+            wao_dm_pip_close();
+        }
+        if runtime_manager().active_capture_id().is_none() {
+            super::chat_bridge::notify_direct_media_activity(false);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1026,6 +1304,7 @@ pub fn init_runtime(app: AppHandle) {
     unsafe {
         wao_direct_media_install_lifecycle_observer(on_native_lifecycle_event);
         wao_set_fullscreen_changed_callback(on_native_fullscreen_changed);
+        wao_dm_pip_set_action_callback(on_native_pip_action);
     }
 }
 
@@ -1036,11 +1315,17 @@ pub unsafe fn install_main_ui_delegate(webview_ptr: *mut std::ffi::c_void) {
 
 pub fn on_system_stop(reason: SystemStopReason) {
     restore_all_immersive_fullscreen();
+    close_floating_pip_native();
+    #[cfg(target_os = "macos")]
+    super::chat_bridge::notify_direct_media_activity(false);
     runtime_manager().trigger_system_stop(reason);
 }
 
 pub fn on_app_exit() {
     restore_all_immersive_fullscreen();
+    close_floating_pip_native();
+    #[cfg(target_os = "macos")]
+    super::chat_bridge::notify_direct_media_activity(false);
     let _ = runtime_manager().stop_capture(None);
 }
 
@@ -1065,6 +1350,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
             native_screen_capture: false,
             native_window_fullscreen: Some(true),
             native_share_border: Some(true),
+            native_floating_pip: Some(true),
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1076,6 +1362,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
             native_screen_capture: false,
             native_window_fullscreen: Some(false),
             native_share_border: Some(false),
+            native_floating_pip: Some(false),
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1171,6 +1458,7 @@ pub fn direct_media_capabilities(
             native_screen_capture: false,
             native_window_fullscreen: None,
             native_share_border: None,
+            native_floating_pip: None,
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1280,6 +1568,33 @@ pub fn direct_media_set_fullscreen(
         let _ = fullscreen;
         Ok(false)
     }
+}
+
+#[tauri::command]
+pub fn direct_media_pip_sync(
+    window: WebviewWindow,
+    state: DirectMediaPipSyncState,
+) -> Result<bool, String> {
+    require_trusted_media_window(&window)?;
+    let owner = window.label().to_owned();
+    sync_floating_pip_native(&owner, &state)
+}
+
+#[tauri::command]
+pub fn direct_media_pip_frame(
+    window: WebviewWindow,
+    slot: String,
+    data_base64: String,
+) -> Result<(), String> {
+    require_trusted_media_window(&window)?;
+    push_floating_pip_frame_native(&slot, &data_base64)
+}
+
+#[tauri::command]
+pub fn direct_media_pip_close(window: WebviewWindow) -> Result<(), String> {
+    require_trusted_media_window(&window)?;
+    close_floating_pip_native();
+    Ok(())
 }
 
 // ============================================================================
@@ -1848,5 +2163,35 @@ mod tests {
             wao_dm_overlay_set_pip_window_number(0);
             assert_eq!(wao_dm_overlay_get_excluded_window_numbers(buf.as_mut_ptr(), 4), 0);
         }
+    }
+
+    #[test]
+    fn pip_watchdog_and_validation_guards_enforce_ttl_slots_and_size_limits() {
+        let mut tracker = PipWatchdogTracker::default();
+        let t0 = Instant::now();
+        assert!(!tracker.check_expired(t0, PIP_WATCHDOG_TTL));
+        assert_eq!(tracker.owner_window(), "main");
+
+        tracker.mark_active("chat-helper", t0);
+        assert_eq!(tracker.owner_window(), "chat-helper");
+        assert!(!tracker.check_expired(t0 + Duration::from_secs(14), PIP_WATCHDOG_TTL));
+        assert!(tracker.check_expired(t0 + Duration::from_secs(15), PIP_WATCHDOG_TTL));
+        // Already inactive after expiry.
+        assert!(!tracker.check_expired(t0 + Duration::from_secs(30), PIP_WATCHDOG_TTL));
+
+        assert_eq!(PipFrameSlot::parse("main").unwrap(), PipFrameSlot::Main);
+        assert_eq!(PipFrameSlot::parse("thumb").unwrap(), PipFrameSlot::Thumb);
+        assert!(PipFrameSlot::parse("other").is_err());
+
+        for valid in ["dock", "fullscreen", "toggle-mic", "toggle-camera", "swap-focus", "stop"] {
+            assert!(is_valid_pip_action(valid));
+        }
+        assert!(!is_valid_pip_action("eval:alert(1)"));
+        assert!(!is_valid_pip_action(""));
+
+        let oversized = "A".repeat(MAX_PIP_FRAME_BASE64_BYTES + 1);
+        assert!(push_floating_pip_frame_native("main", &oversized).is_err());
+        assert!(push_floating_pip_frame_native("main", "").is_err());
+        assert!(push_floating_pip_frame_native("invalid", "AAAA").is_err());
     }
 }

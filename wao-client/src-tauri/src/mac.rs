@@ -375,6 +375,13 @@ fn show_main_window_native(window: &tauri::WebviewWindow) {
     });
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn show_main_window_for_direct_media(app: &tauri::AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        show_main_window_native(&main);
+    }
+}
+
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 fn supports_custom_undo_reset(label: &str) -> bool {
     label == "main"
@@ -3099,6 +3106,9 @@ pub fn run() {
             direct_media::direct_media_open_privacy_settings,
             direct_media::direct_media_set_trusted_origin,
             direct_media::direct_media_set_fullscreen,
+            direct_media::direct_media_pip_sync,
+            direct_media::direct_media_pip_frame,
+            direct_media::direct_media_pip_close,
             notification_sound::play_notification_sound,
             notification_sound::set_notification_sound_preference,
         ])

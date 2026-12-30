@@ -728,4 +728,59 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
       vi.useRealTimers()
     }
   })
+
+  it('Mac 原生悬浮窗接管时隐藏 DOM 卡片但强制保留 <audio> 播放槽与恢复按钮；纯网页/旧壳无缝降级回 DOM 浮框', async () => {
+    const openFloatingPip = vi.fn(async () => true)
+    const closeFloatingPip = vi.fn(async () => undefined)
+    window.waoDirectMedia = {
+      getCapabilities: vi.fn(async () => ({
+        nativeScreenCapture: true,
+        nativeFloatingPip: true,
+        nativeShareBorder: true,
+        nativeWindowFullscreen: true,
+      })),
+      openFloatingPip,
+      updateFloatingPip: openFloatingPip,
+      closeFloatingPip,
+      pushFloatingPipFrame: vi.fn(async () => undefined),
+      onFloatingPipAction: vi.fn(() => () => undefined),
+    }
+    try {
+      const store = useDirectMedia()
+      engageLocally(store, { peerCamera: true })
+      store.screenOn = true
+      store.toggleStageFloating(true)
+      store.remoteAudio = { id: 'remote-audio', getTracks: () => [] } as unknown as MediaStream
+      store.audioBlocked = true
+
+      const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+      await flushPromises()
+
+      expect(store.nativeFloatingPipActive).toBe(true)
+      // DOM 悬浮卡片已隐藏，但远端音频槽与恢复播放按钮必须保留
+      expect(wrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(false)
+      expect(wrapper.find('audio.dm-audio-sink').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="dm-audio-resume"]').exists()).toBe(true)
+      expect(openFloatingPip).toHaveBeenCalled()
+
+      // 停止媒体：同步调用 closeFloatingPip
+      await store.stopAll('user')
+      await flushPromises()
+      expect(closeFloatingPip).toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      delete window.waoDirectMedia
+    }
+
+    // 纯网页/旧壳无 openFloatingPip：优雅回退到 DOM 悬浮框，零报错
+    const webStore = useDirectMedia()
+    engageLocally(webStore)
+    webStore.screenOn = true
+    webStore.toggleStageFloating(true)
+    const webWrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+    await flushPromises()
+    expect(webStore.nativeFloatingPipActive).toBe(false)
+    expect(webWrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(true)
+    webWrapper.unmount()
+  })
 })

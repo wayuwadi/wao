@@ -510,7 +510,10 @@ fn handle_bridge_action(
             return json_reply(400, json!({ "code": 400, "message": "无效的屏幕采集参数" }));
         };
         return match super::direct_media::start_screen_capture_native(&req) {
-            Ok(resp) => json_reply(200, json!({ "code": 0, "data": resp })),
+            Ok(resp) => {
+                notify_direct_media_activity(true);
+                json_reply(200, json!({ "code": 0, "data": resp }))
+            }
             Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
         };
     }
@@ -518,7 +521,10 @@ fn handle_bridge_action(
         let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
         let capture_id = args.get("captureId").and_then(Value::as_str);
         return match super::direct_media::stop_screen_capture_native(capture_id) {
-            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
+            Ok(()) => {
+                notify_direct_media_activity(false);
+                json_reply(200, json!({ "code": 0, "data": true }))
+            }
             Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
         };
     }
@@ -551,6 +557,36 @@ fn handle_bridge_action(
         let fullscreen = args.get("fullscreen").and_then(Value::as_bool).unwrap_or(false);
         notify_direct_media_fullscreen(fullscreen);
         return json_reply(200, json!({ "code": 0, "data": fullscreen }));
+    }
+    if path == "/_wao_bridge/direct_media_pip_sync" {
+        if body.len() > 8192 {
+            return text_reply(413, "悬浮窗状态参数过大");
+        }
+        let Ok(state) = serde_json::from_slice::<super::direct_media::DirectMediaPipSyncState>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "悬浮窗状态参数无效" }));
+        };
+        return match super::direct_media::sync_floating_pip_native("chat-helper", &state) {
+            Ok(shown) => json_reply(200, json!({ "code": 0, "data": shown })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_pip_frame" {
+        if body.len() > super::direct_media::MAX_PIP_FRAME_BASE64_BYTES + 1024 {
+            return text_reply(413, "悬浮窗视频帧过大");
+        }
+        let Ok(args) = serde_json::from_slice::<Value>(body) else {
+            return json_reply(400, json!({ "code": 400, "message": "悬浮窗视频帧参数无效" }));
+        };
+        let slot = args.get("slot").and_then(Value::as_str).unwrap_or("");
+        let data_base64 = args.get("dataBase64").and_then(Value::as_str).unwrap_or("");
+        return match super::direct_media::push_floating_pip_frame_native(slot, data_base64) {
+            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
+            Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
+        };
+    }
+    if path == "/_wao_bridge/direct_media_pip_close" {
+        super::direct_media::close_floating_pip_native();
+        return json_reply(200, json!({ "code": 0, "data": true }));
     }
     text_reply(404, "Not Found")
 }
@@ -1193,6 +1229,63 @@ pub(super) fn notify_direct_media_fullscreen(fullscreen: bool) {
     if let Some(session) = mgr.session.as_mut() {
         let _ = writeln!(session.stdin, "{cmd}");
         let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn notify_direct_media_pip_action(action: &str) {
+    if !super::direct_media::is_valid_pip_action(action) {
+        return;
+    }
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut() {
+        let _ = writeln!(session.stdin, "DIRECT-MEDIA-PIP-ACTION:{action}");
+        let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn notify_direct_media_activity(active: bool) {
+    let cmd = if active {
+        "DIRECT-MEDIA-ACTIVITY:1"
+    } else {
+        "DIRECT-MEDIA-ACTIVITY:0"
+    };
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr.session.as_mut() {
+        let _ = writeln!(session.stdin, "{cmd}");
+        let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn restore_chat_helper_focus() {
+    let child_pid = {
+        let Ok(mut mgr) = manager().lock() else {
+            return;
+        };
+        if !refresh_session_alive(&mut mgr) {
+            return;
+        }
+        if let Some(session) = mgr.session.as_mut() {
+            let pid = session.child.id();
+            let _ = writeln!(session.stdin, "RESTORE-FOCUS");
+            let _ = session.stdin.flush();
+            session.last_activated_at = Some(Instant::now());
+            Some(pid)
+        } else {
+            None
+        }
+    };
+    if let Some(pid) = child_pid {
+        super::yield_activation_to_pid(pid);
     }
 }
 

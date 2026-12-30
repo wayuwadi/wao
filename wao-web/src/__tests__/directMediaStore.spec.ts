@@ -932,4 +932,87 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
     expect(store.cameraOn).toBe(true)
     expect(setWindowFullscreen).toHaveBeenLastCalledWith(false)
   })
+
+  it('Mac 原生悬浮窗：本端启动共享自动弹出、响应还原停靠/互换/全屏/停止动作，停止与断连自动关闭浮窗', async () => {
+    const pipListeners: Array<(action: 'dock' | 'fullscreen' | 'toggle-mic' | 'toggle-camera' | 'swap-focus' | 'stop') => void> = []
+    const openFloatingPip = vi.fn(async () => true)
+    const updateFloatingPip = vi.fn(async () => true)
+    const closeFloatingPip = vi.fn(async () => undefined)
+    const canvasTrack = new FakeTrack('video')
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never)
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+      configurable: true,
+      value: () => new FakeStream([canvasTrack]),
+    })
+    installBridge({
+      getCapabilities: vi.fn(async () => ({
+        nativeScreenCapture: true,
+        nativeFloatingPip: true,
+        nativeShareBorder: true,
+        nativeWindowFullscreen: true,
+      })),
+      openFloatingPip,
+      updateFloatingPip,
+      closeFloatingPip,
+      onFloatingPipAction: vi.fn((cb) => {
+        pipListeners.push(cb)
+        return () => {
+          const i = pipListeners.indexOf(cb)
+          if (i >= 0) pipListeners.splice(i, 1)
+        }
+      }),
+    })
+
+    try {
+      const store = useDirectMedia()
+      store.attachSurface(ROOM, PEER)
+      await store.startCamera(ROOM, PEER)
+      await store.startScreenShare(ROOM, PEER)
+      await store.chooseScreenSource(store.picker.sources[0]!)
+
+      // 启动共享后自动切出独立置顶原生悬浮窗
+      expect(store.screenOn).toBe(true)
+      expect(store.stageFloating).toBe(true)
+      expect(store.layoutMode).toBe('corner')
+      expect(store.nativeFloatingPipActive).toBe(true)
+      expect(openFloatingPip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          visible: true,
+          mainSource: 'local-screen',
+          screenOn: true,
+          hasThumb: true,
+          thumbSource: 'local-camera',
+        }),
+      )
+
+      // 互换主副画面
+      for (const cb of [...pipListeners]) cb('swap-focus')
+      expect(store.stageFocus).toBe('my-camera')
+      for (const cb of [...pipListeners]) cb('swap-focus')
+      expect(store.stageFocus).toBe('screen')
+
+      // 还原停靠 → 关闭原生浮窗，切回聊天顶部舞台
+      for (const cb of [...pipListeners]) cb('dock')
+      expect(store.stageFloating).toBe(false)
+      expect(store.layoutMode).toBe('docked')
+      expect(closeFloatingPip).toHaveBeenCalledTimes(1)
+
+      // 再次弹出后点全屏 → 还原并进入真全屏
+      store.toggleStageFloating(true)
+      expect(store.nativeFloatingPipActive).toBe(true)
+      for (const cb of [...pipListeners]) cb('fullscreen')
+      expect(store.stageFloating).toBe(false)
+      expect(store.stageFullscreen).toBe(true)
+
+      // 再次弹出后点击停止共享 → 停止屏幕共享并调用 closeFloatingPip
+      store.toggleStageFloating(true)
+      for (const cb of [...pipListeners]) cb('stop')
+      await settle(3)
+      expect(store.screenOn).toBe(false)
+      expect(store.nativeFloatingPipActive).toBe(false)
+      expect(closeFloatingPip.mock.calls.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      delete (HTMLCanvasElement.prototype as { captureStream?: unknown }).captureStream
+    }
+  })
 })

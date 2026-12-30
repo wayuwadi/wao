@@ -18,10 +18,40 @@ export type DirectMediaPrivacyKind = 'camera' | 'screen' | 'microphone'
 
 export type DirectMediaSystemStopReason = 'sleep' | 'lock' | 'window-close' | 'logout'
 
+export type DirectMediaPipSlot = 'main' | 'thumb'
+
+export type DirectMediaPipAction =
+  | 'dock'
+  | 'fullscreen'
+  | 'toggle-mic'
+  | 'toggle-camera'
+  | 'swap-focus'
+  | 'stop'
+
+export interface DirectMediaPipState {
+  visible: boolean
+  title: string
+  placeholder: string
+  dockLabel: string
+  stopLabel: string
+  quality: DirectMediaQualityLevel
+  mainSource: string
+  thumbSource: string
+  screenOn: boolean
+  micOn: boolean
+  cameraOn: boolean
+  canFullscreen: boolean
+  hasThumb: boolean
+  mainMirrored: boolean
+  thumbMirrored: boolean
+  mainSwappable: boolean
+}
+
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean
   nativeWindowFullscreen?: boolean
   nativeShareBorder?: boolean
+  nativeFloatingPip?: boolean
   cameraPermission?: string
   /** Mac PR #359 起提供：granted / denied / prompt / restricted。 */
   microphonePermission?: string
@@ -71,6 +101,11 @@ export interface WaoDirectMediaBridge {
   onSystemStopRequested(cb: (reason: DirectMediaSystemStopReason) => void): () => void
   setWindowFullscreen?(fullscreen: boolean): Promise<boolean>
   onFullscreenChanged?(cb: (fullscreen: boolean) => void): () => void
+  openFloatingPip?(state: DirectMediaPipState): Promise<boolean>
+  updateFloatingPip?(state: DirectMediaPipState): Promise<boolean>
+  pushFloatingPipFrame?(slot: DirectMediaPipSlot, dataBase64: string): Promise<void>
+  closeFloatingPip?(): Promise<void>
+  onFloatingPipAction?(cb: (action: DirectMediaPipAction) => void): () => void
 }
 
 declare global {

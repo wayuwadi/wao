@@ -2609,6 +2609,14 @@ onMounted(() => {
         else cleanups.push(unlisten);
       })
       .catch(() => {});
+    void listen<{ action?: string }>("direct-media-pip-action", (e) => {
+      directMediaController.handleFloatingPipAction(e.payload?.action);
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
     void listen<VoiceCandidateEvent>("wetype-voice-candidate", (e) => {
       if (!session.value || updating.value) return;
       void voiceSyncController.handleCandidate(e.payload);

@@ -42,6 +42,33 @@ size_t wao_dm_overlay_get_excluded_window_numbers(int64_t *out_numbers, size_t m
 // SCStream's SCContentFilter(excludingWindows) when an overlay panel opens/hides.
 void wao_direct_media_update_excluded_windows(void);
 
+// ---------------------------------------------------------------------------
+// Native Non-Activating Floating PiP Panel
+// ---------------------------------------------------------------------------
+
+typedef void (*WaoPipActionCallback)(const char *action);
+
+// Registers the callback invoked when the user clicks a control in the native PiP panel.
+void wao_dm_pip_set_action_callback(WaoPipActionCallback callback);
+
+// Syncs native floating PiP panel state (JSON UTF-8 payload).
+// Returns 1 if the panel is visible, 0 if hidden/closed.
+int wao_dm_pip_sync_json(const char *state_json);
+
+// Pushes a low-resolution JPEG frame to slot 0 (main) or slot 1 (thumb).
+// Returns 1 on acceptance, 0 if dropped/invalid.
+int wao_dm_pip_push_jpeg_frame(int slot, const uint8_t *jpeg_bytes, size_t jpeg_len);
+
+// Zero-copy local screen frame delivery directly from SCStream's sample handler.
+// Accepts CVPixelBufferRef (passed as void* to keep this header lightweight).
+void wao_dm_pip_present_local_screen_pixel_buffer(void *cv_pixel_buffer);
+
+// Releases any retained local screen CVPixelBuffer when screen capture stops.
+void wao_dm_pip_clear_local_screen(void);
+
+// Immediately hides and destroys the native floating PiP panel.
+void wao_dm_pip_close(void);
+
 #ifdef __cplusplus
 }
 #endif

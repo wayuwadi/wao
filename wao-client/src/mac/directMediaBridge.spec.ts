@@ -65,6 +65,15 @@ describe("directMediaBridge", () => {
       if (cmd === "direct_media_set_fullscreen") {
         return Boolean(args?.fullscreen);
       }
+      if (cmd === "direct_media_pip_sync") {
+        return Boolean((args?.state as { visible?: boolean } | undefined)?.visible);
+      }
+      if (cmd === "direct_media_pip_frame") {
+        return null;
+      }
+      if (cmd === "direct_media_pip_close") {
+        return null;
+      }
       throw new Error(`unexpected cmd: ${cmd}`);
     });
 
@@ -94,6 +103,35 @@ describe("directMediaBridge", () => {
     controller.handleFullscreenChanged(false);
     expect(fsEvents).toEqual([false]);
     unsubFs?.();
+
+    const samplePipState = {
+      visible: true,
+      title: "正在共享屏幕",
+      placeholder: "本地预览 · 实时",
+      dockLabel: "还原停靠",
+      stopLabel: "停止共享",
+      quality: "good" as const,
+      mainSource: "local-screen",
+      thumbSource: "local-camera",
+      screenOn: true,
+      micOn: false,
+      cameraOn: true,
+      canFullscreen: true,
+      hasThumb: true,
+      mainMirrored: false,
+      thumbMirrored: true,
+      mainSwappable: false,
+    };
+    await expect(api.openFloatingPip?.(samplePipState)).resolves.toBe(true);
+    await api.pushFloatingPipFrame?.("thumb", "AAAA");
+    const pipActions: string[] = [];
+    const unsubPip = api.onFloatingPipAction?.((act) => pipActions.push(act));
+    controller.handleFloatingPipAction("dock");
+    controller.handleFloatingPipAction("invalid-action");
+    expect(pipActions).toEqual(["dock"]);
+    unsubPip?.();
+    await api.closeFloatingPip?.();
+    expect(calls.some((c) => c.cmd === "direct_media_pip_close")).toBe(true);
 
     await expect(api.getCapabilities()).resolves.toEqual({
       nativeScreenCapture: true,
@@ -498,6 +536,16 @@ describe("directMediaBridge", () => {
         const parsed = JSON.parse(String(init?.body ?? "{}")) as { fullscreen?: boolean };
         return jsonResponse({ code: 0, data: Boolean(parsed.fullscreen) });
       }
+      if (url === "/_wao_bridge/direct_media_pip_sync") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { visible?: boolean };
+        return jsonResponse({ code: 0, data: Boolean(parsed.visible) });
+      }
+      if (url === "/_wao_bridge/direct_media_pip_frame") {
+        return jsonResponse({ code: 0, data: true });
+      }
+      if (url === "/_wao_bridge/direct_media_pip_close") {
+        return jsonResponse({ code: 0, data: true });
+      }
       return jsonResponse({ code: 404, message: "not found" }, 404);
     });
 
@@ -560,6 +608,38 @@ describe("directMediaBridge", () => {
       );
       expect(fsChanges).toEqual([false]);
       unsubFs?.();
+
+      await expect(
+        controller.api.openFloatingPip?.({
+          visible: true,
+          title: "正在共享屏幕",
+          placeholder: "等待画面…",
+          dockLabel: "还原停靠",
+          stopLabel: "停止共享",
+          quality: "good",
+          mainSource: "local-screen",
+          thumbSource: "",
+          screenOn: true,
+          micOn: false,
+          cameraOn: false,
+          canFullscreen: true,
+          hasThumb: false,
+          mainMirrored: false,
+          thumbMirrored: false,
+          mainSwappable: false,
+        }),
+      ).resolves.toBe(true);
+      await controller.api.pushFloatingPipFrame?.("main", "AAAA");
+      const pipActs: string[] = [];
+      const unsubPipAct = controller.api.onFloatingPipAction?.((act) => pipActs.push(act));
+      window.dispatchEvent(
+        new CustomEvent("wao-direct-media-pip-action", {
+          detail: { action: "toggle-mic" },
+        }),
+      );
+      expect(pipActs).toEqual(["toggle-mic"]);
+      unsubPipAct?.();
+      await controller.api.closeFloatingPip?.();
 
       await controller.api.stopScreenCapture("cap-chat-1");
       unsubFrame();

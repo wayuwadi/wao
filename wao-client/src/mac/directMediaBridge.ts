@@ -3,11 +3,39 @@ import { invoke } from "@tauri-apps/api/core";
 export type DirectMediaPrivacyKind = "camera" | "screen" | "microphone";
 export type DirectMediaStopReason = "sleep" | "lock" | "window-close" | "logout";
 export type DirectMediaSourceKind = "display" | "window";
+export type DirectMediaPipSlot = "main" | "thumb";
+export type DirectMediaPipAction =
+  | "dock"
+  | "fullscreen"
+  | "toggle-mic"
+  | "toggle-camera"
+  | "swap-focus"
+  | "stop";
+
+export interface DirectMediaPipState {
+  visible: boolean;
+  title: string;
+  placeholder: string;
+  dockLabel: string;
+  stopLabel: string;
+  quality: "good" | "fair" | "poor";
+  mainSource: string;
+  thumbSource: string;
+  screenOn: boolean;
+  micOn: boolean;
+  cameraOn: boolean;
+  canFullscreen: boolean;
+  hasThumb: boolean;
+  mainMirrored: boolean;
+  thumbMirrored: boolean;
+  mainSwappable: boolean;
+}
 
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean;
   nativeWindowFullscreen?: boolean;
   nativeShareBorder?: boolean;
+  nativeFloatingPip?: boolean;
   cameraPermission?: string;
   microphonePermission?: string;
   screenPermission?: string;
@@ -59,6 +87,11 @@ export interface WaoDirectMediaBridge {
   ): () => void;
   setWindowFullscreen?(fullscreen: boolean): Promise<boolean>;
   onFullscreenChanged?(cb: (fullscreen: boolean) => void): () => void;
+  openFloatingPip?(state: DirectMediaPipState): Promise<boolean>;
+  updateFloatingPip?(state: DirectMediaPipState): Promise<boolean>;
+  pushFloatingPipFrame?(slot: DirectMediaPipSlot, dataBase64: string): Promise<void>;
+  closeFloatingPip?(): Promise<void>;
+  onFloatingPipAction?(cb: (action: DirectMediaPipAction) => void): () => void;
 }
 
 export interface DirectMediaControllerDeps {
@@ -74,6 +107,7 @@ export interface DirectMediaController {
   handleFrame(frame: DirectMediaScreenFrame | null | undefined): void;
   handleSystemStop(reason: unknown): void;
   handleFullscreenChanged(fullscreen: unknown): void;
+  handleFloatingPipAction(action: unknown): void;
   onSessionOpened(
     nextProfile: string | null | undefined,
     prevProfile?: string | null,
@@ -95,6 +129,7 @@ export interface BridgeChatDirectMediaController {
   api: WaoDirectMediaBridge;
   handleSystemStop(reason: unknown): void;
   handleFullscreenChanged(fullscreen: unknown): void;
+  handleFloatingPipAction(action: unknown): void;
   dispose(): void;
 }
 
@@ -112,9 +147,26 @@ const VALID_STOP_REASONS = new Set<DirectMediaStopReason>([
   "window-close",
   "logout",
 ]);
+const VALID_PIP_ACTIONS = new Set<DirectMediaPipAction>([
+  "dock",
+  "fullscreen",
+  "toggle-mic",
+  "toggle-camera",
+  "swap-focus",
+  "stop",
+]);
 const UNAVAILABLE_CAPABILITIES: DirectMediaCapabilities = {
   nativeScreenCapture: false,
 };
+
+export function isValidDirectMediaPipAction(
+  action: unknown,
+): action is DirectMediaPipAction {
+  return (
+    typeof action === "string" &&
+    VALID_PIP_ACTIONS.has(action as DirectMediaPipAction)
+  );
+}
 
 export function isValidDirectMediaPrivacyKind(
   kind: unknown,
@@ -185,6 +237,9 @@ function normalizeCapabilities(raw: unknown): DirectMediaCapabilities {
   if (typeof obj.nativeShareBorder === "boolean") {
     out.nativeShareBorder = obj.nativeShareBorder;
   }
+  if (typeof obj.nativeFloatingPip === "boolean") {
+    out.nativeFloatingPip = obj.nativeFloatingPip;
+  }
   if (typeof obj.cameraPermission === "string" && obj.cameraPermission) {
     out.cameraPermission = obj.cameraPermission;
   }
@@ -240,6 +295,7 @@ export function createDirectMediaController(
   const frameListeners = new Set<(frame: DirectMediaScreenFrame) => void>();
   const stopListeners = new Set<(reason: DirectMediaStopReason) => void>();
   const fullscreenListeners = new Set<(fullscreen: boolean) => void>();
+  const pipActionListeners = new Set<(action: DirectMediaPipAction) => void>();
 
   function clearLatestFrame() {
     latestFrame = null;
@@ -296,6 +352,16 @@ export function createDirectMediaController(
         cb(fullscreen);
       } catch {
         /* 单个订阅方异常不影响其他全屏监听者 */
+      }
+    }
+  }
+
+  function emitPipAction(action: DirectMediaPipAction) {
+    for (const cb of [...pipActionListeners]) {
+      try {
+        cb(action);
+      } catch {
+        /* 单个订阅方异常不影响其他浮窗动作监听者 */
       }
     }
   }
@@ -470,6 +536,51 @@ export function createDirectMediaController(
     };
   }
 
+  async function syncFloatingPip(state: DirectMediaPipState): Promise<boolean> {
+    if (!deps.isSupported()) return false;
+    try {
+      return Boolean(
+        await invokeImpl<boolean>("direct_media_pip_sync", { state }),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async function pushFloatingPipFrame(
+    slot: DirectMediaPipSlot,
+    dataBase64: string,
+  ): Promise<void> {
+    if (!deps.isSupported()) return;
+    if ((slot !== "main" && slot !== "thumb") || !dataBase64) return;
+    try {
+      await invokeImpl("direct_media_pip_frame", { slot, dataBase64 });
+    } catch {
+      /* 单帧投递失败静默丢弃，下一帧继续 */
+    }
+  }
+
+  async function closeFloatingPip(): Promise<void> {
+    if (!deps.isSupported()) return;
+    try {
+      await invokeImpl("direct_media_pip_close");
+    } catch {
+      /* 浮窗可能已关闭 */
+    }
+  }
+
+  function onFloatingPipAction(
+    cb: (action: DirectMediaPipAction) => void,
+  ): () => void {
+    pipActionListeners.add(cb);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      pipActionListeners.delete(cb);
+    };
+  }
+
   function handleFrame(raw: DirectMediaScreenFrame | null | undefined) {
     if (!activeProfile()) return;
     const frame = normalizeScreenFrame(raw);
@@ -489,6 +600,11 @@ export function createDirectMediaController(
   function handleFullscreenChanged(fullscreen: unknown) {
     if (typeof fullscreen !== "boolean") return;
     emitFullscreenChanged(fullscreen);
+  }
+
+  function handleFloatingPipAction(action: unknown) {
+    if (!isValidDirectMediaPipAction(action)) return;
+    emitPipAction(action);
   }
 
   async function syncTrustedOrigin(origin: string): Promise<boolean> {
@@ -569,6 +685,10 @@ export function createDirectMediaController(
     frameListeners.clear();
     stopListeners.clear();
     fullscreenListeners.clear();
+    pipActionListeners.clear();
+    if (deps.isSupported()) {
+      void invokeImpl("direct_media_pip_close").catch(() => {});
+    }
     if (hadCapture && deps.isSupported()) {
       void invokeImpl("direct_media_stop_capture", { captureId: null }).catch(
         () => {},
@@ -587,10 +707,16 @@ export function createDirectMediaController(
       onSystemStopRequested,
       setWindowFullscreen,
       onFullscreenChanged,
+      openFloatingPip: syncFloatingPip,
+      updateFloatingPip: syncFloatingPip,
+      pushFloatingPipFrame,
+      closeFloatingPip,
+      onFloatingPipAction,
     },
     handleFrame,
     handleSystemStop,
     handleFullscreenChanged,
+    handleFloatingPipAction,
     onSessionOpened,
     onSessionLocked,
     onWindowClose,
@@ -614,6 +740,7 @@ export function createBridgeChatDirectMediaController(
   const frameListeners = new Set<(frame: DirectMediaScreenFrame) => void>();
   const stopListeners = new Set<(reason: DirectMediaStopReason) => void>();
   const fullscreenListeners = new Set<(fullscreen: boolean) => void>();
+  const pipActionListeners = new Set<(action: DirectMediaPipAction) => void>();
 
   async function postBridge<T>(
     action: string,
@@ -664,6 +791,16 @@ export function createBridgeChatDirectMediaController(
     for (const cb of [...fullscreenListeners]) {
       try {
         cb(fullscreen);
+      } catch {
+        /* isolate subscriber errors */
+      }
+    }
+  }
+
+  function emitPipAction(action: DirectMediaPipAction) {
+    for (const cb of [...pipActionListeners]) {
+      try {
+        cb(action);
       } catch {
         /* isolate subscriber errors */
       }
@@ -860,6 +997,58 @@ export function createBridgeChatDirectMediaController(
     };
   }
 
+  async function syncFloatingPip(state: DirectMediaPipState): Promise<boolean> {
+    if (disposed) return false;
+    try {
+      return Boolean(
+        await postBridge<boolean>(
+          "direct_media_pip_sync",
+          state as unknown as Record<string, unknown>,
+          "同步原生悬浮窗失败",
+        ),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async function pushFloatingPipFrame(
+    slot: DirectMediaPipSlot,
+    dataBase64: string,
+  ): Promise<void> {
+    if (disposed || (slot !== "main" && slot !== "thumb") || !dataBase64) return;
+    try {
+      await postBridge<boolean>(
+        "direct_media_pip_frame",
+        { slot, dataBase64 },
+        "投递悬浮窗帧失败",
+      );
+    } catch {
+      /* ignore transient frame drop */
+    }
+  }
+
+  async function closeFloatingPip(): Promise<void> {
+    if (disposed) return;
+    try {
+      await postBridge<boolean>("direct_media_pip_close", {}, "关闭原生悬浮窗失败");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function onFloatingPipAction(
+    cb: (action: DirectMediaPipAction) => void,
+  ): () => void {
+    pipActionListeners.add(cb);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      pipActionListeners.delete(cb);
+    };
+  }
+
   function handleSystemStop(reason: unknown) {
     if (!isValidDirectMediaStopReason(reason)) return;
     activeCaptureId = null;
@@ -872,6 +1061,11 @@ export function createBridgeChatDirectMediaController(
     emitFullscreenChanged(fullscreen);
   }
 
+  function handleFloatingPipAction(action: unknown) {
+    if (!isValidDirectMediaPipAction(action)) return;
+    emitPipAction(action);
+  }
+
   const onNativeStopEvent = (event: Event) => {
     const reason = (event as CustomEvent<{ reason?: unknown }>)?.detail?.reason;
     handleSystemStop(reason);
@@ -880,12 +1074,17 @@ export function createBridgeChatDirectMediaController(
     const fullscreen = (event as CustomEvent<{ fullscreen?: unknown }>)?.detail?.fullscreen;
     handleFullscreenChanged(fullscreen);
   };
+  const onNativePipActionEvent = (event: Event) => {
+    const action = (event as CustomEvent<{ action?: unknown }>)?.detail?.action;
+    handleFloatingPipAction(action);
+  };
   const onPageHide = () => {
     handleSystemStop("window-close");
   };
 
   win?.addEventListener("wao-direct-media-system-stop", onNativeStopEvent);
   win?.addEventListener("wao-direct-media-fullscreen-changed", onNativeFullscreenEvent);
+  win?.addEventListener("wao-direct-media-pip-action", onNativePipActionEvent);
   win?.addEventListener("pagehide", onPageHide);
 
   function dispose() {
@@ -896,8 +1095,10 @@ export function createBridgeChatDirectMediaController(
     frameListeners.clear();
     stopListeners.clear();
     fullscreenListeners.clear();
+    pipActionListeners.clear();
     win?.removeEventListener("wao-direct-media-system-stop", onNativeStopEvent);
     win?.removeEventListener("wao-direct-media-fullscreen-changed", onNativeFullscreenEvent);
+    win?.removeEventListener("wao-direct-media-pip-action", onNativePipActionEvent);
     win?.removeEventListener("pagehide", onPageHide);
   }
 
@@ -912,9 +1113,15 @@ export function createBridgeChatDirectMediaController(
       onSystemStopRequested,
       setWindowFullscreen,
       onFullscreenChanged,
+      openFloatingPip: syncFloatingPip,
+      updateFloatingPip: syncFloatingPip,
+      pushFloatingPipFrame,
+      closeFloatingPip,
+      onFloatingPipAction,
     },
     handleSystemStop,
     handleFullscreenChanged,
+    handleFloatingPipAction,
     dispose,
   };
 }

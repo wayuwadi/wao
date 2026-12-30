@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { pushNativeFloatingPipFrame } from '@/services/directMediaBridge'
 import { useDirectMedia, type StageFocus } from '@/stores/directMedia'
+import type { DirectMediaPipSlot } from '@/types/directMedia'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
 import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
 import DirectMediaSignal from './DirectMediaSignal.vue'
@@ -9,17 +11,35 @@ import DirectMediaVideo from './DirectMediaVideo.vue'
 import { useStageTiles } from './stageTiles'
 import './directMedia.css'
 
+const NATIVE_PIP_MAIN_MAX = { width: 640, height: 360, intervalMs: 84 }
+const NATIVE_PIP_THUMB_MAX = { width: 192, height: 108, intervalMs: 125 }
+
+interface SlotSampler {
+  timer: ReturnType<typeof setInterval> | undefined
+  video: HTMLVideoElement | null
+  canvas: HTMLCanvasElement | null
+  ctx: CanvasRenderingContext2D | null
+  inFlight: boolean
+  stream: MediaStream | null
+}
+
 const media = useDirectMedia()
 const router = useRouter()
 const panel = ref<HTMLElement>()
 const audio = ref<HTMLAudioElement>()
 const dragging = ref(false)
 let drag: { pointerId: number; dx: number; dy: number } | null = null
+const samplers: Record<DirectMediaPipSlot, SlotSampler> = {
+  main: { timer: undefined, video: null, canvas: null, ctx: null, inFlight: false, stream: null },
+  thumb: { timer: undefined, video: null, canvas: null, ctx: null, inFlight: false, stream: null },
+}
 
 const hasActiveMedia = computed(
   () => media.hasLocalActiveMedia || (media.watching && media.hasPeerActiveMedia),
 )
 const visible = computed(() => media.showFloatingPip && hasActiveMedia.value)
+// Mac 原生非激活浮窗接管展示时，仅隐藏 DOM 卡片，严禁卸载顶层 <audio> 播放槽。
+const domVisible = computed(() => visible.value && !media.nativeFloatingPipActive)
 const peerName = computed(() => media.activePeer?.name ?? '对方')
 /** 整个共享屏幕工作区收进悬浮小窗：主画面 + 可互换的摄像头小画中画 + 快捷控制。 */
 const workspace = computed(() => media.stageFloating && !!media.screenOwner)
@@ -167,10 +187,138 @@ function playAudio() {
   )
 }
 
+function resolvePipSampleStream(source: string): MediaStream | null {
+  // 本屏共享由 Mac 原生 SCStream CVPixelBuffer/IOSurface 零拷贝渲染，前端绝不重复抽帧。
+  if (source === 'local-screen' || !source) return null
+  if (source === 'remote-screen') return media.remoteScreen
+  if (source === 'remote-camera') return media.remoteCamera
+  if (source === 'local-camera') return media.localCamera
+  return null
+}
+
+function stopSlotSampler(slot: DirectMediaPipSlot) {
+  const s = samplers[slot]
+  if (s.timer !== undefined) {
+    clearInterval(s.timer)
+    s.timer = undefined
+  }
+  if (s.video) {
+    try {
+      s.video.pause?.()
+      s.video.srcObject = null
+    } catch {
+      /* ignore */
+    }
+    s.video = null
+  }
+  s.canvas = null
+  s.ctx = null
+  s.stream = null
+  s.inFlight = false
+}
+
+function stopAllSlotSamplers() {
+  stopSlotSampler('main')
+  stopSlotSampler('thumb')
+}
+
+function syncSlotSampler(slot: DirectMediaPipSlot, stream: MediaStream | null) {
+  const s = samplers[slot]
+  if (!media.nativeFloatingPipActive || !stream) {
+    stopSlotSampler(slot)
+    return
+  }
+  if (s.stream === stream && s.timer !== undefined) return
+  stopSlotSampler(slot)
+  if (typeof document === 'undefined') return
+  const limits = slot === 'main' ? NATIVE_PIP_MAIN_MAX : NATIVE_PIP_THUMB_MAX
+  const video = document.createElement('video')
+  video.muted = true
+  video.playsInline = true
+  video.autoplay = true
+  video.srcObject = stream
+  try {
+    void video.play?.()?.catch?.(() => undefined)
+  } catch {
+    /* ignore */
+  }
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext?.('2d') ?? null
+  if (!ctx) {
+    video.srcObject = null
+    return
+  }
+  s.video = video
+  s.canvas = canvas
+  s.ctx = ctx
+  s.stream = stream
+  s.inFlight = false
+  s.timer = setInterval(() => {
+    if (!media.nativeFloatingPipActive || s.inFlight || !s.video || !s.canvas || !s.ctx) return
+    const vw = s.video.videoWidth
+    const vh = s.video.videoHeight
+    if (!vw || !vh) return
+    const scale = Math.min(1, limits.width / vw, limits.height / vh)
+    const w = Math.max(2, Math.round(vw * scale) & ~1)
+    const h = Math.max(2, Math.round(vh * scale) & ~1)
+    if (s.canvas.width !== w || s.canvas.height !== h) {
+      s.canvas.width = w
+      s.canvas.height = h
+    }
+    try {
+      s.ctx.drawImage(s.video, 0, 0, w, h)
+      const dataUrl = s.canvas.toDataURL('image/jpeg', 0.62)
+      const comma = dataUrl.indexOf(',')
+      if (comma < 0) return
+      const b64 = dataUrl.slice(comma + 1)
+      if (!b64) return
+      s.inFlight = true
+      void pushNativeFloatingPipFrame(slot, b64).finally(() => {
+        s.inFlight = false
+      })
+    } catch {
+      /* ignore transient draw error */
+    }
+  }, limits.intervalMs)
+}
+
+watch(
+  () =>
+    [
+      media.nativeFloatingPipActive,
+      media.nativeFloatingPipState.mainSource,
+      media.nativeFloatingPipState.thumbSource,
+      media.remoteScreen,
+      media.remoteCamera,
+      media.localCamera,
+    ] as const,
+  ([active, mainSource, thumbSource]) => {
+    if (!active) {
+      stopAllSlotSamplers()
+      return
+    }
+    syncSlotSampler('main', resolvePipSampleStream(mainSource))
+    syncSlotSampler('thumb', resolvePipSampleStream(thumbSource))
+  },
+  { immediate: true },
+)
+
+watch(
+  () => media.pipNavigationRequest,
+  async (req) => {
+    if (!req || !req.roomId) return
+    await router.push({ path: '/communication', query: { room: req.roomId } })
+    if (req.fullscreen) media.toggleStageFullscreen(true)
+  },
+)
+
 watch(() => [media.remoteAudio, media.selectedDevices.speaker] as const, () => void bindAudio())
 
 onMounted(() => window.addEventListener('resize', onResize))
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+onBeforeUnmount(() => {
+  stopAllSlotSamplers()
+  window.removeEventListener('resize', onResize)
+})
 </script>
 
 <template>
@@ -185,7 +333,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     <i class="ri-volume-up-line" aria-hidden="true" />对方声音被浏览器拦截，轻点恢复播放
   </button>
   <aside
-    v-if="visible"
+    v-if="domVisible"
     ref="panel"
     class="dm-pip dm-ui"
     :class="{ 'is-dragging': dragging, 'is-workspace': workspace }"
