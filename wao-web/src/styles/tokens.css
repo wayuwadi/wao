@@ -331,6 +331,8 @@
   --wao-shadow-pop: 0 10px 30px rgba(16, 18, 28, 0.12);
   --wao-shadow-pop-2: 0 10px 30px rgba(16, 18, 28, 0.14);
   --wao-shadow-modal: 0 24px 64px rgba(16, 18, 28, 0.24);
+  --wao-app-icon-radius: 22px;
+  --wao-app-icon-shadow: 0 12px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
   --wao-focus-ring: 0 0 0 3px rgba(67, 88, 214, 0.14);
   --wao-segment-track: var(--wao-bg-sub-2);
   --wao-segment-active: var(--wao-bg-card);
@@ -836,6 +838,7 @@
   --wao-shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.36);
   --wao-shadow-pop-2: 0 10px 30px rgba(0, 0, 0, 0.42);
   --wao-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.52);
+  --wao-app-icon-shadow: 0 14px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.3);
   --wao-focus-ring: 0 0 0 3px rgba(130, 152, 255, 0.22);
   --wao-segment-track: #181818;
   --wao-segment-active: #2e2e2e;
@@ -1415,6 +1418,7 @@
   --wao-shadow-pop: 0 12px 34px rgba(3, 8, 22, 0.56);
   --wao-shadow-pop-2: 0 14px 38px rgba(3, 8, 22, 0.62);
   --wao-shadow-modal: 0 24px 68px rgba(2, 6, 18, 0.72);
+  --wao-app-icon-shadow: 0 14px 34px rgba(3, 6, 20, 0.62), 0 0 20px rgba(96, 165, 250, 0.16);
   --wao-focus-ring: 0 0 0 3px rgba(60, 230, 255, 0.2), 0 0 14px rgba(60, 230, 255, 0.14);
   --wao-segment-track: #0b1124;
   --wao-segment-active: #1b2a52;
