@@ -285,3 +285,118 @@ describe('OrcaNeedsYouPicker 预览清洗', () => {
     expect(wrapper.get('.preview-text').text()).toBe('是否使用 ⌘ ⇧ ?？见 说明')
   })
 })
+
+describe('OrcaNeedsYouPicker 多问与配对服务器兼容', () => {
+  it('展示远端服务器徽标与 0/4 问进度，部分已答时优先预览首个未答题并正常跳转', async () => {
+    const openItem = vi.fn().mockResolvedValue(true)
+    const snapshot = {
+      installed: true,
+      running: true,
+      updatedAt: Date.now(),
+      worktreesUpdatedAt: Date.now(),
+      needsYouCount: 2,
+      workingCount: 0,
+      bots: [],
+      items: [
+        {
+          uid: 'u-remote-79',
+          number: 79,
+          botId: 'bot-pd-24h',
+          botName: '产品经理-乔布斯（24h）',
+          serverName: 'Home-Win32G',
+          environment: 'env-home-win',
+          title: '伴随视频框缺陷修复',
+          status: 'needs_you',
+          lastEventId: 'e964',
+          questionEventId: 'e963',
+          questionGist: '请拍板 4 项问题',
+          questionText: '请拍板 4 项问题',
+          decisions: [
+            { question: '问题 1?', multi: false, answered: false, replies: [{ label: '仅 WAO 内', recommended: true }] },
+            { question: '问题 2?', multi: false, answered: false, replies: [{ label: '微胶囊', recommended: true }] },
+            { question: '问题 3?', multi: false, answered: false, replies: [{ label: '自动退场', recommended: true }] },
+            { question: '问题 4?', multi: false, answered: false, replies: [{ label: '旗舰精雕', recommended: true }] },
+          ],
+          lastActivityAt: Date.now() - 60_000,
+          createdAt: Date.now() - 120_000,
+          updatedAt: Date.now() - 60_000,
+          dedupeKey: 'u-remote-79:e963',
+        },
+        {
+          uid: 'u-remote-80',
+          number: 80,
+          botId: 'bot-pd-24h',
+          botName: '产品经理-乔布斯（24h）',
+          serverName: 'Home-Win32G',
+          environment: 'env-home-win',
+          title: '部分已答多问项',
+          status: 'needs_you',
+          lastEventId: 'e10',
+          questionEventId: 'e9',
+          questionGist: '待继续回答',
+          questionText: '待继续回答',
+          decisions: [
+            { question: '已答问题 1?', multi: false, answered: true, replies: [{ label: '已选', recommended: false }] },
+            { question: '未答问题 2?', multi: false, answered: false, replies: [{ label: '推荐方案', recommended: true }] },
+            { question: '未答问题 3?', multi: false, answered: false, replies: [{ label: 'C', recommended: false }] },
+            { question: '未答问题 4?', multi: false, answered: false, replies: [{ label: 'D', recommended: false }] },
+          ],
+          lastActivityAt: Date.now() - 180_000,
+          createdAt: Date.now() - 240_000,
+          updatedAt: Date.now() - 180_000,
+          dedupeKey: 'u-remote-80:e9',
+        },
+      ],
+    } as unknown as OrcaNeedsYouSnapshot
+
+    const wrapper = mount(OrcaNeedsYouPicker, {
+      attachTo: document.body,
+      props: {
+        getSnapshot: vi.fn().mockResolvedValue(snapshot),
+        refresh: vi.fn().mockResolvedValue(snapshot),
+        openItem,
+        hide: vi.fn().mockResolvedValue(true),
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    const rows = wrapper.findAll('.picker-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.get('.row-server').text()).toBe('Home-Win32G')
+    expect(rows[0]!.get('.row-progress').text()).toBe('0/4 问')
+    expect(rows[0]!.get('.row-preview').text()).toContain('问题 1?')
+    expect(rows[0]!.get('.preview-chip.recommended').text()).toContain('仅 WAO 内')
+
+    // 切到第二条（1/4 已答），应跳过已答第 1 题并预览未答第 2 题。
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    await flushPromises()
+    expect(rows[1]!.get('.row-progress').text()).toBe('1/4 问')
+    expect(rows[1]!.get('.row-preview').text()).toContain('未答问题 2?')
+    expect(rows[1]!.get('.preview-chip.recommended').text()).toContain('推荐方案')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await flushPromises()
+    expect(openItem).toHaveBeenCalledWith('bot-pd-24h', 80)
+  })
+
+  it('向后兼容无 serverName 与 answered 字段的旧版单问条目', async () => {
+    const legacy = sampleSnapshot()
+    legacy.items = [legacy.items[0]!]
+    const wrapper = mount(OrcaNeedsYouPicker, {
+      attachTo: document.body,
+      props: {
+        getSnapshot: vi.fn().mockResolvedValue(legacy),
+        refresh: vi.fn().mockResolvedValue(legacy),
+        openItem: vi.fn().mockResolvedValue(true),
+        hide: vi.fn().mockResolvedValue(true),
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.find('.row-server').exists()).toBe(false)
+    expect(wrapper.find('.row-progress').exists()).toBe(false)
+    expect(wrapper.get('.row-preview').text()).toContain('使用哪组快捷键？')
+  })
+})

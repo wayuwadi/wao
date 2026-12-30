@@ -706,6 +706,195 @@ pub(super) fn build_final_prompt(
     out
 }
 
+fn is_valid_environment_label(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 128
+        && !trimmed.starts_with('-')
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch == '/' || ch == '\\')
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedEnvironment {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+pub(crate) fn parse_saved_environments(stdout: &str) -> Vec<SavedEnvironment> {
+    let Ok(root) = serde_json::from_str::<Value>(stdout) else {
+        return Vec::new();
+    };
+    if root["ok"].as_bool() != Some(true) {
+        return Vec::new();
+    }
+    let Some(items) = root["result"]["environments"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in items {
+        let Some(id) = entry["id"].as_str().map(str::trim) else {
+            continue;
+        };
+        let Some(name) = entry["name"].as_str().map(str::trim) else {
+            continue;
+        };
+        if !is_valid_environment(id)
+            || !is_valid_environment_label(name)
+            || !seen.insert(id.to_owned())
+        {
+            continue;
+        }
+        out.push(SavedEnvironment {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
+    }
+    out
+}
+
+fn is_local_server_marker(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower == "local" || lower == "this machine"
+}
+
+/// 从 `orca bot list` 单条 Bot 对象提取远端配对服务器 `(selector, display_name)`。
+/// 刻意排除 `onClient` / `clientName` / `clientId` / `peer*` 等反向客户端标记。
+pub(crate) fn extract_bot_remote_server(bot: &Value) -> Option<(String, String)> {
+    let obj = bot.as_object()?;
+    if let Some(server) = obj.get("server") {
+        if let Some(s) = server.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if !is_local_server_marker(s) {
+                return Some((s.to_owned(), s.to_owned()));
+            }
+        } else if let Some(srv_obj) = server.as_object() {
+            let selector = ["on", "id", "environment", "name"]
+                .into_iter()
+                .find_map(|k| {
+                    srv_obj
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !is_local_server_marker(s))
+                });
+            let display = ["name", "on", "id", "environment"]
+                .into_iter()
+                .find_map(|k| {
+                    srv_obj
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !is_local_server_marker(s))
+                });
+            if let Some(sel) = selector {
+                return Some((sel.to_owned(), display.unwrap_or(sel).to_owned()));
+            }
+        }
+    }
+    const SERVER_KEYS: &[&str] = &[
+        "on",
+        "pairedServer",
+        "paired_server",
+        "remoteServer",
+        "remote_server",
+        "serverName",
+        "server_name",
+        "serverId",
+        "server_id",
+        "pairedHost",
+        "paired_host",
+        "remoteHost",
+        "remote_host",
+        "environment",
+    ];
+    for key in SERVER_KEYS {
+        if let Some(s) = obj
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_local_server_marker(s))
+        {
+            return Some((s.to_owned(), s.to_owned()));
+        }
+    }
+    if let Some(host) = obj.get("host") {
+        if let Some(s) = host
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_local_server_marker(s))
+        {
+            return Some((s.to_owned(), s.to_owned()));
+        } else if let Some(host_obj) = host.as_object() {
+            let kind = host_obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !kind.is_empty() && !kind.eq_ignore_ascii_case("local") {
+                let selector = ["environment", "id", "name"].into_iter().find_map(|k| {
+                    host_obj
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !is_local_server_marker(s))
+                });
+                let display = ["name", "id", "environment"].into_iter().find_map(|k| {
+                    host_obj
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !is_local_server_marker(s))
+                });
+                if let Some(sel) = selector {
+                    return Some((sel.to_owned(), display.unwrap_or(sel).to_owned()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 将配对服务器名称或 ID 解析为稳定的 CLI `--environment` 选择器与展示名。
+pub(crate) fn resolve_environment_selector(
+    raw_selector: &str,
+    display_name: &str,
+    saved_envs: &[SavedEnvironment],
+) -> Option<(String, String)> {
+    let sel = raw_selector.trim();
+    let disp = display_name.trim();
+    if sel.is_empty() || is_local_server_marker(sel) {
+        return None;
+    }
+    if let Some(found) = saved_envs.iter().find(|env| env.id == sel) {
+        return Some((found.id.clone(), found.name.clone()));
+    }
+    if let Some(found) = saved_envs.iter().find(|env| env.name == sel) {
+        return Some((found.id.clone(), found.name.clone()));
+    }
+    if !disp.is_empty() {
+        if let Some(found) = saved_envs.iter().find(|env| env.name == disp) {
+            return Some((found.id.clone(), found.name.clone()));
+        }
+    }
+    if let Some(found) = saved_envs.iter().find(|env| {
+        env.name.eq_ignore_ascii_case(sel)
+            || (!disp.is_empty() && env.name.eq_ignore_ascii_case(disp))
+    }) {
+        return Some((found.id.clone(), found.name.clone()));
+    }
+    if is_valid_environment_label(sel) {
+        let label = if !disp.is_empty() && is_valid_environment_label(disp) {
+            disp
+        } else {
+            sel
+        };
+        return Some((sel.to_owned(), label.to_owned()));
+    }
+    None
+}
+
 pub(crate) fn is_remote_bot_entry(bot: &Value) -> bool {
     let Some(obj) = bot.as_object() else {
         return true;
@@ -1648,39 +1837,51 @@ pub(crate) fn match_bot_from_list(
     bot_id: Option<&str>,
     bot_name: Option<&str>,
 ) -> Option<(String, String)> {
-    let valid_bots: Vec<(&str, &str)> = bots
+    match_bot_entry_from_list(bots, bot_id, bot_name).map(|(id, name, _)| (id, name))
+}
+
+fn match_bot_entry_from_list(
+    bots: &[Value],
+    bot_id: Option<&str>,
+    bot_name: Option<&str>,
+) -> Option<(String, String, Option<String>)> {
+    let valid_bots: Vec<(&str, &str, &Value)> = bots
         .iter()
         .filter_map(|bot| {
             let id = bot["id"].as_str()?.trim();
             let name = bot["name"].as_str()?.trim();
-            (is_valid_bot_id(id) && is_valid_bot_name(name)).then_some((id, name))
+            (is_valid_bot_id(id) && is_valid_bot_name(name)).then_some((id, name, bot))
         })
         .collect();
 
+    let to_tuple = |(id, name, bot): &(&str, &str, &Value)| {
+        let remote_env = extract_bot_remote_server(bot).map(|(sel, _)| sel);
+        ((*id).to_owned(), (*name).to_owned(), remote_env)
+    };
+
     if let Some(target_id) = bot_id {
-        if let Some((id, name)) = valid_bots.iter().find(|(id, _)| *id == target_id) {
-            return Some(((*id).to_owned(), (*name).to_owned()));
+        if let Some(found) = valid_bots.iter().find(|(id, _, _)| *id == target_id) {
+            return Some(to_tuple(found));
         }
     }
     if let Some(target_name) = bot_name {
-        if let Some((id, name)) = valid_bots.iter().find(|(_, name)| *name == target_name) {
-            return Some(((*id).to_owned(), (*name).to_owned()));
+        if let Some(found) = valid_bots.iter().find(|(_, name, _)| *name == target_name) {
+            return Some(to_tuple(found));
         }
         let target_lower = target_name.to_lowercase();
-        if let Some((id, name)) = valid_bots
+        if let Some(found) = valid_bots
             .iter()
-            .find(|(_, name)| name.to_lowercase() == target_lower)
+            .find(|(_, name, _)| name.to_lowercase() == target_lower)
         {
-            return Some(((*id).to_owned(), (*name).to_owned()));
+            return Some(to_tuple(found));
         }
         if target_name.chars().count() >= 12 {
-            let prefix_matches: Vec<&(&str, &str)> = valid_bots
+            let prefix_matches: Vec<&(&str, &str, &Value)> = valid_bots
                 .iter()
-                .filter(|(_, name)| name.starts_with(target_name))
+                .filter(|(_, name, _)| name.starts_with(target_name))
                 .collect();
             if prefix_matches.len() == 1 {
-                let (id, name) = prefix_matches[0];
-                return Some(((*id).to_owned(), (*name).to_owned()));
+                return Some(to_tuple(prefix_matches[0]));
             }
         }
     }
@@ -1878,11 +2079,24 @@ where
 
     if resolved_name.is_none() {
         let bots = list_bots_with_runner(&mut run_cli, &target.environment)?;
-        let matched = match_bot_from_list(&bots, resolved_id.as_deref(), None);
+        let matched = match_bot_entry_from_list(&bots, resolved_id.as_deref(), None);
         cached_bots = Some(bots);
-        if let Some((id, name)) = matched {
-            resolved_id = Some(id);
-            resolved_name = Some(name);
+        if let Some((id, name, remote_env)) = matched {
+            resolved_id = Some(id.clone());
+            resolved_name = Some(name.clone());
+            if target.environment == "local" {
+                if let Some(env_sel) = remote_env {
+                    if let Some(cid) = target.chat_id.as_deref() {
+                        if try_open_bot_chat(&mut run_cli, &env_sel, &name, cid).is_ok() {
+                            return Ok(OpenBotOutcome::OpenedChat {
+                                bot_name: name,
+                                chat_id: cid.to_owned(),
+                            });
+                        }
+                    }
+                    return Ok(OpenBotOutcome::FallbackDeepLink { bot_id: id });
+                }
+            }
         } else {
             return Err("未在 Orca 中找到对应机器人，可能已被删除或尚未启动。".into());
         }
@@ -1911,11 +2125,24 @@ where
                     Err(_) => return Err(first_err.into()),
                 },
             };
-            let Some((matched_id, matched_name)) =
-                match_bot_from_list(&bots, resolved_id.as_deref(), Some(&current_name))
+            let Some((matched_id, matched_name, remote_env)) =
+                match_bot_entry_from_list(&bots, resolved_id.as_deref(), Some(&current_name))
             else {
                 return Err(format!("未在 Orca 中找到机器人「{current_name}」，请确认该机器人存在。").into());
             };
+            if target.environment == "local" {
+                if let Some(env_sel) = remote_env {
+                    if let Some(cid) = target.chat_id.as_deref() {
+                        if try_open_bot_chat(&mut run_cli, &env_sel, &matched_name, cid).is_ok() {
+                            return Ok(OpenBotOutcome::OpenedChat {
+                                bot_name: matched_name,
+                                chat_id: cid.to_owned(),
+                            });
+                        }
+                    }
+                    return Ok(OpenBotOutcome::FallbackDeepLink { bot_id: matched_id });
+                }
+            }
             resolved_id = Some(matched_id);
             if matched_name != current_name {
                 current_name = matched_name;
@@ -3098,5 +3325,160 @@ mod tests {
             { "id": "new-chat-b", "home": false, "closed": false }
         ]));
         assert!(two_new["chatId"].is_null());
+    }
+
+    #[test]
+    fn parse_saved_environments_and_extract_bot_remote_server_handle_live_shapes() {
+        let env_stdout = json!({
+            "ok": true,
+            "result": {
+                "environments": [
+                    { "id": "env-home-win", "name": "Home-Win32G" },
+                    { "id": "env-with-space", "name": "Office PC" },
+                    { "id": "env-home-win", "name": "Duplicate" },
+                    { "id": "--bad", "name": "Bad" }
+                ]
+            }
+        })
+        .to_string();
+        let envs = parse_saved_environments(&env_stdout);
+        assert_eq!(
+            envs,
+            vec![
+                SavedEnvironment {
+                    id: "env-home-win".to_owned(),
+                    name: "Home-Win32G".to_owned(),
+                },
+                SavedEnvironment {
+                    id: "env-with-space".to_owned(),
+                    name: "Office PC".to_owned(),
+                },
+            ]
+        );
+
+        let paired = json!({
+            "id": "bot-pd-24h",
+            "name": "产品经理-乔布斯（24h）",
+            "server": { "name": "Home-Win32G", "on": "Home-Win32G" }
+        });
+        assert_eq!(
+            extract_bot_remote_server(&paired),
+            Some(("Home-Win32G".to_owned(), "Home-Win32G".to_owned()))
+        );
+        assert_eq!(
+            resolve_environment_selector("Home-Win32G", "Home-Win32G", &envs),
+            Some(("env-home-win".to_owned(), "Home-Win32G".to_owned()))
+        );
+        assert_eq!(
+            resolve_environment_selector("Office PC", "Office PC", &envs),
+            Some(("env-with-space".to_owned(), "Office PC".to_owned()))
+        );
+        assert_eq!(
+            resolve_environment_selector("Unlisted-Win", "Unlisted-Win", &envs),
+            Some(("Unlisted-Win".to_owned(), "Unlisted-Win".to_owned()))
+        );
+
+        let local_bot = json!({
+            "id": "bot-local",
+            "name": "WAO-研发负责人（Mac）",
+            "chats": { "home": true, "count": 1 }
+        });
+        assert_eq!(extract_bot_remote_server(&local_bot), None);
+
+        let client_bot = json!({
+            "id": "bot-client",
+            "name": "反向客户端",
+            "onClient": "Windows1"
+        });
+        assert!(is_remote_bot_entry(&client_bot));
+        assert_eq!(extract_bot_remote_server(&client_bot), None);
+    }
+
+    #[test]
+    fn open_bot_chat_handles_paired_remote_bot_when_environment_defaults_to_local() {
+        // 1. botId-only pointing to a paired remote bot falls back to deep link without querying local chats.
+        let target = parse_open_bot_target(&json!({ "botId": "bot-pd-24h" })).unwrap();
+        let mut seen = Vec::new();
+        let outcome = open_bot_chat_with_runner(&target, |args, _| {
+            seen.push(args.to_vec());
+            Ok(CommandOutput {
+                success: true,
+                stdout: json!({
+                    "ok": true,
+                    "result": {
+                        "bots": [{
+                            "id": "bot-pd-24h",
+                            "name": "产品经理-乔布斯（24h）",
+                            "server": { "name": "Home-Win32G", "on": "Home-Win32G" }
+                        }]
+                    }
+                })
+                .to_string(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            outcome,
+            OpenBotOutcome::FallbackDeepLink {
+                bot_id: "bot-pd-24h".to_owned(),
+            }
+        );
+        assert_eq!(seen.len(), 1);
+
+        // 2. botName + chatId pointing to a paired remote bot retries chats open against remote server.
+        let with_chat = parse_open_bot_target(&json!({
+            "botId": "bot-pd-24h",
+            "botName": "产品经理-乔布斯（24h）",
+            "chatId": "chat-remote-1"
+        }))
+        .unwrap();
+        let mut calls = Vec::new();
+        let opened = open_bot_chat_with_runner(&with_chat, |args, _| {
+            calls.push(args.to_vec());
+            if args.get(1).map(String::as_str) == Some("list") {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({
+                        "ok": true,
+                        "result": {
+                            "bots": [{
+                                "id": "bot-pd-24h",
+                                "name": "产品经理-乔布斯（24h）",
+                                "server": { "name": "Home-Win32G", "on": "Home-Win32G" }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                });
+            }
+            let env_pos = args.iter().position(|a| a == "--environment").unwrap();
+            if args.get(2).map(String::as_str) == Some("open") && args[env_pos + 1] == "Home-Win32G"
+            {
+                return Ok(CommandOutput {
+                    success: true,
+                    stdout: json!({ "ok": true }).to_string(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(CommandOutput {
+                success: false,
+                stdout: json!({ "ok": false, "error": { "message": "No bot named 产品经理-乔布斯（24h）" } }).to_string(),
+                stderr: String::new(),
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            opened,
+            OpenBotOutcome::OpenedChat {
+                bot_name: "产品经理-乔布斯（24h）".to_owned(),
+                chat_id: "chat-remote-1".to_owned(),
+            }
+        );
+        assert!(calls.iter().any(|c| {
+            c.windows(2).any(|w| w == ["--environment", "Home-Win32G"])
+                && c.get(2).map(String::as_str) == Some("open")
+        }));
     }
 }
