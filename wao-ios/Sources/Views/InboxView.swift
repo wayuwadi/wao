@@ -96,8 +96,13 @@ struct InboxView: View {
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("roomTypingPreview-\(room.id)")
                         } else {
-                            Text(showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容"))
-                                .lineLimit(1).foregroundStyle(.secondary).font(.subheadline)
+                            let preview = showPreview ? room.previewText : (room.unread > 0 ? "有新消息" : "已隐藏消息内容")
+                            let isActiveCall = showPreview && DirectCallPresentation.isActivePreview(preview)
+                            Text(preview)
+                                .lineLimit(1)
+                                .font(.subheadline.weight(isActiveCall ? .medium : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(isActiveCall ? DirectCallBubblePalette.activePreviewInk : Color.secondary)
                         }
                         Spacer()
                         if room.unread > 0 {

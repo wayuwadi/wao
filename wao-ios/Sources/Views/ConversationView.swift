@@ -487,7 +487,7 @@ struct ConversationView: View {
             while !Task.isCancelled {
                 let changed = await refresh()
                 unchangedRounds = changed ? 0 : unchangedRounds + 1
-                let delay = hasActiveOrcaTwin
+                let delay = (hasActiveOrcaTwin || hasActiveDirectCall)
                     ? 2.0
                     : PollingBackoff.conversationSeconds(unchangedRounds: unchangedRounds)
                 try? await Task.sleep(for: .seconds(delay))
@@ -555,6 +555,8 @@ struct ConversationView: View {
                     space.storeTimeline(timeline, in: chat.id)
                     handleRemovedMessages(removed)
                 }
+            } else if timeline.applyMessageUpdate(event) {
+                space.storeTimeline(timeline, in: chat.id)
             }
             latestPageEtag = nil
             if loading { refreshRequested = true }
@@ -698,24 +700,16 @@ struct ConversationView: View {
         }
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 16) {
-                    if timeline.hasEarlier {
-                        Button {
-                            Task { await refresh(earlier: true) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if loadingEarlier { ProgressView().controlSize(.small) }
-                                Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
-                            }
+                Group {
+                    if timeline.messages.count <= 30 {
+                        VStack(spacing: 16) {
+                            historyRows(current: current, botVersions: botVersions, grouped: grouped)
                         }
-                        .font(.footnote).disabled(loading)
+                    } else {
+                        LazyVStack(spacing: 16) {
+                            historyRows(current: current, botVersions: botVersions, grouped: grouped)
+                        }
                     }
-                    ForEach(timeline.messages) { message in
-                        if let rows = grouped[message.seq] { pendingRows(rows) }
-                        messageBubbleRow(message, current: current, botVersions: botVersions)
-                    }
-                    pendingRows(grouped[nil] ?? [])
-                    Color.clear.frame(height: 2).id("end")
                 }
                 // Lazy rows can appear and disappear during a keyboard relayout.
                 // Read the viewport instead of changing state from row lifecycle callbacks.
@@ -723,7 +717,7 @@ struct ConversationView: View {
                     guard let viewport = content.bounds(of: .scrollView) else { return false }
                     return viewport.maxY >= content.size.height - 1
                 } action: { atEnd = $0 }
-                .padding(.horizontal, 16).padding(.top, 12)
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 12)
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
@@ -761,6 +755,8 @@ struct ConversationView: View {
                     proxy.scrollTo("end", anchor: .bottom)
                     try? await Task.sleep(for: .milliseconds(250))
                     proxy.scrollTo("end", anchor: .bottom)
+                    try? await Task.sleep(for: .milliseconds(350))
+                    proxy.scrollTo("end", anchor: .bottom)
                 }
             }
             .onChange(of: scrollID) {
@@ -771,6 +767,31 @@ struct ConversationView: View {
                 if activeMention != nil { jump += 1 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func historyRows(
+        current: ChatStatus,
+        botVersions: [String: Int],
+        grouped: [Int?: [OutgoingMessage]]
+    ) -> some View {
+        if timeline.hasEarlier {
+            Button {
+                Task { await refresh(earlier: true) }
+            } label: {
+                HStack(spacing: 6) {
+                    if loadingEarlier { ProgressView().controlSize(.small) }
+                    Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
+                }
+            }
+            .font(.footnote).disabled(loading)
+        }
+        ForEach(timeline.messages) { message in
+            if let rows = grouped[message.seq] { pendingRows(rows) }
+            messageBubbleRow(message, current: current, botVersions: botVersions)
+        }
+        pendingRows(grouped[nil] ?? [])
+        Color.clear.frame(height: 2).id("end")
     }
 
     private func handle(_ action: MessageBubble.Action, message: Message) {
@@ -869,7 +890,7 @@ struct ConversationView: View {
             guard let copyKind = item.copyKind else { return }
             switch copyKind {
             case .text:
-                ChatMessageClipboard.copyText(message.body)
+                ChatMessageClipboard.copyText(message.copyableText)
                 showToast("已复制文字")
             case .plainTextStripped:
                 ChatMessageClipboard.copyPlainText(for: message)
@@ -920,7 +941,7 @@ struct ConversationView: View {
             handle(.select, message: message)
         case .aiExplain:
             scheduleAfterActionSheet {
-                aiLookupInput = AiLookupInitialInput.fromChatMessage(message.body)
+                aiLookupInput = AiLookupInitialInput.fromChatMessage(message.copyableText)
             }
         case .collect:
             actionTarget = nil
@@ -1306,6 +1327,12 @@ struct ConversationView: View {
     private var hasActiveOrcaTwin: Bool {
         timeline.messages.contains { msg in
             !msg.recalled && msg.isOrcaTwinMessage && (msg.meta?.isActiveStatus == true)
+        }
+    }
+
+    private var hasActiveDirectCall: Bool {
+        timeline.messages.contains { msg in
+            !msg.recalled && msg.directCallRecord?.status == .active
         }
     }
 

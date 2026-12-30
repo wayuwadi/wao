@@ -283,6 +283,7 @@ struct Room: Identifiable, Codable, Equatable {
 
     var previewText: String {
         guard let value = preview?.trimmed, !value.isEmpty else { return "暂无消息" }
+        if let callPreview = DirectCallPresentation.sanitizePreviewText(value) { return callPreview }
         if value.hasPrefix("video-") && value.hasSuffix(".mp4") { return "[视频]" }
         if value.hasPrefix("voice-") && value.hasSuffix("s.m4a") { return "[语音]" }
         if value.hasPrefix("语音-") && ["m4a","webm","ogg","mp4","mpeg"].contains((value as NSString).pathExtension) { return "[语音]" }
@@ -320,16 +321,43 @@ struct Message: Identifiable, Codable, Equatable {
         case seq, senderId, author, body, createdAt, richBody
         case quote, quoteAuthor, quoteFileName, fileName, mediaType, nonce
         case recalled, revision, taskCommentMention, replySeq, meta, quoteDeleted
+        case metaJson, meta_json
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(seq, forKey: .seq)
+        try container.encode(senderId, forKey: .senderId)
+        try container.encode(author, forKey: .author)
+        try container.encode(body, forKey: .body)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(richBody, forKey: .richBody)
+        try container.encodeIfPresent(quote, forKey: .quote)
+        try container.encodeIfPresent(quoteAuthor, forKey: .quoteAuthor)
+        try container.encodeIfPresent(quoteFileName, forKey: .quoteFileName)
+        try container.encodeIfPresent(fileName, forKey: .fileName)
+        try container.encodeIfPresent(mediaType, forKey: .mediaType)
+        try container.encodeIfPresent(nonce, forKey: .nonce)
+        try container.encode(recalled, forKey: .recalled)
+        try container.encode(revision, forKey: .revision)
+        try container.encodeIfPresent(taskCommentMention, forKey: .taskCommentMention)
+        try container.encodeIfPresent(replySeq, forKey: .replySeq)
+        try container.encodeIfPresent(meta, forKey: .meta)
+        try container.encodeIfPresent(quoteDeleted, forKey: .quoteDeleted)
     }
 
     var id: Int { seq }
     var isQuoteDeleted: Bool { quoteDeleted == true }
     var isOrcaTwinMessage: Bool { meta?.kind == "orca_twin" }
     var isOrcaTwinNotice: Bool { meta?.kind == "orca_twin_notice" }
+    var directCallRecord: DirectCallRecord? { meta?.directCallRecord() }
+    var isDirectCallMessage: Bool { directCallRecord != nil }
+    var copyableText: String { directCallRecord?.copyText ?? body }
     var weReadQuotePayload: WeReadQuoteCardPayload? { meta?.weReadQuotePayload(fallbackBody: body) }
     var isWeReadQuoteMessage: Bool { weReadQuotePayload != nil }
     var summary: String {
         if recalled { return "消息已撤回" }
+        if let call = directCallRecord { return call.previewText }
         if !body.isEmpty { return body }
         if let quote = weReadQuotePayload {
             return "《\(quote.bookTitle)》\(quote.quote)"
@@ -344,14 +372,33 @@ struct Message: Identifiable, Codable, Equatable {
         guard let rawContent = [quote, quoteFileName].compactMap({ $0?.trimmed }).first(where: { !$0.isEmpty }) else {
             return nil
         }
-        let stripped = ChatRichTextMarkdown.stripForPreview(rawContent)
-        let content = stripped.isEmpty ? rawContent : stripped
+        let content: String
+        if let callPreview = DirectCallPresentation.sanitizePreviewText(rawContent) {
+            content = callPreview
+        } else {
+            let stripped = ChatRichTextMarkdown.stripForPreview(rawContent)
+            content = stripped.isEmpty ? rawContent : stripped
+        }
         guard let author = quoteAuthor?.trimmed, !author.isEmpty else { return content }
         return "\(author) · \(content)"
     }
 }
 
 extension Message {
+    private static func decodeMeta(from container: KeyedDecodingContainer<CodingKeys>) -> MessageMeta? {
+        for key in [CodingKeys.meta, CodingKeys.metaJson, CodingKeys.meta_json] {
+            if let direct = try? container.decodeIfPresent(MessageMeta.self, forKey: key) {
+                return direct
+            }
+            if let rawString = try? container.decodeIfPresent(String.self, forKey: key),
+               let data = rawString.trimmed.data(using: .utf8),
+               let parsed = try? JSONDecoder().decode(MessageMeta.self, from: data) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         seq = try container.decode(Int.self, forKey: .seq)
@@ -370,7 +417,7 @@ extension Message {
         revision = try container.decode(Int.self, forKey: .revision)
         taskCommentMention = (try? container.decodeIfPresent(Bool.self, forKey: .taskCommentMention)) ?? nil
         replySeq = (try? container.decodeIfPresent(Int.self, forKey: .replySeq)) ?? nil
-        meta = (try? container.decodeIfPresent(MessageMeta.self, forKey: .meta)) ?? nil
+        meta = Self.decodeMeta(from: container)
         quoteDeleted = (try? container.decodeIfPresent(Bool.self, forKey: .quoteDeleted)) ?? nil
     }
 }
@@ -599,6 +646,40 @@ struct Timeline: Codable, Equatable {
             }
             conversions[seq] = current
         }
+    }
+
+    @discardableResult
+    mutating func applyMessageUpdate(_ event: APIClient.ConversationEvent) -> Bool {
+        guard event.kind == .messageUpdated,
+              event.updatedBody != nil || event.updatedMeta != nil else {
+            return false
+        }
+        var changed = false
+        for seq in event.seqs {
+            guard let index = messages.firstIndex(where: { $0.seq == seq }) else { continue }
+            if let incomingRev = event.revision, incomingRev < messages[index].revision {
+                continue
+            }
+            var updated = messages[index]
+            if let newBody = event.updatedBody {
+                updated.body = newBody
+            }
+            if let newMeta = event.updatedMeta {
+                updated.meta = newMeta
+            }
+            if let incomingRev = event.revision {
+                updated.revision = max(updated.revision, incomingRev)
+            }
+            if updated != messages[index] {
+                messages[index] = updated
+                changed = true
+                let refreshedQuote = OrcaTwinPresentation.cleanQuotePreview(for: updated, maxLength: 120)
+                for i in messages.indices where messages[i].replySeq == seq {
+                    messages[i].quote = refreshedQuote
+                }
+            }
+        }
+        return changed
     }
 
     mutating func setReaction(_ value: Reaction, active: Bool) {

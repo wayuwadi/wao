@@ -296,6 +296,177 @@ struct MessageMeta: Codable, Equatable {
     var chapterTitle: String? = nil
     var quote: String? = nil
     var thought: String? = nil
+    // direct-call-v1 structured fields
+    var version: Int? = nil
+    var callId: String? = nil
+    var mode: String? = nil
+    var status: String? = nil
+    var startedAt: Int64? = nil
+    var endedAt: Int64? = nil
+    var durationSec: Int? = nil
+    var peerJoined: Bool? = nil
+    var initiatorId: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, state, dispatchId, groupBotId, orcaBotId, botName
+        case ownerMemberId, requesterId, requesterName, targetSeq
+        case autoFollowup, cancellable, retryable, nodeLabel, expiresAt
+        case resultChatId, charCount, collapsible, cardTitle, cardSummary
+        case redacted, errorCode, errorMessage
+        case bookId, bookTitle, chapterTitle, quote, thought
+        case version, callId, mode, status, startedAt, endedAt
+        case durationSec, peerJoined, initiatorId
+    }
+
+    init(
+        kind: String? = nil,
+        state: OrcaTwinMessageState? = nil,
+        dispatchId: String? = nil,
+        groupBotId: String? = nil,
+        orcaBotId: String? = nil,
+        botName: String? = nil,
+        ownerMemberId: String? = nil,
+        requesterId: String? = nil,
+        requesterName: String? = nil,
+        targetSeq: Int? = nil,
+        autoFollowup: Bool? = nil,
+        cancellable: Bool? = nil,
+        retryable: Bool? = nil,
+        nodeLabel: String? = nil,
+        expiresAt: String? = nil,
+        resultChatId: String? = nil,
+        charCount: Int? = nil,
+        collapsible: Bool? = nil,
+        cardTitle: String? = nil,
+        cardSummary: String? = nil,
+        redacted: Bool? = nil,
+        errorCode: String? = nil,
+        errorMessage: String? = nil,
+        bookId: String? = nil,
+        bookTitle: String? = nil,
+        chapterTitle: String? = nil,
+        quote: String? = nil,
+        thought: String? = nil,
+        version: Int? = nil,
+        callId: String? = nil,
+        mode: String? = nil,
+        status: String? = nil,
+        startedAt: Int64? = nil,
+        endedAt: Int64? = nil,
+        durationSec: Int? = nil,
+        peerJoined: Bool? = nil,
+        initiatorId: String? = nil
+    ) {
+        self.kind = kind
+        self.state = state
+        self.dispatchId = dispatchId
+        self.groupBotId = groupBotId
+        self.orcaBotId = orcaBotId
+        self.botName = botName
+        self.ownerMemberId = ownerMemberId
+        self.requesterId = requesterId
+        self.requesterName = requesterName
+        self.targetSeq = targetSeq
+        self.autoFollowup = autoFollowup
+        self.cancellable = cancellable
+        self.retryable = retryable
+        self.nodeLabel = nodeLabel
+        self.expiresAt = expiresAt
+        self.resultChatId = resultChatId
+        self.charCount = charCount
+        self.collapsible = collapsible
+        self.cardTitle = cardTitle
+        self.cardSummary = cardSummary
+        self.redacted = redacted
+        self.errorCode = errorCode
+        self.errorMessage = errorMessage
+        self.bookId = bookId
+        self.bookTitle = bookTitle
+        self.chapterTitle = chapterTitle
+        self.quote = quote
+        self.thought = thought
+        self.version = version
+        self.callId = callId
+        self.mode = mode
+        self.status = status
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.durationSec = durationSec
+        self.peerJoined = peerJoined
+        self.initiatorId = initiatorId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? nil
+        state = (try? c.decodeIfPresent(OrcaTwinMessageState.self, forKey: .state)) ?? nil
+        dispatchId = (try? c.decodeIfPresent(String.self, forKey: .dispatchId)) ?? nil
+        groupBotId = (try? c.decodeIfPresent(String.self, forKey: .groupBotId)) ?? nil
+        orcaBotId = (try? c.decodeIfPresent(String.self, forKey: .orcaBotId)) ?? nil
+        botName = (try? c.decodeIfPresent(String.self, forKey: .botName)) ?? nil
+        ownerMemberId = (try? c.decodeIfPresent(String.self, forKey: .ownerMemberId)) ?? nil
+        requesterId = (try? c.decodeIfPresent(String.self, forKey: .requesterId)) ?? nil
+        requesterName = (try? c.decodeIfPresent(String.self, forKey: .requesterName)) ?? nil
+        targetSeq = (try? c.decodeIfPresent(Int.self, forKey: .targetSeq)) ?? nil
+        autoFollowup = (try? c.decodeIfPresent(Bool.self, forKey: .autoFollowup)) ?? nil
+        cancellable = (try? c.decodeIfPresent(Bool.self, forKey: .cancellable)) ?? nil
+        retryable = (try? c.decodeIfPresent(Bool.self, forKey: .retryable)) ?? nil
+        nodeLabel = (try? c.decodeIfPresent(String.self, forKey: .nodeLabel)) ?? nil
+        expiresAt = (try? c.decodeIfPresent(String.self, forKey: .expiresAt)) ?? nil
+        resultChatId = (try? c.decodeIfPresent(String.self, forKey: .resultChatId)) ?? nil
+        charCount = (try? c.decodeIfPresent(Int.self, forKey: .charCount)) ?? nil
+        collapsible = (try? c.decodeIfPresent(Bool.self, forKey: .collapsible)) ?? nil
+        cardTitle = (try? c.decodeIfPresent(String.self, forKey: .cardTitle)) ?? nil
+        cardSummary = (try? c.decodeIfPresent(String.self, forKey: .cardSummary)) ?? nil
+        redacted = (try? c.decodeIfPresent(Bool.self, forKey: .redacted)) ?? nil
+        errorCode = (try? c.decodeIfPresent(String.self, forKey: .errorCode)) ?? nil
+        errorMessage = (try? c.decodeIfPresent(String.self, forKey: .errorMessage)) ?? nil
+        bookId = (try? c.decodeIfPresent(String.self, forKey: .bookId)) ?? nil
+        bookTitle = (try? c.decodeIfPresent(String.self, forKey: .bookTitle)) ?? nil
+        chapterTitle = (try? c.decodeIfPresent(String.self, forKey: .chapterTitle)) ?? nil
+        quote = (try? c.decodeIfPresent(String.self, forKey: .quote)) ?? nil
+        thought = (try? c.decodeIfPresent(String.self, forKey: .thought)) ?? nil
+        version = Self.decodeFlexibleInt(c, forKey: .version)
+        callId = (try? c.decodeIfPresent(String.self, forKey: .callId)) ?? nil
+        mode = (try? c.decodeIfPresent(String.self, forKey: .mode)) ?? nil
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil
+        startedAt = Self.decodeFlexibleInt64(c, forKey: .startedAt)
+        endedAt = Self.decodeFlexibleInt64(c, forKey: .endedAt)
+        durationSec = Self.decodeFlexibleInt(c, forKey: .durationSec)
+        peerJoined = Self.decodeFlexibleBool(c, forKey: .peerJoined)
+        initiatorId = (try? c.decodeIfPresent(String.self, forKey: .initiatorId)) ?? nil
+    }
+
+    private static func decodeFlexibleInt(_ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Int? {
+        if let v = try? c.decodeIfPresent(Int.self, forKey: key) { return v }
+        if let v = try? c.decodeIfPresent(Double.self, forKey: key), v.isFinite { return Int(v) }
+        if let raw = try? c.decodeIfPresent(String.self, forKey: key), let v = Int(raw.trimmed) { return v }
+        return nil
+    }
+
+    private static func decodeFlexibleInt64(_ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Int64? {
+        if let v = try? c.decodeIfPresent(Int64.self, forKey: key) { return v }
+        if let v = try? c.decodeIfPresent(Double.self, forKey: key), v.isFinite { return Int64(v) }
+        if let raw = try? c.decodeIfPresent(String.self, forKey: key), let v = Int64(raw.trimmed) { return v }
+        return nil
+    }
+
+    private static func decodeFlexibleBool(_ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys) -> Bool? {
+        if let v = try? c.decodeIfPresent(Bool.self, forKey: key) { return v }
+        if let v = try? c.decodeIfPresent(Int.self, forKey: key) { return v != 0 }
+        if let raw = try? c.decodeIfPresent(String.self, forKey: key) {
+            switch raw.trimmed.lowercased() {
+            case "true", "1", "yes": return true
+            case "false", "0", "no": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    func directCallRecord() -> DirectCallRecord? {
+        DirectCallRecord(meta: self)
+    }
 
     var resolvedState: OrcaTwinMessageState { state ?? .succeeded }
 
@@ -503,6 +674,9 @@ enum OrcaTwinPresentation {
     }
 
     static func cleanQuotePreview(for message: Message, maxLength: Int = 120) -> String {
+        if let call = message.directCallRecord {
+            return truncate(call.previewText, maxChars: maxLength)
+        }
         if let meta = message.meta, meta.kind == "orca_twin", meta.resolvedState == .succeeded {
             let title = cardTitle(body: message.body, meta: meta)
             if let summary = cardSummary(meta: meta),
@@ -521,6 +695,9 @@ enum OrcaTwinPresentation {
     }
 
     static func cleanEmbeddedQuote(_ raw: String) -> String {
+        if let sanitizedCall = DirectCallPresentation.sanitizePreviewText(raw) {
+            return sanitizedCall
+        }
         let clean = ChatRichTextMarkdown.stripForPreview(raw)
         return clean.isEmpty ? raw.trimmed : clean
     }

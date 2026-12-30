@@ -69,7 +69,7 @@ extension Message {
         ChatRichMedia.editableDraftText(for: self)
     }
     var canEdit: Bool {
-        guard !recalled, taskCommentMention != true, !body.trimmed.isEmpty else { return false }
+        guard !recalled, !isDirectCallMessage, taskCommentMention != true, !body.trimmed.isEmpty else { return false }
         return !(fileName?.hasPrefix("wao-") == true && fileName?.contains("-v1-") == true)
     }
 }

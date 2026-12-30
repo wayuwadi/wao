@@ -617,6 +617,9 @@ actor APIClient {
         let seqs: [Int]
         let action: String?
         let version: Int64?
+        let revision: Int?
+        let updatedBody: String?
+        let updatedMeta: MessageMeta?
         let presenceEvent: PresenceChangedEvent?
         let typingEvent: TypingEvent?
 
@@ -626,6 +629,9 @@ actor APIClient {
             seqs: [Int] = [],
             action: String? = nil,
             version: Int64? = nil,
+            revision: Int? = nil,
+            updatedBody: String? = nil,
+            updatedMeta: MessageMeta? = nil,
             presenceEvent: PresenceChangedEvent? = nil,
             typingEvent: TypingEvent? = nil
         ) {
@@ -634,6 +640,9 @@ actor APIClient {
             self.seqs = seqs
             self.action = action
             self.version = version
+            self.revision = revision
+            self.updatedBody = updatedBody
+            self.updatedMeta = updatedMeta
             self.presenceEvent = presenceEvent
             self.typingEvent = typingEvent
         }
@@ -684,6 +693,38 @@ actor APIClient {
             let seqs: [Int]?
             let action: String?
             let version: Int64?
+            let revision: Int?
+            let body: String?
+            let meta: MessageMeta?
+
+            private enum CodingKeys: String, CodingKey {
+                case roomId, seq, seqs, action, version, revision, body, meta, metaJson, meta_json
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                roomId = (try? c.decodeIfPresent(String.self, forKey: .roomId)) ?? nil
+                seq = (try? c.decodeIfPresent(Int.self, forKey: .seq)) ?? nil
+                seqs = (try? c.decodeIfPresent([Int].self, forKey: .seqs)) ?? nil
+                action = (try? c.decodeIfPresent(String.self, forKey: .action)) ?? nil
+                version = (try? c.decodeIfPresent(Int64.self, forKey: .version)) ?? nil
+                revision = (try? c.decodeIfPresent(Int.self, forKey: .revision)) ?? nil
+                body = (try? c.decodeIfPresent(String.self, forKey: .body)) ?? nil
+                var decodedMeta: MessageMeta? = nil
+                for key in [CodingKeys.meta, CodingKeys.metaJson, CodingKeys.meta_json] {
+                    if let obj = try? c.decodeIfPresent(MessageMeta.self, forKey: key) {
+                        decodedMeta = obj
+                        break
+                    }
+                    if let raw = try? c.decodeIfPresent(String.self, forKey: key),
+                       let rawData = raw.trimmed.data(using: .utf8),
+                       let obj = try? JSONDecoder().decode(MessageMeta.self, from: rawData) {
+                        decodedMeta = obj
+                        break
+                    }
+                }
+                meta = decodedMeta
+            }
         }
         guard let bytes = data.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(RawPayload.self, from: bytes),
@@ -698,7 +739,10 @@ actor APIClient {
             roomId: roomId,
             seqs: valid,
             action: decoded.action,
-            version: decoded.version
+            version: decoded.version,
+            revision: decoded.revision,
+            updatedBody: decoded.body,
+            updatedMeta: decoded.meta
         )
     }
 
