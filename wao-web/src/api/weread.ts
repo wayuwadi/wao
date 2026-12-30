@@ -131,24 +131,24 @@ function unwrap<T>(res: { data: ApiResponse<T> }): T {
 }
 
 export async function fetchWeReadBinding(): Promise<WeReadBinding> {
-  return unwrap(await http.get<ApiResponse<WeReadBinding>>('/weread/binding'))
+  return unwrap(await http.get<ApiResponse<WeReadBinding>>('/api/weread/binding'))
 }
 
 export async function saveWeReadBinding(payload: SaveWeReadBindingPayload): Promise<WeReadBinding> {
-  return unwrap(await http.put<ApiResponse<WeReadBinding>>('/weread/binding', payload))
+  return unwrap(await http.put<ApiResponse<WeReadBinding>>('/api/weread/binding', payload))
 }
 
 export async function deleteWeReadBinding(): Promise<void> {
-  unwrap(await http.delete<ApiResponse<void>>('/weread/binding'))
+  unwrap(await http.delete<ApiResponse<void>>('/api/weread/binding'))
 }
 
 export async function fetchWeReadOverview(refresh = false): Promise<WeReadOverview> {
-  return unwrap(await http.get<ApiResponse<WeReadOverview>>('/weread/overview', { params: { refresh } }))
+  return unwrap(await http.get<ApiResponse<WeReadOverview>>('/api/weread/overview', { params: { refresh } }))
 }
 
 export async function fetchWeReadBookNotes(bookId: string, refresh = false): Promise<WeReadBookNotes> {
   return unwrap(
-    await http.get<ApiResponse<WeReadBookNotes>>(`/weread/books/${encodeURIComponent(bookId)}/notes`, {
+    await http.get<ApiResponse<WeReadBookNotes>>(`/api/weread/books/${encodeURIComponent(bookId)}/notes`, {
       params: { refresh },
     }),
   )
@@ -159,7 +159,7 @@ export async function importToWeRead(
   sourceId: string,
 ): Promise<WeReadImportFileResponse> {
   return unwrap(
-    await http.post<ApiResponse<WeReadImportFileResponse>>('/weread/import-file', {
+    await http.post<ApiResponse<WeReadImportFileResponse>>('/api/weread/import-file', {
       sourceType,
       sourceId,
     }),
@@ -168,12 +168,12 @@ export async function importToWeRead(
 
 export async function fetchWeReadPeerReading(memberId: string): Promise<WeReadPeerReading> {
   return unwrap(
-    await http.get<ApiResponse<WeReadPeerReading>>(`/weread/peer/${encodeURIComponent(memberId)}/reading`),
+    await http.get<ApiResponse<WeReadPeerReading>>(`/api/weread/peer/${encodeURIComponent(memberId)}/reading`),
   )
 }
 
 export async function shareWeReadQuote(payload: ShareWeReadQuotePayload): Promise<ShareWeReadQuoteResponse> {
-  return unwrap(await http.post<ApiResponse<ShareWeReadQuoteResponse>>('/weread/share-quote', payload))
+  return unwrap(await http.post<ApiResponse<ShareWeReadQuoteResponse>>('/api/weread/share-quote', payload))
 }
 
 /** 将阅读时长（秒）格式化为小时小数（如 6.4h）或 Xh Ym。 */

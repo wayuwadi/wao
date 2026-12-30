@@ -9,6 +9,7 @@ import DirectPresencePill from '@/components/chat/DirectPresencePill.vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useWeReadStore } from '@/stores/weread'
+import { http } from '@/api/http'
 import {
   deleteWeReadBinding,
   fetchWeReadBinding,
@@ -379,5 +380,76 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     const ok = await weread.sendToWeRead('doc', 'doc-123')
     expect(ok).toBe(true)
     expect(importToWeRead).toHaveBeenCalledWith('doc', 'doc-123')
+  })
+
+  it('API 路径前缀防回归：全部 8 个微信读书接口均严格以 /api/weread/ 开头', async () => {
+    const actualApi = await vi.importActual<typeof import('@/api/weread')>('@/api/weread')
+    const ok = <T>(data: T) => ({ data: { code: 0, message: 'ok', data, timestamp: 1 } })
+    const requestedUrls: string[] = []
+
+    const getSpy = vi.spyOn(http, 'get').mockImplementation((async (url: string) => {
+      requestedUrls.push(url)
+      return ok({})
+    }) as never)
+    const putSpy = vi.spyOn(http, 'put').mockImplementation((async (url: string) => {
+      requestedUrls.push(url)
+      return ok({})
+    }) as never)
+    const deleteSpy = vi.spyOn(http, 'delete').mockImplementation((async (url: string) => {
+      requestedUrls.push(url)
+      return ok(undefined)
+    }) as never)
+    const postSpy = vi.spyOn(http, 'post').mockImplementation((async (url: string) => {
+      requestedUrls.push(url)
+      return ok({})
+    }) as never)
+
+    try {
+      await actualApi.fetchWeReadBinding()
+      await actualApi.saveWeReadBinding({ apiKey: 'wrk-test-key', shareReadingEnabled: true })
+      await actualApi.deleteWeReadBinding()
+      await actualApi.fetchWeReadOverview(true)
+      await actualApi.fetchWeReadBookNotes('book/1', true)
+      await actualApi.importToWeRead('doc', 'doc-1')
+      await actualApi.fetchWeReadPeerReading('member/2')
+      await actualApi.shareWeReadQuote({
+        roomId: 'room-1',
+        bookId: 'book-1',
+        bookTitle: '纳瓦尔宝典',
+        quote: '判断力是杠杆时代的决定性技能。',
+      })
+
+      expect(getSpy).toHaveBeenNthCalledWith(1, '/api/weread/binding')
+      expect(putSpy).toHaveBeenCalledWith('/api/weread/binding', {
+        apiKey: 'wrk-test-key',
+        shareReadingEnabled: true,
+      })
+      expect(deleteSpy).toHaveBeenCalledWith('/api/weread/binding')
+      expect(getSpy).toHaveBeenNthCalledWith(2, '/api/weread/overview', { params: { refresh: true } })
+      expect(getSpy).toHaveBeenNthCalledWith(3, '/api/weread/books/book%2F1/notes', {
+        params: { refresh: true },
+      })
+      expect(postSpy).toHaveBeenNthCalledWith(1, '/api/weread/import-file', {
+        sourceType: 'doc',
+        sourceId: 'doc-1',
+      })
+      expect(getSpy).toHaveBeenNthCalledWith(4, '/api/weread/peer/member%2F2/reading')
+      expect(postSpy).toHaveBeenNthCalledWith(2, '/api/weread/share-quote', {
+        roomId: 'room-1',
+        bookId: 'book-1',
+        bookTitle: '纳瓦尔宝典',
+        quote: '判断力是杠杆时代的决定性技能。',
+      })
+
+      expect(requestedUrls).toHaveLength(8)
+      for (const url of requestedUrls) {
+        expect(url.startsWith('/api/weread/')).toBe(true)
+      }
+    } finally {
+      getSpy.mockRestore()
+      putSpy.mockRestore()
+      deleteSpy.mockRestore()
+      postSpy.mockRestore()
+    }
   })
 })
