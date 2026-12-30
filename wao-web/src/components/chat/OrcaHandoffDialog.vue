@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isApplePlatform } from '@/utils/platform'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { MessageConversion } from '@/api/conversations'
 import {
@@ -100,16 +101,6 @@ const nodeListboxId = `orca-node-list-${useId()}`
 
 const previewListRef = ref<HTMLElement | null>(null)
 const previewHasMoreBelow = ref(false)
-
-function isApplePlatform(): boolean {
-  if (typeof navigator === 'undefined') return false
-  const platform =
-    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ||
-    navigator.platform ||
-    navigator.userAgent ||
-    ''
-  return /mac|iphone|ipad|ipod/i.test(platform)
-}
 
 const submitShortcutLabel = computed(() => (isApplePlatform() ? '⌘↵' : 'Ctrl+↵'))
 
