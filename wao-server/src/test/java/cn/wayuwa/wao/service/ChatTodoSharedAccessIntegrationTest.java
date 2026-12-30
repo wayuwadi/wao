@@ -103,7 +103,7 @@ class ChatTodoSharedAccessIntegrationTest {
                     next_attachment_idx INT NOT NULL DEFAULT 0,
                     meta_json TEXT NULL,
                     deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
-                    PRIMARY KEY (room_id, seq)
+                    thread_root_seq BIGINT NULL, PRIMARY KEY (room_id, seq)
                 )
                 """);
         jdbc.execute("CREATE TABLE im_attachment (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (room_id, seq))");

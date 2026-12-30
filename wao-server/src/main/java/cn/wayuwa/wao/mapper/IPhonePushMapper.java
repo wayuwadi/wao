@@ -36,6 +36,7 @@ public interface IPhonePushMapper {
            JOIN im_room tr ON tr.id=t.room_id AND NOT tr.dissolved AND tr.room_kind<>'topic'
            JOIN im_message u ON u.room_id=t.room_id
            WHERE t.member_id=p.member_id AND NOT t.muted AND u.seq>t.read_seq AND u.seq>t.joined_seq
+             AND u.thread_root_seq IS NULL
              AND NOT u.recalled AND NOT u.deleted AND (u.sender_id IS NULL OR u.sender_id<>t.member_id)) AS badge
         FROM im_message m
         JOIN im_room r ON r.id=m.room_id AND NOT r.dissolved AND r.room_kind<>'topic'

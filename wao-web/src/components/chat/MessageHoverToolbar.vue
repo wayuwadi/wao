@@ -9,6 +9,7 @@ const props = withDefaults(
     activeReactions?: readonly string[]
     reactionPaletteOpen?: boolean
     canQuote?: boolean
+    canBranch?: boolean
     canConvertTodo?: boolean
     canConvertNote?: boolean
     todoConverted?: boolean
@@ -26,6 +27,7 @@ const props = withDefaults(
     activeReactions: () => [],
     reactionPaletteOpen: false,
     canQuote: false,
+    canBranch: false,
     canConvertTodo: false,
     canConvertNote: false,
     todoConverted: false,
@@ -45,6 +47,7 @@ const emit = defineEmits<{
   react: [emoji: string]
   openReactions: [event: MouseEvent | KeyboardEvent]
   reply: []
+  branch: []
   convertTodo: []
   convertNote: []
   convertOrca: []
@@ -112,6 +115,17 @@ const positionStyle = computed(() =>
     >
       <i class="ri-reply-line" aria-hidden="true" />
       <span class="im-ht-tip" aria-hidden="true">引用回复<kbd class="im-ht-kbd">T</kbd></span>
+    </button>
+
+    <button
+      v-if="canBranch"
+      type="button"
+      class="im-ht-btn im-quick-branch"
+      aria-label="分支回复"
+      @click.stop="emit('branch')"
+    >
+      <i class="ri-chat-3-line" aria-hidden="true" />
+      <span class="im-ht-tip" aria-hidden="true">分支回复</span>
     </button>
 
     <button

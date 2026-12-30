@@ -12,9 +12,20 @@ public final class ChatAskAiDtos {
             Boolean webSearch,
             Boolean forceNew,
             String model,
-            String agent) {
+            String agent,
+            Long threadRootSeq) {
+        public AskAiRequest(
+                String clientRequestId,
+                String instruction,
+                Boolean webSearch,
+                Boolean forceNew,
+                String model,
+                String agent) {
+            this(clientRequestId, instruction, webSearch, forceNew, model, agent, null);
+        }
+
         public AskAiRequest(String clientRequestId, String instruction, Boolean webSearch, Boolean forceNew) {
-            this(clientRequestId, instruction, webSearch, forceNew, null, null);
+            this(clientRequestId, instruction, webSearch, forceNew, null, null, null);
         }
     }
 

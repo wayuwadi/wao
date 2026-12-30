@@ -56,7 +56,7 @@ class ConversationReadyIntegrationTest {
               nonce VARCHAR, body VARCHAR, reply_seq BIGINT, file_name VARCHAR, media_type VARCHAR,
               created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, revision INT DEFAULT 0,
               recalled BOOLEAN DEFAULT FALSE, deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
-              PRIMARY KEY(room_id, seq)
+              thread_root_seq BIGINT NULL, PRIMARY KEY(room_id, seq)
             )
             """);
         sql.execute("CREATE TABLE im_message_attachment(room_id VARCHAR, seq BIGINT, idx INT, file_name VARCHAR, media_type VARCHAR)");

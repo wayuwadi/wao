@@ -1,5 +1,12 @@
 import type { MemberPresence, PresenceChangedEvent } from './presence'
-import type { TypingEvent } from './conversations'
+import type {
+  AiAsk,
+  Message,
+  ThreadMessageEvent,
+  ThreadSummary,
+  ThreadSummaryEvent,
+  TypingEvent,
+} from './conversations'
 import { parseDirectMediaEvent, type DirectMediaEvent } from './directMedia'
 import { detectClientPlatform, getPresenceDeviceId, isDesktopClientEnvironment } from '@/utils/presenceClient'
 
@@ -15,6 +22,8 @@ export interface ConversationMessageUpdatedEvent extends ConversationConversionB
 export interface ConversationEventHandlers {
   onMessageUpdated?: (event: ConversationMessageUpdatedEvent) => void
   onMessagesDeleted?: (event: ConversationConversionBatchEvent) => void
+  onThreadMessage?: (event: ThreadMessageEvent) => void
+  onThreadSummary?: (event: ThreadSummaryEvent) => void
   onOrcaDispatchQueued?: (payload: Record<string, unknown>) => void
   onPresenceChanged?: (event: PresenceChangedEvent) => void
   onDirectMedia?: (event: DirectMediaEvent) => void
@@ -110,6 +119,59 @@ function parseTypingEvent(event?: Event): TypingEvent | null {
     memberName,
     typing: payload.typing,
     expiresAt,
+  }
+}
+
+function parseThreadMessageEvent(event?: Event): ThreadMessageEvent | null {
+  const payload = parseGenericJsonEvent(event)
+  if (
+    !payload ||
+    typeof payload.roomId !== 'string' ||
+    !payload.roomId.trim() ||
+    typeof payload.rootSeq !== 'number' ||
+    !Number.isSafeInteger(payload.rootSeq) ||
+    payload.rootSeq <= 0 ||
+    !payload.message ||
+    typeof payload.message !== 'object' ||
+    Array.isArray(payload.message)
+  ) {
+    return null
+  }
+  const aiAsk =
+    payload.aiAsk && typeof payload.aiAsk === 'object' && !Array.isArray(payload.aiAsk)
+      ? (payload.aiAsk as AiAsk)
+      : null
+  return {
+    roomId: payload.roomId.trim(),
+    rootSeq: payload.rootSeq,
+    message: payload.message as Message,
+    aiAsk,
+    action: typeof payload.action === 'string' ? payload.action : undefined,
+    version: typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : undefined,
+  }
+}
+
+function parseThreadSummaryEvent(event?: Event): ThreadSummaryEvent | null {
+  const payload = parseGenericJsonEvent(event)
+  if (
+    !payload ||
+    typeof payload.roomId !== 'string' ||
+    !payload.roomId.trim() ||
+    typeof payload.rootSeq !== 'number' ||
+    !Number.isSafeInteger(payload.rootSeq) ||
+    payload.rootSeq <= 0
+  ) {
+    return null
+  }
+  const summary =
+    payload.threadSummary && typeof payload.threadSummary === 'object' && !Array.isArray(payload.threadSummary)
+      ? (payload.threadSummary as ThreadSummary)
+      : null
+  return {
+    roomId: payload.roomId.trim(),
+    rootSeq: payload.rootSeq,
+    threadSummary: summary,
+    version: typeof payload.version === 'number' && Number.isFinite(payload.version) ? payload.version : undefined,
   }
 }
 
@@ -264,9 +326,23 @@ export function connectConversationEvents(
     if (payload) handlers.onTyping(payload)
   }
 
+  const onThreadMessage = (event?: Event) => {
+    if (!handlers.onThreadMessage) return
+    const payload = parseThreadMessageEvent(event)
+    if (payload) handlers.onThreadMessage(payload)
+  }
+
+  const onThreadSummary = (event?: Event) => {
+    if (!handlers.onThreadSummary) return
+    const payload = parseThreadSummaryEvent(event)
+    if (payload) handlers.onThreadSummary(payload)
+  }
+
   stream.addEventListener('ready', onReady)
   stream.addEventListener('conversion_changed', onChanged)
   stream.addEventListener('message_updated', onMsgUpdated)
+  stream.addEventListener('thread_message', onThreadMessage)
+  stream.addEventListener('thread_summary', onThreadSummary)
   stream.addEventListener('orca_dispatch_queued', onOrcaDispatchQueued)
   stream.addEventListener('presence_changed', onPresenceChanged)
   stream.addEventListener('direct-media', onDirectMedia)
@@ -275,6 +351,8 @@ export function connectConversationEvents(
     stream.removeEventListener?.('ready', onReady)
     stream.removeEventListener?.('conversion_changed', onChanged)
     stream.removeEventListener?.('message_updated', onMsgUpdated)
+    stream.removeEventListener?.('thread_message', onThreadMessage)
+    stream.removeEventListener?.('thread_summary', onThreadSummary)
     stream.removeEventListener?.('orca_dispatch_queued', onOrcaDispatchQueued)
     stream.removeEventListener?.('presence_changed', onPresenceChanged)
     stream.removeEventListener?.('direct-media', onDirectMedia)

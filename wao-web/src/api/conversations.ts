@@ -120,6 +120,8 @@ export interface MessageMeta {
   requesterId?: string
   requesterName?: string
   targetSeq?: number
+  threadRootSeq?: number
+  branchContextIsolated?: boolean
   autoFollowup?: boolean
   cancellable?: boolean
   retryable?: boolean
@@ -137,6 +139,47 @@ export interface MessageMeta {
   chapterTitle?: string | null
   quote?: string | null
   thought?: string | null
+}
+
+export type AutoContinueTarget = 'twin' | 'ai' | 'none'
+
+export interface ThreadSummary {
+  rootSeq: number
+  replyCount: number
+  participantNames: string[]
+  latestReplyAt?: string | null
+  boundTwinBotId?: string | null
+  boundTwinName?: string | null
+  boundAi: boolean
+  generating: boolean
+}
+
+export interface ThreadPage {
+  rootMessage: Message
+  originQuestion?: Message | null
+  messages: Message[]
+  hasMore: boolean
+  threadSummary?: ThreadSummary | null
+  reactions?: Reaction[]
+  attachments?: MessageAttachment[]
+  conversions?: MessageConversion[]
+  aiAsks?: AiAsk[]
+}
+
+export interface ThreadMessageEvent {
+  roomId: string
+  rootSeq: number
+  message: Message
+  aiAsk?: AiAsk | null
+  action?: string
+  version?: number
+}
+
+export interface ThreadSummaryEvent {
+  roomId: string
+  rootSeq: number
+  threadSummary: ThreadSummary | null
+  version?: number
 }
 
 export interface Message {
@@ -162,6 +205,8 @@ export interface Message {
   nextAttachmentIdx?: number
   quoteFileIdx?: number | null
   meta?: MessageMeta | null
+  threadRootSeq?: number | null
+  threadSummary?: ThreadSummary | null
 }
 export interface TaskCommentPreview {
   taskId: string
@@ -257,6 +302,9 @@ export interface Draft {
   richBody?: string | null
   reply?: number
   urgentRecipients?: string[]
+  threadRootSeq?: number
+  autoContinueTarget?: AutoContinueTarget
+  autoContinueTwinBotId?: string
 }
 const path = '/api/conversations'
 export const NOT_MODIFIED = Symbol('not-modified')
@@ -581,6 +629,13 @@ export const deleteConversion = (
       options?.deleteTarget ? { params: { deleteTarget: true } } : undefined,
     ),
   )
+export const threadMessages = (id: string, rootSeq: number, before?: number, limit = 50) =>
+  data<ThreadPage>(
+    http.get(path + '/' + encodeURIComponent(id) + '/threads/' + rootSeq + '/messages', {
+      params: { before, limit },
+    }),
+  )
+
 export const askAi = (
   id: string,
   seq: number,
@@ -591,6 +646,7 @@ export const askAi = (
     forceNew?: boolean
     model?: string
     agent?: string
+    threadRootSeq?: number
   },
 ) => data<AskAiResponse>(http.post(path + '/' + id + '/messages/' + seq + '/ask-ai', input))
 export const retryAiAsk = (id: string, askId: string, input?: { model?: string; agent?: string }) =>
@@ -702,6 +758,9 @@ export function send(
   form.append('body', draft.body)
   if (draft.richBody) form.append('richBody', draft.richBody)
   if (draft.reply) form.append('reply', String(draft.reply))
+  if (draft.threadRootSeq) form.append('threadRootSeq', String(draft.threadRootSeq))
+  if (draft.autoContinueTarget) form.append('autoContinueTarget', draft.autoContinueTarget)
+  if (draft.autoContinueTwinBotId) form.append('autoContinueTwinBotId', draft.autoContinueTwinBotId)
   draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))

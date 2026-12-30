@@ -530,9 +530,25 @@ public class ConversationController {
         return ok.body(ApiResponse.ok(page));
     }
 
+    @GetMapping("/{id}/threads/{rootSeq}/messages")
+    public ApiResponse<cn.wayuwa.wao.dto.ChatBranchDtos.ThreadPage> threadMessages(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @PathVariable long rootSeq,
+            @RequestParam(required = false) Long before,
+            @RequestParam(defaultValue = "50") int limit) {
+        return ApiResponse.ok(service.threadMessages(actor(request), id, rootSeq, before, limit));
+    }
+
     @PostMapping("/{id}/messages")
     public ApiResponse<Long> send(HttpServletRequest request, @PathVariable String id, @RequestBody Send input) {
         return ApiResponse.ok(service.send(actor(request), id, input, (Upload) null));
+    }
+
+    ApiResponse<Long> upload(HttpServletRequest request, String id,
+            List<MultipartFile> files, String nonce, String body, Long reply,
+            String richBody, List<String> urgentRecipients) throws IOException {
+        return upload(request, id, files, nonce, body, reply, richBody, urgentRecipients, null, null, null);
     }
 
     @PostMapping("/{id}/files")
@@ -540,13 +556,17 @@ public class ConversationController {
             @RequestParam("file") List<MultipartFile> files, @RequestParam String nonce,
             @RequestParam(defaultValue = "") String body, @RequestParam(required = false) Long reply,
             @RequestParam(required = false) String richBody,
-            @RequestParam(required = false) List<String> urgentRecipients) throws IOException {
+            @RequestParam(required = false) List<String> urgentRecipients,
+            @RequestParam(required = false) Long threadRootSeq,
+            @RequestParam(required = false) String autoContinueTarget,
+            @RequestParam(required = false) String autoContinueTwinBotId) throws IOException {
         String me = actor(request);
         List<Upload> uploads = readUploads(files);
         return ApiResponse.ok(service.send(
                 me,
                 id,
-                new Send(nonce, body, reply, richBody, urgentRecipients),
+                new Send(nonce, body, reply, richBody, urgentRecipients,
+                        threadRootSeq, autoContinueTarget, autoContinueTwinBotId),
                 uploads));
     }
 

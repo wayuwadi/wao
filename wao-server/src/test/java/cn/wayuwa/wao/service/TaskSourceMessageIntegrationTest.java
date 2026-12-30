@@ -81,7 +81,7 @@ class TaskSourceMessageIntegrationTest {
                     next_attachment_idx INT NOT NULL DEFAULT 0,
                     meta_json TEXT NULL,
                     deleted BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL, deleted_by VARCHAR(32) NULL,
-                    PRIMARY KEY (room_id, seq)
+                    thread_root_seq BIGINT NULL, PRIMARY KEY (room_id, seq)
                 )
                 """);
         jdbc.execute("CREATE TABLE im_message_attachment (room_id VARCHAR(32) NOT NULL, seq BIGINT NOT NULL, idx INT NOT NULL, file_name VARCHAR(255), media_type VARCHAR(64), payload BLOB, PRIMARY KEY (room_id, seq, idx))");
