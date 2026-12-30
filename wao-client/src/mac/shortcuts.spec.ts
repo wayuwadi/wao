@@ -12,6 +12,14 @@ import {
   setShortcutRecordingPaused,
   formatShortcutDisplay,
   shortcutFromKeyboardEvent,
+  readInAppShortcutConfig,
+  applyInAppShortcutConfig,
+  resetInAppShortcutConfig,
+  matchesShortcutKeyboardEvent,
+  readDesktopCustomShortcutStates,
+  applyDesktopCustomShortcuts,
+  resetDesktopCustomShortcuts,
+  IN_APP_SHORTCUTS_CHANGED_EVENT,
 } from "./shortcuts";
 vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
   register: vi.fn(),
@@ -573,4 +581,135 @@ it("存量旧版 localStorage 升级迁移后自动带出录音纪要默认 ⌘�
   expect(conflictedUpgrade[indexOf("note")]).toBe("Cmd+Shift+Y");
   expect(conflictedUpgrade[voiceIdx]).toBe("");
   expect(await applyShortcuts(conflictedUpgrade, vi.fn())).toBe("");
+});
+
+it("desktop-shortcuts-v2: 首页(⌘⇧1)与阅读(⌘⇧2)注册为系统全局快捷键，聊天滚动到最新(⌘0)绝不注册为系统全局快捷键", async () => {
+  const homeIdx = indexOf("home");
+  const readingIdx = indexOf("reading");
+  expect(homeIdx).toBeGreaterThan(-1);
+  expect(readingIdx).toBeGreaterThan(-1);
+  expect(commands.some((c) => (c.id as string) === "chat_latest")).toBe(false);
+
+  const states = readDesktopCustomShortcutStates();
+  expect(states.map((s) => ({ id: s.id, scope: s.scope, scopeLabel: s.scopeLabel, shortcut: s.shortcut }))).toEqual([
+    { id: "home", scope: "global", scopeLabel: "全局", shortcut: "CommandOrControl+Shift+1" },
+    { id: "reading", scope: "global", scopeLabel: "全局", shortcut: "CommandOrControl+Shift+2" },
+    { id: "chat_latest", scope: "chat_window", scopeLabel: "仅聊天窗口内", shortcut: "CommandOrControl+0" },
+  ]);
+  expect(readInAppShortcutConfig()).toEqual({ chat_latest: "CommandOrControl+0" });
+
+  const quick = vi.fn();
+  expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+
+  const homeCall = vi.mocked(register).mock.calls.find(([key]) => key === "CommandOrControl+Shift+1");
+  const readingCall = vi.mocked(register).mock.calls.find(([key]) => key === "CommandOrControl+Shift+2");
+  const chatLatestCall = vi.mocked(register).mock.calls.find(([key]) => key === "CommandOrControl+0");
+  expect(homeCall).toBeTruthy();
+  expect(readingCall).toBeTruthy();
+  expect(chatLatestCall).toBeUndefined();
+
+  homeCall![1]({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+1" });
+  readingCall![1]({ state: "Pressed", id: 2, shortcut: "CommandOrControl+Shift+2" });
+  expect(quick).toHaveBeenNthCalledWith(1, "home");
+  expect(quick).toHaveBeenNthCalledWith(2, "reading");
+});
+
+it("desktop-shortcuts-v2: 聊天滚动到最新支持自定义、冲突检测、清空停用、恢复默认且绝不触发全局热键注册", async () => {
+  const quick = vi.fn();
+  expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+  vi.clearAllMocks();
+
+  const changedEvents: unknown[] = [];
+  const onChanged = (event: Event) => changedEvents.push((event as CustomEvent).detail);
+  window.addEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, onChanged);
+  try {
+    // 1. 自定义改键：不调用 global-shortcut register/unregisterAll
+    const customRes = await applyDesktopCustomShortcuts({ chat_latest: "CommandOrControl+Shift+0" }, quick);
+    expect(customRes.ok).toBe(true);
+    expect(readInAppShortcutConfig().chat_latest).toBe("CommandOrControl+Shift+0");
+    expect(register).not.toHaveBeenCalled();
+    expect(unregisterAll).not.toHaveBeenCalled();
+    expect(changedEvents.at(-1)).toEqual({ chat_latest: "CommandOrControl+Shift+0" });
+
+    // 2. 与全局快捷键冲突被拒绝
+    const conflictRes = applyInAppShortcutConfig({ chat_latest: "CommandOrControl+Shift+1" });
+    expect(conflictRes.ok).toBe(false);
+    expect(conflictRes.errors.chat_latest).toContain("快速打开 WAO 首页");
+    expect(readInAppShortcutConfig().chat_latest).toBe("CommandOrControl+Shift+0");
+
+    // 3. 清空停用持久化为空字符串，不会回退默认
+    const clearRes = applyInAppShortcutConfig({ chat_latest: "" });
+    expect(clearRes.ok).toBe(true);
+    expect(readInAppShortcutConfig().chat_latest).toBe("");
+    expect(localStorage.getItem("wao-inapp-chat-latest")).toBe("");
+
+    // 4. 恢复默认
+    const resetRes = resetInAppShortcutConfig("chat_latest");
+    expect(resetRes.ok).toBe(true);
+    expect(readInAppShortcutConfig().chat_latest).toBe("CommandOrControl+0");
+    expect(register).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, onChanged);
+  }
+});
+
+it("desktop-shortcuts-v2: 存量旧配置升级迁移保留自定义键且不覆盖已被占用的 ⌘⇧1 / ⌘⇧2 / ⌘0", async () => {
+  localStorage.setItem("wao-quick-keys-v5", "1");
+  localStorage.setItem(
+    "wao-quick-open-config-v5",
+    JSON.stringify({
+      version: 5,
+      items: {
+        todo: { shortcut: "Cmd+Shift+1", floating: false },
+        vault: { shortcut: "Cmd+0", floating: false },
+      },
+    }),
+  );
+  localStorage.setItem("wao-quick-todo", "Cmd+Shift+1");
+  localStorage.setItem("wao-quick-vault", "Cmd+0");
+
+  const keys = readShortcuts();
+  expect(keys[indexOf("todo")]).toBe("Cmd+Shift+1");
+  expect(keys[indexOf("home")]).toBe("");
+  expect(keys[indexOf("reading")]).toBe("CommandOrControl+Shift+2");
+  expect(readInAppShortcutConfig().chat_latest).toBe("");
+
+  // 重置单个全局项或全部项
+  const resetReading = await resetDesktopCustomShortcuts("reading", vi.fn());
+  expect(resetReading.ok).toBe(true);
+  expect(readShortcuts()[indexOf("reading")]).toBe("CommandOrControl+Shift+2");
+});
+
+it("desktop-shortcuts-v2: matchesShortcutKeyboardEvent 正确匹配组合键并安全忽略 IME 组合输入与重复按键", () => {
+  const base = {
+    code: "Digit0",
+    key: "0",
+    metaKey: true,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    repeat: false,
+    defaultPrevented: false,
+    isComposing: false,
+    keyCode: 48,
+  } as KeyboardEvent;
+
+  expect(matchesShortcutKeyboardEvent(base, "CommandOrControl+0", true)).toBe(true);
+  expect(matchesShortcutKeyboardEvent(base, "CommandOrControl+0", false)).toBe(false);
+  expect(
+    matchesShortcutKeyboardEvent({ ...base, metaKey: false, ctrlKey: true } as KeyboardEvent, "CommandOrControl+0", false),
+  ).toBe(true);
+  expect(matchesShortcutKeyboardEvent({ ...base, isComposing: true } as KeyboardEvent, "CommandOrControl+0", true)).toBe(
+    false,
+  );
+  expect(matchesShortcutKeyboardEvent({ ...base, keyCode: 229 } as KeyboardEvent, "CommandOrControl+0", true)).toBe(
+    false,
+  );
+  expect(matchesShortcutKeyboardEvent({ ...base, repeat: true } as KeyboardEvent, "CommandOrControl+0", true)).toBe(
+    false,
+  );
+  expect(matchesShortcutKeyboardEvent({ ...base, shiftKey: true } as KeyboardEvent, "CommandOrControl+0", true)).toBe(
+    false,
+  );
+  expect(matchesShortcutKeyboardEvent(base, "", true)).toBe(false);
 });

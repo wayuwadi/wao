@@ -514,6 +514,70 @@ fn communication_message(args: &Value) -> Option<u64> {
 const CHAT_JUMP_LATEST_SCRIPT: &str =
     "window.waoPendingChatJumpLatest = true; window.dispatchEvent(new CustomEvent('wao-chat-jump-latest'));";
 
+fn build_chat_in_app_shortcut_init_script(in_app_json: &str) -> String {
+    format!(
+        r#"(function(){{
+window.__WAO_IN_APP_SHORTCUTS__={in_app_json};
+if(window.__WAO_IN_APP_SHORTCUT_LISTENER__)return;
+window.__WAO_IN_APP_SHORTCUT_LISTENER__=true;
+var isMac=!/Windows/i.test(navigator.userAgent||'');
+function matchCombo(e,raw){{
+if(!raw||typeof raw!=='string')return false;
+var parts=raw.trim().split('+').map(function(p){{return p.trim();}}).filter(Boolean);
+if(parts.length<2)return false;
+var key=parts.pop().toLowerCase();
+var needMeta=false,needCtrl=false,needAlt=false,needShift=false;
+for(var i=0;i<parts.length;i++){{
+var m=parts[i].toLowerCase();
+if(m==='commandorcontrol'||m==='cmdorctrl'){{if(isMac)needMeta=true;else needCtrl=true;}}
+else if(m==='command'||m==='cmd'||m==='super'||m==='meta')needMeta=true;
+else if(m==='control'||m==='ctrl')needCtrl=true;
+else if(m==='alt'||m==='option')needAlt=true;
+else if(m==='shift')needShift=true;
+else return false;
+}}
+if(!(needMeta||needCtrl||needAlt))return false;
+if(!!e.metaKey!==needMeta||!!e.ctrlKey!==needCtrl||!!e.altKey!==needAlt||!!e.shiftKey!==needShift)return false;
+var code=e.code||'';
+if(/^[a-z]$/.test(key))return code==='Key'+key.toUpperCase();
+if(/^[0-9]$/.test(key))return code==='Digit'+key;
+if(key==='slash'||key==='/'||key==='?')return code==='Slash';
+if(/^f([1-9]|1[0-9]|20)$/.test(key))return code.toLowerCase()===key;
+return false;
+}}
+window.addEventListener('keydown',function(e){{
+if(e.defaultPrevented||e.repeat||e.isComposing||e.keyCode===229)return;
+var cfg=window.__WAO_IN_APP_SHORTCUTS__;
+var combo=cfg&&typeof cfg.chat_latest==='string'?cfg.chat_latest:'';
+if(!combo||!matchCombo(e,combo))return;
+e.preventDefault();e.stopPropagation();
+window.waoPendingChatJumpLatest=true;
+window.dispatchEvent(new CustomEvent('wao-chat-jump-latest',{{detail:{{source:'in-app-shortcut',id:'chat_latest'}}}}));
+}},true);
+}})();"#,
+    )
+}
+
+fn sync_in_app_shortcuts_to_chat_windows(app: &tauri::AppHandle, json_str: &str) {
+    let active_label = active_communication_session(app).map(|(label, _)| label);
+    #[cfg(target_os = "macos")]
+    chat_bridge::notify_in_app_shortcuts(active_label.as_deref(), json_str);
+
+    let update_script = format!(
+        "window.__WAO_IN_APP_SHORTCUTS__ = {json_str}; window.dispatchEvent(new CustomEvent('wao-in-app-shortcuts-changed', {{ detail: {json_str} }}));"
+    );
+    if let Some(target_label) = active_label {
+        if let Some(chat_win) = app.get_webview_window(&target_label) {
+            let _ = chat_win.eval(&update_script);
+        }
+    }
+    for (win_label, win) in app.webview_windows() {
+        if win_label.starts_with("chat-") {
+            let _ = win.eval(&update_script);
+        }
+    }
+}
+
 fn open_communication_window(
     app: &tauri::AppHandle,
     label: &str,
@@ -623,11 +687,17 @@ fn open_communication_window(
             path.push_str(&format!("&message={seq}"));
         }
         let url = tauri::WebviewUrl::App(path.into());
+        let in_app_init = build_chat_in_app_shortcut_init_script(
+            &app.state::<global_shortcuts::GlobalShortcutState>()
+                .in_app_snapshot()
+                .to_json_string(),
+        );
         let window = tauri::WebviewWindowBuilder::new(app, label, url)
             .title("WAO · 消息")
             .inner_size(1040., 760.)
             .min_inner_size(480., 400.)
             .always_on_top(floating)
+            .initialization_script(&in_app_init)
             .build()?;
         if !active_communication_session(app).is_some_and(|(active, connected)| active == label && connected) {
             let _ = window.destroy();
@@ -1916,10 +1986,32 @@ async fn workspace(
     let root = root.join("dev-session-v1");
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         if action == "quick_shortcut_config" {
-            app.state::<global_shortcuts::GlobalShortcutState>()
+            let shortcut_state = app.state::<global_shortcuts::GlobalShortcutState>();
+            shortcut_state
                 .update_from_value(&args)
                 .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
+            if args.get("inApp").is_some() || args.get("in_app").is_some() {
+                let json_str = shortcut_state.in_app_snapshot().to_json_string();
+                sync_in_app_shortcuts_to_chat_windows(&app, &json_str);
+            }
             return Ok(Value::Null);
+        }
+        if action == "in_app_shortcuts_config" {
+            let shortcut_state = app.state::<global_shortcuts::GlobalShortcutState>();
+            let has_update = args
+                .as_object()
+                .is_some_and(|obj| !obj.is_empty());
+            let cfg = if has_update {
+                let updated = shortcut_state
+                    .update_in_app_from_value(&args)
+                    .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { err.into() })?;
+                let json_str = updated.to_json_string();
+                sync_in_app_shortcuts_to_chat_windows(&app, &json_str);
+                updated
+            } else {
+                shortcut_state.in_app_snapshot()
+            };
+            return Ok(json!({ "chat_latest": cfg.chat_latest }));
         }
         if action == "quick_active_module" {
             if label == "main" {

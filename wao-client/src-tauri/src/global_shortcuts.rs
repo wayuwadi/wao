@@ -20,10 +20,14 @@ pub(super) enum QuickOpenModule {
     Calendar,
     #[serde(rename = "lookup")]
     Lookup,
+    #[serde(rename = "home")]
+    Home,
+    #[serde(rename = "reading")]
+    Reading,
 }
 
 impl QuickOpenModule {
-    pub(super) const ALL: [QuickOpenModule; 7] = [
+    pub(super) const ALL: [QuickOpenModule; 9] = [
         Self::Todo,
         Self::Drawing,
         Self::Chat,
@@ -31,6 +35,8 @@ impl QuickOpenModule {
         Self::Vault,
         Self::Calendar,
         Self::Lookup,
+        Self::Home,
+        Self::Reading,
     ];
 
     pub(super) fn as_id(self) -> &'static str {
@@ -42,6 +48,8 @@ impl QuickOpenModule {
             Self::Vault => "vault",
             Self::Calendar => "calendar",
             Self::Lookup => "lookup",
+            Self::Home => "home",
+            Self::Reading => "reading",
         }
     }
 
@@ -54,26 +62,44 @@ impl QuickOpenModule {
             "vault" => Some(Self::Vault),
             "calendar" => Some(Self::Calendar),
             "lookup" => Some(Self::Lookup),
+            "home" => Some(Self::Home),
+            "reading" => Some(Self::Reading),
             _ => None,
         }
     }
 
     pub(super) fn from_route(module: Option<&str>, path: Option<&str>) -> Option<Self> {
+        let clean_path = path
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|raw| {
+                let without_qs = raw.split(['?', '#']).next().unwrap_or("");
+                if without_qs == "/" {
+                    "/"
+                } else {
+                    without_qs.trim_end_matches('/')
+                }
+            });
         if let Some(m) = module.map(str::trim).filter(|m| !m.is_empty()) {
             if let Some(found) = Self::from_id(m) {
                 return Some(found);
             }
-            // Explicit non-quick-open route modules (e.g. "home", "knowledge", "settings")
+            // Reading Studio (/reading) is mounted under route.meta.module = "knowledge".
+            if m == "knowledge"
+                && clean_path
+                    .is_some_and(|p| p == "/reading" || p.starts_with("/reading/"))
+            {
+                return Some(Self::Reading);
+            }
+            // Explicit non-quick-open route modules (e.g. "knowledge" non-reading, "settings")
             // must not fall back to path heuristics.
             return None;
         }
-        let raw_path = path?.trim();
-        let clean = raw_path
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('/');
+        let clean = clean_path?;
         match clean {
+            "/" => Some(Self::Home),
+            "/reading" => Some(Self::Reading),
+            p if p.starts_with("/reading/") => Some(Self::Reading),
             "/todo" => Some(Self::Todo),
             "/drawings" => Some(Self::Drawing),
             "/communication" => Some(Self::Chat),
@@ -95,6 +121,8 @@ impl QuickOpenModule {
             Self::Vault => "密码本",
             Self::Calendar => "日程（日历）",
             Self::Lookup => "查词",
+            Self::Home => "快速打开 WAO 首页",
+            Self::Reading => "快速进入阅读状态",
         }
     }
 
@@ -107,11 +135,42 @@ impl QuickOpenModule {
             Self::Vault => "CommandOrControl+Shift+M",
             Self::Calendar => "CommandOrControl+Shift+R",
             Self::Lookup => "CommandOrControl+Shift+C",
+            Self::Home => "CommandOrControl+Shift+1",
+            Self::Reading => "CommandOrControl+Shift+2",
         }
     }
 
     pub(super) fn default_floating(self) -> bool {
         matches!(self, Self::Note | Self::Lookup)
+    }
+
+    pub(super) fn supports_floating(self) -> bool {
+        !matches!(self, Self::Home | Self::Reading)
+    }
+}
+
+pub(super) const DEFAULT_CHAT_LATEST_SHORTCUT: &str = "CommandOrControl+0";
+
+/// In-app-only shortcuts that are NEVER registered with the OS global shortcut daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct InAppShortcutConfig {
+    pub(super) chat_latest: String,
+}
+
+impl Default for InAppShortcutConfig {
+    fn default() -> Self {
+        Self {
+            chat_latest: DEFAULT_CHAT_LATEST_SHORTCUT.to_owned(),
+        }
+    }
+}
+
+impl InAppShortcutConfig {
+    pub(super) fn to_json_string(&self) -> String {
+        serde_json::json!({
+            "chat_latest": self.chat_latest,
+        })
+        .to_string()
     }
 }
 
@@ -146,11 +205,11 @@ impl QuickOpenShortcutConfig {
     pub(super) fn get(&self, module: QuickOpenModule) -> &QuickOpenEntry {
         self.entries
             .get(&module)
-            .expect("QuickOpenShortcutConfig always contains all 7 modules")
+            .expect("QuickOpenShortcutConfig always contains all quick-open modules")
     }
 
     pub(super) fn is_floating(&self, module: QuickOpenModule) -> bool {
-        self.get(module).floating
+        module.supports_floating() && self.get(module).floating
     }
 }
 
@@ -377,6 +436,7 @@ pub(super) fn decide_chat_shortcut_toggle(ctx: ChatToggleContext) -> ChatToggleA
 
 pub(super) struct GlobalShortcutState {
     config: RwLock<QuickOpenShortcutConfig>,
+    in_app: RwLock<InAppShortcutConfig>,
     active_main_module: RwLock<Option<QuickOpenModule>>,
     last_hidden_chat_surface: RwLock<Option<ChatSurface>>,
     recording_paused: AtomicBool,
@@ -386,6 +446,7 @@ impl Default for GlobalShortcutState {
     fn default() -> Self {
         Self {
             config: RwLock::new(QuickOpenShortcutConfig::default()),
+            in_app: RwLock::new(InAppShortcutConfig::default()),
             active_main_module: RwLock::new(None),
             last_hidden_chat_surface: RwLock::new(None),
             recording_paused: AtomicBool::new(false),
@@ -401,13 +462,42 @@ impl GlobalShortcutState {
             .unwrap_or_default()
     }
 
+    pub(super) fn in_app_snapshot(&self) -> InAppShortcutConfig {
+        self.in_app
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn update_in_app_from_value(
+        &self,
+        value: &Value,
+    ) -> std::result::Result<InAppShortcutConfig, String> {
+        let current = self.in_app_snapshot();
+        let parsed = parse_in_app_shortcuts_config(value, &current)?;
+        if let Ok(mut guard) = self.in_app.write() {
+            *guard = parsed.clone();
+        }
+        Ok(parsed)
+    }
+
     pub(super) fn update_from_value(&self, value: &Value) -> std::result::Result<(), String> {
         let parsed = parse_quick_open_config(value)?;
+        let maybe_in_app = value
+            .get("inApp")
+            .or_else(|| value.get("in_app"))
+            .map(|v| parse_in_app_shortcuts_config(v, &self.in_app_snapshot()))
+            .transpose()?;
         let mut chat_floating_changed = false;
         if let Ok(mut guard) = self.config.write() {
             chat_floating_changed =
                 guard.is_floating(QuickOpenModule::Chat) != parsed.is_floating(QuickOpenModule::Chat);
             *guard = parsed;
+        }
+        if let Some(in_app) = maybe_in_app {
+            if let Ok(mut guard) = self.in_app.write() {
+                *guard = in_app;
+            }
         }
         if chat_floating_changed {
             self.set_last_hidden_chat_surface(None);
@@ -570,6 +660,35 @@ pub(super) fn validate_accelerator(raw: &str) -> std::result::Result<String, Str
     Ok(ordered.join("+"))
 }
 
+pub(super) fn parse_in_app_shortcuts_config(
+    value: &Value,
+    fallback: &InAppShortcutConfig,
+) -> std::result::Result<InAppShortcutConfig, String> {
+    let container = value
+        .get("inApp")
+        .or_else(|| value.get("in_app"))
+        .or_else(|| value.get("items"))
+        .unwrap_or(value);
+    let mut next = fallback.clone();
+    if let Some(obj) = container.as_object() {
+        let raw = obj
+            .get("chat_latest")
+            .or_else(|| obj.get("chatLatest"))
+            .or_else(|| obj.get("chat-latest"));
+        if let Some(raw_val) = raw {
+            if let Some(shortcut_str) = raw_val
+                .as_str()
+                .or_else(|| raw_val.get("shortcut").and_then(Value::as_str))
+            {
+                next.chat_latest = validate_accelerator(shortcut_str)?;
+            } else {
+                return Err("聊天滚动到最新消息快捷键格式无效".into());
+            }
+        }
+    }
+    Ok(next)
+}
+
 pub(super) fn parse_quick_open_config(
     value: &Value,
 ) -> std::result::Result<QuickOpenShortcutConfig, String> {
@@ -578,15 +697,21 @@ pub(super) fn parse_quick_open_config(
         return Ok(config);
     };
     let mut seen: HashMap<String, QuickOpenModule> = HashMap::new();
+    let mut explicit: HashSet<QuickOpenModule> = HashSet::new();
+
+    // First pass: validate explicitly supplied entries so backward-compatible payloads
+    // omitting newer modules (e.g. home/reading) never conflict with user-chosen keys.
     for module in QuickOpenModule::ALL {
+        let Some(raw_entry) = items.get(module.as_id()).and_then(Value::as_object) else {
+            continue;
+        };
+        explicit.insert(module);
         let mut entry = config.get(module).clone();
-        if let Some(raw_entry) = items.get(module.as_id()).and_then(Value::as_object) {
-            if let Some(raw_shortcut) = raw_entry.get("shortcut").and_then(Value::as_str) {
-                entry.shortcut = validate_accelerator(raw_shortcut)?;
-            }
-            if let Some(floating) = raw_entry.get("floating").and_then(Value::as_bool) {
-                entry.floating = floating;
-            }
+        if let Some(raw_shortcut) = raw_entry.get("shortcut").and_then(Value::as_str) {
+            entry.shortcut = validate_accelerator(raw_shortcut)?;
+        }
+        if let Some(floating) = raw_entry.get("floating").and_then(Value::as_bool) {
+            entry.floating = module.supports_floating() && floating;
         }
         let bind = canonical_binding_id(&entry.shortcut);
         if !bind.is_empty() {
@@ -596,6 +721,24 @@ pub(super) fn parse_quick_open_config(
                     existing.label(),
                     module.label()
                 ));
+            }
+        }
+        config.entries.insert(module, entry);
+    }
+
+    // Second pass: fill omitted modules with defaults unless occupied by an explicit entry.
+    for module in QuickOpenModule::ALL {
+        if explicit.contains(&module) {
+            continue;
+        }
+        let mut entry = config.get(module).clone();
+        entry.floating = module.supports_floating() && entry.floating;
+        let bind = canonical_binding_id(&entry.shortcut);
+        if !bind.is_empty() {
+            if seen.contains_key(&bind) {
+                entry.shortcut.clear();
+            } else {
+                seen.insert(bind, module);
             }
         }
         config.entries.insert(module, entry);
@@ -648,6 +791,8 @@ pub(super) fn resolve_dispatch_target(
         (QuickOpenModule::Calendar, true) => DispatchTarget::FloatingModuleWindow("calendar"),
         (QuickOpenModule::Lookup, false) => DispatchTarget::MainWindowLookup,
         (QuickOpenModule::Lookup, true) => DispatchTarget::FloatingLookupWindow,
+        (QuickOpenModule::Home, _) => DispatchTarget::MainWindowRoute("/"),
+        (QuickOpenModule::Reading, _) => DispatchTarget::MainWindowRoute("/reading"),
     })
 }
 
@@ -761,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn default_config_matches_all_seven_modules_and_floating_flags() {
+    fn default_config_matches_all_nine_modules_and_floating_flags() {
         let cfg = QuickOpenShortcutConfig::default();
         let expected = [
             (QuickOpenModule::Todo, "CommandOrControl+Shift+T", false),
@@ -771,6 +916,8 @@ mod tests {
             (QuickOpenModule::Vault, "CommandOrControl+Shift+M", false),
             (QuickOpenModule::Calendar, "CommandOrControl+Shift+R", false),
             (QuickOpenModule::Lookup, "CommandOrControl+Shift+C", true),
+            (QuickOpenModule::Home, "CommandOrControl+Shift+1", false),
+            (QuickOpenModule::Reading, "CommandOrControl+Shift+2", false),
         ];
         for (module, shortcut, floating) in expected {
             let entry = cfg.get(module);
@@ -784,6 +931,8 @@ mod tests {
         assert!(should_focus_main_window("vault", &cfg));
         assert!(should_focus_main_window("calendar", &cfg));
         assert!(!should_focus_main_window("lookup", &cfg));
+        assert!(should_focus_main_window("home", &cfg));
+        assert!(should_focus_main_window("reading", &cfg));
     }
 
     #[test]
@@ -832,9 +981,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(registrar.unregister_calls, 1);
-        assert_eq!(report.registered.len(), 6);
+        assert_eq!(report.registered.len(), 8);
         assert!(report.errors.contains_key(&QuickOpenModule::Lookup));
-        assert_eq!(registrar.active.len(), 6);
+        assert_eq!(registrar.active.len(), 8);
+        assert!(report
+            .registered
+            .contains(&(QuickOpenModule::Home, "CommandOrControl+Shift+1".to_owned())));
+        assert!(report
+            .registered
+            .contains(&(QuickOpenModule::Reading, "CommandOrControl+Shift+2".to_owned())));
+        // In-app chat_latest default (CommandOrControl+0) must NEVER be registered globally.
+        assert!(!report
+            .registered
+            .iter()
+            .any(|(_, key)| canonical_binding_id(key) == canonical_binding_id(DEFAULT_CHAT_LATEST_SHORTCUT)));
 
         // Recording pause unregisters all shortcuts and registers none until resumed.
         let paused = apply_quick_open_registration(&mut registrar, &cfg, &[], true).unwrap();
@@ -917,10 +1077,26 @@ mod tests {
             resolve_dispatch_target(QuickOpenModule::Lookup, true, true).unwrap(),
             DispatchTarget::FloatingLookupWindow
         );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Home, false, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Home, true, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Reading, false, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/reading")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::Reading, true, true).unwrap(),
+            DispatchTarget::MainWindowRoute("/reading")
+        );
     }
 
     #[test]
-    fn route_mapping_resolves_all_seven_modules_and_excludes_unrelated_pages() {
+    fn route_mapping_resolves_all_nine_modules_and_excludes_unrelated_pages() {
         assert_eq!(
             QuickOpenModule::from_route(Some("todo"), Some("/todo")),
             Some(QuickOpenModule::Todo)
@@ -949,8 +1125,36 @@ mod tests {
             QuickOpenModule::from_route(Some("lookup"), Some("/lookup")),
             Some(QuickOpenModule::Lookup)
         );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("home"), Some("/")),
+            Some(QuickOpenModule::Home)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("knowledge"), Some("/reading")),
+            Some(QuickOpenModule::Reading)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(Some("reading"), Some("/reading?book=1")),
+            Some(QuickOpenModule::Reading)
+        );
 
         // Path fallback when route.meta.module is absent (including query/hash/trailing slash).
+        assert_eq!(
+            QuickOpenModule::from_route(None, Some("/")),
+            Some(QuickOpenModule::Home)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(None, Some("/?tab=today")),
+            Some(QuickOpenModule::Home)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(None, Some("/reading")),
+            Some(QuickOpenModule::Reading)
+        );
+        assert_eq!(
+            QuickOpenModule::from_route(None, Some("/reading/book/42")),
+            Some(QuickOpenModule::Reading)
+        );
         assert_eq!(
             QuickOpenModule::from_route(None, Some("/communication?room=abc#top")),
             Some(QuickOpenModule::Chat)
@@ -970,12 +1174,12 @@ mod tests {
 
         // Non-quick-open modules never falsely match.
         for (module, path) in [
-            (Some("home"), Some("/")),
             (Some("knowledge"), Some("/knowledge")),
             (Some("knowledge"), Some("/kb/abc")),
+            (Some("knowledge"), Some("/voice-recordings")),
             (Some("settings"), Some("/settings")),
             (Some("files"), Some("/files")),
-            (None, Some("/")),
+            (None, Some("")),
             (None, Some("/settings")),
             (None, Some("/knowledge")),
         ] {
@@ -1312,10 +1516,19 @@ mod tests {
             resolve_active_main_module(Some("  "), None, Some(QuickOpenModule::Todo)),
             Some(QuickOpenModule::Todo)
         );
-        // Explicit non-quick-open route (e.g. home) clears active module to None.
+        // Explicit non-quick-open route (e.g. settings) clears active module to None.
+        assert_eq!(
+            resolve_active_main_module(Some("settings"), Some("/settings"), Some(QuickOpenModule::Chat)),
+            None
+        );
+        // Home and Reading Studio routes resolve to their dedicated QuickOpenModule variants.
         assert_eq!(
             resolve_active_main_module(Some("home"), Some("/"), Some(QuickOpenModule::Chat)),
-            None
+            Some(QuickOpenModule::Home)
+        );
+        assert_eq!(
+            resolve_active_main_module(Some("knowledge"), Some("/reading"), Some(QuickOpenModule::Chat)),
+            Some(QuickOpenModule::Reading)
         );
         // Explicit path-only fallback resolves cleanly.
         assert_eq!(
@@ -1591,5 +1804,53 @@ mod tests {
             failed_line,
             "[wao-quick-toggle] target=todo active=none settings_open=true bits=0x00 query_failed=true snapshot=(active=false,vis=false,mini=false,key=false,fs=false,sheet=false,space=false) decision=show_main"
         );
+    }
+
+    #[test]
+    fn in_app_chat_latest_config_supports_defaults_validation_disable_and_backward_compat() {
+        let state = GlobalShortcutState::default();
+        assert_eq!(state.in_app_snapshot().chat_latest, "CommandOrControl+0");
+        assert_eq!(
+            state.in_app_snapshot().to_json_string(),
+            r#"{"chat_latest":"CommandOrControl+0"}"#
+        );
+
+        // Customize via camelCase alias
+        let updated = state
+            .update_in_app_from_value(&json!({ "chatLatest": "shift+cmd+0" }))
+            .unwrap();
+        assert_eq!(updated.chat_latest, "CommandOrControl+Shift+0");
+        assert_eq!(state.in_app_snapshot().chat_latest, "CommandOrControl+Shift+0");
+
+        // Disable via empty string
+        let disabled = state
+            .update_in_app_from_value(&json!({ "chat_latest": "" }))
+            .unwrap();
+        assert_eq!(disabled.chat_latest, "");
+
+        // Reject invalid bare key
+        assert!(state
+            .update_in_app_from_value(&json!({ "chat_latest": "0" }))
+            .is_err());
+
+        // Update both global + inApp via quick_shortcut_config payload
+        state
+            .update_from_value(&json!({
+                "items": {
+                    "todo": { "shortcut": "CommandOrControl+Shift+1", "floating": false }
+                },
+                "inApp": {
+                    "chat_latest": "CommandOrControl+Alt+0"
+                }
+            }))
+            .unwrap();
+        let snap = state.snapshot();
+        // Omitted Home default collided with explicit Todo key -> cleared gracefully instead of failing
+        assert_eq!(snap.get(QuickOpenModule::Todo).shortcut, "CommandOrControl+Shift+1");
+        assert_eq!(snap.get(QuickOpenModule::Home).shortcut, "");
+        assert_eq!(snap.get(QuickOpenModule::Reading).shortcut, "CommandOrControl+Shift+2");
+        assert!(!snap.is_floating(QuickOpenModule::Home));
+        assert!(!snap.is_floating(QuickOpenModule::Reading));
+        assert_eq!(state.in_app_snapshot().chat_latest, "CommandOrControl+Alt+0");
     }
 }

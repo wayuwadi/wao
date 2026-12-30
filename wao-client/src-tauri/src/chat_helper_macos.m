@@ -985,6 +985,25 @@ static NSColor *ColorFromHexString(NSString *raw) {
                         }
                     });
                 }
+            } else if ([line hasPrefix:@"IN-APP-SHORTCUTS:"]) {
+                NSString *payload = [line substringFromIndex:17];
+                NSData *jsonData = [payload dataUsingEncoding:NSUTF8StringEncoding];
+                id parsed = jsonData ? [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil] : nil;
+                if ([parsed isKindOfClass:[NSDictionary class]]) {
+                    NSDictionary *dict = (NSDictionary *)parsed;
+                    NSData *cleanData = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+                    NSString *cleanJson = cleanData
+                        ? [[NSString alloc] initWithData:cleanData encoding:NSUTF8StringEncoding]
+                        : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (self.webView && cleanJson.length > 0) {
+                            NSString *script = [NSString stringWithFormat:
+                                @"window.__WAO_IN_APP_SHORTCUTS__ = %@; window.dispatchEvent(new CustomEvent('wao-in-app-shortcuts-changed', { detail: %@ })); void 0",
+                                cleanJson, cleanJson];
+                            [self.webView evaluateJavaScript:script completionHandler:nil];
+                        }
+                    });
+                }
             } else if ([line hasPrefix:@"DIRECT-MEDIA-STOP:"]) {
                 NSString *reason = [[line substringFromIndex:18]
                     stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -1091,6 +1110,62 @@ static NSColor *ColorFromHexString(NSString *raw) {
             }
         }
     }
+    NSString *initialShortcutsJson = @"{\"chat_latest\":\"CommandOrControl+0\"}";
+    NSString *rawShortcutsEnv = [[NSProcessInfo processInfo] environment][@"WAO_INITIAL_IN_APP_SHORTCUTS"];
+    if (rawShortcutsEnv.length > 0) {
+        NSData *sData = [rawShortcutsEnv dataUsingEncoding:NSUTF8StringEncoding];
+        id parsedShortcuts = sData ? [NSJSONSerialization JSONObjectWithData:sData options:0 error:nil] : nil;
+        if ([parsedShortcuts isKindOfClass:[NSDictionary class]]) {
+            NSData *cleanData = [NSJSONSerialization dataWithJSONObject:parsedShortcuts options:0 error:nil];
+            NSString *cleanJson = cleanData
+                ? [[NSString alloc] initWithData:cleanData encoding:NSUTF8StringEncoding]
+                : nil;
+            if (cleanJson.length > 0) {
+                initialShortcutsJson = cleanJson;
+            }
+        }
+    }
+    NSString *inAppShortcutScript = [NSString stringWithFormat:
+        @"(function(){"
+        @"window.__WAO_IN_APP_SHORTCUTS__=%@;"
+        @"if(window.__WAO_IN_APP_SHORTCUT_LISTENER__)return;"
+        @"window.__WAO_IN_APP_SHORTCUT_LISTENER__=true;"
+        @"function matchCombo(e,raw){"
+        @"if(!raw||typeof raw!=='string')return false;"
+        @"var parts=raw.trim().split('+').map(function(p){return p.trim();}).filter(Boolean);"
+        @"if(parts.length<2)return false;"
+        @"var key=parts.pop().toLowerCase();"
+        @"var needMeta=false,needCtrl=false,needAlt=false,needShift=false;"
+        @"for(var i=0;i<parts.length;i++){"
+        @"var m=parts[i].toLowerCase();"
+        @"if(m==='commandorcontrol'||m==='cmdorctrl'||m==='command'||m==='cmd'||m==='super'||m==='meta')needMeta=true;"
+        @"else if(m==='control'||m==='ctrl')needCtrl=true;"
+        @"else if(m==='alt'||m==='option')needAlt=true;"
+        @"else if(m==='shift')needShift=true;"
+        @"else return false;"
+        @"}"
+        @"if(!(needMeta||needCtrl||needAlt))return false;"
+        @"if(!!e.metaKey!==needMeta||!!e.ctrlKey!==needCtrl||!!e.altKey!==needAlt||!!e.shiftKey!==needShift)return false;"
+        @"var code=e.code||'';"
+        @"if(/^[a-z]$/.test(key))return code==='Key'+key.toUpperCase();"
+        @"if(/^[0-9]$/.test(key))return code==='Digit'+key;"
+        @"if(key==='slash'||key==='/'||key==='?')return code==='Slash';"
+        @"if(/^f([1-9]|1[0-9]|20)$/.test(key))return code.toLowerCase()===key;"
+        @"return false;"
+        @"}"
+        @"window.addEventListener('keydown',function(e){"
+        @"if(e.defaultPrevented||e.repeat||e.isComposing||e.keyCode===229)return;"
+        @"var cfg=window.__WAO_IN_APP_SHORTCUTS__;"
+        @"var combo=cfg&&typeof cfg.chat_latest==='string'?cfg.chat_latest:'';"
+        @"if(!combo||!matchCombo(e,combo))return;"
+        @"e.preventDefault();e.stopPropagation();"
+        @"window.waoPendingChatJumpLatest=true;"
+        @"window.dispatchEvent(new CustomEvent('wao-chat-jump-latest',{detail:{source:'in-app-shortcut',id:'chat_latest'}}));"
+        @"},true);"
+        @"})();",
+        initialShortcutsJson];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:inAppShortcutScript
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     [config.userContentController addScriptMessageHandler:self name:@"waoChatBridge"];
 
     NSRect frame = NSMakeRect(0, 0, 1040, 760);

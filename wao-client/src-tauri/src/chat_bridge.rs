@@ -52,6 +52,7 @@ struct BridgeManager {
     server: Option<BridgeServer>,
     session: Option<HelperSession>,
     last_appearance: Option<String>,
+    last_in_app_shortcuts: Option<String>,
 }
 
 static MANAGER: OnceLock<Mutex<BridgeManager>> = OnceLock::new();
@@ -936,7 +937,7 @@ pub(super) fn open_or_focus(
         None => format!("FOCUS:{room}"),
     };
     let floating_cmd = if floating { "FLOATING:1" } else { "FLOATING:0" };
-    let (port, token, exe_path, initial_appearance) = {
+    let (port, token, exe_path, initial_appearance, initial_in_app_shortcuts) = {
         let mut mgr = manager().lock().map_err(|_| "消息窗口状态锁定")?;
         if refresh_session_alive(&mut mgr) {
             if let Some(session) = mgr.session.as_mut() {
@@ -963,7 +964,13 @@ pub(super) fn open_or_focus(
         if let Ok(mut g) = active_label.lock() {
             *g = Some(label.to_owned());
         }
-        (port, token, bundle.join("Contents/MacOS/wao-chat-helper"), mgr.last_appearance.clone())
+        (
+            port,
+            token,
+            bundle.join("Contents/MacOS/wao-chat-helper"),
+            mgr.last_appearance.clone(),
+            mgr.last_in_app_shortcuts.clone(),
+        )
     };
 
     let mut command = Command::new(&exe_path);
@@ -985,6 +992,12 @@ pub(super) fn open_or_focus(
     if let Some(appearance) = initial_appearance {
         command.env("WAO_INITIAL_APPEARANCE", appearance);
     }
+    let in_app_shortcuts = initial_in_app_shortcuts.unwrap_or_else(|| {
+        app.state::<super::global_shortcuts::GlobalShortcutState>()
+            .in_app_snapshot()
+            .to_json_string()
+    });
+    command.env("WAO_INITIAL_IN_APP_SHORTCUTS", in_app_shortcuts);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1200,6 +1213,38 @@ pub(super) fn notify_appearance(label: &str, json_str: &str) {
         return;
     }
     if let Some(session) = mgr.session.as_mut().filter(|s| s.label == label) {
+        let _ = writeln!(session.stdin, "{cmd}");
+        let _ = session.stdin.flush();
+    }
+}
+
+pub(super) fn format_in_app_shortcuts_command(json_str: &str) -> Option<String> {
+    if json_str.is_empty()
+        || json_str.len() > 2048
+        || json_str.contains('\n')
+        || json_str.contains('\r')
+    {
+        return None;
+    }
+    Some(format!("IN-APP-SHORTCUTS:{json_str}"))
+}
+
+pub(super) fn notify_in_app_shortcuts(label: Option<&str>, json_str: &str) {
+    let Some(cmd) = format_in_app_shortcuts_command(json_str) else {
+        return;
+    };
+    let Ok(mut mgr) = manager().lock() else {
+        return;
+    };
+    mgr.last_in_app_shortcuts = Some(json_str.to_owned());
+    if !refresh_session_alive(&mut mgr) {
+        return;
+    }
+    if let Some(session) = mgr
+        .session
+        .as_mut()
+        .filter(|s| label.is_none_or(|target| s.label == target))
+    {
         let _ = writeln!(session.stdin, "{cmd}");
         let _ = session.stdin.flush();
     }
@@ -1510,5 +1555,11 @@ mod tests {
         assert_eq!(format_toggle_command(7, -10, Some(false)), "TOGGLE:7:0:0");
         assert_eq!(format_show_command(8, 4321), "SHOW:8:4321");
         assert_eq!(format_show_command(9, -5), "SHOW:9:0");
+        assert_eq!(
+            format_in_app_shortcuts_command(r#"{"chat_latest":"CommandOrControl+0"}"#),
+            Some(r#"IN-APP-SHORTCUTS:{"chat_latest":"CommandOrControl+0"}"#.to_owned())
+        );
+        assert_eq!(format_in_app_shortcuts_command(""), None);
+        assert_eq!(format_in_app_shortcuts_command("{\"chat_latest\":\"a\nb\"}"), None);
     }
 }

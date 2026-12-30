@@ -2663,3 +2663,142 @@ it("主窗口挂载 window.waoAppIcon 并正确转发 applyIcon/resetIcon/getPer
   }
   expect(window.waoAppIcon).toBeUndefined();
 });
+
+it("desktop-shortcuts-v2: ⌘⇧1 首页、⌘⇧2 阅读全局派发与 ⌘0 仅聊天窗口内跳最新（含 IME 保护与独立窗配置同步）", async () => {
+  native.mockReturnValue(true);
+  const { register } = await import("@tauri-apps/plugin-global-shortcut");
+  const registered = new Map<string, (event: { state: string; id: number; shortcut: string }) => void>();
+  vi.mocked(register).mockImplementation(async (shortcut, handler) => {
+    for (const key of Array.isArray(shortcut) ? shortcut : [shortcut]) {
+      registered.set(key, handler as (event: { state: string; id: number; shortcut: string }) => void);
+    }
+  });
+
+  const syncedConfigs: unknown[] = [];
+  const toggleCalls: Array<{ kind: string; activeModule: string | null; activePath: string }> = [];
+  let mainFocused = false;
+
+  remote.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (cmd !== "workspace") return null;
+    const action = args?.action;
+    const payload = (args?.args ?? {}) as Record<string, unknown>;
+    if (action === "open") {
+      return { profile: "p1", account: "a1", member: "m1", name: "Tester", online: true, canConnect: true };
+    }
+    if (action === "rows" || action === "preferences" || action === "task_drafts" || action === "domain_cache_list" || action === "outbox_list") {
+      return action === "preferences" ? {} : [];
+    }
+    if (action === "quick_shortcut_config") {
+      syncedConfigs.push(payload);
+      return null;
+    }
+    if (action === "quick_main_toggle") {
+      toggleCalls.push({
+        kind: String(payload.kind ?? ""),
+        activeModule: (payload.activeModule as string | null) ?? null,
+        activePath: String(payload.activePath ?? ""),
+      });
+      if (mainFocused && (
+        (payload.kind === "home" && payload.activeModule === "home") ||
+        (payload.kind === "reading" && payload.activePath === "/reading")
+      )) {
+        mainFocused = false;
+        return { action: "hidden" };
+      }
+      mainFocused = true;
+      return { action: "show" };
+    }
+    return null;
+  });
+
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+
+  const quickEvents: unknown[] = [];
+  const jumpLatestEvents: unknown[] = [];
+  const onQuick = (e: Event) => quickEvents.push((e as CustomEvent).detail);
+  const onJumpLatest = (e: Event) => jumpLatestEvents.push((e as CustomEvent).detail);
+  window.addEventListener("wao-local-quick", onQuick);
+  window.addEventListener("wao-chat-jump-latest", onJumpLatest);
+
+  const view = mount(Workspace);
+  try {
+    await flushPromises();
+    const host = view.vm as unknown as {
+      open(args: object): Promise<void>;
+      syncActiveModule(payload: { module: string | null; path: string }): void;
+      desktopShortcuts: {
+        read(): Array<{ id: string; scope: string; shortcut: string }>;
+        save(patch: Record<string, string>): Promise<{ ok: boolean }>;
+        reset(id?: string): Promise<{ ok: boolean }>;
+        setRecordingPaused(paused: boolean): Promise<void>;
+      };
+    };
+
+    await host.open({ profile: "p1" });
+    await flushPromises();
+    // Pause then reset via desktopShortcuts to force full native registration in test env
+    await host.desktopShortcuts.setRecordingPaused(true);
+    expect((await host.desktopShortcuts.reset()).ok).toBe(true);
+    await flushPromises();
+
+    // 1. home (⌘⇧1) & reading (⌘⇧2) registered globally; chat_latest (⌘0) NEVER registered globally
+    expect(registered.has("CommandOrControl+Shift+1")).toBe(true);
+    expect(registered.has("CommandOrControl+Shift+2")).toBe(true);
+    expect(registered.has("CommandOrControl+0")).toBe(false);
+
+    // Trigger ⌘⇧1 -> show & dispatch home
+    registered.get("CommandOrControl+Shift+1")!({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+1" });
+    await flushPromises();
+    expect(quickEvents.at(-1)).toEqual({ kind: "home", route: "/", floating: false });
+    expect(toggleCalls.at(-1)?.kind).toBe("home");
+
+    // Second ⌘⇧1 while focused on home -> hides without re-dispatching
+    registered.get("CommandOrControl+Shift+1")!({ state: "Released", id: 1, shortcut: "CommandOrControl+Shift+1" });
+    registered.get("CommandOrControl+Shift+1")!({ state: "Pressed", id: 1, shortcut: "CommandOrControl+Shift+1" });
+    await flushPromises();
+    expect(quickEvents).toHaveLength(1);
+    expect(mainFocused).toBe(false);
+
+    // Trigger ⌘⇧2 -> show & dispatch reading (/reading)
+    registered.get("CommandOrControl+Shift+2")!({ state: "Pressed", id: 2, shortcut: "CommandOrControl+Shift+2" });
+    await flushPromises();
+    expect(quickEvents.at(-1)).toEqual({ kind: "reading", route: "/reading", floating: false });
+    expect(toggleCalls.at(-1)?.kind).toBe("reading");
+
+    // 2. ⌘0 outside chat (currently on /reading) -> ignored
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit0", key: "0", metaKey: true, cancelable: true }));
+    expect(jumpLatestEvents).toHaveLength(0);
+
+    // 3. Switch to /communication -> ⌘0 during IME composition is ignored
+    host.syncActiveModule({ module: "communication", path: "/communication" });
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "Digit0", key: "0", metaKey: true, isComposing: true, cancelable: true }),
+    );
+    expect(jumpLatestEvents).toHaveLength(0);
+
+    // 4. Normal ⌘0 inside /communication -> dispatches wao-chat-jump-latest & sets pending flag
+    const ev = new KeyboardEvent("keydown", { code: "Digit0", key: "0", metaKey: true, cancelable: true });
+    window.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(jumpLatestEvents).toHaveLength(1);
+    expect(jumpLatestEvents[0]).toEqual({ source: "in-app-shortcut", id: "chat_latest" });
+    expect((window as Window & { waoPendingChatJumpLatest?: boolean }).waoPendingChatJumpLatest).toBe(true);
+
+    // 5. Updating chat_latest via desktopShortcuts.save syncs inApp config to native (for detached chat window)
+    syncedConfigs.length = 0;
+    const saveRes = await host.desktopShortcuts.save({ chat_latest: "CommandOrControl+Alt+0" });
+    expect(saveRes.ok).toBe(true);
+    expect(registered.has("CommandOrControl+Alt+0")).toBe(false);
+    expect(syncedConfigs.at(-1)).toMatchObject({ inApp: { chat_latest: "CommandOrControl+Alt+0" } });
+  } finally {
+    delete (window as Window & { waoPendingChatJumpLatest?: boolean }).waoPendingChatJumpLatest;
+    window.removeEventListener("wao-local-quick", onQuick);
+    window.removeEventListener("wao-chat-jump-latest", onJumpLatest);
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});
