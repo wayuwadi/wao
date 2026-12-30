@@ -602,6 +602,35 @@ public class ConversationConversionService {
         }
     }
 
+    /** 取消聊天消息转待办/转小记时返回的待删目标定位。 */
+    public record CancelTarget(String kind, String targetId) {}
+
+    /**
+     * 撤销本人创建的待办/小记转存标识，并返回待联动删除的目标定位。
+     *
+     * <p>严格校验 creatorId == actor，非本人记录直接抛出 ForbiddenException；
+     * 若转存记录已因目标被手工删除而级联清除，或已处于 revoked 状态，则幂等返回 null。
+     */
+    @Transactional
+    public CancelTarget revokeForCancel(String actor, String roomId, long seq, String conversionId) {
+        Access access = requireAccess(actor, roomId);
+        if (seq <= access.joinedSeq() || seq > access.lastSeq()) throw new NotFoundException("消息不可见");
+        Row existing = conversions.findById(roomId, seq, conversionId);
+        if (existing == null) return null;
+        if (!Objects.equals(actor, existing.creatorId())) {
+            throw new ForbiddenException("仅创建人可以取消此转存记录");
+        }
+        if (!"note".equals(existing.kind()) && !TASK_KINDS.contains(existing.kind())) {
+            throw new BadRequestException("仅待办与小记转存支持连带取消目标");
+        }
+        if (REVOKED_STATUS.equals(existing.status())) {
+            return null;
+        }
+        conversions.revoke(existing.id());
+        publish(roomId, List.of(seq), "delete", existing.kind());
+        return new CancelTarget(existing.kind(), existing.targetId());
+    }
+
     /** 供内部异步执行器按 (kind, targetId) 推进 Orca 等状态机并广播受影响房间。 */
     @Transactional
     public void updateByTarget(String rawKind, String rawTargetId, String rawStatus, Map<String, Object> rawMeta) {

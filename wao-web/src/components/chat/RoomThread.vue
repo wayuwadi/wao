@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { avatarMonogram } from '@/utils/avatarMonogram'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as im from '@/api/conversations'
 import { isNativeChatProtocol } from '@/api/conversationEvents'
@@ -1959,9 +1959,23 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     disabled: !(seq > 0) || m.recalled || busy.value,
     run: () => openOrcaHandoff([{ ...m, seq }]),
   })
-  items.push({ id: 'task', label: '转任务', icon: 'ri-task-line', disabled: !(seq > 0) || busy.value, run: () => toInbox([{ ...m, seq }]) })
+  const ownTodo = seq > 0 ? ownConversionForMessage(seq, 'todo') : undefined
+  const ownNote = seq > 0 ? ownConversionForMessage(seq, 'note') : undefined
+  items.push({
+    id: 'task',
+    label: ownTodo ? '取消待办' : '转任务',
+    icon: ownTodo ? 'ri-checkbox-circle-fill' : 'ri-task-line',
+    disabled: !(seq > 0) || busy.value || isConversionBusy(seq, 'todo'),
+    run: () => toggleTodo({ ...m, seq }),
+  })
   if (canSaveToNote(m, pending)) {
-    items.push({ id: 'note', label: '转小记', icon: 'ri-sticky-note-line', disabled: !(seq > 0) || busy.value, run: () => toNote([{ ...m, seq }]) })
+    items.push({
+      id: 'note',
+      label: ownNote ? '取消小记' : '转小记',
+      icon: ownNote ? 'ri-sticky-note-fill' : 'ri-sticky-note-line',
+      disabled: !(seq > 0) || busy.value || isConversionBusy(seq, 'note'),
+      run: () => toggleNote({ ...m, seq }),
+    })
   }
   if (mine(m)) {
     const canEdit = canEditMessage(m, pending)
@@ -2253,9 +2267,9 @@ function onWindowKeydown(event: KeyboardEvent) {
   } else if (key === 'f' && item.message.body) {
     event.preventDefault()
     startForward(item.message)
-  } else if (key === 'a' && item.message.seq > 0 && !busy.value) {
+  } else if (key === 'a' && item.message.seq > 0 && !busy.value && !isConversionBusy(item.message.seq, 'todo')) {
     event.preventDefault()
-    void toInbox([item.message])
+    void toggleTodo(item.message)
   }
 }
 function openOrcaHandoff(messages: im.Message[]) {
@@ -4647,6 +4661,148 @@ watch(
 // 复用任务写入队列。未确认的写入只重试原任务，避免弱网重复添加。
 const inboxTasks = new Map<string, string>()
 const pendingInboxImages = new Map<string, Map<string, string>>()
+const conversionInFlight = reactive(new Set<string>())
+function conversionLockKey(seq: number, kind: 'todo' | 'note'): string {
+  return `${seq}:${kind}`
+}
+function isConversionBusy(seq: number, kind: 'todo' | 'note'): boolean {
+  return seq > 0 && conversionInFlight.has(conversionLockKey(seq, kind))
+}
+function ownConversionForMessage(
+  seq: number,
+  kind: 'todo' | 'note',
+): im.MessageConversion | undefined {
+  if (!(seq > 0)) return undefined
+  const list = conversionsBySeq.value.get(seq) ?? []
+  const candidates = list.filter((item) => {
+    if (item.status === 'revoked' || !item.mine) return false
+    if (kind === 'todo') return item.kind === 'todo' || item.kind === 'task'
+    return item.kind === 'note'
+  })
+  if (!candidates.length) return undefined
+  if (kind === 'todo') {
+    const personal = candidates.filter((item) => item.kind === 'todo')
+    if (personal.length) return personal[personal.length - 1]
+  }
+  return candidates[candidates.length - 1]
+}
+async function cancelMessageConversion(
+  m: im.Message,
+  kind: 'todo' | 'note',
+  conversion: im.MessageConversion,
+) {
+  const seq = m.seq
+  if (!(seq > 0) || !active()) return
+  const key = selectionKey([m])
+  const targetId = conversion.targetId || ''
+  const isOptimisticOnly = conversion.id.startsWith('optimistic:')
+  messageMenu.value?.close()
+  failure.value = ''
+  try {
+    if (isOptimisticOnly) {
+      if (targetId) {
+        if (kind === 'todo') {
+          await data.deleteTask(targetId).catch(() => false)
+        } else {
+          await data.deleteDoc(targetId).catch((error) => {
+            const status = (error as { status?: number; response?: { status?: number } })
+            if ((status.status ?? status.response?.status) !== 404) throw error
+          })
+        }
+      }
+      if (!active()) return
+      if (targetId) {
+        store.resolveOptimisticConversions(id, props.room.joinedSeq, [seq], kind, targetId)
+      }
+    } else {
+      try {
+        await im.deleteConversion(id, seq, conversion.id, { deleteTarget: true })
+      } catch (error) {
+        const status = (error as { status?: number; response?: { status?: number } })
+        if ((status.status ?? status.response?.status) !== 404) throw error
+      }
+      if (!active()) return
+      if (targetId) {
+        if (kind === 'todo') data.evictDeletedTaskLocal(targetId)
+        else data.evictDeletedDocLocal(targetId)
+      }
+      const matchesTarget = (c: im.MessageConversion) =>
+        Boolean(targetId) &&
+        c.targetId === targetId &&
+        (kind === 'todo' ? c.kind === 'todo' || c.kind === 'task' : c.kind === 'note')
+      const affectedSeqs = [
+        ...new Set([
+          seq,
+          ...pageConversions.value.filter(matchesTarget).map((c) => c.seq),
+        ]),
+      ]
+      const affectedSet = new Set(affectedSeqs)
+      const remaining = pageConversions.value.filter((c) => {
+        if (!affectedSet.has(c.seq)) return false
+        if (c.id === conversion.id) return false
+        if (matchesTarget(c)) return false
+        return true
+      })
+      if (targetId) {
+        store.resolveOptimisticConversions(id, props.room.joinedSeq, affectedSeqs, kind, targetId)
+      }
+      store.applyRoomConversions(id, affectedSeqs, remaining)
+      store.notifyPeerConversionsChanged(id, affectedSeqs)
+    }
+    if (kind === 'todo') {
+      inboxTasks.delete(key)
+      pendingInboxImages.delete(key)
+      toast('已取消待办', 'ri-checkbox-circle-line')
+    } else {
+      pendingDirectNoteIds.delete(key)
+      pendingDirectNoteImages.delete(key)
+      toast('已取消小记', 'ri-sticky-note-line')
+    }
+  } catch (error) {
+    if (active()) {
+      const msg = reporting(error)
+      failure.value = msg
+      toast((kind === 'todo' ? '取消待办失败：' : '取消小记失败：') + msg, 'ri-error-warning-line', {
+        tone: 'error',
+        duration: 4000,
+      })
+    }
+  }
+}
+async function toggleTodo(m: im.Message) {
+  const seq = m.seq
+  if (!(seq > 0) || !active()) return
+  const lockKey = conversionLockKey(seq, 'todo')
+  if (conversionInFlight.has(lockKey)) return
+  conversionInFlight.add(lockKey)
+  try {
+    const existing = ownConversionForMessage(seq, 'todo')
+    if (existing) {
+      await cancelMessageConversion(m, 'todo', existing)
+    } else {
+      await toInbox([m])
+    }
+  } finally {
+    conversionInFlight.delete(lockKey)
+  }
+}
+async function toggleNote(m: im.Message) {
+  const seq = m.seq
+  if (!(seq > 0) || !active()) return
+  const lockKey = conversionLockKey(seq, 'note')
+  if (conversionInFlight.has(lockKey)) return
+  conversionInFlight.add(lockKey)
+  try {
+    const existing = ownConversionForMessage(seq, 'note')
+    if (existing) {
+      await cancelMessageConversion(m, 'note', existing)
+    } else {
+      await toNote([m])
+    }
+  } finally {
+    conversionInFlight.delete(lockKey)
+  }
+}
 async function toInbox(messages: im.Message[]) {
   const ordered = normalizeActionMessages(messages)
   if (busy.value || !active() || !ordered.length) return
@@ -4836,7 +4992,7 @@ async function toNote(messages: im.Message[]) {
     choosing.value = false
     selected.value = []
     toast(
-      seqs.length > 1 ? `已合并 ${seqs.length} 条消息并存为 1 条小记` : '已存为小记',
+      seqs.length > 1 ? `已合并 ${seqs.length} 条消息并存为 1 条小记` : '已保存到小记',
       'ri-sticky-note-line',
     )
   } catch (error) {
@@ -5648,6 +5804,10 @@ onBeforeUnmount(() => {
             :can-quote="canQuote(m, pending)"
             :can-convert-todo="canConvertTodoMessage(m, pending)"
             :can-convert-note="canConvertNoteMessage(m, pending)"
+            :todo-converted="Boolean(ownConversionForMessage(pending?.seq || m.seq, 'todo'))"
+            :note-converted="Boolean(ownConversionForMessage(pending?.seq || m.seq, 'note'))"
+            :todo-busy="isConversionBusy(pending?.seq || m.seq, 'todo')"
+            :note-busy="isConversionBusy(pending?.seq || m.seq, 'note')"
             :can-convert-orca="canConvertOrcaMessage(m, pending)"
             :can-edit="canEditMessage(m, pending)"
             :edit-disabled="Boolean(editing)"
@@ -5657,8 +5817,8 @@ onBeforeUnmount(() => {
             @react="quickReact(m, $event, pending)"
             @open-reactions="openReactions($event, m, pending)"
             @reply="quote(m, pending)"
-            @convert-todo="toInbox([{ ...m, seq: pending?.seq || m.seq }])"
-            @convert-note="toNote([{ ...m, seq: pending?.seq || m.seq }])"
+            @convert-todo="toggleTodo({ ...m, seq: pending?.seq || m.seq })"
+            @convert-note="toggleNote({ ...m, seq: pending?.seq || m.seq })"
             @convert-orca="openOrcaHandoff([{ ...m, seq: pending?.seq || m.seq }])"
             @edit="beginMessageEdit({ ...m, seq: pending?.seq || m.seq })"
             @more="showMessageMenu($event, m, pending)"

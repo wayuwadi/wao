@@ -53,6 +53,8 @@ public class ConversationController {
     @org.springframework.beans.factory.annotation.Autowired
     private TaskService tasks;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cn.wayuwa.wao.service.KnowledgeService knowledge;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.wayuwa.wao.service.ConversationConversionService conversions;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cn.wayuwa.wao.service.ConversationImageMaterializeService imageMaterializer;
@@ -921,10 +923,37 @@ public class ConversationController {
     @DeleteMapping("/{id}/messages/{seq}/conversions/{conversionId}")
     public ApiResponse<Void> deleteConversion(
             HttpServletRequest request, @PathVariable String id, @PathVariable long seq,
-            @PathVariable String conversionId) {
+            @PathVariable String conversionId,
+            @RequestParam(defaultValue = "false") boolean deleteTarget) {
         String me = actor(request);
-        requireConversions().revoke(me, id, seq, conversionId);
+        if (deleteTarget) {
+            cancelConversionWithTarget(me, id, seq, conversionId);
+        } else {
+            requireConversions().revoke(me, id, seq, conversionId);
+        }
         return ApiResponse.ok(null);
+    }
+
+    private void cancelConversionWithTarget(String me, String roomId, long seq, String conversionId) {
+        cn.wayuwa.wao.service.ConversationConversionService.CancelTarget target =
+                requireConversions().revokeForCancel(me, roomId, seq, conversionId);
+        if (target == null) return;
+        try {
+            if ("note".equals(target.kind())) {
+                if (knowledge != null) {
+                    cn.wayuwa.wao.service.KnowledgeAccessService.asMember(me, () -> {
+                        knowledge.deleteDoc(target.targetId(), me);
+                        return null;
+                    });
+                }
+            } else if ("todo".equals(target.kind()) || "task".equals(target.kind())) {
+                if (tasks != null) {
+                    tasks.delete(target.targetId(), me);
+                }
+            }
+        } catch (NotFoundException ignored) {
+            /* 目标待办或小记已被手工删除时幂等成功，顺滑解除消息侧徽标 */
+        }
     }
 
     private cn.wayuwa.wao.service.ChatAskAiService requireChatAskAi() {

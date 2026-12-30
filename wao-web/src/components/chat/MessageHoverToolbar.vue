@@ -11,6 +11,10 @@ const props = withDefaults(
     canQuote?: boolean
     canConvertTodo?: boolean
     canConvertNote?: boolean
+    todoConverted?: boolean
+    noteConverted?: boolean
+    todoBusy?: boolean
+    noteBusy?: boolean
     canConvertOrca?: boolean
     canEdit?: boolean
     editDisabled?: boolean
@@ -24,6 +28,10 @@ const props = withDefaults(
     canQuote: false,
     canConvertTodo: false,
     canConvertNote: false,
+    todoConverted: false,
+    noteConverted: false,
+    todoBusy: false,
+    noteBusy: false,
     canConvertOrca: false,
     canEdit: false,
     editDisabled: false,
@@ -110,24 +118,30 @@ const positionStyle = computed(() =>
       v-if="canConvertTodo"
       type="button"
       class="im-ht-btn"
-      aria-label="转待办"
-      :disabled="busy"
+      :class="{ 'is-converted': todoConverted, 'is-converted-todo': todoConverted }"
+      :aria-label="todoConverted ? '取消待办' : '转待办'"
+      :aria-pressed="todoConverted ? 'true' : 'false'"
+      :disabled="busy || todoBusy"
       @click.stop="emit('convertTodo')"
     >
-      <i class="ri-task-line" aria-hidden="true" />
-      <span class="im-ht-tip" aria-hidden="true">转待办<kbd class="im-ht-kbd">A</kbd></span>
+      <i :class="todoConverted ? 'ri-checkbox-circle-fill' : 'ri-task-line'" aria-hidden="true" />
+      <span class="im-ht-tip" aria-hidden="true">
+        {{ todoConverted ? '取消待办' : '转待办' }}<kbd class="im-ht-kbd">A</kbd>
+      </span>
     </button>
 
     <button
       v-if="canConvertNote"
       type="button"
       class="im-ht-btn"
-      aria-label="添加小记"
-      :disabled="busy"
+      :class="{ 'is-converted': noteConverted, 'is-converted-note': noteConverted }"
+      :aria-label="noteConverted ? '取消小记' : '转小记'"
+      :aria-pressed="noteConverted ? 'true' : 'false'"
+      :disabled="busy || noteBusy"
       @click.stop="emit('convertNote')"
     >
-      <i class="ri-sticky-note-line" aria-hidden="true" />
-      <span class="im-ht-tip" aria-hidden="true">添加小记</span>
+      <i :class="noteConverted ? 'ri-sticky-note-fill' : 'ri-sticky-note-line'" aria-hidden="true" />
+      <span class="im-ht-tip" aria-hidden="true">{{ noteConverted ? '取消小记' : '转小记' }}</span>
     </button>
 
     <button
@@ -253,6 +267,31 @@ const positionStyle = computed(() =>
 
 .im-hover-tools button.im-ht-btn.is-reacted:not(:disabled):hover {
   background: var(--wao-primary-soft-2);
+}
+
+.im-hover-tools button.im-ht-btn.is-converted-todo {
+  background: var(--wao-primary-soft);
+  border-color: var(--wao-primary-line);
+  color: var(--wao-primary-text);
+}
+
+.im-hover-tools button.im-ht-btn.is-converted-todo:not(:disabled):hover,
+.im-hover-tools button.im-ht-btn.is-converted-todo:not(:disabled):focus-visible {
+  background: var(--wao-primary-soft-2);
+  color: var(--wao-primary-text);
+}
+
+.im-hover-tools button.im-ht-btn.is-converted-note {
+  background: var(--wao-success-bg);
+  border-color: var(--wao-success-line);
+  color: var(--wao-success-strong);
+}
+
+.im-hover-tools button.im-ht-btn.is-converted-note:not(:disabled):hover,
+.im-hover-tools button.im-ht-btn.is-converted-note:not(:disabled):focus-visible {
+  background: var(--wao-success-bg);
+  border-color: var(--wao-success);
+  color: var(--wao-success-strong);
 }
 
 .im-ht-emoji {

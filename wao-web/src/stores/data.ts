@@ -2066,6 +2066,12 @@ export const useDataStore = defineStore('data', () => {
     const generation = docMemberGeneration
     if (apiLive.value || options?.requirePersisted) await apiDeleteDoc(id)
     if (generation !== docMemberGeneration) return
+    evictDeletedDocLocal(id)
+  }
+
+  /** 仅同步清理本地小记/文档缓存（当其他服务端接口已联动删除该文档时调用，避免重复发 DELETE）。 */
+  function evictDeletedDocLocal(id: string) {
+    if (!id) return
     kbs.value.forEach((k) => k.folders.forEach((f) => (f.docs = f.docs.filter((d) => d !== id))))
     archivedDocIds.value = Object.fromEntries(Object.entries(archivedDocIds.value)
       .map(([kbId, ids]) => [kbId, ids.filter((docId) => docId !== id)]))
@@ -2934,6 +2940,27 @@ export const useDataStore = defineStore('data', () => {
       return false
     } finally {
       deletingTaskIds.delete(id)
+    }
+  }
+
+  /** 仅同步清理本地待办缓存（当其他服务端接口已联动删除该任务时调用，避免重复发 DELETE）。 */
+  function evictDeletedTaskLocal(id: string) {
+    if (!id) return
+    const member = useSessionStore().userId
+    taskRetries.delete(id)
+    clearTimeout(taskPersistTimers[id])
+    const index = tasks.value.findIndex((t) => t.id === id)
+    if (index >= 0) tasks.value.splice(index, 1)
+    clearTaskDraft(id)
+    try { markTaskDraftDeleted(member, id) } catch { taskDraftErrors[id] = true }
+    delete taskTouchedAt[id]
+    delete taskConflicts[id]
+    delete taskSaveErrors[id]
+    delete taskSaveStates[id]
+    for (const child of tasks.value.filter((task) => task.parentTaskId === id)) {
+      child.parentTaskId = null
+      taskTouchedAt[child.id] = Date.now()
+      if (taskSaveState(child.id) === 'saving') storeTaskDraft(child)
     }
   }
 
@@ -4037,12 +4064,12 @@ export const useDataStore = defineStore('data', () => {
     hasActualDocChanges, discardDocDraft, convergeDocRev, refreshDocRevForRetry, migrateLocalDocId, migrateLocalProjectId, migrateLocalKbId, migrateLocalFolderId, inspectUnsavedForUpgrade,
     useServerDoc, saveDocConflictCopy,
     applyRemoteDoc, addDoc, addNote, notesKb, reorderDocs, moveDoc, moveKnowledgeNode,
-    addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc,
+    addGroup, renameGroup, addFolder, renameFolder, deleteFolder, deleteDoc, evictDeletedDocLocal,
     archiveDoc, unarchiveDoc, refreshArchivedDocs,
     addKb, updateKb, deleteKb, reorderingKbs, reorderKbs, trash, refreshTrash, restoreTrash, purgeTrash, refreshKnowledge,
     ensureDocsLoaded, refreshDocs, ensureDocLoaded, docLoadErrors,
     patchTask, toggleComplete, toggleStep, reorderTask, addTask, addProject,
-    taskMenuOperation, taskRetrying, localSaved, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask,
+    taskMenuOperation, taskRetrying, localSaved, taskDraftErrors, useServerTask, taskConflicts, taskSaveState, taskSavedAt, taskSaveError, flushTask, flushWorkspace, runTaskOperation, addTaskComment, updateTaskComment, deleteTaskComment, deleteTask, evictDeletedTaskLocal,
     movingTask, moveTask, movingSubtasks, moveSubtask, promoteSubtask, reorderSubtasks, reorderChildTasks, subById, subKey, addSub, reorderSub, updateSub, setSubState, removeSub, addSubImage, removeSubImage,
     uploadImage, refreshImages, deleteImage, MAX_IMAGE_BYTES,
     uploadFile, replaceFile, refreshFiles, renameFileDisplayName, deleteFile, MAX_FILE_BYTES,
