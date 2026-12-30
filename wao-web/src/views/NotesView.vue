@@ -35,7 +35,11 @@ import { renderMarkdown } from '@/utils/markdown'
 import NoteShareDialog from '@/components/notes/NoteShareDialog.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import { useWeReadStore } from '@/stores/weread'
+import { useSpeechReaderStore } from '@/stores/speechReader'
+import { useSpeechBlockHighlight } from '@/composables/useSpeechBlockHighlight'
+import { buildDocumentSpeechSegments } from '@/utils/speechSegments'
 const weread = useWeReadStore()
+const speech = useSpeechReaderStore()
 watch(() => session.readOwner, () => {
   void weread.loadBinding()
 }, { immediate: true })
@@ -813,6 +817,28 @@ let readerRestorePending = false
 const readerNotes = computed(() => readerIds.value.map(id => notes.value.find(note => note.id === id)).filter((note): note is Doc => !!note))
 const readingIndex = computed(() => readerNotes.value.findIndex(note => note.id === readingId.value))
 const readingNote = computed(() => readerNotes.value.find(note => note.id === readingId.value) ?? null)
+useSpeechBlockHighlight({
+  containerRef: readerPage,
+  sourceType: 'note',
+  sourceId: () => (reading.value && readingNote.value ? readingNote.value.id : ''),
+})
+function toggleReadCurrentNote() {
+  const note = readingNote.value
+  if (!note) return
+  if (speech.isReadingSource('note', note.id)) {
+    speech.togglePlayPause()
+    return
+  }
+  const bodyRoot = readerPage.value?.querySelector<HTMLElement>('.reader-body') ?? readerPage.value
+  const segments = buildDocumentSpeechSegments(bodyRoot, displayedMarkdown(note), displayedTitle(note))
+  speech.startQueue({
+    sourceType: 'note',
+    sourceId: note.id,
+    sourceTitle: displayedTitle(note) || '随手小记',
+    sourceRoute: '/notes',
+    segments,
+  })
+}
 const readerOriginalContent = ref<RichDocContent | null>(null)
 const readerOriginal = ref<{ focusImageReference: (index: number) => boolean } | null>(null)
 const readerImagesPanel = ref<{ locate: (index: number) => void } | null>(null)
@@ -1756,6 +1782,18 @@ onMounted(() => { void loadPins(); void loadTagColors() })
             <div class="reader-mode-switch" role="group" aria-label="阅读布局"><button type="button" :aria-pressed="readerMode === 'side'" @click="changeReaderMode('side')"><i class="ri-layout-left-line" aria-hidden="true"></i>侧栏速览</button><button type="button" :aria-pressed="readerMode === 'full'" @click="changeReaderMode('full')"><i class="ri-fullscreen-line" aria-hidden="true"></i>全屏阅读</button></div>
             <button v-if="readingNote.author === session.currentUser.id" type="button" :disabled="readerEditing || hasPendingNoteDraft(readingNote)" @click="visualRecapId = readingNote.id"><i class="ri-layout-masonry-line" aria-hidden="true"></i>图文整理</button>
             <NoteWidthSwitch v-if="readerMode === 'full'" v-model="contentWidth" label="阅读宽度" />
+            <button
+              v-if="!readerEditing && !originalsOpen"
+              type="button"
+              :class="{ 'is-speaking': speech.isReadingSource('note', readingNote.id) && speech.isPlaying }"
+              :aria-pressed="speech.isReadingSource('note', readingNote.id) && speech.isPlaying"
+              aria-label="朗读小记正文"
+              data-testid="note-reader-tts-btn"
+              @click="toggleReadCurrentNote"
+            >
+              <i :class="speech.isReadingSource('note', readingNote.id) && speech.isPlaying ? 'ri-pause-circle-line' : 'ri-headphone-line'" aria-hidden="true"></i>
+              <span>{{ speech.isReadingSource('note', readingNote.id) && speech.isPlaying ? '朗读中' : '朗读正文' }}</span>
+            </button>
             <button type="button" aria-label="复制当前小记图文" :disabled="originalsOpen" @click="openMediaCopy(readingNote)"><i class="ri-file-copy-2-line" aria-hidden="true"></i><span>复制</span></button>
             <details ref="readerMore" class="reader-more"><summary tabindex="0" aria-label="更多阅读操作"><i class="ri-more-line" aria-hidden="true"></i><span>更多</span></summary><div class="reader-more-panel" @click="closeReaderMore">
             <button v-if="readingNote.author === session.currentUser.id" class="reader-companion-toggle" type="button" @click="openReaderCompanion"><i class="ri-sparkling-2-line" aria-hidden="true"></i><span>AI 改了什么</span></button>
@@ -2342,4 +2380,16 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   .note-stream .note-card { padding: var(--wao-space-2); }
 }
 .note-image-lightbox img { max-height: calc(100dvh - 150px); transform-origin: center; }
+.reader-layout-actions button.is-speaking {
+  background: var(--wao-speech-pill-active-bg);
+  border-color: var(--wao-speech-pill-active-line);
+  color: var(--wao-speech-pill-active-fg);
+}
+.reader-body :deep(.wao-speech-active-block) {
+  background: var(--wao-speech-highlight-bg);
+  border-radius: var(--wao-radius-control);
+  box-shadow: var(--wao-speech-highlight-ring);
+  padding-inline: var(--wao-space-1);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
 </style>

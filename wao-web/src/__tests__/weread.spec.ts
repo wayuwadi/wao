@@ -11,6 +11,8 @@ import DirectPresencePill from '@/components/chat/DirectPresencePill.vue'
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useWeReadStore } from '@/stores/weread'
+import { useUiStore } from '@/stores/ui'
+import { useSpeechReaderStore } from '@/stores/speechReader'
 import { http } from '@/api/http'
 import {
   deleteWeReadBinding,
@@ -137,6 +139,18 @@ const sampleOverview: WeReadOverview = {
       totalNoteCount: 3,
       readerLink: '',
       deepLink: '',
+    },
+  ],
+  albums: [
+    {
+      albumId: 'alb-1',
+      title: '纳瓦尔宝典（官方有声书）',
+      author: '微信听书主播',
+      cover: 'http://cdn.weread.qq.com/album-nav.jpg',
+      secret: 0,
+      readerLink: 'https://weread.qq.com/web/audio/alb-1',
+      deepLink: 'weread://audio/alb-1',
+      readUpdateTime: 1798559000,
     },
   ],
   syncedAt: '2026-12-29T12:00:00',
@@ -543,6 +557,7 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
   it('书籍封面归一化与防盗链兜底：http:// 升 https://、携带 referrerpolicy="no-referrer"、加载失败降级首字占位', async () => {
     const coverOverview: WeReadOverview = {
       ...sampleOverview,
+      albums: [],
       topBooks: [
         {
           ...sampleOverview.topBooks[0]!,
@@ -602,5 +617,140 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
     expect(studyWrapper.find('img.head-cover-img').exists()).toBe(false)
     expect(studyWrapper.get('.book-cover-fallback').text()).toBe('纳瓦')
     expect(studyWrapper.get('.head-cover-fallback').text()).toBe('纳瓦')
+  })
+
+  it('书房轻筛选（全部/电子书/有声书/有笔记）、官方有声书联动与 weread-reader-v1 桥接优先及纯浏览器降级', async () => {
+    const readerOpen = vi.fn().mockResolvedValue({ opened: true })
+    window.waoWeReadReader = {
+      open: readerOpen,
+      toggleBossHide: vi.fn().mockResolvedValue({ hidden: false }),
+      isOpen: vi.fn().mockResolvedValue({ open: true, hidden: false }),
+    }
+    const winOpen = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    try {
+      const { pinia } = setupPinia()
+      vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+      vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+      vi.mocked(fetchWeReadBookNotes).mockResolvedValue(publicNotes)
+
+      const wrapper = mount(WeReadStudyView, { global: { plugins: [pinia] } })
+      wrappers.push(wrapper)
+      await flushPromises()
+
+      // 「全部」同时展示电子书与官方有声书，且有声书封面 http:// 自动升级 https://
+      expect(wrapper.find('[data-testid="weread-book-b1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="weread-album-alb-1"]').exists()).toBe(true)
+      const albumImg = wrapper.get('[data-testid="weread-album-alb-1"] img.book-cover-img')
+      expect(albumImg.attributes('src')).toBe('https://cdn.weread.qq.com/album-nav.jpg')
+      expect(albumImg.attributes('referrerpolicy')).toBe('no-referrer')
+
+      // 「电子书」仅保留电子书
+      await wrapper.get('[data-testid="weread-filter-ebooks"]').trigger('click')
+      expect(wrapper.find('[data-testid="weread-book-b1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="weread-album-alb-1"]').exists()).toBe(false)
+
+      // 点击继续阅读 -> 优先调用 window.waoWeReadReader.open(..., mode: 'read')
+      await wrapper.get('[data-testid="weread-detail-reader-link"]').trigger('click')
+      await flushPromises()
+      expect(readerOpen).toHaveBeenCalledWith(expect.objectContaining({
+        bookId: 'b1',
+        title: '纳瓦尔宝典',
+        url: 'https://weread.qq.com/web/reader/nav',
+        mode: 'read',
+      }))
+      expect(winOpen).not.toHaveBeenCalled()
+
+      // 「有声书」仅保留官方有声书，点击播放传 mode: 'audio'
+      await wrapper.get('[data-testid="weread-filter-audiobooks"]').trigger('click')
+      expect(wrapper.find('[data-testid="weread-album-alb-1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="weread-book-b1"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="weread-album-detail"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="weread-album-play-btn"]').trigger('click')
+      await flushPromises()
+      expect(readerOpen).toHaveBeenLastCalledWith(expect.objectContaining({
+        bookId: 'alb-1',
+        title: '纳瓦尔宝典（官方有声书）',
+        url: 'https://weread.qq.com/web/audio/alb-1',
+        mode: 'audio',
+      }))
+
+      // 桥接返回 opened: false 时优雅降级为纯浏览器 window.open
+      readerOpen.mockResolvedValueOnce({ opened: false })
+      await wrapper.get('[data-testid="weread-album-play-btn"]').trigger('click')
+      await flushPromises()
+      expect(winOpen).toHaveBeenCalledWith('https://weread.qq.com/web/audio/alb-1', '_blank', 'noopener,noreferrer')
+
+      // 「有笔记」仅保留带笔记电子书
+      await wrapper.get('[data-testid="weread-filter-notes"]').trigger('click')
+      expect(wrapper.find('[data-testid="weread-book-b1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="weread-album-alb-1"]').exists()).toBe(false)
+    } finally {
+      delete window.waoWeReadReader
+      winOpen.mockRestore()
+    }
+  })
+
+  it('监听 wao-weread-focus-notes 自动选中对应书籍并刷新最新笔记，支持问 AI、手机接力复制与笔记朗读高亮', async () => {
+    const { pinia } = setupPinia()
+    const ui = useUiStore()
+    const speech = useSpeechReaderStore()
+    const openAssistantSpy = vi.spyOn(ui, 'openAssistant')
+    vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+    vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+    vi.mocked(fetchWeReadBookNotes).mockImplementation(async (bookId) =>
+      bookId === 'b-secret' ? secretNotes : publicNotes,
+    )
+
+    const wrapper = mount(WeReadStudyView, { global: { plugins: [pinia] } })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    // 切去有声书视图，再触发 Mac 阅读窗「回书房同步笔记」事件 -> 自动切回并选中 b1 强制刷新笔记
+    await wrapper.get('[data-testid="weread-filter-audiobooks"]').trigger('click')
+    expect(wrapper.find('[data-testid="weread-album-detail"]').exists()).toBe(true)
+    vi.mocked(fetchWeReadBookNotes).mockClear()
+
+    window.dispatchEvent(new CustomEvent('wao-weread-focus-notes', { detail: { bookId: 'b1' } }))
+    await flushPromises()
+    expect(fetchWeReadBookNotes).toHaveBeenCalledWith('b1', true)
+    expect(wrapper.find('[data-testid="weread-note-item"]').exists()).toBe(true)
+
+    // 问 AI：带入书名、章节与书摘到 AI 助手草稿
+    await wrapper.get('[data-testid="weread-action-ai"]').trigger('click')
+    expect(openAssistantSpy).toHaveBeenCalledWith(expect.stringContaining('纳瓦尔宝典'))
+    expect(openAssistantSpy).toHaveBeenCalledWith(expect.stringContaining('追求财富'))
+
+    // 朗读笔记：启动 speechReader 且对应笔记卡片获得 .is-speaking 高亮
+    await wrapper.get('[data-testid="weread-tts-notes-btn"]').trigger('click')
+    await flushPromises()
+    expect(speech.active).toBe(true)
+    expect(speech.sourceType).toBe('weread-notes')
+    expect(speech.sourceId).toBe('b1')
+    expect(wrapper.get('[data-testid="weread-note-item"]').classes()).toContain('is-speaking')
+    expect(wrapper.find('[data-testid="weread-note-speaking-badge"]').exists()).toBe(true)
+    speech.stop()
+  })
+
+  it('服务端私密书 403 拦截提示完整保留（金句分享被拒不静默吞错）', async () => {
+    const { pinia } = setupPinia()
+    vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+    vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+    vi.mocked(fetchWeReadBookNotes).mockResolvedValue(publicNotes)
+    vi.mocked(shareWeReadQuote).mockRejectedValueOnce(new Error('私密书籍不可分享至聊天'))
+
+    const wrapper = mount(WeReadStudyView, { attachTo: document.body, global: { plugins: [pinia] } })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="weread-action-share"]').trigger('click')
+    await flushPromises()
+    const sendBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('发送金句卡'))
+    expect(sendBtn).toBeDefined()
+    sendBtn!.click()
+    await flushPromises()
+    expect(shareWeReadQuote).toHaveBeenCalled()
+    // 失败时弹窗保持打开以便用户感知并处理
+    expect(document.body.textContent).toContain('发送书摘金句卡到聊天')
   })
 })

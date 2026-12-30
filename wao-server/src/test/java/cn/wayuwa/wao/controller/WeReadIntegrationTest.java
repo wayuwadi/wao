@@ -227,8 +227,8 @@ class WeReadIntegrationTest {
                         {"bookId":"b-old-6","title":"很久以前的书","author":"旧作者","cover":"","category":"历史","readUpdateTime":%d,"finishReading":1,"isTop":0,"secret":0,"readerLink":""}
                       ],
                       "albums": [
-                        {"albumInfo":{"albumId":"a1","name":"有声书1"},"albumInfoExtra":{"secret":0}},
-                        {"albumInfo":{"albumId":"a2","name":"有声书2"},"albumInfoExtra":{"secret":1}}
+                        {"albumInfo":{"albumId":"a1","name":"纳瓦尔宝典（有声书）","author":"微信听书主播","cover":"http://cdn.weread.qq.com/album-1.jpg","readerLink":"http://weread.qq.com/web/audio/a1","deepLink":"weread://audio/a1"},"albumInfoExtra":{"secret":0,"readUpdateTime":1798559000}},
+                        {"albumInfo":{"albumId":"a2","name":"私密有声专栏","anchor":"主讲人","cover":"//cdn.weread.qq.com/album-2.jpg","readerLink":"https://weread.qq.com/web/audio/a2"},"albumInfoExtra":{"secret":1,"readUpdateTime":1798558000}}
                       ],
                       "mp": {"name":"文章收藏","count":12}
                     }
@@ -384,7 +384,19 @@ class WeReadIntegrationTest {
                 .andExpect(jsonPath("$.data.weeklyActiveDays").value(6))
                 .andExpect(jsonPath("$.data.dailyBars.length()").value(7))
                 .andExpect(jsonPath("$.data.topBooks.length()").value(3))
-                .andExpect(jsonPath("$.data.books[1].totalNoteCount").value(18));
+                .andExpect(jsonPath("$.data.books[1].totalNoteCount").value(18))
+                .andExpect(jsonPath("$.data.albums.length()").value(2))
+                .andExpect(jsonPath("$.data.albums[0].albumId").value("a1"))
+                .andExpect(jsonPath("$.data.albums[0].title").value("纳瓦尔宝典（有声书）"))
+                .andExpect(jsonPath("$.data.albums[0].author").value("微信听书主播"))
+                .andExpect(jsonPath("$.data.albums[0].cover").value("https://cdn.weread.qq.com/album-1.jpg"))
+                .andExpect(jsonPath("$.data.albums[0].readerLink").value("https://weread.qq.com/web/audio/a1"))
+                .andExpect(jsonPath("$.data.albums[0].deepLink").value("weread://audio/a1"))
+                .andExpect(jsonPath("$.data.albums[0].secret").value(0))
+                .andExpect(jsonPath("$.data.albums[1].albumId").value("a2"))
+                .andExpect(jsonPath("$.data.albums[1].author").value("主讲人"))
+                .andExpect(jsonPath("$.data.albums[1].cover").value("https://cdn.weread.qq.com/album-2.jpg"))
+                .andExpect(jsonPath("$.data.albums[1].secret").value(1));
 
         List<String> progressBookIds = recordedRequests.stream()
                 .filter(r -> "/book/getprogress".equals(r.body().path("api_name").asText()))

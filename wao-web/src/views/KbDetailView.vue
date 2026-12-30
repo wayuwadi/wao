@@ -36,6 +36,9 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useWeReadStore } from '@/stores/weread'
+import { useSpeechReaderStore } from '@/stores/speechReader'
+import { useSpeechBlockHighlight } from '@/composables/useSpeechBlockHighlight'
+import { buildDocumentSpeechSegments } from '@/utils/speechSegments'
 import { useSessionStore } from '@/stores/session'
 import { useUiStore } from '@/stores/ui'
 import { useTabsStore } from '@/stores/tabs'
@@ -350,6 +353,26 @@ function exportMarkdown() {
   catch { toast('导出失败，请重试；文档内容未改变', 'ri-error-warning-line') }
 }
 const weread = useWeReadStore()
+const speech = useSpeechReaderStore()
+const isSpeakingCurrentDoc = computed(() =>
+  Boolean(docId.value && speech.isReadingSource('kb-doc', docId.value)),
+)
+function toggleReadCurrentDoc() {
+  if (!doc.value || !docId.value || pageType.value !== 'document') return
+  if (isSpeakingCurrentDoc.value) {
+    speech.togglePlayPause()
+    return
+  }
+  const editorRoot = (documentEditor.value?.$el as HTMLElement | null) ?? scrollEl.value
+  const segments = buildDocumentSpeechSegments(editorRoot, body.value, doc.value.title)
+  speech.startQueue({
+    sourceType: 'kb-doc',
+    sourceId: docId.value,
+    sourceTitle: doc.value.title || '未命名文档',
+    sourceRoute: route.fullPath,
+    segments,
+  })
+}
 async function sendCurrentDocToWeRead() {
   if (!docId.value) return
   moreMenuOpen.value = false
@@ -394,6 +417,11 @@ watch(kbId, () => { mobileTocOpen.value = false; closeDirectory() })
 watch(() => session.userId, () => { focused.value = false; reading.value = false })
 const folderOpen = reactive<Record<string, boolean>>({})
 const scrollEl = ref<HTMLElement | null>(null)
+useSpeechBlockHighlight({
+  containerRef: scrollEl,
+  sourceType: 'kb-doc',
+  sourceId: () => docId.value ?? '',
+})
 const toolbarHost = ref<HTMLElement | null>(null)
 const formattingPreference = ref<boolean>()
 const showFormatting = computed({
@@ -2165,6 +2193,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
             <span v-else-if="base?.updated && pageType !== 'drawing'" class="document-save-status" :title="absoluteTime(base.updated)">更新于 {{ updatedLabel }}</span>
             <button v-if="pageType === 'document' && !reading" type="button" class="icon-act" aria-label="格式工具栏" :title="showFormatting ? '收起格式工具栏' : '展开格式工具栏'" :aria-expanded="showFormatting" @mousedown.prevent @click="showFormatting = !showFormatting"><i class="ri-font-size" aria-hidden="true"></i></button>
             <button v-if="pageType === 'document'" ref="modeTrigger" type="button" class="document-mode" :class="{ selected: reading }" :aria-label="reading ? '编辑文档' : '阅读文档'" :aria-pressed="reading" @click="toggleReading"><i :class="reading ? 'ri-edit-line' : 'ri-book-open-line'" aria-hidden="true"></i><span>{{ reading ? '编辑' : '阅读' }}</span></button>
+            <button v-if="pageType === 'document'" type="button" class="document-mode doc-tts-btn" :class="{ selected: isSpeakingCurrentDoc && speech.isPlaying }" :aria-label="isSpeakingCurrentDoc && speech.isPlaying ? '暂停朗读正文' : '朗读正文'" :aria-pressed="isSpeakingCurrentDoc && speech.isPlaying" title="合规语音朗读当前文档正文" data-testid="kb-doc-tts-btn" @click="toggleReadCurrentDoc"><i :class="isSpeakingCurrentDoc && speech.isPlaying ? 'ri-pause-circle-line' : 'ri-headphone-line'" aria-hidden="true"></i><span>{{ isSpeakingCurrentDoc && speech.isPlaying ? '朗读中' : '朗读正文' }}</span></button>
             <button v-if="pageType === 'document'" ref="focusTrigger" type="button" class="icon-act focus-toggle" :title="focused ? '退出专注（Esc）' : '专注模式（Alt + Shift + F）'" :aria-label="focused ? '退出专注' : '专注模式'" :aria-pressed="focused" @click="toggleFocus"><i :class="focused ? 'ri-fullscreen-exit-line' : 'ri-fullscreen-line'" aria-hidden="true"></i></button>
 
             <!-- 协同：只有此刻真的打开着这篇文档的人才会出现 -->
@@ -2245,7 +2274,7 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
       <div ref="toolbarHost" v-show="doc && pageType === 'document' && !reading && showFormatting" class="document-toolbar"></div>
       <div class="document-content" :class="{ 'has-outline': doc && outlineVisible && pageType === 'document' }">
-    <div :id="documentPanelId" ref="scrollEl" v-scroll-indicator class="doc-scroll" :inert="isMobile && mobileTocOpen ? true : undefined" :class="{ 'library-home-scroll': !docId }" @scroll.passive="onDocScroll">
+    <div :id="documentPanelId" ref="scrollEl" v-scroll-indicator class="doc-scroll" :inert="isMobile && mobileTocOpen ? true : undefined" :class="{ 'library-home-scroll': !docId, 'has-speech-bar': speech.active }" @scroll.passive="onDocScroll">
       <div class="doc-wrap">
         <div class="doc-col">
           <section v-if="!docId" class="library-home" @contextmenu="openLibraryHomeMenu">
@@ -3849,4 +3878,12 @@ onBeforeUnmount(() => { workspaceGeneration++ })
 
 <style scoped>
 .directory-collapsed .knowledge-tabs { padding-left: 52px; }
+.doc-scroll.has-speech-bar .doc-wrap { padding-bottom: 92px; }
+.doc-body :deep(.wao-speech-active-block) {
+  background: var(--wao-speech-highlight-bg);
+  border-radius: var(--wao-radius-control);
+  box-shadow: var(--wao-speech-highlight-ring);
+  padding-inline: var(--wao-space-1);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
 </style>

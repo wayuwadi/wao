@@ -25,11 +25,24 @@ export const useWeReadStore = defineStore('weread', () => {
   const overviewError = ref('')
   const importingKey = ref('')
   const cooldownUntil = ref(0)
+  const pendingFocusBookId = ref<string | null>(null)
+  const pendingFocusVersion = ref(0)
   let generation = 0
 
   const bound = computed(() => Boolean(binding.value?.bound))
   const keyHint = computed(() => binding.value?.keyHint ?? '')
   const shareReadingEnabled = computed(() => binding.value?.shareReadingEnabled ?? true)
+
+  function requestFocusNotes(bookId?: string | null) {
+    pendingFocusBookId.value = (bookId || '').trim()
+    pendingFocusVersion.value += 1
+  }
+
+  function consumeFocusNotes(): string | null {
+    const id = pendingFocusBookId.value
+    pendingFocusBookId.value = null
+    return id
+  }
 
   function reset() {
     generation++
@@ -42,6 +55,7 @@ export const useWeReadStore = defineStore('weread', () => {
     overviewError.value = ''
     importingKey.value = ''
     cooldownUntil.value = 0
+    pendingFocusBookId.value = null
   }
 
   watch(
@@ -164,11 +178,15 @@ export const useWeReadStore = defineStore('weread', () => {
     overviewError,
     importingKey,
     cooldownUntil,
+    pendingFocusBookId,
+    pendingFocusVersion,
     loadBinding,
     saveBinding,
     unbind,
     loadOverview,
     sendToWeRead,
+    requestFocusNotes,
+    consumeFocusNotes,
     reset,
   }
 })

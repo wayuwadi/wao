@@ -1,5 +1,7 @@
 import { http, type ApiResponse } from './http'
-import { desktopHost } from '@/utils/desktopHost'
+import { desktopHost, type WaoWeReadOpenOptions, type WaoWeReadReaderBridge } from '@/utils/desktopHost'
+
+export type { WaoWeReadOpenOptions, WaoWeReadReaderBridge }
 
 export interface WeReadBinding {
   bound: boolean
@@ -39,6 +41,17 @@ export interface WeReadBook {
   deepLink: string
 }
 
+export interface WeReadAlbum {
+  albumId: string
+  title: string
+  author: string
+  cover: string
+  secret: number
+  readerLink: string
+  deepLink: string
+  readUpdateTime: number
+}
+
 export interface WeReadOverview {
   stale: boolean
   error?: string | null
@@ -53,6 +66,7 @@ export interface WeReadOverview {
   mpCount: number
   topBooks: WeReadBook[]
   books: WeReadBook[]
+  albums?: WeReadAlbum[]
   syncedAt?: string | null
   cooldownRemainingSec?: number
 }
@@ -256,18 +270,72 @@ export function resolveWeReadReaderUrl(
   )
 }
 
+/** 校验原生阅读窗桥接白名单：仅允许 `https://weread.qq.com/*` 与 `https://*.weread.qq.com/*`。 */
+export function isAllowedWeReadBridgeUrl(raw?: string | null): boolean {
+  const trimmed = (raw || '').trim()
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return false
+  try {
+    const parsed = new URL(trimmed)
+    const host = parsed.hostname.toLowerCase()
+    return parsed.protocol === 'https:' && (host === 'weread.qq.com' || host.endsWith('.weread.qq.com'))
+  } catch {
+    return false
+  }
+}
+
+/** 构造手机微信读书原版 AI 朗读接力链接：优先官方 deepLink，其次官方网页直链或检索兜底。 */
+export function buildWeReadMobileRelayLink(
+  book?: WeReadLinkTarget | null,
+  extraReaderLink?: string | null,
+): string {
+  return (
+    normalizeWeReadReaderUrl(book?.deepLink)
+    || normalizeWeReadReaderUrl(extraReaderLink)
+    || normalizeWeReadReaderUrl(book?.readerLink)
+    || buildWeReadFallbackUrl(book)
+  )
+}
+
+export interface OpenWeReadBookOptions {
+  mode?: 'read' | 'audio'
+  dockBesideMain?: boolean
+}
+
 /**
- * 统一打开微信读书外链：
- * - Mac 桌面端优先通过 `desktopHost()?.openExternal` 或 `window.waoOpenExternalLink` 唤起系统浏览器；
- * - 若桌面桥接拒绝自定义协议（如 `weread://`）则自动回退到 https 兜底链接；
- * - 网页端或桥接失败时优雅回退 `window.open(url, '_blank', 'noopener,noreferrer')`。
+ * 统一打开微信读书电子书或官方有声书：
+ * - Mac 原生阅读窗桥接（`window.waoWeReadReader`）可用时优先直开原生阅读/听书窗（严格限制 `https://weread.qq.com/*` 白名单）；
+ * - 若桥接缺失、返回 `{ opened: false }` 或异常，则优雅降级复用桌面外链桥接（`desktopHost.openExternal` / `window.waoOpenExternalLink`）；
+ * - 若桌面外链桥接拒绝自定义协议（如 `weread://`）则自动回退到 https 兜底链接；
+ * - 纯浏览器环境优雅回退 `window.open(url, '_blank', 'noopener,noreferrer')`。
  */
 export async function openWeReadBook(
   book?: WeReadLinkTarget | null,
   extraReaderLink?: string | null,
+  options?: OpenWeReadBookOptions,
 ): Promise<string> {
   const targetUrl = resolveWeReadReaderUrl(book, extraReaderLink)
   const fallbackWebUrl = buildWeReadFallbackUrl(book)
+  const mode = options?.mode ?? 'read'
+
+  const readerBridge = window.waoWeReadReader
+  if (readerBridge && typeof readerBridge.open === 'function') {
+    const bridgeUrl = isAllowedWeReadBridgeUrl(targetUrl) ? targetUrl : fallbackWebUrl
+    try {
+      const result = await readerBridge.open({
+        bookId: (book?.bookId || '').trim(),
+        title: (book?.title || '').trim() || '微信读书',
+        url: bridgeUrl,
+        mode,
+        dockBesideMain: options?.dockBesideMain,
+      })
+      if (result?.opened) {
+        return bridgeUrl
+      }
+    } catch {
+      // 桥接异常时自动降级到桌面外链或浏览器新标签页
+    }
+  }
+
   const externalOpener = desktopHost()?.openExternal ?? window.waoOpenExternalLink
 
   if (typeof externalOpener === 'function') {

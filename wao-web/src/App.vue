@@ -13,9 +13,11 @@ import { clearToasts } from '@/composables/toast'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.vue'
 import DailyRitualCapsule from '@/components/overlays/DailyRitualCapsule.vue'
+import SpeechReaderMiniBar from '@/components/overlays/SpeechReaderMiniBar.vue'
 import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
 import DirectMediaFloatingPip from '@/components/chat/media/DirectMediaFloatingPip.vue'
 import DirectCallFloatingBanner from '@/components/chat/media/DirectCallFloatingBanner.vue'
+import { useWeReadStore } from '@/stores/weread'
 import DirectMediaScreenPickerModal from '@/components/chat/media/DirectMediaScreenPickerModal.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
@@ -135,6 +137,15 @@ function openVoiceRecordings() {
     window.dispatchEvent(new CustomEvent('wao-voice-recordings-focus-latest'))
   })
 }
+/** Mac 原生阅读窗「回书房同步笔记」事件：若当前不在阅读书房则切回并交由书房自动选中刷新。 */
+function handleWeReadFocusNotes(event: Event) {
+  const detail = (event as CustomEvent<{ bookId?: string }>).detail
+  const bookId = typeof detail?.bookId === 'string' ? detail.bookId.trim() : ''
+  useWeReadStore().requestFocusNotes(bookId)
+  if (route?.name !== 'reading') {
+    void router.push({ name: 'reading' })
+  }
+}
 function openLookupPanel(payload: { text: string }) {
   const trimmed = payload.text.trim()
   const target = trimmed ? { path: '/lookup', query: { q: trimmed } } : { path: '/lookup' }
@@ -160,6 +171,7 @@ onMounted(() => {
   window.addEventListener('wao-open-chat', openChat)
   window.addEventListener('wao-open-notes', openNotes)
   window.addEventListener('wao-open-voice-recordings', openVoiceRecordings)
+  window.addEventListener('wao-weread-focus-notes', handleWeReadFocusNotes)
   window.addEventListener('wao-open-task', openTask)
   window.addEventListener('storage', legacyPetOpen)
 })
@@ -173,6 +185,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('wao-open-chat', openChat)
   window.removeEventListener('wao-open-notes', openNotes)
   window.removeEventListener('wao-open-voice-recordings', openVoiceRecordings)
+  window.removeEventListener('wao-weread-focus-notes', handleWeReadFocusNotes)
   window.removeEventListener('wao-open-task', openTask)
   window.removeEventListener('storage', legacyPetOpen)
 })
@@ -192,6 +205,9 @@ onBeforeUnmount(() => {
     <LookupHost v-if="useSessionStore().readOwner" :key="useSessionStore().readOwner" />
     <ConversationUrgentAlert />
     <DailyRitualCapsule
+      v-if="useSessionStore().readOwner && !isIsolatedRoute && route?.name !== 'communication-window'"
+    />
+    <SpeechReaderMiniBar
       v-if="useSessionStore().readOwner && !isIsolatedRoute && route?.name !== 'communication-window'"
     />
     <WaterRestReminderHost v-if="useSessionStore().readOwner && !isIsolatedRoute" />

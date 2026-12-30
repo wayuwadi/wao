@@ -12,6 +12,7 @@ import cn.wayuwa.wao.dto.WeReadDtos.PeerReadingBookDto;
 import cn.wayuwa.wao.dto.WeReadDtos.SaveWeReadBindingRequest;
 import cn.wayuwa.wao.dto.WeReadDtos.ShareWeReadQuoteRequest;
 import cn.wayuwa.wao.dto.WeReadDtos.ShareWeReadQuoteResponse;
+import cn.wayuwa.wao.dto.WeReadDtos.WeReadAlbumDto;
 import cn.wayuwa.wao.dto.WeReadDtos.WeReadBindingDto;
 import cn.wayuwa.wao.dto.WeReadDtos.WeReadBookDto;
 import cn.wayuwa.wao.dto.WeReadDtos.WeReadBookMetaDto;
@@ -561,6 +562,7 @@ public class WeReadService {
         }
 
         List<WeReadBookDto> topBooks = books.stream().limit(MAX_TOP_BOOKS).toList();
+        List<WeReadAlbumDto> albums = parseShelfAlbums(albumsNode);
         return new WeReadOverviewDto(
                 false,
                 null,
@@ -575,9 +577,63 @@ public class WeReadService {
                 mpCount,
                 topBooks,
                 books,
+                albums,
                 formatInstant(now),
                 0
         );
+    }
+
+    private static List<WeReadAlbumDto> parseShelfAlbums(JsonNode albumsNode) {
+        if (albumsNode == null || !albumsNode.isArray() || albumsNode.isEmpty()) {
+            return List.of();
+        }
+        List<WeReadAlbumDto> albums = new ArrayList<>(albumsNode.size());
+        int fallbackIdx = 0;
+        for (JsonNode entry : albumsNode) {
+            if (entry == null || !entry.isObject()) continue;
+            JsonNode info = entry.path("albumInfo").isObject() ? entry.path("albumInfo") : entry;
+            JsonNode extra = entry.path("albumInfoExtra").isObject() ? entry.path("albumInfoExtra") : entry;
+            String albumId = firstNonBlank(
+                    info.path("albumId").asText(""),
+                    entry.path("albumId").asText(""),
+                    firstNonBlank(info.path("bookId").asText(""), entry.path("bookId").asText(""), ""));
+            if (albumId.isBlank()) {
+                albumId = "album-" + (++fallbackIdx);
+            }
+            String title = firstNonBlank(
+                    info.path("name").asText(""),
+                    info.path("title").asText(""),
+                    firstNonBlank(entry.path("title").asText(""), entry.path("name").asText(""), "未命名有声书"));
+            String author = firstNonBlank(
+                    info.path("author").asText(""),
+                    info.path("anchor").asText(""),
+                    firstNonBlank(info.path("speaker").asText(""), entry.path("author").asText(""), ""));
+            String cover = normalizeCoverUrl(firstNonBlank(
+                    info.path("cover").asText(""),
+                    entry.path("cover").asText(""),
+                    ""));
+            int secret = (extra.path("secret").asInt(0) == 1
+                    || info.path("secret").asInt(0) == 1
+                    || entry.path("secret").asInt(0) == 1) ? 1 : 0;
+            String readerLink = normalizeReaderUrl(firstNonBlank(
+                    info.path("readerLink").asText(""),
+                    entry.path("readerLink").asText(""),
+                    firstNonBlank(info.path("url").asText(""), entry.path("url").asText(""), "")));
+            String deepLink = normalizeReaderUrl(firstNonBlank(
+                    info.path("deepLink").asText(""),
+                    entry.path("deepLink").asText(""),
+                    ""));
+            long readUpdateTime = Math.max(
+                    Math.max(extra.path("readUpdateTime").asLong(0L), extra.path("updateTime").asLong(0L)),
+                    Math.max(
+                            Math.max(info.path("readUpdateTime").asLong(0L), info.path("updateTime").asLong(0L)),
+                            Math.max(entry.path("readUpdateTime").asLong(0L), entry.path("updateTime").asLong(0L))
+                    )
+            );
+            albums.add(new WeReadAlbumDto(albumId, title, author, cover, secret, readerLink, deepLink, readUpdateTime));
+        }
+        albums.sort(Comparator.comparingLong(WeReadAlbumDto::readUpdateTime).reversed());
+        return albums;
     }
 
     private Map<String, NotebookStat> fetchAllNotebookStats(String apiKey) {
@@ -1116,6 +1172,7 @@ public class WeReadService {
                 src.mpCount(),
                 src.topBooks(),
                 src.books(),
+                src.albums(),
                 src.syncedAt(),
                 cooldownRemainingSec
         );
@@ -1138,6 +1195,7 @@ public class WeReadService {
                 0,
                 0,
                 0,
+                List.of(),
                 List.of(),
                 List.of(),
                 null,
