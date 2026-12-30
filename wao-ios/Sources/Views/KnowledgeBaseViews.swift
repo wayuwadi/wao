@@ -243,7 +243,7 @@ struct KnowledgeBaseBrowserView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(
-                                    isSelected ? Color.white.opacity(0.22) : KBPalette.surfaceSub,
+                                    isSelected ? Color.black.opacity(0.20) : KBPalette.surfaceSub,
                                     in: Capsule()
                                 )
                         }
@@ -555,10 +555,10 @@ struct KnowledgeDocReaderView: View {
                                     ForEach(tags.prefix(3), id: \.self) { tag in
                                         Text("#\(tag)")
                                             .font(.caption2.weight(.medium))
-                                            .foregroundStyle(KBPalette.secondaryInk)
+                                            .foregroundStyle(KBPalette.brand)
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 2)
-                                            .background(KBPalette.surfaceSub, in: Capsule())
+                                            .background(KBPalette.brandSoft, in: Capsule())
                                     }
                                 }
                             }
@@ -639,18 +639,6 @@ struct KnowledgeDocReaderView: View {
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: toastMessage)
         .navigationTitle("文档查阅")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    copyMarkdown()
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.subheadline.weight(.medium))
-                }
-                .accessibilityLabel("复制文档")
-                .accessibilityIdentifier("kbDocTopCopyButton")
-            }
-        }
         .preferredColorScheme(.light)
         .task(id: docId) {
             await loadFullDoc()
@@ -712,8 +700,9 @@ struct KnowledgeDocReaderView: View {
                                     .controlSize(.small)
                                     .tint(.white)
                             } else {
-                                Text("📖")
-                                    .font(.subheadline)
+                                Image(systemName: "book.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
                             }
                             Text(sendingToWeRead ? "正在导入…" : "送到微信读书")
                                 .font(.subheadline.weight(.semibold))

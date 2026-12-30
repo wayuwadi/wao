@@ -17,6 +17,7 @@ struct NotesView: View {
     @State private var showingKnowledgeBase = false
     @State private var showingVoiceRecordings = false
     @State private var showingUnifiedSearch = false
+    @State private var showingDailyReview = false
     @State private var importingWeReadNoteID: String?
     @State private var weReadError: String?
 
@@ -214,6 +215,10 @@ struct NotesView: View {
             UnifiedSearchSheet()
                 .preferredColorScheme(.light)
         }
+        .sheet(isPresented: $showingDailyReview) {
+            DailyReviewSheet()
+                .preferredColorScheme(.light)
+        }
         .sheet(item: $shareTarget) { target in
             NoteChatShareSheet(noteID: target.id) { notice = $0 }
                 .preferredColorScheme(.light)
@@ -256,6 +261,12 @@ struct NotesView: View {
                 if space.loadedNotes {
                     Text("\(space.notes.count) 条").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
+                Button {
+                    showingDailyReview = true
+                } label: {
+                    Label("今日复盘", systemImage: "chart.bar.doc.horizontal")
+                }
+                .accessibilityIdentifier("notesDailyReview")
                 Button {
                     showingUnifiedSearch = true
                 } label: {

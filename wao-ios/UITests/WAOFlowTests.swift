@@ -2406,5 +2406,73 @@ final class WAOFlowTests: XCTestCase {
 
         app.terminate()
     }
+
+    // MARK: - Wave 5 Daily / Weekly Review & PR #435 P2 Clean-Zero L2 Snapshots (3 Core 393pt Light-Mode PNGs)
+
+    func testWave5DailyReviewAndP2CleanSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE5_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch("-weread", "-dailyReview", account: fixtureAccount + "-wave5")
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // Open Notes tab -> tap Daily Review entry in top bar
+        tap(app.tabBars.buttons["小记"])
+        let reviewEntry = app.buttons["notesDailyReview"]
+        XCTAssertTrue(reviewEntry.waitForExistence(timeout: 6))
+        tap(reviewEntry)
+
+        // 1. Today Review state (Hero KPI card + modules + 3-button bottom bar)
+        XCTAssertTrue(app.buttons["dailyReviewScope-today"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["dailyReviewSaveNoteButton"].exists)
+        XCTAssertTrue(app.buttons["dailyReviewSendSelfButton"].exists)
+        XCTAssertTrue(app.buttons["dailyReviewCopyTextButton"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["dailyReviewTodosCard"].waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("01-daily-review-today.png")
+
+        // 2. Week Review switched state
+        tap(app.buttons["dailyReviewScope-week"])
+        Thread.sleep(forTimeInterval: 0.5)
+        saveShot("02-daily-review-week.png")
+
+        // Exercise all 3 one-tap actions & verify zero error banner
+        tap(app.buttons["dailyReviewCopyTextButton"])
+        Thread.sleep(forTimeInterval: 0.25)
+        tap(app.buttons["dailyReviewSaveNoteButton"])
+        Thread.sleep(forTimeInterval: 0.45)
+        tap(app.buttons["dailyReviewSendSelfButton"])
+        Thread.sleep(forTimeInterval: 0.45)
+        XCTAssertFalse(app.descendants(matching: .any)["dailyReviewErrorBanner"].exists)
+
+        // Close Daily Review Sheet
+        tap(app.buttons["dailyReviewCloseButton"])
+
+        // 3. Knowledge Base Document Reader — verify PR #435 4 P2 fixes clean-zero
+        let kbEntry = app.buttons["notesKnowledgeBaseEntry"]
+        XCTAssertTrue(kbEntry.waitForExistence(timeout: 6))
+        tap(kbEntry)
+
+        let firstDoc = app.buttons["kbDocRow-kb-doc-wave4-arch"]
+        XCTAssertTrue(firstDoc.waitForExistence(timeout: 6))
+        tap(firstDoc)
+
+        XCTAssertTrue(app.buttons["kbDocCopyButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["kbDocSendToWeReadButton"].exists)
+        // P2-1 verification: duplicate top-right copy button must be gone
+        XCTAssertFalse(app.buttons["kbDocTopCopyButton"].exists)
+        Thread.sleep(forTimeInterval: 0.55)
+        saveShot("03-kb-doc-reader-p2-clean.png")
+
+        app.terminate()
+    }
 }
 #endif
