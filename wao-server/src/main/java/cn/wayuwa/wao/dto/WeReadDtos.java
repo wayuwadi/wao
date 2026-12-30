@@ -40,6 +40,16 @@ public final class WeReadDtos {
             String readerLink,
             String deepLink) {}
 
+    public record WeReadAlbumDto(
+            String albumId,
+            String title,
+            String author,
+            String cover,
+            int secret,
+            String readerLink,
+            String deepLink,
+            long readUpdateTime) {}
+
     public record WeReadOverviewDto(
             boolean stale,
             String error,
@@ -54,8 +64,16 @@ public final class WeReadDtos {
             int mpCount,
             List<WeReadBookDto> topBooks,
             List<WeReadBookDto> books,
+            List<WeReadAlbumDto> albums,
             String syncedAt,
-            int cooldownRemainingSec) {}
+            int cooldownRemainingSec) {
+        public WeReadOverviewDto {
+            dailyBars = dailyBars == null ? List.of() : dailyBars;
+            topBooks = topBooks == null ? List.of() : topBooks;
+            books = books == null ? List.of() : books;
+            albums = albums == null ? List.of() : albums;
+        }
+    }
 
     public record WeReadBookMetaDto(
             String bookId,

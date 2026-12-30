@@ -284,12 +284,27 @@ export interface DesktopShortcutsSaveResult {
   message: string
 }
 
+export interface WaoWeReadOpenOptions {
+  bookId: string
+  title: string
+  url: string
+  mode?: 'read' | 'audio'
+  dockBesideMain?: boolean
+}
+
+export interface WaoWeReadReaderBridge {
+  open(options: WaoWeReadOpenOptions): Promise<{ opened: boolean }>
+  toggleBossHide(): Promise<{ hidden: boolean }>
+  isOpen(): Promise<{ open: boolean; hidden: boolean }>
+}
+
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
     __WAO_INITIAL_APPEARANCE__?: DesktopAppearancePayload
     __WAO_LAST_GLOBAL_SHORTCUT_AT__?: number
     waoOrcaBridge?: WaoOrcaBridge
+    waoWeReadReader?: WaoWeReadReaderBridge
     waoDrawingFocus?: (focused: boolean) => void
     waoPendingChatRoom?: string
     waoPendingChatMessage?: number

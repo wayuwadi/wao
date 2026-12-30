@@ -1702,7 +1702,7 @@
   --wao-code-collapsed-bg: #f4f6fa;
 
   /* 微信读书官方 Skill 语义令牌（浅色） */
-  --wao-weread-accent: #0f766e;
+  --wao-weread-accent: #0c665f;
   --wao-weread-accent-soft: rgba(15, 118, 110, 0.1);
   --wao-weread-accent-line: rgba(15, 118, 110, 0.28);
   --wao-weread-accent-ring: 0 0 0 2px rgba(15, 118, 110, 0.14);
@@ -1713,6 +1713,30 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #f6fbfa;
   --wao-weread-quote-line: #cde5e1;
+
+  /* 合规语音朗读迷你播放器与朗读句高亮语义令牌（浅色） */
+  --wao-speech-bg: rgba(255, 255, 255, 0.96);
+  --wao-speech-border: #d0d7e6;
+  --wao-speech-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --wao-speech-play-bg: #4358d6;
+  --wao-speech-play-hover: #3547b8;
+  --wao-speech-play-fg: #ffffff;
+  --wao-speech-pill-bg: #f1f4fa;
+  --wao-speech-pill-hover: #e5eaf6;
+  --wao-speech-pill-active-bg: #e7ebfa;
+  --wao-speech-pill-active-fg: #3445b5;
+  --wao-speech-pill-active-line: #b9c5f2;
+  --wao-speech-progress-track: #e6e9f2;
+  --wao-speech-progress-fill: #4358d6;
+  --wao-speech-highlight-bg: #eef2fc;
+  --wao-speech-highlight-line: #b7c5f4;
+  --wao-speech-highlight-accent: #4358d6;
+  --wao-speech-highlight-ring: 0 0 0 2px rgba(67, 88, 214, 0.16);
+  --wao-speech-badge-bg: #e7ebfa;
+  --wao-speech-badge-fg: #3445b5;
+  --wao-speech-audio-bg: #ecfdf5;
+  --wao-speech-audio-fg: #046c4e;
+  --wao-speech-audio-line: #a7f3d0;
 
   /* 聊天「正在输入中」实时状态语义令牌（浅色） */
   --wao-typing-text: #4358d6;
@@ -1803,6 +1827,30 @@
   --wao-weread-quote-bg: #142628;
   --wao-weread-quote-line: #244c4d;
 
+  /* 合规语音朗读迷你播放器与朗读句高亮语义令牌（标准深色） */
+  --wao-speech-bg: rgba(31, 34, 42, 0.96);
+  --wao-speech-border: rgba(164, 176, 255, 0.28);
+  --wao-speech-shadow: 0 18px 44px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.34);
+  --wao-speech-play-bg: #4859cc;
+  --wao-speech-play-hover: #586ae0;
+  --wao-speech-play-fg: #ffffff;
+  --wao-speech-pill-bg: #2a2e39;
+  --wao-speech-pill-hover: #353a48;
+  --wao-speech-pill-active-bg: #242c4d;
+  --wao-speech-pill-active-fg: #c2cdff;
+  --wao-speech-pill-active-line: #5b6ed8;
+  --wao-speech-progress-track: #2e323d;
+  --wao-speech-progress-fill: #8d9eff;
+  --wao-speech-highlight-bg: rgba(110, 129, 255, 0.16);
+  --wao-speech-highlight-line: rgba(141, 158, 255, 0.48);
+  --wao-speech-highlight-accent: #95a5ff;
+  --wao-speech-highlight-ring: 0 0 0 2px rgba(141, 158, 255, 0.24);
+  --wao-speech-badge-bg: #242c4d;
+  --wao-speech-badge-fg: #c2cdff;
+  --wao-speech-audio-bg: #113028;
+  --wao-speech-audio-fg: #6ee7b7;
+  --wao-speech-audio-line: #236352;
+
   /* 聊天「正在输入中」实时状态语义令牌（标准深色） */
   --wao-typing-text: #9fb0ff;
   --wao-typing-dot: #8fa3ff;
@@ -1891,6 +1939,30 @@
   --wao-weread-cover-fg: #ffffff;
   --wao-weread-quote-bg: #0d202c;
   --wao-weread-quote-line: rgba(94, 242, 197, 0.32);
+
+  /* 合规语音朗读迷你播放器与朗读句高亮语义令牌（夜幕赛博深色） */
+  --wao-speech-bg: rgba(16, 24, 48, 0.96);
+  --wao-speech-border: rgba(60, 230, 255, 0.36);
+  --wao-speech-shadow: 0 18px 46px rgba(3, 6, 20, 0.68), 0 0 0 1px rgba(60, 230, 255, 0.14);
+  --wao-speech-play-bg: #4557d8;
+  --wao-speech-play-hover: #5264e6;
+  --wao-speech-play-fg: #ffffff;
+  --wao-speech-pill-bg: #192545;
+  --wao-speech-pill-hover: #22325c;
+  --wao-speech-pill-active-bg: #12334a;
+  --wao-speech-pill-active-fg: #7cecff;
+  --wao-speech-pill-active-line: rgba(60, 230, 255, 0.52);
+  --wao-speech-progress-track: #1b284a;
+  --wao-speech-progress-fill: #3ce6ff;
+  --wao-speech-highlight-bg: rgba(60, 230, 255, 0.12);
+  --wao-speech-highlight-line: rgba(60, 230, 255, 0.46);
+  --wao-speech-highlight-accent: #3ce6ff;
+  --wao-speech-highlight-ring: 0 0 0 2px rgba(60, 230, 255, 0.24);
+  --wao-speech-badge-bg: #12334a;
+  --wao-speech-badge-fg: #7cecff;
+  --wao-speech-audio-bg: #0d2d28;
+  --wao-speech-audio-fg: #67f0c0;
+  --wao-speech-audio-line: #1d5c50;
 
   /* 聊天「正在输入中」实时状态语义令牌（夜幕赛博深色） */
   --wao-typing-text: #7cecff;

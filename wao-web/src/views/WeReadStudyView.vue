@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  buildWeReadMobileRelayLink,
   fetchWeReadBookNotes,
   formatWeReadDurationLong,
   normalizeWeReadCoverUrl,
   openWeReadBook,
   resolveWeReadReaderUrl,
   shareWeReadQuote,
+  type WeReadAlbum,
   type WeReadBook,
   type WeReadBookNotes,
   type WeReadNoteItem,
@@ -16,28 +18,45 @@ import { inbox, type Participant, type Room } from '@/api/conversations'
 import { useWeReadStore } from '@/stores/weread'
 import { useDataStore } from '@/stores/data'
 import { useSessionStore } from '@/stores/session'
+import { useUiStore } from '@/stores/ui'
+import { useSpeechReaderStore } from '@/stores/speechReader'
+import { buildWeReadNoteSegments } from '@/utils/speechSegments'
+import { copyToClipboard } from '@/utils/clipboard'
 import { toast } from '@/composables/toast'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import WaoEmptyState from '@/components/ui/WaoEmptyState.vue'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import { vScrollIndicator } from '@/utils/scrollbar'
 
+type ShelfFilter = 'all' | 'ebooks' | 'audiobooks' | 'notes'
+
+type ShelfListItem =
+  | { kind: 'book'; id: string; book: WeReadBook; readUpdateTime: number }
+  | { kind: 'album'; id: string; album: WeReadAlbum; readUpdateTime: number }
+
 const router = useRouter()
 const weread = useWeReadStore()
 const data = useDataStore()
 const session = useSessionStore()
+const ui = useUiStore()
+const speech = useSpeechReaderStore()
 
 const searchQuery = ref('')
-const shelfFilter = ref<'shelf' | 'notes'>('shelf')
+const shelfFilter = ref<ShelfFilter>('all')
+const selectedKind = ref<'book' | 'album'>('book')
 const selectedBookId = ref('')
+const selectedAlbumId = ref('')
 const notesData = ref<WeReadBookNotes | null>(null)
 const loadingNotes = ref(false)
 const notesError = ref('')
 const actionBusyKey = ref('')
 const failedCovers = ref<Record<string, boolean>>({})
+const detailPaneRef = ref<HTMLElement | null>(null)
 const nowMs = ref(Date.now())
 let ticker: ReturnType<typeof setInterval> | null = null
 let notesReqSeq = 0
+let lastFocusHandledAt = 0
+let lastFocusHandledId = ''
 
 // 金句分享弹窗状态
 const shareDialogOpen = ref(false)
@@ -58,23 +77,72 @@ const cooldownRemainingSec = computed(() =>
 )
 
 const books = computed<WeReadBook[]>(() => weread.overview?.books ?? [])
+const albums = computed<WeReadAlbum[]>(() => weread.overview?.albums ?? [])
 
-const filteredBooks = computed(() => {
+const filteredShelfItems = computed<ShelfListItem[]>(() => {
   const kw = searchQuery.value.trim().toLowerCase()
-  return books.value.filter(book => {
-    if (shelfFilter.value === 'notes' && book.totalNoteCount <= 0) return false
+  const matchBook = (book: WeReadBook) => {
     if (!kw) return true
     return (
       book.title.toLowerCase().includes(kw)
       || book.author.toLowerCase().includes(kw)
       || book.category.toLowerCase().includes(kw)
     )
-  })
+  }
+  const matchAlbum = (album: WeReadAlbum) => {
+    if (!kw) return true
+    return (
+      album.title.toLowerCase().includes(kw)
+      || album.author.toLowerCase().includes(kw)
+    )
+  }
+
+  if (shelfFilter.value === 'ebooks') {
+    return books.value
+      .filter(matchBook)
+      .map(book => ({ kind: 'book' as const, id: book.bookId, book, readUpdateTime: book.readUpdateTime }))
+  }
+  if (shelfFilter.value === 'audiobooks') {
+    return albums.value
+      .filter(matchAlbum)
+      .map(album => ({ kind: 'album' as const, id: album.albumId, album, readUpdateTime: album.readUpdateTime }))
+  }
+  if (shelfFilter.value === 'notes') {
+    return books.value
+      .filter(book => book.totalNoteCount > 0 && matchBook(book))
+      .map(book => ({ kind: 'book' as const, id: book.bookId, book, readUpdateTime: book.readUpdateTime }))
+  }
+
+  const combined: ShelfListItem[] = [
+    ...books.value
+      .filter(matchBook)
+      .map(book => ({ kind: 'book' as const, id: book.bookId, book, readUpdateTime: book.readUpdateTime })),
+    ...albums.value
+      .filter(matchAlbum)
+      .map(album => ({ kind: 'album' as const, id: album.albumId, album, readUpdateTime: album.readUpdateTime })),
+  ]
+  return combined.sort((a, b) => (b.readUpdateTime || 0) - (a.readUpdateTime || 0))
+})
+
+const selectedAlbum = computed<WeReadAlbum | null>(() => {
+  if (selectedKind.value !== 'album') return null
+  if (selectedAlbumId.value) {
+    const found = albums.value.find(a => a.albumId === selectedAlbumId.value)
+    if (found) return found
+  }
+  const firstAlbum = filteredShelfItems.value.find(item => item.kind === 'album')
+  return firstAlbum?.kind === 'album' ? firstAlbum.album : albums.value[0] ?? null
 })
 
 const selectedBook = computed<WeReadBook | null>(() => {
-  if (!selectedBookId.value) return filteredBooks.value[0] ?? books.value[0] ?? null
-  return books.value.find(b => b.bookId === selectedBookId.value) ?? filteredBooks.value[0] ?? null
+  if (selectedKind.value === 'album' && selectedAlbum.value) return null
+  if (selectedBookId.value) {
+    const found = books.value.find(b => b.bookId === selectedBookId.value)
+    if (found) return found
+  }
+  const firstBook = filteredShelfItems.value.find(item => item.kind === 'book')
+  if (firstBook?.kind === 'book') return firstBook.book
+  return books.value[0] ?? null
 })
 
 const isSelectedBookSecret = computed(() =>
@@ -87,25 +155,96 @@ const activeReaderLink = computed(() =>
     : '',
 )
 
+const activeAlbumLink = computed(() =>
+  selectedAlbum.value
+    ? resolveWeReadReaderUrl({
+        bookId: selectedAlbum.value.albumId,
+        title: selectedAlbum.value.title,
+        readerLink: selectedAlbum.value.readerLink,
+        deepLink: selectedAlbum.value.deepLink,
+      })
+    : '',
+)
+
 const selectedBookCover = computed(() => {
   const book = selectedBook.value
-  if (!book || failedCovers.value[book.bookId]) return ''
+  if (!book || failedCovers.value[`book:${book.bookId}`]) return ''
   return normalizeWeReadCoverUrl(book.cover || notesData.value?.book?.cover)
 })
 
+const selectedAlbumCover = computed(() => {
+  const album = selectedAlbum.value
+  if (!album || failedCovers.value[`album:${album.albumId}`]) return ''
+  return normalizeWeReadCoverUrl(album.cover)
+})
+
+const currentBookSegments = computed(() =>
+  buildWeReadNoteSegments(notesData.value?.chapters ?? []),
+)
+
+const isSpeakingCurrentBook = computed(() =>
+  Boolean(selectedBook.value && speech.isReadingSource('weread-notes', selectedBook.value.bookId)),
+)
+
 function bookCoverSrc(book: WeReadBook): string {
-  if (failedCovers.value[book.bookId]) return ''
+  if (failedCovers.value[`book:${book.bookId}`]) return ''
   return normalizeWeReadCoverUrl(book.cover)
 }
 
-function markCoverFailed(bookId: string) {
-  if (!bookId || failedCovers.value[bookId]) return
-  failedCovers.value = { ...failedCovers.value, [bookId]: true }
+function albumCoverSrc(album: WeReadAlbum): string {
+  if (failedCovers.value[`album:${album.albumId}`]) return ''
+  return normalizeWeReadCoverUrl(album.cover)
+}
+
+function markCoverFailed(key: string) {
+  if (!key || failedCovers.value[key]) return
+  failedCovers.value = { ...failedCovers.value, [key]: true }
+}
+
+function isNoteSpeaking(noteId: string): boolean {
+  return Boolean(
+    isSpeakingCurrentBook.value
+    && speech.activeSegment?.noteId === noteId,
+  )
+}
+
+function handleOpenBook(book: WeReadBook, extraLink?: string | null) {
+  void openWeReadBook(book, extraLink, { mode: 'read' })
+}
+
+function handleOpenAlbum(album: WeReadAlbum) {
+  void openWeReadBook(
+    {
+      bookId: album.albumId,
+      title: album.title,
+      readerLink: album.readerLink,
+      deepLink: album.deepLink,
+    },
+    undefined,
+    { mode: 'audio' },
+  )
 }
 
 function handleOpenReaderLink() {
   if (!selectedBook.value) return
-  void openWeReadBook(selectedBook.value, notesData.value?.book?.readerLink)
+  handleOpenBook(selectedBook.value, notesData.value?.book?.readerLink)
+}
+
+function handleOpenSelectedAlbum() {
+  if (!selectedAlbum.value) return
+  handleOpenAlbum(selectedAlbum.value)
+}
+
+function setFilter(next: ShelfFilter) {
+  shelfFilter.value = next
+  if (next === 'audiobooks') {
+    if (albums.value.length > 0) {
+      selectedKind.value = 'album'
+      if (!selectedAlbumId.value) selectedAlbumId.value = albums.value[0]!.albumId
+    }
+  } else if (next === 'ebooks' || next === 'notes') {
+    selectedKind.value = 'book'
+  }
 }
 
 watch(
@@ -123,6 +262,10 @@ async function initLoad() {
   await weread.loadBinding()
   if (weread.bound) {
     await weread.loadOverview(false)
+    const pendingId = weread.consumeFocusNotes()
+    if (pendingId !== null) {
+      await applyFocusNotes(pendingId)
+    }
   }
 }
 
@@ -155,8 +298,71 @@ async function loadBookNotes(bookId: string, refresh = false) {
 }
 
 function selectBook(book: WeReadBook) {
+  selectedKind.value = 'book'
   selectedBookId.value = book.bookId
 }
+
+function selectAlbum(album: WeReadAlbum) {
+  selectedKind.value = 'album'
+  selectedAlbumId.value = album.albumId
+}
+
+async function applyFocusNotes(rawBookId?: string) {
+  const targetId = (rawBookId || '').trim()
+  const now = Date.now()
+  if (targetId === lastFocusHandledId && now - lastFocusHandledAt < 350) return
+  lastFocusHandledId = targetId
+  lastFocusHandledAt = now
+
+  if (!weread.bound) {
+    await weread.loadBinding()
+  }
+  if (!weread.bound) return
+  if (!weread.overview) {
+    await weread.loadOverview(false)
+  }
+
+  if (targetId) {
+    if (shelfFilter.value === 'audiobooks') {
+      shelfFilter.value = 'all'
+    }
+    const matched = books.value.find(b => b.bookId === targetId)
+    if (matched) {
+      selectedKind.value = 'book'
+      selectedBookId.value = matched.bookId
+      await loadBookNotes(matched.bookId, true)
+      toast(`已定位《${matched.title}》并同步最新笔记`, 'ri-book-read-line')
+      return
+    }
+    selectedKind.value = 'book'
+    selectedBookId.value = targetId
+    await loadBookNotes(targetId, true)
+    toast('已同步最新划线与想法笔记', 'ri-book-read-line')
+    return
+  }
+
+  const currentId = selectedBook.value?.bookId
+  if (currentId) {
+    await loadBookNotes(currentId, true)
+    toast('已同步本书最新划线与想法笔记', 'ri-book-read-line')
+  }
+}
+
+function onFocusNotesEvent(event: Event) {
+  const detail = (event as CustomEvent<{ bookId?: string }>).detail
+  const bookId = typeof detail?.bookId === 'string' ? detail.bookId : ''
+  void applyFocusNotes(bookId)
+}
+
+watch(
+  () => weread.pendingFocusVersion,
+  () => {
+    const pendingId = weread.consumeFocusNotes()
+    if (pendingId !== null) {
+      void applyFocusNotes(pendingId)
+    }
+  },
+)
 
 watch(
   () => selectedBook.value?.bookId,
@@ -171,9 +377,30 @@ watch(
 )
 
 watch(
+  () => [isSpeakingCurrentBook.value, speech.activeSegment?.noteId] as const,
+  ([active, noteId]) => {
+    if (!active || !noteId) return
+    void nextTick(() => {
+      const container = detailPaneRef.value
+      if (!container) return
+      const card = container.querySelector<HTMLElement>(`[data-note-id="${noteId}"]`)
+      if (card && typeof card.scrollIntoView === 'function') {
+        try {
+          card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        } catch {
+          card.scrollIntoView()
+        }
+      }
+    })
+  },
+)
+
+watch(
   () => session.readOwner,
   () => {
     selectedBookId.value = ''
+    selectedAlbumId.value = ''
+    selectedKind.value = 'book'
     notesData.value = null
     void initLoad()
   },
@@ -181,17 +408,74 @@ watch(
 
 onMounted(() => {
   void initLoad()
+  window.addEventListener('wao-weread-focus-notes', onFocusNotesEvent)
   ticker = setInterval(() => {
     nowMs.value = Date.now()
   }, 1000)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('wao-weread-focus-notes', onFocusNotesEvent)
   if (ticker) clearInterval(ticker)
 })
 
 function quoteTextOf(item: WeReadNoteItem): string {
   return (item.markText || item.thoughtText || '').trim()
+}
+
+function handleReadBookNotes(startNoteId?: string) {
+  const book = selectedBook.value
+  if (!book) return
+  const segments = currentBookSegments.value
+  if (!segments.length) {
+    toast('当前书籍暂无可朗读的划线或想法笔记', 'ri-volume-mute-line')
+    return
+  }
+
+  if ((!startNoteId && isSpeakingCurrentBook.value) || (startNoteId && isNoteSpeaking(startNoteId))) {
+    speech.togglePlayPause()
+    return
+  }
+
+  const startIndex = startNoteId
+    ? Math.max(0, segments.findIndex(seg => seg.noteId === startNoteId))
+    : 0
+  speech.startQueue({
+    sourceType: 'weread-notes',
+    sourceId: book.bookId,
+    sourceTitle: `《${book.title}》划线笔记`,
+    sourceRoute: '/reading',
+    segments,
+    startIndex,
+  })
+}
+
+async function copyMobileRelayLink(
+  target: { bookId?: string; title?: string; readerLink?: string; deepLink?: string } | null,
+  extraLink?: string | null,
+) {
+  if (!target) return
+  const link = buildWeReadMobileRelayLink(target, extraLink)
+  const copied = await copyToClipboard(link)
+  toast(
+    copied
+      ? '已复制手机微信读书接力链接，在手机微信读书打开即可使用原版 AI 朗读'
+      : '复制接力链接失败，请手动打开链接',
+    copied ? 'ri-smartphone-line' : 'ri-error-warning-line',
+  )
+}
+
+function askAiAboutHighlight(chapterTitle: string, item: WeReadNoteItem) {
+  const book = selectedBook.value
+  if (!book) return
+  const quote = item.markText?.trim()
+  const thought = item.thoughtText?.trim()
+  const lines = [
+    `请帮我结合《${book.title}》${chapterTitle ? `（${chapterTitle}）` : ''}的这条读书笔记做延展思考，并提炼 2-3 条可落地的实践建议：`,
+    quote ? `原句：「${quote}」` : '',
+    thought ? `我的想法：${thought}` : '',
+  ].filter(Boolean)
+  ui.openAssistant(lines.join('\n'))
 }
 
 async function saveHighlightToNote(chapterTitle: string, item: WeReadNoteItem) {
@@ -341,7 +625,7 @@ function bookInitials(title: string): string {
       <WaoEmptyState
         icon="ri-book-open-line"
         title="连接你的微信读书书房"
-        description="绑定微信读书官方 Skill API Key 后，即可在此浏览书架与章节划线、一键转小记/待办、分享书摘金句卡，并将 WAO 长文与录音纪要推送至微信读书。"
+        description="绑定微信读书官方 Skill API Key 后，即可在此浏览书架、官方有声书与章节划线、一键转小记/待办/问 AI、分享书摘金句卡，并开启语音朗读。"
       >
         <template #actions>
           <WaoButton variant="primary" @click="goSettings">前往设置绑定微信读书</WaoButton>
@@ -350,7 +634,7 @@ function bookInitials(title: string): string {
     </div>
 
     <div v-else class="study-layout">
-      <!-- 左栏：书架与筛选 -->
+      <!-- 左栏：书架与轻筛选胶囊 -->
       <aside class="study-shelf" aria-label="微信读书书架">
         <header class="shelf-head">
           <div class="shelf-head-top">
@@ -373,8 +657,8 @@ function bookInitials(title: string): string {
             <input
               v-model="searchQuery"
               type="search"
-              placeholder="搜索书名或作者"
-              aria-label="搜索书架书籍"
+              placeholder="搜索书名、有声书或作者"
+              aria-label="搜索书架书籍与有声书"
             />
           </label>
 
@@ -383,11 +667,34 @@ function bookInitials(title: string): string {
               type="button"
               role="tab"
               class="shelf-tab"
-              :class="{ active: shelfFilter === 'shelf' }"
-              :aria-selected="shelfFilter === 'shelf'"
-              @click="shelfFilter = 'shelf'"
+              :class="{ active: shelfFilter === 'all' }"
+              :aria-selected="shelfFilter === 'all'"
+              data-testid="weread-filter-all"
+              @click="setFilter('all')"
             >
-              在读书架
+              全部
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="shelf-tab"
+              :class="{ active: shelfFilter === 'ebooks' }"
+              :aria-selected="shelfFilter === 'ebooks'"
+              data-testid="weread-filter-ebooks"
+              @click="setFilter('ebooks')"
+            >
+              电子书
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="shelf-tab"
+              :class="{ active: shelfFilter === 'audiobooks' }"
+              :aria-selected="shelfFilter === 'audiobooks'"
+              data-testid="weread-filter-audiobooks"
+              @click="setFilter('audiobooks')"
+            >
+              有声书
             </button>
             <button
               type="button"
@@ -395,9 +702,10 @@ function bookInitials(title: string): string {
               class="shelf-tab"
               :class="{ active: shelfFilter === 'notes' }"
               :aria-selected="shelfFilter === 'notes'"
-              @click="shelfFilter = 'notes'"
+              data-testid="weread-filter-notes"
+              @click="setFilter('notes')"
             >
-              有划线笔记
+              有笔记
             </button>
           </div>
 
@@ -414,62 +722,212 @@ function bookInitials(title: string): string {
           <button type="button" class="link-btn" @click="goSettings">更新 Key</button>
         </div>
 
-        <div v-scroll-indicator class="shelf-list" role="listbox" aria-label="书目列表">
-          <div v-if="weread.overviewLoading && !books.length" class="shelf-empty">正在读取书架…</div>
-          <div v-else-if="!filteredBooks.length" class="shelf-empty">
-            {{ searchQuery.trim() ? '未找到匹配的书籍' : shelfFilter === 'notes' ? '暂无带划线笔记的书籍' : '书架暂无书籍' }}
+        <div v-scroll-indicator class="shelf-list" role="listbox" aria-label="书目与有声书列表">
+          <div v-if="weread.overviewLoading && !books.length && !albums.length" class="shelf-empty">正在读取书架…</div>
+          <div v-else-if="!filteredShelfItems.length" class="shelf-empty">
+            {{
+              searchQuery.trim()
+                ? '未找到匹配的书籍或有声书'
+                : shelfFilter === 'audiobooks'
+                  ? '书架暂无官方有声书专辑'
+                  : shelfFilter === 'notes'
+                    ? '暂无带划线笔记的书籍'
+                    : '书架暂无书籍'
+            }}
           </div>
-          <button
-            v-for="book in filteredBooks"
-            :key="book.bookId"
-            type="button"
-            role="option"
-            class="shelf-book-card"
-            :class="{ active: selectedBook?.bookId === book.bookId }"
-            :aria-selected="selectedBook?.bookId === book.bookId"
-            :data-testid="`weread-book-${book.bookId}`"
-            @click="selectBook(book)"
-          >
-            <img
-              v-if="bookCoverSrc(book)"
-              :src="bookCoverSrc(book)"
-              :alt="book.title"
-              class="book-cover-img"
-              referrerpolicy="no-referrer"
-              loading="lazy"
-              @error="markCoverFailed(book.bookId)"
-            />
-            <span v-else class="book-cover-fallback" aria-hidden="true">{{ bookInitials(book.title) }}</span>
-            <div class="book-card-main">
-              <div class="book-card-title-row">
-                <span class="book-card-title">{{ book.title }}</span>
-                <span
-                  v-if="book.secret === 1"
-                  class="secret-chip"
-                  title="私密阅读书籍，仅本人可见且不可外部分享"
-                  data-testid="weread-secret-badge"
-                >🔒</span>
-              </div>
-              <div class="book-card-meta">
-                <span class="book-card-author">{{ book.author || '未知作者' }}</span>
-                <span class="wao-tabular">{{ book.progress }}% · {{ book.totalNoteCount }} 笔记</span>
-              </div>
-              <div class="book-progress-track" aria-hidden="true">
-                <div class="book-progress-fill" :style="{ width: `${book.progress}%` }" />
-              </div>
+
+          <template v-for="item in filteredShelfItems" :key="`${item.kind}:${item.id}`">
+            <div
+              v-if="item.kind === 'book'"
+              class="shelf-card-wrap"
+              :class="{ active: selectedKind === 'book' && selectedBook?.bookId === item.book.bookId }"
+            >
+              <button
+                type="button"
+                role="option"
+                class="shelf-book-card"
+                :class="{ active: selectedKind === 'book' && selectedBook?.bookId === item.book.bookId }"
+                :aria-selected="selectedKind === 'book' && selectedBook?.bookId === item.book.bookId"
+                :data-testid="`weread-book-${item.book.bookId}`"
+                @click="selectBook(item.book)"
+              >
+                <img
+                  v-if="bookCoverSrc(item.book)"
+                  :src="bookCoverSrc(item.book)"
+                  :alt="item.book.title"
+                  class="book-cover-img"
+                  referrerpolicy="no-referrer"
+                  loading="lazy"
+                  @error="markCoverFailed(`book:${item.book.bookId}`)"
+                />
+                <span v-else class="book-cover-fallback" aria-hidden="true">{{ bookInitials(item.book.title) }}</span>
+                <div class="book-card-main">
+                  <div class="book-card-title-row">
+                    <span class="book-card-title">{{ item.book.title }}</span>
+                    <span
+                      v-if="item.book.secret === 1"
+                      class="secret-chip"
+                      title="私密阅读书籍，仅本人可见且不可外部分享"
+                      aria-label="私密阅读书籍"
+                      data-testid="weread-secret-badge"
+                    ><i class="ri-lock-line" aria-hidden="true" /></span>
+                  </div>
+                  <div class="book-card-meta">
+                    <span class="book-card-author">{{ item.book.author || '未知作者' }}</span>
+                    <span class="wao-tabular">{{ item.book.progress }}% · {{ item.book.totalNoteCount }} 笔记</span>
+                  </div>
+                  <div class="book-progress-track" aria-hidden="true">
+                    <div class="book-progress-fill" :style="{ width: `${item.book.progress}%` }" />
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                class="shelf-quick-open"
+                :title="`打开《${item.book.title}》阅读`"
+                :aria-label="`打开《${item.book.title}》阅读`"
+                :data-testid="`weread-quick-open-book-${item.book.bookId}`"
+                @click.stop="handleOpenBook(item.book)"
+              >
+                <i class="ri-external-link-line" aria-hidden="true" />
+              </button>
             </div>
-          </button>
+
+            <div
+              v-else
+              class="shelf-card-wrap"
+              :class="{ active: selectedKind === 'album' && selectedAlbum?.albumId === item.album.albumId }"
+            >
+              <button
+                type="button"
+                role="option"
+                class="shelf-book-card is-album"
+                :class="{ active: selectedKind === 'album' && selectedAlbum?.albumId === item.album.albumId }"
+                :aria-selected="selectedKind === 'album' && selectedAlbum?.albumId === item.album.albumId"
+                :data-testid="`weread-album-${item.album.albumId}`"
+                @click="selectAlbum(item.album)"
+              >
+                <img
+                  v-if="albumCoverSrc(item.album)"
+                  :src="albumCoverSrc(item.album)"
+                  :alt="item.album.title"
+                  class="book-cover-img"
+                  referrerpolicy="no-referrer"
+                  loading="lazy"
+                  @error="markCoverFailed(`album:${item.album.albumId}`)"
+                />
+                <span v-else class="book-cover-fallback is-album-cover" aria-hidden="true">
+                  <i class="ri-headphone-line" />
+                </span>
+                <div class="book-card-main">
+                  <div class="book-card-title-row">
+                    <span class="book-card-title">{{ item.album.title }}</span>
+                    <span class="audio-chip" data-testid="weread-album-badge">有声</span>
+                  </div>
+                  <div class="book-card-meta">
+                    <span class="book-card-author">{{ item.album.author || '官方有声书专辑' }}</span>
+                    <span>微信听书</span>
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                class="shelf-quick-open is-audio"
+                :title="`播放有声书《${item.album.title}》`"
+                :aria-label="`播放有声书《${item.album.title}》`"
+                :data-testid="`weread-quick-open-album-${item.album.albumId}`"
+                @click.stop="handleOpenAlbum(item.album)"
+              >
+                <i class="ri-headphone-line" aria-hidden="true" />
+              </button>
+            </div>
+          </template>
         </div>
       </aside>
 
-      <!-- 右栏：沉浸式划线与想法消化台 -->
-      <section v-scroll-indicator class="study-detail" aria-label="书籍划线与想法">
+      <!-- 右栏：沉浸式划线消化台 / 官方有声书直达台 -->
+      <section
+        ref="detailPaneRef"
+        v-scroll-indicator
+        class="study-detail"
+        :class="{ 'has-speech-bar': speech.active }"
+        aria-label="书籍划线与官方听书"
+      >
+        <!-- 官方有声书专辑详情视图 -->
+        <template v-if="selectedKind === 'album' && selectedAlbum">
+          <header class="book-header-card is-album-header" data-testid="weread-album-detail">
+            <img
+              v-if="selectedAlbumCover"
+              :src="selectedAlbumCover"
+              :alt="selectedAlbum.title"
+              class="head-cover-img"
+              referrerpolicy="no-referrer"
+              @error="markCoverFailed(`album:${selectedAlbum.albumId}`)"
+            />
+            <div v-else class="head-cover-fallback is-album-cover" aria-hidden="true">
+              <i class="ri-headphone-line" />
+            </div>
+            <div class="book-header-main">
+              <div class="book-header-title-row">
+                <h1 class="book-header-title">《{{ selectedAlbum.title }}》</h1>
+                <span class="audio-pill">
+                  <i class="ri-headphone-line" aria-hidden="true" />
+                  <span>官方微信听书专辑</span>
+                </span>
+                <span v-if="selectedAlbum.secret === 1" class="secret-pill">
+                  <i class="ri-lock-line" aria-hidden="true" />
+                  <span>私密专辑</span>
+                </span>
+              </div>
+              <div class="book-header-meta">
+                <span>{{ selectedAlbum.author || '微信读书官方有声书' }}</span>
+                <span>复用官方播放链接</span>
+                <span>切回消息与待办音频不断流</span>
+              </div>
+            </div>
+            <div class="book-header-actions">
+              <a
+                class="reader-link-btn is-audio"
+                :href="activeAlbumLink"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="weread-album-play-btn"
+                @click.prevent="handleOpenSelectedAlbum"
+              >
+                <i class="ri-headphone-line" aria-hidden="true" />
+                <span>播放官方有声书 ↗</span>
+              </a>
+              <WaoButton
+                variant="secondary"
+                size="small"
+                data-testid="weread-album-relay-btn"
+                @click="copyMobileRelayLink({ bookId: selectedAlbum.albumId, title: selectedAlbum.title, readerLink: selectedAlbum.readerLink, deepLink: selectedAlbum.deepLink })"
+              >
+                <i class="ri-smartphone-line" aria-hidden="true" />手机接力
+              </WaoButton>
+            </div>
+          </header>
+
+          <div class="album-compliance-card">
+            <div class="album-compliance-head">
+              <i class="ri-headphone-line" aria-hidden="true" />
+              <strong>官方微信听书说明</strong>
+            </div>
+            <p class="album-compliance-text">
+              在 Mac 桌面端点击「播放官方有声书」将通过独立原生阅读窗（<code>weread.qq.com</code>）播放，切回【消息】或【待办】时音频持续不断流，并支持 <code>⌘⇧B</code> 老板键一键隐匿/唤回；纯浏览器环境将优雅在新标签直达微信读书官方网页播放器。
+            </p>
+          </div>
+        </template>
+
+        <!-- 无选中项 -->
         <WaoEmptyState
-          v-if="!selectedBook"
+          v-else-if="!selectedBook"
           icon="ri-book-read-line"
           title="选择一本书开始整理划线"
-          description="从左侧书架选择任意书籍，查看按章节整理的划线原文与个人想法。"
+          description="从左侧书架选择任意电子书或有声书，查看按章节整理的划线原文与个人想法。"
         />
+
+        <!-- 电子书划线与行动闭环视图 -->
         <template v-else>
           <header class="book-header-card">
             <img
@@ -478,25 +936,21 @@ function bookInitials(title: string): string {
               :alt="selectedBook.title"
               class="head-cover-img"
               referrerpolicy="no-referrer"
-              @error="markCoverFailed(selectedBook.bookId)"
+              @error="markCoverFailed(`book:${selectedBook.bookId}`)"
             />
             <div v-else class="head-cover-fallback" aria-hidden="true">{{ bookInitials(selectedBook.title) }}</div>
             <div class="book-header-main">
               <div class="book-header-title-row">
                 <h1 class="book-header-title">《{{ selectedBook.title }}》</h1>
                 <span v-if="isSelectedBookSecret" class="secret-pill" data-testid="weread-detail-secret-pill">
-                  🔒 私密书籍 · 禁止分享
+                  <i class="ri-lock-line" aria-hidden="true" />
+                  <span>私密书籍 · 禁止分享</span>
                 </span>
               </div>
               <div class="book-header-meta wao-tabular">
                 <span>{{ selectedBook.author || '未知作者' }}</span>
-                <span>·</span>
                 <span>已读 {{ selectedBook.progress }}%</span>
-                <template v-if="selectedBook.readingTimeSec > 0">
-                  <span>·</span>
-                  <span>累计 {{ formatWeReadDurationLong(selectedBook.readingTimeSec) }}</span>
-                </template>
-                <span>·</span>
+                <span v-if="selectedBook.readingTimeSec > 0">累计 {{ formatWeReadDurationLong(selectedBook.readingTimeSec) }}</span>
                 <span>{{ totalNotesInCurrentBook }} 条可导出划线与想法</span>
               </div>
               <div class="book-header-progress" aria-hidden="true">
@@ -504,6 +958,17 @@ function bookInitials(title: string): string {
               </div>
             </div>
             <div class="book-header-actions">
+              <button
+                type="button"
+                class="tts-entry-btn"
+                :class="{ active: isSpeakingCurrentBook && speech.isPlaying }"
+                :disabled="totalNotesInCurrentBook === 0"
+                data-testid="weread-tts-notes-btn"
+                @click="handleReadBookNotes()"
+              >
+                <i :class="isSpeakingCurrentBook && speech.isPlaying ? 'ri-pause-circle-line' : 'ri-headphone-line'" aria-hidden="true" />
+                <span>{{ isSpeakingCurrentBook && speech.isPlaying ? '暂停朗读' : '朗读笔记' }}</span>
+              </button>
               <a
                 v-if="activeReaderLink"
                 class="reader-link-btn"
@@ -515,6 +980,16 @@ function bookInitials(title: string): string {
               >
                 继续阅读 ↗
               </a>
+              <button
+                type="button"
+                class="relay-link-btn"
+                title="复制手机微信读书原版 AI 朗读接力深链"
+                data-testid="weread-mobile-relay-btn"
+                @click="copyMobileRelayLink(selectedBook, notesData?.book?.readerLink)"
+              >
+                <i class="ri-smartphone-line" aria-hidden="true" />
+                <span>手机 AI 朗读</span>
+              </button>
               <WaoButton
                 variant="secondary"
                 size="small"
@@ -540,10 +1015,21 @@ function bookInitials(title: string): string {
           <div v-else class="chapters-stream">
             <section v-for="chapter in notesData.chapters" :key="chapter.chapterUid" class="chapter-group">
               <h3 class="chapter-title">{{ chapter.chapterTitle }}</h3>
-              <article v-for="item in chapter.items" :key="item.id" class="note-card" data-testid="weread-note-item">
+              <article
+                v-for="item in chapter.items"
+                :key="item.id"
+                class="note-card"
+                :class="{ 'is-speaking': isNoteSpeaking(item.id) }"
+                :data-note-id="item.id"
+                data-testid="weread-note-item"
+              >
+                <div v-if="isNoteSpeaking(item.id)" class="note-speaking-indicator" data-testid="weread-note-speaking-badge">
+                  <i :class="speech.isPlaying ? 'ri-volume-up-line' : 'ri-pause-circle-line'" aria-hidden="true" />
+                  <span>{{ speech.isPlaying ? '正在朗读此条笔记' : '朗读已暂停' }}</span>
+                </div>
                 <blockquote v-if="item.markText" class="note-quote">「{{ item.markText }}」</blockquote>
                 <div v-if="item.thoughtText" class="note-thought">
-                  <span class="note-thought-label">💭 我的想法：</span>{{ item.thoughtText }}
+                  <span class="note-thought-label"><i class="ri-chat-quote-line" aria-hidden="true" />我的想法：</span>{{ item.thoughtText }}
                 </div>
                 <footer class="note-card-foot">
                   <span class="note-date wao-tabular">{{ item.createdAt || '' }}</span>
@@ -555,7 +1041,7 @@ function bookInitials(title: string): string {
                       data-testid="weread-action-note"
                       @click="saveHighlightToNote(chapter.chapterTitle, item)"
                     >
-                      <i class="ri-quill-pen-line" aria-hidden="true" />存为小记
+                      <i class="ri-quill-pen-line" aria-hidden="true" />存小记
                     </button>
                     <button
                       type="button"
@@ -564,7 +1050,7 @@ function bookInitials(title: string): string {
                       data-testid="weread-action-todo"
                       @click="convertHighlightToTodo(chapter.chapterTitle, item)"
                     >
-                      <i class="ri-checkbox-circle-line" aria-hidden="true" />转成待办
+                      <i class="ri-checkbox-circle-line" aria-hidden="true" />转待办
                     </button>
                     <button
                       type="button"
@@ -576,7 +1062,40 @@ function bookInitials(title: string): string {
                       @click="openShareQuoteDialog(chapter.chapterTitle, item)"
                     >
                       <i :class="isSelectedBookSecret ? 'ri-lock-line' : 'ri-chat-forward-line'" aria-hidden="true" />
-                      {{ isSelectedBookSecret ? '私密书籍不可分享' : '发金句卡' }}
+                      {{ isSelectedBookSecret ? '私密书籍不可分享' : '发金句' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="note-act-btn"
+                      data-testid="weread-action-ai"
+                      @click="askAiAboutHighlight(chapter.chapterTitle, item)"
+                    >
+                      <i class="ri-sparkling-2-line" aria-hidden="true" />问 AI
+                    </button>
+                    <button
+                      type="button"
+                      class="note-act-btn"
+                      :class="{ 'is-speaking-btn': isNoteSpeaking(item.id) }"
+                      :title="
+                        isNoteSpeaking(item.id)
+                          ? (speech.isPlaying ? '暂停朗读' : '继续朗读')
+                          : '从本条开始朗读'
+                      "
+                      data-testid="weread-action-speak"
+                      @click="handleReadBookNotes(item.id)"
+                    >
+                      <i
+                        :class="
+                          isNoteSpeaking(item.id)
+                            ? (speech.isPlaying ? 'ri-pause-circle-line' : 'ri-play-circle-line')
+                            : 'ri-headphone-line'
+                        "
+                        aria-hidden="true"
+                      />{{
+                        isNoteSpeaking(item.id)
+                          ? (speech.isPlaying ? '暂停' : '继续')
+                          : '朗读'
+                      }}
                     </button>
                   </div>
                 </footer>
@@ -671,7 +1190,7 @@ function bookInitials(title: string): string {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: 308px minmax(0, 1fr);
 }
 
 .study-shelf {
@@ -750,23 +1269,24 @@ function bookInitials(title: string): string {
 
 .shelf-tabs {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
   padding: 3px;
-  border-radius: var(--wao-radius-control);
+  border-radius: var(--wao-radius-pill);
   background: var(--wao-segment-track);
   border: 1px solid var(--wao-divider);
 }
 
 .shelf-tab {
   border: 0;
-  border-radius: var(--wao-radius-control-inner);
+  border-radius: var(--wao-radius-pill);
   background: transparent;
   color: var(--wao-text-3);
-  padding: 5px 8px;
+  padding: 5px 4px;
   font: inherit;
   font-size: var(--wao-font-caption);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -829,13 +1349,32 @@ function bookInitials(title: string): string {
   font-size: var(--wao-font-help);
 }
 
+.shelf-card-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.shelf-card-wrap:hover {
+  background: var(--wao-bg-hover);
+}
+
+.shelf-card-wrap.active {
+  background: var(--wao-weread-accent-soft);
+  border-color: var(--wao-weread-accent-line);
+}
+
 .shelf-book-card {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 10px;
-  border: 1px solid transparent;
+  padding: 9px 8px 9px 10px;
+  border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
   color: var(--wao-text);
@@ -844,13 +1383,29 @@ function bookInitials(title: string): string {
   font: inherit;
 }
 
-.shelf-book-card:hover {
-  background: var(--wao-bg-hover);
+.shelf-quick-open {
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
 }
 
-.shelf-book-card.active {
-  background: var(--wao-weread-accent-soft);
-  border-color: var(--wao-weread-accent-line);
+.shelf-quick-open:hover {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-line-control);
+  color: var(--wao-weread-accent);
+}
+
+.shelf-quick-open.is-audio {
+  color: var(--wao-speech-audio-fg);
 }
 
 .book-cover-img,
@@ -871,6 +1426,13 @@ function bookInitials(title: string): string {
   font-weight: 600;
 }
 
+.book-cover-fallback.is-album-cover,
+.head-cover-fallback.is-album-cover {
+  background: var(--wao-speech-audio-bg);
+  color: var(--wao-speech-audio-fg);
+  border: 1px solid var(--wao-speech-audio-line);
+}
+
 .book-card-main {
   flex: 1;
   min-width: 0;
@@ -881,7 +1443,7 @@ function bookInitials(title: string): string {
 .book-card-title-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -896,11 +1458,25 @@ function bookInitials(title: string): string {
 
 .secret-chip {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: var(--wao-font-caption);
-  padding: 0 4px;
+  padding: 2px 5px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-warning-bg);
   color: var(--wao-warning-strong);
+}
+
+.audio-chip {
+  flex-shrink: 0;
+  font-size: var(--wao-font-caption);
+  padding: 0 6px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-speech-audio-bg);
+  border: 1px solid var(--wao-speech-audio-line);
+  color: var(--wao-speech-audio-fg);
+  font-weight: 600;
 }
 
 .book-card-meta {
@@ -938,6 +1514,10 @@ function bookInitials(title: string): string {
   display: flex;
   flex-direction: column;
   gap: var(--wao-space-2);
+}
+
+.study-detail.has-speech-bar {
+  padding-bottom: 92px;
 }
 
 .book-header-card {
@@ -988,11 +1568,13 @@ function bookInitials(title: string): string {
   font-size: var(--wao-font-section);
   font-weight: var(--wao-weight-heading);
   color: var(--wao-text);
+  text-wrap: balance;
 }
 
 .secret-pill {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 2px 8px;
   border-radius: var(--wao-radius-pill);
   background: var(--wao-warning-bg);
@@ -1002,11 +1584,24 @@ function bookInitials(title: string): string {
   font-weight: 500;
 }
 
+.audio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-speech-audio-bg);
+  border: 1px solid var(--wao-speech-audio-line);
+  color: var(--wao-speech-audio-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+}
+
 .book-header-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 12px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
@@ -1032,9 +1627,45 @@ function bookInitials(title: string): string {
   gap: 8px;
 }
 
+.tts-entry-btn,
+.relay-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--wao-radius-control);
+  border: 1px solid var(--wao-line-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tts-entry-btn:hover:not(:disabled),
+.relay-link-btn:hover:not(:disabled) {
+  border-color: var(--wao-speech-pill-active-line);
+  background: var(--wao-speech-pill-active-bg);
+  color: var(--wao-speech-pill-active-fg);
+}
+
+.tts-entry-btn.active {
+  background: var(--wao-speech-pill-active-bg);
+  border-color: var(--wao-speech-pill-active-line);
+  color: var(--wao-speech-pill-active-fg);
+}
+
+.tts-entry-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .reader-link-btn {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   height: 30px;
   padding: 0 11px;
   border-radius: var(--wao-radius-control);
@@ -1044,6 +1675,36 @@ function bookInitials(title: string): string {
   font-size: var(--wao-font-caption);
   font-weight: 600;
   text-decoration: none;
+}
+
+.reader-link-btn.is-audio {
+  border-color: var(--wao-speech-audio-line);
+  background: var(--wao-speech-audio-bg);
+  color: var(--wao-speech-audio-fg);
+}
+
+.album-compliance-card {
+  display: grid;
+  gap: 8px;
+  padding: var(--wao-space-2);
+  border-radius: var(--wao-radius-card);
+  border: 1px solid var(--wao-line);
+  background: var(--wao-bg-sub);
+}
+
+.album-compliance-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-font-body);
+  color: var(--wao-text);
+}
+
+.album-compliance-text {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  line-height: var(--wao-line-body);
+  color: var(--wao-text-2);
 }
 
 .notes-loading {
@@ -1079,6 +1740,26 @@ function bookInitials(title: string): string {
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.note-card.is-speaking {
+  background: var(--wao-speech-highlight-bg);
+  border-color: var(--wao-speech-highlight-line);
+  box-shadow: var(--wao-speech-highlight-ring);
+}
+
+.note-speaking-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-speech-badge-bg);
+  color: var(--wao-speech-badge-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
 }
 
 .note-quote {
@@ -1088,6 +1769,10 @@ function bookInitials(title: string): string {
   font-size: var(--wao-font-body);
   line-height: var(--wao-line-body);
   color: var(--wao-text);
+}
+
+.note-card.is-speaking .note-quote {
+  border-left-color: var(--wao-speech-highlight-accent);
 }
 
 .note-thought {
@@ -1101,6 +1786,9 @@ function bookInitials(title: string): string {
 }
 
 .note-thought-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 600;
   color: var(--wao-text);
 }
@@ -1148,6 +1836,22 @@ function bookInitials(title: string): string {
   background: var(--wao-weread-accent-soft);
   border-color: var(--wao-weread-accent-line);
   color: var(--wao-weread-accent);
+}
+
+.note-card.is-speaking .note-act-btn {
+  background: var(--wao-bg-card);
+}
+
+.note-card.is-speaking .note-act-btn.is-primary {
+  background: var(--wao-bg-card);
+  border-color: var(--wao-weread-accent-line);
+  color: var(--wao-weread-accent);
+}
+
+.note-act-btn.is-speaking-btn {
+  background: var(--wao-speech-pill-active-bg);
+  border-color: var(--wao-speech-pill-active-line);
+  color: var(--wao-speech-pill-active-fg);
 }
 
 .note-act-btn.is-locked,

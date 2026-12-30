@@ -35,7 +35,11 @@ import { renderMarkdown } from '@/utils/markdown'
 import NoteShareDialog from '@/components/notes/NoteShareDialog.vue'
 import ChatShareDialog from '@/components/chat/ChatShareDialog.vue'
 import { useWeReadStore } from '@/stores/weread'
+import { useSpeechReaderStore } from '@/stores/speechReader'
+import { useSpeechBlockHighlight } from '@/composables/useSpeechBlockHighlight'
+import { buildDocumentSpeechSegments } from '@/utils/speechSegments'
 const weread = useWeReadStore()
+const speech = useSpeechReaderStore()
 watch(() => session.readOwner, () => {
   void weread.loadBinding()
 }, { immediate: true })
@@ -813,6 +817,28 @@ let readerRestorePending = false
 const readerNotes = computed(() => readerIds.value.map(id => notes.value.find(note => note.id === id)).filter((note): note is Doc => !!note))
 const readingIndex = computed(() => readerNotes.value.findIndex(note => note.id === readingId.value))
 const readingNote = computed(() => readerNotes.value.find(note => note.id === readingId.value) ?? null)
+useSpeechBlockHighlight({
+  containerRef: readerPage,
+  sourceType: 'note',
+  sourceId: () => (reading.value && readingNote.value ? readingNote.value.id : ''),
+})
+function toggleReadCurrentNote() {
+  const note = readingNote.value
+  if (!note) return
+  if (speech.isReadingSource('note', note.id)) {
+    speech.togglePlayPause()
+    return
+  }
+  const bodyRoot = readerPage.value?.querySelector<HTMLElement>('.reader-body') ?? readerPage.value
+  const segments = buildDocumentSpeechSegments(bodyRoot, displayedMarkdown(note), displayedTitle(note))
+  speech.startQueue({
+    sourceType: 'note',
+    sourceId: note.id,
+    sourceTitle: displayedTitle(note) || '随手小记',
+    sourceRoute: '/notes',
+    segments,
+  })
+}
 const readerOriginalContent = ref<RichDocContent | null>(null)
 const readerOriginal = ref<{ focusImageReference: (index: number) => boolean } | null>(null)
 const readerImagesPanel = ref<{ locate: (index: number) => void } | null>(null)
@@ -1756,6 +1782,18 @@ onMounted(() => { void loadPins(); void loadTagColors() })
             <div class="reader-mode-switch" role="group" aria-label="阅读布局"><button type="button" :aria-pressed="readerMode === 'side'" @click="changeReaderMode('side')"><i class="ri-layout-left-line" aria-hidden="true"></i>侧栏速览</button><button type="button" :aria-pressed="readerMode === 'full'" @click="changeReaderMode('full')"><i class="ri-fullscreen-line" aria-hidden="true"></i>全屏阅读</button></div>
             <button v-if="readingNote.author === session.currentUser.id" type="button" :disabled="readerEditing || hasPendingNoteDraft(readingNote)" @click="visualRecapId = readingNote.id"><i class="ri-layout-masonry-line" aria-hidden="true"></i>图文整理</button>
             <NoteWidthSwitch v-if="readerMode === 'full'" v-model="contentWidth" label="阅读宽度" />
+            <button
+              v-if="!readerEditing && !originalsOpen"
+              type="button"
+              :class="{ 'is-speaking': speech.isReadingSource('note', readingNote.id) && speech.isPlaying }"
+              :aria-pressed="speech.isReadingSource('note', readingNote.id) && speech.isPlaying"
+              aria-label="朗读小记正文"
+              data-testid="note-reader-tts-btn"
+              @click="toggleReadCurrentNote"
+            >
+              <i :class="speech.isReadingSource('note', readingNote.id) && speech.isPlaying ? 'ri-pause-circle-line' : 'ri-headphone-line'" aria-hidden="true"></i>
+              <span>{{ speech.isReadingSource('note', readingNote.id) && speech.isPlaying ? '朗读中' : '朗读正文' }}</span>
+            </button>
             <button type="button" aria-label="复制当前小记图文" :disabled="originalsOpen" @click="openMediaCopy(readingNote)"><i class="ri-file-copy-2-line" aria-hidden="true"></i><span>复制</span></button>
             <details ref="readerMore" class="reader-more"><summary tabindex="0" aria-label="更多阅读操作"><i class="ri-more-line" aria-hidden="true"></i><span>更多</span></summary><div class="reader-more-panel" @click="closeReaderMore">
             <button v-if="readingNote.author === session.currentUser.id" class="reader-companion-toggle" type="button" @click="openReaderCompanion"><i class="ri-sparkling-2-line" aria-hidden="true"></i><span>AI 改了什么</span></button>
@@ -1774,7 +1812,7 @@ onMounted(() => { void loadPins(); void loadTagColors() })
           <aside class="reader-directory" aria-label="当前列表的小记目录"><div class="reader-directory-heading"><strong>小记目录</strong><span>{{ readerNotes.length }} 篇</span><button type="button" class="reader-directory-close" aria-label="收起小记目录" @click="closeReaderLayer"><i class="ri-close-line" aria-hidden="true"></i></button></div><nav aria-label="选择小记"><button v-for="note in readerNotes" :key="note.id" type="button" :aria-current="note.id === readingId ? 'true' : undefined" @click="selectReadingNote(note.id)" @contextmenu.prevent.stop="openReaderNoteMenu($event, note.id)" @keydown="openReaderNoteMenu($event, note.id)"><strong>{{ displayedTitle(note) }}</strong><small><template v-if="note.systemGenerated">系统 · </template>{{ timeLabel(note.updated || note.created) }}</small></button></nav></aside>
           <div class="reader-resizer reader-directory-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="小记目录宽度" :aria-valuemin="readerWidths.minimum.directory" :aria-valuemax="readerWidths.limit('directory')" :aria-valuenow="readerWidths.widths.value.directory" title="拖拽调整宽度，双击恢复默认；方向键微调" @pointerdown="readerWidths.start('directory', $event)" @keydown="readerWidths.keydown('directory', $event)" @dblclick="readerWidths.reset('directory')"><span></span></div>
           <div class="reader-main" :inert="readerDirectoryOpen ? true : undefined"><button type="button" class="reader-directory-toggle" @click="openReaderDirectory"><i class="ri-list-check" aria-hidden="true"></i>小记目录 <span>{{ readingIndex + 1 }} / {{ readerNotes.length }}</span></button>
-            <article :key="readingNote.id" ref="readerPage" class="reader-page" @scroll="readerRestorePending = false">
+            <article :key="readingNote.id" ref="readerPage" class="reader-page" :class="{ 'has-speech-bar': speech.active }" @scroll="readerRestorePending = false">
               <div class="reader-columns"><div class="reader-article"><NoteComposer sketch-enabled v-if="readerEditing" ref="readingComposer" :key="`${session.currentUser.id}:${readingNote.id}:reading`" :note="readingNote" inline contained expanded autofocus :initial-position="readingEditAnchor?.position" :initial-viewport-top="readingEditAnchor?.viewportTop" :tag-options="availableTags" :tag-counts="tagCounts" @draft-change="onDraftChange(readingNote.id, $event)" @tag-created="tagNames = [...new Set([...tagNames, $event])]" @saved="finishReadingEdit($event)" @image-reference="locateReadingImage" @close="finishReadingEdit()" @exit-cancelled="afterReadingEdit = undefined" /><NoteOriginalReader v-else-if="originalsOpen" ref="readerOriginal" :doc-id="readingNote.id" :member-id="session.currentUser.id" :current-rev="readingNote.rev" image-references :active-image-reference="readerActiveImage" @reading-content="readerOriginalContent = $event" @image-reference="locateReadingImage" @source-change="changeOriginalSource" @ready="restoreReaderPosition" /><template v-else><div class="reader-meta"><span v-if="readingNote.systemGenerated">系统</span><time>{{ timeLabel(readingNote.updated || readingNote.created) }}</time><span v-if="noteCounts[readingNote.id] !== undefined">{{ noteCounts[readingNote.id]?.toLocaleString('zh-CN') ?? '' }} 字</span></div>
               <div v-if="displayedTags(readingNote).length" class="reader-tags"><TaskLabelChip v-for="tag in displayedTags(readingNote)" :key="tag" :tag="tag" /></div>
               <div class="reader-content" @dblclick="editReadingNote"><div class="reader-body"><MarkdownEditor ref="readerEditor" :model-value="displayedMarkdown(readingNote)" :document="displayedContent(readingNote).document" :readonly="true" preview-images image-references note-media-copy :active-image-reference="readerActiveImage" bare advanced allow-h1 :min-height="0" @image-reference="locateReadingImage" @character-count="onNoteCharacterCount(readingNote.id, $event); restoreReaderPosition()" /></div></div></template></div>
@@ -2342,4 +2380,20 @@ input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparen
   .note-stream .note-card { padding: var(--wao-space-2); }
 }
 .note-image-lightbox img { max-height: calc(100dvh - 150px); transform-origin: center; }
+.reader-layout-actions button.is-speaking {
+  background: var(--wao-speech-pill-active-bg);
+  border-color: var(--wao-speech-pill-active-line);
+  color: var(--wao-speech-pill-active-fg);
+}
+.reader-page.has-speech-bar {
+  padding-bottom: 92px;
+}
+.reader-body :deep(.wao-speech-active-block) {
+  background: var(--wao-speech-highlight-bg);
+  border-radius: var(--wao-radius-control);
+  box-shadow: var(--wao-speech-highlight-ring);
+  padding-inline: var(--wao-space-1);
+  margin-inline: calc(var(--wao-space-1) * -1);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
 </style>

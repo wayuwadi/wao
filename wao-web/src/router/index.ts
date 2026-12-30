@@ -300,6 +300,10 @@ const router = createRouter({
           meta: { module: 'knowledge', tabKind: 'module' },
         },
         {
+          path: 'weread',
+          redirect: { name: 'reading' },
+        },
+        {
           path: 'drawings-new',
           redirect: { name: 'drawings' },
         },
