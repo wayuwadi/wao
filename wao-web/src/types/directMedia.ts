@@ -20,13 +20,22 @@ export type DirectMediaSystemStopReason = 'sleep' | 'lock' | 'window-close' | 'l
 
 export type DirectMediaPipSlot = 'main' | 'thumb'
 
+export type DirectMediaPipScope = 'wao-only' | 'always-on-top'
+
 export type DirectMediaPipAction =
   | 'dock'
+  | 'dock-to-chat'
   | 'fullscreen'
+  | 'open-fullscreen'
   | 'toggle-mic'
   | 'toggle-camera'
+  | 'toggle-screen'
   | 'swap-focus'
+  | 'swap-streams'
   | 'stop'
+  | 'hangup'
+  | 'toggle-minimize'
+  | 'toggle-scope'
   | 'watchdog-closed'
 
 export interface DirectMediaPipState {
@@ -47,6 +56,16 @@ export interface DirectMediaPipState {
   thumbMirrored: boolean
   mainSwappable: boolean
   thumbSwappable?: boolean
+  /** 单调递增正整数；每次 open / close 均先自增，防止陈旧 IPC 复活已关浮窗。 */
+  epoch: number
+  /** true = 1 行隐私微胶囊（隐藏画面 + 暂停原生帧推送，不断流）。 */
+  minimized: boolean
+  /** 默认 'wao-only'（仅 WAO 内显示），'always-on-top' 为跨应用桌面悬浮。 */
+  scope: DirectMediaPipScope
+  /** true = 显示柔和静音开口提醒。 */
+  mutedSpeechHint?: boolean
+  /** 无视频画面时的柔和头像首字（杜绝死黑块）。 */
+  peerInitial?: string
 }
 
 export interface DirectMediaCapabilities {
@@ -106,7 +125,7 @@ export interface WaoDirectMediaBridge {
   openFloatingPip?(state: DirectMediaPipState): Promise<boolean>
   updateFloatingPip?(state: DirectMediaPipState): Promise<boolean>
   pushFloatingPipFrame?(slot: DirectMediaPipSlot, dataBase64: string): Promise<void>
-  closeFloatingPip?(): Promise<void>
+  closeFloatingPip?(epoch?: number): Promise<void>
   onFloatingPipAction?(cb: (action: DirectMediaPipAction) => void): () => void
 }
 

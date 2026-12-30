@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { toast } from '@/composables/toast'
 import { pushNativeFloatingPipFrame } from '@/services/directMediaBridge'
 import { useDirectMedia, type StageFocus } from '@/stores/directMedia'
 import type { DirectMediaPipSlot } from '@/types/directMedia'
@@ -13,6 +14,8 @@ import './directMedia.css'
 
 const NATIVE_PIP_MAIN_MAX = { width: 640, height: 360, intervalMs: 84 }
 const NATIVE_PIP_THUMB_MAX = { width: 192, height: 108, intervalMs: 125 }
+const SNAP_THRESHOLD = 20
+const SNAP_MARGIN = 16
 
 interface SlotSampler {
   timer: ReturnType<typeof setInterval> | undefined
@@ -50,6 +53,8 @@ const visible = computed(() => media.showFloatingPip && hasActiveMedia.value)
 // Mac 原生非激活浮窗接管展示时，仅隐藏 DOM 卡片，严禁卸载顶层 <audio> 播放槽。
 const domVisible = computed(() => visible.value && !media.nativeFloatingPipActive)
 const peerName = computed(() => media.activePeer?.name ?? '对方')
+const peerInitial = computed(() => peerName.value.slice(0, 1))
+const isPinned = computed(() => media.pipScope === 'always-on-top')
 /** 整个共享屏幕工作区收进悬浮小窗：主画面 + 可互换的摄像头小画中画 + 快捷控制。 */
 const workspace = computed(() => media.stageFloating && !!media.screenOwner)
 const { main: workspaceMain, thumbs: workspaceThumbs } = useStageTiles(media, () => peerName.value)
@@ -57,6 +62,7 @@ const title = computed(() => {
   const parts: string[] = []
   if (media.screenOn) parts.push('正在共享屏幕')
   if (media.cameraOn) parts.push('摄像头已开启')
+  if (media.explicitAudioOnly && !parts.length) parts.push('语音通话中')
   if (media.micOn && !parts.length) parts.push('麦克风已开启')
   if (!parts.length) {
     parts.push(media.screenOwner === 'peer' ? `正在查看${peerName.value}的屏幕` : `正在观看${peerName.value}`)
@@ -64,28 +70,127 @@ const title = computed(() => {
   return parts.join(' · ')
 })
 
+const minimizedTitle = computed(() => {
+  if (media.explicitAudioOnly && !media.cameraOn && !media.screenOn && !media.peerCameraVisible) {
+    return `语音通话 · ${peerName.value}`
+  }
+  return `隐私隐藏 · ${peerName.value}`
+})
+
+const dockLabel = computed(() =>
+  workspace.value ? '还原停靠' : media.surfaceVisible ? '停靠回顶栏' : '返回私聊',
+)
+
+const stopLabel = computed(() =>
+  workspace.value ? (media.screenOwner === 'me' ? '停止共享' : '退出观看') : '全部停止',
+)
+
+const scopeTooltip = computed(() => {
+  if (isPinned.value) return '跨应用悬浮中 · 点击切回仅 WAO 内'
+  return media.nativeFloatingPipSupported
+    ? '仅 WAO 内显示 · 点击跨应用悬浮'
+    : '仅 WAO 内显示 · 桌面端支持跨应用悬浮'
+})
+
 const preview = computed(() => {
-  if (media.peerCameraVisible && media.remoteCamera) return { stream: media.remoteCamera, label: peerName.value, mirrored: false, fit: 'cover' as const }
-  if (media.screenOwner === 'peer' && media.remoteScreen) return { stream: media.remoteScreen, label: `${peerName.value}的屏幕`, mirrored: false, fit: 'contain' as const }
-  if (media.cameraOn && media.localCamera) return { stream: media.localCamera, label: '我', mirrored: true, fit: 'cover' as const }
-  if (media.screenOn && media.localScreen) return { stream: media.localScreen, label: '我的屏幕', mirrored: false, fit: 'contain' as const }
-  if (media.peerCameraVisible) return { stream: null, label: peerName.value, mirrored: false, fit: 'cover' as const }
+  const dual = media.peerCameraVisible && media.cameraOn
+  if (dual && media.focusMine) {
+    return { stream: media.localCamera, label: '我', initial: '我', mirrored: true, fit: 'cover' as const, isMine: true }
+  }
+  if (media.peerCameraVisible && media.remoteCamera) {
+    return { stream: media.remoteCamera, label: peerName.value, initial: peerInitial.value, mirrored: false, fit: 'cover' as const, isMine: false }
+  }
+  if (media.screenOwner === 'peer' && media.remoteScreen) {
+    return { stream: media.remoteScreen, label: `${peerName.value}的屏幕`, initial: peerInitial.value, mirrored: false, fit: 'contain' as const, isMine: false }
+  }
+  if (media.cameraOn && media.localCamera) {
+    return { stream: media.localCamera, label: '我', initial: '我', mirrored: true, fit: 'cover' as const, isMine: true }
+  }
+  if (media.screenOn && media.localScreen) {
+    return { stream: media.localScreen, label: '我的屏幕', initial: '我', mirrored: false, fit: 'contain' as const, isMine: true }
+  }
+  if (media.peerCameraVisible) {
+    return { stream: null, label: peerName.value, initial: peerInitial.value, mirrored: false, fit: 'cover' as const, isMine: false }
+  }
+  if (media.cameraOn) {
+    return { stream: null, label: '我', initial: '我', mirrored: true, fit: 'cover' as const, isMine: true }
+  }
   return null
 })
 
-const positionStyle = computed(() =>
-  media.pipPosition ? { left: `${media.pipPosition.x}px`, top: `${media.pipPosition.y}px`, right: 'auto', bottom: 'auto' } : undefined,
+/** 非工作区双摄像头态的画中画副窗（点击可与主画面互换）。 */
+const compactSubThumb = computed(() => {
+  if (workspace.value || !(media.peerCameraVisible && media.cameraOn)) return null
+  if (media.focusMine) {
+    return {
+      stream: media.remoteCamera,
+      label: peerName.value,
+      initial: peerInitial.value,
+      mirrored: false,
+      micOn: !!media.activePeerState?.audioOn,
+      speaking: media.speaking.remote,
+    }
+  }
+  return {
+    stream: media.localCamera,
+    label: '我',
+    initial: '我',
+    mirrored: true,
+    micOn: media.micOn,
+    speaking: media.speaking.local && media.micOn,
+  }
+})
+
+const activePosition = computed(() =>
+  media.pipMinimized ? media.pipMinimizedPosition : media.pipPosition,
 )
 
-function clampPosition(x: number, y: number) {
+const positionStyle = computed(() =>
+  activePosition.value
+    ? { left: `${activePosition.value.x}px`, top: `${activePosition.value.y}px`, right: 'auto', bottom: 'auto' }
+    : undefined,
+)
+
+function fallbackSize(minimized: boolean) {
+  if (minimized) return { width: 236, height: 34 }
+  return workspace.value ? { width: 420, height: 332 } : { width: 324, height: 244 }
+}
+
+function measureSize(minimized = media.pipMinimized) {
   const el = panel.value
-  const width = el?.offsetWidth ?? 280
-  const height = el?.offsetHeight ?? 200
+  const fb = fallbackSize(minimized)
+  const width = el?.offsetWidth || fb.width
+  const height = el?.offsetHeight || fb.height
+  return { width, height }
+}
+
+function clampPosition(x: number, y: number, minimized = media.pipMinimized) {
+  const { width, height } = measureSize(minimized)
   const edge = 8
   return {
-    x: Math.round(Math.max(edge, Math.min(window.innerWidth - width - edge, x))),
-    y: Math.round(Math.max(edge, Math.min(window.innerHeight - height - edge, y))),
+    x: Math.round(Math.max(edge, Math.min(Math.max(edge, window.innerWidth - width - edge), x))),
+    y: Math.round(Math.max(edge, Math.min(Math.max(edge, window.innerHeight - height - edge), y))),
   }
+}
+
+/** 距屏幕可见边缘 <= 20px 时自动磁吸并留出 16px 呼吸边距。 */
+function snapPosition(x: number, y: number, minimized = media.pipMinimized) {
+  const { width, height } = measureSize(minimized)
+  const clamped = clampPosition(x, y, minimized)
+  const maxX = Math.max(SNAP_MARGIN, window.innerWidth - width - SNAP_MARGIN)
+  const maxY = Math.max(SNAP_MARGIN, window.innerHeight - height - SNAP_MARGIN)
+  let nextX = clamped.x
+  let nextY = clamped.y
+  if (nextX <= SNAP_THRESHOLD) nextX = SNAP_MARGIN
+  else if (window.innerWidth - (nextX + width) <= SNAP_THRESHOLD) nextX = maxX
+  if (nextY <= SNAP_THRESHOLD) nextY = SNAP_MARGIN
+  else if (window.innerHeight - (nextY + height) <= SNAP_THRESHOLD) nextY = maxY
+  return { x: Math.round(nextX), y: Math.round(nextY) }
+}
+
+function saveActivePosition(pos: { x: number; y: number }) {
+  if (media.pipMinimized) media.setPipMinimizedPosition(pos)
+  else media.setPipPosition(pos)
 }
 
 // 拖拽手柄只用 pointer 事件与 setPointerCapture，不阻止 mousedown 默认行为，兼容 Mac WKWebView。
@@ -100,14 +205,17 @@ function onPointerDown(event: PointerEvent) {
 
 function onPointerMove(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointerId) return
-  media.setPipPosition(clampPosition(event.clientX - drag.dx, event.clientY - drag.dy))
+  saveActivePosition(clampPosition(event.clientX - drag.dx, event.clientY - drag.dy))
 }
 
 function onPointerUp(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointerId) return
+  const targetX = event.clientX - drag.dx
+  const targetY = event.clientY - drag.dy
   ;(event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId)
   drag = null
   dragging.value = false
+  saveActivePosition(snapPosition(targetX, targetY))
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -121,11 +229,36 @@ function onKeydown(event: KeyboardEvent) {
   const rect = panel.value?.getBoundingClientRect()
   if (!move || !rect) return
   event.preventDefault()
-  media.setPipPosition(clampPosition(rect.left + move[0], rect.top + move[1]))
+  saveActivePosition(clampPosition(rect.left + move[0], rect.top + move[1]))
 }
 
 function onResize() {
-  if (media.pipPosition) media.setPipPosition(clampPosition(media.pipPosition.x, media.pipPosition.y))
+  if (media.pipPosition) {
+    const fb = fallbackSize(false)
+    const width = !media.pipMinimized && panel.value?.offsetWidth ? panel.value.offsetWidth : fb.width
+    const height = !media.pipMinimized && panel.value?.offsetHeight ? panel.value.offsetHeight : fb.height
+    media.setPipPosition({
+      x: Math.round(Math.max(SNAP_MARGIN, Math.min(Math.max(SNAP_MARGIN, window.innerWidth - width - SNAP_MARGIN), media.pipPosition.x))),
+      y: Math.round(Math.max(SNAP_MARGIN, Math.min(Math.max(SNAP_MARGIN, window.innerHeight - height - SNAP_MARGIN), media.pipPosition.y))),
+    })
+  }
+  if (media.pipMinimizedPosition) {
+    const fb = fallbackSize(true)
+    const width = media.pipMinimized && panel.value?.offsetWidth ? panel.value.offsetWidth : fb.width
+    const height = media.pipMinimized && panel.value?.offsetHeight ? panel.value.offsetHeight : fb.height
+    media.setPipMinimizedPosition({
+      x: Math.round(Math.max(SNAP_MARGIN, Math.min(Math.max(SNAP_MARGIN, window.innerWidth - width - SNAP_MARGIN), media.pipMinimizedPosition.x))),
+      y: Math.round(Math.max(SNAP_MARGIN, Math.min(Math.max(SNAP_MARGIN, window.innerHeight - height - SNAP_MARGIN), media.pipMinimizedPosition.y))),
+    })
+  }
+}
+
+function onToggleScope() {
+  const next = media.pipScope === 'wao-only' ? 'always-on-top' : 'wao-only'
+  media.setPipScope(next)
+  if (!media.nativeFloatingPipSupported && next === 'always-on-top') {
+    toast('已记住跨应用悬浮偏好（在 WAO 桌面客户端下跨应用置顶生效）', 'ri-pushpin-2-line')
+  }
 }
 
 function backToChat() {
@@ -146,7 +279,12 @@ function focusTile(key: StageFocus) {
   media.setStageFocus(key)
 }
 
-function toggleWorkspaceCamera() {
+function swapCompactCameras() {
+  if (media.focusMine) media.toggleFocusPeer(true)
+  else media.toggleFocusMine(true)
+}
+
+function togglePipCamera() {
   const roomId = media.activeRoomId
   const peer = roomId ? media.peers[roomId] : undefined
   if (media.cameraOn) void media.stopCamera()
@@ -162,9 +300,32 @@ async function dockWorkspace(fullscreen = false) {
   if (fullscreen) media.toggleStageFullscreen(true)
 }
 
-function stopWorkspace() {
-  if (media.screenOwner === 'me') void media.stopScreenShare()
-  else void media.stopAll('user')
+function onDockClick() {
+  if (workspace.value) void dockWorkspace(false)
+  else backToChat()
+}
+
+function onFullscreenClick() {
+  if (workspace.value) {
+    void dockWorkspace(true)
+    return
+  }
+  media.toggleCompanion(false)
+  backToChat()
+}
+
+function onStopClick() {
+  if (workspace.value) {
+    if (media.screenOwner === 'me') void media.stopScreenShare()
+    else void media.stopAll('user')
+    return
+  }
+  stopAll()
+}
+
+function onMediaDblClick() {
+  if (workspace.value) void dockWorkspace(true)
+  else backToChat()
 }
 
 async function bindAudio() {
@@ -234,7 +395,7 @@ function stopAllSlotSamplers() {
 
 function syncSlotSampler(slot: DirectMediaPipSlot, stream: MediaStream | null) {
   const s = samplers[slot]
-  if (!media.nativeFloatingPipActive || !stream) {
+  if (!media.nativeFloatingPipActive || media.pipMinimized || !stream) {
     stopSlotSampler(slot)
     return
   }
@@ -265,7 +426,17 @@ function syncSlotSampler(slot: DirectMediaPipSlot, stream: MediaStream | null) {
   s.stream = stream
   s.inFlight = false
   s.timer = setInterval(() => {
-    if (!media.nativeFloatingPipActive || s.token !== runToken || s.inFlight || !s.video || !s.canvas || !s.ctx) return
+    if (
+      !media.nativeFloatingPipActive ||
+      media.pipMinimized ||
+      s.token !== runToken ||
+      s.inFlight ||
+      !s.video ||
+      !s.canvas ||
+      !s.ctx
+    ) {
+      return
+    }
     if (s.video.readyState < 2) return
     const vw = s.video.videoWidth
     const vh = s.video.videoHeight
@@ -298,14 +469,15 @@ watch(
   () =>
     [
       media.nativeFloatingPipActive,
+      media.pipMinimized,
       media.nativeFloatingPipState.mainSource,
       media.nativeFloatingPipState.thumbSource,
       media.remoteScreen,
       media.remoteCamera,
       media.localCamera,
     ] as const,
-  ([active, mainSource, thumbSource]) => {
-    if (!active) {
+  ([active, minimized, mainSource, thumbSource]) => {
+    if (!active || minimized) {
       stopAllSlotSamplers()
       return
     }
@@ -348,180 +520,343 @@ onBeforeUnmount(() => {
     v-if="domVisible"
     ref="panel"
     class="dm-pip dm-ui"
-    :class="{ 'is-dragging': dragging, 'is-workspace': workspace }"
+    :class="{
+      'is-dragging': dragging,
+      'is-workspace': workspace && !media.pipMinimized,
+      'is-minimized': media.pipMinimized,
+      'is-pinned': isPinned,
+    }"
     :style="positionStyle"
     role="region"
-    :aria-label="workspace ? '共享屏幕悬浮小窗' : '摄像头与共享屏幕进行中'"
+    :aria-label="media.pipMinimized ? '伴随通话隐私微胶囊' : workspace ? '共享屏幕悬浮小窗' : '摄像头与共享屏幕进行中'"
     data-testid="dm-floating-pip"
-    :data-mode="workspace ? 'workspace' : 'compact'"
+    :data-mode="media.pipMinimized ? 'minimized' : workspace ? 'workspace' : 'compact'"
+    :data-minimized="media.pipMinimized ? 'true' : 'false'"
+    :data-scope="media.pipScope"
   >
+    <!-- 1 行隐私微胶囊态：彻底隐藏画面并暂停帧推送，不断流 -->
     <div
-      class="dm-pip-handle"
+      v-if="media.pipMinimized"
+      class="dm-pip-handle dm-pip-min-row"
       tabindex="0"
       role="button"
       aria-roledescription="可拖动"
-      aria-label="拖动悬浮小窗，或用方向键移动"
+      aria-label="拖动隐私微胶囊，双击展开画面"
+      data-testid="dm-pip-micropill"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointercancel="onPointerUp"
       @keydown="onKeydown"
+      @dblclick="media.setPipMinimized(false)"
     >
-      <i class="ri-draggable dm-pip-grip" aria-hidden="true" />
       <span class="dm-pip-lights" aria-hidden="true">
         <span v-if="media.screenOn" class="dm-live-dot is-screen" />
-        <span v-if="media.cameraOn" class="dm-live-dot" />
-        <span v-if="!media.screenOn && !media.cameraOn" class="dm-live-dot is-watch" />
+        <span v-else class="dm-live-dot" />
       </span>
-      <strong class="dm-pip-title">{{ title }}</strong>
-      <DirectMediaLinkStatus v-if="workspace" tone="dark" align="end" compact />
-      <DirectMediaSignal v-else :quality="media.quality" :status="media.connection" :phase="media.linkPhase" tone="dark" align="end" />
-    </div>
-    <template v-if="workspace">
-      <div class="dm-pip-workspace" data-testid="dm-pip-workspace">
-        <button
-          v-if="workspaceMain"
-          type="button"
-          class="dm-pip-main"
-          :class="{ 'is-swappable': workspaceMain.key !== 'screen' }"
-          :aria-label="workspaceMain.key === 'screen' ? `${workspaceMain.label}（主画面）` : '点击切回共享屏幕'"
-          :title="workspaceMain.key === 'screen' ? workspaceMain.label : '点击切回共享屏幕'"
-          :data-focus="workspaceMain.key"
-          data-testid="dm-pip-main"
-          @click="workspaceMain.key !== 'screen' && focusTile('screen')"
-        >
-          <DirectMediaVideo
-            :key="workspaceMain.key"
-            :stream="workspaceMain.stream"
-            :label="workspaceMain.label"
-            :initial="workspaceMain.initial"
-            :fit="workspaceMain.fit"
-            :mirrored="workspaceMain.mirrored"
-            :show-mic="workspaceMain.showMic"
-            :mic-on="workspaceMain.micOn"
-            :speaking="workspaceMain.speaking"
-            :placeholder="workspaceMain.placeholder"
-          />
-          <DirectMediaReactionLayer :reactions="media.reactions" />
-        </button>
-        <div v-if="workspaceThumbs.length" class="dm-pip-thumbs">
-          <button
-            v-for="tile in workspaceThumbs"
-            :key="tile.key"
-            type="button"
-            class="dm-pip-thumb"
-            :aria-label="tile.action"
-            :title="tile.action"
-            :data-testid="`dm-pip-tile-${tile.key}`"
-            @click="focusTile(tile.key)"
-          >
-            <DirectMediaVideo
-              :stream="tile.stream"
-              :label="tile.label"
-              :initial="tile.initial"
-              :fit="tile.fit"
-              :mirrored="tile.mirrored"
-              :show-mic="tile.showMic"
-              :mic-on="tile.micOn"
-              :speaking="tile.speaking"
-              compact
-            />
-            <span class="dm-pip-thumb-tip" aria-hidden="true">
-              <i :class="tile.key === 'screen' ? 'ri-arrow-go-back-line' : 'ri-arrow-left-right-line'" />
-            </span>
-          </button>
-        </div>
-      </div>
-      <p v-if="media.mutedSpeechHint" class="dm-pip-hint" role="status">
-        <i class="ri-mic-off-line" aria-hidden="true" />你当前处于静音状态
-      </p>
-      <div class="dm-pip-actions is-workspace">
+      <strong class="dm-pip-min-title">{{ minimizedTitle }}</strong>
+      <div class="dm-pip-min-actions">
         <button
           type="button"
-          class="dm-ctl on-dark is-icon"
-          :class="{ 'is-active': media.micOn }"
+          class="dm-min-btn"
+          :class="{ 'is-muted': !media.micOn }"
           :aria-pressed="media.micOn"
           :aria-label="media.micOn ? '静音' : '开麦'"
-          :title="media.micOn ? '静音' : '默认静音，点击开麦'"
-          data-testid="dm-pip-mic"
-          @click="media.toggleMicrophone()"
+          :title="media.micOn ? '静音' : '已静音 · 点击开麦'"
+          data-testid="dm-pip-min-mic"
+          @click.stop="media.toggleMicrophone()"
         >
           <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
         </button>
         <button
           type="button"
-          class="dm-ctl on-dark is-icon"
-          :class="{ 'is-active': media.cameraOn }"
-          :aria-pressed="media.cameraOn"
-          :aria-label="media.cameraOn ? '关闭摄像头' : '开启摄像头'"
-          :title="media.cameraOn ? '关闭摄像头' : '开启摄像头'"
-          data-testid="dm-pip-camera"
-          @click="toggleWorkspaceCamera"
+          class="dm-min-btn is-expand"
+          aria-label="展开伴随画面"
+          title="展开画面"
+          data-testid="dm-pip-expand"
+          @click.stop="media.setPipMinimized(false)"
         >
-          <i :class="media.cameraOn ? 'ri-video-on-line' : 'ri-video-off-line'" aria-hidden="true" />
+          <i class="ri-expand-diagonal-line" aria-hidden="true" />
         </button>
         <button
           type="button"
-          class="dm-ctl on-dark dm-pip-back"
-          title="还原停靠到聊天区顶部"
-          data-testid="dm-pip-dock"
-          @click="dockWorkspace(false)"
+          class="dm-min-btn is-hangup"
+          aria-label="挂断通话"
+          title="挂断"
+          data-testid="dm-pip-min-hangup"
+          @click.stop="stopAll"
         >
-          <i class="ri-layout-top-line" aria-hidden="true" />还原停靠
-        </button>
-        <button
-          type="button"
-          class="dm-ctl on-dark is-icon"
-          aria-label="全屏查看"
-          title="全屏查看"
-          data-testid="dm-pip-fullscreen"
-          @click="dockWorkspace(true)"
-        >
-          <i class="ri-fullscreen-line" aria-hidden="true" />
-        </button>
-        <button type="button" class="dm-ctl on-dark is-stop" data-testid="dm-pip-stop-share" @click="stopWorkspace">
-          <i class="ri-stop-circle-line" aria-hidden="true" />{{ media.screenOwner === 'me' ? '停止共享' : '退出观看' }}
+          <i class="ri-phone-fill dm-hangup-icon" aria-hidden="true" />
         </button>
       </div>
-    </template>
+    </div>
+
+    <!-- 展开态：32px 极简顶栏 + 主/副画面 + 居中悬浮 5 键磨砂纯图标胶囊 dock -->
     <template v-else>
-    <div v-if="preview" class="dm-pip-media">
-      <DirectMediaVideo
-        :stream="preview.stream"
-        :label="preview.label"
-        :mirrored="preview.mirrored"
-        :fit="preview.fit"
-        :speaking="preview.label === '我' ? media.speaking.local && media.micOn : media.speaking.remote"
-        :mic-on="preview.label === '我' ? media.micOn : !!media.activePeerState?.audioOn"
-        :initial="preview.label.slice(0, 1)"
-        compact
-      />
-      <DirectMediaReactionLayer :reactions="media.reactions" />
-    </div>
-    <p v-if="media.mutedSpeechHint" class="dm-pip-hint" role="status">
-      <i class="ri-mic-off-line" aria-hidden="true" />你当前处于静音状态
-    </p>
-    <div class="dm-pip-actions">
-      <button
-        type="button"
-        class="dm-ctl on-dark is-icon"
-        :class="{ 'is-active': media.micOn }"
-        :aria-pressed="media.micOn"
-        :aria-label="media.micOn ? '静音' : '开麦'"
-        :title="media.micOn ? '静音' : '默认静音，点击开麦'"
-        data-testid="dm-pip-mic"
-        @click="media.toggleMicrophone()"
+      <div
+        class="dm-pip-handle"
+        tabindex="0"
+        role="button"
+        aria-roledescription="可拖动"
+        aria-label="拖动悬浮小窗，或用方向键移动"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        @keydown="onKeydown"
       >
-        <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
-      </button>
-      <button type="button" class="dm-ctl on-dark dm-pip-back" data-testid="dm-pip-back" @click="backToChat">
-        <i :class="media.surfaceVisible ? 'ri-layout-top-line' : 'ri-chat-3-line'" aria-hidden="true" />
-        {{ media.surfaceVisible ? '停靠回顶栏' : '返回私聊' }}
-      </button>
-      <button type="button" class="dm-ctl on-dark is-stop" data-testid="dm-pip-stop" @click="stopAll">
-        <i class="ri-stop-circle-line" aria-hidden="true" />全部停止
-      </button>
-    </div>
+        <span class="dm-pip-lights" aria-hidden="true">
+          <span v-if="media.screenOn" class="dm-live-dot is-screen" />
+          <span v-if="media.cameraOn" class="dm-live-dot" />
+          <span v-if="!media.screenOn && !media.cameraOn" class="dm-live-dot" :class="{ 'is-watch': !media.explicitAudioOnly }" />
+        </span>
+        <strong class="dm-pip-title" :title="title">{{ title }}</strong>
+        <DirectMediaLinkStatus v-if="workspace" tone="dark" align="end" compact />
+        <DirectMediaSignal v-else :quality="media.quality" :status="media.connection" :phase="media.linkPhase" tone="dark" align="end" />
+        <div class="dm-pip-top-actions">
+          <button
+            type="button"
+            class="dm-top-icon"
+            :class="{ 'is-pinned': isPinned }"
+            :aria-pressed="isPinned"
+            :aria-label="scopeTooltip"
+            :title="scopeTooltip"
+            data-testid="dm-pip-scope"
+            @click.stop="onToggleScope"
+          >
+            <i :class="isPinned ? 'ri-pushpin-2-fill' : 'ri-pushpin-2-line'" aria-hidden="true" />
+            <span class="dm-dock-tip" role="tooltip">{{ scopeTooltip }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-top-icon"
+            aria-label="最小化为 1 行隐私微胶囊"
+            title="最小化为隐私胶囊（不断流）"
+            data-testid="dm-pip-minimize"
+            @click.stop="media.setPipMinimized(true)"
+          >
+            <i class="ri-subtract-line" aria-hidden="true" />
+            <span class="dm-dock-tip" role="tooltip">隐私最小化</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 共享屏幕工作区画面 -->
+      <template v-if="workspace">
+        <div class="dm-pip-workspace" data-testid="dm-pip-workspace">
+          <button
+            v-if="workspaceMain"
+            type="button"
+            class="dm-pip-main"
+            :class="{ 'is-swappable': workspaceMain.key !== 'screen' }"
+            :aria-label="workspaceMain.key === 'screen' ? `${workspaceMain.label}（主画面，双击全屏）` : '点击切回共享屏幕'"
+            :title="workspaceMain.key === 'screen' ? `${workspaceMain.label}（双击全屏）` : '点击切回共享屏幕'"
+            :data-focus="workspaceMain.key"
+            data-testid="dm-pip-main"
+            @click="workspaceMain.key !== 'screen' && focusTile('screen')"
+            @dblclick.stop="onMediaDblClick"
+          >
+            <DirectMediaVideo
+              :key="workspaceMain.key"
+              :stream="workspaceMain.stream"
+              :label="workspaceMain.label"
+              :initial="workspaceMain.initial"
+              :fit="workspaceMain.fit"
+              :mirrored="workspaceMain.mirrored"
+              :show-mic="workspaceMain.showMic"
+              :mic-on="workspaceMain.micOn"
+              :speaking="workspaceMain.speaking"
+              :placeholder="workspaceMain.placeholder"
+            />
+            <DirectMediaReactionLayer :reactions="media.reactions" />
+            <span
+              v-if="media.mutedSpeechHint"
+              class="dm-pip-muted-pill"
+              role="status"
+              data-testid="dm-pip-muted-hint"
+              @click.stop="media.toggleMicrophone()"
+            >
+              <i class="ri-mic-off-line" aria-hidden="true" />你当前处于静音状态 · 点击开麦
+            </span>
+          </button>
+          <div v-if="workspaceThumbs.length" class="dm-pip-thumbs">
+            <button
+              v-for="tile in workspaceThumbs"
+              :key="tile.key"
+              type="button"
+              class="dm-pip-thumb"
+              :aria-label="tile.action"
+              :title="tile.action"
+              :data-testid="`dm-pip-tile-${tile.key}`"
+              @click="focusTile(tile.key)"
+            >
+              <DirectMediaVideo
+                :stream="tile.stream"
+                :label="tile.label"
+                :initial="tile.initial"
+                :fit="tile.fit"
+                :mirrored="tile.mirrored"
+                :show-mic="tile.showMic"
+                :mic-on="tile.micOn"
+                :speaking="tile.speaking"
+                compact
+              />
+              <span class="dm-pip-thumb-tip" aria-hidden="true">
+                <i :class="tile.key === 'screen' ? 'ri-arrow-go-back-line' : 'ri-arrow-left-right-line'" />
+              </span>
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 摄像头 / 无视频柔和头像占位 -->
+      <template v-else>
+        <div
+          v-if="preview"
+          class="dm-pip-media"
+          title="双击回到聊天停靠"
+          data-testid="dm-pip-media"
+          @dblclick="onMediaDblClick"
+        >
+          <DirectMediaVideo
+            :stream="preview.stream"
+            :label="preview.label"
+            :mirrored="preview.mirrored"
+            :fit="preview.fit"
+            :speaking="preview.isMine ? media.speaking.local && media.micOn : media.speaking.remote"
+            :mic-on="preview.isMine ? media.micOn : !!media.activePeerState?.audioOn"
+            :initial="preview.initial"
+            compact
+          />
+          <button
+            v-if="compactSubThumb"
+            type="button"
+            class="dm-pip-sub-thumb"
+            aria-label="点击互换主副画面"
+            title="点击互换主副画面"
+            data-testid="dm-pip-sub-thumb"
+            @click.stop="swapCompactCameras"
+          >
+            <DirectMediaVideo
+              :stream="compactSubThumb.stream"
+              :label="compactSubThumb.label"
+              :initial="compactSubThumb.initial"
+              :mirrored="compactSubThumb.mirrored"
+              :mic-on="compactSubThumb.micOn"
+              :speaking="compactSubThumb.speaking"
+              compact
+            />
+            <span class="dm-pip-thumb-tip" aria-hidden="true">
+              <i class="ri-arrow-left-right-line" />
+            </span>
+          </button>
+          <DirectMediaReactionLayer :reactions="media.reactions" />
+          <button
+            v-if="media.mutedSpeechHint"
+            type="button"
+            class="dm-pip-muted-pill"
+            role="status"
+            data-testid="dm-pip-muted-hint"
+            @click.stop="media.toggleMicrophone()"
+          >
+            <i class="ri-mic-off-line" aria-hidden="true" />你当前处于静音状态 · 点击开麦
+          </button>
+        </div>
+
+        <div
+          v-else
+          class="dm-pip-media is-audio-only"
+          :class="{ 'has-muted-hint': media.mutedSpeechHint }"
+          title="双击回到聊天"
+          data-testid="dm-pip-audio-placeholder"
+          @dblclick="onMediaDblClick"
+        >
+          <button
+            v-if="media.mutedSpeechHint"
+            type="button"
+            class="dm-pip-muted-pill"
+            role="status"
+            data-testid="dm-pip-muted-hint"
+            @click.stop="media.toggleMicrophone()"
+          >
+            <i class="ri-mic-off-line" aria-hidden="true" />你当前处于静音状态 · 点击开麦
+          </button>
+          <div class="dm-pip-avatar-card">
+            <span class="dm-pip-avatar" :class="{ 'is-speaking': media.speaking.remote || (media.speaking.local && media.micOn) }">
+              {{ peerInitial }}
+            </span>
+            <span class="dm-pip-avatar-name">{{ peerName }}</span>
+            <span class="dm-pip-avatar-sub">{{ media.micOn ? '语音通话中' : '当前已静音' }}</span>
+          </div>
+        </div>
+      </template>
+
+      <!-- 居中悬浮磨砂纯图标 5 键胶囊底栏 dock -->
+      <div class="dm-pip-dock-wrap">
+        <div class="dm-pip-dock" role="toolbar" aria-label="伴随通话快捷控制" data-testid="dm-pip-dock-bar">
+          <button
+            type="button"
+            class="dm-dock-btn"
+            :class="media.micOn ? 'is-active' : 'is-muted'"
+            :aria-pressed="media.micOn"
+            :aria-label="media.micOn ? '静音' : '已静音，点击开麦'"
+            :title="media.micOn ? '静音' : '已静音 · 点击开麦'"
+            data-testid="dm-pip-mic"
+            @click="media.toggleMicrophone()"
+          >
+            <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
+            <span class="dm-dock-tip" role="tooltip">{{ media.micOn ? '静音' : '开麦' }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-dock-btn"
+            :class="{ 'is-active': media.cameraOn }"
+            :aria-pressed="media.cameraOn"
+            :aria-label="media.cameraOn ? '关闭摄像头' : '开启摄像头'"
+            :title="media.cameraOn ? '关闭摄像头' : '开启摄像头'"
+            data-testid="dm-pip-camera"
+            @click="togglePipCamera"
+          >
+            <i :class="media.cameraOn ? 'ri-video-on-line' : 'ri-video-off-line'" aria-hidden="true" />
+            <span class="dm-dock-tip" role="tooltip">{{ media.cameraOn ? '关摄像头' : '开摄像头' }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-dock-btn"
+            :aria-label="dockLabel"
+            :title="dockLabel"
+            :data-testid="workspace ? 'dm-pip-dock' : 'dm-pip-back'"
+            @click="onDockClick"
+          >
+            <i :class="workspace || media.surfaceVisible ? 'ri-layout-top-line' : 'ri-chat-3-line'" aria-hidden="true" />
+            <span class="dm-sr-only">{{ dockLabel }}</span>
+            <span class="dm-dock-tip" role="tooltip">{{ dockLabel }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-dock-btn"
+            :aria-label="workspace ? '全屏查看' : '展开大视图'"
+            :title="workspace ? '全屏查看' : '展开大视图'"
+            data-testid="dm-pip-fullscreen"
+            @click="onFullscreenClick"
+          >
+            <i class="ri-fullscreen-line" aria-hidden="true" />
+            <span class="dm-dock-tip" role="tooltip">{{ workspace ? '全屏查看' : '展开画面' }}</span>
+          </button>
+          <button
+            type="button"
+            class="dm-dock-btn is-hangup"
+            :aria-label="stopLabel"
+            :title="stopLabel"
+            :data-testid="workspace ? 'dm-pip-stop-share' : 'dm-pip-stop'"
+            @click="onStopClick"
+          >
+            <i class="ri-phone-fill dm-hangup-icon" aria-hidden="true" />
+            <span class="dm-sr-only">{{ stopLabel }}</span>
+            <span class="dm-dock-tip" role="tooltip">{{ stopLabel }}</span>
+          </button>
+        </div>
+      </div>
     </template>
   </aside>
 </template>
@@ -555,12 +890,216 @@ onBeforeUnmount(() => {
   transform: translateX(-50%);
 }
 
-.dm-pip.is-workspace {
-  right: 20px;
-  bottom: 88px;
-  width: 440px;
+.dm-pip {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2600;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 324px;
+  padding: 4px 10px 10px;
+  border: 1px solid var(--wao-dm-pip-line);
+  border-radius: var(--wao-dm-pip-radius);
+  background: var(--wao-dm-pip-bg);
+  box-shadow: var(--wao-dm-pip-shadow);
+  backdrop-filter: blur(18px);
+  color: var(--wao-dm-pip-text);
+  font-size: var(--wao-font-caption);
+  transition:
+    width 0.2s ease,
+    border-radius 0.2s ease,
+    padding 0.2s ease;
 }
 
+.dm-pip.is-workspace {
+  right: 16px;
+  bottom: 16px;
+  width: 420px;
+}
+
+.dm-pip.is-minimized {
+  width: auto;
+  min-width: 220px;
+  max-width: 272px;
+  height: 34px;
+  gap: 0;
+  padding: 0 6px 0 12px;
+  border-radius: var(--wao-radius-pill);
+  justify-content: center;
+}
+
+.dm-pip.is-dragging {
+  transition: none;
+}
+
+/* 32px 极简顶栏 */
+.dm-pip-handle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  min-height: 32px;
+  margin: 0 -2px;
+  padding: 0 2px;
+  border-radius: var(--wao-radius-control);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.dm-pip.is-minimized .dm-pip-handle {
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+}
+
+.dm-pip.is-dragging .dm-pip-handle {
+  cursor: grabbing;
+}
+
+.dm-pip-handle:focus-visible {
+  outline: 2px solid var(--wao-dm-pip-text);
+  outline-offset: 1px;
+}
+
+.dm-pip-lights {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+  flex: none;
+}
+
+.dm-live-dot.is-watch {
+  background: var(--wao-dm-pip-text-2);
+  color: var(--wao-dm-pip-text-2);
+}
+
+.dm-live-dot.is-watch::after {
+  display: none;
+}
+
+.dm-pip-title,
+.dm-pip-min-title {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-pip-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.dm-ui .dm-pip-top-actions > button.dm-top-icon[type='button'] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-dm-pip-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-help);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.dm-ui .dm-pip-top-actions > button.dm-top-icon[type='button']:hover {
+  background: var(--wao-dm-pip-topbtn-hover);
+  color: var(--wao-dm-pip-text);
+}
+
+.dm-ui .dm-pip-top-actions > button.dm-top-icon.is-pinned[type='button'],
+.dm-ui .dm-pip-top-actions > button.dm-top-icon.is-pinned[type='button']:hover {
+  border-color: var(--wao-dm-pip-pin-line);
+  background: var(--wao-dm-pip-pin-bg);
+  color: var(--wao-dm-pip-pin-text);
+}
+
+.dm-ui .dm-pip-top-actions > button.dm-top-icon.is-pinned[type='button']:hover {
+  background: var(--wao-dm-pip-pin-hover);
+}
+
+.dm-ui .dm-pip-top-actions > button.dm-top-icon[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-pip-text);
+  outline-offset: 1px;
+}
+
+/* 1 行隐私微胶囊内按钮 */
+.dm-pip-min-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--wao-dm-dock-line);
+  border-radius: 50%;
+  background: var(--wao-dm-dock-btn-bg);
+  color: var(--wao-dm-dock-btn-text);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn[type='button']:hover {
+  background: var(--wao-dm-dock-btn-hover);
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn.is-muted[type='button'] {
+  border-color: var(--wao-dm-dock-muted-line);
+  background: var(--wao-dm-dock-muted-bg);
+  color: var(--wao-dm-dock-muted-text);
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn.is-muted[type='button']:hover {
+  background: var(--wao-dm-dock-muted-hover);
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn.is-hangup[type='button'] {
+  border-color: var(--wao-dm-dock-hangup-bg);
+  background: var(--wao-dm-dock-hangup-bg);
+  color: var(--wao-dm-dock-hangup-text);
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn.is-hangup[type='button']:hover {
+  border-color: var(--wao-dm-dock-hangup-hover);
+  background: var(--wao-dm-dock-hangup-hover);
+}
+
+.dm-ui .dm-pip-min-actions > button.dm-min-btn[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-pip-text);
+  outline-offset: 1px;
+}
+
+/* 工作区主/副画面 */
 .dm-pip-workspace {
   position: relative;
   display: flex;
@@ -575,8 +1114,9 @@ onBeforeUnmount(() => {
   aspect-ratio: 16 / 9;
   padding: 0;
   border: 0;
-  border-radius: var(--wao-radius-card);
+  border-radius: var(--wao-dm-pip-media-radius);
   background: transparent;
+  overflow: hidden;
   cursor: default;
 }
 
@@ -584,7 +1124,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-/* 可互换的摄像头小画面：位于主画面下方的独立缩略条，不遮挡共享画面，多张也不互相碰撞。 */
 .dm-pip-thumbs {
   position: static;
   display: flex;
@@ -598,7 +1137,7 @@ onBeforeUnmount(() => {
   height: 54px;
   padding: 0;
   border: 0;
-  border-radius: var(--wao-radius-card);
+  border-radius: var(--wao-dm-pip-media-radius);
   background: transparent;
   cursor: pointer;
 }
@@ -609,7 +1148,9 @@ onBeforeUnmount(() => {
 }
 
 .dm-pip-thumb:hover :deep(.dm-video),
-.dm-pip-thumb:focus-visible :deep(.dm-video) {
+.dm-pip-thumb:focus-visible :deep(.dm-video),
+.dm-pip-sub-thumb:hover :deep(.dm-video),
+.dm-pip-sub-thumb:focus-visible :deep(.dm-video) {
   border-color: var(--wao-dm-pip-text-2);
 }
 
@@ -633,139 +1174,280 @@ onBeforeUnmount(() => {
 }
 
 .dm-pip-thumb:hover .dm-pip-thumb-tip,
-.dm-pip-thumb:focus-visible .dm-pip-thumb-tip {
+.dm-pip-thumb:focus-visible .dm-pip-thumb-tip,
+.dm-pip-sub-thumb:hover .dm-pip-thumb-tip,
+.dm-pip-sub-thumb:focus-visible .dm-pip-thumb-tip {
   opacity: 1;
 }
 
-.dm-pip-workspace :deep(.dm-video) {
+.dm-pip-workspace :deep(.dm-video),
+.dm-pip-media :deep(.dm-video) {
   border-color: var(--wao-dm-pip-line);
+  border-radius: var(--wao-dm-pip-media-radius);
   box-shadow: none;
 }
 
-.dm-pip-actions.is-workspace {
-  flex-wrap: wrap;
-}
-
-.dm-pip {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 2600;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 288px;
-  padding: 8px 10px 10px;
-  border: 1px solid var(--wao-dm-pip-line);
-  border-radius: var(--wao-radius-card);
-  background: var(--wao-dm-pip-bg);
-  box-shadow: var(--wao-dm-pip-shadow);
-  color: var(--wao-dm-pip-text);
-  font-size: var(--wao-font-caption);
-}
-
-.dm-pip-handle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  margin: 0 -4px;
-  padding: 0 4px;
-  border-radius: var(--wao-radius-control);
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-
-.dm-pip.is-dragging .dm-pip-handle {
-  cursor: grabbing;
-}
-
-.dm-pip-handle:focus-visible {
-  outline: 2px solid var(--wao-dm-pip-text);
-  outline-offset: 1px;
-}
-
-.dm-pip-grip {
-  color: var(--wao-dm-pip-text-2);
-  font-size: var(--wao-font-body);
-}
-
-.dm-pip-lights {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 2px;
-}
-
-.dm-live-dot.is-watch {
-  background: var(--wao-dm-pip-text-2);
-  color: var(--wao-dm-pip-text-2);
-}
-
-.dm-live-dot.is-watch::after {
-  display: none;
-}
-
-.dm-pip-title {
-  flex: 1;
-  overflow: hidden;
-  min-width: 0;
-  font-size: var(--wao-font-help);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+/* 摄像头 & 无视频头像占位 */
 .dm-pip-media {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
+  border-radius: var(--wao-dm-pip-media-radius);
+  overflow: hidden;
 }
 
-.dm-pip-media :deep(.dm-video) {
-  border-color: var(--wao-dm-pip-line);
-  box-shadow: none;
-}
-
-.dm-pip-hint {
+.dm-pip-media.is-audio-only {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin: 0;
-  padding: 4px 10px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-warning-bg);
-  color: var(--wao-warning-strong);
+  justify-content: center;
+  border: 1px solid var(--wao-dm-pip-line);
+  background: var(--wao-dm-placeholder-bg);
+}
+
+.dm-pip-avatar-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.dm-pip-media.is-audio-only.has-muted-hint .dm-pip-avatar-card {
+  padding-top: 22px;
+}
+
+.dm-pip-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--wao-dm-avatar-bg);
+  color: var(--wao-dm-avatar-text);
+  box-shadow: var(--wao-dm-avatar-ring);
+  font-size: var(--wao-font-section);
+  font-weight: 600;
+}
+
+.dm-pip-avatar.is-speaking {
+  box-shadow: var(--wao-dm-speaking-ring);
+}
+
+.dm-pip-avatar-name {
+  color: var(--wao-dm-pip-text);
+  font-size: var(--wao-font-help);
+  font-weight: 600;
+}
+
+.dm-pip-avatar-sub {
+  color: var(--wao-dm-pip-text-2);
   font-size: var(--wao-font-caption);
 }
 
-.dm-pip-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+/* 非工作区双摄画中画副窗 */
+.dm-ui .dm-pip-media > button.dm-pip-sub-thumb[type='button'] {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+  width: 88px;
+  height: 50px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  box-shadow: var(--wao-dm-tile-shadow);
+  cursor: pointer;
 }
 
-.dm-ui .dm-pip-actions > button.dm-pip-back[type='button'] {
-  flex: 1;
-  min-width: 0;
+.dm-ui .dm-pip-media > button.dm-pip-sub-thumb[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-pip-text);
+  outline-offset: 2px;
+}
+
+/* 静音开口琥珀微胶囊提醒 */
+.dm-pip-muted-pill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 16px);
+  padding: 3px 10px;
+  border: 1px solid var(--wao-dm-amber-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-amber-bg);
+  color: var(--wao-dm-amber-text);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: background-color 0.16s ease;
+}
+
+.dm-pip-muted-pill:hover {
+  background: var(--wao-dm-amber-hover);
+}
+
+/* 居中悬浮磨砂纯图标 5 键胶囊底栏 dock */
+.dm-pip-dock-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.dm-pip-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--wao-dm-dock-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-dock-bg);
+  box-shadow: var(--wao-dm-dock-shadow);
+  backdrop-filter: blur(14px);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn[type='button'] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--wao-dm-dock-line);
+  border-radius: 50%;
+  background: var(--wao-dm-dock-btn-bg);
+  color: var(--wao-dm-dock-btn-text);
+  font-family: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.14s ease;
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn[type='button']:hover {
+  background: var(--wao-dm-dock-btn-hover);
+  transform: translateY(-1px);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-active[type='button'],
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-active[type='button']:hover {
+  border-color: var(--wao-dm-stage-active-bg);
+  background: var(--wao-dm-stage-active-bg);
+  color: var(--wao-dm-stage-active-text);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-muted[type='button'] {
+  border-color: var(--wao-dm-dock-muted-line);
+  background: var(--wao-dm-dock-muted-bg);
+  color: var(--wao-dm-dock-muted-text);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-muted[type='button']:hover {
+  background: var(--wao-dm-dock-muted-hover);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-hangup[type='button'] {
+  border-color: var(--wao-dm-dock-hangup-bg);
+  background: var(--wao-dm-dock-hangup-bg);
+  color: var(--wao-dm-dock-hangup-text);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn.is-hangup[type='button']:hover {
+  border-color: var(--wao-dm-dock-hangup-hover);
+  background: var(--wao-dm-dock-hangup-hover);
+}
+
+.dm-ui .dm-pip-dock > button.dm-dock-btn[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-pip-text);
+  outline-offset: 2px;
+}
+
+.dm-hangup-icon {
+  display: inline-block;
+  transform: rotate(135deg);
+}
+
+/* 悬停 Tooltip（零重叠、高对比） */
+.dm-dock-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  padding: 4px 8px;
+  border: 1px solid var(--wao-dm-tooltip-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-dm-tooltip-bg);
+  color: var(--wao-dm-tooltip-text);
+  box-shadow: var(--wao-dm-tooltip-shadow);
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 3px);
+  transition:
+    opacity 0.14s ease,
+    transform 0.14s ease;
+}
+
+.dm-top-icon:hover > .dm-dock-tip,
+.dm-top-icon:focus-visible > .dm-dock-tip,
+.dm-dock-btn:hover > .dm-dock-tip,
+.dm-dock-btn:focus-visible > .dm-dock-tip {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* 顶栏右侧按钮的 Tooltip 右对齐，防止超出浮窗右缘 */
+.dm-top-icon > .dm-dock-tip {
+  left: auto;
+  right: 0;
+  transform: translateY(3px);
+}
+
+.dm-top-icon:hover > .dm-dock-tip,
+.dm-top-icon:focus-visible > .dm-dock-tip {
+  transform: translateY(0);
 }
 
 @media (max-width: 760px) {
   .dm-pip {
     right: 12px;
     bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-    width: min(288px, calc(100vw - 24px));
+    width: min(324px, calc(100vw - 24px));
   }
   .dm-pip.is-workspace {
     right: 12px;
     bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-    width: min(440px, calc(100vw - 24px));
+    width: min(420px, calc(100vw - 24px));
+  }
+  .dm-pip.is-minimized {
+    width: auto;
+    max-width: calc(100vw - 24px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dm-pip-thumb-tip {
+  .dm-pip,
+  .dm-pip-thumb-tip,
+  .dm-dock-tip,
+  .dm-pip-muted-pill,
+  .dm-ui .dm-pip-top-actions > button.dm-top-icon[type='button'],
+  .dm-ui .dm-pip-min-actions > button.dm-min-btn[type='button'],
+  .dm-ui .dm-pip-dock > button.dm-dock-btn[type='button'] {
     transition: none;
   }
 }

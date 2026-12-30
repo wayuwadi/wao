@@ -132,6 +132,40 @@ async function authorize() {
         />
         <small v-else>当前环境跟随系统默认扬声器</small>
       </div>
+      <div class="dm-devices-field dm-devices-scope" data-testid="dm-scope-setting">
+        <span>悬浮视频框显示范围</span>
+        <div class="dm-scope-seg" role="radiogroup" aria-label="悬浮视频框显示范围">
+          <button
+            type="button"
+            role="radio"
+            class="dm-scope-opt"
+            :class="{ 'is-active': media.pipScope === 'wao-only' }"
+            :aria-checked="media.pipScope === 'wao-only'"
+            data-testid="dm-scope-wao-only"
+            @click="media.setPipScope('wao-only')"
+          >
+            <i class="ri-window-line" aria-hidden="true" />仅 WAO 内
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="dm-scope-opt"
+            :class="{ 'is-active': media.pipScope === 'always-on-top' }"
+            :aria-checked="media.pipScope === 'always-on-top'"
+            data-testid="dm-scope-always-on-top"
+            @click="media.setPipScope('always-on-top')"
+          >
+            <i class="ri-pushpin-2-fill" aria-hidden="true" />跨应用悬浮
+          </button>
+        </div>
+        <small v-if="!media.nativeFloatingPipSupported" class="dm-scope-hint" data-testid="dm-scope-browser-hint">
+          <i class="ri-information-line" aria-hidden="true" />
+          跨应用桌面悬浮在 WAO 桌面客户端下生效，浏览器端已同步记住此偏好
+        </small>
+        <small v-else>
+          {{ media.pipScope === 'always-on-top' ? '切去其他应用时保持悬浮伴随' : '切去其他应用时自动隐匿，回到 WAO 立刻显现' }}
+        </small>
+      </div>
     </div>
   </WaoPopover>
 </template>
@@ -214,5 +248,77 @@ async function authorize() {
   border-color: var(--wao-primary-hover);
   background: var(--wao-primary-hover);
   color: var(--wao-on-primary);
+}
+
+.dm-devices-scope {
+  padding-top: 8px;
+  border-top: 1px solid var(--wao-line);
+}
+
+.dm-scope-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.dm-devices.dm-ui .dm-scope-seg > button.dm-scope-opt[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.dm-devices.dm-ui .dm-scope-seg > button.dm-scope-opt[type='button']:hover {
+  color: var(--wao-text);
+  background: var(--wao-bg-hover);
+}
+
+.dm-devices.dm-ui .dm-scope-seg > button.dm-scope-opt.is-active[type='button'],
+.dm-devices.dm-ui .dm-scope-seg > button.dm-scope-opt.is-active[type='button']:hover {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: 600;
+}
+
+.dm-devices.dm-ui .dm-scope-seg > button.dm-scope-opt[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+
+.dm-scope-hint {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  line-height: 1.45;
+}
+
+.dm-scope-hint > i {
+  flex: none;
+  margin-top: 1px;
 }
 </style>

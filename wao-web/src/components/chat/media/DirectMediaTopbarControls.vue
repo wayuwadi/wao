@@ -22,13 +22,21 @@ onBeforeUnmount(() => media.detachSurface(props.roomId))
 const active = computed(() => media.isActiveRoom(props.roomId))
 const cameraOn = computed(() => active.value && media.cameraOn)
 const screenOn = computed(() => active.value && media.screenOn)
+const audioOnlyActive = computed(
+  () => active.value && media.explicitAudioOnly && !media.cameraOn && !media.screenOn && !media.screenOwner,
+)
 const invite = computed(() => media.peerInvite(props.roomId))
 const showCollapsedChip = computed(
   () => active.value && media.anyCamera && !media.screenOwner && media.companionCollapsed && media.layoutMode === 'docked',
 )
 
+const audioLabel = computed(() => (audioOnlyActive.value ? '语音通话中' : '开启纯语音通话'))
 const cameraLabel = computed(() => (cameraOn.value ? '关闭我的摄像头' : '开启摄像头（默认静音）'))
 const screenLabel = computed(() => (screenOn.value ? '停止共享屏幕' : '共享屏幕（需要选择屏幕或窗口）'))
+
+function startAudio() {
+  void media.startAudioCall(props.roomId, { ...props.peer })
+}
 
 function toggleCamera() {
   if (cameraOn.value) void media.stopCamera()
@@ -91,7 +99,52 @@ function watchPeer() {
       <i class="ri-arrow-down-s-line" aria-hidden="true" />
     </button>
 
-    <div class="dm-segment" :class="{ 'is-live': cameraOn || screenOn }">
+    <div
+      v-if="audioOnlyActive"
+      class="dm-audio-pill"
+      role="status"
+      aria-label="纯语音通话进行中"
+      data-testid="dm-audio-only-bar"
+    >
+      <span class="dm-audio-pill-dot" aria-hidden="true" />
+      <span class="dm-audio-pill-status">{{ media.micOn ? '语音通话中' : '语音通话中 · 已静音' }}</span>
+      <span class="dm-audio-pill-sep" aria-hidden="true">·</span>
+      <button
+        type="button"
+        class="dm-audio-pill-btn"
+        :aria-pressed="!media.micOn"
+        data-testid="dm-audio-bar-mic"
+        @click="media.toggleMicrophone()"
+      >
+        <i :class="media.micOn ? 'ri-mic-line' : 'ri-mic-off-line'" aria-hidden="true" />
+        {{ media.micOn ? '静音' : '开麦' }}
+      </button>
+      <button
+        type="button"
+        class="dm-audio-pill-btn is-hangup"
+        data-testid="dm-audio-bar-hangup"
+        @click="media.stopAll('user')"
+      >
+        <i class="ri-phone-fill dm-hangup-glyph" aria-hidden="true" />
+        挂断
+      </button>
+    </div>
+
+    <div class="dm-segment" :class="{ 'is-live': cameraOn || screenOn || audioOnlyActive }">
+      <button
+        v-if="!audioOnlyActive"
+        type="button"
+        class="dm-seg-btn"
+        :title="audioLabel"
+        :aria-label="audioLabel"
+        :disabled="media.busy === 'microphone'"
+        data-testid="dm-audio-toggle"
+        @click="startAudio"
+      >
+        <i class="ri-mic-line" aria-hidden="true" />
+        <span class="dm-seg-label">语音</span>
+      </button>
+      <span v-if="!audioOnlyActive" class="dm-seg-sep" aria-hidden="true" />
       <button
         type="button"
         class="dm-seg-btn"
@@ -225,6 +278,92 @@ function watchPeer() {
   outline-offset: 2px;
 }
 
+.dm-audio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--wao-dm-audio-bar-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-audio-bar-bg);
+  color: var(--wao-dm-audio-bar-text);
+  box-shadow: var(--wao-dm-audio-bar-shadow);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+}
+
+.dm-audio-pill-dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wao-dm-audio-bar-dot);
+  color: var(--wao-dm-audio-bar-dot);
+}
+
+.dm-audio-pill-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  animation: dmLivePulse 1.8s ease-out infinite;
+}
+
+.dm-audio-pill-status {
+  white-space: nowrap;
+}
+
+.dm-audio-pill-sep {
+  opacity: 0.72;
+}
+
+.dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-audio-bar-btn-bg);
+  color: var(--wao-dm-audio-bar-text);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button']:not(:disabled):hover {
+  background: var(--wao-dm-audio-bar-btn-hover);
+  color: var(--wao-dm-audio-bar-text);
+}
+
+.dm-ui .dm-audio-pill > button.dm-audio-pill-btn.is-hangup[type='button'] {
+  background: var(--wao-dm-audio-bar-hangup-bg);
+  color: var(--wao-dm-audio-bar-text);
+}
+
+.dm-ui .dm-audio-pill > button.dm-audio-pill-btn.is-hangup[type='button']:not(:disabled):hover {
+  background: var(--wao-dm-audio-bar-hangup-hover);
+  color: var(--wao-dm-audio-bar-text);
+}
+
+.dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button']:focus-visible {
+  outline: 2px solid var(--wao-dm-audio-bar-text);
+  outline-offset: 1px;
+}
+
+.dm-hangup-glyph {
+  display: inline-block;
+  transform: rotate(135deg);
+}
+
 .dm-segment {
   display: inline-flex;
   align-items: center;
@@ -340,8 +479,12 @@ function watchPeer() {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dm-ui .dm-segment > button.dm-seg-btn[type='button'] {
+  .dm-ui .dm-segment > button.dm-seg-btn[type='button'],
+  .dm-ui .dm-audio-pill > button.dm-audio-pill-btn[type='button'] {
     transition: none;
+  }
+  .dm-audio-pill-dot::after {
+    animation: none;
   }
 }
 </style>

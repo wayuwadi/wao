@@ -49,6 +49,7 @@ import type {
   DirectMediaDiagnostics,
   DirectMediaLinkPhase,
   DirectMediaPipAction,
+  DirectMediaPipScope,
   DirectMediaPipState,
   DirectMediaPrivacyKind,
   DirectMediaQuality,
@@ -77,6 +78,7 @@ import { useSessionStore } from './session'
 export const DIRECT_MEDIA_HEARTBEAT_MS = 10_000
 export const DIRECT_MEDIA_POLL_MS = 5_000
 export const NATIVE_PIP_HEARTBEAT_MS = 5_000
+export const DIRECT_MEDIA_PIP_SCOPE_KEY = 'wao-direct-media-pip-scope-v1'
 export const REACTION_LIFETIME_MS = 1_600
 export const MUTED_HINT_MS = 4_000
 export const MUTED_HINT_COOLDOWN_MS = 20_000
@@ -193,6 +195,29 @@ function stopTrack(track: MediaStreamTrack | null | undefined) {
   }
 }
 
+export function readStoredPipScope(): DirectMediaPipScope {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DIRECT_MEDIA_PIP_SCOPE_KEY) : null
+    return raw === 'always-on-top' ? 'always-on-top' : 'wao-only'
+  } catch {
+    return 'wao-only'
+  }
+}
+
+function persistPipScope(scope: DirectMediaPipScope) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(DIRECT_MEDIA_PIP_SCOPE_KEY, scope)
+  } catch {
+    /* 存储不可用时仅内存保持 */
+  }
+}
+
+function hasEndedStream(stream: MediaStream | null | undefined): boolean {
+  if (!stream || typeof stream.getTracks !== 'function') return false
+  const tracks = stream.getTracks()
+  return tracks.length > 0 && tracks.every((track) => track.readyState === 'ended')
+}
+
 export const useDirectMedia = defineStore('directMedia', () => {
   const session = useSessionStore()
   const sessionId = ref(createSessionId())
@@ -207,6 +232,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const cameraOn = ref(false)
   const screenOn = ref(false)
   const micOn = ref(false)
+  /** 用户主动单点麦克风进入纯语音模式（区别于视频/共享伴随态中的开麦）。 */
+  const explicitAudioOnly = ref(false)
   const watching = ref(false)
   const cameraTrack = shallowRef<MediaStreamTrack | null>(null)
   const screenTrack = shallowRef<MediaStreamTrack | null>(null)
@@ -260,6 +287,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const stageFloating = ref(false)
   const layoutMode = ref<'docked' | 'corner'>('docked')
   const pipPosition = ref<{ x: number; y: number } | null>(null)
+  const pipMinimizedPosition = ref<{ x: number; y: number } | null>(null)
+  const pipMinimized = ref(false)
+  const pipScope = ref<DirectMediaPipScope>(readStoredPipScope())
+  const pipSyncEpoch = ref(0)
   const stageZoom = ref<StageZoom>(100)
   const stagePan = ref({ x: 0, y: 0 })
   const stageFullscreen = ref(false)
@@ -330,7 +361,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const myId = () => session.userId
 
   /* ================= 计算属性 ================= */
-  const hasLocalActiveMedia = computed(() => cameraOn.value || screenOn.value || micOn.value)
+  const hasLocalActiveMedia = computed(
+    () => cameraOn.value || screenOn.value || micOn.value || explicitAudioOnly.value,
+  )
   const hasLocalCapture = computed(() => hasLocalActiveMedia.value)
   const activePeer = computed(() => (activeRoomId.value ? peers.value[activeRoomId.value] ?? null : null))
   const activePeerState = computed(() => peerStateFor(activeRoomId.value))
@@ -348,8 +381,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const nativeWindowFullscreenSupported = computed(
     () => canSetNativeWindowFullscreen() && nativeWindowFullscreenCap.value === true,
   )
+  const nativeFloatingPipSupported = computed(
+    () => canUseNativeFloatingPip() && nativeFloatingPipCap.value === true,
+  )
   const nativeFloatingPipActive = computed(
-    () => showFloatingPip.value && canUseNativeFloatingPip() && nativeFloatingPipCap.value === true,
+    () => showFloatingPip.value && nativeFloatingPipSupported.value,
   )
   const screenOwner = computed<'me' | 'peer' | null>(() => {
     if (screenOn.value) return 'me'
@@ -368,11 +404,12 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (requested === 'my-camera' && cameraOn.value) return 'my-camera'
     return 'screen'
   })
-  const nativeFloatingPipState = computed<DirectMediaPipState>(() => {
+  const nativeFloatingPipCoreState = computed<Omit<DirectMediaPipState, 'epoch'>>(() => {
     const peerName = activePeer.value?.name ?? '对方'
     const parts: string[] = []
     if (screenOn.value) parts.push('正在共享屏幕')
     if (cameraOn.value) parts.push('摄像头已开启')
+    if (explicitAudioOnly.value && !parts.length) parts.push('语音通话中')
     if (micOn.value && !parts.length) parts.push('麦克风已开启')
     if (!parts.length) {
       parts.push(screenOwner.value === 'peer' ? `正在查看${peerName}的屏幕` : `正在观看${peerName}`)
@@ -412,7 +449,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
           ? localScreenReady.value
             ? '本地预览 · 实时'
             : '正在获取屏幕画面…'
-          : '等待画面…',
+          : explicitAudioOnly.value && !mainSource
+            ? '语音通话中'
+            : '等待画面…',
       dockLabel: workspace ? '还原停靠' : surfaceVisible.value ? '停靠回顶栏' : '返回私聊',
       stopLabel: workspace ? (screenOwner.value === 'me' ? '停止共享' : '退出观看') : '全部停止',
       quality: quality.value.level,
@@ -427,8 +466,16 @@ export const useDirectMedia = defineStore('directMedia', () => {
       thumbMirrored: thumbSource === 'local-camera',
       mainSwappable: workspace && stageFocus.value !== 'screen',
       thumbSwappable,
+      minimized: pipMinimized.value,
+      scope: pipScope.value,
+      mutedSpeechHint: mutedSpeechHint.value,
+      peerInitial: peerName.slice(0, 1),
     }
   })
+  const nativeFloatingPipState = computed<DirectMediaPipState>(() => ({
+    ...nativeFloatingPipCoreState.value,
+    epoch: pipSyncEpoch.value,
+  }))
   /** 与远端连接解耦的界面阶段。 */
   const linkPhase = computed<DirectMediaLinkPhase>(() => {
     if (!engaged.value) return 'idle'
@@ -857,6 +904,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
       }
       bindCameraTrack(track)
       cameraOn.value = true
+      explicitAudioOnly.value = false
       watching.value = true
       notice.value = null
       await pushPresence().catch(() => undefined)
@@ -894,6 +942,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
     companionFocus.value = null
     await engine?.setLocalTrack('camera', null)
     stopTrack(track)
+    // 视/屏伴随态关闭最后一个本地视频/共享轨且非显式纯语音：自动静麦并彻底退场，杜绝幽灵浮窗。
+    if (!cameraOn.value && !screenOn.value && !explicitAudioOnly.value) {
+      await stopAll('user')
+      return
+    }
     if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
       await stopAll('user')
       return
@@ -901,9 +954,54 @@ export const useDirectMedia = defineStore('directMedia', () => {
     await pushPresence().catch(() => undefined)
   }
 
-  /* ================= 麦克风（默认静音，显式开麦） ================= */
-  async function toggleMicrophone() {
+  /* ================= 显式纯语音通话与麦克风（默认静音，显式开麦） ================= */
+  async function startAudioCall(roomId: string, peer?: DirectMediaPeer) {
     if (busy.value) return
+    if (explicitAudioOnly.value && activeRoomId.value === roomId) {
+      if (!micOn.value) await toggleMicrophone()
+      return
+    }
+    const media = mediaDevices()
+    if (!media?.getUserMedia) {
+      setNotice('unsupported', 'microphone')
+      return
+    }
+    busy.value = 'microphone'
+    let track: MediaStreamTrack | null = null
+    try {
+      if (!(await prepareRoom(roomId, peer))) return
+      track = await acquireMicrophoneTrack(media, selectedDevices.value.microphone || undefined)
+      if (activeRoomId.value !== roomId) {
+        stopTrack(track)
+        return
+      }
+      bindMicTrack(track)
+      micOn.value = true
+      watching.value = true
+      explicitAudioOnly.value = !cameraOn.value && !screenOn.value
+      microphoneAccess.value = 'granted'
+      notice.value = null
+      await pushPresence().catch(() => undefined)
+      await pushLocalTrack('audio', track)
+      afterCaptureChange()
+      void refreshDevices()
+    } catch (error) {
+      stopTrack(track)
+      const kind = classifyMediaError(error)
+      if (kind === 'denied') microphoneAccess.value = 'denied'
+      setNotice(kind, 'microphone')
+      if (!engaged.value) await stopAll('user')
+    } finally {
+      busy.value = ''
+    }
+  }
+
+  async function toggleMicrophone(roomId?: string, peer?: DirectMediaPeer) {
+    if (busy.value) return
+    if (!activeRoomId.value && roomId) {
+      await startAudioCall(roomId, peer)
+      return
+    }
     if (micOn.value) {
       micOn.value = false
       await engine?.replaceTrack('audio', null)
@@ -917,6 +1015,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (micTrack.value) {
       micOn.value = true
       mutedSpeechHint.value = false
+      if (!cameraOn.value && !screenOn.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
+        explicitAudioOnly.value = true
+        watching.value = true
+      }
       if (engine?.hasSender('audio')) await engine.replaceTrack('audio', micTrack.value)
       else await pushLocalTrack('audio', micTrack.value)
       await pushPresence().catch(() => undefined)
@@ -932,6 +1034,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
       const track = await acquireMicrophoneTrack(media, selectedDevices.value.microphone || undefined)
       bindMicTrack(track)
       micOn.value = true
+      if (!cameraOn.value && !screenOn.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
+        explicitAudioOnly.value = true
+        watching.value = true
+      }
       microphoneAccess.value = 'granted'
       await pushLocalTrack('audio', track)
       await pushPresence().catch(() => undefined)
@@ -1146,6 +1252,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (!nativeCapture || nativeCapture.track !== track) localScreenReady.value = true
     screenSourceLabel.value = label
     screenOn.value = true
+    explicitAudioOnly.value = false
     watching.value = true
     screenStartedAt = Date.now()
     screenPresenceConfirmed = false
@@ -1216,6 +1323,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
   async function stopScreenShare(options: { silent?: boolean } = {}) {
     if (!screenOn.value && !screenTrack.value) return
     await releaseScreen()
+    // 主动关闭最后一个本地视频/共享轨且非显式纯语音：自动静麦并彻底退场，杜绝幽灵浮窗。
+    if (!options.silent && !cameraOn.value && !screenOn.value && !explicitAudioOnly.value) {
+      await stopAll('user')
+      return
+    }
     if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(activeRoomId.value))) {
       await stopAll('user')
       return
@@ -1268,6 +1380,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
     const roomId = activeRoomId.value
     const wasEngaged =
       engaged.value || watching.value || !!cameraTrack.value || !!screenTrack.value || !!micTrack.value
+    const hadNativePip = nativePipOpen
+    stopNativePipHeartbeat()
+    nativePipSyncSeq += 1
+    nativePipOpen = false
+    if (hadNativePip || (wasEngaged && canUseNativeFloatingPip())) {
+      pipSyncEpoch.value += 1
+      void closeNativeFloatingPip(pipSyncEpoch.value)
+    }
     releaseLocalMedia()
     closeEngine(reason !== 'unload' && reason !== 'takeover' && wasEngaged)
     stopSignalPolling()
@@ -1280,6 +1400,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     cameraOn.value = false
     screenOn.value = false
     micOn.value = false
+    explicitAudioOnly.value = false
     watching.value = false
     activeRoomId.value = ''
     screenSourceLabel.value = ''
@@ -1295,16 +1416,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stageFocusRequest.value = 'screen'
     stageFloating.value = false
     layoutMode.value = 'docked'
+    pipMinimized.value = false
     pipPosition.value = null
+    pipMinimizedPosition.value = null
     devicePanelOpen.value = false
-    if (nativePipHeartbeat !== undefined) {
-      clearInterval(nativePipHeartbeat)
-      nativePipHeartbeat = undefined
-    }
-    if (nativePipOpen || (wasEngaged && canUseNativeFloatingPip())) {
-      nativePipOpen = false
-      void closeNativeFloatingPip()
-    }
     if (picker.value.open) closeScreenPicker()
     for (const timer of reactionTimers) clearTimeout(timer)
     reactionTimers.clear()
@@ -1514,6 +1629,27 @@ export const useDirectMedia = defineStore('directMedia', () => {
     pipPosition.value = position
   }
 
+  function setPipMinimizedPosition(position: { x: number; y: number } | null) {
+    pipMinimizedPosition.value = position
+  }
+
+  function setPipMinimized(value: boolean) {
+    pipMinimized.value = value
+  }
+
+  function togglePipMinimized() {
+    pipMinimized.value = !pipMinimized.value
+  }
+
+  function setPipScope(scope: DirectMediaPipScope) {
+    pipScope.value = scope
+    persistPipScope(scope)
+  }
+
+  function togglePipScope() {
+    setPipScope(pipScope.value === 'wao-only' ? 'always-on-top' : 'wao-only')
+  }
+
   function setDevicePanel(open: boolean) {
     devicePanelOpen.value = open
     if (open) {
@@ -1523,6 +1659,47 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   /* ================= 页面接入 ================= */
+  /** 离页拉起浮窗前强校验本地 live tracks 与远端有效媒体流，杜绝任何僵尸/幽灵浮窗。 */
+  function sanitizeMediaBeforeFloating(roomId: string): boolean {
+    if (cameraTrack.value && cameraTrack.value.readyState === 'ended') {
+      stopTrack(cameraTrack.value)
+      cameraTrack.value = null
+      localCamera.value = null
+      cameraOn.value = false
+    } else if (cameraOn.value && hasEndedStream(localCamera.value)) {
+      localCamera.value = null
+      cameraOn.value = false
+    }
+    if (screenTrack.value && screenTrack.value.readyState === 'ended') {
+      stopTrack(screenTrack.value)
+      screenTrack.value = null
+      localScreen.value = null
+      screenOn.value = false
+      localScreenReady.value = false
+    } else if (screenOn.value && hasEndedStream(localScreen.value)) {
+      localScreen.value = null
+      screenOn.value = false
+      localScreenReady.value = false
+    }
+    if (micTrack.value && micTrack.value.readyState === 'ended') {
+      releaseMicrophone()
+      explicitAudioOnly.value = false
+    } else if ((micOn.value || explicitAudioOnly.value) && hasEndedStream(localAudio.value)) {
+      releaseMicrophone()
+      explicitAudioOnly.value = false
+    }
+    if (!cameraOn.value && !screenOn.value && !explicitAudioOnly.value && micOn.value) {
+      releaseMicrophone()
+    }
+    const peer = peerStateFor(roomId)
+    const remoteStreamLive =
+      (!!remoteCamera.value && !hasEndedStream(remoteCamera.value)) ||
+      (!!remoteScreen.value && !hasEndedStream(remoteScreen.value)) ||
+      (!!remoteAudio.value && !hasEndedStream(remoteAudio.value))
+    const peerActive = peerHasActiveMedia(peer) || remoteStreamLive
+    return hasLocalActiveMedia.value || (watching.value && peerActive)
+  }
+
   function attachSurface(roomId: string, peer: DirectMediaPeer) {
     if (!roomId || !peer.memberId) return
     peers.value = { ...peers.value, [roomId]: peer }
@@ -1535,9 +1712,19 @@ export const useDirectMedia = defineStore('directMedia', () => {
     surfaces.value = surfaces.value.filter((item) => item !== roomId)
     if (roomId === activeRoomId.value) {
       stageFullscreen.value = false
-      if (!hasLocalActiveMedia.value && !peerHasActiveMedia(peerStateFor(roomId))) {
+      if (!sanitizeMediaBeforeFloating(roomId)) {
         void stopAll('peer-ended')
         return
+      }
+      // 显式纯语音态且双方无画面：离页默认以 1 行隐私微胶囊伴随而非黑屏视频框
+      if (
+        explicitAudioOnly.value &&
+        !cameraOn.value &&
+        !screenOn.value &&
+        !peerCameraVisible.value &&
+        !screenOwner.value
+      ) {
+        pipMinimized.value = true
       }
     }
     syncPolling()
@@ -1599,9 +1786,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   function handleNativePipAction(action: DirectMediaPipAction) {
-    if (action === 'dock' || action === 'fullscreen') {
+    if (action === 'dock' || action === 'dock-to-chat' || action === 'fullscreen' || action === 'open-fullscreen') {
       const roomId = activeRoomId.value
-      const wantFs = action === 'fullscreen' && !!screenOwner.value
+      const wantFs = (action === 'fullscreen' || action === 'open-fullscreen') && !!screenOwner.value
       const needsRoute = !surfaceVisible.value && !!roomId
       stageFloating.value = false
       layoutMode.value = 'docked'
@@ -1623,7 +1810,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
       else if (roomId && peer) void startCamera(roomId, peer)
       return
     }
-    if (action === 'swap-focus') {
+    if (action === 'toggle-screen') {
+      const roomId = activeRoomId.value
+      const peer = roomId ? peers.value[roomId] : undefined
+      if (screenOn.value) void stopScreenShare()
+      else if (roomId && peer) void startScreenShare(roomId, peer)
+      return
+    }
+    if (action === 'swap-focus' || action === 'swap-streams') {
       if (screenOwner.value) {
         if (stageFocus.value === 'screen') {
           if (peerCameraVisible.value) setStageFocus('peer-camera')
@@ -1637,11 +1831,23 @@ export const useDirectMedia = defineStore('directMedia', () => {
       }
       return
     }
+    if (action === 'toggle-minimize') {
+      togglePipMinimized()
+      return
+    }
+    if (action === 'toggle-scope') {
+      togglePipScope()
+      return
+    }
     if (action === 'watchdog-closed') {
       nativePipOpen = false
       stopNativePipHeartbeat()
       // 降级回 DOM 浮框避免原生看门狗回收后界面状态撕裂或丢失控制入口。
       nativeFloatingPipCap.value = false
+      return
+    }
+    if (action === 'hangup') {
+      void stopAll('user')
       return
     }
     if (action === 'stop') {
@@ -1737,26 +1943,34 @@ export const useDirectMedia = defineStore('directMedia', () => {
   }
 
   watch(
-    nativeFloatingPipState,
-    (state) => {
-      if (state.visible) {
+    nativeFloatingPipCoreState,
+    (core) => {
+      if (core.visible) {
         const wasOpen = nativePipOpen
-        nativePipOpen = true
-        dispatchNativePipSync(state, wasOpen)
+        if (!wasOpen) {
+          nativePipOpen = true
+          pipSyncEpoch.value += 1
+        }
+        const payload: DirectMediaPipState = { ...core, epoch: pipSyncEpoch.value }
+        dispatchNativePipSync(payload, wasOpen)
         if (nativePipHeartbeat === undefined) {
           nativePipHeartbeat = setInterval(() => {
-            if (!nativeFloatingPipActive.value) {
+            if (!nativeFloatingPipActive.value || !nativePipOpen) {
               stopNativePipHeartbeat()
               return
             }
-            dispatchNativePipSync(nativeFloatingPipState.value, true)
+            dispatchNativePipSync(
+              { ...nativeFloatingPipCoreState.value, epoch: pipSyncEpoch.value },
+              true,
+            )
           }, NATIVE_PIP_HEARTBEAT_MS)
         }
       } else if (nativePipOpen) {
         nativePipSyncSeq += 1
         nativePipOpen = false
         stopNativePipHeartbeat()
-        void closeNativeFloatingPip()
+        pipSyncEpoch.value += 1
+        void closeNativeFloatingPip(pipSyncEpoch.value)
       }
     },
     { flush: 'sync' },
@@ -1795,7 +2009,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stopNativePipHeartbeat()
     if (nativePipOpen) {
       nativePipOpen = false
-      void closeNativeFloatingPip()
+      pipSyncEpoch.value += 1
+      void closeNativeFloatingPip(pipSyncEpoch.value)
     }
     if (poller !== undefined) clearInterval(poller)
     poller = undefined
@@ -1817,6 +2032,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     cameraOn,
     screenOn,
     micOn,
+    explicitAudioOnly,
     watching,
     busy,
     localCamera,
@@ -1845,6 +2061,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
     stageFloating,
     layoutMode,
     pipPosition,
+    pipMinimizedPosition,
+    pipMinimized,
+    pipScope,
+    pipSyncEpoch,
     stageZoom,
     stagePan,
     stageFullscreen,
@@ -1863,6 +2083,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     surfaceVisible,
     showFloatingPip,
     nativeWindowFullscreenSupported,
+    nativeFloatingPipSupported,
     nativeFloatingPipActive,
     nativeFloatingPipState,
     pipNavigationRequest,
@@ -1882,6 +2103,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     refreshRoomState,
     startCamera,
     stopCamera,
+    startAudioCall,
     toggleMicrophone,
     authorizeMicrophone,
     refreshMicrophoneAccess,
@@ -1913,6 +2135,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
     toggleFocusMine,
     setLayoutMode,
     setPipPosition,
+    setPipMinimizedPosition,
+    setPipMinimized,
+    togglePipMinimized,
+    setPipScope,
+    togglePipScope,
     setDevicePanel,
     clearNotice,
     runNoticeAction,
