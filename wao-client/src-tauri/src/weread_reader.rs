@@ -16,6 +16,13 @@ pub const MIN_READER_HEIGHT: f64 = 460.0;
 pub const DOCK_GAP_PT: f64 = 12.0;
 pub const PREFS_FILE_NAME: &str = "weread-reader-prefs.json";
 pub const FOCUS_NOTES_EVENT: &str = "weread-focus-notes";
+pub const QUICK_CLIP_EVENT: &str = "weread-quick-clip";
+pub const MAX_CLIP_SELECTION_CHARS: usize = 2000;
+pub const MAX_CLIP_TITLE_CHARS: usize = 200;
+
+fn default_brightness_percent() -> u8 {
+    DEFAULT_BRIGHTNESS_PERCENT
+}
 
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
@@ -61,12 +68,17 @@ pub struct WeReadStatusResult {
     pub hidden: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeReadPrefs {
+    #[serde(default, alias = "warmPaperEnabled")]
     pub warm_paper: bool,
+    #[serde(default = "default_brightness_percent", alias = "brightness")]
     pub brightness_percent: u8,
+    #[serde(default, alias = "alwaysOnTop")]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<RectF64>,
 }
 
 impl Default for WeReadPrefs {
@@ -75,16 +87,46 @@ impl Default for WeReadPrefs {
             warm_paper: false,
             brightness_percent: DEFAULT_BRIGHTNESS_PERCENT,
             pinned: false,
+            frame: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RectF64 {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeReadClipTarget {
+    Note,
+    SelfChat,
+}
+
+impl WeReadClipTarget {
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "note" => Some(Self::Note),
+            "self_chat" | "selfChat" => Some(Self::SelfChat),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeReadQuickClipPayload {
+    pub target: WeReadClipTarget,
+    pub selection: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub formatted_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,6 +420,163 @@ fn prefs_path(dir: &Path) -> PathBuf {
     dir.join(PREFS_FILE_NAME)
 }
 
+pub fn sanitize_frame(frame: Option<RectF64>) -> Option<RectF64> {
+    let f = frame?;
+    if !f.x.is_finite() || !f.y.is_finite() || !f.width.is_finite() || !f.height.is_finite() {
+        return None;
+    }
+    if f.width <= 0.0 || f.height <= 0.0 {
+        return None;
+    }
+    Some(RectF64 {
+        x: f.x.floor(),
+        y: f.y.floor(),
+        width: f.width.max(MIN_READER_WIDTH).floor(),
+        height: f.height.max(MIN_READER_HEIGHT).floor(),
+    })
+}
+
+fn rect_intersection_area(a: RectF64, b: RectF64) -> f64 {
+    let left = a.x.max(b.x);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = a.y.max(b.y);
+    let top = (a.y + a.height).min(b.y + b.height);
+    if right <= left || top <= bottom {
+        0.0
+    } else {
+        (right - left) * (top - bottom)
+    }
+}
+
+/// Clamps a persisted reader window frame into the best matching currently connected
+/// display `visibleFrame`. If the saved frame no longer intersects any connected display
+/// (e.g. an external monitor was unplugged), falls back to `visible_frames[0]` (primary screen)
+/// and clamps cleanly inside it.
+pub fn clamp_frame_to_visible_frames(
+    saved: RectF64,
+    visible_frames: &[RectF64],
+) -> Option<RectF64> {
+    let valid_saved = sanitize_frame(Some(saved))?;
+    let valid_screens: Vec<RectF64> = visible_frames
+        .iter()
+        .copied()
+        .filter(|s| {
+            s.x.is_finite()
+                && s.y.is_finite()
+                && s.width.is_finite()
+                && s.height.is_finite()
+                && s.width >= 1.0
+                && s.height >= 1.0
+        })
+        .collect();
+    if valid_screens.is_empty() {
+        return None;
+    }
+
+    let mut target = valid_screens[0];
+    let mut best_area = 0.0_f64;
+    for screen in &valid_screens {
+        let area = rect_intersection_area(valid_saved, *screen);
+        if area > best_area {
+            best_area = area;
+            target = *screen;
+        }
+    }
+
+    let vis_w = target.width.max(1.0);
+    let vis_h = target.height.max(1.0);
+    let min_w = MIN_READER_WIDTH.min(vis_w);
+    let min_h = MIN_READER_HEIGHT.min(vis_h);
+    let w = valid_saved.width.clamp(min_w, vis_w);
+    let h = valid_saved.height.clamp(min_h, vis_h);
+    let max_x = (target.x + vis_w - w).max(target.x);
+    let max_y = (target.y + vis_h - h).max(target.y);
+    let x = valid_saved.x.clamp(target.x, max_x);
+    let y = valid_saved.y.clamp(target.y, max_y);
+
+    Some(RectF64 {
+        x: x.floor(),
+        y: y.floor(),
+        width: w.floor(),
+        height: h.floor(),
+    })
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (idx, ch) in trimmed.chars().enumerate() {
+        if idx >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim().to_owned()
+}
+
+/// Strictly validates and cleans a clip URL against the WeRead HTTPS allowlist.
+/// Non-WeRead URLs (e.g. WeChat QR login pages, javascript:, http:, third-party hosts) are dropped.
+pub fn sanitize_clip_url(raw: &str) -> Option<String> {
+    validate_open_url(raw).ok()
+}
+
+/// Formats a compliant WeRead quick-clip payload using ONLY explicit user selection
+/// (<= 2000 chars), page/book title, and allowlisted WeRead URL.
+pub fn build_quick_clip_payload(
+    target: WeReadClipTarget,
+    raw_selection: &str,
+    raw_page_title: &str,
+    raw_book_title: &str,
+    raw_url: &str,
+) -> WeReadQuickClipPayload {
+    let selection = truncate_chars(raw_selection, MAX_CLIP_SELECTION_CHARS);
+    let page_title = truncate_chars(raw_page_title, MAX_CLIP_TITLE_CHARS);
+    let book_title = truncate_chars(raw_book_title, MAX_CLIP_TITLE_CHARS);
+    let title = if !page_title.is_empty() {
+        page_title
+    } else if !book_title.is_empty() {
+        book_title
+    } else {
+        "微信读书".to_owned()
+    };
+    let url = sanitize_clip_url(raw_url);
+
+    let mut lines: Vec<String> = Vec::new();
+    if !selection.is_empty() {
+        let quoted = selection
+            .lines()
+            .map(|line| {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    ">".to_owned()
+                } else {
+                    format!("> {trimmed}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        lines.push(quoted);
+        lines.push(String::new());
+        lines.push(format!("——《{title}》"));
+    } else {
+        lines.push(format!("《{title}》"));
+    }
+    if let Some(ref clean_url) = url {
+        lines.push(clean_url.clone());
+    }
+
+    WeReadQuickClipPayload {
+        target,
+        selection,
+        title,
+        url,
+        formatted_text: lines.join("\n"),
+    }
+}
+
 pub fn load_prefs_from_dir(dir: &Path) -> WeReadPrefs {
     let Ok(raw) = fs::read(prefs_path(dir)) else {
         return WeReadPrefs::default();
@@ -386,6 +585,7 @@ pub fn load_prefs_from_dir(dir: &Path) -> WeReadPrefs {
         return WeReadPrefs::default();
     };
     parsed.brightness_percent = clamp_brightness_percent(i32::from(parsed.brightness_percent));
+    parsed.frame = sanitize_frame(parsed.frame);
     parsed
 }
 
@@ -394,6 +594,7 @@ pub fn save_prefs_to_dir(dir: &Path, prefs: WeReadPrefs) -> Result<(), String> {
         warm_paper: prefs.warm_paper,
         brightness_percent: clamp_brightness_percent(i32::from(prefs.brightness_percent)),
         pinned: prefs.pinned,
+        frame: sanitize_frame(prefs.frame),
     };
     let _guard = PREFS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(dir).map_err(|e| format!("创建微信读书配置目录失败：{e}"))?;
@@ -460,8 +661,15 @@ mod native {
 
     type SyncNotesCb = extern "C" fn(*const c_char);
     type DockRequestCb = extern "C" fn();
-    type PrefsChangedCb = extern "C" fn(i32, i32, i32, i32);
+    type PrefsChangedCb = extern "C" fn(i32, i32, i32, i32, i32, WaoWeReadRect);
     type WindowClosedCb = extern "C" fn();
+    type QuickClipCb = extern "C" fn(
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+    );
 
     extern "C" {
         pub fn wao_weread_set_callbacks(
@@ -469,6 +677,7 @@ mod native {
             dock_request_cb: DockRequestCb,
             prefs_changed_cb: PrefsChangedCb,
             window_closed_cb: WindowClosedCb,
+            quick_clip_cb: QuickClipCb,
         );
         pub fn wao_weread_open(
             owner_uuid: *const c_char,
@@ -491,20 +700,29 @@ mod native {
             out_visible_frame: *mut WaoWeReadRect,
             out_reader_width: *mut f64,
         ) -> i32;
+        pub fn wao_weread_query_visible_screens(
+            main_webview_ptr: *mut c_void,
+            out_frames: *mut WaoWeReadRect,
+            max_frames: i32,
+        ) -> i32;
         pub fn wao_weread_get_status() -> WaoWeReadNativeStatus;
         pub fn wao_weread_close();
         #[cfg(test)]
         pub fn wao_weread_is_allowed_navigation_url(url: *const c_char) -> i32;
     }
 
-    extern "C" fn on_sync_notes(book_id_ptr: *const c_char) {
-        let book_id = if book_id_ptr.is_null() {
+    fn cstr_to_string(ptr: *const c_char) -> String {
+        if ptr.is_null() {
             String::new()
         } else {
-            unsafe { CStr::from_ptr(book_id_ptr) }
+            unsafe { CStr::from_ptr(ptr) }
                 .to_string_lossy()
                 .into_owned()
-        };
+        }
+    }
+
+    extern "C" fn on_sync_notes(book_id_ptr: *const c_char) {
+        let book_id = cstr_to_string(book_id_ptr);
         if let Some(app) = APP_HANDLE.get() {
             let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -527,23 +745,38 @@ mod native {
         brightness: i32,
         pinned: i32,
         audio_mode: i32,
+        has_frame: i32,
+        frame: WaoWeReadRect,
     ) {
-        let prefs = WeReadPrefs {
-            warm_paper: warm_paper != 0,
-            brightness_percent: clamp_brightness_percent(brightness),
-            pinned: pinned != 0,
-        };
         if let Some(app) = APP_HANDLE.get() {
-            if let Ok(mut guard) = app.state::<WeReadReaderState>().inner.lock() {
-                guard.prefs = prefs;
+            let saved_prefs = {
+                let state = app.state::<WeReadReaderState>();
+                let Ok(mut guard) = state.inner.lock() else {
+                    return;
+                };
+                let next_frame = if has_frame != 0 {
+                    sanitize_frame(Some(frame.into())).or(guard.prefs.frame)
+                } else {
+                    guard.prefs.frame
+                };
+                let next = WeReadPrefs {
+                    warm_paper: warm_paper != 0,
+                    brightness_percent: clamp_brightness_percent(brightness),
+                    pinned: pinned != 0,
+                    frame: next_frame,
+                };
+                guard.prefs = next;
                 guard.mode = if audio_mode != 0 {
                     WeReadMode::Audio
                 } else {
                     WeReadMode::Read
                 };
-            }
+                next
+            };
             if let Ok(dir) = app.path().app_data_dir() {
-                let _ = save_prefs_to_dir(&dir, prefs);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = save_prefs_to_dir(&dir, saved_prefs);
+                });
             }
         }
     }
@@ -556,6 +789,31 @@ mod native {
         }
     }
 
+    extern "C" fn on_quick_clip(
+        target_ptr: *const c_char,
+        selection_ptr: *const c_char,
+        page_title_ptr: *const c_char,
+        page_url_ptr: *const c_char,
+        book_title_ptr: *const c_char,
+    ) {
+        let target_raw = cstr_to_string(target_ptr);
+        let Some(target) = WeReadClipTarget::from_wire(&target_raw) else {
+            return;
+        };
+        let selection = cstr_to_string(selection_ptr);
+        let page_title = cstr_to_string(page_title_ptr);
+        let page_url = cstr_to_string(page_url_ptr);
+        let book_title = cstr_to_string(book_title_ptr);
+        let payload =
+            build_quick_clip_payload(target, &selection, &page_title, &book_title, &page_url);
+        if let Some(app) = APP_HANDLE.get() {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                focus_main_and_emit_quick_clip(&app_clone, payload);
+            });
+        }
+    }
+
     pub fn install_callbacks() {
         unsafe {
             wao_weread_set_callbacks(
@@ -563,7 +821,25 @@ mod native {
                 on_dock_request,
                 on_prefs_changed,
                 on_window_closed,
+                on_quick_clip,
             );
+        }
+    }
+
+    pub fn query_visible_screens(app: &AppHandle) -> Vec<RectF64> {
+        const MAX_SCREENS: usize = 16;
+        let query_raw = |view: *mut c_void| -> Vec<RectF64> {
+            let mut buf = [WaoWeReadRect::default(); MAX_SCREENS];
+            let count = unsafe {
+                wao_weread_query_visible_screens(view, buf.as_mut_ptr(), MAX_SCREENS as i32)
+            };
+            let len = count.clamp(0, MAX_SCREENS as i32) as usize;
+            buf[..len].iter().copied().map(RectF64::from).collect()
+        };
+        if let Some(main_win) = app.get_webview_window("main") {
+            super::super::run_with_webview_sync(&main_win, query_raw).unwrap_or_default()
+        } else {
+            query_raw(std::ptr::null_mut())
         }
     }
 
@@ -686,7 +962,7 @@ pub fn clear(app: &AppHandle) {
     native::close();
 }
 
-fn focus_main_and_emit_notes(app: &AppHandle, book_id: &str) {
+fn focus_main_window(app: &AppHandle) {
     if let Some(main_win) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
         super::show_main_window_native(&main_win);
@@ -697,7 +973,17 @@ fn focus_main_and_emit_notes(app: &AppHandle, book_id: &str) {
             let _ = main_win.set_focus();
         }
     }
+}
+
+fn focus_main_and_emit_notes(app: &AppHandle, book_id: &str) {
+    focus_main_window(app);
     let _ = app.emit_to("main", FOCUS_NOTES_EVENT, json!({ "bookId": book_id }));
+}
+
+#[cfg(target_os = "macos")]
+fn focus_main_and_emit_quick_clip(app: &AppHandle, payload: WeReadQuickClipPayload) {
+    focus_main_window(app);
+    let _ = app.emit_to("main", QUICK_CLIP_EVENT, payload);
 }
 
 fn dock_beside_main_window(app: &AppHandle) -> bool {
@@ -751,17 +1037,23 @@ pub async fn weread_reader_open(
         let profile = active_profile(&app);
         let owner_uuid = store_uuid_for_profile(&profile);
         let dock_beside_main = normalized_options.dock_beside_main.unwrap_or(false);
-        let dock_frame = if dock_beside_main {
-            native::query_dock_frame(&app)
-        } else {
-            None
-        };
 
         let (plan, prefs, book_id, title) = {
             let state = app.state::<WeReadReaderState>();
             let mut guard = state.inner.lock().map_err(|_| "微信读书窗口状态不可用")?;
             let plan = guard.plan_open(&normalized_options)?;
             (plan, guard.prefs, guard.book_id.clone(), guard.title.clone())
+        };
+
+        let target_frame = if dock_beside_main {
+            native::query_dock_frame(&app)
+        } else if !plan.reused {
+            prefs.frame.and_then(|saved| {
+                let screens = native::query_visible_screens(&app);
+                clamp_frame_to_visible_frames(saved, &screens)
+            })
+        } else {
+            None
         };
 
         let opened = native::open_window(
@@ -771,7 +1063,7 @@ pub async fn weread_reader_open(
             &plan.normalized_url,
             plan.mode,
             prefs,
-            dock_frame,
+            target_frame,
         )?;
         if !opened {
             if let Ok(mut guard) = app.state::<WeReadReaderState>().inner.lock() {
@@ -1165,12 +1457,191 @@ mod tests {
                 warm_paper: true,
                 brightness_percent: 65,
                 pinned: false,
+                frame: None,
             }
         );
+
+        // Aliased camelCase fields + frame roundtrip
+        fs::write(
+            prefs_path(dir.path()),
+            br#"{"warmPaperEnabled":true,"brightness":84,"alwaysOnTop":true,"frame":{"x":120.7,"y":64.9,"width":820.4,"height":900.2}}"#,
+        )
+        .unwrap();
+        let aliased = load_prefs_from_dir(dir.path());
+        assert_eq!(
+            aliased,
+            WeReadPrefs {
+                warm_paper: true,
+                brightness_percent: 84,
+                pinned: true,
+                frame: Some(RectF64 {
+                    x: 120.0,
+                    y: 64.0,
+                    width: 820.0,
+                    height: 900.0,
+                }),
+            }
+        );
+        save_prefs_to_dir(dir.path(), aliased).unwrap();
+        assert_eq!(load_prefs_from_dir(dir.path()), aliased);
+
+        // Zero / negative frame dimensions are discarded cleanly
+        fs::write(
+            prefs_path(dir.path()),
+            br#"{"warmPaper":false,"brightnessPercent":90,"pinned":false,"frame":{"x":10,"y":10,"width":0,"height":-50}}"#,
+        )
+        .unwrap();
+        assert_eq!(load_prefs_from_dir(dir.path()).frame, None);
 
         // Corrupt JSON gracefully falls back to defaults
         fs::write(prefs_path(dir.path()), b"{broken").unwrap();
         assert_eq!(load_prefs_from_dir(dir.path()), WeReadPrefs::default());
+    }
+
+    #[test]
+    fn persisted_frame_clamps_safely_when_external_display_is_unplugged() {
+        let primary = RectF64 {
+            x: 0.0,
+            y: 25.0,
+            width: 1512.0,
+            height: 920.0,
+        };
+        let external_right = RectF64 {
+            x: 1512.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1415.0,
+        };
+
+        // Case 1: External display still connected -> window stays on external display
+        let on_external = RectF64 {
+            x: 1800.0,
+            y: 120.0,
+            width: 900.0,
+            height: 1000.0,
+        };
+        let restored_multi =
+            clamp_frame_to_visible_frames(on_external, &[primary, external_right]).unwrap();
+        assert_eq!(restored_multi, on_external);
+
+        // Case 2: External display unplugged (only primary remains) -> clamped back inside primary
+        let restored_unplugged = clamp_frame_to_visible_frames(on_external, &[primary]).unwrap();
+        assert!(restored_unplugged.x >= primary.x);
+        assert!(restored_unplugged.x + restored_unplugged.width <= primary.x + primary.width);
+        assert!(restored_unplugged.y >= primary.y);
+        assert!(restored_unplugged.y + restored_unplugged.height <= primary.y + primary.height);
+        assert_eq!(restored_unplugged.width, 900.0);
+        assert_eq!(restored_unplugged.height, 920.0); // clamped from 1000 to primary height 920
+        assert_eq!(restored_unplugged.x, 1512.0 - 900.0);
+        assert_eq!(restored_unplugged.y, 25.0);
+
+        // Case 3: Negative-coordinate left external monitor unplugged -> clamped to primary origin
+        let on_left_external = RectF64 {
+            x: -1200.0,
+            y: -300.0,
+            width: 780.0,
+            height: 820.0,
+        };
+        let restored_left = clamp_frame_to_visible_frames(on_left_external, &[primary]).unwrap();
+        assert_eq!(restored_left.x, primary.x);
+        assert_eq!(restored_left.y, primary.y);
+        assert_eq!(restored_left.width, 780.0);
+        assert_eq!(restored_left.height, 820.0);
+
+        // Case 4: Tiny saved width/height is bumped to minimum reader dimensions
+        let tiny = RectF64 {
+            x: 100.0,
+            y: 100.0,
+            width: 120.0,
+            height: 90.0,
+        };
+        let restored_tiny = clamp_frame_to_visible_frames(tiny, &[primary]).unwrap();
+        assert_eq!(restored_tiny.width, MIN_READER_WIDTH);
+        assert_eq!(restored_tiny.height, MIN_READER_HEIGHT);
+
+        // Case 5: Empty screens list -> None
+        assert_eq!(clamp_frame_to_visible_frames(on_external, &[]), None);
+    }
+
+    #[test]
+    fn quick_clip_sanitizes_url_truncates_selection_and_formats_cleanly() {
+        // Explicit selection + valid WeRead URL
+        let clip = build_quick_clip_payload(
+            WeReadClipTarget::Note,
+            "  第一行书摘\n第二行书摘  ",
+            "置身事内 - 微信读书",
+            "置身事内",
+            "https://weread.qq.com/web/reader/abc123",
+        );
+        assert_eq!(clip.target, WeReadClipTarget::Note);
+        assert_eq!(clip.selection, "第一行书摘\n第二行书摘");
+        assert_eq!(clip.title, "置身事内 - 微信读书");
+        assert_eq!(
+            clip.url.as_deref(),
+            Some("https://weread.qq.com/web/reader/abc123")
+        );
+        assert_eq!(
+            clip.formatted_text,
+            "> 第一行书摘\n> 第二行书摘\n\n——《置身事内 - 微信读书》\nhttps://weread.qq.com/web/reader/abc123"
+        );
+
+        // No selection -> ONLY title & URL (zero full-text scraping)
+        let page_only = build_quick_clip_payload(
+            WeReadClipTarget::SelfChat,
+            "   ",
+            "",
+            "原则",
+            "https://weread.qq.com/web/reader/principles",
+        );
+        assert_eq!(page_only.selection, "");
+        assert_eq!(page_only.title, "原则");
+        assert_eq!(
+            page_only.formatted_text,
+            "《原则》\nhttps://weread.qq.com/web/reader/principles"
+        );
+
+        // Selection > 2000 Unicode chars is truncated safely on char boundary
+        let long_cn = "书".repeat(2500);
+        let truncated = build_quick_clip_payload(
+            WeReadClipTarget::Note,
+            &long_cn,
+            "长书摘测试",
+            "",
+            "https://weread.qq.com/web/reader/long",
+        );
+        assert_eq!(truncated.selection.chars().count(), MAX_CLIP_SELECTION_CHARS);
+
+        // Non-WeRead URLs (WeChat login, evil domain, javascript:, http:) are stripped
+        for blocked_url in [
+            "javascript:alert(1)",
+            "http://weread.qq.com/web/reader/1",
+            "https://evil.com/phish",
+            "https://open.weixin.qq.com/connect/qrconnect",
+            "https://weread.qq.com.evil.com/web/reader/1",
+        ] {
+            assert_eq!(
+                sanitize_clip_url(blocked_url),
+                None,
+                "clip URL must drop non-WeRead URL: {blocked_url}"
+            );
+            let safe = build_quick_clip_payload(
+                WeReadClipTarget::SelfChat,
+                "摘录",
+                "书名",
+                "",
+                blocked_url,
+            );
+            assert_eq!(safe.url, None);
+            assert!(!safe.formatted_text.contains(blocked_url));
+        }
+
+        // Wire target parser
+        assert_eq!(WeReadClipTarget::from_wire("note"), Some(WeReadClipTarget::Note));
+        assert_eq!(
+            WeReadClipTarget::from_wire("self_chat"),
+            Some(WeReadClipTarget::SelfChat)
+        );
+        assert_eq!(WeReadClipTarget::from_wire("unknown"), None);
     }
 
     #[test]

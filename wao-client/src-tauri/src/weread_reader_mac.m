@@ -12,6 +12,7 @@ static const CGFloat kWaoWeReadMinWidth = 480.0;
 static const CGFloat kWaoWeReadMinHeight = 460.0;
 static const int32_t kWaoWeReadMinBrightness = 65;
 static const int32_t kWaoWeReadMaxBrightness = 100;
+static const NSTimeInterval kWaoWeReadPrefsSaveDebounceSeconds = 0.35;
 static NSString *const kWaoWeReadHomeURL = @"https://weread.qq.com/";
 static NSString *const kWaoWeReadAudioURL = @"https://weread.qq.com/web/category/audiobooks";
 
@@ -19,6 +20,7 @@ static WaoWeReadSyncNotesCallback gSyncNotesCb = NULL;
 static WaoWeReadDockRequestCallback gDockRequestCb = NULL;
 static WaoWeReadPrefsChangedCallback gPrefsChangedCb = NULL;
 static WaoWeReadWindowClosedCallback gWindowClosedCb = NULL;
+static WaoWeReadQuickClipCallback gQuickClipCb = NULL;
 
 static void wao_weread_run_main_sync(dispatch_block_t block) {
     if ([NSThread isMainThread]) {
@@ -420,6 +422,7 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
 @property(nonatomic, strong) NSTextField *brightnessLabel;
 @property(nonatomic, strong) WaoWeReadPillButton *pinButton;
 @property(nonatomic, strong) WaoWeReadPillButton *dockButton;
+@property(nonatomic, strong) WaoWeReadPillButton *clipButton;
 @property(nonatomic, strong) WaoWeReadPillButton *syncNotesButton;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) WaoWeReadPassthroughView *warmPaperOverlay;
@@ -427,6 +430,8 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
 @property(nonatomic, strong) NSView *errorContainer;
 @property(nonatomic, strong) NSTextField *errorLabel;
 @property(nonatomic, strong) WaoWeReadPillButton *retryButton;
+@property(nonatomic, strong) NSTimer *prefsSaveTimer;
+@property(nonatomic, assign) BOOL prefsDirty;
 
 @property(nonatomic, copy) NSString *bookId;
 @property(nonatomic, copy) NSString *bookTitle;
@@ -609,6 +614,11 @@ static WaoWeReadWindowController *gWeReadController = nil;
     _dockButton.action = @selector(handleDockBesideMain:);
     _dockButton.toolTip = @"一键并排停靠在 WAO 主窗口旁";
 
+    _clipButton = [[WaoWeReadPillButton alloc] initWithFrame:NSZeroRect];
+    _clipButton.target = self;
+    _clipButton.action = @selector(handleShowClipMenu:);
+    _clipButton.toolTip = @"快传选中书摘或当前页面到 WAO 小记 / 自我对话";
+
     _syncNotesButton = [[WaoWeReadPillButton alloc] initWithFrame:NSZeroRect];
     _syncNotesButton.pillVariant = WaoWeReadPillVariantPrimary;
     _syncNotesButton.target = self;
@@ -621,6 +631,7 @@ static WaoWeReadWindowController *gWeReadController = nil;
         _brightnessBox,
         _pinButton,
         _dockButton,
+        _clipButton,
         _syncNotesButton,
     ]];
     _controlsStack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -763,12 +774,12 @@ static WaoWeReadWindowController *gWeReadController = nil;
 
 - (void)updateResponsiveControlsForWidth:(CGFloat)width force:(BOOL)force {
     NSInteger tier = 0;
-    if (width >= 730.0) {
+    if (width >= 740.0) {
         tier = 2; // Full descriptive Chinese labels
     } else if (width >= 600.0) {
-        tier = 1; // Concise labels
+        tier = 1; // Concise labels (640pt mid-width tier)
     } else {
-        tier = 0; // Narrow compact mode
+        tier = 0; // Narrow compact mode (down to 480pt)
     }
     if (!force && tier == self.responsiveTier) return;
     self.responsiveTier = tier;
@@ -779,36 +790,41 @@ static WaoWeReadWindowController *gWeReadController = nil;
     NSString *warmLabel = nil;
     NSString *pinLabel = nil;
     NSString *dockLabel = nil;
+    NSString *clipLabel = nil;
     NSString *syncLabel = nil;
-    CGFloat sliderWidth = 52.0;
+    CGFloat sliderWidth = 48.0;
 
     if (tier == 2) {
-        audioLabel = self.audioMode ? @"切回阅读" : @"切微信听书";
+        audioLabel = self.audioMode ? @"切回阅读" : @"微信听书";
         warmLabel = @"暖纸护眼";
         pinLabel = self.pinned ? @"已置顶" : @"置顶";
-        dockLabel = @"并排停靠主窗";
-        syncLabel = @"同步笔记回书房";
-        sliderWidth = 52.0;
-    } else if (tier == 1) {
-        audioLabel = self.audioMode ? @"切阅读" : @"听书";
-        warmLabel = @"暖纸";
-        pinLabel = self.pinned ? @"已置顶" : @"置顶";
         dockLabel = @"并排停靠";
+        clipLabel = @"快传";
         syncLabel = @"同步笔记";
-        sliderWidth = 44.0;
-    } else {
+        sliderWidth = 48.0;
+    } else if (tier == 1) {
         audioLabel = self.audioMode ? @"阅读" : @"听书";
-        warmLabel = @"护眼";
+        warmLabel = @"暖纸";
         pinLabel = @"";
         dockLabel = @"";
+        clipLabel = @"快传";
         syncLabel = @"同步笔记";
-        sliderWidth = 38.0;
+        sliderWidth = 42.0;
+    } else {
+        audioLabel = @"";
+        warmLabel = @"";
+        pinLabel = @"";
+        dockLabel = @"";
+        clipLabel = @"";
+        syncLabel = @"笔记";
+        sliderWidth = 36.0;
     }
 
     [self.audioButton configureWithSymbol:audioSymbol title:audioLabel];
     [self.warmPaperButton configureWithSymbol:@"eye" title:warmLabel];
     [self.pinButton configureWithSymbol:pinSymbol title:pinLabel];
     [self.dockButton configureWithSymbol:@"rectangle.split.2x1" title:dockLabel];
+    [self.clipButton configureWithSymbol:@"text.quote" title:clipLabel];
     [self.syncNotesButton configureWithSymbol:@"square.and.pencil" title:syncLabel];
     self.brightnessSliderWidthConstraint.constant = sliderWidth;
 }
@@ -862,6 +878,10 @@ static WaoWeReadWindowController *gWeReadController = nil;
     self.dockButton.warmTheme = warm;
     self.dockButton.pillVariant = WaoWeReadPillVariantDefault;
     [self.dockButton refreshAppearance];
+
+    self.clipButton.warmTheme = warm;
+    self.clipButton.pillVariant = WaoWeReadPillVariantDefault;
+    [self.clipButton refreshAppearance];
 
     self.syncNotesButton.warmTheme = warm;
     self.syncNotesButton.pillVariant = WaoWeReadPillVariantPrimary;
@@ -923,14 +943,52 @@ static WaoWeReadWindowController *gWeReadController = nil;
     [self.webView evaluateJavaScript:js completionHandler:nil];
 }
 
-- (void)notifyPrefsChanged {
-    if (gPrefsChangedCb) {
-        gPrefsChangedCb(
-            self.warmPaper ? 1 : 0,
-            self.brightness,
-            self.pinned ? 1 : 0,
-            self.audioMode ? 1 : 0);
+- (void)scheduleDebouncedPrefsSave {
+    self.prefsDirty = YES;
+    if (self.prefsSaveTimer) {
+        [self.prefsSaveTimer invalidate];
+        self.prefsSaveTimer = nil;
     }
+    __weak typeof(self) weakSelf = self;
+    self.prefsSaveTimer = [NSTimer scheduledTimerWithTimeInterval:kWaoWeReadPrefsSaveDebounceSeconds
+                                                          repeats:NO
+                                                            block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.prefsSaveTimer = nil;
+        [strongSelf flushPrefsChanged];
+    }];
+}
+
+- (void)flushPrefsChanged {
+    if (self.prefsSaveTimer) {
+        [self.prefsSaveTimer invalidate];
+        self.prefsSaveTimer = nil;
+    }
+    if (!self.prefsDirty) return;
+    self.prefsDirty = NO;
+    if (!gPrefsChangedCb) return;
+
+    WaoWeReadRect frameRect = {0.0, 0.0, 0.0, 0.0};
+    int32_t hasFrame = 0;
+    if (self.window) {
+        NSRect f = (self.bossHidden && self.hasSavedBossFrame) ? self.savedBossFrame : self.window.frame;
+        if (f.size.width >= kWaoWeReadMinWidth && f.size.height >= kWaoWeReadMinHeight) {
+            frameRect.x = f.origin.x;
+            frameRect.y = f.origin.y;
+            frameRect.width = f.size.width;
+            frameRect.height = f.size.height;
+            hasFrame = 1;
+        }
+    }
+    gPrefsChangedCb(
+        self.warmPaper ? 1 : 0,
+        self.brightness,
+        self.pinned ? 1 : 0,
+        self.audioMode ? 1 : 0,
+        hasFrame,
+        frameRect);
 }
 
 - (void)openWithBookId:(NSString *)bookId
@@ -1039,9 +1097,11 @@ static WaoWeReadWindowController *gWeReadController = nil;
     }
     [self updateResponsiveControlsForWidth:rect.size.width force:NO];
     [self alignTrafficLightsVertically];
+    [self scheduleDebouncedPrefsSave];
 }
 
 - (void)closeCleanly {
+    [self flushPrefsChanged];
     self.closingIntentionally = YES;
     self.webView.navigationDelegate = nil;
     self.webView.UIDelegate = nil;
@@ -1079,14 +1139,14 @@ static WaoWeReadWindowController *gWeReadController = nil;
 
     [self updateResponsiveControlsForWidth:self.window.frame.size.width force:YES];
     [self applyVisualAppearance];
-    [self notifyPrefsChanged];
+    [self scheduleDebouncedPrefsSave];
 }
 
 - (void)handleToggleWarmPaper:(id)sender {
     (void)sender;
     self.warmPaper = !self.warmPaper;
     [self applyVisualAppearance];
-    [self notifyPrefsChanged];
+    [self scheduleDebouncedPrefsSave];
 }
 
 - (void)handleBrightnessChanged:(NSSlider *)sender {
@@ -1094,7 +1154,7 @@ static WaoWeReadWindowController *gWeReadController = nil;
     if (next == self.brightness) return;
     self.brightness = next;
     [self applyVisualAppearance];
-    [self notifyPrefsChanged];
+    [self scheduleDebouncedPrefsSave];
 }
 
 - (void)handleTogglePin:(id)sender {
@@ -1103,7 +1163,7 @@ static WaoWeReadWindowController *gWeReadController = nil;
     [self applyPinLevel];
     [self updateResponsiveControlsForWidth:self.window.frame.size.width force:YES];
     [self applyVisualAppearance];
-    [self notifyPrefsChanged];
+    [self scheduleDebouncedPrefsSave];
 }
 
 - (void)handleDockBesideMain:(id)sender {
@@ -1111,6 +1171,100 @@ static WaoWeReadWindowController *gWeReadController = nil;
     if (gDockRequestCb) {
         gDockRequestCb();
     }
+}
+
+- (void)handleShowClipMenu:(id)sender {
+    (void)sender;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"快传摘录"];
+    menu.autoenablesItems = NO;
+
+    NSMenuItem *noteItem = [[NSMenuItem alloc] initWithTitle:@"摘录到小记"
+                                                      action:@selector(handleQuickClipToNote:)
+                                               keyEquivalent:@""];
+    noteItem.target = self;
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:@"note.text" accessibilityDescription:@"摘录到小记"];
+        img = [img imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightMedium]];
+        img.template = YES;
+        noteItem.image = img;
+    }
+    [menu addItem:noteItem];
+
+    NSMenuItem *selfChatItem = [[NSMenuItem alloc] initWithTitle:@"发到自我对话"
+                                                          action:@selector(handleQuickClipToSelfChat:)
+                                                   keyEquivalent:@""];
+    selfChatItem.target = self;
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:@"paperplane" accessibilityDescription:@"发到自我对话"];
+        img = [img imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12.0 weight:NSFontWeightMedium]];
+        img.template = YES;
+        selfChatItem.image = img;
+    }
+    [menu addItem:selfChatItem];
+
+    NSPoint anchor = NSMakePoint(0.0, self.clipButton.bounds.size.height + 4.0);
+    [menu popUpMenuPositioningItem:nil atLocation:anchor inView:self.clipButton];
+}
+
+- (void)handleQuickClipToNote:(id)sender {
+    (void)sender;
+    [self triggerCompliantQuickClipWithTarget:@"note"];
+}
+
+- (void)handleQuickClipToSelfChat:(id)sender {
+    (void)sender;
+    [self triggerCompliantQuickClipWithTarget:@"self_chat"];
+}
+
+// Strictly compliant quick-clip extraction:
+// Reads ONLY explicit user selection (window.getSelection().toString(), trimmed <= 2000 chars),
+// document.title, and window.location.href. ZERO chapter DOM scraping, ZERO network interception, ZERO OCR.
+- (void)triggerCompliantQuickClipWithTarget:(NSString *)target {
+    if (!gQuickClipCb) return;
+    NSString *safeTarget = target ?: @"note";
+    NSString *fallbackBookTitle = self.bookTitle ?: @"";
+    NSString *fallbackURL = self.webView.URL.absoluteString ?: (self.currentURLString ?: @"");
+
+    if (!self.webView) {
+        gQuickClipCb(safeTarget.UTF8String, "", "", fallbackURL.UTF8String, fallbackBookTitle.UTF8String);
+        return;
+    }
+
+    NSString *js =
+        @"(function(){"
+         "var s='';"
+         "try{var sel=window.getSelection?window.getSelection():null;s=sel?String(sel.toString()||''):'';}catch(e){}"
+         "return {"
+           "selection:s.trim().slice(0,2000),"
+           "title:String(document.title||'').trim().slice(0,200),"
+           "url:String(window.location?window.location.href:'').trim()"
+         "};"
+         "})();";
+
+    [self.webView evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+        (void)error;
+        if (!gQuickClipCb) return;
+        NSString *selection = @"";
+        NSString *pageTitle = @"";
+        NSString *pageURL = fallbackURL;
+        if ([result isKindOfClass:NSDictionary.class]) {
+            NSDictionary *dict = (NSDictionary *)result;
+            id rawSel = dict[@"selection"];
+            if ([rawSel isKindOfClass:NSString.class]) selection = (NSString *)rawSel;
+            id rawTitle = dict[@"title"];
+            if ([rawTitle isKindOfClass:NSString.class]) pageTitle = (NSString *)rawTitle;
+            id rawUrl = dict[@"url"];
+            if ([rawUrl isKindOfClass:NSString.class] && ((NSString *)rawUrl).length > 0) {
+                pageURL = (NSString *)rawUrl;
+            }
+        }
+        gQuickClipCb(
+            safeTarget.UTF8String,
+            selection.UTF8String,
+            pageTitle.UTF8String,
+            pageURL.UTF8String,
+            fallbackBookTitle.UTF8String);
+    }];
 }
 
 - (void)handleSyncNotes:(id)sender {
@@ -1134,14 +1288,25 @@ static WaoWeReadWindowController *gWeReadController = nil;
 // NSWindowDelegate
 // ============================================================================
 
+- (void)windowDidMove:(NSNotification *)notification {
+    (void)notification;
+    if (!self.bossHidden) {
+        [self scheduleDebouncedPrefsSave];
+    }
+}
+
 - (void)windowDidResize:(NSNotification *)notification {
     (void)notification;
     [self updateResponsiveControlsForWidth:self.window.frame.size.width force:NO];
     [self alignTrafficLightsVertically];
+    if (!self.bossHidden) {
+        [self scheduleDebouncedPrefsSave];
+    }
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    [self flushPrefsChanged];
     self.webView.navigationDelegate = nil;
     self.webView.UIDelegate = nil;
     if (@available(macOS 12.0, *)) {
@@ -1251,11 +1416,13 @@ void wao_weread_set_callbacks(
     WaoWeReadSyncNotesCallback sync_notes_cb,
     WaoWeReadDockRequestCallback dock_request_cb,
     WaoWeReadPrefsChangedCallback prefs_changed_cb,
-    WaoWeReadWindowClosedCallback window_closed_cb) {
+    WaoWeReadWindowClosedCallback window_closed_cb,
+    WaoWeReadQuickClipCallback quick_clip_cb) {
     gSyncNotesCb = sync_notes_cb;
     gDockRequestCb = dock_request_cb;
     gPrefsChangedCb = prefs_changed_cb;
     gWindowClosedCb = window_closed_cb;
+    gQuickClipCb = quick_clip_cb;
 }
 
 int32_t wao_weread_open(
@@ -1397,6 +1564,46 @@ int32_t wao_weread_query_main_and_screen_frames(
         }
     });
     return ok;
+}
+
+int32_t wao_weread_query_visible_screens(
+    void *main_webview_ptr,
+    WaoWeReadRect *out_frames,
+    int32_t max_frames) {
+    if (!out_frames || max_frames <= 0) return 0;
+    __block int32_t count = 0;
+    wao_weread_run_main_sync(^{
+        @autoreleasepool {
+            NSWindow *mainWin = nil;
+            if (main_webview_ptr) {
+                WKWebView *view = (__bridge WKWebView *)main_webview_ptr;
+                mainWin = view.window;
+            }
+            if (!mainWin) {
+                mainWin = NSApp.mainWindow;
+            }
+            NSScreen *primary = mainWin.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+            if (primary && count < max_frames) {
+                NSRect v = primary.visibleFrame;
+                out_frames[count].x = v.origin.x;
+                out_frames[count].y = v.origin.y;
+                out_frames[count].width = v.size.width;
+                out_frames[count].height = v.size.height;
+                count += 1;
+            }
+            for (NSScreen *screen in NSScreen.screens) {
+                if (count >= max_frames) break;
+                if (screen == primary) continue;
+                NSRect v = screen.visibleFrame;
+                out_frames[count].x = v.origin.x;
+                out_frames[count].y = v.origin.y;
+                out_frames[count].width = v.size.width;
+                out_frames[count].height = v.size.height;
+                count += 1;
+            }
+        }
+    });
+    return count;
 }
 
 WaoWeReadStatus wao_weread_get_status(void) {
