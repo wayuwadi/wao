@@ -44,7 +44,56 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
+export type NotificationSourceFilter = 'all' | 'chat' | 'todo' | 'orca' | 'study'
+
+const SOURCE_FILTER_OPTIONS: Array<{ id: NotificationSourceFilter; label: string }> = [
+  { id: 'all', label: '全部来源' },
+  { id: 'chat', label: '聊天' },
+  { id: 'todo', label: '待办' },
+  { id: 'orca', label: 'Orca' },
+  { id: 'study', label: '书房与知识' },
+]
+
+function classifyNotificationSource(event: NotificationEvent): Exclude<NotificationSourceFilter, 'all'> | 'other' {
+  const path = (event.targetPath || '').toLowerCase()
+  const text = `${event.id} ${event.title} ${event.detail}`.toLowerCase()
+  if (
+    event.type === 'AI_RUN'
+    || /orca|分身|bot|ai\s*运行/.test(text)
+    || path.startsWith('/dashboard')
+    || path.startsWith('/request-monitoring')
+  ) {
+    return 'orca'
+  }
+  if (path.startsWith('/communication') || /聊天|会话|消息|分支/.test(text)) {
+    return 'chat'
+  }
+  if (
+    event.type === 'TASK_CREATED'
+    || event.type === 'TASK_COMPLETED'
+    || path.startsWith('/todo')
+    || path.startsWith('/projects')
+    || path.includes('?task=')
+    || event.id.includes('comment:')
+    || event.id.startsWith('task-')
+  ) {
+    return 'todo'
+  }
+  if (
+    path.startsWith('/reading')
+    || path.startsWith('/weread')
+    || path.startsWith('/knowledge')
+    || path.startsWith('/notes')
+    || path.startsWith('/docs')
+    || /书房|微信读书|划线|知识库|文档|小记/.test(text)
+  ) {
+    return 'study'
+  }
+  return 'other'
+}
+
 const filter = ref<'all' | 'unread'>('all')
+const sourceFilter = ref<NotificationSourceFilter>('all')
 const viewMode = ref<'events' | 'usage'>(props.initialViewMode)
 const scrollEl = ref<HTMLElement | null>(null)
 const canScrollDown = ref(false)
@@ -94,16 +143,29 @@ watch(
   },
 )
 
+const showOrcaPriority = computed(
+  () => sourceFilter.value === 'all' || sourceFilter.value === 'orca',
+)
+
+const showChatUnreadStrip = computed(
+  () =>
+    Boolean(props.chatUnreadCount && props.chatUnreadCount > 0)
+    && (sourceFilter.value === 'all' || sourceFilter.value === 'chat'),
+)
+
 const visibleEvents = computed(() => {
   const events = props.snapshot?.events ?? []
-  if (filter.value === 'unread') {
-    return events.filter((event) => props.isEventUnread(event))
-  }
-  return events
+  return events.filter((event) => {
+    if (filter.value === 'unread' && !props.isEventUnread(event)) return false
+    if (sourceFilter.value !== 'all' && classifyNotificationSource(event) !== sourceFilter.value) {
+      return false
+    }
+    return true
+  })
 })
 
 watch(
-  [visibleEvents, viewMode, filter, () => props.chatUnreadCount, () => props.snapshot?.loginUsage.length],
+  [visibleEvents, viewMode, filter, sourceFilter, () => props.chatUnreadCount, () => props.snapshot?.loginUsage.length],
   () => {
     void nextTick(updateScrollFade)
   },
@@ -144,6 +206,7 @@ function setViewMode(mode: 'events' | 'usage') {
 
 defineExpose({
   viewMode,
+  sourceFilter,
   setViewMode,
   toggleUsageView,
 })
@@ -153,11 +216,18 @@ defineExpose({
   <div class="notification-feed">
     <div v-if="viewMode === 'events'" class="feed-scroll-wrap">
       <div ref="scrollEl" class="feed-scroll" @scroll.passive="updateScrollFade">
-        <slot name="priority" />
+        <div
+          v-if="showOrcaPriority"
+          class="orca-priority-slot"
+          :class="{ 'is-focused': sourceFilter === 'orca' }"
+          data-testid="orca-priority-slot"
+        >
+          <slot name="priority" />
+        </div>
 
       <div class="feed-section">
         <button
-          v-if="chatUnreadCount && chatUnreadCount > 0"
+          v-if="showChatUnreadStrip"
           type="button"
           class="chat-unread-strip"
           data-testid="chat-unread-strip"
@@ -165,7 +235,7 @@ defineExpose({
         >
           <span class="chat-strip-icon" aria-hidden="true"><i class="ri-chat-3-line"></i></span>
           <span class="chat-strip-title">未读会话消息</span>
-          <span class="chat-strip-count">{{ chatUnreadCount > 99 ? '99+' : chatUnreadCount }} 条未读</span>
+          <span class="chat-strip-count">{{ (chatUnreadCount ?? 0) > 99 ? '99+' : chatUnreadCount }} 条未读</span>
           <i class="ri-arrow-right-s-line chat-strip-arrow" aria-hidden="true"></i>
         </button>
 
@@ -199,6 +269,21 @@ defineExpose({
           >
             <i class="ri-check-double-line" aria-hidden="true"></i>
             <span>{{ markingRead ? '处理中…' : '全部已读' }}</span>
+          </button>
+        </div>
+
+        <div class="source-filter-bar" role="group" aria-label="按来源筛选通知" data-testid="notification-source-filters">
+          <button
+            v-for="opt in SOURCE_FILTER_OPTIONS"
+            :key="opt.id"
+            type="button"
+            class="source-pill"
+            :class="{ active: sourceFilter === opt.id }"
+            :aria-pressed="sourceFilter === opt.id"
+            :data-testid="`source-filter-${opt.id}`"
+            @click="sourceFilter = opt.id"
+          >
+            {{ opt.label }}
           </button>
         </div>
 
@@ -256,6 +341,13 @@ defineExpose({
               </span>
               <i v-if="event.targetPath" class="ri-arrow-right-s-line event-arrow" aria-hidden="true"></i>
             </button>
+          </div>
+
+          <div v-else-if="sourceFilter !== 'all' && snapshot.events.length" class="feed-state empty">
+            <i class="ri-filter-off-line" aria-hidden="true"></i>
+            <b>该来源暂无通知</b>
+            <span>切换为「全部来源」可查看其他模块动态。</span>
+            <button type="button" class="state-link" @click="sourceFilter = 'all'">查看全部来源</button>
           </div>
 
           <div v-else-if="filter === 'unread' && snapshot.events.length" class="feed-state empty">
@@ -462,6 +554,43 @@ defineExpose({
 .filter-count {
   font-size: var(--wao-font-caption);
   font-variant-numeric: tabular-nums;
+}
+.source-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px var(--wao-space-2);
+  border-bottom: 1px solid var(--wao-divider);
+  background: var(--wao-bg-sub);
+  flex: none;
+}
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--wao-radius-pill);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.source-pill:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+.source-pill.active {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+.orca-priority-slot.is-focused {
+  border-bottom: 1px solid var(--wao-divider);
 }
 .mark-all-btn,
 .back-btn {

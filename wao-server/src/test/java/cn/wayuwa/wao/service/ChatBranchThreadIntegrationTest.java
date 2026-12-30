@@ -424,4 +424,38 @@ class ChatBranchThreadIntegrationTest {
         assertThat(joined).contains("thread_summary");
         assertThat(joined).contains("\"replyCount\":1");
     }
+
+    @Test
+    void alsoSendToMainWritesSyncedQuoteMessageInSameTransactionWithZeroNewRooms() {
+        int roomCountBefore = jdbc.queryForObject("SELECT COUNT(*) FROM im_room", Integer.class);
+        long rootSeq = conversationService.send("wage", roomId,
+                new Send("nonce-sync-root", "分支根消息：讨论 Wave 2A 方案", null),
+                (ConversationService.Upload) null);
+
+        long branchSeq = conversationService.send("wadi", roomId,
+                new Send("nonce-sync-reply", "同步结论：确认今日合入 main", null, null, null,
+                        rootSeq, "none", null, true, false),
+                (ConversationService.Upload) null);
+
+        // 0 新建话题房
+        int roomCountAfter = jdbc.queryForObject("SELECT COUNT(*) FROM im_room", Integer.class);
+        assertThat(roomCountAfter).isEqualTo(roomCountBefore);
+
+        // 分支流包含分支消息
+        ThreadPage threadPage = conversationService.threadMessages("wage", roomId, rootSeq, null, 50);
+        assertThat(threadPage.messages()).hasSize(1);
+        assertThat(threadPage.messages().get(0).seq()).isEqualTo(branchSeq);
+        assertThat(threadPage.messages().get(0).body()).isEqualTo("同步结论：确认今日合入 main");
+        assertThat(threadPage.messages().get(0).threadRootSeq()).isEqualTo(rootSeq);
+
+        // 主聊流同步写入一条 thread_root_seq = NULL 且 reply_seq(quote) = threadRootSeq 的消息
+        Page mainPage = conversationService.page("wage", roomId, Long.MAX_VALUE, "");
+        assertThat(mainPage.messages()).hasSize(2);
+        Message syncedMain = mainPage.messages().get(1);
+        assertThat(syncedMain.seq()).isGreaterThan(branchSeq);
+        assertThat(syncedMain.threadRootSeq()).isNull();
+        assertThat(syncedMain.replySeq()).isEqualTo(rootSeq);
+        assertThat(syncedMain.body()).isEqualTo("同步结论：确认今日合入 main");
+        assertThat(syncedMain.quote()).contains("分支根消息：讨论 Wave 2A 方案");
+    }
 }

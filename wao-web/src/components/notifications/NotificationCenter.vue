@@ -6,6 +6,7 @@ import { useSessionStore } from '@/stores/session'
 import { useConversations } from '@/stores/conversations'
 import { useNotificationCenter } from '@/composables/useNotificationCenter'
 import { resolveNotificationBellState, useOrcaHub } from '@/composables/useOrcaHub'
+import { toast } from '@/composables/toast'
 import NotificationFeedPanel from '@/components/notifications/NotificationFeedPanel.vue'
 import OrcaHubBucket from '@/components/notifications/OrcaHubBucket.vue'
 import ReleaseUpdatesTab from '@/components/release/ReleaseUpdatesTab.vue'
@@ -122,6 +123,13 @@ function openUnreadChat() {
 function openMemberUsageFromUpdates() {
   feedViewMode.value = 'usage'
   activeTab.value = 'notifications'
+}
+
+async function handleMarkAllRead() {
+  const ok = await notifications.markAllRead()
+  if (ok) {
+    toast('已将全部通知标为已读', 'ri-check-double-line')
+  }
 }
 
 useOverlayDismiss(() => open.value, () => close())
@@ -286,7 +294,7 @@ watch(() => session.currentUser.id, () => close(false))
           :show-ai-stats="showAiStats"
           :show-request-monitoring="showRequestMonitoring"
           :show-member-usage="showMemberUsage"
-          @mark-all-read="notifications.markAllRead"
+          @mark-all-read="handleMarkAllRead"
           @open-event="notifications.openEvent"
           @open-chat="openUnreadChat"
           @navigate="notifications.navigate"

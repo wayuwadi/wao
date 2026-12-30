@@ -145,8 +145,10 @@ public class ChatAskAiService {
         }
 
         GroupOrcaTwinService twinService = requireGroupOrcaTwins();
+        boolean includeRecentContext =
+                effectiveThreadRootSeq == null && Boolean.TRUE.equals(request.includeRecentContext());
         GroupOrcaTwinService.ChatAskRelayResult relayed = twinService.enqueueChatAsk(
-                me, roomId, targetSeq, clientRequestId, instruction, effectiveThreadRootSeq);
+                me, roomId, targetSeq, clientRequestId, instruction, effectiveThreadRootSeq, includeRecentContext);
         return toRelayAskResponse(relayed, targetSeq, me, webSearch, 1);
     }
 

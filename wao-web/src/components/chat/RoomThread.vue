@@ -37,6 +37,7 @@ import MessageConversionBadges from './MessageConversionBadges.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
 import ChatBranchSummaryPill from './ChatBranchSummaryPill.vue'
 import ChatBranchDrawer from './ChatBranchDrawer.vue'
+import { hasBranchUnread, markBranchSeen, recordBranchIncoming } from '@/utils/chatBranchUnread'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
 import {
@@ -325,17 +326,20 @@ function clearCurrentRoomEtags() {
     : ''
   if (etagScope) im.clearRoomMessageEtags(etagScope, id)
 }
-async function askMessageAi(m: im.Message, pending?: Outgoing) {
+async function askMessageAi(m: im.Message, pending?: Outgoing, forceIncludeRecent = false) {
   const seq = pending?.seq || m.seq
   if (!active() || !canAskAi(m, pending)) return
   askingSeqs.value = { ...askingSeqs.value, [seq]: true }
+  const useRecent = forceIncludeRecent || includeRecentContext.value
   try {
     const res = await im.askAi(id, seq, {
       clientRequestId: newAiRequestId(),
       webSearch: true,
       forceNew: false,
+      ...(useRecent ? { includeRecentContext: true } : {}),
     })
     if (!active()) return
+    includeRecentContext.value = false
     clearCurrentRoomEtags()
     await poll.trigger(true)
     await nextTick()
@@ -550,6 +554,7 @@ const groupTabActive = ref(false)
 const groupTabs = ref<InstanceType<typeof GroupConversationTabs>>()
 const drawer = ref(''),
   activeBranchRootSeq = ref<number | null>(null),
+  includeRecentContext = ref(false),
   editing = ref<im.Message>(),
   editText = ref(''),
   editHtml = ref<string>(),
@@ -1923,12 +1928,40 @@ const activeBranchRootMessage = computed(() =>
     ? null
     : rows.value.find((m) => m.seq === activeBranchRootSeq.value) ?? null,
 )
+const showIncludeRecentContextPill = computed(() => {
+  const text = (draft.value || '').trim()
+  if (text && (text.includes('@') || text.includes('＠'))) {
+    if (text.includes('@分身') || text.includes('＠分身')) return true
+    const lower = text.toLowerCase()
+    for (const bot of groupTwins.value) {
+      if (!bot.name) continue
+      const nameLower = bot.name.toLowerCase()
+      if (lower.includes(`@${nameLower}`) || lower.includes(`＠${nameLower}`)) return true
+    }
+  }
+  if (quoteTarget.value && isOrcaTwinMessage(quoteTarget.value)) return true
+  return false
+})
+watch(showIncludeRecentContextPill, (visible) => {
+  if (!visible && includeRecentContext.value) includeRecentContext.value = false
+})
+function isBranchUnread(rootSeq: number): boolean {
+  return activeBranchRootSeq.value !== rootSeq && hasBranchUnread(id, rootSeq)
+}
+function onBranchSeen(rootSeq: number, latestSeq: number) {
+  markBranchSeen(id, rootSeq, latestSeq)
+}
+function onBranchSyncedMain() {
+  clearCurrentRoomEtags()
+  void poll.trigger(true)
+}
 function openBranchDrawer(m: im.Message, pending?: Outgoing) {
   if (!canBranchMessage(m, pending)) return
   const seq = pending?.seq || m.seq
   if (!(seq > 0)) return
   drawer.value = ''
   activeBranchRootSeq.value = seq
+  markBranchSeen(id, seq, Math.max(seq, m.threadSummary?.replyCount ?? 0))
 }
 function closeBranchDrawer() {
   activeBranchRootSeq.value = null
@@ -2056,7 +2089,14 @@ function showMessageMenu(event: MouseEvent | KeyboardEvent, m: im.Message, pendi
     icon: 'ri-sparkling-2-line',
     separatorBefore: true,
     disabled: !canAskAi(m, pending) || busy.value,
-    run: () => askMessageAi(m, pending),
+    run: () => askMessageAi(m, pending, false),
+  })
+  items.push({
+    id: 'ask-ai-recent',
+    label: '问 AI（附带近 5 条）',
+    icon: 'ri-sparkling-2-fill',
+    disabled: !canAskAi(m, pending) || busy.value,
+    run: () => askMessageAi(m, pending, true),
   })
   items.push({
     id: 'orca',
@@ -4174,6 +4214,7 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
   if (reply.value && deletedSeqsInSession.has(reply.value)) {
     reply.value = undefined
   }
+  const attachRecentContext = showIncludeRecentContextPill.value && includeRecentContext.value
   outbox.enqueue(
     props.room,
     {
@@ -4182,9 +4223,11 @@ function send(urgent?: string[], confirmed?: ChatSnapshot | 'link') {
       nonce: token.value,
       reply: reply.value,
       ...(urgent?.length && { urgentRecipients: urgent }),
+      ...(attachRecentContext ? { includeRecentContext: true } : {}),
     },
     files.length ? files : undefined,
   )
+  includeRecentContext.value = false
   typingSender.stop()
   pendingInlineQueue.length = 0
   pendingInlineKeys.clear()
@@ -5179,6 +5222,19 @@ watch(
     if (!hint || !active()) return
     if (hint.roomId !== id) return
     onBranchSummaryUpdated(hint.rootSeq, hint.threadSummary)
+  },
+)
+
+watch(
+  () => store.threadMessageHint,
+  (hint) => {
+    if (!hint || !active()) return
+    if (hint.roomId !== id || !hint.message) return
+    if (activeBranchRootSeq.value === hint.rootSeq) {
+      markBranchSeen(id, hint.rootSeq, hint.message.seq)
+    } else if (hint.message.senderId !== me) {
+      recordBranchIncoming(id, hint.rootSeq, hint.message.seq)
+    }
   },
 )
 
@@ -6380,6 +6436,7 @@ onBeforeUnmount(() => {
                 v-if="!pending && !m.recalled && m.threadSummary && (m.threadSummary.replyCount > 0 || m.threadSummary.generating)"
                 :summary="m.threadSummary"
                 :active="activeBranchRootSeq === m.seq"
+                :unread="isBranchUnread(m.seq)"
                 @open="openBranchDrawer(m)"
               />
             </template>
@@ -6716,6 +6773,19 @@ onBeforeUnmount(() => {
           <WaoActionIcon icon="ri-chat-search-line" />
         </button>
         <button v-if="recording" @click="voice">结束录音</button><button v-if="recording" @click="stopVoice(true)">{{ elapsed }}s 取消</button>
+        <button
+          v-if="showIncludeRecentContextPill"
+          type="button"
+          class="im-context-pill"
+          :class="{ 'is-on': includeRecentContext }"
+          :aria-pressed="includeRecentContext"
+          title="默认 0 上下文；开启后本次发送附带最近 ≤5 条主聊消息"
+          data-testid="compose-include-recent-pill"
+          @click="includeRecentContext = !includeRecentContext"
+        >
+          <i class="ri-history-line" aria-hidden="true" />
+          <span>附带近 5 条</span>
+        </button>
         <button v-if="!expanded" class="im-icon im-tool-desktop" title="展开编辑器" aria-label="展开编辑器" @click="expand"><WaoActionIcon icon="ri-expand-diagonal-line" /></button>
         <input ref="picker" type="file" hidden multiple @change="choose" />
         <span class="im-send-group" :class="{ ready: canSend }"><button class="im-icon im-send" aria-label="发送" title="发送"
@@ -6781,13 +6851,20 @@ onBeforeUnmount(() => {
     :format-time="time"
     :twin-action-busy="twinActionBusy"
     :ai-action-busy="aiActionBusy"
+    :is-todo-converted="(seq) => Boolean(ownConversionForMessage(seq, 'todo'))"
+    :is-note-converted="(seq) => Boolean(ownConversionForMessage(seq, 'note'))"
+    :is-todo-busy="(seq) => isConversionBusy(seq, 'todo')"
+    :is-note-busy="(seq) => isConversionBusy(seq, 'note')"
     @close="closeBranchDrawer"
     @summary-updated="onBranchSummaryUpdated"
     @cancel-twin="cancelOrcaTwinAction"
     @retry-twin="retryOrcaTwinAction"
     @cancel-ai="cancelAiAskAction"
     @retry-ai="retryAiAskAction"
-    @save-note="toNote([$event])"
+    @save-note="toggleNote($event)"
+    @toggle-todo="toggleTodo($event)"
+    @seen="onBranchSeen"
+    @synced-main="onBranchSyncedMain"
   />
   <ChatHistoryPanel v-else-if="drawer === 'find'" :room="room" :people="people" :rows="rows" :member="me"
     @close="drawer = ''" @locate="locateHistory" />

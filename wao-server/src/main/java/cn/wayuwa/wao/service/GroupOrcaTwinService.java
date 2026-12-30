@@ -82,6 +82,7 @@ public class GroupOrcaTwinService {
             "当前处于独立分支回复上下文：仅提供原提问、根消息与本分支历史（0 主聊闲聊），请聚焦本分支问题直接延续解答。";
     private static final int MAX_BRANCH_CONTEXT_MESSAGES = 20;
     private static final int MAX_BRANCH_CONTEXT_CHARS = 12_000;
+    public static final int MAX_MAIN_RECENT_CONTEXT_MESSAGES = 5;
 
     static final String STATUS_QUEUED_BODY = "等待节点认领…";
     static final String STATUS_OFFLINE_QUEUED_BODY = "节点暂离线，已排队等待上线（30 分钟内有效）";
@@ -267,6 +268,17 @@ public class GroupOrcaTwinService {
      */
     public void onHumanGroupMessage(
             String senderId, String roomId, long humanSeq, String body, Long replySeq, long joinedSeq) {
+        onHumanGroupMessage(senderId, roomId, humanSeq, body, replySeq, joinedSeq, false);
+    }
+
+    public void onHumanGroupMessage(
+            String senderId,
+            String roomId,
+            long humanSeq,
+            String body,
+            Long replySeq,
+            long joinedSeq,
+            boolean includeRecentContext) {
         if (!StringUtils.hasText(senderId) || senderId.startsWith("bot:")) return;
         boolean hasAt = StringUtils.hasText(body) && (body.indexOf('@') >= 0 || body.indexOf('＠') >= 0);
         boolean hasReply = replySeq != null && replySeq > joinedSeq;
@@ -339,6 +351,7 @@ public class GroupOrcaTwinService {
         meta.put("requesterName", requesterName);
         meta.put("targetSeq", humanSeq);
         meta.put("autoFollowup", match.autoFollowup());
+        meta.put("includeRecentContext", includeRecentContext);
         meta.put("cancellable", true);
         meta.put("retryable", false);
         if (StringUtils.hasText(onlineSummary.nodeLabel())) {
@@ -423,6 +436,17 @@ public class GroupOrcaTwinService {
             String clientRequestId,
             String customInstruction,
             Long threadRootSeq) {
+        return enqueueChatAsk(requesterId, roomId, targetSeq, clientRequestId, customInstruction, threadRootSeq, false);
+    }
+
+    public ChatAskRelayResult enqueueChatAsk(
+            String requesterId,
+            String roomId,
+            long targetSeq,
+            String clientRequestId,
+            String customInstruction,
+            Long threadRootSeq,
+            boolean includeRecentContext) {
         if (!StringUtils.hasText(requesterId)) throw new ForbiddenException("请先登录");
         Long lastSeq = conversations.lastSeq(roomId);
         if (lastSeq == null) throw new NotFoundException("会话不存在或已退出");
@@ -471,6 +495,7 @@ public class GroupOrcaTwinService {
             meta.put("threadRootSeq", threadRootSeq);
             meta.put("branchContextIsolated", true);
         }
+        meta.put("includeRecentContext", !inBranch && includeRecentContext);
         meta.put("autoFollowup", false);
         meta.put("cancellable", true);
         meta.put("retryable", false);
@@ -714,6 +739,7 @@ public class GroupOrcaTwinService {
         meta.put("threadRootSeq", threadRootSeq);
         meta.put("branchContextIsolated", true);
         meta.put("autoFollowup", match.autoFollowup());
+        meta.put("includeRecentContext", false);
         meta.put("cancellable", true);
         meta.put("retryable", false);
         if (StringUtils.hasText(onlineSummary.nodeLabel())) {
@@ -830,13 +856,13 @@ public class GroupOrcaTwinService {
         if (threadRootSeq != null) {
             recent = buildIsolatedBranchContext(row.roomId(), row.memberId(), threadRootSeq, triggerSeq);
             guardrail = guardrail + "\n" + BRANCH_ISOLATION_GUARDRAIL;
-        } else if (triggerSeq > 1) {
+        } else if (triggerSeq > 1 && Boolean.TRUE.equals(meta.get("includeRecentContext"))) {
             List<MessageRow> rawRecent = relayMapper.selectRecentGroupContext(row.roomId(), row.memberId(), triggerSeq);
             if (rawRecent != null && !rawRecent.isEmpty()) {
                 List<MessageRow> ordered = new ArrayList<>(rawRecent);
                 Collections.reverse(ordered);
-                if (ordered.size() > 6) {
-                    ordered = ordered.subList(ordered.size() - 6, ordered.size());
+                if (ordered.size() > MAX_MAIN_RECENT_CONTEXT_MESSAGES) {
+                    ordered = ordered.subList(ordered.size() - MAX_MAIN_RECENT_CONTEXT_MESSAGES, ordered.size());
                 }
                 recent = ordered.stream().map(GroupOrcaTwinService::toClaimedMessage).toList();
             }

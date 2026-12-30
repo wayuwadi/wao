@@ -548,7 +548,7 @@ public class ConversationController {
     ApiResponse<Long> upload(HttpServletRequest request, String id,
             List<MultipartFile> files, String nonce, String body, Long reply,
             String richBody, List<String> urgentRecipients) throws IOException {
-        return upload(request, id, files, nonce, body, reply, richBody, urgentRecipients, null, null, null);
+        return upload(request, id, files, nonce, body, reply, richBody, urgentRecipients, null, null, null, null, null);
     }
 
     @PostMapping("/{id}/files")
@@ -559,14 +559,17 @@ public class ConversationController {
             @RequestParam(required = false) List<String> urgentRecipients,
             @RequestParam(required = false) Long threadRootSeq,
             @RequestParam(required = false) String autoContinueTarget,
-            @RequestParam(required = false) String autoContinueTwinBotId) throws IOException {
+            @RequestParam(required = false) String autoContinueTwinBotId,
+            @RequestParam(required = false) Boolean alsoSendToMain,
+            @RequestParam(required = false) Boolean includeRecentContext) throws IOException {
         String me = actor(request);
         List<Upload> uploads = readUploads(files);
         return ApiResponse.ok(service.send(
                 me,
                 id,
                 new Send(nonce, body, reply, richBody, urgentRecipients,
-                        threadRootSeq, autoContinueTarget, autoContinueTwinBotId),
+                        threadRootSeq, autoContinueTarget, autoContinueTwinBotId,
+                        alsoSendToMain, includeRecentContext),
                 uploads));
     }
 

@@ -324,15 +324,29 @@ public class ConversationService {
             List<String> urgentRecipients,
             Long threadRootSeq,
             String autoContinueTarget,
-            String autoContinueTwinBotId) {
+            String autoContinueTwinBotId,
+            Boolean alsoSendToMain,
+            Boolean includeRecentContext) {
         public Send(String nonce, String body, Long reply) {
-            this(nonce, body, reply, null, null, null, null, null);
+            this(nonce, body, reply, null, null, null, null, null, null, null);
         }
         public Send(String nonce, String body, Long reply, String richBody) {
-            this(nonce, body, reply, richBody, null, null, null, null);
+            this(nonce, body, reply, richBody, null, null, null, null, null, null);
         }
         public Send(String nonce, String body, Long reply, String richBody, List<String> urgentRecipients) {
-            this(nonce, body, reply, richBody, urgentRecipients, null, null, null);
+            this(nonce, body, reply, richBody, urgentRecipients, null, null, null, null, null);
+        }
+        public Send(
+                String nonce,
+                String body,
+                Long reply,
+                String richBody,
+                List<String> urgentRecipients,
+                Long threadRootSeq,
+                String autoContinueTarget,
+                String autoContinueTwinBotId) {
+            this(nonce, body, reply, richBody, urgentRecipients, threadRootSeq, autoContinueTarget,
+                    autoContinueTwinBotId, null, null);
         }
     }
     public record Change(int revision, String body, boolean recall, String richBody, List<Integer> removeAttachments) {
@@ -1361,8 +1375,19 @@ public class ConversationService {
         }
         for (String recipient : urgent) db.addUrgentRecipient(room, seq, recipient);
         if (threadRootSeq != null) {
-            db.advanceSeqOnly(room, seq);
-            touchRoom(room);
+            boolean alsoSendToMain = Boolean.TRUE.equals(input.alsoSendToMain());
+            if (alsoSendToMain) {
+                long mainSyncSeq = seq + 1;
+                String mainSyncNonce = deriveMainSyncNonce(token);
+                db.insert(room, mainSyncSeq, me, mainSyncNonce, body, threadRootSeq, null, null);
+                if (!safeRichBody.isEmpty()) {
+                    db.setRichBody(room, mainSyncSeq, safeRichBody);
+                }
+                advance(room, mainSyncSeq);
+            } else {
+                db.advanceSeqOnly(room, seq);
+                touchRoom(room);
+            }
             events.publishEvent(new ConversationThreadChangedEvent(
                     room, threadRootSeq, seq, "created", System.nanoTime()));
             clearTypingAfterCommit(room, me, a.selfChat());
@@ -1383,9 +1408,16 @@ public class ConversationService {
         advance(room, seq);
         clearTypingAfterCommit(room, me, a.selfChat());
         if (!a.topic() && groupOrcaTwins != null) {
-            groupOrcaTwins.onHumanGroupMessage(me, room, seq, body, input.reply(), a.joinedSeq());
+            groupOrcaTwins.onHumanGroupMessage(
+                    me, room, seq, body, input.reply(), a.joinedSeq(),
+                    Boolean.TRUE.equals(input.includeRecentContext()));
         }
         return seq;
+    }
+
+    private static String deriveMainSyncNonce(String token) {
+        if (token.length() <= 58) return token + ":main";
+        return "ms_" + token.substring(token.length() - 55) + ":main";
     }
 
     private Set<String> urgentRecipients(String me, String room, List<String> requested) {

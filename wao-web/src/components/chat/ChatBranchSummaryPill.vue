@@ -5,6 +5,7 @@ import type { ThreadSummary } from '@/api/conversations'
 const props = defineProps<{
   summary: ThreadSummary
   active?: boolean
+  unread?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,12 +30,18 @@ const summaryText = computed(() => {
   <button
     type="button"
     class="im-branch-pill"
-    :class="{ 'is-active': active, 'is-generating': summary.generating }"
+    :class="{ 'is-active': active, 'is-generating': summary.generating, 'is-unread': unread && !active }"
     :aria-expanded="Boolean(active)"
     data-testid="chat-branch-summary-pill"
     @click.stop="emit('open')"
   >
     <span v-if="summary.generating" class="im-branch-pill-dot" aria-hidden="true" />
+    <span
+      v-else-if="unread && !active"
+      class="im-branch-pill-unread-dot"
+      data-testid="branch-pill-unread-dot"
+      aria-label="有新分支回复"
+    />
     <i v-else class="ri-chat-3-line im-branch-pill-icon" aria-hidden="true" />
     <span class="im-branch-pill-text">{{ summaryText }}</span>
     <span v-if="summary.generating" class="im-branch-pill-thinking">思考中…</span>

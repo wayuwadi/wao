@@ -13,7 +13,19 @@ public final class ChatAskAiDtos {
             Boolean forceNew,
             String model,
             String agent,
-            Long threadRootSeq) {
+            Long threadRootSeq,
+            Boolean includeRecentContext) {
+        public AskAiRequest(
+                String clientRequestId,
+                String instruction,
+                Boolean webSearch,
+                Boolean forceNew,
+                String model,
+                String agent,
+                Long threadRootSeq) {
+            this(clientRequestId, instruction, webSearch, forceNew, model, agent, threadRootSeq, null);
+        }
+
         public AskAiRequest(
                 String clientRequestId,
                 String instruction,
@@ -21,11 +33,11 @@ public final class ChatAskAiDtos {
                 Boolean forceNew,
                 String model,
                 String agent) {
-            this(clientRequestId, instruction, webSearch, forceNew, model, agent, null);
+            this(clientRequestId, instruction, webSearch, forceNew, model, agent, null, null);
         }
 
         public AskAiRequest(String clientRequestId, String instruction, Boolean webSearch, Boolean forceNew) {
-            this(clientRequestId, instruction, webSearch, forceNew, null, null, null);
+            this(clientRequestId, instruction, webSearch, forceNew, null, null, null, null);
         }
     }
 
