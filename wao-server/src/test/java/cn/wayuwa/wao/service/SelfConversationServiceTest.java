@@ -166,7 +166,7 @@ class SelfConversationServiceTest {
         assertThat(seq).isEqualTo(4L);
         verify(db).insert(roomId, 4L, "me", "self-nonce-1", "@小助手 帮我总结今天灵感", null, null, null);
         verify(db).advance(roomId, 4L);
-        verify(groupOrcaTwins).onHumanGroupMessage("me", roomId, 4L, "@小助手 帮我总结今天灵感", null, 0L);
+        verify(groupOrcaTwins).onHumanGroupMessage("me", roomId, 4L, "@小助手 帮我总结今天灵感", null, 0L, false);
 
         assertThatThrownBy(() -> service.recordWater("me", roomId, new WaterRecord("me")))
                 .isInstanceOf(BadRequestException.class);
