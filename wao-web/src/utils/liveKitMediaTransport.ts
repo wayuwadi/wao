@@ -25,18 +25,169 @@ import type { LiveKitTokenResponse } from '@/api/directMedia'
 import type {
   DirectMediaConnectionStatus,
   DirectMediaDiagnostics,
+  DirectMediaPointerKind,
+  DirectMediaPointerPayload,
   DirectMediaQuality,
   DirectMediaQualityLevel,
+  DirectMediaScreenPreset,
   DirectMediaTrackKind,
 } from '@/types/directMedia'
 import { clampDirectMediaConnectionError, emptyDiagnostics } from '@/types/directMedia'
-import { applyTrackContentHint, classifyNetworkQuality } from '@/utils/directMediaEngine'
+import {
+  applyScreenSharePreset,
+  applyTrackContentHint,
+  classifyNetworkQuality,
+  SCREEN_PRESET_CONFIG,
+} from '@/utils/directMediaEngine'
 
 /* ------------------------------------------------------------------ */
 /* 常量与远程控屏 DataChannel 预留协议                                     */
 /* ------------------------------------------------------------------ */
 
 export const REMOTE_CONTROL_TOPIC = 'wao-remote-control-v1'
+export const POINTER_TOPIC = 'wao.pointer.v1'
+export const POINTER_MAX_BYTES = 256
+/** 激光笔 move 事件最小发送间隔（约 66ms，严格限制 <= 15Hz）。 */
+export const POINTER_MOVE_MIN_INTERVAL_MS = 67
+
+const POINTER_KINDS = new Set<DirectMediaPointerKind>(['move', 'pulse', 'clear'])
+
+export type ScreenPointerHandler = (payload: DirectMediaPointerPayload, fromIdentity: string) => void
+
+function roundCoord(value: number): number {
+  return Math.round(value * 10_000) / 10_000
+}
+
+function isNormalizedCoord(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+/**
+ * 校验并解析 `wao.pointer.v1` DataChannel 载荷：
+ * - 严格白名单 topic === 'wao.pointer.v1'
+ * - 严格字节数 < 256B
+ * - 严格坐标 0 <= x <= 1, 0 <= y <= 1
+ * 任一校验失败即返回 null（静默丢弃）。
+ */
+export function parseScreenPointerPayload(
+  payload: Uint8Array,
+  topic: string | undefined,
+): DirectMediaPointerPayload | null {
+  if (topic !== POINTER_TOPIC) return null
+  if (!payload || payload.byteLength === 0 || payload.byteLength >= POINTER_MAX_BYTES) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(payload))
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const raw = parsed as Partial<DirectMediaPointerPayload>
+  if (raw.v !== 1) return null
+  if (typeof raw.kind !== 'string' || !POINTER_KINDS.has(raw.kind as DirectMediaPointerKind)) return null
+  if (!isNormalizedCoord(raw.x) || !isNormalizedCoord(raw.y)) return null
+  if (typeof raw.senderName !== 'string') return null
+  if (typeof raw.ts !== 'number' || !Number.isFinite(raw.ts)) return null
+  return {
+    v: 1,
+    kind: raw.kind as DirectMediaPointerKind,
+    x: raw.x,
+    y: raw.y,
+    senderName: raw.senderName.trim().slice(0, 24),
+    ts: raw.ts,
+  }
+}
+
+/** 序列化激光笔载荷并保证 UTF-8 字节严格 < 256B。 */
+export function encodeScreenPointerPayload(payload: DirectMediaPointerPayload): Uint8Array | null {
+  if (payload.v !== 1 || !POINTER_KINDS.has(payload.kind)) return null
+  if (!isNormalizedCoord(payload.x) || !isNormalizedCoord(payload.y)) return null
+  if (!Number.isFinite(payload.ts)) return null
+  const encoder = new TextEncoder()
+  let senderName = (payload.senderName || '').trim().slice(0, 16)
+  while (true) {
+    const normalized: DirectMediaPointerPayload = {
+      v: 1,
+      kind: payload.kind,
+      x: roundCoord(payload.x),
+      y: roundCoord(payload.y),
+      senderName,
+      ts: Math.round(payload.ts),
+    }
+    const bytes = encoder.encode(JSON.stringify(normalized))
+    if (bytes.byteLength < POINTER_MAX_BYTES) return bytes
+    if (!senderName) return null
+    senderName = senderName.slice(0, Math.max(0, Math.floor(senderName.length / 2)))
+  }
+}
+
+/**
+ * LiveKit DataChannel 激光笔轻标注通道（`wao.pointer.v1`）：
+ * - move 使用 reliable: false 且发送节流 <= 15Hz（>= 67ms）
+ * - pulse / clear 使用 reliable: true
+ * - 接收端严格校验白名单 topic、字节 < 256B 与归一化坐标 [0, 1]
+ */
+export class ScreenPointerChannel {
+  private lastMoveSentAt = -Infinity
+  private readonly handlers = new Set<ScreenPointerHandler>()
+
+  constructor(
+    private readonly publishBytes: (payload: Uint8Array, reliable: boolean, topic: string) => Promise<void>,
+  ) {}
+
+  get topic(): typeof POINTER_TOPIC {
+    return POINTER_TOPIC
+  }
+
+  async send(
+    kind: DirectMediaPointerKind,
+    x: number,
+    y: number,
+    senderName: string,
+    now = Date.now(),
+  ): Promise<boolean> {
+    if (!isNormalizedCoord(x) || !isNormalizedCoord(y)) return false
+    if (kind === 'move') {
+      if (now - this.lastMoveSentAt < POINTER_MOVE_MIN_INTERVAL_MS) return false
+      this.lastMoveSentAt = now
+    }
+    const bytes = encodeScreenPointerPayload({
+      v: 1,
+      kind,
+      x,
+      y,
+      senderName,
+      ts: now,
+    })
+    if (!bytes) return false
+    const reliable = kind !== 'move'
+    await this.publishBytes(bytes, reliable, POINTER_TOPIC)
+    return true
+  }
+
+  onMessage(handler: ScreenPointerHandler): () => void {
+    this.handlers.add(handler)
+    return () => this.handlers.delete(handler)
+  }
+
+  handleIncoming(payload: Uint8Array, topic: string | undefined, fromIdentity: string): boolean {
+    const parsed = parseScreenPointerPayload(payload, topic)
+    if (!parsed) return false
+    for (const handler of [...this.handlers]) {
+      try {
+        handler(parsed, fromIdentity)
+      } catch {
+        /* 单个订阅者异常不影响其余监听者 */
+      }
+    }
+    return true
+  }
+
+  dispose(): void {
+    this.lastMoveSentAt = -Infinity
+    this.handlers.clear()
+  }
+}
 
 export const LIVEKIT_SCREEN_ENCODING = {
   maxBitrate: 3_000_000,
@@ -430,12 +581,14 @@ export function buildTrackPublishOptions(kind: DirectMediaTrackKind): TrackPubli
 export class LiveKitMediaTransport {
   readonly transportMode = 'livekit' as const
   readonly remoteControl: RemoteControlChannel
+  readonly pointer: ScreenPointerChannel
 
   private room: LiveKitRoomLike | null = null
   private connected = false
   private closed = false
   private connecting = false
   private connectTokenSeq = 0
+  private screenPreset: DirectMediaScreenPreset = 'detail'
   private readonly desiredTracks = new Map<DirectMediaTrackKind, MediaStreamTrack>()
   private readonly publishedTracks = new Map<DirectMediaTrackKind, { track: MediaStreamTrack; pub: LocalTrackPublication }>()
   private readonly remoteTracks = new Map<DirectMediaTrackKind, MediaStreamTrack>()
@@ -566,14 +719,21 @@ export class LiveKitMediaTransport {
     topic?: string,
   ) => {
     if (this.closed) return
-    this.remoteControl.handleIncoming(payload, topic, participant?.identity ?? '')
+    const identity = participant?.identity ?? ''
+    if (topic === POINTER_TOPIC) {
+      this.pointer.handleIncoming(payload, topic, identity)
+      return
+    }
+    this.remoteControl.handleIncoming(payload, topic, identity)
   }
 
   constructor(private readonly options: LiveKitMediaTransportOptions) {
-    this.remoteControl = new RemoteControlChannel(async (payload, reliable, topic) => {
+    const publishBytes = async (payload: Uint8Array, reliable: boolean, topic: string) => {
       if (this.closed || !this.room || !this.connected) return
       await this.room.localParticipant.publishData(payload, { reliable, topic })
-    })
+    }
+    this.remoteControl = new RemoteControlChannel(publishBytes)
+    this.pointer = new ScreenPointerChannel(publishBytes)
     void this.connect()
   }
 
@@ -607,13 +767,26 @@ export class LiveKitMediaTransport {
   async replaceTrack(kind: DirectMediaTrackKind, track: MediaStreamTrack | null): Promise<boolean> {
     if (this.closed) return false
     if (track) {
-      applyTrackContentHint(track, kind)
+      applyTrackContentHint(track, kind, kind === 'screen' ? SCREEN_PRESET_CONFIG[this.screenPreset].contentHint : undefined)
       this.desiredTracks.set(kind, track)
     } else {
       this.desiredTracks.delete(kind)
     }
     await this.enqueuePublish(() => this.applyTrack(kind))
     return true
+  }
+
+  getScreenPreset(): DirectMediaScreenPreset {
+    return this.screenPreset
+  }
+
+  /** 原地热切换共享屏幕画质档位（文档清晰 vs 视频流畅），不断流。 */
+  async setScreenPreset(preset: DirectMediaScreenPreset): Promise<boolean> {
+    this.screenPreset = preset
+    const published = this.publishedTracks.get('screen')
+    const track = published?.track ?? this.desiredTracks.get('screen') ?? null
+    const sender = (published?.pub?.track as { sender?: RTCRtpSender } | undefined)?.sender
+    return applyScreenSharePreset(track, sender, preset)
   }
 
   retry(): boolean {
@@ -676,6 +849,7 @@ export class LiveKitMediaTransport {
     this.connected = false
     this.stopStats()
     this.remoteControl.dispose()
+    this.pointer.dispose()
     const current = this.room
     this.room = null
     if (current) {
@@ -813,11 +987,15 @@ export class LiveKitMediaTransport {
 
     // 热切换同类设备轨（如换摄像头/换麦）：优先走底层 replaceTrack 避免重协商。
     if (existing && existing.pub?.track && typeof existing.pub.track.replaceTrack === 'function') {
-      applyTrackContentHint(desired, kind)
+      applyTrackContentHint(
+        desired,
+        kind,
+        kind === 'screen' ? SCREEN_PRESET_CONFIG[this.screenPreset].contentHint : undefined,
+      )
       try {
         await existing.pub.track.replaceTrack(desired)
         this.publishedTracks.set(kind, { track: desired, pub: existing.pub })
-        if (kind === 'screen') await this.enforceScreenSenderResolution(existing.pub)
+        if (kind === 'screen') await this.enforceScreenSenderPreset(desired, existing.pub)
         return
       } catch {
         // replaceTrack 失败时降级为 unpublish + 重新 publish
@@ -829,8 +1007,17 @@ export class LiveKitMediaTransport {
       await this.room.localParticipant.unpublishTrack(existing.track, false).catch(() => undefined)
     }
 
-    applyTrackContentHint(desired, kind)
+    applyTrackContentHint(
+      desired,
+      kind,
+      kind === 'screen' ? SCREEN_PRESET_CONFIG[this.screenPreset].contentHint : undefined,
+    )
     const publishOptions = buildTrackPublishOptions(kind)
+    if (kind === 'screen') {
+      const cfg = SCREEN_PRESET_CONFIG[this.screenPreset]
+      publishOptions.degradationPreference = cfg.degradationPreference
+      publishOptions.videoEncoding = { ...LIVEKIT_SCREEN_ENCODING, maxFramerate: cfg.maxFramerate }
+    }
     try {
       const pub = await this.room.localParticipant.publishTrack(desired, publishOptions)
       if (this.closed || this.desiredTracks.get(kind) !== desired) {
@@ -838,25 +1025,19 @@ export class LiveKitMediaTransport {
         return
       }
       this.publishedTracks.set(kind, { track: desired, pub })
-      if (kind === 'screen') await this.enforceScreenSenderResolution(pub)
+      if (kind === 'screen') await this.enforceScreenSenderPreset(desired, pub)
     } catch (error) {
       this.options.onError?.(error)
     }
   }
 
-  /** 双重保障：在底层 RTCRtpSender 上明确写入 degradationPreference = 'maintain-resolution'。 */
-  private async enforceScreenSenderResolution(pub: LocalTrackPublication | undefined): Promise<void> {
+  /** 双重保障：在底层 RTCRtpSender 上按当前画质档位写入 degradationPreference 与 maxFramerate。 */
+  private async enforceScreenSenderPreset(
+    track: MediaStreamTrack,
+    pub: LocalTrackPublication | undefined,
+  ): Promise<void> {
     const sender = (pub?.track as { sender?: RTCRtpSender } | undefined)?.sender
-    if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return
-    try {
-      const params = sender.getParameters() as RTCRtpSendParameters & { degradationPreference?: string }
-      if (params.degradationPreference !== 'maintain-resolution') {
-        params.degradationPreference = 'maintain-resolution'
-        await sender.setParameters(params)
-      }
-    } catch {
-      /* 浏览器内核不支持时忽略 */
-    }
+    await applyScreenSharePreset(track, sender, this.screenPreset)
   }
 
   private reconcileRemoteParticipants(): void {

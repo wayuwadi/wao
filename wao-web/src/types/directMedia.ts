@@ -10,6 +10,21 @@ export type DirectMediaTrackKind = 'camera' | 'screen' | 'audio'
 
 export type DirectMediaTransportMode = 'livekit' | 'p2p'
 
+/** 共享屏幕画质档位：文档清晰（默认，保分辨率 15fps） vs 视频流畅（保帧率 30fps）。 */
+export type DirectMediaScreenPreset = 'detail' | 'motion'
+
+/** LiveKit DataChannel 激光笔轻标注协议事件类型（wao.pointer.v1）。 */
+export type DirectMediaPointerKind = 'move' | 'pulse' | 'clear'
+
+export interface DirectMediaPointerPayload {
+  v: 1
+  kind: DirectMediaPointerKind
+  x: number
+  y: number
+  senderName: string
+  ts: number
+}
+
 export const DIRECT_MEDIA_TRACK_KINDS: readonly DirectMediaTrackKind[] = ['camera', 'screen', 'audio']
 
 export type DirectMediaReaction = '👍' | '❤️' | '😂' | '🎉'

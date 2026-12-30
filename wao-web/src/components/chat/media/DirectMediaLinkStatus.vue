@@ -167,6 +167,7 @@ function toggleDiag() {
       :quality="media.quality"
       :status="media.connection"
       :phase="phase"
+      :bitrate-kbps="diag.bitrateKbps"
       :tone="props.tone"
       :align="props.align"
       :placement="resolvedTooltipPlacement"

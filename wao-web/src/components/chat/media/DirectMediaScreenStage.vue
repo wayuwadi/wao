@@ -3,9 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { STAGE_ZOOMS, useDirectMedia, type StageFocus, type StageZoom } from '@/stores/directMedia'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
+import DirectMediaPointerLayer from './DirectMediaPointerLayer.vue'
 import DirectMediaReactionBar from './DirectMediaReactionBar.vue'
 import DirectMediaReactionLayer from './DirectMediaReactionLayer.vue'
 import DirectMediaVideo from './DirectMediaVideo.vue'
+import type { DirectMediaScreenPreset } from '@/types/directMedia'
 import { useStageTiles } from './stageTiles'
 import './directMedia.css'
 
@@ -83,8 +85,17 @@ const title = computed(() =>
 )
 const screenLabel = computed(() => (owner.value === 'me' ? '我的屏幕' : `${props.peerName}的屏幕`))
 const zoomed = computed(() => screenFocused.value && media.stageZoom > 100)
+const pointerInteractive = computed(() => screenFocused.value && owner.value === 'peer' && media.pointerEnabled)
+const showPointerOverlay = computed(
+  () => screenFocused.value && (owner.value === 'peer' || media.allowRemotePointer),
+)
+const SCREEN_PRESETS: ReadonlyArray<{ id: DirectMediaScreenPreset; label: string; title: string }> = [
+  { id: 'detail', label: '文档清晰', title: '优先保清晰度（15fps，看代码/文档字迹更锐利）' },
+  { id: 'motion', label: '视频流畅', title: '优先保帧率（30fps，看视频/动效更丝滑）' },
+]
 const viewportLabel = computed(() => {
   if (!screenFocused.value) return `${main.value?.label ?? ''}（主画面），点击切回共享屏幕`
+  if (pointerInteractive.value) return `${screenLabel.value}，激光笔已开启，移动指向或点击标注`
   return zoomed.value ? `${screenLabel.value}，可用方向键或拖动查看细节` : screenLabel.value
 })
 const noticeIcon = computed(() =>
@@ -112,7 +123,23 @@ function clampPan(x: number, y: number) {
   media.setStagePan(Math.max(-maxX, Math.min(maxX, x)), Math.max(-maxY, Math.min(maxY, y)))
 }
 
+function normalizedViewportPoint(event: PointerEvent | MouseEvent): { x: number; y: number } | null {
+  const el = viewport.value
+  if (!el) return null
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  return {
+    x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+  }
+}
+
 function onPointerDown(event: PointerEvent) {
+  if (pointerInteractive.value && event.button === 0) {
+    const pt = normalizedViewportPoint(event)
+    if (pt) media.sendPointerEvent('pulse', pt.x, pt.y)
+    return
+  }
   if (!zoomed.value || event.button !== 0) return
   const el = viewport.value
   el?.setPointerCapture?.(event.pointerId)
@@ -127,8 +154,19 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onPointerMove(event: PointerEvent) {
+  if (pointerInteractive.value) {
+    const pt = normalizedViewportPoint(event)
+    if (pt) media.sendPointerEvent('move', pt.x, pt.y)
+    return
+  }
   if (!dragStart || event.pointerId !== dragStart.pointerId) return
   clampPan(dragStart.panX + event.clientX - dragStart.x, dragStart.panY + event.clientY - dragStart.y)
+}
+
+function onPointerLeave() {
+  if (pointerInteractive.value) {
+    media.sendPointerEvent('clear', 0, 0)
+  }
 }
 
 function onPointerUp(event: PointerEvent) {
@@ -418,6 +456,54 @@ onBeforeUnmount(() => {
           <DirectMediaLinkStatus tone="dark" @diag-open-change="diagOpen = $event" />
         </div>
         <div class="dm-stage-tools">
+          <div
+            v-if="screenFocused && owner === 'me'"
+            class="dm-preset-group"
+            role="radiogroup"
+            aria-label="共享画质模式"
+            data-testid="dm-screen-preset"
+          >
+            <button
+              v-for="item in SCREEN_PRESETS"
+              :key="item.id"
+              type="button"
+              role="radio"
+              class="dm-ctl on-dark dm-preset-option"
+              :class="{ 'is-active': media.screenPreset === item.id }"
+              :aria-checked="media.screenPreset === item.id"
+              :title="item.title"
+              :data-testid="`dm-screen-preset-${item.id}`"
+              @click="media.setScreenPreset(item.id)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+          <button
+            v-if="screenFocused && owner === 'me'"
+            type="button"
+            class="dm-ctl on-dark"
+            :class="{ 'is-active': media.allowRemotePointer }"
+            :aria-pressed="media.allowRemotePointer"
+            title="允许对方在共享画面上使用激光笔轻标注"
+            data-testid="dm-allow-pointer-toggle"
+            @click="media.toggleAllowRemotePointer()"
+          >
+            <i :class="media.allowRemotePointer ? 'ri-focus-3-line' : 'ri-forbid-2-line'" aria-hidden="true" />
+            <span class="dm-tool-label">允许对方标注</span>
+          </button>
+          <button
+            v-if="screenFocused && owner === 'peer'"
+            type="button"
+            class="dm-ctl on-dark"
+            :class="{ 'is-active': media.pointerEnabled }"
+            :aria-pressed="media.pointerEnabled"
+            title="开启激光笔在共享画面上实时指向与点击波纹标注"
+            data-testid="dm-pointer-toggle"
+            @click="media.togglePointerEnabled()"
+          >
+            <i class="ri-focus-3-line" aria-hidden="true" />
+            <span class="dm-tool-label">激光笔</span>
+          </button>
           <div v-if="screenFocused" class="dm-zoom" role="radiogroup" aria-label="画面缩放">
             <button
               v-for="value in STAGE_ZOOMS"
@@ -526,7 +612,12 @@ onBeforeUnmount(() => {
           <div
             ref="viewport"
             class="dm-stage-viewport"
-            :class="{ 'is-pannable': zoomed, 'is-dragging': dragging, 'is-swappable': !screenFocused }"
+            :class="{
+              'is-pannable': zoomed && !pointerInteractive,
+              'is-dragging': dragging,
+              'is-swappable': !screenFocused,
+              'is-pointer-active': pointerInteractive,
+            }"
             tabindex="0"
             :role="screenFocused ? undefined : 'button'"
             :aria-label="viewportLabel"
@@ -537,6 +628,7 @@ onBeforeUnmount(() => {
             @pointermove="onPointerMove"
             @pointerup="onPointerUp"
             @pointercancel="onPointerUp"
+            @pointerleave="onPointerLeave"
             @keydown="onKeydown"
             @click="onViewportClick"
           >
@@ -555,6 +647,11 @@ onBeforeUnmount(() => {
               :initial="main.key === 'screen' ? (owner === 'me' ? '我' : peerInitial) : main.initial"
               :placeholder="main.placeholder"
               @frame="main.key === 'screen' && owner === 'me' && media.setLocalScreenReady(true)"
+            />
+            <DirectMediaPointerLayer
+              v-if="showPointerOverlay"
+              :dot="media.remotePointerDot"
+              :pulses="media.pointerPulses"
             />
             <span
               v-if="screenFocused && owner === 'me'"
@@ -805,7 +902,8 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.dm-zoom {
+.dm-zoom,
+.dm-preset-group {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -814,7 +912,8 @@ onBeforeUnmount(() => {
   background: var(--wao-dm-stage-control-bg);
 }
 
-.dm-ui .dm-zoom > button.dm-zoom-option[type='button'] {
+.dm-ui .dm-zoom > button.dm-zoom-option[type='button'],
+.dm-ui .dm-preset-group > button.dm-preset-option[type='button'] {
   min-height: 22px;
   padding: 0 8px;
   border-color: transparent;
@@ -823,12 +922,15 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.dm-ui .dm-zoom > button.dm-zoom-option[type='button']:not(:disabled):hover {
+.dm-ui .dm-zoom > button.dm-zoom-option[type='button']:not(:disabled):hover,
+.dm-ui .dm-preset-group > button.dm-preset-option[type='button']:not(:disabled):hover {
   border-color: transparent;
 }
 
 .dm-ui .dm-zoom > button.dm-zoom-option.is-active[type='button'],
-.dm-ui .dm-zoom > button.dm-zoom-option.is-active[type='button']:not(:disabled):hover {
+.dm-ui .dm-zoom > button.dm-zoom-option.is-active[type='button']:not(:disabled):hover,
+.dm-ui .dm-preset-group > button.dm-preset-option.is-active[type='button'],
+.dm-ui .dm-preset-group > button.dm-preset-option.is-active[type='button']:not(:disabled):hover {
   border-color: var(--wao-dm-stage-active-bg);
   background: var(--wao-dm-stage-active-bg);
   color: var(--wao-dm-stage-active-text);
@@ -875,6 +977,10 @@ onBeforeUnmount(() => {
 
 .dm-stage-viewport.is-dragging {
   cursor: grabbing;
+}
+
+.dm-stage-viewport.is-pointer-active {
+  cursor: crosshair;
 }
 
 .dm-stage-viewport :deep(.dm-video) {

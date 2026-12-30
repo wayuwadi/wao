@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { DirectMediaConnectionStatus, DirectMediaLinkPhase, DirectMediaQuality } from '@/types/directMedia'
 import { QUALITY_BARS, QUALITY_LABEL } from '@/utils/directMediaEngine'
+
+export type DirectMediaQualityLamp = 'good' | 'poor' | 'reconnecting'
 
 const props = withDefaults(
   defineProps<{
@@ -12,11 +14,41 @@ const props = withDefaults(
     placement?: 'above' | 'below'
     /** 可选的界面阶段：区分等待对方 / 信令协商 / ICE 穿透 / NAT 穿透失败。 */
     phase?: DirectMediaLinkPhase
+    /** 实时码率（kbps），由 LiveKit getStats 采集。 */
+    bitrateKbps?: number | null
   }>(),
-  { tone: 'light', align: 'start', placement: 'below', phase: undefined },
+  { tone: 'light', align: 'start', placement: 'below', phase: undefined, bitrateKbps: null },
 )
 
+const rootEl = ref<HTMLElement>()
+const pinned = ref(false)
+
 const bars = computed(() => (props.status === 'connected' ? QUALITY_BARS[props.quality.level] : 0))
+
+const lampState = computed<DirectMediaQualityLamp>(() => {
+  if (
+    props.status === 'reconnecting' ||
+    props.status === 'failed' ||
+    props.phase === 'reconnecting' ||
+    props.phase === 'failed' ||
+    props.phase === 'disconnected' ||
+    props.phase === 'nat-failed'
+  ) {
+    return 'reconnecting'
+  }
+  if (props.status === 'connected' && (props.quality.level === 'fair' || props.quality.level === 'poor')) {
+    return 'poor'
+  }
+  return 'good'
+})
+
+const LAMP_LABEL: Record<DirectMediaQualityLamp, string> = {
+  good: '流畅',
+  poor: '波动',
+  reconnecting: '重连中',
+}
+
+const lampLabel = computed(() => LAMP_LABEL[lampState.value])
 
 const PHASE_HEADLINE: Partial<Record<DirectMediaLinkPhase, string>> = {
   idle: '未连接',
@@ -62,31 +94,88 @@ function fpsWord(fps: number | null) {
   return `卡顿（${fps} 帧/秒）`
 }
 
+function bitrateWord(kbps: number | null | undefined) {
+  if (kbps === null || kbps === undefined) return '检测中'
+  return `${kbps} kbps`
+}
+
 const details = computed(() =>
   props.status === 'connected'
     ? [
-        { label: '延迟', value: delayWord(props.quality.rttMs) },
+        { label: 'RTT', value: delayWord(props.quality.rttMs) },
         { label: '丢包', value: lossWord(props.quality.lossPct) },
-        { label: '画面', value: fpsWord(props.quality.fps) },
+        { label: 'FPS', value: fpsWord(props.quality.fps) },
+        { label: '码率', value: bitrateWord(props.bitrateKbps) },
       ]
     : [],
 )
+
+function togglePinned() {
+  pinned.value = !pinned.value
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && pinned.value) {
+    event.preventDefault()
+    pinned.value = false
+    return
+  }
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    togglePinned()
+  }
+}
+
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!pinned.value) return
+  const target = event.target as Node | null
+  if (target && rootEl.value?.contains(target)) return
+  pinned.value = false
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+})
 </script>
 
 <template>
   <span
+    ref="rootEl"
     class="dm-signal"
-    :class="[`is-${status === 'connected' ? quality.level : phase === 'nat-failed' || phase === 'disconnected' ? 'failed' : status}`, `tone-${tone}`, `align-${align}`, `place-${placement}`]"
+    :class="[
+      `is-${status === 'connected' ? quality.level : phase === 'nat-failed' || phase === 'disconnected' ? 'failed' : status}`,
+      `tone-${tone}`,
+      `align-${align}`,
+      `place-${placement}`,
+      { 'is-open': pinned },
+    ]"
     tabindex="0"
-    role="img"
-    :aria-label="`网络信号：${headline}`"
+    role="button"
+    :aria-expanded="pinned"
+    :aria-label="`网络信号：${headline}（${lampLabel}）`"
     data-testid="dm-signal"
+    @click.stop="togglePinned"
+    @keydown="onKeydown"
   >
+    <span
+      class="dm-quality-lamp"
+      :class="`lamp-${lampState}`"
+      :data-lamp="lampState"
+      data-testid="dm-quality-lamp"
+      aria-hidden="true"
+    />
     <span class="dm-signal-bars" aria-hidden="true">
       <span v-for="index in 3" :key="index" class="dm-signal-bar" :class="{ 'is-on': index <= bars }" />
     </span>
-    <span class="dm-signal-card" role="tooltip">
-      <strong>{{ headline }}</strong>
+    <span class="dm-signal-card" role="tooltip" data-testid="dm-signal-card">
+      <span class="dm-signal-head">
+        <strong>{{ headline }}</strong>
+        <span class="dm-signal-lamp-pill" :class="`lamp-${lampState}`">{{ lampLabel }}</span>
+      </span>
       <span v-for="item in details" :key="item.label" class="dm-signal-row">
         <span>{{ item.label }}</span>
         <span>{{ item.value }}</span>
@@ -102,11 +191,34 @@ const details = computed(() =>
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
+  gap: 5px;
+  min-width: 24px;
   height: 24px;
+  padding: 0 4px;
   border-radius: var(--wao-radius-control);
   color: var(--wao-dm-signal-good);
-  cursor: default;
+  cursor: pointer;
+}
+
+.dm-quality-lamp {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-signal-good);
+}
+
+.dm-quality-lamp.lamp-poor {
+  background: var(--wao-dm-signal-fair);
+}
+
+.dm-quality-lamp.lamp-reconnecting {
+  background: var(--wao-dm-signal-poor);
+}
+
+.dm-signal.tone-dark .dm-quality-lamp.lamp-reconnecting {
+  background: var(--wao-dm-signal-poor-dark);
 }
 
 .dm-signal:focus-visible {
@@ -210,9 +322,35 @@ const details = computed(() =>
   bottom: calc(100% + 8px);
 }
 
-.dm-signal-card > strong {
+.dm-signal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dm-signal-head > strong {
   font-size: var(--wao-font-help);
   font-weight: 600;
+}
+
+.dm-signal-lamp-pill {
+  padding: 1px 7px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+}
+
+.dm-signal-lamp-pill.lamp-poor {
+  background: var(--wao-warning-bg);
+  color: var(--wao-warning-strong);
+}
+
+.dm-signal-lamp-pill.lamp-reconnecting {
+  background: var(--wao-danger-bg);
+  color: var(--wao-danger-strong);
 }
 
 .dm-signal-row {
@@ -224,10 +362,12 @@ const details = computed(() =>
 
 .dm-signal-row > span:last-child {
   color: var(--wao-text-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .dm-signal:hover .dm-signal-card,
-.dm-signal:focus-visible .dm-signal-card {
+.dm-signal:focus-visible .dm-signal-card,
+.dm-signal.is-open .dm-signal-card {
   display: flex;
 }
 
