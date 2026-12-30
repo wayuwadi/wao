@@ -1809,5 +1809,84 @@ final class WAOFlowTests: XCTestCase {
         snapshot("02-direct-call-active-live-state")
         activeApp.terminate()
     }
+
+    // MARK: - Chat Branch Reply (chat-branch-v1) L3 Review Snapshots (4 Core 393×852pt Light-Mode PNGs)
+
+    func testChatBranchReviewSnapshots() {
+        let app = launch(
+            "-chatBranch",
+            "-presenceMultiDevice",
+            account: fixtureAccount + "-chat-branch-v1"
+        )
+
+        // Verify 5 bottom tabs baseline intact
+        let chatRow = app.buttons["room-chat"]
+        XCTAssertTrue(chatRow.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // 01: Main chat with preserved ✨分身 card (分支回复 footer) + completed & generating WeCom summary pills
+        tap(chatRow)
+        let branchBtn = app.buttons["twinBranchReply-2"]
+        XCTAssertTrue(branchBtn.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["twinCopy-2"].exists)
+        XCTAssertTrue(app.buttons["twinNote-2"].exists)
+        let completedPill = app.buttons["threadSummaryPill-2"]
+        let generatingPill = app.buttons["threadSummaryPill-3"]
+        XCTAssertTrue(completedPill.waitForExistence(timeout: 6))
+        XCTAssertTrue(generatingPill.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["已编辑"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "threadSummary")).firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("01-main-chat-twin-card-and-pills")
+
+        // 02: Long-press message menu displaying 「分支回复」
+        let peerMsg = app.staticTexts["这版交互很干净，顺便看下生成中呼吸态和纯人工讨论模式。"]
+        XCTAssertTrue(peerMsg.waitForExistence(timeout: 6))
+        peerMsg.press(forDuration: 1.0)
+        let sheet = app.descendants(matching: .any)["messageActionSheet"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 6))
+        let menuBranchBtn = app.buttons["messageAction-branchReply"]
+        XCTAssertTrue(menuBranchBtn.waitForExistence(timeout: 5))
+        XCTAssertTrue(menuBranchBtn.isHittable)
+        Thread.sleep(forTimeInterval: 0.45)
+        snapshot("02-long-press-menu-branch-reply")
+
+        // Dismiss sheet cleanly and tap the completed summary pill to open native 分支回复 view
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.14)).tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+
+        // 03: Native 分支回复 page with pinned root card, soft-green pure context banner, twin/AI cards & 免重复 @ 自动续聊 ON
+        tap(completedPill)
+        XCTAssertTrue(app.navigationBars["分支回复 · 4 条"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["branchPinnedRootCard"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["branchPureContextBanner"].waitForExistence(timeout: 6))
+        let autoOnBtn = app.buttons["branchAutoContinueOnButton"]
+        let humanOnlyBtn = app.buttons["branchHumanOnlyButton"]
+        XCTAssertTrue(autoOnBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(humanOnlyBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(autoOnBtn.isSelected)
+        XCTAssertFalse(app.staticTexts["已编辑"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "autoContinueTarget")).firstMatch.exists)
+        Thread.sleep(forTimeInterval: 0.5)
+        snapshot("03-branch-view-auto-continue-on")
+
+        // 04: 1-tap toggle to 仅人工讨论 (autoContinueTarget = "none")
+        humanOnlyBtn.tap()
+        XCTAssertTrue(humanOnlyBtn.isSelected)
+        XCTAssertFalse(autoOnBtn.isSelected)
+        Thread.sleep(forTimeInterval: 0.45)
+        snapshot("04-branch-view-human-only-mode")
+
+        // Also verify plain human thread (seq 4) opens cleanly with 0-reply title 「分支回复」 & no fake bot toggle
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let humanMsg = app.staticTexts["好的，纯人工分支我也一并核对完成。"]
+        XCTAssertTrue(humanMsg.waitForExistence(timeout: 6))
+        humanMsg.press(forDuration: 1.0)
+        tap(app.buttons["messageAction-branchReply"])
+        XCTAssertTrue(app.navigationBars["分支回复"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["branchHumanOnlyBanner"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["branchAutoContinueOnButton"].exists)
+        app.terminate()
+    }
 }
 #endif

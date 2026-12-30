@@ -83,7 +83,9 @@ struct ConversationView: View {
     @State private var twinActionBusy = false
     @State private var showingPresenceDetail = false
     @State private var lastAppliedConversionTick = 0
+    @State private var lastAppliedThreadSummaryTick = 0
     @State private var lastObservedDraftText = ""
+    @State private var activeBranch: ChatBranchDestination?
 
     init(
         chat: Conversation,
@@ -403,6 +405,16 @@ struct ConversationView: View {
              .presentationDetents([.medium]).presentationDragIndicator(.visible)
              .preferredColorScheme(.light)
         }
+        .navigationDestination(item: $activeBranch) { destination in
+            ChatBranchView(
+                destination: destination,
+                bots: bots,
+                onSummaryUpdated: { updated in
+                    applyLocalThreadSummary(updated)
+                }
+            )
+            .environmentObject(space)
+        }
     }
 
     private var titledConversation: some View {
@@ -562,7 +574,27 @@ struct ConversationView: View {
             if loading { refreshRequested = true }
             else { Task { await refresh() } }
         }
-        .onAppear { visible = true; space.activeChat = chat.id }
+        .onChange(of: space.threadSummaryTick) {
+            guard visible, phase == .active else { return }
+            let updates = space.threadSummaryUpdates(for: chat.id, after: lastAppliedThreadSummaryTick)
+            lastAppliedThreadSummaryTick = space.threadSummaryTick
+            guard !updates.isEmpty else { return }
+            var changed = false
+            for entry in updates {
+                if timeline.applyThreadSummary(entry.event) {
+                    changed = true
+                }
+            }
+            if changed {
+                latestPageEtag = nil
+                space.storeTimeline(timeline, in: chat.id)
+            }
+        }
+        .onAppear {
+            visible = true
+            space.activeChat = chat.id
+            lastAppliedThreadSummaryTick = space.threadSummaryTick
+        }
         .onChange(of: accepted) {
             guard visible, !accepted.isEmpty else { return }
             if loading { refreshRequested = true }
@@ -684,6 +716,9 @@ struct ConversationView: View {
             },
             onDeletedQuoteTap: {
                 showToast("原消息已删除")
+            },
+            onOpenBranch: {
+                openBranch(for: message)
             }
         ) {
             beginReply(to: message)
@@ -932,6 +967,10 @@ struct ConversationView: View {
             scheduleAfterActionSheet {
                 beginReply(to: message)
             }
+        case .branchReply:
+            scheduleAfterActionSheet {
+                openBranch(for: message)
+            }
         case .orca:
             scheduleAfterActionSheet {
                 handle(.orca, message: message)
@@ -983,6 +1022,9 @@ struct ConversationView: View {
         }
         if let recall = recalling, removedSeqs.contains(recall.seq) {
             recalling = nil
+        }
+        if let branch = activeBranch, removedSeqs.contains(branch.rootSeq) {
+            activeBranch = nil
         }
         if let replySeq = draft.reply, removedSeqs.contains(replySeq) {
             draft.reply = nil
@@ -1375,6 +1417,35 @@ struct ConversationView: View {
         draft.quote = OrcaTwinPresentation.cleanQuotePreview(for: message, maxLength: 120)
         draft.revise()
         focused = true
+    }
+
+    private func openBranch(for message: Message) {
+        guard !selecting, !message.recalled, message.seq > 0 else { return }
+        if focused {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                            to: nil, from: nil, for: nil)
+            focused = false
+        }
+        emojis = false
+        let originSeq = message.meta?.targetSeq ?? message.replySeq
+        let origin = originSeq.flatMap { target in
+            timeline.messages.first(where: { $0.seq == target })
+        }
+        activeBranch = ChatBranchDestination(
+            roomId: chat.id,
+            roomName: chat.name,
+            isDirect: chat.direct,
+            rootMessage: message,
+            originQuestion: origin
+        )
+    }
+
+    private func applyLocalThreadSummary(_ summary: MessageThreadSummary) {
+        let event = ThreadSummaryEvent(roomId: chat.id, rootSeq: summary.rootSeq, threadSummary: summary)
+        if timeline.applyThreadSummary(event) {
+            latestPageEtag = nil
+            space.storeTimeline(timeline, in: chat.id)
+        }
     }
 
     private func selectMention(_ candidate: ChatMentionCandidate) {

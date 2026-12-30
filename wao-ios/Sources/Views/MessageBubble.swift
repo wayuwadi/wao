@@ -30,6 +30,8 @@ struct MessageBubble: View {
     var collectingWeReadQuote: Bool = false
     var onCollectWeReadQuote: ((WeReadQuoteCardPayload) -> Void)? = nil
     var onDeletedQuoteTap: (() -> Void)? = nil
+    var inThreadContext: Bool = false
+    var onOpenBranch: (() -> Void)? = nil
     let reply: () -> Void
     @EnvironmentObject private var space: Workspace
 
@@ -57,12 +59,20 @@ struct MessageBubble: View {
         message.isOrcaTwinMessage
     }
 
+    private var isAiAnswer: Bool {
+        message.isAiAnswerMessage
+    }
+
+    private var isAssistantCard: Bool {
+        message.isAssistantCardMessage
+    }
+
     private var isTwinNotice: Bool {
         message.isOrcaTwinNotice
     }
 
     private var botAccentColor: Color {
-        if isTwin { return .wao }
+        if isAssistantCard { return OrcaTwinPalette.cyanInk }
         let palette: [Color] = [.teal, .indigo, .wao, .blue, .purple]
         return palette[message.author.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
     }
@@ -72,7 +82,7 @@ struct MessageBubble: View {
         if isBot && (botVersion == nil || botVersion == 0) {
             ZStack {
                 RoundedRectangle(cornerRadius: 34 * 0.36, style: .continuous)
-                    .fill(botAccentColor.opacity(isTwin ? 0.13 : 0.16))
+                    .fill(isAssistantCard ? OrcaTwinPalette.cyanFill : botAccentColor.opacity(0.16))
                 Image(systemName: "sparkles")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(botAccentColor)
@@ -80,7 +90,7 @@ struct MessageBubble: View {
             .frame(width: 34, height: 34)
             .overlay {
                 RoundedRectangle(cornerRadius: 34 * 0.36, style: .continuous)
-                    .stroke(botAccentColor.opacity(0.28), lineWidth: 1)
+                    .stroke(isAssistantCard ? OrcaTwinPalette.cyanBorder : botAccentColor.opacity(0.28), lineWidth: 1)
             }
             .accessibilityHidden(true)
         } else {
@@ -164,8 +174,8 @@ struct MessageBubble: View {
                     HStack(spacing: 6) {
                         if !mine {
                             Text(message.author).fontWeight(.medium)
-                            if isBot {
-                                Text(isTwin ? "分身" : "Bot")
+                            if isBot && !isAssistantCard {
+                                Text("Bot")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(botAccentColor)
                                     .padding(.horizontal, 5)
@@ -179,18 +189,24 @@ struct MessageBubble: View {
                                 .foregroundStyle(receipt.unread > 0 ? Color.wao : Color.secondary)
                                 .accessibilityIdentifier("receipt-\(message.seq)")
                         }
-                        if message.revision > 0 && !isTwin && !message.isDirectCallMessage { Text("已编辑") }
+                        if message.revision > 0 && !isAssistantCard && !message.isDirectCallMessage { Text("已编辑") }
                         Text(message.createdAt.shortTime)
                         Button(action: showReactions) {
                             Image(systemName: "face.smiling").padding(.horizontal, 5).padding(.vertical, 3)
                         }.accessibilityLabel("表情回应").accessibilityIdentifier("react-" + String(message.seq))
                     }.font(.caption).foregroundStyle(.secondary)
-                    if isTwin, let meta = message.meta {
+                    if isAssistantCard {
+                        let cardMeta = message.meta ?? MessageMeta(
+                            kind: isAiAnswer ? "ai_answer" : "orca_twin",
+                            state: .succeeded
+                        )
                         OrcaTwinMessageView(
                             seq: message.seq,
                             bodyText: message.body,
-                            meta: meta,
-                            canOperate: meta.canOperate(viewerId: space.me),
+                            meta: cardMeta,
+                            badgeKind: isAiAnswer ? .ai : .twin,
+                            inThreadContext: inThreadContext,
+                            canOperate: cardMeta.canOperate(viewerId: space.me),
                             viewerId: space.me,
                             busy: twinActionBusy,
                             linksEnabled: !selecting,
@@ -198,7 +214,13 @@ struct MessageBubble: View {
                             onRetry: { onRetryTwin?($0) },
                             onCopy: { onCopyTwin?() },
                             onSaveNote: { action(.note) },
-                            onFollowup: reply
+                            onBranchReply: {
+                                if let onOpenBranch {
+                                    onOpenBranch()
+                                } else {
+                                    reply()
+                                }
+                            }
                         )
                         .overlay {
                             if isActionHighlighted || (selecting && isSelected) {
@@ -257,6 +279,15 @@ struct MessageBubble: View {
                         )
                     } else {
                         bubbleContentCard
+                    }
+                    if !inThreadContext, let summary = message.threadSummary, summary.shouldShowPill {
+                        ChatBranchSummaryPill(
+                            seq: message.seq,
+                            summary: summary,
+                            enabled: !selecting,
+                            onTap: { onOpenBranch?() }
+                        )
+                        .allowsHitTesting(!selecting)
                     }
                     MessageConversionBadges(items: conversions, seq: message.seq, onSelect: selecting ? nil : onSelectConversions)
                         .allowsHitTesting(!selecting)
