@@ -35,6 +35,7 @@ const statusText = computed(() => {
   if (media.cameraOn) return peerState.value?.watching ? `${props.peerName}正在观看` : `等待${props.peerName}观看`
   return `正在观看${props.peerName}`
 })
+const isLinkAlert = computed(() => media.linkPhase === 'nat-failed' || media.linkPhase === 'failed')
 const tilesFocus = computed(() =>
   media.focusPeer && media.peerCameraVisible ? 'peer' : media.focusMine && media.cameraOn ? 'mine' : null,
 )
@@ -154,11 +155,11 @@ function stop() {
         </div>
       </div>
 
-      <div class="dm-companion-bar">
+      <div class="dm-companion-bar" :class="{ 'has-link-alert': isLinkAlert }">
         <div class="dm-companion-status">
           <span v-if="media.cameraOn" class="dm-live-dot" aria-hidden="true" />
           <span v-if="statusText" class="dm-companion-status-text">{{ statusText }}</span>
-          <DirectMediaLinkStatus />
+          <DirectMediaLinkStatus tooltip-placement="above" />
         </div>
         <DirectMediaReactionBar class="dm-companion-reactions" />
         <div class="dm-companion-actions">
@@ -226,7 +227,7 @@ function stop() {
 <style scoped>
 .dm-companion-wrap {
   position: relative;
-  z-index: 3;
+  z-index: 10;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -411,6 +412,27 @@ function stop() {
   min-height: 32px;
 }
 
+.dm-companion-bar.has-link-alert {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 8px;
+}
+
+.dm-companion-bar.has-link-alert .dm-companion-status {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.dm-companion-bar.has-link-alert .dm-companion-reactions {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: start;
+}
+
+.dm-companion-bar.has-link-alert .dm-companion-actions {
+  grid-column: 2;
+  grid-row: 2;
+}
+
 .dm-companion-status {
   display: inline-flex;
   align-items: center;
@@ -429,13 +451,14 @@ function stop() {
 
 .dm-companion-actions {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
 }
 
 @container dm-companion (max-width: 780px) {
-  .dm-companion-bar {
+  .dm-companion-bar:not(.has-link-alert) {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -461,11 +484,11 @@ function stop() {
     width: 260px;
     height: 146px;
   }
-  .dm-companion-bar {
+  .dm-companion-bar:not(.has-link-alert) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .dm-companion-reactions {
+  .dm-companion-bar:not(.has-link-alert) .dm-companion-reactions {
     grid-column: 1 / -1;
     grid-row: 2;
     justify-self: center;

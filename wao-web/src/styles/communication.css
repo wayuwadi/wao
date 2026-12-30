@@ -321,12 +321,20 @@
   gap: 8px;
   min-width: 0;
 }
+.im-title-wrap.is-direct-presence {
+  min-width: 112px;
+}
+.im-title-wrap.is-direct-presence > button.im-name {
+  flex: 0 0 auto;
+  max-width: min(100%, 14em);
+}
 @container water-heading (max-width: 640px) {
   .im-title-wrap.is-direct-presence {
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
     gap: 2px;
+    min-width: 88px;
     padding-inline: 2px;
   }
   .im-title-wrap.is-direct-presence > button.im-name {

@@ -11,15 +11,24 @@ const props = withDefaults(
     align?: 'start' | 'end'
     /** 紧凑模式只保留信号、重试与诊断入口，不展示阶段文字。 */
     compact?: boolean
+    /** 悬浮提示弹出方向；聊天区浅色伴随条默认向上，避开下方消息快捷栏。 */
+    tooltipPlacement?: 'above' | 'below'
   }>(),
-  { tone: 'light', align: 'start', compact: false },
+  { tone: 'light', align: 'start', compact: false, tooltipPlacement: undefined },
 )
 
 const media = useDirectMedia()
 const diagButton = ref<HTMLButtonElement>()
 const diagOpen = ref(false)
+const diagTipVisible = ref(false)
+const resolvedTooltipPlacement = computed<'above' | 'below'>(
+  () => props.tooltipPlacement ?? (props.tone === 'light' ? 'above' : 'below'),
+)
 const emit = defineEmits<{ 'diag-open-change': [open: boolean] }>()
-watch(diagOpen, (open) => emit('diag-open-change', open))
+watch(diagOpen, (open) => {
+  if (open) diagTipVisible.value = false
+  emit('diag-open-change', open)
+})
 
 const PHASE_TEXT: Record<DirectMediaLinkPhase, string> = {
   idle: '',
@@ -81,37 +90,70 @@ const advice = computed(() => {
 function retry() {
   media.retryConnection()
 }
+
+function showDiagTip() {
+  if (!diagOpen.value) diagTipVisible.value = true
+}
+
+function hideDiagTip() {
+  diagTipVisible.value = false
+}
+
+function toggleDiag() {
+  diagTipVisible.value = false
+  diagOpen.value = !diagOpen.value
+}
 </script>
 
 <template>
   <span class="dm-link" :class="[`tone-${props.tone}`, `is-${phase}`]" data-testid="dm-link-status" :data-phase="phase">
-    <DirectMediaSignal :quality="media.quality" :status="media.connection" :phase="phase" :tone="props.tone" :align="props.align" />
+    <DirectMediaSignal
+      :quality="media.quality"
+      :status="media.connection"
+      :phase="phase"
+      :tone="props.tone"
+      :align="props.align"
+      :placement="resolvedTooltipPlacement"
+    />
     <span v-if="!props.compact && text" class="dm-link-text" role="status" data-testid="dm-link-text">{{ text }}</span>
-    <button
-      v-if="canRetry"
-      type="button"
-      class="dm-ctl"
-      :class="{ 'on-dark': props.tone === 'dark' }"
-      data-testid="dm-retry"
-      @click="retry"
-    >
-      <i class="ri-refresh-line" aria-hidden="true" />重试连接
-    </button>
-    <button
-      v-if="canDiagnose"
-      ref="diagButton"
-      type="button"
-      class="dm-ctl is-icon"
-      :class="{ 'on-dark': props.tone === 'dark', 'is-active': diagOpen }"
-      :aria-expanded="diagOpen"
-      aria-haspopup="dialog"
-      aria-label="连接诊断"
-      title="连接诊断"
-      data-testid="dm-diag-toggle"
-      @click="diagOpen = !diagOpen"
-    >
-      <i class="ri-pulse-line" aria-hidden="true" />
-    </button>
+    <span v-if="canRetry || canDiagnose" class="dm-link-actions">
+      <button
+        v-if="canRetry"
+        type="button"
+        class="dm-ctl"
+        :class="{ 'on-dark': props.tone === 'dark' }"
+        data-testid="dm-retry"
+        @click="retry"
+      >
+        <i class="ri-refresh-line" aria-hidden="true" />重试连接
+      </button>
+      <button
+        v-if="canDiagnose"
+        ref="diagButton"
+        type="button"
+        class="dm-ctl is-icon dm-diag-btn"
+        :class="{ 'on-dark': props.tone === 'dark', 'is-active': diagOpen }"
+        :aria-expanded="diagOpen"
+        aria-haspopup="dialog"
+        aria-label="连接诊断"
+        data-testid="dm-diag-toggle"
+        @pointerenter="showDiagTip"
+        @pointerleave="hideDiagTip"
+        @mouseleave="hideDiagTip"
+        @focus="showDiagTip"
+        @blur="hideDiagTip"
+        @click="toggleDiag"
+      >
+        <i class="ri-pulse-line" aria-hidden="true" />
+        <span
+          class="dm-diag-tip"
+          :class="[`is-${resolvedTooltipPlacement}`, { 'is-visible': diagTipVisible && !diagOpen }]"
+          role="tooltip"
+          :data-placement="resolvedTooltipPlacement"
+          data-testid="dm-diag-tooltip"
+        >连接诊断</span>
+      </button>
+    </span>
     <WaoPopover v-if="diagOpen && diagButton" :anchor="diagButton" width="300px" @close="diagOpen = false">
       <div class="dm-diag dm-ui" role="group" aria-label="连接诊断" data-testid="dm-diag">
         <div class="dm-diag-head">
@@ -144,6 +186,14 @@ function retry() {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.dm-link-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
 }
 
 .dm-link-text {
@@ -155,19 +205,67 @@ function retry() {
   white-space: nowrap;
 }
 
+.dm-link.is-nat-failed,
+.dm-link.is-failed {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
 .dm-link.tone-dark .dm-link-text {
   color: var(--wao-dm-stage-text-2);
 }
 
 .dm-link.is-nat-failed .dm-link-text,
 .dm-link.is-failed .dm-link-text {
+  flex: 1 1 auto;
+  overflow: visible;
   color: var(--wao-danger-strong);
   font-weight: 500;
+  line-height: 1.4;
+  text-overflow: clip;
+  white-space: normal;
 }
 
 .dm-link.tone-dark.is-nat-failed .dm-link-text,
 .dm-link.tone-dark.is-failed .dm-link-text {
   color: var(--wao-dm-signal-poor-dark);
+}
+
+.dm-diag-btn {
+  position: relative;
+}
+
+.dm-diag-tip {
+  position: absolute;
+  left: 50%;
+  z-index: 30;
+  display: none;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--wao-radius-control-inner);
+  background: var(--wao-media-overlay-hover);
+  color: var(--wao-media-overlay-fg);
+  box-shadow: var(--wao-shadow-pop);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-body);
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.dm-diag-tip.is-above {
+  bottom: calc(100% + 7px);
+  top: auto;
+}
+
+.dm-diag-tip.is-below {
+  top: calc(100% + 7px);
+  bottom: auto;
+}
+
+.dm-diag-tip.is-visible {
+  display: inline-flex;
 }
 
 .dm-diag {

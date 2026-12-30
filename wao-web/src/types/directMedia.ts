@@ -36,6 +36,8 @@ export type DirectMediaPipAction =
   | 'hangup'
   | 'toggle-minimize'
   | 'toggle-scope'
+  | 'retry'
+  | 'retry-connection'
   | 'watchdog-closed'
 
 export interface DirectMediaPipState {
@@ -66,6 +68,10 @@ export interface DirectMediaPipState {
   mutedSpeechHint?: boolean
   /** 无视频画面时的柔和头像首字（杜绝死黑块）。 */
   peerInitial?: string
+  /** 连接阶段（对齐 DirectMediaLinkPhase），供原生浮窗展示连接态与重试入口。 */
+  connectionState?: DirectMediaLinkPhase
+  /** 连接失败或 NAT 穿透受阻时的可读错误原因；非错误态省略。 */
+  connectionError?: string
 }
 
 export interface DirectMediaCapabilities {
@@ -161,6 +167,12 @@ export type DirectMediaLinkPhase =
   | 'reconnecting'
   | 'nat-failed'
   | 'failed'
+
+export function directMediaLinkError(phase: DirectMediaLinkPhase): string | undefined {
+  if (phase === 'nat-failed') return 'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN'
+  if (phase === 'failed') return '连接已中断'
+  return undefined
+}
 
 export type DirectMediaCandidateType = 'host' | 'srflx' | 'prflx' | 'relay'
 

@@ -45,6 +45,7 @@
 
 .dm-ui button.dm-ctl[type='button'] {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -88,7 +89,10 @@
 }
 
 .dm-ui button.dm-ctl.is-icon[type='button'] {
+  flex: none;
   width: 28px;
+  min-width: 28px;
+  height: 28px;
   padding: 0;
 }
 
@@ -206,6 +210,7 @@
 
 .dm-ui .dm-reaction-row > button.dm-reaction[type='button'] {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 28px;
@@ -247,6 +252,7 @@
   .dm-ui button.dm-ctl.is-icon[type='button'],
   .dm-ui .dm-reaction-row > button.dm-reaction[type='button'] {
     width: 36px;
+    min-width: 36px;
     height: 36px;
   }
 }

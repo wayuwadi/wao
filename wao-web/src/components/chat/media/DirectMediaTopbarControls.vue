@@ -463,7 +463,7 @@ function watchPeer() {
   }
 }
 
-@container water-heading (max-width: 760px) {
+@container water-heading (max-width: 860px) {
   .dm-seg-label,
   .dm-chip-text {
     display: none;

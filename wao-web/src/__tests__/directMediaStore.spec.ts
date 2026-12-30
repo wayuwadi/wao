@@ -1355,4 +1355,101 @@ describe('useDirectMedia · direct-media-pip-v2（防幽灵弹窗 / 显式纯语
     const restored = useDirectMedia()
     expect(restored.pipScope).toBe('always-on-top')
   })
+
+  it('L1 止血：原生浮窗透传 connectionState / connectionError，并响应 retry / retry-connection 触发重连', async () => {
+    const pipListeners: Array<(action: Parameters<NonNullable<WaoDirectMediaBridge['onFloatingPipAction']>>[0] extends (a: infer A) => void ? A : never) => void> = []
+    const openFloatingPip = vi.fn(async () => true)
+    const updateFloatingPip = vi.fn(async () => true)
+    installBridge({
+      getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true, nativeFloatingPip: true })),
+      openFloatingPip,
+      updateFloatingPip,
+      closeFloatingPip: vi.fn(async () => undefined),
+      onFloatingPipAction: vi.fn((cb) => {
+        pipListeners.push(cb)
+        return () => undefined
+      }),
+    })
+
+    const store = useDirectMedia()
+    await settle(2)
+
+    store.attachSurface(ROOM, PEER)
+    await store.startCamera(ROOM, PEER)
+    store.detachSurface(ROOM)
+    await settle(2)
+
+    // 正常等待/连接态：透传 connectionState，不附带 connectionError
+    expect(store.nativeFloatingPipState.connectionState).toBe('waiting-peer')
+    expect(store.nativeFloatingPipState.connectionError).toBeUndefined()
+    expect(openFloatingPip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        visible: true,
+        connectionState: 'waiting-peer',
+        placeholder: '等待画面…',
+      }),
+    )
+
+    // 切换到 NAT 穿透失败态：同步透传 connectionState='nat-failed' 与 connectionError
+    store.connection = 'failed'
+    store.diagnostics = {
+      ...store.diagnostics,
+      phase: 'failed',
+      iceState: 'failed',
+      iceFailed: true,
+    }
+    await settle(2)
+
+    expect(store.nativeFloatingPipState.connectionState).toBe('nat-failed')
+    expect(store.nativeFloatingPipState.connectionError).toBe(
+      'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN',
+    )
+    expect(store.nativeFloatingPipState.placeholder).toBe(
+      'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN',
+    )
+    expect(updateFloatingPip).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        connectionState: 'nat-failed',
+        connectionError: 'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN',
+      }),
+    )
+
+    // 监听原生浮窗回传 retry 与 retry-connection，均触发重连（且不中断当前会话）
+    const peerWatching = {
+      roomId: ROOM,
+      iceServers: [],
+      participants: [
+        {
+          sessionId: 'peer-s1',
+          memberId: PEER.memberId,
+          name: PEER.name,
+          cameraOn: false,
+          screenOn: false,
+          audioOn: false,
+          watching: true,
+          updatedAt: Date.now(),
+        },
+      ],
+    }
+    const countOffers = () => signal.mock.calls.filter(([, body]) => body.kind === 'offer').length
+    store.roomStates[ROOM] = peerWatching
+    const offersBefore = countOffers()
+    store.connection = 'failed'
+    for (const cb of [...pipListeners]) cb('retry')
+    await settle(3)
+    expect(store.engaged).toBe(true)
+    expect(store.cameraOn).toBe(true)
+    expect(countOffers()).toBeGreaterThan(offersBefore)
+
+    // 同时兼容 'retry-connection' 事件名：对已有引擎调用 engine.retry() 触发重连
+    const { DirectMediaEngine } = await import('@/utils/directMediaEngine')
+    const engineRetrySpy = vi.spyOn(DirectMediaEngine.prototype, 'retry')
+    store.connection = 'failed'
+    for (const cb of [...pipListeners]) cb('retry-connection')
+    await settle(3)
+    expect(store.engaged).toBe(true)
+    expect(store.cameraOn).toBe(true)
+    expect(engineRetrySpy).toHaveBeenCalledTimes(1)
+    engineRetrySpy.mockRestore()
+  })
 })

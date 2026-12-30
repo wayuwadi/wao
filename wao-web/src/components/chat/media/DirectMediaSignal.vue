@@ -9,10 +9,11 @@ const props = withDefaults(
     status: DirectMediaConnectionStatus
     tone?: 'light' | 'dark'
     align?: 'start' | 'end'
+    placement?: 'above' | 'below'
     /** 可选的界面阶段：区分等待对方 / 信令协商 / ICE 穿透 / NAT 穿透失败。 */
     phase?: DirectMediaLinkPhase
   }>(),
-  { tone: 'light', align: 'start', phase: undefined },
+  { tone: 'light', align: 'start', placement: 'below', phase: undefined },
 )
 
 const bars = computed(() => (props.status === 'connected' ? QUALITY_BARS[props.quality.level] : 0))
@@ -73,7 +74,7 @@ const details = computed(() =>
 <template>
   <span
     class="dm-signal"
-    :class="[`is-${status === 'connected' ? quality.level : phase === 'nat-failed' ? 'failed' : status}`, `tone-${tone}`, `align-${align}`]"
+    :class="[`is-${status === 'connected' ? quality.level : phase === 'nat-failed' ? 'failed' : status}`, `tone-${tone}`, `align-${align}`, `place-${placement}`]"
     tabindex="0"
     role="img"
     :aria-label="`网络信号：${headline}`"
@@ -96,6 +97,7 @@ const details = computed(() =>
 .dm-signal {
   position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 24px;
@@ -199,6 +201,11 @@ const details = computed(() =>
 .dm-signal.align-end .dm-signal-card {
   left: auto;
   right: -8px;
+}
+
+.dm-signal.place-above .dm-signal-card {
+  top: auto;
+  bottom: calc(100% + 8px);
 }
 
 .dm-signal-card > strong {
