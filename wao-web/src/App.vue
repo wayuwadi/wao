@@ -15,6 +15,7 @@ import ConversationUrgentAlert from '@/components/chat/ConversationUrgentAlert.v
 import DailyRitualCapsule from '@/components/overlays/DailyRitualCapsule.vue'
 import WaterRestReminderHost from '@/components/overlays/WaterRestReminderHost.vue'
 import DirectMediaFloatingPip from '@/components/chat/media/DirectMediaFloatingPip.vue'
+import DirectCallFloatingBanner from '@/components/chat/media/DirectCallFloatingBanner.vue'
 import DirectMediaScreenPickerModal from '@/components/chat/media/DirectMediaScreenPickerModal.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import ConfirmActionHost from '@/components/ui/ConfirmActionHost.vue'
@@ -195,6 +196,7 @@ onBeforeUnmount(() => {
     />
     <WaterRestReminderHost v-if="useSessionStore().readOwner && !isIsolatedRoute" />
     <template v-if="useSessionStore().readOwner && !isIsolatedRoute">
+      <DirectCallFloatingBanner />
       <DirectMediaFloatingPip />
       <DirectMediaScreenPickerModal />
     </template>

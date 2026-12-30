@@ -6,6 +6,7 @@ import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-route
 import { useSessionStore } from '@/stores/session'
 import { useDataStore } from '@/stores/data'
 import { useConversations, initialRoom } from '@/stores/conversations'
+import { useDirectMedia } from '@/stores/directMedia'
 import PresenceBadge from '@/components/chat/PresenceBadge.vue'
 import TypingIndicatorDots from '@/components/chat/TypingIndicatorDots.vue'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
@@ -42,6 +43,7 @@ const closedTagArtwork = actionIconArtwork('caret-right', 'filter-tag-collapsed'
 const session = useSessionStore(),
   data = useDataStore(),
   store = useConversations(),
+  directMedia = useDirectMedia(),
   router = useRouter(),
   pageVisible = usePageVisibility()
 const me = computed(() => session.userId)
@@ -173,6 +175,15 @@ const name = (r: Room) => {
 const roomTypingText = (r: Room) => {
   if (isSelfRoom(r)) return ''
   return formatTypingText(store.typingForRoom(r.id), { direct: r.direct, placement: 'list' })
+}
+const roomLiveCallBadge = (r: Room): { mode: 'audio' | 'video' | 'screen'; label: string } | null => {
+  if (!r.direct || isSelfRoom(r)) return null
+  const mode = directMedia.roomLiveCallMode(r.id)
+  if (!mode) return null
+  return {
+    mode,
+    label: mode === 'screen' ? '共享中' : mode === 'video' ? '视频中' : '语音中',
+  }
 }
 const selfRoom = computed(() => store.state.rooms.find((r) => isSelfRoom(r)))
 const openingSelf = ref(false)
@@ -689,7 +700,61 @@ onBeforeUnmount(() => {
                   <span v-if="isSelfRoom(r)" class="im-self-badge">我</span>
                   <i v-if="r.flagged" class="ri-flag-line" />
                   <small v-if="r.label">{{ r.label }}</small></b
-                ><small class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
+                ><span
+                  v-if="roomLiveCallBadge(r)"
+                  class="im-call-live-pill"
+                  :data-call-mode="roomLiveCallBadge(r)!.mode"
+                  data-testid="room-list-call-badge"
+                >
+                  <svg
+                    v-if="roomLiveCallBadge(r)!.mode === 'screen'"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="4.5" width="18" height="12.5" rx="2" />
+                    <path d="M8.5 20h7M12 17v3" />
+                  </svg>
+                  <svg
+                    v-else-if="roomLiveCallBadge(r)!.mode === 'video'"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="3.5" y="6.5" width="12.5" height="11" rx="2.2" />
+                    <path d="M16 10l4.5-2.5v9L16 14" />
+                  </svg>
+                  <svg
+                    v-else
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M6.5 4.5h3l1.3 3.4-1.8 1.4a11 11 0 0 0 5.7 5.7l1.4-1.8 3.4 1.3v3a1.7 1.7 0 0 1-1.8 1.7A14.5 14.5 0 0 1 4.8 6.3 1.7 1.7 0 0 1 6.5 4.5z"
+                    />
+                  </svg>
+                  <span>{{ roomLiveCallBadge(r)!.label }}</span>
+                </span>
+                <small v-else class="im-time">{{ r.updatedAt.slice(11, 16) }}</small>
               </span>
               <span class="im-contact-foot">
                 <small

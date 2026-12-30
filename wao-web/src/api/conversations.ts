@@ -97,8 +97,20 @@ export type OrcaTwinMessageState =
   | 'timeout'
   | 'unauthorized'
 
+export type DirectCallMode = 'audio' | 'video' | 'screen'
+export type DirectCallStatus = 'active' | 'ended' | 'canceled'
+
 export interface MessageMeta {
-  kind?: 'orca_twin' | 'orca_twin_notice' | 'weread_quote' | string
+  kind?: 'orca_twin' | 'orca_twin_notice' | 'weread_quote' | 'direct_call' | string
+  version?: number
+  callId?: string
+  mode?: DirectCallMode
+  status?: DirectCallStatus
+  startedAt?: number | null
+  endedAt?: number | null
+  durationSec?: number | null
+  peerJoined?: boolean
+  initiatorId?: string
   state?: OrcaTwinMessageState
   dispatchId?: string
   groupBotId?: string

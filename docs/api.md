@@ -145,9 +145,38 @@ WAO 全部「问 AI」入口（聊天右键一键问 AI、全局 WAO AI 弹窗�
 
 登录成员向 `POST /api/conversations/{id}/offline` 提交 `{member}`，权限与会话校验规则与 `/ready` 一致，在会话锁内用服务端时间更新本人在该私聊的 `im_participant.last_offline_at` 并返回 Unix 毫秒时间戳。`/offline` 与 `/ready` 各自维护独立的 5 分钟冷却（互不阻塞，可随时在「我就位了」与「我下线了」之间切换）；连续重复提交 `/offline` 返回 HTTP 409 并保留原时间，客户端刷新会话、提示中文冷却文案且不重复发送消息。`GET /api/conversations` 的 `people[].lastOfflineAt` 为可空 Unix 毫秒时间戳，`null` 表示从未记录。网页和 Mac 在「我下线了」请求成功后，向原私聊发送队列加入消息 `[下线] 我下线了，收工休息啦～`（经既有发送链路触发 APNs 推送，发送失败沿用原 nonce 重试）。顶栏按 `lastReadyAt` 与 `lastOfflineAt` 中更近的时间展示对方与自己的最新状态。未新增工作区令牌、MCP 或 CLI 权限。
 
-## 私聊伴随摄像头与共享屏幕信令（2026-12-29；2026-12-30 接入 LiveKit SFU）
+## 私聊伴随摄像头与共享屏幕信令（2026-12-29；2026-12-30 接入 LiveKit SFU 与 `direct-call-v1` 通话记录）
 
-仅双人私聊可用，服务端只在内存中保存状态，不新增数据表。`GET /api/conversations/{id}/media/state` 返回 `{roomId, participants, iceServers, signalCursor, transportMode}`；`POST /api/conversations/{id}/media/presence` 提交 `{sessionId, cameraOn, screenOn, audioOn, watching, forceTakeoverScreen?}`，每 10 秒续期，30 秒过期。对方正在共享屏幕时返回 HTTP 409。`POST /api/conversations/{id}/media/signal` 提交 `{fromSessionId, toMemberId, toSessionId?, kind, payload}`，`kind` 可为 `offer`、`answer`、`ice`、`reaction` 或 `bye`，`payload` 不超过 64KB。
+仅双人私聊可用，服务端只在内存中保存状态，不新增数据表与 Flyway 迁移。`GET /api/conversations/{id}/media/state` 返回 `{roomId, participants, iceServers, signalCursor, transportMode, callId?, startedAt?}`；`POST /api/conversations/{id}/media/presence` 提交 `{sessionId, cameraOn, screenOn, audioOn, watching, forceTakeoverScreen?}`，每 10 秒续期，30 秒过期。对方正在共享屏幕时返回 HTTP 409。`POST /api/conversations/{id}/media/signal` 提交 `{fromSessionId, toMemberId, toSessionId?, kind, payload}`，`kind` 可为 `offer`、`answer`、`ice`、`reaction` 或 `bye`，`payload` 不超过 64KB。
+
+### `direct-call-v1` 跨端通话记录协议与 SSE `state` 扩展（0 新表）
+
+- **SSE `direct-media` `state` 与 REST `/media/state` 扩展字段**：
+  - `callId`：当前双人私聊存在活跃通话时为唯一 UUID 字符串，无活跃通话时为 `null`（JSON 中省略，客户端统一归一化为 `null`），供前端按 `callId` 去重跨房间通知与绑定实时气泡。
+  - `startedAt`：当前活跃通话开始时间戳（UTC epoch 毫秒），无活跃通话时为 `null`（JSON 中省略）。
+- **消息流 `im_message.meta_json` 结构（复用既有 `meta_json` 列，输出于消息的 `meta` 字段）**：
+  ```json
+  {
+    "kind": "direct_call",
+    "version": 1,
+    "callId": "uuid",
+    "mode": "video | audio | screen",
+    "status": "active | ended | canceled",
+    "startedAt": 1798620000000,
+    "endedAt": 1798620846000,
+    "durationSec": 846,
+    "peerJoined": true,
+    "initiatorId": "memberId"
+  }
+  ```
+- **服务端单条消息原地更新生命周期（绝不刷屏）**：
+  1. 双人私聊从空闲首次进入活跃态（任意成员开启 `audioOn` / `cameraOn` / `screenOn`）时生成唯一 `callId` 与 `startedAt`，以发起人身份按 `nonce = "dcall-" + callId` 幂等写入 **1 条** `im_message`（兜底 `body` 为 `视频通话中` / `语音通话中` / `共享屏幕中`）并广播 `message_updated` SSE。
+  2. 同一 `callId` 内发生模式升级（优先级 `screen > video > audio`，关闭摄像头切回纯语音或仍有成员在线时**绝不降级**或误结束）或对方加入（`peerJoined = true`）时，原地更新同一条消息的 `meta_json` 与 `body` 并广播 `message_updated`。
+  3. 全员挂断或 `sweepExpired()` 心跳超时回收时，计算 `endedAt` 与 `durationSec`，原地定格同一条消息：
+     - 双方均曾加入（`peerJoined = true`）：`status = "ended"`，兜底 `body` 为 `通话时长 MM:SS`（若最高模式为 `screen` 则为 `共享屏幕 MM:SS`）；
+     - 仅发起人独自开启（`peerJoined = false`）且 `durationSec >= 5`：`status = "ended"`，兜底 `body` 为 `伴随视频 MM:SS` / `伴随语音 MM:SS` / `共享屏幕 MM:SS`；
+     - 仅发起人独自开启且 `durationSec < 5`：`status = "canceled"`，兜底 `body` 为 `已取消`。
+     并广播 `message_updated` 通知双端刷新消息气泡与会话列表预览。
 
 `transportMode` 取值为 `"livekit"` 或 `"p2p"`：当且仅当服务端配置 `wao.media.livekit.enabled=true` 且 `url`、`api-key`、`api-secret` 均非空时返回 `"livekit"`，否则默认返回 `"p2p"` 平滑回退旧 P2P 链路。无论哪种模式，均完整保留房间伴随状态广播、未入房顶栏轻提示（「对方正在共享屏幕 [查看]」）与空闲零 WebRTC 连接开销。
 

@@ -1835,6 +1835,7 @@ export const useConversations = defineStore('conversations', () => {
               onMessageUpdated: ({ roomId, seqs, action }) => {
                 if (scope !== currentScope()) return
                 if (action === 'deleted') return
+                clearInboxEtag(scope)
                 clearRoomMessageEtags(scope, roomId)
                 messageRefreshHint.value = { roomId, seqs, tick: ++messageHintTick }
               },

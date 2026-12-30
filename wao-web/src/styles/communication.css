@@ -222,6 +222,22 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.im-call-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--wao-dm-call-badge-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-dm-call-badge-bg);
+  color: var(--wao-dm-call-badge-text);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
 .im-status {
   display: inline-flex;
   align-items: center;
@@ -573,6 +589,12 @@
 .own .im-bubble {
   background: var(--wao-im-outgoing);
   border-color: var(--wao-cyber-bubble-border);
+}
+.im-bubble.im-bubble-call {
+  padding: 9px 13px;
+}
+.im-bubble.im-bubble-call-live {
+  box-shadow: var(--wao-dm-call-bubble-live-ring);
 }
 .im-message-located .im-bubble {
   background: var(--wao-primary-soft);

@@ -1018,6 +1018,42 @@ public class ConversationService {
         return seq;
     }
 
+    /**
+     * 以发起人身份写入 1 条 {@code direct-call-v1} 通话状态消息（按 {@code callId} 幂等，0 新表），
+     * 推进会话序号并通过 {@code message_updated} SSE 通知客户端立即刷新消息流。
+     */
+    public long createDirectCallMessage(String initiatorId, String room, String callId, String body, String metaJson) {
+        Access a = access(initiatorId, room, true);
+        String text = clean(body, 12000);
+        if (text.isEmpty()) text = "通话中";
+        String token = "dcall-" + callId;
+        Long existing = db.sent(room, initiatorId, token);
+        if (existing != null) return existing;
+        long seq = a.lastSeq() + 1;
+        db.insertWithMeta(room, seq, initiatorId, token, text, metaJson);
+        advance(room, seq);
+        clearTypingAfterCommit(room, initiatorId, a.selfChat());
+        events.publishEvent(new ConversationMessageUpdatedEvent(
+                room, List.of(seq), "direct_call", roomMutationVersion(room)));
+        return seq;
+    }
+
+    /**
+     * 原地更新同一条 {@code direct-call-v1} 通话消息的 {@code body} 与 {@code meta_json}，
+     * 递增 {@code revision} 并通过 {@code message_updated} SSE 广播原位刷新，不新增刷屏气泡。
+     */
+    public boolean updateDirectCallMessage(String initiatorId, String room, long seq, String body, String metaJson) {
+        db.lock(room);
+        String text = clean(body, 12000);
+        if (text.isEmpty()) text = "通话已结束";
+        int updated = db.updateMemberMessageBodyAndMeta(room, seq, initiatorId, text, metaJson);
+        if (updated != 1) return false;
+        touchRoom(room);
+        events.publishEvent(new ConversationMessageUpdatedEvent(
+                room, List.of(seq), "direct_call", roomMutationVersion(room)));
+        return true;
+    }
+
     public void sendTaskCommentMention(String sender, String recipient, String task, String sub, String comment) {
         if (sender.equals(recipient)) throw new BadRequestException("不能提醒自己");
         String room = create(sender, new Create(List.of(recipient), null, null));
