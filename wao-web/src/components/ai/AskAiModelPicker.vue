@@ -65,6 +65,15 @@ const catalogHealthLabel = computed(() => {
   return '暂不可达'
 })
 
+const staleNoticeText = computed(() => {
+  const raw = pool.catalog.value?.statusMessage?.trim()
+  if (!raw) return 'Orca 模型目录暂不可刷新，当前显示最近快照'
+  return raw.replace(
+    /^Orca 模型目录暂时无法刷新，当前展示最近可用快照/,
+    'Orca 模型目录暂不可刷新，当前显示最近快照',
+  )
+})
+
 function toggle() {
   if (props.disabled) return
   open.value = !open.value
@@ -150,7 +159,7 @@ watch(
       </div>
       <div v-else-if="pool.catalog.value?.stale" class="ask-model-notice" role="status">
         <i class="ri-time-line" aria-hidden="true" />
-        <span>{{ pool.catalog.value.statusMessage }}</span>
+        <span>{{ staleNoticeText }}</span>
       </div>
 
       <div class="ask-model-list" role="listbox" aria-label="可选模型列表">
@@ -246,8 +255,8 @@ watch(
 }
 
 .ask-model-picker-wrap > button.ask-model-trigger[type='button'].compact {
-  min-height: 26px;
-  padding: 1px 7px;
+  min-height: 28px;
+  padding: 2px var(--wao-space-1);
 }
 
 .ask-model-picker-wrap > button.ask-model-trigger[type='button']:hover:not(:disabled),
@@ -387,9 +396,16 @@ watch(
   margin-top: var(--wao-space-1);
   max-height: 440px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wao-line-strong) transparent;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+:global(html[data-theme='dark']) .ask-model-list,
+:global(html[data-wao-time='cyber']) .ask-model-list {
+  color-scheme: dark;
 }
 
 .ask-model-group {
