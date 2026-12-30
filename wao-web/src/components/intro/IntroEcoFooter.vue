@@ -215,7 +215,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="eco-site-footer-wrap">
-        <SiteFooter />
+        <SiteFooter show-copyright-on-mobile />
       </div>
     </div>
   </footer>

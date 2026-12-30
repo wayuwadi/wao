@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   BRAND_LOGO_URL,
   SHOWCASE_EXTRA_MM_LEAVES,
@@ -10,8 +10,38 @@ import {
   type ShowcaseTodoItem,
 } from '@/data/introLanding'
 
+interface MindmapTrunkPath {
+  id: number
+  cls: string
+  d: string
+  endX: number
+  endY: number
+}
+
 const activeIndex = ref(0)
 const tabRefs = ref<HTMLButtonElement[]>([])
+const tabsScrollRef = ref<HTMLDivElement | null>(null)
+const tabsFadeLeft = ref(false)
+const tabsFadeRight = ref(false)
+
+const mmStageRef = ref<HTMLDivElement | null>(null)
+const mmRootRef = ref<HTMLDivElement | null>(null)
+const mmNodeRefs = ref<Array<HTMLDivElement | null>>([null, null, null])
+const mmTrunk = reactive<{ width: number; height: number; paths: MindmapTrunkPath[] }>({
+  width: 720,
+  height: 240,
+  paths: [
+    { id: 0, cls: 'mm-curve-c1', d: 'M160 120 C190 120, 196 42, 224 42', endX: 224, endY: 42 },
+    { id: 1, cls: 'mm-curve-c2', d: 'M160 120 C190 120, 196 132, 224 132', endX: 224, endY: 132 },
+    { id: 2, cls: 'mm-curve-c3', d: 'M160 120 C190 120, 196 206, 224 206', endX: 224, endY: 206 },
+  ],
+})
+
+const LOOKUP_HISTORY_CHIPS = [
+  { word: 'announcement', note: '公告 · 已沉淀', drillable: true },
+  { word: 'rollback plan', note: '回滚方案', drillable: false },
+  { word: 'calm cadence', note: '克制节奏', drillable: false },
+] as const
 
 const state = reactive({
   todos: SHOWCASE_INITIAL_TODOS.map((item) => ({ ...item })) as ShowcaseTodoItem[],
@@ -35,6 +65,8 @@ const state = reactive({
 const feedbackText = ref('')
 let feedbackTimer: ReturnType<typeof setTimeout> | null = null
 let flashTimer: ReturnType<typeof setTimeout> | null = null
+let mmCurveRaf = 0
+let mmResizeObserver: ResizeObserver | null = null
 
 const currentScene = computed(() => SHOWCASE_SCENES[activeIndex.value] ?? SHOWCASE_SCENES[0]!)
 const activeSceneId = computed<ShowcaseSceneId>(() => currentScene.value.id)
@@ -45,6 +77,82 @@ function setTabRef(el: unknown, index: number) {
   if (el instanceof HTMLButtonElement) {
     tabRefs.value[index] = el
   }
+}
+
+function setMmNodeRef(el: unknown, index: number) {
+  mmNodeRefs.value[index] = el instanceof HTMLDivElement ? el : null
+}
+
+function syncTabsFade() {
+  const el = tabsScrollRef.value
+  if (!el) return
+  const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
+  if (maxScroll <= 4) {
+    tabsFadeLeft.value = false
+    tabsFadeRight.value = false
+    return
+  }
+  tabsFadeLeft.value = el.scrollLeft > 4
+  tabsFadeRight.value = el.scrollLeft < maxScroll - 4
+}
+
+function updateMindmapCurves() {
+  const stage = mmStageRef.value
+  const root = mmRootRef.value
+  if (!stage || !root) return
+
+  const stageRect = stage.getBoundingClientRect()
+  const rootRect = root.getBoundingClientRect()
+  if (stageRect.width <= 0 || stageRect.height <= 0 || rootRect.width <= 0) return
+
+  const sx = Number((rootRect.right - stageRect.left).toFixed(2))
+  const sy = Number((rootRect.top - stageRect.top + rootRect.height / 2).toFixed(2))
+  const classes = ['mm-curve-c1', 'mm-curve-c2', 'mm-curve-c3']
+  const nextPaths: MindmapTrunkPath[] = []
+
+  for (let i = 0; i < 3; i++) {
+    const node = mmNodeRefs.value[i]
+    if (!node) continue
+    const nodeRect = node.getBoundingClientRect()
+    if (nodeRect.width <= 0 || nodeRect.height <= 0) continue
+
+    const innerCtrl = node.querySelector<HTMLElement>('.mm-ctrl-in')
+    const ctrlRect = innerCtrl?.getBoundingClientRect()
+    const ex = Number(
+      (ctrlRect && ctrlRect.width > 0
+        ? ctrlRect.left - stageRect.left - 3
+        : nodeRect.left - stageRect.left - 2
+      ).toFixed(2),
+    )
+    const ey = Number((nodeRect.top - stageRect.top + nodeRect.height / 2).toFixed(2))
+    const dx = Math.max(16, ex - sx)
+    const cp1x = Number((sx + dx * 0.48).toFixed(2))
+    const cp2x = Number((ex - dx * 0.45).toFixed(2))
+
+    nextPaths.push({
+      id: i,
+      cls: classes[i] ?? 'mm-curve-c1',
+      d: `M${sx} ${sy} C${cp1x} ${sy}, ${cp2x} ${ey}, ${ex} ${ey}`,
+      endX: ex,
+      endY: ey,
+    })
+  }
+
+  if (nextPaths.length > 0) {
+    mmTrunk.width = Math.max(1, Math.round(stageRect.width))
+    mmTrunk.height = Math.max(1, Math.round(stageRect.height))
+    mmTrunk.paths = nextPaths
+  }
+}
+
+function scheduleMindmapCurveUpdate() {
+  nextTick(() => {
+    if (mmCurveRaf) cancelAnimationFrame(mmCurveRaf)
+    mmCurveRaf = requestAnimationFrame(() => {
+      mmCurveRaf = 0
+      updateMindmapCurves()
+    })
+  })
 }
 
 function showFeedback(message: string) {
@@ -63,6 +171,7 @@ function selectScene(index: number) {
   if (btn && typeof btn.scrollIntoView === 'function') {
     btn.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' })
   }
+  nextTick(syncTabsFade)
 }
 
 function onTabKeydown(event: KeyboardEvent, index: number) {
@@ -204,6 +313,14 @@ function saveWeReadToKb() {
   showFeedback('已收入知识库书摘')
 }
 
+function handleHistoryChipClick(word: string, drillable: boolean) {
+  if (drillable) {
+    drillLookupWord()
+  } else {
+    showFeedback(`已快速回看历史查词「${word}」`)
+  }
+}
+
 // Scene 05 interactions
 function syncToIphone(kind: 'quote' | 'orca-done' | 'todo') {
   state.syncCount += 1
@@ -231,16 +348,76 @@ function syncToIphone(kind: 'quote' | 'orca-done' | 'todo') {
   })
 }
 
+watch(
+  () => [
+    activeSceneId.value,
+    state.mmCollapsed,
+    state.mmLeaves.length,
+    state.mmBranch2Collapsed,
+  ],
+  () => {
+    if (activeSceneId.value === 'mindmap') {
+      scheduleMindmapCurveUpdate()
+    }
+  },
+)
+
+watch(mmStageRef, (stageEl) => {
+  if (mmResizeObserver) {
+    mmResizeObserver.disconnect()
+    mmResizeObserver = null
+  }
+  if (stageEl && typeof ResizeObserver !== 'undefined') {
+    mmResizeObserver = new ResizeObserver(() => updateMindmapCurves())
+    mmResizeObserver.observe(stageEl)
+  }
+  if (stageEl) {
+    scheduleMindmapCurveUpdate()
+  }
+})
+
+function onWindowResize() {
+  syncTabsFade()
+  if (activeSceneId.value === 'mindmap') {
+    scheduleMindmapCurveUpdate()
+  }
+}
+
+onMounted(() => {
+  syncTabsFade()
+  window.addEventListener('resize', onWindowResize, { passive: true })
+  if (activeSceneId.value === 'mindmap') {
+    scheduleMindmapCurveUpdate()
+  }
+})
+
 onBeforeUnmount(() => {
   if (feedbackTimer) clearTimeout(feedbackTimer)
   if (flashTimer) clearTimeout(flashTimer)
+  if (mmCurveRaf) cancelAnimationFrame(mmCurveRaf)
+  if (mmResizeObserver) {
+    mmResizeObserver.disconnect()
+    mmResizeObserver = null
+  }
+  window.removeEventListener('resize', onWindowResize)
 })
 </script>
 
 <template>
   <div class="showcase-root" data-testid="intro-live-showcase">
     <!-- Top Centered Pill Segmented Tab Bar -->
-    <div class="showcase-tabs-scroll" data-scroll-exempt="true">
+    <div
+      ref="tabsScrollRef"
+      class="showcase-tabs-scroll"
+      :class="{
+        'fade-left': tabsFadeLeft && !tabsFadeRight,
+        'fade-right': !tabsFadeLeft && tabsFadeRight,
+        'fade-both': tabsFadeLeft && tabsFadeRight,
+      }"
+      data-scroll-exempt="true"
+      data-testid="showcase-tabs-scroll"
+      @scroll.passive="syncTabsFade"
+    >
       <div
         class="showcase-tabs-bar"
         role="tablist"
@@ -567,30 +744,38 @@ onBeforeUnmount(() => {
                 <span class="pane-meta wao-mono">6 色彩虹曲线 · Tab / Enter</span>
               </div>
 
-              <div class="mm-canvas">
-                <div class="mm-stage">
-                  <!-- Root Topic -->
-                  <div class="mm-root-col">
-                    <div class="mm-root">云帆协作 Q4 复盘</div>
-                  </div>
-
-                  <!-- Rainbow SVG Bezier Curves connecting Root to 3 Primary Branches -->
+              <div class="mm-canvas" data-testid="mm-canvas">
+                <div ref="mmStageRef" class="mm-stage" data-testid="mm-stage">
+                  <!-- Dynamic DOM-measured Rainbow SVG Bezier Curves -->
                   <svg
                     class="mm-trunk-svg"
-                    viewBox="0 0 64 260"
+                    :viewBox="`0 0 ${mmTrunk.width} ${mmTrunk.height}`"
                     preserveAspectRatio="none"
                     aria-hidden="true"
+                    data-testid="mm-trunk-svg"
                   >
-                    <path class="mm-curve mm-curve-c1" d="M0 130 C28 130, 32 42, 64 42" />
-                    <path class="mm-curve mm-curve-c2" d="M0 130 C28 130, 34 142, 64 142" />
-                    <path class="mm-curve mm-curve-c3" d="M0 130 C28 130, 32 222, 64 222" />
+                    <path
+                      v-for="curve in mmTrunk.paths"
+                      :key="curve.id"
+                      class="mm-curve"
+                      :class="curve.cls"
+                      :d="curve.d"
+                      :data-curve-branch="curve.id"
+                      :data-end-x="curve.endX"
+                      :data-end-y="curve.endY"
+                    />
                   </svg>
+
+                  <!-- Root Topic -->
+                  <div class="mm-root-col">
+                    <div ref="mmRootRef" class="mm-root">云帆协作 Q4 复盘</div>
+                  </div>
 
                   <!-- 3 Rainbow Branches -->
                   <div class="mm-branches">
                     <!-- Interactive Primary Branch 1 -->
                     <div class="mm-branch mm-branch-c1">
-                      <div class="mm-node mm-node-c1">
+                      <div :ref="(el) => setMmNodeRef(el, 0)" class="mm-node mm-node-c1" data-testid="mm-node-0">
                         <button
                           type="button"
                           class="mm-ctrl mm-ctrl-in"
@@ -631,7 +816,7 @@ onBeforeUnmount(() => {
 
                     <!-- Primary Branch 2 -->
                     <div class="mm-branch mm-branch-c2">
-                      <div class="mm-node mm-node-c2">
+                      <div :ref="(el) => setMmNodeRef(el, 1)" class="mm-node mm-node-c2" data-testid="mm-node-1">
                         <button
                           type="button"
                           class="mm-ctrl mm-ctrl-in mm-ctrl-c2"
@@ -670,7 +855,7 @@ onBeforeUnmount(() => {
 
                     <!-- Primary Branch 3 -->
                     <div class="mm-branch mm-branch-c3">
-                      <div class="mm-node mm-node-c3">
+                      <div :ref="(el) => setMmNodeRef(el, 2)" class="mm-node mm-node-c3" data-testid="mm-node-2">
                         <span class="mm-node-label">多端接力与隐私</span>
                       </div>
                       <div class="mm-leaf-group">
@@ -754,6 +939,27 @@ onBeforeUnmount(() => {
                     <p class="lookup-ok">✓ 已从短语 0ms 无刷新下钻，点击左上角一键退回</p>
                   </div>
                 </div>
+
+                <div class="work-card lookup-history-card" data-testid="lookup-history-card">
+                  <div class="work-card-head">
+                    <span class="work-card-title">生词本与最近查词</span>
+                    <span class="capsule-tag wao-mono">10 层回退栈</span>
+                  </div>
+                  <div class="history-chips">
+                    <button
+                      v-for="item in LOOKUP_HISTORY_CHIPS"
+                      :key="item.word"
+                      type="button"
+                      class="history-chip"
+                      :class="{ active: item.drillable && state.lookupDrilled }"
+                      @click="handleHistoryChipClick(item.word, item.drillable)"
+                    >
+                      <span class="history-word wao-mono">{{ item.word }}</span>
+                      <span class="history-note">{{ item.note }}</span>
+                    </button>
+                  </div>
+                  <div class="book-meta">⌘⇧D 全局查词浮窗 · 查询记录自动归集个人生词本</div>
+                </div>
               </div>
 
               <div class="pane pane-right">
@@ -766,6 +972,9 @@ onBeforeUnmount(() => {
                   <div class="work-card-head">
                     <span class="work-card-title">《简约至上：交互式设计四策略》</span>
                     <span class="capsule-tag wao-mono">68%</span>
+                  </div>
+                  <div class="reading-bar-track" aria-hidden="true">
+                    <span class="reading-bar-fill reading-bar-68" />
                   </div>
                   <div class="book-meta">本周新增 6 条划线 · 陈禾书房</div>
                   <blockquote class="quote-box">
@@ -792,6 +1001,19 @@ onBeforeUnmount(() => {
                   <div v-if="state.wereadNotice" class="inline-notice" data-testid="weread-notice">
                     {{ state.wereadNotice }}
                   </div>
+                </div>
+
+                <div class="work-card book-secondary-card" data-testid="weread-secondary-card">
+                  <div class="work-card-head">
+                    <span class="work-card-title">《设计心理学》· 在读划线</span>
+                    <span class="capsule-tag wao-mono">42%</span>
+                  </div>
+                  <div class="reading-bar-track" aria-hidden="true">
+                    <span class="reading-bar-fill reading-bar-42" />
+                  </div>
+                  <blockquote class="quote-box">
+                    “好设计让复杂规则自然隐身于直觉交互背后。”
+                  </blockquote>
                 </div>
               </div>
             </div>
@@ -844,6 +1066,7 @@ onBeforeUnmount(() => {
             <div
               v-if="feedbackText"
               class="workspace-feedback"
+              :class="{ 'dock-shifted': hasPhoneOverlay }"
               role="status"
               aria-live="polite"
               data-testid="showcase-feedback"
@@ -852,7 +1075,7 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- Bottom Floating Micro-Dock -->
-            <div class="micro-dock" :class="{ 'dock-shifted': hasPhoneOverlay }">
+            <div class="micro-dock" :class="{ 'dock-shifted': hasPhoneOverlay }" data-testid="showcase-micro-dock">
               <template v-if="activeSceneId === 'cockpit'">
                 <button type="button" class="dock-chip accent" @click="toggleTodo(1)">
                   /todo 切换焦点待办
@@ -980,6 +1203,21 @@ onBeforeUnmount(() => {
   padding: 2px 2px 4px;
 }
 
+.showcase-tabs-scroll.fade-right {
+  -webkit-mask-image: var(--wao-intro-tabs-mask-right);
+  mask-image: var(--wao-intro-tabs-mask-right);
+}
+
+.showcase-tabs-scroll.fade-left {
+  -webkit-mask-image: var(--wao-intro-tabs-mask-left);
+  mask-image: var(--wao-intro-tabs-mask-left);
+}
+
+.showcase-tabs-scroll.fade-both {
+  -webkit-mask-image: var(--wao-intro-tabs-mask-both);
+  mask-image: var(--wao-intro-tabs-mask-both);
+}
+
 .showcase-tabs-scroll::-webkit-scrollbar {
   display: none;
 }
@@ -1046,7 +1284,7 @@ onBeforeUnmount(() => {
   font-size: var(--wao-intro-text-xs);
   color: var(--wao-intro-text-3);
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   gap: 7px;
   text-align: center;
@@ -1060,6 +1298,7 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--wao-intro-success);
   flex-shrink: 0;
+  margin-top: 6px;
 }
 
 /* Fixed-Height Stage Shell (0.0px vertical jump across all 5 tabs) */
@@ -1247,6 +1486,7 @@ onBeforeUnmount(() => {
 .pane-full {
   flex: 1;
   height: 100%;
+  padding: 16px 20px 102px;
 }
 
 .pane-cross {
@@ -1831,13 +2071,17 @@ onBeforeUnmount(() => {
 }
 
 .mm-stage {
+  position: relative;
   display: flex;
   align-items: center;
+  gap: 68px;
   width: 100%;
   max-width: 780px;
 }
 
 .mm-root-col {
+  position: relative;
+  z-index: 2;
   flex-shrink: 0;
 }
 
@@ -1853,10 +2097,13 @@ onBeforeUnmount(() => {
 }
 
 .mm-trunk-svg {
-  width: 64px;
-  height: 260px;
-  flex-shrink: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
   overflow: visible;
+  z-index: 1;
 }
 
 .mm-curve {
@@ -1878,11 +2125,13 @@ onBeforeUnmount(() => {
 }
 
 .mm-branches {
+  position: relative;
+  z-index: 2;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .mm-branch {
@@ -2088,10 +2337,10 @@ onBeforeUnmount(() => {
 }
 
 .lookup-body {
-  padding: 16px 15px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 8px;
 }
 
 .phrase-tokens {
@@ -2188,6 +2437,72 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.lookup-history-card,
+.book-secondary-card {
+  gap: 6px;
+  padding: 10px 13px;
+}
+
+.history-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.history-chip {
+  border: 1px solid var(--wao-intro-border-strong);
+  background: var(--wao-intro-win-bg);
+  color: var(--wao-intro-text);
+  border-radius: var(--wao-intro-radius-pill);
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--wao-intro-text-2xs);
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.history-chip:hover,
+.history-chip.active {
+  border-color: var(--wao-intro-brand-line);
+  background: var(--wao-intro-brand-soft);
+}
+
+.history-word {
+  color: var(--wao-intro-brand-text);
+  font-weight: 600;
+}
+
+.history-note {
+  color: var(--wao-intro-text-2);
+}
+
+.reading-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--wao-intro-radius-pill);
+  background: var(--wao-intro-surface-2);
+  overflow: hidden;
+}
+
+.reading-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--wao-intro-radius-pill);
+  background: var(--wao-intro-brand);
+}
+
+.reading-bar-68 {
+  width: 68%;
+}
+
+.reading-bar-42 {
+  width: 42%;
+}
+
 /* Scene 05: Multi-device Sync */
 .platform-list {
   margin: 0;
@@ -2204,7 +2519,7 @@ onBeforeUnmount(() => {
 .workspace-feedback {
   position: absolute;
   left: 50%;
-  bottom: 58px;
+  bottom: 56px;
   transform: translateX(-50%);
   z-index: 6;
   padding: 5px 13px;
@@ -2213,12 +2528,18 @@ onBeforeUnmount(() => {
   color: var(--wao-intro-toast-fg);
   border: 1px solid var(--wao-intro-toast-border);
   box-shadow: var(--wao-intro-shadow-toast);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   font-size: var(--wao-intro-text-2xs);
   font-weight: 600;
   white-space: nowrap;
   max-width: calc(100% - 24px);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.workspace-feedback.dock-shifted {
+  left: 41%;
 }
 
 .micro-dock {
@@ -2539,9 +2860,15 @@ onBeforeUnmount(() => {
     white-space: normal;
   }
 
+  .workspace-feedback,
+  .workspace-feedback.dock-shifted,
   .micro-dock,
   .micro-dock.dock-shifted {
     left: 50%;
+  }
+
+  .micro-dock,
+  .micro-dock.dock-shifted {
     flex-wrap: wrap;
     justify-content: center;
   }
@@ -2564,6 +2891,14 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 640px) {
+  .showcase-tabs-scroll {
+    padding: 2px 14px 4px;
+  }
+
+  .showcase-pilot-hint {
+    text-align: left;
+  }
+
   .mac-meta {
     display: none;
   }

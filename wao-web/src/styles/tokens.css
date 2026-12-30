@@ -2060,6 +2060,25 @@ html[data-theme='dark'][data-wao-time='cyber'],
     #000000 calc(100% - 76px),
     transparent 100%
   );
+  --wao-intro-tabs-mask-right: linear-gradient(
+    to right,
+    #000000 0%,
+    #000000 calc(100% - 26px),
+    transparent 100%
+  );
+  --wao-intro-tabs-mask-left: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 26px,
+    #000000 100%
+  );
+  --wao-intro-tabs-mask-both: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 24px,
+    #000000 calc(100% - 24px),
+    transparent 100%
+  );
 
   /* 遮罩与阴影 */
   --wao-intro-mask: rgba(3, 6, 14, 0.74);
@@ -2340,10 +2359,12 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-win-pane-right: #f9fbff;
   --wao-intro-dock-bg: rgba(255, 255, 255, 0.94);
   --wao-intro-shadow-dock: 0 10px 26px rgba(15, 23, 42, 0.12);
-  --wao-intro-toast-bg: #0f172a;
-  --wao-intro-toast-fg: #f8fafc;
-  --wao-intro-toast-border: rgba(15, 23, 42, 0.16);
-  --wao-intro-shadow-toast: 0 10px 24px rgba(15, 23, 42, 0.18);
+  --wao-intro-toast-bg: rgba(255, 255, 255, 0.92);
+  --wao-intro-toast-fg: #0f2942;
+  --wao-intro-toast-border: rgba(37, 99, 235, 0.24);
+  --wao-intro-shadow-toast:
+    0 8px 24px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --wao-intro-check-fg: #ffffff;
   --wao-intro-code-inline-bg: rgba(37, 99, 235, 0.1);
   --wao-intro-code-inline-fg: #1d4ed8;

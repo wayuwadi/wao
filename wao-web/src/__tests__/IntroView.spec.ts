@@ -5,6 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { useSessionStore } from '@/stores/session'
 import { INTRO_THEME_STORAGE_KEY } from '@/data/introLanding'
 import type { AuthSession } from '@/api/auth'
+import SiteFooter from '@/components/SiteFooter.vue'
 import IntroView from '@/views/IntroView.vue'
 
 vi.mock('@/api/system', () => ({
@@ -238,9 +239,10 @@ describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页
     await wrapper.get('[data-testid="chat-pip-min"]').trigger('click')
     expect(wrapper.get('[data-testid="chat-pip-float"]').classes()).not.toContain('minimized')
 
-    // Scene 03: Xmind frameless mindmap collapse/count badge & add leaf
+    // Scene 03: Xmind frameless mindmap collapse/count badge, add leaf, and dynamic SVG trunk
     await wrapper.get('[data-testid="showcase-tab-mindmap"]').trigger('click')
     expect(wrapper.find('[data-testid="scene-mindmap"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="mm-trunk-svg"] path')).toHaveLength(3)
     expect(wrapper.findAll('[data-testid="mm-leaves-list"] .mm-leaf-item')).toHaveLength(3)
     await wrapper.get('[data-testid="mm-add-btn"]').trigger('click')
     expect(wrapper.findAll('[data-testid="mm-leaves-list"] .mm-leaf-item')).toHaveLength(4)
@@ -249,10 +251,14 @@ describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页
     expect(wrapper.get('[data-testid="mm-add-btn"]').text()).toBe('4')
     await wrapper.get('[data-testid="mm-add-btn"]').trigger('click')
     expect(wrapper.findAll('[data-testid="mm-leaves-list"] .mm-leaf-item')).toHaveLength(4)
+    await wrapper.get('[data-testid="mm-branch2-collapse-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="mm-branch2-count-btn"]').text()).toBe('2')
 
-    // Scene 04: Phrase drill-down 0ms & back + WeRead share feedback
+    // Scene 04: Phrase drill-down 0ms & back + history chips + WeRead cards & share feedback
     await wrapper.get('[data-testid="showcase-tab-lookup-weread"]').trigger('click')
     expect(wrapper.find('[data-testid="lookup-phrase-view"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="lookup-history-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="weread-secondary-card"]').exists()).toBe(true)
     await wrapper.get('[data-testid="lookup-word-announcement"]').trigger('click')
     expect(wrapper.find('[data-testid="lookup-word-view"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="lookup-back-btn"]').text()).toContain('See announcement')
@@ -261,18 +267,62 @@ describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页
     await wrapper.get('[data-testid="weread-share-quote"]').trigger('click')
     expect(wrapper.get('[data-testid="weread-notice"]').text()).toContain('金句卡已分享')
 
-    // Scene 05: Multi-device Run anywhere + iPhone live sync
+    // Scene 05: Multi-device Run anywhere + iPhone live sync + coaxial feedback/dock shift
     await wrapper.get('[data-testid="showcase-tab-cross-device"]').trigger('click')
     expect(wrapper.get('[data-testid="showcase-stage-shell"]').classes()).toContain('has-phone')
     expect(wrapper.get('[data-testid="showcase-iphone-overlay"]').attributes('aria-hidden')).toBe('false')
     await wrapper.get('[data-testid="sync-quote-btn"]').trigger('click')
     expect(wrapper.get('[data-testid="iphone-live-slot"]').text()).toContain('新读书金句卡')
+    expect(wrapper.get('[data-testid="showcase-feedback"]').classes()).toContain('dock-shifted')
+    expect(wrapper.get('[data-testid="showcase-micro-dock"]').classes()).toContain('dock-shifted')
     await wrapper.get('[data-testid="sync-done-btn"]').trigger('click')
     expect(wrapper.get('[data-testid="iphone-live-slot"]').text()).toContain('Orca Done')
 
     // Keyboard ArrowLeft moves back to Scene 04
     await wrapper.get('[data-testid="showcase-tab-cross-device"]').trigger('keydown', { key: 'ArrowLeft' })
     expect(wrapper.find('[data-testid="scene-lookup-weread"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="showcase-feedback"]').classes()).not.toContain('dock-shifted')
+    wrapper.unmount()
+  })
+
+  it('SiteFooter 默认移动端保持工作区紧凑模式，开启 showCopyrightOnMobile 仅在官网居中完整显示版权信息', async () => {
+    mockMatchMedia({ '(max-width: 760px)': true, '(pointer: coarse)': true })
+
+    const workspaceFooter = mount(SiteFooter)
+    await flushPromises()
+    expect(workspaceFooter.text()).toContain('浏览器使用')
+    expect(workspaceFooter.text()).not.toContain('©')
+    expect(workspaceFooter.get('footer').classes()).not.toContain('mobile-centered-copyright')
+    workspaceFooter.unmount()
+
+    const introFooter = mount(SiteFooter, {
+      props: { showCopyrightOnMobile: true },
+    })
+    await flushPromises()
+    expect(introFooter.text()).toContain('浏览器使用')
+    expect(introFooter.text()).toContain('©')
+    expect(introFooter.text()).toContain('WAO')
+    expect(introFooter.get('footer').classes()).toContain('mobile-centered-copyright')
+    introFooter.unmount()
+  })
+
+  it('移动端 Tab 条溢出时动态切换左右渐隐遮罩类名，避免文字硬切', async () => {
+    const wrapper = await mountIntro(false)
+    const scrollEl = wrapper.get('[data-testid="showcase-tabs-scroll"]').element as HTMLDivElement
+    Object.defineProperty(scrollEl, 'scrollWidth', { configurable: true, value: 780 })
+    Object.defineProperty(scrollEl, 'clientWidth', { configurable: true, value: 350 })
+
+    scrollEl.scrollLeft = 0
+    await wrapper.get('[data-testid="showcase-tabs-scroll"]').trigger('scroll')
+    expect(wrapper.get('[data-testid="showcase-tabs-scroll"]').classes()).toContain('fade-right')
+
+    scrollEl.scrollLeft = 180
+    await wrapper.get('[data-testid="showcase-tabs-scroll"]').trigger('scroll')
+    expect(wrapper.get('[data-testid="showcase-tabs-scroll"]').classes()).toContain('fade-both')
+
+    scrollEl.scrollLeft = 430
+    await wrapper.get('[data-testid="showcase-tabs-scroll"]').trigger('scroll')
+    expect(wrapper.get('[data-testid="showcase-tabs-scroll"]').classes()).toContain('fade-left')
     wrapper.unmount()
   })
 

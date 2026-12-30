@@ -12,11 +12,14 @@ const props = defineProps<{
   showBrand?: boolean
   /** 任务工作区的手机页脚只保留浏览器入口与备案链接。 */
   compactMobile?: boolean
+  /** 公开官网在移动端居中完整保留版权信息，不影响工作区既有紧凑页脚。 */
+  showCopyrightOnMobile?: boolean
 }>()
 // Both packaged clients install the bridge before the shared app starts.
 const showSiteFooter = !desktopHost()
 const isMobile = useIsMobile()
 const compact = computed(() => isMobile.value)
+const showMobileCopyright = computed(() => !compact.value || Boolean(props.showCopyrightOnMobile))
 
 const site = ref<SiteInfo | null>(null)
 
@@ -34,13 +37,18 @@ onMounted(async () => {
   <footer
     v-if="showSiteFooter"
     class="site-footer"
-    :class="{ 'reserve-mobile-actions': reserveMobileActions, 'has-brand': showBrand && !compact, 'compact-mobile': compact }"
+    :class="{
+      'reserve-mobile-actions': reserveMobileActions,
+      'has-brand': showBrand && !compact,
+      'compact-mobile': compact,
+      'mobile-centered-copyright': compact && showCopyrightOnMobile,
+    }"
     aria-label="网站备案信息"
   >
     <div class="footer-info">
       <a href="/download">浏览器使用</a>
-      <span v-if="!compact" class="separator">·</span>
-      <span v-if="!compact">© {{ new Date().getFullYear() }} {{ site?.siteName ?? 'WAO' }}</span>
+      <span v-if="showMobileCopyright" class="separator">·</span>
+      <span v-if="showMobileCopyright">© {{ new Date().getFullYear() }} {{ site?.siteName ?? 'WAO' }}</span>
       <span v-if="!compact && site?.description" class="separator">·</span>
       <span v-if="!compact && site?.description">{{ site?.description }}</span>
       <span v-if="site?.icpNumber" class="separator">·</span>
@@ -119,6 +127,15 @@ onMounted(async () => {
   }
   .site-footer.compact-mobile.reserve-mobile-actions {
     padding-right: 72px;
+  }
+  .site-footer.mobile-centered-copyright {
+    justify-content: center;
+    text-align: center;
+  }
+  .site-footer.mobile-centered-copyright .footer-info {
+    justify-content: center;
+    flex-wrap: wrap;
+    overflow: visible;
   }
 }
 </style>
