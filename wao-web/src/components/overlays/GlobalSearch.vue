@@ -10,8 +10,17 @@ import { useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
 import { useNavStore } from '@/stores/nav'
+import { useWeReadStore } from '@/stores/weread'
 import { useViewportQuery } from '@/composables/viewport'
 import { useAutoEvolve } from '@/composables/useAutoEvolve'
+import { useGlobalSearchSources } from '@/composables/useGlobalSearchSources'
+import {
+  buildGlobalSearchCommands,
+  filterGlobalSearchCommands,
+  isCommandQuery,
+  splitHighlightSegments,
+  stripCommandPrefix,
+} from '@/utils/globalSearchCommands'
 import {
   NAVIGATION_CATALOG,
   functionDescription,
@@ -20,7 +29,30 @@ import {
 } from '@/config/navigationCatalog'
 import { externalAppItemId, type NavItemId } from '@/config/nav'
 
-type SearchScope = 'all' | 'functions' | 'projects' | 'tasks' | 'notes' | 'docs' | 'files'
+type SearchScope =
+  | 'all'
+  | 'functions'
+  | 'chat'
+  | 'todo'
+  | 'notes'
+  | 'docs'
+  | 'voice'
+  | 'weread'
+  | 'lookup'
+
+type GroupKind =
+  | 'commands'
+  | 'functions'
+  | 'chat'
+  | 'projects'
+  | 'tasks'
+  | 'notes'
+  | 'docs'
+  | 'files'
+  | 'voice'
+  | 'weread'
+  | 'lookup'
+
 type HitSnippet = { before: string; match: string; after: string }
 
 interface ScopeOption {
@@ -34,13 +66,18 @@ interface SearchItem {
   iconColor: string
   title: string
   summary?: string
+  previewText?: string
+  locationPath: string
+  moduleLabel: string
   badge: string
   snippet?: HitSnippet
+  isCommand?: boolean
   go: () => void
 }
 
 interface SearchGroup {
-  kind: Exclude<SearchScope, 'all'>
+  kind: GroupKind
+  scope: Exclude<SearchScope, 'all'> | 'commands'
   label: string
   total: number
   remaining: number
@@ -50,34 +87,43 @@ interface SearchGroup {
 const SCOPE_OPTIONS: ScopeOption[] = [
   { value: 'all', label: '全部' },
   { value: 'functions', label: '功能' },
-  { value: 'projects', label: '项目' },
-  { value: 'tasks', label: '任务' },
+  { value: 'chat', label: '聊天' },
+  { value: 'todo', label: '待办' },
   { value: 'notes', label: '小记' },
-  { value: 'docs', label: '文档正文' },
-  { value: 'files', label: '文件' },
+  { value: 'docs', label: '文档' },
+  { value: 'voice', label: '录音' },
+  { value: 'weread', label: '书房' },
+  { value: 'lookup', label: '查词' },
 ]
 
 const nav = useNavStore()
 const data = useDataStore()
 const ui = useUiStore()
+const weRead = useWeReadStore()
 const router = useRouter()
 
 const q = ref('')
 // 手机宽度下输入框放不下长占位符，缩短后避免被硬裁成半个汉字。
 const compactViewport = useViewportQuery('(max-width: 650px)')
 const composing = ref(false)
-const filtersOpen = ref(false)
 const scope = ref<SearchScope>('all')
 const documentLimit = ref(50)
-const expandedGroups = ref<Partial<Record<Exclude<SearchScope, 'all'>, boolean>>>({})
+const expandedGroups = ref<Partial<Record<GroupKind, boolean>>>({})
 const cache = useSearchDocumentsStore()
 const { state: documentState } = storeToRefs(cache)
 const panel = ref<HTMLElement>()
 const inputEl = ref<HTMLInputElement | null>(null)
 const activeResult = ref(0)
 
-const activeScopeLabel = computed(
-  () => SCOPE_OPTIONS.find((item) => item.value === scope.value)?.label ?? '全部',
+const commandMode = computed(() => isCommandQuery(q.value))
+const commandQuery = computed(() => stripCommandPrefix(q.value))
+const highlightKeyword = computed(() =>
+  commandMode.value ? commandQuery.value : q.value.trim(),
+)
+
+const { chatMatches, voiceMatches, wereadMatches, lookupMatches } = useGlobalSearchSources(
+  q,
+  commandMode,
 )
 
 function loadDocuments() {
@@ -98,7 +144,6 @@ watch(
   () => {
     q.value = ''
     scope.value = 'all'
-    filtersOpen.value = false
     expandedGroups.value = {}
     void cache.load()
   },
@@ -106,13 +151,13 @@ watch(
 )
 
 const matchedDocuments = computed(() => {
-  const query = q.value.trim()
+  const query = commandMode.value ? '' : q.value.trim()
   return cache.documents.flatMap(({ doc, kb, text }) => {
     const titleHit = contentHit(doc.title, query, 18)
-    const bodyHit = contentHit(text, query, 18)
+    const bodyHit = contentHit(text, query, 24)
     if (query && !titleHit && !bodyHit) return []
     const field = titleHit ? '标题' : '正文'
-    return [{ doc, kb, hit: compactSnippet(bodyHit || titleHit), field }]
+    return [{ doc, kb, text, hit: compactSnippet(bodyHit || titleHit), field }]
   })
 })
 
@@ -150,6 +195,7 @@ const taskEntries = computed(() =>
         subId: undefined as string | undefined,
         summary: task.status,
         badge: project,
+        locationPath: `待办 › ${project}`,
         icon: 'ri-checkbox-line',
       },
       ...(task.subs ?? [])
@@ -162,6 +208,7 @@ const taskEntries = computed(() =>
           subId: sub.id,
           summary: task.title,
           badge: `子任务 · ${project}`,
+          locationPath: `待办 › ${project} › ${task.title}`,
           icon: 'ri-node-tree',
         })),
     ]
@@ -173,6 +220,7 @@ function matchesVoiceRecordings(query: string) {
   if (kw.length < 2) return false
   return ['录音纪要', '录音', 'voice recordings'].some((word) => word.includes(kw))
 }
+
 function matchesAutoEvolve(query: string) {
   const kw = query.trim().toLowerCase()
   if (!kw) return false
@@ -180,15 +228,63 @@ function matchesAutoEvolve(query: string) {
     word.includes(kw),
   )
 }
-function groupLimit(kind: Exclude<SearchScope, 'all'>) {
+
+function groupLimit(kind: GroupKind) {
   if (!q.value.trim() && scope.value === 'all' && !expandedGroups.value[kind]) return 4
   return documentLimit.value
 }
 
-const rawGroups = computed(() => {
-  const kw = q.value.trim().toLowerCase()
-  const gs: Array<{ kind: Exclude<SearchScope, 'all'>; label: string; total: number; remaining: number; items: SearchItem[] }> = []
+const allSearchGroups = computed<
+  Array<{
+    kind: GroupKind
+    scope: Exclude<SearchScope, 'all'> | 'commands'
+    label: string
+    total: number
+    remaining: number
+    items: SearchItem[]
+  }>
+>(() => {
+  if (commandMode.value) {
+    const commands = filterGlobalSearchCommands(
+      buildGlobalSearchCommands({ router, close }),
+      q.value,
+    )
+    if (!commands.length) return []
+    return [
+      {
+        kind: 'commands',
+        scope: 'commands',
+        label: '快捷指令',
+        total: commands.length,
+        remaining: 0,
+        items: commands.map<SearchItem>((cmd) => ({
+          key: cmd.id,
+          icon: cmd.icon,
+          iconColor: cmd.iconColor,
+          title: cmd.title,
+          summary: cmd.description,
+          previewText: cmd.description,
+          locationPath: cmd.locationPath,
+          moduleLabel: cmd.category,
+          badge: cmd.badge || cmd.category,
+          isCommand: true,
+          go: cmd.execute,
+        })),
+      },
+    ]
+  }
 
+  const kw = q.value.trim().toLowerCase()
+  const gs: Array<{
+    kind: GroupKind
+    scope: Exclude<SearchScope, 'all'>
+    label: string
+    total: number
+    remaining: number
+    items: SearchItem[]
+  }> = []
+
+  // 1) 功能与应用
   const functionIds: NavItemId[] = [
     ...NAVIGATION_CATALOG.flatMap((section) => section.items.map((item) => item.id)),
     'navigation',
@@ -198,20 +294,26 @@ const rawGroups = computed(() => {
     .filter((id) => matchesFunction(id, nav.itemMeta(id)?.label ?? id, q.value))
     .map<SearchItem>((id) => {
       const meta = nav.itemMeta(id)!
+      const title =
+        id === 'navigation'
+          ? '全部功能'
+          : id === 'workspaces' && meta.label === '工作台'
+            ? '链接空间'
+            : meta.label
+      const summary =
+        functionDescription(id) ??
+        (id.startsWith('external:') ? '打开接入的外部应用。' : '查找 WAO 的全部功能。')
+      const badge = nav.layoutLoaded ? menuLocation(id, nav.currentLayout()) : '功能'
       return {
         key: `fn:${id}`,
         icon: meta.icon,
         iconColor: 'var(--wao-primary)',
-        title:
-          id === 'navigation'
-            ? '全部功能'
-            : id === 'workspaces' && meta.label === '工作台'
-              ? '链接空间'
-              : meta.label,
-        summary:
-          functionDescription(id) ??
-          (id.startsWith('external:') ? '打开接入的外部应用。' : '查找 WAO 的全部功能。'),
-        badge: nav.layoutLoaded ? menuLocation(id, nav.currentLayout()) : '功能',
+        title,
+        summary,
+        previewText: summary,
+        locationPath: `功能 › ${badge}`,
+        moduleLabel: '功能与应用',
+        badge,
         go: () => {
           close()
           if (meta.openMode === 'NEW_PAGE')
@@ -224,7 +326,7 @@ const rawGroups = computed(() => {
         },
       }
     })
-  // 录音纪要是知识库下的分区，没有独立菜单项，这里补一个直达入口。
+
   const voiceFunctions: SearchItem[] = matchesVoiceRecordings(q.value)
     ? [
         {
@@ -233,6 +335,9 @@ const rawGroups = computed(() => {
           iconColor: 'var(--wao-primary)',
           title: '录音纪要',
           summary: '查看微信输入法同步来的录音总结与原文。',
+          previewText: '查看微信输入法同步来的录音总结与原文。',
+          locationPath: '知识库 › 录音纪要',
+          moduleLabel: '功能与应用',
           badge: '知识库',
           go: () => {
             close()
@@ -241,6 +346,7 @@ const rawGroups = computed(() => {
         },
       ]
     : []
+
   const autoEvolveFunctions: SearchItem[] = matchesAutoEvolve(q.value)
     ? [
         {
@@ -249,6 +355,9 @@ const rawGroups = computed(() => {
           iconColor: 'var(--wao-primary)',
           title: '自进化（Auto-Evolve）',
           summary: '在额度盈余窗口内自动编排个人域 WAO 持续深化迭代，支持一键急停。',
+          previewText: '在额度盈余窗口内自动编排个人域 WAO 持续深化迭代，支持一键急停。',
+          locationPath: 'Orca 中心 › 自进化',
+          moduleLabel: '功能与应用',
           badge: 'Orca 中心',
           go: () => {
             close()
@@ -257,11 +366,13 @@ const rawGroups = computed(() => {
         },
       ]
     : []
+
   const allFunctions = [...autoEvolveFunctions, ...navFunctions, ...voiceFunctions]
   if (allFunctions.length) {
     const items = allFunctions.slice(0, groupLimit('functions'))
     gs.push({
       kind: 'functions',
+      scope: 'functions',
       label: '功能与应用',
       total: allFunctions.length,
       remaining: Math.max(0, allFunctions.length - items.length),
@@ -269,27 +380,69 @@ const rawGroups = computed(() => {
     })
   }
 
-  const allProjects = data.projects
-    .filter((p) => !kw || p.name.toLowerCase().includes(kw) || p.goal.toLowerCase().includes(kw))
-    .map<SearchItem>((p) => ({
-      key: `project:${p.id}`,
-      icon: 'ri-stack-line',
-      iconColor: data.areaColor(p.area) || 'var(--wao-primary)',
-      title: p.name,
-      summary:
-        data.taskLoadState === 'loaded'
-          ? projectCompletionLabel(data.tasksByProject(p.id))
-          : '任务计数尚未读取',
-      badge: '项目',
+  // 2) 聊天会话与消息
+  if (chatMatches.value.length) {
+    const allChat = chatMatches.value.map<SearchItem>((entry) => ({
+      key: entry.key,
+      icon: entry.seq ? 'ri-chat-3-line' : 'ri-discuss-line',
+      iconColor: 'var(--wao-primary)',
+      title: entry.roomTitle,
+      summary: entry.summary,
+      previewText: entry.summary,
+      locationPath: entry.locationPath,
+      moduleLabel: '聊天',
+      badge: entry.badge,
+      snippet: entry.snippet,
       go: () => {
         close()
-        void router.push(`/projects/${p.id}`)
+        void router.push({
+          path: '/communication',
+          query: entry.seq
+            ? { room: entry.roomId, message: String(entry.seq) }
+            : { room: entry.roomId },
+        })
       },
     }))
+    const items = allChat.slice(0, groupLimit('chat'))
+    gs.push({
+      kind: 'chat',
+      scope: 'chat',
+      label: '聊天',
+      total: allChat.length,
+      remaining: Math.max(0, allChat.length - items.length),
+      items,
+    })
+  }
+
+  // 3) 待办（项目 + 任务与子任务）
+  const allProjects = data.projects
+    .filter((p) => !kw || p.name.toLowerCase().includes(kw) || p.goal.toLowerCase().includes(kw))
+    .map<SearchItem>((p) => {
+      const summary =
+        data.taskLoadState === 'loaded'
+          ? projectCompletionLabel(data.tasksByProject(p.id))
+          : '任务计数尚未读取'
+      return {
+        key: `project:${p.id}`,
+        icon: 'ri-stack-line',
+        iconColor: data.areaColor(p.area) || 'var(--wao-primary)',
+        title: p.name,
+        summary,
+        previewText: p.goal || summary,
+        locationPath: `待办 › 项目 › ${p.name}`,
+        moduleLabel: '待办 · 项目',
+        badge: '项目',
+        go: () => {
+          close()
+          void router.push(`/projects/${p.id}`)
+        },
+      }
+    })
   if (allProjects.length) {
     const items = allProjects.slice(0, groupLimit('projects'))
     gs.push({
       kind: 'projects',
+      scope: 'todo',
       label: '项目',
       total: allProjects.length,
       remaining: Math.max(0, allProjects.length - items.length),
@@ -300,7 +453,7 @@ const rawGroups = computed(() => {
   if (kw) {
     const allTasks = taskEntries.value.flatMap<SearchItem>((entry) => {
       const titleHit = contentHit(entry.title, q.value, 18)
-      const bodyHit = contentHit(entry.body, q.value, 18)
+      const bodyHit = contentHit(entry.body, q.value, 24)
       if (!titleHit && !bodyHit) return []
       return [
         {
@@ -309,6 +462,9 @@ const rawGroups = computed(() => {
           iconColor: 'var(--wao-primary-text)',
           title: entry.title,
           summary: entry.summary,
+          previewText: entry.body || entry.summary,
+          locationPath: entry.locationPath,
+          moduleLabel: '待办',
           badge: entry.badge,
           snippet: compactSnippet(bodyHit),
           go: () => {
@@ -322,6 +478,7 @@ const rawGroups = computed(() => {
       const items = allTasks.slice(0, groupLimit('tasks'))
       gs.push({
         kind: 'tasks',
+        scope: 'todo',
         label: '任务与子任务',
         total: allTasks.length,
         remaining: Math.max(0, allTasks.length - items.length),
@@ -330,13 +487,17 @@ const rawGroups = computed(() => {
     }
   }
 
+  // 4) 小记
   if (noteMatches.value.length) {
-    const allNotes = noteMatches.value.map<SearchItem>(({ doc, kb, hit, field }) => ({
+    const allNotes = noteMatches.value.map<SearchItem>(({ doc, text, hit, field }) => ({
       key: `note:${doc.id}`,
       icon: 'ri-sticky-note-line',
       iconColor: 'var(--wao-primary-text)',
       title: doc.title,
       summary: kw ? undefined : '最近更新',
+      previewText: text ? text.slice(0, 180) : '暂无正文预览',
+      locationPath: '小记',
+      moduleLabel: '小记',
       badge: kw ? `小记 · ${field}命中` : '小记',
       snippet: kw ? hit : undefined,
       go: () => {
@@ -355,6 +516,7 @@ const rawGroups = computed(() => {
     const items = allNotes.slice(0, groupLimit('notes'))
     gs.push({
       kind: 'notes',
+      scope: 'notes',
       label: '小记',
       total: allNotes.length,
       remaining: Math.max(0, allNotes.length - items.length),
@@ -362,13 +524,17 @@ const rawGroups = computed(() => {
     })
   }
 
+  // 5) 文档正文与文件
   if (docMatches.value.length) {
-    const allDocs = docMatches.value.map<SearchItem>(({ doc, kb, hit, field }) => ({
+    const allDocs = docMatches.value.map<SearchItem>(({ doc, kb, text, hit, field }) => ({
       key: `doc:${doc.id}`,
       icon: 'ri-file-text-line',
       iconColor: 'var(--wao-primary-text)',
       title: doc.title,
       summary: kw ? undefined : '最近更新',
+      previewText: text ? text.slice(0, 180) : '暂无正文预览',
+      locationPath: `知识库 › ${kb.name}`,
+      moduleLabel: '文档',
       badge: kw ? `${kb.name} · ${field}命中` : kb.name,
       snippet: kw ? hit : undefined,
       go: () => {
@@ -387,6 +553,7 @@ const rawGroups = computed(() => {
     const items = allDocs.slice(0, groupLimit('docs'))
     gs.push({
       kind: 'docs',
+      scope: 'docs',
       label: '文档正文',
       total: allDocs.length,
       remaining: Math.max(0, allDocs.length - items.length),
@@ -399,12 +566,17 @@ const rawGroups = computed(() => {
       .filter((file) => contentHit(`${fileDisplayName(file)} ${file.name}`, q.value))
       .map<SearchItem>((file) => {
         const displayName = fileDisplayName(file)
+        const summary =
+          file.name && file.name !== displayName ? `${file.name} · ${file.size}` : file.size
         return {
           key: `file:${file.id}`,
           icon: file.icon || 'ri-file-line',
           iconColor: 'var(--wao-primary-text)',
           title: displayName,
-          summary: file.name && file.name !== displayName ? `${file.name} · ${file.size}` : file.size,
+          summary,
+          previewText: summary || '文件库资源',
+          locationPath: `文件库 › ${displayName}`,
+          moduleLabel: '文档 · 文件',
           badge: '文件',
           go: () => {
             close()
@@ -419,6 +591,7 @@ const rawGroups = computed(() => {
       const items = allFiles.slice(0, groupLimit('files'))
       gs.push({
         kind: 'files',
+        scope: 'docs',
         label: '文件',
         total: allFiles.length,
         remaining: Math.max(0, allFiles.length - items.length),
@@ -427,18 +600,132 @@ const rawGroups = computed(() => {
     }
   }
 
-  return gs.filter((group) => scope.value === 'all' || group.kind === scope.value)
+  // 6) 录音纪要
+  if (voiceMatches.value.length) {
+    const allVoice = voiceMatches.value.map<SearchItem>((rec) => ({
+      key: rec.key,
+      icon: 'ri-mic-line',
+      iconColor: 'var(--wao-primary-text)',
+      title: rec.title,
+      summary: rec.summary,
+      previewText: rec.summary,
+      locationPath: rec.locationPath,
+      moduleLabel: '录音纪要',
+      badge: rec.badge,
+      snippet: rec.snippet,
+      go: () => {
+        close()
+        void router.push({ path: '/voice-recordings', query: { id: rec.id } })
+      },
+    }))
+    const items = allVoice.slice(0, groupLimit('voice'))
+    gs.push({
+      kind: 'voice',
+      scope: 'voice',
+      label: '录音纪要',
+      total: allVoice.length,
+      remaining: Math.max(0, allVoice.length - items.length),
+      items,
+    })
+  }
+
+  // 7) 微信读书书房
+  if (wereadMatches.value.length) {
+    const allWeRead = wereadMatches.value.map<SearchItem>((book) => ({
+      key: book.key,
+      icon: 'ri-book-open-line',
+      iconColor: 'var(--wao-primary-text)',
+      title: book.title,
+      summary: book.summary,
+      previewText: book.summary,
+      locationPath: book.locationPath,
+      moduleLabel: '阅读书房',
+      badge: book.badge,
+      snippet: book.snippet,
+      go: () => {
+        close()
+        weRead.requestFocusNotes(book.bookId)
+        void router.push({ path: '/reading', query: { book: book.bookId } })
+      },
+    }))
+    const items = allWeRead.slice(0, groupLimit('weread'))
+    gs.push({
+      kind: 'weread',
+      scope: 'weread',
+      label: '阅读书房',
+      total: allWeRead.length,
+      remaining: Math.max(0, allWeRead.length - items.length),
+      items,
+    })
+  }
+
+  // 8) 查词生词本
+  if (lookupMatches.value.length) {
+    const allLookup = lookupMatches.value.map<SearchItem>((word) => ({
+      key: word.key,
+      icon: 'ri-translate-2',
+      iconColor: 'var(--wao-primary-text)',
+      title: word.term,
+      summary: word.meaning,
+      previewText: word.meaning,
+      locationPath: word.locationPath,
+      moduleLabel: '查词生词本',
+      badge: word.badge,
+      snippet: word.snippet,
+      go: () => {
+        close()
+        void router.push({ path: '/lookup', query: { q: word.term } })
+      },
+    }))
+    const items = allLookup.slice(0, groupLimit('lookup'))
+    gs.push({
+      kind: 'lookup',
+      scope: 'lookup',
+      label: '查词生词本',
+      total: allLookup.length,
+      remaining: Math.max(0, allLookup.length - items.length),
+      items,
+    })
+  }
+
+  return gs
+})
+
+const scopeCounts = computed<Record<SearchScope, number>>(() => {
+  const counts: Record<SearchScope, number> = {
+    all: 0,
+    functions: 0,
+    chat: 0,
+    todo: 0,
+    notes: 0,
+    docs: 0,
+    voice: 0,
+    weread: 0,
+    lookup: 0,
+  }
+  if (commandMode.value) return counts
+  for (const group of allSearchGroups.value) {
+    if (group.scope !== 'commands') {
+      counts[group.scope] += group.total
+      counts.all += group.total
+    }
+  }
+  return counts
 })
 
 const groups = computed<SearchGroup[]>(() => {
   let cursor = 0
-  return rawGroups.value.map((group) => ({
+  const filtered = commandMode.value
+    ? allSearchGroups.value
+    : allSearchGroups.value.filter((group) => scope.value === 'all' || group.scope === scope.value)
+  return filtered.map((group) => ({
     ...group,
     items: group.items.map((item) => ({ ...item, index: cursor++ })),
   }))
 })
 
 const results = computed(() => groups.value.flatMap((group) => group.items))
+const selectedItem = computed(() => results.value[activeResult.value] ?? null)
 
 watch(results, () => {
   activeResult.value = Math.min(activeResult.value, Math.max(0, results.value.length - 1))
@@ -449,17 +736,13 @@ watch(activeResult, async () => {
   panel.value?.querySelector('.result.selected')?.scrollIntoView?.({ block: 'nearest' })
 })
 
-const neededDomains = computed(() =>
-  scope.value === 'tasks'
-    ? (['tasks'] as const)
-    : scope.value === 'files'
-      ? (['files'] as const)
-      : scope.value === 'projects'
-        ? (['projects'] as const)
-        : scope.value === 'all'
-          ? (['tasks', 'files', 'projects'] as const)
-          : [],
-)
+const neededDomains = computed(() => {
+  if (commandMode.value) return [] as const
+  if (scope.value === 'todo') return ['tasks', 'projects'] as const
+  if (scope.value === 'docs') return ['files'] as const
+  if (scope.value === 'all') return ['tasks', 'files', 'projects'] as const
+  return [] as const
+})
 
 const incompleteDomains = computed(() =>
   neededDomains.value.filter((domain) => data.loadStates[domain] !== 'loaded'),
@@ -469,9 +752,11 @@ const failedDomains = computed(() =>
 )
 const domainLabels = { tasks: '任务', files: '文件', projects: '项目' }
 const needsDocs = computed(
-  () => scope.value === 'all' || scope.value === 'notes' || scope.value === 'docs',
+  () => !commandMode.value && (scope.value === 'all' || scope.value === 'notes' || scope.value === 'docs'),
 )
-const indexingDocs = computed(() => cache.refreshing || (needsDocs.value && documentState.value === 'loading'))
+const indexingDocs = computed(
+  () => cache.refreshing || (needsDocs.value && documentState.value === 'loading'),
+)
 
 function moveResult(direction: number) {
   const count = results.value.length
@@ -483,25 +768,23 @@ function openSelected(event: KeyboardEvent) {
   results.value[activeResult.value]?.go()
 }
 
-function focusActiveScopeChip() {
-  void nextTick(() => {
-    const target =
-      panel.value?.querySelector<HTMLButtonElement>('.filter-chip[aria-pressed="true"]') ??
-      panel.value?.querySelector<HTMLButtonElement>('.filter-chip')
-    target?.focus()
-  })
-}
-
-function toggleFilters() {
-  filtersOpen.value = !filtersOpen.value
-  if (filtersOpen.value) focusActiveScopeChip()
-  else void nextTick(() => inputEl.value?.focus({ preventScroll: true }))
-}
-
 async function selectScope(nextScope: SearchScope) {
   scope.value = nextScope
   await nextTick()
   inputEl.value?.focus({ preventScroll: true })
+}
+
+function cycleScope(direction: 1 | -1) {
+  const idx = SCOPE_OPTIONS.findIndex((item) => item.value === scope.value)
+  const next = SCOPE_OPTIONS[(idx + direction + SCOPE_OPTIONS.length) % SCOPE_OPTIONS.length]
+  if (next) {
+    scope.value = next.value
+    void nextTick(() => {
+      panel.value
+        ?.querySelector<HTMLElement>(`.filter-chip[data-scope="${next.value}"]`)
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    })
+  }
 }
 
 function onChipKeydown(event: KeyboardEvent, index: number) {
@@ -515,7 +798,7 @@ function onChipKeydown(event: KeyboardEvent, index: number) {
   buttons[(index + step + buttons.length) % buttons.length]?.focus()
 }
 
-function expandGroup(kind: Exclude<SearchScope, 'all'>) {
+function expandGroup(kind: GroupKind) {
   if (!q.value.trim() && scope.value === 'all' && !expandedGroups.value[kind]) {
     expandedGroups.value = { ...expandedGroups.value, [kind]: true }
     return
@@ -532,10 +815,9 @@ function searchKeydown(event: KeyboardEvent) {
     return
   }
   if (event.altKey || event.ctrlKey || event.metaKey) return
-  if (event.key === 'Tab' && !event.shiftKey && !filtersOpen.value) {
+  if (event.key === 'Tab' && !commandMode.value) {
     event.preventDefault()
-    filtersOpen.value = true
-    focusActiveScopeChip()
+    cycleScope(event.shiftKey ? -1 : 1)
     return
   }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -558,20 +840,30 @@ async function searchAll() {
   await nextTick()
   inputEl.value?.focus({ preventScroll: true })
 }
+
+async function enterCommandMode() {
+  q.value = '>'
+  await nextTick()
+  inputEl.value?.focus({ preventScroll: true })
+}
 </script>
 
 <template>
   <SettingsDialogShell
     title="搜索功能与内容"
-    width="680px"
-    height="min(600px, calc(100dvh - 120px))"
+    width="860px"
+    height="min(620px, calc(100dvh - 100px))"
     appearance="palette"
     @close="close"
   >
-    <div ref="panel" class="panel">
+    <div ref="panel" class="panel" :class="{ 'is-command-mode': commandMode }">
       <div class="search-head">
         <div class="search-bar">
-          <i class="ri-search-line bar-icon" aria-hidden="true"></i>
+          <i
+            :class="[commandMode ? 'ri-terminal-box-line' : 'ri-search-line', 'bar-icon', { accent: commandMode }]"
+            aria-hidden="true"
+          ></i>
+          <span v-if="commandMode" class="mode-pill">指令</span>
           <input
             ref="inputEl"
             v-model="q"
@@ -582,7 +874,11 @@ async function searchAll() {
             aria-expanded="true"
             aria-autocomplete="list"
             :aria-activedescendant="results.length ? `search-result-${activeResult}` : undefined"
-            :placeholder="compactViewport ? '搜索功能与内容…' : '搜索功能、项目、任务、小记、文档正文…'"
+            :placeholder="
+              compactViewport
+                ? '搜索功能与内容…'
+                : '搜索功能、聊天、待办、小记、文档、录音、书房、查词，或输入 > 执行指令…'
+            "
             @compositionstart="composing = true"
             @compositionend="composing = false"
             @keydown="searchKeydown"
@@ -598,16 +894,14 @@ async function searchAll() {
             <i class="ri-close-circle-line" aria-hidden="true"></i>
           </button>
           <button
+            v-if="!commandMode && !compactViewport"
             type="button"
-            class="filter-toggle"
-            :class="{ active: scope !== 'all' || filtersOpen }"
-            :aria-expanded="filtersOpen"
-            aria-controls="global-search-filters"
-            @click="toggleFilters"
+            class="cmd-trigger"
+            title="输入 > 切换快捷指令模式"
+            @click="enterCommandMode"
           >
-            <i class="ri-filter-3-line" aria-hidden="true"></i>
-            <span>筛选</span>
-            <span v-if="scope !== 'all'" class="filter-badge">{{ activeScopeLabel }}</span>
+            <kbd class="cmd-kbd">></kbd>
+            <span>指令</span>
           </button>
           <button
             type="button"
@@ -620,7 +914,7 @@ async function searchAll() {
         </div>
 
         <div
-          v-if="filtersOpen"
+          v-if="!commandMode"
           id="global-search-filters"
           class="filter-bar"
           role="region"
@@ -632,19 +926,27 @@ async function searchAll() {
               :key="option.value"
               type="button"
               class="filter-chip"
-              :class="{ active: scope === option.value }"
+              :class="{
+                active: scope === option.value,
+                'is-empty': option.value !== 'all' && scopeCounts[option.value] === 0 && scope !== option.value,
+              }"
               :data-scope="option.value"
               :aria-pressed="scope === option.value"
               @click="selectScope(option.value)"
               @keydown="onChipKeydown($event, index)"
             >
-              {{ option.label }}
+              <span>{{ option.label }}</span>
+              <span
+                v-if="q.trim() && scopeCounts[option.value] > 0"
+                class="chip-count"
+              >{{ scopeCounts[option.value] }}</span>
             </button>
           </div>
           <button
             v-if="needsDocs"
             type="button"
             class="refresh-btn"
+            aria-label="刷新正文"
             :disabled="cache.refreshing"
             :aria-busy="cache.refreshing || undefined"
             @click="loadDocuments"
@@ -656,10 +958,20 @@ async function searchAll() {
             <span>{{ cache.refreshing ? '刷新中…' : '刷新正文' }}</span>
           </button>
         </div>
+
+        <div v-else class="command-bar" role="region" aria-label="快捷指令模式提示">
+          <span class="command-bar-text">
+            快捷指令模式 · 输入关键词或拼音过滤（如 <code>主题</code>、<code>自进化</code>、<code>待办</code>）
+          </span>
+          <button type="button" class="refresh-btn" @click="clearQuery">
+            <i class="ri-arrow-go-back-line" aria-hidden="true"></i>
+            <span>返回搜索</span>
+          </button>
+        </div>
       </div>
 
       <div
-        v-if="failedDomains.length || nav.layoutError || (needsDocs && documentState === 'error')"
+        v-if="!commandMode && (failedDomains.length || nav.layoutError || (needsDocs && documentState === 'error'))"
         class="alerts"
       >
         <p v-for="domain in failedDomains" :key="domain" class="search-alert" role="alert">
@@ -682,78 +994,195 @@ async function searchAll() {
         </p>
       </div>
 
-      <div
-        id="global-search-results"
-        class="results"
-        role="listbox"
-        aria-label="搜索结果"
-        :aria-busy="
-          incompleteDomains.some((domain) => data.loadStates[domain] !== 'error') ||
-          (needsDocs && documentState === 'loading')
-        "
-      >
-        <template v-for="g in groups" :key="g.kind">
-          <div class="g-label">{{ g.label }}</div>
-          <button
-            v-for="it in g.items"
-            :id="`search-result-${it.index}`"
-            :key="it.key"
-            type="button"
-            class="result"
-            role="option"
-            tabindex="-1"
-            :aria-selected="activeResult === it.index"
-            :class="{ selected: activeResult === it.index }"
-            @click="it.go()"
-          >
-            <i :class="['r-icon', it.icon]" :style="{ color: it.iconColor }" aria-hidden="true"></i>
-            <span class="r-main">
-              <span class="r-title">{{ it.title }}</span>
-              <span v-if="it.snippet" class="r-snippet">
-                {{ it.snippet.before }}<mark>{{ it.snippet.match }}</mark>{{ it.snippet.after }}
-              </span>
-              <span v-else-if="it.summary" class="r-sub">{{ it.summary }}</span>
-            </span>
-            <span class="r-tail">
-              <span class="r-badge">{{ it.badge }}</span>
-              <kbd class="r-key" aria-hidden="true">↵</kbd>
-            </span>
-          </button>
-          <div v-if="g.remaining > 0" class="group-more">
-            <span class="group-more-text">还有 {{ g.remaining }} 项 · 继续输入以缩小范围</span>
-            <button type="button" class="group-more-btn" @click="expandGroup(g.kind)">
-              查看更多
-            </button>
-          </div>
-        </template>
-
+      <div class="search-body">
         <div
-          v-if="
-            groups.length === 0 &&
-            (!needsDocs || documentState === 'loaded') &&
-            !incompleteDomains.length
+          id="global-search-results"
+          class="results"
+          role="listbox"
+          aria-label="搜索结果"
+          :aria-busy="
+            !commandMode &&
+            (incompleteDomains.some((domain) => data.loadStates[domain] !== 'error') ||
+              (needsDocs && documentState === 'loading'))
           "
-          class="empty"
         >
-          <p>{{ q.trim() ? '没有匹配结果，试试其他关键词' : '输入关键词开始搜索' }}</p>
-          <div v-if="q.trim()" class="empty-actions">
-            <button type="button" class="empty-btn" @click="clearQuery">清除关键词</button>
-            <button v-if="scope !== 'all'" type="button" class="empty-btn primary" @click="searchAll">
-              搜索全部内容
+          <template v-for="g in groups" :key="g.kind">
+            <div class="g-label">
+              <span>{{ g.label }}</span>
+              <span class="g-count">{{ g.total }}</span>
+            </div>
+            <button
+              v-for="it in g.items"
+              :id="`search-result-${it.index}`"
+              :key="it.key"
+              type="button"
+              class="result"
+              role="option"
+              tabindex="-1"
+              :aria-selected="activeResult === it.index"
+              :class="{ selected: activeResult === it.index }"
+              @mouseenter="activeResult = it.index"
+              @click="it.go()"
+            >
+              <i :class="['r-icon', it.icon]" :style="{ color: it.iconColor }" aria-hidden="true"></i>
+              <span class="r-main">
+                <span class="r-title">
+                  <template
+                    v-for="(seg, segIdx) in splitHighlightSegments(it.title, highlightKeyword)"
+                    :key="segIdx"
+                  >
+                    <mark v-if="seg.match">{{ seg.text }}</mark>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </span>
+                <span v-if="it.snippet" class="r-snippet">
+                  {{ it.snippet.before }}<mark>{{ it.snippet.match }}</mark>{{ it.snippet.after }}
+                </span>
+                <span v-else-if="it.summary" class="r-sub">{{ it.summary }}</span>
+              </span>
+              <span class="r-tail">
+                <span class="r-badge">{{ it.badge }}</span>
+                <kbd class="r-key" aria-hidden="true">↵</kbd>
+              </span>
             </button>
+            <div v-if="g.remaining > 0" class="group-more">
+              <span class="group-more-text">还有 {{ g.remaining }} 项 · 继续输入以缩小范围</span>
+              <button type="button" class="group-more-btn" @click="expandGroup(g.kind)">
+                查看更多
+              </button>
+            </div>
+          </template>
+
+          <div
+            v-if="
+              groups.length === 0 &&
+              (commandMode || ((!needsDocs || documentState === 'loaded') && !incompleteDomains.length))
+            "
+            class="empty"
+          >
+            <p>
+              {{
+                commandMode
+                  ? '没有匹配的快捷指令，试试 >主题、>自进化 或 >待办'
+                  : q.trim()
+                    ? '没有匹配结果，试试其他关键词'
+                    : '输入关键词开始搜索，或输入 > 唤起快捷指令'
+              }}
+            </p>
+            <div v-if="q.trim()" class="empty-actions">
+              <button type="button" class="empty-btn" @click="clearQuery">清除关键词</button>
+              <button
+                v-if="!commandMode && scope !== 'all'"
+                type="button"
+                class="empty-btn primary"
+                @click="searchAll"
+              >
+                搜索全部内容
+              </button>
+            </div>
           </div>
         </div>
+
+        <aside class="preview-pane" aria-label="选中项实时预览">
+          <template v-if="selectedItem">
+            <div class="preview-card">
+              <div class="preview-head">
+                <span class="preview-icon-wrap">
+                  <i
+                    :class="[selectedItem.icon, 'preview-icon']"
+                    :style="{ color: selectedItem.iconColor }"
+                    aria-hidden="true"
+                  ></i>
+                </span>
+                <div class="preview-meta">
+                  <span class="preview-module">{{ selectedItem.moduleLabel }}</span>
+                  <span class="preview-path">{{ selectedItem.locationPath }}</span>
+                </div>
+              </div>
+
+              <h3 class="preview-title">
+                <template
+                  v-for="(seg, segIdx) in splitHighlightSegments(selectedItem.title, highlightKeyword)"
+                  :key="segIdx"
+                >
+                  <mark v-if="seg.match">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </h3>
+
+              <div class="preview-badges">
+                <span class="preview-badge">{{ selectedItem.badge }}</span>
+                <span v-if="selectedItem.isCommand" class="preview-badge accent">快捷指令</span>
+              </div>
+
+              <div v-if="selectedItem.snippet" class="preview-excerpt">
+                <span class="preview-excerpt-label">命中上下文</span>
+                <p class="preview-excerpt-body">
+                  {{ selectedItem.snippet.before }}<mark>{{ selectedItem.snippet.match }}</mark>{{ selectedItem.snippet.after }}
+                </p>
+              </div>
+              <div v-else-if="selectedItem.previewText || selectedItem.summary" class="preview-excerpt">
+                <span class="preview-excerpt-label">{{ selectedItem.isCommand ? '指令说明' : '内容摘要' }}</span>
+                <p class="preview-excerpt-body">
+                  <template
+                    v-for="(seg, segIdx) in splitHighlightSegments(
+                      selectedItem.previewText || selectedItem.summary || '',
+                      highlightKeyword,
+                    )"
+                    :key="segIdx"
+                  >
+                    <mark v-if="seg.match">{{ seg.text }}</mark>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </p>
+              </div>
+
+              <div class="preview-action-row">
+                <button
+                  type="button"
+                  class="preview-open-btn"
+                  tabindex="-1"
+                  @click="selectedItem.go()"
+                >
+                  <span>{{ selectedItem.isCommand ? '立即执行' : '立即打开' }}</span>
+                  <kbd class="preview-open-kbd">↵</kbd>
+                </button>
+              </div>
+            </div>
+
+            <div class="preview-shortcuts" aria-hidden="true">
+              <span class="preview-shortcut"><kbd class="hint-kbd">↵</kbd> {{ selectedItem.isCommand ? '执行' : '打开' }}</span>
+              <span v-if="!commandMode" class="preview-shortcut"><kbd class="hint-kbd">Tab</kbd> 切分类</span>
+              <span class="preview-shortcut"><kbd class="hint-kbd">Esc</kbd> 关闭</span>
+            </div>
+          </template>
+
+          <div v-else class="preview-empty">
+            <i class="ri-compass-3-line preview-empty-icon" aria-hidden="true"></i>
+            <p class="preview-empty-title">全站超级中枢</p>
+            <p class="preview-empty-desc">
+              支持跨模块秒搜功能、聊天、待办、小记、文档、录音、书房与查词；输入 <code>&gt;</code> 可一键切换主题、新建待办/小记或唤起自进化。
+            </p>
+          </div>
+        </aside>
       </div>
 
       <div class="footer">
         <span class="footer-status">
-          {{ indexingDocs ? '正在索引正文…' : '仅检索当前可访问内容' }}
+          {{
+            commandMode
+              ? `指令模式 · 共 ${results.length} 条快捷指令`
+              : indexingDocs
+                ? '正在索引正文…'
+                : '仅检索当前可访问内容'
+          }}
         </span>
         <div class="footer-hints" aria-hidden="true">
-          <span class="hint"><kbd class="hint-kbd">↵</kbd> 打开</span>
-          <span class="hint"><kbd class="hint-kbd">Esc</kbd> 关闭</span>
+          <span class="hint"><kbd class="hint-kbd">↵</kbd> {{ commandMode ? '执行' : '打开' }}</span>
           <span class="hint"><kbd class="hint-kbd">↑↓</kbd> 移动</span>
-          <span class="hint"><kbd class="hint-kbd">Tab</kbd> 筛选</span>
+          <span v-if="!commandMode" class="hint"><kbd class="hint-kbd">Tab</kbd> 切分类</span>
+          <span class="hint"><kbd class="hint-kbd">&gt;</kbd> 指令</span>
+          <span class="hint"><kbd class="hint-kbd">Esc</kbd> 关闭</span>
         </div>
       </div>
     </div>
@@ -772,7 +1201,7 @@ async function searchAll() {
 
 .search-head {
   flex: none;
-  padding: 12px 14px 8px;
+  padding: 14px 16px 10px;
   border-bottom: 1px solid var(--wao-divider);
 }
 
@@ -780,8 +1209,8 @@ async function searchAll() {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 46px;
-  padding: 0 8px 0 14px;
+  min-height: 44px;
+  padding: 0 8px 0 12px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card);
@@ -795,13 +1224,29 @@ async function searchAll() {
 .bar-icon {
   flex: none;
   font-size: var(--wao-font-card-title);
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
+}
+
+.bar-icon.accent {
+  color: var(--wao-primary-text);
+}
+
+.mode-pill {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.25;
 }
 
 .search-input {
   flex: 1;
   min-width: 0;
-  min-height: 42px;
+  min-height: 40px;
   padding: 0;
   border: 0;
   outline: none;
@@ -827,7 +1272,7 @@ async function searchAll() {
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-card-title);
   cursor: pointer;
 }
@@ -842,13 +1287,13 @@ async function searchAll() {
   display: none;
 }
 
-.filter-toggle {
+.cmd-trigger {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 30px;
-  padding: 0 10px;
+  min-height: 28px;
+  padding: 0 9px;
   border: 1px solid var(--wao-line-control);
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
@@ -863,65 +1308,88 @@ async function searchAll() {
     color 0.14s ease;
 }
 
-.filter-toggle:hover {
-  background: var(--wao-bg-hover);
-  border-color: var(--wao-line-strong);
-  color: var(--wao-text);
-}
-
-.filter-toggle.active {
+.cmd-trigger:hover {
   background: var(--wao-primary-soft);
   border-color: var(--wao-primary-line);
   color: var(--wao-primary-text);
 }
 
-.filter-toggle:focus-visible,
+.cmd-kbd {
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+}
+
+.cmd-trigger:focus-visible,
 .filter-chip:focus-visible,
 .refresh-btn:focus-visible,
 .clear-query:focus-visible,
 .mobile-close:focus-visible,
 .group-more-btn:focus-visible,
 .alert-action:focus-visible,
-.empty-btn:focus-visible {
+.empty-btn:focus-visible,
+.preview-open-btn:focus-visible {
   outline: 2px solid var(--wao-primary);
   outline-offset: 2px;
 }
 
-.filter-badge {
-  padding: 2px 6px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-primary-text);
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  line-height: 1.1;
-}
-
-.filter-bar {
+.filter-bar,
+.command-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 8px;
-  padding: 2px 2px 0;
-}
-
-.filter-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  margin-top: 10px;
   min-width: 0;
 }
 
+.command-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-2);
+}
+
+.command-bar-text code,
+.preview-empty-desc code {
+  padding: 1px 5px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-sub);
+  color: var(--wao-primary-text);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+}
+
+.filter-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 1px 0;
+}
+
+.filter-chips::-webkit-scrollbar {
+  display: none;
+}
+
 .filter-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-height: 28px;
   padding: 0 10px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1;
   cursor: pointer;
@@ -937,11 +1405,30 @@ async function searchAll() {
   color: var(--wao-text);
 }
 
+.filter-chip.is-empty {
+  border-style: dashed;
+  background: transparent;
+  color: var(--wao-text-3);
+}
+
 .filter-chip.active {
   background: var(--wao-primary-soft);
   border-color: var(--wao-primary-line);
   color: var(--wao-primary-text);
   font-weight: var(--wao-weight-heading);
+}
+
+.chip-count {
+  padding: 1px 5px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.1;
+}
+
+.filter-chip.active .chip-count {
+  color: var(--wao-primary-text);
 }
 
 .refresh-btn {
@@ -954,7 +1441,7 @@ async function searchAll() {
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-control);
   background: transparent;
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1;
   cursor: pointer;
@@ -986,7 +1473,7 @@ async function searchAll() {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 14px 0;
+  padding: 8px 16px 0;
 }
 
 .search-alert {
@@ -1016,25 +1503,40 @@ async function searchAll() {
   cursor: pointer;
 }
 
-.results {
+.search-body {
   flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 62fr) minmax(0, 38fr);
+}
+
+.results {
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 6px 10px 12px;
+  padding: 8px 16px 12px;
   scrollbar-gutter: stable;
 }
 
 .g-label {
-  padding: 10px 10px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 6px 4px;
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
-  color: var(--wao-text-weak);
+  color: var(--wao-text-3);
   line-height: 1.4;
 }
 
 .results > .g-label:first-child {
-  padding-top: 6px;
+  padding-top: 4px;
+}
+
+.g-count {
+  font-weight: 400;
+  color: var(--wao-text-3);
 }
 
 .result {
@@ -1043,7 +1545,7 @@ async function searchAll() {
   align-items: center;
   gap: 10px;
   min-height: 38px;
-  padding: 7px 10px;
+  padding: 7px 8px;
   border: 0;
   border-radius: var(--wao-radius-control);
   background: transparent;
@@ -1073,39 +1575,40 @@ async function searchAll() {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .r-title {
-  flex: 0 1 auto;
   min-width: 0;
-  max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--wao-font-body);
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.35;
 }
 
 .r-sub,
 .r-snippet {
-  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--wao-font-help);
+  font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
-.r-snippet mark {
+.r-title mark,
+.r-snippet mark,
+.preview-title mark,
+.preview-excerpt-body mark {
   padding: 0 2px;
   border-radius: var(--wao-radius-checkbox);
   background: var(--wao-primary-soft-2);
   color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
 }
 
 .r-tail {
@@ -1116,7 +1619,7 @@ async function searchAll() {
 }
 
 .r-badge {
-  max-width: 168px;
+  max-width: 132px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1124,7 +1627,7 @@ async function searchAll() {
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-checkbox);
   background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
+  color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
   line-height: 1.3;
 }
@@ -1151,6 +1654,203 @@ async function searchAll() {
 
 .result.selected .r-key {
   opacity: 1;
+}
+
+.preview-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-left: 1px solid var(--wao-divider);
+  background: var(--wao-bg-sub);
+  overflow-y: auto;
+}
+
+.preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-card);
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.preview-icon-wrap {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.preview-icon {
+  font-size: var(--wao-font-card-title);
+}
+
+.preview-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.preview-module {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-primary-text);
+  line-height: 1.3;
+}
+
+.preview-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.35;
+}
+
+.preview-title {
+  margin: 0;
+  font-size: var(--wao-font-card-title);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.preview-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preview-badge {
+  padding: 2px 8px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font-size: var(--wao-font-caption);
+  line-height: 1.35;
+}
+
+.preview-badge.accent {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.preview-excerpt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--wao-divider);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+}
+
+.preview-excerpt-label {
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text-3);
+  line-height: 1.3;
+}
+
+.preview-excerpt-body {
+  margin: 0;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.preview-action-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.preview-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--wao-primary-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  cursor: pointer;
+}
+
+.preview-open-btn:hover {
+  background: var(--wao-primary-soft-2);
+}
+
+.preview-open-kbd {
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+}
+
+.preview-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+}
+
+.preview-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.preview-empty {
+  margin: auto 0;
+  padding: 18px 12px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.preview-empty-icon {
+  font-size: var(--wao-font-title);
+  color: var(--wao-primary-text);
+}
+
+.preview-empty-title {
+  margin: 0;
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+  color: var(--wao-text);
+}
+
+.preview-empty-desc {
+  margin: 0;
+  font-size: var(--wao-font-caption);
+  color: var(--wao-text-3);
+  line-height: 1.6;
 }
 
 .group-more {
@@ -1237,7 +1937,7 @@ async function searchAll() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-top: 1px solid var(--wao-divider);
   background: var(--wao-bg-sub);
   font-size: var(--wao-font-caption);
@@ -1282,7 +1982,7 @@ async function searchAll() {
 
 @media (prefers-reduced-motion: reduce) {
   .search-bar,
-  .filter-toggle,
+  .cmd-trigger,
   .filter-chip,
   .result {
     transition: none;
@@ -1296,7 +1996,6 @@ async function searchAll() {
   .result,
   .filter-chip,
   .refresh-btn,
-  .filter-toggle,
   .clear-query,
   .mobile-close {
     min-height: 44px;
@@ -1307,24 +2006,39 @@ async function searchAll() {
   }
 }
 
+@media (max-width: 759px) {
+  .search-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preview-pane {
+    display: none;
+  }
+}
+
 @media (max-width: 650px) {
   .search-head {
-    padding-top: max(12px, env(safe-area-inset-top));
+    padding: max(12px, env(safe-area-inset-top)) 14px 10px;
+  }
+  .results {
+    padding: 8px 14px 12px;
   }
   .mobile-close {
     display: inline-grid;
   }
-  .r-title {
-    max-width: 65%;
+  .refresh-btn {
+    padding: 0 8px;
+  }
+  .refresh-btn span {
+    display: none;
   }
   .r-badge {
-    max-width: 112px;
+    max-width: 108px;
   }
   .r-key {
     display: none;
   }
   .footer {
-    padding-bottom: max(10px, env(safe-area-inset-bottom));
+    padding: 8px 14px max(10px, env(safe-area-inset-bottom));
   }
   .footer-hints {
     display: none;

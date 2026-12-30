@@ -150,11 +150,9 @@ it('文件名称检索直达文件位置，范围筛选不混入任务', async (
   const w = mount(GlobalSearch, { global: { plugins: [router], stubs: { teleport: true } } }); await flushPromises()
   await w.get('input').setValue('季度计划')
   expect(w.findAll('.result')).toHaveLength(2)
-  expect(w.find('#global-search-filters').exists()).toBe(false)
-  await w.get('.filter-toggle').trigger('click')
   expect(w.find('#global-search-filters').exists()).toBe(true)
-  await w.get('[data-scope="files"]').trigger('click')
-  expect(w.get('.filter-toggle').text()).toContain('文件')
+  await w.get('[data-scope="docs"]').trigger('click')
+  expect(w.get('[data-scope="docs"]').attributes('aria-pressed')).toBe('true')
   expect(w.findAll('.result')).toHaveLength(1)
   await w.get('input').trigger('keydown', { key: 'Enter' }); await flushPromises()
   expect(router.currentRoute.value.query.file).toBe('f1')
@@ -205,8 +203,7 @@ it('大量结果通过输入框方向键访问，Tab 不逐条穿越，改词和
   await router.push('/notes')
   const wrapper = mount(GlobalSearch, { attachTo: document.body, global: { plugins: [router], stubs: { teleport: true } } })
   await flushPromises()
-  await wrapper.get('.filter-toggle').trigger('click')
-  await wrapper.get('[data-scope="tasks"]').trigger('click')
+  await wrapper.get('[data-scope="todo"]').trigger('click')
   await wrapper.get('input').setValue('季度')
   expect(wrapper.findAll('.result')).toHaveLength(50)
   expect(wrapper.findAll('.result').every(result => result.attributes('tabindex') === '-1')).toBe(true)
@@ -219,7 +216,7 @@ it('大量结果通过输入框方向键访问，Tab 不逐条穿越，改词和
   await wrapper.get('[aria-label="清除搜索关键词"]').trigger('click'); await flushPromises()
   expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
   expect(document.activeElement).toBe(wrapper.get('input').element)
-  expect(wrapper.get('[data-scope="tasks"]').attributes('aria-pressed')).toBe('true')
+  expect(wrapper.get('[data-scope="todo"]').attributes('aria-pressed')).toBe('true')
   expect(wrapper.get('.empty').text()).toContain('输入关键词开始搜索')
   wrapper.unmount()
 })
@@ -230,8 +227,7 @@ it('范围内没有结果时可以扩大搜索，保留原关键词', async () =
   await router.push('/notes')
   const wrapper = mount(GlobalSearch, { attachTo: document.body, global: { plugins: [router], stubs: { teleport: true } } })
   await flushPromises()
-  await wrapper.get('.filter-toggle').trigger('click')
-  await wrapper.get('[data-scope="tasks"]').trigger('click')
+  await wrapper.get('[data-scope="todo"]').trigger('click')
   await wrapper.get('input').setValue('会议纪要')
   await wrapper.findAll('button').find(button => button.text() === '搜索全部内容')!.trigger('click')
   expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('会议纪要')
@@ -257,7 +253,7 @@ it('输入法候选期间 Esc 不关闭搜索，组合输入结束后仍能正�
   wrapper.unmount()
 })
 
-it('无冗余顶栏标题行，Tab 展开范围胶囊与刷新正文并区分小记和文档正文', async () => {
+it('无冗余顶栏标题行，横排 9 分类胶囊支持 Tab 切换与刷新正文，区分小记和文档正文', async () => {
   const noteDoc = { id: 'n1', title: '周报小记', blocks: [{ p: '包含青松关键词' }], kbId: 'notes', links: [], backlinks: [] } as unknown as Doc
   const kbDoc = { id: 'd1', title: '架构文档', blocks: [{ p: '同样包含青松关键词' }], kbId: 'k1', links: [], backlinks: [] } as unknown as Doc
   vi.mocked(fetchSearchDocuments).mockResolvedValue([noteDoc, kbDoc])
@@ -271,17 +267,29 @@ it('无冗余顶栏标题行，Tab 展开范围胶囊与刷新正文并区分小
   await flushPromises()
 
   expect(wrapper.find('.dialog-heading').exists()).toBe(false)
-  expect(wrapper.find('#global-search-filters').exists()).toBe(false)
+  expect(wrapper.find('#global-search-filters').exists()).toBe(true)
   expect(wrapper.get('.footer-hints').text()).toContain('↵')
   expect(wrapper.get('.footer-hints').text()).toContain('Esc')
   expect(wrapper.get('.footer-hints').text()).toContain('↑↓')
   expect(wrapper.get('.footer-hints').text()).toContain('Tab')
+  expect(wrapper.findAll('.filter-chip').map(chip => chip.text())).toEqual([
+    '全部',
+    '功能',
+    '聊天',
+    '待办',
+    '小记',
+    '文档',
+    '录音',
+    '书房',
+    '查词',
+  ])
 
   await wrapper.get('input').trigger('keydown', { key: 'Tab' })
   await flushPromises()
-  expect(wrapper.find('#global-search-filters').exists()).toBe(true)
-  expect(wrapper.findAll('.filter-chip').map(chip => chip.text())).toEqual(['全部', '功能', '项目', '任务', '小记', '文档正文', '文件'])
-  expect(document.activeElement).toBe(wrapper.get('[data-scope="all"]').element)
+  expect(wrapper.get('[data-scope="functions"]').attributes('aria-pressed')).toBe('true')
+  await wrapper.get('input').trigger('keydown', { key: 'Tab', shiftKey: true })
+  await flushPromises()
+  expect(wrapper.get('[data-scope="all"]').attributes('aria-pressed')).toBe('true')
 
   await wrapper.get('input').setValue('青松')
   expect(wrapper.findAll('.result')).toHaveLength(2)
@@ -289,13 +297,13 @@ it('无冗余顶栏标题行，Tab 展开范围胶囊与刷新正文并区分小
   await wrapper.get('[data-scope="notes"]').trigger('click')
   expect(wrapper.findAll('.result')).toHaveLength(1)
   expect(wrapper.get('.result').text()).toContain('周报小记')
-  expect(wrapper.get('.filter-toggle').text()).toContain('小记')
+  expect(wrapper.get('[data-scope="notes"]').attributes('aria-pressed')).toBe('true')
 
   await wrapper.get('[data-scope="docs"]').trigger('click')
   expect(wrapper.findAll('.result')).toHaveLength(1)
   expect(wrapper.get('.result').text()).toContain('架构文档')
   expect(wrapper.get('.result').text()).toContain('技术库 · 正文命中')
-  expect(wrapper.get('.filter-toggle').text()).toContain('文档正文')
+  expect(wrapper.get('[data-scope="docs"]').attributes('aria-pressed')).toBe('true')
 
   expect(fetchSearchDocuments).toHaveBeenCalledTimes(1)
   await wrapper.get('.refresh-btn').trigger('click')
