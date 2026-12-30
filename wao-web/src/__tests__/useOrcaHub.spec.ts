@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import {
   __resetOrcaHubForTest,
   formatBellCount,
+  orcaShortcutLabel,
   resolveNotificationBellState,
   useOrcaHub,
 } from '@/composables/useOrcaHub'
@@ -97,15 +98,19 @@ describe('useOrcaHub 与 5 级互斥角标优先级', () => {
     expect(formatBellCount(12)).toBe('12')
     expect(formatBellCount(105)).toBe('99+')
 
-    // P1 优先于 P2/P3/P4
-    const p1 = resolveNotificationBellState({
+    // P1 优先于 P2/P3/P4，且快捷键提示按平台区分
+    expect(orcaShortcutLabel(true)).toBe('⌘⇧?')
+    expect(orcaShortcutLabel(false)).toBe('Ctrl+Shift+?')
+
+    const p1Mac = resolveNotificationBellState({
       isDesktopBridgeAvailable: true,
       needsYouCount: 108,
       workingCount: 3,
       unreadCount: 9,
       hasUnreadUpdate: true,
+      isApple: true,
     })
-    expect(p1).toMatchObject({
+    expect(p1Mac).toMatchObject({
       priority: 'P1',
       indicator: 'count',
       tone: 'amber',
@@ -113,6 +118,16 @@ describe('useOrcaHub 与 5 级互斥角标优先级', () => {
       pulse: true,
       tooltip: 'Orca 有 108 条待决定（⌘⇧? 直达）',
     })
+
+    const p1Win = resolveNotificationBellState({
+      isDesktopBridgeAvailable: true,
+      needsYouCount: 2,
+      workingCount: 0,
+      unreadCount: 0,
+      hasUnreadUpdate: false,
+      isApple: false,
+    })
+    expect(p1Win.tooltip).toBe('Orca 有 2 条待决定（Ctrl+Shift+? 直达）')
 
     // P2：0 待决且有 Bot 工作中，优先于 P3/P4
     const p2 = resolveNotificationBellState({

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { OrcaBotRuntime, OrcaNeedsYouItem } from '@/utils/desktopHost'
-import { formatOrcaRelativeTime, useOrcaHub } from '@/composables/useOrcaHub'
+import { formatOrcaRelativeTime, orcaShortcutLabel, useOrcaHub } from '@/composables/useOrcaHub'
 import { plainPreview } from '@/utils/plainPreview'
 import { toast } from '@/composables/toast'
 
@@ -26,6 +26,10 @@ onBeforeUnmount(() => {
 })
 
 const hasNeedsYou = computed(() => orca.needsYouCount.value > 0)
+const remainingNeedsYouCount = computed(() =>
+  Math.max(0, orca.needsYouCount.value - orca.needsYouItems.value.length),
+)
+const shortcutHint = computed(() => orcaShortcutLabel())
 const activeBots = computed<OrcaBotRuntime[]>(() =>
   orca.bots.value.filter((bot) => bot.working || bot.state === 'working' || bot.unread || bot.needsYouCount > 0),
 )
@@ -51,6 +55,14 @@ function decisionSummary(item: OrcaNeedsYouItem): string {
 
 function decisionOptions(item: OrcaNeedsYouItem) {
   return item.decisions?.[0]?.replies?.slice(0, 4) ?? []
+}
+
+function optionChipLabel(opt: { label: string; recommended: boolean }): string {
+  const clean = opt.label.trim()
+  if (opt.recommended && !/推荐|首推/.test(clean)) {
+    return `${clean} · 推荐`
+  }
+  return clean
 }
 
 function botStateLabel(bot: OrcaBotRuntime): string {
@@ -242,10 +254,10 @@ async function handleLaunchOrca() {
           <button
             type="button"
             class="orca-shortcut-hint"
-            title="使用 ⌘⇧? 直达 Orca 待决定"
+            :title="`使用 ${shortcutHint} 直达 Orca 待决定`"
             @click="handleTriggerShortcut"
           >
-            ⌘⇧? 直达
+            {{ shortcutHint }} 直达
           </button>
         </div>
 
@@ -282,10 +294,21 @@ async function handleLaunchOrca() {
                 class="orca-option-chip"
                 :class="{ recommended: opt.recommended }"
               >
-                {{ opt.label }}{{ opt.recommended ? ' · 推荐' : '' }}
+                {{ optionChipLabel(opt) }}
               </span>
             </div>
           </article>
+          <button
+            v-if="remainingNeedsYouCount > 0"
+            type="button"
+            class="orca-overflow-btn"
+            data-testid="orca-decision-overflow"
+            :disabled="busyActionKey === 'trigger'"
+            @click="handleTriggerShortcut"
+          >
+            <span>还有 {{ remainingNeedsYouCount }} 条待决定 · 去 Orca 查看全部</span>
+            <i class="ri-arrow-right-s-line" aria-hidden="true"></i>
+          </button>
         </div>
       </template>
 
@@ -585,10 +608,10 @@ async function handleLaunchOrca() {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border: 1px solid var(--wao-line-control);
+  border: 1px solid var(--wao-divider);
   border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-card);
-  color: var(--wao-text-2);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
 }
 
@@ -597,6 +620,33 @@ async function handleLaunchOrca() {
   background: var(--wao-success-bg);
   color: var(--wao-success-strong);
   font-weight: var(--wao-weight-heading);
+}
+
+.orca-overflow-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--wao-orca-amber-border);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-orca-amber-bg);
+  color: var(--wao-orca-amber-fg);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.orca-overflow-btn:hover:not(:disabled) {
+  background: var(--wao-orca-amber-bell-bg);
+}
+
+.orca-overflow-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .orca-bot-list {

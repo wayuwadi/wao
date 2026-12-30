@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { avatarMonogram } from '@/utils/avatarMonogram'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { NotificationCenterSnapshot, NotificationEvent } from '@/api/notificationCenter'
 import {
   NOTIFICATION_EVENT_META,
@@ -46,6 +46,46 @@ const emit = defineEmits<{
 
 const filter = ref<'all' | 'unread'>('all')
 const viewMode = ref<'events' | 'usage'>(props.initialViewMode)
+const scrollEl = ref<HTMLElement | null>(null)
+const canScrollDown = ref(false)
+let scrollResizeObserver: ResizeObserver | null = null
+let scrollMutationObserver: MutationObserver | null = null
+
+function updateScrollFade() {
+  const el = scrollEl.value
+  if (!el) {
+    canScrollDown.value = false
+    return
+  }
+  canScrollDown.value = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
+function bindScrollObservers(el: HTMLElement | null) {
+  scrollResizeObserver?.disconnect()
+  scrollResizeObserver = null
+  scrollMutationObserver?.disconnect()
+  scrollMutationObserver = null
+  if (!el) {
+    canScrollDown.value = false
+    return
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    scrollResizeObserver = new ResizeObserver(updateScrollFade)
+    scrollResizeObserver.observe(el)
+    for (const child of Array.from(el.children)) {
+      scrollResizeObserver.observe(child)
+    }
+  }
+  if (typeof MutationObserver !== 'undefined') {
+    scrollMutationObserver = new MutationObserver(() => {
+      void nextTick(updateScrollFade)
+    })
+    scrollMutationObserver.observe(el, { childList: true, subtree: true, attributes: true })
+  }
+  void nextTick(updateScrollFade)
+}
+
+watch(scrollEl, (el) => bindScrollObservers(el), { flush: 'post' })
 
 watch(
   () => props.initialViewMode,
@@ -60,6 +100,25 @@ const visibleEvents = computed(() => {
     return events.filter((event) => props.isEventUnread(event))
   }
   return events
+})
+
+watch(
+  [visibleEvents, viewMode, filter, () => props.chatUnreadCount, () => props.snapshot?.loginUsage.length],
+  () => {
+    void nextTick(updateScrollFade)
+  },
+  { flush: 'post' },
+)
+
+onMounted(() => {
+  bindScrollObservers(scrollEl.value)
+})
+
+onBeforeUnmount(() => {
+  scrollResizeObserver?.disconnect()
+  scrollResizeObserver = null
+  scrollMutationObserver?.disconnect()
+  scrollMutationObserver = null
 })
 
 const hasFooterLinks = computed(
@@ -92,8 +151,9 @@ defineExpose({
 
 <template>
   <div class="notification-feed">
-    <div v-if="viewMode === 'events'" class="feed-scroll">
-      <slot name="priority" />
+    <div v-if="viewMode === 'events'" class="feed-scroll-wrap">
+      <div ref="scrollEl" class="feed-scroll" @scroll.passive="updateScrollFade">
+        <slot name="priority" />
 
       <div class="feed-section">
         <button
@@ -212,6 +272,13 @@ defineExpose({
           </div>
         </template>
       </div>
+      </div>
+      <div
+        v-if="canScrollDown"
+        class="scroll-bottom-fade"
+        data-testid="feed-scroll-fade"
+        aria-hidden="true"
+      ></div>
     </div>
 
     <template v-else>
@@ -231,33 +298,41 @@ defineExpose({
         <button type="button" class="state-action" @click="emit('retry')">重新加载</button>
       </div>
 
-      <div v-else-if="snapshot" class="feed-scroll usage-list">
-        <article v-for="member in snapshot.loginUsage" :key="member.memberId" class="usage-row">
-          <span class="member-avatar" :style="{ background: member.color }">
-            {{ avatarMonogram(member.memberName) }}
-          </span>
-          <span class="member-copy">
-            <b>{{ member.memberName }}</b>
-            <small>最近登录：{{ formatNotificationRelativeTime(member.lastLoginAt) }}</small>
-          </span>
-          <span class="usage-count">
-            <b>{{ member.count7Days }}</b>
-            <small>近 7 天</small>
-          </span>
-          <span class="usage-count">
-            <b>{{ member.count30Days }}</b>
-            <small>近 30 天</small>
-          </span>
-        </article>
-        <div v-if="!snapshot.loginUsage.length" class="feed-state empty">
-          <i class="ri-team-line" aria-hidden="true"></i>
-          <b>还没有成员资料</b>
-          <span>成员目录出现真实账号后再统计。</span>
+      <div v-else-if="snapshot" class="feed-scroll-wrap">
+        <div ref="scrollEl" class="feed-scroll usage-list" @scroll.passive="updateScrollFade">
+          <article v-for="member in snapshot.loginUsage" :key="member.memberId" class="usage-row">
+            <span class="member-avatar" :style="{ background: member.color }">
+              {{ avatarMonogram(member.memberName) }}
+            </span>
+            <span class="member-copy">
+              <b>{{ member.memberName }}</b>
+              <small>最近登录：{{ formatNotificationRelativeTime(member.lastLoginAt) }}</small>
+            </span>
+            <span class="usage-count">
+              <b>{{ member.count7Days }}</b>
+              <small>近 7 天</small>
+            </span>
+            <span class="usage-count">
+              <b>{{ member.count30Days }}</b>
+              <small>近 30 天</small>
+            </span>
+          </article>
+          <div v-if="!snapshot.loginUsage.length" class="feed-state empty">
+            <i class="ri-team-line" aria-hidden="true"></i>
+            <b>还没有成员资料</b>
+            <span>成员目录出现真实账号后再统计。</span>
+          </div>
+          <p class="usage-note">
+            <i class="ri-information-line" aria-hidden="true"></i>
+            <span>登录次数从通知中心发布后开始累计，历史次数不会推测补齐。</span>
+          </p>
         </div>
-        <p class="usage-note">
-          <i class="ri-information-line" aria-hidden="true"></i>
-          <span>登录次数从通知中心发布后开始累计，历史次数不会推测补齐。</span>
-        </p>
+        <div
+          v-if="canScrollDown"
+          class="scroll-bottom-fade"
+          data-testid="feed-scroll-fade"
+          aria-hidden="true"
+        ></div>
       </div>
     </template>
 
@@ -420,6 +495,15 @@ defineExpose({
   margin: var(--wao-space-2);
   min-height: 160px;
 }
+.feed-scroll-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
 .feed-scroll {
   flex: 1;
   min-height: 0;
@@ -429,6 +513,15 @@ defineExpose({
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--wao-hub-scroll-thumb) transparent;
+}
+.scroll-bottom-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 28px;
+  pointer-events: none;
+  background: var(--wao-hub-scroll-fade);
 }
 .feed-scroll::-webkit-scrollbar {
   width: 6px;
@@ -444,7 +537,7 @@ defineExpose({
   background: var(--wao-hub-scroll-thumb-hover);
 }
 .event-list {
-  padding: 4px 0;
+  padding: 4px 0 var(--wao-space-2);
 }
 .event-row {
   display: flex;

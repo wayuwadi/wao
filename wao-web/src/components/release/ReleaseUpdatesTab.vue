@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import ReleaseFeatureDemo from '@/components/release/ReleaseFeatureDemo.vue'
@@ -52,6 +52,27 @@ const guideState = ref<{ item: ReleaseHighlight; editionId: string } | null>(nul
 
 const visibleHistory = computed(() => historyEditions.value.slice(0, historyLimit.value))
 const hasMoreHistory = computed(() => historyEditions.value.length > historyLimit.value)
+const updatesScrollEl = ref<HTMLElement | null>(null)
+const canScrollDown = ref(false)
+let updatesResizeObserver: ResizeObserver | null = null
+let updatesMutationObserver: MutationObserver | null = null
+
+function updateScrollFade() {
+  const el = updatesScrollEl.value
+  if (!el) {
+    canScrollDown.value = false
+    return
+  }
+  canScrollDown.value = el.scrollTop + el.clientHeight < el.scrollHeight - 2
+}
+
+watch(
+  [activeEdition, visibleHistory, expandedKeys, demoKeys, loadingHistory],
+  () => {
+    void nextTick(updateScrollFade)
+  },
+  { flush: 'post' },
+)
 
 function categoryTone(eyebrow: string | undefined): 'fix' | 'improve' | 'feature' {
   const text = eyebrow ?? ''
@@ -148,6 +169,27 @@ async function fetchHistory() {
 
 onMounted(() => {
   void fetchHistory()
+  const el = updatesScrollEl.value
+  if (el) {
+    if (typeof ResizeObserver !== 'undefined') {
+      updatesResizeObserver = new ResizeObserver(updateScrollFade)
+      updatesResizeObserver.observe(el)
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      updatesMutationObserver = new MutationObserver(() => {
+        void nextTick(updateScrollFade)
+      })
+      updatesMutationObserver.observe(el, { childList: true, subtree: true, attributes: true })
+    }
+    void nextTick(updateScrollFade)
+  }
+})
+
+onBeforeUnmount(() => {
+  updatesResizeObserver?.disconnect()
+  updatesResizeObserver = null
+  updatesMutationObserver?.disconnect()
+  updatesMutationObserver = null
 })
 </script>
 
@@ -205,7 +247,8 @@ onMounted(() => {
       <span>{{ saveError }}</span>
     </div>
 
-    <div class="updates-scroll">
+    <div class="updates-scroll-wrap">
+      <div ref="updatesScrollEl" class="updates-scroll" @scroll.passive="updateScrollFade">
       <div v-if="availableVersion && loadingUpcoming && !activeEdition" class="wao-read-placeholder loading-box" aria-busy="true"></div>
       <div v-else-if="availableVersion && loadError && !activeEdition" class="updates-state error" role="alert">
         <p>{{ loadError }}</p>
@@ -396,6 +439,13 @@ onMounted(() => {
           </div>
         </template>
       </section>
+      </div>
+      <div
+        v-if="canScrollDown"
+        class="scroll-bottom-fade"
+        data-testid="updates-scroll-fade"
+        aria-hidden="true"
+      ></div>
     </div>
 
     <ReleaseGuideDialog
@@ -512,6 +562,15 @@ onMounted(() => {
   color: var(--wao-danger-strong);
   font-size: var(--wao-font-caption);
 }
+.updates-scroll-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
 .updates-scroll {
   flex: 1;
   min-height: 0;
@@ -521,6 +580,15 @@ onMounted(() => {
   padding: 4px var(--wao-space-2) var(--wao-space-2);
   scrollbar-width: thin;
   scrollbar-color: var(--wao-hub-scroll-thumb) transparent;
+}
+.scroll-bottom-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 28px;
+  pointer-events: none;
+  background: var(--wao-hub-scroll-fade);
 }
 .updates-scroll::-webkit-scrollbar {
   width: 6px;

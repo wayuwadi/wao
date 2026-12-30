@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
+import { isApplePlatform } from '@/utils/platform'
 import type {
   OrcaBotRuntime,
   OrcaNeedsYouItem,
@@ -26,6 +27,7 @@ export interface BellBadgeInput {
   workingCount: number
   unreadCount: number
   hasUnreadUpdate: boolean
+  isApple?: boolean
 }
 
 export interface OrcaTriggerResult {
@@ -63,6 +65,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
+export function orcaShortcutLabel(isApple = isApplePlatform()): string {
+  return isApple ? '⌘⇧?' : 'Ctrl+Shift+?'
+}
+
 export function formatBellCount(count: number): string {
   if (count <= 0) return ''
   return count > 99 ? '99+' : String(count)
@@ -78,7 +84,8 @@ export function resolveNotificationBellState(input: BellBadgeInput): BellBadgeSt
   const unread = Math.max(0, Math.floor(input.unreadCount || 0))
 
   if (needsYou > 0) {
-    const tooltip = `Orca 有 ${needsYou} 条待决定（⌘⇧? 直达）`
+    const shortcut = orcaShortcutLabel(input.isApple)
+    const tooltip = `Orca 有 ${needsYou} 条待决定（${shortcut} 直达）`
     return {
       priority: 'P1',
       indicator: 'count',

@@ -4,10 +4,11 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia } from 'pinia'
 import { useDataStore } from '@/stores/data'
 import { useUiStore } from '@/stores/ui'
+import { useConversations } from '@/stores/conversations'
 import type { Task } from '@/types'
 import NotificationCenter from '@/components/notifications/NotificationCenter.vue'
 import type { NotificationCenterSnapshot } from '@/api/notificationCenter'
-import { __resetOrcaHubForTest } from '@/composables/useOrcaHub'
+import { __resetOrcaHubForTest, orcaShortcutLabel } from '@/composables/useOrcaHub'
 import type { OrcaNeedsYouSnapshot } from '@/utils/desktopHost'
 
 const api = vi.hoisted(() => ({
@@ -355,7 +356,10 @@ describe('通知中心', () => {
             {
               question: '确认采用方案 A？',
               multi: false,
-              replies: [{ label: '同意方案 A', recommended: true }],
+              replies: [
+                { label: '同意方案 A（首推）', recommended: true },
+                { label: '常规方案 B', recommended: true },
+              ],
             },
           ],
           lastActivityAt: now - 60_000,
@@ -381,27 +385,38 @@ describe('通知中心', () => {
       ],
     }
 
+    const triggerNeedsYou = vi.fn().mockResolvedValue({ action: 'picker', count: 2 })
     window.waoOrcaBridge = {
       listBots: vi.fn(),
       send: vi.fn(),
       openBot,
+      triggerNeedsYou,
       getNeedsYouSnapshot: vi.fn().mockResolvedValue(p1Snapshot),
     }
 
     const { wrapper } = await mounted()
     await flushPromises()
 
-    // P1：暖琥珀数字角标 + Tooltip
+    // P1：暖琥珀数字角标 + 平台感知快捷键 Tooltip
     const trigger = wrapper.get('.notification-trigger')
     expect(trigger.attributes('data-bell-priority')).toBe('P1')
-    expect(trigger.attributes('title')).toBe('Orca 有 2 条待决定（⌘⇧? 直达）')
+    expect(trigger.attributes('title')).toBe(`Orca 有 2 条待决定（${orcaShortcutLabel()} 直达）`)
     expect(wrapper.get('[data-testid="bell-badge-p1"]').text()).toBe('2')
 
     await trigger.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="orca-decision-card"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('确认 通知中心 合并方案')
-    expect(wrapper.text()).toContain('同意方案 A · 推荐')
+    // P2-3：已含「首推」不再重复拼接「· 推荐」，未含推荐字样才补「· 推荐」
+    const optionTexts = wrapper.findAll('.orca-option-chip').map((n) => n.text())
+    expect(optionTexts).toEqual(['同意方案 A（首推）', '常规方案 B · 推荐'])
+
+    // P1-4：待决总数(2) > 已渲染卡片数(1) 时展示超额兜底入口并可点击唤起 triggerNeedsYou
+    const overflowBtn = wrapper.get('[data-testid="orca-decision-overflow"]')
+    expect(overflowBtn.text()).toContain('还有 1 条待决定 · 去 Orca 查看全部')
+    await overflowBtn.trigger('click')
+    await flushPromises()
+    expect(triggerNeedsYou).toHaveBeenCalledOnce()
 
     await wrapper.get('.orca-primary-btn').trigger('click')
     await flushPromises()
@@ -448,6 +463,26 @@ describe('通知中心', () => {
     await wrapper.get('#orca-idle-bot-drawer .orca-mini-btn').trigger('click')
     expect(openBot).toHaveBeenCalledWith({ botId: 'bot-1' })
 
+    wrapper.unmount()
+  })
+
+  it('0 系统未读但有未读会话消息时，铃铛与动态与通知 Tab 同步展示 P3 数字角标', async () => {
+    api.fetch.mockResolvedValue({ ...sample, unreadCount: 0 })
+    const { wrapper, pinia } = await mounted()
+    const chats = useConversations(pinia)
+    chats.state.rooms = [
+      { id: 'r1', unread: 4, muted: false } as ReturnType<typeof useConversations>['state']['rooms'][number],
+    ]
+    await flushPromises()
+
+    const trigger = wrapper.get('.notification-trigger')
+    expect(trigger.attributes('data-bell-priority')).toBe('P3')
+    expect(wrapper.get('[data-testid="bell-badge-p3"]').text()).toBe('4')
+
+    await trigger.trigger('click')
+    await flushPromises()
+    const mainTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('动态与通知'))!
+    expect(mainTab.get('.tab-count').text()).toBe('4')
     wrapper.unmount()
   })
 })

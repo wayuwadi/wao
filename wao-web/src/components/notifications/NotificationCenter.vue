@@ -251,9 +251,9 @@ watch(() => session.currentUser.id, () => close(false))
                 aria-hidden="true"
               ></span>
               <span
-                v-else-if="notifications.hasUnread.value"
+                v-else-if="bellState.priority === 'P3'"
                 class="tab-count wao-tabular"
-              >{{ notifications.unreadLabel.value }}</span>
+              >{{ bellState.label }}</span>
             </button>
             <button
               type="button"
@@ -381,7 +381,7 @@ watch(() => session.currentUser.id, () => close(false))
   animation: centerAmberHalo 2.2s ease-in-out infinite;
 }
 .notification-badge {
-  background: var(--wao-danger);
+  background: var(--wao-primary);
   color: var(--wao-on-primary);
 }
 .bell-dot {
@@ -499,7 +499,7 @@ watch(() => session.currentUser.id, () => close(false))
   gap: 3px;
   padding: 3px;
   border-radius: var(--wao-radius-control);
-  background: var(--wao-bg-sub-2);
+  background: var(--wao-hub-tab-track);
 }
 .center-tab {
   display: inline-flex;
@@ -508,7 +508,7 @@ watch(() => session.currentUser.id, () => close(false))
   gap: 6px;
   min-height: 28px;
   padding: 0 10px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--wao-radius-control-inner);
   background: transparent;
   color: var(--wao-text-3);
@@ -520,7 +520,8 @@ watch(() => session.currentUser.id, () => close(false))
   color: var(--wao-text);
 }
 .center-tab.active {
-  background: var(--wao-bg-card);
+  background: var(--wao-hub-tab-active-bg);
+  border-color: var(--wao-hub-tab-active-border);
   color: var(--wao-text);
   font-weight: var(--wao-weight-heading);
   box-shadow: var(--wao-shadow-card-hover);
