@@ -164,10 +164,28 @@ async function openQuickModule(
   }
 }
 
+async function openDesktopQuickRoute(kind: 'home' | 'reading') {
+  if (ui.searchOpen) ui.closeSearch()
+  if (ui.helpOpen) ui.closeHelp()
+  const targetPath = kind === 'home' ? '/' : '/reading'
+  try {
+    if (route.path !== targetPath) await router.push(targetPath)
+  } finally {
+    localHost?.syncActiveModule?.({
+      module: typeof route.meta.module === 'string' ? route.meta.module : null,
+      path: route.path,
+    })
+  }
+}
+
 async function quickAction(event: Event) {
   const detail = (event as CustomEvent).detail
   if (detail && typeof detail === 'object' && 'kind' in detail && typeof detail.kind === 'string') {
     const kind = detail.kind
+    if (kind === 'home' || kind === 'reading') {
+      await openDesktopQuickRoute(kind)
+      return
+    }
     if (isQuickOpenShortcutId(kind)) {
       const floating = typeof detail.floating === 'boolean' ? detail.floating : readQuickOpenFloating(kind)
       const jumpLatest = detail.jumpLatest === true
@@ -177,6 +195,10 @@ async function quickAction(event: Event) {
   }
   const action = detail
   if (typeof action !== 'string') return
+  if (action === 'home' || action === 'reading') {
+    await openDesktopQuickRoute(action)
+    return
+  }
   if (action === 'comment-mentions') {
     document.querySelector<HTMLButtonElement>('[data-desktop-action="notifications"][aria-expanded="false"]')?.click()
     return

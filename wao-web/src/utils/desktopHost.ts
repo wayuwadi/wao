@@ -263,6 +263,27 @@ export interface DesktopAppearancePayload {
   titlebarHex?: string
 }
 
+export type DesktopCustomShortcutId = 'home' | 'reading' | 'chat_latest'
+
+export interface DesktopCustomShortcutState {
+  id: DesktopCustomShortcutId
+  label: string
+  description: string
+  scope: 'global' | 'chat_window'
+  scopeLabel: '全局' | '仅聊天窗口内'
+  defaultShortcut: string
+  route?: string
+  shortcut: string
+  error?: string
+}
+
+export interface DesktopShortcutsSaveResult {
+  ok: boolean
+  items: DesktopCustomShortcutState[]
+  errors: Partial<Record<DesktopCustomShortcutId, string>>
+  message: string
+}
+
 // Only bundled builds install this object. The browser always uses its ordinary session.
 declare global {
   interface Window {
@@ -312,6 +333,14 @@ declare global {
           next: import('@/utils/globalQuickShortcuts').QuickOpenShortcutConfig,
         ): Promise<import('@/utils/globalQuickShortcuts').QuickOpenShortcutApplyResult>
         resetAll(): Promise<import('@/utils/globalQuickShortcuts').QuickOpenShortcutApplyResult>
+        setRecordingPaused(paused: boolean): Promise<void>
+      }
+      desktopShortcuts?: {
+        read(): DesktopCustomShortcutState[]
+        save(
+          patch: Partial<Record<DesktopCustomShortcutId, string>>,
+        ): Promise<DesktopShortcutsSaveResult>
+        reset(id?: DesktopCustomShortcutId): Promise<DesktopShortcutsSaveResult>
         setRecordingPaused(paused: boolean): Promise<void>
       }
       screenshotPermissions?(): Promise<{ screen: boolean; accessibility: boolean; platform: string }>
