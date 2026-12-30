@@ -52,7 +52,13 @@ export function readGitRelease(cwd, expectedSha, inputFile, guide, options = {})
       selected = chain.slice(0, -1).map(item => bySha.get(item.sha))
     }
   }
-  const edition = batchEdition(sha, publishedOn, selected, guides, rangeVerified, baseSha)
+  const getChangedFiles = inputFile
+    ? undefined
+    : commitSha => {
+        const output = git('diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-m', '--first-parent', commitSha)
+        return output ? output.split('\n').map(line => line.trim()).filter(Boolean) : []
+      }
+  const edition = batchEdition(sha, publishedOn, selected, guides, rangeVerified, baseSha, getChangedFiles)
   return { edition, history: { buildSha: sha, commits } }
 }
 
@@ -142,7 +148,30 @@ export function validateReleaseGuides(cwd, guides, registry) {
   }
 }
 
-function batchEdition(sha, publishedOn, commits, guides, rangeVerified, baseSha) {
+const WEB_RELEVANT_PREFIXES = ['wao-web/', 'wao-server/', 'wao-gateway/', 'wao-client/']
+
+/** 仅触及 wao-ios/（且无 Web/服务端/桌面端改动）或纯 ios scope 的提交不进入 Web 亮点。 */
+export function isIosOnlyCommit(subject, changedFiles) {
+  const normalized = normalizeSubject(subject || '')
+  const match = /^(?:feat|fix|perf)(?:\(([^)]+)\))?!?:\s*(.+)$/i.exec(normalized)
+  const scope = match?.[1]?.trim().toLowerCase() || ''
+  const isIosScope = scope === 'ios' || /^ios[-_/]/.test(scope)
+  if (Array.isArray(changedFiles) && changedFiles.length > 0) {
+    const normalizedFiles = changedFiles.map(file => String(file).replace(/\\/g, '/').trim()).filter(Boolean)
+    if (normalizedFiles.length > 0) {
+      const touchesWebRelevant = normalizedFiles.some(file =>
+        WEB_RELEVANT_PREFIXES.some(prefix => file.startsWith(prefix)),
+      )
+      if (touchesWebRelevant) return false
+      if (normalizedFiles.every(file => file.startsWith('wao-ios/'))) return true
+      if (isIosScope) return true
+      return false
+    }
+  }
+  return isIosScope
+}
+
+function batchEdition(sha, publishedOn, commits, guides, rangeVerified, baseSha, getChangedFiles) {
   const highlights = []
   const ids = new Set()
   const subjects = new Set()
@@ -151,6 +180,8 @@ function batchEdition(sha, publishedOn, commits, guides, rangeVerified, baseSha)
     const subject = normalizeSubject(commit.subject)
     const match = /^(feat|fix|perf)(?:\(([^)]+)\))?!?:\s*(.+)$/.exec(subject)
     if (!match || subjects.has(subject)) continue
+    const changedFiles = getChangedFiles ? getChangedFiles(commit.sha) : undefined
+    if (isIosOnlyCommit(commit.subject, changedFiles)) continue
     subjects.add(subject)
     const guide = guides.find(item => item.sourceSubject && normalizeSubject(item.sourceSubject) === subject)
     const identity = guide?.id || `git-change-${commit.sha}`
@@ -185,7 +216,45 @@ const destinations = {
   'reference-images': ['reference-images', '参考图库'], settings: ['settings', '设置'],
 }
 
+const scopeLabels = {
+  notes: '小记', projects: '项目', todo: '待办', calendar: '日历',
+  knowledge: '知识库', kb: '知识库', home: '首页', tianren: '天人一卦',
+  breathe: '休息一下', changelog: '更新记录', automation: '自动化',
+  'text-polish': '润色', 'reference-images': '参考图库', settings: '设置',
+  chat: '聊天', weread: '微信读书', 'direct-call': '通话',
+  web: '网页端', client: '桌面端', server: '服务端', gateway: '网关',
+  drawings: '画板', drawing: '画板', canvas: '画板', mindmap: '思维导图',
+  files: '文件与资源', assets: '文件与资源', notifications: '通知中心',
+  notification: '通知中心', auth: '账号与登录', login: '账号与登录',
+  ai: 'AI 助手', assistant: 'AI 助手', voice: '语音记录', recordings: '语音记录',
+  vocab: '生词本',
+}
+
 const normalizeSubject = subject => subject.trim().replace(/\s*\(#\d+\)$/, '')
+
+/** 根据提交类型、scope 与清洗后的标题生成简洁、自然、克制的中文摘要，不输出冰冷占位词。 */
+export function buildNaturalSummary(commitType, scope, title) {
+  const cleaned = String(title || '').trim().replace(/\s*\(#\d+\)$/, '').replace(/[。.;；]+$/, '').trim()
+  const scopeLabel = scope ? (scopeLabels[scope.trim().toLowerCase()] || '') : ''
+  const prefix = scopeLabel && !cleaned.includes(scopeLabel) ? scopeLabel : ''
+  if (!cleaned) {
+    if (commitType === 'fix') return prefix ? `${prefix}已完成相关体验修复，刷新后即可生效。` : '已完成相关体验修复，刷新后即可生效。'
+    if (commitType === 'perf') return prefix ? `${prefix}已完成响应与体验优化，刷新后即可生效。` : '已完成响应与体验优化，刷新后即可生效。'
+    return prefix ? `${prefix}已随本次更新完成改进，刷新后即可使用。` : '已随本次更新完成改进，刷新后即可使用。'
+  }
+  if (commitType === 'fix') {
+    if (/^(?:修复|修正|解决|处理)/.test(cleaned)) return `${prefix}已${cleaned}。`
+    return prefix ? `${prefix}体验修复：${cleaned}。` : `已完成体验修复：${cleaned}。`
+  }
+  if (commitType === 'perf') {
+    if (/^(?:优化|提升|减少|加快|缩短|改善)/.test(cleaned)) return `${prefix}已${cleaned}。`
+    return prefix ? `${prefix}性能与体验优化：${cleaned}。` : `已完成性能与体验优化：${cleaned}。`
+  }
+  if (/^(?:新增|支持|实现|落地|完善|合并|接入|补齐|下线|重构|调整|升级|提供)/.test(cleaned)) {
+    return `${prefix}已${cleaned}。`
+  }
+  return prefix ? `${prefix}已更新：${cleaned}。` : `本次更新包含：${cleaned}。`
+}
 
 /** 本次只介绍构建 HEAD，不把过去的提交重新宣称为本次新增。完整历史另行保留。 */
 export function productEdition(sha, publishedOn, subject, guide) {
@@ -205,12 +274,14 @@ export function productEdition(sha, publishedOn, subject, guide) {
     attention: maintenance ? 'maintenance' : 'feature',
     intro: maintenance
       ? '本次为维护更新。你可以按自己的节奏保存并刷新，完整记录保留在「最近更新」。'
-      : '本次改动尚未附带使用说明，完整提交记录可在「最近更新」查看。',
+      : '本次更新已完成发布，完整提交记录可在「最近更新」查看。',
     highlights: [{
       featureId: destination?.[0] || 'changelog',
       eyebrow: maintenance ? '日常维护' : match?.[1] === 'fix' ? '体验修复' : match?.[1] === 'perf' ? '性能优化' : '功能改进',
       title,
-      summary: maintenance ? '本次为维护更新，可按自己的节奏保存并刷新。' : '这项变化尚未附带功能介绍和使用步骤。',
+      summary: maintenance
+        ? '本次为维护更新，可按自己的节奏保存并刷新。'
+        : buildNaturalSummary(match?.[1], match?.[2], title),
       points: [],
     }],
   }

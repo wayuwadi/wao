@@ -23,6 +23,13 @@ vi.mock('@/utils/versionUpdate', async (original) => ({
   reloadToLatestVersion: vi.fn(),
 }))
 let wrapper: VueWrapper
+const fallbackHighlight = CURRENT_RELEASE.highlights[0] ?? {
+  featureId: 'notes' as const,
+  eyebrow: '功能改进',
+  title: '目标版本的更新内容',
+  summary: '小记已更新：目标版本的更新内容。',
+  points: [],
+}
 const upcoming = {
   ...CURRENT_RELEASE,
   attention: 'feature' as const,
@@ -30,7 +37,7 @@ const upcoming = {
   title: '目标版本的更新内容',
   highlights: [
     {
-      ...CURRENT_RELEASE.highlights[0]!,
+      ...fallbackHighlight,
       title: '目标版本的更新内容',
       steps: ['打开对应功能', '按指引开始使用'],
     },
@@ -317,7 +324,9 @@ describe('顶栏更新入口', () => {
   it('当前制品说明提供真实功能入口', async () => {
     const router = await render()
     await click('.update-entry')
-    expect(document.body.textContent).toContain(CURRENT_RELEASE.highlights[0]!.title)
+    expect(document.body.textContent).toContain(
+      CURRENT_RELEASE.highlights[0]?.title ?? CURRENT_RELEASE.title,
+    )
     expect(document.querySelector('.panel-content .experience')).toBeNull()
     expect(document.querySelector('.explore-link')).toBeNull()
     for (const [index, highlight] of CURRENT_RELEASE.highlights.entries()) {

@@ -2,16 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import { MODULES } from '@/config/nav'
 import type { ReleaseEdition, ReleaseHighlight } from '@/types/featureExplorer'
+import { sanitizeReleaseEdition } from '@/utils/releaseDisplay'
 import ReleaseFeatureDemo from './ReleaseFeatureDemo.vue'
 const props = defineProps<{ edition: ReleaseEdition; selectedIndex?: number; busy?: boolean }>()
 const emit = defineEmits<{ select: [index: number]; demo: [item: ReleaseHighlight] }>()
 const expanded = ref<number[]>([])
 const details = ref<number[]>([])
+const cleanEdition = computed(() => sanitizeReleaseEdition(props.edition))
 const currentIndex = computed(() =>
-  Math.max(0, Math.min(props.selectedIndex ?? 0, props.edition.highlights.length - 1)),
+  Math.max(0, Math.min(props.selectedIndex ?? 0, cleanEdition.value.highlights.length - 1)),
 )
 const visible = computed(() =>
-  props.edition.highlights.slice(currentIndex.value, currentIndex.value + 1),
+  cleanEdition.value.highlights.slice(currentIndex.value, currentIndex.value + 1),
 )
 function categoryTone(eyebrow: string | undefined): 'fix' | 'improve' | 'feature' {
   const text = eyebrow ?? ''
@@ -42,10 +44,10 @@ function toggle(index: number) {
 </script>
 <template>
   <div class="release-update-content">
-    <fieldset v-if="edition.highlights.length > 1" class="change-picker" :disabled="busy">
+    <fieldset v-if="cleanEdition.highlights.length > 1" class="change-picker" :disabled="busy">
       <legend class="sr-only">选择本次变化</legend>
       <label
-        v-for="(item, index) in edition.highlights"
+        v-for="(item, index) in cleanEdition.highlights"
         :key="item.id || index"
         :class="{ selected: index === currentIndex }"
       >
@@ -62,13 +64,13 @@ function toggle(index: number) {
     <div class="release-meta">
       <span
         class="release-badge"
-        :class="`tone-${categoryTone(visible[0]?.eyebrow ?? edition.highlights[0]?.eyebrow)}`"
+        :class="`tone-${categoryTone(visible[0]?.eyebrow ?? cleanEdition.highlights[0]?.eyebrow)}`"
       >{{
-        edition.highlights.length > 1
-          ? `${edition.highlights.length} 项变化`
-          : edition.highlights[0]?.eyebrow || '本次更新'
+        cleanEdition.highlights.length > 1
+          ? `${cleanEdition.highlights.length} 项变化`
+          : cleanEdition.highlights[0]?.eyebrow || '本次更新'
       }}</span
-      ><time>{{ edition.publishedOn }}</time>
+      ><time>{{ cleanEdition.publishedOn }}</time>
     </div>
     <article v-for="item in visible" :key="item.id || `${item.featureId}-${currentIndex}`">
       <h3>{{ item.title }}</h3>
@@ -139,12 +141,12 @@ function toggle(index: number) {
       <ReleaseFeatureDemo
         v-if="item.demo?.presentation === 'inline' && expanded.includes(currentIndex)"
         :demo="item.demo"
-        :edition-id="edition.id"
+        :edition-id="cleanEdition.id"
       />
     </article>
-    <template v-if="!edition.highlights.length"
-      ><h3>{{ edition.title }}</h3>
-      <p>{{ edition.intro }}</p>
+    <template v-if="!cleanEdition.highlights.length"
+      ><h3>{{ cleanEdition.title }}</h3>
+      <p>{{ cleanEdition.intro }}</p>
       <p>本次没有新增功能说明，可继续使用现有功能。</p></template
     >
   </div>

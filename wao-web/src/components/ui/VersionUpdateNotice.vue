@@ -16,6 +16,7 @@ import {
   canRequestReleaseExperience,
   resolveReleaseAction,
 } from '@/utils/releaseActions'
+import { sanitizeReleaseEdition } from '@/utils/releaseDisplay'
 import { CURRENT_RELEASE } from '@/data/featureCatalog'
 import { releaseJustUpdated } from '@/composables/releaseUpdateState'
 import ReleaseUpdateContent from '@/components/release/ReleaseUpdateContent.vue'
@@ -84,7 +85,10 @@ const saveError = ref('')
 const busy = ref(false)
 const busyLabel = ref('正在保存…')
 const position = ref({ left: '12px', top: '12px', width: '440px', maxHeight: '560px' })
-const edition = computed(() => (availableVersion.value ? upcoming.value : CURRENT_RELEASE))
+const edition = computed(() => {
+  const raw = availableVersion.value ? upcoming.value : CURRENT_RELEASE
+  return raw ? sanitizeReleaseEdition(raw) : null
+})
 watch(
   () => edition.value?.id,
   () => {

@@ -8,12 +8,14 @@ import ReleaseFeatureDemo from './ReleaseFeatureDemo.vue'
 import ReleaseGuideDialog from './ReleaseGuideDialog.vue'
 import type { ReleaseHighlight } from '@/types/featureExplorer'
 import { releaseActionLabel, resolveReleaseAction } from '@/utils/releaseActions'
+import { sanitizeReleaseEdition } from '@/utils/releaseDisplay'
 const expanded = ref<string[]>([])
 const guide = ref<ReleaseHighlight | null>(null)
 const props = defineProps<{ edition: ReleaseEdition }>()
 const emit = defineEmits<{ navigate: [] }>()
 const page = ref(1)
 const tryFeature = useFeatureExperience()
+const cleanEdition = computed(() => sanitizeReleaseEdition(props.edition))
 async function experience(item: ReleaseHighlight) {
   if (await tryFeature(item.featureId, item.action)) emit('navigate')
 }
@@ -23,7 +25,7 @@ watch(
     page.value = 1
   },
 )
-const visible = computed(() => props.edition.highlights.slice((page.value - 1) * 3, page.value * 3))
+const visible = computed(() => cleanEdition.value.highlights.slice((page.value - 1) * 3, page.value * 3))
 </script>
 <template>
   <div class="edition-content">
@@ -77,11 +79,11 @@ const visible = computed(() => props.edition.highlights.slice((page.value - 1) *
         <i class="ri-arrow-right-up-line" aria-hidden="true"></i>
       </button>
     </article>
-    <p v-if="!edition.highlights.length">本次版本暂未附带详细说明。</p>
+    <p v-if="!cleanEdition.highlights.length">本次为维护更新，完整记录保留在「最近更新」。</p>
     <ExplorerPagination
-      v-if="edition.highlights.length > 3"
+      v-if="cleanEdition.highlights.length > 3"
       v-model:page="page"
-      :total="edition.highlights.length"
+      :total="cleanEdition.highlights.length"
       :size="3"
     />
   </div>

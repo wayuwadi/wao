@@ -1,6 +1,7 @@
 import axios from 'axios'
 import type { ReleaseDemo, ReleaseEdition, ReleaseHighlight } from '@/types/featureExplorer'
 import { isKnownReleaseActionTarget, resolveReleaseAction } from '@/utils/releaseActions'
+import { sanitizeReleaseEdition } from '@/utils/releaseDisplay'
 
 function text(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max
@@ -94,7 +95,7 @@ export function parseReleaseEdition(value: unknown): ReleaseEdition | null {
       ...(action ? { action } : {}),
     })
   }
-  return {
+  return sanitizeReleaseEdition({
     ...(edition.prominence ? { prominence: edition.prominence as 'major' | 'minor' } : {}),
     ...(edition.baseSha ? { baseSha: edition.baseSha as string } : {}),
     ...(edition.rangeVerified !== undefined ? { rangeVerified: edition.rangeVerified as boolean } : {}),
@@ -104,7 +105,7 @@ export function parseReleaseEdition(value: unknown): ReleaseEdition | null {
     title: edition.title,
     intro: edition.intro,
     highlights,
-  }
+  })
 }
 
 /** 读取同一版本清单中的目标版本和说明，保留版本匹配检查所需的身份。 */

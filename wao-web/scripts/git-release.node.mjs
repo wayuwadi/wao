@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { readGitRelease, gitReleasePlugin, productEdition, loadReleaseChanges, validateReleaseGuides } from './git-release.mjs'
+import { readGitRelease, gitReleasePlugin, productEdition, loadReleaseChanges, validateReleaseGuides, isIosOnlyCommit, buildNaturalSummary } from './git-release.mjs'
 import currentGuide from '../src/data/currentRelease.json' with { type: 'json' }
 
 test('评审用途和演示只绑定本次提交，保留自动 SHA 身份，旧精选不串版',()=>{
@@ -15,7 +15,8 @@ test('评审用途和演示只绑定本次提交，保留自动 SHA 身份，旧
   assert.equal('sourceSubject' in edition,false)
   const other=productEdition(sha,'2026-10-04','feat(changelog): 另外一次变化',currentGuide)
   assert.equal(other.highlights[0].title,'另外一次变化')
-  assert.match(other.highlights[0].summary,/尚未附带/)
+  assert.doesNotMatch(other.highlights[0].summary,/尚未附带|功能介绍和使用步骤/)
+  assert.match(other.highlights[0].summary,/更新记录/)
   assert.equal(other.highlights[0].demo,undefined)
 })
 
@@ -109,7 +110,8 @@ test('真实发布区间汇总多项功能和修复，维护仅归档，精确�
   assert.equal(result.edition.highlights.length, 3)
   assert.deepEqual(result.edition.highlights.map(item => item.featureId), ['notes', 'notes', 'todo'])
   assert.deepEqual(result.edition.highlights.filter(item => item.featureId === 'notes').map(item => item.title), ['reading', 'compose'])
-  assert.match(result.edition.highlights[2].summary, /尚未附带/)
+  assert.doesNotMatch(result.edition.highlights[2].summary, /尚未附带|功能介绍和使用步骤/)
+  assert.match(result.edition.highlights[2].summary, /待办.*更快展示/)
   assert.equal(result.edition.highlights[2].steps, undefined)
   assert.equal(result.edition.highlights.some(item => ['previous', 'imprecise'].includes(item.title)), false)
   assert.equal(result.history.commits.length, 7)
@@ -255,4 +257,81 @@ test('独立说明全量加载保持旧历史正文，缺绑定或重复身份�
     const first = guide('feat(notes): 同一身份')
     assert.throws(() => validateReleaseGuides(cwd, [first, { ...first, intro: '不同内容' }], []), /重复/)
   })
+})
+
+test('纯 wao-ios/ 提交不进入 Web 亮点，混合改动保留，最近更新保留完整技术记录', () => fixture(({ cwd, git, base }) => {
+  const commitFile = (relPath, content, subject) => {
+    const fullPath = join(cwd, relPath)
+    mkdirSync(dirname(fullPath), { recursive: true })
+    writeFileSync(fullPath, content)
+    git('add', relPath)
+    git('commit', '-qm', subject)
+    return git('rev-parse', 'HEAD')
+  }
+
+  // 1) 纯 wao-ios/ 提交（PR #414 类）
+  const iosOnlySha = commitFile('wao-ios/Sources/Views/PhoneTodosView.swift', 'struct TodoView {}', 'feat(ios): 重构待办多级子任务树、贴键盘快添栏 (#414)')
+  // 2) 非 ios scope 但实际仅改动 wao-ios/ 的提交
+  const disguisedIosSha = commitFile('wao-ios/Sources/API/TodoModel.swift', 'struct TodoModel {}', 'fix(todo): 修复移动端待办折叠状态')
+  // 3) 混合改动（同时改了 wao-ios/ 和 wao-server/）应保留在 Web 亮点
+  mkdirSync(join(cwd, 'wao-ios/Sources/API'), { recursive: true })
+  mkdirSync(join(cwd, 'wao-server/src/main/java'), { recursive: true })
+  writeFileSync(join(cwd, 'wao-ios/Sources/API/ChatSync.swift'), 'struct ChatSync {}')
+  writeFileSync(join(cwd, 'wao-server/src/main/java/ChatSync.java'), 'class ChatSync {}')
+  git('add', '.')
+  git('commit', '-qm', 'feat(chat): 聊天软删除与双端静默隐藏')
+  // 4) 纯 wao-web/ 提交且未附带手工说明：保留并生成自然克制摘要，不输出冰冷占位词
+  commitFile('wao-web/src/components/Demo.vue', '<template><div /></template>', 'fix(weread): 修复继续阅读与封面空白 (#402)')
+
+  const result = readGitRelease(cwd, undefined, undefined, undefined, { baseSha: base })
+  assert.equal(result.edition.rangeVerified, true)
+  assert.equal(result.edition.attention, 'feature')
+  assert.equal(result.edition.highlights.length, 2)
+  assert.deepEqual(
+    result.edition.highlights.map(item => item.title).sort(),
+    ['修复继续阅读与封面空白', '聊天软删除与双端静默隐藏'],
+  )
+  for (const item of result.edition.highlights) {
+    assert.doesNotMatch(item.summary, /尚未附带|功能介绍和使用步骤|暂未附带/)
+    assert.equal(item.steps, undefined)
+  }
+  assert.match(result.edition.highlights.find(item => item.title === '修复继续阅读与封面空白').summary, /微信读书已修复继续阅读与封面空白/)
+  assert.match(result.edition.highlights.find(item => item.title === '聊天软删除与双端静默隐藏').summary, /聊天软删除与双端静默隐藏/)
+  // 「最近更新」完整技术记录不丢失（含纯 iOS 提交）
+  assert.equal(result.history.commits.some(item => item.sha === iosOnlySha), true)
+  assert.equal(result.history.commits.some(item => item.sha === disguisedIosSha), true)
+}))
+
+test('区间内仅有纯 wao-ios/ 提交时收敛为维护更新且无 Web 亮点', () => fixture(({ cwd, git, base }) => {
+  mkdirSync(join(cwd, 'wao-ios/Sources'), { recursive: true })
+  writeFileSync(join(cwd, 'wao-ios/Sources/App.swift'), 'struct App {}')
+  git('add', '.')
+  git('commit', '-qm', 'feat(ios): 补齐自我对话空间「我」')
+  const result = readGitRelease(cwd, undefined, undefined, undefined, { baseSha: base })
+  assert.equal(result.edition.attention, 'maintenance')
+  assert.deepEqual(result.edition.highlights, [])
+  assert.equal(result.edition.title, '日常维护更新')
+  assert.equal(result.history.commits.length, 2)
+}))
+
+test('isIosOnlyCommit 与 buildNaturalSummary 边界行为', () => {
+  assert.equal(isIosOnlyCommit('feat(ios): 仅 iOS', ['wao-ios/Sources/A.swift']), true)
+  assert.equal(isIosOnlyCommit('feat(todo): 仅改 iOS 文件', ['wao-ios/Sources/A.swift']), true)
+  assert.equal(isIosOnlyCommit('feat(ios): 含文档', ['wao-ios/Sources/A.swift', 'docs/ios.md']), true)
+  assert.equal(isIosOnlyCommit('feat(ios): 混合改 Web', ['wao-ios/Sources/A.swift', 'wao-web/src/a.ts']), false)
+  assert.equal(isIosOnlyCommit('feat(chat): 混合改服务端', ['wao-ios/Sources/A.swift', 'wao-server/A.java']), false)
+  assert.equal(isIosOnlyCommit('feat(ios): 容器模式无文件列表', undefined), true)
+  assert.equal(isIosOnlyCommit('feat(web): 容器模式无文件列表', undefined), false)
+
+  const s1 = buildNaturalSummary('feat', 'web', '合并主页 Orca 胶囊与左下角统一通知中心 (#412)')
+  assert.equal(s1, '网页端已合并主页 Orca 胶囊与左下角统一通知中心。')
+  const s2 = buildNaturalSummary('feat', 'chat', '落地聊天分支回复协议 (#413)')
+  assert.equal(s2, '已落地聊天分支回复协议。')
+  const s3 = buildNaturalSummary('fix', 'notes', '修复阅读操作')
+  assert.equal(s3, '小记已修复阅读操作。')
+  const s4 = buildNaturalSummary('perf', 'todo', '更快展示')
+  assert.equal(s4, '待办性能与体验优化：更快展示。')
+  for (const s of [s1, s2, s3, s4]) {
+    assert.doesNotMatch(s, /尚未附带|功能介绍和使用步骤|暂未附带/)
+  }
 })
