@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createBridgeChatDirectMediaController,
   createDirectMediaController,
+  isValidDirectMediaPipAction,
   isValidDirectMediaPrivacyKind,
   isValidDirectMediaSourceId,
   isValidDirectMediaStopReason,
@@ -804,6 +805,122 @@ describe("directMediaBridge", () => {
         bridge.api.openFloatingPip?.({ ...v2State, epoch: 21, scope: "always-on-top" }),
       ).resolves.toBe(true);
       expect(bridgeCalls).toHaveLength(beforeBridgeStale + 1);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("向后兼容透传 connectionState/connectionError 并校验与派发 retry 动作", async () => {
+    expect(isValidDirectMediaPipAction("retry")).toBe(true);
+
+    const tauriCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invokeImpl = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      tauriCalls.push({ cmd, args });
+      if (cmd === "direct_media_pip_sync") {
+        return Boolean((args?.state as { visible?: boolean } | undefined)?.visible);
+      }
+      return null;
+    });
+
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-l1",
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    const baseState = {
+      visible: true,
+      title: "正在查看娃弟的屏幕 · 摄像头已开启",
+      placeholder: "等待画面…",
+      dockLabel: "还原停靠",
+      stopLabel: "退出观看",
+      quality: "poor" as const,
+      mainSource: "remote-screen",
+      thumbSource: "local-camera",
+      screenOn: false,
+      micOn: true,
+      cameraOn: true,
+      canFullscreen: true,
+      hasThumb: true,
+      mainMirrored: false,
+      thumbMirrored: true,
+      mainSwappable: false,
+      thumbSwappable: true,
+      epoch: 30,
+      minimized: false,
+      scope: "wao-only" as const,
+    };
+
+    // 老调用方不传 connectionState / connectionError 时保持原行为
+    await expect(controller.api.openFloatingPip?.(baseState)).resolves.toBe(true);
+    expect(tauriCalls.at(-1)).toEqual({
+      cmd: "direct_media_pip_sync",
+      args: { state: baseState },
+    });
+
+    // 新调用方透传 failed / disconnected / nat-failed 与 connectionError
+    const failureState = {
+      ...baseState,
+      epoch: 31,
+      connectionState: "nat-failed" as const,
+      connectionError: "NAT 穿透失败：TURN 中继未配置",
+    };
+    await expect(controller.api.updateFloatingPip?.(failureState)).resolves.toBe(true);
+    expect(tauriCalls.at(-1)).toEqual({
+      cmd: "direct_media_pip_sync",
+      args: { state: failureState },
+    });
+
+    await expect(
+      controller.api.updateFloatingPip?.({
+        ...baseState,
+        epoch: 32,
+        connectionState: "disconnected",
+      }),
+    ).resolves.toBe(true);
+
+    const actions: string[] = [];
+    const off = controller.api.onFloatingPipAction?.((act) => actions.push(act));
+    controller.handleFloatingPipAction("retry");
+    expect(actions).toEqual(["retry"]);
+    off?.();
+    controller.dispose();
+
+    const bridgeCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      bridgeCalls.push({ url, body });
+      if (url === "/_wao_bridge/direct_media_pip_sync") {
+        return jsonResponse({ code: 0, data: Boolean(body.visible) });
+      }
+      return jsonResponse({ code: 0, data: true });
+    });
+
+    const bridge = createBridgeChatDirectMediaController({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      win: window,
+      pollRetryMs: 10,
+    });
+    try {
+      await expect(
+        bridge.api.openFloatingPip?.({
+          ...baseState,
+          epoch: 40,
+          connectionState: "failed",
+          connectionError: "ICE 连接超时",
+        }),
+      ).resolves.toBe(true);
+      expect(bridgeCalls.at(-1)?.body.connectionState).toBe("failed");
+      expect(bridgeCalls.at(-1)?.body.connectionError).toBe("ICE 连接超时");
+
+      const bridgeActions: string[] = [];
+      const offBridge = bridge.api.onFloatingPipAction?.((act) => bridgeActions.push(act));
+      window.dispatchEvent(
+        new CustomEvent("wao-direct-media-pip-action", { detail: { action: "retry" } }),
+      );
+      expect(bridgeActions).toEqual(["retry"]);
+      offBridge?.();
     } finally {
       bridge.dispose();
     }

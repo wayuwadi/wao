@@ -5,6 +5,17 @@ export type DirectMediaStopReason = "sleep" | "lock" | "window-close" | "logout"
 export type DirectMediaSourceKind = "display" | "window";
 export type DirectMediaPipSlot = "main" | "thumb";
 export type DirectMediaPipScope = "wao-only" | "always-on-top";
+export type DirectMediaPipConnectionState =
+  | "idle"
+  | "waiting-peer"
+  | "signaling"
+  | "ice"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "nat-failed"
+  | "failed";
 export type DirectMediaPipAction =
   | "dock"
   | "fullscreen"
@@ -13,6 +24,7 @@ export type DirectMediaPipAction =
   | "swap-focus"
   | "toggle-minimize"
   | "toggle-scope"
+  | "retry"
   | "stop"
   | "watchdog-closed";
 
@@ -39,6 +51,8 @@ export interface DirectMediaPipState {
   scope?: DirectMediaPipScope;
   mutedSpeechHint?: boolean;
   peerInitial?: string;
+  connectionState?: DirectMediaPipConnectionState;
+  connectionError?: string;
 }
 
 export interface DirectMediaCapabilities {
@@ -169,6 +183,7 @@ const VALID_PIP_ACTIONS = new Set<DirectMediaPipAction>([
   "swap-focus",
   "toggle-minimize",
   "toggle-scope",
+  "retry",
   "stop",
   "watchdog-closed",
 ]);
