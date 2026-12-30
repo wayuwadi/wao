@@ -21,6 +21,7 @@ struct PhoneSettings: View {
                     }
                 }
             }
+            AppIconPickerSection()
             Section {
                 NavigationLink { PhoneVaultView() } label: { Label("密码本", systemImage: "key") }
                     .accessibilityIdentifier("phoneVault")
