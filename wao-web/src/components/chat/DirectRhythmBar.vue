@@ -500,8 +500,8 @@ function openSummary() {
   }
 }
 
-/* 第 1 级收敛（≤ 740px，如 1000×820 展开侧栏）：仅隐藏就位时间，保留全部中文动作标签 */
-@container water-heading (max-width: 740px) {
+/* 第 1 级收敛（≤ 880px，如 960–1160px 展开侧栏）：先隐藏就位时间，优先保护对端姓名与在线状态 */
+@container water-heading (max-width: 880px) {
   .im-rhythm-bar {
     gap: 5px;
   }
@@ -514,15 +514,15 @@ function openSummary() {
   }
 }
 
-/* 第 2 级收敛（≤ 590px，如 640px 以下独立聊天窗）：再隐藏可省略的中文标签，仅留图标与数值 */
-@container water-heading (max-width: 590px) {
+/* 第 2 级收敛（≤ 760px）：再隐藏可省略的中文标签，仅留图标与数值 */
+@container water-heading (max-width: 760px) {
   .im-rhythm-label:not(.im-rhythm-label--keep) {
     display: none;
   }
 }
 
-/* 第 3 级收敛（< 520px，如 480px 独立小窗 / 390px 手机）：收纳为单枚聚合胶囊，永不折行 */
-@container water-heading (max-width: 519px) {
+/* 第 3 级收敛（≤ 680px，如 960–1024px 展开侧栏的窄宽私聊区）：收纳为单枚聚合胶囊，永不挤压对端姓名 */
+@container water-heading (max-width: 680px) {
   .im-rhythm-bar > button.im-rhythm-pill--water[type='button'],
   .im-rhythm-bar > button.im-rhythm-pill--meditate[type='button'],
   .im-rhythm-bar > button.im-rhythm-pill--ready[type='button'] {

@@ -606,7 +606,7 @@ function handleUpgradeClick() {
 }
 
 /* 响应式收敛：与 DirectRhythmBar 共享 water-heading 容器断点 */
-@container water-heading (max-width: 740px) {
+@container water-heading (max-width: 820px) {
   .im-presence-pill-sub.is-online-sub {
     display: none;
   }

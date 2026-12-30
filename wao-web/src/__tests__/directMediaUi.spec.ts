@@ -1117,4 +1117,78 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     comp.unmount()
     localStorage.removeItem(DIRECT_MEDIA_PIP_SCOPE_KEY)
   })
+
+  it('L1 止血：伴随状态条 NAT 报错防截断、图标按钮防挤压、连接诊断 tooltip 向上弹出且移出立即隐藏、窄宽顶栏保护对端姓名', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const root = resolve(process.cwd(), 'src')
+    const directMediaCss = readFileSync(resolve(root, 'components/chat/media/directMedia.css'), 'utf8')
+    const linkStatusSource = readFileSync(resolve(root, 'components/chat/media/DirectMediaLinkStatus.vue'), 'utf8')
+    const companionBarSource = readFileSync(resolve(root, 'components/chat/media/DirectMediaCompanionBar.vue'), 'utf8')
+    const communicationCss = readFileSync(resolve(root, 'styles/communication.css'), 'utf8')
+    const topbarSource = readFileSync(resolve(root, 'components/chat/media/DirectMediaTopbarControls.vue'), 'utf8')
+
+    // 1. 图标按钮与控制按钮防压缩成扁椭圆
+    expect(directMediaCss).toMatch(/\.dm-ui button\.dm-ctl\[type='button'\]\s*\{[^}]*flex-shrink:\s*0;/s)
+    expect(directMediaCss).toMatch(/\.dm-ui button\.dm-ctl\.is-icon\[type='button'\]\s*\{[^}]*flex:\s*none;[^}]*width:\s*28px;[^}]*min-width:\s*28px;[^}]*height:\s*28px;/s)
+
+    // 2. 窄宽私聊顶栏保护对端姓名不被挤成单字省略号
+    expect(communicationCss).toMatch(/\.im-title-wrap\.is-direct-presence\s*\{[^}]*min-width:\s*112px;/s)
+    expect(communicationCss).toMatch(/\.im-title-wrap\.is-direct-presence > button\.im-name\s*\{[^}]*flex:\s*0 0 auto;/s)
+    expect(topbarSource).toMatch(/@container water-heading \(max-width:\s*860px\)/)
+
+    // 3. 伴随状态条 NAT 穿透失败态：整行展开错误文案不截断，连接诊断使用受控向上 tooltip 且无原生 title
+    expect(companionBarSource).toContain('.dm-companion-bar.has-link-alert')
+    expect(linkStatusSource).toMatch(/\.dm-link\.is-nat-failed \.dm-link-text[\s\S]*white-space:\s*normal;/)
+
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    store.connection = 'failed'
+    store.diagnostics = {
+      phase: 'failed',
+      iceState: 'failed',
+      signalingState: 'stable',
+      localCandidates: { host: 2, srflx: 1, prflx: 0, relay: 0 },
+      remoteCandidates: { host: 1, srflx: 0, prflx: 0, relay: 0 },
+      stunConfigured: true,
+      turnConfigured: false,
+      iceFailed: true,
+      selectedPair: null,
+    }
+    const wrapper = mount(DirectMediaCompanionBar, {
+      props: { roomId: ROOM, peerName: PEER.name },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.dm-companion-bar').classes()).toContain('has-link-alert')
+    expect(wrapper.get('[data-testid="dm-link-text"]').text()).toBe(
+      'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN',
+    )
+
+    const diagToggle = wrapper.get('[data-testid="dm-diag-toggle"]')
+    expect(diagToggle.attributes('title')).toBeUndefined()
+    expect(diagToggle.attributes('aria-label')).toBe('连接诊断')
+
+    const tooltip = wrapper.get('[data-testid="dm-diag-tooltip"]')
+    expect(tooltip.attributes('data-placement')).toBe('above')
+    expect(tooltip.classes()).toContain('is-above')
+    expect(tooltip.classes()).not.toContain('is-visible')
+
+    // 悬停显示、移出立即隐藏
+    await diagToggle.trigger('pointerenter')
+    expect(tooltip.classes()).toContain('is-visible')
+    await diagToggle.trigger('pointerleave')
+    expect(tooltip.classes()).not.toContain('is-visible')
+
+    // 聚焦显示、点击展开诊断弹窗时立即隐藏 tooltip
+    await diagToggle.trigger('focus')
+    expect(tooltip.classes()).toContain('is-visible')
+    await diagToggle.trigger('click')
+    await flushPromises()
+    expect(tooltip.classes()).not.toContain('is-visible')
+    expect(document.querySelector('[data-testid="dm-diag"]')).not.toBeNull()
+
+    wrapper.unmount()
+  })
 })

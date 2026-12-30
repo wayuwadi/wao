@@ -310,7 +310,7 @@ function openSettings() {
   min-height: 36px;
   justify-content: center;
 }
-@container water-heading (max-width: 520px) {
+@container water-heading (max-width: 740px) {
   .wao-time-pill-wrap.is-chat-header .wao-time-pill-name {
     display: none;
   }

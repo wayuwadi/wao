@@ -58,7 +58,7 @@ import type {
   DirectMediaSystemStopReason,
   DirectMediaTrackKind,
 } from '@/types/directMedia'
-import { emptyDiagnostics } from '@/types/directMedia'
+import { directMediaLinkError, emptyDiagnostics } from '@/types/directMedia'
 import {
   acquireCameraTrack,
   acquireDisplayTrack,
@@ -404,6 +404,24 @@ export const useDirectMedia = defineStore('directMedia', () => {
     if (requested === 'my-camera' && cameraOn.value) return 'my-camera'
     return 'screen'
   })
+  /** 与远端连接解耦的界面阶段。 */
+  const linkPhase = computed<DirectMediaLinkPhase>(() => {
+    if (!engaged.value) return 'idle'
+    const diag = diagnostics.value
+    switch (connection.value) {
+      case 'idle':
+        return 'waiting-peer'
+      case 'connected':
+        return 'connected'
+      case 'reconnecting':
+        return diag.iceFailed ? 'nat-failed' : 'reconnecting'
+      case 'failed':
+        return diag.iceFailed ? 'nat-failed' : 'failed'
+      default:
+        if (diag.iceFailed) return 'nat-failed'
+        return diag.phase === 'signaling' ? 'signaling' : 'ice'
+    }
+  })
   const nativeFloatingPipCoreState = computed<Omit<DirectMediaPipState, 'epoch'>>(() => {
     const peerName = activePeer.value?.name ?? '对方'
     const parts: string[] = []
@@ -441,6 +459,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     }
     const thumbSwappable =
       !!thumbSource && (workspace || (peerCameraVisible.value && cameraOn.value))
+    const currentLinkPhase = linkPhase.value
+    const currentConnectionError = directMediaLinkError(currentLinkPhase)
     return {
       visible: nativeFloatingPipActive.value,
       title: parts.join(' · '),
@@ -451,7 +471,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
             : '正在获取屏幕画面…'
           : explicitAudioOnly.value && !mainSource
             ? '语音通话中'
-            : '等待画面…',
+            : currentConnectionError ?? '等待画面…',
       dockLabel: workspace ? '还原停靠' : surfaceVisible.value ? '停靠回顶栏' : '返回私聊',
       stopLabel: workspace ? (screenOwner.value === 'me' ? '停止共享' : '退出观看') : '全部停止',
       quality: quality.value.level,
@@ -470,30 +490,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
       scope: pipScope.value,
       mutedSpeechHint: mutedSpeechHint.value,
       peerInitial: peerName.slice(0, 1),
+      connectionState: currentLinkPhase,
+      ...(currentConnectionError ? { connectionError: currentConnectionError } : {}),
     }
   })
   const nativeFloatingPipState = computed<DirectMediaPipState>(() => ({
     ...nativeFloatingPipCoreState.value,
     epoch: pipSyncEpoch.value,
   }))
-  /** 与远端连接解耦的界面阶段。 */
-  const linkPhase = computed<DirectMediaLinkPhase>(() => {
-    if (!engaged.value) return 'idle'
-    const diag = diagnostics.value
-    switch (connection.value) {
-      case 'idle':
-        return 'waiting-peer'
-      case 'connected':
-        return 'connected'
-      case 'reconnecting':
-        return diag.iceFailed ? 'nat-failed' : 'reconnecting'
-      case 'failed':
-        return diag.iceFailed ? 'nat-failed' : 'failed'
-      default:
-        if (diag.iceFailed) return 'nat-failed'
-        return diag.phase === 'signaling' ? 'signaling' : 'ice'
-    }
-  })
   /** 麦克风尚未授权：列表为空不代表没有硬件，不能据此禁用「开麦」。 */
   const microphoneNeedsPermission = computed(
     () =>
@@ -1837,6 +1841,10 @@ export const useDirectMedia = defineStore('directMedia', () => {
     }
     if (action === 'toggle-scope') {
       togglePipScope()
+      return
+    }
+    if (action === 'retry' || action === 'retry-connection') {
+      retryConnection()
       return
     }
     if (action === 'watchdog-closed') {
