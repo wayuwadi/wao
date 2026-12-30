@@ -166,7 +166,9 @@ function onPointerMove(e: PointerEvent) {
   }
   const target = e.target as Element | null
   haloHot.value = Boolean(
-    target?.closest?.('button, a, summary, .hub-core, .gal-card, .flow-item'),
+    target?.closest?.(
+      'button, a, summary, .hub-core, .showcase-tab-pill, .todo-row, .flow-item',
+    ),
   )
 }
 

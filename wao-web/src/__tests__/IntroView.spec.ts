@@ -5,6 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { useSessionStore } from '@/stores/session'
 import { INTRO_THEME_STORAGE_KEY } from '@/data/introLanding'
 import type { AuthSession } from '@/api/auth'
+import SiteFooter from '@/components/SiteFooter.vue'
 import IntroView from '@/views/IntroView.vue'
 
 vi.mock('@/api/system', () => ({
@@ -63,7 +64,7 @@ function mockMatchMedia(overrides: Record<string, boolean> = {}) {
   }
 }
 
-describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
+describe('IntroView 官网实景交互演播台、像素微生态与整屏翻页全链路交互', () => {
   beforeEach(() => {
     localStorage.clear()
     document.documentElement.dataset.theme = 'light'
@@ -133,7 +134,7 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     expect(document.documentElement.style.colorScheme).toBe('light')
   })
 
-  it('未登录与已登录展示对应鉴权感知 CTA，保留胶囊导航、下载与呼吸片刻入口', async () => {
+  it('未登录与已登录展示对应鉴权感知 CTA，保留胶囊导航、下载、呼吸片刻与 Eco Footer 屏保入口', async () => {
     const guest = await mountIntro(false)
     expect(guest.find('[data-testid="intro-nav-island"]').exists()).toBe(true)
     expect(guest.find('[data-testid="intro-scroll-beam"]').exists()).toBe(true)
@@ -142,6 +143,9 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     expect(guest.get('[data-testid="bottom-primary-cta"]').text()).toBe('立即进入 WAO')
     expect(guest.get('[data-testid="bottom-download-cta"]').attributes('href')).toBe('/download')
     expect(guest.get('[data-testid="footer-breathe-link"]').attributes('href')).toBe('/breathe')
+    expect(guest.find('[data-testid="intro-eco-footer"]').exists()).toBe(true)
+    expect(guest.find('[data-testid="eco-footer-canvas"]').exists()).toBe(true)
+    expect(guest.get('[data-testid="footer-preview-screensaver"]').text()).toContain('预览屏保')
     guest.unmount()
 
     const authed = await mountIntro(true)
@@ -205,32 +209,124 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     wrapper.unmount()
   })
 
-  it('04 DETAILS 横滑画廊包含 6 张工艺卡，点击检视弹窗支持 Esc 与遮罩关闭并恢复滚动锁', async () => {
+  it('04 DETAILS 实景交互演播台全 5 场景微交互、键盘 Tab 切换与跨端 iPhone 实时联动均正常工作', async () => {
     const wrapper = await mountIntro(false)
-    const cards = wrapper.findAll('[data-testid^="gallery-card-"]')
-    expect(cards).toHaveLength(6)
-    expect(wrapper.get('[data-testid="gallery-prev-btn"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[data-testid="gallery-prev-btn"]').attributes('aria-disabled')).toBe('true')
-    expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="intro-live-showcase"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="showcase-tab-"]')).toHaveLength(5)
 
-    await wrapper.get('[data-testid="gallery-card-companion-video"]').trigger('click')
-    expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="intro-inspect-modal"]').text()).toContain('伴随视频 1 行隐私微胶囊')
-    expect(document.body.style.overflow).toBe('hidden')
+    // Scene 01: Cockpit todos & rhythm toggle
+    expect(wrapper.get('[data-testid="cockpit-todo-count"]').text()).toContain('1/3')
+    await wrapper.get('[data-testid="cockpit-todo-1"]').trigger('click')
+    expect(wrapper.get('[data-testid="cockpit-todo-count"]').text()).toContain('2/3')
+    await wrapper.get('[data-testid="cockpit-rhythm-meditation"]').trigger('click')
+    expect(wrapper.get('[data-testid="cockpit-rhythm-badge"]').text()).toContain('冥想')
+    await wrapper.get('[data-testid="cockpit-rhythm-ready"]').trigger('click')
+    expect(wrapper.get('[data-testid="cockpit-rhythm-badge"]').text()).toContain('已就位')
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(false)
-    expect(document.body.style.overflow).toBe('')
+    // Keyboard ArrowRight switches to Scene 02
+    await wrapper.get('[data-testid="showcase-tab-cockpit"]').trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.find('[data-testid="scene-chat-pip"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="chat-orca-receipt"]').text()).toContain('Orca Done')
 
-    await wrapper.get('[data-testid="gallery-card-morning-rhythm"]').trigger('click')
-    expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(true)
-    await wrapper.get('[data-testid="intro-inspect-modal"]').trigger('click')
-    expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(false)
+    // Scene 02: dual copy, pin toggle, and 1-line privacy micro-capsule collapse/expand
+    await wrapper.get('[data-testid="chat-copy-md"]').trigger('click')
+    expect(wrapper.get('[data-testid="showcase-feedback"]').text()).toContain('Markdown')
+    await wrapper.get('[data-testid="chat-pip-pin"]').trigger('click')
+    expect(wrapper.get('[data-testid="chat-pip-status"]').text()).toContain('跨应用悬浮')
+    await wrapper.get('[data-testid="chat-pip-min"]').trigger('click')
+    expect(wrapper.get('[data-testid="chat-pip-float"]').classes()).toContain('minimized')
+    expect(wrapper.get('[data-testid="chat-pip-status"]').text()).toContain('画面已藏')
+    await wrapper.get('[data-testid="chat-pip-min"]').trigger('click')
+    expect(wrapper.get('[data-testid="chat-pip-float"]').classes()).not.toContain('minimized')
+
+    // Scene 03: Xmind frameless mindmap collapse/count badge, add leaf, and dynamic SVG trunk
+    await wrapper.get('[data-testid="showcase-tab-mindmap"]').trigger('click')
+    expect(wrapper.find('[data-testid="scene-mindmap"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="mm-trunk-svg"] path')).toHaveLength(3)
+    expect(wrapper.findAll('[data-testid="mm-leaves-list"] .mm-leaf-item')).toHaveLength(3)
+    await wrapper.get('[data-testid="mm-add-btn"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="mm-leaves-list"] .mm-leaf-item')).toHaveLength(4)
+    await wrapper.get('[data-testid="mm-collapse-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="mm-leaves-list"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="mm-add-btn"]').text()).toBe('4')
+    await wrapper.get('[data-testid="mm-add-btn"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="mm-leaves-list"] .mm-leaf-item')).toHaveLength(4)
+    await wrapper.get('[data-testid="mm-branch2-collapse-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="mm-branch2-count-btn"]').text()).toBe('2')
+
+    // Scene 04: Phrase drill-down 0ms & back + history chips + WeRead cards & share feedback
+    await wrapper.get('[data-testid="showcase-tab-lookup-weread"]').trigger('click')
+    expect(wrapper.find('[data-testid="lookup-phrase-view"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="lookup-history-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="weread-secondary-card"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="lookup-word-announcement"]').trigger('click')
+    expect(wrapper.find('[data-testid="lookup-word-view"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="lookup-back-btn"]').text()).toContain('See announcement')
+    await wrapper.get('[data-testid="lookup-back-btn"]').trigger('click')
+    expect(wrapper.find('[data-testid="lookup-phrase-view"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="weread-share-quote"]').trigger('click')
+    expect(wrapper.get('[data-testid="weread-notice"]').text()).toContain('金句卡已分享')
+
+    // Scene 05: Multi-device Run anywhere + iPhone live sync + coaxial feedback/dock shift
+    await wrapper.get('[data-testid="showcase-tab-cross-device"]').trigger('click')
+    expect(wrapper.get('[data-testid="showcase-stage-shell"]').classes()).toContain('has-phone')
+    expect(wrapper.get('[data-testid="showcase-iphone-overlay"]').attributes('aria-hidden')).toBe('false')
+    await wrapper.get('[data-testid="sync-quote-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="iphone-live-slot"]').text()).toContain('新读书金句卡')
+    expect(wrapper.get('[data-testid="showcase-feedback"]').classes()).toContain('dock-shifted')
+    expect(wrapper.get('[data-testid="showcase-micro-dock"]').classes()).toContain('dock-shifted')
+    await wrapper.get('[data-testid="sync-done-btn"]').trigger('click')
+    expect(wrapper.get('[data-testid="iphone-live-slot"]').text()).toContain('Orca Done')
+
+    // Keyboard ArrowLeft moves back to Scene 04
+    await wrapper.get('[data-testid="showcase-tab-cross-device"]').trigger('keydown', { key: 'ArrowLeft' })
+    expect(wrapper.find('[data-testid="scene-lookup-weread"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="showcase-feedback"]').classes()).not.toContain('dock-shifted')
     wrapper.unmount()
   })
 
-  it('06 FAQ 精简为 5 问手风琴并正确切换 aria-expanded', async () => {
+  it('SiteFooter 默认移动端保持工作区紧凑模式，开启 showCopyrightOnMobile 仅在官网居中完整显示版权信息', async () => {
+    mockMatchMedia({ '(max-width: 760px)': true, '(pointer: coarse)': true })
+
+    const workspaceFooter = mount(SiteFooter)
+    await flushPromises()
+    expect(workspaceFooter.text()).toContain('浏览器使用')
+    expect(workspaceFooter.text()).not.toContain('©')
+    expect(workspaceFooter.get('footer').classes()).not.toContain('mobile-centered-copyright')
+    workspaceFooter.unmount()
+
+    const introFooter = mount(SiteFooter, {
+      props: { showCopyrightOnMobile: true },
+    })
+    await flushPromises()
+    expect(introFooter.text()).toContain('浏览器使用')
+    expect(introFooter.text()).toContain('©')
+    expect(introFooter.text()).toContain('WAO')
+    expect(introFooter.get('footer').classes()).toContain('mobile-centered-copyright')
+    introFooter.unmount()
+  })
+
+  it('移动端 Tab 条溢出时动态切换左右渐隐遮罩类名，避免文字硬切', async () => {
+    const wrapper = await mountIntro(false)
+    const scrollEl = wrapper.get('[data-testid="showcase-tabs-scroll"]').element as HTMLDivElement
+    Object.defineProperty(scrollEl, 'scrollWidth', { configurable: true, value: 780 })
+    Object.defineProperty(scrollEl, 'clientWidth', { configurable: true, value: 350 })
+
+    scrollEl.scrollLeft = 0
+    await wrapper.get('[data-testid="showcase-tabs-scroll"]').trigger('scroll')
+    expect(wrapper.get('[data-testid="showcase-tabs-scroll"]').classes()).toContain('fade-right')
+
+    scrollEl.scrollLeft = 180
+    await wrapper.get('[data-testid="showcase-tabs-scroll"]').trigger('scroll')
+    expect(wrapper.get('[data-testid="showcase-tabs-scroll"]').classes()).toContain('fade-both')
+
+    scrollEl.scrollLeft = 430
+    await wrapper.get('[data-testid="showcase-tabs-scroll"]').trigger('scroll')
+    expect(wrapper.get('[data-testid="showcase-tabs-scroll"]').classes()).toContain('fade-left')
+    wrapper.unmount()
+  })
+
+  it('06 FAQ 精简为 5 问手风琴并正确切换 aria-expanded，点击预览屏保可手动进入', async () => {
     const wrapper = await mountIntro(false)
     const triggers = wrapper.findAll('[data-testid^="faq-trigger-"]')
     expect(triggers).toHaveLength(5)
@@ -244,10 +340,15 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     expect(second.attributes('aria-expanded')).toBe('false')
     await second.trigger('click')
     expect(second.attributes('aria-expanded')).toBe('true')
+
+    expect(wrapper.get('[data-testid="intro-page"]').attributes('data-screensaver-active')).toBe('false')
+    await wrapper.get('[data-testid="footer-preview-screensaver"]').trigger('click')
+    expect(wrapper.get('[data-testid="intro-page"]').attributes('data-screensaver-active')).toBe('true')
+    expect(wrapper.get('[data-testid="intro-idle-screensaver"]').classes()).toContain('active')
     wrapper.unmount()
   })
 
-  it('右侧游标目录轨展示 000% 百分比与 6 条刻度，点击与键盘翻页正确切换激活幕', async () => {
+  it('右侧游标目录轨展示 000% 百分比与 6 条刻度，点击与键盘翻页正确切换激活幕且不劫持横向 Tab 滚动', async () => {
     const wrapper = await mountIntro(false)
     expect(wrapper.find('[data-testid="vernier-rail"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="vernier-pct"]').text()).toBe('000%')
@@ -290,12 +391,12 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     expect(wheelEvent.defaultPrevented).toBe(true)
     expect(wrapper.get('[data-testid="vernier-dot-1"]').classes()).toContain('active')
 
-    // Wheel inside horizontal gallery-track is NOT hijacked
-    const track = wrapper.get('[data-testid="gallery-track"]').element
-    const galleryWheel = new WheelEvent('wheel', { deltaY: 48, cancelable: true, bubbles: true })
-    track.dispatchEvent(galleryWheel)
+    // Wheel inside horizontal showcase-tabs-scroll is NOT hijacked
+    const tabScroll = wrapper.get('.showcase-tabs-scroll').element
+    const tabWheel = new WheelEvent('wheel', { deltaY: 48, cancelable: true, bubbles: true })
+    tabScroll.dispatchEvent(tabWheel)
     await flushPromises()
-    expect(galleryWheel.defaultPrevented).toBe(false)
+    expect(tabWheel.defaultPrevented).toBe(false)
     wrapper.unmount()
   })
 

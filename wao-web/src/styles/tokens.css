@@ -2060,6 +2060,25 @@ html[data-theme='dark'][data-wao-time='cyber'],
     #000000 calc(100% - 76px),
     transparent 100%
   );
+  --wao-intro-tabs-mask-right: linear-gradient(
+    to right,
+    #000000 0%,
+    #000000 calc(100% - 26px),
+    transparent 100%
+  );
+  --wao-intro-tabs-mask-left: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 26px,
+    #000000 100%
+  );
+  --wao-intro-tabs-mask-both: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 24px,
+    #000000 calc(100% - 24px),
+    transparent 100%
+  );
 
   /* 遮罩与阴影 */
   --wao-intro-mask: rgba(3, 6, 14, 0.74);
@@ -2072,12 +2091,110 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-shadow-phone: 0 24px 60px rgba(0, 0, 0, 0.65);
 
   /* 统一圆角体系 */
+  --wao-intro-radius-2xs: 4px;
   --wao-intro-radius-xs: 6px;
   --wao-intro-radius-sm: 8px;
   --wao-intro-radius-md: 14px;
   --wao-intro-radius-lg: 20px;
   --wao-intro-radius-xl: 24px;
   --wao-intro-radius-pill: 999px;
+  --wao-intro-radius-iphone: 38px;
+  --wao-intro-radius-iphone-screen: 30px;
+
+  /* 04 DETAILS 实景演播台与跨端真机令牌（暗黑） */
+  --wao-intro-tab-track-bg: rgba(15, 20, 31, 0.88);
+  --wao-intro-tab-active-bg: #223254;
+  --wao-intro-tab-active-fg: #f8fbff;
+  --wao-intro-tab-active-border: rgba(125, 180, 255, 0.56);
+  --wao-intro-tab-active-line: linear-gradient(90deg, #5b9dff 0%, #38bdf8 100%);
+  --wao-intro-tab-active-shadow: 0 4px 16px rgba(37, 99, 235, 0.28);
+  --wao-intro-win-bg: #101521;
+  --wao-intro-win-side: #0b0f18;
+  --wao-intro-win-card: rgba(255, 255, 255, 0.048);
+  --wao-intro-win-card-hover: rgba(255, 255, 255, 0.088);
+  --wao-intro-win-pane-right: rgba(255, 255, 255, 0.022);
+  --wao-intro-dock-bg: rgba(13, 18, 29, 0.92);
+  --wao-intro-shadow-dock: 0 12px 28px rgba(0, 0, 0, 0.42);
+  --wao-intro-toast-bg: #162033;
+  --wao-intro-toast-fg: #f3f6fc;
+  --wao-intro-toast-border: rgba(125, 180, 255, 0.36);
+  --wao-intro-shadow-toast: 0 10px 26px rgba(0, 0, 0, 0.46);
+  --wao-intro-check-fg: #052e16;
+  --wao-intro-code-inline-bg: rgba(91, 157, 255, 0.16);
+  --wao-intro-code-inline-fg: #bfdbfe;
+
+  /* 伴随视频 FaceTime 级深色悬浮窗令牌 */
+  --wao-intro-pip-bg: #131926;
+  --wao-intro-pip-top-bg: rgba(255, 255, 255, 0.06);
+  --wao-intro-pip-border: rgba(255, 255, 255, 0.18);
+  --wao-intro-pip-fg: #f8fafc;
+  --wao-intro-pip-muted: #cbd5e1;
+  --wao-intro-pip-video-bg: radial-gradient(circle at 30% 25%, #263554, #101522);
+  --wao-intro-pip-btn-bg: rgba(255, 255, 255, 0.14);
+  --wao-intro-pip-btn-hover: rgba(255, 255, 255, 0.24);
+  --wao-intro-pip-pin-bg: #2563eb;
+  --wao-intro-pip-pin-fg: #ffffff;
+  --wao-intro-pip-hang-bg: #dc2626;
+  --wao-intro-pip-hang-fg: #ffffff;
+  --wao-intro-pip-avatar-bg: linear-gradient(135deg, #3b82f6 0%, #5665e9 100%);
+  --wao-intro-pip-avatar-ring: 0 0 0 6px rgba(96, 165, 250, 0.2);
+  --wao-intro-pip-dock-bg: rgba(15, 23, 42, 0.86);
+  --wao-intro-pip-shadow: 0 20px 44px rgba(0, 0, 0, 0.48);
+  --wao-intro-pip-dot: #34d399;
+
+  /* Xmind 无框共生导图 6 色彩虹曲线令牌（暗黑） */
+  --wao-intro-mm-dot-bg: radial-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px);
+  --wao-intro-mm-root-bg: linear-gradient(135deg, #4355d8 0%, #2563eb 100%);
+  --wao-intro-mm-root-fg: #ffffff;
+  --wao-intro-mm-root-shadow: 0 10px 26px rgba(37, 99, 235, 0.36);
+  --wao-intro-mm-c1: #7db4ff;
+  --wao-intro-mm-c1-soft: rgba(91, 157, 255, 0.16);
+  --wao-intro-mm-c2: #4ade80;
+  --wao-intro-mm-c2-soft: rgba(74, 222, 128, 0.14);
+  --wao-intro-mm-c3: #fbbf24;
+  --wao-intro-mm-c3-soft: rgba(251, 191, 36, 0.14);
+  --wao-intro-mm-c4: #c084fc;
+  --wao-intro-mm-c5: #fb7185;
+  --wao-intro-mm-c6: #38bdf8;
+  --wao-intro-mm-ctrl-bg: #101521;
+
+  /* 跨端叠层 iPhone 实机边框（浅色锁定原生 WAO 界面） */
+  --wao-intro-iphone-shell-bg: linear-gradient(145deg, #2d3447 0%, #111520 100%);
+  --wao-intro-iphone-shell-border: rgba(255, 255, 255, 0.24);
+  --wao-intro-iphone-shadow: -16px 26px 60px rgba(0, 0, 0, 0.56);
+  --wao-intro-iphone-screen-bg: #f8f9fc;
+  --wao-intro-iphone-fg: #0f172a;
+  --wao-intro-iphone-fg-2: #334155;
+  --wao-intro-iphone-fg-3: #475569;
+  --wao-intro-iphone-card-bg: #ffffff;
+  --wao-intro-iphone-line: rgba(15, 23, 42, 0.1);
+  --wao-intro-iphone-brand: #3949d6;
+  --wao-intro-iphone-brand-soft: #eef2ff;
+  --wao-intro-iphone-success: #046c4e;
+  --wao-intro-iphone-success-soft: #dcfce7;
+  --wao-intro-iphone-notch-bg: #0f172a;
+  --wao-intro-iphone-card-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+  --wao-intro-iphone-flash-shadow:
+    0 0 0 2px #3949d6,
+    0 10px 24px rgba(57, 73, 214, 0.22);
+
+  /* 底部像素光草微生态与静置全屏屏保令牌（暗黑深海星夜） */
+  --wao-intro-eco-bg-top: #050a14;
+  --wao-intro-eco-bg-bot: #091d2b;
+  --wao-intro-eco-kelp-1: rgba(52, 211, 153, 0.32);
+  --wao-intro-eco-kelp-2: rgba(56, 189, 248, 0.28);
+  --wao-intro-eco-kelp-3: rgba(86, 101, 233, 0.3);
+  --wao-intro-eco-full-1: #34d399;
+  --wao-intro-eco-full-2: #38bdf8;
+  --wao-intro-eco-full-3: #5665e9;
+  --wao-intro-eco-bubble: rgba(125, 211, 252, 0.45);
+  --wao-intro-eco-swimmer: #60a5fa;
+  --wao-intro-eco-jelly: #5eead4;
+  --wao-intro-eco-star: rgba(224, 242, 254, 0.52);
+  --wao-intro-saver-caption-bg: rgba(7, 12, 24, 0.72);
+  --wao-intro-saver-caption-fg: #e2edf8;
+  --wao-intro-saver-caption-border: rgba(148, 197, 255, 0.28);
+  --wao-intro-saver-caption-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
 
   /* 统一排版字号体系（满足 ui:check typography 规范） */
   --wao-intro-text-2xs: 11px;
@@ -2227,6 +2344,66 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-shadow-node-active: 0 10px 24px rgba(37, 99, 235, 0.18);
   --wao-intro-shadow-modal: 0 28px 72px rgba(15, 23, 42, 0.22);
   --wao-intro-shadow-phone: 0 20px 52px rgba(15, 23, 42, 0.14);
+
+  /* 04 DETAILS 实景演播台与跨端真机令牌（浅色） */
+  --wao-intro-tab-track-bg: rgba(235, 240, 250, 0.94);
+  --wao-intro-tab-active-bg: #ffffff;
+  --wao-intro-tab-active-fg: #1d4ed8;
+  --wao-intro-tab-active-border: rgba(37, 99, 235, 0.34);
+  --wao-intro-tab-active-line: linear-gradient(90deg, #2563eb 0%, #0ea5e9 100%);
+  --wao-intro-tab-active-shadow: 0 4px 14px rgba(37, 99, 235, 0.14);
+  --wao-intro-win-bg: #ffffff;
+  --wao-intro-win-side: #f5f7fc;
+  --wao-intro-win-card: #f3f6fc;
+  --wao-intro-win-card-hover: #e9effa;
+  --wao-intro-win-pane-right: #f9fbff;
+  --wao-intro-dock-bg: rgba(255, 255, 255, 0.94);
+  --wao-intro-shadow-dock: 0 10px 26px rgba(15, 23, 42, 0.12);
+  --wao-intro-toast-bg: rgba(255, 255, 255, 0.92);
+  --wao-intro-toast-fg: #0f2942;
+  --wao-intro-toast-border: rgba(37, 99, 235, 0.24);
+  --wao-intro-shadow-toast:
+    0 8px 24px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --wao-intro-check-fg: #ffffff;
+  --wao-intro-code-inline-bg: rgba(37, 99, 235, 0.1);
+  --wao-intro-code-inline-fg: #1d4ed8;
+
+  /* Xmind 无框共生导图 6 色彩虹曲线令牌（浅色） */
+  --wao-intro-mm-dot-bg: radial-gradient(rgba(15, 23, 42, 0.13) 1px, transparent 1px);
+  --wao-intro-mm-root-bg: linear-gradient(135deg, #2563eb 0%, #4355d8 100%);
+  --wao-intro-mm-root-fg: #ffffff;
+  --wao-intro-mm-root-shadow: 0 10px 24px rgba(37, 99, 235, 0.24);
+  --wao-intro-mm-c1: #1d4ed8;
+  --wao-intro-mm-c1-soft: rgba(37, 99, 235, 0.1);
+  --wao-intro-mm-c2: #046c4e;
+  --wao-intro-mm-c2-soft: rgba(16, 185, 129, 0.11);
+  --wao-intro-mm-c3: #9a4708;
+  --wao-intro-mm-c3-soft: rgba(217, 119, 6, 0.11);
+  --wao-intro-mm-c4: #6d28d9;
+  --wao-intro-mm-c5: #be185d;
+  --wao-intro-mm-c6: #0369a1;
+  --wao-intro-mm-ctrl-bg: #ffffff;
+
+  --wao-intro-iphone-shadow: -14px 22px 48px rgba(15, 23, 42, 0.22);
+
+  /* 底部像素光草微生态与静置全屏屏保令牌（浅色晨雾浅海，绝不黑屏闪烁） */
+  --wao-intro-eco-bg-top: #eef6fb;
+  --wao-intro-eco-bg-bot: #d9edf5;
+  --wao-intro-eco-kelp-1: rgba(13, 148, 136, 0.34);
+  --wao-intro-eco-kelp-2: rgba(37, 99, 235, 0.28);
+  --wao-intro-eco-kelp-3: rgba(86, 101, 233, 0.28);
+  --wao-intro-eco-full-1: #0f766e;
+  --wao-intro-eco-full-2: #2563eb;
+  --wao-intro-eco-full-3: #4f5fe6;
+  --wao-intro-eco-bubble: rgba(14, 116, 144, 0.36);
+  --wao-intro-eco-swimmer: #2563eb;
+  --wao-intro-eco-jelly: #0d9488;
+  --wao-intro-eco-star: rgba(15, 118, 110, 0.28);
+  --wao-intro-saver-caption-bg: rgba(255, 255, 255, 0.86);
+  --wao-intro-saver-caption-fg: #0f2942;
+  --wao-intro-saver-caption-border: rgba(15, 41, 66, 0.16);
+  --wao-intro-saver-caption-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
 }
 
 .intro-page[data-intro-theme='cyber'] {
@@ -2370,6 +2547,74 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-shadow-phone:
     0 24px 64px rgba(3, 2, 20, 0.72),
     0 0 24px rgba(56, 189, 248, 0.08);
+
+  /* 04 DETAILS 实景演播台与跨端真机令牌（夜幕赛博） */
+  --wao-intro-tab-track-bg: rgba(17, 14, 40, 0.9);
+  --wao-intro-tab-active-bg: #201c52;
+  --wao-intro-tab-active-fg: #f5f3ff;
+  --wao-intro-tab-active-border: rgba(56, 189, 248, 0.56);
+  --wao-intro-tab-active-line: linear-gradient(90deg, #38bdf8 0%, #c084fc 100%);
+  --wao-intro-tab-active-shadow: 0 4px 18px rgba(56, 189, 248, 0.24);
+  --wao-intro-win-bg: #110e28;
+  --wao-intro-win-side: #0b091d;
+  --wao-intro-win-card: rgba(167, 139, 250, 0.085);
+  --wao-intro-win-card-hover: rgba(56, 189, 248, 0.13);
+  --wao-intro-win-pane-right: rgba(56, 189, 248, 0.032);
+  --wao-intro-dock-bg: rgba(14, 11, 34, 0.92);
+  --wao-intro-shadow-dock:
+    0 12px 30px rgba(3, 2, 20, 0.56),
+    0 0 20px rgba(56, 189, 248, 0.12);
+  --wao-intro-toast-bg: #17123b;
+  --wao-intro-toast-fg: #f5f3ff;
+  --wao-intro-toast-border: rgba(56, 189, 248, 0.44);
+  --wao-intro-shadow-toast:
+    0 10px 28px rgba(3, 2, 20, 0.58),
+    0 0 16px rgba(56, 189, 248, 0.16);
+  --wao-intro-check-fg: #042f2e;
+  --wao-intro-code-inline-bg: rgba(56, 189, 248, 0.16);
+  --wao-intro-code-inline-fg: #bae6fd;
+
+  /* Xmind 无框共生导图 6 色彩虹曲线令牌（夜幕赛博） */
+  --wao-intro-mm-dot-bg: radial-gradient(rgba(167, 139, 250, 0.22) 1px, transparent 1px);
+  --wao-intro-mm-root-bg: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+  --wao-intro-mm-root-fg: #ffffff;
+  --wao-intro-mm-root-shadow:
+    0 10px 28px rgba(56, 189, 248, 0.28),
+    0 0 22px rgba(167, 139, 250, 0.26);
+  --wao-intro-mm-c1: #38bdf8;
+  --wao-intro-mm-c1-soft: rgba(56, 189, 248, 0.16);
+  --wao-intro-mm-c2: #4af7c8;
+  --wao-intro-mm-c2-soft: rgba(74, 247, 200, 0.14);
+  --wao-intro-mm-c3: #fde047;
+  --wao-intro-mm-c3-soft: rgba(253, 224, 71, 0.14);
+  --wao-intro-mm-c4: #d8b4fe;
+  --wao-intro-mm-c5: #ff7a98;
+  --wao-intro-mm-c6: #67e8f9;
+  --wao-intro-mm-ctrl-bg: #110e28;
+
+  --wao-intro-iphone-shadow:
+    -16px 26px 60px rgba(3, 2, 20, 0.68),
+    0 0 24px rgba(56, 189, 248, 0.14);
+
+  /* 底部像素光草微生态与静置全屏屏保令牌（夜幕赛博星海） */
+  --wao-intro-eco-bg-top: #060516;
+  --wao-intro-eco-bg-bot: #100b30;
+  --wao-intro-eco-kelp-1: rgba(56, 189, 248, 0.34);
+  --wao-intro-eco-kelp-2: rgba(168, 85, 247, 0.3);
+  --wao-intro-eco-kelp-3: rgba(52, 211, 153, 0.28);
+  --wao-intro-eco-full-1: #22d3ee;
+  --wao-intro-eco-full-2: #a855f7;
+  --wao-intro-eco-full-3: #34d399;
+  --wao-intro-eco-bubble: rgba(192, 132, 252, 0.48);
+  --wao-intro-eco-swimmer: #f472b6;
+  --wao-intro-eco-jelly: #38bdf8;
+  --wao-intro-eco-star: rgba(233, 213, 255, 0.58);
+  --wao-intro-saver-caption-bg: rgba(12, 9, 34, 0.76);
+  --wao-intro-saver-caption-fg: #efeaff;
+  --wao-intro-saver-caption-border: rgba(56, 189, 248, 0.34);
+  --wao-intro-saver-caption-shadow:
+    0 8px 26px rgba(3, 2, 20, 0.56),
+    0 0 18px rgba(56, 189, 248, 0.16);
 }
 
 /* 官网三主题专属根滚动条控制（随 IntroView 挂载/卸载自动恢复，不污染主工作区） */

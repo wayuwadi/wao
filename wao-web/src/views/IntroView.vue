@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
-import SiteFooter from '@/components/SiteFooter.vue'
 import IntroAmbientLayer from '@/components/intro/IntroAmbientLayer.vue'
 import IntroHeroWindow from '@/components/intro/IntroHeroWindow.vue'
 import IntroCoreHub from '@/components/intro/IntroCoreHub.vue'
 import IntroFlowsStage from '@/components/intro/IntroFlowsStage.vue'
-import IntroDetailsGallery from '@/components/intro/IntroDetailsGallery.vue'
-import IntroInspectModal from '@/components/intro/IntroInspectModal.vue'
+import IntroLiveShowcase from '@/components/intro/IntroLiveShowcase.vue'
+import IntroEcoFooter from '@/components/intro/IntroEcoFooter.vue'
+import IntroIdleScreensaver from '@/components/intro/IntroIdleScreensaver.vue'
 import { useIntroStageEngine } from '@/composables/useIntroStageEngine'
 import {
   BRAND_LOGO_URL,
@@ -16,7 +16,6 @@ import {
   INTRO_ACTS,
   INTRO_THEMES,
   INTRO_THEME_STORAGE_KEY,
-  type BentoDetailItem,
   type IntroTheme,
 } from '@/data/introLanding'
 
@@ -61,7 +60,7 @@ function setIntroTheme(theme: IntroTheme) {
 }
 
 const isAuthed = computed(() => session.authed)
-const inspectingItem = ref<BentoDetailItem | null>(null)
+const screensaverActive = ref(false)
 const openFaqIds = ref<string[]>([FAQ_ITEMS[0]?.id ?? 'what-is-wao'])
 
 const navActs = computed(() => INTRO_ACTS.filter((act) => Boolean(act.navLabel)))
@@ -76,8 +75,12 @@ const {
 } = useIntroStageEngine({
   rootRef: pageRef,
   actCount: INTRO_ACTS.length,
-  isModalOpen: () => inspectingItem.value !== null,
+  isModalOpen: () => screensaverActive.value,
 })
+
+function openScreensaverPreview() {
+  screensaverActive.value = true
+}
 
 function toggleFaq(id: string) {
   if (openFaqIds.value.includes(id)) {
@@ -96,8 +99,10 @@ function isFaqOpen(id: string) {
   <div
     ref="pageRef"
     class="intro-page"
+    :class="{ 'is-screensaver-active': screensaverActive }"
     :data-intro-theme="introTheme"
     :data-reduced-motion="reducedMotion ? 'true' : 'false'"
+    :data-screensaver-active="screensaverActive ? 'true' : 'false'"
     data-testid="intro-page"
   >
     <div class="intro-ambient-glow" aria-hidden="true" />
@@ -280,18 +285,20 @@ function isFaqOpen(id: string) {
         </div>
       </section>
 
-      <!-- ACT 04: DETAILS GALLERY -->
-      <section id="gallery" class="act" data-act-index="3" data-act-snap="entry">
+      <!-- ACT 04: LIVE PRODUCT SHOWCASE -->
+      <section id="gallery" class="act act-showcase" data-act-index="3" data-act-snap="entry">
         <div class="act-inner">
           <div class="kicker wao-mono">
             <span class="kicker-dot" aria-hidden="true" />
-            <span>04 · CRAFTED DETAILS</span>
+            <span>04 · LIVE PRODUCT SHOWCASE</span>
           </div>
 
-          <h2 class="act-title">打磨到像素级的日常细节</h2>
-          <p class="act-sub">横滑浏览 6 项高频工艺，点击卡片检视详情。</p>
+          <h2 class="act-title">不止概念，亲手点开 WAO 的日常工艺</h2>
+          <p class="act-sub">
+            100% 脱敏真机前端渲染，支持 5 场景微交互试玩与跨端 iPhone 同框叠层。
+          </p>
 
-          <IntroDetailsGallery @inspect="inspectingItem = $event" />
+          <IntroLiveShowcase />
         </div>
       </section>
 
@@ -350,79 +357,65 @@ function isFaqOpen(id: string) {
         </div>
       </section>
 
-      <!-- TAIL 06: FREE SCROLL FAQ + FOOTER -->
+      <!-- TAIL 06: FREE SCROLL FAQ + ECO FOOTER -->
       <section id="faq" class="faq-section" data-act-index="5" data-act-snap="free">
-        <div class="faq-inner">
-          <div class="kicker wao-mono">
-            <span class="kicker-dot" aria-hidden="true" />
-            <span>06 · FAQ</span>
-          </div>
-          <h2 class="act-title">常见问题</h2>
+        <div class="faq-inner-wrap">
+          <div class="faq-inner">
+            <div class="kicker wao-mono">
+              <span class="kicker-dot" aria-hidden="true" />
+              <span>06 · FAQ</span>
+            </div>
+            <h2 class="act-title">常见问题</h2>
 
-          <div class="faq-list" data-testid="intro-faq-list">
-            <div
-              v-for="faq in FAQ_ITEMS"
-              :key="faq.id"
-              class="faq-item"
-              :class="{ open: isFaqOpen(faq.id) }"
-            >
-              <button
-                type="button"
-                class="faq-trigger"
-                :aria-expanded="isFaqOpen(faq.id)"
-                :aria-controls="`faq-panel-${faq.id}`"
-                :data-testid="`faq-trigger-${faq.id}`"
-                @click="toggleFaq(faq.id)"
-              >
-                <span class="faq-q-text">{{ faq.question }}</span>
-                <span class="faq-plus wao-mono" aria-hidden="true">
-                  {{ isFaqOpen(faq.id) ? '−' : '+' }}
-                </span>
-              </button>
+            <div class="faq-list" data-testid="intro-faq-list">
               <div
-                v-show="isFaqOpen(faq.id)"
-                :id="`faq-panel-${faq.id}`"
-                class="faq-panel"
-                :data-testid="`faq-panel-${faq.id}`"
+                v-for="faq in FAQ_ITEMS"
+                :key="faq.id"
+                class="faq-item"
+                :class="{ open: isFaqOpen(faq.id) }"
               >
-                {{ faq.answer }}
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  :aria-expanded="isFaqOpen(faq.id)"
+                  :aria-controls="`faq-panel-${faq.id}`"
+                  :data-testid="`faq-trigger-${faq.id}`"
+                  @click="toggleFaq(faq.id)"
+                >
+                  <span class="faq-q-text">{{ faq.question }}</span>
+                  <span class="faq-plus wao-mono" aria-hidden="true">
+                    {{ isFaqOpen(faq.id) ? '−' : '+' }}
+                  </span>
+                </button>
+                <div
+                  v-show="isFaqOpen(faq.id)"
+                  :id="`faq-panel-${faq.id}`"
+                  class="faq-panel"
+                  :data-testid="`faq-panel-${faq.id}`"
+                >
+                  {{ faq.answer }}
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <footer class="intro-footer">
-          <div class="intro-footer-inner">
-            <div class="footer-left">
-              <img
-                :src="BRAND_LOGO_URL"
-                alt=""
-                class="footer-logo"
-                width="18"
-                height="18"
-                aria-hidden="true"
-              />
-              <span>WAO Life OS · 克制、本质、常伴左右</span>
-            </div>
-
-            <nav class="footer-links" aria-label="页脚导航">
-              <button type="button" class="footer-top-btn" @click="jumpToAct(0)">回到顶部</button>
-              <RouterLink to="/download" data-testid="nav-download-cta">桌面端下载</RouterLink>
-              <RouterLink to="/breathe" data-testid="footer-breathe-link">呼吸片刻</RouterLink>
-              <RouterLink :to="isAuthed ? '/' : '/login'">
-                {{ isAuthed ? '返回工作台' : '登录' }}
-              </RouterLink>
-            </nav>
-          </div>
-
-          <div class="intro-site-footer-wrap">
-            <SiteFooter />
-          </div>
-        </footer>
+        <IntroEcoFooter
+          :is-authed="isAuthed"
+          :reduced-motion="reducedMotion"
+          :theme="introTheme"
+          :screensaver-active="screensaverActive"
+          @jump-top="jumpToAct(0)"
+          @preview-screensaver="openScreensaverPreview"
+        />
       </section>
     </main>
 
-    <IntroInspectModal :item="inspectingItem" @close="inspectingItem = null" />
+    <IntroIdleScreensaver
+      v-model="screensaverActive"
+      :theme="introTheme"
+      :reduced-motion="reducedMotion"
+    />
   </div>
 </template>
 
@@ -689,6 +682,17 @@ function isFaqOpen(id: string) {
 .intro-main {
   position: relative;
   z-index: 2;
+  transition:
+    opacity 0.28s ease,
+    filter 0.28s ease;
+}
+
+.intro-page.is-screensaver-active .intro-main,
+.intro-page.is-screensaver-active .nav-wrap,
+.intro-page.is-screensaver-active .vernier-rail {
+  opacity: 0.03;
+  filter: blur(4px);
+  pointer-events: none;
 }
 
 .act {
@@ -700,6 +704,10 @@ function isFaqOpen(id: string) {
   justify-content: center;
   align-items: center;
   position: relative;
+}
+
+.act-showcase {
+  padding: 76px 96px 28px 96px;
 }
 
 .act-inner {
@@ -911,10 +919,18 @@ function isFaqOpen(id: string) {
   flex: 1;
 }
 
-/* Tail 06: Free-Scroll FAQ + Footer */
+/* Tail 06: Free-Scroll FAQ + Eco Footer */
 .faq-section {
   width: 100%;
   border-top: 1px solid var(--wao-intro-border);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.faq-inner-wrap {
+  width: 100%;
   padding: 68px 116px 0 116px;
   display: flex;
   flex-direction: column;
@@ -988,68 +1004,6 @@ function isFaqOpen(id: string) {
   line-height: 1.7;
 }
 
-/* Footer */
-.intro-footer {
-  width: 100%;
-  max-width: 760px;
-  margin-top: 44px;
-  border-top: 1px solid var(--wao-intro-border);
-}
-
-.intro-footer-inner {
-  padding: 20px 0 14px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--wao-intro-text-xs);
-  color: var(--wao-intro-text-3);
-}
-
-.footer-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.footer-logo {
-  width: 18px;
-  height: 18px;
-}
-
-.footer-links {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 16px;
-}
-
-.footer-links a,
-.footer-top-btn {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  color: var(--wao-intro-text-2);
-  text-decoration: none;
-  font-size: var(--wao-intro-text-xs);
-  cursor: pointer;
-}
-
-.footer-links a:hover,
-.footer-top-btn:hover {
-  color: var(--wao-intro-brand-text);
-  text-decoration: underline;
-}
-
-.intro-site-footer-wrap {
-  --wao-text-faint: var(--wao-intro-text-3);
-  --wao-text-3: var(--wao-intro-text-3);
-  --wao-primary: var(--wao-intro-brand-text);
-  --wao-line-strong: var(--wao-intro-border-strong);
-  border-top: 1px solid var(--wao-intro-border);
-}
-
 @media (max-width: 1023px) {
   .vernier-rail,
   .nav-links,
@@ -1057,12 +1011,13 @@ function isFaqOpen(id: string) {
     display: none;
   }
 
-  .act {
+  .act,
+  .act-showcase {
     min-height: auto;
     padding: 86px 20px 48px;
   }
 
-  .faq-section {
+  .faq-inner-wrap {
     padding: 56px 20px 0;
   }
 
@@ -1131,6 +1086,9 @@ function isFaqOpen(id: string) {
 
 @media (prefers-reduced-motion: reduce) {
   .intro-page,
+  .intro-main,
+  .nav-wrap,
+  .vernier-rail,
   .vernier-lbl,
   .vernier-pip,
   .intro-btn,
