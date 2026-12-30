@@ -70,7 +70,7 @@ struct ConversationView: View {
     @State private var reacting = false
     @State private var reactionRevision = 0
     @State private var preparing = false
-    @State private var atEnd = false
+    @State private var atEnd = true
     @State private var scrollID: Int?
     @State private var lastRead: Int
     @State private var reading = false
@@ -733,26 +733,50 @@ struct ConversationView: View {
             guard let seq = entry.beforeSequence, timeline.messages.contains(where: { $0.seq == seq }) else { return nil }
             return seq
         }
+        let partitioned = ConversationTimelineLayout.partition(timeline.messages)
         return ScrollViewReader { proxy in
             ScrollView {
-                Group {
-                    if timeline.messages.count <= 30 {
-                        VStack(spacing: 16) {
-                            historyRows(current: current, botVersions: botVersions, grouped: grouped)
+                // Keep a single stable VStack for the latest page (<= 60 messages) so
+                // defaultScrollAnchor(.bottom) always sees exact heights without structural
+                // VStack <-> LazyVStack swaps or LazyVStack bottom-anchor blanking on iOS 27/18+.
+                // Older pages loaded via "加载更早的消息" stay virtualized in a nested LazyVStack.
+                VStack(spacing: 16) {
+                    if timeline.hasEarlier {
+                        Button {
+                            Task { await refresh(earlier: true) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if loadingEarlier { ProgressView().controlSize(.small) }
+                                Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
+                            }
                         }
-                    } else {
+                        .font(.footnote).disabled(loading)
+                    }
+                    if !partitioned.older.isEmpty {
                         LazyVStack(spacing: 16) {
-                            historyRows(current: current, botVersions: botVersions, grouped: grouped)
+                            ForEach(partitioned.older) { message in
+                                if let rows = grouped[message.seq] { pendingRows(rows) }
+                                messageBubbleRow(message, current: current, botVersions: botVersions)
+                            }
                         }
                     }
+                    ForEach(partitioned.recent) { message in
+                        if let rows = grouped[message.seq] { pendingRows(rows) }
+                        messageBubbleRow(message, current: current, botVersions: botVersions)
+                    }
+                    pendingRows(grouped[nil] ?? [])
+                    Color.clear.frame(height: 2).id("end")
                 }
-                // Lazy rows can appear and disappear during a keyboard relayout.
-                // Read the viewport instead of changing state from row lifecycle callbacks.
-                .onGeometryChange(for: Bool.self) { content in
-                    guard let viewport = content.bounds(of: .scrollView) else { return false }
-                    return viewport.maxY >= content.size.height - 1
-                } action: { atEnd = $0 }
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 12)
+                // Lazy rows can appear and disappear during a keyboard relayout.
+                // Read the padded content viewport instead of changing state from row lifecycle callbacks.
+                .onGeometryChange(for: Bool.self) { content in
+                    guard let viewport = content.bounds(of: .scrollView) else { return true }
+                    return ConversationTimelineLayout.isNearBottom(
+                        viewportMaxY: Double(viewport.maxY),
+                        contentHeight: Double(content.size.height)
+                    )
+                } action: { atEnd = $0 }
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
@@ -776,7 +800,11 @@ struct ConversationView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !atEnd && ready {
+                if ConversationTimelineLayout.shouldShowJumpToBottom(
+                    atEnd: atEnd,
+                    ready: ready,
+                    hasMessages: !timeline.messages.isEmpty || !pending.isEmpty
+                ) {
                     Button { withAnimation { proxy.scrollTo("end", anchor: .bottom) } } label: {
                         Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
                     }.accessibilityLabel("回到最新消息").padding(12)
@@ -788,10 +816,10 @@ struct ConversationView: View {
                 Task { @MainActor in
                     await Task.yield()
                     proxy.scrollTo("end", anchor: .bottom)
-                    try? await Task.sleep(for: .milliseconds(250))
-                    proxy.scrollTo("end", anchor: .bottom)
-                    try? await Task.sleep(for: .milliseconds(350))
-                    proxy.scrollTo("end", anchor: .bottom)
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if atEnd {
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
                 }
             }
             .onChange(of: scrollID) {
@@ -802,31 +830,6 @@ struct ConversationView: View {
                 if activeMention != nil { jump += 1 }
             }
         }
-    }
-
-    @ViewBuilder
-    private func historyRows(
-        current: ChatStatus,
-        botVersions: [String: Int],
-        grouped: [Int?: [OutgoingMessage]]
-    ) -> some View {
-        if timeline.hasEarlier {
-            Button {
-                Task { await refresh(earlier: true) }
-            } label: {
-                HStack(spacing: 6) {
-                    if loadingEarlier { ProgressView().controlSize(.small) }
-                    Text(loadingEarlier ? "正在加载更早的消息…" : "加载更早的消息")
-                }
-            }
-            .font(.footnote).disabled(loading)
-        }
-        ForEach(timeline.messages) { message in
-            if let rows = grouped[message.seq] { pendingRows(rows) }
-            messageBubbleRow(message, current: current, botVersions: botVersions)
-        }
-        pendingRows(grouped[nil] ?? [])
-        Color.clear.frame(height: 2).id("end")
     }
 
     private func handle(_ action: MessageBubble.Action, message: Message) {
@@ -2035,10 +2038,10 @@ struct ConversationView: View {
             next.merge(page, earlier: earlier, before: earlier ? first : nil)
             let changed = next != timeline
             if changed { timeline = next }
+            let isGapReset = !earlier && wasReady && (page.messages.first?.seq ?? 0) > previousMaxSeq + 1
             if !earlier && wasReady {
                 let nextSeqs = Set(next.messages.map(\.seq).filter { $0 > 0 })
                 let disappeared = previousSeqs.subtracting(nextSeqs)
-                let isGapReset = (page.messages.first?.seq ?? 0) > previousMaxSeq + 1
                 if !isGapReset && !disappeared.isEmpty {
                     handleRemovedMessages(disappeared)
                 }
@@ -2058,7 +2061,7 @@ struct ConversationView: View {
             }
             if error != nil { error = nil }
             if earlier { scrollID = first }
-            else if !ready || (atEnd && latest != timeline.messages.last?.seq) { jump += 1 }
+            else if !ready || isGapReset || (atEnd && latest != timeline.messages.last?.seq) { jump += 1 }
             if !ready { ready = true }
             if !earlier { await markRead() }
             return changed
