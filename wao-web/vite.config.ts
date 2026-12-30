@@ -152,6 +152,11 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/](mammoth|jszip|@xmldom|xmlbuilder)[\\/]/,
               priority: 20,
             },
+            {
+              name: 'vendor-livekit',
+              test: /[\\/]node_modules[\\/](livekit-client|@livekit|sdp-transform|webrtc-adapter)[\\/]/,
+              priority: 20,
+            },
           ],
         },
       },
@@ -233,6 +238,11 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:9000',
         changeOrigin: true,
+      },
+      '/livekit-rtc': {
+        target: 'http://localhost:9000',
+        changeOrigin: true,
+        ws: true,
       },
     },
   },

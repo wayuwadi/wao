@@ -25,11 +25,24 @@ spring:
         ip: ${NACOS_DISCOVERY_IP:}
         port: ${GATEWAY_PORT:9000}
     gateway:
+      httpclient:
+        connect-timeout: ${GATEWAY_CONNECT_TIMEOUT_MS:10000}
+        websocket:
+          # LiveKit 信令帧（含 SDP / ICE / 参与者元数据）放宽单帧上限，避免长伴随会话截断
+          max-frame-payload-length: ${WAO_MEDIA_LIVEKIT_WS_MAX_FRAME_BYTES:1048576}
       routes:
         - id: wao-server-api
           uri: ${WAO_SERVER_URI:lb://wao-server}
           predicates:
             - Path=/api/**
+
+wao:
+  media:
+    livekit:
+      # LiveKit SFU WebSocket/HTTP 上游入口；网关剥离 /livekit-rtc 前缀后转发至该上游
+      upstream-url: ${WAO_MEDIA_LIVEKIT_UPSTREAM_URL:http://127.0.0.1:7880}
+      connect-timeout-ms: ${WAO_MEDIA_LIVEKIT_CONNECT_TIMEOUT_MS:10000}
+      response-timeout-ms: ${WAO_MEDIA_LIVEKIT_RESPONSE_TIMEOUT_MS:-1}
 
 management:
   endpoints:

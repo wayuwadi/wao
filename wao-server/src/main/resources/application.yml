@@ -149,6 +149,15 @@ wao:
       shared-secret: ${JUMPSERVER_SSO_SHARED_SECRET:}
       login-url: ${JUMPSERVER_SSO_LOGIN_URL:https://jms.wayuwa.cn/api/v1/authentication/custom-sso/login/}
       ticket-ttl: ${JUMPSERVER_SSO_TICKET_TTL:45s}
+  media:
+    livekit:
+      # 双人私聊伴随屏幕共享与摄像头 LiveKit SFU 底座；默认关闭并平滑回退 P2P。
+      # LiveKit Cloud 与自建开源 LiveKit Server 代码 100% 通用，仅需切换 url / api-key / api-secret。
+      enabled: ${WAO_MEDIA_LIVEKIT_ENABLED:false}
+      url: ${WAO_MEDIA_LIVEKIT_URL:}
+      api-key: ${WAO_MEDIA_LIVEKIT_API_KEY:}
+      api-secret: ${WAO_MEDIA_LIVEKIT_API_SECRET:}
+      token-ttl-seconds: ${WAO_MEDIA_LIVEKIT_TOKEN_TTL_SECONDS:900}
   webrtc:
     # 双人私聊伴随摄像头/共享屏幕：留空 stun-urls 即使用内置 STUN；TURN 可选，未配置时仅 P2P 直连。
     stun-urls: ${WAO_WEBRTC_STUN_URLS:}

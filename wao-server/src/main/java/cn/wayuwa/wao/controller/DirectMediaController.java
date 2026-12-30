@@ -9,6 +9,7 @@ import cn.wayuwa.wao.dto.DirectMediaPresenceRequest;
 import cn.wayuwa.wao.dto.DirectMediaSignalReceipt;
 import cn.wayuwa.wao.dto.DirectMediaSignalRequest;
 import cn.wayuwa.wao.dto.DirectMediaStateDto;
+import cn.wayuwa.wao.dto.LiveKitTokenDto;
 import cn.wayuwa.wao.service.DirectMediaSignalingService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -58,6 +59,12 @@ public class DirectMediaController {
     public ApiResponse<DirectMediaInboxDto> signals(HttpServletRequest request, @PathVariable String roomId,
             @RequestParam(required = false) Long after) {
         return ApiResponse.ok(service.inbox(currentMember(request), roomId, after));
+    }
+
+    /** 签发当前双人私聊的短期 LiveKit SFU AccessToken（HS256 JWT）。 */
+    @PostMapping("/api/conversations/{conversationId}/media/livekit-token")
+    public ApiResponse<LiveKitTokenDto> liveKitToken(HttpServletRequest request, @PathVariable String conversationId) {
+        return ApiResponse.ok(service.issueLiveKitToken(currentMember(request), conversationId));
     }
 
     private String currentMember(HttpServletRequest request) {

@@ -103,6 +103,12 @@ public class GlobalExceptionHandler {
         return structuredFail(40900, exception.getMessage(), exception.errorCode(), exception.details());
     }
 
+    @ExceptionHandler(ServiceUnavailableException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public ApiResponse<Object> handleServiceUnavailable(ServiceUnavailableException exception) {
+        return structuredFail(50300, exception.getMessage(), exception.errorCode(), exception.details());
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     public ApiResponse<Void> handleDataConflict(DataIntegrityViolationException exception) {

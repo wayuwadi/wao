@@ -42,9 +42,38 @@
 
 登录成员向 `POST /api/conversations/{id}/offline` 提交 `{member}`，权限与会话校验规则与 `/ready` 一致，在会话锁内用服务端时间更新本人在该私聊的 `im_participant.last_offline_at` 并返回 Unix 毫秒时间戳。`/offline` 与 `/ready` 各自维护独立的 5 分钟冷却（互不阻塞，可随时在「我就位了」与「我下线了」之间切换）；连续重复提交 `/offline` 返回 HTTP 409 并保留原时间，客户端刷新会话、提示中文冷却文案且不重复发送消息。`GET /api/conversations` 的 `people[].lastOfflineAt` 为可空 Unix 毫秒时间戳，`null` 表示从未记录。网页和 Mac 在「我下线了」请求成功后，向原私聊发送队列加入消息 `[下线] 我下线了，收工休息啦～`（经既有发送链路触发 APNs 推送，发送失败沿用原 nonce 重试）。顶栏按 `lastReadyAt` 与 `lastOfflineAt` 中更近的时间展示对方与自己的最新状态。未新增工作区令牌、MCP 或 CLI 权限。
 
-## 私聊伴随摄像头与共享屏幕信令（2026-12-29）
+## 私聊伴随摄像头与共享屏幕信令（2026-12-29；2026-12-30 接入 LiveKit SFU）
 
-仅双人私聊可用，服务端只在内存中保存状态，不新增数据表。`GET /api/conversations/{id}/media/state` 返回 `{roomId, participants, iceServers, signalCursor}`；`POST /api/conversations/{id}/media/presence` 提交 `{sessionId, cameraOn, screenOn, audioOn, watching, forceTakeoverScreen?}`，每 10 秒续期，30 秒过期。对方正在共享屏幕时返回 HTTP 409。`POST /api/conversations/{id}/media/signal` 提交 `{fromSessionId, toMemberId, toSessionId?, kind, payload}`，`kind` 可为 `offer`、`answer`、`ice`、`reaction` 或 `bye`，`payload` 不超过 64KB。
+仅双人私聊可用，服务端只在内存中保存状态，不新增数据表。`GET /api/conversations/{id}/media/state` 返回 `{roomId, participants, iceServers, signalCursor, transportMode}`；`POST /api/conversations/{id}/media/presence` 提交 `{sessionId, cameraOn, screenOn, audioOn, watching, forceTakeoverScreen?}`，每 10 秒续期，30 秒过期。对方正在共享屏幕时返回 HTTP 409。`POST /api/conversations/{id}/media/signal` 提交 `{fromSessionId, toMemberId, toSessionId?, kind, payload}`，`kind` 可为 `offer`、`answer`、`ice`、`reaction` 或 `bye`，`payload` 不超过 64KB。
+
+`transportMode` 取值为 `"livekit"` 或 `"p2p"`：当且仅当服务端配置 `wao.media.livekit.enabled=true` 且 `url`、`api-key`、`api-secret` 均非空时返回 `"livekit"`，否则默认返回 `"p2p"` 平滑回退旧 P2P 链路。无论哪种模式，均完整保留房间伴随状态广播、未入房顶栏轻提示（「对方正在共享屏幕 [查看]」）与空闲零 WebRTC 连接开销。
+
+### LiveKit SFU 动态令牌签发
+
+- `POST /api/conversations/{conversationId}/media/livekit-token`：登录成员为双人私聊申请短期 LiveKit AccessToken（标准 HS256 JWT）。
+- 权限校验：未登录返回 HTTP 401；非该会话活跃成员或无效会话返回 HTTP 403（`errorCode: "livekit_forbidden"`，防 IDOR）；群聊、自我对话或话题房返回 HTTP 400。
+- 服务未就绪：未启用或配置不完整时返回 HTTP 503（`code: 50300`，`data.errorCode` 为 `"livekit_disabled"` 或 `"livekit_not_configured"`），响应与日志均不透出 `api-secret`。
+- 返回 `ApiResponse<T>`，载荷为 `{ url, token, roomName, identity, expiresAt }`，其中 `roomName` 固定为 `wao-dm-<conversationId>`，`identity` 为当前成员 `userId`，`expiresAt` 为 UTC 毫秒时间戳；JWT claims 含 `iss = apiKey`、`sub = userId`、`name = displayName`、`nbf`、`exp` 与 `video: { roomJoin: true, room: "wao-dm-<conversationId>", canPublish: true, canSubscribe: true, canPublishData: true }`。
+
+### 网关 LiveKit WebSocket 反向代理（`wao-gateway`）
+
+- 路由前缀：`/livekit-rtc/**` → `wao.media.livekit.upstream-url`（默认 `http://127.0.0.1:7880`），优先级高于普通业务路由与 SPA 回退，不经由 WAO Cookie/Session 登录拦截器（由 LiveKit 上游校验签名 HS256 JWT `access_token`）。
+- 转发前通过 `StripPrefix=1` 剥离 `/livekit-rtc` 前缀：外部 `wss://wao.wayuwa.cn/livekit-rtc/rtc?access_token=...` 与 `/livekit-rtc/rtc/validate?...` 分别到达上游 `/rtc?...` 与 `/rtc/validate?...`。
+- 透传 `Upgrade`、`Connection`、`Sec-WebSocket-Protocol`、查询参数与 `X-Forwarded-*` 头，禁用长会话响应超时切断（`response-timeout-ms = -1`），单帧上限默认 `1048576` 字节。自建 LiveKit Server 时将业务端 `WAO_MEDIA_LIVEKIT_URL` 指向 `wss://wao.wayuwa.cn/livekit-rtc` 即可复用现有 443 入口；切换 LiveKit Cloud 仅需修改业务端 `url / api-key / api-secret` 三项配置。
+
+### LiveKit SFU 配置项与环境变量
+
+| 模块 | 配置键 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `wao-server` | `wao.media.livekit.enabled` | `WAO_MEDIA_LIVEKIT_ENABLED` | `false` | 是否启用 LiveKit SFU（关闭时平滑回退 `p2p`） |
+| `wao-server` | `wao.media.livekit.url` | `WAO_MEDIA_LIVEKIT_URL` | 空 | 客户端连接的 LiveKit 信令入口（`wss://...`） |
+| `wao-server` | `wao.media.livekit.api-key` | `WAO_MEDIA_LIVEKIT_API_KEY` | 空 | LiveKit API Key（写入 JWT `iss`） |
+| `wao-server` | `wao.media.livekit.api-secret` | `WAO_MEDIA_LIVEKIT_API_SECRET` | 空 | LiveKit HS256 签名密钥（仅服务端持有，零透出） |
+| `wao-server` | `wao.media.livekit.token-ttl-seconds` | `WAO_MEDIA_LIVEKIT_TOKEN_TTL_SECONDS` | `900` | AccessToken 有效期（秒） |
+| `wao-gateway` | `wao.media.livekit.upstream-url` | `WAO_MEDIA_LIVEKIT_UPSTREAM_URL` | `http://127.0.0.1:7880` | `/livekit-rtc/**` 代理上游 LiveKit Server 地址 |
+| `wao-gateway` | `wao.media.livekit.connect-timeout-ms` | `WAO_MEDIA_LIVEKIT_CONNECT_TIMEOUT_MS` | `10000` | 上游建连超时（毫秒） |
+| `wao-gateway` | `wao.media.livekit.response-timeout-ms` | `WAO_MEDIA_LIVEKIT_RESPONSE_TIMEOUT_MS` | `-1` | 响应超时（`-1` 禁用切断以适配长伴随会话） |
+| `wao-gateway` | `spring.cloud.gateway.httpclient.websocket.max-frame-payload-length` | `WAO_MEDIA_LIVEKIT_WS_MAX_FRAME_BYTES` | `1048576` | WebSocket 单帧最大负载（字节） |
 
 `signal` 与 `takeover` 通过 SSE `direct-media` 推送，并同时写入接收方的内存信箱。信箱使用全局递增的 `data.seq`，单成员最多保留 200 条，60 秒后过期。Mac 原生协议（`tauri:`、`waochat:`）不连接 SSE；会缓冲响应的代理也可能使 SSE 不可达。这些客户端在开启或观看期间调用 `GET /api/conversations/{id}/media/signals?after={cursor}` 补拉，响应为 `{roomId, cursor, events, state}`。`events` 与 SSE 事件结构相同，只包含发给当前成员且属于该私聊的条目；不传 `after` 时只返回当前游标。客户端从 `presence` 响应中的 `signalCursor` 开始补拉，并按 `seq` 与 SSE 去重。非成员访问返回 404。
 

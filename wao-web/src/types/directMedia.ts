@@ -8,6 +8,8 @@
 
 export type DirectMediaTrackKind = 'camera' | 'screen' | 'audio'
 
+export type DirectMediaTransportMode = 'livekit' | 'p2p'
+
 export const DIRECT_MEDIA_TRACK_KINDS: readonly DirectMediaTrackKind[] = ['camera', 'screen', 'audio']
 
 export type DirectMediaReaction = '👍' | '❤️' | '😂' | '🎉'
@@ -177,8 +179,10 @@ export type DirectMediaLinkPhase =
   | 'waiting-peer'
   | 'signaling'
   | 'ice'
+  | 'connecting'
   | 'connected'
   | 'reconnecting'
+  | 'disconnected'
   | 'nat-failed'
   | 'failed'
 
@@ -201,11 +205,13 @@ export function clampDirectMediaConnectionError(
   return out || undefined
 }
 
-export function directMediaLinkError(phase: DirectMediaLinkPhase): string | undefined {
+export function directMediaLinkError(phase: DirectMediaLinkPhase, reason?: string): string | undefined {
   if (phase === 'nat-failed') {
-    return clampDirectMediaConnectionError('NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN')
+    return clampDirectMediaConnectionError(reason || 'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN')
   }
-  if (phase === 'failed') return clampDirectMediaConnectionError('连接已中断')
+  if (phase === 'failed' || phase === 'disconnected') {
+    return clampDirectMediaConnectionError(reason || '连接已中断')
+  }
   return undefined
 }
 
@@ -255,6 +261,24 @@ export interface DirectMediaDiagnostics {
   iceFailed: boolean
   /** 选中候选对类型，如 `srflx ↔ relay`。 */
   selectedPair: string | null
+  /** 当前传输架构：`livekit`（SFU）或 `p2p`。 */
+  transportMode?: DirectMediaTransportMode
+  /** LiveKit 房间连接态（connecting / connected / reconnecting / disconnected）。 */
+  roomState?: string
+  /** 实时媒体传输协议（UDP / TCP / TLS 443）。 */
+  protocol?: string | null
+  /** 当前视频/共享分辨率（如 `1920×1080`）。 */
+  resolution?: string | null
+  /** 当前实时码率（kbps）。 */
+  bitrateKbps?: number | null
+  /** 当前往返时延（ms）。 */
+  rttMs?: number | null
+  /** 当前丢包率（%）。 */
+  lossPct?: number | null
+  /** 当前帧率（fps）。 */
+  fps?: number | null
+  /** LiveKit 断连或建连失败原因（UTF-8 <= 512 字节）。 */
+  failureReason?: string | null
 }
 
 export function emptyCandidateCounts(): Record<DirectMediaCandidateType, number> {

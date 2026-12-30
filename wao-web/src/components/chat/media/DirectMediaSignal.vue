@@ -23,7 +23,9 @@ const PHASE_HEADLINE: Partial<Record<DirectMediaLinkPhase, string>> = {
   'waiting-peer': '等待对方加入',
   signaling: '信令协商中',
   ice: 'ICE 穿透中',
+  connecting: '正在连接',
   reconnecting: '正在重新连接',
+  disconnected: '连接已断开',
   'nat-failed': 'NAT 穿透失败',
   failed: '连接已中断',
 }
@@ -74,7 +76,7 @@ const details = computed(() =>
 <template>
   <span
     class="dm-signal"
-    :class="[`is-${status === 'connected' ? quality.level : phase === 'nat-failed' ? 'failed' : status}`, `tone-${tone}`, `align-${align}`, `place-${placement}`]"
+    :class="[`is-${status === 'connected' ? quality.level : phase === 'nat-failed' || phase === 'disconnected' ? 'failed' : status}`, `tone-${tone}`, `align-${align}`, `place-${placement}`]"
     tabindex="0"
     role="img"
     :aria-label="`网络信号：${headline}`"
