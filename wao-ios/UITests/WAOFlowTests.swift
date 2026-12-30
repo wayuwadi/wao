@@ -1754,5 +1754,60 @@ final class WAOFlowTests: XCTestCase {
         snapshot("02-chat-richtext-size-color")
         richApp.terminate()
     }
+
+    // MARK: - Direct Call Bubble L3 Review Snapshots (Strictly 3 Core 393pt Light-Mode PNGs)
+
+    func testDirectCallBubbleReviewSnapshots() {
+        // Scene 3 & Scene 1: Conversation list call previews (5 tabs intact) + Ended & Canceled mixed bubbles
+        let endedApp = launch(
+            "-directCall",
+            "-directCallScene", "ended",
+            "-presenceMultiDevice",
+            account: fixtureAccount + "-direct-call-ended"
+        )
+        let chatRow = endedApp.buttons["room-chat"]
+        XCTAssertTrue(chatRow.waitForExistence(timeout: 8))
+        XCTAssertEqual(endedApp.tabBars.buttons.count, 5)
+        XCTAssertTrue(chatRow.label.contains("[视频通话中]"))
+        XCTAssertTrue(endedApp.buttons["room-chat-video"].label.contains("[视频通话 14:06]"))
+        XCTAssertTrue(endedApp.buttons["room-chat-screen"].label.contains("[共享屏幕 08:41]"))
+        XCTAssertFalse(chatRow.label.contains("direct_call"))
+        Thread.sleep(forTimeInterval: 0.4)
+        snapshot("03-conversation-list-call-preview")
+
+        tap(chatRow)
+        XCTAssertTrue(endedApp.descendants(matching: .any)["directCallBubble-1"].waitForExistence(timeout: 6))
+        XCTAssertTrue(endedApp.descendants(matching: .any)["directCallBubble-2"].waitForExistence(timeout: 4))
+        XCTAssertTrue(endedApp.descendants(matching: .any)["directCallBubble-3"].waitForExistence(timeout: 4))
+        XCTAssertTrue(endedApp.descendants(matching: .any)["directCallBubble-4"].waitForExistence(timeout: 4))
+        XCTAssertTrue(endedApp.descendants(matching: .any)["directCallBubble-5"].waitForExistence(timeout: 4))
+        XCTAssertTrue(endedApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "[视频通话 14:06]")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(endedApp.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "direct_call")).firstMatch.exists)
+        XCTAssertFalse(endedApp.staticTexts["已编辑"].exists)
+        Thread.sleep(forTimeInterval: 0.65)
+        snapshot("01-direct-call-ended-and-canceled")
+        endedApp.terminate()
+
+        // Scene 2: Active live call state with deterministic reference clock (03:12 video + 01:45 screen)
+        let activeApp = launch(
+            "-directCall",
+            "-directCallScene", "active",
+            "-directCallNowMs", "1798620192000",
+            "-presenceMultiDevice",
+            account: fixtureAccount + "-direct-call-active"
+        )
+        tap(activeApp.buttons["room-chat"])
+        let videoActive = activeApp.descendants(matching: .any)["directCallBubble-2"]
+        let screenActive = activeApp.descendants(matching: .any)["directCallBubble-4"]
+        XCTAssertTrue(videoActive.waitForExistence(timeout: 6))
+        XCTAssertTrue(screenActive.waitForExistence(timeout: 4))
+        XCTAssertTrue(videoActive.label.contains("视频通话中 03:12"))
+        XCTAssertTrue(videoActive.label.contains("电脑端可一键加入"))
+        XCTAssertTrue(screenActive.label.contains("共享屏幕中 01:45"))
+        XCTAssertTrue(screenActive.label.contains("电脑端可一键加入"))
+        Thread.sleep(forTimeInterval: 0.65)
+        snapshot("02-direct-call-active-live-state")
+        activeApp.terminate()
+    }
 }
 #endif

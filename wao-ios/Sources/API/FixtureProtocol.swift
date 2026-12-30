@@ -150,6 +150,156 @@ final class FixtureProtocol: URLProtocol {
     private static let weReadFixture = ProcessInfo.processInfo.arguments.contains("-weread")
     private static let chatTyping = ProcessInfo.processInfo.arguments.contains("-chatTyping")
     private static let chatRichTextMd = ProcessInfo.processInfo.arguments.contains("-chatRichTextMd")
+    private static let directCallFixture = ProcessInfo.processInfo.arguments.contains("-directCall")
+    private static let directCallScene: String = {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-directCallScene"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return "ended"
+    }()
+    private static let directCallMessages: [Object] = {
+        if directCallScene == "active" {
+            return [
+                [
+                    "seq": 1, "senderId": "peer", "author": "小雨",
+                    "body": "我把新版交互稿打开了，电脑端先发起视频通话。",
+                    "createdAt": "2026-12-30T14:26:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 2, "senderId": "peer", "author": "小雨",
+                    "body": "[视频通话中]",
+                    "createdAt": "2026-12-30T14:28:00", "revision": 0, "recalled": false,
+                    "meta": [
+                        "kind": "direct_call",
+                        "version": 1,
+                        "callId": "call-active-video-01",
+                        "mode": "video",
+                        "status": "active",
+                        "startedAt": Int64(1_798_620_000_000),
+                        "peerJoined": true,
+                        "initiatorId": "peer"
+                    ] as Object
+                ],
+                [
+                    "seq": 3, "senderId": "demo", "author": "阿林",
+                    "body": "收到，我顺便共享屏幕给你看下细节对齐。",
+                    "createdAt": "2026-12-30T14:29:00", "revision": 0, "recalled": false
+                ],
+                [
+                    "seq": 4, "senderId": "demo", "author": "阿林",
+                    "body": "[共享屏幕中]",
+                    "createdAt": "2026-12-30T14:30:00", "revision": 0, "recalled": false,
+                    "meta": [
+                        "kind": "direct_call",
+                        "version": 1,
+                        "callId": "call-active-screen-02",
+                        "mode": "screen",
+                        "status": "active",
+                        "startedAt": Int64(1_798_620_087_000),
+                        "peerJoined": true,
+                        "initiatorId": "demo"
+                    ] as Object
+                ],
+                [
+                    "seq": 5, "senderId": "peer", "author": "小雨",
+                    "body": "画面很清晰，我们直接看第三页的留白比例。",
+                    "createdAt": "2026-12-30T14:31:00", "revision": 0, "recalled": false
+                ]
+            ]
+        }
+        return [
+            [
+                "seq": 1, "senderId": "peer", "author": "小雨",
+                "body": "[视频通话 14:06]",
+                "createdAt": "2026-12-30T10:15:00", "revision": 1, "recalled": false,
+                "meta": [
+                    "kind": "direct_call",
+                    "version": 1,
+                    "callId": "call-ended-video-01",
+                    "mode": "video",
+                    "status": "ended",
+                    "startedAt": Int64(1_798_620_000_000),
+                    "endedAt": Int64(1_798_620_846_000),
+                    "durationSec": 846,
+                    "peerJoined": true,
+                    "initiatorId": "peer"
+                ] as Object
+            ],
+            [
+                "seq": 2, "senderId": "demo", "author": "阿林",
+                "body": "[语音通话 05:20]",
+                "createdAt": "2026-12-30T11:02:00", "revision": 1, "recalled": false,
+                "meta": [
+                    "kind": "direct_call",
+                    "version": 1,
+                    "callId": "call-ended-audio-02",
+                    "mode": "audio",
+                    "status": "ended",
+                    "startedAt": Int64(1_798_621_000_000),
+                    "endedAt": Int64(1_798_621_320_000),
+                    "durationSec": 320,
+                    "peerJoined": true,
+                    "initiatorId": "demo"
+                ] as Object
+            ],
+            [
+                "seq": 3, "senderId": "peer", "author": "小雨",
+                "body": "[共享屏幕 08:41]",
+                "createdAt": "2026-12-30T13:18:00", "revision": 1, "recalled": false,
+                "meta": [
+                    "kind": "direct_call",
+                    "version": 1,
+                    "callId": "call-ended-screen-03",
+                    "mode": "screen",
+                    "status": "ended",
+                    "startedAt": Int64(1_798_622_000_000),
+                    "endedAt": Int64(1_798_622_521_000),
+                    "durationSec": 521,
+                    "peerJoined": true,
+                    "initiatorId": "peer"
+                ] as Object
+            ],
+            [
+                "seq": 4, "senderId": "demo", "author": "阿林",
+                "body": "[伴随视频 03:12]",
+                "createdAt": "2026-12-30T14:05:00", "revision": 1, "recalled": false,
+                "meta": [
+                    "kind": "direct_call",
+                    "version": 1,
+                    "callId": "call-solo-video-04",
+                    "mode": "video",
+                    "status": "ended",
+                    "startedAt": Int64(1_798_623_000_000),
+                    "endedAt": Int64(1_798_623_192_000),
+                    "durationSec": 192,
+                    "peerJoined": false,
+                    "initiatorId": "demo"
+                ] as Object
+            ],
+            [
+                "seq": 5, "senderId": "demo", "author": "阿林",
+                "body": "[通话已取消]",
+                "createdAt": "2026-12-30T14:16:00", "revision": 1, "recalled": false,
+                "meta": [
+                    "kind": "direct_call",
+                    "version": 1,
+                    "callId": "call-canceled-audio-05",
+                    "mode": "audio",
+                    "status": "canceled",
+                    "startedAt": Int64(1_798_624_000_000),
+                    "peerJoined": false,
+                    "initiatorId": "demo"
+                ] as Object
+            ],
+            [
+                "seq": 6, "senderId": "peer", "author": "小雨",
+                "body": "刚才方案聊得很透彻，我晚点整理成会议纪要。",
+                "replySeq": 1, "quoteAuthor": "小雨", "quote": "[视频通话 14:06]",
+                "createdAt": "2026-12-30T14:22:00", "revision": 0, "recalled": false
+            ]
+        ]
+    }()
     private static let chatRichTextMdScene: String = {
         let args = ProcessInfo.processInfo.arguments
         if let idx = args.firstIndex(of: "-chatRichTextMdScene"), idx + 1 < args.count {
@@ -364,14 +514,14 @@ final class FixtureProtocol: URLProtocol {
         ]
         return (msgs, convs)
     }()
-    private static var messages: [Object] = chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
+    private static var messages: [Object] = directCallFixture ? directCallMessages : (chatRichTextMd ? chatRichTextMdMessages : (weReadFixture ? weReadMessages : (orcaReceipt ? orcaReceiptData.messages : (hasInlineMediaFixture ? inlineMediaData.messages : [
         ["seq":1,"senderId":"peer","author":"小雨","body":"上次说的那家书店，这周末去吗？","quote":"",
          "createdAt":"2026-11-19T09:35:00","revision":1,"recalled":false],
         ["seq":2,"senderId":"demo","author":"阿林","body":"好呀，下午两点在河边见吧。",
          "replySeq":1,"quoteAuthor":"小雨","quote":"上次说的那家书店，这周末去吗？",
          "createdAt":"2026-11-19T09:37:00","revision":1,"recalled":false],
         ["seq":3,"senderId":"peer","author":"小雨","body":"没问题，我带上借你的书。","createdAt":"2026-11-19T09:38:00","revision":1,"recalled":false]
-    ])))
+    ]))))
     private static var deletedSeqsByRoom: [String: Set<Int>] = [:]
     private static let quoteDeletedFixture = ProcessInfo.processInfo.arguments.contains("-quoteDeleted")
     private static let groupOrcaTwin = ProcessInfo.processInfo.arguments.contains("-groupOrcaTwin")
@@ -841,7 +991,7 @@ final class FixtureProtocol: URLProtocol {
     private static var inboxLoads = 0
     private static var simulatedReadAt: Date?
     static var lastRequest: URLRequest?
-    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture || chatRichTextMd) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
+    private static var reactions: [Object] = (hasInlineMediaFixture || orcaReceipt || weReadFixture || chatRichTextMd || directCallFixture) ? [] : [["memberId":"peer", "seq":2, "emoji":"👌"]]
     static var lastBody = Data()
     private static var lastBodiesByPath: [String: Data] = [:]
 
@@ -998,8 +1148,8 @@ final class FixtureProtocol: URLProtocol {
         let account = ProcessInfo.processInfo.environment["WAO_FIXTURE_ACCOUNT"] ?? "fixture"
         let profile: Object = ["accountId":account, "member":member]
         let lastChatSeq = (messages.last?["seq"] as? Int) ?? 0
-        let lastChatPreview: Any = chatRichTextMd ? chatRichTextMdPreview : (messages.last?["body"] ?? NSNull())
-        var room: Object = ["id":"chat","title":"","updatedAt":"2026-11-19T09:38:00","lastSeq":lastChatSeq,
+        let lastChatPreview: Any = directCallFixture ? "[视频通话中]" : (chatRichTextMd ? chatRichTextMdPreview : (messages.last?["body"] ?? NSNull()))
+        var room: Object = ["id":"chat","title":"","updatedAt":directCallFixture ? "2026-12-30T14:32:00" : "2026-11-19T09:38:00","lastSeq":lastChatSeq,
                             "direct":true,"pinned":true,"muted":false,"readSeq":min(1, lastChatSeq),"unread":lastChatSeq > 1 ? 1 : 0,"preview":lastChatPreview]
         let group: Object = [
             "id": "group",
@@ -1028,6 +1178,12 @@ final class FixtureProtocol: URLProtocol {
                 ["memberId": "demo", "roomId": "group", "name": "阿林", "joinedSeq": 0, "readSeq": 6, "groupAdmin": true],
                 ["memberId": "peer", "roomId": "group", "name": "小雨", "joinedSeq": 0, "readSeq": 6],
                 ["memberId": "m3", "roomId": "group", "name": "陈默", "joinedSeq": 0, "readSeq": 6]
+            ]
+        } else if directCallFixture {
+            inboxPeople = [
+                person,
+                ["memberId": "u3", "roomId": "chat-video", "name": "陈默", "joinedSeq": 0, "readSeq": 5],
+                ["memberId": "u4", "roomId": "chat-screen", "name": "林溪", "joinedSeq": 0, "readSeq": 4]
             ]
         } else {
             inboxPeople = [person]
@@ -1098,7 +1254,23 @@ final class FixtureProtocol: URLProtocol {
                 if demoRhythmMeditateCount > 0 { mePerson["meditateTodayCount"] = demoRhythmMeditateCount }
                 peopleList = [person, mePerson]
             }
-            var result: Object = ["rooms": [room, group], "people": peopleList]
+            var inboxRooms: [Object] = [room, group]
+            if directCallFixture {
+                let videoRoom: Object = [
+                    "id": "chat-video", "title": "", "updatedAt": "2026-12-30T13:18:00",
+                    "lastSeq": 5, "direct": true, "pinned": false, "muted": false,
+                    "readSeq": 5, "unread": 0, "preview": "[视频通话 14:06]"
+                ]
+                let screenRoom: Object = [
+                    "id": "chat-screen", "title": "", "updatedAt": "2026-12-30T11:45:00",
+                    "lastSeq": 4, "direct": true, "pinned": false, "muted": false,
+                    "readSeq": 4, "unread": 0, "preview": "[共享屏幕 08:41]"
+                ]
+                var callGroup = group
+                callGroup["updatedAt"] = "2026-12-30T09:20:00"
+                inboxRooms = [room, videoRoom, screenRoom, callGroup]
+            }
+            var result: Object = ["rooms": inboxRooms, "people": peopleList]
             let isoFormatter = ISO8601DateFormatter()
             isoFormatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
             isoFormatter.formatOptions = [.withInternetDateTime]
@@ -1159,6 +1331,13 @@ final class FixtureProtocol: URLProtocol {
                 ]
             } else if !args.contains("-legacyInbox") {
                 result["onlineByMember"] = ["peer": !args.contains("-peerOffline")]
+            }
+            if directCallFixture {
+                var onlineMap = (result["onlineByMember"] as? [String: Bool]) ?? [:]
+                onlineMap["peer"] = true
+                onlineMap["u3"] = true
+                onlineMap["u4"] = false
+                result["onlineByMember"] = onlineMap
             }
             if chatTyping {
                 let expiresAt = nowMs + TypingConstants.localSafetyTTLMs

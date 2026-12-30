@@ -1412,7 +1412,7 @@ enum ChatRichTextMarkdown {
     }
 
     static func supportsDualCopy(for message: Message) -> Bool {
-        guard !message.recalled else { return false }
+        guard !message.recalled, !message.isDirectCallMessage else { return false }
         let hasContent = !message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !(message.richBody?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         guard hasContent else { return false }
@@ -1461,6 +1461,7 @@ enum ChatRichTextMarkdown {
     }
 
     static func plainTextForCopy(for message: Message) -> String {
+        if let call = message.directCallRecord { return call.copyText }
         guard supportsDualCopy(for: message) else { return message.body }
         let doc = parseDocument(body: message.body, richBody: message.richBody)
         let stripped = plainText(for: doc)
@@ -1525,6 +1526,7 @@ enum ChatRichTextMarkdown {
     }
 
     static func markdownForCopy(for message: Message) -> String {
+        if let call = message.directCallRecord { return call.copyText }
         if let rich = message.richBody, ChatRichHTMLParser.hasRichFormatting(rich) {
             let serialized = richBodyToMarkdown(rich)
             if !serialized.isEmpty { return serialized }

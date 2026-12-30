@@ -179,7 +179,7 @@ struct MessageBubble: View {
                                 .foregroundStyle(receipt.unread > 0 ? Color.wao : Color.secondary)
                                 .accessibilityIdentifier("receipt-\(message.seq)")
                         }
-                        if message.revision > 0 && !isTwin { Text("已编辑") }
+                        if message.revision > 0 && !isTwin && !message.isDirectCallMessage { Text("已编辑") }
                         Text(message.createdAt.shortTime)
                         Button(action: showReactions) {
                             Image(systemName: "face.smiling").padding(.horizontal, 5).padding(.vertical, 3)
@@ -211,6 +211,21 @@ struct MessageBubble: View {
                             guard !selecting, TextLinkParser.isSafeOpenableURL(url) else { return .discarded }
                             return .systemAction
                         })
+                        .background(
+                            BubbleLongPressTrigger(
+                                enabled: !selecting && !message.recalled && message.seq > 0
+                            ) {
+                                onOpenMenu?()
+                            }
+                        )
+                    } else if let directCall = message.directCallRecord {
+                        DirectCallBubbleView(
+                            seq: message.seq,
+                            record: directCall,
+                            mine: mine,
+                            isHighlighted: isActionHighlighted || (selecting && isSelected)
+                        )
+                        .allowsHitTesting(!selecting)
                         .background(
                             BubbleLongPressTrigger(
                                 enabled: !selecting && !message.recalled && message.seq > 0

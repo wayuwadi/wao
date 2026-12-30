@@ -106,6 +106,9 @@ struct ChatMessageMenuLayout: Equatable {
 enum ChatMessageMenuModel {
     static func copyKind(for message: Message, files: [Attachment]) -> ChatMessageCopyKind? {
         guard !message.recalled else { return nil }
+        if message.isDirectCallMessage {
+            return .text
+        }
         if ChatRichTextMarkdown.supportsDualCopy(for: message) {
             return .plainTextStripped
         }
