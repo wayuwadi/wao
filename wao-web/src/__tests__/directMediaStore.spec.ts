@@ -1452,4 +1452,85 @@ describe('useDirectMedia · direct-media-pip-v2（防幽灵弹窗 / 显式纯语
     expect(engineRetrySpy).toHaveBeenCalledTimes(1)
     engineRetrySpy.mockRestore()
   })
+
+  it('对齐 #377 锁定契约：看屏标题优先于本地摄像头/麦克风，connectionError 受 512 字节 UTF-8 上限保护且恢复后清空', async () => {
+    const { buildDirectMediaPipTitle, clampDirectMediaConnectionError, DIRECT_MEDIA_CONNECTION_ERROR_MAX_BYTES } =
+      await import('@/types/directMedia')
+
+    // 1. 标题优先级：观看远端屏幕优先于本地摄像头/麦克风
+    expect(
+      buildDirectMediaPipTitle({
+        peerName: '娃弟',
+        screenOwner: 'peer',
+        screenOn: false,
+        cameraOn: true,
+        micOn: false,
+        explicitAudioOnly: false,
+      }),
+    ).toBe('正在查看娃弟的屏幕 · 摄像头已开启')
+    expect(
+      buildDirectMediaPipTitle({
+        peerName: '娃弟',
+        screenOwner: 'peer',
+        screenOn: false,
+        cameraOn: false,
+        micOn: true,
+        explicitAudioOnly: false,
+      }),
+    ).toBe('正在查看娃弟的屏幕 · 麦克风已开启')
+    expect(
+      buildDirectMediaPipTitle({
+        peerName: '娃弟',
+        screenOwner: 'peer',
+        screenOn: false,
+        cameraOn: false,
+        micOn: false,
+        explicitAudioOnly: false,
+      }),
+    ).toBe('正在查看娃弟的屏幕')
+
+    // 2. UTF-8 512 字节安全截断（不切碎多字节中文字符）
+    const longCn = '穿透失败'.repeat(100)
+    const clamped = clampDirectMediaConnectionError(longCn)
+    expect(clamped).toBeDefined()
+    expect(new TextEncoder().encode(clamped!).byteLength).toBeLessThanOrEqual(DIRECT_MEDIA_CONNECTION_ERROR_MAX_BYTES)
+    expect(clamped).not.toContain('\uFFFD')
+
+    // 3. Store 原生浮窗态：观看对端共享屏幕同时开启本地摄像头时标题不覆写；恢复连接态自动清空 connectionError
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    store.activeRoomId = ROOM
+    store.watching = true
+    store.cameraOn = true
+    store.roomStates[ROOM] = {
+      roomId: ROOM,
+      iceServers: [],
+      participants: [
+        {
+          sessionId: 'peer-s1',
+          memberId: PEER.memberId,
+          cameraOn: false,
+          screenOn: true,
+          audioOn: false,
+          watching: true,
+          updatedAt: Date.now(),
+        },
+      ],
+    }
+    expect(store.nativeFloatingPipState.title).toBe('正在查看娃弟的屏幕 · 摄像头已开启')
+
+    store.connection = 'failed'
+    store.diagnostics = { ...store.diagnostics, phase: 'failed', iceState: 'failed', iceFailed: true }
+    expect(store.nativeFloatingPipState.connectionState).toBe('nat-failed')
+    expect(store.nativeFloatingPipState.connectionError).toContain('NAT 穿透失败')
+
+    store.connection = 'reconnecting'
+    store.diagnostics = { ...store.diagnostics, phase: 'ice', iceState: 'checking', iceFailed: false }
+    expect(store.nativeFloatingPipState.connectionState).toBe('reconnecting')
+    expect(store.nativeFloatingPipState.connectionError).toBeUndefined()
+
+    store.connection = 'connected'
+    expect(store.nativeFloatingPipState.connectionState).toBe('connected')
+    expect(store.nativeFloatingPipState.connectionError).toBeUndefined()
+  })
 })

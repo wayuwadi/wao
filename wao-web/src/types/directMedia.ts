@@ -22,6 +22,20 @@ export type DirectMediaPipSlot = 'main' | 'thumb'
 
 export type DirectMediaPipScope = 'wao-only' | 'always-on-top'
 
+export type DirectMediaPipConnectionState =
+  | 'idle'
+  | 'waiting-peer'
+  | 'signaling'
+  | 'ice'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'nat-failed'
+  | 'failed'
+
+export const DIRECT_MEDIA_CONNECTION_ERROR_MAX_BYTES = 512
+
 export type DirectMediaPipAction =
   | 'dock'
   | 'dock-to-chat'
@@ -68,9 +82,9 @@ export interface DirectMediaPipState {
   mutedSpeechHint?: boolean
   /** 无视频画面时的柔和头像首字（杜绝死黑块）。 */
   peerInitial?: string
-  /** 连接阶段（对齐 DirectMediaLinkPhase），供原生浮窗展示连接态与重试入口。 */
-  connectionState?: DirectMediaLinkPhase
-  /** 连接失败或 NAT 穿透受阻时的可读错误原因；非错误态省略。 */
+  /** 连接阶段（与 Mac 端 DirectMediaPipConnectionState 白名单严格对齐），供原生浮窗展示连接态与重试入口。 */
+  connectionState?: DirectMediaPipConnectionState
+  /** 连接失败或 NAT 穿透受阻时的可读错误原因（UTF-8 上限 512 字节）；健康或重连态省略。 */
   connectionError?: string
 }
 
@@ -168,10 +182,57 @@ export type DirectMediaLinkPhase =
   | 'nat-failed'
   | 'failed'
 
+export function clampDirectMediaConnectionError(
+  text: string | undefined,
+  maxBytes = DIRECT_MEDIA_CONNECTION_ERROR_MAX_BYTES,
+): string | undefined {
+  const trimmed = text?.trim()
+  if (!trimmed) return undefined
+  const encoder = new TextEncoder()
+  if (encoder.encode(trimmed).byteLength <= maxBytes) return trimmed
+  let out = ''
+  let bytes = 0
+  for (const ch of trimmed) {
+    const size = encoder.encode(ch).byteLength
+    if (bytes + size > maxBytes) break
+    out += ch
+    bytes += size
+  }
+  return out || undefined
+}
+
 export function directMediaLinkError(phase: DirectMediaLinkPhase): string | undefined {
-  if (phase === 'nat-failed') return 'NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN'
-  if (phase === 'failed') return '连接已中断'
+  if (phase === 'nat-failed') {
+    return clampDirectMediaConnectionError('NAT 穿透失败：当前网络受限或代理拦截，需中继服务 TURN')
+  }
+  if (phase === 'failed') return clampDirectMediaConnectionError('连接已中断')
   return undefined
+}
+
+export interface DirectMediaPipTitleOptions {
+  peerName: string
+  screenOwner: 'me' | 'peer' | null
+  screenOn: boolean
+  cameraOn: boolean
+  micOn: boolean
+  explicitAudioOnly: boolean
+}
+
+/** 浮窗顶栏标题优先级（与 Mac 原生 PipTitleResolver 严格一致）：观看远端屏幕优先于本地摄像头/麦克风开启。 */
+export function buildDirectMediaPipTitle(opts: DirectMediaPipTitleOptions): string {
+  if (opts.screenOwner === 'peer') {
+    const base = `正在查看${opts.peerName}的屏幕`
+    if (opts.cameraOn) return `${base} · 摄像头已开启`
+    if (opts.micOn) return `${base} · 麦克风已开启`
+    return base
+  }
+  const parts: string[] = []
+  if (opts.screenOn) parts.push('正在共享屏幕')
+  if (opts.cameraOn) parts.push('摄像头已开启')
+  if (opts.explicitAudioOnly && !parts.length) parts.push('语音通话中')
+  if (opts.micOn && !parts.length) parts.push('麦克风已开启')
+  if (!parts.length) parts.push(`正在观看${opts.peerName}`)
+  return parts.join(' · ')
 }
 
 export type DirectMediaCandidateType = 'host' | 'srflx' | 'prflx' | 'relay'
