@@ -2802,3 +2802,149 @@ it("desktop-shortcuts-v2: ⌘⇧1 首页、⌘⇧2 阅读全局派发与 ⌘0 �
     view.unmount();
   }
 });
+
+it("weread-reader-v1: 主窗口挂载 window.waoWeReadReader、转发同步笔记事件并支持老板键无抢焦点切换", async () => {
+  native.mockReturnValue(true);
+  const { register } = await import("@tauri-apps/plugin-global-shortcut");
+  const registered = new Map<string, (event: { state: string; id: number; shortcut: string }) => void>();
+  vi.mocked(register).mockImplementation(async (key, handler) => {
+    const k = Array.isArray(key) ? key[0]! : key;
+    registered.set(k, handler as (event: { state: string; id: number; shortcut: string }) => void);
+  });
+
+  const tauriListeners = new Map<string, (event: { payload: unknown }) => void>();
+  const { listen } = await import("@tauri-apps/api/event");
+  vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+    tauriListeners.set(eventName, cb as (event: { payload: unknown }) => void);
+    return () => {
+      tauriListeners.delete(eventName);
+    };
+  });
+
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+
+  let bossHideCount = 0;
+  remote.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (cmd === "weread_reader_open") return { opened: true };
+    if (cmd === "weread_reader_toggle_boss_hide") {
+      bossHideCount += 1;
+      return { hidden: bossHideCount % 2 === 1 };
+    }
+    if (cmd === "weread_reader_is_open") {
+      return { open: true, hidden: bossHideCount % 2 === 1 };
+    }
+    if (cmd === "workspace") {
+      const action = args?.action;
+      if (action === "open") {
+        return {
+          profile: "local",
+          name: "测试空间",
+          online: false,
+          canConnect: false,
+        };
+      }
+      if (
+        action === "rows" ||
+        action === "preferences" ||
+        action === "task_drafts" ||
+        action === "domain_cache_list" ||
+        action === "outbox_list"
+      ) {
+        return action === "preferences" ? {} : [];
+      }
+    }
+    return null;
+  });
+
+  const focusNotesEvents: unknown[] = [];
+  const onFocusNotes = (event: Event) => {
+    focusNotesEvents.push((event as CustomEvent).detail);
+  };
+  window.addEventListener("wao-weread-focus-notes", onFocusNotes);
+
+  const mainView = mount(Workspace);
+  try {
+    await flushPromises();
+    expect(window.waoWeReadReader).toBeDefined();
+
+    await expect(
+      window.waoWeReadReader!.open({
+        bookId: "book-101",
+        title: "认知觉醒",
+        url: "https://weread.qq.com/web/reader/book101",
+        mode: "read",
+        dockBesideMain: true,
+      }),
+    ).resolves.toEqual({ opened: true });
+    expect(remote).toHaveBeenCalledWith("weread_reader_open", {
+      options: {
+        bookId: "book-101",
+        title: "认知觉醒",
+        url: "https://weread.qq.com/web/reader/book101",
+        mode: "read",
+        dockBesideMain: true,
+      },
+    });
+
+    await expect(window.waoWeReadReader!.toggleBossHide()).resolves.toEqual({ hidden: true });
+    await expect(window.waoWeReadReader!.isOpen()).resolves.toEqual({ open: true, hidden: true });
+    await expect(
+      window.waoWeReadReader!.open({
+        bookId: "bad",
+        title: "Evil",
+        url: "https://weread.qq.com.evil.com/",
+      }),
+    ).rejects.toThrow();
+
+    // Unlock session and trigger native weread-focus-notes event -> dispatches wao-weread-focus-notes
+    const host = mainView.vm as unknown as {
+      open: (args: object) => Promise<void>;
+      desktopShortcuts: {
+        reset: () => Promise<{ ok: boolean }>;
+        setRecordingPaused: (paused: boolean) => Promise<void>;
+      };
+    };
+    await host.open({ profile: "local" });
+    await flushPromises();
+
+    tauriListeners.get("weread-focus-notes")?.({ payload: { bookId: "book-101" } });
+    expect(focusNotesEvents).toEqual([{ bookId: "book-101" }]);
+
+    // Register global shortcuts and trigger ⌘⇧B -> toggles boss hide without focusing main window
+    await host.desktopShortcuts.setRecordingPaused(true);
+    expect((await host.desktopShortcuts.reset()).ok).toBe(true);
+    expect(registered.has("CommandOrControl+Shift+B")).toBe(true);
+    const beforeCalls = bossHideCount;
+    registered.get("CommandOrControl+Shift+B")!({
+      state: "Pressed",
+      id: 42,
+      shortcut: "CommandOrControl+Shift+B",
+    });
+    await flushPromises();
+    expect(bossHideCount).toBe(beforeCalls + 1);
+  } finally {
+    window.removeEventListener("wao-weread-focus-notes", onFocusNotes);
+    vi.unstubAllGlobals();
+    mainView.unmount();
+  }
+  expect(window.waoWeReadReader).toBeUndefined();
+
+  // Secondary window must NOT mount window.waoWeReadReader
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "drawing-1" } },
+  });
+  const peerView = mount(Workspace);
+  try {
+    await flushPromises();
+    expect(window.waoWeReadReader).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+    peerView.unmount();
+  }
+  expect(window.waoWeReadReader).toBeUndefined();
+});

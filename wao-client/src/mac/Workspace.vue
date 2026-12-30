@@ -60,6 +60,10 @@ import {
 } from "./directMediaBridge";
 import { createAppIconBridge } from "./appIconBridge";
 import {
+  createWeReadReaderBridge,
+  dispatchWeReadFocusNotes,
+} from "./wereadReaderBridge";
+import {
   clearTransientFailures,
   parsePersistedFailures,
   planAttachments,
@@ -241,6 +245,7 @@ const activeMainRoute = { module: null as string | null, path: "" };
 const inFlightQuickToggles = new Set<string>();
 const homeIndex = commands.findIndex((item) => item.id === "home");
 const readingIndex = commands.findIndex((item) => item.id === "reading");
+const wereadBossHideIndex = commands.findIndex((item) => item.id === "weread_boss_hide");
 const triggerGlobalQuick = (id: string) => {
   void quick(id, { fromGlobalShortcut: true });
 };
@@ -2049,6 +2054,10 @@ function syncQuickConfigToNative() {
     ...quickItems,
     home: { shortcut: homeIndex >= 0 ? (allKeys[homeIndex] ?? "") : "", floating: false },
     reading: { shortcut: readingIndex >= 0 ? (allKeys[readingIndex] ?? "") : "", floating: false },
+    weread_boss_hide: {
+      shortcut: wereadBossHideIndex >= 0 ? (allKeys[wereadBossHideIndex] ?? "") : "",
+      floating: false,
+    },
   };
   void invoke("workspace", {
     action: "quick_shortcut_config",
@@ -2106,6 +2115,12 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     if (windows || !isTauri()) return;
     // Never activate or focus the WAO main window; 0 items or offline shows a non-activating tip HUD.
     void invoke("workspace", { action: "orca_needs_you_trigger", profile: "", args: {} }).catch(() => {});
+    return;
+  }
+  if (kind === "weread_boss_hide") {
+    if (windows || !isTauri() || updating.value) return;
+    // Instantaneous boss-key hide/restore of the companion WeRead window without activating WAO main window.
+    void wereadReaderBridge.toggleBossHide().catch(() => {});
     return;
   }
   if (kind === "voice-recordings") {
@@ -2762,6 +2777,9 @@ const directMediaController = createDirectMediaController({
 const appIconBridge = createAppIconBridge({
   isSupported: () => !windows && isTauri(),
 });
+const wereadReaderBridge = createWeReadReaderBridge({
+  isSupported: () => !windows && isTauri(),
+});
 function isMainDesktopWindow() {
   if (windows || typeof window === "undefined") return false;
   if (!isTauri()) return true;
@@ -2775,6 +2793,7 @@ if (isMainDesktopWindow()) {
   window.waoVoiceSync = voiceSyncController.api;
   window.waoDirectMedia = directMediaController.api;
   window.waoAppIcon = appIconBridge;
+  window.waoWeReadReader = wereadReaderBridge;
 }
 const cleanups: (() => void)[] = [];
 let unmounted = false;
@@ -2788,6 +2807,7 @@ onBeforeUnmount(() => {
     if (window.waoVoiceSync === voiceSyncController.api) delete window.waoVoiceSync;
     if (window.waoDirectMedia === directMediaController.api) delete window.waoDirectMedia;
     if (window.waoAppIcon === appIconBridge) delete window.waoAppIcon;
+    if (window.waoWeReadReader === wereadReaderBridge) delete window.waoWeReadReader;
   }
   clearAutoSyncTimer();
   stopShortcutRecord();
@@ -2869,6 +2889,15 @@ onMounted(() => {
       .catch(() => {});
     void listen<{ action?: string }>("direct-media-pip-action", (e) => {
       directMediaController.handleFloatingPipAction(e.payload?.action);
+    })
+      .then((unlisten) => {
+        if (unmounted) unlisten();
+        else cleanups.push(unlisten);
+      })
+      .catch(() => {});
+    void listen<{ bookId?: string }>("weread-focus-notes", (e) => {
+      if (!session.value || updating.value) return;
+      dispatchWeReadFocusNotes(String(e.payload?.bookId ?? ""));
     })
       .then((unlisten) => {
         if (unmounted) unlisten();
@@ -3217,6 +3246,7 @@ defineExpose({
   voiceSync: windows ? undefined : voiceSyncController.api,
   directMedia: windows ? undefined : directMediaController.api,
   appIcon: windows ? undefined : appIconBridge,
+  wereadReader: windows ? undefined : wereadReaderBridge,
   syncDirectMediaOrigin: windows ? undefined : directMediaController.syncTrustedOrigin,
   update: computed(() => ui.value?.pending && !["available", "building", "ready", "installing"].includes(updater.state.phase)
     ? { kind: "ui", phase: applyingUi.value ? "installing" : "ready", version: "UI " + ui.value.pending,
@@ -3456,12 +3486,12 @@ defineExpose({
       <label class="shortcut-row" v-for="(command, index) in commands" :key="command.id">
         <span>
           {{ command.label }}
-          <span v-if="command.id === 'home' || command.id === 'reading'" class="shortcut-scope-badge">全局</span>
+          <span v-if="command.id === 'home' || command.id === 'reading' || command.id === 'weread_boss_hide'" class="shortcut-scope-badge">全局</span>
           <small v-if="shortcutKeys[index]">（{{ displayShortcutKey(shortcutKeys[index]!) }}）</small>
         </span>
         <input v-model.trim="shortcutKeys[index]" :disabled="bindingKeys" :placeholder="command.fallback" />
         <div
-          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'home' || command.id === 'reading' || command.id === 'orca-needs-you' || command.id === 'voice-recordings')"
+          v-if="!windows && (isQuickOpenShortcutId(command.id) || command.id === 'home' || command.id === 'reading' || command.id === 'weread_boss_hide' || command.id === 'orca-needs-you' || command.id === 'voice-recordings')"
           class="shortcut-row-actions"
         >
           <WaoButton
@@ -3471,12 +3501,12 @@ defineExpose({
             @blur="stopShortcutRecord"
           >{{ recordingShortcutId === command.id ? "请按组合键 · Esc 取消" : "录制" }}</WaoButton>
           <WaoButton
-            v-if="command.id === 'home' || command.id === 'reading'"
+            v-if="command.id === 'home' || command.id === 'reading' || command.id === 'weread_boss_hide'"
             :disabled="bindingKeys || shortcutKeys[index] === command.fallback"
             @click="restoreDefaultCommandShortcut(index)"
           >恢复默认</WaoButton>
           <WaoButton
-            v-if="command.id === 'home' || command.id === 'reading'"
+            v-if="command.id === 'home' || command.id === 'reading' || command.id === 'weread_boss_hide'"
             :disabled="bindingKeys || !shortcutKeys[index]"
             @click="disableCommandShortcut(index)"
           >停用</WaoButton>

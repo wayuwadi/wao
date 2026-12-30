@@ -22,6 +22,8 @@ import {
   type QuickOpenShortcutItemState,
 } from "../../../wao-web/src/utils/globalQuickShortcuts";
 
+export const DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT = "CommandOrControl+Shift+B";
+
 export const commands = [
   { id: "note", label: "小记输入框", key: "mac-quick", fallback: "CommandOrControl+Shift+J" },
   { id: "task", label: "添加任务", key: "wao-quick-task", fallback: "CommandOrControl+Shift+U" },
@@ -31,6 +33,7 @@ export const commands = [
   { id: "calendar", label: "日程（日历）", key: "wao-quick-calendar", fallback: "CommandOrControl+Shift+R" },
   { id: "home", label: "快速打开 WAO 首页", key: "wao-quick-home", fallback: "CommandOrControl+Shift+1" },
   { id: "reading", label: "快速进入阅读状态", key: "wao-quick-reading", fallback: "CommandOrControl+Shift+2" },
+  { id: "weread_boss_hide", label: "微信读书老板键", key: "wao-weread-boss-hide", fallback: DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT },
   { id: "voice-recordings", label: "打开录音纪要", key: "wao-quick-voice", fallback: "CommandOrControl+Shift+Y" },
   { id: "screenshot", label: "屏幕截图", key: "wao-quick-screenshot", fallback: "F1" },
   { id: "pinClipboard", label: "贴图剪贴板", key: "wao-quick-pin", fallback: "F3" },
@@ -467,7 +470,7 @@ export async function resetQuickOpenShortcutConfig(
 
 export type DesktopShortcutScope = "global" | "chat_window";
 export type InAppShortcutId = "chat_latest";
-export type DesktopCustomShortcutId = "home" | "reading" | "chat_latest";
+export type DesktopCustomShortcutId = "home" | "reading" | "weread_boss_hide" | "chat_latest";
 
 export interface InAppShortcutDefinition {
   readonly id: InAppShortcutId;
@@ -545,6 +548,14 @@ export const DESKTOP_CUSTOM_SHORTCUTS: readonly DesktopCustomShortcutDefinition[
     scopeLabel: "全局",
     defaultShortcut: "CommandOrControl+Shift+2",
     route: "/reading",
+  },
+  {
+    id: "weread_boss_hide",
+    label: "微信读书老板键",
+    description: "一键隐藏或恢复微信读书原生伴随阅读窗（隐藏时自动暂停听书音频）",
+    scope: "global",
+    scopeLabel: "全局",
+    defaultShortcut: DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT,
   },
   {
     id: "chat_latest",
@@ -877,6 +888,8 @@ export async function applyDesktopCustomShortcuts(
     }
 
     // Conflict check across ALL global shortcuts + in-app shortcuts.
+    const isGlobalCustomId = (id: string): id is "home" | "reading" | "weread_boss_hide" =>
+      id === "home" || id === "reading" || id === "weread_boss_hide";
     const conflictErrors: Partial<Record<DesktopCustomShortcutId, string>> = {};
     const owners = new Map<string, { id: string; label: string }>();
     commands.forEach((cmd, idx) => {
@@ -886,10 +899,10 @@ export async function applyDesktopCustomShortcuts(
       const existing = owners.get(bind);
       if (existing && existing.id !== cmd.id) {
         const display = formatQuickOpenShortcutDisplay(key);
-        if (cmd.id === "home" || cmd.id === "reading") {
+        if (isGlobalCustomId(cmd.id)) {
           conflictErrors[cmd.id] = `与「${existing.label}」快捷键（${display}）冲突`;
         }
-        if (existing.id === "home" || existing.id === "reading") {
+        if (isGlobalCustomId(existing.id)) {
           conflictErrors[existing.id] = `与「${cmd.label}」快捷键（${display}）冲突`;
         }
       } else {
@@ -904,7 +917,7 @@ export async function applyDesktopCustomShortcuts(
       if (existing && existing.id !== def.id) {
         const display = formatQuickOpenShortcutDisplay(key);
         conflictErrors[def.id] = `与「${existing.label}」快捷键（${display}）冲突`;
-        if (existing.id === "home" || existing.id === "reading") {
+        if (isGlobalCustomId(existing.id)) {
           conflictErrors[existing.id] = `与「${def.label}」快捷键（${display}）冲突`;
         }
       } else {
@@ -936,10 +949,13 @@ export async function applyDesktopCustomShortcuts(
         const detailed = await applyShortcutsDetailedUnlocked(nextGlobal, quick);
         if (detailed.errorsById.home) errors.home = detailed.errorsById.home;
         if (detailed.errorsById.reading) errors.reading = detailed.errorsById.reading;
+        if (detailed.errorsById.weread_boss_hide) {
+          errors.weread_boss_hide = detailed.errorsById.weread_boss_hide;
+        }
         message = detailed.message;
       } else {
         setRecordingPausedFlag(false);
-        for (const id of ["home", "reading"] as const) {
+        for (const id of ["home", "reading", "weread_boss_hide"] as const) {
           const idx = commands.findIndex((cmd) => cmd.id === id);
           if (idx >= 0) safeWriteStorage(commands[idx]!.key, nextGlobal[idx] ?? "");
         }

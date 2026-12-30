@@ -24,10 +24,12 @@ pub(super) enum QuickOpenModule {
     Home,
     #[serde(rename = "reading")]
     Reading,
+    #[serde(rename = "weread_boss_hide")]
+    WeReadBossHide,
 }
 
 impl QuickOpenModule {
-    pub(super) const ALL: [QuickOpenModule; 9] = [
+    pub(super) const ALL: [QuickOpenModule; 10] = [
         Self::Todo,
         Self::Drawing,
         Self::Chat,
@@ -37,6 +39,7 @@ impl QuickOpenModule {
         Self::Lookup,
         Self::Home,
         Self::Reading,
+        Self::WeReadBossHide,
     ];
 
     pub(super) fn as_id(self) -> &'static str {
@@ -50,6 +53,7 @@ impl QuickOpenModule {
             Self::Lookup => "lookup",
             Self::Home => "home",
             Self::Reading => "reading",
+            Self::WeReadBossHide => "weread_boss_hide",
         }
     }
 
@@ -64,6 +68,7 @@ impl QuickOpenModule {
             "lookup" => Some(Self::Lookup),
             "home" => Some(Self::Home),
             "reading" => Some(Self::Reading),
+            "weread_boss_hide" | "weread-boss-hide" => Some(Self::WeReadBossHide),
             _ => None,
         }
     }
@@ -123,6 +128,7 @@ impl QuickOpenModule {
             Self::Lookup => "查词",
             Self::Home => "快速打开 WAO 首页",
             Self::Reading => "快速进入阅读状态",
+            Self::WeReadBossHide => "微信读书老板键",
         }
     }
 
@@ -137,6 +143,7 @@ impl QuickOpenModule {
             Self::Lookup => "CommandOrControl+Shift+C",
             Self::Home => "CommandOrControl+Shift+1",
             Self::Reading => "CommandOrControl+Shift+2",
+            Self::WeReadBossHide => DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT,
         }
     }
 
@@ -145,10 +152,11 @@ impl QuickOpenModule {
     }
 
     pub(super) fn supports_floating(self) -> bool {
-        !matches!(self, Self::Home | Self::Reading)
+        !matches!(self, Self::Home | Self::Reading | Self::WeReadBossHide)
     }
 }
 
+pub(super) const DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT: &str = "CommandOrControl+Shift+B";
 pub(super) const DEFAULT_CHAT_LATEST_SHORTCUT: &str = "CommandOrControl+0";
 
 /// In-app-only shortcuts that are NEVER registered with the OS global shortcut daemon.
@@ -748,6 +756,9 @@ pub(super) fn parse_quick_open_config(
 
 pub(super) fn should_focus_main_window(action: &str, config: &QuickOpenShortcutConfig) -> bool {
     if let Some(module) = QuickOpenModule::from_id(action) {
+        if module == QuickOpenModule::WeReadBossHide {
+            return false;
+        }
         return !config.is_floating(module);
     }
     true
@@ -765,6 +776,7 @@ pub(super) enum DispatchTarget {
     FloatingChatWindow,
     FloatingQuickNotePanel,
     FloatingLookupWindow,
+    WeReadBossHideToggle,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -793,6 +805,7 @@ pub(super) fn resolve_dispatch_target(
         (QuickOpenModule::Lookup, true) => DispatchTarget::FloatingLookupWindow,
         (QuickOpenModule::Home, _) => DispatchTarget::MainWindowRoute("/"),
         (QuickOpenModule::Reading, _) => DispatchTarget::MainWindowRoute("/reading"),
+        (QuickOpenModule::WeReadBossHide, _) => DispatchTarget::WeReadBossHideToggle,
     })
 }
 
@@ -918,6 +931,7 @@ mod tests {
             (QuickOpenModule::Lookup, "CommandOrControl+Shift+C", true),
             (QuickOpenModule::Home, "CommandOrControl+Shift+1", false),
             (QuickOpenModule::Reading, "CommandOrControl+Shift+2", false),
+            (QuickOpenModule::WeReadBossHide, DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT, false),
         ];
         for (module, shortcut, floating) in expected {
             let entry = cfg.get(module);
@@ -933,6 +947,11 @@ mod tests {
         assert!(!should_focus_main_window("lookup", &cfg));
         assert!(should_focus_main_window("home", &cfg));
         assert!(should_focus_main_window("reading", &cfg));
+        assert!(!should_focus_main_window("weread_boss_hide", &cfg));
+        assert_ne!(
+            canonical_binding_id(QuickOpenModule::Drawing.default_shortcut()),
+            canonical_binding_id(QuickOpenModule::WeReadBossHide.default_shortcut())
+        );
     }
 
     #[test]
@@ -981,15 +1000,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(registrar.unregister_calls, 1);
-        assert_eq!(report.registered.len(), 8);
+        assert_eq!(report.registered.len(), 9);
         assert!(report.errors.contains_key(&QuickOpenModule::Lookup));
-        assert_eq!(registrar.active.len(), 8);
+        assert_eq!(registrar.active.len(), 9);
         assert!(report
             .registered
             .contains(&(QuickOpenModule::Home, "CommandOrControl+Shift+1".to_owned())));
         assert!(report
             .registered
             .contains(&(QuickOpenModule::Reading, "CommandOrControl+Shift+2".to_owned())));
+        assert!(report.registered.contains(&(
+            QuickOpenModule::WeReadBossHide,
+            DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT.to_owned()
+        )));
         // In-app chat_latest default (CommandOrControl+0) must NEVER be registered globally.
         assert!(!report
             .registered
@@ -1092,6 +1115,14 @@ mod tests {
         assert_eq!(
             resolve_dispatch_target(QuickOpenModule::Reading, true, true).unwrap(),
             DispatchTarget::MainWindowRoute("/reading")
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::WeReadBossHide, false, true).unwrap(),
+            DispatchTarget::WeReadBossHideToggle
+        );
+        assert_eq!(
+            resolve_dispatch_target(QuickOpenModule::WeReadBossHide, true, true).unwrap(),
+            DispatchTarget::WeReadBossHideToggle
         );
     }
 

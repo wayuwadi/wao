@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 import {
   commands,
+  DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT,
   applyShortcuts,
   applyQuickOpenShortcutConfig,
   resetQuickOpenShortcutConfig,
@@ -72,7 +73,7 @@ it("快捷键冲突保留旧键，支持单独停用，设置不注册为系统�
   next[indexOf("note")] = "Cmd+Shift+N";
   next[indexOf("task")] = "";
   next[indexOf("drawing")] = "Cmd+Comma";
-  next[indexOf("screenshot")] = "CommandOrControl+Shift+B";
+  next[indexOf("screenshot")] = "CommandOrControl+Shift+K";
   next[indexOf("pinClipboard")] = "";
   const errors = await applyShortcuts(next, vi.fn());
   expect(errors).toContain("小记输入框");
@@ -81,7 +82,7 @@ it("快捷键冲突保留旧键，支持单独停用，设置不注册为系统�
   expect(actual[indexOf("note")]).toBe(original[indexOf("note")]);
   expect(actual[indexOf("task")]).toBe("");
   expect(actual[indexOf("drawing")]).toBe(original[indexOf("drawing")]);
-  expect(actual[indexOf("screenshot")]).toBe("CommandOrControl+Shift+B");
+  expect(actual[indexOf("screenshot")]).toBe("CommandOrControl+Shift+K");
   expect(actual[indexOf("pinClipboard")]).toBe("");
   expect(register).not.toHaveBeenCalledWith("Cmd+Comma", expect.any(Function));
 });
@@ -100,13 +101,13 @@ it("升级时迁移旧默认键（小记 ⌘⇧X -> ⌘⇧J、查词空 -> ⌘�
   expect(keys[indexOf("pinClipboard")]).toBe("");
 
   const chosen = [...keys];
-  chosen[indexOf("note")] = "Cmd+Shift+B";
+  chosen[indexOf("note")] = "Cmd+Shift+K";
   chosen[indexOf("lookup")] = "";
   chosen[indexOf("screenshot")] = "CommandOrControl+Shift+X";
   chosen[indexOf("pinClipboard")] = "F8";
   expect(await applyShortcuts(chosen, vi.fn())).toBe("");
   const after = readShortcuts();
-  expect(after[indexOf("note")]).toBe("Cmd+Shift+B");
+  expect(after[indexOf("note")]).toBe("Cmd+Shift+K");
   expect(after[indexOf("lookup")]).toBe("");
   expect(after[indexOf("screenshot")]).toBe("CommandOrControl+Shift+X");
   expect(after[indexOf("pinClipboard")]).toBe("F8");
@@ -594,6 +595,12 @@ it("desktop-shortcuts-v2: 首页(⌘⇧1)与阅读(⌘⇧2)注册为系统全局
   expect(states.map((s) => ({ id: s.id, scope: s.scope, scopeLabel: s.scopeLabel, shortcut: s.shortcut }))).toEqual([
     { id: "home", scope: "global", scopeLabel: "全局", shortcut: "CommandOrControl+Shift+1" },
     { id: "reading", scope: "global", scopeLabel: "全局", shortcut: "CommandOrControl+Shift+2" },
+    {
+      id: "weread_boss_hide",
+      scope: "global",
+      scopeLabel: "全局",
+      shortcut: DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT,
+    },
     { id: "chat_latest", scope: "chat_window", scopeLabel: "仅聊天窗口内", shortcut: "CommandOrControl+0" },
   ]);
   expect(readInAppShortcutConfig()).toEqual({ chat_latest: "CommandOrControl+0" });
@@ -712,4 +719,50 @@ it("desktop-shortcuts-v2: matchesShortcutKeyboardEvent 正确匹配组合键并�
     false,
   );
   expect(matchesShortcutKeyboardEvent(base, "", true)).toBe(false);
+});
+
+it("weread-reader-v1: 老板键默认注册 CommandOrControl+Shift+B（不与画板 ⌘⇧H 冲突），支持自定义改键、冲突检测、停用与重置", async () => {
+  expect(DEFAULT_WEREAD_BOSS_HIDE_SHORTCUT).toBe("CommandOrControl+Shift+B");
+  const bossIdx = indexOf("weread_boss_hide");
+  const drawingIdx = indexOf("drawing");
+  expect(bossIdx).toBeGreaterThan(-1);
+  expect(readShortcuts()[bossIdx]).toBe("CommandOrControl+Shift+B");
+  expect(readShortcuts()[drawingIdx]).toBe("CommandOrControl+Shift+H");
+
+  const quick = vi.fn();
+  expect(await applyShortcuts(readShortcuts(), quick)).toBe("");
+  const bossCall = vi.mocked(register).mock.calls.find(([key]) => key === "CommandOrControl+Shift+B");
+  expect(bossCall).toBeTruthy();
+  bossCall![1]({ state: "Pressed", id: 9, shortcut: "CommandOrControl+Shift+B" });
+  expect(quick).toHaveBeenCalledExactlyOnceWith("weread_boss_hide");
+
+  // Conflict with drawing (CommandOrControl+Shift+H) is rejected cleanly
+  const conflictRes = await applyDesktopCustomShortcuts(
+    { weread_boss_hide: "CommandOrControl+Shift+H" },
+    quick,
+  );
+  expect(conflictRes.ok).toBe(false);
+  expect(conflictRes.errors.weread_boss_hide).toContain("画板（草图）");
+  expect(readShortcuts()[bossIdx]).toBe("CommandOrControl+Shift+B");
+
+  // Custom rebind to ⌘⌥H succeeds and registers globally
+  vi.clearAllMocks();
+  const rebindRes = await applyDesktopCustomShortcuts(
+    { weread_boss_hide: "CommandOrControl+Alt+H" },
+    quick,
+  );
+  expect(rebindRes.ok).toBe(true);
+  expect(readShortcuts()[bossIdx]).toBe("CommandOrControl+Alt+H");
+  expect(register).toHaveBeenCalledWith("CommandOrControl+Alt+H", expect.any(Function));
+
+  // Clear / disable persists empty string without falling back to default
+  const clearRes = await applyDesktopCustomShortcuts({ weread_boss_hide: "" }, quick);
+  expect(clearRes.ok).toBe(true);
+  expect(readShortcuts()[bossIdx]).toBe("");
+  expect(localStorage.getItem("wao-weread-boss-hide")).toBe("");
+
+  // Reset restores default CommandOrControl+Shift+B
+  const resetRes = await resetDesktopCustomShortcuts("weread_boss_hide", quick);
+  expect(resetRes.ok).toBe(true);
+  expect(readShortcuts()[bossIdx]).toBe("CommandOrControl+Shift+B");
 });
