@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount, watch, onActivated, nextTick } from 'vue'
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount, watch, onActivated, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { searchWords, updateWord, type Word, type Language } from '@/api/lookup'
 import { invalidateWordbook, wordbookCache } from '@/composables/wordbookCache'
 import { readLookupOptions } from '@/composables/lookupPreferences'
-import { openLookup, parseLookupDefinition, shortEnglish } from '@/composables/lookup'
+import { parseLookupDefinition, shortEnglish, type LookupInput } from '@/composables/lookup'
 import { stripLookupMarkdown } from '@/utils/lookupMarkdown'
 import { isSameLookupWord } from '@/utils/lookupTokens'
+import LookupCard from '@/components/lookup/LookupCard.vue'
 import LookupIpa from '@/components/lookup/LookupIpa.vue'
 import { useLookupVoice } from '@/composables/lookupVoice'
 import WaoCard from '@/components/ui/WaoCard.vue'
@@ -20,6 +21,9 @@ const session = useSessionStore()
 const draft = ref(''),
   target = ref<Language | ''>('')
 const highlightedTerm = ref('')
+const inlineLookup = shallowRef<LookupInput>()
+const inlineGeneration = ref(0)
+const inlineResultRef = ref<HTMLElement>()
 let lastConsumedRouteQ = ''
 const search = ref(''),
   sort = ref<'recent' | 'frequent'>('recent'),
@@ -92,9 +96,28 @@ function resetFilters() {
 }
 let generation = 0,
   timer: ReturnType<typeof setTimeout> | undefined
+function openInlineLookup(input: LookupInput, scroll = false) {
+  if (!input.text.trim() || !owner.value) return
+  inlineGeneration.value++
+  inlineLookup.value = { ...input, owner: owner.value }
+  if (scroll) {
+    void nextTick(() => {
+      inlineResultRef.value?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    })
+  }
+}
+function closeInlineLookup() {
+  inlineLookup.value = undefined
+}
+function locateInWordbook(term: string) {
+  const trimmed = term.trim()
+  if (!trimmed) return
+  highlightedTerm.value = trimmed
+  scrollHighlightedIntoView()
+}
 function query() {
   if (!draft.value.trim() || overLimit.value || !owner.value) return
-  openLookup({ text: draft.value.trim(), target: target.value || undefined })
+  openInlineLookup({ text: draft.value.trim(), target: target.value || undefined })
 }
 async function refresh() {
   clearTimeout(timer)
@@ -165,6 +188,8 @@ watch(
     generation++
     clearTimeout(timer)
     draft.value = target.value = search.value = saving.value = error.value = saveError.value = ''
+    highlightedTerm.value = ''
+    inlineLookup.value = undefined
     removing.value = undefined
     wordbookCache(owner.value).clear()
     state.value = 'all'
@@ -335,6 +360,21 @@ onBeforeUnmount(() => {
           </WaoButton>
         </div>
       </form>
+      <section
+        v-if="inlineLookup"
+        ref="inlineResultRef"
+        class="inline-result"
+        aria-label="查词结果"
+      >
+        <LookupCard
+          :key="inlineGeneration"
+          inline
+          :input="inlineLookup"
+          :pinned="false"
+          @close="closeInlineLookup"
+          @open-panel="locateInWordbook"
+        />
+      </section>
       <section class="book" aria-labelledby="wordbook-title">
         <header class="book-head">
           <h2 id="wordbook-title"><i class="ri-book-open-line" aria-hidden="true" />我的单词本</h2>
@@ -416,7 +456,7 @@ onBeforeUnmount(() => {
                   class="term"
                   type="button"
                   :lang="shortEnglish(word.term) ? 'en' : undefined"
-                  @click="openLookup({ text: word.term, word })"
+                  @click="openInlineLookup({ text: word.term, word }, true)"
                 >
                   {{ word.term }}
                 </button>
@@ -433,7 +473,11 @@ onBeforeUnmount(() => {
               </div>
               <LookupIpa v-if="shortEnglish(word.term)" :term="word.term" :fallback="ipa" compact />
             </div>
-            <button class="definition" type="button" @click="openLookup({ text: word.term, word })">
+            <button
+              class="definition"
+              type="button"
+              @click="openInlineLookup({ text: word.term, word }, true)"
+            >
               <span v-if="part" class="part">{{ part }}</span
               >{{ meaning }}<span v-if="explain" class="explain-inline">{{ explain }}</span><span v-if="example" class="example">{{ example }}</span>
             </button>
@@ -696,8 +740,14 @@ input::placeholder {
 .search:hover:not(:focus-within) {
   border-color: var(--wao-line-strong);
 }
+.inline-result {
+  margin-top: 16px;
+}
 .book {
   margin-top: 32px;
+}
+.inline-result + .book {
+  margin-top: 24px;
 }
 .book-head {
   gap: 12px;
