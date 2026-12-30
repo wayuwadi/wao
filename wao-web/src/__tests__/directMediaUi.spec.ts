@@ -16,7 +16,8 @@ import { resolveDirectMediaPeer, useDirectMedia } from '@/stores/directMedia'
 import { useSessionStore } from '@/stores/session'
 
 const push = vi.fn()
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
+const mockRoute = { name: 'communication', path: '/communication' }
+vi.mock('vue-router', () => ({ useRouter: () => ({ push, currentRoute: { value: mockRoute } }) }))
 vi.mock('@/api/directMedia', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/directMedia')>()
   return {
@@ -65,6 +66,8 @@ describe('双人私聊伴随媒体界面', () => {
     useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
     vi.mocked(api.readDirectMediaState).mockResolvedValue(peerState())
     push.mockClear()
+    mockRoute.name = 'communication'
+    mockRoute.path = '/communication'
   })
 
   afterEach(() => {
@@ -334,6 +337,8 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
     vi.mocked(api.readDirectMediaState).mockResolvedValue(peerState())
     push.mockClear()
+    mockRoute.name = 'communication'
+    mockRoute.path = '/communication'
   })
 
   afterEach(() => {
@@ -703,9 +708,13 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
       await flushPromises()
       expect(stageNode.classList.contains('is-chrome-hidden')).toBe(false)
 
-      // 打开「边看边聊」抽屉时保持常显，不自动隐藏
+      // 打开「边看边聊」抽屉时：先静默退出浏览器元素全屏 Top Layer（不误退出 Teleport 影院态）并保持工具条常显
       store.toggleChatDrawer(true)
       await flushPromises()
+      expect(exitFullscreen).toHaveBeenCalledTimes(1)
+      document.dispatchEvent(new Event('fullscreenchange'))
+      await flushPromises()
+      expect(store.stageFullscreen).toBe(true)
       vi.advanceTimersByTime(3_000)
       await flushPromises()
       expect(stageNode.classList.contains('is-chrome-hidden')).toBe(false)
@@ -717,11 +726,25 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
       await flushPromises()
       expect(stageNode.classList.contains('is-chrome-hidden')).toBe(true)
 
-      // 系统/浏览器退出全屏（fullscreenchange）同步 stageFullscreen = false
+      // 重新进入浏览器元素全屏后再由系统触发 fullscreenchange 同步退出
+      ;(stageNode.querySelector('[data-testid="dm-fullscreen"]') as HTMLButtonElement).click()
+      await flushPromises()
+      expect(store.stageFullscreen).toBe(false)
+      await wrapper.get('[data-testid="dm-fullscreen"]').trigger('click')
+      await flushPromises()
+      expect(store.stageFullscreen).toBe(true)
       fsEl = null
       document.dispatchEvent(new Event('fullscreenchange'))
       await flushPromises()
       expect(store.stageFullscreen).toBe(false)
+
+      // 校验 CSS 解除 .im isolation 隔离、抬升抽屉至 3201 且 WaoPopover 回退层高于全屏舞台
+      const dmCss = readFileSync(resolve(mediaDir, 'directMedia.css'), 'utf8')
+      expect(dmCss).toContain('.im:has(.im-thread.dm-immersive.dm-drawer-open)')
+      expect(dmCss).toContain('isolation: auto')
+      expect(dmCss).toContain('z-index: 3201')
+      const popoverVue = readFileSync(resolve(mediaDir, '../../ui/WaoPopover.vue'), 'utf8')
+      expect(popoverVue).toContain('z-index: 3300')
 
       wrapper.unmount()
     } finally {
@@ -782,5 +805,83 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     expect(webStore.nativeFloatingPipActive).toBe(false)
     expect(webWrapper.find('[data-testid="dm-floating-pip"]').exists()).toBe(true)
     webWrapper.unmount()
+  })
+
+  it('回归 P1-4 / P2-3：独立消息窗路由保留 /communication/window；离屏抽帧在 readyState < 2 时跳过黑帧', async () => {
+    vi.useFakeTimers()
+    const pushFloatingPipFrame = vi.fn(async () => undefined)
+    const openFloatingPip = vi.fn(async () => true)
+    window.waoDirectMedia = {
+      getCapabilities: vi.fn(async () => ({
+        nativeScreenCapture: true,
+        nativeFloatingPip: true,
+      })),
+      openFloatingPip,
+      updateFloatingPip: openFloatingPip,
+      closeFloatingPip: vi.fn(async () => undefined),
+      pushFloatingPipFrame,
+      onFloatingPipAction: vi.fn(() => () => undefined),
+    }
+
+    const origCreateElement = document.createElement.bind(document)
+    let sampledVideo: HTMLVideoElement | null = null
+    let videoReadyState = 1
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = origCreateElement(tag)
+      if (tag === 'video') {
+        sampledVideo = el as HTMLVideoElement
+        Object.defineProperty(el, 'videoWidth', { configurable: true, get: () => 640 })
+        Object.defineProperty(el, 'videoHeight', { configurable: true, get: () => 360 })
+        Object.defineProperty(el, 'readyState', { configurable: true, get: () => videoReadyState })
+        Object.defineProperty(el, 'play', { configurable: true, value: () => Promise.resolve() })
+      } else if (tag === 'canvas') {
+        Object.defineProperty(el, 'getContext', {
+          configurable: true,
+          value: () => ({ drawImage: vi.fn() }),
+        })
+        Object.defineProperty(el, 'toDataURL', {
+          configurable: true,
+          value: () => 'data:image/jpeg;base64,RkFLRQ==',
+        })
+      }
+      return el
+    }) as typeof document.createElement)
+
+    try {
+      mockRoute.name = 'communication-window'
+      mockRoute.path = '/communication/window'
+      const store = useDirectMedia()
+      engageLocally(store, { peerCamera: true })
+      store.cameraOn = false
+      store.roomStates = { [ROOM]: peerState({ screenOn: true, watching: true }) }
+      store.remoteScreen = { id: 'remote-screen', getTracks: () => [] } as unknown as MediaStream
+      store.toggleStageFloating(true)
+
+      const wrapper = mount(DirectMediaFloatingPip, { attachTo: document.body })
+      await flushPromises()
+      expect(store.nativeFloatingPipActive).toBe(true)
+      expect(sampledVideo).not.toBeNull()
+
+      // readyState === 1 (HAVE_METADATA) 时绝不推送黑帧
+      vi.advanceTimersByTime(200)
+      await flushPromises()
+      expect(pushFloatingPipFrame).not.toHaveBeenCalled()
+
+      // readyState === 2 (HAVE_CURRENT_DATA) 后正常推送
+      videoReadyState = 2
+      vi.advanceTimersByTime(100)
+      await flushPromises()
+      expect(pushFloatingPipFrame).toHaveBeenCalledWith('main', 'RkFLRQ==')
+
+      // 独立消息窗下触发导航请求应保持 /communication/window
+      store.pipNavigationRequest = { seq: 99, roomId: ROOM, fullscreen: false }
+      await flushPromises()
+      expect(push).toHaveBeenCalledWith({ path: '/communication/window', query: { room: ROOM } })
+
+      wrapper.unmount()
+    } finally {
+      delete window.waoDirectMedia
+      vi.useRealTimers()
+    }
   })
 })

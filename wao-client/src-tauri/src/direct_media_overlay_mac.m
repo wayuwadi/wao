@@ -547,7 +547,9 @@ void wao_dm_border_hide(void) {
 static WaoPipActionCallback gWaoPipActionCallback = NULL;
 // 0 = disabled, 1 = main layer accepts local screen zero-copy, 2 = thumb layer accepts local screen zero-copy
 static _Atomic int gWaoPipLocalScreenSlot = 0;
+static _Atomic BOOL gWaoPipLocalStreamActive = NO;
 static _Atomic BOOL gWaoPipLocalFrameInFlight = NO;
+static id<NSObject> gWaoMainProcessActivityToken = nil;
 
 static const CGFloat kPipDefaultWidth = 440.0;
 static const CGFloat kPipDefaultHeight = 336.0;
@@ -659,28 +661,6 @@ static void wao_pip_emit_action(NSString *action) {
 
 @end
 
-@interface WaoPipClickableVideoView : NSView
-@property(nonatomic, copy, nullable) void (^onClick)(void);
-@property(nonatomic, assign) BOOL clickable;
-@end
-
-@implementation WaoPipClickableVideoView
-
-- (BOOL)acceptsFirstMouse:(NSEvent *)event {
-  (void)event;
-  return self.clickable;
-}
-
-- (void)mouseDown:(NSEvent *)event {
-  if (self.clickable && self.onClick) {
-    self.onClick();
-    return;
-  }
-  [super mouseDown:event];
-}
-
-@end
-
 @interface WaoDirectMediaPipPanel : NSPanel
 @property(nonatomic, copy, nullable) void (^onFrameCommitted)(void);
 @end
@@ -693,6 +673,73 @@ static void wao_pip_emit_action(NSString *action) {
 
 - (BOOL)canBecomeMainWindow {
   return NO;
+}
+
+@end
+
+@interface WaoPipClickableVideoView : NSView
+@property(nonatomic, copy, nullable) void (^onClick)(void);
+@property(nonatomic, assign) BOOL clickable;
+@property(nonatomic, assign) NSPoint downScreenPoint;
+@property(nonatomic, assign) NSPoint windowInitialOrigin;
+@property(nonatomic, assign) BOOL trackingDrag;
+@property(nonatomic, assign) BOOL draggedBeyondThreshold;
+@end
+
+@implementation WaoPipClickableVideoView
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+  (void)event;
+  return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+  if (!self.window) {
+    [super mouseDown:event];
+    return;
+  }
+  self.downScreenPoint = [self.window convertPointToScreen:event.locationInWindow];
+  self.windowInitialOrigin = self.window.frame.origin;
+  self.trackingDrag = YES;
+  self.draggedBeyondThreshold = NO;
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+  if (!self.trackingDrag || !self.window) {
+    return;
+  }
+  NSPoint cur = [self.window convertPointToScreen:event.locationInWindow];
+  CGFloat dx = cur.x - self.downScreenPoint.x;
+  CGFloat dy = cur.y - self.downScreenPoint.y;
+  if (!self.draggedBeyondThreshold && hypot(dx, dy) >= 4.0) {
+    self.draggedBeyondThreshold = YES;
+  }
+  if (self.draggedBeyondThreshold) {
+    [self.window setFrameOrigin:NSMakePoint(self.windowInitialOrigin.x + dx,
+                                            self.windowInitialOrigin.y + dy)];
+  }
+}
+
+- (void)mouseUp:(NSEvent *)event {
+  (void)event;
+  if (!self.trackingDrag) {
+    return;
+  }
+  BOOL didDrag = self.draggedBeyondThreshold;
+  self.trackingDrag = NO;
+  self.draggedBeyondThreshold = NO;
+  if (didDrag) {
+    if ([self.window isKindOfClass:[WaoDirectMediaPipPanel class]]) {
+      WaoDirectMediaPipPanel *panel = (WaoDirectMediaPipPanel *)self.window;
+      if (panel.onFrameCommitted) {
+        panel.onFrameCommitted();
+      }
+    }
+    return;
+  }
+  if (self.clickable && self.onClick) {
+    self.onClick();
+  }
 }
 
 @end
@@ -759,6 +806,8 @@ static void wao_pip_emit_action(NSString *action) {
     frame.origin.x = NSMaxX(self.initialFrame) - targetWidth;
   }
   frame.origin.y = NSMaxY(self.initialFrame) - targetHeight;
+  NSScreen *screen = self.window.screen ?: [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+  frame = wao_pip_clamp_frame(frame, screen);
   [self.window setFrame:frame display:YES];
   [self.resizeCursor set];
 }
@@ -778,6 +827,8 @@ static void wao_pip_emit_action(NSString *action) {
 
 @interface WaoDirectMediaPipController : NSObject <NSWindowDelegate> {
   CVPixelBufferRef _retainedLocalPixelBuffer;
+  _Atomic uint64_t _mainFrameGen;
+  _Atomic uint64_t _thumbFrameGen;
 }
 @property(nonatomic, strong, nullable) WaoDirectMediaPipPanel *panel;
 @property(nonatomic, strong, nullable) NSView *cardView;
@@ -795,6 +846,9 @@ static void wao_pip_emit_action(NSString *action) {
 @property(nonatomic, strong, nullable) WaoPipButton *fullscreenButton;
 @property(nonatomic, strong, nullable) WaoPipButton *stopButton;
 @property(nonatomic, strong) dispatch_queue_t decodeQueue;
+@property(nonatomic, strong, nullable) id screenParamsObserver;
+@property(nonatomic, copy) NSString *lastMainSource;
+@property(nonatomic, copy) NSString *lastThumbSource;
 @property(nonatomic, assign) BOOL visible;
 @property(nonatomic, assign) BOOL hasThumb;
 @property(nonatomic, assign) BOOL canFullscreen;
@@ -822,14 +876,61 @@ static void wao_pip_emit_action(NSString *action) {
         DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
     _decodeQueue = dispatch_queue_create("cn.wayuwa.wao.direct-media.pip-decode", attr);
     _retainedLocalPixelBuffer = NULL;
+    _lastMainSource = @"";
+    _lastThumbSource = @"";
+    atomic_store(&_mainFrameGen, 0);
+    atomic_store(&_thumbFrameGen, 0);
   }
   return self;
 }
 
 - (void)dealloc {
+  if (_screenParamsObserver) {
+    [[NSNotificationCenter defaultCenter] removeObserver:_screenParamsObserver];
+    _screenParamsObserver = nil;
+  }
+  // Always clear layer contents and flush CoreAnimation before releasing any retained CVPixelBuffer.
+  if (_mainVideoLayer || _thumbVideoLayer) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _mainVideoLayer.contents = nil;
+    _thumbVideoLayer.contents = nil;
+    [CATransaction commit];
+    [CATransaction flush];
+  }
   if (_retainedLocalPixelBuffer) {
     CVPixelBufferRelease(_retainedLocalPixelBuffer);
     _retainedLocalPixelBuffer = NULL;
+  }
+}
+
+- (void)installScreenObserverIfNeededOnMain {
+  if (self.screenParamsObserver) {
+    return;
+  }
+  __weak typeof(self) weakSelf = self;
+  self.screenParamsObserver = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification * _Nonnull note) {
+                (void)note;
+                [weakSelf clampPanelIntoVisibleScreensOnMain];
+              }];
+}
+
+- (void)clampPanelIntoVisibleScreensOnMain {
+  if (!self.panel || !self.visible) {
+    return;
+  }
+  NSScreen *screen = self.panel.screen ?: [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+  if (!screen) {
+    return;
+  }
+  NSRect clamped = wao_pip_clamp_frame(self.panel.frame, screen);
+  if (!NSEqualRects(self.panel.frame, clamped)) {
+    [self.panel setFrame:clamped display:YES];
+    [self rememberPanelFrameOnMain];
   }
 }
 
@@ -1202,6 +1303,7 @@ static void wao_pip_emit_action(NSString *action) {
 
   BOOL wasVisible = self.visible;
   [self ensurePanelOnMain];
+  [self installScreenObserverIfNeededOnMain];
 
   NSString *title = [dict[@"title"] isKindOfClass:[NSString class]] ? dict[@"title"] : @"正在共享屏幕";
   NSString *placeholder = [dict[@"placeholder"] isKindOfClass:[NSString class]] ? dict[@"placeholder"] : @"等待画面…";
@@ -1209,15 +1311,17 @@ static void wao_pip_emit_action(NSString *action) {
   NSString *stopLabel = [dict[@"stopLabel"] isKindOfClass:[NSString class]] ? dict[@"stopLabel"] : @"停止共享";
   NSString *quality = [dict[@"quality"] isKindOfClass:[NSString class]] ? dict[@"quality"] : @"good";
   NSString *mainSource = [dict[@"mainSource"] isKindOfClass:[NSString class]] ? dict[@"mainSource"] : @"";
-  NSString *thumbSource = [dict[@"thumbSource"] isKindOfClass:[NSString class]] ? dict[@"thumbSource"] : @"";
+  NSString *rawThumbSource = [dict[@"thumbSource"] isKindOfClass:[NSString class]] ? dict[@"thumbSource"] : @"";
   BOOL screenOn = [dict[@"screenOn"] boolValue];
   BOOL micOn = [dict[@"micOn"] boolValue];
   BOOL cameraOn = [dict[@"cameraOn"] boolValue];
   BOOL canFullscreen = [dict[@"canFullscreen"] boolValue];
   BOOL hasThumb = [dict[@"hasThumb"] boolValue];
+  NSString *thumbSource = hasThumb ? rawThumbSource : @"";
   BOOL mainMirrored = [dict[@"mainMirrored"] boolValue];
   BOOL thumbMirrored = [dict[@"thumbMirrored"] boolValue];
   BOOL mainSwappable = [dict[@"mainSwappable"] boolValue];
+  BOOL thumbSwappable = dict[@"thumbSwappable"] != nil ? [dict[@"thumbSwappable"] boolValue] : hasThumb;
 
   int prevLocalSlot = atomic_load(&gWaoPipLocalScreenSlot);
   int nextLocalSlot = 0;
@@ -1227,18 +1331,40 @@ static void wao_pip_emit_action(NSString *action) {
     nextLocalSlot = 2;
   }
   atomic_store(&gWaoPipLocalScreenSlot, nextLocalSlot);
-  if (prevLocalSlot != nextLocalSlot) {
-    [self releaseRetainedLocalPixelBufferOnMain];
+
+  BOOL mainSourceChanged = ![self.lastMainSource isEqualToString:mainSource];
+  BOOL thumbSourceChanged = ![self.lastThumbSource isEqualToString:thumbSource];
+  BOOL clearMain = mainSourceChanged || mainSource.length == 0 || (prevLocalSlot == 1 && nextLocalSlot != 1);
+  BOOL clearThumb = thumbSourceChanged || thumbSource.length == 0 || !hasThumb || (prevLocalSlot == 2 && nextLocalSlot != 2);
+
+  if (clearMain) {
+    atomic_fetch_add(&_mainFrameGen, 1);
+  }
+  if (clearThumb) {
+    atomic_fetch_add(&_thumbFrameGen, 1);
+  }
+
+  // Strictly clear CALayer contents and flush CoreAnimation BEFORE releasing CVPixelBuffer.
+  if (clearMain || clearThumb || prevLocalSlot != nextLocalSlot) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (prevLocalSlot == 1 || (nextLocalSlot == 1 && !self.mainIsScreen)) {
+    if (clearMain) {
       self.mainVideoLayer.contents = nil;
     }
-    if (prevLocalSlot == 2 || !hasThumb) {
+    if (clearThumb) {
       self.thumbVideoLayer.contents = nil;
     }
     [CATransaction commit];
+    [CATransaction flush];
+    if (prevLocalSlot != nextLocalSlot || clearMain || clearThumb) {
+      if ((prevLocalSlot == 1 && clearMain) || (prevLocalSlot == 2 && clearThumb) || prevLocalSlot != nextLocalSlot) {
+        [self releaseRetainedLocalPixelBufferOnMain];
+      }
+    }
   }
+
+  self.lastMainSource = [mainSource copy];
+  self.lastThumbSource = [thumbSource copy];
 
   BOOL mainIsScreen = [mainSource isEqualToString:@"local-screen"] || [mainSource isEqualToString:@"remote-screen"];
   BOOL thumbIsScreen = [thumbSource isEqualToString:@"local-screen"] || [thumbSource isEqualToString:@"remote-screen"];
@@ -1249,6 +1375,8 @@ static void wao_pip_emit_action(NSString *action) {
   self.mainMirrored = mainMirrored;
   self.thumbMirrored = thumbMirrored;
   self.mainVideoView.clickable = mainSwappable;
+  self.thumbVideoView.clickable = thumbSwappable;
+  self.thumbVideoView.toolTip = thumbSwappable ? @"点击互换主副画面" : nil;
   self.hasThumb = hasThumb;
   self.canFullscreen = canFullscreen;
 
@@ -1315,13 +1443,19 @@ static void wao_pip_emit_action(NSString *action) {
   BOOL wasVisible = self.visible;
   self.visible = NO;
   atomic_store(&gWaoPipLocalScreenSlot, 0);
+  atomic_fetch_add(&_mainFrameGen, 1);
+  atomic_fetch_add(&_thumbFrameGen, 1);
+  self.lastMainSource = @"";
+  self.lastThumbSource = @"";
   wao_dm_overlay_set_pip_window_number(0);
 
+  // Clear layer contents and flush CoreAnimation synchronously BEFORE releasing CVPixelBuffer.
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   self.mainVideoLayer.contents = nil;
   self.thumbVideoLayer.contents = nil;
   [CATransaction commit];
+  [CATransaction flush];
   [self releaseRetainedLocalPixelBufferOnMain];
 
   if (self.panel) {
@@ -1353,6 +1487,12 @@ static void wao_pip_emit_action(NSString *action) {
 
 - (void)clearLocalScreenOnMain {
   int slot = atomic_load(&gWaoPipLocalScreenSlot);
+  if (slot == 1) {
+    atomic_fetch_add(&_mainFrameGen, 1);
+  } else if (slot == 2) {
+    atomic_fetch_add(&_thumbFrameGen, 1);
+  }
+  // Clear CALayer contents and flush CoreAnimation BEFORE releasing CVPixelBuffer.
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   if (slot == 1) {
@@ -1362,12 +1502,13 @@ static void wao_pip_emit_action(NSString *action) {
     self.thumbVideoLayer.contents = nil;
   }
   [CATransaction commit];
+  [CATransaction flush];
   [self releaseRetainedLocalPixelBufferOnMain];
 }
 
 - (void)presentLocalPixelBufferOnMain:(CVPixelBufferRef)pixelBuffer {
   int slot = atomic_load(&gWaoPipLocalScreenSlot);
-  if (!self.visible || slot == 0 || !pixelBuffer) {
+  if (!self.visible || slot == 0 || !pixelBuffer || !atomic_load(&gWaoPipLocalStreamActive)) {
     return;
   }
   CALayer *targetLayer = (slot == 1) ? self.mainVideoLayer : self.thumbVideoLayer;
@@ -1377,8 +1518,7 @@ static void wao_pip_emit_action(NSString *action) {
 
   IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixelBuffer);
   if (surface != NULL) {
-    // Keep exactly one CVPixelBuffer retained while CoreAnimation displays its IOSurface,
-    // releasing the previous frame immediately so SCStream's pool never stalls and never frees in-use memory.
+    // Retain new buffer, bind its IOSurface, commit AND flush to WindowServer BEFORE releasing the old buffer.
     CVPixelBufferRetain(pixelBuffer);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1387,6 +1527,7 @@ static void wao_pip_emit_action(NSString *action) {
       self.mainPlaceholderLabel.hidden = YES;
     }
     [CATransaction commit];
+    [CATransaction flush];
     if (_retainedLocalPixelBuffer) {
       CVPixelBufferRelease(_retainedLocalPixelBuffer);
     }
@@ -1440,6 +1581,7 @@ static void wao_pip_emit_action(NSString *action) {
   if (!jpegData.length || jpegData.length > kPipMaxJpegBytes || (slot != 0 && slot != 1)) {
     return 0;
   }
+  uint64_t expectedGen = (slot == 0) ? atomic_load(&_mainFrameGen) : atomic_load(&_thumbFrameGen);
   __weak typeof(self) weakSelf = self;
   dispatch_async(self.decodeQueue, ^{
     @autoreleasepool {
@@ -1452,6 +1594,19 @@ static void wao_pip_emit_action(NSString *action) {
         @autoreleasepool {
           WaoDirectMediaPipController *strongSelf = weakSelf;
           if (!strongSelf || !strongSelf.visible) {
+            CGImageRelease(img);
+            return;
+          }
+          uint64_t currentGen = (slot == 0)
+              ? atomic_load(&strongSelf->_mainFrameGen)
+              : atomic_load(&strongSelf->_thumbFrameGen);
+          if (currentGen != expectedGen) {
+            // Source switched or cleared while this JPEG was decoding; discard stale frame.
+            CGImageRelease(img);
+            return;
+          }
+          NSString *slotSource = (slot == 0) ? strongSelf.lastMainSource : strongSelf.lastThumbSource;
+          if (slotSource.length == 0 || [slotSource isEqualToString:@"local-screen"]) {
             CGImageRelease(img);
             return;
           }
@@ -1519,8 +1674,13 @@ int wao_dm_pip_push_jpeg_frame(int slot, const uint8_t *jpeg_bytes, size_t jpeg_
   }
 }
 
+void wao_dm_pip_set_local_stream_active(int active) {
+  atomic_store(&gWaoPipLocalStreamActive, active != 0);
+}
+
 void wao_dm_pip_present_local_screen_pixel_buffer(void *cv_pixel_buffer) {
   if (!cv_pixel_buffer) return;
+  if (!atomic_load(&gWaoPipLocalStreamActive)) return;
   if (atomic_load(&gWaoPipLocalScreenSlot) == 0) return;
   BOOL expected = NO;
   if (!atomic_compare_exchange_strong(&gWaoPipLocalFrameInFlight, &expected, YES)) {
@@ -1532,7 +1692,9 @@ void wao_dm_pip_present_local_screen_pixel_buffer(void *cv_pixel_buffer) {
   dispatch_async(dispatch_get_main_queue(), ^{
     @try {
       @autoreleasepool {
-        [[WaoDirectMediaPipController shared] presentLocalPixelBufferOnMain:pb];
+        if (atomic_load(&gWaoPipLocalStreamActive)) {
+          [[WaoDirectMediaPipController shared] presentLocalPixelBufferOnMain:pb];
+        }
       }
     } @finally {
       CVPixelBufferRelease(pb);
@@ -1543,6 +1705,7 @@ void wao_dm_pip_present_local_screen_pixel_buffer(void *cv_pixel_buffer) {
 
 void wao_dm_pip_clear_local_screen(void) {
   @autoreleasepool {
+    atomic_store(&gWaoPipLocalStreamActive, NO);
     wao_overlay_run_on_main_sync(^{
       [[WaoDirectMediaPipController shared] clearLocalScreenOnMain];
     });
@@ -1553,6 +1716,23 @@ void wao_dm_pip_close(void) {
   @autoreleasepool {
     wao_overlay_run_on_main_sync(^{
       [[WaoDirectMediaPipController shared] closePanelOnMain];
+    });
+  }
+}
+
+void wao_dm_set_app_activity_active(int active) {
+  @autoreleasepool {
+    wao_overlay_run_on_main_sync(^{
+      if (active != 0) {
+        if (!gWaoMainProcessActivityToken) {
+          gWaoMainProcessActivityToken = [[NSProcessInfo processInfo]
+              beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                reason:@"WAO Direct Media"];
+        }
+      } else if (gWaoMainProcessActivityToken) {
+        [[NSProcessInfo processInfo] endActivity:gWaoMainProcessActivityToken];
+        gWaoMainProcessActivityToken = nil;
+      }
     });
   }
 }

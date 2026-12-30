@@ -27,26 +27,32 @@ export function getDirectMediaBridge(): Partial<WaoDirectMediaBridge> | null {
 
 export async function readDirectMediaCapabilities(): Promise<DirectMediaCapabilities> {
   const bridge = getDirectMediaBridge()
-  if (!bridge || typeof bridge.getCapabilities !== 'function') return { nativeScreenCapture: false }
+  if (!bridge || typeof bridge.getCapabilities !== 'function') {
+    return {
+      nativeScreenCapture: false,
+      nativeWindowFullscreen: false,
+      nativeShareBorder: false,
+      nativeFloatingPip: false,
+    }
+  }
   try {
     const caps = await bridge.getCapabilities()
     return {
       nativeScreenCapture: caps?.nativeScreenCapture === true,
-      ...(typeof caps?.nativeWindowFullscreen === 'boolean'
-        ? { nativeWindowFullscreen: caps.nativeWindowFullscreen }
-        : {}),
-      ...(typeof caps?.nativeShareBorder === 'boolean'
-        ? { nativeShareBorder: caps.nativeShareBorder }
-        : {}),
-      ...(typeof caps?.nativeFloatingPip === 'boolean'
-        ? { nativeFloatingPip: caps.nativeFloatingPip }
-        : {}),
+      nativeWindowFullscreen: caps?.nativeWindowFullscreen === true,
+      nativeShareBorder: caps?.nativeShareBorder === true,
+      nativeFloatingPip: caps?.nativeFloatingPip === true,
       ...(caps?.cameraPermission ? { cameraPermission: caps.cameraPermission } : {}),
       ...(caps?.microphonePermission ? { microphonePermission: caps.microphonePermission } : {}),
       ...(caps?.screenPermission ? { screenPermission: caps.screenPermission } : {}),
     }
   } catch {
-    return { nativeScreenCapture: false }
+    return {
+      nativeScreenCapture: false,
+      nativeWindowFullscreen: false,
+      nativeShareBorder: false,
+      nativeFloatingPip: false,
+    }
   }
 }
 

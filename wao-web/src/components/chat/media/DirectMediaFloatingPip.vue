@@ -21,6 +21,7 @@ interface SlotSampler {
   ctx: CanvasRenderingContext2D | null
   inFlight: boolean
   stream: MediaStream | null
+  token: number
 }
 
 const media = useDirectMedia()
@@ -30,8 +31,16 @@ const audio = ref<HTMLAudioElement>()
 const dragging = ref(false)
 let drag: { pointerId: number; dx: number; dy: number } | null = null
 const samplers: Record<DirectMediaPipSlot, SlotSampler> = {
-  main: { timer: undefined, video: null, canvas: null, ctx: null, inFlight: false, stream: null },
-  thumb: { timer: undefined, video: null, canvas: null, ctx: null, inFlight: false, stream: null },
+  main: { timer: undefined, video: null, canvas: null, ctx: null, inFlight: false, stream: null, token: 0 },
+  thumb: { timer: undefined, video: null, canvas: null, ctx: null, inFlight: false, stream: null, token: 0 },
+}
+
+function chatRoutePath(): string {
+  const current = router.currentRoute?.value
+  if (current?.name === 'communication-window' || current?.path === '/communication/window') {
+    return '/communication/window'
+  }
+  return '/communication'
 }
 
 const hasActiveMedia = computed(
@@ -126,7 +135,7 @@ function backToChat() {
     return
   }
   media.setLayoutMode('docked')
-  if (roomId) void router.push({ path: '/communication', query: { room: roomId } })
+  if (roomId) void router.push({ path: chatRoutePath(), query: { room: roomId } })
 }
 
 function stopAll() {
@@ -149,7 +158,7 @@ async function dockWorkspace(fullscreen = false) {
   const needsRoute = !media.surfaceVisible && !!roomId
   media.toggleStageFloating(false)
   media.setLayoutMode('docked')
-  if (needsRoute) await router.push({ path: '/communication', query: { room: roomId } })
+  if (needsRoute) await router.push({ path: chatRoutePath(), query: { room: roomId } })
   if (fullscreen) media.toggleStageFullscreen(true)
 }
 
@@ -198,6 +207,7 @@ function resolvePipSampleStream(source: string): MediaStream | null {
 
 function stopSlotSampler(slot: DirectMediaPipSlot) {
   const s = samplers[slot]
+  s.token += 1
   if (s.timer !== undefined) {
     clearInterval(s.timer)
     s.timer = undefined
@@ -248,13 +258,15 @@ function syncSlotSampler(slot: DirectMediaPipSlot, stream: MediaStream | null) {
     video.srcObject = null
     return
   }
+  const runToken = ++s.token
   s.video = video
   s.canvas = canvas
   s.ctx = ctx
   s.stream = stream
   s.inFlight = false
   s.timer = setInterval(() => {
-    if (!media.nativeFloatingPipActive || s.inFlight || !s.video || !s.canvas || !s.ctx) return
+    if (!media.nativeFloatingPipActive || s.token !== runToken || s.inFlight || !s.video || !s.canvas || !s.ctx) return
+    if (s.video.readyState < 2) return
     const vw = s.video.videoWidth
     const vh = s.video.videoHeight
     if (!vw || !vh) return
@@ -274,7 +286,7 @@ function syncSlotSampler(slot: DirectMediaPipSlot, stream: MediaStream | null) {
       if (!b64) return
       s.inFlight = true
       void pushNativeFloatingPipFrame(slot, b64).finally(() => {
-        s.inFlight = false
+        if (s.token === runToken) s.inFlight = false
       })
     } catch {
       /* ignore transient draw error */
@@ -307,7 +319,7 @@ watch(
   () => media.pipNavigationRequest,
   async (req) => {
     if (!req || !req.roomId) return
-    await router.push({ path: '/communication', query: { room: req.roomId } })
+    await router.push({ path: chatRoutePath(), query: { room: req.roomId } })
     if (req.fullscreen) media.toggleStageFullscreen(true)
   },
 )

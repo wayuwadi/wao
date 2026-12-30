@@ -93,7 +93,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .wao-popover {
-  position: fixed; inset: auto; z-index: 2000; margin: 0; visibility: hidden; box-sizing: border-box;
+  position: fixed; inset: auto; z-index: 3300; margin: 0; visibility: hidden; box-sizing: border-box;
   max-width: calc(100vw - 2 * var(--wao-space-1)); overflow: auto; overscroll-behavior: contain;
   padding: var(--wao-space-1); border: 1px solid var(--wao-line-control); border-radius: var(--wao-radius-card);
   background: var(--wao-bg-card); color: var(--wao-text); box-shadow: var(--wao-shadow-pop);

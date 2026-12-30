@@ -549,6 +549,7 @@ static BOOL WaoOriginMatchesTrusted(
 @property(nonatomic) BOOL desiredFloating;
 @property(nonatomic) BOOL dmImmersiveFullscreen;
 @property(nonatomic) BOOL dmWasWindowFullscreen;
+@property(nonatomic) BOOL dmPendingExitFullscreen;
 @property(nonatomic) pid_t returnPid;
 @end
 
@@ -806,7 +807,8 @@ static NSColor *ColorFromHexString(NSString *raw) {
           [action isEqualToString:@"toggle-mic"] ||
           [action isEqualToString:@"toggle-camera"] ||
           [action isEqualToString:@"swap-focus"] ||
-          [action isEqualToString:@"stop"])) {
+          [action isEqualToString:@"stop"] ||
+          [action isEqualToString:@"watchdog-closed"])) {
         return;
     }
     if (!self.webView) {
@@ -1140,6 +1142,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
     }
     BOOL currentlyFullscreen = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
     if (enableFullscreen) {
+        self.dmPendingExitFullscreen = NO;
         if (!self.dmImmersiveFullscreen) {
             self.dmWasWindowFullscreen = currentlyFullscreen;
             self.dmImmersiveFullscreen = YES;
@@ -1151,7 +1154,24 @@ static NSColor *ColorFromHexString(NSString *raw) {
         BOOL shouldExit = self.dmImmersiveFullscreen && !self.dmWasWindowFullscreen;
         self.dmImmersiveFullscreen = NO;
         self.dmWasWindowFullscreen = NO;
-        if (shouldExit && currentlyFullscreen) {
+        if (shouldExit) {
+            if (currentlyFullscreen) {
+                self.dmPendingExitFullscreen = NO;
+                [self.window toggleFullScreen:nil];
+            } else {
+                // Enter-fullscreen animation (~0.7s) may still be in flight; complete exit on DidEnter.
+                self.dmPendingExitFullscreen = YES;
+            }
+        } else {
+            self.dmPendingExitFullscreen = NO;
+        }
+    }
+}
+
+- (void)windowDidEnterFullScreen:(NSNotification *)notification {
+    if (notification.object == self.window && !self.dmImmersiveFullscreen && self.dmPendingExitFullscreen) {
+        self.dmPendingExitFullscreen = NO;
+        if ((self.window.styleMask & NSWindowStyleMaskFullScreen) != 0) {
             [self.window toggleFullScreen:nil];
         }
     }
@@ -1161,6 +1181,7 @@ static NSColor *ColorFromHexString(NSString *raw) {
     if (notification.object == self.window) {
         self.dmImmersiveFullscreen = NO;
         self.dmWasWindowFullscreen = NO;
+        self.dmPendingExitFullscreen = NO;
         [self applyFloatingMode:self.desiredFloating];
         if (self.webView) {
             [self.webView evaluateJavaScript:

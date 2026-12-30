@@ -10,8 +10,13 @@
 
 /*
  * 全屏看屏：共享舞台通过 Teleport 脱离 .im 包含块铺满 100vw×100dvh；
- * 按需展开「边看边聊」时，原私聊线程以右侧抽屉展示，不与主画面重叠。
+ * 按需展开「边看边聊」时，解除 .im 的堆叠隔离并将右侧聊天抽屉抬升至 3201（高于 3200 全屏舞台）。
  */
+.im:has(.im-thread.dm-immersive.dm-drawer-open) {
+  isolation: auto;
+  overflow: visible;
+}
+
 .im-thread.dm-immersive {
   --dm-drawer-width: min(360px, 40vw);
   position: fixed;
@@ -23,6 +28,7 @@
 .im-thread.dm-immersive.dm-drawer-open {
   left: auto;
   right: 0;
+  z-index: 3201;
   width: var(--dm-drawer-width);
   padding-left: 0;
 }

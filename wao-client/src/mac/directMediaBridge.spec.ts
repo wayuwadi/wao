@@ -127,8 +127,9 @@ describe("directMediaBridge", () => {
     const pipActions: string[] = [];
     const unsubPip = api.onFloatingPipAction?.((act) => pipActions.push(act));
     controller.handleFloatingPipAction("dock");
+    controller.handleFloatingPipAction("watchdog-closed");
     controller.handleFloatingPipAction("invalid-action");
-    expect(pipActions).toEqual(["dock"]);
+    expect(pipActions).toEqual(["dock", "watchdog-closed"]);
     unsubPip?.();
     await api.closeFloatingPip?.();
     expect(calls.some((c) => c.cmd === "direct_media_pip_close")).toBe(true);

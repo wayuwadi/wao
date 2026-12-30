@@ -10,7 +10,8 @@ export type DirectMediaPipAction =
   | "toggle-mic"
   | "toggle-camera"
   | "swap-focus"
-  | "stop";
+  | "stop"
+  | "watchdog-closed";
 
 export interface DirectMediaPipState {
   visible: boolean;
@@ -29,6 +30,7 @@ export interface DirectMediaPipState {
   mainMirrored: boolean;
   thumbMirrored: boolean;
   mainSwappable: boolean;
+  thumbSwappable?: boolean;
 }
 
 export interface DirectMediaCapabilities {
@@ -154,6 +156,7 @@ const VALID_PIP_ACTIONS = new Set<DirectMediaPipAction>([
   "toggle-camera",
   "swap-focus",
   "stop",
+  "watchdog-closed",
 ]);
 const UNAVAILABLE_CAPABILITIES: DirectMediaCapabilities = {
   nativeScreenCapture: false,

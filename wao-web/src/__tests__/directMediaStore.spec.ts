@@ -970,10 +970,10 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
       await store.startScreenShare(ROOM, PEER)
       await store.chooseScreenSource(store.picker.sources[0]!)
 
-      // 启动共享后自动切出独立置顶原生悬浮窗
+      // 启动共享后自动切出独立置顶原生悬浮窗，且不污染 layoutMode（停屏后摄像头可回到停靠栏）
       expect(store.screenOn).toBe(true)
       expect(store.stageFloating).toBe(true)
-      expect(store.layoutMode).toBe('corner')
+      expect(store.layoutMode).toBe('docked')
       expect(store.nativeFloatingPipActive).toBe(true)
       expect(openFloatingPip).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -982,6 +982,7 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
           screenOn: true,
           hasThumb: true,
           thumbSource: 'local-camera',
+          thumbSwappable: true,
         }),
       )
 
@@ -1004,15 +1005,114 @@ describe('useDirectMedia · 真机联调修复（信令补拉 / 麦克风授权 
       expect(store.stageFloating).toBe(false)
       expect(store.stageFullscreen).toBe(true)
 
-      // 再次弹出后点击停止共享 → 停止屏幕共享并调用 closeFloatingPip
+      // 再次弹出后点击停止共享 → 停止屏幕共享并调用 closeFloatingPip，残留摄像头回到停靠栏（layoutMode=docked）
       store.toggleStageFloating(true)
       for (const cb of [...pipListeners]) cb('stop')
       await settle(3)
       expect(store.screenOn).toBe(false)
+      expect(store.cameraOn).toBe(true)
+      expect(store.stageFloating).toBe(false)
+      expect(store.layoutMode).toBe('docked')
       expect(store.nativeFloatingPipActive).toBe(false)
       expect(closeFloatingPip.mock.calls.length).toBeGreaterThanOrEqual(2)
     } finally {
       delete (HTMLCanvasElement.prototype as { captureStream?: unknown }).captureStream
     }
+  })
+
+  it('回归 P0-3：旧版 Mac 壳热更新缺少能力字段时显式收敛为 false，且 syncNativeFloatingPip 失败时自动回退 DOM 浮窗', async () => {
+    const canvasTrack = new FakeTrack('video')
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never)
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+      configurable: true,
+      value: () => new FakeStream([canvasTrack]),
+    })
+    try {
+      // 场景 1：旧版二进制仅返回 nativeScreenCapture，未返回 nativeFloatingPip / nativeWindowFullscreen
+      const oldShellOpen = vi.fn(async () => true)
+      installBridge({
+        getCapabilities: vi.fn(async () => ({ nativeScreenCapture: true })),
+        openFloatingPip: oldShellOpen,
+        updateFloatingPip: oldShellOpen,
+        closeFloatingPip: vi.fn(async () => undefined),
+        setWindowFullscreen: vi.fn(async () => true),
+      })
+      const oldStore = useDirectMedia()
+      oldStore.attachSurface(ROOM, PEER)
+      await oldStore.startScreenShare(ROOM, PEER)
+      await oldStore.chooseScreenSource(oldStore.picker.sources[0]!)
+      expect(oldStore.screenOn).toBe(true)
+      // 严禁误接管：舞台保持停靠，DOM 浮窗不隐藏，也不调用原生浮窗
+      expect(oldStore.stageFloating).toBe(false)
+      expect(oldStore.nativeFloatingPipActive).toBe(false)
+      expect(oldStore.nativeWindowFullscreenSupported).toBe(false)
+      expect(oldShellOpen).not.toHaveBeenCalled()
+      await oldStore.stopAll('user')
+      oldStore.$dispose()
+
+      // 场景 2：新版壳声明支持但 openFloatingPip 返回 false → 自动降级回 DOM 浮窗，绝不让界面双双消失
+      setActivePinia(createPinia())
+      useSessionStore().account = { accountId: 'acc-1', member: { id: 'alice', name: '娃哥' } } as AuthSession
+      const failingOpen = vi.fn(async () => false)
+      installBridge({
+        getCapabilities: vi.fn(async () => ({
+          nativeScreenCapture: true,
+          nativeFloatingPip: true,
+          nativeWindowFullscreen: true,
+        })),
+        openFloatingPip: failingOpen,
+        updateFloatingPip: failingOpen,
+        closeFloatingPip: vi.fn(async () => undefined),
+      })
+      const fallbackStore = useDirectMedia()
+      fallbackStore.attachSurface(ROOM, PEER)
+      await fallbackStore.startScreenShare(ROOM, PEER)
+      await fallbackStore.chooseScreenSource(fallbackStore.picker.sources[0]!)
+      await settle(3)
+      expect(failingOpen).toHaveBeenCalled()
+      expect(fallbackStore.showFloatingPip).toBe(true)
+      expect(fallbackStore.nativeFloatingPipActive).toBe(false)
+      await fallbackStore.stopAll('user')
+    } finally {
+      delete (HTMLCanvasElement.prototype as { captureStream?: unknown }).captureStream
+    }
+  })
+
+  it('回归 P1-1 / P2-2：纯摄像头双人浮窗支持 swap-focus 互换，收到 watchdog-closed 自动降级回 DOM 防状态撕裂', async () => {
+    const pipListeners: Array<(action: 'swap-focus' | 'watchdog-closed') => void> = []
+    installBridge({
+      getCapabilities: vi.fn(async () => ({
+        nativeScreenCapture: true,
+        nativeFloatingPip: true,
+      })),
+      openFloatingPip: vi.fn(async () => true),
+      updateFloatingPip: vi.fn(async () => true),
+      closeFloatingPip: vi.fn(async () => undefined),
+      onFloatingPipAction: vi.fn((cb) => {
+        pipListeners.push(cb as (action: 'swap-focus' | 'watchdog-closed') => void)
+        return () => undefined
+      }),
+    })
+    readState.mockResolvedValue(state([participant({ cameraOn: true, watching: true })]))
+    const store = useDirectMedia()
+    store.attachSurface(ROOM, PEER)
+    await settle(2)
+    await store.startCamera(ROOM, PEER)
+    store.setLayoutMode('corner')
+    await settle(2)
+
+    expect(store.nativeFloatingPipActive).toBe(true)
+    expect(store.nativeFloatingPipState.mainSource).toBe('remote-camera')
+    expect(store.nativeFloatingPipState.thumbSource).toBe('local-camera')
+    expect(store.nativeFloatingPipState.thumbSwappable).toBe(true)
+
+    for (const cb of [...pipListeners]) cb('swap-focus')
+    expect(store.focusMine).toBe(true)
+    expect(store.nativeFloatingPipState.mainSource).toBe('local-camera')
+    expect(store.nativeFloatingPipState.thumbSource).toBe('remote-camera')
+
+    for (const cb of [...pipListeners]) cb('watchdog-closed')
+    expect(store.nativeFloatingPipActive).toBe(false)
+    expect(store.showFloatingPip).toBe(true)
   })
 })

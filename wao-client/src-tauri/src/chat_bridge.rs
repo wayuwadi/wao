@@ -510,10 +510,7 @@ fn handle_bridge_action(
             return json_reply(400, json!({ "code": 400, "message": "无效的屏幕采集参数" }));
         };
         return match super::direct_media::start_screen_capture_native(&req) {
-            Ok(resp) => {
-                notify_direct_media_activity(true);
-                json_reply(200, json!({ "code": 0, "data": resp }))
-            }
+            Ok(resp) => json_reply(200, json!({ "code": 0, "data": resp })),
             Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
         };
     }
@@ -521,10 +518,7 @@ fn handle_bridge_action(
         let args = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
         let capture_id = args.get("captureId").and_then(Value::as_str);
         return match super::direct_media::stop_screen_capture_native(capture_id) {
-            Ok(()) => {
-                notify_direct_media_activity(false);
-                json_reply(200, json!({ "code": 0, "data": true }))
-            }
+            Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
             Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
         };
     }
@@ -1233,7 +1227,7 @@ pub(super) fn notify_direct_media_fullscreen(fullscreen: bool) {
 }
 
 pub(super) fn notify_direct_media_pip_action(action: &str) {
-    if !super::direct_media::is_valid_pip_action(action) {
+    if !super::direct_media::is_valid_pip_action(action) && action != "watchdog-closed" {
         return;
     }
     let Ok(mut mgr) = manager().lock() else {

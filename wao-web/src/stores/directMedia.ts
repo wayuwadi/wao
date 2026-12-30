@@ -265,14 +265,43 @@ export const useDirectMedia = defineStore('directMedia', () => {
   const stageFullscreen = ref(false)
   const chatDrawerOpen = ref(false)
   const devicePanelOpen = ref(false)
-  const nativeWindowFullscreenCap = ref<boolean | undefined>(undefined)
-  const nativeFloatingPipCap = ref<boolean | undefined>(undefined)
+  const nativeWindowFullscreenCap = ref(false)
+  const nativeFloatingPipCap = ref(false)
   const pipNavigationRequest = ref<{ seq: number; roomId: string; fullscreen: boolean } | null>(null)
+  let nativeCapabilitiesLoaded = false
+  let nativeCapabilitiesPromise: Promise<void> | null = null
   let nativeWindowFullscreenActive = false
   let suppressNativeFullscreenSync = false
   let nativePipOpen = false
+  let nativePipSyncSeq = 0
   let nativePipHeartbeat: ReturnType<typeof setInterval> | undefined
   let pipNavSeq = 0
+
+  function ensureNativeCapabilities(): Promise<void> {
+    if (nativeCapabilitiesLoaded) return Promise.resolve()
+    if (!canSetNativeWindowFullscreen() && !canUseNativeFloatingPip()) {
+      nativeCapabilitiesLoaded = true
+      nativeWindowFullscreenCap.value = false
+      nativeFloatingPipCap.value = false
+      return Promise.resolve()
+    }
+    if (!nativeCapabilitiesPromise) {
+      nativeCapabilitiesPromise = readDirectMediaCapabilities()
+        .then((caps) => {
+          nativeWindowFullscreenCap.value = caps.nativeWindowFullscreen === true
+          nativeFloatingPipCap.value = caps.nativeFloatingPip === true
+        })
+        .catch(() => {
+          nativeWindowFullscreenCap.value = false
+          nativeFloatingPipCap.value = false
+        })
+        .finally(() => {
+          nativeCapabilitiesLoaded = true
+          nativeCapabilitiesPromise = null
+        })
+    }
+    return nativeCapabilitiesPromise
+  }
   const reactions = ref<FloatingReaction[]>([])
   const notice = ref<DirectMediaNotice | null>(null)
   const picker = ref<ScreenPickerState>({
@@ -316,8 +345,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
       (hasLocalActiveMedia.value || (watching.value && hasPeerActiveMedia.value)) &&
       (!surfaceVisible.value || layoutMode.value === 'corner' || (stageFloating.value && !!screenOwner.value)),
   )
+  const nativeWindowFullscreenSupported = computed(
+    () => canSetNativeWindowFullscreen() && nativeWindowFullscreenCap.value === true,
+  )
   const nativeFloatingPipActive = computed(
-    () => showFloatingPip.value && canUseNativeFloatingPip() && nativeFloatingPipCap.value !== false,
+    () => showFloatingPip.value && canUseNativeFloatingPip() && nativeFloatingPipCap.value === true,
   )
   const screenOwner = computed<'me' | 'peer' | null>(() => {
     if (screenOn.value) return 'me'
@@ -361,13 +393,17 @@ export const useDirectMedia = defineStore('directMedia', () => {
         thumbSource = peerCameraVisible.value ? 'remote-camera' : cameraOn.value ? 'local-camera' : ''
       }
     } else {
-      if (peerCameraVisible.value) {
+      if (peerCameraVisible.value && cameraOn.value) {
+        mainSource = focusMine.value ? 'local-camera' : 'remote-camera'
+        thumbSource = focusMine.value ? 'remote-camera' : 'local-camera'
+      } else if (peerCameraVisible.value) {
         mainSource = 'remote-camera'
-        thumbSource = cameraOn.value ? 'local-camera' : ''
       } else if (cameraOn.value) {
         mainSource = 'local-camera'
       }
     }
+    const thumbSwappable =
+      !!thumbSource && (workspace || (peerCameraVisible.value && cameraOn.value))
     return {
       visible: nativeFloatingPipActive.value,
       title: parts.join(' · '),
@@ -390,6 +426,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
       mainMirrored: mainSource === 'local-camera',
       thumbMirrored: thumbSource === 'local-camera',
       mainSwappable: workspace && stageFocus.value !== 'screen',
+      thumbSwappable,
     }
   })
   /** 与远端连接解耦的界面阶段。 */
@@ -1114,11 +1151,13 @@ export const useDirectMedia = defineStore('directMedia', () => {
     screenPresenceConfirmed = false
     stageZoom.value = 100
     stagePan.value = { x: 0, y: 0 }
-    // Mac 原生悬浮窗可用时，本端启动屏幕共享自动切出为独立置顶悬浮窗（可随时点「还原停靠」）。
-    if (canUseNativeFloatingPip() && nativeFloatingPipCap.value !== false) {
-      stageFullscreen.value = false
-      stageFloating.value = true
-      layoutMode.value = 'corner'
+    // Mac 原生悬浮窗明确支持时，本端启动屏幕共享自动切出为独立置顶悬浮窗（不污染 layoutMode，停屏后摄像头可自然回到停靠栏）。
+    if (canUseNativeFloatingPip()) {
+      await ensureNativeCapabilities()
+      if (nativeFloatingPipCap.value === true && screenOn.value) {
+        stageFullscreen.value = false
+        stageFloating.value = true
+      }
     }
     notice.value = null
     try {
@@ -1585,13 +1624,24 @@ export const useDirectMedia = defineStore('directMedia', () => {
       return
     }
     if (action === 'swap-focus') {
-      if (!screenOwner.value) return
-      if (stageFocus.value === 'screen') {
-        if (peerCameraVisible.value) setStageFocus('peer-camera')
-        else if (cameraOn.value) setStageFocus('my-camera')
-      } else {
-        setStageFocus('screen')
+      if (screenOwner.value) {
+        if (stageFocus.value === 'screen') {
+          if (peerCameraVisible.value) setStageFocus('peer-camera')
+          else if (cameraOn.value) setStageFocus('my-camera')
+        } else {
+          setStageFocus('screen')
+        }
+      } else if (peerCameraVisible.value && cameraOn.value) {
+        if (focusMine.value) toggleFocusPeer(true)
+        else toggleFocusMine(true)
       }
+      return
+    }
+    if (action === 'watchdog-closed') {
+      nativePipOpen = false
+      stopNativePipHeartbeat()
+      // 降级回 DOM 浮框避免原生看门狗回收后界面状态撕裂或丢失控制入口。
+      nativeFloatingPipCap.value = false
       return
     }
     if (action === 'stop') {
@@ -1618,14 +1668,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
   })
   const stopPipActionListener = listenNativeFloatingPipAction(handleNativePipAction)
   if (canSetNativeWindowFullscreen() || canUseNativeFloatingPip()) {
-    void readDirectMediaCapabilities().then((caps) => {
-      if (typeof caps.nativeWindowFullscreen === 'boolean') {
-        nativeWindowFullscreenCap.value = caps.nativeWindowFullscreen
-      }
-      if (typeof caps.nativeFloatingPip === 'boolean') {
-        nativeFloatingPipCap.value = caps.nativeFloatingPip
-      }
-    })
+    void ensureNativeCapabilities()
   }
   const onPageHide = () => {
     if (engaged.value || cameraTrack.value || screenTrack.value || micTrack.value) void stopAll('unload')
@@ -1661,9 +1704,16 @@ export const useDirectMedia = defineStore('directMedia', () => {
     (next, previous) => {
       if (next === previous || suppressNativeFullscreenSync) return
       if (next) {
-        if (canSetNativeWindowFullscreen() && nativeWindowFullscreenCap.value !== false) {
+        if (nativeWindowFullscreenSupported.value) {
           nativeWindowFullscreenActive = true
           void setNativeWindowFullscreen(true)
+        } else if (canSetNativeWindowFullscreen() && !nativeCapabilitiesLoaded) {
+          void ensureNativeCapabilities().then(() => {
+            if (stageFullscreen.value && nativeWindowFullscreenSupported.value && !nativeWindowFullscreenActive) {
+              nativeWindowFullscreenActive = true
+              void setNativeWindowFullscreen(true)
+            }
+          })
         }
       } else if (nativeWindowFullscreenActive) {
         nativeWindowFullscreenActive = false
@@ -1673,23 +1723,37 @@ export const useDirectMedia = defineStore('directMedia', () => {
     { flush: 'sync' },
   )
 
+  function dispatchNativePipSync(state: DirectMediaPipState, isUpdate: boolean) {
+    const seq = ++nativePipSyncSeq
+    void syncNativeFloatingPip(state, isUpdate).then((ok) => {
+      if (seq !== nativePipSyncSeq) return
+      if (!ok && nativeFloatingPipActive.value) {
+        nativePipOpen = false
+        stopNativePipHeartbeat()
+        // 原生浮窗拉起或更新失败：立即降级回 DOM 浮框，杜绝预览与停止共享按钮同时消失。
+        nativeFloatingPipCap.value = false
+      }
+    })
+  }
+
   watch(
     nativeFloatingPipState,
     (state) => {
       if (state.visible) {
         const wasOpen = nativePipOpen
         nativePipOpen = true
-        void syncNativeFloatingPip(state, wasOpen)
+        dispatchNativePipSync(state, wasOpen)
         if (nativePipHeartbeat === undefined) {
           nativePipHeartbeat = setInterval(() => {
             if (!nativeFloatingPipActive.value) {
               stopNativePipHeartbeat()
               return
             }
-            void syncNativeFloatingPip(nativeFloatingPipState.value, true)
+            dispatchNativePipSync(nativeFloatingPipState.value, true)
           }, NATIVE_PIP_HEARTBEAT_MS)
         }
       } else if (nativePipOpen) {
+        nativePipSyncSeq += 1
         nativePipOpen = false
         stopNativePipHeartbeat()
         void closeNativeFloatingPip()
@@ -1798,6 +1862,7 @@ export const useDirectMedia = defineStore('directMedia', () => {
     activePeerState,
     surfaceVisible,
     showFloatingPip,
+    nativeWindowFullscreenSupported,
     nativeFloatingPipActive,
     nativeFloatingPipState,
     pipNavigationRequest,

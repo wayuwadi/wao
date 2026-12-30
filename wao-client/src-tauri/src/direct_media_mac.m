@@ -224,8 +224,8 @@ char *wao_direct_media_get_capabilities(void) {
     return wao_dm_json_strdup(@{
       @"nativeScreenCapture" : @(nativeScreenCapture),
       @"nativeWindowFullscreen" : @YES,
-      @"nativeShareBorder" : @YES,
-      @"nativeFloatingPip" : @YES,
+      @"nativeShareBorder" : @(nativeScreenCapture),
+      @"nativeFloatingPip" : @(nativeScreenCapture),
       @"cameraPermission" : cameraPermission,
       @"microphonePermission" : microphonePermission,
       @"screenPermission" : screenPermission,
@@ -798,14 +798,18 @@ char *wao_direct_media_list_sources(void) {
 // 5. ScreenCaptureKit Single-Instance Stream Controller
 // ============================================================================
 
+static const void *kWaoDirectMediaFrameQueueKey = &kWaoDirectMediaFrameQueueKey;
+
 API_AVAILABLE(macos(12.3))
 @interface WaoDirectMediaStreamController : NSObject <SCStreamOutput, SCStreamDelegate> {
   _Atomic BOOL _frameBusy;
   _Atomic uint64_t _completeFrameCount;
   _Atomic uint64_t _nonCompleteFrameCount;
   _Atomic uint64_t _encodeFailCount;
+  _Atomic uint64_t _filterUpdateSeq;
 }
 @property(nonatomic, strong) dispatch_queue_t frameQueue;
+@property(nonatomic, strong) dispatch_queue_t filterQueue;
 @property(nonatomic, strong) id stateLock;
 @property(nonatomic, strong, nullable) SCStream *activeStream;
 @property(nonatomic, copy, nullable) NSString *activeCaptureId;
@@ -836,11 +840,15 @@ API_AVAILABLE(macos(12.3))
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
         DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
     _frameQueue = dispatch_queue_create("cn.wayuwa.wao.direct-media.frames", attr);
+    dispatch_queue_set_specific(
+        _frameQueue, kWaoDirectMediaFrameQueueKey, (void *)kWaoDirectMediaFrameQueueKey, NULL);
+    _filterQueue = dispatch_queue_create("cn.wayuwa.wao.direct-media.filter", attr);
     _stateLock = [NSObject new];
     atomic_store(&_frameBusy, NO);
     atomic_store(&_completeFrameCount, 0);
     atomic_store(&_nonCompleteFrameCount, 0);
     atomic_store(&_encodeFailCount, 0);
+    atomic_store(&_filterUpdateSeq, 0);
   }
   return self;
 }
@@ -939,6 +947,12 @@ API_AVAILABLE(macos(12.3))
   return [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:excludedWindows];
 }
 
+- (void)drainFrameQueueIfSafe {
+  if (dispatch_get_specific(kWaoDirectMediaFrameQueueKey) != kWaoDirectMediaFrameQueueKey) {
+    dispatch_sync(self.frameQueue, ^{});
+  }
+}
+
 - (void)updateExcludedWindowsAsync {
   SCStream *stream = nil;
   CGDirectDisplayID displayId = 0;
@@ -951,13 +965,17 @@ API_AVAILABLE(macos(12.3))
   if (!stream || displayId == 0) {
     return;
   }
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+  uint64_t seq = atomic_fetch_add(&_filterUpdateSeq, 1) + 1;
+  dispatch_async(self.filterQueue, ^{
     @autoreleasepool {
+      if (atomic_load(&_filterUpdateSeq) != seq) {
+        return;
+      }
       SCContentFilter *filter = [self buildDisplayFilterForDisplayId:displayId
                                                       requiredWinNum:0
                                                     outTargetDisplay:NULL
                                                             outError:NULL];
-      if (!filter) {
+      if (!filter || atomic_load(&_filterUpdateSeq) != seq) {
         return;
       }
       @synchronized(self.stateLock) {
@@ -965,10 +983,13 @@ API_AVAILABLE(macos(12.3))
           return;
         }
       }
+      dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
       [stream updateContentFilter:filter
                 completionHandler:^(NSError * _Nullable error) {
                   (void)error;
+                  dispatch_semaphore_signal(doneSem);
                 }];
+      dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC));
     }
   });
 }
@@ -995,10 +1016,10 @@ API_AVAILABLE(macos(12.3))
     }
   }
 
-  // Always dismiss the green border and clear any retained local screen pixel buffer synchronously.
+  // Stop accepting new local screen frames into the PiP panel immediately before tearing down SCStream.
   if (shouldHideBorder) {
+    wao_dm_pip_set_local_stream_active(0);
     wao_dm_border_hide();
-    wao_dm_pip_clear_local_screen();
   }
 
   if (streamToStop) {
@@ -1010,6 +1031,12 @@ API_AVAILABLE(macos(12.3))
       dispatch_semaphore_signal(sem);
     }];
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    // Drain any in-flight didOutputSampleBuffer callback on frameQueue BEFORE clearing PiP pixel buffer.
+    [self drainFrameQueueIfSafe];
+  }
+
+  if (shouldHideBorder) {
+    wao_dm_pip_clear_local_screen();
   }
   return 1;
 }
@@ -1150,6 +1177,7 @@ API_AVAILABLE(macos(12.3))
   }
 
   __block NSError *startErr = nil;
+  wao_dm_pip_set_local_stream_active(1);
   dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
   [stream startCaptureWithCompletionHandler:^(NSError * _Nullable error) {
     startErr = error;
@@ -1318,9 +1346,11 @@ API_AVAILABLE(macos(12.3))
     self.stoppedCallback = NULL;
     [self signalFirstFrameWaiterLocked];
   }
+  wao_dm_pip_set_local_stream_active(0);
   wao_dm_border_hide();
-  wao_dm_pip_clear_local_screen();
   [stream removeStreamOutput:self type:SCStreamOutputTypeScreen error:nil];
+  [self drainFrameQueueIfSafe];
+  wao_dm_pip_clear_local_screen();
 
   if (stoppedCb && captureId.length > 0) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -1423,9 +1453,11 @@ void wao_direct_media_update_excluded_windows(void) {
 
 - (void)handleHardStopWithCode:(int)code {
   // Immediately terminate any active SCStream, share border, and floating PiP natively without waiting on JS.
+  wao_dm_pip_set_local_stream_active(0);
   wao_direct_media_stop_capture(NULL);
   wao_dm_border_hide();
   wao_dm_pip_close();
+  wao_dm_set_app_activity_active(0);
   WaoDirectMediaLifecycleCallback cb = self.callback;
   if (cb) {
     cb(code);

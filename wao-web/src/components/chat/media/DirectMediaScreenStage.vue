@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { canSetNativeWindowFullscreen } from '@/services/directMediaBridge'
 import { STAGE_ZOOMS, useDirectMedia, type StageFocus, type StageZoom } from '@/stores/directMedia'
 import DirectMediaDevicePopover from './DirectMediaDevicePopover.vue'
 import DirectMediaLinkStatus from './DirectMediaLinkStatus.vue'
@@ -279,7 +278,7 @@ function currentBrowserFullscreenElement(): Element | null {
 }
 
 function tryEnterBrowserFullscreen() {
-  if (canSetNativeWindowFullscreen()) return
+  if (media.nativeWindowFullscreenSupported) return
   const el = stageEl.value as FullscreenElement | undefined
   if (!el || currentBrowserFullscreenElement() === el) return
   try {
@@ -367,6 +366,17 @@ watch(chromePinned, (pinned) => {
     scheduleChromeHide()
   }
 })
+
+// 纯网页端处于元素级 Fullscreen Top Layer 时打开「边看边聊」，需先静默退出元素全屏
+// （保留 stageFullscreen = true 的 Teleport 影院态），否则 Top Layer ::backdrop 会盖死右侧聊天抽屉。
+watch(
+  () => media.chatDrawerOpen,
+  (open) => {
+    if (open && immersive.value && browserFullscreenOwned) {
+      tryExitBrowserFullscreen()
+    }
+  },
+)
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)

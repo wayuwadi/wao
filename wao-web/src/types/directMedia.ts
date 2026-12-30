@@ -27,6 +27,7 @@ export type DirectMediaPipAction =
   | 'toggle-camera'
   | 'swap-focus'
   | 'stop'
+  | 'watchdog-closed'
 
 export interface DirectMediaPipState {
   visible: boolean
@@ -45,6 +46,7 @@ export interface DirectMediaPipState {
   mainMirrored: boolean
   thumbMirrored: boolean
   mainSwappable: boolean
+  thumbSwappable?: boolean
 }
 
 export interface DirectMediaCapabilities {

@@ -63,11 +63,17 @@ int wao_dm_pip_push_jpeg_frame(int slot, const uint8_t *jpeg_bytes, size_t jpeg_
 // Accepts CVPixelBufferRef (passed as void* to keep this header lightweight).
 void wao_dm_pip_present_local_screen_pixel_buffer(void *cv_pixel_buffer);
 
+// Marks whether a local SCStream is currently allowed to deliver frames to the PiP panel.
+void wao_dm_pip_set_local_stream_active(int active);
+
 // Releases any retained local screen CVPixelBuffer when screen capture stops.
 void wao_dm_pip_clear_local_screen(void);
 
 // Immediately hides and destroys the native floating PiP panel.
 void wao_dm_pip_close(void);
+
+// Holds or releases a main-process NSProcessInfo App Nap prevention activity token.
+void wao_dm_set_app_activity_active(int active);
 
 #ifdef __cplusplus
 }
