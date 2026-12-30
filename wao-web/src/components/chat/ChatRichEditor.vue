@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
-import { Plugin, type EditorState } from '@tiptap/pm/state'
+import { Plugin, TextSelection, type EditorState } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { closeHistory } from '@tiptap/pm/history'
 import { canSplit } from '@tiptap/pm/transform'
 import { Mark, Node } from '@tiptap/core'
@@ -10,6 +11,7 @@ import {
   normalizeChatColor,
   normalizeChatSize,
   safeChatHtml,
+  stripZeroWidthSpaces,
   type ChatTextColor,
   type ChatTextSize,
 } from '@/utils/chatFormatting'
@@ -179,12 +181,44 @@ function chipIdForAttrs(attrs: Record<string, unknown>): string {
   return String(attrs.attachmentKey || '')
 }
 
+function createCaretSeparator() {
+  const img = document.createElement('img')
+  img.className = 'ProseMirror-separator'
+  img.alt = ''
+  return img
+}
+
+function currentLineBounds(state: EditorState) {
+  const { $from } = state.selection
+  const parent = $from.parent
+  const blockStart = $from.start()
+  const caretOffset = $from.parentOffset
+  let lineStartOffset = 0
+  let lineEndOffset = parent.content.size
+  let hasImage = false
+  parent.forEach((child, offset) => {
+    if (child.type.name === 'chatImage') hasImage = true
+    if (child.type.name !== 'hardBreak') return
+    const breakEnd = offset + child.nodeSize
+    if (breakEnd <= caretOffset) {
+      lineStartOffset = breakEnd
+    } else if (offset >= caretOffset && lineEndOffset === parent.content.size) {
+      lineEndOffset = offset
+    }
+  })
+  return {
+    lineStartPos: blockStart + lineStartOffset,
+    lineEndPos: blockStart + lineEndOffset,
+    hasImage,
+  }
+}
+
 const inlineImage = Node.create({
   name: 'chatImage',
   group: 'inline',
   inline: true,
   atom: true,
-  selectable: true,
+  selectable: false,
   addAttributes() {
     return {
       attachmentKey: { default: '' },
@@ -228,6 +262,56 @@ const inlineImage = Node.create({
   },
   addKeyboardShortcuts() {
     return {
+      ArrowLeft: () => {
+        if (this.editor.view.composing) return false
+        const { state, view } = this.editor
+        const { selection } = state
+        if (!selection.empty) return false
+        const before = selection.$from.nodeBefore
+        if (before?.type.name === 'chatImage') {
+          const target = selection.from - before.nodeSize
+          view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, target)).scrollIntoView())
+          return true
+        }
+        return false
+      },
+      ArrowRight: () => {
+        if (this.editor.view.composing) return false
+        const { state, view } = this.editor
+        const { selection } = state
+        if (!selection.empty) return false
+        const after = selection.$from.nodeAfter
+        if (after?.type.name === 'chatImage') {
+          const target = selection.from + after.nodeSize
+          view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, target)).scrollIntoView())
+          return true
+        }
+        return false
+      },
+      Home: () => {
+        if (this.editor.view.composing) return false
+        const { state, view } = this.editor
+        const { selection } = state
+        if (!selection.empty || !selection.$from.parent.isTextblock) return false
+        const { lineStartPos, hasImage } = currentLineBounds(state)
+        if (!hasImage) return false
+        if (selection.from !== lineStartPos) {
+          view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, lineStartPos)).scrollIntoView())
+        }
+        return true
+      },
+      End: () => {
+        if (this.editor.view.composing) return false
+        const { state, view } = this.editor
+        const { selection } = state
+        if (!selection.empty || !selection.$from.parent.isTextblock) return false
+        const { lineEndPos, hasImage } = currentLineBounds(state)
+        if (!hasImage) return false
+        if (selection.from !== lineEndPos) {
+          view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, lineEndPos)).scrollIntoView())
+        }
+        return true
+      },
       Backspace: () => {
         if (this.editor.view.composing) return false
         const { selection } = this.editor.state
@@ -309,6 +393,123 @@ const inlineImage = Node.create({
             }
           }
           return tr
+        },
+        props: {
+          decorations(state) {
+            const decos: Decoration[] = []
+            state.doc.descendants((node, pos) => {
+              if (!node.isTextblock) return true
+              const blockStart = pos + 1
+              let prevChild: typeof node | null = null
+              node.forEach((child, offset, index) => {
+                if (child.type.name === 'chatImage') {
+                  const chipPos = blockStart + offset
+                  // 在段落开头、换行后或相邻非文本节点前补齐行内分隔符，避免 Chromium 无法在 contenteditable="false" 芯片前落光标
+                  if (!prevChild || !prevChild.isText) {
+                    decos.push(
+                      Decoration.widget(chipPos, createCaretSeparator, {
+                        side: -1,
+                        raw: true,
+                        key: `img-caret-before-${chipPos}`,
+                      }),
+                    )
+                  }
+                  const nextChild = index + 1 < node.childCount ? node.child(index + 1) : null
+                  if (nextChild && nextChild.type.name === 'hardBreak') {
+                    const afterPos = chipPos + child.nodeSize
+                    decos.push(
+                      Decoration.widget(afterPos, createCaretSeparator, {
+                        side: 1,
+                        raw: true,
+                        key: `img-caret-after-${afterPos}`,
+                      }),
+                    )
+                  }
+                }
+                prevChild = child
+              })
+              return false
+            })
+            return decos.length ? DecorationSet.create(state.doc, decos) : null
+          },
+          handleDOMEvents: {
+            mousedown(view, event) {
+              if (event.button !== 0 || view.composing || !view.editable) return false
+              const target = event.target as HTMLElement | null
+              if (!target || target.closest('.im-image-chip')) return false
+              const chips = Array.from(view.dom.querySelectorAll<HTMLElement>('.im-image-chip'))
+              if (!chips.length) return false
+
+              const onSameLine = chips
+                .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+                .filter(({ rect }) => rect.height > 0 && event.clientY >= rect.top - 6 && event.clientY <= rect.bottom + 6)
+                .sort((a, b) => a.rect.left - b.rect.left)
+
+              if (!onSameLine.length) return false
+
+              const setCaretAt = (pos: number) => {
+                event.preventDefault()
+                view.focus()
+                const clamped = Math.max(0, Math.min(pos, view.state.doc.content.size))
+                view.dispatch(
+                  view.state.tr.setSelection(TextSelection.create(view.state.doc, clamped)).scrollIntoView(),
+                )
+                return true
+              }
+
+              const chipPosOf = (el: HTMLElement): number | null => {
+                try {
+                  const pos = view.posAtDOM(el, 0)
+                  const resolved = view.state.doc.resolve(pos)
+                  if (resolved.nodeAfter?.type.name === 'chatImage') return pos
+                  if (resolved.nodeBefore?.type.name === 'chatImage') return pos - resolved.nodeBefore.nodeSize
+                  return null
+                } catch {
+                  return null
+                }
+              }
+
+              // 1. 点击位于本行首个芯片左侧空白区域（且芯片前无文本）
+              const first = onSameLine[0]!
+              if (event.clientX <= first.rect.left) {
+                const pos = chipPosOf(first.el)
+                if (pos != null) {
+                  const $pos = view.state.doc.resolve(pos)
+                  if ($pos.parentOffset === 0 || $pos.nodeBefore?.type.name === 'hardBreak') {
+                    return setCaretAt(pos)
+                  }
+                }
+              }
+
+              // 2. 点击位于相邻两个芯片的缝隙之间
+              for (let i = 0; i < onSameLine.length - 1; i++) {
+                const leftChip = onSameLine[i]!
+                const rightChip = onSameLine[i + 1]!
+                if (event.clientX >= leftChip.rect.right && event.clientX <= rightChip.rect.left) {
+                  const leftPos = chipPosOf(leftChip.el)
+                  const rightPos = chipPosOf(rightChip.el)
+                  if (leftPos != null && rightPos != null && leftPos + 1 === rightPos) {
+                    return setCaretAt(rightPos)
+                  }
+                }
+              }
+
+              // 3. 点击位于本行末尾芯片右侧空白区域（且芯片后同逻辑行无文本）
+              const last = onSameLine[onSameLine.length - 1]!
+              if (event.clientX >= last.rect.right) {
+                const pos = chipPosOf(last.el)
+                if (pos != null) {
+                  const afterPos = pos + 1
+                  const $after = view.state.doc.resolve(afterPos)
+                  if ($after.parentOffset === $after.parent.content.size || $after.nodeAfter?.type.name === 'hardBreak') {
+                    return setCaretAt(afterPos)
+                  }
+                }
+              }
+
+              return false
+            },
+          },
         },
       }),
     ]
@@ -436,7 +637,11 @@ const editor = useEditor({
     emit('focus')
   },
   onUpdate({ editor }) {
-    emit('change', editor.getText({ blockSeparator: '\n' }), editor.getHTML())
+    emit(
+      'change',
+      stripZeroWidthSpaces(editor.getText({ blockSeparator: '\n' })),
+      stripZeroWidthSpaces(editor.getHTML()),
+    )
     if (!editor.view.composing) emit('caret')
   },
   onSelectionUpdate({ editor }) {
@@ -540,7 +745,7 @@ function link() {
 function textBeforeCaret() {
   const selection = editor.value?.state.selection
   return selection?.empty
-    ? selection.$from.parent.textBetween(0, selection.$from.parentOffset, '', '￼')
+    ? stripZeroWidthSpaces(selection.$from.parent.textBetween(0, selection.$from.parentOffset, '', '￼'))
     : ''
 }
 

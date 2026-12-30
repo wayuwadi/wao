@@ -88,16 +88,51 @@ describe('快捷发送 · 最近会话弹层行结构', () => {
   const rowOf = (dialog: HTMLElement, name: string) =>
     [...dialog.querySelectorAll<HTMLElement>('.nav-chat-room')].find(row => row.querySelector('.nav-chat-room-name')?.textContent === name)!
 
-  it('「提醒喝水」只出现在私聊（单人对象）行，群聊与项目群不显示，并与「写消息」「收起」同在右侧操作区', async () => {
+  it('快捷发送行右侧操作区仅保留「写消息」「收起」，彻底移除「提醒喝水」并过滤 muted/completed 会话', async () => {
     const { wrapper, dialog } = await openQuickSend()
     const rows = [...dialog.querySelectorAll<HTMLElement>('.nav-chat-room')]
     expect(rows).toHaveLength(5)
-    const withWater = rows.filter(row => row.querySelector('.nav-chat-water')).map(row => row.querySelector('.nav-chat-room-name')!.textContent)
-    expect(withWater).toEqual(['娃弟', '项目设置成员验收（临时验收账号）'])
-    for (const name of ['消息通知群', 'WAO 研发群', '项目验收群']) expect(rowOf(dialog, name).querySelector('.nav-chat-water')).toBeNull()
+    expect(dialog.querySelectorAll('.nav-chat-water')).toHaveLength(0)
+    expect(dialog.textContent).not.toContain('提醒喝水')
     const tools = rowOf(dialog, '娃弟').querySelector('.nav-chat-room-tools')!
-    expect([...tools.querySelectorAll('button')].map(button => button.textContent!.trim())).toEqual(['提醒喝水', '收起'])
+    expect([...tools.querySelectorAll('button')].map(button => button.textContent!.trim())).toEqual(['收起'])
     expect([...rowOf(dialog, '消息通知群').querySelectorAll('.nav-chat-room-tools button')].map(button => button.textContent!.trim())).toEqual(['写消息'])
+    wrapper.unmount()
+  })
+
+  it('已屏蔽（muted）与已完成（completed）的群聊/会话不再出现在快捷发送列表，自我对话正确显示姓名与「我」徽标', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' }, meta: { module: 'home' } },
+        { path: '/todo', component: { template: '<div />' }, meta: { module: 'todo' } },
+        { path: '/communication', component: { template: '<div />' }, meta: { module: 'communication' } },
+      ],
+    })
+    await router.push('/todo')
+    seed()
+    const session = useSessionStore()
+    session.account = { accountId: 'acc-1', member: { id: 'me', name: '娃哥' } } as AuthSession
+    const store = useConversations()
+    store.state.rooms.find(r => r.id === 'r-notify')!.muted = true
+    store.state.rooms.find(r => r.id === 'r-accept')!.completed = true
+    store.state.rooms.push(
+      room({ id: 'r-self', direct: true, isSelfChat: true, title: '', updatedAt: '2026-12-23T01:06:00Z' }),
+    )
+    store.state.people.push({ roomId: 'r-self', memberId: 'me', name: '娃哥', joinedSeq: 0, readSeq: 3 })
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    await wrapper.get('[aria-label^="消息"]').trigger('mouseenter')
+    await vi.advanceTimersByTimeAsync(160)
+    await flushPromises()
+    const dialog = document.body.querySelector<HTMLElement>('[aria-label="最近会话与快捷发送"]')!
+    const names = [...dialog.querySelectorAll('.nav-chat-room-name')].map(el => el.textContent!.trim())
+    expect(names).toEqual(['娃哥', '娃弟', 'WAO 研发群', '项目验收群'])
+    expect(names).not.toContain('消息通知群')
+    expect(names).not.toContain('项目设置成员验收（临时验收账号）')
+    const selfRow = rowOf(dialog, '娃哥')
+    expect(selfRow.querySelector('.nav-chat-self-badge')?.textContent?.trim()).toBe('我')
+    expect(selfRow.querySelector('.nav-chat-avatar')?.textContent?.trim()).toBe('娃')
+    expect(dialog.querySelectorAll('.nav-chat-water')).toHaveLength(0)
     wrapper.unmount()
   })
 
@@ -160,7 +195,7 @@ describe('快捷发送 · 最近会话弹层行结构', () => {
     expect(enterAll).toMatch(/flex-shrink:\s*0/)
   })
 
-  it('未读消息模式（quickSend=false）：保留 99+、提醒喝水、快捷回复、标为已读与单行展开底栏，且回退 room.preview 清洗 Markdown', async () => {
+  it('未读消息模式（quickSend=false）：保留 99+、快捷回复、标为已读与单行展开底栏，无提醒喝水入口，且回退 room.preview 清洗 Markdown', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -187,18 +222,18 @@ describe('快捷发送 · 最近会话弹层行结构', () => {
     expect(unreadRows[0]!.querySelector('.nav-chat-room-badge')!.textContent!.trim()).toBe('99+')
     expect(unreadRows[0]!.querySelector('.nav-chat-text')!.textContent!.trim()).toBe('已合入 origin/main（GitHub PR）完成')
     expect(unreadRows[1]!.querySelector('.nav-chat-text')!.textContent!.trim()).toBe('挂在【小狮达-REQ26120321】POS购买套餐')
-    expect([...unreadRows[1]!.querySelectorAll('.nav-chat-room-tools button')].map(b => b.textContent!.trim())).toEqual(['提醒喝水', '快捷回复', '标为已读'])
+    expect([...unreadRows[1]!.querySelectorAll('.nav-chat-room-tools button')].map(b => b.textContent!.trim())).toEqual(['快捷回复', '标为已读'])
+    expect(dialog.querySelectorAll('.nav-chat-water')).toHaveLength(0)
     const foot = unreadRows[0]!.querySelector('.nav-chat-reply-foot')!
     expect(foot.querySelector('.nav-chat-link')!.textContent!.trim()).toBe('进入会话')
     expect(foot.querySelector('.nav-chat-send')!.textContent!.trim()).toBe('发送并标已读')
 
-    // 布局与空间预算 CSS 断言：416px 宽面板、底栏不折行、未读态 <=360px 折叠喝水文字、28px 头像与双大写微距
+    // 布局与空间预算 CSS 断言：416px 宽面板、底栏不折行、28px 头像与双大写微距
     const panelCss = readFileSync(resolve(process.cwd(), 'src/components/nav/NavQuickPanel.vue'), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
     expect(panelCss).toMatch(/width:\s*min\(416px/)
     expect(cssDeclarations('.nav-chat-reply-foot')).toMatch(/flex-wrap:\s*nowrap/)
     expect(cssDeclarations('.nav-chat-tool')).toMatch(/padding:\s*0 6px/)
-    expect(css).toMatch(/@container \(max-width: 376px\)\s*\{[^}]*\.nav-chat-room\.is-unread\s+\.nav-chat-water:not\(:disabled\)\s+span/s)
     expect(css).toMatch(/@container \(max-width: 316px\)\s*\{[\s\S]*?\.nav-chat-send/)
     expect(cssDeclarations('.nav-chat-avatar')).toMatch(/width:\s*28px/)
     expect(css).toMatch(/\.nav-chat-avatar\s+\.im-group-monogram[\s\S]*letter-spacing:\s*-0\.04em/)

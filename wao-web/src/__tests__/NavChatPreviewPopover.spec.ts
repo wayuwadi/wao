@@ -153,94 +153,128 @@ describe('左侧消息红点悬停预览与快捷回复', () => {
     wrapper.unmount()
   })
 
-  it.each([
-    ['服务端误标 direct 的群聊/话题会话', (store: ReturnType<typeof useConversations>) => { store.state.rooms.find(room => room.id === 'room-latest')!.roomKind = 'group' }],
-    ['对方是 Bot 的会话', (store: ReturnType<typeof useConversations>) => { store.state.people.find(person => person.memberId === 'wadi')!.memberId = 'bot:orca-main' }],
-  ])('提醒喝水入口加固：%s 不显示也不可触发', async (_name, mutate) => {
+  it.each([true, false])('快捷发送悬浮框彻底移除「提醒喝水」入口（有未读 %s）', async (unread) => {
     const router = createTestRouter()
     await router.push('/todo')
     const { store } = seedUnreadConversations()
-    mutate(store)
-    vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
-    const send = vi.spyOn(im, 'send').mockResolvedValue(6)
-    const wrapper = mount(SideNav, { global: { plugins: [router] } })
-    try {
-      await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
-      await vi.advanceTimersByTimeAsync(180)
-      await flushPromises()
-      expect(document.querySelector('[data-reply-input="room-latest"]')).not.toBeNull()
-      expect(document.querySelectorAll('.nav-chat-water')).toHaveLength(0)
-      expect(send).not.toHaveBeenCalled()
-    } finally {
-      wrapper.unmount()
-    }
-  })
-
-  it('已在消息页或没有会话时悬停不弹出预览浮层', async () => {
-    const router = createTestRouter()
-    await router.push('/communication')
-    const { store } = seedUnreadConversations()
-    const wrapper = mount(SideNav, { global: { plugins: [router] } })
-
-    await wrapper.get('[aria-label="消息，3 条未读"]').trigger('mouseenter')
-    await vi.advanceTimersByTimeAsync(200)
-    await flushPromises()
-    expect(document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')).toBeNull()
-
-    await router.push('/todo')
-    store.state = { ...store.state, rooms: [] }
-    await flushPromises()
-    await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
-    await vi.advanceTimersByTimeAsync(200)
-    await flushPromises()
-    expect(document.body.querySelector('[aria-label="未读消息预览与快捷回复"]')).toBeNull()
-    wrapper.unmount()
-  })
-
-  it.each([true, false])('快捷消息直接发一条喝水提醒，保留草稿和未读，群聊无入口（有未读 %s）', async unread => {
-    vi.setSystemTime(new Date(2026, 11, 19, 23, 7, 0))
-    const router = createTestRouter()
-    await router.push('/todo')
-    const { store } = seedUnreadConversations()
-    const wadi = store.state.people.find(person => person.memberId === 'wadi')!
-    wadi.lastWaterAt = unread ? new Date(2026, 11, 19, 14, 49, 0).getTime() : 0
     if (!unread) for (const room of store.state.rooms) room.unread = 0
     vi.spyOn(im, 'messages').mockResolvedValue({ messages: [], reactions: [] })
     vi.spyOn(im, 'inbox').mockImplementation(async () => store.state)
-    const read = vi.spyOn(im, 'read').mockResolvedValue()
-    const send = vi.spyOn(im, 'send').mockResolvedValue(6)
     const wrapper = mount(SideNav, { global: { plugins: [router] } })
     try {
       await wrapper.get(unread ? '[aria-label="消息，3 条未读"]' : '[aria-label="消息"]').trigger('mouseenter')
       await vi.advanceTimersByTimeAsync(180)
       await flushPromises()
-      const input = document.querySelector<HTMLTextAreaElement>('[data-reply-input="room-latest"]')!
-      input.value = '保留草稿'
-      input.dispatchEvent(new Event('input'))
+      const dialog = document.querySelector<HTMLElement>('.nav-quick-popover[data-active]')!
+      expect(dialog).not.toBeNull()
+      expect(dialog.querySelectorAll('.nav-chat-water')).toHaveLength(0)
+      expect(dialog.textContent).not.toContain('提醒喝水')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('快捷发送悬浮框过滤已屏蔽（muted）与已完成（completed）会话，全部过滤后不弹出', async () => {
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { store } = seedUnreadConversations()
+    for (const room of store.state.rooms) room.unread = 0
+    store.state.rooms.push(
+      {
+        id: 'room-muted',
+        direct: false,
+        title: '消息通知群',
+        ownerId: 'other',
+        lastSeq: 12,
+        updatedAt: '2026-12-10T12:00:00Z',
+        joinedSeq: 0,
+        readSeq: 12,
+        pinned: false,
+        muted: true,
+        preview: '通知',
+        unread: 0,
+      },
+      {
+        id: 'room-completed',
+        direct: false,
+        title: '项目设置成员验收（临时）',
+        ownerId: 'other',
+        lastSeq: 15,
+        updatedAt: '2026-12-10T12:30:00Z',
+        joinedSeq: 0,
+        readSeq: 15,
+        pinned: false,
+        muted: false,
+        completed: true,
+        preview: '已归档',
+        unread: 0,
+      },
+    )
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
       await flushPromises()
-      expect(document.querySelectorAll('.nav-chat-water')).toHaveLength(1)
-      const button = document.querySelector<HTMLButtonElement>('[aria-label="提醒娃弟喝水"]')!
-      button.click()
-      button.click()
+      const dialog = document.body.querySelector<HTMLElement>('[aria-label="最近会话与快捷发送"]')!
+      expect(dialog).not.toBeNull()
+      const names = [...dialog.querySelectorAll('.nav-chat-room-name')].map((el) => el.textContent?.trim())
+      expect(names).toEqual(['娃弟', '产品群'])
+      expect(names).not.toContain('消息通知群')
+      expect(names).not.toContain('项目设置成员验收（临时）')
+
+      // 当所有会话都被屏蔽或完成时，悬停不再弹出浮层
+      for (const room of store.state.rooms) room.completed = true
       await flushPromises()
-      const expectedText = unread
-        ? '记得喝水呀～上次喝水还是 14:49（已经 8 小时 18 分钟没喝啦）'
-        : '记得喝水呀～还没记录过喝水呢'
-      expect(send).toHaveBeenCalledTimes(1)
-      expect(send).toHaveBeenCalledWith('room-latest', expect.objectContaining({
-        body: `[喝水]${expectedText}`,
-        richBody: expect.stringContaining('WAO_WATER'),
-      }), undefined)
-      expect(send.mock.calls[0]![1].richBody).toContain(expectedText)
-      expect(button.textContent).toContain('已提醒')
-      expect(button.disabled).toBe(true)
-      expect(input.value).toBe('保留草稿')
-      expect(read).not.toHaveBeenCalled()
-      expect(store.unread).toBe(unread ? 3 : 0)
-      expect(router.currentRoute.value.path).toBe('/todo')
-      await vi.advanceTimersByTimeAsync(10000)
-      expect(button.disabled).toBe(false)
-    } finally { wrapper.unmount() }
+      expect(document.body.querySelector('.nav-quick-popover[data-active]')).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('自我对话（self 会话）复用本人头像、本人姓名与「我」徽标，不再显示「私聊」', async () => {
+    const router = createTestRouter()
+    await router.push('/todo')
+    const { session, store } = seedUnreadConversations()
+    session.account = { accountId: 'acc-1', member: { id: 'me', name: '娃哥' } } as AuthSession
+    for (const room of store.state.rooms) room.unread = 0
+    store.state.rooms.unshift({
+      id: 'room-self',
+      direct: true,
+      isSelfChat: true,
+      title: '',
+      ownerId: 'me',
+      lastSeq: 2,
+      updatedAt: '2026-12-10T13:00:00Z',
+      joinedSeq: 0,
+      readSeq: 2,
+      pinned: false,
+      muted: false,
+      preview: '记一条灵感',
+      unread: 0,
+    })
+    store.state.people.push({
+      roomId: 'room-self',
+      memberId: 'me',
+      name: '娃哥',
+      avatarVersion: 7,
+      joinedSeq: 0,
+      readSeq: 2,
+    })
+    vi.spyOn(store, 'resolveAvatar').mockImplementation((url) => url)
+    const wrapper = mount(SideNav, { global: { plugins: [router] } })
+    try {
+      await wrapper.get('[aria-label="消息"]').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(160)
+      await flushPromises()
+      const dialog = document.body.querySelector<HTMLElement>('[aria-label="最近会话与快捷发送"]')!
+      const selfRow = dialog.querySelectorAll<HTMLElement>('.nav-chat-room')[0]!
+      expect(selfRow.querySelector('.nav-chat-room-name')?.textContent?.trim()).toBe('娃哥')
+      expect(selfRow.querySelector('.nav-chat-self-badge')?.textContent?.trim()).toBe('我')
+      expect(selfRow.textContent).not.toContain('私聊')
+      expect(selfRow.querySelector('.nav-chat-avatar img')?.getAttribute('src')).toContain('/api/conversations/avatars/me?v=7')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('零未读时可选最近会话发消息，新未读不切走输入也不被标为已读', async () => {
