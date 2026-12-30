@@ -539,6 +539,24 @@ struct TodoDraft: Codable, Identifiable, Equatable {
     }
 }
 
+struct TaskSourceMessage: Codable, Equatable {
+    let accessible: Bool
+    let roomId: String?
+    let seq: Int?
+    let roomTitle: String?
+    let snippet: String?
+    let reason: String?
+}
+
+struct ReorderSubtasksRequest: Encodable, Equatable {
+    let parentSubId: String?
+    let orderedIds: [String]
+}
+
+struct ReorderChildTasksRequest: Encodable, Equatable {
+    let orderedIds: [String]
+}
+
 extension APIClient {
     func myTodos(_ me: String) async throws -> [PhoneTodo] {
         async let rows: [PhoneTodo] = get("/api/tasks")
@@ -558,6 +576,28 @@ extension APIClient {
 
     func todoDetail(_ id: String) async throws -> PhoneTodo {
         try await get("/api/tasks/" + id)
+    }
+
+    func taskSourceMessage(_ id: String) async throws -> TaskSourceMessage? {
+        try await getOptional("/api/tasks/\(id)/source-message", as: TaskSourceMessage.self)
+    }
+
+    func reorderSubtasks(_ id: String, parentSubId: String?, orderedIds: [String]) async throws -> PhoneTodo {
+        try await send(
+            "/api/tasks/\(id)/subs/order",
+            method: .put,
+            body: ReorderSubtasksRequest(parentSubId: parentSubId, orderedIds: orderedIds),
+            as: PhoneTodo.self
+        )
+    }
+
+    func reorderChildTasks(_ id: String, orderedIds: [String]) async throws -> [PhoneTodo] {
+        try await send(
+            "/api/tasks/\(id)/children/order",
+            method: .put,
+            body: ReorderChildTasksRequest(orderedIds: orderedIds),
+            as: [PhoneTodo].self
+        )
     }
 
     func deleteTodo(_ id: String) async throws {

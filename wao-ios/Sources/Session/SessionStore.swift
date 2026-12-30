@@ -170,8 +170,20 @@ final class Workspace: ObservableObject {
         try? drafts.storeRecentEmoji(recentEmoji.map(\.key))
     }
 
+    struct ChatJumpTarget: Equatable {
+        let roomId: String
+        let seq: Int
+        let token: UUID
+        init(roomId: String, seq: Int, token: UUID = UUID()) {
+            self.roomId = roomId
+            self.seq = seq
+            self.token = token
+        }
+    }
+
     @Published var banner: MessageAlert?
     @Published var notificationRoom: String?
+    @Published var pendingChatJump: ChatJumpTarget?
     @Published var editingNote = false
     @Published var inbox = Inbox(rooms: [], people: [])
     @Published var notes: [Note] = []
@@ -1735,6 +1747,11 @@ final class Workspace: ObservableObject {
 
     // MARK: - Local-First Mutations
 
+    func requestChatJump(roomId: String, seq: Int) {
+        guard !roomId.trimmed.isEmpty, seq > 0 else { return }
+        pendingChatJump = ChatJumpTarget(roomId: roomId, seq: seq)
+    }
+
     func toggleTodo(_ row: PhoneTodo) async -> String? {
         var draft = pendingTodoDraft(id: row.id) ?? TodoDraft(row)
         let wasDone = draft.status == "已完成"
@@ -1752,6 +1769,115 @@ final class Workspace: ObservableObject {
             }
         }
         return nil
+    }
+
+    func toggleSubtaskLocalFirst(parentTask: PhoneTodo, subtaskId: String) async -> String? {
+        var draft = pendingTodoDraft(id: parentTask.id) ?? TodoDraft(parentTask)
+        var subs = draft.subs ?? parentTask.subs ?? []
+        guard let idx = subs.firstIndex(where: { $0.id == subtaskId }) else { return nil }
+        subs[idx].done.toggle()
+        draft.subs = subs
+        draft.subsModified = true
+        draft.operation = UUID().uuidString.lowercased()
+        do {
+            _ = try await saveTodoLocalFirst(draft)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Optimistically reorders embedded subtasks under `parentSubId`, persists via
+    /// `PUT /api/tasks/{id}/subs/order`, and rolls back on failure.
+    func reorderSubtasks(
+        taskId: String,
+        parentSubId: String?,
+        orderedIds: [String],
+        optimisticSubs: [TodoSubtask]
+    ) async throws -> PhoneTodo {
+        guard network.isOnline else {
+            throw APIError.server("离线状态下暂不支持拖拽排序，请联网后重试")
+        }
+        let previousServer = serverTodos
+        let previousTodos = todos
+
+        if let idx = serverTodos.firstIndex(where: { $0.id == taskId }) {
+            let old = serverTodos[idx]
+            serverTodos[idx] = PhoneTodo(
+                id: old.id, title: old.title, status: old.status, owner: old.owner,
+                project: old.project, due: old.due, start: old.start, startAt: old.startAt,
+                endAt: old.endAt, desc: old.desc, completedAt: old.completedAt,
+                workItemType: old.workItemType, editVersion: old.editVersion, pr: old.pr,
+                subs: optimisticSubs, comments: old.comments, schedulePeriod: old.schedulePeriod,
+                createdAt: old.createdAt, updatedAt: old.updatedAt,
+                parentTaskId: old.parentTaskId, sharedMembers: old.sharedMembers
+            )
+            todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+        }
+
+        do {
+            let updated = try await api.reorderSubtasks(taskId, parentSubId: parentSubId, orderedIds: orderedIds)
+            if let idx = serverTodos.firstIndex(where: { $0.id == updated.id }) {
+                serverTodos[idx] = updated
+            }
+            try? drafts.storeCachedTodos(serverTodos)
+            todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+            lastSyncedAt = .now
+            return updated
+        } catch {
+            serverTodos = previousServer
+            todos = previousTodos
+            throw error
+        }
+    }
+
+    /// Optimistically reorders independent child tasks under `parentTaskId`, persists via
+    /// `PUT /api/tasks/{id}/children/order`, and rolls back on failure.
+    func reorderChildTasks(
+        parentTaskId: String,
+        orderedIds: [String]
+    ) async throws -> [PhoneTodo] {
+        guard network.isOnline else {
+            throw APIError.server("离线状态下暂不支持拖拽排序，请联网后重试")
+        }
+        let previousServer = serverTodos
+        let previousTodos = todos
+
+        let rankById = Dictionary(uniqueKeysWithValues: orderedIds.enumerated().map { ($0.element, $0.offset) })
+        let childSet = Set(orderedIds)
+        let reorderedChildren = orderedIds.compactMap { cid in serverTodos.first { $0.id == cid } }
+        var nextServer: [PhoneTodo] = []
+        var insertedChildren = false
+        for item in serverTodos {
+            if childSet.contains(item.id) {
+                if !insertedChildren {
+                    nextServer.append(contentsOf: reorderedChildren)
+                    insertedChildren = true
+                }
+            } else {
+                nextServer.append(item)
+            }
+        }
+        _ = rankById
+        serverTodos = nextServer
+        todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+
+        do {
+            let updated = try await api.reorderChildTasks(parentTaskId, orderedIds: orderedIds)
+            for child in updated {
+                if let idx = serverTodos.firstIndex(where: { $0.id == child.id }) {
+                    serverTodos[idx] = child
+                }
+            }
+            try? drafts.storeCachedTodos(serverTodos)
+            todos = PendingSyncOp.applyTodos(ops: pendingSyncOps, to: serverTodos, me: me)
+            lastSyncedAt = .now
+            return updated
+        } catch {
+            serverTodos = previousServer
+            todos = previousTodos
+            throw error
+        }
     }
 
     @discardableResult

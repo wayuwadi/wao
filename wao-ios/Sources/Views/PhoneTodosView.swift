@@ -11,6 +11,7 @@ struct PhoneTodosView: View {
     @State private var showCompleted = true
     @State private var showCompletedInQuadrant = false
     @State private var collapsedOverrides: [String: Bool] = [:]
+    @State private var expandedTaskIds: Set<String> = []
 
     @State private var showDrawer = false
     @State private var showSearchBar = false
@@ -22,8 +23,15 @@ struct PhoneTodosView: View {
     @State private var quickAddTarget: QuickAddTarget?
     @State private var detailTarget: DetailTarget?
     @State private var prioritySheetTask: PhoneTodo?
+    @State private var moveProjectTask: PhoneTodo?
+    @State private var rescheduleTask: PhoneTodo?
+    @State private var rescheduleDate = Date.now
     @State private var deleteCandidate: PhoneTodo?
     @State private var review: NoteDraft?
+
+    @State private var undoBanner: TodoUndoBanner?
+    @State private var undoProgress: CGFloat = 1.0
+    @State private var undoTask: Task<Void, Never>?
 
     @State private var now = Date.now
     @State private var problem: String?
@@ -122,6 +130,8 @@ struct PhoneTodosView: View {
             VStack(spacing: 0) {
                 SyncStatusBar()
 
+                quickSwitchStrip
+
                 if showSearchBar {
                     searchBar
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -136,9 +146,7 @@ struct PhoneTodosView: View {
                         onToggle: { row in Task { await toggle(row) } },
                         onOpen: openDetail,
                         onQuickAdd: { priority in
-                            quickAddTarget = QuickAddTarget(
-                                initial: TodoQuickAddDraft.make(for: destination, priority: priority, now: now)
-                            )
+                            presentQuickAdd(TodoQuickAddDraft.make(for: destination, priority: priority, now: now))
                         }
                     )
                 } else {
@@ -147,8 +155,35 @@ struct PhoneTodosView: View {
             }
             .background(TodoTheme.pageBackground)
 
-            if !showDrawer {
+            // Left-edge swipe right gesture to open project drawer smoothly.
+            if !showDrawer && quickAddTarget == nil {
+                HStack {
+                    Color.clear
+                        .frame(width: 22)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 16)
+                                .onEnded { value in
+                                    if value.translation.width > 44 && abs(value.translation.height) < 60 {
+                                        TodoHaptics.lightTap()
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                            showDrawer = true
+                                        }
+                                    }
+                                }
+                        )
+                    Spacer()
+                }
+            }
+
+            if !showDrawer && quickAddTarget == nil {
                 floatingAddButton
+            }
+
+            if let banner = undoBanner, !showDrawer && quickAddTarget == nil {
+                undoCapsuleOverlay(banner)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(12)
             }
 
             if let toast {
@@ -165,6 +200,26 @@ struct PhoneTodosView: View {
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .allowsHitTesting(false)
+                .zIndex(15)
+            }
+
+            if let target = quickAddTarget {
+                TodoQuickAddSheet(
+                    initial: target.initial,
+                    projects: resolvedProjects,
+                    now: now,
+                    onCreate: { todoDraft in
+                        let synced = try await space.saveTodoLocalFirst(todoDraft)
+                        showToast(synced ? "已添加到\(projectDisplayName(todoDraft.project))" : "已存本机，联网后自动同步")
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            quickAddTarget = nil
+                        }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(25)
             }
 
             if showDrawer {
@@ -174,15 +229,8 @@ struct PhoneTodosView: View {
                     projects: resolvedProjects,
                     projectCounts: projectCounts,
                     onSelect: { next in
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            destination = next
-                            if next.isQuadrantSmartList {
-                                displayMode = .quadrant
-                            } else if displayMode == .quadrant && next.isCompletedList {
-                                displayMode = .list
-                            } else if !next.isQuadrantSmartList && displayMode == .quadrant {
-                                displayMode = .list
-                            }
+                        selectDestination(next)
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
                             showDrawer = false
                         }
                     },
@@ -192,10 +240,12 @@ struct PhoneTodosView: View {
                         }
                     }
                 )
+                .preferredColorScheme(.light)
                 .transition(.opacity)
                 .zIndex(20)
             }
         }
+        .preferredColorScheme(.light)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -205,27 +255,30 @@ struct PhoneTodosView: View {
                         showDrawer.toggle()
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Text(destination.title)
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if openCount > 0 {
-                            Text("\(openCount)")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(TodoTheme.chipBackground, in: Capsule())
-                        }
-                    }
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换待办清单")
                 .accessibilityIdentifier("todoDrawerToggle")
+            }
+
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Text(destination.title)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if openCount > 0 {
+                        Text("\(openCount)")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(TodoTheme.chipBackground, in: Capsule())
+                    }
+                }
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -255,17 +308,6 @@ struct PhoneTodosView: View {
                 moreMenu
             }
         }
-        .sheet(item: $quickAddTarget) { target in
-            TodoQuickAddSheet(
-                initial: target.initial,
-                projects: resolvedProjects,
-                now: now
-            ) { todoDraft in
-                let synced = try await space.saveTodoLocalFirst(todoDraft)
-                showToast(synced ? "已添加到\(projectDisplayName(todoDraft.project))" : "已存本机，联网后自动同步")
-            }
-            .preferredColorScheme(.light)
-        }
         .sheet(item: $detailTarget, onDismiss: { Task { await load() } }) { target in
             TodoDetailSheet(
                 draft: target.draft,
@@ -283,6 +325,29 @@ struct PhoneTodosView: View {
         .sheet(item: $review, onDismiss: space.refreshDrafts) { value in
             NoteEditor(draft: value) {}
                 .preferredColorScheme(.light)
+        }
+        .sheet(item: $rescheduleTask) { target in
+            reschedulePickerSheet(for: target)
+                .preferredColorScheme(.light)
+        }
+        .confirmationDialog(
+            "移动到清单",
+            isPresented: Binding(
+                get: { moveProjectTask != nil },
+                set: { if !$0 { moveProjectTask = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = moveProjectTask {
+                Button("收集箱") {
+                    Task { await moveProject(target, to: "") }
+                }
+                ForEach(resolvedProjects) { project in
+                    Button(project.name) {
+                        Task { await moveProject(target, to: project.id) }
+                    }
+                }
+            }
         }
         .confirmationDialog(
             "调整优先级",
@@ -322,6 +387,7 @@ struct PhoneTodosView: View {
             if phase == .active && space.network.isOnline {
                 await load()
             }
+            applyReviewLaunchArgsIfNeeded()
         }
         .task(id: toast) {
             guard toast != nil else { return }
@@ -337,6 +403,288 @@ struct PhoneTodosView: View {
             now = .now
         }
     }
+
+    // MARK: - 34pt Quick-Switch Capsule Strip
+
+    private var quickSwitchStrip: some View {
+        let smartPills: [(TodoSmartList, String)] = [
+            (.today, "今天"),
+            (.next7Days, "最近 7 天"),
+            (.inbox, "收集箱"),
+            (.quadrant, "四象限"),
+            (.all, "全部")
+        ]
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(smartPills, id: \.0) { item, label in
+                    let isSelected = destination == .smart(item)
+                    Button {
+                        TodoHaptics.selection()
+                        selectDestination(.smart(item))
+                    } label: {
+                        Text(label)
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .secondary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 28)
+                            .background(
+                                Capsule().fill(isSelected ? Color.wao : TodoTheme.cardBackground)
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isSelected ? Color.clear : Color(.separator).opacity(0.32),
+                                    lineWidth: 0.6
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("quickPill-\(item.rawValue)")
+                }
+
+                Menu {
+                    if resolvedProjects.isEmpty {
+                        Text("暂无项目清单")
+                    } else {
+                        ForEach(resolvedProjects) { project in
+                            let dest = TodoListDestination.project(id: project.id, name: project.name)
+                            Button {
+                                TodoHaptics.selection()
+                                selectDestination(dest)
+                            } label: {
+                                HStack {
+                                    Text(project.name)
+                                    if destination == dest { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            showDrawer = true
+                        }
+                    } label: {
+                        Label("打开全部清单抽屉", systemImage: "sidebar.left")
+                    }
+                } label: {
+                    let isProjectSelected: Bool = {
+                        if case .project = destination { return true }
+                        return false
+                    }()
+                    HStack(spacing: 3) {
+                        Text(isProjectSelected ? destination.title : "项目")
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .bold))
+                    }
+                    .font(.system(size: 13, weight: isProjectSelected ? .semibold : .medium))
+                    .foregroundStyle(isProjectSelected ? .white : .secondary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 28)
+                    .background(
+                        Capsule().fill(isProjectSelected ? Color.wao : TodoTheme.cardBackground)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isProjectSelected ? Color.clear : Color(.separator).opacity(0.32),
+                            lineWidth: 0.6
+                        )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("quickPill-项目")
+            }
+            .padding(.horizontal, 16)
+        }
+        .frame(height: 34)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+        .background(TodoTheme.pageBackground)
+    }
+
+    private func selectDestination(_ next: TodoListDestination) {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            destination = next
+            if next.isQuadrantSmartList {
+                displayMode = .quadrant
+            } else if displayMode == .quadrant {
+                displayMode = .list
+            }
+        }
+    }
+
+    private func presentQuickAdd(_ initial: TodoQuickAddDraft) {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+            quickAddTarget = QuickAddTarget(initial: initial)
+        }
+    }
+
+    // MARK: - 4-Second Undo Capsule
+
+    private func undoCapsuleOverlay(_ banner: TodoUndoBanner) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.36, green: 0.84, blue: 0.56))
+
+                        Text("已完成《\(banner.title)》")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Rectangle()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(width: 1, height: 14)
+
+                        Button {
+                            Task { await performUndo(banner) }
+                        } label: {
+                            Text("撤回")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(Color(red: 0.62, green: 0.69, blue: 1.0))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("todoUndoButton")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(Color.wao.opacity(0.85))
+                            .frame(width: max(0, geo.size.width * undoProgress), height: 2.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 2.5)
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(red: 0.12, green: 0.13, blue: 0.17).opacity(0.92))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                )
+                .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
+                .accessibilityIdentifier("todoUndoCapsule")
+
+                Spacer().frame(width: 72) // Safe clearance for 54pt '+' FAB
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
+            .padding(.bottom, 22)
+        }
+    }
+
+    private func triggerUndoBanner(for task: PhoneTodo, previousStatus: String) {
+        undoTask?.cancel()
+        let banner = TodoUndoBanner(taskId: task.id, title: task.title, previousStatus: previousStatus)
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            undoBanner = banner
+            undoProgress = 1.0
+        }
+        withAnimation(.linear(duration: banner.duration)) {
+            undoProgress = 0.0
+        }
+        undoTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(banner.duration))
+            guard !Task.isCancelled, undoBanner?.id == banner.id else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                undoBanner = nil
+            }
+        }
+    }
+
+    private func performUndo(_ banner: TodoUndoBanner) async {
+        undoTask?.cancel()
+        undoTask = nil
+        withAnimation(.easeOut(duration: 0.18)) {
+            undoBanner = nil
+        }
+        guard let current = space.todos.first(where: { $0.id == banner.taskId }) else { return }
+        let restoreDraft = TodoPresentation.undoRestoreDraft(
+            for: current,
+            pendingLookup: { space.pendingTodoDraft(id: $0) },
+            previousStatus: banner.previousStatus
+        )
+        do {
+            _ = try await space.saveTodoLocalFirst(restoreDraft)
+            TodoHaptics.lightTap()
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    // MARK: - Reschedule Sheet (for Right Swipe "改期")
+
+    private func reschedulePickerSheet(for target: PhoneTodo) -> some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                HStack(spacing: 10) {
+                    reschedulePresetButton("今天", day: WorkDate.day(now), target: target)
+                    reschedulePresetButton("明天", day: WorkDate.day(now, offset: 1), target: target)
+                    reschedulePresetButton("下周", day: WorkDate.day(now, offset: 7), target: target)
+                }
+                .padding(.horizontal, 16)
+
+                DatePicker(
+                    "选择截止日期",
+                    selection: $rescheduleDate,
+                    displayedComponents: .date
+                )
+                .datePickerStyle(.graphical)
+                .environment(\.timeZone, WorkDate.zone)
+                .tint(Color.wao)
+                .padding(.horizontal, 12)
+
+                Spacer()
+            }
+            .padding(.top, 12)
+            .background(TodoTheme.pageBackground)
+            .navigationTitle("调整截止日期")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { rescheduleTask = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确定") {
+                        let chosen = WorkDate.day(rescheduleDate)
+                        rescheduleTask = nil
+                        Task { await reschedule(target, to: chosen) }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func reschedulePresetButton(_ label: String, day: String, target: PhoneTodo) -> some View {
+        Button {
+            rescheduleTask = nil
+            Task { await reschedule(target, to: day) }
+        } label: {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.wao)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(Color.wao.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - More Menu & Search
 
     private var moreMenu: some View {
         Menu {
@@ -463,6 +811,8 @@ struct PhoneTodosView: View {
         .background(TodoTheme.pageBackground)
     }
 
+    // MARK: - Task List
+
     private var taskListView: some View {
         List {
             if let problem, (space.network.isOnline || tasks.isEmpty) {
@@ -538,25 +888,25 @@ struct PhoneTodosView: View {
                 }
             }
 
-            if destination == .smart(.today)
-                && (unfinishedReview != nil || (loaded && problem == nil && (!loading || !tasks.isEmpty))) {
+            // "写今日总结" converged into top-right '⋯' menu; only show a subtle bottom tip when an unfinished local draft exists.
+            if destination == .smart(.today), let draftReview = unfinishedReview {
                 Section {
                     Button {
-                        review = unfinishedReview ?? PhoneTodo.review(tasks, now: now)
+                        review = draftReview
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "square.and.pencil")
-                                .font(.subheadline.weight(.semibold))
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.badge.clock")
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color.wao)
-                            Text(unfinishedReview == nil ? "写今日总结" : "继续写今日总结")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
+                            Text("有未完成的今日总结草稿，点击继续")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 2)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -566,9 +916,11 @@ struct PhoneTodosView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .listSectionSpacing(12)
+        .listSectionSpacing(10)
+        .environment(\.defaultMinListRowHeight, 34)
         .scrollContentBackground(.hidden)
         .background(TodoTheme.pageBackground)
+        .contentMargins(.top, 6, for: .scrollContent)
         .contentMargins(.bottom, 108, for: .scrollContent)
         .refreshable { await load() }
     }
@@ -576,70 +928,132 @@ struct PhoneTodosView: View {
     @ViewBuilder
     private func sectionCard(_ section: TodoSection) -> some View {
         let collapsed = isCollapsed(section)
+        let treeNodes = collapsed
+            ? []
+            : TodoHierarchy.buildSectionTree(
+                sectionTasks: section.tasks,
+                allTasks: tasks,
+                expandedTaskIds: expandedTaskIds
+            )
+
         Section {
             sectionHeaderRow(section, collapsed: collapsed)
-                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                .listRowInsets(EdgeInsets(top: 9, leading: 14, bottom: 9, trailing: 14))
                 .listRowBackground(TodoTheme.cardBackground)
 
             if !collapsed {
-                ForEach(section.tasks) { row in
-                    let pending = pendingIds.contains(row.id)
-                    let canEdit = row.editVersion != nil || pending
-                    let canToggle = canEdit && !draftIds.contains(row.id)
-                    let projectLabel = row.projectId.isEmpty ? nil : (projectNamesById[row.projectId] ?? row.projectId)
+                ForEach(treeNodes) { node in
+                    switch node {
+                    case .task(let row, let depth, let orphanParentTitle, let childDone, let childTotal, let isExpanded, let isLastSibling, let ancestorLines):
+                        let pending = pendingIds.contains(row.id)
+                        let canEdit = row.editVersion != nil || pending
+                        let canToggle = canEdit && !draftIds.contains(row.id)
+                        let projectLabel = row.projectId.isEmpty ? nil : (projectNamesById[row.projectId] ?? row.projectId)
 
-                    TodoRowView(
-                        task: row,
-                        projectName: projectLabel,
-                        showProjectBadge: showProjectBadgeOnRows,
-                        pending: pending,
-                        canToggle: canToggle,
-                        canEdit: canEdit,
-                        now: now,
-                        onToggle: { Task { await toggle(row) } },
-                        onOpen: { openDetail(row) }
-                    )
-                    .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 14))
-                    .listRowBackground(TodoTheme.cardBackground)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            deleteCandidate = row
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-
-                        if canEdit {
-                            Button {
-                                prioritySheetTask = row
-                            } label: {
-                                Label("优先级", systemImage: "flag.fill")
-                            }
-                            .tint(.orange)
-
-                            let todayStr = WorkDate.day(now)
-                            let isDueToday = row.deadline == todayStr
-                            Button {
-                                Task {
-                                    await reschedule(row, to: isDueToday ? WorkDate.day(now, offset: 1) : todayStr)
+                        TodoRowView(
+                            task: row,
+                            projectName: projectLabel,
+                            showProjectBadge: showProjectBadgeOnRows,
+                            pending: pending,
+                            canToggle: canToggle,
+                            canEdit: canEdit,
+                            now: now,
+                            depth: depth,
+                            orphanParentTitle: orphanParentTitle,
+                            childDone: childDone,
+                            childTotal: childTotal,
+                            isExpanded: isExpanded,
+                            isLastSibling: isLastSibling,
+                            ancestorLines: ancestorLines,
+                            onToggle: { Task { await toggle(row) } },
+                            onOpen: { openDetail(row) },
+                            onToggleExpand: {
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    if expandedTaskIds.contains(row.id) {
+                                        expandedTaskIds.remove(row.id)
+                                    } else {
+                                        expandedTaskIds.insert(row.id)
+                                    }
                                 }
-                            } label: {
-                                Label(isDueToday ? "明天" : "今天", systemImage: isDueToday ? "sunrise" : "sun.max")
                             }
-                            .tint(.indigo)
-                        }
-                    }
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        if canEdit && !row.done {
-                            let todayStr = WorkDate.day(now)
-                            let targetDay = row.deadline == todayStr ? WorkDate.day(now, offset: 1) : todayStr
-                            Button {
-                                Task { await reschedule(row, to: targetDay) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 14))
+                        .listRowBackground(TodoTheme.cardBackground)
+                        .listRowSeparator(depth > 0 ? .hidden : .visible)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                deleteCandidate = row
                             } label: {
-                                Label(row.deadline == todayStr ? "顺延明天" : "改到今天",
-                                      systemImage: row.deadline == todayStr ? "sunrise.fill" : "sun.max.fill")
+                                Label("删除", systemImage: "trash")
                             }
-                            .tint(row.deadline == todayStr ? .orange : Color.wao)
+                            .tint(.red)
+
+                            if canEdit {
+                                Button {
+                                    prioritySheetTask = row
+                                } label: {
+                                    Label("优先级", systemImage: "flag.fill")
+                                }
+                                .tint(.orange)
+
+                                Button {
+                                    moveProjectTask = row
+                                } label: {
+                                    Label("移清单", systemImage: "folder")
+                                }
+                                .tint(Color.wao)
+                            }
                         }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            if canEdit && !row.done {
+                                let todayStr = WorkDate.day(now)
+                                let tomorrowStr = WorkDate.day(now, offset: 1)
+
+                                Button {
+                                    Task { await reschedule(row, to: todayStr) }
+                                } label: {
+                                    Label("今天", systemImage: "sun.max.fill")
+                                }
+                                .tint(Color.wao)
+
+                                Button {
+                                    Task { await reschedule(row, to: tomorrowStr) }
+                                } label: {
+                                    Label("明天", systemImage: "sunrise.fill")
+                                }
+                                .tint(.orange)
+
+                                Button {
+                                    rescheduleDate = WorkDate.date(row.deadline) ?? now
+                                    rescheduleTask = row
+                                } label: {
+                                    Label("改期", systemImage: "calendar")
+                                }
+                                .tint(.indigo)
+                            }
+                        }
+
+                    case .subtask(let parentTask, let subtask, let depth, let isLastSibling, let ancestorLines):
+                        let pending = pendingIds.contains(parentTask.id)
+                        let canEdit = parentTask.editVersion != nil || pending
+                        let canToggle = canEdit && !draftIds.contains(parentTask.id)
+
+                        TodoInlineSubtaskRowView(
+                            subtask: subtask,
+                            depth: depth,
+                            isLastSibling: isLastSibling,
+                            ancestorLines: ancestorLines,
+                            canToggle: canToggle,
+                            onToggle: {
+                                Task { await toggleSubtask(parent: parentTask, subtaskId: subtask.id) }
+                            },
+                            onOpenParent: {
+                                openDetail(parentTask)
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 14))
+                        .listRowBackground(TodoTheme.cardBackground)
+                        .listRowSeparator(.hidden)
                     }
                 }
             }
@@ -712,9 +1126,7 @@ struct PhoneTodosView: View {
                 Spacer()
                 Button {
                     TodoHaptics.lightTap()
-                    quickAddTarget = QuickAddTarget(
-                        initial: TodoQuickAddDraft.make(for: destination, now: now)
-                    )
+                    presentQuickAdd(TodoQuickAddDraft.make(for: destination, now: now))
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 22, weight: .semibold))
@@ -779,10 +1191,30 @@ struct PhoneTodosView: View {
 
     private func toggle(_ row: PhoneTodo) async {
         guard row.editVersion != nil || space.hasPendingSync(id: row.id) else { return }
+        let wasDone = row.done
+        let previousStatus = row.status
+        withAnimation(.easeInOut(duration: 0.24)) {
+            if !wasDone {
+                TodoHaptics.success()
+            }
+        }
         if let message = await space.toggleTodo(row) {
             problem = message
         } else {
             problem = nil
+            if !wasDone {
+                triggerUndoBanner(for: row, previousStatus: previousStatus)
+            }
+        }
+    }
+
+    private func toggleSubtask(parent: PhoneTodo, subtaskId: String) async {
+        guard parent.editVersion != nil || space.hasPendingSync(id: parent.id) else { return }
+        if let message = await space.toggleSubtaskLocalFirst(parentTask: parent, subtaskId: subtaskId) {
+            problem = message
+        } else {
+            problem = nil
+            TodoHaptics.lightTap()
         }
     }
 
@@ -795,6 +1227,19 @@ struct PhoneTodosView: View {
             TodoHaptics.success()
             let label = day == WorkDate.day(now) ? "今天" : (day == WorkDate.day(now, offset: 1) ? "明天" : WorkDate.monthDay(day))
             showToast("已改期到\(label)")
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func moveProject(_ row: PhoneTodo, to projectId: String) async {
+        var draft = space.pendingTodoDraft(id: row.id) ?? TodoDraft(row)
+        draft.project = projectId
+        draft.operation = UUID().uuidString.lowercased()
+        do {
+            _ = try await space.saveTodoLocalFirst(draft)
+            TodoHaptics.success()
+            showToast("已移至\(projectDisplayName(projectId))")
         } catch {
             problem = error.localizedDescription
         }
@@ -869,6 +1314,28 @@ struct PhoneTodosView: View {
         withAnimation(.easeInOut(duration: 0.2)) {
             toast = message
         }
+    }
+
+    private func applyReviewLaunchArgsIfNeeded() {
+        #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-todoExpandAll"), expandedTaskIds.isEmpty {
+            let parentIds = tasks.filter { task in
+                !task.activeSubs.isEmpty || tasks.contains(where: { $0.parentTaskId == task.id })
+            }.map(\.id)
+            expandedTaskIds = Set(parentIds)
+        }
+        if args.contains("-todoPreviewUndo"), undoBanner == nil {
+            undoBanner = TodoUndoBanner(taskId: "t-done-preview", title: "确认 iOS 待办视觉走查清单", previousStatus: "待办", duration: 60)
+            undoProgress = 0.65
+        }
+        if args.contains("-todoOpenQuickAdd"), quickAddTarget == nil {
+            quickAddTarget = QuickAddTarget(initial: TodoQuickAddDraft.make(for: destination, now: now))
+        }
+        if args.contains("-todoOpenDetail"), detailTarget == nil, let first = tasks.first(where: { !$0.activeSubs.isEmpty }) ?? tasks.first {
+            openDetail(first)
+        }
+        #endif
     }
 }
 

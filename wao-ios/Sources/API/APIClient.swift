@@ -223,6 +223,18 @@ actor APIClient {
     func get<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
         try decode(await load(path, method: .get), as: type)
     }
+    func getOptional<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T? {
+        let raw = try await load(path, method: .get)
+        guard let result = try? JSONDecoder().decode(Envelope<T>.self, from: raw) else {
+            throw APIError.invalidResponse
+        }
+        if result.code == 40400 { throw APIError.notFound }
+        if result.code == 40900 || result.code == 40901 {
+            throw APIError.preferenceConflict(result.message ?? "账号配置已被其他设备修改，请保留草稿并核对最新配置")
+        }
+        guard result.code == 0 else { throw APIError.server(result.message ?? "操作失败") }
+        return result.data
+    }
     func getConditional<T: Decodable>(_ path: String, etag: String?, as type: T.Type = T.self) async throws -> ConditionalGet<T> {
         let result = try await loadConditional(path, etag: etag)
         if result.status == 304 {
