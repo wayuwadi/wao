@@ -1467,3 +1467,23 @@ extension APIClient {
         return try await send("/api/auto-evolve/runs/\(encoded)/stop", method: .post, as: AutoEvolveRun.self)
     }
 }
+
+// MARK: - Knowledge Base Read-Only API
+
+extension APIClient {
+    func knowledgeBases() async throws -> [KnowledgeBase] {
+        try await get("/api/kbs")
+    }
+
+    func docCatalog() async throws -> [KnowledgeDoc] {
+        try await get("/api/docs/catalog")
+    }
+
+    func knowledgeDoc(id: String) async throws -> KnowledgeDoc {
+        let trimmed = id.trimmed
+        guard trimmed.wholeMatch(of: #/[A-Za-z0-9_-]{1,128}/#) != nil else {
+            throw APIError.invalidConfiguration
+        }
+        return try await get("/api/docs/\(trimmed)")
+    }
+}

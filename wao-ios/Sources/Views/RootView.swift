@@ -100,6 +100,11 @@ struct RootView: View {
         .onChange(of: visible) { if visible == workspace.banner?.room { workspace.banner = nil } }
         .onChange(of: workspace.notificationRoom) { openRequestedChat() }
         .onChange(of: workspace.pendingChatJump) { openPendingChatJump() }
+        .onChange(of: workspace.pendingTodoJumpId) { _, todoId in
+            guard todoId != nil else { return }
+            tab = 3
+            workspace.pendingTodoJumpId = nil
+        }
         .onChange(of: workspace.editingNote) { openRequestedChat(); openPendingChatJump() }
         .onChange(of: workspace.inboxRevision) { receivedInbox() }
         .task(id: "\(phase == .active)-\(session.network.isOnline)") {

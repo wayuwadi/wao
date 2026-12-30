@@ -14,7 +14,9 @@ struct NotesView: View {
     @State private var deleteError: String?
     @State private var showingAiLookup = false
     @State private var showingWeReadStudy = false
+    @State private var showingKnowledgeBase = false
     @State private var showingVoiceRecordings = false
+    @State private var showingUnifiedSearch = false
     @State private var importingWeReadNoteID: String?
     @State private var weReadError: String?
 
@@ -67,9 +69,10 @@ struct NotesView: View {
                 .listRowBackground(Color.clear)
             }
             if search.isEmpty && tag == nil {
-                VoiceRecordingsEntryBar {
-                    showingVoiceRecordings = true
-                }
+                NotesDualEntryBar(
+                    onOpenKnowledgeBase: { showingKnowledgeBase = true },
+                    onOpenVoiceRecordings: { showingVoiceRecordings = true }
+                )
                 .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -201,8 +204,15 @@ struct NotesView: View {
         .navigationDestination(isPresented: $showingWeReadStudy) {
             WeReadStudyView()
         }
+        .navigationDestination(isPresented: $showingKnowledgeBase) {
+            KnowledgeBaseBrowserView()
+        }
         .navigationDestination(isPresented: $showingVoiceRecordings) {
             VoiceRecordingsListView()
+        }
+        .sheet(isPresented: $showingUnifiedSearch) {
+            UnifiedSearchSheet()
+                .preferredColorScheme(.light)
         }
         .sheet(item: $shareTarget) { target in
             NoteChatShareSheet(noteID: target.id) { notice = $0 }
@@ -246,6 +256,12 @@ struct NotesView: View {
                 if space.loadedNotes {
                     Text("\(space.notes.count) 条").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
+                Button {
+                    showingUnifiedSearch = true
+                } label: {
+                    Label("全局秒搜", systemImage: "magnifyingglass")
+                }
+                .accessibilityIdentifier("notesUnifiedSearch")
                 Button {
                     showingAiLookup = true
                 } label: {

@@ -2337,5 +2337,74 @@ final class WAOFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["autoEvolveStartButton"].waitForExistence(timeout: 5))
         app.terminate()
     }
+
+    // MARK: - Wave 4 Unified Search & Knowledge Base L2 Review Snapshots (4 Core 393pt Light-Mode PNGs)
+
+    func testWave4SearchAndKBSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_WAVE4_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch("-weread", account: fixtureAccount + "-wave4")
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+
+        // 1. Unified 7-Category Search with keyword highlighting
+        tap(app.buttons["openUnifiedSearch"])
+        let searchInput = app.textFields["unifiedSearchInput"]
+        XCTAssertTrue(searchInput.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["unifiedSearchCategory-all"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["unifiedSearchCategory-messages"].exists)
+        XCTAssertTrue(app.buttons["unifiedSearchCategory-todos"].exists)
+        XCTAssertTrue(app.buttons["unifiedSearchCategory-notes"].exists)
+        XCTAssertTrue(app.buttons["unifiedSearchCategory-kb"].exists)
+        tap(searchInput)
+        searchInput.typeText("书\n")
+        Thread.sleep(forTimeInterval: 0.55)
+        saveShot("01-unified-search-categories.png")
+
+        // Close Unified Search
+        tap(app.buttons["unifiedSearchCloseButton"])
+
+        // 2. Notes view with symmetric 📚 知识库 & 🎙 录音纪要 dual-entry bar + 5-tab bar intact
+        tap(app.tabBars.buttons["小记"])
+        let kbEntry = app.buttons["notesKnowledgeBaseEntry"]
+        XCTAssertTrue(kbEntry.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["notesVoiceRecordingsEntry"].exists)
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-notes-dual-entry-kb-voice.png")
+
+        // 3. Knowledge Base directory tree & document list browser
+        tap(kbEntry)
+        let firstDoc = app.buttons["kbDocRow-kb-doc-wave4-arch"]
+        XCTAssertTrue(firstDoc.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["kbFolder-f-arch"].exists)
+        XCTAssertTrue(app.buttons["kbFolder-f-release"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("03-kb-tree-browser.png")
+
+        // 4. Knowledge Base read-only Markdown reader + Copy / Send to WeRead actions
+        tap(firstDoc)
+        XCTAssertTrue(app.buttons["kbDocCopyButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["kbDocSendToWeReadButton"].exists)
+        Thread.sleep(forTimeInterval: 0.55)
+        saveShot("04-kb-doc-reader-markdown.png")
+
+        // Verify Copy & Send-to-WeRead actions work without error
+        tap(app.buttons["kbDocCopyButton"])
+        Thread.sleep(forTimeInterval: 0.3)
+        tap(app.buttons["kbDocSendToWeReadButton"])
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertFalse(app.descendants(matching: .any)["kbDocErrorBanner"].exists)
+
+        app.terminate()
+    }
 }
 #endif

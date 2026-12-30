@@ -1790,7 +1790,9 @@ final class FixtureProtocol: URLProtocol {
             ] as Object)
         case ("POST", "/api/weread/import-file"):
             let sourceId = json["sourceId"] as? String ?? ""
-            let matchedTitle = notes.first { ($0["id"] as? String) == sourceId }?["title"] as? String ?? "WAO 小记"
+            let matchedTitle = notes.first { ($0["id"] as? String) == sourceId }?["title"] as? String
+                ?? Self.knowledgeDocsFixture.first { ($0["id"] as? String) == sourceId }?["title"] as? String
+                ?? "WAO 文档"
             return (200, ["ok": true, "title": matchedTitle] as Object)
         case ("POST", "/api/weread/share-quote"):
             if (json["bookId"] as? String) == "book_secret" {
@@ -2223,8 +2225,11 @@ final class FixtureProtocol: URLProtocol {
             return (200, 42)
         case ("GET", "/api/tasks/t1"):
             return (200, ["title":"准备读书会", "status":"进行中", "due":"2026-12-19", "desc":"请每人准备一本书。"])
+        case ("GET", "/api/kbs"):
+            return (200, Self.knowledgeBasesFixture)
         case ("GET", "/api/docs/catalog"):
-            return (200, ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes)
+            let baseNotes = ProcessInfo.processInfo.arguments.contains("-illustratedNotes") ? [illustrated] + notes : notes
+            return (200, baseNotes + Self.knowledgeDocsCatalogFixture)
         case ("GET", "/api/docs/illustrated"): return (200, illustrated)
         case ("POST", "/api/lookup"):
             let text = (json["text"] as? String ?? "").trimmed
@@ -2424,6 +2429,16 @@ final class FixtureProtocol: URLProtocol {
             Self.autoEvolveRecent.removeAll { ($0["id"] as? String) == runId }
             Self.autoEvolveRecent.insert(current, at: 0)
             return (200, current)
+        }
+        if method == "GET",
+           let match = path.wholeMatch(of: #/^\/api\/docs\/([^\/]+)$/#) {
+            let docId = String(match.1)
+            if let found = Self.knowledgeDocsFixture.first(where: { ($0["id"] as? String) == docId }) {
+                return (200, found)
+            }
+            if let note = notes.first(where: { ($0["id"] as? String) == docId }) {
+                return (200, note)
+            }
         }
         if method == "GET",
            let match = path.wholeMatch(of: #/^\/api\/voice-recordings\/([^\/]+)$/#) {
@@ -3020,5 +3035,178 @@ final class FixtureProtocol: URLProtocol {
         }
     }
     #endif
+
+    // MARK: - Knowledge Base & Unified Search Fixtures (Wave 4)
+
+    private static let knowledgeBasesFixture: [Object] = [
+        [
+            "id": "kb-notes",
+            "name": "小记",
+            "icon": "note",
+            "color": "#4358D6",
+            "desc": "日常灵感与速记",
+            "notes": true,
+            "folders": [] as [Object],
+            "canCreateDoc": true
+        ] as Object,
+        [
+            "id": "kb-product",
+            "name": "产品与架构",
+            "icon": "book",
+            "color": "#4358D6",
+            "desc": "WAO 双端架构设计、发版护栏与自进化工程手记",
+            "notes": false,
+            "directoryOrder": ["folder:f-arch", "folder:f-release"],
+            "folders": [
+                [
+                    "id": "f-arch",
+                    "name": "架构设计",
+                    "docs": ["kb-doc-wave4-arch", "kb-doc-sync-protocol"]
+                ] as Object,
+                [
+                    "id": "f-release",
+                    "name": "发版与规范",
+                    "docs": ["kb-doc-ios-baseline"]
+                ] as Object
+            ] as [Object],
+            "canCreateDoc": true
+        ] as Object,
+        [
+            "id": "kb-reading",
+            "name": "读书与复盘",
+            "icon": "bookmark",
+            "color": "#1D5FA7",
+            "desc": "长期主义书评、读书会提纲与季度复盘沉淀",
+            "notes": false,
+            "directoryOrder": ["folder:f-reading-notes"],
+            "folders": [
+                [
+                    "id": "f-reading-notes",
+                    "name": "读书会与书评",
+                    "docs": ["kb-doc-reading-club"]
+                ] as Object
+            ] as [Object],
+            "canCreateDoc": true
+        ] as Object
+    ]
+
+    private static let knowledgeDocsFixture: [Object] = [
+        [
+            "id": "kb-doc-wave4-arch",
+            "title": "WAO 跨端统一秒搜与知识库轻查阅架构设计",
+            "author": "demo",
+            "created": "2026-12-28T10:20:00+08:00",
+            "updated": "2026-12-30T19:40:00+08:00",
+            "kbId": "kb-product",
+            "folderId": "f-arch",
+            "rev": 5,
+            "tags": ["架构", "秒搜", "iOS"],
+            "bodyLoaded": true,
+            "content": [
+                "markdown": """
+                # 统一秒搜与知识库轻查阅方案
+
+                为了让 iOS 端与 PC 端 `⌘K` 保持一致的检索直觉，Wave 4 将**消息、待办、小记、知识库、录音纪要、书摘**统一收口到同一套本地索引引擎中。
+
+                > [!TIP]
+                > 知识库与录音纪要并列收口在「小记」页顶，严格维持底部 5 Tab 栏清爽节奏，不引入第 6 个 Tab。
+
+                ## 核心设计原则
+
+                1. **零重型第三方 SDK**：使用原生 SwiftUI 与轻量 Markdown 解析器完成标题、列表、代码块与提示块排版。
+                2. **复用现网 REST 契约**：直接调用 `GET /api/kbs`、`GET /api/docs/catalog`、`GET /api/docs/{id}` 与 `POST /api/weread/import-file`。
+                3. **纯净浅色高对比度**：所有视图强制锁定 `.preferredColorScheme(.light)`，确保户外阅读清晰无眩光。
+
+                ## 检索分类与路由映射
+
+                - **消息**：匹配会话标题与最新预览，点击直达对应对话窗口。
+                - **知识库**：支持按目录树与文件夹展开查阅，并可一键复制或送到微信读书。
+                - **书摘**：复用微信读书书房缓存，屏蔽私密书目。
+
+                ```swift
+                let hits = UnifiedSearchEngine.search(query: "架构", corpus: corpus)
+                let counts = UnifiedSearchEngine.counts(for: hits)
+                ```
+
+                > 注意：未绑定微信读书账号时，点击「送到微信读书」会给出清晰引导，不会静默失败。
+                """
+            ] as Object
+        ] as Object,
+        [
+            "id": "kb-doc-sync-protocol",
+            "title": "移动端离线草稿与幂等同步协议说明",
+            "author": "demo",
+            "created": "2026-12-22T15:00:00+08:00",
+            "updated": "2026-12-29T16:15:00+08:00",
+            "kbId": "kb-product",
+            "folderId": "f-arch",
+            "rev": 3,
+            "tags": ["同步", "离线"],
+            "bodyLoaded": true,
+            "content": [
+                "markdown": """
+                # 离线优先与幂等重放
+
+                移动端在地铁与弱网环境下必须保证用户输入不丢失：
+
+                - 小记新建走 `PUT /api/docs/notes/{id}` 幂等写入。
+                - 待办变更附带操作版本号与请求 ID，断网恢复后按序补发。
+                """
+            ] as Object
+        ] as Object,
+        [
+            "id": "kb-doc-ios-baseline",
+            "title": "iOS 浅色基线与发版门禁核对清单",
+            "author": "demo",
+            "created": "2026-12-20T11:30:00+08:00",
+            "updated": "2026-12-30T11:05:00+08:00",
+            "kbId": "kb-product",
+            "folderId": "f-release",
+            "rev": 4,
+            "tags": ["规范", "发版"],
+            "bodyLoaded": true,
+            "content": [
+                "markdown": """
+                # iOS 视觉与工程硬基线
+
+                > [!IMPORTANT]
+                > 发版前必须确认 `UIUserInterfaceStyle = Light`、底部 5 Tab 栏及 `project.yml` 版本号未被意外改动。
+
+                1. `swift test --package-path wao-ios --no-parallel` 100% 通过。
+                2. Simulator `WAOTests` 与定向 `WAOUITests` 截图逐张目视核验。
+                """
+            ] as Object
+        ] as Object,
+        [
+            "id": "kb-doc-reading-club",
+            "title": "2026 冬季读书会：精要主义与专注架构复盘",
+            "author": "demo",
+            "created": "2026-12-18T20:10:00+08:00",
+            "updated": "2026-12-29T21:30:00+08:00",
+            "kbId": "kb-reading",
+            "folderId": "f-reading-notes",
+            "rev": 2,
+            "tags": ["读书", "复盘"],
+            "bodyLoaded": true,
+            "content": [
+                "markdown": """
+                # 冬季读书会提纲
+
+                本次读书会围绕「减少界面噪音、保持深度工作节奏」展开讨论。
+
+                - 每个人准备一本书的 3 条核心划线，可直接通过微信读书金句卡分享到群聊。
+                - 读书笔记同步沉淀在知识库，方便后续统一秒搜回顾。
+                """
+            ] as Object
+        ] as Object
+    ]
+
+    private static var knowledgeDocsCatalogFixture: [Object] {
+        knowledgeDocsFixture.map { doc in
+            var copy = doc
+            copy["bodyLoaded"] = true
+            return copy
+        }
+    }
 }
 #endif

@@ -914,9 +914,26 @@ private struct WeReadAlbumRow: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(WeReadPalette.accent)
                         .frame(width: 32, height: 32)
+                        .background(WeReadPalette.accentSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(WeReadPalette.accentBorder, lineWidth: 0.75)
+                        )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("在微信读书中打开有声书")
+                .accessibilityIdentifier("wereadAlbumExternal-\(album.id)")
+            } else {
+                Text("仅书架")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(WeReadPalette.mutedInk)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(WeReadPalette.chipFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(WeReadPalette.cardBorder, lineWidth: 0.75))
+                    .fixedSize()
+                    .accessibilityLabel("仅在微信读书书架展示，暂不支持外部跳转")
+                    .accessibilityIdentifier("wereadAlbumShelfOnly-\(album.id)")
             }
         }
         .padding(.horizontal, 14)

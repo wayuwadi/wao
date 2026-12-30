@@ -621,4 +621,39 @@ enum AutoEvolvePresentation {
         }
         return error.localizedDescription
     }
+
+    /// 统一战报要点中的半角括号为中文全角括号 `（…）`，避免中英标点混排。
+    static func normalizeChineseParentheses(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: " (", with: "（")
+            .replacingOccurrences(of: "(", with: "（")
+            .replacingOccurrences(of: ")", with: "）")
+    }
+
+    /// 解析并规范化已停止/已完成战报要点列表（供视图渲染与单元测试共用）。
+    static func formattedSummaryLines(for run: AutoEvolveRun) -> [String] {
+        if let raw = run.summaryMarkdown?.trimmed, !raw.isEmpty {
+            let cleaned = raw
+                .components(separatedBy: .newlines)
+                .map { line -> String in
+                    var s = line.trimmed
+                    while s.hasPrefix("#") { s = String(s.dropFirst()).trimmed }
+                    if s.hasPrefix("- ") || s.hasPrefix("* ") { s = String(s.dropFirst(2)).trimmed }
+                    s = s.replacingOccurrences(of: "**", with: "")
+                    s = s.replacingOccurrences(of: "`", with: "")
+                    return normalizeChineseParentheses(s)
+                }
+                .filter { !$0.isEmpty && $0 != "WAO 自进化收口战报" }
+            if !cleaned.isEmpty { return cleaned }
+        }
+        var fallback = [
+            "状态：\(run.status.label)\(run.stopReason.map { "（\(formatStopReason($0))）" } ?? "")",
+            "范围：\(run.scope.label) · 完成 \(run.currentRound)/\(run.maxRounds) 轮",
+            "已交付 PR：\(run.deliveredPrs.count) 个"
+        ]
+        if let focus = run.focusPrompt?.trimmed, !focus.isEmpty {
+            fallback.append("本次焦点：\(focus)")
+        }
+        return fallback.map(normalizeChineseParentheses)
+    }
 }
