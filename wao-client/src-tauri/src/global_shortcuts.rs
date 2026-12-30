@@ -442,11 +442,173 @@ pub(super) fn decide_chat_shortcut_toggle(ctx: ChatToggleContext) -> ChatToggleA
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ShortcutConflictNotice {
+    pub(super) module: String,
+    pub(super) label: String,
+    pub(super) shortcut: String,
+    pub(super) display_shortcut: String,
+    pub(super) reason: String,
+    pub(super) suggestion: String,
+    pub(super) message: String,
+}
+
+pub(super) fn format_shortcut_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<&str> = trimmed
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    let has_shift = parts
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("shift"));
+    for part in parts {
+        let lower = part.to_ascii_lowercase();
+        let token = match lower.as_str() {
+            "commandorcontrol" | "cmdorctrl" | "command" | "cmd" | "super" | "meta" => {
+                "⌘".to_owned()
+            }
+            "control" | "ctrl" => "⌃".to_owned(),
+            "alt" | "option" => "⌥".to_owned(),
+            "shift" => "⇧".to_owned(),
+            "slash" | "/" | "?" => {
+                if has_shift {
+                    "?".to_owned()
+                } else {
+                    "/".to_owned()
+                }
+            }
+            _ => part.to_ascii_uppercase(),
+        };
+        out.push(token);
+    }
+    out.join(" ")
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn build_os_conflict_notice(
+    module: QuickOpenModule,
+    shortcut: &str,
+    raw_error: &str,
+) -> ShortcutConflictNotice {
+    let display = format_shortcut_display(shortcut);
+    let key_tag = if display.is_empty() {
+        shortcut.trim().to_owned()
+    } else {
+        display.clone()
+    };
+    let lower_err = raw_error.to_ascii_lowercase();
+    let is_invalid = lower_err.contains("invalid")
+        || lower_err.contains("parse")
+        || raw_error.contains("格式");
+    let is_occupied = !is_invalid
+        && (lower_err.contains("already")
+            || lower_err.contains("occupied")
+            || lower_err.contains("in use")
+            || lower_err.contains("busy")
+            || lower_err.contains("hotkey")
+            || lower_err.contains("conflict")
+            || raw_error.contains("占用")
+            || raw_error.contains("冲突")
+            || raw_error.contains("已注册"));
+
+    let (reason, suggestion) = if is_invalid {
+        (
+            "快捷键组合格式无效或不受系统支持".to_owned(),
+            "请改用包含 ⌘ / ⌥ / ⌃ 的组合键，或点击「恢复全部默认快捷键」".to_owned(),
+        )
+    } else if is_occupied {
+        (
+            "该快捷键已被系统或其他应用占用".to_owned(),
+            "请退出占用该快捷键的应用后重试、在设置中更换其他组合键，或点击「恢复全部默认快捷键」"
+                .to_owned(),
+        )
+    } else {
+        let detail = raw_error.trim();
+        let reason = if detail.is_empty() {
+            "系统全局快捷键注册失败，可能与系统或其他应用冲突".to_owned()
+        } else {
+            format!("系统全局快捷键注册失败（{detail}）")
+        };
+        (
+            reason,
+            "请检查是否与其他应用快捷键冲突，更换组合键或点击「恢复全部默认快捷键」".to_owned(),
+        )
+    };
+
+    let message = if key_tag.is_empty() {
+        format!("「{}」快捷键冲突：{}。建议：{}", module.label(), reason, suggestion)
+    } else {
+        format!(
+            "「{}」快捷键（{key_tag}）注册冲突：{}。建议：{}",
+            module.label(),
+            reason,
+            suggestion
+        )
+    };
+
+    ShortcutConflictNotice {
+        module: module.as_id().to_owned(),
+        label: module.label().to_owned(),
+        shortcut: shortcut.trim().to_owned(),
+        display_shortcut: display,
+        reason,
+        suggestion,
+        message,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn build_duplicate_conflict_notice(
+    module: QuickOpenModule,
+    other_label: &str,
+    shortcut: &str,
+) -> ShortcutConflictNotice {
+    let display = format_shortcut_display(shortcut);
+    let key_tag = if display.is_empty() {
+        shortcut.trim().to_owned()
+    } else {
+        display.clone()
+    };
+    let reason = format!("与「{other_label}」使用了相同的快捷键");
+    let suggestion =
+        "请为其中一项更换其他组合键，或点击「恢复全部默认快捷键」".to_owned();
+    let message = if key_tag.is_empty() {
+        format!("「{}」快捷键冲突：{}。建议：{}", module.label(), reason, suggestion)
+    } else {
+        format!(
+            "「{}」快捷键（{key_tag}）冲突：{}。建议：{}",
+            module.label(),
+            reason,
+            suggestion
+        )
+    };
+    ShortcutConflictNotice {
+        module: module.as_id().to_owned(),
+        label: module.label().to_owned(),
+        shortcut: shortcut.trim().to_owned(),
+        display_shortcut: display,
+        reason,
+        suggestion,
+        message,
+    }
+}
+
 pub(super) struct GlobalShortcutState {
     config: RwLock<QuickOpenShortcutConfig>,
     in_app: RwLock<InAppShortcutConfig>,
     active_main_module: RwLock<Option<QuickOpenModule>>,
     last_hidden_chat_surface: RwLock<Option<ChatSurface>>,
+    conflicts: RwLock<BTreeMap<QuickOpenModule, ShortcutConflictNotice>>,
     recording_paused: AtomicBool,
 }
 
@@ -457,6 +619,7 @@ impl Default for GlobalShortcutState {
             in_app: RwLock::new(InAppShortcutConfig::default()),
             active_main_module: RwLock::new(None),
             last_hidden_chat_surface: RwLock::new(None),
+            conflicts: RwLock::new(BTreeMap::new()),
             recording_paused: AtomicBool::new(false),
         }
     }
@@ -510,7 +673,47 @@ impl GlobalShortcutState {
         if chat_floating_changed {
             self.set_last_hidden_chat_surface(None);
         }
+        self.clear_conflicts();
         Ok(())
+    }
+
+    pub(super) fn clear_conflicts(&self) {
+        if let Ok(mut guard) = self.conflicts.write() {
+            guard.clear();
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn set_conflicts(&self, conflicts: BTreeMap<QuickOpenModule, ShortcutConflictNotice>) {
+        if let Ok(mut guard) = self.conflicts.write() {
+            *guard = conflicts;
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn conflicts_snapshot(&self) -> Vec<ShortcutConflictNotice> {
+        self.conflicts
+            .read()
+            .map(|guard| guard.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// One-click reset to defaults: restores all quick-open & in-app bindings,
+    /// clears stale conflict notices, resets recording pause, and clears transient chat surface state
+    /// so shortcuts can never remain stuck in an invalid or paused state.
+    pub(super) fn reset_to_defaults(&self) -> (QuickOpenShortcutConfig, InAppShortcutConfig) {
+        let default_config = QuickOpenShortcutConfig::default();
+        let default_in_app = InAppShortcutConfig::default();
+        if let Ok(mut guard) = self.config.write() {
+            *guard = default_config.clone();
+        }
+        if let Ok(mut guard) = self.in_app.write() {
+            *guard = default_in_app.clone();
+        }
+        self.set_last_hidden_chat_surface(None);
+        self.set_recording_paused(false);
+        self.clear_conflicts();
+        (default_config, default_in_app)
     }
 
     pub(super) fn active_main_module(&self) -> Option<QuickOpenModule> {
@@ -821,11 +1024,13 @@ pub(super) trait ShortcutRegistrar {
 pub(super) struct RegistrationReport {
     pub(super) registered: Vec<(QuickOpenModule, String)>,
     pub(super) errors: BTreeMap<QuickOpenModule, String>,
+    pub(super) conflicts: BTreeMap<QuickOpenModule, ShortcutConflictNotice>,
 }
 
-/// Applies the 7 quick-open shortcuts via the provided registrar.
+/// Applies the quick-open shortcuts via the provided registrar.
 /// - Detects duplicates before touching existing OS registrations.
-/// - On OS-level registration failure for one key, records the error and continues registering all other keys.
+/// - On OS-level registration failure for one key, records a structured Chinese conflict notice
+///   and continues registering all other keys.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn apply_quick_open_registration<R: ShortcutRegistrar>(
     registrar: &mut R,
@@ -846,10 +1051,8 @@ pub(super) fn apply_quick_open_registration<R: ShortcutRegistrar>(
         let bind = canonical_binding_id(&shortcut);
         if !bind.is_empty() {
             if let Some(existing) = owners.insert(bind, module.label().to_owned()) {
-                return Err(format!(
-                    "「{existing}」与「{}」快捷键冲突，未应用更改",
-                    module.label()
-                ));
+                let notice = build_duplicate_conflict_notice(module, &existing, &shortcut);
+                return Err(notice.message);
             }
         }
         validated.push((module, shortcut));
@@ -861,25 +1064,24 @@ pub(super) fn apply_quick_open_registration<R: ShortcutRegistrar>(
         return Ok(report);
     }
 
-    let mut bound = HashSet::new();
+    let mut bound: HashMap<String, QuickOpenModule> = HashMap::new();
     for (module, shortcut) in validated {
         if shortcut.is_empty() {
             continue;
         }
         let bind = canonical_binding_id(&shortcut);
-        if !bound.insert(bind) {
-            report
-                .errors
-                .insert(module, format!("{}快捷键重复", module.label()));
+        if let Some(prev) = bound.insert(bind, module) {
+            let notice = build_duplicate_conflict_notice(module, prev.label(), &shortcut);
+            report.errors.insert(module, notice.message.clone());
+            report.conflicts.insert(module, notice);
             continue;
         }
         match registrar.register(&shortcut, module) {
             Ok(()) => report.registered.push((module, shortcut)),
             Err(err) => {
-                report.errors.insert(
-                    module,
-                    format!("{}快捷键（{shortcut}）注册失败：{err}", module.label()),
-                );
+                let notice = build_os_conflict_notice(module, &shortcut, &err);
+                report.errors.insert(module, notice.message.clone());
+                report.conflicts.insert(module, notice);
             }
         }
     }
@@ -1883,5 +2085,65 @@ mod tests {
         assert!(!snap.is_floating(QuickOpenModule::Home));
         assert!(!snap.is_floating(QuickOpenModule::Reading));
         assert_eq!(state.in_app_snapshot().chat_latest, "CommandOrControl+Alt+0");
+    }
+
+    #[test]
+    fn os_conflict_produces_structured_chinese_notice_and_reset_clears_stuck_state() {
+        assert_eq!(format_shortcut_display("CommandOrControl+Shift+C"), "⌘ ⇧ C");
+        assert_eq!(
+            format_shortcut_display("CommandOrControl+Shift+Slash"),
+            "⌘ ⇧ ?"
+        );
+        assert_eq!(format_shortcut_display("Alt+F4"), "⌥ F4");
+
+        let cfg = QuickOpenShortcutConfig::default();
+        let mut registrar = MockRegistrar::default();
+        registrar.fail_keys.insert("CommandOrControl+Shift+C".into());
+
+        let report = apply_quick_open_registration(&mut registrar, &cfg, &[], false).unwrap();
+        let notice = report
+            .conflicts
+            .get(&QuickOpenModule::Lookup)
+            .expect("lookup OS conflict notice must be recorded");
+        assert_eq!(notice.module, "lookup");
+        assert_eq!(notice.label, "查词");
+        assert_eq!(notice.display_shortcut, "⌘ ⇧ C");
+        assert!(notice.reason.contains("占用"));
+        assert!(notice.suggestion.contains("恢复全部默认快捷键"));
+        assert!(notice.message.contains("⌘ ⇧ C"));
+        assert!(notice.message.contains("查词"));
+        assert_eq!(
+            report.errors.get(&QuickOpenModule::Lookup),
+            Some(&notice.message)
+        );
+
+        // Simulate conflicted + paused + customized state, then one-click reset to defaults.
+        let state = GlobalShortcutState::default();
+        state
+            .update_from_value(&json!({
+                "items": {
+                    "lookup": { "shortcut": "", "floating": false }
+                },
+                "inApp": {
+                    "chat_latest": "CommandOrControl+Alt+9"
+                }
+            }))
+            .unwrap();
+        state.set_recording_paused(true);
+        state.set_last_hidden_chat_surface(Some(ChatSurface::DetachedWindow));
+        state.set_conflicts(report.conflicts.clone());
+        assert_eq!(state.conflicts_snapshot().len(), 1);
+        assert!(state.is_recording_paused());
+
+        let (reset_cfg, reset_in_app) = state.reset_to_defaults();
+        assert_eq!(reset_cfg, QuickOpenShortcutConfig::default());
+        assert_eq!(reset_in_app, InAppShortcutConfig::default());
+        assert!(!state.is_recording_paused());
+        assert!(state.conflicts_snapshot().is_empty());
+        assert_eq!(state.last_hidden_chat_surface(), None);
+        assert_eq!(
+            state.snapshot().get(QuickOpenModule::Lookup).shortcut,
+            "CommandOrControl+Shift+C"
+        );
     }
 }

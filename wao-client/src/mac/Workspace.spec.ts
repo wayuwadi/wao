@@ -2948,3 +2948,135 @@ it("weread-reader-v1: 主窗口挂载 window.waoWeReadReader、转发同步笔�
   }
   expect(window.waoWeReadReader).toBeUndefined();
 });
+
+it("wave5: 托盘「全局搜索（⌘K）」与「今日复盘」安全聚焦主窗、派发兼容事件并在未解锁或无监听时静默降级", async () => {
+  native.mockReturnValue(true);
+  const tauriListeners = new Map<string, (event: { payload: unknown }) => void>();
+  const { listen } = await import("@tauri-apps/api/event");
+  vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+    tauriListeners.set(eventName, cb as (event: { payload: unknown }) => void);
+    return () => {
+      tauriListeners.delete(eventName);
+    };
+  });
+
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: remote,
+    metadata: { currentWindow: { label: "main" } },
+  });
+
+  const nativeActions: string[] = [];
+  remote.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "workspace_snapshot") return new TextEncoder().encode("[]").buffer;
+    if (cmd === "workspace") {
+      const action = String(args?.action || "");
+      nativeActions.push(action);
+      if (action === "open") {
+        return {
+          profile: "local",
+          name: "测试空间",
+          online: false,
+          canConnect: false,
+        };
+      }
+      if (
+        action === "rows" ||
+        action === "preferences" ||
+        action === "task_drafts" ||
+        action === "domain_cache_list" ||
+        action === "outbox_list"
+      ) {
+        return action === "preferences" ? {} : [];
+      }
+      if (action === "quick_shortcut_reset_defaults") {
+        return { ok: true, inApp: { chat_latest: "CommandOrControl+0" } };
+      }
+    }
+    return null;
+  });
+
+  const searchEvents: Event[] = [];
+  const reviewEvents: unknown[] = [];
+  const quickEvents: unknown[] = [];
+  const keydownKs: KeyboardEvent[] = [];
+
+  const onSearch = (e: Event) => {
+    searchEvents.push(e);
+  };
+  const onReview = (e: Event) => {
+    reviewEvents.push((e as CustomEvent).detail);
+  };
+  const onQuick = (e: Event) => {
+    quickEvents.push((e as CustomEvent).detail);
+  };
+  const onKeydown = (e: KeyboardEvent) => {
+    if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
+      keydownKs.push(e);
+    }
+  };
+
+  window.addEventListener("wao-open-global-search", onSearch);
+  window.addEventListener("wao-open-daily-review", onReview);
+  window.addEventListener("wao-local-quick", onQuick);
+  window.addEventListener("keydown", onKeydown);
+
+  const view = mount(Workspace);
+  try {
+    await flushPromises();
+    const host = view.vm as unknown as {
+      open: (args: object) => Promise<void>;
+      resetAllShortcuts: () => Promise<void>;
+    };
+
+    // 1. 未解锁时触发托盘直达项：仅安全聚焦主窗，不派发业务事件
+    tauriListeners.get("quick")?.({ payload: "global-search" });
+    tauriListeners.get("quick")?.({ payload: "daily-review" });
+    await flushPromises();
+    expect(searchEvents).toHaveLength(0);
+    expect(reviewEvents).toHaveLength(0);
+    expect(keydownKs).toHaveLength(0);
+
+    // 2. 解锁后触发「全局搜索（⌘K）」：派发 wao-open-global-search、wao-local-quick 与兼容 ⌘K keydown
+    await host.open({ profile: "local" });
+    await flushPromises();
+
+    tauriListeners.get("quick")?.({ payload: "global-search" });
+    await flushPromises();
+    expect(searchEvents).toHaveLength(1);
+    expect(quickEvents.at(-1)).toEqual({ kind: "global-search" });
+    expect(keydownKs).toHaveLength(1);
+
+    // 3. 触发「今日复盘」：派发 wao-open-daily-review 与 wao-local-quick
+    tauriListeners.get("quick")?.({ payload: "daily-review" });
+    await flushPromises();
+    expect(reviewEvents).toEqual([{ route: "/workday-rhythm", section: "today-review" }]);
+    expect(quickEvents.at(-1)).toEqual({
+      kind: "daily-review",
+      route: "/workday-rhythm",
+      floating: false,
+    });
+
+    // 4. 移除全部前端监听后再次触发：静默降级无报错
+    window.removeEventListener("wao-open-global-search", onSearch);
+    window.removeEventListener("wao-open-daily-review", onReview);
+    window.removeEventListener("wao-local-quick", onQuick);
+    window.removeEventListener("keydown", onKeydown);
+    expect(() => {
+      tauriListeners.get("quick")?.({ payload: "global-search" });
+      tauriListeners.get("quick")?.({ payload: "daily-review" });
+    }).not.toThrow();
+    await flushPromises();
+
+    // 5. 一键恢复全部默认快捷键调用原生 quick_shortcut_reset_defaults
+    await host.resetAllShortcuts();
+    await flushPromises();
+    expect(nativeActions).toContain("quick_shortcut_reset_defaults");
+  } finally {
+    window.removeEventListener("wao-open-global-search", onSearch);
+    window.removeEventListener("wao-open-daily-review", onReview);
+    window.removeEventListener("wao-local-quick", onQuick);
+    window.removeEventListener("keydown", onKeydown);
+    vi.unstubAllGlobals();
+    view.unmount();
+  }
+});

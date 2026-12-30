@@ -32,6 +32,63 @@ pub(crate) const STATUS_FAILED: &str = "FAILED";
 
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DEDUPE_ENTRIES: usize = 256;
+const MAX_TRACKED_RUNS: usize = 128;
+const MAX_SSE_DATA_LINES: usize = 64;
+const MAX_SSE_DATA_BYTES: usize = 64 * 1024;
+
+/// 有界 FIFO 去重集合：严格限制内存占用，防止桌面端长时运行（休眠/断网重连）导致集合无界增长。
+#[derive(Debug, Clone)]
+pub(crate) struct BoundedDedupeSet<T> {
+    set: HashSet<T>,
+    order: VecDeque<T>,
+    max_entries: usize,
+}
+
+impl<T: Eq + std::hash::Hash + Clone> BoundedDedupeSet<T> {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        let cap = max_entries.max(1);
+        Self {
+            set: HashSet::with_capacity(cap.min(64)),
+            order: VecDeque::with_capacity(cap.min(64)),
+            max_entries: cap,
+        }
+    }
+
+    /// 插入元素；若已存在返回 `false`，若为新元素则插入并在超容时淘汰最早元素，返回 `true`。
+    pub(crate) fn insert(&mut self, item: T) -> bool {
+        if !self.set.insert(item.clone()) {
+            return false;
+        }
+        self.order.push_back(item);
+        while self.set.len() > self.max_entries {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn contains(&self, item: &T) -> bool {
+        self.set.contains(item)
+    }
+
+    pub(crate) fn remove(&mut self, item: &T) -> bool {
+        if !self.set.remove(item) {
+            return false;
+        }
+        if let Some(pos) = self.order.iter().position(|existing| existing == item) {
+            self.order.remove(pos);
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.set.len()
+    }
+}
 
 /// 公司项目 / 非个人域关键词黑名单（命中即硬拦截，即使名称同时包含个人关键词）。
 const COMPANY_BOT_DENY_KEYWORDS: &[&str] = &[
@@ -185,9 +242,18 @@ pub(crate) struct SseFrame {
 pub(crate) struct SseEventParser {
     current_event: String,
     data_lines: Vec<String>,
+    data_bytes: usize,
+    overflowed: bool,
 }
 
 impl SseEventParser {
+    pub(crate) fn reset(&mut self) {
+        self.current_event.clear();
+        self.data_lines.clear();
+        self.data_bytes = 0;
+        self.overflowed = false;
+    }
+
     pub(crate) fn push_line(&mut self, raw_line: &str) -> Option<SseFrame> {
         let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
         if line.is_empty() {
@@ -197,20 +263,36 @@ impl SseEventParser {
             return None;
         }
         if let Some(rest) = line.strip_prefix("event:") {
-            self.current_event = rest.trim().to_owned();
+            self.current_event = rest.trim().chars().take(128).collect();
         } else if let Some(rest) = line.strip_prefix("data:") {
+            if self.overflowed {
+                return None;
+            }
             let value = rest.strip_prefix(' ').unwrap_or(rest);
+            let next_bytes = self.data_bytes.saturating_add(value.len());
+            if self.data_lines.len() >= MAX_SSE_DATA_LINES || next_bytes > MAX_SSE_DATA_BYTES {
+                self.overflowed = true;
+                self.data_lines.clear();
+                self.data_bytes = 0;
+                return None;
+            }
+            self.data_bytes = next_bytes;
             self.data_lines.push(value.to_owned());
         }
         None
     }
 
     pub(crate) fn flush(&mut self) -> Option<SseFrame> {
+        if self.overflowed {
+            self.reset();
+            return None;
+        }
         if self.current_event.is_empty() && self.data_lines.is_empty() {
             return None;
         }
         let event = std::mem::take(&mut self.current_event);
         let data = std::mem::take(&mut self.data_lines).join("\n");
+        self.data_bytes = 0;
         Some(SseFrame { event, data })
     }
 }
@@ -259,15 +341,25 @@ impl SharedAutoEvolveState {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct AutoEvolveRelayState {
-    seen_events: HashSet<(String, String, i32)>,
-    seen_order: VecDeque<(String, String, i32)>,
-    dispatched_rounds: HashSet<(String, i32)>,
-    dispatched_order: VecDeque<(String, i32)>,
-    pending_runs: HashSet<String>,
-    braked_runs: HashSet<String>,
+    seen_events: BoundedDedupeSet<(String, String, i32)>,
+    dispatched_rounds: BoundedDedupeSet<(String, i32)>,
+    pending_runs: BoundedDedupeSet<String>,
+    braked_runs: BoundedDedupeSet<String>,
     active_snapshot: AutoEvolveTraySnapshot,
+}
+
+impl Default for AutoEvolveRelayState {
+    fn default() -> Self {
+        Self {
+            seen_events: BoundedDedupeSet::new(MAX_DEDUPE_ENTRIES),
+            dispatched_rounds: BoundedDedupeSet::new(MAX_DEDUPE_ENTRIES),
+            pending_runs: BoundedDedupeSet::new(MAX_TRACKED_RUNS),
+            braked_runs: BoundedDedupeSet::new(MAX_TRACKED_RUNS),
+            active_snapshot: AutoEvolveTraySnapshot::default(),
+        }
+    }
 }
 
 impl AutoEvolveRelayState {
@@ -409,38 +501,23 @@ impl AutoEvolveRelayState {
     }
 
     fn insert_seen_event(&mut self, key: (String, String, i32)) -> bool {
-        if !self.seen_events.insert(key.clone()) {
-            return false;
-        }
-        self.seen_order.push_back(key);
-        while self.seen_order.len() > MAX_DEDUPE_ENTRIES {
-            if let Some(oldest) = self.seen_order.pop_front() {
-                self.seen_events.remove(&oldest);
-            }
-        }
-        true
+        self.seen_events.insert(key)
     }
 
     pub(crate) fn mark_round_dispatched(&mut self, run_id: &str, round: i32) -> bool {
-        let key = (run_id.trim().to_owned(), round);
-        if !self.dispatched_rounds.insert(key.clone()) {
-            return false;
-        }
-        self.dispatched_order.push_back(key);
-        while self.dispatched_order.len() > MAX_DEDUPE_ENTRIES {
-            if let Some(oldest) = self.dispatched_order.pop_front() {
-                self.dispatched_rounds.remove(&oldest);
-            }
-        }
-        true
+        self.dispatched_rounds
+            .insert((run_id.trim().to_owned(), round))
     }
 
     pub(crate) fn record_pending_run(&mut self, run_id: &str) {
-        self.pending_runs.insert(run_id.trim().to_owned());
+        let clean = run_id.trim();
+        if !clean.is_empty() {
+            self.pending_runs.insert(clean.to_owned());
+        }
     }
 
     pub(crate) fn clear_pending_run(&mut self, run_id: &str) -> bool {
-        self.pending_runs.remove(run_id.trim())
+        self.pending_runs.remove(&run_id.trim().to_owned())
     }
 
     pub(crate) fn brake_run(&mut self, run_id: &str) -> bool {
@@ -459,12 +536,12 @@ impl AutoEvolveRelayState {
     }
 
     pub(crate) fn is_run_braked(&self, run_id: &str) -> bool {
-        self.braked_runs.contains(run_id.trim())
+        self.braked_runs.contains(&run_id.trim().to_owned())
     }
 
     #[cfg(test)]
     pub(crate) fn has_pending_run(&self, run_id: &str) -> bool {
-        self.pending_runs.contains(run_id.trim())
+        self.pending_runs.contains(&run_id.trim().to_owned())
     }
 }
 
@@ -1774,5 +1851,73 @@ mod tests {
             }
         );
         assert!(state.lock().unwrap().is_run_braked("run-stop-offline"));
+    }
+
+    #[test]
+    fn bounded_dedupe_sets_evict_oldest_entries_and_cap_memory_across_long_uptime() {
+        let mut state = AutoEvolveRelayState::default();
+
+        // 1. seen_events 超过 MAX_DEDUPE_ENTRIES 时按 FIFO 淘汰最早条目
+        for i in 0..(MAX_DEDUPE_ENTRIES + 40) {
+            let payload = format!(
+                r#"{{"runId":"run-evict-{i}","status":"RUNNING","currentRound":1,"maxRounds":5}}"#
+            );
+            let outcome = state.handle_sse_updated_json(&payload);
+            assert!(matches!(outcome, SseHandleOutcome::AcceptedRunning { .. }));
+        }
+        assert_eq!(state.seen_events.len(), MAX_DEDUPE_ENTRIES);
+        // 最早的 run-evict-0 已被淘汰，重放不会误判为重复；最新的仍在集合中去重
+        assert!(matches!(
+            state.handle_sse_updated_json(
+                r#"{"runId":"run-evict-0","status":"RUNNING","currentRound":1}"#
+            ),
+            SseHandleOutcome::AcceptedRunning { .. }
+        ));
+        let newest_idx = MAX_DEDUPE_ENTRIES + 39;
+        let newest_payload = format!(
+            r#"{{"runId":"run-evict-{newest_idx}","status":"RUNNING","currentRound":1}}"#
+        );
+        assert_eq!(
+            state.handle_sse_updated_json(&newest_payload),
+            SseHandleOutcome::Duplicate
+        );
+
+        // 2. braked_runs 与 pending_runs 同样受 MAX_TRACKED_RUNS 有界约束
+        for i in 0..(MAX_TRACKED_RUNS + 25) {
+            let id = format!("run-cap-{i}");
+            state.record_pending_run(&id);
+            state.brake_run(&id);
+        }
+        assert_eq!(state.braked_runs.len(), MAX_TRACKED_RUNS);
+        assert_eq!(state.pending_runs.len(), 0);
+        assert!(!state.is_run_braked("run-cap-0"));
+        assert!(state.is_run_braked(&format!("run-cap-{}", MAX_TRACKED_RUNS + 24)));
+
+        // 3. dispatched_rounds 超过上限时严格有界淘汰
+        for round in 0..(MAX_DEDUPE_ENTRIES as i32 + 10) {
+            assert!(state.mark_round_dispatched("run-rounds", round));
+        }
+        assert_eq!(state.dispatched_rounds.len(), MAX_DEDUPE_ENTRIES);
+    }
+
+    #[test]
+    fn sse_parser_drops_oversized_malformed_frame_and_recovers_for_next_frame() {
+        let mut parser = SseEventParser::default();
+        assert!(parser.push_line("event: auto_evolve_updated\n").is_none());
+        let big_line = format!("data: {}\n", "x".repeat(2048));
+        for _ in 0..(MAX_SSE_DATA_LINES + 5) {
+            assert!(parser.push_line(&big_line).is_none());
+        }
+        // 超限帧在 flush 时安全丢弃，不 panic、不泄漏内存
+        assert!(parser.push_line("\n").is_none());
+
+        // 后续正常帧继续正确解析
+        assert!(parser.push_line("event: auto_evolve_updated\n").is_none());
+        assert!(parser
+            .push_line(r#"data: {"runId":"run-recover","status":"RUNNING","currentRound":1}"#)
+            .is_none());
+        let recovered = parser.push_line("\n").expect("valid frame after drop");
+        assert_eq!(recovered.event, SSE_EVENT_AUTO_EVOLVE_UPDATED);
+        assert!(recovered.data.contains("run-recover"));
     }
 }

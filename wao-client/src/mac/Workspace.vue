@@ -15,8 +15,10 @@ import {
   commands,
   readShortcuts,
   applyShortcuts,
+  applyShortcutsDetailed,
   applyQuickOpenShortcutConfig,
   resetQuickOpenShortcutConfig,
+  resetAllShortcutsToDefault,
   readQuickOpenShortcutConfig,
   readQuickOpenShortcutStates,
   getExtraOccupiedShortcuts,
@@ -35,6 +37,7 @@ import {
   resetDesktopCustomShortcuts,
   type DesktopCustomShortcutId,
   type InAppShortcutId,
+  type ShortcutConflictDetail,
 } from "./shortcuts";
 import {
   getQuickOpenDefinition,
@@ -240,6 +243,7 @@ const recovery = ref(""),
 const backupStatus = ref("");
 const shortcutKeys = ref(readShortcuts());
 const shortcutStatus = ref("");
+const shortcutConflicts = ref<ShortcutConflictDetail[]>([]);
 const inAppShortcuts = ref(readInAppShortcutConfig());
 const inAppShortcutStatus = ref("");
 const bindingKeys = ref(false);
@@ -2127,6 +2131,66 @@ async function quick(kind: string, options?: { fromGlobalShortcut?: boolean }) {
     void wereadReaderBridge.toggleBossHide().catch(() => {});
     return;
   }
+  if (kind === "global-search") {
+    if (updating.value) return;
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (updating.value || !session.value) return;
+    closeSettingsDialogIfIdle();
+    try {
+      const openEvt = new CustomEvent("wao-open-global-search", { cancelable: true });
+      const handledByCustomListener = !window.dispatchEvent(openEvt);
+      window.dispatchEvent(
+        new CustomEvent("wao-local-quick", { detail: { kind: "global-search" } }),
+      );
+      if (!handledByCustomListener && typeof KeyboardEvent !== "undefined") {
+        const searchAlreadyOpen =
+          typeof document !== "undefined" &&
+          Boolean(document.querySelector('[aria-label="搜索功能与内容"], .search-bar input'));
+        if (!searchAlreadyOpen) {
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "k",
+              code: "KeyK",
+              metaKey: !windows,
+              ctrlKey: windows,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }
+      }
+    } catch {
+      /* 静默降级：未挂载前端监听时不抛错 */
+    }
+    return;
+  }
+  if (kind === "daily-review") {
+    if (updating.value) return;
+    const w = getCurrentWindow();
+    await w.show();
+    await w.unminimize();
+    await w.setFocus();
+    if (updating.value || !session.value) return;
+    closeSettingsDialogIfIdle();
+    try {
+      window.dispatchEvent(
+        new CustomEvent("wao-open-daily-review", {
+          detail: { route: "/workday-rhythm", section: "today-review" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("wao-local-quick", {
+          detail: { kind: "daily-review", route: "/workday-rhythm", floating: false },
+        }),
+      );
+    } catch {
+      /* 静默降级：未挂载前端监听时不抛错 */
+    }
+    return;
+  }
   if (kind === "voice-recordings") {
     if (updating.value) return;
     if (!session.value) {
@@ -2654,15 +2718,55 @@ async function shortcuts() {
   }
   bindingKeys.value = true;
   try {
-    const errors = await applyShortcuts([...shortcutKeys.value], triggerGlobalQuick);
-    if (!errors) shortcutKeys.value = readShortcuts();
-    shortcutStatus.value = errors || "快捷键已生效";
+    const detailed = await applyShortcutsDetailed([...shortcutKeys.value], triggerGlobalQuick);
+    shortcutKeys.value = readShortcuts();
+    shortcutConflicts.value = Object.values(detailed.conflictsById).filter(
+      (item): item is ShortcutConflictDetail => Boolean(item),
+    );
+    shortcutStatus.value = detailed.message || "快捷键已生效";
     syncQuickConfigToNative();
   } catch {
-    shortcutStatus.value = "快捷键注册失败，请稍后重试";
+    shortcutStatus.value = "快捷键注册失败，请稍后重试或点击「恢复全部默认快捷键」";
     if (isTauri() && isShortcutRecordingPaused()) {
       await setShortcutRecordingPaused(false, triggerGlobalQuick, import.meta.env.PROD);
     }
+  } finally {
+    bindingKeys.value = false;
+  }
+}
+async function resetAllShortcuts() {
+  if (bindingKeys.value) {
+    if (isTauri() && isShortcutRecordingPaused()) {
+      await setShortcutRecordingPaused(false, triggerGlobalQuick, import.meta.env.PROD);
+    }
+    return;
+  }
+  recordingShortcutId.value = null;
+  recordingInAppId.value = null;
+  bindingKeys.value = true;
+  try {
+    const detailed = await resetAllShortcutsToDefault(triggerGlobalQuick, {
+      registerNative: isTauri(),
+    });
+    shortcutKeys.value = readShortcuts();
+    inAppShortcuts.value = readInAppShortcutConfig();
+    shortcutConflicts.value = Object.values(detailed.conflictsById).filter(
+      (item): item is ShortcutConflictDetail => Boolean(item),
+    );
+    shortcutStatus.value = detailed.ok
+      ? "全部快捷键已恢复默认并生效"
+      : detailed.message;
+    inAppShortcutStatus.value = "";
+    if (isTauri()) {
+      await invoke("workspace", {
+        action: "quick_shortcut_reset_defaults",
+        profile: "",
+        args: {},
+      }).catch(() => {});
+    }
+    syncQuickConfigToNative();
+  } catch {
+    shortcutStatus.value = "恢复默认快捷键失败，请稍后重试";
   } finally {
     bindingKeys.value = false;
   }
@@ -3661,8 +3765,18 @@ defineExpose({
       <p v-if="!windows">F1 截图，F3 贴出选区或剪贴板。若功能键控制亮度或调度中心，请同时按住 fn。遇到冲突可退出占用的应用后重新应用。</p>
       <p v-if="!windows">Orca 待我决定默认使用 ⌘ ⇧ ?（CommandOrControl+Shift+Slash）。若被 macOS 帮助菜单搜索或其他应用占用，请在下方或此处改绑。</p>
       <p v-if="!windows">查词默认使用 ⌘ ⇧ C（CommandOrControl+Shift+C），支持跨应用选区查询与主窗口查询。首次读取其他应用选区需要辅助功能权限，无法读取时可直接粘贴。</p>
-      <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
+      <div class="shot-perm-actions">
+        <WaoButton :disabled="bindingKeys" @click="shortcuts">应用快捷键</WaoButton>
+        <WaoButton :disabled="bindingKeys" @click="resetAllShortcuts">恢复全部默认快捷键</WaoButton>
+      </div>
       <p role="status">{{ shortcutStatus }}</p>
+      <ul v-if="shortcutConflicts.length" class="shortcut-conflict-list" aria-label="快捷键冲突详情">
+        <li v-for="conflict in shortcutConflicts" :key="conflict.id">
+          <strong>{{ conflict.label }}</strong>
+          <span v-if="conflict.displayShortcut">（{{ conflict.displayShortcut }}）</span>
+          ：{{ conflict.reason }}。{{ conflict.suggestion }}
+        </li>
+      </ul>
       <h4 class="shortcut-subhead">聊天窗口内快捷键（不注册系统全局快捷键）</h4>
       <label class="shortcut-row" v-for="item in IN_APP_SHORTCUTS" :key="item.id">
         <span>
