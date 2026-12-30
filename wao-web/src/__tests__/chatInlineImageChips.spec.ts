@@ -215,6 +215,94 @@ describe('ChatRichEditor 原子图片芯片与编辑稳定性', () => {
 
     wrapper.unmount()
   })
+
+  it('开头/末尾/连续相邻图片芯片：方向键、Home/End、前后输入与零 \\u200B 序列化边界', async () => {
+    const numbers = new Map<string, number>([
+      ['k1', 1],
+      ['k2', 2],
+    ])
+    const wrapper = mount(ChatRichEditor, {
+      attachTo: document.body,
+      props: {
+        text: '',
+        html: '<p><span data-chat-attachment-key="k1" aria-label="one.png"></span></p><p>下一行文字</p>',
+        toolbar: false,
+        placeholder: '输入消息',
+        getImageNumber: ({ key }) => (key ? numbers.get(key) : undefined),
+        imageVersion: 0,
+      },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      insert: (text: string) => void
+      insertImage: (key: string, name: string) => void
+      focus: (pos?: 'end') => void
+    }
+    const textbox = wrapper.get('[role="textbox"]').element as HTMLElement
+
+    // 开头芯片前应补齐 ProseMirror-separator 以便 Chromium 落光标
+    const firstP = textbox.querySelector('p')!
+    expect(firstP.querySelectorAll('img.ProseMirror-separator').length).toBeGreaterThanOrEqual(1)
+
+    // 模拟点击芯片右侧空白区域 → 光标落到芯片同一行后面并输入文字
+    const chip = firstP.querySelector('.im-image-chip') as HTMLElement
+    vi.spyOn(chip, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 10, 80, 22))
+    firstP.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 140, clientY: 20, bubbles: true, cancelable: true }))
+    await nextTick()
+    vm.insert('行尾文字')
+    await nextTick()
+
+    // 按 Home 回到芯片最前面并输入文字
+    textbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    await nextTick()
+    vm.insert('行首文字')
+    await nextTick()
+
+    const emittedChanges = wrapper.emitted('change') as [string, string][]
+    const [latestText, latestHtml] = emittedChanges[emittedChanges.length - 1]!
+    expect(latestText).toBe('行首文字行尾文字\n下一行文字')
+    expect(latestText).not.toContain('\u200B')
+    expect(latestHtml).not.toContain('\u200B')
+    expect(latestHtml).toContain('行首文字<span data-chat-attachment-key="k1" aria-label="one.png"></span>行尾文字')
+
+    // 连续相邻芯片 [图片 #1][图片 #2]：←/→ 穿越芯片不卡死，且可在中间插入文字
+    wrapper.unmount()
+    const adjacent = mount(ChatRichEditor, {
+      attachTo: document.body,
+      props: {
+        text: '',
+        html: '<p><span data-chat-attachment-key="k1" aria-label="one.png"></span><span data-chat-attachment-key="k2" aria-label="two.png"></span></p>',
+        toolbar: false,
+        placeholder: '输入消息',
+        getImageNumber: ({ key }) => (key ? numbers.get(key) : undefined),
+        imageVersion: 0,
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    const adjVm = adjacent.vm as unknown as {
+      focus: (pos?: 'end') => void
+      insert: (text: string) => void
+    }
+    const adjBox = adjacent.get('[role="textbox"]').element as HTMLElement
+    adjVm.focus('end')
+    await nextTick()
+    // 从末尾按一次 ArrowLeft 落到 #1 与 #2 之间
+    adjBox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    await nextTick()
+    adjVm.insert('中间')
+    await nextTick()
+    const adjEmitted = adjacent.emitted('change') as [string, string][]
+    const [adjText, adjHtml] = adjEmitted[adjEmitted.length - 1]!
+    expect(adjText).toBe('中间')
+    expect(adjText).not.toContain('\u200B')
+    expect(adjHtml).toContain(
+      '<span data-chat-attachment-key="k1" aria-label="one.png"></span>中间<span data-chat-attachment-key="k2" aria-label="two.png"></span>',
+    )
+    adjacent.unmount()
+  })
 })
 
 describe('RoomThread 方案 A 图文混排与双向联动闭环', () => {

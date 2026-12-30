@@ -88,9 +88,13 @@ let pointerInPopover = false
 let previewOpenTimer: ReturnType<typeof setTimeout> | undefined
 let previewCloseTimer: ReturnType<typeof setTimeout> | undefined
 
+const hasQuickSendRooms = computed(() =>
+  conversations.visibleRooms.some((room) => !room.muted && !room.completed),
+)
+
 function canPreview(id: NavItemId): id is QuickItem {
   return !isMobile.value && (id === 'todo' ||
-    (id === 'communication' && activeItem.value !== id && conversations.visibleRooms.length > 0))
+    (id === 'communication' && activeItem.value !== id && hasQuickSendRooms.value))
 }
 function clearPreviewTimers() {
   clearTimeout(previewOpenTimer)
@@ -155,7 +159,7 @@ function openChatRoom(roomId?: string) {
 }
 const identity = computed(() => JSON.stringify([session.account?.accountId, session.userId]))
 watch(identity, closePreview)
-watch([isMobile, activeItem, () => conversations.visibleRooms.length], () => {
+watch([isMobile, activeItem, hasQuickSendRooms], () => {
   if (preview.value && !canPreview(preview.value)) closePreview()
 })
 let clickTimer: ReturnType<typeof setTimeout> | undefined

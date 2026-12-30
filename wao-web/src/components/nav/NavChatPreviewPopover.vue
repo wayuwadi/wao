@@ -8,7 +8,6 @@ import { useScreenshotCapture } from '@/composables/screenshotCapture'
 import * as im from '@/api/conversations'
 import GroupAvatar from '@/components/chat/GroupAvatar.vue'
 import ChatAvatarImage from '@/components/chat/ChatAvatarImage.vue'
-import { useWaterReminder } from '@/stores/waterReminder'
 import { useConversationOutbox } from '@/stores/conversationOutbox'
 import { useConversations } from '@/stores/conversations'
 import { useSessionStore } from '@/stores/session'
@@ -39,7 +38,6 @@ const emit = defineEmits<{
 
 const conversations = useConversations()
 const outbox = useConversationOutbox()
-const water = useWaterReminder()
 const session = useSessionStore()
 const popoverRef = ref<HTMLElement | null>(null)
 const inputs = ref<InstanceType<typeof NavChatInput>[]>([])
@@ -69,9 +67,13 @@ const fetchingRooms = new Set<string>()
 
 const currentScope = () => `${session.account?.accountId ?? ''}:${session.userId ?? ''}`
 
+const activeRooms = computed(() =>
+  conversations.visibleRooms.filter((room) => !room.muted && !room.completed),
+)
+
 const unreadRooms = computed(() =>
-  conversations.visibleRooms
-    .filter((room) => !room.muted && ((room.unread ?? 0) > 0 || room.manualUnread))
+  activeRooms.value
+    .filter((room) => (room.unread ?? 0) > 0 || room.manualUnread)
     .slice()
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
 )
@@ -79,7 +81,7 @@ const unreadRooms = computed(() =>
 // Keep the recipient and send semantics stable if an unread message arrives while typing.
 const quickSend = ref(false)
 const roomsToShow = computed(() => quickSend.value
-  ? conversations.visibleRooms.slice().sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+  ? activeRooms.value.slice().sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
   : unreadRooms.value)
 
 const hasActiveDraft = computed(() =>
@@ -110,26 +112,46 @@ function roomPeople(roomId: string) {
   return (conversations.state.people ?? []).filter((person) => person.roomId === roomId)
 }
 
+function isSelfRoom(room: im.Room) {
+  return Boolean(
+    room.isSelfChat || (room.direct && !roomPeople(room.id).some((person) => person.memberId !== session.userId)),
+  )
+}
+
+const selfDisplayName = computed(
+  () =>
+    (conversations.state.people ?? []).find((person) => person.memberId === session.userId)?.name ||
+    session.account?.member?.name ||
+    '我',
+)
+
+const selfAvatarUrl = computed(() => {
+  const userId = session.userId
+  const version = (conversations.state.people ?? []).find(
+    (person) => person.memberId === userId && person.avatarVersion,
+  )?.avatarVersion
+  return version && userId ? conversations.resolveAvatar(im.avatarUrl(userId, version)) : undefined
+})
+
 function roomName(room: im.Room) {
   if (room.direct) {
+    if (isSelfRoom(room)) {
+      return roomPeople(room.id).find((person) => person.memberId === session.userId)?.name || selfDisplayName.value
+    }
     const peer = roomPeople(room.id).find((person) => person.memberId !== session.userId)
     return peer?.name || room.title || '私聊'
   }
   return room.title || '群聊'
 }
 
-/** 仅真实的人与人私聊可以提醒喝水：排除群聊/话题误标 direct 以及 Bot 会话。 */
-function waterPeer(room: im.Room) {
-  if (!room.direct || room.roomKind === 'group') return undefined
-  const peer = roomPeople(room.id).find((person) => person.memberId !== session.userId)
-  return peer && !peer.memberId.startsWith('bot:') ? peer : undefined
-}
-function canRemindWater(room: im.Room) {
-  return Boolean(waterPeer(room))
-}
-
 function directAvatar(room: im.Room) {
   if (!room.direct) return undefined
+  if (isSelfRoom(room)) {
+    const selfPerson = roomPeople(room.id).find((person) => person.memberId === session.userId)
+    return selfPerson?.avatarVersion
+      ? conversations.resolveAvatar(im.avatarUrl(selfPerson.memberId, selfPerson.avatarVersion))
+      : selfAvatarUrl.value
+  }
   const peer = roomPeople(room.id).find((person) => person.memberId !== session.userId)
   return peer?.avatarVersion
     ? conversations.resolveAvatar(im.avatarUrl(peer.memberId, peer.avatarVersion))
@@ -353,7 +375,7 @@ watch([expandedRoomId, () => props.open], () => {
 
 watch(() => props.open, (open) => {
   if (!open) return
-  quickSend.value = !unreadRooms.value.length || conversations.visibleRooms.some(room =>
+  quickSend.value = !unreadRooms.value.length || activeRooms.value.some(room =>
     hasDraft(room.id) && !unreadRooms.value.some(item => item.id === room.id))
   if (!hasActiveDraft.value) expandedRoomId.value = ''
 }, { immediate: true })
@@ -412,23 +434,17 @@ watch(
             <button
               type="button"
               class="nav-chat-room-trigger"
-              :title="`${quickSend ? '发送给' : '打开'} ${roomName(room)}`"
+              :title="`${quickSend ? '发送给' : '打开'} ${roomName(room)}${isSelfRoom(room) ? '（我）' : ''}`"
               @click="selectRoom(room.id)"
             >
               <span class="nav-chat-room-name">{{ roomName(room) }}</span>
+              <span v-if="isSelfRoom(room)" class="nav-chat-self-badge">我</span>
               <span v-if="!quickSend" class="nav-chat-room-badge">{{
                 (room.unread ?? 0) > 99 ? '99+' : room.unread || '未读'
               }}</span>
             </button>
 
             <div class="nav-chat-room-tools">
-              <button v-if="canRemindWater(room)" :key="JSON.stringify([currentScope(), room.joinedSeq])" type="button" class="nav-chat-tool nav-chat-water"
-                :aria-label="'提醒' + roomName(room) + '喝水'" :title="'给' + roomName(room) + '发送喝水提醒'"
-                :disabled="!!water.waterReminderStatus(room) || session.recoveryRequired"
-                @mousedown.prevent @click="open && canRemindWater(room) && water.remindWater(room)">
-                <i class="ri-drop-line" aria-hidden="true" />
-                <span aria-live="polite">{{ water.waterReminderStatus(room) || '提醒喝水' }}</span>
-              </button>
               <button
                 type="button"
                 class="nav-chat-tool"
@@ -600,6 +616,22 @@ watch(
   font-size: var(--wao-font-help);
   font-weight: 600;
 }
+.nav-chat-self-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  min-height: 18px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  border: 1px solid var(--wao-primary-line);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1;
+  white-space: nowrap;
+}
 .nav-chat-room-badge {
   flex-shrink: 0;
   padding: 0 5px;
@@ -646,23 +678,6 @@ watch(
 .nav-chat-tool:active:not(:disabled) {
   background: var(--wao-primary-soft);
   color: var(--wao-primary-text);
-}
-.nav-chat-water {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--wao-primary-text);
-  white-space: nowrap;
-}
-.nav-chat-water i { font-size: var(--wao-font-body); }
-.nav-chat-room.is-unread .nav-chat-water {
-  min-width: 32px;
-}
-@container (max-width: 376px) {
-  .nav-chat-room.is-unread .nav-chat-water:not(:disabled) span { display: none; }
-}
-@container (max-width: 312px) {
-  .nav-chat-water:not(:disabled) span { display: none; }
 }
 .nav-chat-tool:hover:not(:disabled) {
   background: var(--wao-bg-hover-2);

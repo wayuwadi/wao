@@ -46,6 +46,12 @@ export type ChatTextColor = (typeof CHAT_COLOR_VALUES)[number]
 const ALLOWED_SIZE_SET = new Set<string>(CHAT_SIZE_VALUES)
 const ALLOWED_COLOR_SET = new Set<string>(CHAT_COLOR_VALUES)
 const HTTP_URI_RE = /^https?:\/\//i
+const ZERO_WIDTH_SPACE_RE = /\u200B/g
+
+/** 清除编辑器/浏览器可能引入的零宽空格，避免污染序列化文本、草稿、复制与 Orca 转交载荷。 */
+export function stripZeroWidthSpaces(value: string): string {
+  return value ? value.replace(ZERO_WIDTH_SPACE_RE, '') : value
+}
 
 const SINGLE_CHAR_BOLD_RE = /(?:^|[^*\w])\*\*[^\s*]\*\*(?!\*)/
 const INLINE_ITALIC_RE = /(?:^|[^\w*])\*(?=\S)(?:[^*\n]|[^*\n]{0,198}\S)\*(?![\w*])/
@@ -69,7 +75,8 @@ export function normalizeChatColor(value: string | null | undefined): ChatTextCo
  */
 export function safeChatHtml(html: string): string {
   if (!html) return ''
-  const purified = DOMPurify.sanitize(html, {
+  const cleanedInput = stripZeroWidthSpaces(html)
+  const purified = DOMPurify.sanitize(cleanedInput, {
     ALLOWED_TAGS: [...CHAT_ALLOWED_TAGS],
     ALLOWED_ATTR: [...CHAT_ALLOWED_ATTR],
     ALLOW_DATA_ATTR: false,
@@ -342,10 +349,12 @@ export function htmlElementToPlainText(root: Element): string {
   for (const child of Array.from(clone.childNodes)) {
     collect(child)
   }
-  return lines
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  return stripZeroWidthSpaces(
+    lines
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim(),
+  )
 }
 
 /**
@@ -361,7 +370,7 @@ export function toPlainTextWithoutMarkdown(msg: ChatFormatMessageLike): string {
       return looksLikeMarkdown(extracted) ? stripMarkdownDocumentToPlainText(extracted) : extracted
     }
   }
-  const body = (msg.body ?? '').replace(/\r\n?/g, '\n')
+  const body = stripZeroWidthSpaces((msg.body ?? '').replace(/\r\n?/g, '\n'))
   if (!body.trim()) return ''
   return looksLikeMarkdown(body) ? stripMarkdownDocumentToPlainText(body) : body.trim()
 }
@@ -511,10 +520,10 @@ export function toMarkdownSource(msg: ChatFormatMessageLike): string {
   if (rawRich && hasRichHtmlFormatting(rawRich) && typeof document !== 'undefined') {
     const root = document.createElement('div')
     root.innerHTML = safeChatHtml(rawRich)
-    const serialized = serializeBlocksToMarkdown(root)
+    const serialized = stripZeroWidthSpaces(serializeBlocksToMarkdown(root))
     if (serialized) return serialized
   }
-  return msg.body ?? ''
+  return stripZeroWidthSpaces(msg.body ?? '')
 }
 
 /** 剥离 Markdown 与 HTML 符号，用于引用预览、会话列表摘要和待办标题。 */
