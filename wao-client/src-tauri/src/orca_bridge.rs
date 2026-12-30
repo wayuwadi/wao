@@ -1280,7 +1280,7 @@ pub(super) fn list_bots(app: &tauri::AppHandle) -> Result<Value> {
     Ok(orca_status_and_bots(&home))
 }
 
-fn find_home_chat_id_with_runner<F>(run_cli: &mut F, bot_name: &str) -> Result<Option<String>>
+pub(crate) fn find_home_chat_id_with_runner<F>(run_cli: &mut F, bot_selector: &str) -> Result<Option<String>>
 where
     F: FnMut(&[String], Duration) -> std::result::Result<CommandOutput, RunError>,
 {
@@ -1290,7 +1290,7 @@ where
         "--environment".to_owned(),
         "local".to_owned(),
         "--bot".to_owned(),
-        bot_name.to_owned(),
+        bot_selector.to_owned(),
         "--json".to_owned(),
     ];
     let out = match run_cli(&args, DISCOVERY_TIMEOUT) {
