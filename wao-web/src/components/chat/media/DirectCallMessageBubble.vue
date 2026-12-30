@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import type { DirectCallMode, DirectCallStatus, MessageMeta } from '@/api/conversations'
+import { toast } from '@/composables/toast'
+import { useConversations } from '@/stores/conversations'
+import { useDataStore } from '@/stores/data'
 import { useDirectMedia, type DirectMediaPeer } from '@/stores/directMedia'
+import { useSessionStore } from '@/stores/session'
 
 const props = defineProps<{
   meta: MessageMeta
@@ -9,10 +14,17 @@ const props = defineProps<{
   mine: boolean
   peer: DirectMediaPeer | null
   fallbackBody?: string
+  sourceSeq?: number
 }>()
 
 const media = useDirectMedia()
+const data = useDataStore()
+const conversations = useConversations()
+const session = useSessionStore()
+const router = useRouter()
 const now = ref(Date.now())
+const todoBusy = ref(false)
+const todoCreated = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 
 const mode = computed<DirectCallMode>(() => {
@@ -101,9 +113,100 @@ const showJoinButton = computed(
   () => isLive.value && !props.mine && !alreadyJoined.value && !!props.peer,
 )
 
+const isEnded = computed(() => status.value === 'ended')
+
+const endedDurationText = computed(() => {
+  const sec =
+    typeof props.meta.durationSec === 'number' && Number.isFinite(props.meta.durationSec)
+      ? props.meta.durationSec
+      : 0
+  return formatDuration(sec)
+})
+
+const modeDisplayName = computed(() => {
+  if (mode.value === 'screen') return '共享屏幕'
+  if (mode.value === 'video') return '视频通话'
+  return '语音通话'
+})
+
+const todoPrefillTitle = computed(() => {
+  const peerName = props.peer?.name?.trim() || '对方'
+  return `跟进「${peerName}」${modeDisplayName.value}（${endedDurationText.value}）`
+})
+
+function resolveRoom() {
+  return conversations.state.rooms.find((r) => r.id === props.roomId) ?? null
+}
+
+function resolveSourceSeq(): number | null {
+  if (typeof props.sourceSeq === 'number' && Number.isFinite(props.sourceSeq) && props.sourceSeq > 0) {
+    return props.sourceSeq
+  }
+  const room = resolveRoom()
+  const entry = room ? conversations.recentPage(room) : undefined
+  const callId = props.meta.callId
+  if (entry?.page.messages?.length && callId) {
+    const matched = entry.page.messages.find((m) => m.meta?.callId === callId)
+    if (matched && typeof matched.seq === 'number' && matched.seq > 0) return matched.seq
+  }
+  return null
+}
+
 function joinCall() {
   if (!props.peer) return
   void media.watchPeer(props.roomId, { ...props.peer })
+}
+
+async function createFollowUpTodo() {
+  if (!isEnded.value || todoBusy.value) return
+  todoBusy.value = true
+  try {
+    const seq = resolveSourceSeq()
+    const seqs = seq ? [seq] : []
+    const title = todoPrefillTitle.value
+    const owner = session.userId
+    const result = await data.addTask({
+      title,
+      desc: '',
+      owner,
+      project: '',
+      pr: 'P2',
+      due: '',
+      ...(seqs.length ? { sourceConversation: { roomId: props.roomId, seqs } } : {}),
+    })
+    if (!result.persisted) {
+      toast('待办尚未同步，请在收集箱重试', 'ri-error-warning-line')
+      return
+    }
+    todoCreated.value = true
+    if (seqs.length && result.task?.id) {
+      const roomRef = resolveRoom() ?? { id: props.roomId, joinedSeq: 0 }
+      conversations.stageOptimisticConversions(roomRef, seqs, {
+        kind: 'todo',
+        targetId: result.task.id,
+        creatorId: owner,
+        creatorName: session.account?.member.name || '我',
+        status: 'active',
+        targetTitle: title,
+        targetStatus: '待办',
+        targetRoute: `/todo?task=${result.task.id}`,
+      })
+      void conversations.syncTodoConversion(roomRef, seqs, result.task.id, false).catch(() => undefined)
+    }
+    toast('已记为待办', 'ri-checkbox-circle-line')
+  } catch {
+    toast('创建待办失败，请重试', 'ri-error-warning-line')
+  } finally {
+    todoBusy.value = false
+  }
+}
+
+function openVoiceRecordings() {
+  if (router && typeof router.push === 'function') {
+    void router.push('/voice-recordings')
+    return
+  }
+  window.dispatchEvent(new CustomEvent('wao-open-voice-recordings'))
 }
 </script>
 
@@ -172,6 +275,34 @@ function joinCall() {
     >
       加入
     </button>
+    <span
+      v-if="isEnded"
+      class="dc-ended-actions"
+      data-testid="direct-call-ended-actions"
+    >
+      <button
+        type="button"
+        class="dc-micro-btn"
+        :class="{ 'is-done': todoCreated }"
+        :disabled="todoBusy"
+        :title="`记待办：${todoPrefillTitle}`"
+        data-testid="direct-call-action-todo"
+        @click.stop="createFollowUpTodo"
+      >
+        <i :class="todoCreated ? 'ri-check-line' : 'ri-checkbox-circle-line'" aria-hidden="true" />
+        <span>{{ todoCreated ? '已记待办' : '记待办' }}</span>
+      </button>
+      <button
+        type="button"
+        class="dc-micro-btn"
+        title="查看录音纪要"
+        data-testid="direct-call-action-recordings"
+        @click.stop="openVoiceRecordings"
+      >
+        <i class="ri-mic-line" aria-hidden="true" />
+        <span>录音纪要</span>
+      </button>
+    </span>
   </div>
 </template>
 
@@ -252,6 +383,79 @@ function joinCall() {
   outline-offset: 2px;
 }
 
+.dc-ended-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.dc-bubble:hover .dc-ended-actions,
+.dc-bubble:focus-within .dc-ended-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dc-ended-actions > button.dc-micro-btn[type='button'] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-2);
+  font-family: inherit;
+  font-size: var(--wao-font-caption);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.dc-ended-actions > button.dc-micro-btn[type='button'] > i {
+  font-size: var(--wao-font-caption);
+  line-height: 1;
+}
+
+.dc-ended-actions > button.dc-micro-btn[type='button']:not(:disabled):hover {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+.dc-ended-actions > button.dc-micro-btn.is-done[type='button'] {
+  border-color: var(--wao-success-line);
+  background: var(--wao-success-bg);
+  color: var(--wao-success-strong);
+}
+
+.dc-ended-actions > button.dc-micro-btn[type='button']:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 2px;
+}
+
+.dc-ended-actions > button.dc-micro-btn[type='button']:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .dc-ended-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 @keyframes dcBubblePulse {
   0% {
     opacity: 0.7;
@@ -266,6 +470,10 @@ function joinCall() {
 @media (prefers-reduced-motion: reduce) {
   .dc-live-dot::after {
     animation: none;
+  }
+  .dc-ended-actions,
+  .dc-ended-actions > button.dc-micro-btn[type='button'] {
+    transition: none;
   }
 }
 </style>

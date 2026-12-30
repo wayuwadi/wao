@@ -17,6 +17,7 @@ import type {
   DirectMediaQualityLevel,
   DirectMediaReaction,
   DirectMediaScreenFrame,
+  DirectMediaScreenPreset,
   DirectMediaTrackKind,
 } from '@/types/directMedia'
 import {
@@ -50,12 +51,53 @@ export const MAX_BITRATE: Record<DirectMediaTrackKind, Record<DirectMediaQuality
   audio: { good: 48_000, fair: 40_000, poor: 32_000 },
 }
 
-export function applyTrackContentHint(track: MediaStreamTrack | null | undefined, kind: DirectMediaTrackKind) {
+export const SCREEN_PRESET_CONFIG: Record<
+  DirectMediaScreenPreset,
+  { contentHint: 'detail' | 'motion'; maxFramerate: number; degradationPreference: VideoDegradation }
+> = {
+  detail: { contentHint: 'detail', maxFramerate: 15, degradationPreference: 'maintain-resolution' },
+  motion: { contentHint: 'motion', maxFramerate: 30, degradationPreference: 'maintain-framerate' },
+}
+
+export function applyTrackContentHint(
+  track: MediaStreamTrack | null | undefined,
+  kind: DirectMediaTrackKind,
+  overrideHint?: string,
+) {
   if (!track) return
   try {
-    track.contentHint = TRACK_CONTENT_HINT[kind]
+    track.contentHint = overrideHint ?? TRACK_CONTENT_HINT[kind]
   } catch {
     /* 个别内核不支持 contentHint，忽略即可。 */
+  }
+}
+
+/**
+ * 原地热切换共享屏幕画质档位（文档清晰 vs 视频流畅），不中断媒体流。
+ * 浏览器不支持某项编码参数时静默优雅降级，返回 false。
+ */
+export async function applyScreenSharePreset(
+  track: MediaStreamTrack | null | undefined,
+  sender: RTCRtpSender | null | undefined,
+  preset: DirectMediaScreenPreset,
+): Promise<boolean> {
+  const cfg = SCREEN_PRESET_CONFIG[preset]
+  applyTrackContentHint(track, 'screen', cfg.contentHint)
+  if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+    return false
+  }
+  try {
+    const params = sender.getParameters() as unknown as SendParametersLike
+    if (params.encodings && params.encodings.length > 0) {
+      params.encodings[0] = { ...params.encodings[0], maxFramerate: cfg.maxFramerate }
+    } else {
+      params.encodings = [{ maxFramerate: cfg.maxFramerate }]
+    }
+    params.degradationPreference = cfg.degradationPreference
+    await sender.setParameters(params as unknown as RTCRtpSendParameters)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -994,6 +1036,12 @@ export class DirectMediaEngine {
     if (track) applyTrackContentHint(track, kind)
     await sender.replaceTrack(track)
     return true
+  }
+
+  /** 原地热切换共享屏幕画质档位（不断流）。 */
+  async setScreenPreset(preset: DirectMediaScreenPreset): Promise<boolean> {
+    const sender = this.senders.get('screen')
+    return applyScreenSharePreset(sender?.track, sender, preset)
   }
 
   localTrackKinds(): TrackKindEntry[] {

@@ -53,9 +53,12 @@ import type {
   DirectMediaPipAction,
   DirectMediaPipScope,
   DirectMediaPipState,
+  DirectMediaPointerKind,
+  DirectMediaPointerPayload,
   DirectMediaPrivacyKind,
   DirectMediaQuality,
   DirectMediaReaction,
+  DirectMediaScreenPreset,
   DirectMediaScreenSource,
   DirectMediaSystemStopReason,
   DirectMediaTrackKind,
@@ -71,10 +74,12 @@ import {
   acquireCameraTrack,
   acquireDisplayTrack,
   acquireMicrophoneTrack,
+  applyTrackContentHint,
   classifyMediaError,
   DirectMediaEngine,
   isReaction,
   listMediaDevices,
+  SCREEN_PRESET_CONFIG,
   supportsSpeakerSelection,
   VoiceActivityMonitor,
   type EngineSignalKind,
@@ -89,6 +94,8 @@ export const DIRECT_MEDIA_POLL_MS = 5_000
 export const NATIVE_PIP_HEARTBEAT_MS = 5_000
 export const DIRECT_MEDIA_PIP_SCOPE_KEY = 'wao-direct-media-pip-scope-v1'
 export const REACTION_LIFETIME_MS = 1_600
+export const POINTER_PULSE_LIFETIME_MS = 1_200
+export const POINTER_DOT_IDLE_MS = 2_400
 export const MUTED_HINT_MS = 4_000
 export const MUTED_HINT_COOLDOWN_MS = 20_000
 export const STAGE_ZOOMS = [100, 125, 150] as const
@@ -138,6 +145,21 @@ export interface FloatingReaction {
   emoji: DirectMediaReaction
   from: 'me' | 'peer'
   offset: number
+}
+
+export interface PointerDotState {
+  x: number
+  y: number
+  senderName: string
+  ts: number
+}
+
+export interface PointerPulseItem {
+  id: number
+  x: number
+  y: number
+  senderName: string
+  ts: number
 }
 
 export type DirectMediaNoticeAction = 'open-settings' | 'retry'
@@ -352,6 +374,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
     return nativeCapabilitiesPromise
   }
   const reactions = ref<FloatingReaction[]>([])
+  const pointerEnabled = ref(false)
+  const allowRemotePointer = ref(true)
+  const remotePointerDot = ref<PointerDotState | null>(null)
+  const pointerPulses = ref<PointerPulseItem[]>([])
+  const screenPreset = ref<DirectMediaScreenPreset>('detail')
   const notice = ref<DirectMediaNotice | null>(null)
   const picker = ref<ScreenPickerState>({
     open: false,
@@ -363,6 +390,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
   })
   let reactionSeq = 0
   const reactionTimers = new Set<ReturnType<typeof setTimeout>>()
+  let pointerPulseSeq = 0
+  let pointerDotTimer: ReturnType<typeof setTimeout> | undefined
+  const pointerPulseTimers = new Set<ReturnType<typeof setTimeout>>()
 
   /* ---------------- 计时器 ---------------- */
   let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -730,6 +760,8 @@ export const useDirectMedia = defineStore('directMedia', () => {
     quality.value = { level: 'good', rttMs: null, lossPct: null, fps: null }
     diagnostics.value = emptyDiagnostics()
     audioBlocked.value = false
+    clearPointerVisuals()
+    pointerEnabled.value = false
   }
 
   function syncEngine() {
@@ -784,9 +816,108 @@ export const useDirectMedia = defineStore('directMedia', () => {
     connection.value = 'connecting'
     connectionError.value = undefined
     diagnostics.value = created.diagnostics
+    created.pointer.onMessage((payload) => {
+      if (engine === created) receivePointerEvent(payload)
+    })
+    if (screenPreset.value !== 'detail') void created.setScreenPreset(screenPreset.value)
     if (cameraTrack.value) void created.setLocalTrack('camera', cameraTrack.value)
     if (screenTrack.value) void created.setLocalTrack('screen', screenTrack.value)
     if (micTrack.value && micOn.value) void created.setLocalTrack('audio', micTrack.value)
+  }
+
+  function clearPointerVisuals() {
+    if (pointerDotTimer !== undefined) {
+      clearTimeout(pointerDotTimer)
+      pointerDotTimer = undefined
+    }
+    for (const timer of pointerPulseTimers) clearTimeout(timer)
+    pointerPulseTimers.clear()
+    remotePointerDot.value = null
+    pointerPulses.value = []
+  }
+
+  function applyPointerVisual(payload: DirectMediaPointerPayload) {
+    if (payload.kind === 'clear') {
+      if (pointerDotTimer !== undefined) {
+        clearTimeout(pointerDotTimer)
+        pointerDotTimer = undefined
+      }
+      remotePointerDot.value = null
+      return
+    }
+    remotePointerDot.value = {
+      x: payload.x,
+      y: payload.y,
+      senderName: payload.senderName,
+      ts: payload.ts,
+    }
+    if (pointerDotTimer !== undefined) clearTimeout(pointerDotTimer)
+    pointerDotTimer = setTimeout(() => {
+      pointerDotTimer = undefined
+      remotePointerDot.value = null
+    }, POINTER_DOT_IDLE_MS)
+
+    if (payload.kind === 'pulse') {
+      const id = ++pointerPulseSeq
+      pointerPulses.value = [
+        ...pointerPulses.value.slice(-5),
+        { id, x: payload.x, y: payload.y, senderName: payload.senderName, ts: payload.ts },
+      ]
+      const timer = setTimeout(() => {
+        pointerPulseTimers.delete(timer)
+        pointerPulses.value = pointerPulses.value.filter((item) => item.id !== id)
+      }, POINTER_PULSE_LIFETIME_MS)
+      pointerPulseTimers.add(timer)
+    }
+  }
+
+  function receivePointerEvent(payload: DirectMediaPointerPayload) {
+    if (screenOwner.value === 'me' && !allowRemotePointer.value) return
+    applyPointerVisual(payload)
+  }
+
+  function sendPointerEvent(kind: DirectMediaPointerKind, x: number, y: number) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const nx = Math.max(0, Math.min(1, x))
+    const ny = Math.max(0, Math.min(1, y))
+    const senderName = (session.account?.member.name || '我').trim().slice(0, 16)
+    const ts = Date.now()
+    if (isLiveKitTransport(engine)) {
+      void engine.pointer.send(kind, nx, ny, senderName, ts)
+    }
+    applyPointerVisual({ v: 1, kind, x: nx, y: ny, senderName, ts })
+  }
+
+  function setPointerEnabled(enabled: boolean) {
+    const next = Boolean(enabled)
+    if (pointerEnabled.value === next) return
+    pointerEnabled.value = next
+    if (!next) {
+      sendPointerEvent('clear', 0, 0)
+    }
+  }
+
+  function togglePointerEnabled() {
+    setPointerEnabled(!pointerEnabled.value)
+  }
+
+  function setAllowRemotePointer(allow: boolean) {
+    const next = Boolean(allow)
+    allowRemotePointer.value = next
+    if (!next) clearPointerVisuals()
+  }
+
+  function toggleAllowRemotePointer() {
+    setAllowRemotePointer(!allowRemotePointer.value)
+  }
+
+  async function setScreenPreset(preset: DirectMediaScreenPreset): Promise<boolean> {
+    screenPreset.value = preset
+    applyTrackContentHint(screenTrack.value, 'screen', SCREEN_PRESET_CONFIG[preset].contentHint)
+    if (engine) {
+      return engine.setScreenPreset(preset)
+    }
+    return false
   }
 
   function getRemoteControlChannel(): RemoteControlChannel | null {
@@ -1487,6 +1618,9 @@ export const useDirectMedia = defineStore('directMedia', () => {
 
   async function stopScreenShare(options: { silent?: boolean } = {}) {
     if (!screenOn.value && !screenTrack.value) return
+    clearPointerVisuals()
+    pointerEnabled.value = false
+    screenPreset.value = 'detail'
     await releaseScreen()
     const hasRemoteActive =
       peerHasActiveMedia(peerStateFor(activeRoomId.value)) || hasRemoteLiveStream()
@@ -2235,6 +2369,11 @@ export const useDirectMedia = defineStore('directMedia', () => {
     chatDrawerOpen,
     devicePanelOpen,
     reactions,
+    pointerEnabled,
+    allowRemotePointer,
+    remotePointerDot,
+    pointerPulses,
+    screenPreset,
     notice,
     picker,
     // 计算
@@ -2288,6 +2427,14 @@ export const useDirectMedia = defineStore('directMedia', () => {
     switchSpeaker,
     retryConnection,
     getRemoteControlChannel,
+    setPointerEnabled,
+    togglePointerEnabled,
+    setAllowRemotePointer,
+    toggleAllowRemotePointer,
+    sendPointerEvent,
+    receivePointerEvent,
+    clearPointerVisuals,
+    setScreenPreset,
     setStageZoom,
     cycleStageZoom,
     setStagePan,

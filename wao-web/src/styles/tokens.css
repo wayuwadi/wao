@@ -310,6 +310,12 @@
   --wao-dm-signal-off: rgba(120, 126, 140, 0.32);
   --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
   --wao-dm-signal-poor-dark: #ff7a7a;
+  --wao-dm-pointer-dot: #ff4d6d;
+  --wao-dm-pointer-ring: rgba(255, 77, 109, 0.56);
+  --wao-dm-pointer-glow: 0 0 0 3px rgba(255, 77, 109, 0.28), 0 0 12px rgba(255, 77, 109, 0.52);
+  --wao-dm-pointer-badge-bg: rgba(17, 20, 28, 0.88);
+  --wao-dm-pointer-badge-text: #ffffff;
+  --wao-dm-pointer-badge-line: rgba(255, 255, 255, 0.22);
   --wao-dm-pip-bg: rgba(20, 24, 34, 0.94);
   --wao-dm-pip-line: rgba(255, 255, 255, 0.14);
   --wao-dm-pip-text: #f2f4f8;
@@ -985,6 +991,12 @@
   --wao-dm-signal-off: rgba(200, 200, 200, 0.24);
   --wao-dm-signal-off-dark: rgba(255, 255, 255, 0.34);
   --wao-dm-signal-poor-dark: #f06262;
+  --wao-dm-pointer-dot: #ff5c7a;
+  --wao-dm-pointer-ring: rgba(255, 92, 122, 0.58);
+  --wao-dm-pointer-glow: 0 0 0 3px rgba(255, 92, 122, 0.3), 0 0 14px rgba(255, 92, 122, 0.55);
+  --wao-dm-pointer-badge-bg: rgba(12, 14, 19, 0.9);
+  --wao-dm-pointer-badge-text: #f2f4f8;
+  --wao-dm-pointer-badge-line: rgba(255, 255, 255, 0.22);
   --wao-dm-pip-bg: rgba(26, 29, 36, 0.95);
   --wao-dm-pip-line: rgba(255, 255, 255, 0.13);
   --wao-dm-pip-shadow:
@@ -1707,6 +1719,12 @@
   --wao-dm-signal-off: rgba(148, 163, 184, 0.66);
   --wao-dm-signal-off-dark: rgba(184, 202, 230, 0.56);
   --wao-dm-signal-poor-dark: #ff6e84;
+  --wao-dm-pointer-dot: #3ce6ff;
+  --wao-dm-pointer-ring: rgba(60, 230, 255, 0.62);
+  --wao-dm-pointer-glow: 0 0 0 3px rgba(60, 230, 255, 0.28), 0 0 14px rgba(60, 230, 255, 0.6);
+  --wao-dm-pointer-badge-bg: rgba(5, 9, 20, 0.92);
+  --wao-dm-pointer-badge-text: #edf4ff;
+  --wao-dm-pointer-badge-line: rgba(60, 230, 255, 0.45);
   --wao-dm-pip-bg: rgba(9, 15, 32, 0.95);
   --wao-dm-pip-line: rgba(60, 230, 255, 0.28);
   --wao-dm-pip-text: #edf4ff;

@@ -10,10 +10,15 @@ import { useSessionStore } from '@/stores/session'
 import { DIRECT_MEDIA_CONNECTION_ERROR_MAX_BYTES, type DirectMediaPipAction, type DirectMediaPipState, type WaoDirectMediaBridge } from '@/types/directMedia'
 import {
   LiveKitMediaTransport,
+  POINTER_MAX_BYTES,
+  POINTER_MOVE_MIN_INTERVAL_MS,
+  POINTER_TOPIC,
   REMOTE_CONTROL_TOPIC,
   buildLiveKitRoomOptions,
   buildTrackPublishOptions,
+  encodeScreenPointerPayload,
   extractLiveKitTelemetry,
+  parseScreenPointerPayload,
   type LiveKitRoomLike,
 } from '@/utils/liveKitMediaTransport'
 import { FakeStream, FakeTrack } from './directMediaFakes'
@@ -598,5 +603,128 @@ describe('useDirectMedia + LiveKit SFU 集成、桥接契约与诊断面板', ()
     expect(advice).toContain('LiveKit')
     expect(advice).not.toContain('TURN')
     wrapper.unmount()
+  })
+
+  it('wao.pointer.v1 DataChannel：白名单 topic 过滤、超 256B 丢弃、坐标越界丢弃与 move <= 15Hz 节流', async () => {
+    let latestRoom!: FakeLiveKitRoom
+    const transport = new LiveKitMediaTransport({
+      myMemberId: 'alice',
+      fetchToken: async () => mockLiveKitToken(9),
+      createRoom: (opts) => {
+        latestRoom = new FakeLiveKitRoom(opts)
+        return latestRoom
+      },
+      createStream: (tracks) => new FakeStream(tracks as unknown as FakeTrack[]) as unknown as MediaStream,
+    })
+    await flushPromises()
+
+    const received: Array<{ kind: string; x: number; y: number; senderName: string; from: string }> = []
+    transport.pointer.onMessage((payload, from) => {
+      received.push({ kind: payload.kind, x: payload.x, y: payload.y, senderName: payload.senderName, from })
+    })
+
+    // 1. 发送端：move 使用 reliable: false 且严格节流 <= 15Hz (>= 67ms)
+    const sent1 = await transport.pointer.send('move', 0.25, 0.5, '娃哥', 1000)
+    const sent2 = await transport.pointer.send('move', 0.3, 0.5, '娃哥', 1000 + POINTER_MOVE_MIN_INTERVAL_MS - 1)
+    const sent3 = await transport.pointer.send('move', 0.4, 0.6, '娃哥', 1000 + POINTER_MOVE_MIN_INTERVAL_MS)
+    const sentPulse = await transport.pointer.send('pulse', 0.4, 0.6, '娃哥', 1000 + POINTER_MOVE_MIN_INTERVAL_MS + 5)
+    const sentClear = await transport.pointer.send('clear', 0, 0, '娃哥', 1000 + POINTER_MOVE_MIN_INTERVAL_MS + 10)
+    const sentInvalid = await transport.pointer.send('move', 1.2, 0.5, '娃哥', 2000)
+
+    expect(sent1).toBe(true)
+    expect(sent2).toBe(false)
+    expect(sent3).toBe(true)
+    expect(sentPulse).toBe(true)
+    expect(sentClear).toBe(true)
+    expect(sentInvalid).toBe(false)
+
+    expect(latestRoom.dataPublished).toHaveLength(4)
+    expect(latestRoom.dataPublished[0]!.options).toEqual({ reliable: false, topic: POINTER_TOPIC })
+    expect(latestRoom.dataPublished[1]!.options).toEqual({ reliable: false, topic: POINTER_TOPIC })
+    expect(latestRoom.dataPublished[2]!.options).toEqual({ reliable: true, topic: POINTER_TOPIC })
+    expect(latestRoom.dataPublished[3]!.options).toEqual({ reliable: true, topic: POINTER_TOPIC })
+    for (const item of latestRoom.dataPublished) {
+      expect(item.data.byteLength).toBeLessThan(POINTER_MAX_BYTES)
+    }
+
+    // 2. 接收端：合法载荷放行，非白名单 topic / >= 256B / 坐标越界一律丢弃
+    const validBytes = encodeScreenPointerPayload({ v: 1, kind: 'pulse', x: 0.5, y: 0.75, senderName: '娃弟', ts: 1234 })!
+    latestRoom.emit(RoomEvent.DataReceived, validBytes, { identity: 'bob' }, undefined, POINTER_TOPIC)
+    expect(received).toHaveLength(1)
+    expect(received[0]).toEqual({ kind: 'pulse', x: 0.5, y: 0.75, senderName: '娃弟', from: 'bob' })
+
+    // 非白名单 topic
+    latestRoom.emit(RoomEvent.DataReceived, validBytes, { identity: 'bob' }, undefined, 'wao.evil.v1')
+    expect(received).toHaveLength(1)
+
+    // 超过 256B 载荷
+    const oversized = new TextEncoder().encode(
+      JSON.stringify({ v: 1, kind: 'move', x: 0.5, y: 0.5, senderName: 'x'.repeat(240), ts: 1234 }),
+    )
+    expect(oversized.byteLength).toBeGreaterThanOrEqual(POINTER_MAX_BYTES)
+    expect(parseScreenPointerPayload(oversized, POINTER_TOPIC)).toBeNull()
+    latestRoom.emit(RoomEvent.DataReceived, oversized, { identity: 'bob' }, undefined, POINTER_TOPIC)
+    expect(received).toHaveLength(1)
+
+    // 坐标越界（x < 0 / y > 1）
+    const outOfBoundsX = new TextEncoder().encode(
+      JSON.stringify({ v: 1, kind: 'move', x: -0.01, y: 0.5, senderName: '娃弟', ts: 1234 }),
+    )
+    const outOfBoundsY = new TextEncoder().encode(
+      JSON.stringify({ v: 1, kind: 'move', x: 0.5, y: 1.05, senderName: '娃弟', ts: 1234 }),
+    )
+    latestRoom.emit(RoomEvent.DataReceived, outOfBoundsX, { identity: 'bob' }, undefined, POINTER_TOPIC)
+    latestRoom.emit(RoomEvent.DataReceived, outOfBoundsY, { identity: 'bob' }, undefined, POINTER_TOPIC)
+    expect(received).toHaveLength(1)
+
+    transport.close()
+  })
+
+  it('共享屏幕「文档清晰 vs 视频流畅」原地热切换不断流，不支持 setParameters 时静默优雅降级', async () => {
+    let latestRoom!: FakeLiveKitRoom
+    const transport = new LiveKitMediaTransport({
+      myMemberId: 'alice',
+      fetchToken: async () => mockLiveKitToken(10),
+      createRoom: (opts) => {
+        latestRoom = new FakeLiveKitRoom(opts)
+        return latestRoom
+      },
+      createStream: (tracks) => new FakeStream(tracks as unknown as FakeTrack[]) as unknown as MediaStream,
+    })
+    await flushPromises()
+
+    const screenTrack = new FakeTrack('video', { label: 'screen-1' }) as unknown as MediaStreamTrack
+    await transport.setLocalTrack('screen', screenTrack)
+    expect(latestRoom.published).toHaveLength(1)
+    expect(screenTrack.contentHint).toBe('detail')
+    expect(latestRoom.published[0]!.senderParams.degradationPreference).toBe('maintain-resolution')
+    expect((latestRoom.published[0]!.senderParams.encodings as Array<{ maxFramerate?: number }>)[0]?.maxFramerate).toBe(15)
+
+    // 热切「视频流畅」：原地修改参数，不触发 unpublish / publish
+    const okMotion = await transport.setScreenPreset('motion')
+    expect(okMotion).toBe(true)
+    expect(transport.getScreenPreset()).toBe('motion')
+    expect(screenTrack.contentHint).toBe('motion')
+    expect(latestRoom.published[0]!.senderParams.degradationPreference).toBe('maintain-framerate')
+    expect((latestRoom.published[0]!.senderParams.encodings as Array<{ maxFramerate?: number }>)[0]?.maxFramerate).toBe(30)
+    expect(latestRoom.unpublished).toHaveLength(0)
+    expect(latestRoom.published).toHaveLength(1)
+
+    // 热切回「文档清晰」
+    const okDetail = await transport.setScreenPreset('detail')
+    expect(okDetail).toBe(true)
+    expect(screenTrack.contentHint).toBe('detail')
+    expect(latestRoom.published[0]!.senderParams.degradationPreference).toBe('maintain-resolution')
+    expect((latestRoom.published[0]!.senderParams.encodings as Array<{ maxFramerate?: number }>)[0]?.maxFramerate).toBe(15)
+
+    // 优雅降级：sender.setParameters 抛错时不中断调用
+    const pub = (transport as unknown as { publishedTracks: Map<string, { pub: { track: { sender: RTCRtpSender } } }> }).publishedTracks.get('screen')
+    pub!.pub.track.sender.setParameters = vi.fn(async () => {
+      throw new Error('unsupported')
+    })
+    await expect(transport.setScreenPreset('motion')).resolves.toBe(false)
+    expect(screenTrack.contentHint).toBe('motion')
+
+    transport.close()
   })
 })
