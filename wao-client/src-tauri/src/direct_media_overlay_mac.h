@@ -84,6 +84,20 @@ void wao_dm_pip_close_epoch(uint64_t epoch);
 // Returns the highest closed epoch recorded natively.
 uint64_t wao_dm_pip_get_closed_epoch(void);
 
+// Computes an in-bounds frame for the thumbnail hover hint pill without covering
+// the thumbnail video or overflowing the PiP video canvas.
+CGRect wao_dm_pip_compute_thumb_hint_frame(
+    CGSize canvas_size,
+    CGRect thumb_frame,
+    CGSize hint_size,
+    CGFloat reserved_top_height);
+
+// Returns 1 when connection_state/connection_error represents a user-actionable
+// failure/disconnect state that should display the error surface and retry button.
+int wao_dm_pip_is_failure_state(
+    const char *connection_state,
+    const char *connection_error);
+
 // Holds or releases a main-process NSProcessInfo App Nap prevention activity token.
 void wao_dm_set_app_activity_active(int active);
 

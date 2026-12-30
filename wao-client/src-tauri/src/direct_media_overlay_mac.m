@@ -694,13 +694,137 @@ static NSRect wao_pip_snap_frame_to_screen(NSRect frame, NSRect visible) {
   return frame;
 }
 
-static NSString *wao_pip_concise_status(NSString *title, BOOL screenOn, BOOL cameraOn, BOOL micOn) {
+static BOOL wao_pip_is_nonblank_cstr(const char *s) {
+  if (!s) return NO;
+  while (*s != '\0') {
+    unsigned char ch = (unsigned char)*s;
+    if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+      return YES;
+    }
+    s++;
+  }
+  return NO;
+}
+
+static BOOL wao_pip_trimmed_eq_cstr(const char *s, const char *expected) {
+  if (!s || !expected) return NO;
+  while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+  size_t len = strlen(s);
+  while (len > 0) {
+    char ch = s[len - 1];
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') len--;
+    else break;
+  }
+  return len == strlen(expected) && strncmp(s, expected, len) == 0;
+}
+
+CGRect wao_dm_pip_compute_thumb_hint_frame(
+    CGSize canvas_size,
+    CGRect thumb_frame,
+    CGSize hint_size,
+    CGFloat reserved_top_height) {
+  const CGFloat margin = 8.0;
+  const CGFloat gap = 6.0;
+  CGFloat w = MIN(MAX(0.0, hint_size.width), MAX(0.0, canvas_size.width - margin * 2.0));
+  CGFloat h = MIN(MAX(0.0, hint_size.height), MAX(0.0, canvas_size.height - margin * 2.0));
+  if (w <= 0.0 || h <= 0.0) {
+    return CGRectZero;
+  }
+
+  CGFloat maxX = MAX(margin, canvas_size.width - margin - w);
+  CGFloat x = MAX(margin, MIN(CGRectGetMaxX(thumb_frame) - w, maxX));
+  CGFloat aboveY = CGRectGetMaxY(thumb_frame) + gap;
+  CGFloat safeTop = canvas_size.height - margin - MAX(0.0, reserved_top_height);
+
+  if (aboveY + h <= safeTop) {
+    return CGRectMake(round(x), round(aboveY), round(w), round(h));
+  }
+
+  CGFloat leftX = CGRectGetMinX(thumb_frame) - w - gap;
+  if (leftX >= margin) {
+    CGFloat centerY = CGRectGetMidY(thumb_frame) - h * 0.5;
+    CGFloat maxLeftY = MAX(margin, MIN(safeTop - h, canvas_size.height - margin - h));
+    CGFloat clampedY = MAX(margin, MIN(centerY, maxLeftY));
+    return CGRectMake(round(leftX), round(clampedY), round(w), round(h));
+  }
+
+  CGFloat fallbackMaxY = MAX(margin, canvas_size.height - margin - h);
+  CGFloat clampedTop = (safeTop - h >= margin) ? (safeTop - h) : fallbackMaxY;
+  return CGRectMake(round(x), round(MIN(clampedTop, fallbackMaxY)), round(w), round(h));
+}
+
+int wao_dm_pip_is_failure_state(
+    const char *connection_state,
+    const char *connection_error) {
+  if (wao_pip_is_nonblank_cstr(connection_error)) {
+    return 1;
+  }
+  if (wao_pip_trimmed_eq_cstr(connection_state, "failed") ||
+      wao_pip_trimmed_eq_cstr(connection_state, "nat-failed") ||
+      wao_pip_trimmed_eq_cstr(connection_state, "disconnected")) {
+    return 1;
+  }
+  return 0;
+}
+
+static BOOL wao_pip_resolve_connection_failure(
+    NSString * _Nullable connState,
+    NSString * _Nullable connError,
+    NSString ** _Nullable outTitle,
+    NSString ** _Nullable outDetail) {
+  NSString *state = [(connState ?: @"")
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  NSString *error = [(connError ?: @"")
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  BOOL active = (wao_dm_pip_is_failure_state(state.UTF8String, error.UTF8String) != 0);
+  if (!active) {
+    if (outTitle) *outTitle = @"";
+    if (outDetail) *outDetail = @"";
+    return NO;
+  }
+  NSString *title = @"连接失败";
+  NSString *detail = @"媒体连接失败，请检查网络或代理后重试";
+  if ([state isEqualToString:@"nat-failed"]) {
+    title = @"NAT 穿透失败";
+    detail = @"当前网络受限或代理拦截，需 TURN 中继";
+  } else if ([state isEqualToString:@"disconnected"]) {
+    title = @"连接已断开";
+    detail = @"媒体连接已断开，请检查网络后重试";
+  }
+  if (error.length > 0) {
+    detail = error;
+  }
+  if (outTitle) *outTitle = title;
+  if (outDetail) *outDetail = detail;
+  return YES;
+}
+
+static NSString *wao_pip_concise_status(
+    NSString *title,
+    BOOL screenOn,
+    BOOL cameraOn,
+    BOOL micOn,
+    NSString * _Nullable connState,
+    NSString * _Nullable connError) {
+  if (wao_pip_resolve_connection_failure(connState, connError, NULL, NULL)) {
+    NSString *trimmedState = [(connState ?: @"")
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [trimmedState isEqualToString:@"disconnected"] ? @"连接断开" : @"连接失败";
+  }
+  NSString *trimmedState = [(connState ?: @"")
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  if ([trimmedState isEqualToString:@"reconnecting"]) {
+    return @"重新连接中";
+  }
   NSString *trimmed = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
   if (trimmed.length > 0) {
     NSArray<NSString *> *parts = [trimmed componentsSeparatedByString:@" · "];
     NSString *first = parts.firstObject ?: trimmed;
     if ([first isEqualToString:@"正在共享屏幕"]) {
       return @"共享屏幕中";
+    }
+    if ([first containsString:@"查看"] && [first containsString:@"屏幕"]) {
+      return @"查看屏幕中";
     }
     if ([first isEqualToString:@"摄像头已开启"]) {
       return @"视频通话中";
@@ -1181,14 +1305,196 @@ static void wao_pip_emit_action(NSString *action) {
 
 @end
 
+@interface WaoPipThumbHoverHintView : NSView
+@property(nonatomic, strong) NSImageView *iconView;
+@property(nonatomic, strong) NSTextField *textLabel;
+- (NSSize)intrinsicHintSize;
+@end
+
+@implementation WaoPipThumbHoverHintView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (!self) return nil;
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 11.0;
+  self.layer.borderWidth = 1.0;
+  self.layer.backgroundColor =
+      [NSColor colorWithSRGBRed:15.0 / 255.0 green:19.0 / 255.0 blue:28.0 / 255.0 alpha:0.88].CGColor;
+  self.layer.borderColor =
+      [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.16].CGColor;
+  self.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.layer.shadowOpacity = 0.36;
+  self.layer.shadowRadius = 6.0;
+  self.layer.shadowOffset = CGSizeMake(0.0, -2.0);
+  self.alphaValue = 0.0;
+
+  _iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  _iconView.image = wao_pip_load_symbol(@"arrow.left.arrow.right", 9.5, NSFontWeightSemibold, nil);
+  _iconView.contentTintColor =
+      [NSColor colorWithSRGBRed:226.0 / 255.0 green:232.0 / 255.0 blue:240.0 / 255.0 alpha:1.0];
+  [self addSubview:_iconView];
+
+  _textLabel = wao_pip_make_centered_label(
+      @"互换主副画面",
+      10.5,
+      NSFontWeightMedium,
+      [NSColor colorWithSRGBRed:241.0 / 255.0 green:245.0 / 255.0 blue:249.0 / 255.0 alpha:1.0],
+      0.5);
+  [self addSubview:_textLabel];
+  return self;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+
+- (NSSize)intrinsicHintSize {
+  CGFloat textW = ceil([self.textLabel.cell cellSizeForBounds:NSMakeRect(0.0, 0.0, CGFLOAT_MAX, CGFLOAT_MAX)].width);
+  return NSMakeSize(8.0 + 12.0 + 4.0 + textW + 9.0, 22.0);
+}
+
+- (void)layout {
+  [super layout];
+  CGFloat h = NSHeight(self.bounds);
+  CGFloat w = NSWidth(self.bounds);
+  self.iconView.frame = NSMakeRect(8.0, round((h - 12.0) * 0.5), 12.0, 12.0);
+  self.textLabel.frame = NSMakeRect(24.0, 0.0, MAX(0.0, w - 33.0), h);
+}
+
+@end
+
+@interface WaoPipConnectionBannerView : NSView
+@property(nonatomic, strong) NSImageView *iconView;
+@property(nonatomic, strong) NSTextField *messageLabel;
+@property(nonatomic, strong) WaoPipButton *retryButton;
+@property(nonatomic, copy, nullable) void (^onRetry)(void);
+- (void)setMessage:(NSString *)message;
+- (NSSize)intrinsicBannerSizeForMaxWidth:(CGFloat)maxWidth;
+@end
+
+@implementation WaoPipConnectionBannerView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (!self) return nil;
+  self.wantsLayer = YES;
+  self.layer.cornerRadius = 15.0;
+  self.layer.borderWidth = 1.0;
+  self.layer.backgroundColor =
+      [NSColor colorWithSRGBRed:58.0 / 255.0 green:18.0 / 255.0 blue:22.0 / 255.0 alpha:0.92].CGColor;
+  self.layer.borderColor =
+      [NSColor colorWithSRGBRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:0.45].CGColor;
+  self.layer.shadowColor = NSColor.blackColor.CGColor;
+  self.layer.shadowOpacity = 0.40;
+  self.layer.shadowRadius = 7.0;
+  self.layer.shadowOffset = CGSizeMake(0.0, -2.0);
+
+  _iconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  NSImage *warnImg = wao_pip_load_symbol(@"wifi.exclamationmark", 11.5, NSFontWeightSemibold, @"连接异常");
+  if (!warnImg) {
+    warnImg = wao_pip_load_symbol(@"exclamationmark.triangle.fill", 11.0, NSFontWeightSemibold, @"连接异常");
+  }
+  _iconView.image = warnImg;
+  _iconView.contentTintColor =
+      [NSColor colorWithSRGBRed:252.0 / 255.0 green:165.0 / 255.0 blue:165.0 / 255.0 alpha:1.0];
+  [self addSubview:_iconView];
+
+  _messageLabel = wao_pip_make_centered_label(
+      @"连接失败",
+      11.0,
+      NSFontWeightMedium,
+      [NSColor colorWithSRGBRed:254.0 / 255.0 green:226.0 / 255.0 blue:226.0 / 255.0 alpha:1.0],
+      0.5);
+  [self addSubview:_messageLabel];
+
+  _retryButton = [[WaoPipButton alloc] initWithFrame:NSZeroRect];
+  _retryButton.pipAction = @"retry";
+  _retryButton.pipIconOnly = NO;
+  _retryButton.pipCircular = YES;
+  _retryButton.pipAccent = YES;
+  _retryButton.imagePosition = NSImageLeft;
+  _retryButton.imageHugsTitle = YES;
+  _retryButton.image = wao_pip_load_symbol(@"arrow.clockwise", 10.0, NSFontWeightSemibold, nil);
+  _retryButton.title = @"重试连接";
+  _retryButton.target = self;
+  _retryButton.action = @selector(handleRetryClick);
+  [_retryButton applyVisualStyle];
+  [self addSubview:_retryButton];
+  return self;
+}
+
+- (void)handleRetryClick {
+  if (self.onRetry) {
+    self.onRetry();
+  }
+}
+
+- (void)setMessage:(NSString *)message {
+  self.messageLabel.stringValue = message.length > 0 ? message : @"连接失败";
+  self.messageLabel.toolTip = self.messageLabel.stringValue;
+  [self layout];
+}
+
+- (NSSize)intrinsicBannerSizeForMaxWidth:(CGFloat)maxWidth {
+  CGFloat textW = ceil([self.messageLabel.cell cellSizeForBounds:NSMakeRect(0.0, 0.0, CGFLOAT_MAX, CGFLOAT_MAX)].width);
+  CGFloat btnW = 76.0;
+  CGFloat fullW = 10.0 + 14.0 + 6.0 + textW + 8.0 + btnW + 5.0;
+  CGFloat clampedW = MIN(MAX(148.0, maxWidth), fullW);
+  return NSMakeSize(clampedW, 30.0);
+}
+
+- (void)resetCursorRects {
+  if (!self.retryButton.hidden && !NSIsEmptyRect(self.retryButton.frame)) {
+    [self addCursorRect:self.retryButton.frame cursor:NSCursor.pointingHandCursor];
+  }
+}
+
+- (void)layout {
+  [super layout];
+  CGFloat w = NSWidth(self.bounds);
+  CGFloat h = NSHeight(self.bounds);
+  CGFloat btnW = 76.0;
+  CGFloat btnH = 22.0;
+  self.iconView.frame = NSMakeRect(10.0, round((h - 14.0) * 0.5), 14.0, 14.0);
+  self.retryButton.frame = NSMakeRect(w - 5.0 - btnW, round((h - btnH) * 0.5), btnW, btnH);
+  CGFloat msgX = 30.0;
+  CGFloat msgW = MAX(20.0, NSMinX(self.retryButton.frame) - msgX - 8.0);
+  self.messageLabel.frame = NSMakeRect(msgX, 0.0, msgW, h);
+  [self.window invalidateCursorRectsForView:self];
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+  (void)event;
+  return YES;
+}
+
+- (BOOL)mouseDownCanMoveWindow {
+  return NO;
+}
+
+@end
+
 @interface WaoPipPlaceholderView : NSView
 @property(nonatomic, strong) CAGradientLayer *bgGradient;
 @property(nonatomic, strong) NSView *avatarCircle;
 @property(nonatomic, strong) CAGradientLayer *avatarGradient;
 @property(nonatomic, strong) NSTextField *initialLabel;
 @property(nonatomic, strong) NSImageView *fallbackIconView;
+@property(nonatomic, strong) NSImageView *errorIconView;
 @property(nonatomic, strong) NSTextField *captionLabel;
-- (void)setPeerInitial:(NSString *)initial caption:(NSString *)caption;
+@property(nonatomic, strong) NSTextField *errorTitleLabel;
+@property(nonatomic, strong) NSTextField *errorDetailLabel;
+@property(nonatomic, strong) WaoPipButton *retryButton;
+@property(nonatomic, copy, nullable) void (^onRetry)(void);
+@property(nonatomic, assign) BOOL failureMode;
+@property(nonatomic, assign) NSRect avoidThumbFrame;
+- (void)setPeerInitial:(NSString *)initial
+               caption:(NSString *)caption
+           failureMode:(BOOL)failureMode
+            errorTitle:(NSString * _Nullable)errorTitle
+           errorDetail:(NSString * _Nullable)errorDetail;
 @end
 
 @implementation WaoPipPlaceholderView
@@ -1245,6 +1551,17 @@ static void wao_pip_emit_action(NSString *action) {
       [NSColor colorWithSRGBRed:226.0 / 255.0 green:232.0 / 255.0 blue:240.0 / 255.0 alpha:0.95];
   [_avatarCircle addSubview:_fallbackIconView];
 
+  _errorIconView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+  NSImage *errImg = wao_pip_load_symbol(@"wifi.exclamationmark", 19.0, NSFontWeightSemibold, @"连接失败");
+  if (!errImg) {
+    errImg = wao_pip_load_symbol(@"exclamationmark.triangle.fill", 18.0, NSFontWeightSemibold, @"连接失败");
+  }
+  _errorIconView.image = errImg;
+  _errorIconView.contentTintColor =
+      [NSColor colorWithSRGBRed:252.0 / 255.0 green:165.0 / 255.0 blue:165.0 / 255.0 alpha:1.0];
+  _errorIconView.hidden = YES;
+  [_avatarCircle addSubview:_errorIconView];
+
   [self addSubview:_avatarCircle];
 
   _captionLabel = [NSTextField labelWithString:@"等待画面…"];
@@ -1255,23 +1572,105 @@ static void wao_pip_emit_action(NSString *action) {
   _captionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
   [self addSubview:_captionLabel];
 
+  _errorTitleLabel = [NSTextField labelWithString:@""];
+  _errorTitleLabel.alignment = NSTextAlignmentCenter;
+  _errorTitleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
+  _errorTitleLabel.textColor =
+      [NSColor colorWithSRGBRed:248.0 / 255.0 green:250.0 / 255.0 blue:252.0 / 255.0 alpha:1.0];
+  _errorTitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  _errorTitleLabel.hidden = YES;
+  [self addSubview:_errorTitleLabel];
+
+  _errorDetailLabel = [NSTextField wrappingLabelWithString:@""];
+  _errorDetailLabel.alignment = NSTextAlignmentCenter;
+  _errorDetailLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+  _errorDetailLabel.textColor =
+      [NSColor colorWithSRGBRed:203.0 / 255.0 green:213.0 / 255.0 blue:225.0 / 255.0 alpha:0.96];
+  _errorDetailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  _errorDetailLabel.maximumNumberOfLines = 2;
+  _errorDetailLabel.hidden = YES;
+  [self addSubview:_errorDetailLabel];
+
+  _retryButton = [[WaoPipButton alloc] initWithFrame:NSZeroRect];
+  _retryButton.pipAction = @"retry";
+  _retryButton.pipIconOnly = NO;
+  _retryButton.pipCircular = YES;
+  _retryButton.pipAccent = YES;
+  _retryButton.imagePosition = NSImageLeft;
+  _retryButton.imageHugsTitle = YES;
+  _retryButton.image = wao_pip_load_symbol(@"arrow.clockwise", 11.0, NSFontWeightSemibold, nil);
+  _retryButton.title = @"重试连接";
+  _retryButton.target = self;
+  _retryButton.action = @selector(handleRetryClick);
+  _retryButton.hidden = YES;
+  [_retryButton applyVisualStyle];
+  [self addSubview:_retryButton];
+
   return self;
 }
 
-- (void)setPeerInitial:(NSString *)initial caption:(NSString *)caption {
-  NSString *trimmed = [initial stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-  if (trimmed.length > 0) {
-    NSRange firstRange = [trimmed rangeOfComposedCharacterSequenceAtIndex:0];
-    NSString *firstGlyph = [trimmed substringWithRange:firstRange].uppercaseString;
-    self.initialLabel.stringValue = firstGlyph;
-    self.initialLabel.hidden = NO;
-    self.fallbackIconView.hidden = YES;
-  } else {
-    self.initialLabel.stringValue = @"";
-    self.initialLabel.hidden = YES;
-    self.fallbackIconView.hidden = NO;
+- (void)handleRetryClick {
+  if (self.onRetry) {
+    self.onRetry();
   }
-  self.captionLabel.stringValue = caption.length > 0 ? caption : @"等待画面…";
+}
+
+- (void)resetCursorRects {
+  if (!self.retryButton.hidden && !NSIsEmptyRect(self.retryButton.frame)) {
+    [self addCursorRect:self.retryButton.frame cursor:NSCursor.pointingHandCursor];
+  }
+}
+
+- (void)setPeerInitial:(NSString *)initial
+               caption:(NSString *)caption
+           failureMode:(BOOL)failureMode
+            errorTitle:(NSString * _Nullable)errorTitle
+           errorDetail:(NSString * _Nullable)errorDetail {
+  self.failureMode = failureMode;
+  if (failureMode) {
+    self.avatarGradient.hidden = YES;
+    self.avatarCircle.layer.backgroundColor =
+        [NSColor colorWithSRGBRed:220.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:0.22].CGColor;
+    self.avatarCircle.layer.borderColor =
+        [NSColor colorWithSRGBRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:0.42].CGColor;
+    self.avatarCircle.layer.shadowColor =
+        [NSColor colorWithSRGBRed:220.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:0.42].CGColor;
+    self.initialLabel.hidden = YES;
+    self.fallbackIconView.hidden = YES;
+    self.errorIconView.hidden = NO;
+    self.captionLabel.hidden = YES;
+    self.errorTitleLabel.stringValue = errorTitle.length > 0 ? errorTitle : @"连接失败";
+    self.errorDetailLabel.stringValue = errorDetail.length > 0 ? errorDetail : @"媒体连接失败，请检查网络或代理后重试";
+    self.errorTitleLabel.hidden = NO;
+    self.errorDetailLabel.hidden = NO;
+    self.retryButton.hidden = NO;
+    [self.retryButton applyVisualStyle];
+  } else {
+    self.avatarGradient.hidden = NO;
+    self.avatarCircle.layer.backgroundColor = NSColor.clearColor.CGColor;
+    self.avatarCircle.layer.borderColor =
+        [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.24].CGColor;
+    self.avatarCircle.layer.shadowColor =
+        [NSColor colorWithSRGBRed:79.0 / 255.0 green:70.0 / 255.0 blue:229.0 / 255.0 alpha:0.55].CGColor;
+    self.errorIconView.hidden = YES;
+    self.errorTitleLabel.hidden = YES;
+    self.errorDetailLabel.hidden = YES;
+    self.retryButton.hidden = YES;
+    self.captionLabel.hidden = NO;
+    NSString *trimmed = [initial stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length > 0) {
+      NSRange firstRange = [trimmed rangeOfComposedCharacterSequenceAtIndex:0];
+      NSString *firstGlyph = [trimmed substringWithRange:firstRange].uppercaseString;
+      self.initialLabel.stringValue = firstGlyph;
+      self.initialLabel.hidden = NO;
+      self.fallbackIconView.hidden = YES;
+    } else {
+      self.initialLabel.stringValue = @"";
+      self.initialLabel.hidden = YES;
+      self.fallbackIconView.hidden = NO;
+    }
+    self.captionLabel.stringValue = caption.length > 0 ? caption : @"等待画面…";
+  }
   [self layout];
 }
 
@@ -1284,6 +1683,63 @@ static void wao_pip_emit_action(NSString *action) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   self.bgGradient.frame = bounds;
+
+  if (self.failureMode) {
+    BOOL compact = (h < 190.0);
+    CGFloat avatarSize = compact ? 34.0 : 42.0;
+    CGFloat radius = round(avatarSize * 0.5);
+    self.avatarCircle.layer.cornerRadius = radius;
+    self.avatarGradient.frame = CGRectMake(0.0, 0.0, avatarSize, avatarSize);
+    self.avatarGradient.cornerRadius = radius;
+    [CATransaction commit];
+
+    CGFloat btnW = 94.0;
+    CGFloat btnH = compact ? 26.0 : 28.0;
+    CGFloat titleH = 18.0;
+    CGFloat maxDetailW = MAX(80.0, MIN(280.0, w - 32.0));
+    CGFloat detailH = MIN(34.0, MAX(16.0, ceil([self.errorDetailLabel.cell cellSizeForBounds:NSMakeRect(0.0, 0.0, maxDetailW, 34.0)].height)));
+    CGFloat gap1 = compact ? 6.0 : 8.0;
+    CGFloat gap2 = compact ? 3.0 : 4.0;
+    CGFloat gap3 = compact ? 8.0 : 10.0;
+    CGFloat totalH = btnH + gap3 + detailH + gap2 + titleH + gap1 + avatarSize;
+    CGFloat bottomY = MAX(10.0, round((h - totalH) * 0.5));
+    CGFloat centerX = round(w * 0.5);
+
+    if (!NSIsEmptyRect(self.avoidThumbFrame)) {
+      NSRect tentativeBtn = NSMakeRect(round(centerX - btnW * 0.5), bottomY, btnW, btnH);
+      NSRect guardedThumb = NSInsetRect(self.avoidThumbFrame, -4.0, -4.0);
+      if (NSIntersectsRect(tentativeBtn, guardedThumb)) {
+        CGFloat shiftedCenterX = round(NSMinX(self.avoidThumbFrame) - 8.0 - btnW * 0.5);
+        CGFloat minCenterX = round(12.0 + btnW * 0.5);
+        centerX = MAX(minCenterX, shiftedCenterX);
+      }
+    }
+
+    CGFloat btnX = MAX(10.0, MIN(round(centerX - btnW * 0.5), w - btnW - 10.0));
+    self.retryButton.frame = NSMakeRect(btnX, bottomY, btnW, btnH);
+
+    CGFloat detailY = bottomY + btnH + gap3;
+    CGFloat detailX = MAX(14.0, MIN(round(centerX - maxDetailW * 0.5), w - maxDetailW - 14.0));
+    self.errorDetailLabel.frame = NSMakeRect(detailX, detailY, maxDetailW, detailH);
+
+    CGFloat titleY = detailY + detailH + gap2;
+    CGFloat titleW = MAX(80.0, w - 28.0);
+    CGFloat titleX = MAX(14.0, MIN(round(centerX - titleW * 0.5), w - titleW - 14.0));
+    self.errorTitleLabel.frame = NSMakeRect(titleX, titleY, titleW, titleH);
+
+    CGFloat avatarY = titleY + titleH + gap1;
+    CGFloat avatarX = MAX(12.0, MIN(round(centerX - avatarSize * 0.5), w - avatarSize - 12.0));
+    self.avatarCircle.frame = NSMakeRect(avatarX, avatarY, avatarSize, avatarSize);
+    CGFloat iconDim = round(avatarSize * 0.50);
+    self.errorIconView.frame = NSMakeRect(
+        round((avatarSize - iconDim) * 0.5),
+        round((avatarSize - iconDim) * 0.5),
+        iconDim,
+        iconDim);
+    [self.window invalidateCursorRectsForView:self];
+    return;
+  }
+
   CGFloat avatarSize = (h < 190.0) ? 46.0 : 58.0;
   CGFloat radius = round(avatarSize * 0.5);
   self.avatarCircle.layer.cornerRadius = radius;
@@ -1313,6 +1769,7 @@ static void wao_pip_emit_action(NSString *action) {
       round((avatarSize - iconDim) * 0.5),
       iconDim,
       iconDim);
+  [self.window invalidateCursorRectsForView:self];
 }
 
 @end
@@ -1320,6 +1777,7 @@ static void wao_pip_emit_action(NSString *action) {
 @interface WaoPipClickableVideoView : NSView
 @property(nonatomic, copy, nullable) void (^onClick)(void);
 @property(nonatomic, copy, nullable) void (^onDoubleClick)(void);
+@property(nonatomic, copy, nullable) void (^onHoverChanged)(BOOL hovered);
 @property(nonatomic, assign) BOOL clickable;
 @property(nonatomic, assign) BOOL hoverEnabled;
 @property(nonatomic, strong, nullable) NSView *hoverBadgeView;
@@ -1345,13 +1803,17 @@ static void wao_pip_emit_action(NSString *action) {
 }
 
 - (void)setHoverHighlighted:(BOOL)highlighted {
-  if (!self.hoverBadgeView) return;
   BOOL show = highlighted && self.hoverEnabled;
-  self.hoverBadgeView.alphaValue = show ? 1.0 : 0.0;
-  // Restrained hairline border on PiP sub-window; avoid loud bright silver rims.
-  self.layer.borderColor = show
-      ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.26].CGColor
-      : [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.22].CGColor;
+  if (self.hoverBadgeView) {
+    self.hoverBadgeView.alphaValue = show ? 1.0 : 0.0;
+    // Restrained hairline border on PiP sub-window; avoid loud bright silver rims.
+    self.layer.borderColor = show
+        ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.26].CGColor
+        : [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.22].CGColor;
+  }
+  if (self.onHoverChanged) {
+    self.onHoverChanged(show);
+  }
 }
 
 - (void)mouseEntered:(NSEvent *)event {
@@ -1666,6 +2128,8 @@ static void wao_pip_emit_action(NSString *action) {
 @property(nonatomic, strong, nullable) WaoPipPlaceholderView *mainPlaceholderView;
 @property(nonatomic, strong, nullable) CALayer *mainVideoLayer;
 @property(nonatomic, strong, nullable) WaoPipMutedHintView *mutedHintView;
+@property(nonatomic, strong, nullable) WaoPipConnectionBannerView *connectionBannerView;
+@property(nonatomic, strong, nullable) WaoPipThumbHoverHintView *thumbHoverHintView;
 @property(nonatomic, strong, nullable) NSView *thumbShadowHost;
 @property(nonatomic, strong, nullable) WaoPipClickableVideoView *thumbVideoView;
 @property(nonatomic, strong, nullable) CALayer *thumbVideoLayer;
@@ -1695,6 +2159,13 @@ static void wao_pip_emit_action(NSString *action) {
 @property(nonatomic, copy) NSString *lastTitle;
 @property(nonatomic, copy) NSString *lastPlaceholder;
 @property(nonatomic, copy) NSString *lastPeerInitial;
+@property(nonatomic, copy) NSString *lastPeerScreenTitle;
+@property(nonatomic, copy) NSString *lastPeerName;
+@property(nonatomic, copy) NSString *lastPeerInitialForTitle;
+@property(nonatomic, copy) NSString *lastConnectionState;
+@property(nonatomic, copy) NSString *lastConnectionError;
+@property(nonatomic, assign) BOOL connectionFailureActive;
+@property(nonatomic, assign) BOOL thumbHovered;
 @property(nonatomic, assign) BOOL visible;
 @property(nonatomic, assign) BOOL minimized;
 @property(nonatomic, assign) BOOL scopeAlwaysOnTop;
@@ -1738,6 +2209,11 @@ static void wao_pip_emit_action(NSString *action) {
     _lastTitle = @"通话中";
     _lastPlaceholder = @"等待画面…";
     _lastPeerInitial = @"";
+    _lastPeerScreenTitle = @"";
+    _lastPeerName = @"";
+    _lastPeerInitialForTitle = @"";
+    _lastConnectionState = @"";
+    _lastConnectionError = @"";
     _resizeGrips = [NSMutableArray array];
     atomic_store(&_mainFrameGen, 0);
     atomic_store(&_thumbFrameGen, 0);
@@ -1885,8 +2361,7 @@ static void wao_pip_emit_action(NSString *action) {
   [CATransaction commit];
   [CATransaction flush];
   [self releaseRetainedLocalPixelBufferOnMain];
-  self.mainPlaceholderView.hidden = NO;
-  self.thumbFallbackIcon.hidden = NO;
+  [self refreshConnectionOverlayVisibilityOnMain];
 }
 
 - (void)rememberPanelFrameOnMain {
@@ -2218,7 +2693,8 @@ static void wao_pip_emit_action(NSString *action) {
       self.mainMirrored ? CATransform3DMakeScale(-1.0, 1.0, 1.0) : CATransform3DIdentity;
   [CATransaction commit];
 
-  // Top amber muted speech hint capsule
+  // Top amber muted speech hint capsule + optional crimson connection failure banner
+  CGFloat reservedTop = 0.0;
   if (self.mutedSpeechHint) {
     NSSize hintSize = [self.mutedHintView intrinsicCapsuleSize];
     CGFloat hintW = MIN(videoW - 20.0, hintSize.width);
@@ -2229,8 +2705,23 @@ static void wao_pip_emit_action(NSString *action) {
         hintSize.height);
     [self.mutedHintView layout];
     self.mutedHintView.hidden = NO;
+    reservedTop = 10.0 + hintSize.height;
   } else {
     self.mutedHintView.hidden = YES;
+  }
+
+  BOOL showBanner = self.connectionFailureActive && (self.mainVideoLayer.contents != nil);
+  self.connectionBannerView.hidden = !showBanner;
+  if (showBanner) {
+    NSSize bannerSize = [self.connectionBannerView intrinsicBannerSizeForMaxWidth:videoW - 20.0];
+    CGFloat bannerTopGap = (reservedTop > 0.0) ? (reservedTop + 6.0) : 10.0;
+    self.connectionBannerView.frame = NSMakeRect(
+        round((videoW - bannerSize.width) * 0.5),
+        videoH - bannerTopGap - bannerSize.height,
+        bannerSize.width,
+        bannerSize.height);
+    [self.connectionBannerView layout];
+    reservedTop = bannerTopGap + bannerSize.height;
   }
 
   // Bottom-right floating PiP thumbnail inside main video canvas
@@ -2244,6 +2735,23 @@ static void wao_pip_emit_action(NSString *action) {
   self.thumbFallbackIcon.frame = NSMakeRect(round((thumbW - 18.0) * 0.5), round((thumbH - 18.0) * 0.5), 18.0, 18.0);
   if (self.thumbVideoView.hoverBadgeView) {
     self.thumbVideoView.hoverBadgeView.frame = NSMakeRect(thumbW - 20.0 - 6.0, thumbH - 20.0 - 6.0, 20.0, 20.0);
+  }
+  self.mainPlaceholderView.avoidThumbFrame = self.hasThumb ? thumbFrame : NSZeroRect;
+  [self.mainPlaceholderView layout];
+
+  if (self.thumbHoverHintView) {
+    BOOL allowHint = self.hasThumb && self.thumbVideoView.hoverEnabled && !self.minimized;
+    self.thumbHoverHintView.hidden = !allowHint;
+    if (allowHint) {
+      NSSize tipSize = [self.thumbHoverHintView intrinsicHintSize];
+      CGRect tipFrame = wao_dm_pip_compute_thumb_hint_frame(
+          CGSizeMake(videoW, videoH), thumbFrame, tipSize, reservedTop);
+      self.thumbHoverHintView.frame = tipFrame;
+      [self.thumbHoverHintView layout];
+      self.thumbHoverHintView.alphaValue = self.thumbHovered ? 1.0 : 0.0;
+    } else {
+      self.thumbHoverHintView.alphaValue = 0.0;
+    }
   }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -2422,6 +2930,9 @@ static void wao_pip_emit_action(NSString *action) {
   };
 
   WaoPipPlaceholderView *placeholderView = [[WaoPipPlaceholderView alloc] initWithFrame:NSZeroRect];
+  placeholderView.onRetry = ^{
+    wao_pip_emit_action(@"retry");
+  };
   [mainView addSubview:placeholderView];
 
   CALayer *mainLayer = [CALayer layer];
@@ -2436,6 +2947,13 @@ static void wao_pip_emit_action(NSString *action) {
   };
   [mainView addSubview:mutedHint];
 
+  WaoPipConnectionBannerView *connBanner = [[WaoPipConnectionBannerView alloc] initWithFrame:NSZeroRect];
+  connBanner.hidden = YES;
+  connBanner.onRetry = ^{
+    wao_pip_emit_action(@"retry");
+  };
+  [mainView addSubview:connBanner];
+
   NSView *thumbShadowHost = [[NSView alloc] initWithFrame:NSZeroRect];
   thumbShadowHost.wantsLayer = YES;
   thumbShadowHost.layer.masksToBounds = NO;
@@ -2448,7 +2966,9 @@ static void wao_pip_emit_action(NSString *action) {
   thumbView.wantsLayer = YES;
   thumbView.clickable = YES;
   thumbView.hoverEnabled = YES;
-  thumbView.toolTip = @"点击互换主副画面";
+  // Never assign system toolTip on thumbnail: it clips against window edges and occludes faces.
+  thumbView.toolTip = nil;
+  [thumbView setAccessibilityLabel:@"点击互换主副画面"];
   thumbView.layer.cornerRadius = 8.0;
   thumbView.layer.masksToBounds = YES;
   thumbView.layer.borderWidth = 1.0;
@@ -2458,6 +2978,19 @@ static void wao_pip_emit_action(NSString *action) {
       [NSColor colorWithSRGBRed:30.0 / 255.0 green:36.0 / 255.0 blue:51.0 / 255.0 alpha:1.0].CGColor;
   thumbView.onClick = ^{
     wao_pip_emit_action(@"swap-focus");
+  };
+  thumbView.onHoverChanged = ^(BOOL hovered) {
+    __strong typeof(weakSelf) strongSelf = weakSelf;
+    if (!strongSelf || !strongSelf.thumbHoverHintView) return;
+    BOOL show = hovered && strongSelf.hasThumb && strongSelf.thumbVideoView.hoverEnabled && !strongSelf.minimized;
+    strongSelf.thumbHovered = show;
+    if (show) {
+      strongSelf.thumbHoverHintView.hidden = NO;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+      ctx.duration = 0.12;
+      strongSelf.thumbHoverHintView.animator.alphaValue = show ? 1.0 : 0.0;
+    }];
   };
 
   NSImageView *thumbFallback = [[NSImageView alloc] initWithFrame:NSZeroRect];
@@ -2489,6 +3022,11 @@ static void wao_pip_emit_action(NSString *action) {
 
   [thumbShadowHost addSubview:thumbView];
   [mainView addSubview:thumbShadowHost];
+
+  WaoPipThumbHoverHintView *thumbHoverHint = [[WaoPipThumbHoverHintView alloc] initWithFrame:NSZeroRect];
+  thumbHoverHint.hidden = YES;
+  [mainView addSubview:thumbHoverHint];
+
   [expanded addSubview:mainView];
 
   // Centered floating frosted capsule dock
@@ -2635,6 +3173,8 @@ static void wao_pip_emit_action(NSString *action) {
   self.mainPlaceholderView = placeholderView;
   self.mainVideoLayer = mainLayer;
   self.mutedHintView = mutedHint;
+  self.connectionBannerView = connBanner;
+  self.thumbHoverHintView = thumbHoverHint;
   self.thumbShadowHost = thumbShadowHost;
   self.thumbVideoView = thumbView;
   self.thumbVideoLayer = thumbLayer;
@@ -2713,6 +3253,87 @@ static void wao_pip_emit_action(NSString *action) {
   }
 }
 
+- (NSString *)resolveDefenseInDepthTitleWithRawTitle:(NSString *)rawTitle
+                                         peerInitial:(NSString *)peerInitial
+                                            screenOn:(BOOL)screenOn
+                                            cameraOn:(BOOL)cameraOn
+                                          mainSource:(NSString *)mainSource
+                                         thumbSource:(NSString *)thumbSource
+                                            hasThumb:(BOOL)hasThumb {
+  NSString *trimmedInit = [(peerInitial ?: @"")
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  if (trimmedInit.length > 0) {
+    if (self.lastPeerInitialForTitle.length > 0 &&
+        ![self.lastPeerInitialForTitle isEqualToString:trimmedInit]) {
+      self.lastPeerScreenTitle = @"";
+      self.lastPeerName = @"";
+    }
+    self.lastPeerInitialForTitle = trimmedInit;
+  }
+
+  NSString *trimmed = [(rawTitle ?: @"")
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  for (NSString *seg in [trimmed componentsSeparatedByString:@" · "]) {
+    NSString *s = [seg stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([s hasPrefix:@"正在查看"] && [s containsString:@"屏幕"]) {
+      self.lastPeerScreenTitle = s;
+      if ([s hasSuffix:@"的屏幕"] && s.length > 7) {
+        NSString *name = [[s substringWithRange:NSMakeRange(4, s.length - 7)]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (name.length > 0 && ![name isEqualToString:@"对方"]) {
+          self.lastPeerName = name;
+        }
+      }
+    } else if ([s hasPrefix:@"正在观看"] && s.length > 4) {
+      NSString *name = [[s substringFromIndex:4]
+          stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+      if (name.length > 0 && ![name isEqualToString:@"对方"]) {
+        self.lastPeerName = name;
+      }
+    }
+  }
+
+  BOOL viewingRemoteScreen = !screenOn &&
+      ([mainSource isEqualToString:@"remote-screen"] ||
+       (hasThumb && [thumbSource isEqualToString:@"remote-screen"]));
+  if (!viewingRemoteScreen) {
+    self.lastPeerScreenTitle = @"";
+    return trimmed;
+  }
+  if ([trimmed containsString:@"屏幕"]) {
+    return trimmed;
+  }
+
+  NSString *prefix = self.lastPeerScreenTitle.length > 0
+      ? self.lastPeerScreenTitle
+      : (self.lastPeerName.length > 0
+             ? [NSString stringWithFormat:@"正在查看%@的屏幕", self.lastPeerName]
+             : @"正在查看对方屏幕");
+
+  if (trimmed.length > 0 &&
+      ![trimmed isEqualToString:@"通话中"] &&
+      ![trimmed isEqualToString:@"通话进行中"] &&
+      ![trimmed isEqualToString:@"语音通话中"]) {
+    return [NSString stringWithFormat:@"%@ · %@", prefix, trimmed];
+  }
+  if (cameraOn) {
+    return [NSString stringWithFormat:@"%@ · 摄像头已开启", prefix];
+  }
+  return prefix;
+}
+
+- (void)refreshConnectionOverlayVisibilityOnMain {
+  BOOL hasVideo = (self.mainVideoLayer.contents != nil);
+  BOOL prevBannerHidden = self.connectionBannerView ? self.connectionBannerView.hidden : YES;
+  BOOL nextBannerHidden = !(self.connectionFailureActive && hasVideo);
+  self.mainPlaceholderView.hidden = hasVideo;
+  self.connectionBannerView.hidden = nextBannerHidden;
+  self.thumbFallbackIcon.hidden = (self.thumbVideoLayer.contents != nil);
+  if (prevBannerHidden != nextBannerHidden && !self.minimized) {
+    [self layoutSubviewsOnMain];
+  }
+}
+
 - (int)syncStateDictOnMain:(NSDictionary *)dict {
   uint64_t epoch = wao_pip_parse_epoch(dict[@"epoch"]);
   BOOL visible = [dict[@"visible"] boolValue];
@@ -2730,12 +3351,14 @@ static void wao_pip_emit_action(NSString *action) {
   [self installObserversIfNeededOnMain];
 
   NSTimeInterval now = [NSProcessInfo.processInfo systemUptime];
-  NSString *title = [dict[@"title"] isKindOfClass:[NSString class]] ? dict[@"title"] : @"通话中";
+  NSString *rawTitle = [dict[@"title"] isKindOfClass:[NSString class]] ? dict[@"title"] : @"通话中";
   NSString *placeholder = [dict[@"placeholder"] isKindOfClass:[NSString class]] ? dict[@"placeholder"] : @"等待画面…";
   NSString *dockLabel = [dict[@"dockLabel"] isKindOfClass:[NSString class]] ? dict[@"dockLabel"] : @"返回私聊";
   NSString *stopLabel = [dict[@"stopLabel"] isKindOfClass:[NSString class]] ? dict[@"stopLabel"] : @"结束通话";
   NSString *mainSource = [dict[@"mainSource"] isKindOfClass:[NSString class]] ? dict[@"mainSource"] : @"";
   NSString *rawThumbSource = [dict[@"thumbSource"] isKindOfClass:[NSString class]] ? dict[@"thumbSource"] : @"";
+  NSString *connState = [dict[@"connectionState"] isKindOfClass:[NSString class]] ? dict[@"connectionState"] : @"";
+  NSString *connError = [dict[@"connectionError"] isKindOfClass:[NSString class]] ? dict[@"connectionError"] : @"";
   BOOL screenOn = [dict[@"screenOn"] boolValue];
   BOOL micOn = [dict[@"micOn"] boolValue];
   BOOL cameraOn = [dict[@"cameraOn"] boolValue];
@@ -2748,6 +3371,25 @@ static void wao_pip_emit_action(NSString *action) {
   BOOL thumbSwappable = dict[@"thumbSwappable"] != nil ? [dict[@"thumbSwappable"] boolValue] : hasThumb;
   BOOL mutedSpeechHint = [dict[@"mutedSpeechHint"] boolValue];
   NSString *peerInitial = [dict[@"peerInitial"] isKindOfClass:[NSString class]] ? dict[@"peerInitial"] : @"";
+
+  NSString *title = [self resolveDefenseInDepthTitleWithRawTitle:rawTitle
+                                                     peerInitial:peerInitial
+                                                        screenOn:screenOn
+                                                        cameraOn:cameraOn
+                                                      mainSource:mainSource
+                                                     thumbSource:thumbSource
+                                                        hasThumb:hasThumb];
+  NSString *trimmedConnState = [connState
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  NSString *trimmedConnError = [connError
+      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  NSString *failureTitle = @"";
+  NSString *failureDetail = @"";
+  BOOL failureActive = wao_pip_resolve_connection_failure(
+      trimmedConnState, trimmedConnError, &failureTitle, &failureDetail);
+  self.lastConnectionState = trimmedConnState;
+  self.lastConnectionError = trimmedConnError;
+  self.connectionFailureActive = failureActive;
 
   // Explicit scope handling with optimistic toggle grace guard
   id rawScope = dict[@"scope"];
@@ -2840,30 +3482,58 @@ static void wao_pip_emit_action(NSString *action) {
   self.mainVideoView.clickable = mainSwappable;
   self.thumbVideoView.clickable = thumbSwappable;
   self.thumbVideoView.hoverEnabled = thumbSwappable;
-  self.thumbVideoView.toolTip = thumbSwappable ? @"点击互换主副画面" : nil;
-  if (!thumbSwappable) {
+  self.thumbVideoView.toolTip = nil;
+  [self.thumbVideoView setAccessibilityLabel:(thumbSwappable ? @"点击互换主副画面" : nil)];
+  if (!thumbSwappable || !hasThumb) {
+    self.thumbHovered = NO;
     [self.thumbVideoView setHoverHighlighted:NO];
+    self.thumbHoverHintView.alphaValue = 0.0;
+    self.thumbHoverHintView.hidden = YES;
   }
   self.hasThumb = hasThumb;
   self.canFullscreen = canFullscreen;
 
   NSString *resolvedPlaceholder = wao_pip_resolved_placeholder(
       placeholder, title, screenOn, cameraOn, micOn, mainSource);
+  if (!failureActive && [trimmedConnState isEqualToString:@"reconnecting"] &&
+      ([resolvedPlaceholder isEqualToString:@"等待画面…"] ||
+       [resolvedPlaceholder isEqualToString:@"对方暂未开启摄像头"] ||
+       resolvedPlaceholder.length == 0)) {
+    resolvedPlaceholder = @"网络波动，正在重新连接…";
+  }
   self.titleLabel.stringValue = title.length > 0 ? title : @"通话中";
-  self.pillStatusLabel.stringValue = wao_pip_concise_status(title, screenOn, cameraOn, micOn);
-  [self.mainPlaceholderView setPeerInitial:peerInitial caption:resolvedPlaceholder];
-  self.mainPlaceholderView.hidden = (self.mainVideoLayer.contents != nil);
-  self.thumbFallbackIcon.hidden = (self.thumbVideoLayer.contents != nil);
+  self.pillStatusLabel.stringValue = wao_pip_concise_status(
+      title, screenOn, cameraOn, micOn, trimmedConnState, trimmedConnError);
+  [self.mainPlaceholderView setPeerInitial:peerInitial
+                                   caption:resolvedPlaceholder
+                               failureMode:failureActive
+                                errorTitle:failureTitle
+                               errorDetail:failureDetail];
+  if (failureActive) {
+    NSString *bannerText = trimmedConnError.length > 0
+        ? trimmedConnError
+        : [NSString stringWithFormat:@"%@ · %@", failureTitle, failureDetail];
+    [self.connectionBannerView setMessage:bannerText];
+  }
+  [self refreshConnectionOverlayVisibilityOnMain];
 
-  // Unified crisp emerald green live status indicator
-  CGColorRef liveGreen =
-      [NSColor colorWithSRGBRed:48.0 / 255.0 green:209.0 / 255.0 blue:88.0 / 255.0 alpha:1.0].CGColor;
-  CGColorRef liveHalo =
-      [NSColor colorWithSRGBRed:48.0 / 255.0 green:209.0 / 255.0 blue:88.0 / 255.0 alpha:0.24].CGColor;
-  self.statusDot.layer.backgroundColor = liveGreen;
-  self.statusDotHalo.layer.backgroundColor = liveHalo;
-  self.pillStatusDot.layer.backgroundColor = liveGreen;
-  self.pillStatusDotHalo.layer.backgroundColor = liveHalo;
+  // Status indicator color: crimson on failure/disconnect, amber on reconnecting, emerald otherwise.
+  CGColorRef dotColor;
+  CGColorRef haloColor;
+  if (failureActive) {
+    dotColor = [NSColor colorWithSRGBRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:1.0].CGColor;
+    haloColor = [NSColor colorWithSRGBRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:0.28].CGColor;
+  } else if ([trimmedConnState isEqualToString:@"reconnecting"]) {
+    dotColor = [NSColor colorWithSRGBRed:245.0 / 255.0 green:158.0 / 255.0 blue:11.0 / 255.0 alpha:1.0].CGColor;
+    haloColor = [NSColor colorWithSRGBRed:245.0 / 255.0 green:158.0 / 255.0 blue:11.0 / 255.0 alpha:0.24].CGColor;
+  } else {
+    dotColor = [NSColor colorWithSRGBRed:48.0 / 255.0 green:209.0 / 255.0 blue:88.0 / 255.0 alpha:1.0].CGColor;
+    haloColor = [NSColor colorWithSRGBRed:48.0 / 255.0 green:209.0 / 255.0 blue:88.0 / 255.0 alpha:0.24].CGColor;
+  }
+  self.statusDot.layer.backgroundColor = dotColor;
+  self.statusDotHalo.layer.backgroundColor = haloColor;
+  self.pillStatusDot.layer.backgroundColor = dotColor;
+  self.pillStatusDotHalo.layer.backgroundColor = haloColor;
 
   [self updatePinButtonAppearanceOnMain];
   self.micButton.pipMutedAlert = !micOn;
@@ -2933,6 +3603,13 @@ static void wao_pip_emit_action(NSString *action) {
   atomic_fetch_add(&_thumbFrameGen, 1);
   self.lastMainSource = @"";
   self.lastThumbSource = @"";
+  self.lastPeerScreenTitle = @"";
+  self.lastPeerName = @"";
+  self.lastPeerInitialForTitle = @"";
+  self.lastConnectionState = @"";
+  self.lastConnectionError = @"";
+  self.connectionFailureActive = NO;
+  self.thumbHovered = NO;
   wao_dm_overlay_set_pip_window_number(0);
   [self removeObserversOnMain];
 
@@ -2966,6 +3643,8 @@ static void wao_pip_emit_action(NSString *action) {
   self.mainPlaceholderView = nil;
   self.mainVideoLayer = nil;
   self.mutedHintView = nil;
+  self.connectionBannerView = nil;
+  self.thumbHoverHintView = nil;
   self.thumbShadowHost = nil;
   self.thumbVideoView = nil;
   self.thumbVideoLayer = nil;
@@ -3011,6 +3690,7 @@ static void wao_pip_emit_action(NSString *action) {
   [CATransaction commit];
   [CATransaction flush];
   [self releaseRetainedLocalPixelBufferOnMain];
+  [self refreshConnectionOverlayVisibilityOnMain];
 }
 
 - (void)presentLocalPixelBufferOnMain:(CVPixelBufferRef)pixelBuffer {
@@ -3030,13 +3710,9 @@ static void wao_pip_emit_action(NSString *action) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     targetLayer.contents = (__bridge id)surface;
-    if (slot == 1) {
-      self.mainPlaceholderView.hidden = YES;
-    } else {
-      self.thumbFallbackIcon.hidden = YES;
-    }
     [CATransaction commit];
     [CATransaction flush];
+    [self refreshConnectionOverlayVisibilityOnMain];
     if (_retainedLocalPixelBuffer) {
       CVPixelBufferRelease(_retainedLocalPixelBuffer);
     }
@@ -3078,12 +3754,8 @@ static void wao_pip_emit_action(NSString *action) {
       [CATransaction begin];
       [CATransaction setDisableActions:YES];
       targetLayer.contents = (__bridge_transfer id)cgImg;
-      if (slot == 1) {
-        self.mainPlaceholderView.hidden = YES;
-      } else {
-        self.thumbFallbackIcon.hidden = YES;
-      }
       [CATransaction commit];
+      [self refreshConnectionOverlayVisibilityOnMain];
     }
   }
 }
@@ -3140,12 +3812,8 @@ static void wao_pip_emit_action(NSString *action) {
           [CATransaction begin];
           [CATransaction setDisableActions:YES];
           targetLayer.contents = (__bridge_transfer id)img;
-          if (slot == 0) {
-            strongSelf.mainPlaceholderView.hidden = YES;
-          } else {
-            strongSelf.thumbFallbackIcon.hidden = YES;
-          }
           [CATransaction commit];
+          [strongSelf refreshConnectionOverlayVisibilityOnMain];
         }
       });
     }

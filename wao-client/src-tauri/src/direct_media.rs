@@ -457,11 +457,32 @@ pub struct DirectMediaPipSyncState {
     pub muted_speech_hint: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_initial: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_error: Option<String>,
 }
 
 pub const MAX_PIP_TITLE_LEN: usize = 256;
 pub const MAX_PIP_LABEL_LEN: usize = 64;
 pub const MAX_PIP_ENUM_LEN: usize = 32;
+pub const MAX_PIP_ERROR_LEN: usize = 512;
+
+pub fn is_valid_pip_connection_state(raw: &str) -> bool {
+    matches!(
+        raw,
+        "idle"
+            | "waiting-peer"
+            | "signaling"
+            | "ice"
+            | "connecting"
+            | "connected"
+            | "reconnecting"
+            | "disconnected"
+            | "nat-failed"
+            | "failed"
+    )
+}
 
 pub fn validate_pip_sync_state(state: &DirectMediaPipSyncState) -> Result<(), String> {
     if state.title.len() > MAX_PIP_TITLE_LEN
@@ -482,6 +503,17 @@ pub fn validate_pip_sync_state(state: &DirectMediaPipSyncState) -> Result<(), St
     if let Some(peer_initial) = state.peer_initial.as_deref() {
         if peer_initial.len() > MAX_PIP_ENUM_LEN {
             return Err("悬浮窗头像首字超出长度限制".into());
+        }
+    }
+    if let Some(conn_state) = state.connection_state.as_deref() {
+        let trimmed = conn_state.trim();
+        if !trimmed.is_empty() && !is_valid_pip_connection_state(trimmed) {
+            return Err("无效的悬浮窗连接状态".into());
+        }
+    }
+    if let Some(conn_error) = state.connection_error.as_deref() {
+        if conn_error.len() > MAX_PIP_ERROR_LEN {
+            return Err("悬浮窗连接失败原因超出长度限制".into());
         }
     }
     Ok(())
@@ -521,8 +553,92 @@ pub fn is_valid_pip_action(raw: &str) -> bool {
             | "swap-focus"
             | "toggle-minimize"
             | "toggle-scope"
+            | "retry"
             | "stop"
     )
+}
+
+#[derive(Debug, Default)]
+pub struct PipTitleResolver {
+    last_peer_initial: Option<String>,
+    cached_peer_screen_title: Option<String>,
+    cached_peer_name: Option<String>,
+}
+
+impl PipTitleResolver {
+    pub fn reset(&mut self) {
+        self.last_peer_initial = None;
+        self.cached_peer_screen_title = None;
+        self.cached_peer_name = None;
+    }
+
+    pub fn resolve(&mut self, state: &DirectMediaPipSyncState) -> String {
+        let initial = state.peer_initial.as_deref().map(str::trim).unwrap_or("");
+        if !initial.is_empty() {
+            if self
+                .last_peer_initial
+                .as_deref()
+                .is_some_and(|prev| !prev.is_empty() && prev != initial)
+            {
+                self.cached_peer_screen_title = None;
+                self.cached_peer_name = None;
+            }
+            self.last_peer_initial = Some(initial.to_owned());
+        }
+
+        let raw_title = state.title.trim();
+        for seg in raw_title.split(" · ") {
+            let trimmed = seg.trim();
+            if trimmed.starts_with("正在查看") && trimmed.contains("屏幕") {
+                self.cached_peer_screen_title = Some(trimmed.to_owned());
+                if let Some(name) = trimmed
+                    .strip_prefix("正在查看")
+                    .and_then(|rest| rest.strip_suffix("的屏幕"))
+                {
+                    let name = name.trim();
+                    if !name.is_empty() && name != "对方" {
+                        self.cached_peer_name = Some(name.to_owned());
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("正在观看") {
+                let name = rest.trim();
+                if !name.is_empty() && name != "对方" {
+                    self.cached_peer_name = Some(name.to_owned());
+                }
+            }
+        }
+
+        let viewing_remote_screen = !state.screen_on
+            && (state.main_source == "remote-screen"
+                || (state.has_thumb && state.thumb_source == "remote-screen"));
+        if !viewing_remote_screen {
+            self.cached_peer_screen_title = None;
+            return raw_title.to_owned();
+        }
+        if raw_title.contains("屏幕") {
+            return raw_title.to_owned();
+        }
+
+        let screen_prefix = self
+            .cached_peer_screen_title
+            .clone()
+            .or_else(|| {
+                self.cached_peer_name
+                    .as_deref()
+                    .map(|name| format!("正在查看{name}的屏幕"))
+            })
+            .unwrap_or_else(|| "正在查看对方屏幕".to_owned());
+
+        if !raw_title.is_empty()
+            && !matches!(raw_title, "通话中" | "通话进行中" | "语音通话中")
+        {
+            format!("{screen_prefix} · {raw_title}")
+        } else if state.camera_on {
+            format!("{screen_prefix} · 摄像头已开启")
+        } else {
+            screen_prefix
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1230,6 +1346,7 @@ impl FullscreenStateTracker {
 static FULLSCREEN_TRACKER: OnceLock<FullscreenStateTracker> = OnceLock::new();
 static PIP_WATCHDOG: OnceLock<Mutex<PipWatchdogTracker>> = OnceLock::new();
 static PIP_EPOCH_GUARD: OnceLock<Mutex<PipEpochGuard>> = OnceLock::new();
+static PIP_TITLE_RESOLVER: OnceLock<Mutex<PipTitleResolver>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static PIP_WATCHDOG_THREAD_STARTED: OnceLock<()> = OnceLock::new();
 
@@ -1243,6 +1360,10 @@ fn pip_watchdog() -> &'static Mutex<PipWatchdogTracker> {
 
 fn pip_epoch_guard() -> &'static Mutex<PipEpochGuard> {
     PIP_EPOCH_GUARD.get_or_init(|| Mutex::new(PipEpochGuard::default()))
+}
+
+fn pip_title_resolver() -> &'static Mutex<PipTitleResolver> {
+    PIP_TITLE_RESOLVER.get_or_init(|| Mutex::new(PipTitleResolver::default()))
 }
 
 fn sync_power_activity_state() {
@@ -1363,13 +1484,30 @@ pub fn sync_floating_pip_native(
     if !accepted {
         return Ok(false);
     }
+    let mut normalized = state.clone();
+    normalized.title = pip_title_resolver()
+        .lock()
+        .map(|mut resolver| resolver.resolve(state))
+        .unwrap_or_else(|_| state.title.clone());
+    normalized.connection_state = state
+        .connection_state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    normalized.connection_error = state
+        .connection_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     #[cfg(target_os = "macos")]
     {
         ensure_pip_watchdog_thread();
         if let Ok(mut w) = pip_watchdog().lock() {
             w.mark_active(owner_window, Instant::now());
         }
-        let json_str = serde_json::to_string(state)
+        let json_str = serde_json::to_string(&normalized)
             .map_err(|e| format!("序列化悬浮窗状态失败：{e}"))?;
         let c_str = std::ffi::CString::new(json_str)
             .map_err(|_| "悬浮窗状态包含非法字符".to_string())?;
@@ -1433,6 +1571,9 @@ pub fn push_floating_pip_frame_native(
 pub fn close_floating_pip_native(epoch: Option<u64>) {
     if let Ok(mut guard) = pip_epoch_guard().lock() {
         guard.record_close(epoch);
+    }
+    if let Ok(mut resolver) = pip_title_resolver().lock() {
+        resolver.reset();
     }
     if let Ok(mut w) = pip_watchdog().lock() {
         w.mark_inactive();
@@ -2397,6 +2538,7 @@ mod tests {
             "swap-focus",
             "toggle-minimize",
             "toggle-scope",
+            "retry",
             "stop",
         ] {
             assert!(is_valid_pip_action(valid));
@@ -2433,6 +2575,8 @@ mod tests {
             scope: None,
             muted_speech_hint: None,
             peer_initial: None,
+            connection_state: None,
+            connection_error: None,
         };
         assert!(validate_pip_sync_state(&too_long_state).is_err());
         assert!(sync_floating_pip_native("main", &too_long_state).is_err());
@@ -2558,6 +2702,316 @@ mod tests {
         assert_eq!(mgr.active_capture_id(), None);
         assert_eq!(backend.recorded(), vec!["stop:*".to_owned()]);
         drop(op_guard);
+    }
+
+    #[test]
+    fn pip_title_resolver_preserves_remote_screen_viewing_semantics_when_camera_or_mic_opens() {
+        fn make_state(
+            title: &str,
+            main_source: &str,
+            thumb_source: &str,
+            has_thumb: bool,
+            screen_on: bool,
+            camera_on: bool,
+            peer_initial: Option<&str>,
+        ) -> DirectMediaPipSyncState {
+            DirectMediaPipSyncState {
+                visible: true,
+                title: title.into(),
+                placeholder: String::new(),
+                dock_label: String::new(),
+                stop_label: String::new(),
+                quality: "good".into(),
+                main_source: main_source.into(),
+                thumb_source: thumb_source.into(),
+                screen_on,
+                mic_on: false,
+                camera_on,
+                can_fullscreen: true,
+                has_thumb,
+                main_mirrored: false,
+                thumb_mirrored: false,
+                main_swappable: false,
+                thumb_swappable: has_thumb,
+                epoch: None,
+                minimized: None,
+                scope: None,
+                muted_speech_hint: None,
+                peer_initial: peer_initial.map(str::to_owned),
+                connection_state: None,
+                connection_error: None,
+            }
+        }
+
+        let mut resolver = PipTitleResolver::default();
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "正在查看娃弟的屏幕",
+                "remote-screen",
+                "",
+                false,
+                false,
+                false,
+                Some("娃"),
+            )),
+            "正在查看娃弟的屏幕"
+        );
+        // 打开本地摄像头后，wao-web 上报 "摄像头已开启" 时不得丢弃看屏语义
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "摄像头已开启",
+                "remote-screen",
+                "local-camera",
+                true,
+                false,
+                true,
+                Some("娃"),
+            )),
+            "正在查看娃弟的屏幕 · 摄像头已开启"
+        );
+        // 互换主副画面后 remote-screen 在 thumb 槽仍保留看屏语义
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "摄像头已开启",
+                "local-camera",
+                "remote-screen",
+                true,
+                false,
+                true,
+                Some("娃"),
+            )),
+            "正在查看娃弟的屏幕 · 摄像头已开启"
+        );
+        // 打开麦克风同样组合保留
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "麦克风已开启",
+                "remote-screen",
+                "",
+                false,
+                false,
+                false,
+                Some("娃"),
+            )),
+            "正在查看娃弟的屏幕 · 麦克风已开启"
+        );
+        // 已包含屏幕语义时不重复拼接
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "正在查看娃弟的屏幕 · 摄像头已开启",
+                "remote-screen",
+                "local-camera",
+                true,
+                false,
+                true,
+                Some("娃"),
+            )),
+            "正在查看娃弟的屏幕 · 摄像头已开启"
+        );
+        // 对端停止共享屏幕后恢复正常标题
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "摄像头已开启",
+                "local-camera",
+                "",
+                false,
+                false,
+                true,
+                Some("娃"),
+            )),
+            "摄像头已开启"
+        );
+        // 切换对端（peerInitial 变更）后不得串用上一位成员名称
+        assert_eq!(
+            resolver.resolve(&make_state(
+                "摄像头已开启",
+                "remote-screen",
+                "local-camera",
+                true,
+                false,
+                true,
+                Some("林"),
+            )),
+            "正在查看对方屏幕 · 摄像头已开启"
+        );
+
+        // 全新会话直进看屏 + 开摄像头（无历史标题）兜底为 "正在查看对方屏幕 · 摄像头已开启"
+        let mut fresh = PipTitleResolver::default();
+        assert_eq!(
+            fresh.resolve(&make_state(
+                "摄像头已开启",
+                "remote-screen",
+                "local-camera",
+                true,
+                false,
+                true,
+                Some("陈"),
+            )),
+            "正在查看对方屏幕 · 摄像头已开启"
+        );
+    }
+
+    #[test]
+    fn pip_connection_state_error_and_retry_action_contract() {
+        assert!(is_valid_pip_action("retry"));
+
+        // 旧载荷不含 connectionState/connectionError 时反序列化为 None，再序列化不输出字段
+        let legacy_json = r#"{ "visible": true, "title": "通话中" }"#;
+        let legacy: DirectMediaPipSyncState = serde_json::from_str(legacy_json).unwrap();
+        assert!(validate_pip_sync_state(&legacy).is_ok());
+        assert_eq!(legacy.connection_state, None);
+        assert_eq!(legacy.connection_error, None);
+        let reserialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!reserialized.contains("connectionState"));
+        assert!(!reserialized.contains("connectionError"));
+
+        for valid_state in [
+            "idle",
+            "waiting-peer",
+            "signaling",
+            "ice",
+            "connecting",
+            "connected",
+            "reconnecting",
+            "disconnected",
+            "nat-failed",
+            "failed",
+            "",
+        ] {
+            let mut state = legacy.clone();
+            state.connection_state = Some(valid_state.into());
+            assert!(
+                validate_pip_sync_state(&state).is_ok(),
+                "expected connection_state {valid_state:?} to be valid"
+            );
+        }
+
+        let mut bad_state = legacy.clone();
+        bad_state.connection_state = Some("unknown-phase".into());
+        assert!(validate_pip_sync_state(&bad_state).is_err());
+
+        let mut oversized_err = legacy.clone();
+        oversized_err.connection_error = Some("x".repeat(MAX_PIP_ERROR_LEN + 1));
+        assert!(validate_pip_sync_state(&oversized_err).is_err());
+
+        let mut ok_err = legacy;
+        ok_err.connection_state = Some("nat-failed".into());
+        ok_err.connection_error = Some("NAT 穿透失败：TURN 中继未配置".into());
+        assert!(validate_pip_sync_state(&ok_err).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_pip_thumb_hint_bounds_and_failure_state_helpers() {
+        #[repr(C)]
+        #[derive(Debug, Clone, Copy)]
+        struct FfiPoint {
+            x: f64,
+            y: f64,
+        }
+        #[repr(C)]
+        #[derive(Debug, Clone, Copy)]
+        struct FfiSize {
+            width: f64,
+            height: f64,
+        }
+        #[repr(C)]
+        #[derive(Debug, Clone, Copy)]
+        struct FfiRect {
+            origin: FfiPoint,
+            size: FfiSize,
+        }
+        assert_eq!(std::mem::size_of::<FfiRect>(), 32);
+
+        extern "C" {
+            fn wao_dm_pip_compute_thumb_hint_frame(
+                canvas_size: FfiSize,
+                thumb_frame: FfiRect,
+                hint_size: FfiSize,
+                reserved_top_height: f64,
+            ) -> FfiRect;
+            fn wao_dm_pip_is_failure_state(
+                connection_state: *const libc::c_char,
+                connection_error: *const libc::c_char,
+            ) -> libc::c_int;
+        }
+
+        fn overlaps(a: FfiRect, b: FfiRect) -> bool {
+            a.origin.x < b.origin.x + b.size.width
+                && a.origin.x + a.size.width > b.origin.x
+                && a.origin.y < b.origin.y + b.size.height
+                && a.origin.y + a.size.height > b.origin.y
+        }
+
+        let hint = FfiSize {
+            width: 98.0,
+            height: 22.0,
+        };
+        for (canvas_w, canvas_h, reserved_top) in [
+            (304.0_f64, 171.0_f64, 0.0_f64),
+            (304.0_f64, 171.0_f64, 42.0_f64),
+            (304.0_f64, 171.0_f64, 92.0_f64),
+            (424.0_f64, 239.0_f64, 36.0_f64),
+            (624.0_f64, 351.0_f64, 68.0_f64),
+        ] {
+            let thumb_w = (canvas_w * 0.28).round().clamp(88.0, 124.0);
+            let thumb_h = (thumb_w * 9.0 / 16.0).round();
+            let thumb = FfiRect {
+                origin: FfiPoint {
+                    x: canvas_w - thumb_w - 10.0,
+                    y: 10.0,
+                },
+                size: FfiSize {
+                    width: thumb_w,
+                    height: thumb_h,
+                },
+            };
+            let got = unsafe {
+                wao_dm_pip_compute_thumb_hint_frame(
+                    FfiSize {
+                        width: canvas_w,
+                        height: canvas_h,
+                    },
+                    thumb,
+                    hint,
+                    reserved_top,
+                )
+            };
+            assert!(got.origin.x >= 8.0, "left clipped: {got:?}");
+            assert!(
+                got.origin.x + got.size.width <= canvas_w - 8.0,
+                "right clipped for {canvas_w}: {got:?}"
+            );
+            assert!(got.origin.y >= 8.0, "bottom clipped: {got:?}");
+            assert!(
+                got.origin.y + got.size.height <= canvas_h - 8.0,
+                "top clipped for {canvas_h}: {got:?}"
+            );
+            assert!(
+                !overlaps(got, thumb),
+                "hint {got:?} must not overlap thumb {thumb:?}"
+            );
+        }
+
+        unsafe {
+            assert_eq!(wao_dm_pip_is_failure_state(std::ptr::null(), std::ptr::null()), 0);
+            let empty = std::ffi::CString::new("").unwrap();
+            let connected = std::ffi::CString::new("connected").unwrap();
+            let reconnecting = std::ffi::CString::new("reconnecting").unwrap();
+            let failed = std::ffi::CString::new("failed").unwrap();
+            let nat_failed = std::ffi::CString::new("nat-failed").unwrap();
+            let disconnected = std::ffi::CString::new("disconnected").unwrap();
+            let err_msg = std::ffi::CString::new("TURN 未配置").unwrap();
+
+            assert_eq!(wao_dm_pip_is_failure_state(empty.as_ptr(), empty.as_ptr()), 0);
+            assert_eq!(wao_dm_pip_is_failure_state(connected.as_ptr(), empty.as_ptr()), 0);
+            assert_eq!(wao_dm_pip_is_failure_state(reconnecting.as_ptr(), empty.as_ptr()), 0);
+            assert_eq!(wao_dm_pip_is_failure_state(failed.as_ptr(), empty.as_ptr()), 1);
+            assert_eq!(wao_dm_pip_is_failure_state(nat_failed.as_ptr(), empty.as_ptr()), 1);
+            assert_eq!(wao_dm_pip_is_failure_state(disconnected.as_ptr(), empty.as_ptr()), 1);
+            assert_eq!(wao_dm_pip_is_failure_state(connected.as_ptr(), err_msg.as_ptr()), 1);
+            assert_eq!(wao_dm_pip_is_failure_state(std::ptr::null(), err_msg.as_ptr()), 1);
+        }
     }
 
     #[test]
