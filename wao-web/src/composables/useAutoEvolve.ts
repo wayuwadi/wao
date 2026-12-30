@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import {
   fetchAutoEvolveCurrent,
   startAutoEvolveRun,
@@ -116,9 +116,21 @@ const error = ref('')
 const notice = ref('')
 const nowMs = ref(Date.now())
 
+let activeConsumers = 0
 let tickTimer: ReturnType<typeof setInterval> | null = null
 let sseCleanup: (() => void) | null = null
 let inflightRefresh: Promise<AutoEvolveCurrentResponse | null> | null = null
+
+function teardownRuntime() {
+  if (tickTimer) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+  if (sseCleanup) {
+    sseCleanup()
+    sseCleanup = null
+  }
+}
 
 function ensureClockRunning() {
   if (tickTimer || typeof window === 'undefined') return
@@ -258,14 +270,8 @@ function resetAutoEvolveStateForTest() {
   error.value = ''
   notice.value = ''
   nowMs.value = Date.now()
-  if (tickTimer) {
-    clearInterval(tickTimer)
-    tickTimer = null
-  }
-  if (sseCleanup) {
-    sseCleanup()
-    sseCleanup = null
-  }
+  activeConsumers = 0
+  teardownRuntime()
   inflightRefresh = null
 }
 
@@ -287,6 +293,15 @@ const compactCapsuleLabel = computed(() => {
 export function useAutoEvolve() {
   ensureClockRunning()
   ensureSseSubscribed()
+  if (getCurrentScope()) {
+    activeConsumers += 1
+    onScopeDispose(() => {
+      activeConsumers = Math.max(0, activeConsumers - 1)
+      if (activeConsumers === 0) {
+        teardownRuntime()
+      }
+    })
+  }
   return {
     modalOpen,
     activeRun,

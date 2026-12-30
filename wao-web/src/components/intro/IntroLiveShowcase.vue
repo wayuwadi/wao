@@ -65,6 +65,7 @@ const state = reactive({
 const feedbackText = ref('')
 let feedbackTimer: ReturnType<typeof setTimeout> | null = null
 let flashTimer: ReturnType<typeof setTimeout> | null = null
+let flashRaf = 0
 let mmCurveRaf = 0
 let mmResizeObserver: ResizeObserver | null = null
 
@@ -338,8 +339,13 @@ function syncToIphone(kind: 'quote' | 'orca-done' | 'todo') {
     showFeedback('已触发跨端状态同步（<200ms 可见）')
   }
   state.phoneFlashing = false
+  if (flashRaf) {
+    cancelAnimationFrame(flashRaf)
+    flashRaf = 0
+  }
   if (flashTimer) clearTimeout(flashTimer)
-  requestAnimationFrame(() => {
+  flashRaf = requestAnimationFrame(() => {
+    flashRaf = 0
     state.phoneFlashing = true
     flashTimer = setTimeout(() => {
       state.phoneFlashing = false
@@ -393,6 +399,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (feedbackTimer) clearTimeout(feedbackTimer)
+  if (flashRaf) {
+    cancelAnimationFrame(flashRaf)
+    flashRaf = 0
+  }
   if (flashTimer) clearTimeout(flashTimer)
   if (mmCurveRaf) cancelAnimationFrame(mmCurveRaf)
   if (mmResizeObserver) {
