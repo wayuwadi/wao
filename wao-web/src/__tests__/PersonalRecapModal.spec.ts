@@ -101,6 +101,7 @@ describe('PersonalRecapModal', () => {
     data.apiLive = false
     data.kbs = [
       { id: 'kb-notes', name: '小记', icon: 'ri-quill-pen-line', color: '#4358d6', project: null, desc: '', folders: [{ id: 'f-notes', name: '默认', docs: [] }], notes: true },
+      { id: 'kb-wiki', name: '产品知识库', icon: 'ri-book-2-line', color: '#2c8a5b', project: null, desc: '', folders: [{ id: 'f-wiki', name: '默认', docs: [] }], notes: false },
     ]
     data.tasks = Array.from({ length: 6 }, (_, idx) => ({
       id: `t-${idx + 1}`,
@@ -132,6 +133,17 @@ describe('PersonalRecapModal', () => {
       blocks: [],
       backlinks: [],
       kbId: 'kb-notes',
+    }
+    data.docs['d-2'] = {
+      id: 'd-2',
+      title: 'Wave 5C 视觉规范复核',
+      author: 'u1',
+      created: '2026-12-28T10:00:00+08:00',
+      updated: '2026-12-30T16:30:00+08:00',
+      links: [],
+      blocks: [],
+      backlinks: [],
+      kbId: 'kb-wiki',
     }
 
     vi.mocked(fetchWeReadBinding).mockResolvedValueOnce({
@@ -239,9 +251,38 @@ describe('PersonalRecapModal', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('完成 6 项待办')
-    expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('记 1 篇沉淀')
+    expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('记 2 篇沉淀')
     expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('读 1.0h')
     expect(wrapper.get('[data-testid="recap-kpi-bar"]').text()).toContain('交付 1 项')
+
+    // KPI 非零值均不带 is-zero 降权类
+    expect(wrapper.get('[data-testid="recap-kpi-tasks"]').classes()).not.toContain('is-zero')
+    expect(wrapper.get('[data-testid="recap-kpi-writings"]').classes()).not.toContain('is-zero')
+    expect(wrapper.get('[data-testid="recap-kpi-reading"]').classes()).not.toContain('is-zero')
+    expect(wrapper.get('[data-testid="recap-kpi-deliveries"]').classes()).not.toContain('is-zero')
+
+    // 非空「小记与知识库沉淀」卡片同时覆盖小记（新建）与知识库文档（更新）
+    const docsSection = wrapper.get('[data-testid="recap-section-docs"]')
+    expect(docsSection.text()).toContain('小记 1 · 文档 1')
+    expect(docsSection.text()).toContain('今日复盘随手记')
+    expect(docsSection.text()).toContain('Wave 5C 视觉规范复核')
+    expect(docsSection.text()).toContain('新建')
+    expect(docsSection.text()).toContain('更新')
+
+    // 顶部周期工具条固定在滚动容器外部，且滚动容器随 scrollTop 动态切换上下渐隐遮罩
+    const toolbar = wrapper.get('[data-testid="recap-toolbar"]')
+    const scrollBody = wrapper.get('[data-testid="recap-scroll-body"]')
+    expect(scrollBody.element.contains(toolbar.element)).toBe(false)
+    Object.defineProperty(scrollBody.element, 'scrollHeight', { value: 900, configurable: true })
+    Object.defineProperty(scrollBody.element, 'clientHeight', { value: 420, configurable: true })
+    Object.defineProperty(scrollBody.element, 'scrollTop', { value: 120, writable: true, configurable: true })
+    await scrollBody.trigger('scroll')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[data-testid="recap-scroll-wrap"]').classes()).toContain('has-top-fade')
+    expect(wrapper.get('[data-testid="recap-scroll-wrap"]').classes()).toContain('has-bottom-fade')
+
+    // 非空态主按钮文案为「一键存为复盘小记」
+    expect(wrapper.get('[data-testid="recap-save-note-btn"]').text()).toContain('一键存为复盘小记')
 
     // 待办默认展示前 5 条，点击展开后显示 6 条
     expect(wrapper.findAll('[data-testid="recap-section-tasks"] .recap-list-item')).toHaveLength(5)
@@ -303,6 +344,19 @@ describe('PersonalRecapModal', () => {
     expect(wrapper.find('[data-testid="recap-section-weread"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="recap-section-autoevolve"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="recap-empty-state"]').exists()).toBe(true)
+
+    // 全零空态：KPI 零值降权（is-zero）、底栏主按钮为「新建空白复盘小记」且次按钮柔化（.recap-footer.is-empty）
+    expect(wrapper.get('[data-testid="recap-kpi-tasks"]').classes()).toContain('is-zero')
+    expect(wrapper.get('[data-testid="recap-kpi-writings"]').classes()).toContain('is-zero')
+    expect(wrapper.get('[data-testid="recap-kpi-reading"]').classes()).toContain('is-zero')
+    expect(wrapper.get('[data-testid="recap-kpi-deliveries"]').classes()).toContain('is-zero')
+    expect(wrapper.get('.recap-footer').classes()).toContain('is-empty')
+    expect(wrapper.get('[data-testid="recap-save-note-btn"]').text()).toContain('新建空白复盘小记')
+
+    const addNoteSpy = vi.spyOn(data, 'addNote')
+    await wrapper.get('[data-testid="recap-save-note-btn"]').trigger('click')
+    await flushPromises()
+    expect(addNoteSpy).toHaveBeenCalledOnce()
 
     await wrapper.get('[data-testid="recap-send-self-btn"]').trigger('click')
     await flushPromises()

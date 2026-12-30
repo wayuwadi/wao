@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -29,18 +29,83 @@ const savingNote = ref(false)
 const sendingSelf = ref(false)
 const copying = ref(false)
 
+const scrollBodyRef = ref<HTMLElement | null>(null)
+const scrollInnerRef = ref<HTMLElement | null>(null)
+const hasTopFade = ref(false)
+const hasBottomFade = ref(false)
+let scrollResizeObserver: ResizeObserver | null = null
+
+function updateScrollFade(event?: Event) {
+  const el = (event?.currentTarget as HTMLElement | null) ?? scrollBodyRef.value
+  if (!el) {
+    hasTopFade.value = false
+    hasBottomFade.value = false
+    return
+  }
+  const maxScroll = el.scrollHeight - el.clientHeight
+  hasTopFade.value = el.scrollTop > 2
+  hasBottomFade.value = maxScroll > 2 && maxScroll - el.scrollTop > 2
+}
+
+function disconnectScrollObserver() {
+  scrollResizeObserver?.disconnect()
+  scrollResizeObserver = null
+}
+
+function bindScrollObserver() {
+  disconnectScrollObserver()
+  const el = scrollBodyRef.value
+  if (!el) return
+  updateScrollFade()
+  if (typeof ResizeObserver === 'undefined') return
+  scrollResizeObserver = new ResizeObserver(() => {
+    updateScrollFade()
+  })
+  scrollResizeObserver.observe(el)
+  if (scrollInnerRef.value) {
+    scrollResizeObserver.observe(scrollInnerRef.value)
+  }
+}
+
 watch(
   () => [recap.modalOpen.value, recap.period.value] as const,
   ([open]) => {
     if (open) {
       tasksExpanded.value = false
       docsExpanded.value = false
+      void nextTick(() => {
+        if (scrollBodyRef.value) {
+          scrollBodyRef.value.scrollTop = 0
+        }
+        bindScrollObserver()
+      })
+    } else {
+      disconnectScrollObserver()
+      hasTopFade.value = false
+      hasBottomFade.value = false
     }
   },
 )
 
+onBeforeUnmount(() => {
+  disconnectScrollObserver()
+})
+
 const snap = computed(() => recap.snapshot.value)
 const overviewLine = computed(() => formatRecapOverviewLine(snap.value))
+const saveNoteLabel = computed(() =>
+  snap.value.hasAnyContent ? '一键存为复盘小记' : '新建空白复盘小记',
+)
+
+watch(
+  () => [snap.value, tasksExpanded.value, docsExpanded.value, recap.degradedSources.value.length] as const,
+  () => {
+    if (!recap.modalOpen.value) return
+    void nextTick(() => {
+      updateScrollFade()
+    })
+  },
+)
 
 const visibleTasks = computed(() =>
   tasksExpanded.value ? snap.value.tasks.items : snap.value.tasks.items.slice(0, 5),
@@ -216,9 +281,9 @@ async function handleSendToSelfChat() {
     data-testid="personal-recap-modal"
     @close="recap.closeModal()"
   >
-    <div class="recap-body">
-      <!-- 顶部周期切换与时间区间 -->
-      <div class="recap-toolbar">
+    <div class="recap-shell">
+      <!-- 顶部固定周期切换与时间区间（不随正文滚出视口） -->
+      <div class="recap-toolbar" data-testid="recap-toolbar">
         <div class="recap-segment" role="tablist" aria-label="复盘周期">
           <button
             type="button"
@@ -263,27 +328,62 @@ async function handleSendToSelfChat() {
         </div>
       </div>
 
-      <!-- 顶部 1 行高信噪比数字概览条 -->
-      <section class="recap-kpi-bar" aria-label="核心成果概览" data-testid="recap-kpi-bar">
-        <div class="recap-kpi-summary wao-tabular">
-          <span class="recap-kpi-item">
-            完成 <strong class="recap-kpi-num">{{ snap.metrics.completedTasks }}</strong> 项待办
-          </span>
-          <span class="recap-kpi-dot" aria-hidden="true">·</span>
-          <span class="recap-kpi-item">
-            记 <strong class="recap-kpi-num">{{ snap.metrics.writings }}</strong> 篇沉淀
-          </span>
-          <span class="recap-kpi-dot" aria-hidden="true">·</span>
-          <span class="recap-kpi-item">
-            读 <strong class="recap-kpi-num">{{ snap.metrics.readingLabel }}</strong>
-          </span>
-          <span class="recap-kpi-dot" aria-hidden="true">·</span>
-          <span class="recap-kpi-item">
-            交付 <strong class="recap-kpi-num">{{ snap.metrics.deliveries }}</strong> 项
-          </span>
-        </div>
-        <span class="recap-kpi-caption">{{ overviewLine }}</span>
-      </section>
+      <div
+        class="recap-scroll-wrap"
+        :class="{ 'has-top-fade': hasTopFade, 'has-bottom-fade': hasBottomFade }"
+        data-testid="recap-scroll-wrap"
+      >
+        <div
+          ref="scrollBodyRef"
+          class="recap-body modal-body"
+          data-testid="recap-scroll-body"
+          @scroll.passive="updateScrollFade"
+        >
+          <div ref="scrollInnerRef" class="recap-body-inner">
+            <!-- 顶部 1 行高信噪比数字概览条（>0 主色高亮，零值中性次级色降权） -->
+            <section class="recap-kpi-bar" aria-label="核心成果概览" data-testid="recap-kpi-bar">
+              <div class="recap-kpi-summary wao-tabular">
+                <span class="recap-kpi-item">
+                  完成
+                  <strong
+                    class="recap-kpi-num"
+                    :class="{ 'is-zero': snap.metrics.completedTasks <= 0 }"
+                    data-testid="recap-kpi-tasks"
+                  >{{ snap.metrics.completedTasks }}</strong>
+                  项待办
+                </span>
+                <span class="recap-kpi-dot" aria-hidden="true">·</span>
+                <span class="recap-kpi-item">
+                  记
+                  <strong
+                    class="recap-kpi-num"
+                    :class="{ 'is-zero': snap.metrics.writings <= 0 }"
+                    data-testid="recap-kpi-writings"
+                  >{{ snap.metrics.writings }}</strong>
+                  篇沉淀
+                </span>
+                <span class="recap-kpi-dot" aria-hidden="true">·</span>
+                <span class="recap-kpi-item">
+                  读
+                  <strong
+                    class="recap-kpi-num"
+                    :class="{ 'is-zero': snap.metrics.readingSec <= 0 }"
+                    data-testid="recap-kpi-reading"
+                  >{{ snap.metrics.readingLabel }}</strong>
+                </span>
+                <span class="recap-kpi-dot" aria-hidden="true">·</span>
+                <span class="recap-kpi-item">
+                  交付
+                  <strong
+                    class="recap-kpi-num"
+                    :class="{ 'is-zero': snap.metrics.deliveries <= 0 }"
+                    data-testid="recap-kpi-deliveries"
+                  >{{ snap.metrics.deliveries }}</strong>
+                  项
+                </span>
+              </div>
+              <span class="recap-kpi-caption">{{ overviewLine }}</span>
+            </section>
 
       <!-- 单源失败独立降级提示（不阻断整体复盘） -->
       <p
@@ -475,10 +575,13 @@ async function handleSendToSelfChat() {
           }}
         </p>
       </section>
+          </div>
+        </div>
+      </div>
     </div>
 
     <template #footer>
-      <div class="recap-footer">
+      <div class="recap-footer" :class="{ 'is-empty': !snap.hasAnyContent }">
         <div class="recap-footer-secondary">
           <WaoButton
             variant="secondary"
@@ -506,7 +609,7 @@ async function handleSendToSelfChat() {
           @click="handleSaveAsNote"
         >
           <i class="ri-save-3-line" aria-hidden="true"></i>
-          <span>一键存为复盘小记</span>
+          <span>{{ saveNoteLabel }}</span>
         </WaoButton>
       </div>
     </template>
@@ -514,20 +617,79 @@ async function handleSendToSelfChat() {
 </template>
 
 <style scoped>
-.recap-body {
+.recap-shell {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 26px 24px;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 .recap-toolbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+  padding: 12px 26px;
+  background: var(--wao-bg-card);
+  border-bottom: 1px solid var(--wao-divider);
+  z-index: 3;
+}
+
+.recap-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.recap-scroll-wrap::before,
+.recap-scroll-wrap::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.recap-scroll-wrap::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--wao-bg-card) 0%, transparent 100%);
+}
+
+.recap-scroll-wrap::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--wao-bg-card) 0%, transparent 100%);
+}
+
+.recap-scroll-wrap.has-top-fade::before,
+.recap-scroll-wrap.has-bottom-fade::after {
+  opacity: 1;
+}
+
+.recap-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 26px 16px;
+}
+
+.recap-body-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .recap-segment {
@@ -665,6 +827,11 @@ async function handleSendToSelfChat() {
   font-size: var(--wao-font-section);
   font-weight: 700;
   color: var(--wao-primary-text);
+}
+
+.recap-kpi-num.is-zero {
+  font-weight: 600;
+  color: var(--wao-text-3);
 }
 
 .recap-kpi-dot {
@@ -981,9 +1148,26 @@ async function handleSendToSelfChat() {
   gap: 8px;
 }
 
+.recap-footer.is-empty .recap-footer-secondary :deep(.wao-button) {
+  background: var(--wao-bg-sub);
+  border-color: var(--wao-divider);
+  color: var(--wao-text-3);
+}
+
+.recap-footer.is-empty .recap-footer-secondary :deep(.wao-button:hover:not(:disabled)),
+.recap-footer.is-empty .recap-footer-secondary :deep(.wao-button:focus-visible:not(:disabled)) {
+  background: var(--wao-bg-hover);
+  border-color: var(--wao-line-control);
+  color: var(--wao-text);
+}
+
 @media (max-width: 650px) {
+  .recap-toolbar {
+    padding: 12px var(--wao-space-2);
+  }
+
   .recap-body {
-    padding: 16px var(--wao-space-2) 20px;
+    padding: 14px var(--wao-space-2) 16px;
   }
 
   .recap-item-text {

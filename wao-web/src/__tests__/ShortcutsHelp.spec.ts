@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -103,13 +105,65 @@ describe('ShortcutsHelp 全站快捷键速查卡（Wave 5B）', () => {
     input.value = '完全不存在的关键词xyz'
     input.dispatchEvent(new Event('input'))
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="shortcuts-empty-state"]')).not.toBeNull()
+    const emptyBox = document.body.querySelector('[data-testid="shortcuts-empty-state"]')
+    expect(emptyBox).not.toBeNull()
+    expect(emptyBox?.textContent).toContain('未找到与「完全不存在的关键词xyz」匹配的快捷键')
+    expect(document.body.querySelector('[data-testid="shortcuts-match-count"]')?.textContent).toContain('0 项')
     document.body
       .querySelector<HTMLButtonElement>('[data-testid="shortcuts-empty-clear"]')!
       .click()
     await flushPromises()
     expect(input.value).toBe('')
     expect(document.body.querySelectorAll('[data-testid="shortcut-group"]')).toHaveLength(6)
+
+    // 仅看已自定义且当前无自定义项时展示对应空态文案
+    document.body
+      .querySelector<HTMLButtonElement>('[data-testid="shortcuts-filter-custom"]')!
+      .click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="shortcuts-empty-state"]')?.textContent).toContain(
+      '当前还没有已自定义的快捷键',
+    )
+
+    wrapper.unmount()
+  })
+
+  it('Wave 5C 抛光：滚动区 22px 底留白与动态底渐隐、单组 720px 限宽紧凑弹窗、3 列文案去孤字与分隔符降权', async () => {
+    const { wrapper } = await mountHelp()
+
+    const scrollWrap = document.body.querySelector('[data-testid="shortcuts-scroll-wrap"]')!
+    const scrollBody = document.body.querySelector<HTMLElement>('[data-testid="shortcuts-scroll-body"]')!
+    Object.defineProperty(scrollBody, 'scrollHeight', { value: 920, configurable: true })
+    Object.defineProperty(scrollBody, 'clientHeight', { value: 560, configurable: true })
+    scrollBody.scrollTop = 40
+    scrollBody.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(scrollWrap.classList.contains('has-top-fade')).toBe(true)
+    expect(scrollWrap.classList.contains('has-bottom-fade')).toBe(true)
+
+    // 3 列精简文案生效
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('打开通知与 Orca 待决中心')
+    expect(text).toContain('快跳：首页 / 项目 / 知识库 / 文件 / 设置')
+
+    // 搜索单组命中时启用 is-single 居中限宽类
+    const input = document.body.querySelector<HTMLInputElement>('[data-testid="shortcuts-search-input"]')!
+    input.value = '录音'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    const grid = document.body.querySelector('[data-testid="shortcuts-groups-grid"]')!
+    expect(grid.classList.contains('is-single')).toBe(true)
+
+    // 样式源码核验：22px 底留白、min-height 420px / max-height min(760px, 84vh)、720px 单组限宽、分隔符弱化
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/components/overlays/ShortcutsHelp.vue'),
+      'utf8',
+    )
+    expect(source).toMatch(/min-height:\s*420px/)
+    expect(source).toMatch(/max-height:\s*min\(760px,\s*84vh\)/)
+    expect(source).toMatch(/\.groups-grid\.is-single[\s\S]*max-width:\s*720px/)
+    expect(source).toMatch(/\.shortcuts-body[\s\S]*padding:\s*10px var\(--wao-space-3\) 22px/)
+    expect(source).toMatch(/\.combo-sep[\s\S]*color:\s*var\(--wao-text-weak\)/)
 
     wrapper.unmount()
   })

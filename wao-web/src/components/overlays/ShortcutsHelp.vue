@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
@@ -50,6 +50,11 @@ const ui = useUiStore()
 const store = useShortcutSettingsStore()
 
 const searchInput = ref<HTMLInputElement | null>(null)
+const scrollBodyRef = ref<HTMLElement | null>(null)
+const scrollInnerRef = ref<HTMLElement | null>(null)
+const hasTopFade = ref(false)
+const hasBottomFade = ref(false)
+let scrollResizeObserver: ResizeObserver | null = null
 const query = ref('')
 const onlyCustomized = ref(false)
 const quickOpenItems = ref<QuickOpenShortcutItemState[]>([])
@@ -89,6 +94,34 @@ function refreshCustomShortcuts() {
   }
 }
 
+function updateScrollFade() {
+  const el = scrollBodyRef.value
+  if (!el) {
+    hasTopFade.value = false
+    hasBottomFade.value = false
+    return
+  }
+  const maxScroll = el.scrollHeight - el.clientHeight
+  hasTopFade.value = el.scrollTop > 2
+  hasBottomFade.value = maxScroll > 2 && maxScroll - el.scrollTop > 2
+}
+
+function bindScrollObserver() {
+  scrollResizeObserver?.disconnect()
+  scrollResizeObserver = null
+  const el = scrollBodyRef.value
+  if (!el) return
+  updateScrollFade()
+  if (typeof ResizeObserver === 'undefined') return
+  scrollResizeObserver = new ResizeObserver(() => {
+    updateScrollFade()
+  })
+  scrollResizeObserver.observe(el)
+  if (scrollInnerRef.value) {
+    scrollResizeObserver.observe(scrollInnerRef.value)
+  }
+}
+
 refreshCustomShortcuts()
 void store.load()
 
@@ -98,10 +131,13 @@ onMounted(() => {
   window.addEventListener('storage', refreshCustomShortcuts)
   void nextTick(() => {
     searchInput.value?.focus({ preventScroll: true })
+    bindScrollObserver()
   })
 })
 
 onBeforeUnmount(() => {
+  scrollResizeObserver?.disconnect()
+  scrollResizeObserver = null
   window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, refreshCustomShortcuts)
   window.removeEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, refreshCustomShortcuts)
   window.removeEventListener('storage', refreshCustomShortcuts)
@@ -211,19 +247,19 @@ const sections = computed<ShortcutSection[]>(() => {
       items: [
         {
           id: 'cmd-k',
-          label: '全站超级中枢（跨模块秒搜）',
+          label: '全站超级中枢（跨模块搜索）',
           combos: [{ tokens: [m, 'K'] }],
           keywords: '搜索 全局搜索 超级中枢 search cmdk ⌘K Ctrl+K',
         },
         {
           id: 'cmd-k-gt',
-          label: '快捷指令模式（主题 / 新建 / 自进化）',
+          label: '快捷指令（主题 / 新建）',
           combos: [{ tokens: [m, 'K', '>'] }],
           keywords: '指令 命令 主题 自进化 新建 command palette >',
         },
         {
           id: 'cmd-slash',
-          label: '打开 / 关闭全站快捷键速查卡',
+          label: '打开 / 关闭快捷键速查卡',
           combos: [{ tokens: [m, '/'] }, { tokens: ['?'] }],
           keywords: '快捷键 帮助 速查卡 help shortcuts ⌘/ Ctrl+/ ?',
         },
@@ -235,7 +271,7 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'go-nav',
-          label: '快速跳转：首页 / 项目 / 知识库 / 文件 / 设置',
+          label: '快跳：首页 / 项目 / 知识库 / 文件 / 设置',
           combos: [{ tokens: ['G', 'H / P / K / F / S'] }],
           keywords: '跳转 导航 首页 项目 知识库 文件 设置 g h p k f s',
         },
@@ -273,7 +309,7 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'chat-latest',
-          label: '聊天滚动到最新消息（聊天窗口内）',
+          label: '聊天滚至最新消息（窗内）',
           combos: chatLatestDesktop.combos,
           customized: chatLatestDesktop.customized,
           keywords: '聊天 最新消息 滚动 底部 chat latest ⌘0',
@@ -295,7 +331,7 @@ const sections = computed<ShortcutSection[]>(() => {
       items: [
         {
           id: 'doc-slash',
-          label: '文档斜杠菜单（插入块、标题与代码块）',
+          label: '文档斜杠菜单（插块 / 标题 / 代码）',
           combos: [{ tokens: ['/'] }],
           keywords: '文档 斜杠 菜单 知识库 插入块 slash /',
         },
@@ -313,13 +349,13 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'doc-save',
-          label: '立即落库并拦截浏览器另存为',
+          label: '立即保存（拦截浏览器另存为）',
           combos: [{ tokens: [m, 'S'] }],
           keywords: '保存 自动保存 另存为 save ⌘S Ctrl+S',
         },
         {
           id: 'quick-drawing',
-          label: '全局快捷打开画板（草图）',
+          label: '全局打开画板（草图）',
           combos: quickDrawing.combos,
           customized: quickDrawing.customized,
           modeTag: quickDrawing.modeTag,
@@ -327,14 +363,14 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'quick-note',
-          label: '打开小记输入框（窗口内 / 全局）',
+          label: '快速新建小记',
           combos: [
             { tokens: formatAcceleratorTokens(windowNewNote) },
             ...quickNote.combos,
           ],
           customized: windowNewNoteCustom || quickNote.customized,
           modeTag: quickNote.modeTag,
-          keywords: '小记 随手记 快速记录 note ⌥E ⌘⇧J',
+          keywords: '小记 随手记 快速记录 窗口内 全局 note ⌥E ⌘⇧J',
         },
       ],
     },
@@ -345,7 +381,7 @@ const sections = computed<ShortcutSection[]>(() => {
       items: [
         {
           id: 'todo-nlp',
-          label: '快添自然语言（自动解析日期 / 优先级 / #标签）',
+          label: '快添自然语言（日期 / 标签）',
           combos: [{ tokens: ['Enter'] }],
           keywords: '待办 快添 自然语言 nlp 日期 优先级 标签 todo',
         },
@@ -357,7 +393,7 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'todo-esc',
-          label: '退出批量选择或从详情返回任务行',
+          label: '退出多选或返回任务行',
           combos: [{ tokens: ['Esc'] }],
           keywords: '待办 退出 批量 取消 选择 esc',
         },
@@ -369,13 +405,13 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'todo-nav',
-          label: '任务行上下移动与空格快速勾选',
+          label: '移动任务行 / 空格勾选',
           combos: [{ tokens: ['↑', '↓'] }, { tokens: ['Space'] }],
           keywords: '待办 任务 列表 上下 空格 完成',
         },
         {
           id: 'quick-todo',
-          label: '新建任务 / 全局打开待办工作台',
+          label: '新建任务 / 全局待办',
           combos: [
             { tokens: formatAcceleratorTokens(windowNewTask) },
             ...quickTodo.combos,
@@ -400,7 +436,7 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'weread-boss',
-          label: '微信读书阅读窗老板键（一键隐匿 / 恢复）',
+          label: '微信读书阅读窗老板键（隐匿 / 恢复）',
           combos: bossTokens.length ? [{ tokens: bossTokens }] : [{ tokens: [], disabled: true }],
           customized: bossCustom,
           keywords: '老板键 微信读书 阅读窗 隐藏 书房 boss weread ⌘⇧B Ctrl+Shift+B',
@@ -429,7 +465,7 @@ const sections = computed<ShortcutSection[]>(() => {
       items: [
         {
           id: 'evolve-open',
-          label: '一键打开自进化控制台（配置 / 监控 / 急停）',
+          label: '打开自进化控制台（监控 / 急停）',
           combos: [{ tokens: [m, 'K', '>'] }, { tokens: ['自进化'] }],
           keywords: '自进化 auto evolve 急停 控制台 自主演进',
         },
@@ -441,13 +477,13 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'notify-orca',
-          label: '通知与 Orca 待决定中心快捷直达',
+          label: '打开通知与 Orca 待决中心',
           combos: [{ tokens: [m, s, '?'] }],
           keywords: '通知 动态 铃铛 orca 中心 待决定 ⌘⇧?',
         },
         {
           id: 'quick-calendar',
-          label: '全局快捷打开日程（日历）',
+          label: '全局打开日程（日历）',
           combos: quickCalendar.combos,
           customized: quickCalendar.customized,
           modeTag: quickCalendar.modeTag,
@@ -455,7 +491,7 @@ const sections = computed<ShortcutSection[]>(() => {
         },
         {
           id: 'quick-vault',
-          label: '全局快捷打开密码本',
+          label: '全局打开密码本',
           combos: quickVault.combos,
           customized: quickVault.customized,
           modeTag: quickVault.modeTag,
@@ -502,6 +538,20 @@ const totalVisibleItems = computed(() =>
   filteredSections.value.reduce((acc, sec) => acc + sec.items.length, 0),
 )
 
+const isSingleGroupResult = computed(() => filteredSections.value.length === 1)
+
+watch(
+  () => [normalizedQuery.value, onlyCustomized.value, filteredSections.value.length] as const,
+  () => {
+    void nextTick(() => {
+      if (scrollBodyRef.value) {
+        scrollBodyRef.value.scrollTop = 0
+      }
+      updateScrollFade()
+    })
+  },
+)
+
 function clearSearch() {
   query.value = ''
   onlyCustomized.value = false
@@ -527,7 +577,7 @@ function openQuickShortcutSettings() {
     icon="ri-keyboard-line"
     appearance="compact"
     width="980px"
-    height="min(820px, calc(100dvh - 48px))"
+    height="auto"
     @close="ui.closeHelp()"
   >
     <div class="shortcuts-shell" data-shortcuts-help-dialog data-testid="shortcuts-help-dialog">
@@ -574,14 +624,26 @@ function openQuickShortcutSettings() {
         </div>
       </div>
 
-      <!-- 6 大分组速查网格 -->
-      <div class="shortcuts-body">
+      <!-- 6 大分组速查网格（底部 22px 留白 + 动态渐隐防键帽腰斩） -->
+      <div
+        class="shortcuts-scroll-wrap"
+        :class="{ 'has-top-fade': hasTopFade, 'has-bottom-fade': hasBottomFade }"
+        data-testid="shortcuts-scroll-wrap"
+      >
         <div
-          v-if="filteredSections.length"
-          class="groups-grid"
-          :class="{ 'is-single': filteredSections.length === 1 }"
-          data-testid="shortcuts-groups-grid"
+          ref="scrollBodyRef"
+          class="shortcuts-body"
+          :class="{ 'is-single-result': isSingleGroupResult }"
+          data-testid="shortcuts-scroll-body"
+          @scroll.passive="updateScrollFade"
         >
+          <div ref="scrollInnerRef" class="shortcuts-body-inner">
+            <div
+              v-if="filteredSections.length"
+              class="groups-grid"
+              :class="{ 'is-single': isSingleGroupResult }"
+              data-testid="shortcuts-groups-grid"
+            >
           <section
             v-for="sec in filteredSections"
             :key="sec.id"
@@ -651,6 +713,8 @@ function openQuickShortcutSettings() {
             清空筛选
           </WaoButton>
         </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -682,17 +746,26 @@ function openQuickShortcutSettings() {
 </template>
 
 <style scoped>
+@media (min-width: 651px) {
+  :global(.settings-dialog-shell:has([data-shortcuts-help-dialog])) {
+    height: auto;
+    min-height: 420px;
+    max-height: min(760px, 84vh);
+  }
+}
+
 .shortcuts-shell {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-height: 0;
+  overflow: hidden;
   color: var(--wao-text);
 }
 
 .shortcuts-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  flex-shrink: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -789,8 +862,56 @@ function openQuickShortcutSettings() {
   white-space: nowrap;
 }
 
+.shortcuts-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcuts-scroll-wrap::before,
+.shortcuts-scroll-wrap::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 20px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.shortcuts-scroll-wrap::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--wao-bg-card) 0%, transparent 100%);
+}
+
+.shortcuts-scroll-wrap::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--wao-bg-card) 0%, var(--wao-bg-card) 24%, transparent 100%);
+}
+
+.shortcuts-scroll-wrap.has-top-fade::before,
+.shortcuts-scroll-wrap.has-bottom-fade::after {
+  opacity: 1;
+}
+
 .shortcuts-body {
-  padding: 10px var(--wao-space-3) 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px var(--wao-space-3) 22px;
+}
+
+.shortcuts-body.is-single-result {
+  padding-top: 16px;
+}
+
+.shortcuts-body-inner {
+  min-width: 0;
 }
 
 .groups-grid {
@@ -801,13 +922,26 @@ function openQuickShortcutSettings() {
 
 .groups-grid.is-single {
   grid-template-columns: 1fr;
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.groups-grid.is-single .shortcut-row {
+  padding: 7px 8px;
+  border-radius: var(--wao-radius-control-inner);
+  transition: background-color 0.14s ease;
+}
+
+.groups-grid.is-single .shortcut-row:hover {
+  background: var(--wao-bg-hover);
 }
 
 .shortcut-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
+  padding: 10px 10px;
   border: 1px solid var(--wao-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-bg-sub);
@@ -856,7 +990,7 @@ function openQuickShortcutSettings() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 3px 0;
   border-bottom: 1px solid var(--wao-divider-2);
   min-width: 0;
@@ -922,9 +1056,11 @@ function openQuickShortcutSettings() {
 }
 
 .combo-sep {
-  color: var(--wao-text-3);
+  color: var(--wao-text-weak);
   font-size: var(--wao-font-caption);
+  font-weight: 400;
   padding: 0 2px;
+  user-select: none;
 }
 
 .key-disabled {
@@ -1030,7 +1166,7 @@ kbd.keycap-inline {
     flex-wrap: wrap;
   }
   .shortcuts-body {
-    padding: 12px var(--wao-space-2) var(--wao-space-2);
+    padding: 12px var(--wao-space-2) 22px;
   }
   .groups-grid {
     grid-template-columns: 1fr;
