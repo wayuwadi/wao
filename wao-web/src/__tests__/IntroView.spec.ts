@@ -67,7 +67,9 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
   beforeEach(() => {
     localStorage.clear()
     document.documentElement.dataset.theme = 'light'
+    document.documentElement.style.colorScheme = 'light'
     delete document.documentElement.dataset.waoTime
+    delete document.documentElement.dataset.introScrollbar
     document.body.style.overflow = ''
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1440 })
     Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: 900 })
@@ -104,21 +106,31 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     const root = wrapper.get('[data-testid="intro-page"]')
     expect(root.attributes('data-intro-theme')).toBe('dark')
     expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.dataset.introScrollbar).toBe('dark')
+    expect(document.documentElement.style.colorScheme).toBe('dark')
 
     await wrapper.get('[data-testid="intro-theme-light"]').trigger('click')
     expect(root.attributes('data-intro-theme')).toBe('light')
     expect(localStorage.getItem(INTRO_THEME_STORAGE_KEY)).toBe('light')
     expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.dataset.introScrollbar).toBe('light')
+    expect(document.documentElement.style.colorScheme).toBe('light')
 
     await wrapper.get('[data-testid="intro-theme-cyber"]').trigger('click')
     expect(root.attributes('data-intro-theme')).toBe('cyber')
     expect(localStorage.getItem(INTRO_THEME_STORAGE_KEY)).toBe('cyber')
     expect(document.documentElement.dataset.theme).toBe('light')
     expect(document.documentElement.dataset.waoTime).toBeUndefined()
+    expect(document.documentElement.dataset.introScrollbar).toBe('cyber')
+    expect(document.documentElement.style.colorScheme).toBe('dark')
 
     await wrapper.get('[data-testid="intro-theme-dark"]').trigger('click')
     expect(root.attributes('data-intro-theme')).toBe('dark')
+    expect(document.documentElement.dataset.introScrollbar).toBe('dark')
+    expect(document.documentElement.style.colorScheme).toBe('dark')
     wrapper.unmount()
+    expect(document.documentElement.dataset.introScrollbar).toBeUndefined()
+    expect(document.documentElement.style.colorScheme).toBe('light')
   })
 
   it('未登录与已登录展示对应鉴权感知 CTA，保留胶囊导航、下载与呼吸片刻入口', async () => {
@@ -197,6 +209,8 @@ describe('IntroView 官网减噪重塑与整屏翻页全链路交互', () => {
     const wrapper = await mountIntro(false)
     const cards = wrapper.findAll('[data-testid^="gallery-card-"]')
     expect(cards).toHaveLength(6)
+    expect(wrapper.get('[data-testid="gallery-prev-btn"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="gallery-prev-btn"]').attributes('aria-disabled')).toBe('true')
     expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="gallery-card-companion-video"]').trigger('click')

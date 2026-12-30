@@ -28,6 +28,7 @@ export interface HeroTabItem {
   badgeTone: 'green' | 'brand' | 'teal' | 'amber'
   windowTitle: string
   statusText: string
+  stageBadge: string
   stageTag: string
   stageTitle: string
   stageDesc: string
@@ -113,11 +114,12 @@ export const HERO_TABS: HeroTabItem[] = [
     badgeTone: 'green',
     windowTitle: 'wao.wayuwa.cn — 即时协同',
     statusText: '私密隔离',
+    stageBadge: '双人空间',
     stageTag: 'CHAT · TWIN',
     stageTitle: '对话直接 @数字分身，结单亮起 Orca Done',
     stageDesc: '富文本渲染与双模式复制，伴随视频可缩为 1 行隐私条。',
-    highlights: ['✓ Orca Done', '双向溯源', '双模式复制'],
-    footerRight: 'Mac · Web · iOS',
+    highlights: ['引用免 @', '双向溯源', '双模式复制'],
+    footerRight: '⌘ Enter 发送',
   },
   {
     id: 'kb',
@@ -126,11 +128,12 @@ export const HERO_TABS: HeroTabItem[] = [
     badgeTone: 'brand',
     windowTitle: 'wao.wayuwa.cn — 块级文档与画板',
     statusText: '草稿同步',
+    stageBadge: '块级编辑',
     stageTag: 'DOCS · BOARD',
     stageTitle: '飞书级块编辑与 Xmind 无框导图',
     stageDesc: '6 点块菜单、三主题 Mermaid 重绘与四向磁吸流程图。',
-    highlights: ['⌥↑↓ 块调序', 'Mermaid', '@2x PNG'],
-    footerRight: '0 丢字保护',
+    highlights: ['智能粘贴', 'Mermaid', '@2x PNG'],
+    footerRight: '⌥↑↓ 块调序',
   },
   {
     id: 'voice',
@@ -139,11 +142,12 @@ export const HERO_TABS: HeroTabItem[] = [
     badgeTone: 'amber',
     windowTitle: 'wao.wayuwa.cn — AI 录音纪要',
     statusText: '静默同步',
+    stageBadge: '单滚通读',
     stageTag: 'VOICE AI',
     stageTitle: '微信输入法录音笔静默同步，⌘⇧Y 满屏通读',
     stageDesc: '只读捕获本机录音总结与原文，一键归档知识库。',
-    highlights: ['三视图切换', '一键归档', '⌘⇧Y 直达'],
-    footerRight: '只读零干扰',
+    highlights: ['三视图切换', '一键归档', '只读零干扰'],
+    footerRight: '⌘⇧Y 直达',
   },
   {
     id: 'read',
@@ -152,16 +156,17 @@ export const HERO_TABS: HeroTabItem[] = [
     badgeTone: 'teal',
     windowTitle: 'wao.wayuwa.cn — 微信读书书房',
     statusText: '书摘联动',
+    stageBadge: '双向同步',
     stageTag: 'WEREAD',
     stageTitle: '微信读书书架与划线同步沉淀',
     stageDesc: '划线直转小记待办，长文一键送读微信读书。',
     highlights: ['划线转小记', '长文送读', '金句入聊'],
-    footerRight: '双向同步',
+    footerRight: '本周阅读 6.4h',
   },
 ]
 
 export const HERO_METRICS: HeroMetricItem[] = [
-  { value: 'Web · Mac · iOS', label: '三端同源接力' },
+  { value: 'macOS · Web · iOS', label: '三端同源接力' },
   { value: 'AES-256-GCM', label: '密钥静态加密' },
   { value: '0 弹窗打扰', label: '克制日常节奏' },
 ]

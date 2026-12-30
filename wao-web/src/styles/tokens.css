@@ -1901,6 +1901,7 @@ html[data-theme='dark'][data-wao-time='cyber'],
 /* ===== WAO Intro Landing Page Tokens ===== */
 .intro-page,
 .intro-page[data-intro-theme='dark'] {
+  color-scheme: dark;
   /* 背景与表面层次（旗舰深空暗黑基底） */
   --wao-intro-bg: #07090e;
   --wao-intro-bg-elev: rgba(15, 20, 31, 0.78);
@@ -2041,6 +2042,27 @@ html[data-theme='dark'][data-wao-time='cyber'],
     rgba(91, 157, 255, 0.06) 100%
   );
 
+  /* 04 DETAILS 横滑画廊边缘渐隐遮罩（避免硬切半字） */
+  --wao-intro-gallery-mask-right: linear-gradient(
+    to right,
+    #000000 0%,
+    #000000 calc(100% - 76px),
+    transparent 100%
+  );
+  --wao-intro-gallery-mask-left: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 68px,
+    #000000 100%
+  );
+  --wao-intro-gallery-mask-both: linear-gradient(
+    to right,
+    transparent 0%,
+    #000000 68px,
+    #000000 calc(100% - 76px),
+    transparent 100%
+  );
+
   /* 遮罩与阴影 */
   --wao-intro-mask: rgba(3, 6, 14, 0.74);
   --wao-intro-shadow-window:
@@ -2075,6 +2097,7 @@ html[data-theme='dark'][data-wao-time='cyber'],
 }
 
 .intro-page[data-intro-theme='light'] {
+  color-scheme: light;
   --wao-intro-bg: #f6f8fc;
   --wao-intro-bg-elev: rgba(255, 255, 255, 0.88);
   --wao-intro-nav-bg: rgba(255, 255, 255, 0.86);
@@ -2209,6 +2232,7 @@ html[data-theme='dark'][data-wao-time='cyber'],
 }
 
 .intro-page[data-intro-theme='cyber'] {
+  color-scheme: dark;
   --wao-intro-bg: #070614;
   --wao-intro-bg-elev: rgba(17, 14, 40, 0.82);
   --wao-intro-nav-bg: rgba(14, 11, 34, 0.82);
@@ -2348,4 +2372,62 @@ html[data-theme='dark'][data-wao-time='cyber'],
   --wao-intro-shadow-phone:
     0 24px 64px rgba(3, 2, 20, 0.72),
     0 0 24px rgba(56, 189, 248, 0.08);
+}
+
+/* 官网三主题专属根滚动条控制（随 IntroView 挂载/卸载自动恢复，不污染主工作区） */
+html[data-intro-scrollbar='dark'] {
+  color-scheme: dark;
+  --wao-intro-scroll-track: #07090e;
+  --wao-intro-scroll-thumb: rgba(255, 255, 255, 0.16);
+  --wao-intro-scroll-thumb-hover: rgba(255, 255, 255, 0.28);
+  background: var(--wao-intro-scroll-track);
+  scrollbar-color: var(--wao-intro-scroll-thumb) var(--wao-intro-scroll-track);
+  scrollbar-width: thin;
+}
+
+html[data-intro-scrollbar='cyber'] {
+  color-scheme: dark;
+  --wao-intro-scroll-track: #070614;
+  --wao-intro-scroll-thumb: rgba(167, 139, 250, 0.24);
+  --wao-intro-scroll-thumb-hover: rgba(56, 189, 248, 0.42);
+  background: var(--wao-intro-scroll-track);
+  scrollbar-color: var(--wao-intro-scroll-thumb) var(--wao-intro-scroll-track);
+  scrollbar-width: thin;
+}
+
+html[data-intro-scrollbar='light'] {
+  color-scheme: light;
+  --wao-intro-scroll-track: #f6f8fc;
+  --wao-intro-scroll-thumb: rgba(15, 23, 42, 0.18);
+  --wao-intro-scroll-thumb-hover: rgba(15, 23, 42, 0.34);
+  background: var(--wao-intro-scroll-track);
+  scrollbar-color: var(--wao-intro-scroll-thumb) var(--wao-intro-scroll-track);
+  scrollbar-width: thin;
+}
+
+html[data-intro-scrollbar] body {
+  background: var(--wao-intro-scroll-track);
+}
+
+html[data-intro-scrollbar]::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+html[data-intro-scrollbar]::-webkit-scrollbar-track {
+  background: var(--wao-intro-scroll-track);
+}
+
+html[data-intro-scrollbar]::-webkit-scrollbar-thumb {
+  background: var(--wao-intro-scroll-thumb);
+  border-radius: 999px;
+  border: 2px solid var(--wao-intro-scroll-track);
+}
+
+html[data-intro-scrollbar]::-webkit-scrollbar-thumb:hover {
+  background: var(--wao-intro-scroll-thumb-hover);
+}
+
+html[data-intro-scrollbar]::-webkit-scrollbar-corner {
+  background: var(--wao-intro-scroll-track);
 }

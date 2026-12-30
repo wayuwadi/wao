@@ -120,7 +120,7 @@ const currentTab = computed(
           <div class="stage-top-row">
             <span class="stage-tag wao-mono">{{ currentTab.stageTag }}</span>
             <span class="stage-live-pill" :class="`rail-badge-${currentTab.badgeTone}`">
-              {{ currentTab.statusText }}
+              {{ currentTab.stageBadge }}
             </span>
           </div>
           <h3 class="stage-title">{{ currentTab.stageTitle }}</h3>

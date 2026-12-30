@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useSessionStore } from '@/stores/session'
 import SiteFooter from '@/components/SiteFooter.vue'
 import IntroAmbientLayer from '@/components/intro/IntroAmbientLayer.vue'
@@ -34,6 +34,22 @@ function readSavedIntroTheme(): IntroTheme {
 }
 
 const introTheme = ref<IntroTheme>(readSavedIntroTheme())
+const previousRootColorScheme =
+  typeof document !== 'undefined' ? document.documentElement.style.colorScheme : ''
+
+function syncRootScrollbar(theme: IntroTheme) {
+  if (typeof document === 'undefined') return
+  document.documentElement.dataset.introScrollbar = theme
+  document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark'
+}
+
+watch(introTheme, (theme) => syncRootScrollbar(theme), { immediate: true })
+
+onUnmounted(() => {
+  if (typeof document === 'undefined') return
+  delete document.documentElement.dataset.introScrollbar
+  document.documentElement.style.colorScheme = previousRootColorScheme
+})
 
 function setIntroTheme(theme: IntroTheme) {
   introTheme.value = theme
@@ -1062,8 +1078,8 @@ function isFaqOpen(id: string) {
   }
 
   .nav-island {
-    height: 46px;
-    padding: 4px 6px 4px 12px;
+    height: 50px;
+    padding: 5px 6px 5px 12px;
     gap: 8px;
   }
 
@@ -1071,13 +1087,22 @@ function isFaqOpen(id: string) {
     font-size: var(--wao-intro-text-sm);
   }
 
+  .theme-seg {
+    padding: 2px;
+  }
+
   .theme-btn {
-    padding: 4px 7px;
+    min-height: 32px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .nav-cta {
-    height: 34px;
-    padding: 0 12px;
+    min-height: 36px;
+    height: 36px;
+    padding: 0 14px;
     font-size: var(--wao-intro-text-xs);
   }
 

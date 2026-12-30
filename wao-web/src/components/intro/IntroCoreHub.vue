@@ -573,15 +573,15 @@ onBeforeUnmount(() => {
   z-index: 2;
   margin-top: 16px;
   width: 100%;
-  max-width: 740px;
-  padding: 14px 18px;
+  max-width: 840px;
+  padding: 14px 20px;
   border-radius: var(--wao-intro-radius-md);
   background: var(--wao-intro-surface);
   border: 1px solid var(--wao-intro-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 20px;
   text-align: left;
 }
 
@@ -615,11 +615,11 @@ onBeforeUnmount(() => {
 
 .hub-readout-chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
-  max-width: 240px;
 }
 
 .hub-chip {
@@ -632,6 +632,18 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+@media (max-width: 1023px) {
+  .hub-readout {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .hub-readout-chips {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 760px) {
   .hub-stage {
     min-height: 0;
@@ -642,16 +654,6 @@ onBeforeUnmount(() => {
     margin-top: 44px;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-  }
-
-  .hub-readout {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .hub-readout-chips {
-    justify-content: flex-start;
-    max-width: none;
   }
 }
 

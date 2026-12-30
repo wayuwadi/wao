@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { GALLERY_DETAILS, type BentoDetailItem } from '@/data/introLanding'
 
 const emit = defineEmits<{
@@ -8,29 +8,50 @@ const emit = defineEmits<{
 
 const trackRef = ref<HTMLDivElement | null>(null)
 const currentCardIdx = ref(1)
+const canScrollLeft = ref(false)
+const canScrollRight = ref(true)
+
+function syncScrollState() {
+  const track = trackRef.value
+  if (!track) return
+  const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth)
+  const left = track.scrollLeft
+  if (maxScroll > 4) {
+    canScrollLeft.value = left > 4
+    canScrollRight.value = left < maxScroll - 4
+  } else {
+    canScrollLeft.value = false
+    canScrollRight.value = false
+  }
+  const cardWidth = 326
+  const idx =
+    maxScroll > 4 && left >= maxScroll - 4
+      ? GALLERY_DETAILS.length
+      : Math.min(GALLERY_DETAILS.length, Math.max(1, Math.round(left / cardWidth) + 1))
+  currentCardIdx.value = idx
+}
 
 function scrollGallery(delta: number) {
   const track = trackRef.value
   if (!track) return
   track.scrollBy({ left: delta, behavior: 'smooth' })
+  setTimeout(syncScrollState, 360)
 }
 
-function onTrackScroll() {
-  const track = trackRef.value
-  if (!track) return
-  const cardWidth = 328
-  const idx = Math.min(
-    GALLERY_DETAILS.length,
-    Math.max(1, Math.round(track.scrollLeft / cardWidth) + 1),
-  )
-  currentCardIdx.value = idx
-}
+onMounted(() => {
+  syncScrollState()
+  window.addEventListener('resize', syncScrollState, { passive: true })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncScrollState)
+})
 </script>
 
 <template>
   <div class="gallery-wrap" data-testid="intro-details-gallery">
     <div class="gallery-bar">
-      <span class="gallery-counter wao-mono">
+      <span class="gallery-counter wao-mono" data-testid="gallery-counter">
         {{ String(currentCardIdx).padStart(2, '0') }} /
         {{ String(GALLERY_DETAILS.length).padStart(2, '0') }}
       </span>
@@ -40,6 +61,8 @@ function onTrackScroll() {
           class="gal-btn"
           data-testid="gallery-prev-btn"
           aria-label="上一组细节卡片"
+          :disabled="!canScrollLeft"
+          :aria-disabled="!canScrollLeft ? 'true' : 'false'"
           @click="scrollGallery(-340)"
         >
           ←
@@ -49,6 +72,8 @@ function onTrackScroll() {
           class="gal-btn"
           data-testid="gallery-next-btn"
           aria-label="下一组细节卡片"
+          :disabled="!canScrollRight"
+          :aria-disabled="!canScrollRight ? 'true' : 'false'"
           @click="scrollGallery(340)"
         >
           →
@@ -57,33 +82,43 @@ function onTrackScroll() {
     </div>
 
     <div
-      ref="trackRef"
-      class="gallery-track"
-      data-testid="gallery-track"
-      @scroll.passive="onTrackScroll"
+      class="gallery-viewport"
+      :class="{
+        'fade-left': canScrollLeft && !canScrollRight,
+        'fade-right': !canScrollLeft && canScrollRight,
+        'fade-both': canScrollLeft && canScrollRight,
+      }"
+      data-testid="gallery-viewport"
     >
-      <button
-        v-for="item in GALLERY_DETAILS"
-        :key="item.id"
-        type="button"
-        class="gal-card"
-        :data-testid="`gallery-card-${item.id}`"
-        @click="emit('inspect', item)"
+      <div
+        ref="trackRef"
+        class="gallery-track"
+        data-testid="gallery-track"
+        @scroll.passive="syncScrollState"
       >
-        <div class="gal-top">
-          <div class="gal-head">
-            <span class="gal-idx wao-mono">{{ item.indexLabel }}</span>
-            <span class="gal-badge">{{ item.tileBadge }}</span>
+        <button
+          v-for="item in GALLERY_DETAILS"
+          :key="item.id"
+          type="button"
+          class="gal-card"
+          :data-testid="`gallery-card-${item.id}`"
+          @click="emit('inspect', item)"
+        >
+          <div class="gal-top">
+            <div class="gal-head">
+              <span class="gal-idx wao-mono">{{ item.indexLabel }}</span>
+              <span class="gal-badge">{{ item.tileBadge }}</span>
+            </div>
+            <h3 class="gal-title">{{ item.title }}</h3>
+            <p class="gal-desc">{{ item.shortDesc }}</p>
           </div>
-          <h3 class="gal-title">{{ item.title }}</h3>
-          <p class="gal-desc">{{ item.shortDesc }}</p>
-        </div>
 
-        <div class="gal-bottom">
-          <span class="gal-foot wao-mono">{{ item.footTag }}</span>
-          <span class="gal-inspect">检视 ↗</span>
-        </div>
-      </button>
+          <div class="gal-bottom">
+            <span class="gal-foot wao-mono">{{ item.footTag }}</span>
+            <span class="gal-inspect">检视 ↗</span>
+          </div>
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -128,13 +163,39 @@ function onTrackScroll() {
   transition:
     background-color 0.2s ease,
     border-color 0.2s ease,
-    color 0.2s ease;
+    color 0.2s ease,
+    opacity 0.2s ease;
 }
 
-.gal-btn:hover {
+.gal-btn:not(:disabled):hover {
   background: var(--wao-intro-seg-active-bg);
   border-color: var(--wao-intro-seg-active-bg);
   color: var(--wao-intro-seg-active-fg);
+}
+
+.gal-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.gallery-viewport {
+  position: relative;
+  width: 100%;
+}
+
+.gallery-viewport.fade-right {
+  -webkit-mask-image: var(--wao-intro-gallery-mask-right);
+  mask-image: var(--wao-intro-gallery-mask-right);
+}
+
+.gallery-viewport.fade-left {
+  -webkit-mask-image: var(--wao-intro-gallery-mask-left);
+  mask-image: var(--wao-intro-gallery-mask-left);
+}
+
+.gallery-viewport.fade-both {
+  -webkit-mask-image: var(--wao-intro-gallery-mask-both);
+  mask-image: var(--wao-intro-gallery-mask-both);
 }
 
 .gallery-track {
