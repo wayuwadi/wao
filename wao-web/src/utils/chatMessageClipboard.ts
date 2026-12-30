@@ -2,7 +2,15 @@ import type { Message } from '@/api/conversations'
 import { ClipboardImageFetchError, readClipboardImage } from '@/api/imageClipboard'
 import { toast } from '@/composables/toast'
 import { nativeEmoji } from '@/utils/chatEmoji'
-import { safeChatHtml } from '@/utils/chatFormatting'
+import {
+  hasRichOrMarkdownFormat,
+  htmlElementToPlainText,
+  looksLikeMarkdown,
+  renderChatMarkdown,
+  safeChatHtml,
+  toMarkdownSource,
+  toPlainTextWithoutMarkdown,
+} from '@/utils/chatFormatting'
 import { normalizeChatFilePath } from '@/utils/chatImage'
 import type { MessageSegment } from '@/utils/chatMessageSegments'
 import { copyText } from '@/utils/clipboard'
@@ -31,6 +39,8 @@ export interface ChatMessageCopyPlan {
   mode: ChatCopyMode
   label: string
   plainText: string
+  markdownText: string
+  hasFormattedText: boolean
   fileName: string
   segments: ChatCopySegment[]
   images: ChatCopyImageSource[]
@@ -55,12 +65,7 @@ function extractCleanHtmlAndText(rawHtml: string): { text: string; html: string 
     node.replaceWith(nativeEmoji[key] || (label ? `[${label}]` : ''))
   })
 
-  const textClone = root.cloneNode(true) as HTMLDivElement
-  textClone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'))
-  textClone.querySelectorAll('p, li, div, blockquote, pre').forEach((el) => {
-    if (el.nextSibling) el.append('\n')
-  })
-  const text = (textClone.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim()
+  const text = htmlElementToPlainText(root)
   const html = text ? root.innerHTML.trim() : ''
   return { text, html }
 }
@@ -79,7 +84,16 @@ export function extractChatMessageCopyPlan(input: {
 }): ChatMessageCopyPlan {
   const { message, segments, resolveSrc } = input
   if (message.recalled) {
-    return { mode: 'none', label: '', plainText: '', fileName: '', segments: [], images: [] }
+    return {
+      mode: 'none',
+      label: '',
+      plainText: '',
+      markdownText: '',
+      hasFormattedText: false,
+      fileName: '',
+      segments: [],
+      images: [],
+    }
   }
   if (message.taskCommentMention) {
     const plainText = message.body.trim()
@@ -87,6 +101,8 @@ export function extractChatMessageCopyPlan(input: {
       mode: plainText ? 'text' : 'none',
       label: plainText ? '复制文字' : '',
       plainText,
+      markdownText: plainText,
+      hasFormattedText: false,
       fileName: '',
       segments: plainText ? [{ kind: 'text', text: plainText }] : [],
       images: [],
@@ -118,8 +134,15 @@ export function extractChatMessageCopyPlan(input: {
     } else if (seg.kind === 'text') {
       const text = seg.text.trim()
       if (text) {
-        textParts.push(seg.text)
-        copySegments.push({ kind: 'text', text: seg.text })
+        if (looksLikeMarkdown(seg.text)) {
+          const cleanText = toPlainTextWithoutMarkdown({ body: seg.text })
+          const renderedHtml = renderChatMarkdown(seg.text)
+          textParts.push(cleanText)
+          copySegments.push({ kind: 'text', text: cleanText, html: renderedHtml })
+        } else {
+          textParts.push(seg.text)
+          copySegments.push({ kind: 'text', text: seg.text })
+        }
       }
     } else if (seg.kind === 'html') {
       const { text, html } = extractCleanHtmlAndText(seg.html)
@@ -154,12 +177,19 @@ export function extractChatMessageCopyPlan(input: {
     }
   }
 
+  const hasFormattedText = hasRichOrMarkdownFormat(message)
   let plainText = ''
   if (!message.richBody) {
-    plainText = message.body.trim() ? message.body : textParts.join('\n').trim()
+    if (hasFormattedText && message.body.trim()) {
+      plainText = toPlainTextWithoutMarkdown({ body: message.body })
+    } else {
+      plainText = message.body.trim() ? message.body : textParts.join('\n').trim()
+    }
   } else {
-    plainText = textParts.join('\n').trim() || (message.body.trim() ? message.body : '')
+    plainText = textParts.join('\n').trim() || toPlainTextWithoutMarkdown(message)
   }
+
+  const markdownText = hasFormattedText ? toMarkdownSource(message) : plainText
 
   const hasImages = images.length > 0
   const hasText = plainText.trim().length > 0
@@ -172,6 +202,8 @@ export function extractChatMessageCopyPlan(input: {
       mode: 'rich',
       label: '复制图文',
       plainText,
+      markdownText,
+      hasFormattedText,
       fileName: firstFileName,
       segments: copySegments,
       images,
@@ -182,6 +214,8 @@ export function extractChatMessageCopyPlan(input: {
       mode: 'image',
       label: '复制图片',
       plainText: '',
+      markdownText: '',
+      hasFormattedText: false,
       fileName: firstFileName,
       segments: copySegments.filter((seg) => seg.kind === 'image'),
       images,
@@ -190,8 +224,10 @@ export function extractChatMessageCopyPlan(input: {
   if (hasText) {
     return {
       mode: 'text',
-      label: '复制文字',
+      label: hasFormattedText ? '复制纯文本（去符号）' : '复制文字',
       plainText,
+      markdownText,
+      hasFormattedText,
       fileName: firstFileName,
       segments: copySegments,
       images: [],
@@ -202,12 +238,23 @@ export function extractChatMessageCopyPlan(input: {
       mode: 'filename',
       label: '复制文件名',
       plainText: '',
+      markdownText: '',
+      hasFormattedText: false,
       fileName: firstFileName,
       segments: [],
       images: [],
     }
   }
-  return { mode: 'none', label: '', plainText: '', fileName: '', segments: [], images: [] }
+  return {
+    mode: 'none',
+    label: '',
+    plainText: '',
+    markdownText: '',
+    hasFormattedText: false,
+    fileName: '',
+    segments: [],
+    images: [],
+  }
 }
 
 export function buildRichClipboardHtml(
@@ -456,4 +503,23 @@ export async function copyChatMessageWithToast(plan: ChatMessageCopyPlan): Promi
       'ri-error-warning-line',
     )
   }
+}
+
+export async function copyChatPlainTextWithToast(plan: ChatMessageCopyPlan): Promise<void> {
+  if (!plan.plainText.trim()) {
+    toast('这条消息没有可复制的纯文本内容', 'ri-error-warning-line')
+    return
+  }
+  await copyText(plan.plainText)
+  toast('已复制纯文本（去符号）', 'ri-file-text-line')
+}
+
+export async function copyChatMarkdownWithToast(plan: ChatMessageCopyPlan): Promise<void> {
+  const source = plan.markdownText || plan.plainText
+  if (!source.trim()) {
+    toast('这条消息没有可复制的 Markdown 内容', 'ri-error-warning-line')
+    return
+  }
+  await copyText(source)
+  toast('已复制 Markdown 原文', 'ri-markdown-line')
 }

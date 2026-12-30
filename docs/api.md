@@ -22,6 +22,16 @@
 - 发消息即时清除：成员在非自聊会话成功发出新消息（含普通/附件消息、结构化 `meta_json` 消息与任务评论提及）提交事务后，服务端立即清除 `(roomId, senderId)` 的内存输入态；若此前存在未过期的 typing 记录，立即向同会话其他成员广播 SSE `typing`（`typing: false, expiresAt: 0`）。
 - 会话列表透出（`GET /api/conversations`）：响应 `ApiResponse.data` 为 `Inbox` 对象，附加可选字段 `typingByRoom: Record<string, Array<{ memberId, memberName, expiresAt }>>`（仅包含当前有非本人活跃输入者的会话，无活跃输入时返回 `{}`），向后兼容旧客户端并参与 ETag 计算。前端发送侧首字立即上报、持续输入每 `3000ms` 节流续期，停顿 `3500ms` / 清空 / 发消息 / 切会话 / 失焦 / 隐藏 / `beforeunload` / `pagehide`（`keepalive: true`）或卸载时清除；接收侧为每条 `(roomId, memberId)` 维护 `6500ms` 本地安全兜底过期计时器，收到该成员新消息即清除并始终排除当前登录者本人。
 
+## 聊天富文本与 Markdown 渲染协议（`chat-richtext-md-v1`）
+
+完全复用既有 `im_message.body` 与 `im_message.rich_body` 字段（0 数据库迁移），不新增接口路径，也不扩展工作区令牌、MCP 或 CLI 权限。
+
+- **纯 Markdown 消息**：`body` 原样保留原始 Markdown 符号（一字不差），`rich_body` 留空；各端渲染层命中严格防误判规则时渲染清晰排版，普通单行聊天（如 `- 好的`、`1. 先这样`、`---`、`foo_bar_baz`）按原文展示。
+- **富文本消息安全白名单清洗**：发送（`POST /api/conversations/{id}/messages`、`POST /api/conversations/{id}/files`）、编辑（`PATCH /api/conversations/{id}/messages/{seq}`、`POST /api/conversations/{id}/messages/{seq}/images`）、转发（复用发送接口）与群 Webhook 通知（`notifyBot`）全链路在服务端统一经 `ChatRichBodySanitizer` 按 `chat-richtext-md-v1` 白名单清洗后入库：
+  - **允许标签**：`p, br, span, strong, b, em, i, u, s, h1, h2, h3, ol, ul, li, blockquote, code, pre, hr, a`。
+  - **允许属性**：`href`（仅 `<a>` 标签且仅允许 `^https?://`）、`data-chat-emoji`（仅 `<span>`）、`data-chat-attachment`（仅 `<span>` 且仅纯数字索引，保留 `#1` 图片芯片）、`data-chat-attachment-key`（仅 `<span>`）、`aria-label`、`data-chat-size`（仅枚举 `sm | md | lg`）、`data-chat-color`（仅枚举 `gray | red | orange | green | blue | purple`）。
+  - **严格剥离**：任意 `style`、`script`、`iframe`、`svg`、`object`、`embed`、`on*` 事件属性、`javascript:` / `data:` / `vbscript:` 协议、非法枚举值及白名单外标签与属性；若清洗后为空则不写入 `rich_body`。
+
 ## 私聊喝水状态
 
 登录成员向 `POST /api/conversations/{id}/water` 提交 `{member}`。服务端校验成员与当前登录身份一致、属于有效私聊，在会话锁内用服务端时间更新本人在该私聊的记录，返回 Unix 毫秒时间戳。同一成员在同一私聊中每 5 分钟可记录一次。冷却期内重复提交返回 HTTP 409，保留原时间，客户端刷新会话且不重复发送喝水消息。该接口只更新时间，不改变已读位置。`GET /api/conversations` 的 `people[].lastWaterAt` 为同一时间戳，零表示从未记录。时间字段只保留最近一次。网页和 Mac 在「我喝水了」请求成功后，向原私聊的发送队列加入一条普通喝水消息，发送失败沿用原 nonce 重试。对方首次在前台看到此消息时播放水滴效果，播放记录按本地账号、成员和会话隔离。选择减少动态效果时仅显示消息。「提醒喝水」单独发送提醒，不改变记录。两项操作都独立于个人工作节律和飞书通知。未新增工作区令牌、MCP 或 CLI 权限。

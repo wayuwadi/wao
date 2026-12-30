@@ -1,6 +1,11 @@
 import { fileUrl, type MaterializeChatImageRef, type Message } from '@/api/conversations'
 import { nativeEmoji } from '@/utils/chatEmoji'
-import { safeChatHtml } from '@/utils/chatFormatting'
+import {
+  hasRichHtmlFormatting,
+  safeChatHtml,
+  stripMarkdownForPreview,
+  toMarkdownSource,
+} from '@/utils/chatFormatting'
 import { chatImageType } from '@/utils/chatImage'
 import { savedImageIndices, stripImagePlaceholders, type MessageSegment } from '@/utils/chatMessageSegments'
 
@@ -211,7 +216,10 @@ function buildMessageContent(
   }
 
   const parts: string[] = []
-  const bodyText = message.body.trim()
+  const bodyText =
+    message.richBody && hasRichHtmlFormatting(message.richBody)
+      ? toMarkdownSource(message).trim()
+      : message.body.trim()
   if (bodyText) parts.push(bodyText)
   parts.push(...allAttachmentMarkdown)
   return parts.join('\n\n').trim()
@@ -220,8 +228,11 @@ function buildMessageContent(
 function messageTextLine(m: Message): string {
   const hasInlineRich = Boolean(m.richBody && savedImageIndices(m.richBody).length > 0)
   const bodyLine = firstNonEmptyLine(hasInlineRich ? stripImagePlaceholders(m.body) : m.body)
-  if (bodyLine) return bodyLine
-  if (m.richBody) return firstNonEmptyLine(extractHtmlSegmentText(m.richBody))
+  if (bodyLine) return stripMarkdownForPreview(bodyLine) || bodyLine
+  if (m.richBody) {
+    const richLine = firstNonEmptyLine(extractHtmlSegmentText(m.richBody))
+    return stripMarkdownForPreview(richLine) || richLine
+  }
   return ''
 }
 

@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { safeChatHtml } from '@/utils/chatFormatting'
+import {
+  htmlElementToPlainText,
+  looksLikeMarkdown,
+  renderChatMarkdown,
+  safeChatHtml,
+} from '@/utils/chatFormatting'
 import { chatLinkUrl } from '@/utils/chatLinks'
 import type { MessageSegment } from '@/utils/chatMessageSegments'
 
@@ -15,10 +20,20 @@ const emit = defineEmits<{
 
 const rootRef = ref<HTMLElement>()
 
+const isMarkdown = computed(
+  () => props.segment.kind === 'text' && looksLikeMarkdown(props.segment.text),
+)
+const isRichRendered = computed(() => props.segment.kind === 'html' || isMarkdown.value)
+
 const rendered = computed(() => {
   const holder = document.createElement('div')
-  if (props.segment.kind === 'html') holder.innerHTML = safeChatHtml(props.segment.html)
-  else holder.textContent = props.segment.text
+  if (props.segment.kind === 'html') {
+    holder.innerHTML = safeChatHtml(props.segment.html)
+  } else if (isMarkdown.value) {
+    holder.innerHTML = renderChatMarkdown(props.segment.text)
+  } else {
+    holder.textContent = props.segment.text
+  }
 
   for (const span of Array.from(holder.querySelectorAll<HTMLElement>('span[data-chat-attachment]'))) {
     const rawIdx = span.getAttribute('data-chat-attachment')
@@ -138,15 +153,35 @@ function onPointerOut(event: PointerEvent) {
   const toIdx = chipIndexFromTarget(event.relatedTarget)
   if (toIdx !== fromIdx) emit('hoverAttachment', toIdx)
 }
+
+function onCopy(event: ClipboardEvent) {
+  if (!isRichRendered.value || !event.clipboardData || !rootRef.value) return
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return
+  const range = selection.getRangeAt(0)
+  if (!rootRef.value.contains(range.commonAncestorContainer)) return
+  const container = document.createElement('div')
+  container.append(range.cloneContents())
+  container.querySelectorAll('button.im-link-options, button.im-bubble-image-chip').forEach((n) => n.remove())
+  const plain = htmlElementToPlainText(container)
+  if (!plain) return
+  const html = safeChatHtml(container.innerHTML)
+  event.clipboardData.setData('text/plain', plain)
+  if (html) {
+    event.clipboardData.setData('text/html', html)
+  }
+  event.preventDefault()
+}
 </script>
 
 <template>
   <div
     ref="rootRef"
-    :class="segment.kind === 'html' ? 'im-formatted' : 'im-body'"
+    :class="isRichRendered ? (isMarkdown ? 'im-formatted im-markdown-rendered' : 'im-formatted') : 'im-body'"
     @click="onClick"
     @pointerover="onPointerOver"
     @pointerout="onPointerOut"
+    @copy="onCopy"
     v-html="rendered"
   />
 </template>

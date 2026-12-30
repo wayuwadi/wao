@@ -1,17 +1,33 @@
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { Plugin, type EditorState } from '@tiptap/pm/state'
 import { closeHistory } from '@tiptap/pm/history'
 import { canSplit } from '@tiptap/pm/transform'
-import { safeChatHtml } from '@/utils/chatFormatting'
-import { Node } from '@tiptap/core'
+import { Mark, Node } from '@tiptap/core'
+import {
+  normalizeChatColor,
+  normalizeChatSize,
+  safeChatHtml,
+  type ChatTextColor,
+  type ChatTextSize,
+} from '@/utils/chatFormatting'
 import { chatMentionAt, type ChatMention } from '@/utils/chatMentions'
 import { chatSlashTriggerAt, type ChatSlashTrigger } from '@/utils/chatSlashCommands'
 import { nativeEmoji, type ChatEmoji } from '@/utils/chatEmoji'
 import { matchOrderedListPrefix } from '@/utils/orderedListContinue'
 import WaoActionIcon from '@/components/ui/WaoActionIcon.vue'
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    chatTextStyle: {
+      setChatSize: (size: ChatTextSize) => ReturnType
+      setChatColor: (color: ChatTextColor | null) => ReturnType
+      clearChatFormatting: () => ReturnType
+    }
+  }
+}
 
 const props = defineProps<{
   text: string
@@ -33,6 +49,97 @@ const emit = defineEmits<{
   previewImage: [id: string]
   hoverImage: [id: string | null]
 }>()
+
+const chatTextStyle = Mark.create({
+  name: 'chatTextStyle',
+  addAttributes() {
+    return {
+      size: {
+        default: null,
+        parseHTML: (el) => {
+          const valid = normalizeChatSize(el.getAttribute('data-chat-size'))
+          return valid && valid !== 'md' ? valid : null
+        },
+        renderHTML: (attrs) => {
+          const valid = normalizeChatSize(attrs.size as string | null)
+          return valid && valid !== 'md' ? { 'data-chat-size': valid } : {}
+        },
+      },
+      color: {
+        default: null,
+        parseHTML: (el) => normalizeChatColor(el.getAttribute('data-chat-color')),
+        renderHTML: (attrs) => {
+          const valid = normalizeChatColor(attrs.color as string | null)
+          return valid ? { 'data-chat-color': valid } : {}
+        },
+      },
+    }
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'span',
+        consuming: false,
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false
+          const size = normalizeChatSize(el.getAttribute('data-chat-size'))
+          const color = normalizeChatColor(el.getAttribute('data-chat-color'))
+          if ((size && size !== 'md') || color) return {}
+          return false
+        },
+      },
+    ]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', HTMLAttributes, 0]
+  },
+  addCommands() {
+    return {
+      setChatSize:
+        (size) =>
+        ({ editor, chain }) => {
+          const valid = normalizeChatSize(size)
+          const nextSize = valid && valid !== 'md' ? valid : null
+          const current = editor.getAttributes('chatTextStyle') as {
+            size?: ChatTextSize | null
+            color?: ChatTextColor | null
+          }
+          const nextColor = normalizeChatColor(current.color)
+          if (!nextSize && !nextColor) {
+            return chain().unsetMark('chatTextStyle').run()
+          }
+          return chain().setMark('chatTextStyle', { size: nextSize, color: nextColor }).run()
+        },
+      setChatColor:
+        (color) =>
+        ({ editor, chain }) => {
+          const nextColor = normalizeChatColor(color)
+          const current = editor.getAttributes('chatTextStyle') as {
+            size?: ChatTextSize | null
+            color?: ChatTextColor | null
+          }
+          const rawSize = normalizeChatSize(current.size)
+          const nextSize = rawSize && rawSize !== 'md' ? rawSize : null
+          if (!nextSize && !nextColor) {
+            return chain().unsetMark('chatTextStyle').run()
+          }
+          return chain().setMark('chatTextStyle', { size: nextSize, color: nextColor }).run()
+        },
+      clearChatFormatting:
+        () =>
+        ({ chain }) =>
+          chain().unsetAllMarks().clearNodes().run(),
+    }
+  },
+  addKeyboardShortcuts() {
+    return {
+      'Mod-\\': () => {
+        if (this.editor.view.composing) return false
+        return this.editor.commands.clearChatFormatting()
+      },
+    }
+  },
+})
 
 const inlineEmoji = Node.create({
   name: 'chatEmoji',
@@ -298,9 +405,10 @@ const inlineImage = Node.create({
 const editor = useEditor({
   editable: !props.readonly,
   extensions: [
+    chatTextStyle,
     inlineEmoji,
     inlineImage,
-    StarterKit.configure({ heading: false, link: { openOnClick: false } }),
+    StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
   ],
   content: props.html
     ? safeChatHtml(props.html)
@@ -367,15 +475,59 @@ onBeforeUnmount(() => {
 })
 
 const controls = [
-  ['加粗', 'ri-bold', 'toggleBold'],
-  ['删除线', 'ri-strikethrough', 'toggleStrike'],
-  ['斜体', 'ri-italic', 'toggleItalic'],
-  ['下划线', 'ri-underline', 'toggleUnderline'],
-  ['编号列表', 'ri-list-ordered', 'toggleOrderedList'],
-  ['项目列表', 'ri-list-unordered', 'toggleBulletList'],
-  ['引用', 'ri-double-quotes-l', 'toggleBlockquote'],
-  ['代码', 'ri-code-s-slash-line', 'toggleCode'],
+  ['加粗', 'ri-bold', 'toggleBold', 'bold'],
+  ['斜体', 'ri-italic', 'toggleItalic', 'italic'],
+  ['下划线', 'ri-underline', 'toggleUnderline', 'underline'],
+  ['删除线', 'ri-strikethrough', 'toggleStrike', 'strike'],
+  ['编号列表', 'ri-list-ordered', 'toggleOrderedList', 'orderedList'],
+  ['项目列表', 'ri-list-unordered', 'toggleBulletList', 'bulletList'],
+  ['引用', 'ri-double-quotes-l', 'toggleBlockquote', 'blockquote'],
+  ['代码', 'ri-code-s-slash-line', 'toggleCode', 'code'],
 ] as const
+
+const sizeOptions: ReadonlyArray<{ value: ChatTextSize; label: string; title: string }> = [
+  { value: 'sm', label: '小', title: '小号字 (12px)' },
+  { value: 'md', label: '默认', title: '默认字号 (14px)' },
+  { value: 'lg', label: '大', title: '大号字 (17px)' },
+]
+
+const colorOptions: ReadonlyArray<{ value: ChatTextColor | null; tone: string; label: string }> = [
+  { value: null, tone: 'default', label: '默认字体色' },
+  { value: 'gray', tone: 'gray', label: '柔灰' },
+  { value: 'red', tone: 'red', label: '警示红' },
+  { value: 'orange', tone: 'orange', label: '暖橙' },
+  { value: 'green', tone: 'green', label: '成功绿' },
+  { value: 'blue', tone: 'blue', label: '重点蓝' },
+  { value: 'purple', tone: 'purple', label: '强调紫' },
+]
+
+const activeSize = computed<ChatTextSize>(() => {
+  const raw = editor.value?.getAttributes('chatTextStyle')?.size as string | null | undefined
+  return normalizeChatSize(raw) ?? 'md'
+})
+
+const activeColor = computed<ChatTextColor | null>(() => {
+  const raw = editor.value?.getAttributes('chatTextStyle')?.color as string | null | undefined
+  return normalizeChatColor(raw)
+})
+
+function applySize(size: ChatTextSize) {
+  const ed = editor.value
+  if (!ed || ed.view.composing) return
+  ed.chain().focus().setChatSize(size).run()
+}
+
+function applyColor(color: ChatTextColor | null) {
+  const ed = editor.value
+  if (!ed || ed.view.composing) return
+  ed.chain().focus().setChatColor(color).run()
+}
+
+function clearFormatting() {
+  const ed = editor.value
+  if (!ed || ed.view.composing) return
+  ed.chain().focus().clearChatFormatting().run()
+}
 
 function link() {
   const href = window.prompt('输入链接地址', editor.value?.getAttributes('link').href || 'https://')
@@ -452,6 +604,25 @@ function inspectCurrentOrderedLine(state: EditorState) {
 }
 
 defineExpose({
+  toggleBold() {
+    if (editor.value?.view.composing) return
+    editor.value?.chain().focus().toggleBold().run()
+  },
+  toggleItalic() {
+    if (editor.value?.view.composing) return
+    editor.value?.chain().focus().toggleItalic().run()
+  },
+  toggleUnderline() {
+    if (editor.value?.view.composing) return
+    editor.value?.chain().focus().toggleUnderline().run()
+  },
+  setSize(size: ChatTextSize) {
+    applySize(size)
+  },
+  setColor(color: ChatTextColor | null) {
+    applyColor(color)
+  },
+  clearFormatting,
   handleOrderedListEnter() {
     const ed = editor.value
     if (!ed || ed.view.composing || !ed.isEditable) return false
@@ -625,10 +796,12 @@ defineExpose({
 <template>
   <div v-if="toolbar" role="toolbar" aria-label="文本格式" class="im-row im-format">
     <button
-      v-for="[label, icon, command] in controls"
+      v-for="[label, icon, command, mark] in controls"
       :key="label"
       type="button"
       class="im-icon"
+      :class="{ 'is-active': editor?.isActive(mark) }"
+      :aria-pressed="editor?.isActive(mark) ? 'true' : 'false'"
       :aria-label="label"
       :title="label"
       @mousedown.prevent
@@ -639,12 +812,69 @@ defineExpose({
     <button
       type="button"
       class="im-icon"
+      :class="{ 'is-active': editor?.isActive('link') }"
+      :aria-pressed="editor?.isActive('link') ? 'true' : 'false'"
       aria-label="插入链接"
       title="插入链接"
       @mousedown.prevent
       @click="link"
     >
       <WaoActionIcon icon="ri-link" />
+    </button>
+
+    <span class="im-format-sep" aria-hidden="true" />
+
+    <div class="im-format-sizes" role="group" aria-label="字号">
+      <button
+        v-for="opt in sizeOptions"
+        :key="opt.value"
+        type="button"
+        class="im-format-size-btn"
+        :class="{ 'is-active': activeSize === opt.value }"
+        :data-chat-size-btn="opt.value"
+        :aria-pressed="activeSize === opt.value ? 'true' : 'false'"
+        :aria-label="opt.title"
+        :title="opt.title"
+        @mousedown.prevent
+        @click="applySize(opt.value)"
+      >
+        {{ opt.label }}
+      </button>
+    </div>
+
+    <span class="im-format-sep" aria-hidden="true" />
+
+    <div class="im-format-colors" role="group" aria-label="字体颜色">
+      <button
+        v-for="opt in colorOptions"
+        :key="opt.tone"
+        type="button"
+        class="im-color-swatch"
+        :class="{ 'is-active': activeColor === opt.value }"
+        :data-swatch-tone="opt.tone"
+        :data-chat-color-btn="opt.value ?? ''"
+        :aria-pressed="activeColor === opt.value ? 'true' : 'false'"
+        :aria-label="opt.label"
+        :title="opt.label"
+        @mousedown.prevent
+        @click="applyColor(opt.value)"
+      >
+        <span class="im-color-swatch-dot" aria-hidden="true" />
+      </button>
+    </div>
+
+    <span class="im-format-sep" aria-hidden="true" />
+
+    <button
+      type="button"
+      class="im-icon"
+      data-chat-clear-format
+      aria-label="清除格式"
+      title="清除格式"
+      @mousedown.prevent
+      @click="clearFormatting"
+    >
+      <WaoActionIcon icon="ri-format-clear" />
     </button>
   </div>
   <slot />

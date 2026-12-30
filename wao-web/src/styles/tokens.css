@@ -1712,3 +1712,48 @@
   --wao-typing-hint-bg: rgba(60, 230, 255, 0.09);
   --wao-typing-hint-text: #7cecff;
 }
+
+/* ===== Chat RichText Semantic Tokens (chat-richtext-md-v1) ===== */
+:root,
+[data-wao-theme='light'] {
+  --wao-chat-size-sm: 12px;
+  --wao-chat-size-md: 14px;
+  --wao-chat-size-lg: 17px;
+
+  /* 浅色 6 套语义字体色（均在白底 #ffffff、浅灰气泡 #fafafa、蓝底发出气泡 #d2e3ff 上 ≥ 4.93:1 WCAG AA） */
+  --wao-chat-tone-muted: #4a5260;
+  --wao-chat-tone-danger: #b42318;
+  --wao-chat-tone-warning: #9a4706;
+  --wao-chat-tone-success: #116b35;
+  --wao-chat-tone-info: #1842b8;
+  --wao-chat-tone-accent: #6023c4;
+  --wao-chat-md-code-bg: rgba(15, 23, 42, 0.06);
+  --wao-chat-md-quote-bg: rgba(67, 88, 214, 0.05);
+}
+
+:root[data-theme='dark'],
+[data-wao-theme='dark'] {
+  /* 标准深色 6 套语义字体色（均在卡片 #222222、收信 #1e1e1e、发信蓝底 #284b6e 上 ≥ 5.36:1 WCAG AA） */
+  --wao-chat-tone-muted: #c9d1de;
+  --wao-chat-tone-danger: #ffb4b4;
+  --wao-chat-tone-warning: #fcd34d;
+  --wao-chat-tone-success: #6ee7b7;
+  --wao-chat-tone-info: #a5d4ff;
+  --wao-chat-tone-accent: #d8c8ff;
+  --wao-chat-md-code-bg: rgba(255, 255, 255, 0.08);
+  --wao-chat-md-quote-bg: rgba(255, 255, 255, 0.05);
+}
+
+html[data-theme='dark'][data-wao-time='cyber'],
+:root[data-theme='dark'][data-wao-time='cyber'],
+:root[data-surface][data-theme='dark'][data-wao-time='cyber'] {
+  /* 夜幕赛博深色 6 套语义字体色（均在卡片 #101830、收信 #15203d、发信 #1c3362 上 ≥ 5.92:1 WCAG AA） */
+  --wao-chat-tone-muted: #b8c7e6;
+  --wao-chat-tone-danger: #ff94a8;
+  --wao-chat-tone-warning: #fde047;
+  --wao-chat-tone-success: #4ff7c9;
+  --wao-chat-tone-info: #6ee6ff;
+  --wao-chat-tone-accent: #d8b4fe;
+  --wao-chat-md-code-bg: rgba(60, 230, 255, 0.1);
+  --wao-chat-md-quote-bg: rgba(60, 230, 255, 0.07);
+}
