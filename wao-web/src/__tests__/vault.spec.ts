@@ -519,7 +519,8 @@ describe('可空字段防白屏回归', () => {
 
     expect((card.get('textarea[aria-label="条目名称"]').element as HTMLTextAreaElement).value).toBe('星狮 DevOps · 设备授权')
     expect((card.get('textarea[aria-label="用户名"]').element as HTMLTextAreaElement).value).toBe('')
-    expect((card.get('textarea[aria-label="网址"]').element as HTMLTextAreaElement).value).toBe('')
+    expect(card.find('textarea[aria-label="网址"]').exists()).toBe(false)
+    expect(card.find('button[aria-label="补充网址"]').exists()).toBe(true)
     expect((card.get('textarea[aria-label="备注"]').element as HTMLTextAreaElement).value).toBe('')
     expect(card.get('button[aria-label="复制用户名"]').attributes('disabled')).toBeDefined()
     expect(card.find('button[aria-label="在浏览器打开网址"]').exists()).toBe(false)
@@ -544,6 +545,60 @@ describe('可空字段防白屏回归', () => {
       'vc-device',
       expect.objectContaining({ name: '星狮 DevOps · 设备授权', user: 'alice', site: '', note: '' }),
     )
+    view.unmount()
+  })
+})
+
+describe('网址长度对齐与防御校验', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    fetchVault.mockReset()
+    vi.mocked(apiCreateVaultItem).mockReset()
+    vi.mocked(apiPatchVaultItem).mockReset()
+  })
+
+  it('新建与就地编辑均对齐 maxlength=2048，长 URL 正常提交，超限拦截并提示中文错误', async () => {
+    const data = useDataStore()
+    data.apiLive = true
+    data.vault = [group({ items: [item({ id: 'vi1', site: 'https://short.example' })] })]
+    const longUrl = `https://sso.example.com/oauth2/authorize?token=${'a'.repeat(1000)}`
+    const overLimitUrl = `https://sso.example.com/oauth2/authorize?token=${'b'.repeat(2050)}`
+    vi.mocked(apiCreateVaultItem).mockResolvedValue(item({ id: 'vi-long', name: '长链接条目', site: longUrl }))
+    vi.mocked(apiPatchVaultItem).mockResolvedValue(item({ id: 'vi1', site: longUrl }))
+
+    const view = mount(VaultView, { global: { stubs: { DemoBanner: true } } })
+
+    const cardSite = view.get('.vault-card textarea[aria-label="网址"]')
+    expect(cardSite.attributes('maxlength')).toBe('2048')
+
+    await cardSite.setValue(overLimitUrl)
+    await cardSite.trigger('blur')
+    await flushPromises()
+    expect(apiPatchVaultItem).not.toHaveBeenCalled()
+    expect(view.get('.inline-error').text()).toContain('网址长度不能超过 2048 个字符')
+
+    await cardSite.setValue(`  ${longUrl}  `)
+    await cardSite.trigger('blur')
+    await flushPromises()
+    expect(apiPatchVaultItem).toHaveBeenCalledWith('vi1', expect.objectContaining({ site: longUrl }))
+    expect(view.find('.inline-error').exists()).toBe(false)
+
+    await view.get('.vtop .btn-primary').trigger('click')
+    await flushPromises()
+    const modalSite = view.get('.modal input[name="vault-site"]')
+    expect(modalSite.attributes('maxlength')).toBe('2048')
+
+    await view.get('.modal input[placeholder*="Wi-Fi"]').setValue('长链接条目')
+    await modalSite.setValue(overLimitUrl)
+    await view.get('.modal-foot .btn-primary').trigger('click')
+    await flushPromises()
+    expect(apiCreateVaultItem).not.toHaveBeenCalled()
+    expect(view.get('.modal-foot [role="alert"]').text()).toContain('网址长度不能超过 2048 个字符')
+
+    await modalSite.setValue(`  ${longUrl}  `)
+    await view.get('.modal-foot .btn-primary').trigger('click')
+    await flushPromises()
+    expect(apiCreateVaultItem).toHaveBeenCalledWith(expect.objectContaining({ name: '长链接条目', site: longUrl }))
     view.unmount()
   })
 })

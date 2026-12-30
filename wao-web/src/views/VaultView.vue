@@ -20,6 +20,7 @@ import WaoSelect from '@/components/ui/WaoSelect.vue'
 import type { VaultItem } from '@/types'
 
 const VAULT_PAGE_SIZE = 9
+const MAX_VAULT_SITE_LENGTH = 2048
 
 function textField(value: string | null | undefined): string {
   return typeof value === 'string' ? value : ''
@@ -548,6 +549,10 @@ async function commitCardEdit(targetId: string) {
     draft.error = '名称不能为空'
     return
   }
+  if (nextSite.length > MAX_VAULT_SITE_LENGTH) {
+    draft.error = `网址长度不能超过 ${MAX_VAULT_SITE_LENGTH} 个字符`
+    return
+  }
   draft.saving = true
   draft.error = ''
   const groupChanged = nextGroup !== target.groupId
@@ -612,12 +617,17 @@ async function openNewItem() {
 }
 async function saveItem() {
   if (!formName.value.trim() || savingItem.value) return
+  const trimmedSite = formSite.value.trim()
+  if (trimmedSite.length > MAX_VAULT_SITE_LENGTH) {
+    itemError.value = `网址长度不能超过 ${MAX_VAULT_SITE_LENGTH} 个字符`
+    return
+  }
   savingItem.value = true
   itemError.value = ''
   try {
     const item = await data.addVaultItem({
       groupId: formGroupId.value, name: formName.value.trim(), user: formUser.value.trim(),
-      site: formSite.value.trim(), note: formNote.value.trim(), secret: formSecret.value || undefined,
+      site: trimmedSite, note: formNote.value.trim(), secret: formSecret.value || undefined,
     })
     if (!item) throw new Error('保存失败，请重试')
     groupId.value = formGroupId.value
@@ -911,6 +921,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
                     v-model="ensureDraft(it).site"
                     class="vc-grow-textarea vc-site"
                     rows="1"
+                    :maxlength="MAX_VAULT_SITE_LENGTH"
                     autocomplete="off"
                     spellcheck="false"
                     aria-label="网址"
@@ -991,7 +1002,7 @@ useOverlayDismiss(() => newGroupOpen.value, closeNewGroup)
           <label class="f-label">用户名</label>
           <input v-model="formUser" name="vault-user" autocomplete="off" class="f-input" placeholder="选填" />
           <label class="f-label">网址</label>
-          <input v-model="formSite" name="vault-site" autocomplete="off" class="f-input" placeholder="选填" />
+          <input v-model="formSite" name="vault-site" :maxlength="MAX_VAULT_SITE_LENGTH" autocomplete="off" class="f-input" placeholder="选填" />
           <label class="f-label">密码</label>
           <input v-model="formSecret" type="password" name="vault-secret" autocomplete="new-password" class="f-input" placeholder="选填" />
           <label class="f-label">备注</label>

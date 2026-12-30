@@ -13,12 +13,14 @@ import static org.mockito.Mockito.when;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
+import cn.wayuwa.wao.common.BadRequestException;
 import cn.wayuwa.wao.common.NotFoundException;
 import cn.wayuwa.wao.common.VaultCryptoService;
 import cn.wayuwa.wao.domain.VaultGroupEntity;
 import cn.wayuwa.wao.domain.VaultItemEntity;
 import cn.wayuwa.wao.dto.CreateVaultItemRequest;
 import cn.wayuwa.wao.dto.PatchVaultGroupRequest;
+import cn.wayuwa.wao.dto.PatchVaultItemRequest;
 import cn.wayuwa.wao.dto.VaultItemDto;
 import cn.wayuwa.wao.mapper.VaultGroupMapper;
 import cn.wayuwa.wao.mapper.VaultItemMapper;
@@ -246,5 +248,55 @@ class VaultServiceTest {
         assertThat(created.getName()).isEqualTo(VaultService.DEFAULT_GROUP_NAME);
         assertThat(created.getOwnerMemberId()).isEqualTo("m-new");
         assertThat(created.getIsDefault()).isTrue();
+    }
+
+    @Test
+    void createItemTrimsAndAcceptsLongUrlUpToMaxSiteLength() {
+        groupOwnedBy("vg1", OWNER);
+        String prefix = "https://sso.example.com/oauth2/authorize?redirect_uri=https%3A%2F%2Fconsole.example.com%2Fcb&token=";
+        String longSite = prefix + "a".repeat(VaultService.MAX_SITE_LENGTH - prefix.length());
+
+        VaultItemDto dto = service.createItem(
+                new CreateVaultItemRequest("vg1", "SSO 登录", null, "alice", "  " + longSite + "  ", "", null), OWNER);
+
+        assertThat(dto.site()).isEqualTo(longSite);
+        var captor = org.mockito.ArgumentCaptor.forClass(VaultItemEntity.class);
+        verify(itemMapper).insert(captor.capture());
+        assertThat(captor.getValue().getSite()).isEqualTo(longSite);
+    }
+
+    @Test
+    void createItemRejectsSiteExceedingMaxLengthWith400() {
+        groupOwnedBy("vg1", OWNER);
+        String tooLong = "https://example.com/?" + "q".repeat(VaultService.MAX_SITE_LENGTH);
+
+        assertThatThrownBy(() -> service.createItem(
+                new CreateVaultItemRequest("vg1", "超长网址", null, "alice", tooLong, "", null), OWNER))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("2048");
+        verify(itemMapper, never()).insert(any(VaultItemEntity.class));
+    }
+
+    @Test
+    void updateItemTrimsAndValidatesSiteLength() {
+        groupOwnedBy("vg1", OWNER);
+        VaultItemEntity existing = new VaultItemEntity();
+        existing.setId("vi1");
+        existing.setGroupId("vg1");
+        existing.setName("旧条目");
+        when(itemMapper.selectById("vi1")).thenReturn(existing);
+
+        String longSite = "https://console.example.com/login?state=" + "x".repeat(1000);
+        VaultItemDto updated = service.updateItem("vi1",
+                new PatchVaultItemRequest(null, null, null, " " + longSite + " ", null, null, null), OWNER);
+
+        assertThat(updated.site()).isEqualTo(longSite);
+        verify(itemMapper).updateById(existing);
+
+        String tooLong = "https://example.com/?" + "y".repeat(VaultService.MAX_SITE_LENGTH);
+        assertThatThrownBy(() -> service.updateItem("vi1",
+                new PatchVaultItemRequest(null, null, null, tooLong, null, null, null), OWNER))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("2048");
     }
 }

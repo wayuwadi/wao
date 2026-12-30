@@ -24,6 +24,8 @@ import cn.wayuwa.wao.mapper.VaultGroupMapper;
 import cn.wayuwa.wao.mapper.VaultItemMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,8 +42,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class VaultService {
 
+    private static final Logger log = LoggerFactory.getLogger(VaultService.class);
+
     /** 每个成员默认分组的初始名字；建出来之后可以随便改名，身份由 is_default 标记维持。 */
     public static final String DEFAULT_GROUP_NAME = "未分组";
+    /** 密钥库条目网址最大长度，与 vault_item.site (VARCHAR(2048)) 对齐。 */
+    public static final int MAX_SITE_LENGTH = 2048;
     private static final int MAX_CLI_SECRET_BYTES = 8192;
     public enum DeviceService {
         DEVOPS("devops", "星狮 DevOps · 设备授权", "https://devops.xingshiapp.cn"),
@@ -188,13 +194,14 @@ public class VaultService {
         String groupId = req.groupId() == null || req.groupId().isBlank()
                 ? ensureDefaultGroup(ownerId).getId() : req.groupId();
         requireGroup(groupId, ownerId);
+        String normalizedSite = normalizeSite(req.site());
         VaultItemEntity e = new VaultItemEntity();
         e.setId("vi" + UUID.randomUUID().toString().replace("-", "").substring(0, 30));
         e.setGroupId(groupId);
         e.setName(req.name().trim());
         e.setIcon(blankOr(req.icon(), "ri-key-2-line"));
         e.setUserName(req.user());
-        e.setSite(req.site());
+        e.setSite(normalizedSite);
         e.setNote(req.note());
         applySecret(e, req.secret());
         e.setUpdatedLabel("刚刚");
@@ -373,7 +380,7 @@ public class VaultService {
             e.setUserName(req.user());
         }
         if (req.site() != null) {
-            e.setSite(req.site());
+            e.setSite(normalizeSite(req.site()));
         }
         if (req.note() != null) {
             e.setNote(req.note());
@@ -507,6 +514,17 @@ public class VaultService {
         }
         UUID fallback = UUID.nameUUIDFromBytes(("wao:vault-default:" + ownerId).getBytes(StandardCharsets.UTF_8));
         return "vg" + fallback.toString().replace("-", "").substring(0, 30);
+    }
+
+    private static String normalizeSite(String site) {
+        if (site == null) return null;
+        String normalized = site.trim();
+        if (normalized.length() > MAX_SITE_LENGTH) {
+            log.warn("Rejected vault item site exceeding max length: length={}, max={}",
+                    normalized.length(), MAX_SITE_LENGTH);
+            throw new BadRequestException("网址长度不能超过 " + MAX_SITE_LENGTH + " 个字符");
+        }
+        return normalized;
     }
 
     private static String blankOr(String value, String fallback) {
