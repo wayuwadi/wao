@@ -8,6 +8,11 @@
   line-height: 1.4;
 }
 
+/* 微信风 3 项极简通话菜单：覆写 WaoPopover 默认 8px 内边距，消除双重留白。 */
+.dm-call-popover.wao-popover {
+  padding: 5px;
+}
+
 /*
  * 全屏看屏：共享舞台通过 Teleport 脱离 .im 包含块铺满 100vw×100dvh；
  * 按需展开「边看边聊」时，解除 .main 与 .im 的 container-type/isolation 堆叠与包含块隔离，

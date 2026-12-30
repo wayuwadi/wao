@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -469,5 +472,95 @@ describe('WAO 微信风通话图标、3 层通知感知与消息流通话气泡'
       expect(w.find('[data-testid="direct-call-bubble-join"]').exists()).toBe(false)
       w.unmount()
     }
+  })
+
+  it('R2 回归：顶栏活跃复合图标无 .dm-call-icon-dot 叠压、3 项菜单收紧为 136px/16px 图标且窄宽断点为 760px', async () => {
+    const store = useDirectMedia()
+    store.peers = { [ROOM_A]: PEER }
+    store.activeRoomId = ROOM_A
+    store.cameraOn = true
+    store.watching = true
+
+    const wrapper = mount(DirectMediaTopbarControls, {
+      props: { roomId: ROOM_A, peer: PEER, visible: true },
+    })
+    await flushPromises()
+
+    const trigger = wrapper.get('[data-testid="dm-call-menu-trigger"]')
+    expect(trigger.classes()).toContain('is-live')
+    expect(trigger.find('.dm-call-icon-dot').exists()).toBe(false)
+
+    await trigger.trigger('click')
+    await flushPromises()
+    const menu = wrapper.get('[data-testid="dm-call-menu"]')
+    expect(menu.classes()).toContain('dm-call-popover')
+    expect(menu.attributes('style')).toContain('width: 136px')
+    expect(wrapper.get('[data-testid="dm-menu-video"]').classes()).toContain('is-active')
+    expect(wrapper.find('[data-testid="dm-menu-video"] .dm-call-menu-active-dot').exists()).toBe(true)
+    for (const svg of wrapper.findAll('.dm-call-menu-item svg')) {
+      expect(svg.attributes('width')).toBe('16')
+      expect(svg.attributes('height')).toBe('16')
+    }
+    wrapper.unmount()
+
+    const sfcPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../components/chat/media/DirectMediaTopbarControls.vue',
+    )
+    const sfcSource = readFileSync(sfcPath, 'utf8')
+    expect(sfcSource).toContain('@container water-heading (max-width: 760px)')
+    expect(sfcSource).not.toContain('dm-call-icon-dot')
+  })
+
+  it('R2 回归：跨页轻浮条动态避让顶部搜索框（宽屏右上 / 窄屏底部）并截断超长昵称保留完整动作文案', async () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+
+    // 在顶部居中放置模拟 /todo 搜索框障碍物
+    const searchInput = document.createElement('input')
+    searchInput.type = 'search'
+    searchInput.placeholder = '搜索任务'
+    searchInput.getBoundingClientRect = () =>
+      ({ left: 560, right: 880, top: 12, bottom: 44, width: 320, height: 32, x: 560, y: 12, toJSON: () => ({}) }) as DOMRect
+    document.body.appendChild(searchInput)
+
+    const longName = '欧阳星河·跨端架构设计与视觉终审超长昵称测试'
+    const alerts = useDirectCallAlerts()
+    alerts.showBanner({
+      roomId: ROOM_A,
+      callId: 'r2-placement-1',
+      peer: { memberId: 'dave', name: longName },
+      mode: 'video',
+      startedAt: Date.now(),
+    })
+
+    const wrapper = mount(DirectCallFloatingBanner, { attachTo: document.body })
+    await flushPromises()
+
+    const banner = wrapper.get('[data-testid="dm-cross-page-banner"]')
+    expect(banner.attributes('data-placement')).toBe('top-right')
+    expect(wrapper.get('[data-testid="dm-banner-peer"]').text()).toBe(longName)
+    expect(wrapper.get('[data-testid="dm-banner-peer"]').attributes('title')).toBe(longName)
+    expect(wrapper.get('[data-testid="dm-banner-action"]').text()).toBe('正在视频通话')
+
+    // 切到窄屏（760px）顶部居中仍有障碍物 -> 自动退居底部居中 bottom-center
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 760 })
+    searchInput.getBoundingClientRect = () =>
+      ({ left: 220, right: 540, top: 12, bottom: 44, width: 320, height: 32, x: 220, y: 12, toJSON: () => ({}) }) as DOMRect
+    window.dispatchEvent(new Event('resize'))
+    vi.advanceTimersByTime(50)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-cross-page-banner"]').attributes('data-placement')).toBe('bottom-center')
+
+    // 移除障碍物恢复宽屏 -> 回到 top-center
+    searchInput.remove()
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+    window.dispatchEvent(new Event('resize'))
+    vi.advanceTimersByTime(50)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dm-cross-page-banner"]').attributes('data-placement')).toBe('top-center')
+
+    wrapper.unmount()
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth })
   })
 })

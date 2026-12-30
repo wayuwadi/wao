@@ -242,13 +242,12 @@ function watchPeer() {
         <rect x="13.5" y="4.2" width="6.2" height="4.6" rx="1.2" />
         <path d="M19.7 5.7l2.1-1.1v3.8l-2.1-1.1" />
       </svg>
-      <span v-if="liveInRoom" class="dm-call-icon-dot" aria-hidden="true" />
     </button>
 
     <WaoPopover
       v-if="menuOpen && menuTrigger"
       :anchor="menuTrigger"
-      width="156px"
+      width="136px"
       :offset="6"
       class="dm-call-popover"
       data-testid="dm-call-menu"
@@ -259,14 +258,14 @@ function watchPeer() {
           type="button"
           role="menuitem"
           class="dm-call-menu-item"
-          :class="{ 'is-active': audioOnlyActive }"
+          :class="{ 'is-active': audioOnlyActive || invite.audio }"
           :disabled="media.busy === 'microphone'"
           data-testid="dm-menu-audio"
           @click="startAudio"
         >
           <svg
-            width="17"
-            height="17"
+            width="16"
+            height="16"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -280,21 +279,21 @@ function watchPeer() {
             />
           </svg>
           <span class="dm-call-menu-label">语音通话</span>
-          <span v-if="audioOnlyActive" class="dm-call-menu-active-dot" aria-hidden="true" />
+          <span v-if="audioOnlyActive || invite.audio" class="dm-call-menu-active-dot" aria-hidden="true" />
         </button>
 
         <button
           type="button"
           role="menuitem"
           class="dm-call-menu-item"
-          :class="{ 'is-active': cameraOn }"
+          :class="{ 'is-active': cameraOn || invite.camera }"
           :disabled="media.busy === 'camera'"
           data-testid="dm-menu-video"
           @click="toggleCamera"
         >
           <svg
-            width="17"
-            height="17"
+            width="16"
+            height="16"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -307,21 +306,21 @@ function watchPeer() {
             <path d="M16 10l4.5-2.5v9L16 14" />
           </svg>
           <span class="dm-call-menu-label">视频通话</span>
-          <span v-if="cameraOn" class="dm-call-menu-active-dot" aria-hidden="true" />
+          <span v-if="cameraOn || invite.camera" class="dm-call-menu-active-dot" aria-hidden="true" />
         </button>
 
         <button
           type="button"
           role="menuitem"
           class="dm-call-menu-item"
-          :class="{ 'is-active': screenOn }"
+          :class="{ 'is-active': screenOn || invite.screen }"
           :disabled="media.busy === 'screen'"
           data-testid="dm-menu-screen"
           @click="toggleScreen"
         >
           <svg
-            width="17"
-            height="17"
+            width="16"
+            height="16"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -334,7 +333,7 @@ function watchPeer() {
             <path d="M8.5 20h7M12 17v3" />
           </svg>
           <span class="dm-call-menu-label">共享屏幕</span>
-          <span v-if="screenOn" class="dm-call-menu-active-dot is-screen" aria-hidden="true" />
+          <span v-if="screenOn || invite.screen" class="dm-call-menu-active-dot is-screen" aria-hidden="true" />
         </button>
       </div>
     </WaoPopover>
@@ -624,16 +623,6 @@ function watchPeer() {
   outline-offset: 2px;
 }
 
-.dm-call-icon-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--wao-dm-live-camera);
-}
-
 /* 极简 3 项直达轻菜单（挂载于 WaoPopover 顶层，显式定义文字与按钮外观） */
 .dm-call-menu-list {
   display: flex;
@@ -644,9 +633,9 @@ function watchPeer() {
 button.dm-call-menu-item[type='button'] {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  min-height: 36px;
+  min-height: 34px;
   padding: 0 10px;
   border: 0;
   border-radius: var(--wao-radius-control);
@@ -657,6 +646,7 @@ button.dm-call-menu-item[type='button'] {
   font-weight: 500;
   line-height: 1.4;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 0.14s ease,
@@ -720,7 +710,7 @@ button.dm-call-menu-item[type='button']:disabled {
   }
 }
 
-@container water-heading (max-width: 600px) {
+@container water-heading (max-width: 760px) {
   .dm-invite-text,
   .dm-invite-sep,
   .dm-ui .dm-invite > button.dm-invite-action.is-secondary[type='button'] {

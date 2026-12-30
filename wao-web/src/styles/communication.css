@@ -208,7 +208,7 @@
   gap: var(--wao-space-1);
   min-width: 0;
 }
-.im-contact-head { align-items: baseline; }
+.im-contact-head { align-items: center; }
 .im-contact-foot { align-items: center; margin-top: 3px; }
 .im-contact-head > .im-row-title,
 .im-contact-foot > .im-preview {
