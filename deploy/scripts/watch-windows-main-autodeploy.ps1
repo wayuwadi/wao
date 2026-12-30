@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$ConfigPath,
     [switch]$RunOnce,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$SkipDebounce
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -268,7 +269,8 @@ function Invoke-PreMigrationBackup {
 function Invoke-AutoDeployCycle {
     param(
         [Parameter(Mandatory=$true)][string]$ConfigPath,
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$SkipDebounce
     )
     $resolvedConfig = [IO.Path]::GetFullPath($ConfigPath)
     $config = Get-Content -LiteralPath $resolvedConfig -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -283,7 +285,7 @@ function Invoke-AutoDeployCycle {
     $gitBranch = [string](Get-Prop $config 'gitBranch' 'main')
     $gitProxy = [string](Get-Prop $config 'gitProxy' '')
     $runtimeServiceName = [string](Get-Prop $config 'runtimeServiceName' 'WAO-Runtime')
-    $debounceSeconds = [int](Get-Prop $config 'debounceSeconds' 120)
+    $debounceSeconds = [int](Get-Prop $config 'debounceSeconds' 20)
     $failureBackoffMinutes = [int](Get-Prop $config 'failureBackoffMinutes' 30)
     $deployTimeoutMinutes = [int](Get-Prop $config 'deployTimeoutMinutes' 10)
     $minFreeDiskGb = [double](Get-Prop $config 'minFreeDiskGb' 10)
@@ -447,7 +449,7 @@ function Invoke-AutoDeployCycle {
             }
             $pendingSince = [DateTimeOffset]::Parse([string]$state.pendingSince)
             $debounceElapsed = ($now - $pendingSince).TotalSeconds
-            $debouncing = ($debounceElapsed -lt $debounceSeconds)
+            $debouncing = (-not $SkipDebounce) -and ($debounceElapsed -lt $debounceSeconds)
             if ($debouncing -and !$DryRun) {
                 $state.lastResult = 'debouncing'
                 Write-AtomicJson -Path $statePath -Value $state
@@ -582,7 +584,7 @@ function Invoke-AutoDeployCycle {
 
 $exitCode = 0
 do {
-    $exitCode = Invoke-AutoDeployCycle -ConfigPath $ConfigPath -DryRun:$DryRun
+    $exitCode = Invoke-AutoDeployCycle -ConfigPath $ConfigPath -DryRun:$DryRun -SkipDebounce:$SkipDebounce
     if (!$RunOnce -and !$DryRun) {
         Start-Sleep -Seconds 300
     }

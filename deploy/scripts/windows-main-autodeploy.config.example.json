@@ -6,7 +6,7 @@
   "gitBranch": "main",
   "gitProxy": "",
   "runtimeServiceName": "WAO-Runtime",
-  "debounceSeconds": 120,
+  "debounceSeconds": 20,
   "failureBackoffMinutes": 30,
   "deployTimeoutMinutes": 10,
   "minFreeDiskGb": 10,
