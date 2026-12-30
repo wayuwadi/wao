@@ -24,7 +24,12 @@ const cameraOn = computed(() => active.value && media.cameraOn)
 const screenOn = computed(() => active.value && media.screenOn)
 const screenOnlyActive = computed(() => screenOn.value && !cameraOn.value)
 const audioOnlyActive = computed(
-  () => active.value && media.explicitAudioOnly && !media.cameraOn && !media.screenOn && !media.screenOwner,
+  () =>
+    active.value &&
+    !media.anyCamera &&
+    !media.screenOn &&
+    !media.screenOwner &&
+    (media.explicitAudioOnly || media.micOn || media.hasPeerActiveMedia),
 )
 const invite = computed(() => media.peerInvite(props.roomId))
 const showCollapsedChip = computed(

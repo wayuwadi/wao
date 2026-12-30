@@ -67,9 +67,17 @@ function toggleScreenShare() {
   void media.startScreenShare(props.roomId, peer)
 }
 
-function stop() {
-  if (media.cameraOn) void media.stopCamera()
-  else void media.stopAll('user')
+function toggleCamera() {
+  if (media.cameraOn) {
+    void media.stopCamera()
+    return
+  }
+  const peer = props.peer ?? media.peers[props.roomId] ?? media.activePeer ?? undefined
+  void media.startCamera(props.roomId, peer)
+}
+
+function hangup() {
+  void media.stopAll('user')
 }
 </script>
 
@@ -223,6 +231,19 @@ function stop() {
             <span class="dm-action-label">{{ media.micOn ? '静音' : '开麦' }}</span>
           </button>
           <button
+            type="button"
+            class="dm-ctl"
+            :class="{ 'is-active': media.cameraOn }"
+            :aria-pressed="media.cameraOn"
+            :title="media.cameraOn ? '关闭摄像头（保持通话）' : '开启摄像头'"
+            :disabled="media.busy === 'camera'"
+            data-testid="dm-stop-camera"
+            @click="toggleCamera"
+          >
+            <i :class="media.cameraOn ? 'ri-video-off-line' : 'ri-video-on-line'" aria-hidden="true" />
+            <span class="dm-action-label">{{ media.cameraOn ? '关闭摄像头' : '开启摄像头' }}</span>
+          </button>
+          <button
             ref="deviceButton"
             type="button"
             class="dm-ctl is-icon"
@@ -255,9 +276,15 @@ function stop() {
           >
             <i class="ri-arrow-up-s-line" aria-hidden="true" />
           </button>
-          <button type="button" class="dm-ctl is-stop" data-testid="dm-stop-camera" @click="stop">
-            <i :class="media.cameraOn ? 'ri-video-off-line' : 'ri-eye-off-line'" aria-hidden="true" />
-            <span class="dm-action-label">{{ media.cameraOn ? '关闭摄像头' : '结束观看' }}</span>
+          <button
+            type="button"
+            class="dm-ctl is-stop"
+            title="挂断并结束通话"
+            data-testid="dm-hangup"
+            @click="hangup"
+          >
+            <i class="ri-phone-fill" aria-hidden="true" />
+            <span class="dm-action-label">挂断</span>
           </button>
         </div>
       </div>
