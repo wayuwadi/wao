@@ -543,7 +543,7 @@ public class WeReadService {
                     bookId,
                     b.path("title").asText("未命名书籍"),
                     b.path("author").asText(""),
-                    b.path("cover").asText(""),
+                    normalizeCoverUrl(b.path("cover").asText("")),
                     b.path("category").asText(""),
                     progress,
                     readingTimeSec,
@@ -555,8 +555,8 @@ public class WeReadService {
                     reviewCount,
                     bookmarkCount,
                     totalNoteCount,
-                    b.path("readerLink").asText(""),
-                    b.path("deepLink").asText("")
+                    normalizeReaderUrl(b.path("readerLink").asText("")),
+                    normalizeReaderUrl(b.path("deepLink").asText(""))
             ));
         }
 
@@ -743,11 +743,17 @@ public class WeReadService {
                 bookId,
                 firstNonBlank(knownBook != null ? knownBook.title() : null, bookNode.path("title").asText(""), "未命名书籍"),
                 firstNonBlank(knownBook != null ? knownBook.author() : null, bookNode.path("author").asText(""), ""),
-                firstNonBlank(knownBook != null ? knownBook.cover() : null, bookNode.path("cover").asText(""), ""),
+                normalizeCoverUrl(firstNonBlank(knownBook != null ? knownBook.cover() : null, bookNode.path("cover").asText(""), "")),
                 knownBook != null ? knownBook.progress() : 0,
                 knownBook != null ? knownBook.readingTimeSec() : 0L,
                 knownBook != null ? knownBook.secret() : (bookNode.path("secret").asInt(0) == 1 ? 1 : 0),
-                firstNonBlank(knownBook != null ? knownBook.readerLink() : null, bookNode.path("readerLink").asText(""), "")
+                normalizeReaderUrl(firstNonBlank(
+                        knownBook != null ? knownBook.readerLink() : null,
+                        bookNode.path("readerLink").asText(""),
+                        firstNonBlank(
+                                knownBook != null ? knownBook.deepLink() : null,
+                                bookNode.path("deepLink").asText(""),
+                                "")))
         );
 
         return new WeReadBookNotesDto(meta, chapters, false, null);
@@ -1171,6 +1177,40 @@ public class WeReadService {
         String cleaned = INVALID_FILENAME_CHARS.matcher(title == null ? "" : title.trim()).replaceAll(" ").trim();
         if (cleaned.isEmpty()) return "WAO文档";
         return cleaned.length() > 80 ? cleaned.substring(0, 80).trim() : cleaned;
+    }
+
+    public static String normalizeCoverUrl(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.startsWith("//")) {
+            return "https:" + trimmed;
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("http://")) {
+            return "https://" + trimmed.substring(7);
+        }
+        if (lower.startsWith("https://")) {
+            return trimmed;
+        }
+        return "";
+    }
+
+    public static String normalizeReaderUrl(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.startsWith("//")) {
+            return "https:" + trimmed;
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("http://")) {
+            return "https://" + trimmed.substring(7);
+        }
+        if (lower.startsWith("https://") || lower.startsWith("weread://")) {
+            return trimmed;
+        }
+        return "";
     }
 
     private static String firstNonBlank(String a, String b, String c) {

@@ -220,8 +220,8 @@ class WeReadIntegrationTest {
                       "errcode": 0,
                       "books": [
                         {"bookId":"b-secret","title":"私密日记","author":"仅自己","cover":"","category":"随笔","readUpdateTime":%d,"finishReading":0,"isTop":0,"secret":1,"readerLink":"https://weread.qq.com/web/reader/secret"},
-                        {"bookId":"b-public-1","title":"纳瓦尔宝典","author":"埃里克·乔根森","cover":"https://img/1.jpg","category":"个人成长","readUpdateTime":%d,"finishReading":0,"isTop":1,"secret":0,"readerLink":"https://weread.qq.com/web/reader/nav"},
-                        {"bookId":"b-public-2","title":"设计心理学","author":"唐·诺曼","cover":"https://img/2.jpg","category":"设计","readUpdateTime":%d,"finishReading":0,"isTop":0,"secret":0,"readerLink":"https://weread.qq.com/web/reader/design"},
+                        {"bookId":"b-public-1","title":"纳瓦尔宝典","author":"埃里克·乔根森","cover":"http://img/1.jpg","category":"个人成长","readUpdateTime":%d,"finishReading":0,"isTop":1,"secret":0,"readerLink":"http://weread.qq.com/web/reader/nav","deepLink":"weread://book/b-public-1"},
+                        {"bookId":"b-public-2","title":"设计心理学","author":"唐·诺曼","cover":"//cdn.weread.qq.com/2.jpg","category":"设计","readUpdateTime":%d,"finishReading":0,"isTop":0,"secret":0,"readerLink":"https://weread.qq.com/web/reader/design"},
                         {"bookId":"b-public-3","title":"原则","author":"瑞·达利欧","cover":"","category":"管理","readUpdateTime":%d,"finishReading":0,"isTop":0,"secret":0,"readerLink":""},
                         {"bookId":"b-public-4","title":"置身事内","author":"兰小欢","cover":"","category":"经济","readUpdateTime":%d,"finishReading":0,"isTop":0,"secret":0,"readerLink":""},
                         {"bookId":"b-old-6","title":"很久以前的书","author":"旧作者","cover":"","category":"历史","readUpdateTime":%d,"finishReading":1,"isTop":0,"secret":0,"readerLink":""}
@@ -572,5 +572,28 @@ class WeReadIntegrationTest {
                                 {"sourceType":"note","sourceId":"note-1"}
                                 """))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void normalizesHttpCoversAndReaderLinksWithoutDroppingWereadScheme() throws Exception {
+        when(currentMember.id(any())).thenReturn("m1");
+        mvc.perform(put("/api/weread/binding")
+                        .contentType("application/json")
+                        .content("{\"apiKey\":\"wrk-normalize-key-1234\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/api/weread/overview"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.books[1].cover").value("https://img/1.jpg"))
+                .andExpect(jsonPath("$.data.books[1].readerLink").value("https://weread.qq.com/web/reader/nav"))
+                .andExpect(jsonPath("$.data.books[1].deepLink").value("weread://book/b-public-1"))
+                .andExpect(jsonPath("$.data.books[2].cover").value("https://cdn.weread.qq.com/2.jpg"));
+
+        assertThat(WeReadService.normalizeCoverUrl("http://cdn.weread.qq.com/a.jpg")).isEqualTo("https://cdn.weread.qq.com/a.jpg");
+        assertThat(WeReadService.normalizeCoverUrl("//cdn.weread.qq.com/a.jpg")).isEqualTo("https://cdn.weread.qq.com/a.jpg");
+        assertThat(WeReadService.normalizeCoverUrl("javascript:alert(1)")).isEmpty();
+        assertThat(WeReadService.normalizeReaderUrl("weread://book/123")).isEqualTo("weread://book/123");
+        assertThat(WeReadService.normalizeReaderUrl("http://weread.qq.com/web/reader/123")).isEqualTo("https://weread.qq.com/web/reader/123");
+        assertThat(WeReadService.normalizeReaderUrl("javascript:alert(1)")).isEmpty();
     }
 }
