@@ -149,7 +149,7 @@ export function useIntroStageEngine(options: UseIntroStageEngineOptions) {
     if (!canSnap() || e.ctrlKey || e.shiftKey) return
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.85) return
     const target = e.target as Element | null
-    if (target?.closest?.('.gallery-track')) return
+    if (target?.closest?.('.gallery-track, .showcase-tabs-scroll, [data-scroll-exempt]')) return
 
     const acts = getActElements()
     if (acts.length < 2) return

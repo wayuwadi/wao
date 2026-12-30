@@ -8,6 +8,29 @@ export type CoreHubNodeId = 'twin' | 'docs' | 'voice' | 'weread'
 
 export type CoreFlowId = 'action' | 'visual' | 'memory' | 'rhythm'
 
+export type ShowcaseSceneId =
+  | 'cockpit'
+  | 'chat-pip'
+  | 'mindmap'
+  | 'lookup-weread'
+  | 'cross-device'
+
+export interface ShowcaseSceneMeta {
+  id: ShowcaseSceneId
+  indexLabel: string
+  tabLabel: string
+  railTitle: string
+  macUrl: string
+  pilotTip: string
+}
+
+export interface ShowcaseTodoItem {
+  id: number
+  text: string
+  source: string
+  done: boolean
+}
+
 export interface IntroThemeOption {
   id: IntroTheme
   label: string
@@ -101,7 +124,7 @@ export const INTRO_ACTS: IntroActMeta[] = [
   { index: 0, id: 'top', code: '01 COCKPIT', navLabel: '驾驶舱', snap: 'full' },
   { index: 1, id: 'hub', code: '02 CORE HUB', navLabel: '智能光核', snap: 'full' },
   { index: 2, id: 'flows', code: '03 FLOWS', navLabel: '核心流', snap: 'full' },
-  { index: 3, id: 'gallery', code: '04 DETAILS', navLabel: '细节画廊', snap: 'entry' },
+  { index: 3, id: 'gallery', code: '04 DETAILS', navLabel: '实景演播', snap: 'entry' },
   { index: 4, id: 'start', code: '05 START', snap: 'full' },
   { index: 5, id: 'faq', code: '06 FAQ', snap: 'free' },
 ]
@@ -267,6 +290,67 @@ export const CORE_FLOWS: CoreFlowItem[] = [
       { tag: '● 伴随', text: '一键缩为 1 行隐私微胶囊不断流', tone: 'green' },
     ],
   },
+]
+
+export const SHOWCASE_SCENES: ShowcaseSceneMeta[] = [
+  {
+    id: 'cockpit',
+    indexLabel: '01',
+    tabLabel: '01 驾驶舱与待办',
+    railTitle: '驾驶舱与待办流',
+    macUrl: 'wao.app / today / cockpit',
+    pilotTip: '试玩：点击待办复选框实时更新完成计数，或切换「已就位 / 5 分钟闭眼冥想」节奏状态',
+  },
+  {
+    id: 'chat-pip',
+    indexLabel: '02',
+    tabLabel: '02 私聊分身 · 视频微胶囊',
+    railTitle: '私聊分身与伴随视频',
+    macUrl: 'wao.app / chat / direct-linzhou',
+    pilotTip: '试玩：点伴随视频「−」一键坍缩为 1 行隐私微胶囊，点「📌」切换悬浮范围，或体验双模式复制',
+  },
+  {
+    id: 'mindmap',
+    indexLabel: '03',
+    tabLabel: '03 Xmind 无框导图',
+    railTitle: 'Xmind 无框共生导图',
+    macUrl: 'wao.app / board / mindmap-v2',
+    pilotTip: '试玩：点节点内侧「−」折叠分支并显示计数徽章，点外侧「+」实时生长新子主题',
+  },
+  {
+    id: 'lookup-weread',
+    indexLabel: '04',
+    tabLabel: '04 短语下钻 · 微信读书',
+    railTitle: '短语下钻与微信读书',
+    macUrl: 'wao.app / lookup & weread',
+    pilotTip: '试玩：点击短语中的「announcement」0ms 下钻释义，再点左上「← See announcement」一键退回',
+  },
+  {
+    id: 'cross-device',
+    indexLabel: '05',
+    tabLabel: '05 多端无缝联动',
+    railTitle: '多端无缝联动',
+    macUrl: 'wao.app / sync / mac-and-ios',
+    pilotTip: '试玩：在左侧 Mac 窗推送读书金句或 Orca Done 回执，观察右侧叠层 iPhone 200ms 内高亮同步',
+  },
+]
+
+export const SHOWCASE_INITIAL_TODOS: ShowcaseTodoItem[] = [
+  { id: 1, text: '核对云帆协作 Q4 发布回滚方案', source: '来自私聊 · 林舟', done: false },
+  { id: 2, text: '审阅新版知识库无框导图配色细节', source: '来自群聊 · 云帆评审', done: true },
+  { id: 3, text: '沉淀陈禾分享的 2 条 Q4 发布复盘纪要', source: '来自录音纪要', done: false },
+]
+
+export const SHOWCASE_INITIAL_MM_LEAVES: string[] = [
+  '方案评审结论',
+  '接口契约冻结',
+  '灰度发布节奏',
+]
+
+export const SHOWCASE_EXTRA_MM_LEAVES: string[] = [
+  '陈禾联调验收',
+  '三主题对比巡检',
+  'Q4 发布复盘归档',
 ]
 
 export const GALLERY_DETAILS: BentoDetailItem[] = [
