@@ -1217,4 +1217,75 @@ describe('双人私聊伴随媒体界面 · 真机联调修复', () => {
     expect(pip.get('.dm-pip-title').text()).toBe('正在查看娃弟的屏幕 · 摄像头已开启')
     pip.unmount()
   })
+
+  it('达芬奇后置抽检热修：nat-failed/failed 红点与左卡降级文案、reconnecting 琥珀黄点、紧凑占位底部安全区', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const root = resolve(process.cwd(), 'src')
+    const videoSource = readFileSync(resolve(root, 'components/chat/media/DirectMediaVideo.vue'), 'utf8')
+    const directMediaCss = readFileSync(resolve(root, 'components/chat/media/directMedia.css'), 'utf8')
+    const linkStatusSource = readFileSync(resolve(root, 'components/chat/media/DirectMediaLinkStatus.vue'), 'utf8')
+
+    // P0: 占位容器预留底部安全区与紧凑尺寸容器查询
+    expect(videoSource).toContain('container: dm-video-card / size;')
+    expect(videoSource).toMatch(/\.dm-video-placeholder\s*\{[^}]*padding:\s*6px 10px 28px;/s)
+    expect(videoSource).toMatch(/@container dm-video-card \(max-height:\s*108px\) or \(max-width:\s*200px\)/)
+    // P1: 语义红点/琥珀黄点样式
+    expect(directMediaCss).toMatch(/\.dm-live-dot\.is-error\s*\{[^}]*--wao-dm-live-error/s)
+    expect(directMediaCss).toMatch(/\.dm-live-dot\.is-reconnecting\s*\{[^}]*--wao-dm-live-reconnecting/s)
+    // P2: 诊断上弹 tooltip 间距
+    expect(linkStatusSource).toMatch(/\.dm-diag-tip\.is-above\s*\{[^}]*bottom:\s*calc\(100% \+ 4px\);/s)
+
+    const store = useDirectMedia()
+    engageLocally(store, { peerCamera: true })
+    store.remoteCamera = null
+    store.connection = 'failed'
+    store.diagnostics = {
+      phase: 'failed',
+      iceState: 'failed',
+      signalingState: 'stable',
+      localCandidates: { host: 2, srflx: 1, prflx: 0, relay: 0 },
+      remoteCandidates: { host: 1, srflx: 0, prflx: 0, relay: 0 },
+      stunConfigured: true,
+      turnConfigured: false,
+      iceFailed: true,
+      selectedPair: null,
+    }
+    const wrapper = mount(DirectMediaCompanionBar, {
+      props: { roomId: ROOM, peerName: PEER.name },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    // nat-failed: 红点 + 左卡降级为「连接失败」
+    const dot = wrapper.get('[data-testid="dm-companion-live-dot"]')
+    expect(dot.classes()).toContain('is-error')
+    expect(dot.attributes('data-state')).toBe('error')
+    expect(wrapper.get('[data-testid="dm-peer-tile"] .dm-video-wait').text()).toBe('连接失败')
+
+    // failed（非 nat-failed）同样红点 + 「连接失败」
+    store.diagnostics = { ...store.diagnostics, iceFailed: false }
+    await flushPromises()
+    expect(dot.classes()).toContain('is-error')
+    expect(wrapper.get('[data-testid="dm-peer-tile"] .dm-video-wait').text()).toBe('连接失败')
+
+    // reconnecting: 琥珀黄点 + 「重新连接中…」
+    store.connection = 'reconnecting'
+    store.diagnostics = { ...store.diagnostics, phase: 'ice', iceState: 'checking', iceFailed: false }
+    await flushPromises()
+    expect(dot.classes()).toContain('is-reconnecting')
+    expect(dot.classes()).not.toContain('is-error')
+    expect(dot.attributes('data-state')).toBe('reconnecting')
+    expect(wrapper.get('[data-testid="dm-peer-tile"] .dm-video-wait').text()).toBe('重新连接中…')
+
+    // connected: 恢复绿点与默认占位文案
+    store.connection = 'connected'
+    await flushPromises()
+    expect(dot.classes()).not.toContain('is-error')
+    expect(dot.classes()).not.toContain('is-reconnecting')
+    expect(dot.attributes('data-state')).toBe('live')
+    expect(wrapper.get('[data-testid="dm-peer-tile"] .dm-video-wait').text()).toBe('正在接通画面…')
+
+    wrapper.unmount()
+  })
 })

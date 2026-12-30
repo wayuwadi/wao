@@ -155,6 +155,7 @@ const mediaStyle = computed(() => {
   overflow: hidden;
   width: 100%;
   height: 100%;
+  container: dm-video-card / size;
   border: 1px solid var(--wao-dm-tile-line);
   border-radius: var(--wao-radius-card);
   background: var(--wao-dm-tile-bg);
@@ -190,14 +191,36 @@ const mediaStyle = computed(() => {
 .dm-video-placeholder {
   position: absolute;
   inset: 0;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  padding: 6px 10px 28px;
   background: var(--wao-dm-placeholder-bg);
   color: var(--wao-dm-stage-text-2);
   font-size: var(--wao-font-caption);
+}
+
+.dm-video-wait {
+  line-height: 1.3;
+  text-align: center;
+}
+
+@container dm-video-card (max-height: 108px) or (max-width: 200px) {
+  .dm-video-placeholder {
+    gap: 4px;
+    padding: 4px 8px 34px;
+  }
+  .dm-video-avatar {
+    width: 34px;
+    height: 34px;
+    font-size: var(--wao-font-body);
+  }
+  .dm-video-wait {
+    line-height: 1.2;
+  }
 }
 
 .dm-video.is-contain .dm-video-placeholder {

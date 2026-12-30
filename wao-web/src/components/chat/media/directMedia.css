@@ -169,6 +169,23 @@
   color: var(--wao-dm-live-screen);
 }
 
+.dm-live-dot.is-error {
+  background: var(--wao-dm-live-error);
+  color: var(--wao-dm-live-error);
+  box-shadow: var(--wao-dm-live-error-ring);
+}
+
+.dm-live-dot.is-error::after {
+  animation: none;
+  opacity: 0;
+}
+
+.dm-live-dot.is-reconnecting {
+  background: var(--wao-dm-live-reconnecting);
+  color: var(--wao-dm-live-reconnecting);
+  box-shadow: var(--wao-dm-live-reconnecting-ring);
+}
+
 .dm-live-dot::after {
   content: '';
   position: absolute;

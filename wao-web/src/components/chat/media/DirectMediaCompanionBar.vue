@@ -36,6 +36,16 @@ const statusText = computed(() => {
   return `正在观看${props.peerName}`
 })
 const isLinkAlert = computed(() => media.linkPhase === 'nat-failed' || media.linkPhase === 'failed')
+const liveDotTone = computed<'error' | 'reconnecting' | 'live'>(() => {
+  if (media.linkPhase === 'nat-failed' || media.linkPhase === 'failed') return 'error'
+  if (media.linkPhase === 'reconnecting') return 'reconnecting'
+  return 'live'
+})
+const peerTilePlaceholder = computed(() => {
+  if (media.linkPhase === 'nat-failed' || media.linkPhase === 'failed') return '连接失败'
+  if (media.linkPhase === 'reconnecting') return '重新连接中…'
+  return '正在接通画面…'
+})
 const tilesFocus = computed(() =>
   media.focusPeer && media.peerCameraVisible ? 'peer' : media.focusMine && media.cameraOn ? 'mine' : null,
 )
@@ -115,7 +125,7 @@ function stop() {
               :initial="peerInitial"
               :speaking="media.speaking.remote"
               :mic-on="!!peerState?.audioOn"
-              placeholder="正在接通画面…"
+              :placeholder="peerTilePlaceholder"
             />
             <span class="dm-tile-zoom" aria-hidden="true">
               <i :class="media.focusPeer ? 'ri-contract-left-right-line' : 'ri-fullscreen-line'" />
@@ -157,7 +167,14 @@ function stop() {
 
       <div class="dm-companion-bar" :class="{ 'has-link-alert': isLinkAlert }">
         <div class="dm-companion-status">
-          <span v-if="media.cameraOn" class="dm-live-dot" aria-hidden="true" />
+          <span
+            v-if="media.cameraOn || liveDotTone !== 'live'"
+            class="dm-live-dot"
+            :class="{ 'is-error': liveDotTone === 'error', 'is-reconnecting': liveDotTone === 'reconnecting' }"
+            :data-state="liveDotTone"
+            data-testid="dm-companion-live-dot"
+            aria-hidden="true"
+          />
           <span v-if="statusText" class="dm-companion-status-text">{{ statusText }}</span>
           <DirectMediaLinkStatus tooltip-placement="above" />
         </div>
