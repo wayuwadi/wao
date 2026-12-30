@@ -84,6 +84,11 @@ public class GroupOrcaTwinService {
     static final String STATUS_CANCELLED_BODY = "已取消本次分身请求";
     static final String STATUS_TIMEOUT_BODY = "节点超时未响应，本次已自动结束";
     static final String STATUS_FAILED_FALLBACK_BODY = "分身执行失败，请稍后重试";
+    public static final String NO_ONLINE_TWIN_MESSAGE =
+            "当前没有在线数字分身，请保持电脑端 WAO 在线并绑定分身后再使用";
+    public static final String DEFAULT_CHAT_ASK_INSTRUCTION =
+            "请围绕引用消息内容直接解答、解释或查证，用简洁清晰的中文输出结论与要点。";
+    private static final String SOURCE_CHAT_ASK_AI = "chat_ask_ai";
 
     private static final TypeReference<List<OrcaNodeBotDto>> BOTS_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<String>> STRINGS_TYPE = new TypeReference<>() {};
@@ -110,6 +115,23 @@ public class GroupOrcaTwinService {
     public record OwnedOrcaBotMatch(String botId, String botName, String preferredNodeId, String nodeLabel) {}
 
     public record NodeOnlineSummary(boolean online, String onlineState, String nodeId, String nodeLabel) {}
+
+    public record ChatAskRelayResult(
+            String dispatchId,
+            long statusMessageSeq,
+            String status,
+            boolean alreadyExists,
+            String botName,
+            String requesterName,
+            LocalDateTime updatedAt) {}
+
+    private record ResolvedOnlineTwin(
+            String groupBotId,
+            String ownerMemberId,
+            String orcaBotId,
+            String botName,
+            String preferredNodeId,
+            String nodeLabel) {}
 
     public static String normalizePolicy(String raw) {
         if (!StringUtils.hasText(raw)) return POLICY_OWNER_ONLY;
@@ -368,6 +390,191 @@ public class GroupOrcaTwinService {
                 roomId,
                 List.of(humanSeq),
                 System.currentTimeMillis()));
+    }
+
+    /**
+     * 聊天右键「问 AI」/历史失败 WAO AI 卡片重试统一路由至数字分身中继（在同一房间行锁事务内调用）。
+     *
+     * <p>选取优先级：1) 触发者本人在线分身（优先本房间已绑定，其次本人在线节点分身）；2) 当前会话内已授权的在线分身；
+     * 3) 均不在线则抛出明确中文引导，绝不回退到服务端本机模型池。
+     */
+    public ChatAskRelayResult enqueueChatAsk(
+            String requesterId,
+            String roomId,
+            long targetSeq,
+            String clientRequestId,
+            String customInstruction) {
+        if (!StringUtils.hasText(requesterId)) throw new ForbiddenException("请先登录");
+        Long lastSeq = conversations.lastSeq(roomId);
+        if (lastSeq == null) throw new NotFoundException("会话不存在或已退出");
+
+        LocalDateTime now = LocalDateTime.now();
+        ResolvedOnlineTwin resolved = resolveOnlineTwinForChatAsk(requesterId, roomId, now);
+        String requesterName = resolveMemberName(requesterId);
+        String dispatchClientReqId = chatAskClientRequestId(roomId, requesterId, clientRequestId);
+
+        DispatchRow existing = relayMapper.findByClientRequestId(resolved.ownerMemberId(), dispatchClientReqId);
+        if (existing != null && existing.statusMessageSeq() != null) {
+            return new ChatAskRelayResult(
+                    existing.id(),
+                    existing.statusMessageSeq(),
+                    existing.status(),
+                    true,
+                    existing.botName(),
+                    requesterName,
+                    existing.updatedAt() != null ? existing.updatedAt() : now);
+        }
+
+        LocalDateTime expiresAt = now.plus(GROUP_MENTION_TTL);
+        String dispatchId = newId();
+        long statusSeq = lastSeq + 1;
+        String effectiveInstruction = StringUtils.hasText(customInstruction)
+                ? customInstruction.trim()
+                : DEFAULT_CHAT_ASK_INSTRUCTION;
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("kind", "orca_twin");
+        meta.put("source", SOURCE_CHAT_ASK_AI);
+        meta.put("state", "queued");
+        meta.put("dispatchId", dispatchId);
+        meta.put("groupBotId", resolved.groupBotId());
+        meta.put("orcaBotId", resolved.orcaBotId());
+        meta.put("botName", resolved.botName());
+        meta.put("ownerMemberId", resolved.ownerMemberId());
+        meta.put("requesterId", requesterId);
+        meta.put("requesterName", requesterName);
+        meta.put("targetSeq", targetSeq);
+        meta.put("autoFollowup", false);
+        meta.put("cancellable", true);
+        meta.put("retryable", false);
+        if (StringUtils.hasText(resolved.nodeLabel())) {
+            meta.put("nodeLabel", resolved.nodeLabel());
+        }
+        meta.put("expiresAt", expiresAt.toString());
+        String metaJson = writeJson(meta);
+
+        conversations.insertBotReplyWithMeta(
+                roomId,
+                statusSeq,
+                resolved.groupBotId(),
+                resolved.botName(),
+                "twin-" + dispatchId.substring(0, 24),
+                STATUS_QUEUED_BODY,
+                targetSeq,
+                metaJson);
+        conversations.advance(roomId, statusSeq);
+
+        relayMapper.insertGroupDispatch(
+                dispatchId,
+                resolved.ownerMemberId(),
+                dispatchClientReqId,
+                resolved.preferredNodeId(),
+                resolved.orcaBotId(),
+                resolved.botName(),
+                DISPATCH_KIND_GROUP_MENTION,
+                roomId,
+                writeJson(List.of(targetSeq)),
+                true,
+                null,
+                effectiveInstruction,
+                expiresAt,
+                now,
+                DISPATCH_KIND_GROUP_MENTION,
+                null,
+                resolved.groupBotId(),
+                requesterId,
+                statusSeq,
+                metaJson);
+
+        events.publishEvent(new ConversationMessageUpdatedEvent(
+                roomId, List.of(statusSeq), "created", System.nanoTime()));
+        events.publishEvent(new OrcaDispatchQueuedEvent(
+                resolved.ownerMemberId(),
+                dispatchId,
+                resolved.preferredNodeId(),
+                DISPATCH_KIND_GROUP_MENTION,
+                resolved.orcaBotId(),
+                resolved.botName(),
+                roomId,
+                List.of(targetSeq),
+                System.currentTimeMillis()));
+
+        return new ChatAskRelayResult(
+                dispatchId, statusSeq, "queued", false, resolved.botName(), requesterName, now);
+    }
+
+    private ResolvedOnlineTwin resolveOnlineTwinForChatAsk(String requesterId, String roomId, LocalDateTime now) {
+        List<BotRow> roomTwins = conversations.orcaTwinBotRows(roomId);
+        if (roomTwins == null) roomTwins = List.of();
+        List<NodeRow> selfNodes = relayMapper.findNodesByMember(requesterId);
+        if (selfNodes == null) selfNodes = List.of();
+        Map<NodeRow, Map<String, OrcaNodeBotDto>> parsedBotsByNode = new IdentityHashMap<>();
+
+        // 1a. 优先当前触发者本人在本会话已绑定的在线数字分身
+        for (BotRow twin : roomTwins) {
+            if (twin == null || twin.paused() || !requesterId.equals(twin.ownerMemberId())) continue;
+            NodeOnlineSummary summary = resolveBotOnlineSummary(
+                    selfNodes, twin.orcaBotId(), twin.preferredNodeId(), now, parsedBotsByNode);
+            if (summary.online()) {
+                return new ResolvedOnlineTwin(
+                        twin.id(), requesterId, twin.orcaBotId(), twin.name(),
+                        summary.nodeId(), summary.nodeLabel());
+            }
+        }
+
+        // 1b. 其次当前触发者本人在线 Orca 节点中已绑定的可用分身（覆盖尚未手动加进群/私聊列表的场景）
+        for (NodeRow node : selfNodes) {
+            if (!"online".equals(computeOnlineState(node, now))) continue;
+            List<OrcaNodeBotDto> bots = readJson(node.botsJson(), BOTS_TYPE, List.of());
+            for (OrcaNodeBotDto bot : bots) {
+                if (bot == null || bot.paused() || !StringUtils.hasText(bot.id())) continue;
+                String botId = bot.id().trim();
+                if ("access-request".equals(botId)) continue;
+                String botName = StringUtils.hasText(bot.name()) ? bot.name().trim() : "数字分身";
+                return new ResolvedOnlineTwin(
+                        virtualAskTwinBotId(requesterId, botId),
+                        requesterId,
+                        botId,
+                        botName,
+                        node.deviceId(),
+                        node.deviceLabel());
+            }
+        }
+
+        // 2. 其次当前会话/房间内其他已授权的在线数字分身
+        List<BotRow> authorizedRoomTwins = new ArrayList<>();
+        LinkedHashSet<String> otherOwnerIds = new LinkedHashSet<>();
+        for (BotRow twin : roomTwins) {
+            if (twin == null || twin.paused() || requesterId.equals(twin.ownerMemberId())) continue;
+            if (!StringUtils.hasText(twin.ownerMemberId())) continue;
+            List<String> allowedIds = readStringList(twin.allowedMemberIdsJson());
+            if (!isAuthorized(requesterId, twin.ownerMemberId(), twin.invokePolicy(), allowedIds)) continue;
+            authorizedRoomTwins.add(twin);
+            otherOwnerIds.add(twin.ownerMemberId());
+        }
+        if (!otherOwnerIds.isEmpty()) {
+            Map<String, List<NodeRow>> nodesByOwner = new HashMap<>();
+            List<NodeRow> loadedNodes = relayMapper.findNodesByMembers(otherOwnerIds);
+            if (loadedNodes != null) {
+                for (NodeRow node : loadedNodes) {
+                    if (node != null && node.memberId() != null) {
+                        nodesByOwner.computeIfAbsent(node.memberId(), ignored -> new ArrayList<>()).add(node);
+                    }
+                }
+            }
+            for (BotRow twin : authorizedRoomTwins) {
+                List<NodeRow> ownerNodes = nodesByOwner.getOrDefault(twin.ownerMemberId(), List.of());
+                NodeOnlineSummary summary = resolveBotOnlineSummary(
+                        ownerNodes, twin.orcaBotId(), twin.preferredNodeId(), now, parsedBotsByNode);
+                if (summary.online()) {
+                    return new ResolvedOnlineTwin(
+                            twin.id(), twin.ownerMemberId(), twin.orcaBotId(), twin.name(),
+                            summary.nodeId(), summary.nodeLabel());
+                }
+            }
+        }
+
+        throw new BadRequestException("ORCA_TWIN_OFFLINE", NO_ONLINE_TWIN_MESSAGE);
     }
 
     /** Relay 认领 group_mention 派发后，原地将状态气泡推进为 running 并广播 SSE。 */
@@ -632,26 +839,45 @@ public class GroupOrcaTwinService {
         BotRow twin = StringUtils.hasText(row.groupBotId())
                 ? conversations.botRow(roomId, row.groupBotId())
                 : null;
-        if (twin == null || !BOT_KIND_ORCA_TWIN.equals(twin.botKind())) {
+        Map<String, Object> meta = readMetaMap(row.replyCardMetaJson());
+        String preferredNodeId;
+        String twinOwnerId;
+        String twinOrcaBotId;
+        String twinName;
+        boolean requireOnline = false;
+        if (twin != null && BOT_KIND_ORCA_TWIN.equals(twin.botKind())) {
+            if (twin.paused()) {
+                throw new ForbiddenException("该数字分身已被主人暂停");
+            }
+            List<String> allowedIds = readStringList(twin.allowedMemberIdsJson());
+            if (!isAuthorized(actor, twin.ownerMemberId(), twin.invokePolicy(), allowedIds)) {
+                throw new ForbiddenException("你当前已无权唤醒该数字分身");
+            }
+            preferredNodeId = twin.preferredNodeId();
+            twinOwnerId = twin.ownerMemberId();
+            twinOrcaBotId = twin.orcaBotId();
+            twinName = twin.name();
+        } else if (SOURCE_CHAT_ASK_AI.equals(meta.get("source")) && actor.equals(row.memberId())) {
+            preferredNodeId = row.targetNodeId();
+            twinOwnerId = row.memberId();
+            twinOrcaBotId = row.botId();
+            twinName = row.botName();
+            requireOnline = true;
+        } else {
             throw new NotFoundException("该数字分身已从当前会话移出");
-        }
-        if (twin.paused()) {
-            throw new ForbiddenException("该数字分身已被主人暂停");
-        }
-        List<String> allowedIds = readStringList(twin.allowedMemberIdsJson());
-        if (!isAuthorized(actor, twin.ownerMemberId(), twin.invokePolicy(), allowedIds)) {
-            throw new ForbiddenException("你当前已无权唤醒该数字分身");
         }
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime expiresAt = now.plus(GROUP_MENTION_TTL);
-        List<NodeRow> ownerNodes = relayMapper.findNodesByMember(twin.ownerMemberId());
+        List<NodeRow> ownerNodes = relayMapper.findNodesByMember(twinOwnerId);
         NodeOnlineSummary onlineSummary = resolveBotOnlineSummary(
-                ownerNodes, twin.orcaBotId(), twin.preferredNodeId(), now);
+                ownerNodes, twinOrcaBotId, preferredNodeId, now);
+        if (requireOnline && !onlineSummary.online()) {
+            throw new BadRequestException("ORCA_TWIN_OFFLINE", NO_ONLINE_TWIN_MESSAGE);
+        }
 
         String nextState = onlineSummary.online() ? "queued" : "offline_queued";
         String nextBody = onlineSummary.online() ? STATUS_QUEUED_BODY : STATUS_OFFLINE_QUEUED_BODY;
-        Map<String, Object> meta = readMetaMap(row.replyCardMetaJson());
         meta.put("kind", "orca_twin");
         meta.put("state", nextState);
         meta.put("cancellable", true);
@@ -666,7 +892,7 @@ public class GroupOrcaTwinService {
         meta.remove("errorMessage");
         String metaJson = writeJson(meta);
 
-        if (relayMapper.requeueGroupMention(row.id(), twin.preferredNodeId(), metaJson, expiresAt, now) != 1) {
+        if (relayMapper.requeueGroupMention(row.id(), preferredNodeId, metaJson, expiresAt, now) != 1) {
             throw new ConflictException("任务状态已变化，请刷新后重试");
         }
         if (row.statusMessageSeq() != null && StringUtils.hasText(row.groupBotId())) {
@@ -676,12 +902,12 @@ public class GroupOrcaTwinService {
                     row.roomId(), List.of(row.statusMessageSeq()), "requeued", System.nanoTime()));
         }
         events.publishEvent(new OrcaDispatchQueuedEvent(
-                twin.ownerMemberId(),
+                twinOwnerId,
                 row.id(),
-                twin.preferredNodeId(),
+                preferredNodeId,
                 DISPATCH_KIND_GROUP_MENTION,
-                twin.orcaBotId(),
-                twin.name(),
+                twinOrcaBotId,
+                twinName,
                 row.roomId(),
                 readSeqs(row.seqsJson()),
                 System.currentTimeMillis()));
@@ -1058,5 +1284,28 @@ public class GroupOrcaTwinService {
 
     private static String newId() {
         return UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private static String virtualAskTwinBotId(String memberId, String orcaBotId) {
+        return "ask_" + sha256Hex(memberId + "\0" + orcaBotId).substring(0, 24);
+    }
+
+    private static String chatAskClientRequestId(String roomId, String requesterId, String clientRequestId) {
+        return "ask_" + sha256Hex(roomId + "\0" + requesterId + "\0" + clientRequestId).substring(0, 56);
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 不可用", ex);
+        }
     }
 }

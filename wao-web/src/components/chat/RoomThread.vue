@@ -35,7 +35,6 @@ import ContextActionMenu from '@/components/ui/ContextActionMenu.vue'
 import MessageReadReceipt from './MessageReadReceipt.vue'
 import MessageConversionBadges from './MessageConversionBadges.vue'
 import ChatAiAnswerView from './ChatAiAnswerView.vue'
-import { useAskAiModelPool } from '@/composables/useAskAiModelPool'
 import OrcaTwinMessageView from './OrcaTwinMessageView.vue'
 import { copyText } from '@/utils/clipboard'
 import {
@@ -324,7 +323,6 @@ function clearCurrentRoomEtags() {
     : ''
   if (etagScope) im.clearRoomMessageEtags(etagScope, id)
 }
-const askAiModelPool = useAskAiModelPool()
 async function askMessageAi(m: im.Message, pending?: Outgoing) {
   const seq = pending?.seq || m.seq
   if (!active() || !canAskAi(m, pending)) return
@@ -334,22 +332,20 @@ async function askMessageAi(m: im.Message, pending?: Outgoing) {
       clientRequestId: newAiRequestId(),
       webSearch: true,
       forceNew: false,
-      model: askAiModelPool.selectedModel.value,
     })
     if (!active()) return
-    if (res.ask) upsertLocalAiAsk(res.ask)
     clearCurrentRoomEtags()
     await poll.trigger(true)
     await nextTick()
     if (res.answerSeq) jump(res.answerSeq)
     if (res.alreadyExists) {
-      toast(res.status === 'succeeded' ? '已定位到已有 AI 回答' : 'AI 正在回答这条消息', 'ri-sparkling-2-line')
+      toast(res.status === 'succeeded' ? '已定位到已有分身回答' : '数字分身正在回答这条消息', 'ri-sparkling-2-line')
     } else {
-      toast('已提交 AI 联网查找', 'ri-sparkling-2-line')
+      toast('已转交数字分身处理', 'ri-sparkling-2-line')
     }
   } catch (e) {
     if (active()) {
-      toast('提问失败：' + reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+      toast(reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4500 })
     }
   } finally {
     const next = { ...askingSeqs.value }
@@ -361,15 +357,16 @@ async function retryAiAskAction(ask: im.AiAsk) {
   if (!active() || aiActionBusy.value) return
   aiActionBusy.value = true
   try {
-    const res = await im.retryAiAsk(id, ask.id, { model: askAiModelPool.selectedModel.value })
+    const res = await im.retryAiAsk(id, ask.id)
     if (!active()) return
-    if (res.ask) upsertLocalAiAsk(res.ask)
     clearCurrentRoomEtags()
     await poll.trigger(true)
-    toast('已重新提交 AI 回答', 'ri-sparkling-2-line')
+    await nextTick()
+    if (res.answerSeq) jump(res.answerSeq)
+    toast('已转交数字分身重新回答', 'ri-sparkling-2-line')
   } catch (e) {
     if (active()) {
-      toast('重试失败：' + reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4000 })
+      toast(reporting(e), 'ri-error-warning-line', { tone: 'error', duration: 4500 })
     }
   } finally {
     aiActionBusy.value = false

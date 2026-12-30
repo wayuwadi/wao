@@ -80,6 +80,13 @@ public class ChatAskAiService {
     @Autowired(required = false)
     private OrcaModelPoolService orcaModelPool;
 
+    @Autowired(required = false)
+    private GroupOrcaTwinService groupOrcaTwins;
+
+    void setGroupOrcaTwins(GroupOrcaTwinService groupOrcaTwins) {
+        this.groupOrcaTwins = groupOrcaTwins;
+    }
+
     @Autowired
     public ChatAskAiService(
             ChatAskAiMapper asks,
@@ -99,7 +106,7 @@ public class ChatAskAiService {
         this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    /** 一键提问：立即在会话内插入共享引用占位消息并入队异步 AI 运行，不触发 APNs。 */
+    /** 一键提问：默认路由至数字分身中继（支持私聊与群聊），安全兼容忽略旧版 model/agent 参数。 */
     public AskAiResponse ask(String me, String roomId, long targetSeq, AskAiRequest request) {
         if (request == null || !StringUtils.hasText(request.clientRequestId())
                 || !CLIENT_REQUEST_ID.matcher(request.clientRequestId().trim()).matches()) {
@@ -108,18 +115,10 @@ public class ChatAskAiService {
         String clientRequestId = request.clientRequestId().trim();
         String instruction = cleanInstruction(request.instruction());
         boolean webSearch = request.webSearch() == null || request.webSearch();
-        boolean forceNew = Boolean.TRUE.equals(request.forceNew());
 
         conversations.lock(roomId);
         Access access = requireAccess(me, roomId);
         requireVisible(access, targetSeq);
-
-        Row idempotent = asks.findByClientRequest(roomId, me, clientRequestId);
-        if (idempotent != null) {
-            return new AskAiResponse(
-                    idempotent.id(), idempotent.answerSeq(), idempotent.status(), true,
-                    toDto(idempotent, me, isGroupManager(me, access)));
-        }
 
         ContextMessage target = asks.findContextMessage(roomId, targetSeq, access.joinedSeq());
         if (target == null || target.deleted()) throw new NotFoundException("消息不可见");
@@ -130,65 +129,24 @@ public class ChatAskAiService {
             throw new BadRequestException("这条消息正在生成 AI 回答，请稍候");
         }
 
-        Row active = asks.findActiveByTarget(roomId, targetSeq);
-        if (active != null) {
-            return new AskAiResponse(
-                    active.id(), active.answerSeq(), active.status(), true,
-                    toDto(active, me, isGroupManager(me, access)));
-        }
-
-        if (!forceNew && instruction == null) {
-            Row existing = asks.findLatestSucceededByTarget(roomId, targetSeq);
-            if (existing != null) {
-                return new AskAiResponse(
-                        existing.id(), existing.answerSeq(), existing.status(), true,
-                        toDto(existing, me, isGroupManager(me, access)));
-            }
-        }
-
         String targetText = extractText(target);
         boolean hasImages = !collectImageRefs(roomId, access.joinedSeq(), target).isEmpty();
         if (targetText.isEmpty() && !hasImages && instruction == null) {
             throw new BadRequestException("这条消息没有可用于提问的文字或图片");
         }
 
-        enforceRateLimit(me);
-
-        String askId = UUID.randomUUID().toString().replace("-", "");
-        String prompt = buildPrompt(roomId, access.joinedSeq(), target, instruction, webSearch);
-        String requestedSpec = hasModelSelection(request.model(), request.agent())
-                ? OrcaModelPoolService.normalizeRequestedModel(request.model(), request.agent())
-                : null;
-        AiAssistantService.ChatAskDispatch dispatch = requestedSpec == null
-                ? assistant.enqueueChatAskJob("chat-ask-" + askId + "-1", prompt, webSearch)
-                : assistant.enqueueChatAskJob("chat-ask-" + askId + "-1", prompt, webSearch, requestedSpec);
-
-        long answerSeq = access.lastSeq() + 1;
-        String placeholder = dispatch.webSearch() ? PLACEHOLDER_SEARCH : PLACEHOLDER_PLAIN;
-        conversations.insertBotReply(
-                roomId, answerSeq, BOT_ID, BOT_NAME, "ai-" + askId, placeholder, targetSeq);
-        conversations.advance(roomId, answerSeq);
-
-        asks.insert(
-                askId, roomId, targetSeq, answerSeq, me, clientRequestId,
-                dispatch.runId(), dispatch.capabilityId(), trimModelLabel(dispatch.modelLabel()),
-                dispatch.webSearch(), instruction, STATUS_QUEUED);
-
-        events.publishEvent(new ConversationMessageUpdatedEvent(
-                roomId, List.of(answerSeq), "created", System.nanoTime()));
-
-        Row created = asks.findById(roomId, askId);
-        return new AskAiResponse(
-                askId, answerSeq, STATUS_QUEUED, false,
-                toDto(created, me, isGroupManager(me, access)));
+        GroupOrcaTwinService twinService = requireGroupOrcaTwins();
+        GroupOrcaTwinService.ChatAskRelayResult relayed = twinService.enqueueChatAsk(
+                me, roomId, targetSeq, clientRequestId, instruction);
+        return toRelayAskResponse(relayed, targetSeq, me, webSearch, 1);
     }
 
-    /** 房间成员重试失败或已取消的提问：复用原 answer_seq 占位气泡，不制造垃圾消息，不触发 APNs。 */
+    /** 房间成员重试失败或已取消的历史 WAO AI 提问：统一路由至数字分身中继，安全忽略旧版 model/agent 参数。 */
     public AskAiResponse retry(String me, String roomId, String askId) {
         return retry(me, roomId, askId, null, null);
     }
 
-    /** 支持在重试时显式指定新模型（或留空沿用自动优选/原策略）。 */
+    /** 兼容旧版重试入参签名，统一走数字分身中继（忽略旧版 model/agent）。 */
     public AskAiResponse retry(String me, String roomId, String askId, String model, String agent) {
         conversations.lock(roomId);
         Access access = requireAccess(me, roomId);
@@ -210,30 +168,49 @@ public class ChatAskAiService {
         if (answerMsg == null || answerMsg.recalled() || answerMsg.deleted()) {
             throw new BadRequestException("原回答消息已删除或不可见，无法重试");
         }
-        enforceRateLimit(me);
 
-        int nextAttempt = row.attemptCount() + 1;
-        String prompt = buildPrompt(roomId, access.joinedSeq(), target, row.instruction(), row.webSearch());
-        String requestedSpec = hasModelSelection(model, agent)
-                ? OrcaModelPoolService.normalizeRequestedModel(model, agent)
-                : null;
-        AiAssistantService.ChatAskDispatch dispatch = requestedSpec == null
-                ? assistant.enqueueChatAskJob("chat-ask-" + row.id() + "-" + nextAttempt, prompt, row.webSearch())
-                : assistant.enqueueChatAskJob("chat-ask-" + row.id() + "-" + nextAttempt, prompt, row.webSearch(), requestedSpec);
+        GroupOrcaTwinService twinService = requireGroupOrcaTwins();
+        String retryRequestId = "retry_" + row.id() + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        GroupOrcaTwinService.ChatAskRelayResult relayed = twinService.enqueueChatAsk(
+                me, roomId, row.targetSeq(), retryRequestId, row.instruction());
+        return toRelayAskResponse(relayed, row.targetSeq(), me, row.webSearch(), row.attemptCount() + 1);
+    }
 
-        if (asks.requeue(row.id(), dispatch.runId(), dispatch.capabilityId(),
-                trimModelLabel(dispatch.modelLabel()), dispatch.webSearch()) != 1) {
-            throw new BadRequestException("当前状态已变化，请刷新后重试");
+    private GroupOrcaTwinService requireGroupOrcaTwins() {
+        if (groupOrcaTwins == null) {
+            throw new BadRequestException("ORCA_TWIN_OFFLINE", GroupOrcaTwinService.NO_ONLINE_TWIN_MESSAGE);
         }
-        String placeholder = dispatch.webSearch() ? PLACEHOLDER_SEARCH : PLACEHOLDER_PLAIN;
-        conversations.updateBotMessageBody(roomId, row.answerSeq(), BOT_ID, placeholder);
-        events.publishEvent(new ConversationMessageUpdatedEvent(
-                roomId, List.of(row.answerSeq()), "requeued", System.nanoTime()));
+        return groupOrcaTwins;
+    }
 
-        Row updated = asks.findById(roomId, askId);
+    private static AskAiResponse toRelayAskResponse(
+            GroupOrcaTwinService.ChatAskRelayResult relayed,
+            long targetSeq,
+            String requesterId,
+            boolean webSearch,
+            int attemptCount) {
+        boolean active = STATUS_QUEUED.equals(relayed.status()) || STATUS_RUNNING.equals(relayed.status());
+        boolean retryable = STATUS_FAILED.equals(relayed.status()) || STATUS_CANCELLED.equals(relayed.status());
+        AiAskDto dto = new AiAskDto(
+                relayed.dispatchId(),
+                targetSeq,
+                relayed.statusMessageSeq(),
+                requesterId,
+                relayed.requesterName(),
+                relayed.status(),
+                webSearch,
+                relayed.botName(),
+                null,
+                attemptCount,
+                retryable,
+                active,
+                relayed.updatedAt());
         return new AskAiResponse(
-                updated.id(), updated.answerSeq(), updated.status(), false,
-                toDto(updated, me, isGroupManager(me, access)));
+                relayed.dispatchId(),
+                relayed.statusMessageSeq(),
+                relayed.status(),
+                relayed.alreadyExists(),
+                dto);
     }
 
     /** 发起人或群主/管理员取消进行中的提问，触发本机子进程中止并原位更新占位文案。 */
