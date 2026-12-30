@@ -89,19 +89,63 @@ describe("release artifacts", () => {
     const main = config.app.windows.find((window: { label: string }) => window.label === "main");
     const macDirectives = (config.app.security.csp as string).split(";").map(directive => directive.trim());
     expect(config.app.security.csp).not.toContain("https:");
+    expect(macDirectives).toContain("default-src 'self'");
     expect(macDirectives).toContain("script-src 'self'");
-    expect(macDirectives).toContain("connect-src 'self' data: blob: ipc: http://ipc.localhost");
+    expect(macDirectives).toContain(
+      "connect-src 'self' data: blob: ipc: http://ipc.localhost wss://wao.wayuwa.cn wss://*.livekit.cloud",
+    );
+    const macConnectTokens = macDirectives
+      .find(directive => directive.startsWith("connect-src "))!
+      .split(/\s+/)
+      .slice(1);
+    expect(macConnectTokens).toContain("wss://wao.wayuwa.cn");
+    expect(macConnectTokens).toContain("wss://*.livekit.cloud");
+    expect(macConnectTokens).not.toContain("wss:");
+    expect(macConnectTokens).not.toContain("*");
     expect(config.identifier).toBe("cn.wayuwa.wao.mac");
     const dev = JSON.parse(readFileSync(resolve("src-tauri/tauri.dev.conf.json"), "utf8"));
     const devDirectives = (dev.app.security.devCsp as string).split(";").map(directive => directive.trim());
-    expect(devDirectives.find(directive => directive.startsWith("connect-src "))).toContain(" data:");
-    expect(devDirectives.find(directive => directive.startsWith("connect-src "))).toContain(" blob:");
+    expect(devDirectives).toContain("default-src 'self'");
+    expect(devDirectives).toContain("script-src 'self'");
+    const devConnectTokens = devDirectives
+      .find(directive => directive.startsWith("connect-src "))!
+      .split(/\s+/)
+      .slice(1);
+    expect(devConnectTokens).toContain("data:");
+    expect(devConnectTokens).toContain("blob:");
+    expect(devConnectTokens).toContain("wss://wao.wayuwa.cn");
+    expect(devConnectTokens).toContain("wss://*.livekit.cloud");
+    expect(devConnectTokens).not.toContain("wss:");
+    expect(devConnectTokens).not.toContain("*");
     for (const window of [main, dev.app.windows[0]]) {
       expect(window).toMatchObject({
         label: "main", decorations: true, visible: true, titleBarStyle: "Overlay", hiddenTitle: true,
         trafficLightPosition: { x: 7, y: 16 },
       });
     }
+  });
+  it("allows LiveKit WebSocket origins in base tauri.conf.json CSP while keeping default and script policies tight", () => {
+    const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.conf.json"), "utf8"));
+    const directives = (config.app.security.csp as string).split(";").map(directive => directive.trim());
+    expect(directives).toHaveLength(8);
+    expect(directives).toContain("default-src 'self'");
+    expect(directives).toContain("script-src 'self'");
+    expect(directives).toContain(
+      "connect-src ipc: http://ipc.localhost https://wao.wayuwa.cn wss://wao.wayuwa.cn wss://*.livekit.cloud",
+    );
+    expect(directives).toContain("img-src 'self' data:");
+    expect(directives).toContain("style-src 'self' 'unsafe-inline'");
+    expect(directives).toContain("object-src 'none'");
+    expect(directives).toContain("base-uri 'self'");
+    expect(directives).toContain("frame-src 'none'");
+    const connectTokens = directives
+      .find(directive => directive.startsWith("connect-src "))!
+      .split(/\s+/)
+      .slice(1);
+    expect(connectTokens).toContain("wss://wao.wayuwa.cn");
+    expect(connectTokens).toContain("wss://*.livekit.cloud");
+    expect(connectTokens).not.toContain("wss:");
+    expect(connectTokens).not.toContain("*");
   });
   it("allows only Feishu and Lark in Windows frames and preserves the local script and IPC policy", () => {
     const config = JSON.parse(readFileSync(resolve("src-tauri/tauri.windows.conf.json"), "utf8"));
