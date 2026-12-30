@@ -649,4 +649,163 @@ describe("directMediaBridge", () => {
       controller.dispose();
     }
   });
+
+  it("direct-media-pip-v2 透传新字段、新动作并严格拦截过期 epoch（防幽灵浮窗复活）", async () => {
+    const tauriCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invokeImpl = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      tauriCalls.push({ cmd, args });
+      if (cmd === "direct_media_pip_sync") {
+        return Boolean((args?.state as { visible?: boolean } | undefined)?.visible);
+      }
+      return null;
+    });
+
+    const controller = createDirectMediaController({
+      isSupported: () => true,
+      getActiveProfile: () => "profile-v2",
+      invokeImpl: invokeImpl as unknown as typeof import("@tauri-apps/api/core").invoke,
+    });
+
+    const v2State = {
+      visible: true,
+      title: "与林溪通话中",
+      placeholder: "等待画面…",
+      dockLabel: "返回私聊",
+      stopLabel: "结束通话",
+      quality: "good" as const,
+      mainSource: "remote-camera",
+      thumbSource: "local-camera",
+      screenOn: false,
+      micOn: false,
+      cameraOn: true,
+      canFullscreen: false,
+      hasThumb: true,
+      mainMirrored: false,
+      thumbMirrored: true,
+      mainSwappable: false,
+      thumbSwappable: true,
+      epoch: 10,
+      minimized: false,
+      scope: "wao-only" as const,
+      mutedSpeechHint: true,
+      peerInitial: "林",
+    };
+
+    // 透传 v2 字段与新动作
+    await expect(controller.api.openFloatingPip?.(v2State)).resolves.toBe(true);
+    expect(tauriCalls.at(-1)).toEqual({
+      cmd: "direct_media_pip_sync",
+      args: { state: v2State },
+    });
+
+    await controller.api.pushFloatingPipFrame?.("main", "AAAA", 10);
+    expect(tauriCalls.at(-1)).toEqual({
+      cmd: "direct_media_pip_frame",
+      args: { slot: "main", dataBase64: "AAAA", epoch: 10 },
+    });
+
+    const actions: string[] = [];
+    const off = controller.api.onFloatingPipAction?.((act) => actions.push(act));
+    controller.handleFloatingPipAction("toggle-minimize");
+    controller.handleFloatingPipAction("toggle-scope");
+    expect(actions).toEqual(["toggle-minimize", "toggle-scope"]);
+    off?.();
+
+    // closeFloatingPip(epoch) 推进 closedPipEpoch = 10
+    await controller.api.closeFloatingPip?.(10);
+    expect(tauriCalls.at(-1)).toEqual({
+      cmd: "direct_media_pip_close",
+      args: { epoch: 10 },
+    });
+
+    // 无参 closeFloatingPip() 仍保持向后兼容，且不回退 closedPipEpoch
+    await controller.api.closeFloatingPip?.();
+    expect(tauriCalls.at(-1)).toEqual({
+      cmd: "direct_media_pip_close",
+      args: undefined,
+    });
+
+    // 过期 epoch <= 10 的 open / update / pushFrame 必须静默丢弃（零 IPC 调用）
+    const beforeStale = tauriCalls.length;
+    await expect(
+      controller.api.openFloatingPip?.({ ...v2State, epoch: 10 }),
+    ).resolves.toBe(false);
+    await expect(
+      controller.api.updateFloatingPip?.({ ...v2State, epoch: 9 }),
+    ).resolves.toBe(false);
+    await controller.api.pushFloatingPipFrame?.("thumb", "BBBB", 10);
+    expect(tauriCalls).toHaveLength(beforeStale);
+
+    // 更大 epoch > 10 恢复放行
+    await expect(
+      controller.api.openFloatingPip?.({
+        ...v2State,
+        epoch: 11,
+        minimized: true,
+        scope: "always-on-top",
+      }),
+    ).resolves.toBe(true);
+    expect(tauriCalls).toHaveLength(beforeStale + 1);
+    controller.dispose();
+
+    // 独立聊天窗 bridge 控制器同步校验 v2 字段、新动作、无参/带参关闭与过期 epoch 丢弃
+    const bridgeCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      bridgeCalls.push({ url, body });
+      if (url === "/_wao_bridge/direct_media_pip_sync") {
+        return jsonResponse({ code: 0, data: Boolean(body.visible) });
+      }
+      return jsonResponse({ code: 0, data: true });
+    });
+
+    const bridge = createBridgeChatDirectMediaController({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      win: window,
+      pollRetryMs: 10,
+    });
+    try {
+      await expect(bridge.api.openFloatingPip?.(v2State)).resolves.toBe(true);
+      expect(bridgeCalls.at(-1)?.body.scope).toBe("wao-only");
+      expect(bridgeCalls.at(-1)?.body.peerInitial).toBe("林");
+      expect(bridgeCalls.at(-1)?.body.mutedSpeechHint).toBe(true);
+
+      const bridgeActions: string[] = [];
+      const offBridge = bridge.api.onFloatingPipAction?.((act) => bridgeActions.push(act));
+      window.dispatchEvent(
+        new CustomEvent("wao-direct-media-pip-action", { detail: { action: "toggle-minimize" } }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("wao-direct-media-pip-action", { detail: { action: "toggle-scope" } }),
+      );
+      expect(bridgeActions).toEqual(["toggle-minimize", "toggle-scope"]);
+      offBridge?.();
+
+      await bridge.api.closeFloatingPip?.(20);
+      expect(bridgeCalls.at(-1)).toEqual({
+        url: "/_wao_bridge/direct_media_pip_close",
+        body: { epoch: 20 },
+      });
+      await bridge.api.closeFloatingPip?.();
+      expect(bridgeCalls.at(-1)).toEqual({
+        url: "/_wao_bridge/direct_media_pip_close",
+        body: {},
+      });
+
+      const beforeBridgeStale = bridgeCalls.length;
+      await expect(
+        bridge.api.openFloatingPip?.({ ...v2State, epoch: 20 }),
+      ).resolves.toBe(false);
+      await bridge.api.pushFloatingPipFrame?.("main", "CCCC", 19);
+      expect(bridgeCalls).toHaveLength(beforeBridgeStale);
+
+      await expect(
+        bridge.api.openFloatingPip?.({ ...v2State, epoch: 21, scope: "always-on-top" }),
+      ).resolves.toBe(true);
+      expect(bridgeCalls).toHaveLength(beforeBridgeStale + 1);
+    } finally {
+      bridge.dispose();
+    }
+  });
 });

@@ -4,12 +4,15 @@ export type DirectMediaPrivacyKind = "camera" | "screen" | "microphone";
 export type DirectMediaStopReason = "sleep" | "lock" | "window-close" | "logout";
 export type DirectMediaSourceKind = "display" | "window";
 export type DirectMediaPipSlot = "main" | "thumb";
+export type DirectMediaPipScope = "wao-only" | "always-on-top";
 export type DirectMediaPipAction =
   | "dock"
   | "fullscreen"
   | "toggle-mic"
   | "toggle-camera"
   | "swap-focus"
+  | "toggle-minimize"
+  | "toggle-scope"
   | "stop"
   | "watchdog-closed";
 
@@ -31,6 +34,11 @@ export interface DirectMediaPipState {
   thumbMirrored: boolean;
   mainSwappable: boolean;
   thumbSwappable?: boolean;
+  epoch?: number;
+  minimized?: boolean;
+  scope?: DirectMediaPipScope;
+  mutedSpeechHint?: boolean;
+  peerInitial?: string;
 }
 
 export interface DirectMediaCapabilities {
@@ -91,8 +99,12 @@ export interface WaoDirectMediaBridge {
   onFullscreenChanged?(cb: (fullscreen: boolean) => void): () => void;
   openFloatingPip?(state: DirectMediaPipState): Promise<boolean>;
   updateFloatingPip?(state: DirectMediaPipState): Promise<boolean>;
-  pushFloatingPipFrame?(slot: DirectMediaPipSlot, dataBase64: string): Promise<void>;
-  closeFloatingPip?(): Promise<void>;
+  pushFloatingPipFrame?(
+    slot: DirectMediaPipSlot,
+    dataBase64: string,
+    epoch?: number,
+  ): Promise<void>;
+  closeFloatingPip?(epoch?: number): Promise<void>;
   onFloatingPipAction?(cb: (action: DirectMediaPipAction) => void): () => void;
 }
 
@@ -155,9 +167,18 @@ const VALID_PIP_ACTIONS = new Set<DirectMediaPipAction>([
   "toggle-mic",
   "toggle-camera",
   "swap-focus",
+  "toggle-minimize",
+  "toggle-scope",
   "stop",
   "watchdog-closed",
 ]);
+
+function normalizePipEpoch(epoch: unknown): number | undefined {
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch <= 0) {
+    return undefined;
+  }
+  return epoch;
+}
 const UNAVAILABLE_CAPABILITIES: DirectMediaCapabilities = {
   nativeScreenCapture: false,
 };
@@ -293,6 +314,7 @@ export function createDirectMediaController(
   const defaultOrigin = deps.defaultTrustedOrigin ?? DEFAULT_DIRECT_MEDIA_ORIGIN;
 
   let generation = 0;
+  let closedPipEpoch = 0;
   let activeCaptureId: string | null = null;
   let latestFrame: DirectMediaScreenFrame | null = null;
   const frameListeners = new Set<(frame: DirectMediaScreenFrame) => void>();
@@ -541,6 +563,14 @@ export function createDirectMediaController(
 
   async function syncFloatingPip(state: DirectMediaPipState): Promise<boolean> {
     if (!deps.isSupported()) return false;
+    const ep = normalizePipEpoch(state.epoch);
+    if (!state.visible) {
+      if (ep !== undefined && ep > closedPipEpoch) {
+        closedPipEpoch = ep;
+      }
+    } else if (ep !== undefined && ep <= closedPipEpoch) {
+      return false;
+    }
     try {
       return Boolean(
         await invokeImpl<boolean>("direct_media_pip_sync", { state }),
@@ -553,20 +583,34 @@ export function createDirectMediaController(
   async function pushFloatingPipFrame(
     slot: DirectMediaPipSlot,
     dataBase64: string,
+    epoch?: number,
   ): Promise<void> {
     if (!deps.isSupported()) return;
     if ((slot !== "main" && slot !== "thumb") || !dataBase64) return;
+    const ep = normalizePipEpoch(epoch);
+    if (ep !== undefined && ep <= closedPipEpoch) return;
     try {
-      await invokeImpl("direct_media_pip_frame", { slot, dataBase64 });
+      await invokeImpl(
+        "direct_media_pip_frame",
+        ep !== undefined ? { slot, dataBase64, epoch: ep } : { slot, dataBase64 },
+      );
     } catch {
       /* 单帧投递失败静默丢弃，下一帧继续 */
     }
   }
 
-  async function closeFloatingPip(): Promise<void> {
+  async function closeFloatingPip(epoch?: number): Promise<void> {
+    const ep = normalizePipEpoch(epoch);
+    if (ep !== undefined && ep > closedPipEpoch) {
+      closedPipEpoch = ep;
+    }
     if (!deps.isSupported()) return;
     try {
-      await invokeImpl("direct_media_pip_close");
+      if (ep !== undefined) {
+        await invokeImpl("direct_media_pip_close", { epoch: ep });
+      } else {
+        await invokeImpl("direct_media_pip_close");
+      }
     } catch {
       /* 浮窗可能已关闭 */
     }
@@ -736,6 +780,7 @@ export function createBridgeChatDirectMediaController(
   const pollRetryMs = deps.pollRetryMs ?? 120;
 
   let disposed = false;
+  let closedPipEpoch = 0;
   let activeCaptureId: string | null = null;
   let lastSeq = 0;
   let pollAbort: AbortController | null = null;
@@ -1002,6 +1047,14 @@ export function createBridgeChatDirectMediaController(
 
   async function syncFloatingPip(state: DirectMediaPipState): Promise<boolean> {
     if (disposed) return false;
+    const ep = normalizePipEpoch(state.epoch);
+    if (!state.visible) {
+      if (ep !== undefined && ep > closedPipEpoch) {
+        closedPipEpoch = ep;
+      }
+    } else if (ep !== undefined && ep <= closedPipEpoch) {
+      return false;
+    }
     try {
       return Boolean(
         await postBridge<boolean>(
@@ -1018,12 +1071,15 @@ export function createBridgeChatDirectMediaController(
   async function pushFloatingPipFrame(
     slot: DirectMediaPipSlot,
     dataBase64: string,
+    epoch?: number,
   ): Promise<void> {
     if (disposed || (slot !== "main" && slot !== "thumb") || !dataBase64) return;
+    const ep = normalizePipEpoch(epoch);
+    if (ep !== undefined && ep <= closedPipEpoch) return;
     try {
       await postBridge<boolean>(
         "direct_media_pip_frame",
-        { slot, dataBase64 },
+        ep !== undefined ? { slot, dataBase64, epoch: ep } : { slot, dataBase64 },
         "投递悬浮窗帧失败",
       );
     } catch {
@@ -1031,10 +1087,18 @@ export function createBridgeChatDirectMediaController(
     }
   }
 
-  async function closeFloatingPip(): Promise<void> {
+  async function closeFloatingPip(epoch?: number): Promise<void> {
+    const ep = normalizePipEpoch(epoch);
+    if (ep !== undefined && ep > closedPipEpoch) {
+      closedPipEpoch = ep;
+    }
     if (disposed) return;
     try {
-      await postBridge<boolean>("direct_media_pip_close", {}, "关闭原生悬浮窗失败");
+      await postBridge<boolean>(
+        "direct_media_pip_close",
+        ep !== undefined ? { epoch: ep } : {},
+        "关闭原生悬浮窗失败",
+      );
     } catch {
       /* ignore */
     }

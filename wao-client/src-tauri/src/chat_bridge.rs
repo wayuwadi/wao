@@ -573,13 +573,17 @@ fn handle_bridge_action(
         };
         let slot = args.get("slot").and_then(Value::as_str).unwrap_or("");
         let data_base64 = args.get("dataBase64").and_then(Value::as_str).unwrap_or("");
-        return match super::direct_media::push_floating_pip_frame_native(slot, data_base64) {
+        let epoch = args.get("epoch").and_then(Value::as_u64);
+        return match super::direct_media::push_floating_pip_frame_native(slot, data_base64, epoch) {
             Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
             Err(error) => json_reply(400, json!({ "code": 400, "message": error })),
         };
     }
     if path == "/_wao_bridge/direct_media_pip_close" {
-        super::direct_media::close_floating_pip_native();
+        let epoch = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("epoch").and_then(Value::as_u64));
+        super::direct_media::close_floating_pip_native(epoch);
         return json_reply(200, json!({ "code": 0, "data": true }));
     }
     text_reply(404, "Not Found")

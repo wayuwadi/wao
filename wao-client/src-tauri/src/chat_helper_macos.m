@@ -807,6 +807,8 @@ static NSColor *ColorFromHexString(NSString *raw) {
           [action isEqualToString:@"toggle-mic"] ||
           [action isEqualToString:@"toggle-camera"] ||
           [action isEqualToString:@"swap-focus"] ||
+          [action isEqualToString:@"toggle-minimize"] ||
+          [action isEqualToString:@"toggle-scope"] ||
           [action isEqualToString:@"stop"] ||
           [action isEqualToString:@"watchdog-closed"])) {
         return;

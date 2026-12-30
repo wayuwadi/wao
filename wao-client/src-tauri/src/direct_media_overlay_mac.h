@@ -59,6 +59,11 @@ int wao_dm_pip_sync_json(const char *state_json);
 // Returns 1 on acceptance, 0 if dropped/invalid.
 int wao_dm_pip_push_jpeg_frame(int slot, const uint8_t *jpeg_bytes, size_t jpeg_len);
 
+// Epoch-guarded variant: silently drops frames when epoch > 0 && epoch <= closedEpoch
+// or when the panel is currently minimized into the 1-line privacy micro-pill.
+int wao_dm_pip_push_jpeg_frame_epoch(
+    int slot, const uint8_t *jpeg_bytes, size_t jpeg_len, uint64_t epoch);
+
 // Zero-copy local screen frame delivery directly from SCStream's sample handler.
 // Accepts CVPixelBufferRef (passed as void* to keep this header lightweight).
 void wao_dm_pip_present_local_screen_pixel_buffer(void *cv_pixel_buffer);
@@ -71,6 +76,13 @@ void wao_dm_pip_clear_local_screen(void);
 
 // Immediately hides and destroys the native floating PiP panel.
 void wao_dm_pip_close(void);
+
+// Epoch-guarded close: advances closedEpoch = max(closedEpoch, epoch) (if epoch > 0),
+// clears gWaoPipWindowNumber, and immediately destroys the panel.
+void wao_dm_pip_close_epoch(uint64_t epoch);
+
+// Returns the highest closed epoch recorded natively.
+uint64_t wao_dm_pip_get_closed_epoch(void);
 
 // Holds or releases a main-process NSProcessInfo App Nap prevention activity token.
 void wao_dm_set_app_activity_active(int active);
