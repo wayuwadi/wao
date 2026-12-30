@@ -4,7 +4,15 @@ import { useRouter } from 'vue-router'
 import { fetchCodexMemberships } from '@/api/codexMemberships'
 import { fetchAgyQuotas, type AgyQuotaAccount } from '@/api/agyQuota'
 import type { CodexQuotaAccount } from '@/api/ai'
-import { formatWeReadDelta, formatWeReadDurationLong, formatWeReadHoursShort } from '@/api/weread'
+import {
+  formatWeReadDelta,
+  formatWeReadDurationLong,
+  formatWeReadHoursShort,
+  normalizeWeReadCoverUrl,
+  openWeReadBook,
+  resolveWeReadReaderUrl,
+  type WeReadBook,
+} from '@/api/weread'
 import CodexBenefitsPanel from '@/components/ai/CodexBenefitsPanel.vue'
 import HomeTianrenGlance from './HomeTianrenGlance.vue'
 import { createVisibilityPoller } from '@/composables/visibilityPolling'
@@ -86,6 +94,21 @@ async function loadWeRead(refresh = false) {
   if (weread.bound) {
     await weread.loadOverview(refresh)
   }
+}
+const failedWeReadCovers = ref<Record<string, boolean>>({})
+watch(() => weread.overview, () => {
+  failedWeReadCovers.value = {}
+})
+function wereadCoverUrl(book: WeReadBook): string {
+  if (failedWeReadCovers.value[book.bookId]) return ''
+  return normalizeWeReadCoverUrl(book.cover)
+}
+function markWeReadCoverFailed(bookId: string) {
+  if (!bookId || failedWeReadCovers.value[bookId]) return
+  failedWeReadCovers.value = { ...failedWeReadCovers.value, [bookId]: true }
+}
+function handleOpenWeReadBook(book: WeReadBook) {
+  void openWeReadBook(book)
 }
 function goWeReadStudy() {
   closeWeRead(false)
@@ -897,6 +920,7 @@ onBeforeUnmount(() => {
             :title="`${bar.date} · ${formatWeReadDurationLong(bar.durationSec)}`"
           >
             <div class="weread-bar-slot">
+              <span class="weread-bar-tooltip wao-tabular" aria-hidden="true">{{ formatWeReadDurationLong(bar.durationSec) }}</span>
               <div class="weread-bar-fill" :style="{ height: `${wereadBarHeightPercent(bar.durationSec)}%` }" />
             </div>
             <span class="weread-bar-day">{{ bar.date === todayDateStr ? '今' : bar.label }}</span>
@@ -904,8 +928,16 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="weread.overview?.topBooks?.length" class="weread-top-books">
           <div v-for="book in weread.overview.topBooks" :key="book.bookId" class="weread-book-row">
-            <img v-if="book.cover" :src="book.cover" :alt="book.title" class="weread-book-cover" />
-            <span v-else class="weread-book-cover-fallback" aria-hidden="true">{{ book.title.slice(0, 2) }}</span>
+            <img
+              v-if="wereadCoverUrl(book)"
+              :src="wereadCoverUrl(book)"
+              :alt="book.title"
+              class="weread-book-cover"
+              referrerpolicy="no-referrer"
+              loading="lazy"
+              @error="markWeReadCoverFailed(book.bookId)"
+            />
+            <span v-else class="weread-book-cover-fallback" aria-hidden="true">{{ book.title.slice(0, 2) || '书' }}</span>
             <div class="weread-book-info">
               <div class="weread-book-title">{{ book.title }}</div>
               <div class="weread-book-meta wao-tabular">
@@ -917,11 +949,12 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <a
-              v-if="book.readerLink || book.deepLink"
               class="weread-read-link"
-              :href="book.readerLink || book.deepLink"
+              :href="resolveWeReadReaderUrl(book)"
               target="_blank"
               rel="noopener noreferrer"
+              :data-testid="`home-weread-read-link-${book.bookId}`"
+              @click.prevent="handleOpenWeReadBook(book)"
             >
               继续读 ↗
             </a>
@@ -1236,7 +1269,12 @@ onBeforeUnmount(() => {
   color: var(--wao-weread-accent);
 }
 .weread-details {
-  width: min(540px, calc(100vw - 24px));
+  width: min(600px, calc(100vw - 24px));
+  max-height: none;
+  overflow: visible;
+}
+.weread-details .orca-head {
+  gap: 10px;
 }
 .weread-study-btn {
   border-color: var(--wao-weread-accent-line);
@@ -1246,7 +1284,9 @@ onBeforeUnmount(() => {
 }
 .weread-pop-body {
   display: grid;
-  gap: 12px;
+  gap: 10px;
+  padding: 12px 16px 14px;
+  overflow: visible;
 }
 .weread-stale-tip {
   margin: 0;
@@ -1272,12 +1312,13 @@ onBeforeUnmount(() => {
 }
 .weread-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.35fr);
   gap: 8px;
 }
 .weread-kpi-card {
   display: grid;
   gap: 2px;
+  min-width: 0;
   padding: 9px 10px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
@@ -1295,27 +1336,54 @@ onBeforeUnmount(() => {
 .weread-kpi-sub {
   font-size: var(--wao-font-caption);
   color: var(--wao-weread-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .weread-bars {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 8px;
-  padding: 10px 10px 6px;
+  padding: 24px 10px 8px;
   border-radius: var(--wao-radius-control);
   background: var(--wao-bg-sub);
   border: 1px solid var(--wao-divider);
 }
 .weread-bar-col {
+  position: relative;
   display: grid;
   justify-items: center;
   gap: 4px;
 }
 .weread-bar-slot {
+  position: relative;
   width: 100%;
   height: 44px;
   display: flex;
   align-items: flex-end;
   justify-content: center;
+}
+.weread-bar-tooltip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+  border: 1px solid var(--wao-line-control);
+  box-shadow: var(--wao-shadow-pop);
+  color: var(--wao-text);
+  font-size: var(--wao-font-caption);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  z-index: 2;
+}
+.weread-bar-col:hover .weread-bar-tooltip,
+.weread-bar-col:focus-within .weread-bar-tooltip {
+  opacity: 1;
 }
 .weread-bar-fill {
   width: 100%;

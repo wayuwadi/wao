@@ -1,4 +1,5 @@
 import { http, type ApiResponse } from './http'
+import { desktopHost } from '@/utils/desktopHost'
 
 export interface WeReadBinding {
   bound: boolean
@@ -204,4 +205,88 @@ export function formatWeReadDelta(seconds: number): string {
     return `较上周 ${sign}${Math.max(1, Math.round(abs / 60))}m`
   }
   return `较上周 ${sign}${(abs / 3600).toFixed(1)}h`
+}
+
+/** 归一化书籍封面地址：将 `//` 与 `http://` 升级为 `https://`，过滤非法协议避免 Mixed Content。 */
+export function normalizeWeReadCoverUrl(raw?: string | null): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('//')) return `https:${trimmed}`
+  if (/^http:\/\//i.test(trimmed)) return `https://${trimmed.slice(7)}`
+  if (/^https:\/\//i.test(trimmed)) return trimmed
+  return ''
+}
+
+/** 归一化微信读书阅读链接：保留 `https://` 与 `weread://`，将 `http://`/`//` 升级为 `https://`。 */
+export function normalizeWeReadReaderUrl(raw?: string | null): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('//')) return `https:${trimmed}`
+  if (/^http:\/\//i.test(trimmed)) return `https://${trimmed.slice(7)}`
+  if (/^(?:https|weread):\/\//i.test(trimmed)) return trimmed
+  return ''
+}
+
+/** 若官方接口未返回直链，优雅构造微信读书 Web 检索/首页兜底链接。 */
+export function buildWeReadFallbackUrl(book?: { bookId?: string | null; title?: string | null } | null): string {
+  const title = (book?.title || '').trim()
+  if (title) {
+    return `https://weread.qq.com/web/search/books?keyword=${encodeURIComponent(title)}`
+  }
+  return 'https://weread.qq.com/'
+}
+
+export interface WeReadLinkTarget {
+  bookId?: string | null
+  title?: string | null
+  readerLink?: string | null
+  deepLink?: string | null
+}
+
+/** 解析「继续阅读」目标 URL：官方 readerLink > deepLink > 微信读书 Web 兜底链接。 */
+export function resolveWeReadReaderUrl(
+  book?: WeReadLinkTarget | null,
+  extraReaderLink?: string | null,
+): string {
+  return (
+    normalizeWeReadReaderUrl(extraReaderLink)
+    || normalizeWeReadReaderUrl(book?.readerLink)
+    || normalizeWeReadReaderUrl(book?.deepLink)
+    || buildWeReadFallbackUrl(book)
+  )
+}
+
+/**
+ * 统一打开微信读书外链：
+ * - Mac 桌面端优先通过 `desktopHost()?.openExternal` 或 `window.waoOpenExternalLink` 唤起系统浏览器；
+ * - 若桌面桥接拒绝自定义协议（如 `weread://`）则自动回退到 https 兜底链接；
+ * - 网页端或桥接失败时优雅回退 `window.open(url, '_blank', 'noopener,noreferrer')`。
+ */
+export async function openWeReadBook(
+  book?: WeReadLinkTarget | null,
+  extraReaderLink?: string | null,
+): Promise<string> {
+  const targetUrl = resolveWeReadReaderUrl(book, extraReaderLink)
+  const fallbackWebUrl = buildWeReadFallbackUrl(book)
+  const externalOpener = desktopHost()?.openExternal ?? window.waoOpenExternalLink
+
+  if (typeof externalOpener === 'function') {
+    try {
+      await externalOpener(targetUrl)
+      return targetUrl
+    } catch {
+      if (!/^https:\/\//i.test(targetUrl) && fallbackWebUrl && fallbackWebUrl !== targetUrl) {
+        try {
+          await externalOpener(fallbackWebUrl)
+          return fallbackWebUrl
+        } catch {
+          // 继续回退到浏览器 window.open
+        }
+      }
+    }
+  }
+
+  const browserUrl = /^https:\/\//i.test(targetUrl) ? targetUrl : targetUrl || fallbackWebUrl
+  window.open(browserUrl, '_blank', 'noopener,noreferrer')
+  return browserUrl
 }

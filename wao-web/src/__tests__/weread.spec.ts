@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import HomeOverviewCard from '@/components/home/HomeOverviewCard.vue'
@@ -451,5 +453,154 @@ describe('WAO 融合微信读书官方 Skill（weread-v1）', () => {
       deleteSpy.mockRestore()
       postSpy.mockRestore()
     }
+  })
+
+  it('首页小浮层排版约束：放开高度无竖向滚动条、书架统计单行不折行、柱状图 Tooltip 在柱体上方不压星期文字', () => {
+    const src = readFileSync(resolve(__dirname, '../components/home/HomeOverviewCard.vue'), 'utf8')
+    expect(src).toMatch(/\.weread-details\s*\{[^}]*width:\s*min\(600px,\s*calc\(100vw - 24px\)\);[^}]*max-height:\s*none;[^}]*overflow:\s*visible;/s)
+    expect(src).toMatch(/\.weread-pop-body\s*\{[^}]*overflow:\s*visible;/s)
+    expect(src).toMatch(/\.weread-kpi-sub\s*\{[^}]*white-space:\s*nowrap;/s)
+    expect(src).toMatch(/\.weread-bar-tooltip\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*6px\);/s)
+  })
+
+  it('两处「继续阅读」外链：优先调用桌面端桥接、支持兜底检索 URL、weread:// 失败自动回退 https、网页端回退 window.open', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    const winOpen = vi.spyOn(window, 'open').mockImplementation(() => null)
+    window.waoOpenExternalLink = openExternal
+
+    try {
+      // 1. 首页小浮层：有 readerLink 走官方直链，无直链走微信读书 Web 检索兜底
+      const { pinia } = setupPinia()
+      vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+      const overviewWithFallback: WeReadOverview = {
+        ...sampleOverview,
+        topBooks: [
+          sampleOverview.topBooks[0]!,
+          {
+            ...sampleOverview.books[1]!,
+            bookId: 'b-nolink',
+            title: '置身事内',
+            secret: 0,
+            readerLink: '',
+            deepLink: '',
+          },
+          {
+            ...sampleOverview.books[1]!,
+            bookId: 'b-deeplink',
+            title: '原则',
+            secret: 0,
+            readerLink: '',
+            deepLink: 'weread://book/principles',
+          },
+        ],
+      }
+      vi.mocked(fetchWeReadOverview).mockResolvedValue(overviewWithFallback)
+
+      const homeWrapper = mount(HomeOverviewCard, {
+        attachTo: document.body,
+        global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+      })
+      wrappers.push(homeWrapper)
+      await flushPromises()
+
+      await homeWrapper.get('[data-testid="home-weread-pill"]').trigger('click')
+      await homeWrapper.get('[data-testid="home-weread-read-link-b1"]').trigger('click')
+      expect(openExternal).toHaveBeenCalledWith('https://weread.qq.com/web/reader/nav')
+
+      const fallbackLink = homeWrapper.get('[data-testid="home-weread-read-link-b-nolink"]')
+      expect(fallbackLink.attributes('href')).toBe('https://weread.qq.com/web/search/books?keyword=%E7%BD%AE%E8%BA%AB%E4%BA%8B%E5%86%85')
+      await fallbackLink.trigger('click')
+      expect(openExternal).toHaveBeenLastCalledWith('https://weread.qq.com/web/search/books?keyword=%E7%BD%AE%E8%BA%AB%E4%BA%8B%E5%86%85')
+
+      // weread:// 被桌面端拒绝时自动回退到 https 兜底检索页
+      openExternal.mockRejectedValueOnce(new Error('仅支持 HTTP 和 HTTPS 链接'))
+      openExternal.mockResolvedValueOnce(undefined)
+      await homeWrapper.get('[data-testid="home-weread-read-link-b-deeplink"]').trigger('click')
+      await flushPromises()
+      expect(openExternal).toHaveBeenNthCalledWith(3, 'weread://book/principles')
+      expect(openExternal).toHaveBeenNthCalledWith(4, 'https://weread.qq.com/web/search/books?keyword=%E5%8E%9F%E5%88%99')
+
+      // 2. 阅读书房详情右上角「继续阅读 ↗」：网页端无桌面桥接时回退 window.open
+      delete window.waoOpenExternalLink
+      const { pinia: studyPinia } = setupPinia()
+      vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+      vi.mocked(fetchWeReadOverview).mockResolvedValue(sampleOverview)
+      vi.mocked(fetchWeReadBookNotes).mockResolvedValue(publicNotes)
+
+      const studyWrapper = mount(WeReadStudyView, { global: { plugins: [studyPinia] } })
+      wrappers.push(studyWrapper)
+      await flushPromises()
+
+      await studyWrapper.get('[data-testid="weread-detail-reader-link"]').trigger('click')
+      await flushPromises()
+      expect(winOpen).toHaveBeenCalledWith('https://weread.qq.com/web/reader/nav', '_blank', 'noopener,noreferrer')
+    } finally {
+      delete window.waoOpenExternalLink
+      winOpen.mockRestore()
+    }
+  })
+
+  it('书籍封面归一化与防盗链兜底：http:// 升 https://、携带 referrerpolicy="no-referrer"、加载失败降级首字占位', async () => {
+    const coverOverview: WeReadOverview = {
+      ...sampleOverview,
+      topBooks: [
+        {
+          ...sampleOverview.topBooks[0]!,
+          cover: 'http://cdn.weread.qq.com/cover-nav.jpg',
+        },
+      ],
+      books: [
+        {
+          ...sampleOverview.books[0]!,
+          cover: 'http://cdn.weread.qq.com/cover-nav.jpg',
+        },
+      ],
+    }
+
+    // 1. 首页小浮层封面
+    const { pinia } = setupPinia()
+    vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+    vi.mocked(fetchWeReadOverview).mockResolvedValue(coverOverview)
+
+    const homeWrapper = mount(HomeOverviewCard, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    wrappers.push(homeWrapper)
+    await flushPromises()
+    await homeWrapper.get('[data-testid="home-weread-pill"]').trigger('click')
+
+    const homeImg = homeWrapper.get('img.weread-book-cover')
+    expect(homeImg.attributes('src')).toBe('https://cdn.weread.qq.com/cover-nav.jpg')
+    expect(homeImg.attributes('referrerpolicy')).toBe('no-referrer')
+    await homeImg.trigger('error')
+    expect(homeWrapper.find('img.weread-book-cover').exists()).toBe(false)
+    expect(homeWrapper.get('.weread-book-cover-fallback').text()).toBe('纳瓦')
+
+    // 2. 阅读书房左栏与详情头图封面
+    const { pinia: studyPinia } = setupPinia()
+    vi.mocked(fetchWeReadBinding).mockResolvedValue({ bound: true, keyHint: 'wrk-***9f2a', shareReadingEnabled: true, lastSyncedAt: null })
+    vi.mocked(fetchWeReadOverview).mockResolvedValue(coverOverview)
+    vi.mocked(fetchWeReadBookNotes).mockResolvedValue({
+      ...publicNotes,
+      book: { ...publicNotes.book, cover: 'http://cdn.weread.qq.com/cover-nav.jpg' },
+    })
+
+    const studyWrapper = mount(WeReadStudyView, { global: { plugins: [studyPinia] } })
+    wrappers.push(studyWrapper)
+    await flushPromises()
+
+    const shelfImg = studyWrapper.get('img.book-cover-img')
+    const headImg = studyWrapper.get('img.head-cover-img')
+    expect(shelfImg.attributes('src')).toBe('https://cdn.weread.qq.com/cover-nav.jpg')
+    expect(shelfImg.attributes('referrerpolicy')).toBe('no-referrer')
+    expect(headImg.attributes('src')).toBe('https://cdn.weread.qq.com/cover-nav.jpg')
+    expect(headImg.attributes('referrerpolicy')).toBe('no-referrer')
+
+    await shelfImg.trigger('error')
+    expect(studyWrapper.find('img.book-cover-img').exists()).toBe(false)
+    expect(studyWrapper.find('img.head-cover-img').exists()).toBe(false)
+    expect(studyWrapper.get('.book-cover-fallback').text()).toBe('纳瓦')
+    expect(studyWrapper.get('.head-cover-fallback').text()).toBe('纳瓦')
   })
 })

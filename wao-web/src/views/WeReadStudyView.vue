@@ -4,6 +4,9 @@ import { useRouter } from 'vue-router'
 import {
   fetchWeReadBookNotes,
   formatWeReadDurationLong,
+  normalizeWeReadCoverUrl,
+  openWeReadBook,
+  resolveWeReadReaderUrl,
   shareWeReadQuote,
   type WeReadBook,
   type WeReadBookNotes,
@@ -31,6 +34,7 @@ const notesData = ref<WeReadBookNotes | null>(null)
 const loadingNotes = ref(false)
 const notesError = ref('')
 const actionBusyKey = ref('')
+const failedCovers = ref<Record<string, boolean>>({})
 const nowMs = ref(Date.now())
 let ticker: ReturnType<typeof setInterval> | null = null
 let notesReqSeq = 0
@@ -78,10 +82,37 @@ const isSelectedBookSecret = computed(() =>
 )
 
 const activeReaderLink = computed(() =>
-  notesData.value?.book?.readerLink
-  || selectedBook.value?.readerLink
-  || selectedBook.value?.deepLink
-  || '',
+  selectedBook.value
+    ? resolveWeReadReaderUrl(selectedBook.value, notesData.value?.book?.readerLink)
+    : '',
+)
+
+const selectedBookCover = computed(() => {
+  const book = selectedBook.value
+  if (!book || failedCovers.value[book.bookId]) return ''
+  return normalizeWeReadCoverUrl(book.cover || notesData.value?.book?.cover)
+})
+
+function bookCoverSrc(book: WeReadBook): string {
+  if (failedCovers.value[book.bookId]) return ''
+  return normalizeWeReadCoverUrl(book.cover)
+}
+
+function markCoverFailed(bookId: string) {
+  if (!bookId || failedCovers.value[bookId]) return
+  failedCovers.value = { ...failedCovers.value, [bookId]: true }
+}
+
+function handleOpenReaderLink() {
+  if (!selectedBook.value) return
+  void openWeReadBook(selectedBook.value, notesData.value?.book?.readerLink)
+}
+
+watch(
+  () => weread.overview,
+  () => {
+    failedCovers.value = {}
+  },
 )
 
 const totalNotesInCurrentBook = computed(() =>
@@ -399,7 +430,15 @@ function bookInitials(title: string): string {
             :data-testid="`weread-book-${book.bookId}`"
             @click="selectBook(book)"
           >
-            <img v-if="book.cover" :src="book.cover" :alt="book.title" class="book-cover-img" loading="lazy" />
+            <img
+              v-if="bookCoverSrc(book)"
+              :src="bookCoverSrc(book)"
+              :alt="book.title"
+              class="book-cover-img"
+              referrerpolicy="no-referrer"
+              loading="lazy"
+              @error="markCoverFailed(book.bookId)"
+            />
             <span v-else class="book-cover-fallback" aria-hidden="true">{{ bookInitials(book.title) }}</span>
             <div class="book-card-main">
               <div class="book-card-title-row">
@@ -433,7 +472,14 @@ function bookInitials(title: string): string {
         />
         <template v-else>
           <header class="book-header-card">
-            <img v-if="selectedBook.cover" :src="selectedBook.cover" :alt="selectedBook.title" class="head-cover-img" />
+            <img
+              v-if="selectedBookCover"
+              :src="selectedBookCover"
+              :alt="selectedBook.title"
+              class="head-cover-img"
+              referrerpolicy="no-referrer"
+              @error="markCoverFailed(selectedBook.bookId)"
+            />
             <div v-else class="head-cover-fallback" aria-hidden="true">{{ bookInitials(selectedBook.title) }}</div>
             <div class="book-header-main">
               <div class="book-header-title-row">
@@ -464,6 +510,8 @@ function bookInitials(title: string): string {
                 :href="activeReaderLink"
                 target="_blank"
                 rel="noopener noreferrer"
+                data-testid="weread-detail-reader-link"
+                @click.prevent="handleOpenReaderLink"
               >
                 继续阅读 ↗
               </a>

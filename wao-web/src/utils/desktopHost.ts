@@ -329,6 +329,7 @@ declare global {
         options?: { floating?: boolean },
       ): Promise<void>
       openQuickNote?(): Promise<boolean>
+      openExternal?(url: string): Promise<void>
       openCommunication?(room?: string, message?: number, options?: { floating?: boolean; toggle?: boolean }): Promise<void>
       setCommunicationUnread?(count: number, room?: string, message?: number): void
       notifyCommentMention?(): Promise<void>
