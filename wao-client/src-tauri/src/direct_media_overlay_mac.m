@@ -558,7 +558,7 @@ static const CGFloat kPipDefaultWidth = 440.0;
 static const CGFloat kPipMinWidth = 320.0;
 static const CGFloat kPipMaxWidth = 640.0;
 static const CGFloat kPipHeaderHeight = 32.0;
-static const CGFloat kPipDockAreaHeight = 52.0;
+static const CGFloat kPipDockAreaHeight = 53.0;
 static const CGFloat kPipDockCapsuleHeight = 38.0;
 static const CGFloat kPipDockBtnSize = 30.0;
 static const CGFloat kPipDockBtnGap = 8.0;
@@ -716,6 +716,76 @@ static NSString *wao_pip_concise_status(NSString *title, BOOL screenOn, BOOL cam
   return @"通话进行中";
 }
 
+static NSString *wao_pip_resolved_placeholder(
+    NSString *rawPlaceholder,
+    NSString *title,
+    BOOL screenOn,
+    BOOL cameraOn,
+    BOOL micOn,
+    NSString *mainSource) {
+  NSString *trimmed = [rawPlaceholder stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+  BOOL isPureVoice = (!screenOn && !cameraOn && mainSource.length == 0 &&
+                      [title containsString:@"语音"]);
+  if (isPureVoice) {
+    if (trimmed.length == 0 ||
+        [trimmed isEqualToString:@"等待画面…"] ||
+        [trimmed containsString:@"摄像头"]) {
+      return !micOn ? @"当前已静音" : @"语音通话中";
+    }
+    return trimmed;
+  }
+  return trimmed.length > 0 ? trimmed : @"对方暂未开启摄像头";
+}
+
+@interface WaoPipCenteredTextFieldCell : NSTextFieldCell
+@property(nonatomic, assign) CGFloat opticalYOffset;
+@end
+
+@implementation WaoPipCenteredTextFieldCell
+
+- (NSRect)titleRectForBounds:(NSRect)rect {
+  NSRect titleRect = [super titleRectForBounds:rect];
+  NSSize textSize = [self cellSizeForBounds:NSMakeRect(0.0, 0.0, MAX(1.0, NSWidth(rect)), CGFLOAT_MAX)];
+  titleRect.origin.x = rect.origin.x;
+  titleRect.size.width = NSWidth(rect);
+  titleRect.size.height = textSize.height;
+  titleRect.origin.y = rect.origin.y + (NSHeight(rect) - textSize.height) * 0.5 + self.opticalYOffset;
+  return titleRect;
+}
+
+- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+  NSRect titleRect = [self titleRectForBounds:cellFrame];
+  [self.attributedStringValue drawInRect:titleRect];
+  (void)controlView;
+}
+
+@end
+
+static NSTextField *wao_pip_make_centered_label(
+    NSString *text,
+    CGFloat fontSize,
+    NSFontWeight weight,
+    NSColor *color,
+    CGFloat opticalYOffset) {
+  NSTextField *label = [[NSTextField alloc] initWithFrame:NSZeroRect];
+  WaoPipCenteredTextFieldCell *cell = [[WaoPipCenteredTextFieldCell alloc] initTextCell:text ?: @""];
+  cell.opticalYOffset = opticalYOffset;
+  cell.bordered = NO;
+  cell.bezeled = NO;
+  cell.drawsBackground = NO;
+  cell.editable = NO;
+  cell.selectable = NO;
+  cell.usesSingleLineMode = YES;
+  cell.scrollable = NO;
+  cell.lineBreakMode = NSLineBreakByTruncatingTail;
+  cell.truncatesLastVisibleLine = YES;
+  label.cell = cell;
+  label.font = [NSFont systemFontOfSize:fontSize weight:weight];
+  label.textColor = color;
+  label.stringValue = text ?: @"";
+  return label;
+}
+
 static NSImage * _Nullable wao_pip_load_symbol(NSString *name, CGFloat pointSize, NSFontWeight weight, NSString * _Nullable desc) {
   if (@available(macOS 11.0, *)) {
     NSImage *img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:desc];
@@ -751,8 +821,10 @@ static void wao_pip_emit_action(NSString *action) {
 @property(nonatomic, copy) NSString *pipAction;
 @property(nonatomic, assign) BOOL pipActive;
 @property(nonatomic, assign) BOOL pipDanger;
+@property(nonatomic, assign) BOOL pipMutedAlert;
 @property(nonatomic, assign) BOOL pipAccent;
 @property(nonatomic, assign) BOOL pipGhost;
+@property(nonatomic, assign) BOOL pipDisabled;
 @property(nonatomic, assign) BOOL pipIconOnly;
 @property(nonatomic, assign) BOOL pipCircular;
 @property(nonatomic, assign) BOOL pipHovered;
@@ -797,12 +869,18 @@ static void wao_pip_emit_action(NSString *action) {
 
 - (void)mouseEntered:(NSEvent *)event {
   (void)event;
+  if (self.pipDisabled) {
+    return;
+  }
   self.pipHovered = YES;
   [self applyVisualStyle];
 }
 
 - (void)mouseExited:(NSEvent *)event {
   (void)event;
+  if (self.pipDisabled) {
+    return;
+  }
   self.pipHovered = NO;
   [self applyVisualStyle];
 }
@@ -821,22 +899,40 @@ static void wao_pip_emit_action(NSString *action) {
   self.layer.cornerRadius = (self.pipCircular && minDim > 0.0) ? round(minDim * 0.5) : 8.0;
   self.layer.borderWidth = 1.0;
 
-  BOOL hover = self.pipHovered;
+  BOOL hover = self.pipHovered && !self.pipDisabled;
   if (self.pipDanger) {
+    // Solid hangup button (#C84641) clearly separated from muted-alert soft red.
     self.layer.backgroundColor = hover
-        ? [NSColor colorWithSRGBRed:229.0 / 255.0 green:69.0 / 255.0 blue:71.0 / 255.0 alpha:1.0].CGColor
-        : [NSColor colorWithSRGBRed:217.0 / 255.0 green:56.0 / 255.0 blue:58.0 / 255.0 alpha:1.0].CGColor;
+        ? [NSColor colorWithSRGBRed:217.0 / 255.0 green:79.0 / 255.0 blue:74.0 / 255.0 alpha:1.0].CGColor
+        : [NSColor colorWithSRGBRed:200.0 / 255.0 green:70.0 / 255.0 blue:65.0 / 255.0 alpha:1.0].CGColor;
     self.layer.borderColor =
-        [NSColor colorWithSRGBRed:1.0 green:138.0 / 255.0 blue:138.0 / 255.0 alpha:0.42].CGColor;
+        [NSColor colorWithSRGBRed:1.0 green:160.0 / 255.0 blue:156.0 / 255.0 alpha:0.36].CGColor;
     self.contentTintColor = NSColor.whiteColor;
+  } else if (self.pipMutedAlert) {
+    // Unified soft-red muted mic alert state across both expanded dock & privacy micro-pill.
+    self.layer.backgroundColor = hover
+        ? [NSColor colorWithSRGBRed:220.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:0.34].CGColor
+        : [NSColor colorWithSRGBRed:220.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:0.24].CGColor;
+    self.layer.borderColor = hover
+        ? [NSColor colorWithSRGBRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:0.75].CGColor
+        : [NSColor colorWithSRGBRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:0.55].CGColor;
+    self.contentTintColor =
+        [NSColor colorWithSRGBRed:252.0 / 255.0 green:165.0 / 255.0 blue:165.0 / 255.0 alpha:1.0];
   } else if (self.pipAccent) {
-    // Active always-on-top pin (#4F46E5 with bright indigo rim, white icon contrast > 6.2:1).
+    // Active always-on-top pin matching WAO brand indigo (#4358D6 / #5066E8).
     self.layer.backgroundColor = hover
-        ? [NSColor colorWithSRGBRed:91.0 / 255.0 green:82.0 / 255.0 blue:238.0 / 255.0 alpha:1.0].CGColor
-        : [NSColor colorWithSRGBRed:79.0 / 255.0 green:70.0 / 255.0 blue:229.0 / 255.0 alpha:1.0].CGColor;
+        ? [NSColor colorWithSRGBRed:80.0 / 255.0 green:102.0 / 255.0 blue:232.0 / 255.0 alpha:1.0].CGColor
+        : [NSColor colorWithSRGBRed:67.0 / 255.0 green:88.0 / 255.0 blue:214.0 / 255.0 alpha:1.0].CGColor;
     self.layer.borderColor =
-        [NSColor colorWithSRGBRed:165.0 / 255.0 green:180.0 / 255.0 blue:252.0 / 255.0 alpha:0.62].CGColor;
+        [NSColor colorWithSRGBRed:147.0 / 255.0 green:173.0 / 255.0 blue:255.0 / 255.0 alpha:0.62].CGColor;
     self.contentTintColor = NSColor.whiteColor;
+  } else if (self.pipDisabled) {
+    self.layer.backgroundColor =
+        [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.04].CGColor;
+    self.layer.borderColor =
+        [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.07].CGColor;
+    self.contentTintColor =
+        [NSColor colorWithSRGBRed:241.0 / 255.0 green:245.0 / 255.0 blue:249.0 / 255.0 alpha:0.30];
   } else if (self.pipActive) {
     self.layer.backgroundColor = hover
         ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:1.0].CGColor
@@ -998,36 +1094,47 @@ static void wao_pip_emit_action(NSString *action) {
       [NSColor colorWithSRGBRed:253.0 / 255.0 green:230.0 / 255.0 blue:138.0 / 255.0 alpha:1.0];
   [self addSubview:_iconView];
 
-  _textLabel = [NSTextField labelWithString:@"你当前处于静音状态"];
-  _textLabel.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
-  _textLabel.textColor =
-      [NSColor colorWithSRGBRed:253.0 / 255.0 green:230.0 / 255.0 blue:138.0 / 255.0 alpha:1.0];
+  _textLabel = wao_pip_make_centered_label(
+      @"你当前处于静音状态 · 点击开麦",
+      11.5,
+      NSFontWeightMedium,
+      [NSColor colorWithSRGBRed:253.0 / 255.0 green:230.0 / 255.0 blue:138.0 / 255.0 alpha:1.0],
+      0.5);
   [self addSubview:_textLabel];
 
   [self updateAppearance];
   [self addTrackingArea:[[NSTrackingArea alloc]
                             initWithRect:NSZeroRect
-                                 options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways |
+                                 options:NSTrackingMouseEnteredAndExited |
+                                         NSTrackingCursorUpdate |
+                                         NSTrackingActiveAlways |
                                          NSTrackingInVisibleRect
                                    owner:self
                                 userInfo:nil]];
   return self;
 }
 
+- (void)resetCursorRects {
+  [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+  (void)event;
+  [NSCursor.pointingHandCursor set];
+}
+
 - (NSSize)intrinsicCapsuleSize {
-  [self.textLabel sizeToFit];
-  CGFloat textW = ceil(NSWidth(self.textLabel.frame));
-  CGFloat w = 11.0 + 14.0 + 5.0 + textW + 12.0;
+  CGFloat textW = ceil([self.textLabel.cell cellSizeForBounds:NSMakeRect(0.0, 0.0, CGFLOAT_MAX, CGFLOAT_MAX)].width);
+  CGFloat w = 11.0 + 14.0 + 6.0 + textW + 13.0;
   return NSMakeSize(w, 26.0);
 }
 
 - (void)layout {
   [super layout];
   CGFloat h = NSHeight(self.bounds);
-  [self.textLabel sizeToFit];
-  CGFloat textH = NSHeight(self.textLabel.frame);
-  self.iconView.frame = NSMakeRect(10.0, round((h - 14.0) * 0.5), 14.0, 14.0);
-  self.textLabel.frame = NSMakeRect(28.0, round((h - textH) * 0.5), ceil(NSWidth(self.textLabel.frame)), textH);
+  CGFloat textW = ceil([self.textLabel.cell cellSizeForBounds:NSMakeRect(0.0, 0.0, CGFLOAT_MAX, CGFLOAT_MAX)].width);
+  self.iconView.frame = NSMakeRect(11.0, round((h - 14.0) * 0.5), 14.0, 14.0);
+  self.textLabel.frame = NSMakeRect(31.0, 0.0, textW, h);
 }
 
 - (void)updateAppearance {
@@ -1241,9 +1348,10 @@ static void wao_pip_emit_action(NSString *action) {
   if (!self.hoverBadgeView) return;
   BOOL show = highlighted && self.hoverEnabled;
   self.hoverBadgeView.alphaValue = show ? 1.0 : 0.0;
+  // Restrained hairline border on PiP sub-window; avoid loud bright silver rims.
   self.layer.borderColor = show
-      ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.68].CGColor
-      : [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.28].CGColor;
+      ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.26].CGColor
+      : [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.22].CGColor;
 }
 
 - (void)mouseEntered:(NSEvent *)event {
@@ -1894,6 +2002,9 @@ static void wao_pip_emit_action(NSString *action) {
     return;
   }
   WaoPipButton *btn = (WaoPipButton *)sender;
+  if (btn.pipDisabled || !btn.enabled) {
+    return;
+  }
   NSString *action = btn.pipAction;
   if ([action isEqualToString:@"toggle-minimize"]) {
     [self toggleMinimizeOptimisticallyOnMain];
@@ -2063,16 +2174,17 @@ static void wao_pip_emit_action(NSString *action) {
   self.pillContainerView.frame = bounds;
 
   // --- Minimized 1-line privacy micro-pill (220 x 34pt) ---
-  CGFloat pillDotCenterX = 17.0;
+  CGFloat pillDotCenterX = 16.0;
   CGFloat pillDotCenterY = round(h * 0.5);
   self.pillStatusDotHalo.frame = NSMakeRect(pillDotCenterX - 7.0, pillDotCenterY - 7.0, 14.0, 14.0);
   self.pillStatusDot.frame = NSMakeRect(pillDotCenterX - 3.5, pillDotCenterY - 3.5, 7.0, 7.0);
-  self.pillStatusLabel.frame = NSMakeRect(27.0, round((h - 17.0) * 0.5), 94.0, 17.0);
-  self.pillDivider.frame = NSMakeRect(125.0, round((h - 14.0) * 0.5), 1.0, 14.0);
+  // Symmetric ~8pt spacing around the 1pt divider: label [30..115], divider [121..122], mic [130..154].
+  self.pillStatusLabel.frame = NSMakeRect(30.0, 0.0, 85.0, kPipPillHeight);
+  self.pillDivider.frame = NSMakeRect(121.0, round((h - 14.0) * 0.5), 1.0, 14.0);
   CGFloat pBtn = 24.0;
   CGFloat pY = round((h - pBtn) * 0.5);
-  self.pillMicButton.frame = NSMakeRect(132.0, pY, pBtn, pBtn);
-  self.pillExpandButton.frame = NSMakeRect(161.0, pY, pBtn, pBtn);
+  self.pillMicButton.frame = NSMakeRect(130.0, pY, pBtn, pBtn);
+  self.pillExpandButton.frame = NSMakeRect(160.0, pY, pBtn, pBtn);
   self.pillStopButton.frame = NSMakeRect(190.0, pY, pBtn, pBtn);
 
   if (self.minimized) {
@@ -2090,7 +2202,7 @@ static void wao_pip_emit_action(NSString *action) {
   CGFloat pinBtnX = minBtnX - 6.0 - topBtnSize;
   self.minimizeButton.frame = NSMakeRect(minBtnX, topBtnY, topBtnSize, topBtnSize);
   self.pinButton.frame = NSMakeRect(pinBtnX, topBtnY, topBtnSize, topBtnSize);
-  self.titleLabel.frame = NSMakeRect(28.0, headerY + 7.0, MAX(40.0, pinBtnX - 36.0), 18.0);
+  self.titleLabel.frame = NSMakeRect(28.0, headerY, MAX(40.0, pinBtnX - 36.0), kPipHeaderHeight);
 
   // --- Main 16:9 video canvas ---
   CGFloat videoY = kPipDockAreaHeight;
@@ -2115,6 +2227,7 @@ static void wao_pip_emit_action(NSString *action) {
         videoH - hintSize.height - 10.0,
         hintW,
         hintSize.height);
+    [self.mutedHintView layout];
     self.mutedHintView.hidden = NO;
   } else {
     self.mutedHintView.hidden = YES;
@@ -2130,7 +2243,7 @@ static void wao_pip_emit_action(NSString *action) {
   self.thumbVideoView.frame = self.thumbShadowHost.bounds;
   self.thumbFallbackIcon.frame = NSMakeRect(round((thumbW - 18.0) * 0.5), round((thumbH - 18.0) * 0.5), 18.0, 18.0);
   if (self.thumbVideoView.hoverBadgeView) {
-    self.thumbVideoView.hoverBadgeView.frame = NSMakeRect(thumbW - 20.0 - 5.0, thumbH - 20.0 - 5.0, 20.0, 20.0);
+    self.thumbVideoView.hoverBadgeView.frame = NSMakeRect(thumbW - 20.0 - 6.0, thumbH - 20.0 - 6.0, 20.0, 20.0);
   }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
@@ -2142,11 +2255,12 @@ static void wao_pip_emit_action(NSString *action) {
       self.thumbMirrored ? CATransform3DMakeScale(-1.0, 1.0, 1.0) : CATransform3DIdentity;
   [CATransaction commit];
 
-  // --- Centered floating frosted capsule icon dock ---
-  NSInteger btnCount = self.canFullscreen ? 5 : 4;
+  // --- Centered floating frosted capsule icon dock (stable 5-slot width, equal 7pt / 7pt breathing gap) ---
+  const NSInteger btnCount = 5;
   CGFloat dockW = kPipDockPadX * 2.0 + btnCount * kPipDockBtnSize + (btnCount - 1) * kPipDockBtnGap;
   CGFloat dockX = round((w - dockW) * 0.5);
-  CGFloat dockY = round((kPipDockAreaHeight - kPipDockCapsuleHeight) * 0.5);
+  // Outer card 1pt border sits at y=0..1; y=8..46 leaves 7pt bottom & 7pt top inside kPipDockAreaHeight=53.
+  CGFloat dockY = 8.0;
   self.dockHostView.frame = NSMakeRect(dockX, dockY, dockW, kPipDockCapsuleHeight);
 
   CGFloat bx = kPipDockPadX;
@@ -2160,13 +2274,9 @@ static void wao_pip_emit_action(NSString *action) {
   self.dockButton.frame = NSMakeRect(bx, by, kPipDockBtnSize, kPipDockBtnSize);
   bx += kPipDockBtnSize + kPipDockBtnGap;
 
-  if (self.canFullscreen) {
-    self.fullscreenButton.hidden = NO;
-    self.fullscreenButton.frame = NSMakeRect(bx, by, kPipDockBtnSize, kPipDockBtnSize);
-    bx += kPipDockBtnSize + kPipDockBtnGap;
-  } else {
-    self.fullscreenButton.hidden = YES;
-  }
+  self.fullscreenButton.hidden = NO;
+  self.fullscreenButton.frame = NSMakeRect(bx, by, kPipDockBtnSize, kPipDockBtnSize);
+  bx += kPipDockBtnSize + kPipDockBtnGap;
 
   self.stopButton.frame = NSMakeRect(bx, by, kPipDockBtnSize, kPipDockBtnSize);
 }
@@ -2260,11 +2370,12 @@ static void wao_pip_emit_action(NSString *action) {
       [NSColor colorWithSRGBRed:48.0 / 255.0 green:209.0 / 255.0 blue:88.0 / 255.0 alpha:1.0].CGColor;
   [expanded addSubview:statusDot];
 
-  NSTextField *titleLabel = [NSTextField labelWithString:@"通话中"];
-  titleLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-  titleLabel.textColor =
-      [NSColor colorWithSRGBRed:243.0 / 255.0 green:246.0 / 255.0 blue:250.0 / 255.0 alpha:1.0];
-  titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  NSTextField *titleLabel = wao_pip_make_centered_label(
+      @"通话中",
+      12.0,
+      NSFontWeightMedium,
+      [NSColor colorWithSRGBRed:243.0 / 255.0 green:246.0 / 255.0 blue:250.0 / 255.0 alpha:1.0],
+      0.5);
   [expanded addSubview:titleLabel];
 
   WaoPipButton *pinBtn = [self makeIconButtonWithSymbol:@"pin"
@@ -2329,7 +2440,7 @@ static void wao_pip_emit_action(NSString *action) {
   thumbShadowHost.wantsLayer = YES;
   thumbShadowHost.layer.masksToBounds = NO;
   thumbShadowHost.layer.shadowColor = NSColor.blackColor.CGColor;
-  thumbShadowHost.layer.shadowOpacity = 0.50;
+  thumbShadowHost.layer.shadowOpacity = 0.42;
   thumbShadowHost.layer.shadowRadius = 8.0;
   thumbShadowHost.layer.shadowOffset = CGSizeMake(0.0, -2.0);
 
@@ -2342,7 +2453,7 @@ static void wao_pip_emit_action(NSString *action) {
   thumbView.layer.masksToBounds = YES;
   thumbView.layer.borderWidth = 1.0;
   thumbView.layer.borderColor =
-      [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.28].CGColor;
+      [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.22].CGColor;
   thumbView.layer.backgroundColor =
       [NSColor colorWithSRGBRed:30.0 / 255.0 green:36.0 / 255.0 blue:51.0 / 255.0 alpha:1.0].CGColor;
   thumbView.onClick = ^{
@@ -2359,16 +2470,16 @@ static void wao_pip_emit_action(NSString *action) {
   thumbLayer.contentsGravity = kCAGravityResizeAspectFill;
   [thumbView.layer addSublayer:thumbLayer];
 
-  // Hover swap micro-badge on PiP thumbnail
+  // Frosted dark hover swap micro-badge on PiP thumbnail (no loud white ring, 6pt top-right inset)
   NSView *swapBadge = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
   swapBadge.wantsLayer = YES;
   swapBadge.alphaValue = 0.0;
   swapBadge.layer.cornerRadius = 10.0;
   swapBadge.layer.backgroundColor =
-      [NSColor colorWithSRGBRed:15.0 / 255.0 green:18.0 / 255.0 blue:25.0 / 255.0 alpha:0.84].CGColor;
+      [NSColor colorWithSRGBRed:15.0 / 255.0 green:19.0 / 255.0 blue:28.0 / 255.0 alpha:0.72].CGColor;
   swapBadge.layer.borderWidth = 1.0;
   swapBadge.layer.borderColor =
-      [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.34].CGColor;
+      [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.16].CGColor;
   NSImageView *swapIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(4, 4, 12, 12)];
   swapIcon.image = wao_pip_load_symbol(@"arrow.left.arrow.right", 9.5, NSFontWeightSemibold, @"互换画面");
   swapIcon.contentTintColor = NSColor.whiteColor;
@@ -2460,11 +2571,12 @@ static void wao_pip_emit_action(NSString *action) {
       [NSColor colorWithSRGBRed:48.0 / 255.0 green:209.0 / 255.0 blue:88.0 / 255.0 alpha:1.0].CGColor;
   [pill addSubview:pillDot];
 
-  NSTextField *pillLabel = [NSTextField labelWithString:@"通话中"];
-  pillLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
-  pillLabel.textColor =
-      [NSColor colorWithSRGBRed:243.0 / 255.0 green:246.0 / 255.0 blue:250.0 / 255.0 alpha:1.0];
-  pillLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  NSTextField *pillLabel = wao_pip_make_centered_label(
+      @"通话中",
+      12.0,
+      NSFontWeightMedium,
+      [NSColor colorWithSRGBRed:243.0 / 255.0 green:246.0 / 255.0 blue:250.0 / 255.0 alpha:1.0],
+      0.5);
   [pill addSubview:pillLabel];
 
   NSView *pillDivider = [[NSView alloc] initWithFrame:NSZeroRect];
@@ -2480,7 +2592,7 @@ static void wao_pip_emit_action(NSString *action) {
                                                  tooltip:@"开麦"
                                                   action:@"toggle-mic"
                                                 circular:YES
-                                                   ghost:YES
+                                                   ghost:NO
                                                   danger:NO];
   WaoPipButton *pillExpand = [self makeIconButtonWithSymbol:@"arrow.up.left.and.arrow.down.right"
                                                   pointSize:10.5
@@ -2735,9 +2847,11 @@ static void wao_pip_emit_action(NSString *action) {
   self.hasThumb = hasThumb;
   self.canFullscreen = canFullscreen;
 
+  NSString *resolvedPlaceholder = wao_pip_resolved_placeholder(
+      placeholder, title, screenOn, cameraOn, micOn, mainSource);
   self.titleLabel.stringValue = title.length > 0 ? title : @"通话中";
   self.pillStatusLabel.stringValue = wao_pip_concise_status(title, screenOn, cameraOn, micOn);
-  [self.mainPlaceholderView setPeerInitial:peerInitial caption:placeholder];
+  [self.mainPlaceholderView setPeerInitial:peerInitial caption:resolvedPlaceholder];
   self.mainPlaceholderView.hidden = (self.mainVideoLayer.contents != nil);
   self.thumbFallbackIcon.hidden = (self.thumbVideoLayer.contents != nil);
 
@@ -2752,6 +2866,7 @@ static void wao_pip_emit_action(NSString *action) {
   self.pillStatusDotHalo.layer.backgroundColor = liveHalo;
 
   [self updatePinButtonAppearanceOnMain];
+  self.micButton.pipMutedAlert = !micOn;
   [self updateSymbolForButton:self.micButton
                        symbol:micOn ? @"mic.fill" : @"mic.slash.fill"
                     pointSize:13.0
@@ -2759,6 +2874,8 @@ static void wao_pip_emit_action(NSString *action) {
                       tooltip:micOn ? @"静音" : @"开麦"
                        active:micOn
                        accent:NO];
+  self.pillMicButton.pipGhost = NO;
+  self.pillMicButton.pipMutedAlert = !micOn;
   [self updateSymbolForButton:self.pillMicButton
                        symbol:micOn ? @"mic.fill" : @"mic.slash.fill"
                     pointSize:11.5
@@ -2766,6 +2883,7 @@ static void wao_pip_emit_action(NSString *action) {
                       tooltip:micOn ? @"静音" : @"开麦"
                        active:micOn
                        accent:NO];
+  self.cameraButton.pipMutedAlert = NO;
   [self updateSymbolForButton:self.cameraButton
                        symbol:cameraOn ? @"video.fill" : @"video.slash.fill"
                     pointSize:12.5
@@ -2773,6 +2891,13 @@ static void wao_pip_emit_action(NSString *action) {
                       tooltip:cameraOn ? @"关闭摄像头" : @"开启摄像头"
                        active:cameraOn
                        accent:NO];
+  self.fullscreenButton.enabled = canFullscreen;
+  self.fullscreenButton.pipDisabled = !canFullscreen;
+  if (!canFullscreen) {
+    self.fullscreenButton.pipHovered = NO;
+  }
+  self.fullscreenButton.toolTip = canFullscreen ? @"全屏查看" : @"当前无共享画面可全屏";
+  [self.fullscreenButton applyVisualStyle];
   self.dockButton.toolTip = dockLabel.length > 0 ? dockLabel : @"返回私聊";
   [self.dockButton applyVisualStyle];
   self.stopButton.toolTip = stopLabel.length > 0 ? stopLabel : @"结束通话";
