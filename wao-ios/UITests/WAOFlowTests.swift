@@ -2285,5 +2285,57 @@ final class WAOFlowTests: XCTestCase {
 
         app.terminate()
     }
+
+    // MARK: - Auto-Evolve iOS V1.1 Console L2 Review Snapshots (3 Core 393pt Light-Mode PNGs)
+
+    func testAutoEvolveConsoleSnapshots() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_AUTO_EVOLVE_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch(account: fixtureAccount + "-autoevolve")
+        // Hard Baseline: 5-Tab bar intact
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.tabBars.buttons["设置"])
+
+        let entry = app.buttons["autoEvolveConsoleEntry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 6))
+        tap(entry)
+
+        // 1. Idle / Config state (+ status strip + 4 immutable guardrails + #4358D6 Start button)
+        XCTAssertTrue(app.buttons["autoEvolveStartButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveGuardrailsCard"].waitForExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("01-auto-evolve-idle-config.png")
+
+        // 2. Running state (+ round progress / remaining countdown / PR list / timeline + red Kill Switch)
+        tap(app.buttons["autoEvolveStartButton"])
+        let killSwitch = app.buttons["autoEvolveKillSwitchButton"]
+        XCTAssertTrue(killSwitch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["autoEvolveRoundProgress"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["autoEvolveRemainingTime"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolvePrListCard"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("02-auto-evolve-running-killswitch.png")
+
+        // 3. Stopped / Completed summary state (+ stop reason + war report + PR list + Restart button)
+        tap(killSwitch)
+        let restartBtn = app.buttons["autoEvolveRestartButton"]
+        XCTAssertTrue(restartBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["autoEvolveSummaryCard"].exists)
+        Thread.sleep(forTimeInterval: 0.45)
+        saveShot("03-auto-evolve-stopped-summary.png")
+
+        // Verify Restart returns cleanly to Idle config
+        tap(restartBtn)
+        XCTAssertTrue(app.buttons["autoEvolveStartButton"].waitForExistence(timeout: 5))
+        app.terminate()
+    }
 }
 #endif

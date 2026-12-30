@@ -152,6 +152,23 @@ final class FixtureProtocol: URLProtocol {
     private static let chatRichTextMd = ProcessInfo.processInfo.arguments.contains("-chatRichTextMd")
     private static let directCallFixture = ProcessInfo.processInfo.arguments.contains("-directCall")
     private static let chatBranchFixture = ProcessInfo.processInfo.arguments.contains("-chatBranch")
+    private static var autoEvolveActive: Object?
+    private static var autoEvolveRecent: [Object] = []
+
+    static func resetAutoEvolveFixture() {
+        lock.lock()
+        defer { lock.unlock() }
+        autoEvolveActive = nil
+        autoEvolveRecent = []
+    }
+
+    private static func autoEvolveTimestamp(addingMinutes minutes: Int) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
+        df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return df.string(from: Date().addingTimeInterval(TimeInterval(minutes * 60)))
+    }
     private static var chatBranchMessages: [Object] = [
         [
             "seq": 1, "senderId": "demo", "author": "阿林",
@@ -2292,8 +2309,121 @@ final class FixtureProtocol: URLProtocol {
             return (200, list)
         case ("GET", "/api/voice-recordings"):
             return (200, Self.voiceRecordingsFixture)
+        case ("GET", "/api/auto-evolve/current"):
+            let payload: Object = [
+                "active": Self.autoEvolveActive ?? NSNull(),
+                "recent": Self.autoEvolveRecent,
+                "quotaHint": [
+                    "agyWeeklyRemainPct": 68,
+                    "agyFiveHourRemainPct": 82,
+                    "codexRemainPct": 74
+                ] as Object,
+                "orcaOnline": true
+            ]
+            return (200, payload)
+        case ("POST", "/api/auto-evolve/runs"):
+            if Self.autoEvolveActive != nil {
+                return (409, NSNull())
+            }
+            let scope = (json["scope"] as? String)?.lowercased() ?? "all"
+            let maxRounds = json["maxRounds"] as? Int ?? 5
+            let minQuotaPct = json["minQuotaPct"] as? Int ?? 15
+            let autoDecide = json["autoDecide"] as? Bool ?? true
+            let focus = (json["focusPrompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let startedAt = Self.autoEvolveTimestamp(addingMinutes: -28)
+            let stopAt = Self.autoEvolveTimestamp(addingMinutes: 92)
+            let updatedAt = Self.autoEvolveTimestamp(addingMinutes: 0)
+            let run: Object = [
+                "id": "ae-run-ios-v11",
+                "ownerMemberId": "demo",
+                "status": "RUNNING",
+                "scope": scope,
+                "focusPrompt": (focus?.isEmpty == false ? focus! : "优先推进个人域 WAO 体验抛光与测试门禁清零"),
+                "autoDecide": autoDecide,
+                "stopAt": stopAt,
+                "maxRounds": maxRounds,
+                "currentRound": min(2, maxRounds),
+                "minQuotaPct": minQuotaPct,
+                "dispatchId": "disp_ae_v11_001",
+                "stopReason": NSNull(),
+                "deliveredPrs": [
+                    [
+                        "number": 429,
+                        "title": "Wave 2B iOS 第 2 批核心体验拉齐",
+                        "url": "https://github.com/wayuwadi/wao/pull/429",
+                        "sha": "1a471736"
+                    ] as Object,
+                    [
+                        "number": 428,
+                        "title": "清零 Wave 2A/2C 视觉留档抛光",
+                        "url": "https://github.com/wayuwadi/wao/pull/428",
+                        "sha": "93fdf420"
+                    ] as Object
+                ] as [Object],
+                "events": [
+                    [
+                        "at": startedAt,
+                        "stage": "STARTED",
+                        "summary": "已通过既有 Orca 中继下发至个人域 WAO 协调 Bot"
+                    ] as Object,
+                    [
+                        "at": Self.autoEvolveTimestamp(addingMinutes: -14),
+                        "stage": "ROUND_1",
+                        "summary": "第 1 轮完成 Wave 2B 核心体验拉齐并通过全部单测"
+                    ] as Object,
+                    [
+                        "at": Self.autoEvolveTimestamp(addingMinutes: -3),
+                        "stage": "ROUND_2",
+                        "summary": "第 2 轮完成视觉留档 P1/P2 清零，正在核验最终截图"
+                    ] as Object
+                ] as [Object],
+                "summaryMarkdown": NSNull(),
+                "startedAt": startedAt,
+                "endedAt": NSNull(),
+                "updatedAt": updatedAt,
+                "orcaOnline": true,
+                "notice": NSNull()
+            ]
+            Self.autoEvolveActive = run
+            return (200, run)
         case (_, "/api/expired"): return (401, NSNull())
         default: break
+        }
+        if method == "POST",
+           let match = path.wholeMatch(of: #/^\/api\/auto-evolve\/runs\/([^\/]+)\/stop$/#) {
+            let runId = String(match.1)
+            if runId == "forbidden-run" {
+                return (403, NSNull())
+            }
+            guard var current = Self.autoEvolveActive, (current["id"] as? String) == runId else {
+                return (404, NSNull())
+            }
+            let endedAt = Self.autoEvolveTimestamp(addingMinutes: 0)
+            var events = (current["events"] as? [Object]) ?? []
+            events.append([
+                "at": endedAt,
+                "stage": "MANUAL_STOP",
+                "summary": "已触发一键急停，在途任务已安全收口并沉淀最终战报"
+            ] as Object)
+            let rounds = current["currentRound"] as? Int ?? 2
+            let maxRounds = current["maxRounds"] as? Int ?? 5
+            let minQuota = current["minQuotaPct"] as? Int ?? 15
+            current["status"] = "STOPPED"
+            current["stopReason"] = "MANUAL_STOP"
+            current["endedAt"] = endedAt
+            current["updatedAt"] = endedAt
+            current["events"] = events
+            current["summaryMarkdown"] = """
+            ### WAO 自进化收口战报
+            - **状态**：已停止（手动一键急停）
+            - **进度**：完成 \(rounds)/\(maxRounds) 轮，交付 2 个 PR（均已通过单测与视觉门禁）
+            - **额度保护**：AGY 周余量 68% · Codex 周余量 74%（均高于 \(minQuota)% 底线）
+            - **收口结论**：所有在途改动已安全收口，可随时点击「再次开启」继续下一批演进
+            """
+            Self.autoEvolveActive = nil
+            Self.autoEvolveRecent.removeAll { ($0["id"] as? String) == runId }
+            Self.autoEvolveRecent.insert(current, at: 0)
+            return (200, current)
         }
         if method == "GET",
            let match = path.wholeMatch(of: #/^\/api\/voice-recordings\/([^\/]+)$/#) {

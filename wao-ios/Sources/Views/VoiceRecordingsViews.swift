@@ -472,37 +472,46 @@ struct VoiceRecordingDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button {
-                Task { await convertActionToTodo(detail: detail, action: action) }
-            } label: {
+            if converted {
                 HStack(spacing: 4) {
-                    if busy {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: converted ? "checkmark" : "checklist")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    Text(converted ? "已转待办" : "转待办")
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                    Text("已转待办")
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(converted ? VoiceRecordingPalette.greenText : VoiceRecordingPalette.brand)
+                .foregroundStyle(VoiceRecordingPalette.greenText)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 32)
-                .background(
-                    converted ? VoiceRecordingPalette.greenFill : VoiceRecordingPalette.brandSoft,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        converted ? VoiceRecordingPalette.greenBorder : VoiceRecordingPalette.brandBorder,
-                        lineWidth: 0.8
-                    )
-                )
+                .background(VoiceRecordingPalette.greenFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(VoiceRecordingPalette.greenBorder, lineWidth: 0.9))
+                .accessibilityLabel("已转待办")
+                .accessibilityIdentifier("voiceActionToTodo-\(action.id)")
+            } else {
+                Button {
+                    Task { await convertActionToTodo(detail: detail, action: action) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if busy {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "checklist")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        Text("转待办")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(VoiceRecordingPalette.brand)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(VoiceRecordingPalette.brandSoft, in: Capsule())
+                    .overlay(Capsule().strokeBorder(VoiceRecordingPalette.brandBorder, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .disabled(convertingActionID != nil)
+                .accessibilityIdentifier("voiceActionToTodo-\(action.id)")
             }
-            .buttonStyle(.plain)
-            .disabled(converted || convertingActionID != nil)
-            .accessibilityIdentifier("voiceActionToTodo-\(action.id)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

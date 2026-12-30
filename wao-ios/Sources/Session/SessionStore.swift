@@ -288,6 +288,10 @@ final class Workspace: ObservableObject {
     @Published private(set) var weReadOverview: WeReadOverview?
     @Published private(set) var weReadLoaded = false
     var isWeReadBound: Bool { weReadBinding?.bound == true }
+    @Published private(set) var autoEvolveCurrent: AutoEvolveCurrentResponse?
+    var autoEvolveCompactBadge: AutoEvolveCompactBadge {
+        AutoEvolveCompactBadge.from(active: autoEvolveCurrent?.active)
+    }
 
     private var inboxRequest = 0
     private var inboxEtag: String?
@@ -2755,6 +2759,70 @@ final class Workspace: ObservableObject {
         weReadBinding = WeReadBindingStatus(bound: false, keyHint: nil, shareReadingEnabled: false, lastSyncedAt: nil)
         weReadOverview = nil
         weReadLoaded = true
+    }
+
+    // MARK: - Auto-Evolve (auto-evolve-v1)
+
+    @discardableResult
+    func refreshAutoEvolveCurrent() async throws -> AutoEvolveCurrentResponse {
+        guard network.isOnline else {
+            throw APIError.server("当前处于离线状态，联网后可读取或控制自进化会话")
+        }
+        let snapshot = try await api.autoEvolveCurrent()
+        guard !Task.isCancelled else { return snapshot }
+        autoEvolveCurrent = snapshot
+        return snapshot
+    }
+
+    func refreshAutoEvolveStatusQuietly() async {
+        guard network.isOnline else { return }
+        if let snapshot = try? await api.autoEvolveCurrent(), !Task.isCancelled {
+            autoEvolveCurrent = snapshot
+        }
+    }
+
+    @discardableResult
+    func startAutoEvolve(_ request: StartAutoEvolveRequest) async throws -> AutoEvolveRun {
+        guard network.isOnline else {
+            throw APIError.server("当前处于离线状态，联网后才能开启自进化")
+        }
+        let run = try await api.startAutoEvolve(request)
+        let recent = autoEvolveCurrent?.recent ?? []
+        let quotaHint = autoEvolveCurrent?.quotaHint ?? .empty
+        autoEvolveCurrent = AutoEvolveCurrentResponse(
+            active: run,
+            recent: recent,
+            quotaHint: quotaHint,
+            orcaOnline: run.orcaOnline
+        )
+        return run
+    }
+
+    @discardableResult
+    func stopAutoEvolve(runId: String) async throws -> AutoEvolveRun {
+        guard network.isOnline else {
+            throw APIError.server("当前处于离线状态，联网后才能触发紧急停止")
+        }
+        let updated = try await api.stopAutoEvolve(runId: runId)
+        let prevRecent = autoEvolveCurrent?.recent ?? []
+        let quotaHint = autoEvolveCurrent?.quotaHint ?? .empty
+        if updated.status.isActive {
+            autoEvolveCurrent = AutoEvolveCurrentResponse(
+                active: updated,
+                recent: prevRecent,
+                quotaHint: quotaHint,
+                orcaOnline: updated.orcaOnline
+            )
+        } else {
+            let nextRecent = [updated] + prevRecent.filter { $0.id != updated.id }
+            autoEvolveCurrent = AutoEvolveCurrentResponse(
+                active: nil,
+                recent: Array(nextRecent.prefix(10)),
+                quotaHint: quotaHint,
+                orcaOnline: updated.orcaOnline
+            )
+        }
+        return updated
     }
 
     @discardableResult
