@@ -486,11 +486,91 @@ fn apply_windows_chat_identity(window: &tauri::WebviewWindow) {
     }
 }
 
+fn is_valid_weread_deep_link(raw: &str, url: &tauri::Url) -> bool {
+    if raw.len() <= "weread://".len()
+        || raw.len() > 2048
+        || !raw
+            .get(.."weread://".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("weread://"))
+    {
+        return false;
+    }
+    if url.scheme() != "weread"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return false;
+    }
+    // Reject whitespace, control characters, and shell/command injection metacharacters
+    // on the raw string before WHATWG URL normalization can strip tabs/newlines.
+    let bytes = raw.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        let allowed = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.' | b'_' | b'~' | b':' | b'/' | b'?' | b'#' | b'=' | b'&' | b'%' | b',' | b'+'
+            );
+        if !allowed {
+            return false;
+        }
+        if b == b'%' {
+            let Some(&h1) = bytes.get(idx + 1) else {
+                return false;
+            };
+            let Some(&h2) = bytes.get(idx + 2) else {
+                return false;
+            };
+            if !h1.is_ascii_hexdigit() || !h2.is_ascii_hexdigit() {
+                return false;
+            }
+            let hi = (h1 as char).to_digit(16).unwrap_or(0);
+            let lo = (h2 as char).to_digit(16).unwrap_or(0);
+            let decoded = (hi << 4) | lo;
+            if decoded == 0x00 || decoded == 0x0a || decoded == 0x0d {
+                return false;
+            }
+        }
+    }
+    let has_valid_host = match url.host_str() {
+        Some(host) => {
+            !host.is_empty()
+                && !host.starts_with('.')
+                && !host.ends_with('.')
+                && !host.contains("..")
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        }
+        None => false,
+    };
+    if url.host_str().is_some() && !has_valid_host {
+        return false;
+    }
+    let after_scheme = &raw["weread://".len()..];
+    let raw_authority_and_path = after_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    if raw_authority_and_path.split('/').any(|seg| seg == "..")
+        || url.path().split('/').any(|seg| seg == "..")
+    {
+        return false;
+    }
+    let has_non_empty_path = url.path().split('/').any(|seg| !seg.is_empty());
+    has_valid_host || has_non_empty_path
+}
+
 pub(super) fn external_link(raw: &str) -> Option<tauri::Url> {
     let url = tauri::Url::parse(raw).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.has_host()
-        && url.username().is_empty() && url.password().is_none())
-    .then_some(url)
+    if matches!(url.scheme(), "http" | "https") {
+        return (url.has_host() && url.username().is_empty() && url.password().is_none())
+            .then_some(url);
+    }
+    if url.scheme() == "weread" && is_valid_weread_deep_link(raw, &url) {
+        return Some(url);
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -2403,7 +2483,7 @@ async fn workspace(
             if action == "preview_link_head" {
                 return Ok(json!(link_preview::fetch_head(text(&args, "url")?)));
             }
-            let url = external_link(text(&args, "url")?).ok_or("仅支持 HTTP 和 HTTPS 链接")?;
+            let url = external_link(text(&args, "url")?).ok_or("仅支持 HTTP、HTTPS 或 weread:// 链接")?;
             app.opener().open_url(url.as_str(), None::<&str>)?;
             return Ok(Value::Null);
         }
@@ -3576,11 +3656,63 @@ mod tests {
     }
 
     #[test]
-    fn browser_opener_accepts_only_http_links_without_credentials() {
+    fn browser_opener_accepts_http_https_and_strict_weread_deep_links() {
         assert!(external_link("https://example.test/path#anchor").is_some());
         assert!(external_link("http://example.test/").is_some());
-        for invalid in ["file:///example.txt", "javascript:alert(1)", "mailto:test@example.test", "https://user:pass@example.test"] {
-            assert!(external_link(invalid).is_none());
+        for valid_weread in [
+            "weread://book/principles",
+            "weread://audio/alb-1",
+            "weread://book/123456?chapter=2&from=wao",
+            "weread://reader/CB_12345?pos=100#top",
+            "weread://home",
+            "weread:///book/12345",
+            "weread://book/%E7%BD%AE%E8%BA%AB%E4%BA%8B%E5%86%85",
+            "WEREAD://book/abc",
+        ] {
+            assert!(
+                external_link(valid_weread).is_some(),
+                "expected valid weread deep link to be allowed: {valid_weread}"
+            );
+        }
+        for invalid in [
+            "",
+            "   ",
+            "file:///example.txt",
+            "javascript:alert(1)",
+            "mailto:test@example.test",
+            "https://user:pass@example.test",
+            "wechat://book/1",
+            "weread-evil://book/1",
+            "weread:",
+            "weread:x",
+            "weread:book/1",
+            "weread://",
+            "weread:///",
+            "weread://?bookId=1",
+            "weread://#top",
+            "weread://user:pass@book/1",
+            "weread://book:8080/1",
+            "weread://book/1 2",
+            " weread://book/1",
+            "weread://book/1\nopen -a Calculator",
+            "weread://book/1\r\n2",
+            "weread://book/1\t2",
+            "weread://book/1;rm -rf /",
+            "weread://book/1|cat /etc/passwd",
+            "weread://book/`id`",
+            "weread://book/$(whoami)",
+            "weread://book/1\"--flag",
+            "weread://book/1'quote",
+            "weread://book/1\\escape",
+            "weread://book/../../etc/passwd",
+            "weread://book/%00null",
+            "weread://book/%0acrlf",
+            "weread://book/%ZZbad",
+        ] {
+            assert!(
+                external_link(invalid).is_none(),
+                "expected invalid link to be rejected: {invalid}"
+            );
         }
     }
 

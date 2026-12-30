@@ -4,6 +4,7 @@ import {
   WEREAD_FOCUS_NOTES_EVENT,
   createWeReadReaderBridge,
   dispatchWeReadFocusNotes,
+  isAllowedWeReadDeepLink,
   isAllowedWeReadNavigationUrl,
   validateWeReadOpenUrl,
 } from "./wereadReaderBridge";
@@ -108,6 +109,59 @@ describe("wereadReaderBridge", () => {
     await expect(unsupported.toggleBossHide()).resolves.toEqual({ hidden: false });
     await expect(unsupported.isOpen()).resolves.toEqual({ open: false, hidden: false });
     expect(invokeImpl).not.toHaveBeenCalled();
+  });
+
+  it("isAllowedWeReadDeepLink 严格校验 weread:// 原生深链，且不影响伴随窗 HTTPS 白名单", () => {
+    for (const valid of [
+      "weread://book/principles",
+      "weread://audio/alb-1",
+      "weread://book/123456?chapter=2&from=wao",
+      "weread://reader/CB_12345?pos=100#top",
+      "weread://home",
+      "weread:///book/12345",
+      "weread://book/%E7%BD%AE%E8%BA%AB%E4%BA%8B%E5%86%85",
+      "WEREAD://book/abc",
+    ]) {
+      expect(isAllowedWeReadDeepLink(valid), `should allow deep link ${valid}`).toBe(true);
+      // Companion WKWebView allowlist MUST still reject weread://
+      expect(() => validateWeReadOpenUrl(valid)).toThrow();
+      expect(isAllowedWeReadNavigationUrl(valid)).toBe(false);
+    }
+
+    for (const invalid of [
+      "",
+      "   ",
+      "https://weread.qq.com/web/reader/1",
+      "wechat://book/1",
+      "weread-evil://book/1",
+      "weread:",
+      "weread:x",
+      "weread:book/1",
+      "weread://",
+      "weread:///",
+      "weread://?bookId=1",
+      "weread://#top",
+      "weread://user:pass@book/1",
+      "weread://book:8080/1",
+      "weread://book/1 2",
+      " weread://book/1",
+      "weread://book/1\nopen -a Calculator",
+      "weread://book/1\r\n2",
+      "weread://book/1\t2",
+      "weread://book/1;rm -rf /",
+      "weread://book/1|cat /etc/passwd",
+      "weread://book/`id`",
+      "weread://book/$(whoami)",
+      "weread://book/1\"--flag",
+      "weread://book/1'quote",
+      "weread://book/1\\escape",
+      "weread://book/../../etc/passwd",
+      "weread://book/%00null",
+      "weread://book/%0acrlf",
+      "weread://book/%ZZbad",
+    ]) {
+      expect(isAllowedWeReadDeepLink(invalid), `should reject deep link ${invalid}`).toBe(false);
+    }
   });
 
   it("dispatchWeReadFocusNotes 派发 wao-weread-focus-notes 自定义事件并携带 bookId", () => {

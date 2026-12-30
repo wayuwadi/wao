@@ -5,6 +5,7 @@
 #import <WebKit/WebKit.h>
 
 static const CGFloat kWaoWeReadTopbarHeight = 34.0;
+static const CGFloat kWaoWeReadTopbarControlHeight = 24.0;
 static const CGFloat kWaoWeReadDefaultWidth = 760.0;
 static const CGFloat kWaoWeReadDefaultHeight = 820.0;
 static const CGFloat kWaoWeReadMinWidth = 480.0;
@@ -177,16 +178,24 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
     self.layer.borderWidth = 1.0;
     self.imagePosition = NSImageLeft;
     self.imageHugsTitle = YES;
+    self.alignment = NSTextAlignmentCenter;
+    if ([self.cell isKindOfClass:NSButtonCell.class]) {
+        ((NSButtonCell *)self.cell).imageScaling = NSImageScaleProportionallyDown;
+    }
     self.focusRingType = NSFocusRingTypeExterior;
     self.translatesAutoresizingMaskIntoConstraints = NO;
     [self setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     [self setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [self.heightAnchor constraintEqualToConstant:24.0].active = YES;
+    [self.heightAnchor constraintEqualToConstant:kWaoWeReadTopbarControlHeight].active = YES;
     return self;
 }
 
 - (BOOL)mouseDownCanMoveWindow {
     return NO;
+}
+
+- (NSEdgeInsets)alignmentRectInsets {
+    return NSEdgeInsetsZero;
 }
 
 - (void)updateTrackingAreas {
@@ -228,36 +237,32 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
 
     switch (self.pillVariant) {
         case WaoWeReadPillVariantPrimary:
-            bg = self.hovered ? wao_rgba(64, 79, 224, 1.0) : wao_rgba(79, 95, 239, 1.0);
-            border = wao_rgba(64, 79, 224, 1.0);
+            // Aligned with WAO design token --wao-primary (#4358D6) / --wao-primary-hover (#3A4CC2)
+            bg = self.hovered ? wao_rgba(58, 76, 194, 1.0) : wao_rgba(67, 88, 214, 1.0);
+            border = wao_rgba(58, 76, 194, 1.0);
             fg = NSColor.whiteColor;
             break;
         case WaoWeReadPillVariantActiveAccent:
-            if (self.warmTheme) {
-                bg = self.hovered ? wao_rgba(227, 231, 255, 1.0) : wao_rgba(236, 239, 255, 1.0);
-                border = wao_rgba(91, 108, 250, 0.85);
-                fg = wao_rgba(52, 66, 214, 1.0);
-            } else {
-                bg = self.hovered ? wao_rgba(227, 232, 255, 1.0) : wao_rgba(238, 240, 255, 1.0);
-                border = wao_rgba(91, 108, 250, 0.85);
-                fg = wao_rgba(53, 68, 216, 1.0);
-            }
+            // Aligned with --wao-primary-soft (#E7EBFA) / --wao-primary-soft-2 (#DCE3FA) / --wao-primary-text (#3A4CC2)
+            bg = self.hovered ? wao_rgba(220, 227, 250, 1.0) : wao_rgba(231, 235, 250, 1.0);
+            border = wao_rgba(67, 88, 214, 0.78);
+            fg = wao_rgba(58, 76, 194, 1.0);
             break;
         case WaoWeReadPillVariantActiveWarm:
             bg = self.hovered ? wao_rgba(241, 215, 166, 1.0) : wao_rgba(245, 223, 182, 1.0);
             border = wao_rgba(198, 138, 42, 0.85);
-            fg = wao_rgba(110, 67, 6, 1.0);
+            fg = wao_rgba(100, 60, 5, 1.0);
             break;
         case WaoWeReadPillVariantDefault:
         default:
             if (self.warmTheme) {
                 bg = self.hovered ? wao_rgba(242, 232, 212, 1.0) : wao_rgba(251, 247, 238, 1.0);
-                border = wao_rgba(218, 203, 174, 1.0);
-                fg = wao_rgba(68, 53, 34, 1.0);
+                border = wao_rgba(214, 198, 168, 1.0);
+                fg = wao_rgba(52, 39, 24, 1.0);
             } else {
                 bg = self.hovered ? wao_rgba(240, 242, 247, 1.0) : wao_rgba(255, 255, 255, 1.0);
-                border = wao_rgba(218, 224, 235, 1.0);
-                fg = wao_rgba(45, 54, 72, 1.0);
+                border = wao_rgba(214, 221, 233, 1.0);
+                fg = wao_rgba(33, 41, 56, 1.0);
             }
             break;
     }
@@ -305,7 +310,7 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
     CGFloat hPad = (self.pillTitle.length > 0) ? 8.0 : 6.0;
     CGFloat total = hPad * 2.0 + iconWidth + iconGap + textWidth;
     if (total < 26.0) total = 26.0;
-    return NSMakeSize(total, 24.0);
+    return NSMakeSize(total, kWaoWeReadTopbarControlHeight);
 }
 
 @end
@@ -338,7 +343,7 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
         : wao_rgba(212, 219, 231, 1.0);
     NSColor *fillColor = self.warmTheme
         ? wao_rgba(196, 134, 38, 1.0)
-        : wao_rgba(79, 95, 239, 1.0);
+        : wao_rgba(67, 88, 214, 1.0);
 
     NSBezierPath *trackPath = [NSBezierPath bezierPathWithRoundedRect:barRect xRadius:barHeight / 2.0 yRadius:barHeight / 2.0];
     [trackColor setFill];
@@ -388,6 +393,10 @@ typedef NS_ENUM(NSInteger, WaoWeReadPillVariant) {
 }
 - (BOOL)mouseDownCanMoveWindow {
     return NO;
+}
+
+- (NSEdgeInsets)alignmentRectInsets {
+    return NSEdgeInsetsZero;
 }
 @end
 
@@ -575,7 +584,7 @@ static WaoWeReadWindowController *gWeReadController = nil;
 
     _brightnessSliderWidthConstraint = [_brightnessSlider.widthAnchor constraintEqualToConstant:52.0];
     [NSLayoutConstraint activateConstraints:@[
-        [_brightnessBox.heightAnchor constraintEqualToConstant:24.0],
+        [_brightnessBox.heightAnchor constraintEqualToConstant:kWaoWeReadTopbarControlHeight],
         [_brightnessIconView.leadingAnchor constraintEqualToAnchor:_brightnessBox.leadingAnchor constant:6.0],
         [_brightnessIconView.centerYAnchor constraintEqualToAnchor:_brightnessBox.centerYAnchor],
         [_brightnessIconView.widthAnchor constraintEqualToConstant:12.0],
@@ -631,18 +640,22 @@ static WaoWeReadWindowController *gWeReadController = nil;
     [content addSubview:_webView];
 
     // 3. Pure visual passthrough eye-care overlays over WKWebView
+    // Native warm-paper layer stays ultra-subtle (0.03 alpha) so it never lifts dark ink or occludes
+    // WKWebView's remote IOSurface; true multiply warm-paper tint runs inside WebKit compositor via CSS.
     _warmPaperOverlay = [[WaoWeReadPassthroughView alloc] initWithFrame:NSZeroRect];
     _warmPaperOverlay.translatesAutoresizingMaskIntoConstraints = NO;
     _warmPaperOverlay.wantsLayer = YES;
-    _warmPaperOverlay.layer.backgroundColor = wao_rgba(242, 218, 170, 1.0).CGColor;
+    _warmPaperOverlay.layer.backgroundColor = wao_rgba(245, 223, 176, 1.0).CGColor;
     _warmPaperOverlay.alphaValue = 0.0;
+    _warmPaperOverlay.hidden = YES;
     [content addSubview:_warmPaperOverlay];
 
     _brightnessOverlay = [[WaoWeReadPassthroughView alloc] initWithFrame:NSZeroRect];
     _brightnessOverlay.translatesAutoresizingMaskIntoConstraints = NO;
     _brightnessOverlay.wantsLayer = YES;
-    _brightnessOverlay.layer.backgroundColor = wao_rgba(18, 16, 14, 1.0).CGColor;
+    _brightnessOverlay.layer.backgroundColor = wao_rgba(12, 14, 20, 1.0).CGColor;
     _brightnessOverlay.alphaValue = 0.0;
+    _brightnessOverlay.hidden = YES;
     [content addSubview:_brightnessOverlay];
 
     // 4. Error fallback overlay (hidden by default)
@@ -686,9 +699,10 @@ static WaoWeReadWindowController *gWeReadController = nil;
         [_titleLabel.centerYAnchor constraintEqualToAnchor:_topbar.centerYAnchor],
         [_titleLabel.trailingAnchor constraintEqualToAnchor:_controlsStack.leadingAnchor constant:-10.0],
 
-        // Right control cluster
+        // Right control cluster (all interactive controls unified at 24pt height on topbar centerY)
         [_controlsStack.trailingAnchor constraintEqualToAnchor:_topbar.trailingAnchor constant:-10.0],
         [_controlsStack.centerYAnchor constraintEqualToAnchor:_topbar.centerYAnchor],
+        [_controlsStack.heightAnchor constraintEqualToConstant:kWaoWeReadTopbarControlHeight],
 
         // WebView below 34pt topbar
         [_webView.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
@@ -829,7 +843,7 @@ static WaoWeReadWindowController *gWeReadController = nil;
         self.modeIconView.image = icon;
         self.modeIconView.contentTintColor = self.audioMode
             ? wao_rgba(194, 114, 18, 1.0)
-            : wao_rgba(79, 95, 239, 1.0);
+            : wao_rgba(67, 88, 214, 1.0);
     }
 
     // 3. Pill variants
@@ -853,19 +867,19 @@ static WaoWeReadWindowController *gWeReadController = nil;
     self.syncNotesButton.pillVariant = WaoWeReadPillVariantPrimary;
     [self.syncNotesButton refreshAppearance];
 
-    // 4. Brightness box & custom slider
+    // 4. Brightness box & custom slider (high-contrast secondary icon & readout)
     self.brightnessBox.layer.backgroundColor = warm
         ? wao_rgba(251, 247, 238, 1.0).CGColor
         : wao_rgba(255, 255, 255, 1.0).CGColor;
     self.brightnessBox.layer.borderColor = warm
-        ? wao_rgba(218, 203, 174, 1.0).CGColor
-        : wao_rgba(218, 224, 235, 1.0).CGColor;
+        ? wao_rgba(214, 198, 168, 1.0).CGColor
+        : wao_rgba(214, 221, 233, 1.0).CGColor;
     self.brightnessIconView.contentTintColor = warm
-        ? wao_rgba(146, 102, 34, 1.0)
-        : wao_rgba(86, 98, 120, 1.0);
+        ? wao_rgba(120, 82, 24, 1.0)
+        : wao_rgba(62, 73, 94, 1.0);
     self.brightnessLabel.textColor = warm
-        ? wao_rgba(74, 59, 39, 1.0)
-        : wao_rgba(58, 67, 84, 1.0);
+        ? wao_rgba(56, 43, 27, 1.0)
+        : wao_rgba(40, 48, 64, 1.0);
     self.brightnessLabel.stringValue = [NSString stringWithFormat:@"%d%%", self.brightness];
     self.brightnessSlider.doubleValue = (double)self.brightness;
     if ([self.brightnessSlider.cell isKindOfClass:WaoWeReadSliderCell.class]) {
@@ -873,16 +887,21 @@ static WaoWeReadWindowController *gWeReadController = nil;
         [self.brightnessSlider setNeedsDisplay:YES];
     }
 
-    // 5. Visual-only overlays (warm paper tint + local dimming; zero OS brightness change)
-    self.warmPaperOverlay.layer.backgroundColor = wao_rgba(246, 224, 178, 1.0).CGColor;
-    self.warmPaperOverlay.alphaValue = warm ? 0.10 : 0.0;
-    self.brightnessOverlay.layer.backgroundColor = warm
-        ? wao_rgba(32, 24, 14, 1.0).CGColor
-        : wao_rgba(16, 18, 24, 1.0).CGColor;
-    CGFloat dimFraction = (100.0 - (CGFloat)self.brightness) / 100.0; // 0.0..0.35
-    self.brightnessOverlay.alphaValue = MIN(0.28, MAX(0.0, dimFraction * 0.62));
+    // 5. Visual-only overlays (ultra-low black-lift fallback tint + local dimming; zero OS brightness change)
+    // Primary warm-paper tint uses CSS mix-blend-mode:multiply inside WKWebView so dark ink stays crisp.
+    self.warmPaperOverlay.layer.backgroundColor = wao_rgba(245, 223, 176, 1.0).CGColor;
+    self.warmPaperOverlay.hidden = !warm;
+    self.warmPaperOverlay.alphaValue = warm ? 0.03 : 0.0;
 
-    // 6. Pure cosmetic CSS warm-paper styling inside WKWebView (zero content scraping)
+    self.brightnessOverlay.layer.backgroundColor = warm
+        ? wao_rgba(20, 15, 10, 1.0).CGColor
+        : wao_rgba(12, 14, 20, 1.0).CGColor;
+    CGFloat dimFraction = (100.0 - (CGFloat)self.brightness) / 100.0; // 0.0..0.35
+    CGFloat dimAlpha = MIN(0.24, MAX(0.0, dimFraction * 0.55));
+    self.brightnessOverlay.hidden = (dimAlpha <= 0.001);
+    self.brightnessOverlay.alphaValue = dimAlpha;
+
+    // 6. Pure cosmetic CSS warm-paper multiply styling inside WKWebView (zero content scraping)
     [self injectWarmPaperCSSIfNeeded];
 }
 
@@ -893,8 +912,9 @@ static WaoWeReadWindowController *gWeReadController = nil;
            "var id='wao-weread-warm-paper-style';"
            "var el=document.getElementById(id);"
            "if(!el){el=document.createElement('style');el.id=id;(document.head||document.documentElement).appendChild(el);}"
-           "el.textContent='html,body{background-color:#FBF4E4 !important;color:#2E2418 !important;}"
-           "body{filter:sepia(0.06) contrast(0.99) !important;}';"
+           "el.textContent='html,body{background-color:#FAF1DD !important;color:#1F1810 !important;}"
+           "html::after{content:\"\";position:fixed;inset:0;pointer-events:none;z-index:2147483647;"
+           "background:#FAF0DA;mix-blend-mode:multiply;}';"
            "})();"
         : @"(function(){"
            "var el=document.getElementById('wao-weread-warm-paper-style');"
