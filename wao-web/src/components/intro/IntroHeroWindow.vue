@@ -482,7 +482,7 @@ const currentTab = computed(
 .win-body {
   display: grid;
   grid-template-columns: 186px minmax(0, 1fr);
-  min-height: 368px;
+  height: 396px;
 }
 
 .win-rail {
@@ -612,13 +612,21 @@ const currentTab = computed(
 }
 
 .win-stage {
-  padding: 20px 22px;
+  padding: 18px 22px;
   min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .stage-pane {
-  display: grid;
-  gap: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
 }
 
@@ -960,15 +968,22 @@ const currentTab = computed(
   background: var(--wao-intro-code-bg);
   background-image: radial-gradient(var(--wao-intro-grid-dot) 1px, transparent 1px);
   background-size: 16px 16px;
-  padding: 14px;
-  display: grid;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   gap: 10px;
+  flex: 1;
+  min-height: 0;
+  max-height: 274px;
 }
 
 .board-svg {
   width: 100%;
+  max-height: 206px;
   height: auto;
   display: block;
+  margin: auto 0;
 }
 
 .board-edge-brand {
@@ -1144,6 +1159,7 @@ const currentTab = computed(
 
   .win-body {
     grid-template-columns: 1fr;
+    height: auto;
     min-height: 0;
   }
 
@@ -1169,6 +1185,12 @@ const currentTab = computed(
 
   .win-stage {
     padding: 14px;
+    height: auto;
+    overflow: visible;
+  }
+
+  .mock-board-canvas {
+    max-height: none;
   }
 
   .mock-mermaid-split {

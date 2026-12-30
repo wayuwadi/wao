@@ -182,11 +182,13 @@ const emit = defineEmits<{
             <span class="swatch-dot swatch-cyber" title="赛博" />
             <span class="slice-label">{{ item.sliceLabel }}</span>
           </div>
-          <div v-else-if="item.id === 'table-code'" class="table-slice">
+          <div v-else-if="item.id === 'table-code'" class="table-slice" data-testid="bento-table-dots">
+            <span class="cell-tone cell-neutral" />
             <span class="cell-tone cell-brand" />
             <span class="cell-tone cell-green" />
             <span class="cell-tone cell-amber" />
             <span class="cell-tone cell-teal" />
+            <span class="cell-tone cell-rose" />
             <span class="slice-label">{{ item.sliceLabel }}</span>
           </div>
           <div v-else class="slice-main">
@@ -197,7 +199,7 @@ const emit = defineEmits<{
 
         <div class="tile-foot wao-mono">
           <span>{{ item.sliceMeta }}</span>
-          <span class="tile-status">已上线</span>
+          <span class="tile-status">{{ item.tileBadge }}</span>
         </div>
       </button>
     </div>
@@ -655,11 +657,17 @@ const emit = defineEmits<{
 }
 
 .slice-main,
-.swatch-slice,
-.table-slice {
+.swatch-slice {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.table-slice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -697,10 +705,14 @@ const emit = defineEmits<{
 }
 
 .cell-tone {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--wao-intro-radius-xs);
   flex-shrink: 0;
+}
+.cell-neutral {
+  background: var(--wao-intro-surface-3);
+  border: 1px solid var(--wao-intro-border-strong);
 }
 .cell-brand {
   background: var(--wao-intro-brand-soft);
@@ -717,6 +729,10 @@ const emit = defineEmits<{
 .cell-teal {
   background: var(--wao-intro-accent-soft);
   border: 1px solid var(--wao-intro-accent-line);
+}
+.cell-rose {
+  background: var(--wao-intro-rose-soft);
+  border: 1px solid var(--wao-intro-rose-line);
 }
 
 .tile-foot {

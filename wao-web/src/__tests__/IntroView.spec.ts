@@ -135,18 +135,24 @@ describe('IntroView 官网介绍页全链路交互', () => {
     for (const [id, titlePart] of cases) {
       await wrapper.get(`[data-testid="workflow-tab-${id}"]`).trigger('click')
       expect(wrapper.get('[data-testid="workflow-window-title"]').text()).toContain(titlePart)
+      expect(wrapper.get('[data-testid="workflow-footer-bar"]').text().length).toBeGreaterThan(4)
     }
     wrapper.unmount()
   })
 
   it('12 宫格细节 Bento 弹窗开启、Esc 关闭、遮罩关闭与滚动锁恢复', async () => {
     const wrapper = await mountIntro(false)
-    expect(wrapper.findAll('[data-testid^="bento-tile-"]')).toHaveLength(12)
+    const tiles = wrapper.findAll('[data-testid^="bento-tile-"]')
+    expect(tiles).toHaveLength(12)
+    expect(wrapper.findAll('[data-testid="bento-table-dots"] .cell-tone')).toHaveLength(6)
+    const uniqueBadges = new Set(tiles.map((tile) => tile.get('.tile-status').text()))
+    expect(uniqueBadges.size).toBe(12)
     expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="bento-tile-lookup"]').trigger('click')
     expect(wrapper.find('[data-testid="intro-inspect-modal"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="intro-inspect-modal"]').text()).toContain('快捷查词浮窗与短语下钻')
+    expect(wrapper.findAll('[data-testid="intro-inspect-modal"] .preview-chip').length).toBeGreaterThanOrEqual(2)
     expect(document.body.style.overflow).toBe('hidden')
 
     // Esc closes modal and restores scroll

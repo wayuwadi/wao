@@ -39,6 +39,8 @@ export interface WorkflowModuleItem {
   tag: string
   windowTitle: string
   statusLabel: string
+  footerHint: string
+  footerShortcut: string
 }
 
 export interface EcosystemIntegration {
@@ -68,6 +70,8 @@ export interface BentoDetailItem {
   category: string
   sliceLabel: string
   sliceMeta: string
+  tileBadge: string
+  inspectChips: string[]
   description: string
   highlights: string[]
 }
@@ -164,6 +168,8 @@ export const WORKFLOW_MODULES: WorkflowModuleItem[] = [
     tag: 'IM + Media',
     windowTitle: 'WAO · 聊天与伴随多媒体',
     statusLabel: '伴随条就绪',
+    footerHint: '伴随条默认静音 · 切页悬浮防忘关',
+    footerShortcut: '⌘C 去符号复制',
   },
   {
     id: 'doc',
@@ -172,6 +178,8 @@ export const WORKFLOW_MODULES: WorkflowModuleItem[] = [
     tag: 'Docs & Notes',
     windowTitle: 'WAO · 块级文档与快捷小记',
     statusLabel: '三主题同步',
+    footerHint: '本地草稿自动落盘 · 4 秒撤销纯文本',
+    footerShortcut: '⌥↑↓ 块调序',
   },
   {
     id: 'draw',
@@ -180,6 +188,8 @@ export const WORKFLOW_MODULES: WorkflowModuleItem[] = [
     tag: 'Canvas',
     windowTitle: 'WAO · 无框导图与流程图画板',
     statusLabel: '⌘⇧C 高清复制',
+    footerHint: '中文 IME 零吞字 · 四向磁吸连线',
+    footerShortcut: 'Tab / Enter 生长',
   },
   {
     id: 'voice',
@@ -188,6 +198,8 @@ export const WORKFLOW_MODULES: WorkflowModuleItem[] = [
     tag: 'Voice AI',
     windowTitle: 'WAO · 本机 AI 录音纪要',
     statusLabel: '⌘⇧Y 直达',
+    footerHint: '保留原版分模块总结 · 一键转知识库文档',
+    footerShortcut: '⌘⇧Y 最新纪要',
   },
   {
     id: 'rhythm',
@@ -196,6 +208,8 @@ export const WORKFLOW_MODULES: WorkflowModuleItem[] = [
     tag: 'Daily Rhythm',
     windowTitle: 'WAO · 每日待办与节奏日历',
     statusLabel: '0 弹窗打扰',
+    footerHint: '早间浮现 12s 静默退隐 · 纯画布呼吸刻度',
+    footerShortcut: '19:30 轻暮区',
   },
   {
     id: 'weread',
@@ -204,6 +218,8 @@ export const WORKFLOW_MODULES: WorkflowModuleItem[] = [
     tag: 'WeRead Sync',
     windowTitle: 'WAO · 微信读书双向阅读飞轮',
     statusLabel: '双向同步',
+    footerHint: '首页微胶囊实时联动 · 划线想法直转小记',
+    footerShortcut: '/file/import',
   },
 ]
 
@@ -249,6 +265,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '阅读查词',
     sliceLabel: 'See phrase → 单击下钻',
     sliceMeta: '10 层 0ms 回退',
+    tileBadge: '全局浮窗',
+    inspectChips: ['See announcement', '→ announcement', 'n. 公告 · 10 层回退栈'],
     description:
       '划词查整句或英文短语时，点击释义卡片中的任意单词即可原地继续下钻查词，支持 10 层 0ms 返回栈与一键跳转主查词面板。',
     highlights: [
@@ -262,6 +280,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '聊天效率',
     sliceLabel: '去符号纯文本 ｜ MD 原文',
     sliceMeta: '一键切换',
+    tileBadge: '0 符号污染',
+    inspectChips: ['纯文本：剥离 ** 与 ###', 'MD 原文：保留代码块与列表'],
     description:
       '聊天气泡原生呈现飞书风富文本，复制时提供「纯文本去符号」与「保留 Markdown 原文」双模式，贴微信不带星号井号，贴文档完整保真。',
     highlights: [
@@ -275,6 +295,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '灵感捕获',
     sliceLabel: '随手发给自己 · @分身整理',
     sliceMeta: '零心理负担',
+    tileBadge: '私密独享',
+    inspectChips: ['碎片想法', '→ @数字分身', '→ 沉淀 3 条待办'],
     description:
       '像给文件传输助手发消息一样随手记录链接、截图和碎片想法，随时在同一条消息流里 @ 自己的数字分身整理归档。',
     highlights: [
@@ -288,6 +310,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '键盘工作流',
     sliceLabel: '/todo  /note  /twin  /code',
     sliceMeta: '键盘直达',
+    tileBadge: '4+ 命令',
+    inspectChips: ['/todo 建待办', '/note 记小记', '/twin 召唤分身'],
     description:
       '在聊天输入框键入 / 即可秒速唤起动作面板，双手不离键盘即可从对话现场创建待办、沉淀快捷小记、召唤分身或插入代码块。',
     highlights: [
@@ -301,6 +325,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '上下文闭环',
     sliceLabel: '↩ 定位到原始讨论消息',
     sliceMeta: '0 语境丢失',
+    tileBadge: '双向回链',
+    inspectChips: ['待办来源胶囊', '↩ 跳回原聊天气泡', '高亮定位上下文'],
     description:
       '任何由聊天消息转成的待办都自带原消息回链胶囊，三天后再推进任务时，点一下直接跳回当初拍板的那条聊天上下文。',
     highlights: [
@@ -312,8 +338,10 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     id: 'table-code',
     title: '表格 6 色柔底与长代码折叠',
     category: '块级文档',
-    sliceLabel: '6 色柔底 · 代码折叠',
+    sliceLabel: '6 色柔底 · 折叠',
     sliceMeta: '三主题自适应',
+    tileBadge: '80 行折叠',
+    inspectChips: ['6 档语义单元格底纹', '语言搜索', '长代码折叠 + 行号'],
     description:
       '知识库文档表格支持 6 档低饱和语义柔色底纹与精准对齐；长代码块支持语言搜索、纯视觉行号与一键折叠收起。',
     highlights: [
@@ -327,6 +355,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '无框画板',
     sliceLabel: '⌘⇧C → 剪贴板 @2x PNG',
     sliceMeta: '告别糊截图',
+    tileBadge: '@2x 视网膜',
+    inspectChips: ['框选局部架构', '⌘⇧C 导出', '自动留白 @2x PNG'],
     description:
       '在思维导图或流程图画板中框选任意局部结构，按下 ⌘⇧C 直接将 @2x 视网膜高清 PNG 写入剪贴板，秒贴聊天或周报。',
     highlights: [
@@ -340,6 +370,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '可靠底层',
     sliceLabel: '本地即时落盘 · 断网续写',
     sliceMeta: '幂等同步',
+    tileBadge: '断网可写',
+    inspectChips: ['本地草稿实时保存', '弱网队列冲洗', '并发冲突保护'],
     description:
       '文档、小记、画板与 iOS 原生端内置本地草稿守护与离线队列，弱网或离线照常记录与编辑，恢复联网后自动幂等同步。',
     highlights: [
@@ -353,6 +385,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '视觉系统',
     sliceLabel: '浅色 · 深色 · 夜幕赛博',
     sliceMeta: '全站 Token 同源',
+    tileBadge: 'AA ≥ 4.5:1',
+    inspectChips: ['白昼浅色', '标准暗黑', '夜幕赛博 · Mermaid 联动'],
     description:
       '全站基于统一语义 Design Token 构建，聊天、文档、Mermaid 图表、画板配色与表格底纹在浅色、深色与夜幕赛博间无缝联动。',
     highlights: [
@@ -366,6 +400,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '隐私安全',
     sliceLabel: 'AES-256-GCM 静态加密',
     sliceMeta: '明文永不回传',
+    tileBadge: '零日志留痕',
+    inspectChips: ['AES-256-GCM', '服务端静态加密', '私密书架强制隔离'],
     description:
       '个人密码库条目与第三方 API Key 均在服务端经 AES-256-GCM 静态加密存库，绝不回传明文、绝不写入日志，私密数据强制隔离。',
     highlights: [
@@ -379,6 +415,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: 'macOS 桌面',
     sliceLabel: '独立聊天窗 · 独立画板窗',
     sliceMeta: '多窗并行',
+    tileBadge: '置顶不抢焦',
+    inspectChips: ['独立聊天窗', '独立画板窗', '全局查词浮窗'],
     description:
       'macOS 原生桌面端支持将高频对话、思维导图画板与查词浮窗拆出为独立窗口，边看设计稿或代码边沟通画图，零来回切 Tab。',
     highlights: [
@@ -392,6 +430,8 @@ export const BENTO_DETAILS: BentoDetailItem[] = [
     category: '生活节奏',
     sliceLabel: '喝水打卡 · 冥想 · 夜间柔和',
     sliceMeta: '低侵入陪伴',
+    tileBadge: '0 弹窗打扰',
+    inspectChips: ['喝水节奏打卡', '5 分钟闭眼静息', '晚间深空光学柔和'],
     description:
       '没有刺眼红点与强迫式弹窗，只有克制的喝水提醒、5 分钟闭眼呼吸冥想与晚间「娃与娃Time」深空光学柔和模式，照顾效率也照顾人。',
     highlights: [
@@ -405,8 +445,8 @@ export const COMPARE_TRADITIONAL: string[] = [
   '聊完想法要切去另一个待办 App 手动复制粘贴，过三天再看彻底忘了当初的讨论语境',
   '画流程图开白板、记灵感开备忘录、录音总结困在输入法里无法二次编辑与归档',
   '聊天贴进一段 AI 回复满屏星号与井号，想干净转发给别人还得手工逐行删符号',
-  'AI 对话散落在十几个浏览器标签页，与真实待办、文档和个人书摘完全割裂',
-  '多端体验各唱各调，手机上只能勉强查看，难以随时推进待办或拍板 AI 任务',
+  'AI 对话散落在十几个浏览器标签页，与真实待办、文档和书摘彻底脱节',
+  '多端体验各唱各调，手机端只能勉强查看，难随时推进待办与拍板',
 ]
 
 export const COMPARE_WAO: string[] = [

@@ -83,10 +83,17 @@ onBeforeUnmount(() => {
               <span class="p-green" />
             </div>
             <span class="wao-mono preview-meta">{{ item.sliceMeta }}</span>
-            <span class="preview-status">已上线</span>
+            <span class="preview-status">{{ item.tileBadge }}</span>
           </div>
           <div class="preview-stage">
-            <strong class="preview-label">{{ item.sliceLabel }}</strong>
+            <span
+              v-for="(chip, idx) in item.inspectChips"
+              :key="idx"
+              class="preview-chip"
+              :class="{ 'preview-chip-brand': idx === 0 }"
+            >
+              {{ chip }}
+            </span>
           </div>
         </div>
 
@@ -247,16 +254,30 @@ onBeforeUnmount(() => {
 }
 
 .preview-stage {
-  padding: 20px 16px;
-  display: grid;
-  place-items: center;
-  text-align: center;
+  padding: 13px 14px;
+  min-height: 60px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
-.preview-label {
-  font-size: var(--wao-intro-text-md);
+.preview-chip {
+  padding: 4px 10px;
+  border-radius: var(--wao-intro-radius-pill);
+  border: 1px solid var(--wao-intro-border-strong);
+  background: var(--wao-intro-surface-2);
   color: var(--wao-intro-text);
+  font-size: var(--wao-intro-text-xs);
   font-family: var(--wao-font-mono);
+}
+
+.preview-chip-brand {
+  border-color: var(--wao-intro-brand-line);
+  background: var(--wao-intro-brand-soft);
+  color: var(--wao-intro-brand-text);
+  font-weight: 600;
 }
 
 .inspect-desc {

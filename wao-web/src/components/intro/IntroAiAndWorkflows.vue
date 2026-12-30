@@ -272,13 +272,6 @@ const currentWorkflow = computed(
                 <strong class="wf-metric-val">跨页置顶小窗 · 主动开关</strong>
               </div>
             </div>
-            <div class="quote-reply">
-              <div class="quote-bar">示例消息：已按方案评审同步更新三主题对比度自检清单</div>
-              <div class="quote-body">
-                <span>支持消息右键一键转待办、转小记、复制纯文本或派单给本机 Orca。</span>
-                <span class="mini-pill mini-pill-green">0 格式污染</span>
-              </div>
-            </div>
           </div>
 
           <!-- 2. Docs & Quick Notes -->
@@ -300,6 +293,13 @@ const currentWorkflow = computed(
               <div class="mini-card">
                 <span class="mini-pill mini-pill-teal">快捷小记秒记</span>
                 <p class="mini-card-text">零层级即开即写，离线本地落盘守护，随时一键升格为文档。</p>
+              </div>
+            </div>
+            <div class="quote-reply">
+              <div class="quote-bar">智能粘贴：已自动排版 Markdown 标题与任务清单</div>
+              <div class="quote-body">
+                <span>右下角保留 4 秒轻量撤销胶囊，表格内置 6 色柔底与长代码折叠。</span>
+                <span class="mini-pill mini-pill-green">改回纯文本</span>
               </div>
             </div>
           </div>
@@ -359,6 +359,23 @@ const currentWorkflow = computed(
                 自动保留结构化要点与原文逐字对照，支持极简三层左栏检索，并可一键转为可编辑知识库文档继续补充。
               </p>
             </div>
+            <div class="wf-telemetry">
+              <div class="wf-metric-box">
+                <span class="wf-metric-label wao-mono">SYNC ENGINE</span>
+                <strong class="wf-metric-val">本机微信输入法静默同步</strong>
+              </div>
+              <div class="wf-metric-box">
+                <span class="wf-metric-label wao-mono">OUTPUT</span>
+                <strong class="wf-metric-val">结构化摘要 + 原文一键入库</strong>
+              </div>
+            </div>
+            <div class="quote-reply">
+              <div class="quote-bar">分模块纪要：1. 体验优先级 · 2. 行动项拆解 · 3. 风险备忘</div>
+              <div class="quote-body">
+                <span>支持全局快捷键 ⌘⇧Y 随时呼出最新纪要，零切换路径。</span>
+                <span class="mini-pill mini-pill-brand">可转文档</span>
+              </div>
+            </div>
           </div>
 
           <!-- 5. Daily Todo & Rhythm -->
@@ -387,6 +404,16 @@ const currentWorkflow = computed(
                 <span class="scale-block">温和收尾 · 冥想与阅读</span>
               </div>
             </div>
+            <div class="wf-telemetry">
+              <div class="wf-metric-box">
+                <span class="wf-metric-label wao-mono">MORNING NUDGE</span>
+                <strong class="wf-metric-val">早间 12s 轻浮现 · 零抢焦</strong>
+              </div>
+              <div class="wf-metric-box">
+                <span class="wf-metric-label wao-mono">BACKLINK</span>
+                <strong class="wf-metric-val">待办一键跳回原聊天上下文</strong>
+              </div>
+            </div>
           </div>
 
           <!-- 6. WeRead Two-way Flywheel -->
@@ -413,6 +440,24 @@ const currentWorkflow = computed(
                 在 WAO 写完的长文、技术文档或 AI 录音纪要，可一键推送至微信读书书架，通勤路上用手机沉浸精读。
               </p>
             </div>
+            <div class="wf-telemetry">
+              <div class="wf-metric-box">
+                <span class="wf-metric-label wao-mono">HOME CAPSULE</span>
+                <strong class="wf-metric-val">本周阅读 6.4h · 实时微胶囊</strong>
+              </div>
+              <div class="wf-metric-box">
+                <span class="wf-metric-label wao-mono">TWO-WAY SYNC</span>
+                <strong class="wf-metric-val">划线转小记 / 待办 · 长文送读</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="wf-footer-bar" data-testid="workflow-footer-bar">
+            <span class="wf-footer-left">
+              <span class="wf-footer-dot" aria-hidden="true" />
+              <span>{{ currentWorkflow.footerHint }}</span>
+            </span>
+            <span class="wf-footer-kbd wao-mono">{{ currentWorkflow.footerShortcut }}</span>
           </div>
         </div>
       </div>
@@ -476,6 +521,48 @@ const currentWorkflow = computed(
 
 .workflow-stage .stage-content {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+}
+
+.wf-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: var(--wao-intro-radius-sm);
+  border: 1px solid var(--wao-intro-border);
+  background: var(--wao-intro-code-bg);
+  font-size: var(--wao-intro-text-xs);
+  color: var(--wao-intro-text-2);
+}
+
+.wf-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wf-footer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wao-intro-success);
+  flex-shrink: 0;
+}
+
+.wf-footer-kbd {
+  padding: 2px 7px;
+  border-radius: var(--wao-intro-radius-xs);
+  border: 1px solid var(--wao-intro-border-strong);
+  background: var(--wao-intro-surface-2);
+  color: var(--wao-intro-text);
+  font-size: var(--wao-intro-text-2xs);
 }
 
 .scene-list,
@@ -484,8 +571,7 @@ const currentWorkflow = computed(
   gap: 8px;
 }
 
-.selector-card,
-.workflow-btn {
+.selector-card {
   border: 1px solid var(--wao-intro-border);
   background: var(--wao-intro-surface);
   color: var(--wao-intro-text-2);
@@ -499,6 +585,25 @@ const currentWorkflow = computed(
   transition:
     border-color 0.16s ease,
     background-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
+}
+
+.workflow-btn {
+  border: 1px solid var(--wao-intro-border);
+  background: var(--wao-intro-surface);
+  color: var(--wao-intro-text-2);
+  border-radius: var(--wao-intro-radius-md);
+  padding: 10px 14px;
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  font-size: var(--wao-intro-text-sm);
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease,
     transform 0.16s ease;
 }
 
@@ -510,9 +615,9 @@ const currentWorkflow = computed(
 
 .selector-card.active,
 .workflow-btn.active {
-  border-color: var(--wao-intro-brand-line);
+  border-color: var(--wao-intro-selected-border);
   background: var(--wao-intro-surface-2);
-  box-shadow: var(--wao-intro-shadow-card);
+  box-shadow: var(--wao-intro-selected-shadow);
 }
 
 .selector-top,

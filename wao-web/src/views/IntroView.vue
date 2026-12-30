@@ -137,10 +137,12 @@ function isFaqOpen(id: string) {
           <span class="wao-mono">Web · macOS 桌面 · iOS 原生三端同源</span>
         </div>
 
-        <h1 class="hero-title">把沟通、思考、创作与 AI 队友，<br />融进同一个克制的空间</h1>
+        <h1 class="hero-title">
+          把沟通、思考、创作与 <span class="nowrap-phrase">AI&nbsp;队友，</span><br />融进同一个克制的空间
+        </h1>
 
         <p class="hero-lead">
-          WAO 是为个人与亲密小团队打造的 AI 原生 Life OS。
+          WAO 是为个人与亲密小团队打造的 AI 原生 <span class="nowrap-phrase">Life&nbsp;OS</span>。
           <br />
           从一条聊天消息出发，自然长出待办、飞书级文档、无框导图、录音纪要、书摘与 Orca 结单回执。
         </p>
@@ -550,7 +552,11 @@ function isFaqOpen(id: string) {
 /* Hero */
 .intro-hero {
   text-align: center;
-  padding: 48px 0 56px;
+  padding: 38px 0 54px;
+}
+
+.nowrap-phrase {
+  white-space: nowrap;
 }
 
 .hero-eyebrow {
@@ -708,6 +714,7 @@ function isFaqOpen(id: string) {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  text-wrap: pretty;
 }
 
 .cmp-mark {
@@ -934,12 +941,14 @@ function isFaqOpen(id: string) {
   }
 
   .intro-btn {
-    padding: 6px 11px;
+    min-height: 36px;
+    padding: 7px 14px;
     font-size: var(--wao-intro-text-xs);
   }
 
   .intro-btn-lg {
-    padding: 9px 16px;
+    min-height: 44px;
+    padding: 10px 18px;
     font-size: var(--wao-intro-text-sm);
   }
 
@@ -948,10 +957,13 @@ function isFaqOpen(id: string) {
   }
 
   .intro-hero {
-    padding: 40px 0 44px;
+    padding: 34px 0 44px;
   }
 
-  .hero-title br,
+  .hero-lead {
+    text-wrap: balance;
+  }
+
   .hero-lead br {
     display: none;
   }
@@ -980,6 +992,14 @@ function isFaqOpen(id: string) {
 
   .intro-footer-inner {
     padding: 18px 16px 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero-title {
+    font-size: var(--wao-intro-text-hero-mobile);
+    letter-spacing: -0.025em;
+    line-height: 1.24;
   }
 }
 </style>
