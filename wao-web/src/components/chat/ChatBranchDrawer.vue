@@ -18,6 +18,10 @@ const props = defineProps<{
   formatTime?: (iso: string) => string
   twinActionBusy?: boolean
   aiActionBusy?: boolean
+  isTodoConverted?: (seq: number) => boolean
+  isNoteConverted?: (seq: number) => boolean
+  isTodoBusy?: (seq: number) => boolean
+  isNoteBusy?: (seq: number) => boolean
 }>()
 
 const emit = defineEmits<{
@@ -28,6 +32,9 @@ const emit = defineEmits<{
   cancelAi: [ask: im.AiAsk]
   retryAi: [ask: im.AiAsk]
   saveNote: [message: im.Message]
+  toggleTodo: [message: im.Message]
+  seen: [rootSeq: number, latestSeq: number]
+  syncedMain: []
 }>()
 
 const store = useConversations()
@@ -47,6 +54,7 @@ const sending = ref(false)
 const sendError = ref('')
 const composing = ref(false)
 const autoContinueEnabled = ref(true)
+const alsoSendToMain = ref(false)
 
 const streamRef = ref<HTMLElement>()
 const inputRef = ref<HTMLTextAreaElement>()
@@ -182,8 +190,11 @@ async function loadThread(resetAutoDefault = false) {
     mergeAiAsks(page.aiAsks)
     if (resetAutoDefault) {
       autoContinueEnabled.value = true
+      alsoSendToMain.value = false
     }
     emit('summaryUpdated', props.rootSeq, summary.value)
+    const latestSeq = branchMessages.value.reduce((max, item) => Math.max(max, item.seq), props.rootSeq)
+    emit('seen', props.rootSeq, latestSeq)
     scrollToBottom()
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '分支消息加载失败，请重试'
@@ -225,6 +236,7 @@ function upsertBranchMessage(msg: im.Message, aiAsk?: im.AiAsk | null) {
     next.set(aiAsk.answerSeq, aiAsk)
     aiAskMap.value = next
   }
+  emit('seen', props.rootSeq, msg.seq)
 }
 
 async function sendReply() {
@@ -234,6 +246,7 @@ async function sendReply() {
   sendError.value = ''
   const nonce = `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
   const target = effectiveAutoTarget.value
+  const syncToMain = alsoSendToMain.value
   try {
     const seq = await im.send(props.roomId, {
       nonce,
@@ -241,8 +254,13 @@ async function sendReply() {
       threadRootSeq: props.rootSeq,
       autoContinueTarget: target,
       ...(target === 'twin' && boundTwinBotId.value ? { autoContinueTwinBotId: boundTwinBotId.value } : {}),
+      ...(syncToMain ? { alsoSendToMain: true } : {}),
     })
     draftText.value = ''
+    alsoSendToMain.value = false
+    if (syncToMain) {
+      emit('syncedMain')
+    }
     const selfName = props.people.find((p) => p.memberId === props.me)?.name || '我'
     if (!branchMessages.value.some((m) => m.seq === seq)) {
       upsertBranchMessage({
@@ -520,6 +538,39 @@ onBeforeUnmount(() => {
           <div v-else class="im-branch-bubble">
             {{ msg.body }}
           </div>
+          <div class="im-branch-msg-actions" role="group" aria-label="分支消息操作">
+            <button
+              type="button"
+              class="im-branch-act-btn"
+              :class="{ 'is-active': isTodoConverted ? isTodoConverted(msg.seq) : false }"
+              :aria-pressed="isTodoConverted ? isTodoConverted(msg.seq) : false"
+              :disabled="isTodoBusy ? isTodoBusy(msg.seq) : false"
+              data-testid="branch-msg-todo-btn"
+              @click="emit('toggleTodo', msg)"
+            >
+              <i
+                :class="isTodoConverted && isTodoConverted(msg.seq) ? 'ri-checkbox-circle-fill' : 'ri-checkbox-circle-line'"
+                aria-hidden="true"
+              />
+              <span>{{ isTodoConverted && isTodoConverted(msg.seq) ? '已转待办' : '转待办' }}</span>
+            </button>
+            <button
+              v-if="!isTwinMessage(msg) && !isAiMessage(msg)"
+              type="button"
+              class="im-branch-act-btn"
+              :class="{ 'is-active': isNoteConverted ? isNoteConverted(msg.seq) : false }"
+              :aria-pressed="isNoteConverted ? isNoteConverted(msg.seq) : false"
+              :disabled="isNoteBusy ? isNoteBusy(msg.seq) : false"
+              data-testid="branch-msg-note-btn"
+              @click="emit('saveNote', msg)"
+            >
+              <i
+                :class="isNoteConverted && isNoteConverted(msg.seq) ? 'ri-sticky-note-fill' : 'ri-sticky-note-line'"
+                aria-hidden="true"
+              />
+              <span>{{ isNoteConverted && isNoteConverted(msg.seq) ? '已转小记' : '转小记' }}</span>
+            </button>
+          </div>
         </template>
       </article>
       </div>
@@ -587,6 +638,19 @@ onBeforeUnmount(() => {
         >
           {{ sending ? '发送中' : '发送' }}
         </button>
+      </div>
+
+      <div class="im-branch-send-foot">
+        <label class="im-branch-sync-main" :class="{ 'is-checked': alsoSendToMain }">
+          <input
+            v-model="alsoSendToMain"
+            type="checkbox"
+            class="im-branch-sync-check"
+            data-testid="branch-also-send-main"
+            :disabled="sending"
+          />
+          <span>同时发送到主会话</span>
+        </label>
       </div>
     </footer>
   </aside>

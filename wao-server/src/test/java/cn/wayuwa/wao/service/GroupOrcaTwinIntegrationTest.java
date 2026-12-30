@@ -294,14 +294,15 @@ class GroupOrcaTwinIntegrationTest {
                 "娃弟·分身", null, null, "#2c8a5b", false, null,
                 "orca_twin", "bot_wadi_01", null, "all_members", null, false));
 
-        // 插入 8 条历史消息，验证最近上下文严格截断为 <= 6 条
+        // 插入 8 条历史消息，显式开启 includeRecentContext=true 时最近上下文严格硬夹紧为 <= 5 条
         for (int i = 1; i <= 8; i++) {
             conversationService.send("b", "g1", new Send("hist-msg-" + i, "历史背景消息 " + i, null), List.of());
         }
 
-        // 白名单成员 b @娃哥·分身 提问
+        // 白名单成员 b @娃哥·分身 提问（显式开启附带近 5 条上下文）
         long questionSeq = conversationService.send("b", "g1",
-                new Send("ask-bio-001", "@娃哥·分身 整理四位 AI 人物传记对比", null), List.of());
+                new Send("ask-bio-001", "@娃哥·分身 整理四位 AI 人物传记对比", null, null, null,
+                        null, null, null, null, true), List.of());
         Page queuedPage = conversationService.page("b", "g1", Long.MAX_VALUE, "");
         Message statusMsg = queuedPage.messages().get(queuedPage.messages().size() - 1);
         assertThat(statusMsg.replySeq()).isEqualTo(questionSeq);
@@ -317,9 +318,9 @@ class GroupOrcaTwinIntegrationTest {
         assertThat(claimed.groupMention().requesterName()).isEqualTo("娃弟");
         assertThat(claimed.groupMention().isOwner()).isFalse();
         assertThat(claimed.groupMention().visibility()).isEqualTo("group_public");
-        assertThat(claimed.groupMention().recentMessages()).hasSize(6);
-        assertThat(claimed.groupMention().recentMessages().get(0).body()).isEqualTo("历史背景消息 3");
-        assertThat(claimed.groupMention().recentMessages().get(5).body()).isEqualTo("历史背景消息 8");
+        assertThat(claimed.groupMention().recentMessages()).hasSize(5);
+        assertThat(claimed.groupMention().recentMessages().get(0).body()).isEqualTo("历史背景消息 4");
+        assertThat(claimed.groupMention().recentMessages().get(4).body()).isEqualTo("历史背景消息 8");
 
         // 原地气泡已更新为 running
         Page runningPage = conversationService.page("b", "g1", Long.MAX_VALUE, "");

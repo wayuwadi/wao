@@ -305,6 +305,8 @@ export interface Draft {
   threadRootSeq?: number
   autoContinueTarget?: AutoContinueTarget
   autoContinueTwinBotId?: string
+  alsoSendToMain?: boolean
+  includeRecentContext?: boolean
 }
 const path = '/api/conversations'
 export const NOT_MODIFIED = Symbol('not-modified')
@@ -647,6 +649,7 @@ export const askAi = (
     model?: string
     agent?: string
     threadRootSeq?: number
+    includeRecentContext?: boolean
   },
 ) => data<AskAiResponse>(http.post(path + '/' + id + '/messages/' + seq + '/ask-ai', input))
 export const retryAiAsk = (id: string, askId: string, input?: { model?: string; agent?: string }) =>
@@ -761,6 +764,8 @@ export function send(
   if (draft.threadRootSeq) form.append('threadRootSeq', String(draft.threadRootSeq))
   if (draft.autoContinueTarget) form.append('autoContinueTarget', draft.autoContinueTarget)
   if (draft.autoContinueTwinBotId) form.append('autoContinueTwinBotId', draft.autoContinueTwinBotId)
+  if (draft.alsoSendToMain) form.append('alsoSendToMain', 'true')
+  if (draft.includeRecentContext) form.append('includeRecentContext', 'true')
   draft.urgentRecipients?.forEach(member => form.append('urgentRecipients', member))
   list.forEach((file) => form.append('file', file))
   return data<number>(http.post(path + '/' + id + '/files', form, { timeout: 120000 }))

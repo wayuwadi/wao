@@ -42,7 +42,9 @@ const ui = useUiStore()
 const speech = useSpeechReaderStore()
 
 const searchQuery = ref('')
+const noteSearchQuery = ref('')
 const shelfFilter = ref<ShelfFilter>('all')
+const WEREAD_LAST_SHARE_ROOM_KEY = 'wao.weread.lastShareRoomId.v1'
 const selectedKind = ref<'book' | 'album'>('book')
 const selectedBookId = ref('')
 const selectedAlbumId = ref('')
@@ -258,6 +260,27 @@ const totalNotesInCurrentBook = computed(() =>
   (notesData.value?.chapters ?? []).reduce((sum, ch) => sum + ch.items.length, 0),
 )
 
+const filteredChapters = computed(() => {
+  const chapters = notesData.value?.chapters ?? []
+  const kw = noteSearchQuery.value.trim().toLowerCase()
+  if (!kw) return chapters
+  return chapters
+    .map(ch => {
+      const titleMatched = (ch.chapterTitle || '').toLowerCase().includes(kw)
+      if (titleMatched) return ch
+      const items = ch.items.filter(item =>
+        (item.markText || '').toLowerCase().includes(kw)
+        || (item.thoughtText || '').toLowerCase().includes(kw),
+      )
+      return items.length ? { ...ch, items } : null
+    })
+    .filter((ch): ch is NonNullable<typeof ch> => ch !== null)
+})
+
+const matchedNotesCount = computed(() =>
+  filteredChapters.value.reduce((sum, ch) => sum + ch.items.length, 0),
+)
+
 async function initLoad() {
   await weread.loadBinding()
   if (weread.bound) {
@@ -367,6 +390,7 @@ watch(
 watch(
   () => selectedBook.value?.bookId,
   bookId => {
+    noteSearchQuery.value = ''
     if (bookId && weread.bound) {
       void loadBookNotes(bookId, false)
     } else {
@@ -510,6 +534,79 @@ async function saveHighlightToNote(chapterTitle: string, item: WeReadNoteItem) {
   }
 }
 
+function buildStructuredNotesMarkdown(
+  bookTitle: string,
+  chapters: NonNullable<WeReadBookNotes['chapters']>,
+): string {
+  const lines: string[] = [`# 《${bookTitle}》书摘汇总`, '']
+  for (const ch of chapters) {
+    if (!ch.items.length) continue
+    if (ch.chapterTitle) {
+      lines.push(`## ${ch.chapterTitle}`, '')
+    }
+    for (const item of ch.items) {
+      const quote = item.markText?.trim()
+      const thought = item.thoughtText?.trim()
+      if (quote) lines.push(`> ${quote}`, '')
+      if (thought) lines.push(`想法：${thought}`, '')
+    }
+  }
+  lines.push(`——整理自微信读书《${bookTitle}》`)
+  return lines.join('\n').trim()
+}
+
+async function saveChapterNotesToNote(chapter: NonNullable<WeReadBookNotes['chapters']>[number]) {
+  const book = selectedBook.value
+  if (!book || !chapter.items.length) return
+  const key = `chapter:${chapter.chapterUid}`
+  if (actionBusyKey.value) return
+  actionBusyKey.value = key
+  try {
+    const content = buildStructuredNotesMarkdown(book.title, [chapter])
+    const title = chapter.chapterTitle
+      ? `书摘 · 《${book.title}》· ${chapter.chapterTitle}`
+      : `书摘 · 《${book.title}》`
+    const createdId = await data.addNote(content, title, undefined, undefined, ['阅读'])
+    if (createdId) {
+      toast(`已汇总本章 ${chapter.items.length} 条笔记存入小记`, 'ri-quill-pen-line')
+    } else {
+      toast('整章汇总存小记失败，请重试', 'ri-error-warning-line')
+    }
+  } catch {
+    toast('整章汇总存小记失败，请重试', 'ri-error-warning-line')
+  } finally {
+    if (actionBusyKey.value === key) actionBusyKey.value = ''
+  }
+}
+
+async function saveWholeBookNotesToNote() {
+  const book = selectedBook.value
+  const chapters = notesData.value?.chapters ?? []
+  if (!book || !chapters.length || totalNotesInCurrentBook.value === 0) return
+  const key = `book:${book.bookId}`
+  if (actionBusyKey.value) return
+  actionBusyKey.value = key
+  try {
+    const content = buildStructuredNotesMarkdown(book.title, chapters)
+    const createdId = await data.addNote(
+      content,
+      `全书书摘 · 《${book.title}》`,
+      undefined,
+      undefined,
+      ['阅读'],
+    )
+    if (createdId) {
+      toast(`已汇总全书 ${totalNotesInCurrentBook.value} 条笔记存入小记`, 'ri-quill-pen-line')
+    } else {
+      toast('全书汇总存小记失败，请重试', 'ri-error-warning-line')
+    }
+  } catch {
+    toast('全书汇总存小记失败，请重试', 'ri-error-warning-line')
+  } finally {
+    if (actionBusyKey.value === key) actionBusyKey.value = ''
+  }
+}
+
 async function convertHighlightToTodo(chapterTitle: string, item: WeReadNoteItem) {
   const book = selectedBook.value
   if (!book) return
@@ -574,7 +671,14 @@ async function openShareQuoteDialog(chapterTitle: string, item: WeReadNoteItem) 
         kind: room.direct ? '私聊' : '群聊',
       }))
     shareRooms.value = list
-    shareSelectedRoomId.value = list[0]?.id ?? ''
+    let remembered = ''
+    try {
+      remembered = window.localStorage?.getItem(WEREAD_LAST_SHARE_ROOM_KEY) || ''
+    } catch {
+      remembered = ''
+    }
+    const matchedRemembered = remembered && list.some(r => r.id === remembered)
+    shareSelectedRoomId.value = matchedRemembered ? remembered : (list[0]?.id ?? '')
   } catch {
     shareRooms.value = []
     shareSelectedRoomId.value = ''
@@ -595,6 +699,11 @@ async function submitShareQuote() {
       quote: shareTarget.value.quote,
       thought: shareThoughtDraft.value.trim() || undefined,
     })
+    try {
+      window.localStorage?.setItem(WEREAD_LAST_SHARE_ROOM_KEY, shareSelectedRoomId.value)
+    } catch {
+      /* ignore */
+    }
     shareDialogOpen.value = false
     toast('已发送书摘金句卡到聊天', 'ri-chat-forward-line')
   } catch (cause) {
@@ -990,6 +1099,17 @@ function bookInitials(title: string): string {
                 <i class="ri-smartphone-line" aria-hidden="true" />
                 <span>手机 AI 朗读</span>
               </button>
+              <button
+                type="button"
+                class="relay-link-btn"
+                :disabled="totalNotesInCurrentBook === 0 || actionBusyKey === `book:${selectedBook.bookId}`"
+                title="将本书全部划线与想法汇总为 1 条结构化 Markdown 小记"
+                data-testid="weread-save-book-notes-btn"
+                @click="saveWholeBookNotesToNote"
+              >
+                <i class="ri-quill-pen-line" aria-hidden="true" />
+                <span>全书存小记</span>
+              </button>
               <WaoButton
                 variant="secondary"
                 size="small"
@@ -1013,8 +1133,55 @@ function bookInitials(title: string): string {
             description="在微信读书中对喜欢的内容划线或写下想法，点击右上角「刷新划线」即可同步到这里。"
           />
           <div v-else class="chapters-stream">
-            <section v-for="chapter in notesData.chapters" :key="chapter.chapterUid" class="chapter-group">
-              <h3 class="chapter-title">{{ chapter.chapterTitle }}</h3>
+            <div class="notes-search-bar" data-testid="weread-note-search-bar">
+              <label class="notes-search-field">
+                <i class="ri-search-line" aria-hidden="true" />
+                <input
+                  v-model="noteSearchQuery"
+                  type="search"
+                  placeholder="搜索本书划线正文、想法或章节名…"
+                  aria-label="搜索本书笔记"
+                  data-testid="weread-note-search-input"
+                />
+              </label>
+              <span
+                v-if="noteSearchQuery.trim()"
+                class="notes-search-count wao-tabular"
+                data-testid="weread-note-search-count"
+              >
+                命中 {{ matchedNotesCount }} / {{ totalNotesInCurrentBook }} 条
+              </span>
+              <button
+                v-if="noteSearchQuery.trim()"
+                type="button"
+                class="notes-search-clear"
+                data-testid="weread-note-search-clear"
+                @click="noteSearchQuery = ''"
+              >
+                清空
+              </button>
+            </div>
+
+            <div v-if="noteSearchQuery.trim() && !filteredChapters.length" class="notes-search-empty">
+              <span>未找到包含「{{ noteSearchQuery.trim() }}」的划线或想法</span>
+              <button type="button" class="notes-search-clear" @click="noteSearchQuery = ''">清空搜索</button>
+            </div>
+
+            <section v-for="chapter in filteredChapters" :key="chapter.chapterUid" class="chapter-group">
+              <div class="chapter-head">
+                <h3 class="chapter-title">{{ chapter.chapterTitle }}</h3>
+                <button
+                  type="button"
+                  class="chapter-save-btn"
+                  :disabled="actionBusyKey === `chapter:${chapter.chapterUid}`"
+                  :title="`将《${chapter.chapterTitle}》的 ${chapter.items.length} 条笔记汇总存为 1 条小记`"
+                  data-testid="weread-save-chapter-notes-btn"
+                  @click="saveChapterNotesToNote(chapter)"
+                >
+                  <i class="ri-quill-pen-line" aria-hidden="true" />
+                  <span>整章存小记</span>
+                </button>
+              </div>
               <article
                 v-for="item in chapter.items"
                 :key="item.id"
@@ -1719,9 +1886,90 @@ function bookInitials(title: string): string {
   gap: var(--wao-space-3);
 }
 
+.notes-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-card);
+}
+
+.notes-search-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wao-text-3);
+}
+
+.notes-search-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-help);
+}
+
+.notes-search-field input:focus {
+  outline: none;
+}
+
+.notes-search-count {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-weread-accent-soft);
+  color: var(--wao-weread-accent);
+  font-size: var(--wao-font-caption);
+  font-weight: 600;
+}
+
+.notes-search-clear {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-2);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+
+.notes-search-clear:hover {
+  border-color: var(--wao-weread-accent-line);
+  color: var(--wao-weread-accent);
+}
+
+.notes-search-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: var(--wao-space-3);
+  border: 1px dashed var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-help);
+}
+
 .chapter-group {
   display: grid;
   gap: 10px;
+}
+
+.chapter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--wao-divider);
 }
 
 .chapter-title {
@@ -1729,8 +1977,33 @@ function bookInitials(title: string): string {
   font-size: var(--wao-font-help);
   font-weight: 600;
   color: var(--wao-text-3);
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--wao-divider);
+  min-width: 0;
+}
+
+.chapter-save-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-sub);
+  color: var(--wao-text-3);
+  font: inherit;
+  font-size: var(--wao-font-caption);
+  cursor: pointer;
+}
+
+.chapter-save-btn:hover:not(:disabled) {
+  border-color: var(--wao-weread-accent-line);
+  background: var(--wao-weread-accent-soft);
+  color: var(--wao-weread-accent);
+}
+
+.chapter-save-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .note-card {

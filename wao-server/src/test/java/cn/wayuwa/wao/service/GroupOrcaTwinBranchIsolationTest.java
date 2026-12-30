@@ -41,7 +41,7 @@ class GroupOrcaTwinBranchIsolationTest {
     }
 
     @Test
-    void branchDispatchNeverCallsSelectRecentGroupContextAndAssemblesPureOrder() {
+    void branchDispatchNeverCallsSelectRecentGroupContextEvenWhenIncludeRecentContextTrue() {
         LocalDateTime now = LocalDateTime.now();
         // 原提问 Q (seq=2), 分身首答卡 R (seq=3, replySeq=2), 主聊闲聊 (seq=4,5 绝不加载),
         // 分支追问 1 (seq=6), 分支回复 1 (seq=7), 分支追问 2 触发消息 (seq=8)
@@ -63,11 +63,11 @@ class GroupOrcaTwinBranchIsolationTest {
                 now.plusMinutes(30), now, now, null,
                 GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION, "chat-prev", null,
                 "twin1", "owner", 9L,
-                "{\"kind\":\"orca_twin\",\"threadRootSeq\":3,\"autoFollowup\":true}");
+                "{\"kind\":\"orca_twin\",\"threadRootSeq\":3,\"autoFollowup\":true,\"includeRecentContext\":true}");
 
         GroupMentionContextDto ctx = service.buildClaimedContext(dispatch, List.of(8L));
 
-        // 核心铁律断言：绝对不能调用主聊上下文查询 selectRecentGroupContext！
+        // 核心铁律断言：分支内即使 includeRecentContext=true 也绝对不能调用 selectRecentGroupContext！
         verify(relayMapper, never()).selectRecentGroupContext(any(), any(), anyLong());
         verify(relayMapper).selectThreadContextMessages(eq("room1"), eq("owner"), eq(3L), eq(8L), anyInt());
 
@@ -77,11 +77,9 @@ class GroupOrcaTwinBranchIsolationTest {
     }
 
     @Test
-    void mainChatDispatchStillUsesSelectRecentGroupContext() {
+    void mainChatDispatchDefaultsToZeroRecentContextWhenSwitchOff() {
         LocalDateTime now = LocalDateTime.now();
-        MessageRow mainMsg = msg(4L, "peer", "娃弟", "中午吃啥", null, now);
         when(conversations.messageThreadRootSeq("room1", 5L)).thenReturn(null);
-        when(relayMapper.selectRecentGroupContext("room1", "owner", 5L)).thenReturn(List.of(mainMsg));
 
         DispatchRow dispatch = new DispatchRow(
                 "d2", "owner", "gm_2", "mac1", "mac1", "orca-bot-1", "娃哥（分身）",
@@ -94,9 +92,42 @@ class GroupOrcaTwinBranchIsolationTest {
 
         GroupMentionContextDto ctx = service.buildClaimedContext(dispatch, List.of(5L));
 
-        verify(relayMapper).selectRecentGroupContext("room1", "owner", 5L);
+        verify(relayMapper, never()).selectRecentGroupContext(any(), any(), anyLong());
         verify(relayMapper, never()).selectThreadContextMessages(any(), any(), anyLong(), anyLong(), anyInt());
-        assertThat(ctx.recentMessages()).extracting(m -> m.seq()).containsExactly(4L);
+        assertThat(ctx.recentMessages()).isEmpty();
+    }
+
+    @Test
+    void mainChatDispatchWithIncludeRecentContextTrueHardClampsToFive() {
+        LocalDateTime now = LocalDateTime.now();
+        // SQL returns DESC order (seq 8 down to seq 1)
+        List<MessageRow> rawDesc = List.of(
+                msg(8L, "peer", "娃弟", "消息 8", null, now),
+                msg(7L, "peer", "娃弟", "消息 7", null, now),
+                msg(6L, "peer", "娃弟", "消息 6", null, now),
+                msg(5L, "peer", "娃弟", "消息 5", null, now),
+                msg(4L, "peer", "娃弟", "消息 4", null, now),
+                msg(3L, "peer", "娃弟", "消息 3", null, now),
+                msg(2L, "peer", "娃弟", "消息 2", null, now),
+                msg(1L, "peer", "娃弟", "消息 1", null, now));
+        when(conversations.messageThreadRootSeq("room1", 9L)).thenReturn(null);
+        when(relayMapper.selectRecentGroupContext("room1", "owner", 9L)).thenReturn(rawDesc);
+
+        DispatchRow dispatch = new DispatchRow(
+                "d2-ctx", "owner", "gm_2_ctx", "mac1", "mac1", "orca-bot-1", "娃哥（分身）",
+                "group_mention", "room1", "[9]", true, null, "guardrail",
+                "running", "lease", now.plusMinutes(10), 1, 1, null, null,
+                now.plusMinutes(30), now, now, null,
+                GroupOrcaTwinService.DISPATCH_KIND_GROUP_MENTION, null, null,
+                "twin1", "owner", 10L,
+                "{\"kind\":\"orca_twin\",\"autoFollowup\":false,\"includeRecentContext\":true}");
+
+        GroupMentionContextDto ctx = service.buildClaimedContext(dispatch, List.of(9L));
+
+        verify(relayMapper).selectRecentGroupContext("room1", "owner", 9L);
+        verify(relayMapper, never()).selectThreadContextMessages(any(), any(), anyLong(), anyLong(), anyInt());
+        assertThat(ctx.recentMessages()).hasSize(5);
+        assertThat(ctx.recentMessages()).extracting(m -> m.seq()).containsExactly(4L, 5L, 6L, 7L, 8L);
     }
 
     @Test
