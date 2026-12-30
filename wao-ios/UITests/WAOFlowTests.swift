@@ -2126,5 +2126,63 @@ final class WAOFlowTests: XCTestCase {
         saveShot("04-quick-add-nlp-highlight.png")
         nApp.terminate()
     }
+
+    func testAppIconPresetsInSettings() {
+        let shotDir = ProcessInfo.processInfo.environment["WAO_APP_ICON_SHOT_DIR"] ?? ""
+        func saveShot(_ filename: String) {
+            snapshot(filename)
+            guard !shotDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: shotDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let png = XCUIScreen.main.screenshot().pngRepresentation
+            try? png.write(to: dirURL.appendingPathComponent(filename))
+        }
+
+        let app = launch(account: fixtureAccount + "-app-icon")
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        tap(app.tabBars.buttons["设置"])
+        XCTAssertTrue(app.staticTexts["阿林"].waitForExistence(timeout: 6))
+
+        let classic = app.buttons["appIconPreset-classic"]
+        let indigo = app.buttons["appIconPreset-indigo"]
+        let obsidian = app.buttons["appIconPreset-obsidian"]
+        let aurora = app.buttons["appIconPreset-aurora"]
+        let ink = app.buttons["appIconPreset-ink"]
+
+        XCTAssertTrue(classic.waitForExistence(timeout: 6))
+        XCTAssertTrue(indigo.exists)
+        XCTAssertTrue(obsidian.exists)
+        XCTAssertTrue(aurora.exists)
+        XCTAssertTrue(ink.exists)
+        XCTAssertTrue(classic.isSelected)
+        XCTAssertFalse(app.buttons["resetAppIconToClassic"].exists)
+        XCTAssertEqual(app.tabBars.buttons.count, 5)
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("01-settings-app-icon-classic.png")
+
+        // Switch to 品牌蓝 (indigo)
+        tap(indigo)
+        XCTAssertTrue(app.buttons["resetAppIconToClassic"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["appIconStatusMessage"].waitForExistence(timeout: 5))
+        XCTAssertTrue(indigo.isSelected)
+        XCTAssertFalse(classic.isSelected)
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("02-settings-app-icon-indigo-selected.png")
+
+        // Switch to 夜幕 (obsidian)
+        tap(obsidian)
+        let obsidianStatus = NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "appIconStatusMessage", "夜幕")
+        XCTAssertTrue(app.staticTexts.matching(obsidianStatus).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(obsidian.isSelected)
+        XCTAssertTrue(app.buttons["resetAppIconToClassic"].exists)
+        Thread.sleep(forTimeInterval: 0.4)
+        saveShot("03-settings-app-icon-obsidian-selected.png")
+
+        // Reset back to 经典 (classic)
+        tap(app.buttons["resetAppIconToClassic"])
+        XCTAssertTrue(app.buttons["resetAppIconToClassic"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(classic.isSelected)
+        app.terminate()
+    }
 }
 #endif
