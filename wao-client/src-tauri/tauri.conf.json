@@ -33,7 +33,7 @@
         "lookup",
         "orca-picker"
       ],
-      "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost https://wao.wayuwa.cn wss://wao.wayuwa.cn wss://*.livekit.cloud; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'none'"
+      "csp": "default-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost https://wao.wayuwa.cn wss://wao.wayuwa.cn wss://*.livekit.cloud wss://windows2.wayuwa.cn:7443; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'none'"
     }
   },
   "bundle": {
