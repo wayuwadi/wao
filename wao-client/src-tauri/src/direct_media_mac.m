@@ -1,3 +1,5 @@
+#import "direct_media_overlay_mac.h"
+
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <Cocoa/Cocoa.h>
@@ -222,6 +224,7 @@ char *wao_direct_media_get_capabilities(void) {
     return wao_dm_json_strdup(@{
       @"nativeScreenCapture" : @(nativeScreenCapture),
       @"nativeWindowFullscreen" : @YES,
+      @"nativeShareBorder" : @YES,
       @"cameraPermission" : cameraPermission,
       @"microphonePermission" : microphonePermission,
       @"screenPermission" : screenPermission,
@@ -805,6 +808,8 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, strong) id stateLock;
 @property(nonatomic, strong, nullable) SCStream *activeStream;
 @property(nonatomic, copy, nullable) NSString *activeCaptureId;
+@property(nonatomic, assign) int activeSourceKind;
+@property(nonatomic, assign) CGDirectDisplayID activeDisplayId;
 @property(nonatomic, assign) WaoDirectMediaFrameCallback frameCallback;
 @property(nonatomic, assign) WaoDirectMediaStreamStoppedCallback stoppedCallback;
 @property(nonatomic, strong, nullable) dispatch_semaphore_t firstFrameSem;
@@ -846,22 +851,152 @@ API_AVAILABLE(macos(12.3))
   }
 }
 
+- (SCShareableContent * _Nullable)fetchShareableContentWithError:(NSError ** _Nullable)outError {
+  __block SCShareableContent *content = nil;
+  __block NSError *fetchError = nil;
+  dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
+  [SCShareableContent
+      getShareableContentExcludingDesktopWindows:YES
+                             onScreenWindowsOnly:YES
+                               completionHandler:^(SCShareableContent *sc, NSError *err) {
+                                 content = sc;
+                                 fetchError = err;
+                                 dispatch_semaphore_signal(contentSem);
+                               }];
+  if (dispatch_semaphore_wait(contentSem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC)) != 0) {
+    if (outError) *outError = fetchError;
+    return nil;
+  }
+  if (outError) *outError = fetchError;
+  return content;
+}
+
+- (SCContentFilter * _Nullable)buildDisplayFilterForDisplayId:(CGDirectDisplayID)displayId
+                                               requiredWinNum:(int64_t)requiredWinNum
+                                             outTargetDisplay:(SCDisplay * _Nullable * _Nullable)outDisplay
+                                                     outError:(NSError ** _Nullable)outError {
+  int64_t excludedIds[8] = {0};
+  size_t excludedCount = wao_dm_overlay_get_excluded_window_numbers(excludedIds, 8);
+  if (requiredWinNum > 0) {
+    BOOL present = NO;
+    for (size_t i = 0; i < excludedCount; i++) {
+      if (excludedIds[i] == requiredWinNum) {
+        present = YES;
+        break;
+      }
+    }
+    if (!present && excludedCount < 8) {
+      excludedIds[excludedCount++] = requiredWinNum;
+    }
+  }
+
+  SCDisplay *targetDisplay = nil;
+  NSMutableArray<SCWindow *> *excludedWindows = [NSMutableArray array];
+  NSError *lastError = nil;
+  int maxAttempts = excludedCount > 0 ? 5 : 1;
+
+  for (int attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      [NSThread sleepForTimeInterval:0.045];
+    }
+    SCShareableContent *content = [self fetchShareableContentWithError:&lastError];
+    if (!content) {
+      break;
+    }
+    targetDisplay = nil;
+    for (SCDisplay *d in content.displays) {
+      if (d.displayID == displayId) {
+        targetDisplay = d;
+        break;
+      }
+    }
+    if (!targetDisplay) {
+      break;
+    }
+    [excludedWindows removeAllObjects];
+    size_t matchedCount = 0;
+    for (SCWindow *win in content.windows) {
+      int64_t wid = (int64_t)win.windowID;
+      for (size_t i = 0; i < excludedCount; i++) {
+        if (excludedIds[i] > 0 && wid == excludedIds[i]) {
+          [excludedWindows addObject:win];
+          matchedCount++;
+          break;
+        }
+      }
+    }
+    if (excludedCount == 0 || matchedCount >= excludedCount) {
+      break;
+    }
+  }
+
+  if (outError) *outError = lastError;
+  if (!targetDisplay) {
+    return nil;
+  }
+  if (outDisplay) *outDisplay = targetDisplay;
+  return [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:excludedWindows];
+}
+
+- (void)updateExcludedWindowsAsync {
+  SCStream *stream = nil;
+  CGDirectDisplayID displayId = 0;
+  @synchronized(self.stateLock) {
+    if (self.activeStream && self.activeSourceKind == 0 && self.activeDisplayId != 0) {
+      stream = self.activeStream;
+      displayId = self.activeDisplayId;
+    }
+  }
+  if (!stream || displayId == 0) {
+    return;
+  }
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    @autoreleasepool {
+      SCContentFilter *filter = [self buildDisplayFilterForDisplayId:displayId
+                                                      requiredWinNum:0
+                                                    outTargetDisplay:NULL
+                                                            outError:NULL];
+      if (!filter) {
+        return;
+      }
+      @synchronized(self.stateLock) {
+        if (self.activeStream != stream) {
+          return;
+        }
+      }
+      [stream updateContentFilter:filter
+                completionHandler:^(NSError * _Nullable error) {
+                  (void)error;
+                }];
+    }
+  });
+}
+
 - (int)stopCaptureMatchingId:(NSString * _Nullable)captureId {
   SCStream *streamToStop = nil;
+  BOOL shouldHideBorder = NO;
   @synchronized(self.stateLock) {
     if (!self.activeStream) {
       [self signalFirstFrameWaiterLocked];
-      return 1;
-    }
-    if (captureId.length > 0 && ![self.activeCaptureId isEqualToString:captureId]) {
+      shouldHideBorder = !captureId.length;
+    } else if (captureId.length > 0 && ![self.activeCaptureId isEqualToString:captureId]) {
       return 0;
+    } else {
+      streamToStop = self.activeStream;
+      self.activeStream = nil;
+      self.activeCaptureId = nil;
+      self.activeSourceKind = -1;
+      self.activeDisplayId = 0;
+      self.frameCallback = NULL;
+      self.stoppedCallback = NULL;
+      shouldHideBorder = YES;
+      [self signalFirstFrameWaiterLocked];
     }
-    streamToStop = self.activeStream;
-    self.activeStream = nil;
-    self.activeCaptureId = nil;
-    self.frameCallback = NULL;
-    self.stoppedCallback = NULL;
-    [self signalFirstFrameWaiterLocked];
+  }
+
+  // Always dismiss the green border synchronously with SCStream teardown (outside stateLock).
+  if (shouldHideBorder) {
+    wao_dm_border_hide();
   }
 
   if (streamToStop) {
@@ -899,48 +1034,45 @@ API_AVAILABLE(macos(12.3))
   // Always tear down any previous capture completely before starting the new stream.
   [self stopCaptureMatchingId:nil];
 
-  __block SCShareableContent *content = nil;
-  __block NSError *fetchError = nil;
-  dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
-  [SCShareableContent
-      getShareableContentExcludingDesktopWindows:YES
-                             onScreenWindowsOnly:YES
-                               completionHandler:^(SCShareableContent *sc, NSError *err) {
-                                 content = sc;
-                                 fetchError = err;
-                                 dispatch_semaphore_signal(contentSem);
-                               }];
-  if (dispatch_semaphore_wait(contentSem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC)) != 0 ||
-      !content) {
-    if (outError) {
-      *outError = wao_dm_strdup_nsstring(fetchError.localizedDescription ?: @"无法读取可共享源");
-    }
-    return -3;
-  }
-
   NSDictionary<NSNumber *, NSDictionary *> *screenMeta = wao_dm_screen_metadata_by_display_id();
   SCContentFilter *filter = nil;
   double naturalW = 0.0;
   double naturalH = 0.0;
+  CGDirectDisplayID activeDisplayId = 0;
 
   if (sourceKind == 0) {
+    CGDirectDisplayID displayId = (CGDirectDisplayID)numericId;
+    // Order the green border before resolving SCShareableContent so its windowNumber
+    // is registered and excluded from SCContentFilter (zero border leak into stream).
+    int64_t borderWinNum = wao_dm_border_show_display(displayId);
     SCDisplay *targetDisplay = nil;
-    for (SCDisplay *d in content.displays) {
-      if (d.displayID == numericId) {
-        targetDisplay = d;
-        break;
+    NSError *filterErr = nil;
+    filter = [self buildDisplayFilterForDisplayId:displayId
+                                   requiredWinNum:borderWinNum
+                                 outTargetDisplay:&targetDisplay
+                                         outError:&filterErr];
+    if (!filter || !targetDisplay) {
+      wao_dm_border_hide();
+      if (outError) {
+        *outError = wao_dm_strdup_nsstring(
+            filterErr.localizedDescription ?: @"指定的显示器不存在或已断开");
       }
-    }
-    if (!targetDisplay) {
-      if (outError) *outError = wao_dm_strdup_nsstring(@"指定的显示器不存在或已断开");
       return -4;
     }
+    activeDisplayId = displayId;
     double scale = [screenMeta[@(numericId)][@"scale"] doubleValue];
     if (!(scale > 0.0)) scale = 1.0;
     naturalW = (double)targetDisplay.width * scale;
     naturalH = (double)targetDisplay.height * scale;
-    filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
   } else if (sourceKind == 1) {
+    NSError *fetchError = nil;
+    SCShareableContent *content = [self fetchShareableContentWithError:&fetchError];
+    if (!content) {
+      if (outError) {
+        *outError = wao_dm_strdup_nsstring(fetchError.localizedDescription ?: @"无法读取可共享源");
+      }
+      return -3;
+    }
     SCWindow *targetWin = nil;
     for (SCWindow *w in content.windows) {
       if (w.windowID == numericId) {
@@ -956,6 +1088,7 @@ API_AVAILABLE(macos(12.3))
     naturalW = targetWin.frame.size.width * scale;
     naturalH = targetWin.frame.size.height * scale;
     filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:targetWin];
+    wao_dm_border_show_window(targetWin.windowID, targetWin.frame);
   } else {
     if (outError) *outError = wao_dm_strdup_nsstring(@"不支持的共享源类型");
     return -1;
@@ -980,6 +1113,7 @@ API_AVAILABLE(macos(12.3))
 
   SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
   if (!stream) {
+    wao_dm_border_hide();
     if (outError) *outError = wao_dm_strdup_nsstring(@"创建原生录屏流失败");
     return -5;
   }
@@ -990,6 +1124,7 @@ API_AVAILABLE(macos(12.3))
                     sampleHandlerQueue:self.frameQueue
                                  error:&addErr];
   if (!added) {
+    wao_dm_border_hide();
     if (outError) {
       *outError = wao_dm_strdup_nsstring(addErr.localizedDescription ?: @"挂载录屏帧输出失败");
     }
@@ -1003,6 +1138,8 @@ API_AVAILABLE(macos(12.3))
     atomic_store(&_encodeFailCount, 0);
     self.activeStream = stream;
     self.activeCaptureId = [captureId copy];
+    self.activeSourceKind = sourceKind;
+    self.activeDisplayId = activeDisplayId;
     self.frameCallback = onFrame;
     self.stoppedCallback = onStopped;
     self.firstFrameSem = firstFrameSem;
@@ -1170,10 +1307,13 @@ API_AVAILABLE(macos(12.3))
     self.pendingStartError = errMsg;
     self.activeStream = nil;
     self.activeCaptureId = nil;
+    self.activeSourceKind = -1;
+    self.activeDisplayId = 0;
     self.frameCallback = NULL;
     self.stoppedCallback = NULL;
     [self signalFirstFrameWaiterLocked];
   }
+  wao_dm_border_hide();
   [stream removeStreamOutput:self type:SCStreamOutputTypeScreen error:nil];
 
   if (stoppedCb && captureId.length > 0) {
@@ -1238,7 +1378,17 @@ int wao_direct_media_stop_capture(const char *capture_id) {
       NSString *capId = (capture_id && capture_id[0]) ? [NSString stringWithUTF8String:capture_id] : nil;
       return [[WaoDirectMediaStreamController shared] stopCaptureMatchingId:capId];
     }
+    wao_dm_border_hide();
     return 1;
+  }
+}
+
+void wao_direct_media_update_excluded_windows(void) {
+  @autoreleasepool {
+    if (@available(macOS 12.3, *)) {
+      if ([SCShareableContent class] == Nil) return;
+      [[WaoDirectMediaStreamController shared] updateExcludedWindowsAsync];
+    }
   }
 }
 
@@ -1266,8 +1416,9 @@ int wao_direct_media_stop_capture(const char *capture_id) {
 }
 
 - (void)handleHardStopWithCode:(int)code {
-  // Immediately terminate any active SCStream natively without waiting on JS.
+  // Immediately terminate any active SCStream and share border natively without waiting on JS.
   wao_direct_media_stop_capture(NULL);
+  wao_dm_border_hide();
   WaoDirectMediaLifecycleCallback cb = self.callback;
   if (cb) {
     cb(code);

@@ -21,6 +21,7 @@ export type DirectMediaSystemStopReason = 'sleep' | 'lock' | 'window-close' | 'l
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean
   nativeWindowFullscreen?: boolean
+  nativeShareBorder?: boolean
   cameraPermission?: string
   /** Mac PR #359 起提供：granted / denied / prompt / restricted。 */
   microphonePermission?: string

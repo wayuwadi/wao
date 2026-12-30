@@ -32,6 +32,9 @@ export async function readDirectMediaCapabilities(): Promise<DirectMediaCapabili
       ...(typeof caps?.nativeWindowFullscreen === 'boolean'
         ? { nativeWindowFullscreen: caps.nativeWindowFullscreen }
         : {}),
+      ...(typeof caps?.nativeShareBorder === 'boolean'
+        ? { nativeShareBorder: caps.nativeShareBorder }
+        : {}),
       ...(caps?.cameraPermission ? { cameraPermission: caps.cameraPermission } : {}),
       ...(caps?.microphonePermission ? { microphonePermission: caps.microphonePermission } : {}),
       ...(caps?.screenPermission ? { screenPermission: caps.screenPermission } : {}),

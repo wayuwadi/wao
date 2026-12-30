@@ -395,6 +395,8 @@ pub struct DirectMediaCapabilities {
     pub native_screen_capture: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_window_fullscreen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_share_border: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_permission: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1062,6 +1064,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
         DirectMediaCapabilities {
             native_screen_capture: false,
             native_window_fullscreen: Some(true),
+            native_share_border: Some(true),
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1072,6 +1075,7 @@ pub fn get_capabilities_native() -> DirectMediaCapabilities {
         DirectMediaCapabilities {
             native_screen_capture: false,
             native_window_fullscreen: Some(false),
+            native_share_border: Some(false),
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1166,6 +1170,7 @@ pub fn direct_media_capabilities(
         return Ok(DirectMediaCapabilities {
             native_screen_capture: false,
             native_window_fullscreen: None,
+            native_share_border: None,
             camera_permission: None,
             microphone_permission: None,
             screen_permission: None,
@@ -1818,5 +1823,30 @@ mod tests {
         assert!(tracker.enter("chat-1", false));
         tracker.clear("chat-1");
         assert!(!tracker.exit("chat-1"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn overlay_excluded_window_registry_tracks_and_clears_pip_window_number() {
+        extern "C" {
+            fn wao_dm_overlay_set_pip_window_number(window_number: i64);
+            fn wao_dm_overlay_get_excluded_window_numbers(
+                out_numbers: *mut i64,
+                max_count: usize,
+            ) -> usize;
+        }
+        unsafe {
+            wao_dm_overlay_set_pip_window_number(0);
+            let mut buf = [0i64; 4];
+            assert_eq!(wao_dm_overlay_get_excluded_window_numbers(buf.as_mut_ptr(), 4), 0);
+
+            wao_dm_overlay_set_pip_window_number(98765);
+            let count = wao_dm_overlay_get_excluded_window_numbers(buf.as_mut_ptr(), 4);
+            assert_eq!(count, 1);
+            assert_eq!(buf[0], 98765);
+
+            wao_dm_overlay_set_pip_window_number(0);
+            assert_eq!(wao_dm_overlay_get_excluded_window_numbers(buf.as_mut_ptr(), 4), 0);
+        }
     }
 }

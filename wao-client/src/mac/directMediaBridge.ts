@@ -7,6 +7,7 @@ export type DirectMediaSourceKind = "display" | "window";
 export interface DirectMediaCapabilities {
   nativeScreenCapture: boolean;
   nativeWindowFullscreen?: boolean;
+  nativeShareBorder?: boolean;
   cameraPermission?: string;
   microphonePermission?: string;
   screenPermission?: string;
@@ -180,6 +181,9 @@ function normalizeCapabilities(raw: unknown): DirectMediaCapabilities {
   };
   if (typeof obj.nativeWindowFullscreen === "boolean") {
     out.nativeWindowFullscreen = obj.nativeWindowFullscreen;
+  }
+  if (typeof obj.nativeShareBorder === "boolean") {
+    out.nativeShareBorder = obj.nativeShareBorder;
   }
   if (typeof obj.cameraPermission === "string" && obj.cameraPermission) {
     out.cameraPermission = obj.cameraPermission;
