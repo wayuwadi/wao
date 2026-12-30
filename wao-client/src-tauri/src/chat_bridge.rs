@@ -376,7 +376,7 @@ fn handle_bridge_action(
             return json_reply(200, json!({ "code": 0, "data": super::link_preview::fetch_head(raw) }));
         }
         let Some(url) = external_link(raw) else {
-            return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
+            return text_reply(400, "仅支持 HTTP、HTTPS 或 weread:// 链接");
         };
         return match app.opener().open_url(url.as_str(), None::<&str>) {
             Ok(()) => json_reply(200, json!({ "code": 0, "data": true })),
@@ -395,7 +395,7 @@ fn handle_bridge_action(
             let Some(raw) = args.get("url").and_then(Value::as_str) else {
                 return text_reply(400, "缺少预览地址");
             };
-            let Some(url) = external_link(raw) else {
+            let Some(url) = external_link(raw).filter(|u| matches!(u.scheme(), "http" | "https")) else {
                 return text_reply(400, "仅支持 HTTP 和 HTTPS 链接");
             };
             json!({ "kind": "preview", "url": url.as_str(), "title": title, "icon": icon })

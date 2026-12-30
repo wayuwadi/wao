@@ -28,6 +28,9 @@ declare global {
 }
 
 const VALID_HOSTNAME_RE = /^[a-z0-9.-]+$/;
+const VALID_WEREAD_DEEPLINK_CHARS_RE = /^[A-Za-z0-9\-._~:/?#=&%,+]+$/;
+const VALID_WEREAD_DEEPLINK_HOST_RE = /^[A-Za-z0-9._-]+$/;
+const MAX_WEREAD_DEEPLINK_LEN = 2048;
 
 function normalizeError(err: unknown, fallback: string): Error {
   if (err instanceof Error) return err;
@@ -123,6 +126,58 @@ export function isAllowedWeReadNavigationUrl(raw: string): boolean {
   if (parsed.username || parsed.password) return false;
   if (parsed.port && parsed.port !== "443") return false;
   return isAllowedWeReadHost(parsed.hostname) || isAllowedWeChatLoginHost(parsed.hostname);
+}
+
+/**
+ * Validates an external `weread://` native deep link before handing off to OS open_url.
+ * Mirrors Rust `external_link` / `is_valid_weread_deep_link` strict character & structure rules.
+ */
+export function isAllowedWeReadDeepLink(raw: string): boolean {
+  if (
+    typeof raw !== "string" ||
+    raw.length <= "weread://".length ||
+    raw.length > MAX_WEREAD_DEEPLINK_LEN ||
+    raw.slice(0, "weread://".length).toLowerCase() !== "weread://"
+  ) {
+    return false;
+  }
+  if (!VALID_WEREAD_DEEPLINK_CHARS_RE.test(raw)) {
+    return false;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "%") {
+      const hex = raw.slice(i + 1, i + 3);
+      if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return false;
+      const code = parseInt(hex, 16);
+      if (code === 0x00 || code === 0x0a || code === 0x0d) return false;
+    }
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "weread:") return false;
+  if (parsed.username || parsed.password || parsed.port) return false;
+  const host = parsed.hostname;
+  if (host) {
+    if (
+      host.startsWith(".") ||
+      host.endsWith(".") ||
+      host.includes("..") ||
+      !VALID_WEREAD_DEEPLINK_HOST_RE.test(host)
+    ) {
+      return false;
+    }
+  }
+  const afterScheme = raw.slice("weread://".length);
+  const rawAuthorityAndPath = afterScheme.split(/[?#]/, 1)[0] ?? "";
+  if (rawAuthorityAndPath.split("/").some((seg) => seg === "..")) return false;
+  const segments = parsed.pathname.split("/");
+  if (segments.some((seg) => seg === "..")) return false;
+  const hasNonEmptyPath = segments.some((seg) => seg.length > 0);
+  return Boolean(host) || hasNonEmptyPath;
 }
 
 export function dispatchWeReadFocusNotes(bookId: string): void {
