@@ -1,386 +1,1065 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import SettingsDialogShell from '@/components/ui/SettingsDialogShell.vue'
 import WaoButton from '@/components/ui/WaoButton.vue'
 import { useUiStore } from '@/stores/ui'
-import { SHORTCUT_GROUPS } from '@/composables/shortcuts'
 import { useShortcutSettingsStore } from '@/stores/shortcuts'
-import { desktopHost } from '@/utils/desktopHost'
+import {
+  desktopHost,
+  type DesktopCustomShortcutId,
+  type DesktopCustomShortcutState,
+} from '@/utils/desktopHost'
 import {
   QUICK_OPEN_CHANGED_EVENT,
   buildQuickOpenItemStates,
   formatQuickOpenShortcutDisplay,
   readQuickOpenConfig,
+  shortcutBindingId,
+  type QuickOpenShortcutId,
   type QuickOpenShortcutItemState,
 } from '@/utils/globalQuickShortcuts'
-import {
-  DEFAULT_SHORTCUT_SETTINGS,
-  SHORTCUT_ACTIONS,
-  cloneShortcutSettings,
-  displayShortcut,
-  shortcutFromEvent,
-  type ConfigurableShortcutAction,
-  type ShortcutSettings,
-} from '@/utils/shortcutConfig'
+import { DEFAULT_SHORTCUT_SETTINGS } from '@/utils/shortcutConfig'
+
+interface ShortcutComboGroup {
+  tokens: string[]
+  disabled?: boolean
+}
+
+interface ShortcutEntry {
+  id: string
+  label: string
+  hint?: string
+  combos: ShortcutComboGroup[]
+  customized?: boolean
+  modeTag?: '悬浮' | '主窗'
+  keywords: string
+}
+
+interface ShortcutSection {
+  id: string
+  title: string
+  icon: string
+  items: ShortcutEntry[]
+}
+
+const IN_APP_SHORTCUTS_CHANGED_EVENT = 'wao-in-app-shortcuts-changed'
 
 const router = useRouter()
 const ui = useUiStore()
 const store = useShortcutSettingsStore()
-const draft = ref<ShortcutSettings>(cloneShortcutSettings(store.settings))
-const localError = ref('')
+
+const searchInput = ref<HTMLInputElement | null>(null)
+const query = ref('')
+const onlyCustomized = ref(false)
 const quickOpenItems = ref<QuickOpenShortcutItemState[]>([])
+const desktopItems = ref<DesktopCustomShortcutState[]>([])
 const isMac = typeof navigator === 'undefined' ? true : !/Windows/i.test(navigator.userAgent)
 
-function refreshQuickOpen() {
-  const native = desktopHost()?.quickShortcuts
-  quickOpenItems.value = native ? native.read() : buildQuickOpenItemStates(readQuickOpenConfig())
+function modKey(): string {
+  return isMac ? '⌘' : 'Ctrl'
 }
-refreshQuickOpen()
+
+function shiftKey(): string {
+  return isMac ? '⇧' : 'Shift'
+}
+
+function altKey(): string {
+  return isMac ? '⌥' : 'Alt'
+}
+
+function formatAcceleratorTokens(raw: string): string[] {
+  const formatted = formatQuickOpenShortcutDisplay(raw, isMac)
+  return formatted ? formatted.split(' ').filter(Boolean) : []
+}
+
+function refreshCustomShortcuts() {
+  const host = desktopHost()
+  try {
+    quickOpenItems.value = host?.quickShortcuts
+      ? host.quickShortcuts.read()
+      : buildQuickOpenItemStates(readQuickOpenConfig())
+  } catch {
+    quickOpenItems.value = buildQuickOpenItemStates(readQuickOpenConfig())
+  }
+  try {
+    desktopItems.value = host?.desktopShortcuts ? host.desktopShortcuts.read() : []
+  } catch {
+    desktopItems.value = []
+  }
+}
+
+refreshCustomShortcuts()
+void store.load()
+
 onMounted(() => {
-  window.addEventListener(QUICK_OPEN_CHANGED_EVENT, refreshQuickOpen)
-  window.addEventListener('storage', refreshQuickOpen)
+  window.addEventListener(QUICK_OPEN_CHANGED_EVENT, refreshCustomShortcuts)
+  window.addEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, refreshCustomShortcuts)
+  window.addEventListener('storage', refreshCustomShortcuts)
+  void nextTick(() => {
+    searchInput.value?.focus({ preventScroll: true })
+  })
 })
+
 onBeforeUnmount(() => {
-  window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, refreshQuickOpen)
-  window.removeEventListener('storage', refreshQuickOpen)
+  window.removeEventListener(QUICK_OPEN_CHANGED_EVENT, refreshCustomShortcuts)
+  window.removeEventListener(IN_APP_SHORTCUTS_CHANGED_EVENT, refreshCustomShortcuts)
+  window.removeEventListener('storage', refreshCustomShortcuts)
 })
+
+function findQuickItem(id: QuickOpenShortcutId): QuickOpenShortcutItemState | undefined {
+  return quickOpenItems.value.find((item) => item.id === id)
+}
+
+function findQuickByMatcher(pattern: RegExp): QuickOpenShortcutItemState | undefined {
+  return quickOpenItems.value.find(
+    (item) => pattern.test(item.id) || pattern.test(item.label) || pattern.test(item.route),
+  )
+}
+
+function findDesktopItem(id: DesktopCustomShortcutId): DesktopCustomShortcutState | undefined {
+  return desktopItems.value.find((item) => item.id === id)
+}
+
+function isShortcutModified(current: string, defaultValue: string): boolean {
+  return shortcutBindingId(current) !== shortcutBindingId(defaultValue)
+}
+
+function buildQuickCombo(
+  id: QuickOpenShortcutId,
+  fallbackDefault: string,
+): {
+  combos: ShortcutComboGroup[]
+  customized: boolean
+  modeTag?: '悬浮' | '主窗'
+} {
+  const item = findQuickItem(id)
+  const shortcut = item ? item.shortcut : fallbackDefault
+  const defaultShortcut = item ? item.defaultShortcut : fallbackDefault
+  const tokens = formatAcceleratorTokens(shortcut)
+  return {
+    combos: tokens.length ? [{ tokens }] : [{ tokens: [], disabled: true }],
+    customized: item ? isShortcutModified(shortcut, defaultShortcut) : false,
+    modeTag: item ? (item.floating ? '悬浮' : '主窗') : undefined,
+  }
+}
+
+function buildDesktopCombo(
+  id: DesktopCustomShortcutId,
+  fallbackDefault: string,
+): {
+  combos: ShortcutComboGroup[]
+  customized: boolean
+} {
+  const item = findDesktopItem(id)
+  const shortcut = item ? item.shortcut : fallbackDefault
+  const defaultShortcut = item ? item.defaultShortcut : fallbackDefault
+  const tokens = formatAcceleratorTokens(shortcut)
+  return {
+    combos: tokens.length ? [{ tokens }] : [{ tokens: [], disabled: true }],
+    customized: item ? isShortcutModified(shortcut, defaultShortcut) : false,
+  }
+}
+
+const sections = computed<ShortcutSection[]>(() => {
+  const m = modKey()
+  const s = shiftKey()
+  const a = altKey()
+
+  const homeDesktop = buildDesktopCombo('home', 'CommandOrControl+Shift+1')
+  const readingDesktop = buildDesktopCombo('reading', 'CommandOrControl+Shift+2')
+  const chatLatestDesktop = buildDesktopCombo('chat_latest', 'CommandOrControl+0')
+
+  const quickTodo = buildQuickCombo('todo', 'CommandOrControl+Shift+T')
+  const quickDrawing = buildQuickCombo('drawing', 'CommandOrControl+Shift+H')
+  const quickChat = buildQuickCombo('toggle-chat', 'CommandOrControl+Shift+L')
+  const quickNote = buildQuickCombo('note', 'CommandOrControl+Shift+J')
+  const quickVault = buildQuickCombo('vault', 'CommandOrControl+Shift+M')
+  const quickCalendar = buildQuickCombo('calendar', 'CommandOrControl+Shift+R')
+  const quickLookup = buildQuickCombo('lookup', 'CommandOrControl+Shift+C')
+
+  const windowNewTask = store.settings.window['new-task'] || DEFAULT_SHORTCUT_SETTINGS.window['new-task']
+  const windowNewTaskCustom = isShortcutModified(
+    windowNewTask,
+    DEFAULT_SHORTCUT_SETTINGS.window['new-task'],
+  )
+  const windowNewNote = store.settings.window['new-note'] || DEFAULT_SHORTCUT_SETTINGS.window['new-note']
+  const windowNewNoteCustom = isShortcutModified(
+    windowNewNote,
+    DEFAULT_SHORTCUT_SETTINGS.window['new-note'],
+  )
+
+  const bossQuick = findQuickByMatcher(/boss|weread/i)
+  const bossShortcut = bossQuick ? bossQuick.shortcut : 'CommandOrControl+Shift+B'
+  const bossCustom = bossQuick
+    ? isShortcutModified(bossQuick.shortcut, bossQuick.defaultShortcut)
+    : false
+  const bossTokens = formatAcceleratorTokens(bossShortcut)
+
+  const voiceQuick = findQuickByMatcher(/voice|record/i)
+  const voiceShortcut = voiceQuick ? voiceQuick.shortcut : 'CommandOrControl+Shift+Y'
+  const voiceCustom = voiceQuick
+    ? isShortcutModified(voiceQuick.shortcut, voiceQuick.defaultShortcut)
+    : false
+  const voiceTokens = formatAcceleratorTokens(voiceShortcut)
+
+  return [
+    {
+      id: 'global-hub',
+      title: '全局中枢',
+      icon: 'ri-compass-3-line',
+      items: [
+        {
+          id: 'cmd-k',
+          label: '全站超级中枢（跨模块秒搜）',
+          combos: [{ tokens: [m, 'K'] }],
+          keywords: '搜索 全局搜索 超级中枢 search cmdk ⌘K Ctrl+K',
+        },
+        {
+          id: 'cmd-k-gt',
+          label: '快捷指令模式（主题 / 新建 / 自进化）',
+          combos: [{ tokens: [m, 'K', '>'] }],
+          keywords: '指令 命令 主题 自进化 新建 command palette >',
+        },
+        {
+          id: 'cmd-slash',
+          label: '打开 / 关闭全站快捷键速查卡',
+          combos: [{ tokens: [m, '/'] }, { tokens: ['?'] }],
+          keywords: '快捷键 帮助 速查卡 help shortcuts ⌘/ Ctrl+/ ?',
+        },
+        {
+          id: 'orca-needs-you',
+          label: 'Orca 待决定快捷直达',
+          combos: [{ tokens: [m, s, '?'] }],
+          keywords: 'orca 待决定 通知 拍板 桌面 ⌘⇧? Ctrl+Shift+?',
+        },
+        {
+          id: 'go-nav',
+          label: '快速跳转：首页 / 项目 / 知识库 / 文件 / 设置',
+          combos: [{ tokens: ['G', 'H / P / K / F / S'] }],
+          keywords: '跳转 导航 首页 项目 知识库 文件 设置 g h p k f s',
+        },
+        {
+          id: 'desktop-home',
+          label: '桌面全局回到 WAO 首页',
+          combos: homeDesktop.combos,
+          customized: homeDesktop.customized,
+          keywords: '首页 桌面 全局 home ⌘⇧1',
+        },
+        {
+          id: 'global-esc',
+          label: '逐层关闭浮层、弹窗与抽屉',
+          combos: [{ tokens: ['Esc'] }],
+          keywords: '关闭 退出 浮层 弹窗 esc escape',
+        },
+      ],
+    },
+    {
+      id: 'chat-branch',
+      title: '聊天与分支',
+      icon: 'ri-chat-3-line',
+      items: [
+        {
+          id: 'chat-send',
+          label: '发送消息 / 换行输入',
+          combos: [{ tokens: ['Enter'] }, { tokens: [s, 'Enter'] }],
+          keywords: '聊天 发送 换行 消息 enter shift',
+        },
+        {
+          id: 'chat-branch-esc',
+          label: '关闭分支回复抽屉',
+          combos: [{ tokens: ['Esc'] }],
+          keywords: '分支 回复 抽屉 关闭 thread branch esc',
+        },
+        {
+          id: 'chat-latest',
+          label: '聊天滚动到最新消息（聊天窗口内）',
+          combos: chatLatestDesktop.combos,
+          customized: chatLatestDesktop.customized,
+          keywords: '聊天 最新消息 滚动 底部 chat latest ⌘0',
+        },
+        {
+          id: 'quick-chat',
+          label: '全局快捷打开聊天',
+          combos: quickChat.combos,
+          customized: quickChat.customized,
+          modeTag: quickChat.modeTag,
+          keywords: '聊天 会话 悬浮 桌面 chat ⌘⇧L',
+        },
+      ],
+    },
+    {
+      id: 'docs-board',
+      title: '文档与画板',
+      icon: 'ri-file-text-line',
+      items: [
+        {
+          id: 'doc-slash',
+          label: '文档斜杠菜单（插入块、标题与代码块）',
+          combos: [{ tokens: ['/'] }],
+          keywords: '文档 斜杠 菜单 知识库 插入块 slash /',
+        },
+        {
+          id: 'doc-move-block',
+          label: '块级内容上下移动',
+          combos: [{ tokens: [a, '↑'] }, { tokens: [a, '↓'] }],
+          keywords: '文档 块级 移动 排序 上移 下移 alt option',
+        },
+        {
+          id: 'doc-code-find',
+          label: '文档与代码块内搜索',
+          combos: [{ tokens: [m, 'F'] }],
+          keywords: '文档 代码块 搜索 查找 find ⌘F Ctrl+F',
+        },
+        {
+          id: 'doc-save',
+          label: '立即落库并拦截浏览器另存为',
+          combos: [{ tokens: [m, 'S'] }],
+          keywords: '保存 自动保存 另存为 save ⌘S Ctrl+S',
+        },
+        {
+          id: 'quick-drawing',
+          label: '全局快捷打开画板（草图）',
+          combos: quickDrawing.combos,
+          customized: quickDrawing.customized,
+          modeTag: quickDrawing.modeTag,
+          keywords: '画板 草图 白板 drawing whiteboard ⌘⇧H',
+        },
+        {
+          id: 'quick-note',
+          label: '打开小记输入框（窗口内 / 全局）',
+          combos: [
+            { tokens: formatAcceleratorTokens(windowNewNote) },
+            ...quickNote.combos,
+          ],
+          customized: windowNewNoteCustom || quickNote.customized,
+          modeTag: quickNote.modeTag,
+          keywords: '小记 随手记 快速记录 note ⌥E ⌘⇧J',
+        },
+      ],
+    },
+    {
+      id: 'todo-organize',
+      title: '待办整理',
+      icon: 'ri-checkbox-line',
+      items: [
+        {
+          id: 'todo-nlp',
+          label: '快添自然语言（自动解析日期 / 优先级 / #标签）',
+          combos: [{ tokens: ['Enter'] }],
+          keywords: '待办 快添 自然语言 nlp 日期 优先级 标签 todo',
+        },
+        {
+          id: 'todo-batch',
+          label: '批量多选任务行',
+          combos: [{ tokens: ['Shift', 'Click'] }],
+          keywords: '待办 批量 多选 任务 shift click',
+        },
+        {
+          id: 'todo-esc',
+          label: '退出批量选择或从详情返回任务行',
+          combos: [{ tokens: ['Esc'] }],
+          keywords: '待办 退出 批量 取消 选择 esc',
+        },
+        {
+          id: 'todo-undo',
+          label: '完成 / 批量改期后 4 秒内撤回',
+          combos: [{ tokens: [m, 'Z'] }],
+          keywords: '待办 撤回 撤销 改期 4秒 undo ⌘Z Ctrl+Z',
+        },
+        {
+          id: 'todo-nav',
+          label: '任务行上下移动与空格快速勾选',
+          combos: [{ tokens: ['↑', '↓'] }, { tokens: ['Space'] }],
+          keywords: '待办 任务 列表 上下 空格 完成',
+        },
+        {
+          id: 'quick-todo',
+          label: '新建任务 / 全局打开待办工作台',
+          combos: [
+            { tokens: formatAcceleratorTokens(windowNewTask) },
+            ...quickTodo.combos,
+          ],
+          customized: windowNewTaskCustom || quickTodo.customized,
+          modeTag: quickTodo.modeTag,
+          keywords: '待办 新建任务 任务工作台 todo ⌥Q ⌘⇧T',
+        },
+      ],
+    },
+    {
+      id: 'reading-voice',
+      title: '阅读书房与录音',
+      icon: 'ri-book-open-line',
+      items: [
+        {
+          id: 'reading-open',
+          label: '阅读书房全局直达',
+          combos: readingDesktop.combos,
+          customized: readingDesktop.customized,
+          keywords: '阅读 书房 微信读书 reading weread ⌘⇧2',
+        },
+        {
+          id: 'weread-boss',
+          label: '微信读书阅读窗老板键（一键隐匿 / 恢复）',
+          combos: bossTokens.length ? [{ tokens: bossTokens }] : [{ tokens: [], disabled: true }],
+          customized: bossCustom,
+          keywords: '老板键 微信读书 阅读窗 隐藏 书房 boss weread ⌘⇧B Ctrl+Shift+B',
+        },
+        {
+          id: 'voice-recording',
+          label: '录音纪要满屏通读直达',
+          combos: voiceTokens.length ? [{ tokens: voiceTokens }] : [{ tokens: [], disabled: true }],
+          customized: voiceCustom,
+          keywords: '录音 录音笔 纪要 满屏通读 语音 voice recording ⌘⇧Y Ctrl+Shift+Y',
+        },
+        {
+          id: 'quick-lookup',
+          label: 'AI 查词与划词翻译入口',
+          combos: quickLookup.combos,
+          customized: quickLookup.customized,
+          modeTag: quickLookup.modeTag,
+          keywords: '查词 翻译 划词 生词本 lookup ⌘⇧C',
+        },
+      ],
+    },
+    {
+      id: 'evolve-notify',
+      title: '自进化与通知',
+      icon: 'ri-sparkling-2-line',
+      items: [
+        {
+          id: 'evolve-open',
+          label: '一键打开自进化控制台（配置 / 监控 / 急停）',
+          combos: [{ tokens: [m, 'K', '>'] }, { tokens: ['自进化'] }],
+          keywords: '自进化 auto evolve 急停 控制台 自主演进',
+        },
+        {
+          id: 'theme-switch',
+          label: '切换浅色 / 深色 / 夜幕赛博主题',
+          combos: [{ tokens: [m, 'K', '>'] }, { tokens: ['主题'] }],
+          keywords: '主题 浅色 深色 夜幕赛博 娃与娃time theme dark cyber',
+        },
+        {
+          id: 'notify-orca',
+          label: '通知与 Orca 待决定中心快捷直达',
+          combos: [{ tokens: [m, s, '?'] }],
+          keywords: '通知 动态 铃铛 orca 中心 待决定 ⌘⇧?',
+        },
+        {
+          id: 'quick-calendar',
+          label: '全局快捷打开日程（日历）',
+          combos: quickCalendar.combos,
+          customized: quickCalendar.customized,
+          modeTag: quickCalendar.modeTag,
+          keywords: '日程 日历 排期 calendar ⌘⇧R',
+        },
+        {
+          id: 'quick-vault',
+          label: '全局快捷打开密码本',
+          combos: quickVault.combos,
+          customized: quickVault.customized,
+          modeTag: quickVault.modeTag,
+          keywords: '密码 密码本 安全 vault ⌘⇧M',
+        },
+      ],
+    },
+  ]
+})
+
+const totalCustomizedCount = computed(() =>
+  sections.value.reduce(
+    (acc, sec) => acc + sec.items.filter((item) => item.customized).length,
+    0,
+  ),
+)
+
+const normalizedQuery = computed(() => query.value.trim().toLowerCase())
+
+function itemMatches(section: ShortcutSection, item: ShortcutEntry, keyword: string): boolean {
+  if (onlyCustomized.value && !item.customized) return false
+  if (!keyword) return true
+  const comboText = item.combos
+    .flatMap((combo) => combo.tokens)
+    .join(' ')
+    .toLowerCase()
+  const compactCombo = comboText.replace(/\s+/g, '')
+  const haystack = `${section.title} ${item.label} ${item.hint ?? ''} ${item.keywords} ${comboText} ${compactCombo}`.toLowerCase()
+  const parts = keyword.split(/\s+/).filter(Boolean)
+  return parts.every((part) => haystack.includes(part))
+}
+
+const filteredSections = computed<ShortcutSection[]>(() => {
+  const kw = normalizedQuery.value
+  return sections.value
+    .map((sec) => ({
+      ...sec,
+      items: sec.items.filter((item) => itemMatches(sec, item, kw)),
+    }))
+    .filter((sec) => sec.items.length > 0)
+})
+
+const totalVisibleItems = computed(() =>
+  filteredSections.value.reduce((acc, sec) => acc + sec.items.length, 0),
+)
+
+function clearSearch() {
+  query.value = ''
+  onlyCustomized.value = false
+  void nextTick(() => {
+    searchInput.value?.focus({ preventScroll: true })
+  })
+}
+
+function toggleOnlyCustomized() {
+  onlyCustomized.value = !onlyCustomized.value
+}
 
 function openQuickShortcutSettings() {
   ui.closeHelp()
   void router.push({ path: '/settings', query: { tab: 'shortcuts' } })
-}
-
-function quickKeyTokens(shortcut: string): string[] {
-  const formatted = formatQuickOpenShortcutDisplay(shortcut, isMac)
-  return formatted ? formatted.split(' ') : []
-}
-watch(
-  () => store.settings,
-  (settings) => {
-    draft.value = cloneShortcutSettings(settings)
-  },
-  { deep: true },
-)
-void store.load()
-
-/** 把「⌘/Ctrl K」「G H」拆成一个个按键胶囊。 */
-function keys(combo: string): string[] {
-  return combo.split(' ')
-}
-
-function capture(
-  scope: 'window' | 'global',
-  action: ConfigurableShortcutAction,
-  event: KeyboardEvent,
-) {
-  event.preventDefault()
-  event.stopPropagation()
-  localError.value = ''
-  if ((event.key === 'Backspace' || event.key === 'Delete') && scope === 'global') {
-    draft.value.global[action] = ''
-    return
-  }
-  const shortcut = shortcutFromEvent(event)
-  if (!shortcut) {
-    if (!['Alt', 'Shift', 'Control', 'Meta'].includes(event.key))
-      localError.value = '请同时按住 Ctrl/⌘、Alt/⌥ 或 Shift，再按一个字母或数字'
-    return
-  }
-  draft.value[scope][action] = shortcut
-}
-
-async function save() {
-  localError.value = ''
-  try {
-    await store.save(draft.value)
-  } catch (cause) {
-    localError.value = cause instanceof Error ? cause.message : '快捷键配置保存失败，请重试'
-  }
-}
-
-function reset() {
-  draft.value = cloneShortcutSettings(DEFAULT_SHORTCUT_SETTINGS)
-  localError.value = ''
 }
 </script>
 
 <template>
   <SettingsDialogShell
     title="键盘快捷键"
-    description="查看常用快捷键，或自定义全局与窗口内组合键"
+    description="按模块速查全站快捷键，自动回显当前已自定义的桌面组合键"
     icon="ri-keyboard-line"
     appearance="compact"
-    width="640px"
-    height="min(760px, calc(100dvh - 48px))"
+    width="980px"
+    height="min(820px, calc(100dvh - 48px))"
     @close="ui.closeHelp()"
   >
-    <div class="shortcuts-body">
-      <div class="groups">
-        <div class="group configurable">
-          <div class="group-title-bar">
-            <div class="group-title">全局快捷打开（可在设置中自定义与切换悬浮）</div>
-            <WaoButton variant="ghost" size="small" @click="openQuickShortcutSettings">
-              前往设置修改
-            </WaoButton>
-          </div>
-          <div v-for="item in quickOpenItems" :key="item.id" class="row">
-            <span class="desc">
-              {{ item.label }}
-              <span class="quick-mode-tag">{{ item.floating ? '悬浮' : '主窗' }}</span>
-            </span>
-            <span class="keys">
-              <template v-if="item.shortcut">
-                <kbd v-for="(k, j) in quickKeyTokens(item.shortcut)" :key="j">{{ k }}</kbd>
-              </template>
-              <span v-else class="quick-disabled">未启用</span>
-            </span>
-          </div>
+    <div class="shortcuts-shell" data-shortcuts-help-dialog data-testid="shortcuts-help-dialog">
+      <!-- 顶部实时搜索栏 -->
+      <div class="shortcuts-toolbar">
+        <div class="search-field">
+          <i class="ri-search-line search-icon" aria-hidden="true"></i>
+          <input
+            ref="searchInput"
+            v-model="query"
+            type="search"
+            autofocus
+            class="search-input"
+            placeholder="搜索快捷键或功能，如：录音、自进化、主题…"
+            aria-label="搜索快捷键或功能"
+            data-testid="shortcuts-search-input"
+          />
+          <button
+            v-if="query"
+            type="button"
+            class="search-clear"
+            aria-label="清空搜索"
+            title="清空搜索"
+            data-testid="shortcuts-search-clear"
+            @click="clearSearch"
+          >
+            <i class="ri-close-circle-line" aria-hidden="true"></i>
+          </button>
         </div>
 
-        <div class="group configurable">
-          <div class="group-title">可配置快捷键</div>
-          <p class="hint">
-            点输入框后直接按新组合键。系统级快捷键仅在 WAO 桌面客户端运行时生效，按 Delete 可关闭。
-          </p>
-          <div v-for="item in SHORTCUT_ACTIONS" :key="item.id" class="config-row">
-            <span class="desc"
-              ><b>{{ item.label }}</b
-              ><small>{{ item.description }}</small></span
-            >
-            <label
-              >窗口内<input
-                :value="displayShortcut(draft.window[item.id])"
-                readonly
-                :aria-label="`${item.label}窗口内快捷键`"
-                @keydown="capture('window', item.id, $event)"
-            /></label>
-            <label
-              >系统级<input
-                :value="displayShortcut(draft.global[item.id]) || '未启用'"
-                readonly
-                :aria-label="`${item.label}系统级快捷键`"
-                @keydown="capture('global', item.id, $event)"
-            /></label>
-          </div>
-          <div class="save-actions">
-            <WaoButton
-              variant="secondary"
-              size="small"
-              :disabled="store.state === 'saving'"
-              @click="reset"
-            >
-              恢复默认
-            </WaoButton>
-            <WaoButton
-              variant="primary"
-              size="small"
-              :loading="store.state === 'saving'"
-              @click="save"
-            >
-              {{
-                store.state === 'saving'
-                  ? '保存中…'
-                  : store.state === 'error'
-                    ? '重试保存'
-                    : '保存配置'
-              }}
-            </WaoButton>
-          </div>
-          <p v-if="localError || store.error" class="config-error" role="alert">
-            {{ localError || store.error }}
-          </p>
-          <p v-else-if="store.state === 'loading'" class="config-status" aria-busy="true"></p>
-          <p v-else-if="store.state === 'saved'" class="config-status saved" role="status">
-            快捷键已保存并同步到桌面客户端
-          </p>
+        <div class="toolbar-meta">
+          <span v-if="normalizedQuery || onlyCustomized" class="match-count wao-tabular" data-testid="shortcuts-match-count">
+            {{ totalVisibleItems }} 项
+          </span>
+          <WaoButton
+            variant="ghost"
+            size="small"
+            :aria-pressed="onlyCustomized"
+            data-testid="shortcuts-filter-custom"
+            @click="toggleOnlyCustomized"
+          >
+            {{ onlyCustomized ? '显示全部' : totalCustomizedCount > 0 ? `已自定义 (${totalCustomizedCount})` : '全部键位' }}
+          </WaoButton>
+        </div>
+      </div>
+
+      <!-- 6 大分组速查网格 -->
+      <div class="shortcuts-body">
+        <div
+          v-if="filteredSections.length"
+          class="groups-grid"
+          :class="{ 'is-single': filteredSections.length === 1 }"
+          data-testid="shortcuts-groups-grid"
+        >
+          <section
+            v-for="sec in filteredSections"
+            :key="sec.id"
+            class="shortcut-group"
+            :data-group-id="sec.id"
+            data-testid="shortcut-group"
+          >
+            <header class="group-head">
+              <span class="group-title">
+                <i :class="sec.icon" aria-hidden="true"></i>
+                <span>{{ sec.title }}</span>
+              </span>
+              <span class="group-count wao-tabular">{{ sec.items.length }}</span>
+            </header>
+
+            <ul class="group-list">
+              <li
+                v-for="item in sec.items"
+                :key="item.id"
+                class="shortcut-row"
+                :class="{ 'is-custom': item.customized }"
+                :data-shortcut-id="item.id"
+              >
+                <span class="shortcut-desc">
+                  <span class="shortcut-label">{{ item.label }}</span>
+                  <span v-if="item.customized" class="meta-pill is-custom" data-testid="shortcut-custom-badge">
+                    已自定义
+                  </span>
+                  <span v-if="item.modeTag" class="meta-pill">
+                    {{ item.modeTag }}
+                  </span>
+                </span>
+
+                <span class="shortcut-keys">
+                  <template v-for="(combo, cIdx) in item.combos" :key="cIdx">
+                    <span v-if="cIdx > 0" class="combo-sep" aria-hidden="true">/</span>
+                    <span v-if="combo.disabled" class="key-disabled">未启用</span>
+                    <span v-else class="combo-cluster">
+                      <kbd
+                        v-for="(token, tIdx) in combo.tokens"
+                        :key="tIdx"
+                        class="keycap"
+                        :class="{ 'is-custom': item.customized }"
+                      >
+                        {{ token }}
+                      </kbd>
+                    </span>
+                  </template>
+                </span>
+              </li>
+            </ul>
+          </section>
         </div>
 
-        <div v-for="g in SHORTCUT_GROUPS" :key="g.title" class="group">
-          <div class="group-title">{{ g.title }}</div>
-          <div v-for="(row, i) in g.items" :key="i" class="row">
-            <span class="desc">{{ row[1] }}</span>
-            <span class="keys">
-              <kbd v-for="(k, j) in keys(row[0])" :key="j">{{ k }}</kbd>
-            </span>
-          </div>
+        <!-- 克制空态 -->
+        <div v-else class="shortcuts-empty" role="status" data-testid="shortcuts-empty-state">
+          <i class="ri-search-eye-line empty-icon" aria-hidden="true"></i>
+          <p class="empty-title">
+            {{
+              onlyCustomized && !normalizedQuery
+                ? '当前还没有已自定义的快捷键'
+                : `未找到与「${query.trim()}」匹配的快捷键`
+            }}
+          </p>
+          <p class="empty-sub">试试搜索「录音」「自进化」「主题」「老板键」或按键字符（如 ⌘K、B、Y）</p>
+          <WaoButton variant="secondary" size="small" data-testid="shortcuts-empty-clear" @click="clearSearch">
+            清空筛选
+          </WaoButton>
         </div>
       </div>
     </div>
 
     <template #footer>
       <div class="shortcuts-footer">
-        <span class="foot-hint">按 <kbd>?</kbd> 或 <kbd>Esc</kbd> 关闭</span>
-        <WaoButton variant="secondary" size="small" @click="ui.closeHelp()">关闭</WaoButton>
+        <span class="foot-hint">
+          按
+          <kbd class="keycap keycap-inline">{{ isMac ? '⌘ /' : 'Ctrl /' }}</kbd>
+          、
+          <kbd class="keycap keycap-inline">?</kbd>
+          或
+          <kbd class="keycap keycap-inline">Esc</kbd>
+          关闭
+        </span>
+        <div class="footer-actions">
+          <WaoButton
+            variant="secondary"
+            size="small"
+            data-testid="shortcuts-open-settings"
+            @click="openQuickShortcutSettings"
+          >
+            自定义桌面快捷键
+          </WaoButton>
+          <WaoButton variant="secondary" size="small" @click="ui.closeHelp()">关闭</WaoButton>
+        </div>
       </div>
     </template>
   </SettingsDialogShell>
 </template>
 
 <style scoped>
+.shortcuts-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--wao-text);
+}
+
+.shortcuts-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  padding: 12px var(--wao-space-3) 10px;
+  border-bottom: 1px solid var(--wao-divider);
+  background: var(--wao-bg-card);
+}
+
+.search-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--wao-line-control);
+  border-radius: var(--wao-radius-control);
+  background: var(--wao-bg-sub);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.search-field:focus-within {
+  border-color: var(--wao-primary);
+  background: var(--wao-bg-card);
+}
+
+.search-icon {
+  flex: none;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--wao-text);
+  font: inherit;
+  font-size: var(--wao-font-body);
+  line-height: 1.4;
+}
+
+.search-input::placeholder {
+  color: var(--wao-text-3);
+}
+
+.search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.search-clear {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wao-radius-control);
+  background: transparent;
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-body);
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  background: var(--wao-bg-hover);
+  color: var(--wao-text);
+}
+
+.search-clear:focus-visible {
+  outline: 2px solid var(--wao-primary);
+  outline-offset: 1px;
+}
+
+.toolbar-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.match-count {
+  padding: 2px 8px;
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  white-space: nowrap;
+}
+
 .shortcuts-body {
-  padding: 12px var(--wao-space-3);
+  padding: 10px var(--wao-space-3) 14px;
 }
-.groups {
+
+.groups-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px var(--wao-space-3);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
-.configurable {
-  grid-column: 1 / -1;
+
+.groups-grid.is-single {
+  grid-template-columns: 1fr;
 }
-.hint {
-  margin: 0 0 6px;
+
+.shortcut-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-card);
+  background: var(--wao-bg-sub);
+  min-width: 0;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wao-space-1);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--wao-divider);
+}
+
+.group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wao-text);
+  font-size: var(--wao-font-help);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.4;
+}
+
+.group-title i {
+  color: var(--wao-primary-text);
+  font-size: var(--wao-font-body);
+}
+
+.group-count {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+.group-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--wao-divider-2);
+  min-width: 0;
+}
+
+.shortcut-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.shortcut-desc {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: var(--wao-font-help);
+  color: var(--wao-text-2);
+  line-height: 1.45;
+}
+
+.shortcut-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.meta-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--wao-line);
+  border-radius: var(--wao-radius-pill);
+  background: var(--wao-bg-card);
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.meta-pill.is-custom {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+  font-weight: var(--wao-weight-heading);
+}
+
+.shortcut-keys {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 52%;
+}
+
+.combo-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.combo-sep {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+  padding: 0 2px;
+}
+
+.key-disabled {
+  color: var(--wao-text-3);
+  font-size: var(--wao-font-caption);
+}
+
+kbd.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 1px 6px;
+  border: 1px solid var(--wao-line-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--wao-radius-checkbox);
+  background: var(--wao-bg-card);
+  color: var(--wao-text);
+  box-shadow: var(--wao-shadow-card-hover);
+  font-family: var(--wao-font-mono);
+  font-size: var(--wao-font-caption);
+  font-weight: var(--wao-weight-heading);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+kbd.keycap.is-custom {
+  border-color: var(--wao-primary-line);
+  background: var(--wao-primary-soft);
+  color: var(--wao-primary-text);
+}
+
+kbd.keycap-inline {
+  min-width: 20px;
+  min-height: 20px;
+  margin: 0 2px;
+  padding: 0 5px;
+}
+
+.shortcuts-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wao-space-1);
+  padding: var(--wao-space-4) var(--wao-space-2);
+  text-align: center;
+}
+
+.empty-icon {
+  font-size: var(--wao-font-title);
+  color: var(--wao-text-3);
+}
+
+.empty-title {
+  margin: 0;
+  color: var(--wao-text);
+  font-size: var(--wao-font-body);
+  font-weight: var(--wao-weight-heading);
+}
+
+.empty-sub {
+  margin: 0 0 4px;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   line-height: 1.5;
 }
-.config-row {
-  display: grid;
-  grid-template-columns: minmax(140px, 1fr) 150px 150px;
-  gap: 10px;
-  align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--wao-divider);
-}
-.config-row .desc {
-  display: grid;
-  gap: 2px;
-}
-.config-row .desc small {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-.config-row label {
-  display: grid;
-  gap: 4px;
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-.config-row input {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--wao-line-control);
-  border-radius: var(--wao-radius-control);
-  padding: 6px 8px;
-  background: var(--wao-bg-sub);
-  color: var(--wao-text);
-  font: inherit;
-  font-size: var(--wao-font-caption);
-  cursor: pointer;
-}
-.config-row input:focus-visible {
-  border-color: var(--wao-primary);
-  outline: 2px solid var(--wao-primary);
-  outline-offset: 1px;
-}
-.save-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--wao-space-1);
-  margin-top: 10px;
-}
-.config-error,
-.config-status {
-  margin: var(--wao-space-1) 0 0;
-  color: var(--wao-danger-strong);
-  font-size: var(--wao-font-caption);
-  text-align: right;
-}
-.config-status {
-  color: var(--wao-text-3);
-}
-.config-status.saved {
-  color: var(--wao-success-strong);
-}
-@media (max-width: 560px) {
-  .shortcuts-body {
-    padding: var(--wao-space-2);
-  }
-  .groups {
-    grid-template-columns: 1fr;
-  }
-  .config-row {
-    grid-template-columns: 1fr 1fr;
-  }
-  .config-row .desc {
-    grid-column: 1 / -1;
-  }
-}
-.group-title-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--wao-space-1);
-  margin-bottom: 4px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--wao-divider);
-}
-.group-title-bar .group-title {
-  margin-bottom: 0;
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-.quick-mode-tag {
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: var(--wao-radius-pill);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-.quick-disabled {
-  color: var(--wao-text-3);
-  font-size: var(--wao-font-caption);
-}
-.group-title {
-  font-size: var(--wao-font-caption);
-  font-weight: var(--wao-weight-heading);
-  color: var(--wao-text-3);
-  margin-bottom: 4px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--wao-divider);
-}
-.row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 0;
-}
-.desc {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--wao-font-help);
-  color: var(--wao-text-2);
-}
-.keys {
-  display: inline-flex;
-  gap: 4px;
-  flex-shrink: 0;
-}
-kbd {
-  font-family: inherit;
-  font-size: var(--wao-font-caption);
-  min-width: 20px;
-  text-align: center;
-  padding: 2px 6px;
-  border: 1px solid var(--wao-line-strong);
-  border-bottom-width: 2px;
-  border-radius: var(--wao-radius-checkbox);
-  background: var(--wao-bg-sub);
-  color: var(--wao-text);
-}
+
 .shortcuts-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--wao-space-1);
+  width: 100%;
 }
+
 .foot-hint {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
   font-size: var(--wao-font-caption);
   color: var(--wao-text-3);
 }
-.foot-hint kbd {
-  margin: 0 2px;
+
+.footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wao-space-1);
+}
+
+@media (max-width: 960px) {
+  .groups-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .shortcuts-toolbar {
+    padding: 10px var(--wao-space-2);
+    flex-wrap: wrap;
+  }
+  .shortcuts-body {
+    padding: 12px var(--wao-space-2) var(--wao-space-2);
+  }
+  .groups-grid {
+    grid-template-columns: 1fr;
+  }
+  .shortcut-keys {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  .shortcut-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .shortcut-keys {
+    justify-content: flex-start;
+  }
+  .shortcuts-footer {
+    justify-content: flex-end;
+  }
+  .foot-hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-field {
+    transition: none;
+  }
 }
 </style>

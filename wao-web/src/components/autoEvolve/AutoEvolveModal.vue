@@ -608,7 +608,8 @@ async function handleStop() {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+  gap: 4px var(--wao-space-1);
 }
 
 .ae-label {
@@ -792,12 +793,19 @@ async function handleStop() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 3px 9px;
   border: 1px solid var(--wao-primary-line);
   border-radius: var(--wao-radius-pill);
   background: var(--wao-bg-card);
   color: var(--wao-text-2);
   font-size: var(--wao-font-caption);
+  line-height: 1.4;
+}
+
+.ae-guardrail-badge span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ae-live-card {
@@ -1129,6 +1137,22 @@ async function handleStop() {
   justify-content: flex-end;
   gap: var(--wao-space-1);
   width: 100%;
+}
+
+@media (max-width: 760px) {
+  .ae-body {
+    padding: 12px var(--wao-space-2);
+  }
+  .ae-guardrails {
+    padding: 10px 12px;
+  }
+  .ae-guardrail-badges {
+    gap: 6px 8px;
+  }
+  .ae-recent-top,
+  .ae-footer {
+    flex-wrap: wrap;
+  }
 }
 
 @media (max-width: 640px) {

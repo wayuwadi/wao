@@ -444,7 +444,8 @@ function handleOpenAutoEvolve() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+  gap: 6px var(--wao-space-1);
   margin-bottom: 4px;
 }
 
@@ -452,6 +453,7 @@ function handleOpenAutoEvolve() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   color: var(--wao-text-3);
   font-size: var(--wao-font-caption);
   font-weight: var(--wao-weight-heading);
@@ -461,6 +463,7 @@ function handleOpenAutoEvolve() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
   min-height: 26px;
   padding: 0 10px;
   border: 1px solid var(--wao-primary-line);
@@ -529,7 +532,8 @@ function handleOpenAutoEvolve() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+  gap: 4px var(--wao-space-1);
 }
 
 .orca-bucket-label {
@@ -605,7 +609,8 @@ function handleOpenAutoEvolve() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--wao-space-1);
+  flex-wrap: wrap;
+  gap: 6px var(--wao-space-1);
   min-width: 0;
 }
 

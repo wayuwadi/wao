@@ -117,6 +117,75 @@ describe('全局快捷键', () => {
     wrapper.unmount()
   })
 
+  it('⌘/ 与 Ctrl+/ 在非编辑区可打开/关闭快捷键速查卡，保留 ? 零回归且不误伤普通输入框', async () => {
+    const wrapper = await mountHost()
+    const ui = useUiStore()
+
+    // macOS ⌘/ 打开，再按关闭
+    const cmdSlashOpen = new KeyboardEvent('keydown', { key: '/', code: 'Slash', metaKey: true, cancelable: true })
+    window.dispatchEvent(cmdSlashOpen)
+    expect(cmdSlashOpen.defaultPrevented).toBe(true)
+    expect(ui.helpOpen).toBe(true)
+
+    const cmdSlashClose = new KeyboardEvent('keydown', { key: '/', code: 'Slash', metaKey: true, cancelable: true })
+    window.dispatchEvent(cmdSlashClose)
+    expect(cmdSlashClose.defaultPrevented).toBe(true)
+    expect(ui.helpOpen).toBe(false)
+
+    // Windows / Linux Ctrl+/ 打开，再按关闭
+    const ctrlSlashOpen = new KeyboardEvent('keydown', { key: '/', code: 'Slash', ctrlKey: true, cancelable: true })
+    window.dispatchEvent(ctrlSlashOpen)
+    expect(ctrlSlashOpen.defaultPrevented).toBe(true)
+    expect(ui.helpOpen).toBe(true)
+
+    // 速查卡已打开时，即使焦点在速查卡内部搜索框内按 ⌘/ 也可直接关闭
+    const dialogHost = document.createElement('div')
+    dialogHost.setAttribute('data-shortcuts-help-dialog', '')
+    const searchInput = document.createElement('input')
+    dialogHost.appendChild(searchInput)
+    document.body.appendChild(dialogHost)
+    try {
+      const closeFromSearch = new KeyboardEvent('keydown', {
+        key: '/',
+        code: 'Slash',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      searchInput.dispatchEvent(closeFromSearch)
+      expect(closeFromSearch.defaultPrevented).toBe(true)
+      expect(ui.helpOpen).toBe(false)
+    } finally {
+      dialogHost.remove()
+    }
+
+    // 速查卡关闭时，在普通 textarea 内按 ⌘/ 不触发
+    const inTextarea = new KeyboardEvent('keydown', {
+      key: '/',
+      code: 'Slash',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    wrapper.find('textarea').element.dispatchEvent(inTextarea)
+    expect(inTextarea.defaultPrevented).toBe(false)
+    expect(ui.helpOpen).toBe(false)
+
+    // 原有 ? 触发零回归
+    const qOpen = new KeyboardEvent('keydown', { key: '?', cancelable: true })
+    window.dispatchEvent(qOpen)
+    expect(qOpen.defaultPrevented).toBe(true)
+    expect(ui.helpOpen).toBe(true)
+
+    const qClose = new KeyboardEvent('keydown', { key: '?', cancelable: true })
+    window.dispatchEvent(qClose)
+    expect(ui.helpOpen).toBe(false)
+
+    // 6 大分组结构完整
+    expect(SHORTCUT_GROUPS).toHaveLength(6)
+    wrapper.unmount()
+  })
+
   it('系统级全局热键刚触发后的短窗口内抑制 WebView 修饰键 keydown，防止双触发', async () => {
     const wrapper = await mountHost()
     const ui = useUiStore()

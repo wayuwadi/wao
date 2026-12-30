@@ -1428,7 +1428,7 @@ async function enterCommandMode() {
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 1px 0;
+  padding: 2px 2px;
 }
 
 .filter-chips::-webkit-scrollbar {
@@ -1737,7 +1737,7 @@ async function enterCommandMode() {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px;
-  border-left: 1px solid var(--wao-divider);
+  border-left: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
   overflow-y: auto;
 }

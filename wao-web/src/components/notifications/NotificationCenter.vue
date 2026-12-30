@@ -573,11 +573,15 @@ watch(() => session.currentUser.id, () => close(false))
 .feed-footer {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 6px 10px;
   border-top: 1px solid var(--wao-line);
   background: var(--wao-bg-sub);
   flex: none;
+}
+.notification-panel :deep(.source-filter-bar) {
+  gap: 6px;
 }
 .footer-link {
   flex: 1;
